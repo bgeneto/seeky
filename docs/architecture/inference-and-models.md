@@ -88,6 +88,11 @@ Every model asset ships a manifest entry; the engine reads behavior from it and
 hardcodes nothing (the PoC's `DIM = 384`, Gety paths, and tensor names are
 removed).
 
+On disk the manifest is canonical JSON, `model.json`; the normative schema is
+[SPEC-0005](../specs/SPEC-0005-model-manifest-and-ort-adapter.md) §4.1 (gate
+H7, 2026-11-28). The TOML-style blocks below are a compact illustration of
+the fields, not the file format.
+
 ```toml
 id          = "embed/<family>/<variant>"
 revision    = "<upstream commit or version>"
