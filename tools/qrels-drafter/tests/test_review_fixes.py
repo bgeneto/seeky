@@ -104,5 +104,90 @@ class ReviewFixes(unittest.TestCase):
                 self.assertIsNone(passage.boilerplate_family_id, query["_id"])
 
 
+    @staticmethod
+    def _passes(document, filters: dict) -> bool:
+        return (
+            document.fmt in filters.get("extensions", [document.fmt])
+            and filters.get("modified_after", "") <= document.modified_at
+            and document.modified_at < filters.get("modified_before", "￿")
+            and document.path.startswith(filters.get("folder_prefix", ""))
+        )
+
+    def test_mixed_metadata_grades_respect_every_filter(self):
+        # C1 (first sdc-v1 H6 review): grade-1 distractors were checked only
+        # against the extension filter, and filter-passing documents whose
+        # title matches the query head were left unjudged.
+        checked = 0
+        for query in self.queries:
+            if query["category"] != "mixed_semantic_metadata":
+                continue
+            filters = query["filters"]
+            judged = {row["document_id"]: row["grade"] for row in self.by_query[query["_id"]]}
+            targets = [doc for doc, grade in judged.items() if grade == 3]
+            self.assertTrue(targets, query["_id"])
+            anchor = self.corpus.documents[min(targets)]
+            head = query["text"].casefold()
+            for document_id, grade in judged.items():
+                document = self.corpus.documents[document_id]
+                if grade >= 1:
+                    self.assertTrue(self._passes(document, filters), f"{query['_id']} {document_id}")
+            for document in self.corpus.documents.values():
+                if document.file_class != "document" or not self._passes(document, filters):
+                    continue
+                title_head = document.title.split(" — ")[0].casefold()
+                if title_head and head.startswith(title_head) and title_head == anchor.title.split(" — ")[0].casefold():
+                    self.assertEqual(judged.get(document.id), 3, f"{query['_id']} {document.id}")
+            checked += 1
+        self.assertGreater(checked, 0)
+
+    def test_known_item_targets_exactly_one_document_family(self):
+        # C2: a known-item query must single out one document (and its
+        # duplicates); a title shared by other documents is disambiguated with
+        # the anchor's unique in-text reference.
+        checked = 0
+        for query in self.queries:
+            if query["category"] != "known_item":
+                continue
+            targets = {row["document_id"] for row in self.by_query[query["_id"]] if row["grade"] == 3}
+            self.assertTrue(targets, query["_id"])
+            anchor = min(targets, key=lambda doc: (len(doc), doc))
+            family = {anchor, *(member for member, _ in self.corpus.related(anchor))}
+            self.assertTrue(targets <= family, f"{query['_id']}: {sorted(targets - family)}")
+            text = query["text"].casefold()
+            for document in self.corpus.documents.values():
+                if document.id in family or document.file_class != "document":
+                    continue
+                if document.title.casefold() in text:
+                    ref = [part.strip("()") for part in query["text"].split() if part.strip("()").count("-") == 2]
+                    self.assertTrue(ref, f"{query['_id']}: shared title without a reference")
+                    self.assertNotIn(ref[-1], document.text, f"{query['_id']} {document.id}")
+            checked += 1
+        self.assertGreater(checked, 0)
+
+
+    def test_unique_needles_never_fall_back_to_a_shared_phrase(self):
+        # C3: the smoke corpus repeats one needle across its long reports, so
+        # with unique_needles a needle is either held by one report family or
+        # not drafted at all; the default keeps the shared-phrase fallback.
+        from qrels_drafter.templates import TemplateDrafter
+
+        strict = TemplateDrafter(self.corpus, unique_needles=True)
+        lenient = TemplateDrafter(self.corpus)
+        reports = strict._docs("needle_in_haystack", "en")
+        self.assertTrue(reports)
+        shared_fallbacks = 0
+        for doc in reports:
+            for slot in range(3):
+                draft = strict._make("needle_in_haystack", doc, "en", "en", 0, slot)
+                if draft is not None:
+                    holders = set(self.corpus.documents_with_phrase(draft.literal))
+                    family = {doc.id, *(member for member, _ in self.corpus.related(doc.id))}
+                    self.assertTrue(holders <= family, draft.literal)
+                fallback = lenient._make("needle_in_haystack", doc, "en", "en", 0, slot)
+                if fallback is not None and draft is None:
+                    shared_fallbacks += 1
+        self.assertGreater(shared_fallbacks, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

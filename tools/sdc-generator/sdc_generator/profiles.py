@@ -55,6 +55,9 @@ _PROFILE_KEYS = {
     "clock_start",
     "clock_end",
 }
+# Optional profile fields and their defaults.
+_OPTIONAL_PROFILE_KEYS = {"needle_mode": "shared"}
+NEEDLE_MODES = ("shared", "per_document")
 
 # Share of rendered files that are source code, used to derive the code root
 # size from the profile target (ADR-0024 keeps code in a disjoint root).
@@ -78,6 +81,7 @@ class Profile:
     clock_end: str
     path: Path
     file_sha256: str
+    needle_mode: str = "shared"
 
     @property
     def code_documents(self) -> int:
@@ -192,7 +196,7 @@ def load_profile(path: Path, *, display: str | None = None) -> Profile:
     raw_bytes = path.read_bytes()
     value = load_json_file(path, display=display)
     _require(isinstance(value, dict), "profile must be a JSON object", file=display, field="")
-    unknown = set(value) - _PROFILE_KEYS
+    unknown = set(value) - _PROFILE_KEYS - set(_OPTIONAL_PROFILE_KEYS)
     _require(not unknown, f"unknown profile fields: {sorted(unknown)}", file=display, field="")
     missing = _PROFILE_KEYS - set(value)
     _require(not missing, f"missing profile fields: {sorted(missing)}", file=display, field="")
@@ -310,6 +314,17 @@ def load_profile(path: Path, *, display: str | None = None) -> Profile:
     end = parse_iso_utc(clock_end, file=display, field="clock_end")
     _require(start <= end, "clock_start must not be after clock_end", file=display, field="clock_start")
 
+    # WP-1.4 C3: "per_document" gives every long report its own needle code so
+    # a needle_in_haystack query can single out one report; "shared" (the
+    # default) repeats the template needle and keeps older trees identical.
+    needle_mode = value.get("needle_mode", _OPTIONAL_PROFILE_KEYS["needle_mode"])
+    _require(
+        needle_mode in NEEDLE_MODES,
+        f"needle_mode must be one of {list(NEEDLE_MODES)}",
+        file=display,
+        field="needle_mode",
+    )
+
     profile = Profile(
         schema_version=SCHEMA_VERSION,
         corpus_id=corpus_id,
@@ -326,6 +341,7 @@ def load_profile(path: Path, *, display: str | None = None) -> Profile:
         clock_end=clock_end,
         path=path,
         file_sha256=sha256_bytes(raw_bytes),
+        needle_mode=needle_mode,
     )
 
     derived = profile.derived_documents

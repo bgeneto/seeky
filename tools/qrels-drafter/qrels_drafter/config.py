@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 TOOL_ID = "qrels-drafter"
 JUDGMENT_SET_ID = "sdc-v1"
 DRAFT_SEED = "sdc-v1-draft-v1"

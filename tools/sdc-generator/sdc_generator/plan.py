@@ -302,7 +302,7 @@ def plan_corpus(
             fmt = schedule[index]
             if _is_non_latin(str(template.data["language"])):
                 fmt = "txt" if index % 2 == 0 else "md"
-        work = compose_work(template, index, seed, format_hint=fmt)
+        work = compose_work(template, index, seed, format_hint=fmt, needle_mode=profile.needle_mode)
         doc_id = _base_id(template, index)
         folder = _safe_folder(str(template.data["folder"]))
         filename = _safe_filename(work.title, EXTENSIONS[fmt])
@@ -552,7 +552,7 @@ def plan_corpus(
         fmt = version_formats[group % len(version_formats)]
         if _is_non_latin(str(template.data["language"])):
             fmt = "txt"
-        work = compose_work(template, base_count + group, seed, format_hint=fmt)
+        work = compose_work(template, base_count + group, seed, format_hint=fmt, needle_mode=profile.needle_mode)
         group_id = f"ver-group-{group + 1:02d}"
         v1_id = f"doc-version-{group + 1:02d}-v1"
         v2_id = f"doc-version-{group + 1:02d}-v2"

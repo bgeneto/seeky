@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Accepted (maintainer pre-approval in /goal; amendments approved 2026-11-27 and 2026-11-28) |
-| Version | 0.6 (text corpus v1; adds category-scoped tool-draft provenance, model verification per ADR-0026, and hosted drafting for synthetic corpora per ADR-0028, and a date revision for unversioned hosted models; the WP-10.1 visual slice requires a later spec version) |
+| Version | 0.7 (text corpus v1; adds category-scoped tool-draft provenance, model verification per ADR-0026, and hosted drafting for synthetic corpora per ADR-0028, a date revision for unversioned hosted models, and per-document needles; the WP-10.1 visual slice requires a later spec version) |
 | Owner | Maintainer |
 | Phase / work packages | Phase 1 — WP-1.3, WP-1.4; Phase 10 — WP-10.1 (later version) |
 | Crates touched | None. Offline generator under `tools/sdc-generator/`; data under `bench/`; consumed by `seeky-eval` (SPEC-0003) |
@@ -242,6 +242,13 @@ count. `sdc-s` and `sdc-m` profiles use the same fields with
 positive counts for every mechanism. `extends` is `null` for smoke and `sdc-s`,
 and is `"sdc-s"` for `sdc-m`. Every random or generated timestamp is derived
 from the seed inside the profile's closed UTC interval.
+
+A profile may also set `needle_mode`: `"shared"` (the default) repeats each
+long-report template's needle sentence verbatim, and `"per_document"` replaces
+the needle's code with one unique to the work (`XT-<4471 + work index>`), so
+every long report holds its own needle passage and a `needle_in_haystack` query
+can name one report family. `sdc-s` and `sdc-m` use `"per_document"`;
+`sdc-smoke` keeps `"shared"`.
 
 ### 4.3 Corpus output and JSONL records
 
@@ -1032,6 +1039,7 @@ corrections they name landed in the same commit.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.7 | 2026-11-28 | Maintainer decision 2026-11-28 (WP-1.4 C3): optional profile field `needle_mode` (§4.2); `sdc-s` and `sdc-m` use `per_document`, so each long report carries a unique needle code. `sdc-s` rebuilt: same IDs, 85 long-report documents and 85 needle passages changed, corpus hash `3dbc2e22c47dd221c23688a55df762d4d0ffb41cc9b3b92f28a37f51c5c6c4a4`; `sdc-smoke` unchanged |
 | 0.6 | 2026-11-28 | R26 implemented: `sdc-smoke-v1` verified by two model reviewers (ADR-0026), frozen, and published at `bench/qrels/sdc/sdc-smoke-v1/` (45 dev queries, 246 document and 269 passage judgments) |
 | 0.6 | 2026-11-28 | Accepted (maintainer decision 2026-11-28): when a hosted provider publishes no snapshot or version ID, the `llm:` revision is the UTC date of use, `<model-id>-YYYY-MM-DD` (§4.6); applies to the `google-neon` reviews of `sdc-smoke-v1` and `sdc-v1`. No validator change |
 | 0.5 | 2026-11-28 | Accepted (maintainer decision 2026-11-28, ADR-0028): a hosted LLM may draft queries and candidate judgments for synthetic, redistributable corpora such as SDC, with a pinned snapshot ID, a committed hashed drafting instruction, and review by a different identity (ADR-0026); non-synthetic corpora stay offline; `qrels-drafter` stays offline. R21, §5.5, and §6.3 updated; no validator change (the validator never enforced offline drafting) |

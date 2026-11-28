@@ -71,6 +71,36 @@ def _judgment(
     return result
 
 
+def passes_filters(doc: Document, filters: dict) -> bool:
+    """True when ``doc`` satisfies every structured filter of a query.
+
+    SPEC-0004 4.6 mixed_semantic_metadata: extension, modified-time range
+    (``modified_after`` inclusive, ``modified_before`` exclusive), and folder
+    prefix. A document failing any filter is never relevant (grade 0).
+    """
+
+    extensions = filters.get("extensions")
+    if extensions and doc.fmt not in extensions:
+        return False
+    after = filters.get("modified_after")
+    if after and doc.modified_at < after:
+        return False
+    before = filters.get("modified_before")
+    if before and doc.modified_at >= before:
+        return False
+    prefix = filters.get("folder_prefix")
+    if prefix and not doc.path.startswith(prefix):
+        return False
+    return True
+
+
+def _title_head(title: str) -> str:
+    for separator in (" — ", " – ", " - "):
+        if separator in title:
+            return title.split(separator)[0].strip()
+    return title.strip()
+
+
 def _content_passage(corpus: Corpus, document_id: str, query: str) -> Passage | None:
     """The body passage that best supports a judgment; never a heading or boilerplate."""
 
@@ -209,7 +239,24 @@ class Judge:
                 judgments.append(_judgment(corpus, doc.id, 0, query))
 
         elif draft.category == "mixed_semantic_metadata":
-            judgments.append(_judgment(corpus, anchor.id, 3, query, anchor.title))
+            filters = draft.filters or {}
+            head = _title_head(draft.literal or anchor.title).casefold()
+            # Every document passing all filters whose title head is the query's
+            # head is an equally valid target, not only the anchor (C1, first
+            # sdc-v1 H6 review). Evidence is a body passage, never the heading.
+            targets = [anchor] + [
+                doc
+                for doc in corpus.documents.values()
+                if doc.id not in exclude
+                and doc.file_class == "document"
+                and passes_filters(doc, filters)
+                and _title_head(doc.title).casefold() == head
+            ]
+            for doc in targets:
+                preferred = _content_passage(corpus, doc.id, query)
+                evidence = preferred.text if preferred is not None else doc.title
+                judgments.append(_judgment(corpus, doc.id, 3, query, evidence, preferred=preferred))
+            exclude |= {doc.id for doc in targets}
             others = self._distractors(
                 anchor,
                 query,
@@ -218,11 +265,10 @@ class Judge:
                 lambda doc: doc.folder == anchor.folder and doc.fmt in TEXT_FORMATS,
                 literal=draft.literal,
             )
-            template = draft.filters or {}
             for doc in others:
-                grade = 0
-                if doc.fmt in template.get("extensions", []):
-                    grade = 1
+                # Grade 1 only for a document that satisfies every filter but
+                # not the subject; any filter violation is grade 0.
+                grade = 1 if passes_filters(doc, filters) else 0
                 judgments.append(_judgment(corpus, doc.id, grade, query))
 
         elif draft.category == "filename_partial":
@@ -256,7 +302,13 @@ class Judge:
         if draft.category in ("needle_in_haystack", "code_search") and draft.literal:
             judgments.extend(_literal_holders(corpus, judgments, draft, query))
         judgments = _expand_duplicates(corpus, judgments, draft)
-        if draft.category == "known_item" and not draft.variant.endswith("-1"):
+        if draft.category == "mixed_semantic_metadata":
+            judgments = apply_metadata_filters(corpus, judgments, draft.filters or {})
+        if (
+            draft.category == "known_item"
+            and draft.literal == anchor.title
+            and not draft.variant.endswith("-1")
+        ):
             known = {judgment.document_id for judgment in judgments}
             for other in corpus.documents.values():
                 if other.id in known or other.version_group_id is None:
@@ -351,6 +403,48 @@ def _expand_duplicates(
                 sibling.subtopic_labels = list(judgment.subtopic_labels)
                 extra.append(sibling)
     return [*judgments, *extra]
+
+
+def apply_metadata_filters(
+    corpus: Corpus, judgments: list[DocJudgment], filters: dict
+) -> list[DocJudgment]:
+    """Final grades for a mixed_semantic_metadata query (C1, first sdc-v1 review).
+
+    A document failing any filter is grade 0, even a duplicate sibling of a
+    target (a copy in another format is not what the filtered search asked
+    for). A target that is a superseded version (``is_latest`` false) is grade
+    2: relevant, but not the current document (review prompt v1 rubric).
+    """
+
+    result: list[DocJudgment] = []
+    for judgment in judgments:
+        document = corpus.documents[judgment.document_id]
+        grade = judgment.grade
+        if not passes_filters(document, filters):
+            grade = 0
+        elif grade == 3 and document.is_latest is False:
+            grade = 2
+        if grade == judgment.grade:
+            result.append(judgment)
+            continue
+        passages = [
+            PassageJudgment(
+                passage_id=passage.passage_id,
+                grade=min(passage.grade, grade),
+                spans=passage.spans if grade >= 2 else (),
+            )
+            for passage in judgment.passages
+        ]
+        result.append(
+            DocJudgment(
+                document_id=judgment.document_id,
+                grade=grade,
+                evidence_passage_ids=list(judgment.evidence_passage_ids) if grade >= 2 else [],
+                subtopic_labels=list(judgment.subtopic_labels) if grade >= 2 else [],
+                passages=passages,
+            )
+        )
+    return result
 
 
 def _dedupe(judgments: list[DocJudgment]) -> list[DocJudgment]:

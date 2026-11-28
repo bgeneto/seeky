@@ -104,9 +104,15 @@ def _unique(text: str) -> str:
 
 
 class TemplateDrafter:
-    def __init__(self, corpus: Corpus, seed: str = config.DRAFT_SEED) -> None:
+    def __init__(
+        self, corpus: Corpus, seed: str = config.DRAFT_SEED, *, unique_needles: bool = False
+    ) -> None:
         self.corpus = corpus
         self.seed = seed
+        # C3: on a corpus with per-document needles (profile needle_mode
+        # "per_document"), a needle must name one report family; a corpus with
+        # shared needles (sdc-smoke) keeps the shared-phrase fallback.
+        self.unique_needles = unique_needles
         self._cache: dict[tuple[str, str], list[Document]] = {}
 
     # -- uniqueness ------------------------------------------------------
@@ -121,7 +127,9 @@ class TemplateDrafter:
             phrase, self._related(doc) | {doc.id}
         )
 
-    def _pick_phrase(self, doc: Document, windows) -> tuple[Passage, str] | None:
+    def _pick_phrase(
+        self, doc: Document, windows, *, allow_shared: bool = True
+    ) -> tuple[Passage, str] | None:
         """The first phrase only the anchor family contains, else the first phrase.
 
         A template corpus can repeat every sentence across documents (the SDC
@@ -140,7 +148,7 @@ class TemplateDrafter:
                 fallback = (passage, phrase)
             if self._phrase_is_unique(doc, phrase):
                 return passage, phrase
-        return fallback
+        return fallback if allow_shared else None
 
     def _filename_is_unique(self, doc: Document, fragment: str) -> bool:
         """True when the filename fragment selects one document family."""
@@ -153,6 +161,26 @@ class TemplateDrafter:
             if needle in other.basename.casefold():
                 return False
         return True
+
+    def _title_is_unique(self, doc: Document) -> bool:
+        """True when no document outside the anchor family has the same title."""
+
+        if not hasattr(self, "_titles"):
+            titles: dict[str, set[str]] = {}
+            for other in self.corpus.documents.values():
+                titles.setdefault(other.title.casefold(), set()).add(other.id)
+            self._titles = titles
+        holders = self._titles.get(doc.title.casefold(), set())
+        return holders <= (self._related(doc) | {doc.id})
+
+    def _unique_reference(self, doc: Document) -> str | None:
+        """The anchor's first in-text reference code no other family contains."""
+
+        for match in _IDENTIFIER.finditer(doc.text):
+            reference = match.group(0)
+            if self._phrase_is_unique(doc, reference):
+                return reference
+        return None
 
     def _title_head_is_unique(self, doc: Document, head: str) -> bool:
         """True when a title head identifies one document family."""
@@ -273,6 +301,21 @@ class TemplateDrafter:
 
         if category == "known_item":
             title = doc.title
+            if not self._title_is_unique(doc):
+                # C2 (first sdc-v1 H6 review): SDC titles repeat across many
+                # documents, so a title alone names no single item. Add the
+                # anchor's unique in-text reference, the way a user recalls
+                # "the Delta Cooperative agreement, CT-2023-00872".
+                reference = self._unique_reference(doc)
+                if reference is None:
+                    return None
+                if variant == 0:
+                    text = f"{title} ({reference})"
+                elif variant == 1:
+                    text = f"{words['document']} {title} {reference}"
+                else:
+                    text = f"{_title_head(title)} {reference}"
+                return Draft(text=text, variant=f"known-ref-{variant}", literal=reference, **base)
             if variant == 0:
                 text = f"{words['document']} {title}"
             elif variant == 1:
@@ -321,7 +364,9 @@ class TemplateDrafter:
                     for step in range(41):
                         yield passage, _phrase(passage.text, 7, (start + step) % 41)
 
-            picked = self._pick_phrase(doc, needle_windows())
+            picked = self._pick_phrase(
+                doc, needle_windows(), allow_shared=not self.unique_needles
+            )
             if picked is None:
                 return None
             passage, phrase = picked

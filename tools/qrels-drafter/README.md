@@ -14,7 +14,7 @@ every relevance grade before any split can be frozen.
 
 | Drafter | Categories | Provenance |
 |---|---|---|
-| deterministic templates | `known_item`, `exact_identifier`, `needle_in_haystack`, `mixed_semantic_metadata`, `filename_partial`, `code_search` | `tool:qrels-drafter@0.1.0` + `tool_config_sha256` |
+| deterministic templates | `known_item`, `exact_identifier`, `needle_in_haystack`, `mixed_semantic_metadata`, `filename_partial`, `code_search` | `tool:qrels-drafter@<version>` (0.1.0 for the original draft, 0.2.0 for records added after the first H6 review) + `tool_config_sha256` |
 | local instruct model | `conceptual`, `exploratory`, `cross_language` | `llm:qwen3-0.6b@23749fef…` + `llm_prompt_sha256` |
 
 A template may only copy corpus wording where copying is faithful (an
@@ -141,7 +141,8 @@ python -m sdc_generator build `
   --cache "$env:LOCALAPPDATA\seeky-dev\sdc-cache" `
   --output bench/corpora/sdc/sdc-s
 python -m sdc_generator verify --output bench/corpora/sdc/sdc-s
-# must print 1d65b8ff04091850b8deefa34f5658bee0b87ec4ff29667f002f6cec88ac2ef0
+# must print 3dbc2e22c47dd221c23688a55df762d4d0ffb41cc9b3b92f28a37f51c5c6c4a4
+# (1d65b8ff... before needle_mode per_document, 2026-11-28)
 ```
 
 Then draft, audit, and validate:
@@ -199,6 +200,51 @@ python -m sdc_generator judgments validate --allow-draft `
 Every record stays `state: draft` with `verified_by: []`: H6 is still required
 before `freeze-split` can publish the set.
 
+## Replacing a rejected template category
+
+After a review rejects a whole template category, `redraft` appends fresh tool
+drafts for it and leaves every reviewed and rejected record byte-for-byte:
+
+```powershell
+python -m qrels_drafter redraft `
+  --corpus bench/corpora/sdc/sdc-s `
+  --set bench/qrels/sdc/drafts/sdc-v1 `
+  --category known_item
+```
+
+New queries get IDs after the current maximum, splits paired inside each new
+stratum, and never reuse a query text already in the set. They are
+`state: draft` and need a review before promotion. Add `--unique-needles` on a
+corpus built with `needle_mode: per_document` so every needle names one report
+family (no shared-phrase fallback).
+
+When a generator change rewrites some documents but keeps every document and
+passage ID, `retarget` refreshes the target text hashes and moves evidence spans
+to the same words, refusing a missing ID or a span whose words disappeared:
+
+```powershell
+python -m qrels_drafter retarget `
+  --old-corpus <old sdc-s> --corpus bench/corpora/sdc/sdc-s `
+  --set bench/qrels/sdc/drafts/sdc-v1
+```
+
+Grades and provenance are unchanged, so check first that the judged text still
+supports them (for C3, every verified needle phrase has the same holders).
+
+Version 0.2.0 changes (first `sdc-v1` H6 review):
+
+- `known_item`: a title shared by other documents is disambiguated with the
+  anchor's unique in-text reference (`Service Agreement — Delta Cooperative
+  (CT-2023-00872)`), so every query names one document family.
+- `mixed_semantic_metadata`: grades honor every filter (extension, date range,
+  folder); every filter-passing document whose title head matches is a target;
+  a filter-violating duplicate is grade 0, a superseded version grade 2, and
+  evidence is a body passage. On `sdc-v1` the fixed judge reproduces the
+  reviewer's corrected grades for all 84 queries.
+- `needle_in_haystack`: with `--unique-needles`, a needle is drafted only from a
+  phrase one report family holds (C3, with the generator's per-document
+  needles).
+
 ## What the committed draft contains
 
 732 queries, 366 in `dev` and 366 in `test`, assigned by the SPEC-0004 5.4
@@ -249,3 +295,8 @@ committed-draft tests fail loudly if a record stops being an unverified draft.
   committed files are the artifact of record.
 - No pooling, no frozen hashes, no `test` exposure: the manifest stays
   `state: "draft"`, `test_exposure: "unexposed"`.
+- Needles on `sdc-s` are single-target only through the per-document needle
+  code: the long reports share one paragraph pool, so nearly every needle
+  reads `The XT-<code> calibration protocol requires the`. They are valid but
+  lexically easy; richer per-report needle wording would need more generator
+  content.
