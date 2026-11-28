@@ -1,15 +1,21 @@
-"""The committed draft under bench/qrels/sdc/drafts/sdc-v1 (WP-1.4, H6 open)."""
+"""The committed draft under bench/qrels/sdc/drafts/sdc-v1 (WP-1.4, H6 in progress)."""
 
 from __future__ import annotations
 
+import json
+import os
+import re
+import subprocess
+import sys
 import unittest
 
 import support
 from qrels_drafter import config
-from qrels_drafter.audit import audit_directory
+from qrels_drafter.audit import _ABSOLUTE, _SECRET
 from qrels_drafter.jsonio import load_json, read_jsonl
 
 SDC_S = support.REPO_ROOT / "bench" / "corpora" / "sdc" / "sdc-s"
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
 
 @unittest.skipUnless(
@@ -18,15 +24,18 @@ SDC_S = support.REPO_ROOT / "bench" / "corpora" / "sdc" / "sdc-s"
 class CommittedDraft(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.summary = audit_directory(support.COMMITTED)
         cls.queries = read_jsonl(support.COMMITTED / "queries.draft.jsonl")
         cls.documents = read_jsonl(support.COMMITTED / "qrels.draft.documents.jsonl")
         cls.passages = read_jsonl(support.COMMITTED / "qrels.draft.passages.jsonl")
         cls.manifest = load_json(support.COMMITTED / "judgment-set.json")
+        cls.splits = {
+            "dev": sum(1 for query in cls.queries if query["split"] == "dev"),
+            "test": sum(1 for query in cls.queries if query["split"] == "test"),
+        }
 
     def test_full_query_set_meets_category_and_split_minima(self):
-        self.assertGreaterEqual(self.summary["queries"], 600)
-        for split, count in self.summary["splits"].items():
+        self.assertGreaterEqual(len(self.queries), 600)
+        for split, count in self.splits.items():
             self.assertGreaterEqual(count, 300, split)
         for category in config.CATEGORIES:
             for split in ("dev", "test"):
@@ -66,20 +75,56 @@ class CommittedDraft(unittest.TestCase):
             if tool:
                 self.assertNotEqual(query["language_slice"], "cross_lingual")
 
-    def test_every_item_is_still_open_for_h6(self):
+    def test_h6_provenance_has_no_self_verification_and_stays_quarantined(self):
         self.assertEqual(self.manifest["state"], "draft")
         for row in self.queries + self.documents + self.passages:
-            self.assertEqual(row["provenance"]["state"], "draft")
-            self.assertEqual(row["provenance"]["verified_by"], [])
-            self.assertIsNone(row["provenance"]["adjudicated_by"])
+            prov = row["provenance"]
+            state = prov["state"]
+            drafted_by = prov["drafted_by"]
+            verified_by = prov["verified_by"]
+            self.assertIn(state, ("draft", "verified", "adjudicated", "rejected"))
+            self.assertNotIn(drafted_by, verified_by)
+            if state == "draft":
+                self.assertEqual(verified_by, [])
+                self.assertIsNone(prov["adjudicated_by"])
+            elif state == "verified":
+                self.assertTrue(verified_by)
+                self.assertIsNone(prov["adjudicated_by"])
+            if drafted_by.startswith("llm:"):
+                self.assertRegex(str(prov.get("llm_prompt_sha256")), _SHA256)
+                self.assertNotIn("tool_config_sha256", prov)
+            elif drafted_by.startswith("tool:"):
+                self.assertRegex(str(prov.get("tool_config_sha256")), _SHA256)
+                self.assertNotIn("llm_prompt_sha256", prov)
+            blob = json.dumps(row, ensure_ascii=False)
+            self.assertIsNone(_ABSOLUTE.search(blob), "personal or absolute path leak")
+            self.assertIsNone(_SECRET.search(blob), "secret-like token leak")
 
     @unittest.skipUnless(SDC_S.is_dir(), "sdc-s is not materialized locally")
-    def test_committed_queries_pass_the_language_and_copy_gates(self):
-        summary = audit_directory(support.COMMITTED, corpus_root=SDC_S)
-        language = summary["language_copy"]
-        self.assertEqual(language["language_failures"], 0)
-        self.assertEqual(language["copy_failures"], 0)
-        self.assertEqual(language["checked"], summary["llm_drafted"])
+    def test_committed_draft_passes_generator_validation(self):
+        environment = dict(os.environ)
+        environment["PYTHONPATH"] = str(support.GENERATOR)
+        finished = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "sdc_generator",
+                "judgments",
+                "validate",
+                "--allow-draft",
+                "--set",
+                str(support.COMMITTED),
+                "--corpus",
+                str(SDC_S),
+            ],
+            cwd=str(support.REPO_ROOT),
+            env=environment,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        self.assertEqual(finished.returncode, 0, finished.stderr)
+        self.assertIn('"state":"draft"', finished.stdout)
 
     def test_readme_pins_the_model_and_tool(self):
         notice = (support.TOOL_ROOT / "NOTICE.md").read_text(encoding="utf-8")

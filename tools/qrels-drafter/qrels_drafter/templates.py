@@ -117,8 +117,9 @@ class TemplateDrafter:
     def _phrase_is_unique(self, doc: Document, phrase: str) -> bool:
         """True when only the anchor (or its duplicates) contains the phrase."""
 
-        hits = self.corpus.documents_with_phrase(phrase)
-        return set(hits) <= self._related(doc) | {doc.id}
+        return not self.corpus.has_other_document_with_phrase(
+            phrase, self._related(doc) | {doc.id}
+        )
 
     def _pick_phrase(self, doc: Document, windows) -> tuple[Passage, str] | None:
         """The first phrase only the anchor family contains, else the first phrase.
