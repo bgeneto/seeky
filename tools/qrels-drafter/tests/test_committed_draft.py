@@ -28,20 +28,22 @@ class CommittedDraft(unittest.TestCase):
         cls.documents = read_jsonl(support.COMMITTED / "qrels.draft.documents.jsonl")
         cls.passages = read_jsonl(support.COMMITTED / "qrels.draft.passages.jsonl")
         cls.manifest = load_json(support.COMMITTED / "judgment-set.json")
+        # freeze-split counts and pairs only the queries a review kept.
+        cls.included = [query for query in cls.queries if query["provenance"]["state"] != "rejected"]
         cls.splits = {
-            "dev": sum(1 for query in cls.queries if query["split"] == "dev"),
-            "test": sum(1 for query in cls.queries if query["split"] == "test"),
+            "dev": sum(1 for query in cls.included if query["split"] == "dev"),
+            "test": sum(1 for query in cls.included if query["split"] == "test"),
         }
 
     def test_full_query_set_meets_category_and_split_minima(self):
-        self.assertGreaterEqual(len(self.queries), 600)
+        self.assertGreaterEqual(len(self.included), 600)
         for split, count in self.splits.items():
             self.assertGreaterEqual(count, 300, split)
         for category in config.CATEGORIES:
             for split in ("dev", "test"):
                 count = sum(
                     1
-                    for query in self.queries
+                    for query in self.included
                     if query["category"] == category and query["split"] == split
                 )
                 self.assertGreaterEqual(count, 30, f"{category}/{split}")
@@ -53,15 +55,15 @@ class CommittedDraft(unittest.TestCase):
             ("cross_lingual", 60),
             ("non_latin_non_regression", 10),
         ):
-            total = sum(1 for query in self.queries if query["language_slice"] == slice_name)
+            total = sum(1 for query in self.included if query["language_slice"] == slice_name)
             self.assertGreaterEqual(total, minimum, slice_name)
         for language in ("es", "fr", "de"):
-            total = sum(1 for query in self.queries if query["language"].split("-")[0] == language)
+            total = sum(1 for query in self.included if query["language"].split("-")[0] == language)
             self.assertGreaterEqual(total, 20, language)
 
     def test_every_stratum_is_even_and_balanced(self):
         strata: dict[tuple, dict[str, int]] = {}
-        for query in self.queries:
+        for query in self.included:
             key = (query["category"], query["language_slice"], query["configuration"])
             strata.setdefault(key, {"dev": 0, "test": 0})[query["split"]] += 1
         self.assertTrue(strata)
