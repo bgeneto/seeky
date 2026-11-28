@@ -140,7 +140,7 @@ class CommittedDraft(unittest.TestCase):
         self.assertEqual(self.manifest["query_file_sha256"], {})
         self.assertEqual(
             self.manifest["compatible_corpus_hashes"],
-            ["1d65b8ff04091850b8deefa34f5658bee0b87ec4ff29667f002f6cec88ac2ef0"],
+            ["3dbc2e22c47dd221c23688a55df762d4d0ffb41cc9b3b92f28a37f51c5c6c4a4"],
         )
 
 

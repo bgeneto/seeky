@@ -19,6 +19,12 @@ roadmap (§6), with the date.
   superseded versions 2; and a `redraft` command appends fresh tool drafts
   for a rejected category without touching reviewed records. `sdc-v1` gains
   88 single-target `known_item` drafts awaiting review.
+- SDC profiles may set `needle_mode` (SPEC-0004 0.7): `sdc-s` and `sdc-m`
+  now give every long report its own needle code, so `needle_in_haystack`
+  queries name one report. `sdc-s` changes hash to `3dbc2e22…` (same IDs; 85
+  long reports changed); `sdc-smoke` is unchanged. `qrels-drafter retarget`
+  moves a draft set to a regenerated corpus, and `sdc-v1` gains 80
+  single-target needle drafts awaiting review.
 - `sdc-smoke-v1` is verified, frozen, and published at
   `bench/qrels/sdc/sdc-smoke-v1/` (45 dev queries, 5 per category; 246
   document and 269 passage judgments; second review by
