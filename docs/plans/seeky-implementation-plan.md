@@ -76,20 +76,25 @@ provisional until locked by ADR at the end of Phase 1.
 
 | Role | Typical actor | Responsibility |
 |---|---|---|
-| Product owner / maintainer | Human | Accepts specs and ADRs; approves bake-off decisions; verifies judgments or delegates that to a model reviewer (ADR-0026) |
+| Product owner / maintainer | Human | Owns the vision and the hard stops (ADR-0029 decision 5); reviews the decision log and may revert any delegated decision |
+| Acceptance reviewer | Agent (separate session, not the author) | Accepts specs and ADRs; ADR-0029 |
+| Orchestrator | Agent | Writes wave briefs, runs workers, merges green reviewed PRs, decides and logs per ADR-0029 |
 | Spec author | Agent or human | Writes specs from architecture + plan |
 | Implementer | Agent | Implements an Accepted spec within named crates |
 | Benchmark runner | Agent on reference hardware, or human | Runs `seeky-bench`, writes reports |
 | Reviewer | Agent + human | Checks spec conformance, invariants, evidence |
 
-WPs marked **[human]** need a human input (hardware, judgments, a decision);
-everything else is agent-ready once its spec is Accepted.
+WPs marked **[human: …]** need hardware, VMs, or a person. They go to the
+§16 Maintainer queue and never block other work (ADR-0029). Everything else
+is agent-ready once its spec is Accepted, including delegated acceptance.
+Judgments (**[human: judgments]**) follow ADR-0026: a model reviewer may
+verify them.
 
 ### 3.3 Work package format
 
 Each WP below lists: goal, spec, dependencies, deliverables, and exit evidence.
 WPs inside a phase may run in parallel unless a dependency says otherwise; two
-WPs that edit the same crate module are sequenced by the maintainer.
+WPs that edit the same crate module are sequenced by the orchestrator.
 
 ## 4. Baseline and gap analysis (as built, 0.1.0)
 
@@ -669,6 +674,21 @@ Rules:
 
 Kept current by the commit that completes or changes an action: remove
 finished items and add the next ones, so this list never points at done work.
+
+### Maintainer queue (ADR-0029)
+
+Only the hard stops of ADR-0029 decision 5 wait here; agents keep working on
+everything else. Each item gives the question, the options, a
+recommendation, and what it unlocks. Agent decisions made in place of the
+maintainer are in the [decision log](decision-log.md).
+
+| Item | Options | Recommendation | Unlocks |
+|---|---|---|---|
+| Let the orchestrator run `gh pr merge` without a prompt (Claude Code permission settings) | allow; keep prompting | allow | Unattended merges |
+| WP-1.8: create the `smoke-rebaseline` label and make `Smoke gate (WP-1.8)` a required check (repository settings) | do it; leave optional | do it | WP-1.8 Done |
+| WP-1.7: a quiet window on this workstation for the timed `sdc-s` perf series | schedule; use the CI runner | schedule | B0 perf numbers, budget lock |
+| Phase 0 manual checks: the app opens an existing index; a PDF result opens and a `.py` result is revealed in Explorer | run them | run them | Phase 0 exit evidence |
+| WP-5.2–5.4 (NPU hardware) and WP-6.6 (clean VMs) | provide hardware; defer | defer until Phase 5/6 | Those WPs only |
 
 1. Maintainer reviews and accepts this plan (the
    [vision](../product/vision.md) and ADR-0015 to ADR-0023 are Accepted).

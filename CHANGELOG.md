@@ -12,6 +12,14 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Autonomous agent operation (ADR-0029): a reviewer agent in a separate
+  session accepts specs and ADRs; agents decide ambiguities, document
+  conflicts, missed budgets, scope, and bake-off outcomes themselves and
+  record each one in `docs/plans/decision-log.md`; the orchestrator writes
+  each wave's briefs and merges green, reviewed PRs. Only the hard stops
+  (unclear licenses, vision and principle changes, money, accounts,
+  releases, secrets, physical hardware) wait for the maintainer, in the
+  plan §16 Maintainer queue.
 - `sdc-v1` is H6-reviewed and split-frozen (WP-1.4): a second model,
   `llm:deepseek-flash@2026-11-28`, reviewed the 155 Opus-drafted queries
   and google-neon's own judgment changes (326 accepted, 6 regraded for the

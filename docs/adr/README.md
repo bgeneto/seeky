@@ -8,7 +8,7 @@ ADR's status line.
 | Status | Meaning |
 |---|---|
 | Proposed | Under discussion; must not be implemented yet |
-| Accepted | Binding for code, specs, and plans |
+| Accepted | Binding for code, specs, and plans; set by the maintainer or a delegated acceptance reviewer (ADR-0029) |
 | Superseded | Replaced; kept for history (see the superseding ADR) |
 | Deprecated | No longer relevant; nothing replaces it |
 
@@ -51,3 +51,4 @@ Template: [`_template.md`](_template.md).
 | [0026](0026-model-verified-evaluation-judgments.md) | Model-verified evaluation judgments (amends 0021) | Accepted (amended by 0028) |
 | [0027](0027-progressive-reranking-budget.md) | Progressive reranking with its own latency budget | Accepted |
 | [0028](0028-hosted-drafting-for-synthetic-corpora.md) | Hosted-model drafting of evaluation data for synthetic corpora (amends 0021, 0026) | Accepted |
+| [0029](0029-autonomous-agent-operation.md) | Autonomous agent operation: delegated maintainer gates (amends 0017) | Accepted |

@@ -31,9 +31,10 @@ Non-negotiable principles (full text: [`docs/product/vision.md`](docs/product/vi
 
 ## 2. Source of truth and precedence
 
-When documents disagree, the higher one wins. **Do not silently pick one —
-stop, report the conflict, and propose the fix** (usually an ADR or a doc
-correction).
+When documents disagree, the higher one wins. **Do not silently pick one.**
+Decide by precedence, record the conflict and your choice in the
+[decision log](docs/plans/decision-log.md), fix the lower document (usually
+an ADR or a doc correction), and continue (ADR-0029).
 
 1. [`docs/product/vision.md`](docs/product/vision.md) — product constitution.
 2. Accepted ADRs in [`docs/adr/`](docs/adr/README.md).
@@ -64,7 +65,7 @@ docs/
   specs/                  SDD specs + template (written just-in-time per phase)
   architecture/           overview, indexing, retrieval-engine, inference-and-models, provisioning
   benchmarks/             methodology, candidates, report template, results/
-  plans/                  the implementation plan (single active plan) + agent briefs for the current waves
+  plans/                  the implementation plan (single active plan), agent briefs, decision log
   validation/             as-built PoC runtime evidence and conformance audit
   research/               non-binding research (gety/ = reverse-engineering notes)
   archive/                superseded documents
@@ -84,8 +85,25 @@ Target layout after Phase 0 (do not create ahead of its work package):
    If your task is not a WP, it must be a bug fix, a behavior-preserving
    refactor, docs, or tooling.
 2. **Read the spec.** Implement only **Accepted** specs. No spec yet? Write a
-   Draft from [`docs/specs/_template.md`](docs/specs/_template.md) and stop for
-   acceptance — do not implement a Draft.
+   Draft from [`docs/specs/_template.md`](docs/specs/_template.md) and get it
+   accepted. Never implement a Draft. Under
+   [ADR-0029](docs/adr/0029-autonomous-agent-operation.md), an *acceptance
+   reviewer* may accept a Draft spec or a Proposed ADR without the
+   maintainer. The reviewer runs in a separate session, did not write or edit
+   the document, and is preferably a different model family. It checks:
+   - it follows the vision (P1–P8), the Accepted ADRs, and the higher specs,
+     and it contradicts none of them;
+   - every requirement is testable and has a named test in §6.1;
+   - the scope matches the plan's work packages and crate ownership;
+   - budgets and gates are stated, and no locked budget changes without an
+     ADR;
+   - new dependencies, models, and data are licensed per ADR-0022;
+   - open questions are resolved or recorded as decision-log entries.
+
+   The reviewer writes its verdict and findings in the PR. On approval the
+   status line reads
+   `Accepted (delegated: <reviewer-id>, YYYY-MM-DD, ADR-0029)`, and the
+   acceptance gets a decision-log entry.
 3. **Declare the gate** before coding: which tests prove the requirement IDs,
    which budgets/quality gates (S*, I*, R*, D*, O*, V*, Q*) the change can affect.
 4. **Write failing tests first** (unit, property, integration, fuzz as the spec
@@ -127,9 +145,32 @@ Target layout after Phase 0 (do not create ahead of its work package):
    Changes outside any WP (bug fixes, refactors, docs, tooling) have no plan
    row; they still record `CHANGELOG.md` and the audit when those apply.
 
-Stop and ask the maintainer when: a spec is ambiguous, documents conflict, a
-budget cannot be met, a dependency or model license is unclear, or a change
-would touch more than the WP's named crates.
+**Decide, record, continue** (ADR-0029). For an ambiguous spec,
+conflicting documents, a missed budget, a change beyond the WP's named
+crates, a bake-off outcome, or an open decision in plan §13:
+- choose the option most consistent with the higher-precedence documents,
+  preferring the reversible and conservative one;
+- record it in the [decision log](docs/plans/decision-log.md);
+- write an ADR when the choice sets a rule or a default;
+- continue.
+
+A missed budget is reported as missed, never hidden; a locked budget changes
+only through an ADR.
+
+**Hard stops: the only things that wait for the maintainer.** Put the item in
+the plan §16 Maintainer queue (question, options, recommendation, what it
+unlocks), do not act on it, and keep working on everything else:
+- a dependency, model, dataset, or asset whose license is not clearly
+  allowed by ADR-0022, or a `deny.toml` exception;
+- a change to `vision.md`, to P1–P8, to §7 below, or to ADR-0029;
+- spending money; creating accounts, keys, or signing certificates;
+  publishing a release, installer, or update manifest;
+- secrets or credentials;
+- anything that needs a physical device or a person ([human: hardware],
+  [human: VMs], manual app checks).
+
+Work packages that depend only on a hard stop wait; everything else
+proceeds.
 
 ### Parallel agents
 
@@ -164,8 +205,10 @@ they win for workers.
    - the tests to write first (§4 step 4, §6 Tests);
    - the commands that define green: §5 plus any WP-specific gate;
    - the definition of done: §8 without the orchestrator's records;
-   - the stop conditions: the list above, plus any change outside the owned
-     paths, a new dependency, or a failing check the worker did not cause;
+   - the stop conditions: the hard stops above, plus any change outside the
+     owned paths, a new dependency not allowed by the brief, or a failing
+     check the worker did not cause (a worker reports these to the
+     orchestrator, which decides under ADR-0029);
    - the report it returns: what changed, test evidence, open questions, and
      the proposed records.
 
