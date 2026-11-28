@@ -222,7 +222,8 @@ pub(crate) fn execute(
 
     let passage_supported = mapped_documents
         .iter()
-        .any(|document| !dataset.passages_for_document(document).is_empty());
+        .any(|document| !dataset.passages_for_document(document).is_empty())
+        && chunk_offsets_address_canonical_text(&corpus.root, dataset, &mapped_documents);
     let mut passage_run = None;
     let mut unmapped_chunks = 0_usize;
     if passage_supported {
@@ -372,4 +373,31 @@ fn merge_results(base: &mut EvaluationResult, extra: EvaluationResult) {
     if base.weighted_primary.is_none() {
         base.weighted_primary = extra.weighted_primary;
     }
+}
+
+/// SPEC-0003 §5.1: engine chunk offsets map exactly onto canonical passages
+/// only when every retrieved file holds exactly the canonical text (after
+/// CRLF -> LF). Rendered files (HTML, DOCX, PDF, ...) add titles, markup, or
+/// layout, so their offsets address the engine's extracted text instead; the
+/// passage run is then unsupported and only document metrics are reported,
+/// rather than failing on an out-of-bounds offset or mapping a shifted chunk
+/// to the wrong passage.
+fn chunk_offsets_address_canonical_text(
+    corpus_root: &std::path::Path,
+    dataset: &seeky_eval::Dataset,
+    documents: &BTreeSet<String>,
+) -> bool {
+    documents.iter().all(|id| {
+        let Some(document) = dataset.document(id) else {
+            return false;
+        };
+        let Ok(bytes) = std::fs::read(corpus_root.join(&document.relative_path)) else {
+            return false;
+        };
+        match std::str::from_utf8(&bytes) {
+            Ok(text) if text.contains('\r') => text.replace("\r\n", "\n") == document.text,
+            Ok(text) => text == document.text,
+            Err(_) => false,
+        }
+    })
 }

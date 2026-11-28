@@ -245,6 +245,20 @@ fn wp18_gate_passes_on_identical_clean_runs() {
     assert!(smoke.fixture.work.join("gate-pass/run.trec").is_file());
 }
 
+/// SPEC-0003 §5.1, R18: rendered files (HTML with a `<title>`) do not keep
+/// the canonical text, so engine chunk offsets cannot be mapped exactly. The
+/// eval reports document metrics only instead of failing on an
+/// out-of-bounds offset or mapping chunks to the wrong passage.
+#[test]
+fn wp18_gate_passes_on_rendered_files_with_document_metrics_only() {
+    let smoke = smoke_from(sdc::build_rendered());
+    let outcome = smoke.gate(&smoke.candidate, &smoke.repeat, "gate-rendered");
+    assert_pass(&outcome);
+    assert_eq!(outcome.1["observed"]["queries"], 40);
+    assert!(smoke.candidate.join("run.trec").is_file());
+    assert!(!smoke.candidate.join("run.passages.trec").exists());
+}
+
 /// SPEC-0003-R29
 #[test]
 fn wp18_gate_passes_at_exactly_one_point_drop() {
