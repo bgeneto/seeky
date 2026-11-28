@@ -1,0 +1,1086 @@
+//! Model Manifest v1 types, inference traits, errors, and events (SPEC-0005).
+//!
+//! This module holds only data and contracts: it depends on `std`, `serde`,
+//! and `thiserror` (SPEC-0001-R14). Parsing, validation, ONNX Runtime,
+//! tokenizers, and hashing live in `seeky-infer`.
+//!
+//! Requirement IDs refer to `docs/specs/SPEC-0005-model-manifest-and-ort-adapter.md`.
+
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use crate::ModelIdentity;
+
+/// Current Model Manifest schema version.
+pub const MODEL_MANIFEST_SCHEMA_VERSION: u16 = 1;
+
+/// Model role. Only `OcrTranscribe` may carry a decoder graph (ADR-0021).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelRole {
+    Embedding,
+    Rerank,
+    Sparse,
+    Snippet,
+    OcrDetect,
+    OcrRecognize,
+    OcrTranscribe,
+}
+
+impl ModelRole {
+    /// `SPEC-0002` `ModelIdentity::task` string (SPEC-0005 §5.2).
+    #[must_use]
+    pub fn task(self) -> &'static str {
+        match self {
+            Self::Embedding => "embedder",
+            Self::Rerank => "reranker",
+            Self::Sparse => "sparse",
+            Self::Snippet => "snippet",
+            Self::OcrDetect => "ocr-det",
+            Self::OcrRecognize => "ocr-rec",
+            Self::OcrTranscribe => "ocr-transcribe",
+        }
+    }
+}
+
+/// ADR-0022 license classification.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LicenseStatus {
+    Allowed,
+    ReviewRequired,
+}
+
+/// License provenance block of a model manifest.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LicenseInfo {
+    pub spdx: String,
+    pub status: LicenseStatus,
+    pub license_file: String,
+    pub notice_file: String,
+    pub upstream_url: Option<String>,
+    pub use_policy_note: Option<String>,
+}
+
+/// One artifact file declared by a manifest, always a relative POSIX path.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArtifactFile {
+    pub path: String,
+    pub bytes: u64,
+    pub sha256: String,
+}
+
+/// Tensor element type declared in a manifest.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TensorDtype {
+    I64,
+    I32,
+    F32,
+    F16,
+    Bool,
+}
+
+/// Semantic role of one graph input or output tensor.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TensorRole {
+    InputIds,
+    AttentionMask,
+    TokenTypeIds,
+    PositionIds,
+    PixelValues,
+    EncoderHiddenStates,
+    PastKeyValues,
+    Embeddings,
+    LastHiddenState,
+    Logits,
+    SparseLogits,
+    Boxes,
+    RecognitionLogits,
+    PresentKeyValues,
+}
+
+/// One named graph tensor.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TensorSpec {
+    pub name: String,
+    pub dtype: TensorDtype,
+    pub role: TensorRole,
+}
+
+/// Pooling rule applied to the embedding output.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PoolingMode {
+    InGraph,
+    Cls,
+    Mean,
+    LastToken,
+    None,
+}
+
+/// Activation applied to a component's output.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputActivation {
+    None,
+    Sigmoid,
+    Relu,
+    Log1pRelu,
+}
+
+/// Metric of the embedding space.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Metric {
+    Dot,
+    Cosine,
+}
+
+/// Modality of a component and of an embedding vector.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Modality {
+    Text,
+    Image,
+}
+
+/// Embedding channel identifier (`"text"`, `"visual"`).
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ChannelId(pub String);
+
+impl ChannelId {
+    /// Text channel; always exists (SPEC-0006 §4.3).
+    #[must_use]
+    pub fn text() -> Self {
+        Self("text".to_string())
+    }
+
+    /// Visual channel; created only by a manifest that embeds images.
+    #[must_use]
+    pub fn visual() -> Self {
+        Self("visual".to_string())
+    }
+
+    /// Borrowed identifier.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Graph I/O, pooling, and dimension of one component.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ComponentIo {
+    pub inputs: Vec<TensorSpec>,
+    pub outputs: Vec<TensorSpec>,
+    pub pooling: PoolingMode,
+    pub normalize: bool,
+    pub metric: Option<Metric>,
+    pub dimension: Option<u32>,
+    pub truncatable_to: Vec<u32>,
+    pub output_activation: OutputActivation,
+}
+
+/// Padding side of the tokenizer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaddingSide {
+    Right,
+    Left,
+}
+
+/// How cross-encoder pairs are encoded.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PairFormat {
+    TokenizerPair,
+    ConcatWithSeparator,
+}
+
+/// Tokenizer declaration of a text component.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TokenizerSpec {
+    pub revision: String,
+    pub files: Vec<ArtifactFile>,
+    pub padding_side: PaddingSide,
+    pub pad_id: u32,
+    pub bos_id: Option<u32>,
+    pub eos_id: Option<u32>,
+    pub max_tokens: u32,
+    pub add_special_tokens: bool,
+    pub pair_format: Option<PairFormat>,
+}
+
+/// Workload-specific prompt templates.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PromptTemplates {
+    pub query: Option<String>,
+    pub passage: Option<String>,
+    pub instruction: Option<String>,
+    pub fixed_transcription_prompt: Option<String>,
+}
+
+/// Image resize policy (WP-2.13).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResizePolicy {
+    ShortestEdge,
+    LongestEdge,
+    Exact,
+    Letterbox,
+}
+
+/// Image interpolation kernel (WP-2.13).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Interpolation {
+    Bilinear,
+    Bicubic,
+}
+
+/// Image color order (WP-2.13).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorSpace {
+    Rgb,
+    Bgr,
+}
+
+/// Image tensor layout (WP-2.13).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageLayout {
+    Nchw,
+    Nhwc,
+}
+
+/// Manifest-driven image preprocessing recipe (WP-2.13).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImagePreprocessingSpec {
+    pub recipe_id: String,
+    pub resize_policy: ResizePolicy,
+    pub width: u32,
+    pub height: u32,
+    pub interpolation: Interpolation,
+    pub color_space: ColorSpace,
+    pub rescale_factor: f32,
+    pub mean: [f32; 3],
+    pub std: [f32; 3],
+    pub layout: ImageLayout,
+    pub token_budget: Option<u32>,
+}
+
+/// Greedy decoding strategy; only `Greedy` exists (ADR-0021).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GreedyStrategy {
+    Greedy,
+}
+
+/// Deterministic greedy decode limits.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GreedyDecodeSpec {
+    pub strategy: GreedyStrategy,
+    pub max_new_tokens: u32,
+    pub eos_token_ids: Vec<u32>,
+    pub repetition_window: u32,
+    pub cancel_check_interval: u32,
+}
+
+/// One component (text encoder, vision encoder, decoder, ...).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ComponentSpec {
+    pub name: String,
+    pub modality: Modality,
+    pub io: ComponentIo,
+    pub tokenizer: Option<TokenizerSpec>,
+    pub prompts: Option<PromptTemplates>,
+    pub image_preprocessing: Option<ImagePreprocessingSpec>,
+    pub decode: Option<GreedyDecodeSpec>,
+    pub variants: Vec<ModelVariant>,
+    pub parity: ParitySpec,
+}
+
+/// Numeric precision of an exported variant.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Precision {
+    Fp32,
+    Fp16,
+    Int8Dynamic,
+    Int8StaticQdq,
+    Int8WeightOnly,
+    Int4MatmulNbits,
+    PublishedMixed,
+}
+
+impl Precision {
+    /// Stable label used in descriptors and cache paths.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Fp32 => "fp32",
+            Self::Fp16 => "fp16",
+            Self::Int8Dynamic => "int8_dynamic",
+            Self::Int8StaticQdq => "int8_static_qdq",
+            Self::Int8WeightOnly => "int8_weight_only",
+            Self::Int4MatmulNbits => "int4_matmul_nbits",
+            Self::PublishedMixed => "published_mixed",
+        }
+    }
+}
+
+/// Execution provider. `Cuda` is opt-in only; `Auto` never selects it (v1).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderKind {
+    Cpu,
+    OpenVino,
+    Qnn,
+    VitisAi,
+    CoreMl,
+    Cuda,
+}
+
+impl ProviderKind {
+    /// Stable lowercase label used in descriptors and cache paths.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Cpu => "cpu",
+            Self::OpenVino => "openvino",
+            Self::Qnn => "qnn",
+            Self::VitisAi => "vitisai",
+            Self::CoreMl => "coreml",
+            Self::Cuda => "cuda",
+        }
+    }
+}
+
+/// Static or dynamic tensor shapes of a variant.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ShapeMode {
+    Dynamic,
+    StaticBuckets {
+        batch_sizes: Vec<u32>,
+        seq_lengths: Vec<u32>,
+    },
+}
+
+/// Advisory hints for ONNX Runtime session creation.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EpHints {
+    pub graph_optimization: Option<String>,
+    pub requires_eager_attention: bool,
+    pub cacheable_compiled_blob: bool,
+    pub min_ort_version: Option<String>,
+    pub min_driver_version: Option<String>,
+}
+
+/// One exported model variant.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelVariant {
+    pub variant_id: String,
+    pub precision: Precision,
+    pub providers: Vec<ProviderKind>,
+    pub shape_mode: ShapeMode,
+    pub files: Vec<ArtifactFile>,
+    pub parity_group: Option<String>,
+    pub ep_hints: Option<EpHints>,
+}
+
+/// Metric used by a parity check.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParityMetric {
+    Cosine,
+    KendallTauB,
+    LogitDelta,
+    ExactText,
+    CerDelta,
+}
+
+/// Method-specific parity thresholds (methodology §8.4/§8.9).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ParityThresholds {
+    pub min_mean_cosine: Option<f64>,
+    pub min_neighbor_recall_at_100: Option<f64>,
+    pub max_ndcg10_drop_points: Option<f64>,
+    pub min_kendall_tau_b: Option<f64>,
+    pub max_cer_delta_points: Option<f64>,
+    pub min_cross_modal_recall_at_10: Option<f64>,
+}
+
+/// Parity vectors and the load-time tolerance of one component.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ParitySpec {
+    pub vectors_file: ArtifactFile,
+    pub reference_precision: Precision,
+    pub metric: ParityMetric,
+    pub load_check_tolerance: f64,
+    pub thresholds: ParityThresholds,
+}
+
+/// A Model Manifest v1 document.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelManifest {
+    pub schema_version: u16,
+    pub id: String,
+    pub revision: String,
+    pub role: ModelRole,
+    pub modalities: Vec<Modality>,
+    pub space_id: Option<String>,
+    pub default_channel: Option<ChannelId>,
+    pub languages: Vec<String>,
+    pub license: LicenseInfo,
+    pub components: Vec<ComponentSpec>,
+}
+
+/// Embedding-space elements of one generation (SPEC-0006 §4.3, ADR-0019).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpaceRecipe {
+    pub space_id: String,
+    pub model_id: String,
+    pub revision: String,
+    pub dimension: u32,
+    pub tokenizer_revision: String,
+    pub input_recipe_version: u32,
+    pub parity_group: String,
+    pub image_preprocessing: Option<String>,
+}
+
+/// Inference workload; selects a session pool and a prompt template.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Workload {
+    Query,
+    Indexing,
+}
+
+/// Provider selection policy.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderPolicy {
+    /// CPU-only in WP-2.1; measured auto arrives with SPEC-0012.
+    Auto,
+    /// Explicit provider, still falling back to CPU on failure.
+    Explicit(ProviderKind),
+}
+
+/// Cooperative cancellation handle shared across stages and micro-batches.
+#[derive(Clone, Debug, Default)]
+pub struct CancelToken {
+    flag: Arc<AtomicBool>,
+}
+
+impl CancelToken {
+    /// New, uncancelled token.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Request cancellation.
+    pub fn cancel(&self) {
+        self.flag.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether cancellation was requested.
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.flag.load(Ordering::SeqCst)
+    }
+}
+
+/// Runtime governor hint passed from `seeky-engine` (SPEC-0007, ADR-0025).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GovernorHint {
+    pub indexing_threads: usize,
+    pub indexing_max_batch_size: usize,
+    pub indexing_max_batch_tokens: usize,
+    pub allow_discrete_gpu: bool,
+}
+
+impl Default for GovernorHint {
+    fn default() -> Self {
+        Self {
+            indexing_threads: default_indexing_threads(),
+            indexing_max_batch_size: 32,
+            indexing_max_batch_tokens: 8192,
+            allow_discrete_gpu: false,
+        }
+    }
+}
+
+fn physical_cores() -> usize {
+    std::thread::available_parallelism().map_or(1, |value| value.get())
+}
+
+fn default_query_threads() -> usize {
+    physical_cores().min(8).max(1)
+}
+
+fn default_indexing_threads() -> usize {
+    (physical_cores() / 2).max(1)
+}
+
+/// Session and pool configuration for one loaded component.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SessionConfig {
+    pub provider_policy: ProviderPolicy,
+    pub query_intra_op_threads: usize,
+    pub indexing_intra_op_threads: usize,
+    pub inter_op_threads: usize,
+    pub indexing_max_batch_size: usize,
+    pub indexing_max_batch_tokens: usize,
+    pub truncation_dimension: Option<u32>,
+    pub allow_review_required_license: bool,
+}
+
+impl Default for SessionConfig {
+    fn default() -> Self {
+        Self {
+            provider_policy: ProviderPolicy::Auto,
+            query_intra_op_threads: default_query_threads(),
+            indexing_intra_op_threads: default_indexing_threads(),
+            inter_op_threads: 1,
+            indexing_max_batch_size: 32,
+            indexing_max_batch_tokens: 8192,
+            truncation_dimension: None,
+            allow_review_required_license: false,
+        }
+    }
+}
+
+/// Public, path-free description of one loaded model component.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActiveModelDescriptor {
+    pub role: ModelRole,
+    pub id: String,
+    pub revision: String,
+    pub component: String,
+    pub modality: Modality,
+    pub variant_id: String,
+    pub precision: Precision,
+    pub provider: ProviderKind,
+    pub dimension: Option<u32>,
+    pub space_id: Option<String>,
+    pub parity_group: Option<String>,
+    pub tokenizer_revision: Option<String>,
+    pub preprocessing: String,
+    pub sha256: String,
+}
+
+impl ActiveModelDescriptor {
+    /// `SPEC-0002` `ModelIdentity` for telemetry and probes.
+    #[must_use]
+    pub fn model_identity(&self) -> ModelIdentity {
+        ModelIdentity {
+            task: self.role.task().to_string(),
+            id: self.id.clone(),
+            revision: self.revision.clone(),
+            variant: self.variant_id.clone(),
+            dimension: self.dimension,
+        }
+    }
+
+    /// `SPEC-0006` `SpaceRecipe`; `None` for non-embedding roles or a variant
+    /// without a parity group (such a variant can never write vectors).
+    #[must_use]
+    pub fn space_recipe(&self, input_recipe_version: u32) -> Option<SpaceRecipe> {
+        if self.role != ModelRole::Embedding {
+            return None;
+        }
+        let space_id = self.space_id.clone()?;
+        let dimension = self.dimension?;
+        let parity_group = self.parity_group.clone()?;
+        Some(SpaceRecipe {
+            space_id,
+            model_id: self.id.clone(),
+            revision: self.revision.clone(),
+            dimension,
+            tokenizer_revision: self.tokenizer_revision.clone().unwrap_or_default(),
+            input_recipe_version,
+            parity_group,
+            image_preprocessing: if self.modality == Modality::Image {
+                Some(self.preprocessing.clone())
+            } else {
+                None
+            },
+        })
+    }
+
+    /// Whether a vector from this descriptor may be written to a generation.
+    #[must_use]
+    pub fn is_write_eligible(&self) -> bool {
+        self.parity_group.is_some()
+    }
+}
+
+/// Embedding output tagged with space provenance.
+#[derive(Clone, Debug)]
+pub struct TaggedVector {
+    pub space_id: String,
+    pub parity_group: Option<String>,
+    pub modality: Modality,
+    pub values: Vec<f32>,
+}
+
+/// Text bi-encoder capability (supersedes the PoC `seeky_infer::Embedder`).
+pub trait TextEmbedder: Send + Sync {
+    fn descriptor(&self) -> &ActiveModelDescriptor;
+    fn dimension(&self) -> u32;
+    fn embed_query(&self, text: &str) -> Result<TaggedVector, InferError>;
+    fn embed_passages(
+        &self,
+        passages: &[&str],
+        cancel: &CancelToken,
+    ) -> Result<Vec<TaggedVector>, InferError>;
+    fn apply_governor_hint(&self, hint: GovernorHint) -> Result<(), InferError>;
+}
+
+/// Options for progressive cross-encoder reranking (ADR-0027).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RerankOptions {
+    pub max_pairs: usize,
+    pub max_pair_tokens: usize,
+    pub micro_batch_size: usize,
+}
+
+impl Default for RerankOptions {
+    fn default() -> Self {
+        Self {
+            max_pairs: 100,
+            max_pair_tokens: 512,
+            micro_batch_size: 4,
+        }
+    }
+}
+
+/// Cross-encoder reranker capability (query-latency pool, cancellable, fail-open).
+pub trait CrossEncoderReranker: Send + Sync {
+    fn descriptor(&self) -> &ActiveModelDescriptor;
+    fn score_pairs(
+        &self,
+        query: &str,
+        passages: &[&str],
+        options: RerankOptions,
+        cancel: &CancelToken,
+    ) -> Result<Vec<f32>, InferError>;
+}
+
+/// Learned sparse vector: sorted by `token_id` ascending, finite positive weights.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SparseVector {
+    pub entries: Vec<(u32, f32)>,
+}
+
+/// Learned sparse encoder capability.
+pub trait SparseEncoder: Send + Sync {
+    fn descriptor(&self) -> &ActiveModelDescriptor;
+    fn encode_query(&self, text: &str) -> Result<SparseVector, InferError>;
+    fn encode_passages(
+        &self,
+        passages: &[&str],
+        cancel: &CancelToken,
+    ) -> Result<Vec<SparseVector>, InferError>;
+}
+
+/// Encoded image format accepted across the `seeky-core` boundary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum EncodedImageFormat {
+    Png,
+    Jpeg,
+    Webp,
+}
+
+/// Image input passed without exposing codec crates.
+#[derive(Clone, Copy, Debug)]
+pub enum ImageInput<'a> {
+    Encoded {
+        format: EncodedImageFormat,
+        bytes: &'a [u8],
+    },
+    Rgb8 {
+        width: u32,
+        height: u32,
+        bytes: &'a [u8],
+    },
+}
+
+/// Optional vision embedding capability (WP-2.13, ADR-0023).
+pub trait VisionEmbedder: Send + Sync {
+    fn descriptor(&self) -> &ActiveModelDescriptor;
+    fn dimension(&self) -> u32;
+    fn embed_image_query(&self, image: ImageInput<'_>) -> Result<TaggedVector, InferError>;
+    fn embed_images(
+        &self,
+        images: &[ImageInput<'_>],
+        cancel: &CancelToken,
+    ) -> Result<Vec<TaggedVector>, InferError>;
+    fn unload(&self);
+}
+
+/// Result of one deterministic OCR transcription.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OcrTranscription {
+    pub text: String,
+    pub tokens_generated: u32,
+    pub stopped_at_limit: bool,
+    pub stopped_by_repetition_guard: bool,
+}
+
+/// Gated split-graph OCR transcription runner (ADR-0019, ADR-0021).
+pub trait OcrTranscriber: Send + Sync {
+    fn descriptor(&self) -> &ActiveModelDescriptor;
+    fn transcribe_page(
+        &self,
+        image: ImageInput<'_>,
+        cancel: &CancelToken,
+    ) -> Result<OcrTranscription, InferError>;
+}
+
+/// High-level OCR trait slot implemented in SPEC-0009.
+pub trait OcrEngine: Send + Sync {
+    fn descriptor(&self) -> &ActiveModelDescriptor;
+    fn recognize_page(
+        &self,
+        image: ImageInput<'_>,
+        cancel: &CancelToken,
+    ) -> Result<String, InferError>;
+}
+
+/// Why a manifest failed validation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ManifestViolation {
+    SchemaVersion,
+    Manifest,
+    Identifier,
+    IdentifierDuplicate,
+    PathRule,
+    PathEscape,
+    License,
+    LicenseMissing,
+    RoleInvariant,
+    ModalityInvariant,
+    TokenizerInvariant,
+    IoSpec,
+    PromptsNotAllowed,
+    DecodeNotAllowed,
+    DecodeMissing,
+    NumericInvariant,
+    TruncationDimension,
+    ParityInvariant,
+    ShapeMode,
+    EmptyList,
+    FileEntry,
+    HashForm,
+    TensorRole,
+}
+
+/// Kind of artifact a load step required.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum AssetKind {
+    ModelWeights,
+    ExternalData,
+    Tokenizer,
+    ParityVectors,
+    License,
+    Notice,
+    Runtime,
+    CacheDir,
+}
+
+/// Tokenizer failure class.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum TokenizerErrorKind {
+    Unreadable,
+    Encode,
+    Decode,
+    UnsupportedPairFormat,
+    Truncation,
+}
+
+/// Why an image input was rejected.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum ImageErrorReason {
+    Empty,
+    Malformed,
+    Oversized,
+    EncodedUnsupported,
+    DimensionsMismatch,
+    UnsupportedLayout,
+}
+
+/// Why a non-CPU provider was abandoned.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum FallbackReason {
+    LoadFailed,
+    ParityFailed,
+    RuntimeFailed,
+    Unsupported,
+}
+
+/// Typed inference failure. No free-text catch-all variant (SPEC-0005-R9).
+#[derive(Debug, thiserror::Error)]
+pub enum InferError {
+    #[error("invalid model manifest: {reason:?} at field {field}")]
+    ManifestInvalid {
+        reason: ManifestViolation,
+        field: &'static str,
+    },
+    #[error("invalid relative asset path in manifest")]
+    InvalidAssetPath,
+    #[error("model license rejected: {spdx}")]
+    LicenseRejected { spdx: String },
+    #[error("required model asset missing: {kind:?}")]
+    MissingAsset { kind: AssetKind },
+    #[error("asset checksum mismatch for {kind:?}")]
+    ChecksumMismatch { kind: AssetKind },
+    #[error("component '{component}' not declared in manifest")]
+    ComponentNotFound { component: &'static str },
+    #[error("no compatible variant for provider {provider:?}")]
+    NoCompatibleVariant { provider: ProviderKind },
+    #[error("truncation dimension {requested} not supported by model")]
+    InvalidTruncationDimension { requested: u32 },
+    #[error("execution provider {provider:?} unavailable")]
+    ProviderUnavailable { provider: ProviderKind },
+    #[error(
+        "parity check failed for provider {provider:?}: measured {measured:.4}, required {required:.4}"
+    )]
+    ParityFailed {
+        provider: ProviderKind,
+        measured: f64,
+        required: f64,
+    },
+    #[error("tokenizer error: {kind:?}")]
+    Tokenizer { kind: TokenizerErrorKind },
+    #[error("invalid image input: {reason:?}")]
+    InvalidImage { reason: ImageErrorReason },
+    #[error("tensor shape mismatch: expected {expected}, got {got}")]
+    ShapeMismatch { expected: String, got: String },
+    #[error("model produced non-finite floating-point output")]
+    NonFiniteOutput,
+    #[error("inference runtime error (code {code})")]
+    Runtime { provider: ProviderKind, code: i32 },
+    #[error("inference cancelled")]
+    Cancelled,
+    #[error("io error: {0:?}")]
+    Io(std::io::ErrorKind),
+}
+
+/// Typed inference event emitted to the engine.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum InferEvent {
+    ProviderFallback {
+        model_id: String,
+        revision: String,
+        component: String,
+        from: ProviderKind,
+        to: ProviderKind,
+        reason: FallbackReason,
+    },
+    ParityVerified {
+        model_id: String,
+        revision: String,
+        component: String,
+        variant_id: String,
+        provider: ProviderKind,
+        passed: bool,
+    },
+    VisionComponentUnloaded {
+        model_id: String,
+        revision: String,
+    },
+}
+
+/// Event sink supplied by the engine or a test.
+pub trait InferEventSink: Send + Sync {
+    fn emit(&self, event: InferEvent);
+}
+
+/// Sink that drops every event.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoopEventSink;
+
+impl InferEventSink for NoopEventSink {
+    fn emit(&self, _event: InferEvent) {}
+}
+
+#[cfg(test)]
+// SPEC-0005-R8: `seeky-core` depends only on std, serde, and thiserror.
+mod tests {
+    use super::*;
+
+    fn descriptor(role: ModelRole, parity_group: Option<&str>) -> ActiveModelDescriptor {
+        ActiveModelDescriptor {
+            role,
+            id: "embed/example/v1".into(),
+            revision: "r1".into(),
+            component: "text".into(),
+            modality: Modality::Text,
+            variant_id: "fp32-cpu".into(),
+            precision: Precision::Fp32,
+            provider: ProviderKind::Cpu,
+            dimension: Some(384),
+            space_id: Some("example/2026.11".into()),
+            parity_group: parity_group.map(ToString::to_string),
+            tokenizer_revision: Some("tok-v1".into()),
+            preprocessing: "tok-v1/512/right/1/in_graph/true/384".into(),
+            sha256: "a".repeat(64),
+        }
+    }
+
+    #[test]
+    fn text_embedder_is_send_sync() {
+        fn assert_send_sync<T: Send + Sync + ?Sized>() {}
+        assert_send_sync::<dyn TextEmbedder>();
+        assert_send_sync::<dyn CrossEncoderReranker>();
+        assert_send_sync::<dyn SparseEncoder>();
+        assert_send_sync::<dyn OcrTranscriber>();
+        assert_send_sync::<dyn VisionEmbedder>();
+    }
+
+    // SPEC-0005-R7
+    #[test]
+    fn active_model_descriptor_matches_spec0002_snapshot() {
+        let identity = descriptor(ModelRole::Embedding, Some("pg-v1")).model_identity();
+        assert_eq!(identity.task, "embedder");
+        assert_eq!(identity.id, "embed/example/v1");
+        assert_eq!(identity.revision, "r1");
+        assert_eq!(identity.variant, "fp32-cpu");
+        assert_eq!(identity.dimension, Some(384));
+        assert_eq!(ModelRole::Rerank.task(), "reranker");
+        assert_eq!(ModelRole::OcrTranscribe.task(), "ocr-transcribe");
+    }
+
+    // SPEC-0005-R7
+    #[test]
+    fn space_recipe_derives_from_manifest_and_parity_group() {
+        let recipe = descriptor(ModelRole::Embedding, Some("pg-v1"))
+            .space_recipe(1)
+            .expect("recipe");
+        assert_eq!(recipe.space_id, "example/2026.11");
+        assert_eq!(recipe.model_id, "embed/example/v1");
+        assert_eq!(recipe.dimension, 384);
+        assert_eq!(recipe.tokenizer_revision, "tok-v1");
+        assert_eq!(recipe.parity_group, "pg-v1");
+        assert_eq!(recipe.input_recipe_version, 1);
+        assert_eq!(recipe.image_preprocessing, None);
+    }
+
+    // SPEC-0005-R7, SPEC-0005-R17
+    #[test]
+    fn variant_without_parity_group_cannot_write() {
+        let without_group = descriptor(ModelRole::Embedding, None);
+        assert!(without_group.space_recipe(1).is_none());
+        assert!(!without_group.is_write_eligible());
+        assert!(
+            descriptor(ModelRole::Embedding, Some("pg-v1")).is_write_eligible(),
+            "a parity-grouped variant is write-eligible"
+        );
+    }
+
+    // SPEC-0005-R7
+    #[test]
+    fn non_embedding_roles_have_no_space_recipe() {
+        assert!(
+            descriptor(ModelRole::Rerank, Some("pg-v1"))
+                .space_recipe(1)
+                .is_none()
+        );
+    }
+
+    // SPEC-0005-R9
+    #[test]
+    fn infer_errors_contain_no_sentinels() {
+        const TEXT: &str = "private-document-token";
+        const PATH: &str = "C:\\Users\\someone\\Documents\\secret.txt";
+        let errors = [
+            InferError::ManifestInvalid {
+                reason: ManifestViolation::Identifier,
+                field: "id",
+            },
+            InferError::InvalidAssetPath,
+            InferError::LicenseRejected { spdx: "MIT".into() },
+            InferError::MissingAsset {
+                kind: AssetKind::ModelWeights,
+            },
+            InferError::ChecksumMismatch {
+                kind: AssetKind::Tokenizer,
+            },
+            InferError::ComponentNotFound { component: "text" },
+            InferError::NoCompatibleVariant {
+                provider: ProviderKind::Cpu,
+            },
+            InferError::InvalidTruncationDimension { requested: 256 },
+            InferError::ProviderUnavailable {
+                provider: ProviderKind::OpenVino,
+            },
+            InferError::ParityFailed {
+                provider: ProviderKind::Cpu,
+                measured: 0.5,
+                required: 0.99,
+            },
+            InferError::Tokenizer {
+                kind: TokenizerErrorKind::Encode,
+            },
+            InferError::InvalidImage {
+                reason: ImageErrorReason::Malformed,
+            },
+            InferError::ShapeMismatch {
+                expected: "2".into(),
+                got: "3".into(),
+            },
+            InferError::NonFiniteOutput,
+            InferError::Runtime {
+                provider: ProviderKind::Cpu,
+                code: 1,
+            },
+            InferError::Cancelled,
+            InferError::Io(std::io::ErrorKind::NotFound),
+        ];
+        // The error type has no variant that carries text, paths, or names.
+        assert_eq!(errors.len(), 17);
+        for error in &errors {
+            let display = format!("{error}");
+            let debug = format!("{error:?}");
+            for banned in [TEXT, PATH, "someone", "secret.txt"] {
+                assert!(!display.contains(banned), "display leaked {banned}");
+                assert!(!debug.contains(banned), "debug leaked {banned}");
+            }
+        }
+    }
+
+    #[test]
+    fn cancel_token_is_shared_and_idempotent() {
+        let token = CancelToken::new();
+        let clone = token.clone();
+        assert!(!token.is_cancelled());
+        clone.cancel();
+        assert!(token.is_cancelled());
+        token.cancel();
+        assert!(clone.is_cancelled());
+    }
+}

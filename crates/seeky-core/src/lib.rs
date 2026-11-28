@@ -5,11 +5,25 @@
 //! `docs/specs/SPEC-0001-workspace-and-crate-boundaries.md` (sections 4.2 and 4.4).
 
 mod evaluation;
+mod infer;
 pub use evaluation::{
     CandidateDepths, DeliveryStage, DepthReport, DocumentMetadata, FilterApplication, FilterKind,
     FilterMode, FilterReport, FilterSupport, FilterValidationError, FolderFilter, MetadataFilter,
     ModelIdentity, QueryEmbeddingProbe, QueryEmbeddingTiming, ResolvedFilter, SearchMode,
     SearchOptions, SearchOutcome, SearchStage, SearchTelemetry, StageTiming, document_matches,
+};
+pub use infer::{
+    ActiveModelDescriptor, ArtifactFile, AssetKind, CancelToken, ChannelId, ColorSpace,
+    ComponentIo, ComponentSpec, CrossEncoderReranker, EncodedImageFormat, EpHints, FallbackReason,
+    GovernorHint, GreedyDecodeSpec, GreedyStrategy, ImageErrorReason, ImageInput, ImageLayout,
+    ImagePreprocessingSpec, InferError, InferEvent, InferEventSink, Interpolation, LicenseInfo,
+    LicenseStatus, MODEL_MANIFEST_SCHEMA_VERSION, ManifestViolation, Metric, Modality,
+    ModelManifest, ModelRole, ModelVariant, NoopEventSink, OcrEngine, OcrTranscriber,
+    OcrTranscription, OutputActivation, PaddingSide, PairFormat, ParityMetric, ParitySpec,
+    ParityThresholds, PoolingMode, Precision, PromptTemplates, ProviderKind, ProviderPolicy,
+    RerankOptions, ResizePolicy, SessionConfig, ShapeMode, SpaceRecipe, SparseEncoder,
+    SparseVector, TaggedVector, TensorDtype, TensorRole, TensorSpec, TextEmbedder,
+    TokenizerErrorKind, TokenizerSpec, VisionEmbedder, Workload,
 };
 
 use serde::Serialize;
