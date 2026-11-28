@@ -108,6 +108,7 @@ class Corpus:
             for ids in per_lang.values():
                 ids.sort()
         self._passages: dict[str, list[Passage]] | None = None
+        self._normalized_text: dict[str, str] = {}
 
     @classmethod
     def load(cls, root: Path) -> "Corpus":
@@ -216,27 +217,60 @@ class Corpus:
         )
         return [doc_id for _, doc_id in ranked]
 
+    def _norm_text(self, doc_id: str) -> str:
+        norm = self._normalized_text.get(doc_id)
+        if norm is None:
+            norm = " ".join(tokenize(self.documents[doc_id].text))
+            self._normalized_text[doc_id] = norm
+        return norm
+
+    def _phrase_candidates(self, tokens: list[str]) -> set[str]:
+        posting_sets: list[set[str]] = []
+        for token in set(tokens):
+            ids: set[str] = set()
+            for per_lang in self._index.values():
+                ids.update(per_lang.get(token, ()))
+            if not ids:
+                return set()
+            posting_sets.append(ids)
+        posting_sets.sort(key=len)
+        candidates = set(posting_sets[0])
+        for ids in posting_sets[1:]:
+            candidates &= ids
+            if not candidates:
+                return set()
+        return candidates
+
     def documents_with_phrase(self, phrase: str) -> list[str]:
         """Documents whose text contains the exact token sequence of ``phrase``."""
 
         tokens = tokenize(phrase)
         if len(tokens) < 2:
             return []
-        candidates: set[str] | None = None
-        for token in set(tokens):
-            ids: set[str] = set()
-            for per_lang in self._index.values():
-                ids.update(per_lang.get(token, ()))
-            candidates = ids if candidates is None else candidates & ids
-            if not candidates:
-                return []
-        assert candidates is not None
+        candidates = self._phrase_candidates(tokens)
+        if not candidates:
+            return []
         needle = " ".join(tokens)
         return [
             doc_id
             for doc_id in sorted(candidates)
-            if needle in " ".join(tokenize(self.documents[doc_id].text))
+            if needle in self._norm_text(doc_id)
         ]
+
+    def has_other_document_with_phrase(self, phrase: str, allowed: set[str]) -> bool:
+        """True when any document outside ``allowed`` contains ``phrase``."""
+
+        tokens = tokenize(phrase)
+        if len(tokens) < 2:
+            return False
+        candidates = self._phrase_candidates(tokens) - allowed
+        if not candidates:
+            return False
+        needle = " ".join(tokens)
+        for doc_id in candidates:
+            if needle in self._norm_text(doc_id):
+                return True
+        return False
 
     # -- passages --------------------------------------------------------
 
