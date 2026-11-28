@@ -283,9 +283,12 @@ pub fn load_sdc(
             ));
         }
     }
+    // SPEC-0004 §5.4: `freeze-split` keys the query-file digests by split
+    // name (`dev`, `test`), like `query_counts`; `file_sha256` is keyed by
+    // published file name.
     let query_hash = judgment_manifest
         .query_file_sha256
-        .get(&queries_name)
+        .get(split_name)
         .ok_or_else(|| {
             EvalError::data(
                 "FROZEN_REQUIRED",

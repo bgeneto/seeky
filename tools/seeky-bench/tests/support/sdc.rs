@@ -96,6 +96,17 @@ pub fn build() -> Fixture {
 
 /// Build the fixture with `per_category(index)` default queries per category.
 pub fn build_with(per_category: impl Fn(usize) -> usize) -> Fixture {
+    build_inner(&per_category, false)
+}
+
+/// Build the fixture with rendered HTML files: each file adds a `<title>` the
+/// canonical corpus text does not contain, like the real SDC renderers, so
+/// engine chunk offsets do not address the canonical text (SPEC-0003 §5.1).
+pub fn build_rendered() -> Fixture {
+    build_inner(&|_| PER_CATEGORY, true)
+}
+
+fn build_inner(per_category: &dyn Fn(usize) -> usize, rendered: bool) -> Fixture {
     let dir = tempfile::tempdir().expect("temporary directory");
     let root = dir.path().join("repo");
     let work = dir.path().join("work");
@@ -103,8 +114,8 @@ pub fn build_with(per_category: impl Fn(usize) -> usize) -> Fixture {
     std::fs::create_dir_all(&work).unwrap();
     let fixture = Fixture { dir, root, work };
 
-    write_corpus(&corpus_dir(&fixture));
-    write_judgments(&fixture, &per_category);
+    write_corpus(&corpus_dir(&fixture), rendered);
+    write_judgments(&fixture, per_category);
     write(
         &fixture.root.join("bench/configs/default.json"),
         "{\"schema_version\":1,\"name\":\"default\",\"backend\":\"cpu\",\"semantic\":false}\n",
@@ -114,36 +125,56 @@ pub fn build_with(per_category: impl Fn(usize) -> usize) -> Fixture {
     fixture
 }
 
-fn write_corpus(corpus: &Path) {
-    let docs = documents();
+fn write_corpus(corpus: &Path, rendered: bool) {
+    let mut docs = documents();
+    if rendered {
+        for doc in &mut docs {
+            doc.path = doc.path.replace(".txt", ".html");
+        }
+    }
     let mut files = Vec::new();
     let mut corpus_rows = Vec::new();
     let mut passage_rows = Vec::new();
     let mut truth_rows = Vec::new();
     for (index, doc) in docs.iter().enumerate() {
         let path = corpus.join(&doc.path);
-        write(&path, &doc.text);
+        let file_content = if rendered {
+            format!(
+                "<!DOCTYPE html><html><head><title>Rendered title of {}</title></head><body><p>{}</p></body></html>",
+                doc.id, doc.text
+            )
+        } else {
+            doc.text.clone()
+        };
+        write(&path, &file_content);
         let bytes = doc.text.len();
         let sha = sha256_text(&doc.text);
-        files.push(json!({"path": doc.path, "byte_count": bytes, "sha256": sha}));
+        let file_bytes = file_content.len();
+        let file_sha = sha256_text(&file_content);
+        let (media_type, format, recipe) = if rendered {
+            ("text/html", "html", "html5-v1")
+        } else {
+            ("text/plain", "txt", "txt-v1")
+        };
+        files.push(json!({"path": doc.path, "byte_count": file_bytes, "sha256": file_sha}));
         corpus_rows.push(json!({
             "_id": doc.id,
             "title": doc.id,
             "text": doc.text,
             "metadata": {
                 "relative_path": doc.path,
-                "media_type": "text/plain",
-                "format": "txt",
+                "media_type": media_type,
+                "format": format,
                 "languages": ["en"],
                 "file_class": doc.class,
                 "source_set_id": "fixture",
                 "source_item_id": format!("{}", index + 1),
                 "source_sha256": "a".repeat(64),
-                "content_sha256": sha,
+                "content_sha256": file_sha,
                 "text_sha256": sha,
-                "byte_count": bytes,
+                "byte_count": file_bytes,
                 "modified_at": "2024-01-01T00:00:00Z",
-                "render_recipe_id": "txt-v1",
+                "render_recipe_id": recipe,
                 "duplicate_cluster_ids": [],
                 "version_group_id": null,
                 "version_number": null,
@@ -324,7 +355,7 @@ pub fn write_judgment_manifest(fixture: &Fixture, update: impl FnOnce(&mut Value
         "split_seed": "sdc-smoke-v1",
         "compatible_corpus_hashes": [corpus["corpus_hash"]],
         "query_counts": {"dev": queries, "test": 0},
-        "query_file_sha256": {"queries.dev.jsonl": file_sha256["queries.dev.jsonl"]},
+        "query_file_sha256": {"dev": file_sha256["queries.dev.jsonl"]},
         "file_sha256": file_sha256,
         "test_pool_system_ids": [],
         "supersedes": null,

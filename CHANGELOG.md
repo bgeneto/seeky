@@ -12,6 +12,11 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- `sdc-smoke-v1` is verified, frozen, and published at
+  `bench/qrels/sdc/sdc-smoke-v1/` (45 dev queries, 5 per category; 246
+  document and 269 passage judgments; second review by
+  `llm:google-neon@google-neon-2026-11-28`), which activates the WP-1.8 smoke
+  gate on pull requests.
 - WP-1.7 performance prep and Gate H3 approval (`T1-emulated`: CPUs `0-7`,
   `12 GiB` Windows Job Object cap, High Performance): `seeky-bench index` now
   validates SDC corpora directly when frozen qrels are not yet published,
@@ -168,6 +173,10 @@ roadmap (§6), with the date.
   code.
 
 ### Fixed
+- `seeky-bench eval` on SDC: the loader reads the frozen query digest by
+  split name, and the passage run is skipped (document metrics only) when
+  retrieved files are rendered and their chunk offsets cannot address the
+  canonical text, instead of failing with `character offset out of bounds`.
 
 - `seeky-eval` now loads published judgments drafted by a tool: it accepted no
   `tool_config_sha256` provenance field and would have rejected every
