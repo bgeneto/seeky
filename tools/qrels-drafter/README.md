@@ -268,7 +268,10 @@ configuration)`. After the first H6 review it holds 1,055 queries: the review
 trail of rejected originals, 168 tool redrafts (C2/C3), and 155 semantic
 replacements drafted by `llm:claude-opus-5-5@claude-opus-5-5` under
 `docs/benchmarks/query-drafting-brief.md` v1 (C4); `resplit` pairs the 720
-kept queries 360 / 360. The first draft was:
+kept queries 360 / 360. After the second H6 review (deepseek-flash, then
+Opus on deepseek's own regrades) no record is a draft and the set is
+`split_frozen`; the file names keep `.draft` until `judgments publish`. The
+first draft was:
 
 | Category | Queries | Drafter |
 |---|---:|---|

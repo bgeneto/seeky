@@ -5,13 +5,16 @@
   "file_sha256": {},
   "judgment_set_id": "sdc-v1",
   "query_counts": {
-    "dev": 525,
-    "test": 530
+    "dev": 360,
+    "test": 360
   },
-  "query_file_sha256": {},
+  "query_file_sha256": {
+    "dev": "82ff5f3903c9de053ec214e5def554ee086f47bfa227ba372ebed232095fb8ed",
+    "test": "4a564bfc0ff1783b7a4b57deb95d1241fe931a6feee87e4c2a9524d0fae09b57"
+  },
   "schema_version": 1,
   "split_seed": "sdc-v1-split-v1",
-  "state": "draft",
+  "state": "split_frozen",
   "supersedes": null,
   "test_exposure": "unexposed",
   "test_pool_system_ids": []

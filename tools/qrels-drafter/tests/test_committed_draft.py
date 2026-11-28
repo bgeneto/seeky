@@ -1,4 +1,4 @@
-"""The committed draft under bench/qrels/sdc/drafts/sdc-v1 (WP-1.4, H6 in progress)."""
+"""The committed set under bench/qrels/sdc/drafts/sdc-v1 (WP-1.4; H6 reviewed, splits frozen)."""
 
 from __future__ import annotations
 
@@ -78,7 +78,9 @@ class CommittedDraft(unittest.TestCase):
                 self.assertNotEqual(query["language_slice"], "cross_lingual")
 
     def test_h6_provenance_has_no_self_verification_and_stays_quarantined(self):
-        self.assertEqual(self.manifest["state"], "draft")
+        # Every record was reviewed by a model other than its drafter, so the
+        # splits are frozen; publishing waits for the WP-1.7 B0 pools.
+        self.assertEqual(self.manifest["state"], "split_frozen")
         for row in self.queries + self.documents + self.passages:
             prov = row["provenance"]
             state = prov["state"]
@@ -86,10 +88,8 @@ class CommittedDraft(unittest.TestCase):
             verified_by = prov["verified_by"]
             self.assertIn(state, ("draft", "verified", "adjudicated", "rejected"))
             self.assertNotIn(drafted_by, verified_by)
-            if state == "draft":
-                self.assertEqual(verified_by, [])
-                self.assertIsNone(prov["adjudicated_by"])
-            elif state == "verified":
+            self.assertNotEqual(state, "draft", "a frozen set has no unreviewed record")
+            if state == "verified":
                 self.assertTrue(verified_by)
                 self.assertIsNone(prov["adjudicated_by"])
             if drafted_by.startswith("llm:"):
@@ -126,7 +126,7 @@ class CommittedDraft(unittest.TestCase):
             text=True,
         )
         self.assertEqual(finished.returncode, 0, finished.stderr)
-        self.assertIn('"state":"draft"', finished.stdout)
+        self.assertIn('"state":"split_frozen"', finished.stdout)
 
     def test_readme_pins_the_model_and_tool(self):
         notice = (support.TOOL_ROOT / "NOTICE.md").read_text(encoding="utf-8")
@@ -139,7 +139,10 @@ class CommittedDraft(unittest.TestCase):
         self.assertEqual(self.manifest["split_seed"], "sdc-v1-split-v1")
         self.assertEqual(self.manifest["test_exposure"], "unexposed")
         self.assertEqual(self.manifest["file_sha256"], {})
-        self.assertEqual(self.manifest["query_file_sha256"], {})
+        self.assertEqual(sorted(self.manifest["query_file_sha256"]), ["dev", "test"])
+        for digest in self.manifest["query_file_sha256"].values():
+            self.assertRegex(digest, _SHA256)
+        self.assertEqual(self.manifest["query_counts"], self.splits)
         self.assertEqual(
             self.manifest["compatible_corpus_hashes"],
             ["3dbc2e22c47dd221c23688a55df762d4d0ffb41cc9b3b92f28a37f51c5c6c4a4"],

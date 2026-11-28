@@ -12,6 +12,13 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- `sdc-v1` is H6-reviewed and split-frozen (WP-1.4): a second model,
+  `llm:deepseek-flash@2026-11-28`, reviewed the 155 Opus-drafted queries
+  and google-neon's own judgment changes (326 accepted, 6 regraded for the
+  xlsx tables that list installation steps and invoice costs), Opus
+  verified those 1,021 regraded records, and `judgments freeze-split`
+  froze 720 queries (360 dev / 360 test). Publishing waits for the
+  WP-1.7 pools.
 - `sdc-v1` semantic replacements (WP-1.4 C4, ADR-0028): 155 conceptual,
   cross_language, and exploratory queries drafted by
   `llm:claude-opus-5-5@claude-opus-5-5` under `query-drafting-brief.md` v1,
