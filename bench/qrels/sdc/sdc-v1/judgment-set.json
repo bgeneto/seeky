@@ -1,0 +1,33 @@
+{
+  "compatible_corpus_hashes": [
+    "3dbc2e22c47dd221c23688a55df762d4d0ffb41cc9b3b92f28a37f51c5c6c4a4"
+  ],
+  "file_sha256": {
+    "pools.dev.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "pools.test.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "qrels.dev.documents.jsonl": "55a20cf937b16c43cebd7027d85b5223bc5560bc1a251856c4e1b2e21e0ae908",
+    "qrels.dev.passages.jsonl": "a093ad3de55bdfe1fefb3ee46911130fb236db10688231fc3a68ba468d4a5d03",
+    "qrels.test.documents.jsonl": "f86537fe982d09db967e33e85a5929186d0414de4cffc3607fc39a735feeba54",
+    "qrels.test.passages.jsonl": "05cc16dd7cc01e8af4fe41b9588a087f6b85a614beeee0dabbea147340b78acf",
+    "queries.dev.jsonl": "82ff5f3903c9de053ec214e5def554ee086f47bfa227ba372ebed232095fb8ed",
+    "queries.test.jsonl": "4a564bfc0ff1783b7a4b57deb95d1241fe931a6feee87e4c2a9524d0fae09b57"
+  },
+  "judgment_set_id": "sdc-v1",
+  "query_counts": {
+    "dev": 360,
+    "test": 360
+  },
+  "query_file_sha256": {
+    "dev": "82ff5f3903c9de053ec214e5def554ee086f47bfa227ba372ebed232095fb8ed",
+    "test": "4a564bfc0ff1783b7a4b57deb95d1241fe931a6feee87e4c2a9524d0fae09b57"
+  },
+  "schema_version": 1,
+  "split_seed": "sdc-v1-split-v1",
+  "state": "frozen",
+  "supersedes": null,
+  "test_exposure": "unexposed",
+  "test_pool_system_ids": [
+    "b0-poc-cpu",
+    "b0-poc-lexical"
+  ]
+}

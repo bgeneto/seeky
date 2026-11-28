@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Accepted (maintainer pre-approval in /goal; amendments approved 2026-11-27 and 2026-11-28) |
-| Version | 0.7 (text corpus v1; adds category-scoped tool-draft provenance, model verification per ADR-0026, and hosted drafting for synthetic corpora per ADR-0028, a date revision for unversioned hosted models, and per-document needles; the WP-10.1 visual slice requires a later spec version) |
+| Version | 0.8 (text corpus v1; adds category-scoped tool-draft provenance, model verification per ADR-0026, and hosted drafting for synthetic corpora per ADR-0028, a date revision for unversioned hosted models, per-document needles, and `sdc-v1` publication before run pooling; the WP-10.1 visual slice requires a later spec version) |
 | Owner | Maintainer |
 | Phase / work packages | Phase 1 — WP-1.3, WP-1.4; Phase 10 — WP-10.1 (later version) |
 | Crates touched | None. Offline generator under `tools/sdc-generator/`; data under `bench/`; consumed by `seeky-eval` (SPEC-0003) |
@@ -881,7 +881,15 @@ can disclose pooling limitations rather than treating missing data as verified
 nonrelevance.
 
 Publishing validates all minima, cross-references, target hashes, provenance,
-and pool coverage, then writes split files and their hashes atomically. A
+and pool coverage, then writes split files and their hashes atomically.
+
+`sdc-v1` is published before any run pooling (maintainer decision
+2026-11-28): its judgments come from the drafters' exhaustive discovery and
+two model reviews, `test_pool_system_ids` declares the B0 panel, and its pool
+files are empty. Reports on `sdc-v1` disclose the unjudged share of each
+system's top 20 instead of treating it as non-relevant. The depth-20 pool of
+the panel, with its new judgments, is published as `sdc-v2`
+(`supersedes: sdc-v1`) before any decision rests on the `test` split. A
 frozen `dev` set may be extended only under a new version as well, preventing
 silent baseline drift. Once `test` is exposed, even a corrected typo in a query
 or judgment creates a new judgment-set ID linked by `supersedes`; reports name
@@ -1039,6 +1047,7 @@ corrections they name landed in the same commit.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.8 | 2026-11-28 | Maintainer decision 2026-11-28: `sdc-v1` is published before run pooling (§5.6) so engine work is not held by it; second H6 pass by `llm:deepseek-flash@2026-11-28` and Opus, then `bench/qrels/sdc/sdc-v1/` (720 queries, 360 dev / 360 test, empty pools, panel `b0-poc-cpu` and `b0-poc-lexical`). The depth-20 top-up (R24) ships as `sdc-v2` |
 | 0.7 | 2026-11-28 | Maintainer decision 2026-11-28 (WP-1.4 C3): optional profile field `needle_mode` (§4.2); `sdc-s` and `sdc-m` use `per_document`, so each long report carries a unique needle code. `sdc-s` rebuilt: same IDs, 85 long-report documents and 85 needle passages changed, corpus hash `3dbc2e22c47dd221c23688a55df762d4d0ffb41cc9b3b92f28a37f51c5c6c4a4`; `sdc-smoke` unchanged |
 | 0.6 | 2026-11-28 | R26 implemented: `sdc-smoke-v1` verified by two model reviewers (ADR-0026), frozen, and published at `bench/qrels/sdc/sdc-smoke-v1/` (45 dev queries, 246 document and 269 passage judgments) |
 | 0.6 | 2026-11-28 | Accepted (maintainer decision 2026-11-28): when a hosted provider publishes no snapshot or version ID, the `llm:` revision is the UTC date of use, `<model-id>-YYYY-MM-DD` (§4.6); applies to the `google-neon` reviews of `sdc-smoke-v1` and `sdc-v1`. No validator change |

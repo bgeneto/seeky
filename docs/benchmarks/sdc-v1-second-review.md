@@ -79,7 +79,8 @@ queries without new drafts, provided every stratum stays even.
 - `llm:claude-opus-5-5@claude-opus-5-5` accepted those 1,021 records
   (`sdc-v1.claude-opus-5-5.deepseek-fixes.prompt-v1.jsonl`).
 - `resplit` moved nothing; `judgments freeze-split` froze 720 queries, 360
-  dev / 360 test. Next: WP-1.7 B0 pooling, then `judgments publish`.
+  dev / 360 test, and `judgments publish` wrote `bench/qrels/sdc/sdc-v1/`
+  (SPEC-0004 0.8: run pooling is deferred to `sdc-v2`).
 
 Policy recorded by the review: a document's title or file name is not
 evidence. Exploratory grade-0 rows may have a title that names the queried
