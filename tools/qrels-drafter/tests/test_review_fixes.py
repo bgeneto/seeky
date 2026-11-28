@@ -104,5 +104,66 @@ class ReviewFixes(unittest.TestCase):
                 self.assertIsNone(passage.boilerplate_family_id, query["_id"])
 
 
+    @staticmethod
+    def _passes(document, filters: dict) -> bool:
+        return (
+            document.fmt in filters.get("extensions", [document.fmt])
+            and filters.get("modified_after", "") <= document.modified_at
+            and document.modified_at < filters.get("modified_before", "￿")
+            and document.path.startswith(filters.get("folder_prefix", ""))
+        )
+
+    def test_mixed_metadata_grades_respect_every_filter(self):
+        # C1 (first sdc-v1 H6 review): grade-1 distractors were checked only
+        # against the extension filter, and filter-passing documents whose
+        # title matches the query head were left unjudged.
+        checked = 0
+        for query in self.queries:
+            if query["category"] != "mixed_semantic_metadata":
+                continue
+            filters = query["filters"]
+            judged = {row["document_id"]: row["grade"] for row in self.by_query[query["_id"]]}
+            targets = [doc for doc, grade in judged.items() if grade == 3]
+            self.assertTrue(targets, query["_id"])
+            anchor = self.corpus.documents[min(targets)]
+            head = query["text"].casefold()
+            for document_id, grade in judged.items():
+                document = self.corpus.documents[document_id]
+                if grade >= 1:
+                    self.assertTrue(self._passes(document, filters), f"{query['_id']} {document_id}")
+            for document in self.corpus.documents.values():
+                if document.file_class != "document" or not self._passes(document, filters):
+                    continue
+                title_head = document.title.split(" — ")[0].casefold()
+                if title_head and head.startswith(title_head) and title_head == anchor.title.split(" — ")[0].casefold():
+                    self.assertEqual(judged.get(document.id), 3, f"{query['_id']} {document.id}")
+            checked += 1
+        self.assertGreater(checked, 0)
+
+    def test_known_item_targets_exactly_one_document_family(self):
+        # C2: a known-item query must single out one document (and its
+        # duplicates); a title shared by other documents is disambiguated with
+        # the anchor's unique in-text reference.
+        checked = 0
+        for query in self.queries:
+            if query["category"] != "known_item":
+                continue
+            targets = {row["document_id"] for row in self.by_query[query["_id"]] if row["grade"] == 3}
+            self.assertTrue(targets, query["_id"])
+            anchor = min(targets, key=lambda doc: (len(doc), doc))
+            family = {anchor, *(member for member, _ in self.corpus.related(anchor))}
+            self.assertTrue(targets <= family, f"{query['_id']}: {sorted(targets - family)}")
+            text = query["text"].casefold()
+            for document in self.corpus.documents.values():
+                if document.id in family or document.file_class != "document":
+                    continue
+                if document.title.casefold() in text:
+                    ref = [part.strip("()") for part in query["text"].split() if part.strip("()").count("-") == 2]
+                    self.assertTrue(ref, f"{query['_id']}: shared title without a reference")
+                    self.assertNotIn(ref[-1], document.text, f"{query['_id']} {document.id}")
+            checked += 1
+        self.assertGreater(checked, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

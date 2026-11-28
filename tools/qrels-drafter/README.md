@@ -14,7 +14,7 @@ every relevance grade before any split can be frozen.
 
 | Drafter | Categories | Provenance |
 |---|---|---|
-| deterministic templates | `known_item`, `exact_identifier`, `needle_in_haystack`, `mixed_semantic_metadata`, `filename_partial`, `code_search` | `tool:qrels-drafter@0.1.0` + `tool_config_sha256` |
+| deterministic templates | `known_item`, `exact_identifier`, `needle_in_haystack`, `mixed_semantic_metadata`, `filename_partial`, `code_search` | `tool:qrels-drafter@<version>` (0.1.0 for the original draft, 0.2.0 for records added after the first H6 review) + `tool_config_sha256` |
 | local instruct model | `conceptual`, `exploratory`, `cross_language` | `llm:qwen3-0.6b@23749fef…` + `llm_prompt_sha256` |
 
 A template may only copy corpus wording where copying is faithful (an
@@ -199,6 +199,33 @@ python -m sdc_generator judgments validate --allow-draft `
 Every record stays `state: draft` with `verified_by: []`: H6 is still required
 before `freeze-split` can publish the set.
 
+## Replacing a rejected template category
+
+After a review rejects a whole template category, `redraft` appends fresh tool
+drafts for it and leaves every reviewed and rejected record byte-for-byte:
+
+```powershell
+python -m qrels_drafter redraft `
+  --corpus bench/corpora/sdc/sdc-s `
+  --set bench/qrels/sdc/drafts/sdc-v1 `
+  --category known_item
+```
+
+New queries get IDs after the current maximum, splits paired inside each new
+stratum, and never reuse a query text already in the set. They are
+`state: draft` and need a review before promotion.
+
+Version 0.2.0 changes (first `sdc-v1` H6 review):
+
+- `known_item`: a title shared by other documents is disambiguated with the
+  anchor's unique in-text reference (`Service Agreement — Delta Cooperative
+  (CT-2023-00872)`), so every query names one document family.
+- `mixed_semantic_metadata`: grades honor every filter (extension, date range,
+  folder); every filter-passing document whose title head matches is a target;
+  a filter-violating duplicate is grade 0, a superseded version grade 2, and
+  evidence is a body passage. On `sdc-v1` the fixed judge reproduces the
+  reviewer's corrected grades for all 84 queries.
+
 ## What the committed draft contains
 
 732 queries, 366 in `dev` and 366 in `test`, assigned by the SPEC-0004 5.4
@@ -249,3 +276,7 @@ committed-draft tests fail loudly if a record stops being an unverified draft.
   committed files are the artifact of record.
 - No pooling, no frozen hashes, no `test` exposure: the manifest stays
   `state: "draft"`, `test_exposure: "unexposed"`.
+- `needle_in_haystack` cannot reach single-target needles on `sdc-s`: the 85
+  long reports share one sentence pool (35 distinct paragraphs, 4 of them in a
+  single report) and one fixed `needle` sentence. Fixing it needs per-document
+  needle content in the corpus generator, not a drafter change.

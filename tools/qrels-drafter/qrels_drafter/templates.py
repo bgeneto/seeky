@@ -154,6 +154,26 @@ class TemplateDrafter:
                 return False
         return True
 
+    def _title_is_unique(self, doc: Document) -> bool:
+        """True when no document outside the anchor family has the same title."""
+
+        if not hasattr(self, "_titles"):
+            titles: dict[str, set[str]] = {}
+            for other in self.corpus.documents.values():
+                titles.setdefault(other.title.casefold(), set()).add(other.id)
+            self._titles = titles
+        holders = self._titles.get(doc.title.casefold(), set())
+        return holders <= (self._related(doc) | {doc.id})
+
+    def _unique_reference(self, doc: Document) -> str | None:
+        """The anchor's first in-text reference code no other family contains."""
+
+        for match in _IDENTIFIER.finditer(doc.text):
+            reference = match.group(0)
+            if self._phrase_is_unique(doc, reference):
+                return reference
+        return None
+
     def _title_head_is_unique(self, doc: Document, head: str) -> bool:
         """True when a title head identifies one document family."""
 
@@ -273,6 +293,21 @@ class TemplateDrafter:
 
         if category == "known_item":
             title = doc.title
+            if not self._title_is_unique(doc):
+                # C2 (first sdc-v1 H6 review): SDC titles repeat across many
+                # documents, so a title alone names no single item. Add the
+                # anchor's unique in-text reference, the way a user recalls
+                # "the Delta Cooperative agreement, CT-2023-00872".
+                reference = self._unique_reference(doc)
+                if reference is None:
+                    return None
+                if variant == 0:
+                    text = f"{title} ({reference})"
+                elif variant == 1:
+                    text = f"{words['document']} {title} {reference}"
+                else:
+                    text = f"{_title_head(title)} {reference}"
+                return Draft(text=text, variant=f"known-ref-{variant}", literal=reference, **base)
             if variant == 0:
                 text = f"{words['document']} {title}"
             elif variant == 1:

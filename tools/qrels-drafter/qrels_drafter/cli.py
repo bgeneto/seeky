@@ -111,6 +111,14 @@ def _cmd_draft(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_redraft(args: argparse.Namespace) -> int:
+    from .pipeline import run_redraft
+
+    summary = run_redraft(Path(args.corpus), Path(args.set), args.category)
+    print(json.dumps(summary, sort_keys=True, separators=(",", ":")))
+    return 0
+
+
 def _cmd_audit(args: argparse.Namespace) -> int:
     summary = audit_directory(
         Path(args.set),
@@ -299,6 +307,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="optional directory for prompt-keyed responses (dev replay, outside the repo)",
     )
     draft.set_defaults(handler=_cmd_draft)
+
+    redraft = commands.add_parser(
+        "redraft", help="append fresh tool drafts for rejected template categories"
+    )
+    redraft.add_argument("--corpus", required=True)
+    redraft.add_argument("--set", required=True)
+    redraft.add_argument("--category", required=True, nargs="+", choices=sorted(config.TEMPLATE_CATEGORIES))
+    redraft.set_defaults(handler=_cmd_redraft)
 
     audit = commands.add_parser("audit", help="audit a quarantined draft directory")
     audit.add_argument("--set", required=True)
