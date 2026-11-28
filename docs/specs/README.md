@@ -16,10 +16,10 @@ Draft ──► Review ──► Accepted ──► Implemented ──► Verifi
 |---|---|---|
 | Draft | Being written; may be incomplete | Spec author (human or agent) |
 | Review | Complete; open for comments | Spec author |
-| Accepted | Binding contract; implementation may start | Maintainer (human) |
+| Accepted | Binding contract; implementation may start | Maintainer, or a delegated acceptance reviewer (ADR-0029) |
 | Implemented | Code merged for every requirement; acceptance tests pass | Implementer |
-| Verified | Benchmark gates passed on reference hardware; report linked | Benchmark runner + maintainer |
-| Superseded / Rejected | Kept for history | Maintainer |
+| Verified | Benchmark gates passed on reference hardware; report linked | Benchmark runner, with the report linked |
+| Superseded / Rejected | Kept for history | Maintainer, or a delegated acceptance reviewer (ADR-0029) |
 
 Rules:
 
