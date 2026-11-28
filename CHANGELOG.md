@@ -254,6 +254,9 @@ roadmap (§6), with the date.
 
 ### Product decisions
 
+- A hosted model whose provider publishes no snapshot or version ID is
+  identified by the UTC date of use: `llm:<model-id>@<model-id>-YYYY-MM-DD`
+  (SPEC-0004 0.6, for example the `google-neon` reviews of 2026-11-28).
 - A hosted model may draft evaluation queries and candidate judgments for
   synthetic, redistributable corpora such as SDC (ADR-0028, accepted
   2026-11-28; SPEC-0004 0.5), with a pinned snapshot ID, a committed hashed

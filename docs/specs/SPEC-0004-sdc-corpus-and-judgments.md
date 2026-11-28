@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Accepted (maintainer pre-approval in /goal; amendments approved 2026-11-27 and 2026-11-28) |
-| Version | 0.5 (text corpus v1; adds category-scoped tool-draft provenance, model verification per ADR-0026, and hosted drafting for synthetic corpora per ADR-0028; the WP-10.1 visual slice requires a later spec version) |
+| Version | 0.6 (text corpus v1; adds category-scoped tool-draft provenance, model verification per ADR-0026, and hosted drafting for synthetic corpora per ADR-0028, and a date revision for unversioned hosted models; the WP-10.1 visual slice requires a later spec version) |
 | Owner | Maintainer |
 | Phase / work packages | Phase 1 — WP-1.3, WP-1.4; Phase 10 — WP-10.1 (later version) |
 | Crates touched | None. Offline generator under `tools/sdc-generator/`; data under `bench/`; consumed by `seeky-eval` (SPEC-0003) |
@@ -624,7 +624,11 @@ A tool draft is candidate data, not a judgment. It may propose a target or a
 provisional grade, but it has no authority over relevance: every tool-drafted
 query, document judgment, and passage judgment is verified by a human or model
 reviewer (H6, ADR-0026) before it can be promoted. For a hosted model the
-revision is the provider's pinned snapshot ID, never a moving alias. Known-item and needle targets are likewise
+revision is the provider's pinned snapshot ID, never a moving alias. When the
+provider publishes no snapshot or version ID for the model, the revision is the
+UTC date the model was used, as `<model-id>-YYYY-MM-DD` (for example
+`llm:google-neon@google-neon-2026-11-28`); the date records which deployment
+produced the records and is never reused for a later session. Known-item and needle targets are likewise
 candidates for pooling, not automatic grades (5.4).
 
 A tool drafts only where copying from the corpus is faithful: queries in
@@ -1028,6 +1032,7 @@ corrections they name landed in the same commit.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.6 | 2026-11-28 | Accepted (maintainer decision 2026-11-28): when a hosted provider publishes no snapshot or version ID, the `llm:` revision is the UTC date of use, `<model-id>-YYYY-MM-DD` (§4.6); applies to the `google-neon` reviews of `sdc-smoke-v1` and `sdc-v1`. No validator change |
 | 0.5 | 2026-11-28 | Accepted (maintainer decision 2026-11-28, ADR-0028): a hosted LLM may draft queries and candidate judgments for synthetic, redistributable corpora such as SDC, with a pinned snapshot ID, a committed hashed drafting instruction, and review by a different identity (ADR-0026); non-synthetic corpora stay offline; `qrels-drafter` stays offline. R21, §5.5, and §6.3 updated; no validator change (the validator never enforced offline drafting) |
 | 0.4 | 2026-11-27 | Accepted (maintainer decision 2026-11-27, ADR-0026): `verified_by` and `adjudicated_by` accept `llm:<model-id>@<revision>` reviewers besides humans, with no mandatory human sample; a model never verifies its own draft; a hosted model may review only synthetic, redistributable corpora. R20, R21, R26, §4.6, §5.5, and risk 7 updated; test `model_reviewer_may_verify_but_not_its_own_draft` |
 | 0.3 | 2026-11-27 | Added `qrels_drafter draft --smoke` and drafted `bench/qrels/sdc/drafts/sdc-smoke-v1/`: 45 dev-only queries (5 per category), 144 document and 144 passage judgments, no test split, `test_exposure: not-applicable`, and a smoke-specific tool config hash. R26 stays open until H6 verifies the set |
