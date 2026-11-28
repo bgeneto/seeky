@@ -66,3 +66,24 @@ The minimum is 30 queries per category per split. After `resplit` the set has
 34–54 per split in every category (`resplit` rebalances after rejections), so
 batch A can lose up to 14 conceptual, 8 cross_language, and 10 exploratory
 queries without new drafts, provided every stratum stays even.
+
+## Outcome (2026-11-28)
+
+- `llm:deepseek-flash@2026-11-28` reviewed both batches
+  (`bench/qrels/sdc/reviews/sdc-v1.deepseek-flash.prompt-v1.jsonl`): batch A
+  149 accept and 6 fix_grades, batch B all 177 accepted. The fixes grade the
+  xlsx tables that list the steps (`Unpack and inspect`, `Fasten the
+  bracket`, …) or the invoice line items 3 for the installation-step and
+  cost-kind queries, and grade the bare `Configure the network` step 2 for
+  the two network queries (a partial answer; the label is approximate).
+- `llm:claude-opus-5-5@claude-opus-5-5` accepted those 1,021 records
+  (`sdc-v1.claude-opus-5-5.deepseek-fixes.prompt-v1.jsonl`).
+- `resplit` moved nothing; `judgments freeze-split` froze 720 queries, 360
+  dev / 360 test. Next: WP-1.7 B0 pooling, then `judgments publish`.
+
+Policy recorded by the review: a document's title or file name is not
+evidence. Exploratory grade-0 rows may have a title that names the queried
+genre (for example `Installation Guide` for an installation-steps query)
+when the body lacks the aspects; a bare table value (an amount, `10
+years`) is not evidence either, while a table row that states a step or a
+cost kind is.
