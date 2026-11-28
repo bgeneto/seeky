@@ -1,0 +1,238 @@
+"""Apply a prompt-v1 review log to a draft judgment set (ADR-0026).
+
+The reviewer's JSON Lines output (docs/benchmarks/judgment-review-prompt.md)
+is turned into provenance changes, touching only records that are still
+`state: draft`:
+
+- accept: every draft record of the query becomes `verified` by the reviewer.
+- reject: the query and its draft records become `rejected` (the query must
+  still be a draft; a verified query is out of scope).
+- fix_grades: the query and every unchanged draft record become `verified`;
+  a record whose grade or evidence the reviewer changed, and every record the
+  reviewer added, becomes the reviewer's own draft (it needs yet another
+  reviewer). Changes to records that are not drafts are reported, not applied.
+- fix_query and needs_adjudication: nothing changes; the query is reported.
+
+A model never verifies its own draft: the whole log is refused, and nothing
+is written, if any record it would verify was drafted by the reviewer.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from pathlib import Path
+
+from .corpus import Corpus
+from .jsonio import jsonl_bytes, load_json, read_jsonl, write_bytes
+
+VERDICTS = ("accept", "fix_grades", "fix_query", "reject", "needs_adjudication")
+_REVIEWER = re.compile(r"^(human:\S+|llm:[^@\s]+@\S+)$")
+
+
+def prompt_sha256(prompt_path: Path) -> str:
+    """SHA-256 of the text between the PROMPT v1 code fences (fences excluded)."""
+
+    text = prompt_path.read_text(encoding="utf-8")
+    try:
+        block = text.split("<!-- PROMPT v1 BEGIN -->", 1)[1].split("<!-- PROMPT v1 END -->", 1)[0]
+    except IndexError as error:
+        raise ValueError(f"{prompt_path} has no PROMPT v1 block") from error
+    lines = block.strip("\n").split("\n")
+    if len(lines) < 2 or not lines[0].startswith("```") or lines[-1] != "```":
+        raise ValueError(f"{prompt_path}: the PROMPT v1 block is not one fenced code block")
+    return hashlib.sha256(("\n".join(lines[1:-1]) + "\n").encode("utf-8")).hexdigest()
+
+
+def _verify(provenance: dict, reviewer: str) -> None:
+    provenance["state"] = "verified"
+    if reviewer not in provenance["verified_by"]:
+        provenance["verified_by"].append(reviewer)
+
+
+def _reject(provenance: dict, reviewer: str) -> None:
+    provenance["state"] = "rejected"
+    if reviewer not in provenance["verified_by"]:
+        provenance["verified_by"].append(reviewer)
+
+
+def _own_draft(reviewer: str, prompt_hash: str | None) -> dict:
+    provenance = {
+        "adjudicated_by": None,
+        "drafted_by": reviewer,
+        "state": "draft",
+        "verified_by": [],
+    }
+    if reviewer.startswith("llm:"):
+        if not prompt_hash:
+            raise ValueError("a model reviewer's own drafts need the review prompt hash")
+        provenance["llm_prompt_sha256"] = prompt_hash
+    return provenance
+
+
+def apply_review(
+    corpus_root: Path,
+    draft_dir: Path,
+    review_path: Path,
+    reviewer: str,
+    prompt_hash: str | None = None,
+) -> dict:
+    if not _REVIEWER.match(reviewer):
+        raise ValueError("reviewer must be human:<id> or llm:<model>@<revision>")
+    manifest = load_json(draft_dir / "judgment-set.json")
+    if manifest["state"] != "draft":
+        raise ValueError("a review is applied only to a draft set")
+    corpus = Corpus.load(Path(corpus_root))
+    if corpus.corpus_hash not in manifest["compatible_corpus_hashes"]:
+        raise ValueError("the corpus does not match the draft set")
+    set_id = manifest["judgment_set_id"]
+    queries = read_jsonl(draft_dir / "queries.draft.jsonl")
+    documents = read_jsonl(draft_dir / "qrels.draft.documents.jsonl")
+    passages = read_jsonl(draft_dir / "qrels.draft.passages.jsonl")
+    query_by_id = {row["_id"]: row for row in queries}
+    docs_by_query: dict[str, dict[str, dict]] = {}
+    for row in documents:
+        docs_by_query.setdefault(row["query_id"], {})[row["document_id"]] = row
+    passages_by_query: dict[str, dict[str, dict]] = {}
+    for row in passages:
+        passages_by_query.setdefault(row["query_id"], {})[row["passage_id"]] = row
+
+    entries = []
+    seen: set[str] = set()
+    for number, line in enumerate(review_path.read_text(encoding="utf-8").splitlines(), start=1):
+        if not line.strip():
+            continue
+        entry = json.loads(line)
+        query_id = entry.get("query_id")
+        if query_id not in query_by_id:
+            raise ValueError(f"line {number}: unknown query {query_id!r}")
+        if query_id in seen:
+            raise ValueError(f"line {number}: query {query_id} is reviewed twice")
+        if entry.get("verdict") not in VERDICTS:
+            raise ValueError(f"line {number}: unknown verdict {entry.get('verdict')!r}")
+        seen.add(query_id)
+        entries.append(entry)
+
+    # ADR-0026: refuse the whole log before writing anything.
+    for entry in entries:
+        query_id = entry["query_id"]
+        if entry["verdict"] not in ("accept", "fix_grades"):
+            continue
+        rows = [query_by_id[query_id], *docs_by_query.get(query_id, {}).values(), *passages_by_query.get(query_id, {}).values()]
+        for row in rows:
+            if row["provenance"]["state"] == "draft" and row["provenance"]["drafted_by"] == reviewer:
+                raise ValueError(f"{query_id}: {reviewer} may not verify its own draft")
+
+    summary = {
+        "accept": 0, "fix_grades": 0, "reject": 0, "fix_query": [], "needs_adjudication": [],
+        "verified_records": 0, "rejected_records": 0, "reviewer_drafts": 0, "out_of_scope": [],
+    }
+    added_documents: list[dict] = []
+    added_passages: list[dict] = []
+    for entry in entries:
+        query_id, verdict = entry["query_id"], entry["verdict"]
+        query = query_by_id[query_id]
+        doc_rows = docs_by_query.get(query_id, {})
+        passage_rows = passages_by_query.get(query_id, {})
+        if verdict in ("fix_query", "needs_adjudication"):
+            summary[verdict].append(query_id)
+            continue
+        summary[verdict] += 1
+        if verdict == "reject":
+            if query["provenance"]["state"] != "draft":
+                raise ValueError(f"{query_id}: only a draft query can be rejected here")
+            for row in [query, *doc_rows.values(), *passage_rows.values()]:
+                if row["provenance"]["state"] == "draft":
+                    _reject(row["provenance"], reviewer)
+                    summary["rejected_records"] += 1
+            continue
+
+        changed_docs: set[str] = set()
+        changed_passages: set[str] = set()
+        if verdict == "fix_grades":
+            for item in entry.get("document_grades", []):
+                doc_id = item["document_id"]
+                row = doc_rows.get(doc_id)
+                evidence = sorted(item.get("evidence_passage_ids") or [])
+                labels = sorted(item.get("subtopic_labels") or [])
+                if row is None:
+                    document = corpus.documents.get(doc_id)
+                    if document is None:
+                        raise ValueError(f"{query_id}: {doc_id} is not in the corpus")
+                    new = {
+                        "document_id": doc_id, "document_text_sha256": document.text_sha256,
+                        "evidence_passage_ids": evidence, "grade": item["grade"],
+                        "judgment_set_id": set_id, "provenance": _own_draft(reviewer, prompt_hash),
+                        "query_id": query_id, "subtopic_labels": labels,
+                    }
+                    added_documents.append(new)
+                    doc_rows[doc_id] = new
+                    changed_docs.add(doc_id)
+                    continue
+                same = item["grade"] == row["grade"] and (
+                    "evidence_passage_ids" not in item or evidence == sorted(row["evidence_passage_ids"])
+                ) and ("subtopic_labels" not in item or labels == sorted(row["subtopic_labels"]))
+                if same:
+                    continue
+                if row["provenance"]["state"] != "draft":
+                    summary["out_of_scope"].append(f"{query_id}/{doc_id}")
+                    continue
+                row["grade"] = item["grade"]
+                if "evidence_passage_ids" in item:
+                    row["evidence_passage_ids"] = evidence
+                if "subtopic_labels" in item:
+                    row["subtopic_labels"] = labels
+                if row["grade"] == 0:
+                    row["evidence_passage_ids"] = []
+                row["provenance"] = _own_draft(reviewer, prompt_hash)
+                changed_docs.add(doc_id)
+            for item in entry.get("passage_grades", []):
+                passage_id = item["passage_id"]
+                row = passage_rows.get(passage_id)
+                if row is None:
+                    doc_id = passage_id.split(":p:", 1)[0]
+                    match = next((p for p in corpus.passages(doc_id) if p.id == passage_id), None)
+                    if match is None:
+                        raise ValueError(f"{query_id}: {passage_id} is not in the corpus")
+                    new = {
+                        "document_id": doc_id, "evidence_spans": [], "grade": item["grade"],
+                        "judgment_set_id": set_id, "passage_id": passage_id,
+                        "passage_text_sha256": match.text_sha256,
+                        "provenance": _own_draft(reviewer, prompt_hash), "query_id": query_id,
+                    }
+                    added_passages.append(new)
+                    passage_rows[passage_id] = new
+                    changed_passages.add(passage_id)
+                    continue
+                if item["grade"] == row["grade"]:
+                    continue
+                if row["provenance"]["state"] != "draft":
+                    summary["out_of_scope"].append(f"{query_id}/{passage_id}")
+                    continue
+                row["grade"] = item["grade"]
+                if row["grade"] == 0:
+                    row["evidence_spans"] = []
+                row["provenance"] = _own_draft(reviewer, prompt_hash)
+                changed_passages.add(passage_id)
+        summary["reviewer_drafts"] += len(changed_docs) + len(changed_passages)
+        if query["provenance"]["state"] == "draft":
+            _verify(query["provenance"], reviewer)
+            summary["verified_records"] += 1
+        for doc_id, row in doc_rows.items():
+            if doc_id not in changed_docs and row["provenance"]["state"] == "draft":
+                _verify(row["provenance"], reviewer)
+                summary["verified_records"] += 1
+        for passage_id, row in passage_rows.items():
+            if passage_id not in changed_passages and row["provenance"]["state"] == "draft":
+                _verify(row["provenance"], reviewer)
+                summary["verified_records"] += 1
+
+    documents = sorted([*documents, *added_documents], key=lambda row: (row["query_id"], row["document_id"]))
+    passages = sorted(
+        [*passages, *added_passages], key=lambda row: (row["query_id"], row["document_id"], row["passage_id"])
+    )
+    write_bytes(draft_dir / "queries.draft.jsonl", jsonl_bytes(queries))
+    write_bytes(draft_dir / "qrels.draft.documents.jsonl", jsonl_bytes(documents))
+    write_bytes(draft_dir / "qrels.draft.passages.jsonl", jsonl_bytes(passages))
+    return summary

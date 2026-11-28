@@ -241,6 +241,11 @@ stratum is odd (add or reject one draft first):
 python -m qrels_drafter resplit --set bench/qrels/sdc/drafts/sdc-v1
 ```
 
+`apply-review` applies a reviewer's prompt-v1 JSON Lines output to the draft
+records it covers (`--corpus`, `--set`, `--review`, `--reviewer`); see
+`docs/benchmarks/sdc-v1-second-review.md` for the verdict rules. A model
+reviewer's own drafts carry the SHA-256 of the review prompt block.
+
 Version 0.2.0 changes (first `sdc-v1` H6 review):
 
 - `known_item`: a title shared by other documents is disambiguated with the

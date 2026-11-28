@@ -20,6 +20,8 @@ roadmap (§6), with the date.
   new tool drafts (160 accepted, 8 rejected). `qrels-drafter resplit`
   re-pairs dev/test over the non-rejected queries the way
   `judgments freeze-split` checks them (720 queries, 360 dev / 360 test).
+  `qrels-drafter apply-review` applies a reviewer's prompt-v1 log to the
+  draft records, refusing any self-verification.
 - `qrels-drafter` 0.2.0 (WP-1.4, first `sdc-v1` H6 review): `known_item`
   queries name one document (a shared title gets the anchor's unique reference
   code); `mixed_semantic_metadata` grades honor every filter, include every

@@ -41,10 +41,22 @@ already `verified` or `rejected` and are out of scope.
 3. Save its JSON Lines output as
    `bench/qrels/sdc/reviews/sdc-v1.<model-id>.prompt-v1.jsonl` (append a
    suffix such as `-batch-a` if one model reviews both batches separately).
-4. Apply the verdicts: `accept` sets the rows to `verified` with the reviewer
-   in `verified_by`; `reject` sets the query and its rows to `rejected`;
-   `fix_grades` and `fix_query` records become the reviewer's own drafts and
-   need yet another reviewer.
+4. Apply the verdicts from `tools/qrels-drafter`:
+
+   ```powershell
+   python -m qrels_drafter apply-review `
+     --corpus <sdc-s> --set ../../bench/qrels/sdc/drafts/sdc-v1 `
+     --review ../../bench/qrels/sdc/reviews/sdc-v1.<model-id>.prompt-v1.jsonl `
+     --reviewer llm:<model-id>@<revision>
+   ```
+
+   Only `draft` records change. `accept` verifies the query's draft records;
+   `reject` rejects a draft query and its records; `fix_grades` verifies the
+   unchanged records and turns every changed or added record into the
+   reviewer's own draft (it needs yet another reviewer); `fix_query` and
+   `needs_adjudication` change nothing and are listed in the summary. The
+   command refuses the whole log, writing nothing, if the reviewer drafted
+   any record it would verify.
 5. Run `python -m qrels_drafter resplit --set bench/qrels/sdc/drafts/sdc-v1`
    (it refuses odd strata: add or reject one draft first), then
    `judgments validate --allow-draft`, and, once nothing is `draft`,
