@@ -224,7 +224,7 @@ storage, then select the core components by bake-off.
 | WP | Work package | Spec | Depends | Deliverables |
 |---|---|---|---|---|
 | 2.1 | Model manifest (ONNX variants per precision and provider); `Embedder`/`Reranker`/`OcrEngine` traits; ONNX Runtime latency vs throughput sessions; greedy decode loop for transcription models; tokenizer from manifest; parity tests; remove `DIM = 384` and Gety path discovery (dev overrides only) | SPEC-0005 | Phase 1 | `seeky-infer` v2 |
-| 2.2 | `tools/model-export` v2 and the **bake-off toolchain**: ONNX export (incl. split graphs for transcription models), quantization matrix (fp16, int8 dynamic/QDQ, int4), provider variants, parity vectors, `model.toml`; Stage A screening runner (reference runtime, cached outputs scored by `seeky-eval`); `seeky-bench bakeoff` | SPEC-0005 | 2.1, 1.2, 0.6 | Reproducible export + screening scripts ([methodology §8](../benchmarks/methodology.md)) |
+| 2.2 | `tools/model-export` v2 and the **bake-off toolchain**: ONNX export (incl. split graphs for transcription models), quantization matrix (fp16, int8 dynamic/QDQ, int4), provider variants, parity vectors, `model.json`; Stage A screening runner (reference runtime, cached outputs scored by `seeky-eval`); `seeky-bench bakeoff` | SPEC-0005 | 2.1, 1.2, 0.6 | Reproducible export + screening scripts ([methodology §8](../benchmarks/methodology.md)) |
 | 2.3 | **Conditional — only if WP-0.6 fires a kill criterion:** challenger-engine bake-off for the failing role only (llama.cpp/GGUF, native OpenVINO IR, …), with full deployment cost and the new-engine margin ([methodology §8.6](../benchmarks/methodology.md)) | report | 0.6, 2.2 | Report + superseding ADR for that role, or confirmation of ADR-0019 |
 | 2.4 | Store v2: schema (`files`, `passages`, `jobs`, `generations`, `embedding_cache`, `models`), migration from the PoC DB, single-writer actor, WAL reader pool | SPEC-0006 | Phase 1 | `seeky-store` v2 + migration tests |
 | 2.5 | `LexicalIndex`, `FilenameIndex`, `VectorIndex` traits with as-built implementations behind them | SPEC-0006 | 2.4 | Trait-based retrieval adapters |
@@ -706,3 +706,8 @@ finished items and add the next ones, so this list never points at done work.
    and make it a required check (WP-1.8 → Done).
 6. UX track: SPEC-0014 v1 is complete (WP-7.1 and WP-7.2 Done). WP-7.3 and
    later need SPEC-0014 v2 and WP-4.3 (progressive search).
+7. Phase 2: gate H7 is complete. SPEC-0006 v0.2 and
+   [SPEC-0005](../specs/SPEC-0005-model-manifest-and-ort-adapter.md) v1.0
+   are Accepted (2026-11-28; Option A for Q1–Q5, manifest `model.json`).
+   Next: Phase 2 worker briefs for WP-2.1 (manifest, `seeky-core` traits,
+   CPU ORT adapter), WP-2.2, and WP-2.13 in `agent-briefs.md`.

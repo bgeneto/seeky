@@ -254,6 +254,13 @@ roadmap (§6), with the date.
 
 ### Product decisions
 
+- SPEC-0005 v1.0 is Accepted (gate H7, 2026-11-28): the model manifest is
+  canonical JSON `model.json`; WP-2.1 removes the PoC CUDA path and
+  `prepend_path`, moves native OpenVINO behind the off-by-default
+  `legacy-openvino` feature, ships a CPU-only ORT adapter with no `PATH`
+  mutation, and replaces `seeky_infer::Embedder` with
+  `seeky_core::TextEmbedder`; WP-2.13 adds the `image` crate for raw-byte
+  vision parity.
 - A hosted model whose provider publishes no snapshot or version ID is
   identified by the UTC date of use: `llm:<model-id>@<model-id>-YYYY-MM-DD`
   (SPEC-0004 0.6, for example the `google-neon` reviews of 2026-11-28).

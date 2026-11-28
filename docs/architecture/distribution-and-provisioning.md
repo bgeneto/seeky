@@ -58,10 +58,10 @@ runtimes/
   ep-qnn/<version>/windows-arm64/...
   ep-vitisai/<version>/windows-x64/...
 models/
-  embedding/<family>/<revision>/   tokenizer.json, <component>_<variant>.onnx, parity.jsonl, model.toml
+  embedding/<family>/<revision>/   tokenizer.json, <component>_<variant>.onnx, parity.jsonl, model.json
                                    (components such as text and vision are separate assets)
-  reranker/<family>/<revision>/    tokenizer.json, model_<variant>.onnx, parity.jsonl, model.toml
-  ocr/<family>/<revision>/         det/rec models, dictionaries, model.toml
+  reranker/<family>/<revision>/    tokenizer.json, model_<variant>.onnx, parity.jsonl, model.json
+  ocr/<family>/<revision>/         det/rec models, dictionaries, model.json
 licenses/
   <asset-id>/LICENSE.txt
   <asset-id>/NOTICE.txt
@@ -83,7 +83,7 @@ Required fields:
   (instruction-set level, NPU vendor/driver minimums);
 - per asset: ID, class, version, relative URL, byte size, SHA-256, provider
   (`cpu`, `openvino`, `qnn`, `vitisai`, `coreml`), license and notice paths;
-- for models: the full model manifest (`model.toml`, see
+- for models: the full model manifest (`model.json`, see
   [inference-and-models](inference-and-models.md)) or a hash-pinned reference to it;
 - default selections per hardware profile.
 
