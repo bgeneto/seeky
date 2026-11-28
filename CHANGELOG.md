@@ -12,6 +12,13 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- `qrels-drafter` 0.2.0 (WP-1.4, first `sdc-v1` H6 review): `known_item`
+  queries name one document (a shared title gets the anchor's unique reference
+  code); `mixed_semantic_metadata` grades honor every filter, include every
+  filter-passing title-head match, grade filter-violating duplicates 0 and
+  superseded versions 2; and a `redraft` command appends fresh tool drafts
+  for a rejected category without touching reviewed records. `sdc-v1` gains
+  88 single-target `known_item` drafts awaiting review.
 - `sdc-smoke-v1` is verified, frozen, and published at
   `bench/qrels/sdc/sdc-smoke-v1/` (45 dev queries, 5 per category; 246
   document and 269 passage judgments; second review by

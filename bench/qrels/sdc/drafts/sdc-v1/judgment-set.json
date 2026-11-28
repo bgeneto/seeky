@@ -5,8 +5,8 @@
   "file_sha256": {},
   "judgment_set_id": "sdc-v1",
   "query_counts": {
-    "dev": 366,
-    "test": 366
+    "dev": 410,
+    "test": 410
   },
   "query_file_sha256": {},
   "schema_version": 1,
