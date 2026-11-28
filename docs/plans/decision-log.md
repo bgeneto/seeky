@@ -22,6 +22,24 @@ Entry format:
 
 ## Entries
 
+### D-0002 — Phase 2 wave 1 lanes and ordering (2026-11-28)
+- By: orchestrator, Phase 2
+- Options: run WP-2.1, WP-2.2, WP-2.4, and WP-2.13 at once; run WP-2.1 and
+  WP-2.4 together with a shared-file handoff; sequence WP-2.4 after WP-2.1
+  and start only WP-2.2's schema-only stages beside it.
+- Chosen: WP-2.1 (lane P1) and the offline `tools/model-export` stages of
+  WP-2.2 (lane P3) run now; WP-2.4 (lane P2) starts after WP-2.1 because both
+  own `crates/seeky-core/src/lib.rs`, `crates/seeky-engine/src/engine.rs`, and
+  `crates/seeky-search/src/search.rs` (AGENTS §4 parallel rule 2); WP-2.13
+  (lane P4) starts after WP-2.1 and WP-2.4, as the plan says. WP-2.2's R28
+  cross-language test and R30 deploy/confirm stages wait for WP-2.1, and its
+  R24–R29 Python toolchain depends only on the Accepted SPEC-0005 §4.1 schema.
+- Revert: stop the lanes, restore their branches, and re-plan the wave in
+  `agent-briefs.md` §7.
+- Links: [`agent-briefs.md`](agent-briefs.md) §7, plan §16 item 7,
+  [SPEC-0005](../specs/SPEC-0005-model-manifest-and-ort-adapter.md),
+  [SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md)
+
 ### D-0001 — Adopt autonomous agent operation (2026-11-28)
 - By: maintainer, with `llm:claude-opus-5-5@claude-opus-5-5`
 - Options: keep every human gate; delegate gates to reviewer agents and keep

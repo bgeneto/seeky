@@ -4,8 +4,8 @@
 |---|---|
 | Status | Operational, not binding. [`AGENTS.md`](../../AGENTS.md), the [vision](../product/vision.md), ADRs, specs, and the [plan](seeky-implementation-plan.md) win over this file |
 | Owner | The orchestrator (AGENTS.md §4, Parallel agents); revised when a wave changes |
-| Base | `main` at `6a4999b` (2026-11-27): WP-0.1 and WP-0.5 done, WP-0.4 in progress; SPEC-0001 and SPEC-0002 v1 Accepted |
-| Reach | Phase 0 complete; Phase 1 complete except the human-verified judgments (WP-1.4) and the B0 run on T1 (WP-1.7); WP-7.1/7.2; SPEC-0005/0006 drafts (§7) |
+| Base | `main` at `6f27beb` (2026-11-28): Phases 0 and 1 delivered except the maintainer's T1 measurements (WP-1.7) and the WP-1.8 activation; WP-7.1/7.2 done; SPEC-0005 v1.0 and SPEC-0006 v0.2 Accepted (H7); ADR-0029 (autonomous operation) in force |
+| Reach | Phase 2 implementation: WP-2.1 and the offline half of WP-2.2 in wave 1; WP-2.4, WP-2.2 integration, and WP-2.13 follow (§7) |
 
 This file holds ready-to-paste prompts for a long, mostly unattended run of
 several agents: one orchestrator prompt (§1), the preamble every worker gets
@@ -155,15 +155,30 @@ NEVER
 
 ## 2. Wave map
 
+Phases 0–1 are delivered; the map is kept for history and for the one
+remaining item (WP-1.7, maintainer T1).
+
 ```text
-Wave 2 (now)            Wave 3                       Wave 4                    Wave 5
-A  WP-0.2 ───────────►  A2 WP-0.3 (needs B merged)
-B  WP-0.4 ─────────────────┘
-C  SPEC-0003/0004 ─H1─► F  WP-1.1 (needs A) ───────► H WP-1.2 ─────────────► L WP-1.6
-                        G  WP-1.3 (needs A) ──┬────► I WP-1.5 (needs F)     M WP-1.8 (needs H, G, H6)
-                                              └────► J WP-1.4 draft ─H6─► (WP-1.7 B0: maintainer, T1)
-D  SPEC-0014 v1 ──H2───────────────────────────────► K WP-7.1 → WP-7.2 (needs A2)
-E  OCR Stage 0 → WP-0.6 ─H3─► (continues) ─H5─────► N SPEC-0005/0006 drafts
+Phases 0–1 (delivered)  Wave 3                       Wave 4                    Wave 5
+A  WP-0.2 ✅──────────►  A2 WP-0.3 ✅
+B  WP-0.4 ✅───────────────┘
+C  SPEC-0003/0004 ─H1─► F  WP-1.1 ✅ ──────────────► H WP-1.2 ✅ ──────────► L WP-1.6 ✅
+                        G  WP-1.3 ✅ ──┬───────────► I WP-1.5 ✅             M WP-1.8 ✅
+                                      └───────────► J WP-1.4 ✅ ─H6─► (WP-1.7 B0: maintainer, T1)
+D  SPEC-0014 v1 ──H2───────────────────────────────► K WP-7.1 ✅ → WP-7.2 ✅
+E  OCR Stage 0 → WP-0.6 ─H3─► ✅ ─H5──────────────► N SPEC-0005/0006 ✅
+```
+
+Phase 2 wave 1 starts now that H7 is closed. WP-2.1 and the offline
+`tools/model-export` half of WP-2.2 own disjoint paths and run together.
+WP-2.4 shares `seeky-core`, `seeky-search`, and `seeky-engine` with WP-2.1,
+so it is sequenced after it; WP-2.13 needs both WP-2.1 and WP-2.4.
+
+```text
+Phase 2 wave 1 (now)              wave 2                        wave 3
+P1 WP-2.1 ───────────────────────► P2 WP-2.4 ──────────────┐
+P3 WP-2.2 (Python stages) ──(after P1)──► WP-2.2 integration─┼─► P4 WP-2.13
+                                                             └─► WP-2.5 … WP-2.12
 ```
 
 | Lane | Work | Runs on | Depends on | Branch |
@@ -183,15 +198,22 @@ E  OCR Stage 0 → WP-0.6 ─H3─► (continues) ─H5─────► N SPEC
 | L | WP-1.6 perf harness | this workstation | H merged | `wp/1.6-perf` |
 | M | WP-1.8 CI smoke gate | anywhere | H and G merged; `sdc-smoke-v1` verified (H6) | `wp/1.8-smoke-gate` |
 | N | SPEC-0005 and SPEC-0006 drafts | anywhere | E report merged (SPEC-0005) | `spec/0005-manifest`, `spec/0006-storage` |
+| P1 | WP-2.1 model manifest, `seeky-core` traits, CPU ORT adapter | this workstation | Phase 1; SPEC-0005 v1.0 Accepted (H7) | `wp/2.1-inference-v2` |
+| P2 | WP-2.4 store v2, migration, writer actor, WAL readers | this workstation | WP-2.1 merged; SPEC-0006 v0.2 Accepted | `wp/2.4-store-v2` |
+| P3 | WP-2.2 offline export/quantization/parity/emit-manifest, then the bake-off integration | this workstation | SPEC-0005 v1.0; the Python stages may start before WP-2.1, the Rust integration after it | `wp/2.2-bakeoff-toolchain` |
+| P4 | WP-2.13 modality-aware contracts with no visual model | this workstation | WP-2.1 and WP-2.4 merged | `wp/2.13-modality-contracts` |
 
 Shared files that need a single owner at a time:
 
 | File | Owner |
 |---|---|
-| Root `Cargo.toml` (`[workspace.dependencies]`, `members`) | Lane A in wave 2; lane F in wave 3; lane H in wave 4. Anyone else proposes the change in the PR |
-| `Cargo.lock` | Whichever lane owns the root `Cargo.toml` at the time, plus any lane whose crate gains a dependency the orchestrator approved |
-| `deny.toml` | Lane B (everything except the `[bans] deny` list); lane A2 (only the heavy-dependency wrappers) |
-| `.github/workflows/` | Lane B; later lanes K and M, one at a time |
+| Root `Cargo.toml` (`[workspace.dependencies]`, `members`) | Lane P3 for `[workspace.dependencies]` (the `image` crate in WP-2.13 is pre-approved by SPEC-0005 Q4; P4 owns that insertion); any other lane proposes the change in the PR |
+| `Cargo.lock` | Whichever lane owns the root `Cargo.toml` change at the time, plus any lane whose crate gains a dependency the orchestrator approved |
+| `deny.toml` | Lane B (everything except the `[bans] deny` list); lane A2 (only the heavy-dependency wrappers). Phase 2 adds no deny exception without the maintainer (ADR-0022, ADR-0029 decision 5) |
+| `.github/workflows/` | Lane B; later lanes K and M, one at a time. Phase 2 workers change no CI job without asking the orchestrator |
+| `crates/seeky-core/src/lib.rs` | Lane P1 in wave 1; lane P2 rebases on it and adds only its one `mod` line; lane P4 after P2. Never two workers at once |
+| `crates/seeky-engine/src/engine.rs`, `crates/seeky-search/src/search.rs` | Lane P1 in wave 1; lane P2 after it; lane P4 after P2 |
+| SPEC-0005 and SPEC-0006 §3 Status cells | The lane that implements the requirement; no other lane edits those cells |
 
 ## 3. Worker preamble (prepend to every brief)
 
@@ -929,20 +951,410 @@ field the SPEC-0004 judgment format does not have, a new dependency, or a
 change outside the owned paths.
 ```
 
-## 7. Where the unattended run ends
+## 7. Phase 2 briefs (start now)
 
-With the gates answered as they come up, the run can reach:
+### Lane P1: WP-2.1, model manifest, `seeky-core` traits, CPU ORT adapter
 
-- **Phase 0 complete:** WP-0.2, WP-0.3, and WP-0.4 merged; the WP-0.6 report
-  committed. The ADR-0019 decision is the maintainer's (H5).
-- **Phase 1 complete except two steps:** WP-1.1, 1.2, 1.3, 1.5, 1.6, and 1.8
-  merged; WP-1.4 drafted and waiting for human verification (H6). WP-1.7 (the
-  B0 report on T1, then the "Locked budgets v1" ADR) needs T1 time and the
-  verified judgments, so it is the maintainer's step.
-- **UX track:** WP-7.1 and WP-7.2 merged.
-- **Phase 2 ready to plan:** SPEC-0005 and SPEC-0006 drafted (H7).
+```text
+WORK PACKAGE: WP-2.1 per SPEC-0005 v1.0, requirements R1-R19. R20-R23 belong
+to WP-2.13 and R24-R30 to WP-2.2; do not implement them here. This is the
+inference v2 runtime: the Model Manifest v1 types and fail-closed validation,
+the seeky-core TextEmbedder / CrossEncoderReranker / SparseEncoder /
+OcrTranscriber traits, the CPU ORT adapter with dual session pools, and the
+complete removal of the PoC hardcoding and Gety discovery.
+RUNS ON: this workstation. R19 needs the local gety-embed-v0 artifact, ONNX
+Runtime, and PDFium. BRANCH: wp/2.1-inference-v2.
+SPECS: SPEC-0005 v1.0 (read all, especially §4.1-§4.4, §5, §6.1, §6.3, §7).
+Also read SPEC-0001 §4.2/§4.4/§5.3, SPEC-0002 §9.4.5 and §9.5.7, SPEC-0006
+§4.2-§4.3 and §4.6 (SpaceRecipe and the error contract only), ADR-0019,
+ADR-0021, ADR-0022, ADR-0023, ADR-0025, ADR-0027, docs/architecture/
+inference-and-models.md, docs/benchmarks/methodology.md §8.4 and §8.7, the
+WP-0.6 gate report, and docs/validation/poc-conformance-audit.md A5/A7/A9/A10.
 
-Phase 2 implementation does not start in this run. After B0 and the budget
-lock, the orchestrator revises this file with the Phase 2 waves: WP-2.1,
-WP-2.4, WP-2.11, and WP-2.13 can run in parallel; the bake-offs WP-2.6 to
-WP-2.10 follow.
+OWNED PATHS
+- crates/seeky-core: a new src/infer.rs (or src/infer/) for the manifest
+  structs, traits, InferError, InferEvent, CancelToken, ProviderKind, Workload,
+  SessionConfig, GovernorHint, ActiveModelDescriptor, TaggedVector; src/lib.rs
+  to declare and re-export them. Keep std + serde + thiserror only (R8,
+  SPEC-0001-R14).
+- crates/seeky-infer: everything. Replace the PoC inference.rs with the
+  manifest loader/validator, the registry, explicit-path ORT loading, tokenizer
+  and prompt formatting, pooling/Matryoshka/L2 normalization, the separate
+  query/indexing session pools, bounded length-sorted batching, the reranker,
+  the sparse encoder, the gated greedy OCR transcriber, parity-on-load,
+  provider fallback, static buckets, and privacy-safe tracing. Delete DIM,
+  MODEL_ID, MODEL_REVISION, MODEL_PREPROCESSING, every Gety discovery function,
+  prepend_path, prepare_cuda_paths, and prepare_openvino_path, plus the PoC
+  CUDA path. Keep PoC native OpenVINO only behind the off-by-default
+  `legacy-openvino` feature (SPEC-0005 Q2), with zero `unsafe` and no PATH or
+  environment mutation in the default build. If the current openvino 0.11 API
+  cannot be loaded that way, delete the module and record the deviation in the
+  PR under ADR-0029 decision 2: R6 and §6.3 are binding.
+- crates/seeky-search: replace seeky_infer::DIM / seeky_infer::Embedder with
+  seeky_core::TextEmbedder and the active dimension; change no ranking, fusion,
+  filter, or snippet behavior.
+- crates/seeky-engine: Embedder -> Arc<dyn TextEmbedder>; EngineConfig and
+  ResolvedEngineConfig take an explicit SEEKY_MODEL_DIR / SEEKY_ORT_LIB
+  override and never scan %APPDATA%\ai.gety; config_snapshot derives from
+  ActiveModelDescriptor with the §5.2 mapping and stays byte-compatible with
+  SPEC-0002 §9.5.7; add the #[cfg(test)] manifest fixture for R19. Keep the
+  public EngineStatus / EngineInfo fields and command payloads so apps/desktop
+  compiles unchanged; use None/empty where the PoC read Gety state.
+- Root Cargo.toml: only the optional openvino/openvino-sys feature wiring. No
+  new external crate (SPEC-0005 §4 says none is needed; the `image` crate is
+  WP-2.13's). Cargo.lock.
+- SPEC-0005 §3 Status cells R1-R19 only.
+MUST NOT TOUCH: apps/desktop (src and src-tauri; if a public Engine type forces
+a shell change, stop and report), tools/, bench/, .github/, deny.toml, the plan
+and its indexes, CHANGELOG.md, the audit, other docs, crates/seeky-store,
+crates/seeky-extract, crates/seeky-eval, crates/seeky-provision.
+
+TESTS FIRST (SPEC-0005 §6.1, R1-R19): manifest_v1_valid_round_trip,
+manifest_rejects_unknown_version_and_fields, malformed_manifest_never_panics,
+manifest_rejects_path_traversal_and_absolute_paths, loader_refuses_symlink_escape,
+manifest_rejects_forbidden_and_missing_licenses,
+review_required_license_needs_explicit_opt_in,
+loader_verifies_all_variant_and_external_data_hashes,
+corrupt_weight_or_tokenizer_hash_is_rejected, prompts_applied_by_workload_only,
+pooling_modes_match_reference (all five modes), matryoshka_truncation_preserves_unit_norm,
+explicit_ort_path_missing_returns_typed_error, active_model_descriptor_matches_spec0002_snapshot,
+space_recipe_derives_from_manifest_and_parity_group, descriptor_is_path_independent,
+text_embedder_is_send_sync, infer_errors_contain_no_sentinels,
+infer_spans_contain_no_sentinels, non_finite_tensor_yields_typed_error,
+wrong_output_shape_yields_typed_error,
+query_embed_completes_while_indexing_batch_is_blocked,
+indexing_batches_sort_by_length_and_restore_order,
+indexing_batches_respect_size_and_token_caps,
+indexing_cancellation_stops_between_batches, batching_order_invariant,
+reranker_scores_pairs_in_micro_batches, reranker_cancels_between_micro_batches,
+reranker_respects_max_pairs_and_token_budget,
+reranker_error_leaves_session_reusable,
+sparse_encoder_applies_activation_prunes_and_sorts,
+sparse_output_is_sorted_positive_finite,
+ocr_transcriber_is_deterministic_greedy,
+ocr_transcriber_stops_at_max_tokens_and_repetition,
+ocr_transcriber_cancels_within_interval, auto_provider_resolves_to_cpu_in_v1,
+ep_failure_falls_back_to_cpu_and_emits_event,
+governor_hint_updates_indexing_caps_only, parity_on_load_passes_within_tolerance,
+npu_parity_failure_falls_back_to_cpu, cpu_parity_failure_refuses_load,
+variant_without_parity_group_cannot_write, static_bucket_picks_smallest_fitting_length,
+static_bucket_reports_truncation_at_max_tokens,
+ort_cache_path_is_versioned_and_isolated, golden_lexical, golden_hybrid_cpu
+(hw-tests). Use the crate-private SessionRunner fake for the hardware-free
+matrix (§4.3, Q7). proptest is not in the workspace; write the property tests
+as deterministic loop tests and say so in the PR instead of adding a crate.
+
+ORDER (commit each step green): (1) core types and manifest
+parse/validation/license/path/identity/snapshot; (2) file verification,
+tokenizer, prompts, pooling, truncation, normalization; (3) session abstraction,
+dual pools, batching, governor; (4) reranker, sparse, OCR greedy decoder;
+(5) provider policy, parity, static buckets, fallback; (6) migrate seeky-search
+and seeky-engine and delete every PoC constant and discovery function;
+(7) R19 test-only manifest around the local artifact.
+
+R19 DETAIL: commit no model weights, no third-party tokenizer JSON, and no
+absolute path. A test-only helper may keep the current find_gety_model_root
+logic before deletion, copy or hardlink the local artifact into a temp dir,
+write a relative-path model.json plus parity.jsonl (a few query vectors with
+expected values computed from the pre-change PoC output), and keep
+golden_hybrid_cpu within 1e-6. golden_lexical stays hardware-free and
+unchanged. If the local artifact is absent, the existing ignore stays; DONE
+requires the hw test to pass on this workstation.
+
+GREEN: all AGENTS §5 checks, `cargo test --workspace --features hw-tests --
+--test-threads=1` (golden_hybrid_cpu included), `cargo tree -p seeky-core`, and
+the R6/R8 inspection (no `unsafe`, `set_var`, or `ai.gety` under
+crates/seeky-infer/src). `cargo deny check` is mandatory.
+
+DONE: R1-R19 Implemented with the §6.1 tests; no hardcoded dimension, tensor,
+prompt, pad ID, or Gety path in engine crates; the text path still serves
+lexical results when no model is installed (SPEC-0005 §5.6); PR "WP-2.1: model
+manifest and CPU ORT adapter" with a requirement -> test table and PROPOSED
+RECORDS (SPEC-0005 status, plan WP-2.1 row/§15.2/§16, CHANGELOG, audit A5/A7/
+A9/A10 rows, ADR-0019/0023 notes). Do not mark any requirement Verified.
+
+STOP: a new dependency outside the workspace set, a public Engine/UI break that
+cannot be avoided, an ORT or tokenizers behavior that contradicts the spec, or a
+test that also fails on main; report with the exact evidence.
+```
+
+### Lane P2: WP-2.4, store v2 (schema, migration, writer, readers)
+
+```text
+WORK PACKAGE: WP-2.4 per SPEC-0006 v0.2, R1-R19 only. R20-R24 are WP-2.5,
+R25-R30 are WP-2.13, and R31-R40 are WP-3.7; do not implement them here.
+RUNS ON: this workstation. BRANCH: wp/2.4-store-v2. STARTS AFTER: WP-2.1
+merged (it owns seeky-core/src/lib.rs, seeky-engine and seeky-search in wave 1).
+SPECS: SPEC-0006 v0.2 R1-R19 and §4.1-§4.2, §4.5-§4.6, §5.1-§5.2, §5.5-§5.7,
+§6.1-§6.3; SPEC-0002 §4.3, §5.2, §9; SPEC-0007 only for the jobs/files
+skeleton shapes; ADR-0018, ADR-0020, ADR-0023 (channels), ADR-0024 (file_class);
+docs/architecture/indexing.md §2.5-§4 and overview §4-§5.
+
+OWNED PATHS
+- crates/seeky-core: a new src/storage.rs with FileId, PassageId, VisualUnitId,
+  Modality, ChannelId, GenerationId, ChangeSeq, SpaceRecipe, GenerationRecipe,
+  BackendChoice, VectorChoice, Metric, StoreError, IndexError, StorageEvent, and
+  only the types §4.3 and §4.6 name. Add the one `mod`/`pub use` line to
+  src/lib.rs. Do NOT define the §4.4 index traits (WP-2.5); where a read
+  snapshot needs a retriever, use a store-owned enum and explain it in the PR.
+- crates/seeky-store: everything. Schema v2 DDL, PRAGMA user_version, forward
+  transactional migrations including PoC v1 -> v2, the single writer actor,
+  the WAL reader pool and snapshots, storage_report, disk pre-flight and disk
+  full, outbox replay, quarantine, generation rows/status, embedding_cache,
+  jobs/models skeletons, typed errors, privacy spans. Keep the as-built
+  FTS5/filename/exact-f32 query functions inside the store for now (WP-2.5 moves
+  them behind traits); the R9 tests use them.
+- crates/seeky-engine: open Store v2, migrate, use the writer handle and read
+  snapshots, and keep the SPEC-0002 Engine API and golden behavior. Indexing
+  passes prepared records only; no inference or user-file I/O inside the store.
+- crates/seeky-search: only the mechanical store-API wiring; no ranking change.
+  If this grows beyond wiring, stop and report.
+- Cargo.lock. blake3 and rusqlite are already dependencies; no new crate is
+  expected.
+- SPEC-0006 §3 Status cells R1-R19 only.
+MUST NOT TOUCH: crates/seeky-infer, crates/seeky-extract, apps/, tools/, bench/,
+.github/, deny.toml, root Cargo.toml, the plan and its indexes, CHANGELOG.md,
+the audit, other specs.
+
+TESTS FIRST (SPEC-0006 §6.1, R1-R19):
+store_writes_only_under_data_dir, db_records_relative_locations_only,
+gc_refuses_paths_outside_index_dir, empty_db_gets_latest_schema,
+current_db_open_runs_no_ddl, each_migration_step_is_one_transaction,
+failed_migration_leaves_db_at_previous_version, poc_db_migrates_without_loss
+(frozen synthetic PoC DDL fixture), poc_migration_preserves_lexical_and_filename_results,
+poc_vectors_are_not_imported, newer_schema_is_refused_without_writes,
+unknown_schema_is_refused_without_writes, reader_connections_reject_writes,
+writer_batches_respect_unit_and_time_bounds (fake clock),
+committed_write_visible_to_next_snapshot, search_completes_while_writer_txn_is_open
+(barrier, no sleeps), writer_api_takes_prepared_data_only,
+snapshot_pins_one_committed_state, hydration_drops_units_deleted_after_index_read,
+malformed_rows_yield_typed_errors, corrupt_index_bytes_never_panic,
+store_errors_contain_no_sentinels, store_spans_contain_no_sentinels,
+storage_report_sums_components, disk_full_rolls_back_and_pauses_writer,
+search_works_while_writer_paused, kill_during_commit_is_atomic (child process
+re-invoked with a fail-point env var), external_apply_follows_sqlite_commit,
+outbox_replay_after_kill_converges, replay_is_idempotent,
+corrupt_db_is_reported_and_untouched, quarantine_moves_inside_data_dir_only,
+missing_instance_is_marked_invalid, instance_ahead_of_db_is_invalid,
+checksum_mismatch_is_invalid, lexical_serves_while_vector_instance_rebuilds.
+Use per-test temp dirs, fixed seeds, barriers, and a fake external backend.
+No sleeps, no network, no user paths, no ranking-quality assertions.
+
+ORDER (commit each step green): (1) schema v2, user_version, fresh/open-no-DDL;
+(2) migration steps, PoC fixture migration, drop vectors; (3) writer actor,
+batching, reader pool, snapshot isolation; (4) storage_report, disk full,
+quarantine; (5) outbox and crash consistency; (6) generation rows/keys/status
+skeletons and embedding_cache; (7) engine/search wiring and the golden tests.
+
+GREEN: all AGENTS §5 checks, `cargo test --workspace --features hw-tests --
+--test-threads=1` (golden_hybrid_cpu still green), `cargo tree -p seeky-store -e
+normal` (no seeky-infer / seeky-extract), and a report of the current
+`cargo tree -p seeky-search` (R20 is WP-2.5, so this is evidence, not a gate).
+Report the PoC -> v2 migration duration on an `sdc-s`-sized PoC database
+(SPEC-0006 §6.2) as an uncommitted number in the PR, not a benchmark report.
+
+DONE: R1-R19 Implemented; the store opens, migrates, reads, and writes with the
+tests above; goldens unchanged; PR "WP-2.4: store v2" with a requirement ->
+test table and PROPOSED RECORDS (SPEC-0006 status, plan WP-2.4 row/§15.2/§16,
+CHANGELOG, audit A5/A7 closure where the store side applies). Do not mark a
+requirement Verified.
+
+STOP: WP-2.1 is not merged, a new dependency is needed, a change requires
+WP-2.5's traits beyond the minimal §4.3/§4.6 types, or a golden mismatches;
+report with the exact evidence.
+```
+
+### Lane P3: WP-2.2, offline export and bake-off toolchain
+
+```text
+WORK PACKAGE: WP-2.2 per SPEC-0005 v1.0 R24-R30. RUNS ON: this workstation.
+BRANCH: wp/2.2-bakeoff-toolchain. STARTS: now for R24-R29 (the offline Python
+toolchain), because it depends only on the Accepted SPEC-0005 §4.1 schema. R28's
+Rust cross-language test and R30's deploy/confirm stages start after WP-2.1
+merges; do not mark R28 or R30 Implemented before the Rust side passes. Record
+this split in the PR.
+SPECS: SPEC-0005 v1.0 R24-R30 and §4.1/§4.5; SPEC-0003 §4.8-§4.11 and R21;
+docs/benchmarks/methodology.md §8; ADR-0019, ADR-0021, ADR-0022, ADR-0023;
+tools/model-export/README.md, its requirements files, and the WP-0.6
+preregistration.
+ENVIRONMENT: the WP-0.6 Python 3.11 venv at
+%LOCALAPPDATA%\seeky-dev\wp06\venv already has torch 2.11.0+cpu, onnx 1.19.1,
+and onnxruntime 1.22.0. Reuse it or create a separate venv outside every Git
+worktree; never commit weights, exports, caches, or the venv.
+
+OWNED PATHS: tools/model-export/ (v2 CLI, modules, tests, requirements/locks;
+keep the external-workspace guard, hash-locked deps, and pinned interpreter),
+tools/seeky-bench/ (new bakeoff module, CLI wiring, tests; do not rewrite
+eval/compare/report/perf), Cargo.lock, root Cargo.toml only if the bakeoff
+needs a workspace dependency (prefer none; seeky-eval, serde_json and sha2 are
+present), SPEC-0005 §3 Status cells R24-R30.
+MUST NOT TOUCH: crates/ (R30 uses the Engine through its public API only),
+apps/, bench/corpora and bench/qrels, .github/, deny.toml, the plan and its
+indexes, CHANGELOG.md, the audit, or other specs.
+
+CONTENT
+- R24: `export`, `quantize`, `parity`, `emit-manifest`, `screen` subcommands
+  with the external `--workspace`, hash-locked deps, fixed seeds, no network in
+  quantize/parity/emit-manifest, `--timeout-seconds`, an atomic timeout artifact,
+  and exit 124.
+- R25: exports for bi-encoder embedders, cross-encoder rerankers, sparse
+  encoders, vision encoders, OCR detection/recognition, and split-graph OCR
+  transcription (vision + decoder with KV cache), plus static-bucket graphs and
+  an explicit eager attention switch; record exporter version, opset, attention
+  mode, and unsupported operators on failure.
+- R26: fp16, int8_dynamic, int8_static_qdq (entropy/percentile/minmax, sensitive
+  op exclusions), int8_weight_only, int4_matmul_nbits with external data, and
+  ingest `published_mixed`; verify ORT session creation, delete partial files on
+  failure, refuse `test`-split calibration data.
+- R27: parity against fp32 on fixed `dev` inputs with all methodology §8.4 and
+  §8.9 metrics; a deterministic parity_group only when every tolerance passes,
+  null otherwise with structured reasons; NPU probes in an isolated child.
+- R28: deterministic `model.json` and `parity_<comp>.jsonl` (raw image bytes for
+  vision), verified SHA-256 and byte counts, license/notice metadata; the
+  cross-language `emitted_manifest_loads_in_seeky_infer` test after WP-2.1.
+- R29: Stage A cache keyed by (candidate_id, revision, variant, input_sha256),
+  canonical SPEC-0003 six-column TREC runs, all metrics through
+  `seeky-bench` / `seeky-eval` (no second metric implementation).
+- R30: `seeky-bench bakeoff <area> --stage screen|deploy|confirm --candidates
+  <file>` writing results.json, summary.md, pareto.json, and
+  deployment-costs.json atomically; Pareto frontier; methodology §8.5 cost
+  table with D2/O3/V3/S2/S6/I3/R3 checks; §8.6 new-engine margins; the
+  SPEC-0003-R21 guard for `test` on confirm.
+
+TESTS FIRST: the SPEC-0005 §6.1 pytest tests for R24-R29 and the §6.1
+integration tests for R30. Use tiny synthetic PyTorch modules and tiny ONNX
+graphs; tests must run offline after setup and must prove a typed failure with
+no partial artifacts. Add `test_workspace_inside_git_is_rejected`,
+`test_offline_stages_make_no_network_calls`,
+`test_timeout_writes_atomic_artifact_and_exits_124`,
+`test_export_encoder_and_static_bucket`, `test_export_split_ocr_graph`,
+`test_export_records_opset_and_attention_mode`,
+`test_quantize_matrix_and_external_data`,
+`test_quantize_rejects_test_split_calibration`,
+`test_failed_quantization_cleans_up_partial_files`,
+`test_embedder_parity_requires_cosine_recall_and_ndcg`,
+`test_reranker_parity_requires_tau_and_ndcg`,
+`test_ocr_parity_requires_cer_and_hallucination`,
+`test_npu_probe_crash_is_isolated_and_reported`,
+`test_emit_manifest_deterministic_and_schema_valid`,
+`test_screen_cache_key_and_reuse`, `test_screen_emits_valid_spec0003_trec_run`,
+`bakeoff_screen_writes_pareto_and_summary`,
+`bakeoff_deploy_writes_cost_table`, `bakeoff_confirm_enforces_test_guard`.
+
+GREEN: `pytest` with the pinned interpreter, AGENTS §5, `cargo test -p
+seeky-bench`, `cargo clippy --workspace --all-targets -- -D warnings`, and an
+inspection that the offline stages import no network client.
+
+DONE: R24-R29 Implemented; R30 Implemented for screen and green for
+deploy/confirm after the WP-2.1 rebase; PR "WP-2.2: model-export v2 and bake-off
+toolchain" with a requirement -> test table and PROPOSED RECORDS (SPEC-0005
+status, plan WP-2.2 row, CHANGELOG). Select no model and claim no bake-off
+result.
+
+STOP: a new Python dependency not screened under ADR-0022, a need to touch
+crates/ or the plan, a conflict with the WP-0.6 preregistration, or no way to
+run the tests offline; report.
+```
+
+### Lane P4: WP-2.13, modality-aware contracts with no visual model
+
+```text
+WORK PACKAGE: WP-2.13 per SPEC-0005 R20-R23 (inference side) and SPEC-0006
+R25-R30 (storage and retrieval side). No visual model is selected and no
+visual indexing lane is added. RUNS ON: this workstation. BRANCH:
+wp/2.13-modality-contracts. STARTS AFTER: WP-2.1 and WP-2.4 merged.
+SPECS: SPEC-0005 v1.0 R20-R23 and §4.2/§5; SPEC-0006 v0.2 R25-R30 and §4.1,
+§4.3-§4.5, §5.4, §6.1; ADR-0023 decisions 1.3, 1.5, 1.6; ADR-0019, ADR-0021;
+SPEC-0002 §9.4.3/§9.4.4; methodology §8.9.
+
+OWNED PATHS: crates/seeky-core (infer.rs: ImageInput, EncodedImageFormat,
+VisionEmbedder, image-validation types; storage.rs: Modality, locator, channel
+and visual-unit types; lib.rs), crates/seeky-infer (vision preprocessing,
+lazy vision sessions, raw-byte parity, unload), crates/seeky-store (channels,
+visual_units, per-modality vector instances, generation status), crates/
+seeky-search (rank-only fusion over a variable list of tagged rankings; text
+output unchanged), crates/seeky-engine (text path never loads vision; descriptor
+plumbing), root Cargo.toml (add `image` = MIT/Apache-2.0,
+default-features = false, features png/jpeg/webp — pre-approved by SPEC-0005
+Q4), Cargo.lock, SPEC-0005 §3 cells R20-R23, SPEC-0006 §3 cells R25-R30.
+MUST NOT TOUCH: tools/, apps/, bench/corpora and bench/qrels, .github/,
+deny.toml, the plan and its indexes, CHANGELOG.md, the audit, or other docs. Do
+not select a visual model, add visual-unit selection, or add image queries to
+the UI.
+
+CONTENT
+- R20: a manifest declaring the image modality requires a vision component with
+  io, image_preprocessing, variants and parity; every component inherits the
+  manifest space_id; components validate and load independently.
+- R21: `VisionEmbedder: Send + Sync` accepts Encoded or Rgb8 ImageInput and
+  returns finite normalized TaggedVector tagged (space_id, Image, parity_group)
+  plus ActiveModelDescriptor; no codec or ORT type in seeky-core.
+- R22: text query and text indexing never open, stat-for-load, mmap, or create a
+  vision session, even with modalities ["text","image"]; text loads when the
+  vision pack is absent; unload releases vision sessions while text keeps
+  serving.
+- R23: Rust preprocessing exactly from ImagePreprocessingSpec (resize policy,
+  width/height, interpolation, color space, rescale, mean/std, layout, token
+  budget), typed InvalidImage for malformed or oversized input, and
+  parity-on-load starting from raw image bytes.
+- SPEC-0006 R25-R30: text channel always exists; units carry modality and
+  locator; visual_units exists and stays empty without an image channel; one
+  active and one building generation per channel; vector instances partitioned
+  by generation and modality; a text query opens no image instance; channel-
+  scoped generation changes; fusion over N tagged rankings uses ranks only and
+  keeps the text golden output unchanged.
+
+TESTS FIRST: SPEC-0005 §6.1 tests for R20-R23
+(multimodal_manifest_validates_text_and_vision_components,
+image_modality_without_vision_component_is_rejected,
+vision_embedder_tags_image_modality_and_space,
+text_query_never_opens_vision_component,
+text_loads_even_when_vision_pack_absent,
+vision_unload_keeps_text_session_serving,
+image_preprocess_matches_reference_tensor_values,
+malformed_or_oversized_image_yields_typed_error,
+vision_parity_runs_from_raw_image_bytes) and SPEC-0006 §6.1 tests for R25-R30
+(text_channel_always_exists, visual_units_empty_without_image_channel,
+one_active_and_one_building_per_channel,
+non_text_generation_rejects_lexical_component,
+vector_hits_never_mix_modalities, text_query_opens_no_image_instance,
+rebuilding_text_channel_leaves_visual_channel_untouched, fusion_uses_ranks_not_raw_scores).
+Use a counting asset loader and a fake vision session runner; a tiny synthetic
+ONNX graph under hw-tests is the only real-ORT vision test. Prove golden_lexical
+and golden_hybrid_cpu unchanged and no vision open on the text path.
+
+GREEN: AGENTS §5, the hw-tests command, `cargo tree -p seeky-core` unchanged,
+`cargo deny check` (image license), and inspection that the text path creates no
+vision session.
+
+DONE: R20-R23 and R25-R30 Implemented; text behavior and goldens unchanged; no
+visual model chosen; PR "WP-2.13: modality-aware contracts" with a requirement
+-> test table and PROPOSED RECORDS (both specs' status, plan WP-2.13 row/§15.2/
+§16, CHANGELOG, audit rows for the vision halves of A5/A7, an ADR-0023 note). Do
+not mark V1-V5 Verified (Phase 10).
+
+STOP: a visual model or weights are needed, a dependency beyond `image` is
+needed, a SPEC-0016 decision is required, or the text path would change;
+report.
+```
+
+## 8. Where the unattended run ends
+
+With ADR-0029 in force, the run decides and logs instead of pausing. It can
+reach:
+
+- **Phase 2 wave 1:** WP-2.1 merged and R1-R19 Implemented; the offline
+  `tools/model-export` half of WP-2.2 merged; the remaining item is the Rust
+  integration after WP-2.1.
+- **Phase 2 wave 2:** WP-2.4 merged (store v2 and the PoC migration), then the
+  WP-2.2 integration and WP-2.13 contracts; WP-2.5 follows WP-2.4.
+- **Bake-offs:** WP-2.6 to WP-2.12 start only after their dependencies in the
+  plan §7 are done; the orchestrator writes their briefs from the Accepted
+  specs and the methodology before launching them.
+- **Maintainer queue:** WP-1.7 (T1 perf and B0), WP-1.8 activation, the Phase 0
+  manual checks, hardware WPs, and any ADR-0022/ADR-0029 hard stop. Nothing
+  else waits.
+
+The run never marks a requirement Verified without its committed benchmark
+report, never selects a model outside a bake-off, and never starts a work
+package whose plan dependencies are not done.

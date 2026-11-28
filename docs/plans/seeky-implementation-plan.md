@@ -729,5 +729,8 @@ maintainer are in the [decision log](decision-log.md).
 7. Phase 2: gate H7 is complete. SPEC-0006 v0.2 and
    [SPEC-0005](../specs/SPEC-0005-model-manifest-and-ort-adapter.md) v1.0
    are Accepted (2026-11-28; Option A for Q1–Q5, manifest `model.json`).
-   Next: Phase 2 worker briefs for WP-2.1 (manifest, `seeky-core` traits,
-   CPU ORT adapter), WP-2.2, and WP-2.13 in `agent-briefs.md`.
+   The Phase 2 wave-1 briefs are committed in
+   [`agent-briefs.md`](agent-briefs.md) §7 (2026-11-28): WP-2.1 (manifest,
+   `seeky-core` traits, CPU ORT adapter) and the offline half of WP-2.2 are
+   running; WP-2.4 follows WP-2.1, and WP-2.13 follows WP-2.4. The
+   orchestrator starts each lane when its dependencies are merged.
