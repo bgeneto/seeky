@@ -72,3 +72,12 @@ synthetic sources, and `python -m sdc_generator verify` passed on the result:
 10,000 rendered files, 109,689 canonical passages, 112.5 MB, corpus hash
 `1d65b8ff04091850b8deefa34f5658bee0b87ec4ff29667f002f6cec88ac2ef0`. The tree
 stays git-ignored; this records the SPEC-0004 R5 scale proof.
+
+On 2026-11-28 `sdc-s` and `sdc-m` switched to `needle_mode: per_document`
+(WP-1.4 C3): every long report's needle sentence now carries its own code
+(`XT-<4471 + work index>`), so a needle query can single out one report. Only
+the 85 long-report documents (with their copies) and their 85 needle passages
+changed; every document and passage ID is the same. The rebuilt `sdc-s` still
+verifies at 10,000 files and 109,689 passages, corpus hash
+`3dbc2e22c47dd221c23688a55df762d4d0ffb41cc9b3b92f28a37f51c5c6c4a4`. `sdc-smoke` keeps the default
+`needle_mode: shared` and is byte-identical.

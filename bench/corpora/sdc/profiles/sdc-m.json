@@ -33,5 +33,6 @@
   },
   "scan_recipes": ["clean-150dpi-bilevel-png", "noise-skew-150dpi-bilevel-png"],
   "clock_start": "2018-01-01T00:00:00Z",
-  "clock_end": "2025-12-31T23:59:59Z"
+  "clock_end": "2025-12-31T23:59:59Z",
+  "needle_mode": "per_document"
 }

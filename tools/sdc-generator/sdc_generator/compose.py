@@ -272,6 +272,7 @@ def compose_work(
     seed: str,
     *,
     format_hint: str,
+    needle_mode: str = "shared",
 ) -> Work:
     """Compose one canonical work, deterministic in (template, index, seed)."""
 
@@ -361,6 +362,9 @@ def compose_work(
         return Work(work_index, template, title, str(data["language"]), folder, year, blocks)
 
     if kind == "long":
+        needle = str(data["needle"])
+        if needle_mode == "per_document":
+            needle = _document_needle(needle, work_index, file=file)
         add(heading_pool[0], "heading")
         pool = _order_texts(
             data["long_paragraphs"], seed, "long-paragraphs", key_root
@@ -370,7 +374,7 @@ def compose_work(
         inserted = False
         for index in range(target):
             if index == needle_index:
-                add(data["needle"], "paragraph")
+                add(needle, "paragraph")
                 inserted = True
             add(pool[index % len(pool)], "paragraph")
             if index in (needle_index // 2, target - 3):
@@ -379,7 +383,7 @@ def compose_work(
                     "heading",
                 )
         if not inserted:
-            add(data["needle"], "paragraph")
+            add(needle, "paragraph")
         return Work(work_index, template, title, str(data["language"]), folder, year, blocks)
 
     add(heading_pool[0], "heading")
@@ -393,6 +397,28 @@ def compose_work(
     for index in range(list_count):
         add(list_pool[index % len(list_pool)], "list_item")
     return Work(work_index, template, title, str(data["language"]), folder, year, blocks)
+
+
+_NEEDLE_CODE = re.compile(r"\b([A-Z]{2})-(\d{4})\b")
+
+
+def _document_needle(needle: str, work_index: int, *, file: str) -> str:
+    """The template needle with a code unique to this work (WP-1.4 C3).
+
+    Work indices are unique per template, so ``XT-4471`` becomes
+    ``XT-<4471 + index>``: one report holds each needle sentence.
+    """
+
+    match = _NEEDLE_CODE.search(needle)
+    if match is None:
+        raise SdcError(
+            SCHEMA_INVALID,
+            "a per-document needle needs a code like XT-4471 in the template needle",
+            file=file,
+            field="needle",
+        )
+    code = f"{match.group(1)}-{int(match.group(2)) + work_index}"
+    return needle[: match.start()] + code + needle[match.end() :]
 
 
 def _compose_code(
