@@ -324,7 +324,7 @@ pub fn write_judgment_manifest(fixture: &Fixture, update: impl FnOnce(&mut Value
         "split_seed": "sdc-smoke-v1",
         "compatible_corpus_hashes": [corpus["corpus_hash"]],
         "query_counts": {"dev": queries, "test": 0},
-        "query_file_sha256": {"queries.dev.jsonl": file_sha256["queries.dev.jsonl"]},
+        "query_file_sha256": {"dev": file_sha256["queries.dev.jsonl"]},
         "file_sha256": file_sha256,
         "test_pool_system_ids": [],
         "supersedes": null,

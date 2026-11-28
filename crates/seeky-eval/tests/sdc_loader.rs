@@ -349,7 +349,7 @@ fn write_judgment_manifest(qrels: &Path) {
         "split_seed": "sdc-smoke-v1",
         "compatible_corpus_hashes": [corpus_hash(qrels)],
         "query_counts": {"dev": 4, "test": 0},
-        "query_file_sha256": {"queries.dev.jsonl": query_hash},
+        "query_file_sha256": {"dev": query_hash},
         "file_sha256": file_sha256,
         "test_pool_system_ids": [],
         "supersedes": null,
@@ -499,4 +499,23 @@ fn graded_qrels_validate_evidence_and_hashes() {
         .code(),
         "DANGLING_REFERENCE"
     );
+}
+
+/// Regression: `sdc-generator judgments freeze-split` keys
+/// `query_file_sha256` by split name (`dev`), and the loader used to look it
+/// up by file name, so the first published set failed with
+/// `FROZEN_REQUIRED`. Loads the committed `sdc-smoke-v1` set as published
+/// (SPEC-0003 R3, SPEC-0004 §5.4).
+#[test]
+fn committed_sdc_smoke_v1_loads_as_published() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dataset = load_sdc(
+        &root.join("bench/corpora/sdc/sdc-smoke"),
+        &root.join("bench/qrels/sdc/sdc-smoke-v1"),
+        Split::Dev,
+        EvaluationConfiguration::Default,
+    )
+    .unwrap();
+    assert_eq!(dataset.id, "sdc-smoke");
+    assert!(!dataset.queries().is_empty());
 }
