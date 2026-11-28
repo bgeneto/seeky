@@ -7,7 +7,7 @@ from pathlib import Path
 from . import config
 from .audit import audit_rows
 from .corpus import Corpus
-from .emit import assign_ids, assign_splits, build_rows, write_set
+from .emit import assign_ids, assign_splits, build_rows, pair_strata, write_set
 from .judge import build_judgments
 from .model import Runner
 from .semantic import build_all_llm
@@ -116,6 +116,50 @@ def run_redraft(
         "first_id": identified[0][0] if identified else None,
         "last_id": identified[-1][0] if identified else None,
     }
+
+
+def run_resplit(draft_dir: Path) -> dict:
+    """Re-pair dev/test over the non-rejected queries of a draft set.
+
+    `judgments freeze-split` recomputes the SPEC-0004 5.4 assignment over the
+    queries that are not rejected, so after a review rejects queries (or new
+    drafts are appended) the stored splits must be recomputed the same way.
+    Rejected queries keep their old split; no other field and no qrels file
+    changes. An odd stratum is a drafting error: nothing is written.
+    """
+
+    from .jsonio import jsonl_bytes, load_json, pretty_bytes, read_jsonl, write_bytes
+
+    manifest_path = draft_dir / "judgment-set.json"
+    current = load_json(manifest_path)
+    if current["state"] != "draft":
+        raise ValueError("only a draft set can be re-split")
+    queries = read_jsonl(draft_dir / "queries.draft.jsonl")
+    strata: dict[tuple[str, str, str], list[str]] = {}
+    for row in queries:
+        if row["provenance"]["state"] != "rejected":
+            key = (row["category"], row["language_slice"], row["configuration"])
+            strata.setdefault(key, []).append(row["_id"])
+    odd = {key: len(ids) for key, ids in strata.items() if len(ids) % 2}
+    if odd:
+        listed = ", ".join(f"{'/'.join(key)}={count}" for key, count in sorted(odd.items()))
+        raise ValueError(f"odd strata (add or reject one draft first): {listed}")
+    splits = pair_strata(strata, current["split_seed"])
+    moved = 0
+    for row in queries:
+        new = splits.get(row["_id"])
+        if new is not None and new != row["split"]:
+            row["split"] = new
+            moved += 1
+    write_bytes(draft_dir / "queries.draft.jsonl", jsonl_bytes(queries))
+    current["query_counts"] = {
+        split: sum(1 for row in queries if row["split"] == split) for split in ("dev", "test")
+    }
+    write_bytes(manifest_path, pretty_bytes(current))
+    eligible = {
+        split: sum(1 for qid, value in splits.items() if value == split) for split in ("dev", "test")
+    }
+    return {"moved": moved, "eligible": eligible, "strata": len(strata)}
 
 
 def remap_spans(old_text: str, new_text: str, spans: list[dict]) -> list[dict] | None:

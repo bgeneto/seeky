@@ -129,6 +129,14 @@ def _cmd_retarget(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_resplit(args: argparse.Namespace) -> int:
+    from .pipeline import run_resplit
+
+    summary = run_resplit(Path(args.set))
+    print(json.dumps(summary, sort_keys=True, separators=(",", ":")))
+    return 0
+
+
 def _cmd_audit(args: argparse.Namespace) -> int:
     summary = audit_directory(
         Path(args.set),
@@ -338,6 +346,12 @@ def build_parser() -> argparse.ArgumentParser:
     retarget.add_argument("--corpus", required=True)
     retarget.add_argument("--set", required=True)
     retarget.set_defaults(handler=_cmd_retarget)
+
+    resplit = commands.add_parser(
+        "resplit", help="re-pair dev/test over the non-rejected queries before freeze-split"
+    )
+    resplit.add_argument("--set", required=True)
+    resplit.set_defaults(handler=_cmd_resplit)
 
     audit = commands.add_parser("audit", help="audit a quarantined draft directory")
     audit.add_argument("--set", required=True)
