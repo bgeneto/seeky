@@ -5,13 +5,15 @@
   "file_sha256": {},
   "judgment_set_id": "sdc-smoke-v1",
   "query_counts": {
-    "dev": 55,
+    "dev": 45,
     "test": 0
   },
-  "query_file_sha256": {},
+  "query_file_sha256": {
+    "dev": "914bc86ad09d58ab306c31911b01990e73eea4f55d720576ee5514e96b3ebc38"
+  },
   "schema_version": 1,
   "split_seed": "sdc-smoke-v1-split-v1",
-  "state": "draft",
+  "state": "split_frozen",
   "supersedes": null,
   "test_exposure": "not-applicable",
   "test_pool_system_ids": []
