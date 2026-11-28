@@ -231,6 +231,21 @@ python -m qrels_drafter retarget `
 Grades and provenance are unchanged, so check first that the judged text still
 supports them (for C3, every verified needle phrase has the same holders).
 
+`freeze-split` pairs dev/test over the queries a review kept, so after
+rejections (or appended drafts) the stored splits must be recomputed the same
+way. `resplit` does that and touches nothing but the `split` fields of
+non-rejected queries and `query_counts`; it refuses, without writing, when a
+stratum is odd (add or reject one draft first):
+
+```powershell
+python -m qrels_drafter resplit --set bench/qrels/sdc/drafts/sdc-v1
+```
+
+`apply-review` applies a reviewer's prompt-v1 JSON Lines output to the draft
+records it covers (`--corpus`, `--set`, `--review`, `--reviewer`); see
+`docs/benchmarks/sdc-v1-second-review.md` for the verdict rules. A model
+reviewer's own drafts carry the SHA-256 of the review prompt block.
+
 Version 0.2.0 changes (first `sdc-v1` H6 review):
 
 - `known_item`: a title shared by other documents is disambiguated with the
@@ -247,8 +262,13 @@ Version 0.2.0 changes (first `sdc-v1` H6 review):
 
 ## What the committed draft contains
 
-732 queries, 366 in `dev` and 366 in `test`, assigned by the SPEC-0004 5.4
-stratified procedure over `(category, language_slice, configuration)`:
+As first drafted: 732 queries, 366 in `dev` and 366 in `test`, assigned by the
+SPEC-0004 5.4 stratified procedure over `(category, language_slice,
+configuration)`. After the first H6 review it holds 1,055 queries: the review
+trail of rejected originals, 168 tool redrafts (C2/C3), and 155 semantic
+replacements drafted by `llm:claude-opus-5-5@claude-opus-5-5` under
+`docs/benchmarks/query-drafting-brief.md` v1 (C4); `resplit` pairs the 720
+kept queries 360 / 360. The first draft was:
 
 | Category | Queries | Drafter |
 |---|---:|---|

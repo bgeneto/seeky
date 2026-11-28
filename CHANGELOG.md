@@ -12,6 +12,16 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- `sdc-v1` semantic replacements (WP-1.4 C4, ADR-0028): 155 conceptual,
+  cross_language, and exploratory queries drafted by
+  `llm:claude-opus-5-5@claude-opus-5-5` under `query-drafting-brief.md` v1,
+  with every target-language holder, duplicate, and version judged; they
+  await review by a model other than Opus. The same model reviewed the 168
+  new tool drafts (160 accepted, 8 rejected). `qrels-drafter resplit`
+  re-pairs dev/test over the non-rejected queries the way
+  `judgments freeze-split` checks them (720 queries, 360 dev / 360 test).
+  `qrels-drafter apply-review` applies a reviewer's prompt-v1 log to the
+  draft records, refusing any self-verification.
 - `qrels-drafter` 0.2.0 (WP-1.4, first `sdc-v1` H6 review): `known_item`
   queries name one document (a shared title gets the anchor's unique reference
   code); `mixed_semantic_metadata` grades honor every filter, include every

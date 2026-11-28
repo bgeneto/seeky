@@ -129,6 +129,23 @@ def _cmd_retarget(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_resplit(args: argparse.Namespace) -> int:
+    from .pipeline import run_resplit
+
+    summary = run_resplit(Path(args.set))
+    print(json.dumps(summary, sort_keys=True, separators=(",", ":")))
+    return 0
+
+
+def _cmd_apply_review(args: argparse.Namespace) -> int:
+    from .review import apply_review, prompt_sha256
+
+    prompt_hash = prompt_sha256(Path(args.prompt)) if args.reviewer.startswith("llm:") else None
+    summary = apply_review(Path(args.corpus), Path(args.set), Path(args.review), args.reviewer, prompt_hash)
+    print(json.dumps(summary, sort_keys=True, separators=(",", ":")))
+    return 0
+
+
 def _cmd_audit(args: argparse.Namespace) -> int:
     summary = audit_directory(
         Path(args.set),
@@ -338,6 +355,26 @@ def build_parser() -> argparse.ArgumentParser:
     retarget.add_argument("--corpus", required=True)
     retarget.add_argument("--set", required=True)
     retarget.set_defaults(handler=_cmd_retarget)
+
+    resplit = commands.add_parser(
+        "resplit", help="re-pair dev/test over the non-rejected queries before freeze-split"
+    )
+    resplit.add_argument("--set", required=True)
+    resplit.set_defaults(handler=_cmd_resplit)
+
+    review = commands.add_parser(
+        "apply-review", help="apply a prompt-v1 review log to the draft records it covers"
+    )
+    review.add_argument("--corpus", required=True)
+    review.add_argument("--set", required=True)
+    review.add_argument("--review", required=True, help="the reviewer's JSON Lines output")
+    review.add_argument("--reviewer", required=True, help="human:<id> or llm:<model>@<revision>")
+    review.add_argument(
+        "--prompt",
+        default=str(Path(__file__).resolve().parents[3] / "docs" / "benchmarks" / "judgment-review-prompt.md"),
+        help="the review prompt file (its PROMPT v1 hash goes on a model reviewer's own drafts)",
+    )
+    review.set_defaults(handler=_cmd_apply_review)
 
     audit = commands.add_parser("audit", help="audit a quarantined draft directory")
     audit.add_argument("--set", required=True)

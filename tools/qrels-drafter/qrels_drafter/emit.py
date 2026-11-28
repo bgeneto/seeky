@@ -52,6 +52,12 @@ def assign_splits(
     strata: dict[tuple[str, str, str], list[str]] = {}
     for query_id, draft in identified:
         strata.setdefault(stratum(draft), []).append(query_id)
+    return pair_strata(strata, split_seed)
+
+
+def pair_strata(strata: dict[tuple[str, str, str], list[str]], split_seed: str) -> dict[str, str]:
+    """Pair query IDs inside each stratum exactly as `judgments freeze-split` checks."""
+
     splits: dict[str, str] = {}
     for key in sorted(strata):
         ids = strata[key]
