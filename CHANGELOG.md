@@ -17,8 +17,12 @@ roadmap (§6), with the date.
   and google-neon's own judgment changes (326 accepted, 6 regraded for the
   xlsx tables that list installation steps and invoice costs), Opus
   verified those 1,021 regraded records, and `judgments freeze-split`
-  froze 720 queries (360 dev / 360 test). Publishing waits for the
-  WP-1.7 pools.
+  froze 720 queries (360 dev / 360 test).
+- `sdc-v1` is published at `bench/qrels/sdc/sdc-v1/` (WP-1.4 Done,
+  SPEC-0004 0.8): 42,052 document and 56,927 passage judgments, test panel
+  `b0-poc-cpu` and `b0-poc-lexical`, so `seeky-bench eval --corpus sdc-s`
+  finds frozen qrels. Run pooling is deferred: reports disclose their
+  unjudged top-20 share, and the depth-20 top-up ships as `sdc-v2`.
 - `sdc-v1` semantic replacements (WP-1.4 C4, ADR-0028): 155 conceptual,
   cross_language, and exploratory queries drafted by
   `llm:claude-opus-5-5@claude-opus-5-5` under `query-drafting-brief.md` v1,

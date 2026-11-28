@@ -17,5 +17,8 @@
   "state": "split_frozen",
   "supersedes": null,
   "test_exposure": "unexposed",
-  "test_pool_system_ids": []
+  "test_pool_system_ids": [
+    "b0-poc-cpu",
+    "b0-poc-lexical"
+  ]
 }

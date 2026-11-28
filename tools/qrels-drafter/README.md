@@ -270,7 +270,7 @@ replacements drafted by `llm:claude-opus-5-5@claude-opus-5-5` under
 `docs/benchmarks/query-drafting-brief.md` v1 (C4); `resplit` pairs the 720
 kept queries 360 / 360. After the second H6 review (deepseek-flash, then
 Opus on deepseek's own regrades) no record is a draft and the set is
-`split_frozen`; the file names keep `.draft` until `judgments publish`. The
+`split_frozen`; the published copy is `bench/qrels/sdc/sdc-v1/`. The
 first draft was:
 
 | Category | Queries | Drafter |
