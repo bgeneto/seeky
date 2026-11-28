@@ -165,5 +165,29 @@ class ReviewFixes(unittest.TestCase):
         self.assertGreater(checked, 0)
 
 
+    def test_unique_needles_never_fall_back_to_a_shared_phrase(self):
+        # C3: the smoke corpus repeats one needle across its long reports, so
+        # with unique_needles a needle is either held by one report family or
+        # not drafted at all; the default keeps the shared-phrase fallback.
+        from qrels_drafter.templates import TemplateDrafter
+
+        strict = TemplateDrafter(self.corpus, unique_needles=True)
+        lenient = TemplateDrafter(self.corpus)
+        reports = strict._docs("needle_in_haystack", "en")
+        self.assertTrue(reports)
+        shared_fallbacks = 0
+        for doc in reports:
+            for slot in range(3):
+                draft = strict._make("needle_in_haystack", doc, "en", "en", 0, slot)
+                if draft is not None:
+                    holders = set(self.corpus.documents_with_phrase(draft.literal))
+                    family = {doc.id, *(member for member, _ in self.corpus.related(doc.id))}
+                    self.assertTrue(holders <= family, draft.literal)
+                fallback = lenient._make("needle_in_haystack", doc, "en", "en", 0, slot)
+                if fallback is not None and draft is None:
+                    shared_fallbacks += 1
+        self.assertGreater(shared_fallbacks, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

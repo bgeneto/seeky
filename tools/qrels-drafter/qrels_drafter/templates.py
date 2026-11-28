@@ -104,9 +104,15 @@ def _unique(text: str) -> str:
 
 
 class TemplateDrafter:
-    def __init__(self, corpus: Corpus, seed: str = config.DRAFT_SEED) -> None:
+    def __init__(
+        self, corpus: Corpus, seed: str = config.DRAFT_SEED, *, unique_needles: bool = False
+    ) -> None:
         self.corpus = corpus
         self.seed = seed
+        # C3: on a corpus with per-document needles (profile needle_mode
+        # "per_document"), a needle must name one report family; a corpus with
+        # shared needles (sdc-smoke) keeps the shared-phrase fallback.
+        self.unique_needles = unique_needles
         self._cache: dict[tuple[str, str], list[Document]] = {}
 
     # -- uniqueness ------------------------------------------------------
@@ -121,7 +127,9 @@ class TemplateDrafter:
             phrase, self._related(doc) | {doc.id}
         )
 
-    def _pick_phrase(self, doc: Document, windows) -> tuple[Passage, str] | None:
+    def _pick_phrase(
+        self, doc: Document, windows, *, allow_shared: bool = True
+    ) -> tuple[Passage, str] | None:
         """The first phrase only the anchor family contains, else the first phrase.
 
         A template corpus can repeat every sentence across documents (the SDC
@@ -140,7 +148,7 @@ class TemplateDrafter:
                 fallback = (passage, phrase)
             if self._phrase_is_unique(doc, phrase):
                 return passage, phrase
-        return fallback
+        return fallback if allow_shared else None
 
     def _filename_is_unique(self, doc: Document, fragment: str) -> bool:
         """True when the filename fragment selects one document family."""
@@ -356,7 +364,9 @@ class TemplateDrafter:
                     for step in range(41):
                         yield passage, _phrase(passage.text, 7, (start + step) % 41)
 
-            picked = self._pick_phrase(doc, needle_windows())
+            picked = self._pick_phrase(
+                doc, needle_windows(), allow_shared=not self.unique_needles
+            )
             if picked is None:
                 return None
             passage, phrase = picked

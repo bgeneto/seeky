@@ -56,6 +56,7 @@ def run_redraft(
     categories: list[str],
     *,
     spec: config.SetSpec = config.FULL_SET,
+    unique_needles: bool = False,
 ) -> dict:
     """Append fresh tool drafts for ``categories`` to an existing draft set.
 
@@ -84,7 +85,7 @@ def run_redraft(
 
     from .templates import TemplateDrafter
 
-    drafter = TemplateDrafter(corpus, spec.draft_seed)
+    drafter = TemplateDrafter(corpus, spec.draft_seed, unique_needles=unique_needles)
     drafts = []
     for category in config.TEMPLATE_CATEGORIES:
         if category not in categories:
@@ -114,4 +115,82 @@ def run_redraft(
         "added_passages": len(new_passages),
         "first_id": identified[0][0] if identified else None,
         "last_id": identified[-1][0] if identified else None,
+    }
+
+
+def remap_spans(old_text: str, new_text: str, spans: list[dict]) -> list[dict] | None:
+    """Move UTF-8 evidence spans from ``old_text`` to the same words in ``new_text``.
+
+    Returns None when a span's exact text no longer occurs in the new passage,
+    so the caller can refuse instead of pointing evidence at other words.
+    """
+
+    old_bytes, new_bytes = old_text.encode("utf-8"), new_text.encode("utf-8")
+    result: list[dict] = []
+    for span in spans:
+        piece = old_bytes[span["start_utf8"] : span["end_utf8"]]
+        start = new_bytes.find(piece)
+        if not piece or start < 0:
+            return None
+        nearest = start
+        while start >= 0:
+            if abs(start - span["start_utf8"]) < abs(nearest - span["start_utf8"]):
+                nearest = start
+            start = new_bytes.find(piece, start + 1)
+        result.append({"end_utf8": nearest + len(piece), "start_utf8": nearest})
+    return result
+
+
+def run_retarget(old_corpus_root: Path, corpus_root: Path, draft_dir: Path) -> dict:
+    """Point a draft set at a regenerated corpus with the same document and passage IDs.
+
+    Used when a generator change rewrites some documents (C3: per-document
+    needles) but keeps every ID: target text hashes are refreshed and evidence
+    spans move to the same words. Grades and provenance are unchanged, so run it
+    only after checking that the judged text still supports them; it refuses a
+    missing document or passage and a span whose words disappeared.
+    """
+
+    from .jsonio import load_json, read_jsonl
+
+    old = Corpus.load(Path(old_corpus_root))
+    new = Corpus.load(Path(corpus_root))
+    manifest = load_json(draft_dir / "judgment-set.json")
+    if old.corpus_hash not in manifest["compatible_corpus_hashes"]:
+        raise ValueError("the old corpus does not match the draft set")
+    queries = read_jsonl(draft_dir / "queries.draft.jsonl")
+    documents = read_jsonl(draft_dir / "qrels.draft.documents.jsonl")
+    passages = read_jsonl(draft_dir / "qrels.draft.passages.jsonl")
+
+    def passage(corpus: Corpus, document_id: str, passage_id: str):
+        return next((item for item in corpus.passages(document_id) if item.id == passage_id), None)
+
+    changed_documents = changed_passages = 0
+    for row in documents:
+        document = new.documents.get(row["document_id"])
+        if document is None:
+            raise ValueError(f"document {row['document_id']} is missing from the new corpus")
+        if row["document_text_sha256"] != document.text_sha256:
+            row["document_text_sha256"] = document.text_sha256
+            changed_documents += 1
+    for row in passages:
+        before = passage(old, row["document_id"], row["passage_id"])
+        after = passage(new, row["document_id"], row["passage_id"])
+        if before is None or after is None:
+            raise ValueError(f"passage {row['passage_id']} is missing")
+        if row["passage_text_sha256"] == after.text_sha256:
+            continue
+        spans = remap_spans(before.text, after.text, row["evidence_spans"])
+        if spans is None:
+            raise ValueError(f"{row['query_id']}: evidence in {row['passage_id']} no longer occurs")
+        row["evidence_spans"] = spans
+        row["passage_text_sha256"] = after.text_sha256
+        changed_passages += 1
+    splits = {row["_id"]: row["split"] for row in queries}
+    spec = config.FULL_SET if manifest["judgment_set_id"] == config.FULL_SET.set_id else config.SMOKE_SET
+    write_set(draft_dir, new.corpus_hash, splits, queries, documents, passages, spec)
+    return {
+        "corpus_hash": new.corpus_hash,
+        "document_rows": changed_documents,
+        "passage_rows": changed_passages,
     }

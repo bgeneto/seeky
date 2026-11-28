@@ -114,7 +114,17 @@ def _cmd_draft(args: argparse.Namespace) -> int:
 def _cmd_redraft(args: argparse.Namespace) -> int:
     from .pipeline import run_redraft
 
-    summary = run_redraft(Path(args.corpus), Path(args.set), args.category)
+    summary = run_redraft(
+        Path(args.corpus), Path(args.set), args.category, unique_needles=args.unique_needles
+    )
+    print(json.dumps(summary, sort_keys=True, separators=(",", ":")))
+    return 0
+
+
+def _cmd_retarget(args: argparse.Namespace) -> int:
+    from .pipeline import run_retarget
+
+    summary = run_retarget(Path(args.old_corpus), Path(args.corpus), Path(args.set))
     print(json.dumps(summary, sort_keys=True, separators=(",", ":")))
     return 0
 
@@ -314,7 +324,20 @@ def build_parser() -> argparse.ArgumentParser:
     redraft.add_argument("--corpus", required=True)
     redraft.add_argument("--set", required=True)
     redraft.add_argument("--category", required=True, nargs="+", choices=sorted(config.TEMPLATE_CATEGORIES))
+    redraft.add_argument(
+        "--unique-needles",
+        action="store_true",
+        help="needles must name one report family (corpus built with needle_mode per_document)",
+    )
     redraft.set_defaults(handler=_cmd_redraft)
+
+    retarget = commands.add_parser(
+        "retarget", help="point a draft set at a regenerated corpus with the same IDs"
+    )
+    retarget.add_argument("--old-corpus", required=True)
+    retarget.add_argument("--corpus", required=True)
+    retarget.add_argument("--set", required=True)
+    retarget.set_defaults(handler=_cmd_retarget)
 
     audit = commands.add_parser("audit", help="audit a quarantined draft directory")
     audit.add_argument("--set", required=True)

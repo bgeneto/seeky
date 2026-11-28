@@ -141,7 +141,8 @@ python -m sdc_generator build `
   --cache "$env:LOCALAPPDATA\seeky-dev\sdc-cache" `
   --output bench/corpora/sdc/sdc-s
 python -m sdc_generator verify --output bench/corpora/sdc/sdc-s
-# must print 1d65b8ff04091850b8deefa34f5658bee0b87ec4ff29667f002f6cec88ac2ef0
+# must print 3dbc2e22c47dd221c23688a55df762d4d0ffb41cc9b3b92f28a37f51c5c6c4a4
+# (1d65b8ff... before needle_mode per_document, 2026-11-28)
 ```
 
 Then draft, audit, and validate:
@@ -213,7 +214,22 @@ python -m qrels_drafter redraft `
 
 New queries get IDs after the current maximum, splits paired inside each new
 stratum, and never reuse a query text already in the set. They are
-`state: draft` and need a review before promotion.
+`state: draft` and need a review before promotion. Add `--unique-needles` on a
+corpus built with `needle_mode: per_document` so every needle names one report
+family (no shared-phrase fallback).
+
+When a generator change rewrites some documents but keeps every document and
+passage ID, `retarget` refreshes the target text hashes and moves evidence spans
+to the same words, refusing a missing ID or a span whose words disappeared:
+
+```powershell
+python -m qrels_drafter retarget `
+  --old-corpus <old sdc-s> --corpus bench/corpora/sdc/sdc-s `
+  --set bench/qrels/sdc/drafts/sdc-v1
+```
+
+Grades and provenance are unchanged, so check first that the judged text still
+supports them (for C3, every verified needle phrase has the same holders).
 
 Version 0.2.0 changes (first `sdc-v1` H6 review):
 
@@ -225,6 +241,9 @@ Version 0.2.0 changes (first `sdc-v1` H6 review):
   a filter-violating duplicate is grade 0, a superseded version grade 2, and
   evidence is a body passage. On `sdc-v1` the fixed judge reproduces the
   reviewer's corrected grades for all 84 queries.
+- `needle_in_haystack`: with `--unique-needles`, a needle is drafted only from a
+  phrase one report family holds (C3, with the generator's per-document
+  needles).
 
 ## What the committed draft contains
 
@@ -276,7 +295,8 @@ committed-draft tests fail loudly if a record stops being an unverified draft.
   committed files are the artifact of record.
 - No pooling, no frozen hashes, no `test` exposure: the manifest stays
   `state: "draft"`, `test_exposure: "unexposed"`.
-- `needle_in_haystack` cannot reach single-target needles on `sdc-s`: the 85
-  long reports share one sentence pool (35 distinct paragraphs, 4 of them in a
-  single report) and one fixed `needle` sentence. Fixing it needs per-document
-  needle content in the corpus generator, not a drafter change.
+- Needles on `sdc-s` are single-target only through the per-document needle
+  code: the long reports share one paragraph pool, so nearly every needle
+  reads `The XT-<code> calibration protocol requires the`. They are valid but
+  lexically easy; richer per-report needle wording would need more generator
+  content.
