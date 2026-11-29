@@ -1401,11 +1401,11 @@ exact evidence.
 With ADR-0029 in force, the run decides and logs instead of pausing. It can
 reach:
 
-- **Phase 2 wave 1:** WP-2.1 merged and R1-R19 Implemented; the offline
-  `tools/model-export` half of WP-2.2 merged; the remaining item is the Rust
-  integration after WP-2.1.
-- **Phase 2 wave 2:** WP-2.4 merged (store v2 and the PoC migration), then the
-  WP-2.2 integration and WP-2.13 contracts; WP-2.5 follows WP-2.4.
+- **Phase 2 wave 1 (done):** WP-2.1 merged (SPEC-0005 R1-R19; PR #35) and the
+  offline `tools/model-export` half of WP-2.2 merged (R24-R27, R29; PR #34).
+- **Phase 2 wave 2 (running):** WP-2.4 store v2 (SPEC-0006 R1-R19) and the
+  WP-2.2 Rust integration (R28's cross-language test and R30 deploy/confirm).
+  WP-2.5 index traits follows WP-2.4; WP-2.13 follows WP-2.4 and WP-2.5.
 - **Bake-offs:** WP-2.6 to WP-2.12 start only after their dependencies in the
   plan §7 are done; the orchestrator writes their briefs from the Accepted
   specs and the methodology before launching them.
