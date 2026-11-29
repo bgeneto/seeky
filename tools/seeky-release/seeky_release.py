@@ -1,14 +1,17 @@
-"""Emit a Seeky release record, its checksum list, and rebuild comparisons.
+"""Emit a Seeky release record, its checksum list, a rebuild comparison, and the
+fail-closed release checklist.
 
-SPEC-0015 WP-9.1. Offline, stdlib only (Python 3.12+), internal tooling that is
-never shipped (ADR-0008). It reads built artifacts, the bundle configuration,
-the workspace version, CI provenance, and build-emitted trust data, and writes
-`release.json` (schema 1) and `SHA256SUMS`. It never signs, never needs a key
-or certificate, never publishes, and never touches the network.
+SPEC-0015 WP-9.1 and WP-9.2. Offline, stdlib only (Python 3.12+), internal
+tooling that is never shipped (ADR-0008). It reads built artifacts, the bundle
+configuration, the workspace version, CI provenance, build-emitted trust data,
+and committed reports, and writes `release.json` (schema 1), `SHA256SUMS`, a
+rebuild comparison, and `checklist.json`. It never signs, never needs a key or
+certificate, never publishes, and never touches the network.
 
-The record is written deterministically: canonical field order, no wall-clock
-timestamp, no host path, no user name, and no machine identifier (R7, R10,
-R32). Two runs over the same inputs produce identical bytes.
+The record and the checklist are written deterministically: canonical field
+order, no host path, no user name, and no machine identifier (R7, R10, R32).
+The checklist's `generated_at_unix_s` is the release commit time (or an explicit
+`--generated-at`), so two runs over the same inputs produce identical bytes.
 
 Usage: python tools/seeky-release/seeky_release.py --help
 
@@ -26,6 +29,7 @@ import datetime as _dt
 import hashlib
 import json
 import re
+import shlex
 import subprocess
 import sys
 import tomllib
@@ -196,6 +200,76 @@ MATRIX: tuple[Target, ...] = (
 
 TARGETS = {target.id: target for target in MATRIX}
 SIGNING_KINDS = {"windows": ("authenticode",), "macos": ("apple-developer-id",)}
+
+# ---------------------------------------------------------------------------
+# Release checklist constants (SPEC-0015 section 4.4 / 5.4, WP-9.2).
+# ---------------------------------------------------------------------------
+
+# Methodology section 4 labels a report may carry. T2 is iteration-only and
+# never claims a budget is met; `release.evidence_tiers` omits it by default.
+_EVIDENCE_TIER_LABELS = frozenset({"T0", "T1", "T1-emulated", "T2"})
+
+# Budgets in the fixed evaluation order of SPEC-0015 section 5.4.
+_SEARCH_BUDGETS = ("S1", "S2", "S3", "S4", "S5", "S6")
+_INDEX_BUDGETS = ("I1", "I2", "I3", "I4", "I5")
+_RESOURCE_BUDGETS = ("R1", "R2", "R3", "R4", "R5", "R6")
+_OCR_BUDGETS = ("O1", "O2", "O3", "O4")
+_VISUAL_BUDGETS = ("V1", "V2", "V3", "V4", "V5")
+_BYTE_GATES = frozenset({"D1", "D2", "O3", "V3"})
+_QUALITY_GATES = ("Q1", "Q2", "Q3", "Q4", "Q5", "Q6", "Q7")
+
+_REQUIRED_CI_CHECKS = (
+    "fmt",
+    "clippy",
+    "clippy-hw",
+    "test",
+    "deny",
+    "frontend",
+    "locales",
+    "smoke",
+)
+
+# ADR-0022 forbidden families, matched case-insensitively against the SPDX
+# expression. A report that calls one of these `allowed` still fails.
+_FORBIDDEN_SPDX = (
+    "GPL",
+    "AGPL",
+    "LGPL",
+    "CC-BY-NC",
+    "CC-BY-ND",
+    "CC-BY-SA",
+    "NONCOMMERCIAL",
+    "RESEARCH ONLY",
+)
+
+# A shipped artifact or record must not carry a secret, an upload/telemetry
+# endpoint, or an enabled development override (R30). These are byte markers,
+# not a security scanner; a hit is a release stop.
+_SECRET_MARKERS = (
+    b"-----BEGIN " + b"PRIVATE KEY-----",
+    b"-----BEGIN RSA PRIVATE KEY-----",
+    b"-----BEGIN OPENSSH PRIVATE KEY-----",
+    b"AWS_SECRET_ACCESS_KEY",
+    b"GITHUB_TOKEN",
+    b"CI_JOB_TOKEN",
+    b"SEEKY_ASSET_WRITE_TOKEN",
+)
+_ENDPOINT_MARKERS = (
+    b"google-analytics.com",
+    b"api.segment.io",
+    b"sentry.io",
+    b"crash-upload",
+    b"telemetry",
+    b"update-check",
+    b"checkForUpdates",
+)
+_DEV_OVERRIDE_MARKERS = (
+    b"SEEKY_DEV_OVERRIDE=1",
+    b"SEEKY_DEVELOPMENT_OVERRIDE=1",
+    b"DEV_OVERRIDE_ENABLED=1",
+)
+_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+
 
 _EXTENSIONS = {
     "msi": (".msi",),
@@ -462,6 +536,8 @@ class ReleaseConfig:
     rebuild_mode: str
     pdfium_version: str
     pdfium_libraries: Mapping[str, str]
+    evidence_tiers: tuple[str, ...]
+    gate_budgets: Mapping[str, int]
 
 
 def _strict_object(
@@ -498,6 +574,7 @@ def load_config(path: Path) -> ReleaseConfig:
             "rebuild_mode",
             "pdfium",
         ),
+        optional=("evidence_tiers", "gate_budgets"),
     )
     if data["schema"] != SCHEMA:
         raise fail(PROVENANCE_INCOMPLETE, "the release configuration schema is not 1")
@@ -532,6 +609,27 @@ def load_config(path: Path) -> ReleaseConfig:
             raise fail(PROVENANCE_INCOMPLETE, f"pdfium.libraries.{os_name} is not a platform")
         if not isinstance(library, str) or not _FILE_NAME.match(library):
             raise fail(PROVENANCE_INCOMPLETE, f"pdfium.libraries.{os_name} is not a file name")
+    tiers = data.get("evidence_tiers", ["T1", "T1-emulated"])
+    if not isinstance(tiers, list) or not tiers:
+        raise fail(PROVENANCE_INCOMPLETE, "evidence_tiers must be a non-empty list")
+    for tier in tiers:
+        if tier not in _EVIDENCE_TIER_LABELS:
+            raise fail(PROVENANCE_INCOMPLETE, f"evidence tier {tier!r} is not a methodology tier")
+    raw_budgets = data.get("gate_budgets", {})
+    if not isinstance(raw_budgets, dict):
+        raise fail(PROVENANCE_INCOMPLETE, "gate_budgets must be an object")
+    gate_budgets: dict[str, int] = {"D1": budget}
+    for gate, value in raw_budgets.items():
+        if gate not in _BYTE_GATES:
+            raise fail(PROVENANCE_INCOMPLETE, f"gate_budgets.{gate} is not a byte budget")
+        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+            raise fail(PROVENANCE_INCOMPLETE, f"gate_budgets.{gate} must be a positive integer")
+        if gate == "D1" and value != budget:
+            raise fail(
+                PROVENANCE_INCOMPLETE,
+                "gate_budgets.D1 disagrees with release.installer_budget_bytes",
+            )
+        gate_budgets[gate] = value
     return ReleaseConfig(
         channel=channel,
         signature_policy=policy,
@@ -540,6 +638,8 @@ def load_config(path: Path) -> ReleaseConfig:
         rebuild_mode=rebuild_mode,
         pdfium_version=_string(pdfium["version"], where="pdfium.version"),
         pdfium_libraries=dict(libraries),
+        evidence_tiers=tuple(tiers),
+        gate_budgets=gate_budgets,
     )
 
 
@@ -1748,7 +1848,1060 @@ def _validate_asset_trust(block: Any, *, version: str, channel: str) -> None:
 # ---------------------------------------------------------------------------
 
 
+# ---------------------------------------------------------------------------
+# Release checklist (SPEC-0015 R22-R34, WP-9.2).
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ChecklistInputs:
+    root: Path
+    version: str
+    record: Mapping[str, Any]
+    record_path: Path
+    release_dir: Path
+    evidence: Mapping[str, Any]
+    config: ReleaseConfig
+    artifacts_dir: Path
+    generated_at: int
+    manifest_path: Path | None = None
+    sig_path: Path | None = None
+    helper: Path | None = None
+    helper_command: tuple[str, ...] | None = None
+
+
+def _repo_rel(root: Path, path: Path) -> str | None:
+    """A repository-relative POSIX path, or None when the file is outside."""
+
+    try:
+        return path.resolve().relative_to(root.resolve()).as_posix()
+    except (OSError, ValueError):
+        return None
+
+
+def _evidence_name(root: Path, path: Path) -> str:
+    rel = _repo_rel(root, path)
+    return rel if rel is not None else path.name
+
+
+def _committed_at(root: Path, commit: str, rel: str) -> bool:
+    """True when `rel` exists in the tree of `commit` (tag lineage, R23/R24)."""
+
+    try:
+        completed = subprocess.run(
+            ["git", "-C", str(root), "cat-file", "-e", f"{commit}:{rel}"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return False
+    return completed.returncode == 0
+
+
+def load_evidence(path: Path) -> dict[str, Any]:
+    """Load the committed evidence declaration; absent means no evidence."""
+
+    data = _strict_object(
+        read_json(path, what="release evidence"),
+        where="release evidence",
+        required=("schema",),
+        optional=("version", "budgets", "quality", "licenses", "advisories", "deny", "ci"),
+    )
+    if data["schema"] != SCHEMA:
+        raise fail(PROVENANCE_INCOMPLETE, "the release evidence schema is not 1")
+    for key in ("budgets", "quality"):
+        if key in data and not isinstance(data[key], list):
+            raise fail(PROVENANCE_INCOMPLETE, f"release evidence {key} is not a list")
+    for key in ("licenses", "advisories", "deny", "ci"):
+        if key in data and not isinstance(data[key], dict):
+            raise fail(PROVENANCE_INCOMPLETE, f"release evidence {key} is not an object")
+    return data
+
+
+def _gate_entries(evidence: Mapping[str, Any], key: str) -> dict[str, dict[str, Any]]:
+    entries: dict[str, dict[str, Any]] = {}
+    for raw in evidence.get(key, []):
+        if not isinstance(raw, dict):
+            raise fail(PROVENANCE_INCOMPLETE, f"a release evidence {key} entry is not an object")
+        gate = raw.get("gate")
+        if not isinstance(gate, str) or not gate:
+            raise fail(PROVENANCE_INCOMPLETE, f"a release evidence {key} entry names no gate")
+        if gate in entries:
+            raise fail(PROVENANCE_INCOMPLETE, f"release evidence repeats {gate}")
+        entries[gate] = raw
+    return entries
+
+
+def _read_text(path: Path, *, what: str) -> str:
+    raw = read_bytes(path, what=what)
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise fail(IO, f"{what} {path.name} is not UTF-8") from None
+
+
+def _record_config_hash(record: Mapping[str, Any]) -> str | None:
+    hashes = {
+        build.get("config_hash")
+        for build in record.get("builds", [])
+        if isinstance(build, dict) and isinstance(build.get("config_hash"), str)
+    }
+    return next(iter(hashes)) if len(hashes) == 1 else None
+
+
+def _report_path(ctx: ChecklistInputs, entry: Mapping[str, Any], *, where: str) -> str:
+    report = entry.get("report")
+    if not isinstance(report, str) or not report:
+        raise fail(EVIDENCE_MISSING, f"{where} names no committed report")
+    if _ABSOLUTE.match(report) or "\\" in report or ".." in report.split("/"):
+        raise fail(PROVENANCE_INCOMPLETE, f"{where} report must be repository-relative")
+    path = ctx.root / report
+    if not path.is_file():
+        raise fail(EVIDENCE_MISSING, f"{where} report {report.rsplit('/', 1)[-1]} is missing")
+    if not _committed_at(ctx.root, str(ctx.record.get("commit")), report):
+        raise fail(EVIDENCE_MISSING, f"{where} report is not committed at the release commit")
+    return report
+
+
+def _entry_hash(ctx: ChecklistInputs, entry: Mapping[str, Any], *, where: str) -> str:
+    value = entry.get("config_hash")
+    if not isinstance(value, str) or not _HEX64.match(value):
+        raise fail(EVIDENCE_STALE, f"{where} has no configuration hash")
+    if value != _record_config_hash(ctx.record):
+        raise fail(EVIDENCE_STALE, f"{where} was measured under another configuration")
+    return value
+
+
+def _entry_tier(ctx: ChecklistInputs, entry: Mapping[str, Any], *, where: str) -> str:
+    value = entry.get("tier")
+    if not isinstance(value, str) or not value:
+        raise fail(EVIDENCE_STALE, f"{where} has no hardware tier label")
+    if value not in ctx.config.evidence_tiers:
+        raise fail(
+            EVIDENCE_STALE,
+            f"{where} hardware tier {value!r} is not a release evidence tier",
+        )
+    return value
+
+
+def _entry_locked(entry: Mapping[str, Any], *, where: str) -> bool:
+    value = entry.get("locked")
+    if not isinstance(value, bool):
+        raise fail(EVIDENCE_STALE, f"{where} does not say whether the budget is locked")
+    return value
+
+
+def _positive_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _item(
+    item_id: str,
+    status: str,
+    *,
+    evidence: Sequence[str] = (),
+    measured: str | None = None,
+    reason: str | None = None,
+    code: str | None = None,
+    message: str | None = None,
+) -> dict[str, Any]:
+    item: dict[str, Any] = {"id": item_id, "status": status}
+    if evidence:
+        item["evidence"] = sorted({entry for entry in evidence if entry})
+    if measured is not None:
+        item["measured"] = measured
+    if reason is not None:
+        item["reason"] = reason
+    if code is not None:
+        item["code"] = code
+        item["message"] = message or ""
+    return item
+
+
+def _failure(item_id: str, error: ReleaseError) -> dict[str, Any]:
+    return _item(item_id, "fail", code=error.code, message=error.message)
+
+
+_ITEM_FOR_CODE = {
+    PROVENANCE_INCOMPLETE: "provenance",
+    VERSION_MISMATCH: "artifacts",
+    SIGNATURE_UNDECLARED: "artifacts",
+    ARTIFACT_MISSING: "artifacts",
+    DIGEST_MISMATCH: "artifacts",
+    EVIDENCE_MISSING: "artifacts",
+    EVIDENCE_STALE: "artifacts",
+    NOT_REPRODUCIBLE: "rebuild",
+    KEY_MISMATCH: "manifest",
+    LICENSE: "license",
+    ADVISORY: "advisories",
+    SECRET_PATTERN: "secrets",
+    HELPER_UNAVAILABLE: "manifest",
+    MANIFEST_REJECTED: "manifest",
+}
+
+
+def build_checklist(
+    *,
+    version: str,
+    commit: str,
+    generated_at: int,
+    items: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Normalize items and compute the fail-closed result (R22)."""
+
+    normalized: list[dict[str, Any]] = []
+    for raw in items:
+        item = dict(raw)
+        status = item.get("status")
+        if status not in ("pass", "fail", "provisional", "not_applicable"):
+            raise fail(PROVENANCE_INCOMPLETE, f"checklist item {item.get('id')} has no status")
+        if status == "not_applicable" and not item.get("reason"):
+            item = _item(
+                str(item.get("id", "checklist")),
+                "fail",
+                code=EVIDENCE_MISSING,
+                message=f"{item.get('id')} is not_applicable without a reason",
+            )
+        normalized.append(item)
+    result = "fail" if any(item["status"] == "fail" for item in normalized) else "pass"
+    return {
+        "schema": SCHEMA,
+        "version": version,
+        "commit": commit,
+        "generated_at_unix_s": generated_at,
+        "items": normalized,
+        "result": result,
+    }
+
+
+def _check_record_preconditions(
+    record: Mapping[str, Any], version: str, *, channel: str
+) -> None:
+    """Map the checklist's named failures before full record validation."""
+
+    if record.get("version") != version:
+        raise fail(
+            VERSION_MISMATCH,
+            f"the release record is version {record.get('version')}, not {version}",
+        )
+    if record.get("tag") != f"v{version}":
+        raise fail(VERSION_MISMATCH, f"the release tag is not v{version}")
+    if record.get("channel") != channel:
+        raise fail(VERSION_MISMATCH, "the release record names another channel")
+    artifacts = record.get("artifacts")
+    if not isinstance(artifacts, list) or not artifacts:
+        raise fail(ARTIFACT_MISSING, "the release record names no artifact")
+    for artifact in artifacts:
+        if not isinstance(artifact, dict):
+            raise fail(ARTIFACT_MISSING, "a release artifact entry is malformed")
+        file_name = artifact.get("file")
+        if not isinstance(file_name, str) or not file_name:
+            raise fail(ARTIFACT_MISSING, "a release artifact has no file name")
+        digest = artifact.get("sha256")
+        if not isinstance(digest, str) or not _HEX64.match(digest):
+            raise fail(DIGEST_MISMATCH, f"{file_name} has no full SHA-256 digest")
+        if not _positive_int(artifact.get("bytes")):
+            raise fail(ARTIFACT_MISSING, f"{file_name} has no byte count")
+        signature = artifact.get("signature")
+        if not isinstance(signature, dict):
+            raise fail(SIGNATURE_UNDECLARED, f"{file_name} has no signature state")
+        state = signature.get("state")
+        if state not in ("signed", "unsigned"):
+            raise fail(SIGNATURE_UNDECLARED, f"{file_name} has no signature state")
+        if state == "unsigned" and not signature.get("reason"):
+            raise fail(SIGNATURE_UNDECLARED, f"{file_name} is unsigned without a reason")
+        if state == "signed" and any(
+            not signature.get(name) for name in ("kind", "identity", "certificate")
+        ):
+            raise fail(SIGNATURE_UNDECLARED, f"{file_name} claims a signature without its fields")
+
+
+def _find_artifact(directory: Path, name: str) -> Path:
+    if not directory.is_dir():
+        raise fail(ARTIFACT_MISSING, f"the artifact directory {directory.name} is missing")
+    matches = [path for path in directory.rglob(name) if path.is_file()]
+    if not matches:
+        raise fail(ARTIFACT_MISSING, f"artifact {name} is missing")
+    if len(matches) > 1:
+        raise fail(PROVENANCE_INCOMPLETE, f"artifact {name} appears more than once")
+    return matches[0]
+
+
+def _artifacts_item(ctx: ChecklistInputs) -> dict[str, Any]:
+    for artifact in ctx.record["artifacts"]:
+        path = _find_artifact(ctx.artifacts_dir, str(artifact["file"]))
+        digest, size = sha256_file(path)
+        if size != artifact["bytes"] or digest != artifact["sha256"]:
+            raise fail(DIGEST_MISMATCH, f"{artifact['file']} does not match the record")
+    sums = ctx.release_dir / "SHA256SUMS"
+    if not sums.is_file():
+        raise fail(EVIDENCE_MISSING, "SHA256SUMS is missing")
+    expected = sha256sums_text(ctx.record["artifacts"])
+    if _read_text(sums, what="SHA256SUMS") != expected:
+        raise fail(DIGEST_MISMATCH, "SHA256SUMS does not match the record")
+    return _item("artifacts", "pass", evidence=[_evidence_name(ctx.root, sums)])
+
+
+def _provenance_item(ctx: ChecklistInputs) -> dict[str, Any]:
+    config_hash = _record_config_hash(ctx.record)
+    produced = {str(artifact["build"]) for artifact in ctx.record["artifacts"]}
+    for build in ctx.record["builds"]:
+        build_id = str(build.get("id"))
+        if build.get("config_hash") != config_hash:
+            raise fail(EVIDENCE_STALE, f"build {build_id} has another config_hash")
+        image = build.get("builder", {}).get("image")
+        if not isinstance(image, str) or not image or "latest" in image.lower():
+            raise fail(PROVENANCE_INCOMPLETE, f"build {build_id} has no pinned builder image")
+        if build_id not in produced:
+            raise fail(PROVENANCE_INCOMPLETE, f"build {build_id} produced no artifact")
+    return _item("provenance", "pass", evidence=[_evidence_name(ctx.root, ctx.record_path)])
+
+
+def _rebuild_item(ctx: ChecklistInputs) -> dict[str, Any]:
+    for build in ctx.record["builds"]:
+        status = build.get("reproducibility", {}).get("status")
+        if status not in ("reproduced", "declared_differences"):
+            raise fail(
+                NOT_REPRODUCIBLE,
+                f"build {build.get('id')} has no rebuild comparison",
+            )
+    return _item("rebuild", "pass", evidence=[_evidence_name(ctx.root, ctx.record_path)])
+
+
+def _d1_item(ctx: ChecklistInputs, entry: Mapping[str, Any], report: str) -> dict[str, Any]:
+    locked = _entry_locked(entry, where="budget D1")
+    threshold = ctx.config.gate_budgets.get("D1", ctx.config.installer_budget_bytes)
+    declared = entry.get("threshold_bytes")
+    if declared is not None and declared != threshold:
+        raise fail(
+            EVIDENCE_STALE,
+            "budget D1 declares a threshold that disagrees with the release configuration",
+        )
+    worst = max(ctx.record["artifacts"], key=lambda artifact: artifact["bytes"])
+    measured = (
+        f"{worst['bytes']} bytes / {threshold} bytes "
+        f"(largest of {len(ctx.record['artifacts'])} artifacts)"
+    )
+    if not locked:
+        return _item("budget.D1", "provisional", evidence=[report], measured=measured)
+    if worst["bytes"] > threshold:
+        return _item(
+            "budget.D1",
+            "fail",
+            evidence=[report],
+            measured=measured,
+            code=GATE_FAILED,
+            message=f"D1 missed: {worst['file']} is {worst['bytes']} bytes (budget {threshold})",
+        )
+    return _item("budget.D1", "pass", evidence=[report], measured=measured)
+
+
+def _byte_budget_item(
+    ctx: ChecklistInputs, gate: str, entry: Mapping[str, Any], report: str
+) -> dict[str, Any]:
+    where = f"budget {gate}"
+    locked = _entry_locked(entry, where=where)
+    measured = entry.get("measured_bytes")
+    if not _positive_int(measured):
+        raise fail(EVIDENCE_MISSING, f"{where} has no measured byte count")
+    declared = entry.get("threshold_bytes")
+    if declared is not None and not _positive_int(declared):
+        raise fail(EVIDENCE_STALE, f"{where} threshold is not a byte count")
+    configured = ctx.config.gate_budgets.get(gate)
+    if configured is not None:
+        if declared is not None and declared != configured:
+            raise fail(
+                EVIDENCE_STALE,
+                f"{where} declares a threshold that disagrees with the locked budget",
+            )
+        threshold = configured
+    elif declared is not None:
+        threshold = declared
+    else:
+        raise fail(EVIDENCE_STALE, f"{where} declares no threshold")
+    measured_text = f"{measured} bytes / {threshold} bytes"
+    source = entry.get("source")
+    if isinstance(source, str) and source:
+        measured_text = f"{measured_text} ({source})"
+    if not locked:
+        return _item(f"budget.{gate}", "provisional", evidence=[report], measured=measured_text)
+    if measured > threshold:
+        return _item(
+            f"budget.{gate}",
+            "fail",
+            evidence=[report],
+            measured=measured_text,
+            code=GATE_FAILED,
+            message=f"{gate} missed: {measured_text}",
+        )
+    return _item(f"budget.{gate}", "pass", evidence=[report], measured=measured_text)
+
+
+def _unit_budget_item(
+    ctx: ChecklistInputs, gate: str, entry: Mapping[str, Any], report: str
+) -> dict[str, Any]:
+    where = f"budget {gate}"
+    locked = _entry_locked(entry, where=where)
+    measured = entry.get("measured")
+    if not isinstance(measured, str) or not measured.strip():
+        raise fail(EVIDENCE_MISSING, f"{where} has no measured value")
+    threshold = entry.get("threshold")
+    measured_text = measured if not isinstance(threshold, str) or not threshold else f"{measured} / {threshold}"
+    if not locked:
+        return _item(f"budget.{gate}", "provisional", evidence=[report], measured=measured_text)
+    verdict = entry.get("verdict")
+    if verdict not in ("pass", "miss"):
+        raise fail(EVIDENCE_STALE, f"{where} has no pass or miss verdict")
+    if verdict == "miss":
+        return _item(
+            f"budget.{gate}",
+            "fail",
+            evidence=[report],
+            measured=measured_text,
+            code=GATE_FAILED,
+            message=f"{gate} missed: {measured_text}",
+        )
+    return _item(f"budget.{gate}", "pass", evidence=[report], measured=measured_text)
+
+
+def _budget_item(ctx: ChecklistInputs, gate: str, entry: Mapping[str, Any]) -> dict[str, Any]:
+    where = f"budget {gate}"
+    report = _report_path(ctx, entry, where=where)
+    _entry_hash(ctx, entry, where=where)
+    _entry_tier(ctx, entry, where=where)
+    if gate == "D1":
+        return _d1_item(ctx, entry, report)
+    if gate in _BYTE_GATES:
+        return _byte_budget_item(ctx, gate, entry, report)
+    return _unit_budget_item(ctx, gate, entry, report)
+
+
+def _quality_item(ctx: ChecklistInputs, gate: str, entry: Mapping[str, Any]) -> dict[str, Any]:
+    where = f"quality {gate}"
+    report = _report_path(ctx, entry, where=where)
+    _entry_hash(ctx, entry, where=where)
+    _entry_tier(ctx, entry, where=where)
+    decision = entry.get("decision")
+    if decision not in ("adopt", "reject", "inconclusive"):
+        raise fail(EVIDENCE_STALE, f"{where} records no methodology decision")
+    evidence = [report]
+    if decision == "adopt":
+        adr = entry.get("adr")
+        if not isinstance(adr, str) or not adr:
+            raise fail(EVIDENCE_MISSING, f"{where} adopts a default without an ADR")
+        if _ABSOLUTE.match(adr) or ".." in adr.split("/"):
+            raise fail(PROVENANCE_INCOMPLETE, f"{where} ADR must be repository-relative")
+        adr_path = ctx.root / adr
+        if not adr_path.is_file() or not _committed_at(
+            ctx.root, str(ctx.record.get("commit")), adr
+        ):
+            raise fail(EVIDENCE_MISSING, f"{where} ADR is missing at the release commit")
+        evidence.append(adr)
+    if gate == "Q2":
+        points = entry.get("max_regression_points")
+        if not isinstance(points, (int, float)) or isinstance(points, bool):
+            raise fail(EVIDENCE_STALE, "quality Q2 records no language or category regression")
+        if abs(float(points)) > 2.0:
+            return _item(
+                "quality.Q2",
+                "fail",
+                evidence=evidence,
+                measured=f"{points} nDCG@10 points / 2.0 bound",
+                code=GATE_FAILED,
+                message=f"Q2 missed: {points} nDCG@10 points (bound 2.0)",
+            )
+    return _item(f"quality.{gate}", "pass", evidence=evidence)
+
+
+def _ci_item(ctx: ChecklistInputs) -> dict[str, Any]:
+    entry = ctx.evidence.get("ci")
+    if not isinstance(entry, dict):
+        raise fail(EVIDENCE_MISSING, "no CI evidence was supplied")
+    report = _report_path(ctx, entry, where="CI")
+    commit = entry.get("commit")
+    if not isinstance(commit, str) or not _HEX40.match(commit):
+        raise fail(EVIDENCE_STALE, "CI evidence names no release commit")
+    if commit != ctx.record.get("commit"):
+        raise fail(EVIDENCE_STALE, "CI evidence is for another commit than the release record")
+    if entry.get("green") is not True:
+        raise fail(GATE_FAILED, "CI is not green at the release commit")
+    checks = entry.get("checks")
+    if not isinstance(checks, list):
+        raise fail(EVIDENCE_STALE, "CI evidence lists no checks")
+    present = {check for check in checks if isinstance(check, str)}
+    missing = sorted(set(_REQUIRED_CI_CHECKS) - present)
+    if missing:
+        raise fail(GATE_FAILED, f"CI did not run the {missing[0]} check")
+    for build in ctx.record["builds"]:
+        image = build.get("builder", {}).get("image")
+        if not isinstance(image, str) or "latest" in image.lower():
+            raise fail(
+                PROVENANCE_INCOMPLETE,
+                f"build {build.get('id')} builder image is not pinned",
+            )
+    return _item("ci", "pass", evidence=[report])
+
+
+def _check_licence_set(
+    entries: Sequence[Any],
+    *,
+    label: str,
+    notices_text: str,
+    review_flag: bool,
+) -> None:
+    for raw in entries:
+        item = _strict_object(
+            raw,
+            where=f"a {label} licence",
+            required=("name", "spdx", "status", "notice"),
+        )
+        name = _string(item["name"], where=f"a {label} name")
+        spdx = _string(item["spdx"], where=f"{name} SPDX")
+        status = item["status"]
+        if status not in ("allowed", "review_required", "forbidden", "unknown"):
+            raise fail(LICENSE, f"{name} has no ADR-0022 licence status")
+        if any(family in spdx.upper() for family in _FORBIDDEN_SPDX):
+            raise fail(LICENSE, f"{name} has the forbidden licence {spdx}")
+        if status in ("forbidden", "unknown"):
+            raise fail(LICENSE, f"{name} has licence status {status}")
+        if item["notice"] is not True:
+            raise fail(LICENSE, f"{name} has no notice")
+        if status == "review_required" and not review_flag:
+            raise fail(LICENSE, f"{name} needs SPEC-0013's recorded review flag")
+        if name.lower() not in notices_text:
+            raise fail(LICENSE, f"notices.md does not cover {name}")
+
+
+def _license_item(ctx: ChecklistInputs) -> dict[str, Any]:
+    entry = ctx.evidence.get("licenses")
+    if not isinstance(entry, dict):
+        raise fail(EVIDENCE_MISSING, "no licence and notice evidence was supplied")
+    report = _report_path(ctx, entry, where="licence")
+    dependencies = entry.get("dependencies", [])
+    assets = entry.get("assets", [])
+    if not isinstance(dependencies, list) or not isinstance(assets, list):
+        raise fail(EVIDENCE_STALE, "licence evidence lists no dependency or asset set")
+    if not dependencies and not assets:
+        raise fail(EVIDENCE_MISSING, "licence evidence lists no dependency or asset")
+    review_flag = entry.get("review_flag", False)
+    if not isinstance(review_flag, bool):
+        raise fail(EVIDENCE_STALE, "the licence review flag is not a boolean")
+    notices = ctx.record.get("notices")
+    if not isinstance(notices, dict):
+        raise fail(EVIDENCE_MISSING, "the release record links no notices document")
+    notices_path = ctx.release_dir / str(notices.get("file", "notices.md"))
+    if not notices_path.is_file():
+        raise fail(EVIDENCE_MISSING, "notices.md is missing")
+    notices_digest, _ = sha256_file(notices_path, what="notices")
+    if notices_digest != notices.get("sha256"):
+        raise fail(DIGEST_MISMATCH, "notices.md does not match the record")
+    notices_text = _read_text(notices_path, what="notices.md").lower()
+    _check_licence_set(
+        dependencies, label="dependency", notices_text=notices_text, review_flag=review_flag
+    )
+    _check_licence_set(
+        assets, label="asset", notices_text=notices_text, review_flag=review_flag
+    )
+    deny = ctx.evidence.get("deny")
+    if not isinstance(deny, dict):
+        raise fail(EVIDENCE_MISSING, "no cargo deny result was supplied")
+    if deny.get("licenses") != "pass":
+        raise fail(LICENSE, "cargo deny reports a licence failure")
+    return _item(
+        "license",
+        "pass",
+        evidence=[report, _evidence_name(ctx.root, notices_path)],
+    )
+
+
+def _advisories_item(ctx: ChecklistInputs) -> dict[str, Any]:
+    entry = ctx.evidence.get("advisories")
+    if not isinstance(entry, dict):
+        raise fail(EVIDENCE_MISSING, "no advisory and CVE evidence was supplied")
+    report = _report_path(ctx, entry, where="advisory")
+    unignored = entry.get("unignored", [])
+    if not isinstance(unignored, list):
+        raise fail(EVIDENCE_STALE, "advisory evidence lists no unignored set")
+    if unignored:
+        first = unignored[0] if isinstance(unignored[0], dict) else {}
+        raise fail(
+            ADVISORY,
+            f"unignored advisory {first.get('id', 'unknown')} affects {first.get('crate', 'a shipped crate')}",
+        )
+    ignores = entry.get("ignores", [])
+    if not isinstance(ignores, list):
+        raise fail(EVIDENCE_STALE, "advisory evidence lists no ignores")
+    generated = _dt.datetime.fromtimestamp(ctx.generated_at, _dt.timezone.utc).date()
+    for raw in ignores:
+        item = _strict_object(
+            raw,
+            where="a deny ignore",
+            required=("id", "reason", "expires"),
+        )
+        reason = _string(item["reason"], where="a deny ignore reason")
+        expires = item["expires"]
+        if not isinstance(expires, str):
+            raise fail(ADVISORY, "a deny ignore has no expiry")
+        try:
+            expiry = parse_release_date(expires)
+        except ReleaseError:
+            raise fail(ADVISORY, "a deny ignore expiry is not a date") from None
+        if expiry < generated:
+            raise fail(ADVISORY, f"deny ignore {item['id']} expired before the release")
+    reviews = entry.get("runtimes", [])
+    if not isinstance(reviews, list):
+        raise fail(EVIDENCE_STALE, "advisory evidence lists no native runtime reviews")
+    reviewed: dict[str, dict[str, Any]] = {}
+    for raw in reviews:
+        item = _strict_object(
+            raw,
+            where="a native runtime review",
+            required=("name", "version", "reviewed", "advisories"),
+            optional=("mitigation",),
+        )
+        name = _string(item["name"], where="a native runtime name").lower()
+        _string(item["version"], where=f"{name} version")
+        parse_release_date(str(item["reviewed"]))
+        advisories = item["advisories"]
+        if not isinstance(advisories, list):
+            raise fail(ADVISORY, f"{name} review lists no advisories")
+        for advisory in advisories:
+            record_advisory = _strict_object(
+                advisory,
+                where=f"{name} advisory",
+                required=("id", "severity"),
+                optional=("mitigation",),
+            )
+            severity = str(record_advisory["severity"]).lower()
+            if severity in ("critical", "high") and not record_advisory.get("mitigation"):
+                raise fail(
+                    ADVISORY,
+                    f"{name} has an unmitigated {severity} advisory",
+                )
+        reviewed[name] = item
+    bundled: dict[str, str] = {}
+    for artifact in ctx.record["artifacts"]:
+        for component in artifact["bundled"]:
+            bundled[str(component["name"]).lower()] = str(component["version"])
+    for name, version in sorted(bundled.items()):
+        if name not in reviewed:
+            raise fail(ADVISORY, f"bundled runtime {name} has no CVE review")
+        if str(reviewed[name]["version"]) != version:
+            raise fail(ADVISORY, f"bundled runtime {name} review names another version")
+    provisioned = entry.get("provisioned", [])
+    if not isinstance(provisioned, list):
+        raise fail(EVIDENCE_STALE, "advisory evidence lists no provisioned set")
+    for raw in provisioned:
+        item = _strict_object(
+            raw,
+            where="a provisioned runtime",
+            required=("name", "version"),
+        )
+        name = _string(item["name"], where="a provisioned runtime name").lower()
+        if name not in reviewed:
+            raise fail(ADVISORY, f"advertised runtime {name} has no CVE review")
+    deny = ctx.evidence.get("deny")
+    if not isinstance(deny, dict):
+        raise fail(EVIDENCE_MISSING, "no cargo deny result was supplied")
+    for check in ("advisories", "bans", "sources"):
+        if deny.get(check) != "pass":
+            raise fail(ADVISORY, f"cargo deny reports a {check} failure")
+    return _item("advisories", "pass", evidence=[report])
+
+
+def _run_helper(ctx: ChecklistInputs) -> Mapping[str, Any]:
+    if ctx.manifest_path is None or ctx.sig_path is None:
+        raise fail(EVIDENCE_MISSING, "no asset manifest and signature were supplied")
+    if not ctx.manifest_path.is_file():
+        raise fail(EVIDENCE_MISSING, f"asset manifest {ctx.manifest_path.name} is missing")
+    if not ctx.sig_path.is_file():
+        raise fail(EVIDENCE_MISSING, f"manifest signature {ctx.sig_path.name} is missing")
+    if ctx.helper_command is not None:
+        command = list(ctx.helper_command)
+    elif ctx.helper is not None:
+        if ctx.helper.suffix.lower() == ".py":
+            command = [sys.executable, str(ctx.helper)]
+        else:
+            command = [str(ctx.helper)]
+    else:
+        raise fail(HELPER_UNAVAILABLE, "no release-trust helper was supplied")
+    completed = None
+    try:
+        completed = subprocess.run(
+            [*command, "verify", str(ctx.manifest_path), str(ctx.sig_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        raise fail(HELPER_UNAVAILABLE, "the release-trust helper could not run") from None
+    lines = [line for line in completed.stdout.splitlines() if line.strip()]
+    verdict: Any = None
+    if lines:
+        try:
+            verdict = json.loads(lines[-1])
+        except json.JSONDecodeError:
+            verdict = None
+    if not isinstance(verdict, dict) or verdict.get("verdict") not in ("accepted", "rejected"):
+        raise fail(HELPER_UNAVAILABLE, "the release-trust helper printed no verdict")
+    return verdict
+
+
+def _manifest_item(ctx: ChecklistInputs) -> dict[str, Any]:
+    verdict = _run_helper(ctx)
+    if verdict.get("verdict") == "rejected":
+        reason = str(verdict.get("reason") or "no reason")
+        raise fail(MANIFEST_REJECTED, f"the release-trust helper rejected the manifest ({reason})")
+    if ctx.manifest_path is None:
+        raise fail(EVIDENCE_MISSING, "no asset manifest was supplied")
+    manifest = read_json(ctx.manifest_path, what="asset manifest")
+    if not isinstance(manifest, dict):
+        raise fail(MANIFEST_REJECTED, "the asset manifest is not an object")
+    if manifest.get("schema") != 2:
+        raise fail(MANIFEST_REJECTED, "the asset manifest schema is not 2")
+    record_channel = str(ctx.record.get("channel"))
+    if manifest.get("channel") != record_channel:
+        raise fail(VERSION_MISMATCH, "the asset manifest channel differs from the release")
+    asset_trust = ctx.record.get("asset_trust", {})
+    if not isinstance(asset_trust, dict):
+        raise fail(KEY_MISMATCH, "the release record has no asset trust block")
+    if manifest.get("manifest_id") != asset_trust.get("manifest_id"):
+        raise fail(VERSION_MISMATCH, "the asset manifest id differs from the release record")
+    key_id = manifest.get("signing_key_id")
+    if key_id != asset_trust.get("signing_key_id"):
+        raise fail(KEY_MISMATCH, "the asset manifest key differs from the release record")
+    trusted = asset_trust.get("trusted_keys", {})
+    if not isinstance(trusted, dict) or key_id not in trusted:
+        raise fail(KEY_MISMATCH, "the asset signing key is not in the build's trusted set")
+    minimum = _string(manifest.get("minimum_app_version"), where="manifest minimum app version")
+    if semver_key(minimum) > semver_key(ctx.version):
+        raise fail(
+            VERSION_MISMATCH,
+            f"the manifest minimum app version {minimum} is above the release {ctx.version}",
+        )
+    trust_path = ctx.release_dir / "trusted-keys.json"
+    if not trust_path.is_file():
+        raise fail(EVIDENCE_MISSING, "trusted-keys.json is missing")
+    trust = load_trust(trust_path)
+    if trust["keys"] != trusted:
+        raise fail(KEY_MISMATCH, "trusted-keys.json differs from the record's trusted set")
+    if trust["sha256"] != asset_trust.get("trusted_keys_sha256"):
+        raise fail(DIGEST_MISMATCH, "trusted-keys.json does not match the record")
+    return _item(
+        "manifest",
+        "pass",
+        evidence=[ctx.manifest_path.name, _evidence_name(ctx.root, trust_path)],
+    )
+
+
+def _artifact_bytes_paths(ctx: ChecklistInputs) -> list[Path]:
+    return [_find_artifact(ctx.artifacts_dir, str(a["file"])) for a in ctx.record["artifacts"]]
+
+
+def _scan_artifact(path: Path) -> list[str]:
+    """Return the byte markers found in an artifact; read in bounded chunks."""
+
+    found: set[str] = set()
+    markers = [
+        *((marker, "a secret pattern") for marker in _SECRET_MARKERS),
+        *((marker, "an upload or telemetry endpoint") for marker in _ENDPOINT_MARKERS),
+        *((marker, "an enabled development override") for marker in _DEV_OVERRIDE_MARKERS),
+    ]
+    carry = b""
+    try:
+        with path.open("rb") as handle:
+            while True:
+                block = handle.read(_CHUNK)
+                if not block:
+                    break
+                window = carry + block
+                for marker, label in markers:
+                    if marker in window:
+                        found.add(label)
+                carry = window[-64:]
+                if len(found) == len({label for _, label in markers}):
+                    break
+    except OSError:
+        raise fail(IO, f"cannot read artifact {path.name}") from None
+    return sorted(found)
+
+
+def _secrets_item(ctx: ChecklistInputs) -> dict[str, Any]:
+    evidence: list[str] = []
+    if ctx.artifacts_dir.is_dir():
+        for path in sorted(ctx.artifacts_dir.rglob("*")):
+            if not path.is_file():
+                continue
+            if path.name.endswith(".env") or path.suffix.lower() in (
+                ".pem",
+                ".key",
+                ".p12",
+                ".pfx",
+            ):
+                raise fail(
+                    SECRET_PATTERN,
+                    f"{path.name} is signing material or an environment file",
+                )
+    for path in _artifact_bytes_paths(ctx):
+        hits = _scan_artifact(path)
+        if hits:
+            raise fail(SECRET_PATTERN, f"{path.name} contains {hits[0]}")
+        evidence.append(path.name)
+    text_targets: list[tuple[Path, str]] = [
+        (ctx.record_path, "release.json"),
+        (ctx.release_dir / "notices.md", "notices.md"),
+    ]
+    evidence_path = ctx.release_dir / "evidence.json"
+    if evidence_path.is_file():
+        text_targets.append((evidence_path, "evidence.json"))
+    for locale in sorted(ctx.record.get("notes", {})):
+        text_targets.append(
+            (ctx.release_dir / str(ctx.record["notes"][locale]["file"]), f"notes.{locale}.md")
+        )
+    for path, label in text_targets:
+        if not path.is_file():
+            continue
+        text = _read_text(path, what=label)
+        if any(marker.decode("ascii", "ignore") in text for marker in _SECRET_MARKERS):
+            raise fail(SECRET_PATTERN, f"{label} contains a secret pattern")
+    return _item("secrets", "pass", evidence=sorted(set(evidence)))
+
+
+def _privacy_item(ctx: ChecklistInputs) -> dict[str, Any]:
+    targets: list[tuple[Path, str]] = [
+        (ctx.record_path, "release.json"),
+        (ctx.release_dir / "notices.md", "notices.md"),
+    ]
+    evidence_path = ctx.release_dir / "evidence.json"
+    if evidence_path.is_file():
+        targets.append((evidence_path, "evidence.json"))
+    for locale in sorted(ctx.record.get("notes", {})):
+        targets.append(
+            (ctx.release_dir / str(ctx.record["notes"][locale]["file"]), f"notes.{locale}.md")
+        )
+    for path, label in targets:
+        if not path.is_file():
+            raise fail(EVIDENCE_MISSING, f"{label} is missing")
+        text = _read_text(path, what=label)
+        if _HOME_SEGMENT.search(text) or _EMAIL.search(text):
+            raise fail(SECRET_PATTERN, f"{label} contains a host path or personal identifier")
+        if any(_ABSOLUTE.match(line) for line in text.splitlines()):
+            raise fail(SECRET_PATTERN, f"{label} contains a host path")
+    return _item("privacy", "pass", evidence=[])
+
+
+
+def _notes_content(path: Path, locale: str, version: str) -> None:
+    text = _read_text(path, what=f"notes.{locale}.md")
+    lowered = text.lower()
+    if version not in text:
+        raise fail(GATE_FAILED, f"notes.{locale}.md does not state version {version}")
+    for system in ("windows", "macos", "linux"):
+        if system not in lowered:
+            raise fail(GATE_FAILED, f"notes.{locale}.md does not state {system} support")
+    signature_terms = (
+        ("signed", "unsigned")
+        if locale == "en"
+        else ("assinad", "não assinad", "nao assinad")
+    )
+    if not any(term in lowered for term in signature_terms):
+        raise fail(GATE_FAILED, f"notes.{locale}.md does not state signature status")
+    privacy_terms = {
+        "en": ("account", "key", "telemetry", "upload"),
+        "pt": ("conta", "chave", "telemetria", "envio"),
+    }.get(locale, ("account", "key", "telemetry", "upload"))
+    for term in privacy_terms:
+        if term not in lowered:
+            raise fail(GATE_FAILED, f"notes.{locale}.md does not state the {term} privacy rule")
+    claims = ("faster", "better", "sota", "ndcg", "p95", "throughput", "melhor", "mais rápid")
+    if any(term in lowered for term in claims) and "docs/benchmarks/results/" not in text:
+        raise fail(GATE_FAILED, f"notes.{locale}.md makes an unbacked claim")
+
+
+def _notes_item(ctx: ChecklistInputs) -> dict[str, Any]:
+    notes = ctx.record.get("notes")
+    if not isinstance(notes, dict):
+        raise fail(EVIDENCE_MISSING, "the release record links no notes")
+    evidence: list[str] = []
+    for locale in ctx.config.required_locales:
+        reference = notes.get(locale)
+        if not isinstance(reference, dict):
+            raise fail(EVIDENCE_MISSING, f"release notes are missing for locale {locale}")
+        path = ctx.release_dir / str(reference.get("file", f"notes.{locale}.md"))
+        if not path.is_file():
+            raise fail(EVIDENCE_MISSING, f"notes.{locale}.md is missing")
+        digest, _ = sha256_file(path, what=f"notes.{locale}.md")
+        if digest != reference.get("sha256"):
+            raise fail(DIGEST_MISMATCH, f"notes.{locale}.md does not match the record")
+        _notes_content(path, locale, ctx.version)
+        evidence.append(_evidence_name(ctx.root, path))
+    return _item("notes", "pass", evidence=evidence)
+
+
+def _pack_names(record: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
+    names: dict[str, Mapping[str, Any]] = {}
+    for pack in record.get("opt_in_packs", []):
+        if isinstance(pack, dict) and isinstance(pack.get("name"), str):
+            names[str(pack["name"]).lower()] = pack
+    return names
+
+
+def _pack_item(
+    ctx: ChecklistInputs,
+    name: str,
+    pack: Mapping[str, Any] | None,
+    required_gate: str,
+    items_by_id: Mapping[str, Mapping[str, Any]],
+) -> dict[str, Any]:
+    if pack is None:
+        return _item(
+            f"pack.{name}",
+            "not_applicable",
+            reason=f"the {name} pack is not shipped in this release",
+        )
+    gates = pack.get("gates")
+    if not isinstance(gates, list) or required_gate not in gates:
+        raise fail(PROVENANCE_INCOMPLETE, f"pack {name} does not name the {required_gate} gate")
+    item = items_by_id.get(f"budget.{required_gate}")
+    if item is None:
+        raise fail(EVIDENCE_MISSING, f"pack {name} has no {required_gate} evidence")
+    if item["status"] == "fail":
+        return _item(
+            f"pack.{name}",
+            "fail",
+            evidence=item.get("evidence", []),
+            code=item.get("code"),
+            message=item.get("message"),
+        )
+    return _item(
+        f"pack.{name}",
+        "pass",
+        evidence=item.get("evidence", []),
+        measured=item.get("measured"),
+    )
+
+
+def evaluate_checklist(ctx: ChecklistInputs) -> dict[str, Any]:
+    """Evaluate every item in the fixed order of SPEC-0015 section 5.4."""
+
+    version = ctx.version
+    record = ctx.record
+    evidence_version = ctx.evidence.get("version")
+    if evidence_version is not None and evidence_version != version:
+        return build_checklist(
+            version=version,
+            commit=str(record.get("commit", "")),
+            generated_at=ctx.generated_at,
+            items=[
+                _failure(
+                    "artifacts",
+                    fail(VERSION_MISMATCH, "the evidence declaration is for another version"),
+                )
+            ],
+        )
+    try:
+        _check_record_preconditions(record, version, channel=ctx.config.channel)
+        validate_record(record, required_locales=ctx.config.required_locales)
+    except ReleaseError as error:
+        item_id = _ITEM_FOR_CODE.get(error.code, "artifacts")
+        return build_checklist(
+            version=version,
+            commit=str(record.get("commit", "")),
+            generated_at=ctx.generated_at,
+            items=[_failure(item_id, error)],
+        )
+
+    packs = _pack_names(record)
+    ocr = "ocr" in packs
+    visual = any(name.startswith("visual") for name in packs)
+    items: list[dict[str, Any]] = []
+
+    def run(item_id: str, function: Any) -> dict[str, Any]:
+        try:
+            return function()
+        except ReleaseError as error:
+            return _failure(item_id, error)
+        except Exception:
+            return _failure(
+                item_id, fail(IO, f"the {item_id} check could not complete")
+            )
+
+    items.append(run("ci", lambda: _ci_item(ctx)))
+    items.append(run("artifacts", lambda: _artifacts_item(ctx)))
+    items.append(run("provenance", lambda: _provenance_item(ctx)))
+    items.append(run("rebuild", lambda: _rebuild_item(ctx)))
+
+    budgets = _gate_entries(ctx.evidence, "budgets")
+    gates = [*_SEARCH_BUDGETS, *_INDEX_BUDGETS, *_RESOURCE_BUDGETS, "D1", "D2"]
+    if ocr:
+        gates.extend(_OCR_BUDGETS)
+    if visual:
+        gates.extend(_VISUAL_BUDGETS)
+    for gate in gates:
+        entry = budgets.get(gate)
+        if entry is None:
+            items.append(
+                _failure(
+                    f"budget.{gate}",
+                    fail(EVIDENCE_MISSING, f"the {gate} budget report is missing"),
+                )
+            )
+            continue
+        items.append(run(f"budget.{gate}", lambda entry=entry, gate=gate: _budget_item(ctx, gate, entry)))
+
+    quality = _gate_entries(ctx.evidence, "quality")
+    gates = list(_QUALITY_GATES)
+    if visual:
+        gates.append("Q8")
+    for gate in gates:
+        entry = quality.get(gate)
+        if entry is None:
+            items.append(
+                _failure(
+                    f"quality.{gate}",
+                    fail(EVIDENCE_MISSING, f"the {gate} quality report is missing"),
+                )
+            )
+            continue
+        items.append(run(f"quality.{gate}", lambda entry=entry, gate=gate: _quality_item(ctx, gate, entry)))
+
+    items.append(run("license", lambda: _license_item(ctx)))
+    items.append(run("advisories", lambda: _advisories_item(ctx)))
+    items.append(run("manifest", lambda: _manifest_item(ctx)))
+    items.append(run("secrets", lambda: _secrets_item(ctx)))
+    items.append(run("privacy", lambda: _privacy_item(ctx)))
+    items.append(run("notes", lambda: _notes_item(ctx)))
+
+    by_id = {str(item["id"]): item for item in items}
+    items.append(run("pack.ocr", lambda: _pack_item(ctx, "ocr", packs.get("ocr"), "O3", by_id)))
+    items.append(run("pack.visual", lambda: _pack_item(ctx, "visual", packs.get("visual"), "V3", by_id)))
+
+    return build_checklist(
+        version=version,
+        commit=str(record.get("commit", "")),
+        generated_at=ctx.generated_at,
+        items=items,
+    )
+
+
+def emit_checklist(*, out_path: Path, checklist: Mapping[str, Any]) -> None:
+    try:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(record_json(checklist), encoding="utf-8")
+    except OSError:
+        raise fail(IO, "cannot write the checklist record") from None
+
+
+def _commit_time(root: Path, commit: str) -> int:
+    try:
+        return int(_git(root, "show", "-s", "--format=%ct", commit))
+    except (ReleaseError, ValueError):
+        return 0
+
+
 def verify_record(
+
     record: Mapping[str, Any],
     *,
     notes_dir: Path,
@@ -1949,6 +3102,33 @@ def main(argv: Sequence[str] | None = None) -> int:
     rebuild_parser.add_argument("--out", type=Path, required=True)
     rebuild_parser.add_argument("--version", required=True)
 
+    checklist_parser = subparsers.add_parser(
+        "checklist",
+        aliases=["check"],
+        help="evaluate the release checklist over committed evidence",
+    )
+    _add_common(checklist_parser)
+    checklist_parser.add_argument("--version", required=True, help="release version")
+    checklist_parser.add_argument("--record", type=Path, help="release.json")
+    checklist_parser.add_argument("--evidence", type=Path, help="committed evidence declaration")
+    checklist_parser.add_argument("--artifacts", type=Path, required=True, help="built bundles")
+    checklist_parser.add_argument("--manifest", type=Path, help="asset manifest.json")
+    checklist_parser.add_argument("--sig", type=Path, help="detached manifest signature")
+    checklist_parser.add_argument("--helper", type=Path, help="release-trust helper executable")
+    checklist_parser.add_argument(
+        "--helper-command",
+        help="release-trust helper command prefix (for example a cargo example)",
+    )
+    checklist_parser.add_argument("--out", type=Path, help="checklist.json output path")
+    checklist_parser.add_argument(
+        "--generated-at",
+        type=int,
+        help="checklist timestamp (default: the release commit time)",
+    )
+    checklist_parser.add_argument(
+        "--config", type=Path, default=DEFAULT_CONFIG, help="release configuration"
+    )
+
     arguments = parser.parse_args(argv)
     as_json = bool(getattr(arguments, "json", False))
 
@@ -1969,6 +3149,73 @@ def main(argv: Sequence[str] | None = None) -> int:
             }
             print(json.dumps(summary, sort_keys=True, separators=(",", ":")))
             return EXIT_OK
+
+        if arguments.command in ("checklist", "check"):
+            root = arguments.root.resolve()
+            config = load_config(arguments.config)
+            version = arguments.version
+            record_path = (
+                resolve(root, arguments.record)
+                if arguments.record is not None
+                else root / "releases" / version / "release.json"
+            )
+            if not record_path.is_file():
+                raise fail(IO, f"release record {record_path.name} is missing")
+            record = read_json(record_path, what="release record")
+            if not isinstance(record, dict):
+                raise fail(IO, "the release record is not an object")
+            release_dir = record_path.parent
+            evidence_path = (
+                resolve(root, arguments.evidence)
+                if arguments.evidence is not None
+                else release_dir / "evidence.json"
+            )
+            evidence = load_evidence(evidence_path) if evidence_path.is_file() else {}
+            commit = str(record.get("commit", ""))
+            generated_at = (
+                arguments.generated_at
+                if arguments.generated_at is not None
+                else _commit_time(root, commit)
+            )
+            helper_command = None
+            if arguments.helper_command:
+                helper_command = tuple(shlex.split(arguments.helper_command, posix=False))
+            inputs = ChecklistInputs(
+                root=root,
+                version=version,
+                record=record,
+                record_path=record_path,
+                release_dir=release_dir,
+                evidence=evidence,
+                config=config,
+                artifacts_dir=resolve(root, arguments.artifacts),
+                generated_at=generated_at,
+                manifest_path=resolve(root, arguments.manifest)
+                if arguments.manifest is not None
+                else None,
+                sig_path=resolve(root, arguments.sig) if arguments.sig is not None else None,
+                helper=resolve(root, arguments.helper) if arguments.helper is not None else None,
+                helper_command=helper_command,
+            )
+            checklist = evaluate_checklist(inputs)
+            out_path = (
+                resolve(root, arguments.out)
+                if arguments.out is not None
+                else release_dir / "checklist.json"
+            )
+            emit_checklist(out_path=out_path, checklist=checklist)
+            failed = sorted(
+                str(item["id"]) for item in checklist["items"] if item["status"] == "fail"
+            )
+            summary = {
+                "command": "checklist",
+                "version": checklist["version"],
+                "result": checklist["result"],
+                "items": len(checklist["items"]),
+                "failed": failed,
+            }
+            print(json.dumps(summary, sort_keys=True, separators=(",", ":")))
+            return EXIT_OK if checklist["result"] == "pass" else EXIT_GATE
 
         root = arguments.root.resolve()
         config = load_config(arguments.config)
@@ -2018,6 +3265,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ReleaseError as error:
         _print_error(error, as_json=as_json)
         return exit_code_for(error)
+    except Exception:
+        _print_error(fail(IO, "the release tool could not complete"), as_json=as_json)
+        return EXIT_INPUT
 
 
 if __name__ == "__main__":

@@ -336,3 +336,301 @@ def read_record(fixture: Fixture) -> dict:
 
 def replace_json(path: Path, value: object) -> None:
     _write(path, _json(value))
+
+
+# ---------------------------------------------------------------------------
+# WP-9.2 checklist fixtures.
+# ---------------------------------------------------------------------------
+
+CHECKLIST_REPORT_DIR = "docs/benchmarks/results/2026-11-29-release"
+CHECKLIST_ADR = "docs/adr/0001-fixture-decision.md"
+CHECKLIST_MANIFEST_ID = "stable-2026.12.01"
+
+NOTES_EN = """# Seeky {version} release notes
+
+Supported systems: Windows 10 1809, Windows 11 ARM64, macOS 12, Ubuntu 22.04.
+
+Signature status: the Windows and macOS artifacts are signed; the Linux
+artifacts are unsigned.
+
+No account, no key, no telemetry, and no document upload is involved.
+"""
+
+NOTES_PT = """# Notas da versão {version} do Seeky
+
+Sistemas suportados: Windows, macOS e Linux.
+
+Estado da assinatura: os artefatos do Windows e do macOS são assinados; os do
+Linux são não assinados.
+
+Sem conta, sem chave, sem telemetria e sem envio de documentos.
+"""
+
+NOTICES = """# Third-party notices
+
+- pdfium — BSD-3-Clause
+- serde — MIT
+- seeky-app — MIT
+"""
+
+HELPER_SOURCE = """import json
+import pathlib
+import sys
+
+signature = pathlib.Path(sys.argv[3])
+if "REJECT" in signature.read_text(errors="ignore"):
+    print(json.dumps({"verdict": "rejected", "reason": "fixture rejection"}))
+else:
+    print(json.dumps({"verdict": "accepted", "reason": "ok"}))
+"""
+
+
+def checklist_paths(fixture: Fixture) -> dict[str, Path]:
+    release = fixture.root / "releases" / VERSION
+    return {
+        "release": release,
+        "record": release / "release.json",
+        "evidence": release / "evidence.json",
+        "out": release / "checklist.json",
+        "manifest": fixture.extra / "manifest.json",
+        "sig": fixture.extra / "manifest.json.sig",
+        "helper": fixture.extra / "release_trust.py",
+    }
+
+
+def _gate_report(root: Path, gate: str) -> str:
+    rel = f"{CHECKLIST_REPORT_DIR}/{gate.lower()}.md"
+    _write(
+        root / rel,
+        f"# {gate} report\n\n| Field | Value |\n|---|---|\n"
+        f"| Gate | {gate} |\n| Config hash | {CONFIG_HASH} |\n| Hardware tier | T1 |\n",
+    )
+    return rel
+
+
+def _unit_budgets() -> list[dict[str, object]]:
+    gates = [*release._SEARCH_BUDGETS, *release._INDEX_BUDGETS, *release._RESOURCE_BUDGETS]
+    return [
+        {
+            "gate": gate,
+            "report": f"{CHECKLIST_REPORT_DIR}/{gate.lower()}.md",
+            "config_hash": CONFIG_HASH,
+            "tier": "T1",
+            "locked": True,
+            "measured": "12 units",
+            "threshold": "<= 30 units",
+            "verdict": "pass",
+        }
+        for gate in gates
+    ]
+
+
+def _quality_entries() -> list[dict[str, object]]:
+    entries = []
+    for gate in release._QUALITY_GATES:
+        entry: dict[str, object] = {
+            "gate": gate,
+            "report": _gate_report_path(gate),
+            "config_hash": CONFIG_HASH,
+            "tier": "T1",
+            "decision": "adopt",
+            "adr": CHECKLIST_ADR,
+        }
+        if gate == "Q2":
+            entry["max_regression_points"] = 1.0
+        entries.append(entry)
+    return entries
+
+
+def _gate_report_path(gate: str) -> str:
+    return f"{CHECKLIST_REPORT_DIR}/{gate.lower()}.md"
+
+
+def checklist_evidence(commit: str) -> dict[str, object]:
+    budgets = _unit_budgets()
+    budgets.append(
+        {
+            "gate": "D1",
+            "report": f"{CHECKLIST_REPORT_DIR}/d1.md",
+            "config_hash": CONFIG_HASH,
+            "tier": "T1",
+            "locked": True,
+            "measured_bytes": 11186176,
+            "threshold_bytes": 25_000_000,
+        }
+    )
+    budgets.append(
+        {
+            "gate": "D2",
+            "report": "docs/benchmarks/results/2026-11-29-distribution/summary.md",
+            "config_hash": CONFIG_HASH,
+            "tier": "T1",
+            "locked": True,
+            "measured_bytes": 305_558_722,
+            "threshold_bytes": 350_000_000,
+            "source": "ADR-0037",
+        }
+    )
+    return {
+        "schema": 1,
+        "version": VERSION,
+        "budgets": budgets,
+        "quality": _quality_entries(),
+        "licenses": {
+            "report": f"{CHECKLIST_REPORT_DIR}/licenses.md",
+            "dependencies": [
+                {"name": "serde", "spdx": "MIT", "status": "allowed", "notice": True},
+                {"name": "seeky-app", "spdx": "MIT", "status": "allowed", "notice": True},
+            ],
+            "assets": [
+                {
+                    "name": "pdfium",
+                    "spdx": "BSD-3-Clause",
+                    "status": "allowed",
+                    "notice": True,
+                }
+            ],
+            "review_flag": False,
+        },
+        "advisories": {
+            "report": f"{CHECKLIST_REPORT_DIR}/advisories.md",
+            "unignored": [],
+            "ignores": [
+                {
+                    "id": "RUSTSEC-0000-0000",
+                    "reason": "fixture ignore with a recorded justification",
+                    "expires": "2027-01-01",
+                }
+            ],
+            "runtimes": [
+                {
+                    "name": "pdfium",
+                    "version": "chromium/8179",
+                    "reviewed": "2026-11-29",
+                    "advisories": [],
+                },
+                {
+                    "name": "onnxruntime",
+                    "version": "1.22.0",
+                    "reviewed": "2026-11-29",
+                    "advisories": [],
+                },
+            ],
+            "provisioned": [{"name": "onnxruntime", "version": "1.22.0"}],
+        },
+        "deny": {
+            "report": f"{CHECKLIST_REPORT_DIR}/deny.md",
+            "licenses": "pass",
+            "advisories": "pass",
+            "bans": "pass",
+            "sources": "pass",
+        },
+        "ci": {
+            "report": f"{CHECKLIST_REPORT_DIR}/ci.md",
+            "commit": commit,
+            "green": True,
+            "checks": list(release._REQUIRED_CI_CHECKS),
+        },
+    }
+
+
+def build_checklist_fixture(root: Path) -> Fixture:
+    """A complete release tree whose checklist passes (R22-R34)."""
+
+    fixture = build_fixture(root)
+    release_dir = fixture.root / "releases" / VERSION
+    paths = checklist_paths(fixture)
+
+    _write(release_dir / "notes.en.md", NOTES_EN.format(version=VERSION))
+    _write(release_dir / "notes.pt.md", NOTES_PT.format(version=VERSION))
+    _write(release_dir / "notices.md", NOTICES)
+    _write(
+        release_dir / "trusted-keys.json",
+        _json({"schema": 1, "keys": {"k1": TRUSTED_KEY}}),
+    )
+
+    for gate in [*release._SEARCH_BUDGETS, *release._INDEX_BUDGETS, *release._RESOURCE_BUDGETS]:
+        _gate_report(fixture.root, gate)
+    for gate in (*release._QUALITY_GATES, "D1", "D2", "licenses", "advisories", "deny", "ci"):
+        _gate_report(fixture.root, gate)
+    _write(
+        fixture.root / "docs/benchmarks/results/2026-11-29-distribution/summary.md",
+        "# D2 provisioning report\n\nDefault first-run download measured for the fixture.\n",
+    )
+    _write(fixture.root / CHECKLIST_ADR, "# ADR-0001 fixture decision\n\nAdopt the fixture.\n")
+
+    _write(paths["manifest"], _json({
+        "schema": 2,
+        "channel": "stable",
+        "manifest_id": CHECKLIST_MANIFEST_ID,
+        "minimum_app_version": "0.9.0",
+        "signing_key_id": "k1",
+        "assets": [],
+    }))
+    _write(paths["sig"], "fixture manifest signature\n")
+    _write(paths["helper"], HELPER_SOURCE)
+    _write(
+        paths["helper"].with_name("signatures.json"),
+        _json(signed_signatures(not_after="2027-11-29")),
+    )
+    _write(
+        paths["helper"].with_name("rebuild.json"),
+        _json(
+            {
+                "schema": 1,
+                "version": VERSION,
+                "reference_run": "1234567890",
+                "status": "reproduced",
+                "differences": [],
+            }
+        ),
+    )
+
+    commit_all(fixture.root)
+    record, _artifacts, _warnings = release.emit_record(
+        root=fixture.root,
+        artifacts_dir=fixture.artifacts,
+        builds_path=fixture.input("builds.json"),
+        snapshot_path=fixture.input("config.snapshot.json"),
+        notes_dir=release_dir,
+        notices_path=release_dir / "notices.md",
+        checklist_path=fixture.input("checklist.json"),
+        trust_path=release_dir / "trusted-keys.json",
+        asset_trust_path=fixture.input("asset-trust.json"),
+        signatures_path=paths["helper"].with_name("signatures.json"),
+        rebuild_path=paths["helper"].with_name("rebuild.json"),
+        out_dir=release_dir,
+        config_path=support_config(),
+        version=VERSION,
+    )
+    replace_json(paths["evidence"], checklist_evidence(str(record["commit"])))
+    return fixture
+
+
+def support_config() -> Path:
+    return TOOL_DIR / "release.config.json"
+
+
+def checklist_arguments(fixture: Fixture) -> list[str]:
+    paths = checklist_paths(fixture)
+    return [
+        "checklist",
+        "--root",
+        str(fixture.root),
+        "--version",
+        VERSION,
+        "--record",
+        str(paths["record"]),
+        "--evidence",
+        str(paths["evidence"]),
+        "--artifacts",
+        str(fixture.artifacts),
+        "--manifest",
+        str(paths["manifest"]),
+        "--sig",
+        str(paths["sig"]),
+        "--helper",
+        str(paths["helper"]),
+        "--out",
+        str(paths["out"]),
+    ]
