@@ -118,10 +118,10 @@ fn index_error(backend: &'static str, kind: IndexKind, error: StoreError) -> Ind
     }
 }
 
-fn descriptor_for(instance: &InstanceRef) -> BackendDescriptor {
+fn descriptor_for(instance: &InstanceRef, backend: &'static str) -> BackendDescriptor {
     BackendDescriptor {
         kind: instance.kind,
-        backend: backend_name(instance),
+        backend,
         backend_version: instance.backend_version,
         build_key: instance.build_key.clone(),
         // Every as-built backend is in SQLite, so its query applies the
@@ -130,18 +130,21 @@ fn descriptor_for(instance: &InstanceRef) -> BackendDescriptor {
     }
 }
 
-/// The recorded backend name, or the as-built default when the row is old.
-fn backend_name(instance: &InstanceRef) -> &'static str {
-    match (instance.kind, instance.backend.as_str()) {
-        (IndexKind::Lexical, "fts5") => "fts5",
-        (IndexKind::Filename, "sql-filename") => "sql-filename",
-        (IndexKind::Vector, "exact-f32") => "exact-f32",
-        // A live instance whose backend this build cannot open is unavailable;
-        // `IndexBackends` never builds an adapter for it. The name is kept for
-        // the descriptor of the as-built defaults.
-        (IndexKind::Lexical, _) => "fts5",
-        (IndexKind::Filename, _) => "sql-filename",
-        (IndexKind::Vector, _) => "exact-f32",
+/// The recorded embedding space of one vector instance (R24).
+///
+/// The values come from the instance row the published snapshot carries, so
+/// opening a snapshot costs no query.
+fn space_of(instance: &InstanceRef) -> VectorSpace {
+    VectorSpace {
+        space_key: instance.space_key.clone().unwrap_or_default(),
+        parity_group: instance.parity_group.clone().unwrap_or_default(),
+        modality: instance.modality.unwrap_or(Modality::Text),
+        dimension: instance.dimension.unwrap_or(0),
+        encoding: instance
+            .encoding
+            .clone()
+            .unwrap_or_else(|| "f32le".to_string()),
+        metric: instance.metric.unwrap_or(Metric::Dot),
     }
 }
 
@@ -163,7 +166,7 @@ impl SqliteLexicalIndex {
     fn new(connection: SharedConnection, instance: &InstanceRef) -> Self {
         Self {
             connection,
-            descriptor: descriptor_for(instance),
+            descriptor: descriptor_for(instance, "fts5"),
             instance_id: instance.instance_id,
         }
     }
@@ -227,7 +230,7 @@ impl SqlFilenameIndex {
     fn new(connection: SharedConnection, instance: &InstanceRef) -> Self {
         Self {
             connection,
-            descriptor: descriptor_for(instance),
+            descriptor: descriptor_for(instance, "sql-filename"),
         }
     }
 }
@@ -285,15 +288,13 @@ pub struct ExactF32VectorIndex {
 }
 
 impl ExactF32VectorIndex {
-    fn new(connection: SharedConnection, instance: &InstanceRef) -> Result<Self> {
-        let space =
-            connection.with(|connection| db::instance_space(connection, instance.instance_id))?;
-        Ok(Self {
+    fn new(connection: SharedConnection, instance: &InstanceRef) -> Self {
+        Self {
             connection,
-            descriptor: descriptor_for(instance),
-            space,
+            descriptor: descriptor_for(instance, "exact-f32"),
+            space: space_of(instance),
             instance_id: instance.instance_id,
-        })
+        }
     }
 
     /// Validate a query against the recorded space and length (R24).
@@ -432,10 +433,7 @@ impl IndexBackends {
         if instance.external || instance.backend != "exact-f32" {
             return Opened::Unavailable;
         }
-        match ExactF32VectorIndex::new(connection, instance) {
-            Ok(index) => Opened::Ready(Box::new(index)),
-            Err(_) => Opened::Unavailable,
-        }
+        Opened::Ready(Box::new(ExactF32VectorIndex::new(connection, instance)))
     }
 }
 
@@ -664,8 +662,7 @@ mod tests {
         for dimension in 1..=4096_u32 {
             let instance_id = db(&shared, |connection| insert_instance(connection, dimension));
             let index =
-                ExactF32VectorIndex::new(shared.clone(), &instance_ref(instance_id, dimension))
-                    .expect("open instance");
+                ExactF32VectorIndex::new(shared.clone(), &instance_ref(instance_id, dimension));
             assert_eq!(index.space().dimension, dimension);
             let values = vec![1.0_f32; dimension as usize];
             let query = QueryVector {
@@ -685,8 +682,7 @@ mod tests {
         // SPEC-0006-R24: the instance returns DimensionMismatch.
         let shared = memory();
         let instance_id = db(&shared, |connection| insert_instance(connection, 4));
-        let index = ExactF32VectorIndex::new(shared.clone(), &instance_ref(instance_id, 4))
-            .expect("open instance");
+        let index = ExactF32VectorIndex::new(shared.clone(), &instance_ref(instance_id, 4));
         let values = [1.0_f32, 0.0, 0.0];
         let query = QueryVector {
             space_key: index.space().space_key.as_str(),
@@ -722,8 +718,7 @@ mod tests {
         // SPEC-0006-R24: NaN or an infinity is NonFiniteVector.
         let shared = memory();
         let instance_id = db(&shared, |connection| insert_instance(connection, 4));
-        let index = ExactF32VectorIndex::new(shared.clone(), &instance_ref(instance_id, 4))
-            .expect("open instance");
+        let index = ExactF32VectorIndex::new(shared.clone(), &instance_ref(instance_id, 4));
         for values in [
             [1.0_f32, f32::NAN, 0.0, 0.0],
             [1.0_f32, 0.0, f32::INFINITY, 0.0],
@@ -758,8 +753,7 @@ mod tests {
         // SPEC-0006-R24/R33: the instance compares the recorded space key.
         let shared = memory();
         let instance_id = db(&shared, |connection| insert_instance(connection, 2));
-        let index = ExactF32VectorIndex::new(shared.clone(), &instance_ref(instance_id, 2))
-            .expect("open instance");
+        let index = ExactF32VectorIndex::new(shared.clone(), &instance_ref(instance_id, 2));
         let values = [1.0_f32, 0.0];
         let query = QueryVector {
             space_key: "another-space",
