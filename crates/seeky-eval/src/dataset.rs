@@ -147,6 +147,69 @@ pub type PassageId = String;
 /// Query identifier (opaque).
 pub type QueryId = String;
 
+/// One SPEC-0004 duplicate-cluster kind.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum DuplicateClusterKind {
+    /// Byte-identical files.
+    ExactByte,
+    /// Identical extracted text in possibly different representations.
+    ExactText,
+    /// SimHash/perceptual near duplicates.
+    NearDuplicate,
+    /// A labeled version group.
+    Version,
+    /// A text document and its scan.
+    ScannedVariant,
+}
+
+impl DuplicateClusterKind {
+    /// Parse a SPEC-0004 `duplicate-clusters.jsonl` kind.
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "exact_byte" => Some(Self::ExactByte),
+            "exact_text" => Some(Self::ExactText),
+            "near_duplicate" => Some(Self::NearDuplicate),
+            "version" => Some(Self::Version),
+            "scanned_variant" => Some(Self::ScannedVariant),
+            _ => None,
+        }
+    }
+
+    /// Stable SPEC-0004 wire ID.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ExactByte => "exact_byte",
+            Self::ExactText => "exact_text",
+            Self::NearDuplicate => "near_duplicate",
+            Self::Version => "version",
+            Self::ScannedVariant => "scanned_variant",
+        }
+    }
+
+    /// Whether the engine may collapse a pair in this cluster kind
+    /// (SPEC-0003-R33, ADR-0036).
+    #[must_use]
+    pub const fn is_collapsible(self) -> bool {
+        matches!(
+            self,
+            Self::ExactByte | Self::ExactText | Self::NearDuplicate
+        )
+    }
+}
+
+/// One validated duplicate-cluster label (SPEC-0004
+/// `duplicate-clusters.jsonl`).
+#[derive(Clone, Debug)]
+pub struct DuplicateClusterLabel {
+    /// Stable cluster ID.
+    pub cluster_id: String,
+    /// Cluster kind.
+    pub kind: DuplicateClusterKind,
+    /// Member documents.
+    pub member_document_ids: Vec<DocumentId>,
+}
+
 /// A validated corpus document.
 #[derive(Clone, Debug)]
 pub struct Document {
@@ -263,6 +326,9 @@ pub struct Dataset {
     document_judgments: BTreeMap<QueryId, Vec<DocumentJudgment>>,
     passage_judgments: BTreeMap<QueryId, Vec<PassageJudgment>>,
     duplicate_families: BTreeMap<DocumentId, String>,
+    collapsible_clusters: BTreeMap<DocumentId, BTreeSet<String>>,
+    version_clusters: BTreeMap<DocumentId, BTreeSet<String>>,
+    document_extensions: BTreeMap<DocumentId, String>,
     duplicate_heavy_query_ids: Vec<QueryId>,
     duplicate_metrics_available: bool,
     query_set_sha256: String,
@@ -285,6 +351,7 @@ impl Dataset {
         document_judgments: BTreeMap<QueryId, Vec<DocumentJudgment>>,
         passage_judgments: BTreeMap<QueryId, Vec<PassageJudgment>>,
         duplicate_families: BTreeMap<DocumentId, String>,
+        duplicate_clusters: &[DuplicateClusterLabel],
         duplicate_metrics_available: bool,
     ) -> Result<Self> {
         let documents: BTreeMap<_, _> = documents
@@ -321,6 +388,32 @@ impl Dataset {
         let query_set_sha256 = compute_query_set_sha256(&queries)?;
         let duplicate_heavy_query_ids =
             duplicate_heavy_queries(&query_ids, &document_judgments, &duplicate_families);
+        // Cluster membership is kept per selected document so the collapsible
+        // pair rule can be judged directly, without union-find transitivity
+        // (SPEC-0003-R33).
+        let mut collapsible_clusters: BTreeMap<DocumentId, BTreeSet<String>> = BTreeMap::new();
+        let mut version_clusters: BTreeMap<DocumentId, BTreeSet<String>> = BTreeMap::new();
+        let document_extensions = documents
+            .iter()
+            .map(|(id, document)| (id.clone(), recorded_extension(&document.relative_path)))
+            .collect();
+        for cluster in duplicate_clusters {
+            let target = if cluster.kind.is_collapsible() {
+                &mut collapsible_clusters
+            } else if cluster.kind == DuplicateClusterKind::Version {
+                &mut version_clusters
+            } else {
+                continue;
+            };
+            for member in &cluster.member_document_ids {
+                if documents.contains_key(member) {
+                    target
+                        .entry(member.clone())
+                        .or_default()
+                        .insert(cluster.cluster_id.clone());
+                }
+            }
+        }
         Ok(Self {
             id,
             corpus_hash,
@@ -338,6 +431,9 @@ impl Dataset {
             document_judgments,
             passage_judgments,
             duplicate_families,
+            collapsible_clusters,
+            version_clusters,
+            document_extensions,
             duplicate_heavy_query_ids,
             duplicate_metrics_available,
             query_set_sha256,
@@ -408,6 +504,47 @@ impl Dataset {
     #[must_use]
     pub const fn duplicate_metrics_available(&self) -> bool {
         self.duplicate_metrics_available
+    }
+
+    /// The recorded lowercase file extension of a document, without the dot
+    /// (empty when the path has none).
+    #[must_use]
+    pub fn document_extension(&self, document_id: &str) -> Option<&str> {
+        self.document_extensions
+            .get(document_id)
+            .map(String::as_str)
+    }
+
+    /// Whether two documents form a collapsible pair under SPEC-0003-R33 and
+    /// ADR-0036: they share an `exact_byte`, `exact_text`, or `near_duplicate`
+    /// cluster, have equal recorded extensions, and share no `version`
+    /// cluster. `scanned_variant` and `version` clusters never make a pair
+    /// collapsible, and pairs are judged directly, never through union-find
+    /// transitivity.
+    #[must_use]
+    pub fn documents_form_collapsible_pair(&self, left: &str, right: &str) -> bool {
+        if left == right {
+            return false;
+        }
+        let (Some(left_extension), Some(right_extension)) = (
+            self.document_extension(left),
+            self.document_extension(right),
+        ) else {
+            return false;
+        };
+        if left_extension != right_extension {
+            return false;
+        }
+        if clusters_sharing(
+            self.version_clusters.get(left),
+            self.version_clusters.get(right),
+        ) {
+            return false;
+        }
+        clusters_sharing(
+            self.collapsible_clusters.get(left),
+            self.collapsible_clusters.get(right),
+        )
     }
 
     /// Canonical selected query-set hash.
@@ -502,6 +639,70 @@ fn compute_query_set_sha256(queries: &[Query]) -> Result<String> {
     Ok(sha256_hex(canonical_json(queries)?.as_bytes()))
 }
 
+/// Union-find families over every SPEC-0004 cluster kind, keyed by the
+/// component's smallest document ID (SPEC-0003-R8, R33).
+pub(crate) fn duplicate_families_from_clusters(
+    clusters: &[DuplicateClusterLabel],
+) -> BTreeMap<DocumentId, String> {
+    let mut adjacency: BTreeMap<DocumentId, BTreeSet<DocumentId>> = BTreeMap::new();
+    for cluster in clusters {
+        for member in &cluster.member_document_ids {
+            adjacency
+                .entry(member.clone())
+                .or_default()
+                .extend(cluster.member_document_ids.iter().cloned());
+        }
+    }
+    let mut families = BTreeMap::new();
+    let mut visited = BTreeSet::new();
+    for document_id in adjacency.keys() {
+        if visited.contains(document_id) {
+            continue;
+        }
+        let mut component = BTreeSet::new();
+        let mut queue = vec![document_id.clone()];
+        while let Some(current) = queue.pop() {
+            if !component.insert(current.clone()) {
+                continue;
+            }
+            if let Some(neighbors) = adjacency.get(&current) {
+                queue.extend(neighbors.iter().cloned());
+            }
+        }
+        visited.extend(component.iter().cloned());
+        let Some(key) = component.iter().next().cloned() else {
+            continue;
+        };
+        for member in component {
+            families.insert(member, key.clone());
+        }
+    }
+    families
+}
+
+/// Whether two cluster-ID sets intersect; a missing set never shares.
+fn clusters_sharing(left: Option<&BTreeSet<String>>, right: Option<&BTreeSet<String>>) -> bool {
+    match (left, right) {
+        (Some(left), Some(right)) => !left.is_disjoint(right),
+        _ => false,
+    }
+}
+
+/// The recorded file extension: the last dot-delimited suffix of the final path
+/// component, lowercased and without the dot. Empty when there is none.
+fn recorded_extension(relative_path: &str) -> String {
+    let name = relative_path
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(relative_path);
+    match name.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() && !extension.is_empty() => {
+            extension.to_ascii_lowercase()
+        }
+        _ => String::new(),
+    }
+}
+
 fn duplicate_heavy_queries(
     query_ids: &BTreeSet<QueryId>,
     judgments: &BTreeMap<QueryId, Vec<DocumentJudgment>>,
@@ -552,6 +753,7 @@ pub(crate) struct DatasetBuilder {
     document_judgments: BTreeMap<QueryId, Vec<DocumentJudgment>>,
     passage_judgments: BTreeMap<QueryId, Vec<PassageJudgment>>,
     duplicate_families: BTreeMap<DocumentId, String>,
+    duplicate_clusters: Vec<DuplicateClusterLabel>,
     duplicate_available: bool,
 }
 
@@ -568,6 +770,7 @@ impl DatasetBuilder {
             document_judgments: BTreeMap::new(),
             passage_judgments: BTreeMap::new(),
             duplicate_families: BTreeMap::new(),
+            duplicate_clusters: Vec::new(),
             duplicate_available: false,
         }
     }
@@ -591,6 +794,20 @@ impl DatasetBuilder {
             relative_path: path.clone(),
             source_code,
             metadata: serde_json::json!({"relative_path": path}),
+        });
+        self
+    }
+
+    /// Add a document with an explicit corpus-relative path, so fixtures can
+    /// vary the recorded extension (SPEC-0003-R33).
+    pub(crate) fn document_with_path(mut self, id: &str, text: &str, relative_path: &str) -> Self {
+        self.documents.push(Document {
+            id: id.to_owned(),
+            title: id.to_owned(),
+            text: text.to_owned(),
+            relative_path: relative_path.to_owned(),
+            source_code: false,
+            metadata: serde_json::json!({"relative_path": relative_path}),
         });
         self
     }
@@ -686,7 +903,25 @@ impl DatasetBuilder {
         self
     }
 
+    /// Add one duplicate-cluster label; families are derived from the labels at
+    /// build time (SPEC-0003-R8, R33).
+    pub(crate) fn cluster(mut self, kind: &str, cluster_id: &str, members: &[&str]) -> Self {
+        self.duplicate_available = true;
+        self.duplicate_clusters.push(DuplicateClusterLabel {
+            cluster_id: cluster_id.to_owned(),
+            kind: DuplicateClusterKind::parse(kind)
+                .unwrap_or_else(|| panic!("unknown fixture cluster kind: {kind}")),
+            member_document_ids: members.iter().map(|member| (*member).to_owned()).collect(),
+        });
+        self
+    }
+
     pub(crate) fn build(self) -> Dataset {
+        let duplicate_families = if self.duplicate_clusters.is_empty() {
+            self.duplicate_families
+        } else {
+            duplicate_families_from_clusters(&self.duplicate_clusters)
+        };
         Dataset::new(
             self.id,
             "corpus-hash".to_owned(),
@@ -700,7 +935,8 @@ impl DatasetBuilder {
             self.queries,
             self.document_judgments,
             self.passage_judgments,
-            self.duplicate_families,
+            duplicate_families,
+            &self.duplicate_clusters,
             self.duplicate_available,
         )
         .unwrap()

@@ -32,6 +32,10 @@ pub enum MetricKind {
     PassageSuccess,
     /// Document duplicate rate.
     DuplicateRate,
+    /// Document collapsible duplicate rate (SPEC-0003-R33).
+    CollapsibleDuplicateRate,
+    /// Document family recall (SPEC-0003-R33).
+    FamilyRecall,
     /// Distinct positive subtopics.
     DistinctRelevant,
     /// Fraction of positive subtopics covered.
@@ -75,6 +79,8 @@ impl MetricSpec {
             MetricKind::PassageRecall => "passage_recall",
             MetricKind::PassageSuccess => "passage_success",
             MetricKind::DuplicateRate => "duplicate_rate",
+            MetricKind::CollapsibleDuplicateRate => "collapsible_duplicate_rate",
+            MetricKind::FamilyRecall => "family_recall",
             MetricKind::DistinctRelevant => "distinct_relevant",
             MetricKind::SubtopicRecall => "subtopic_recall",
             MetricKind::AlphaNdcg => "alpha_ndcg",
@@ -128,6 +134,14 @@ impl Default for MetricSelection {
                 },
                 MetricSpec {
                     kind: MetricKind::DuplicateRate,
+                    cutoff: 10,
+                },
+                MetricSpec {
+                    kind: MetricKind::CollapsibleDuplicateRate,
+                    cutoff: 10,
+                },
+                MetricSpec {
+                    kind: MetricKind::FamilyRecall,
                     cutoff: 10,
                 },
                 MetricSpec {
@@ -202,6 +216,8 @@ impl MetricSpec {
                 "recall" => MetricKind::Recall,
                 "success" => MetricKind::Success,
                 "duplicate_rate" => MetricKind::DuplicateRate,
+                "collapsible_duplicate_rate" => MetricKind::CollapsibleDuplicateRate,
+                "family_recall" => MetricKind::FamilyRecall,
                 "distinct_relevant" => MetricKind::DistinctRelevant,
                 "subtopic_recall" => MetricKind::SubtopicRecall,
                 "alpha_ndcg" => MetricKind::AlphaNdcg,
@@ -351,7 +367,7 @@ pub fn evaluate(
             if spec.is_passage() != is_passage {
                 continue;
             }
-            if let Some(value) = compute_metric(spec, &concepts, rows, dataset)? {
+            if let Some(value) = compute_metric(spec, &concepts, rows, dataset, &query.id)? {
                 metrics.insert(spec.id(), value);
             }
         }
@@ -510,6 +526,7 @@ fn compute_metric(
     concepts: &TargetConcepts,
     rows: &[&RunRow],
     dataset: &Dataset,
+    query_id: &str,
 ) -> Result<Option<f64>> {
     let cutoff = usize::try_from(spec.cutoff).unwrap_or(usize::MAX);
     let returned: Vec<&str> = rows
@@ -533,6 +550,20 @@ fn compute_metric(
                 None
             } else {
                 Some(duplicate_rate(dataset, &returned))
+            }
+        }
+        MetricKind::CollapsibleDuplicateRate => {
+            if spec.is_passage() || !dataset.duplicate_metrics_available() {
+                None
+            } else {
+                Some(collapsible_duplicate_rate(dataset, &returned))
+            }
+        }
+        MetricKind::FamilyRecall => {
+            if spec.is_passage() || !dataset.duplicate_metrics_available() {
+                None
+            } else {
+                Some(family_recall(dataset, query_id, &returned))
             }
         }
         MetricKind::DistinctRelevant | MetricKind::SubtopicRecall | MetricKind::AlphaNdcg => None,
@@ -641,6 +672,55 @@ fn duplicate_rate(dataset: &Dataset, returned: &[&str]) -> f64 {
         }
     }
     redundant as f64 / returned.len() as f64
+}
+
+/// SPEC-0003-R33 / ADR-0036: a document is redundant when any earlier document
+/// in the list forms a collapsible pair with it. Pairs are judged directly,
+/// never through union-find transitivity.
+fn collapsible_duplicate_rate(dataset: &Dataset, returned: &[&str]) -> f64 {
+    if returned.is_empty() {
+        return 0.0;
+    }
+    let mut redundant = 0;
+    for (index, document_id) in returned.iter().enumerate() {
+        if returned[..index]
+            .iter()
+            .any(|earlier| dataset.documents_form_collapsible_pair(earlier, document_id))
+        {
+            redundant += 1;
+        }
+    }
+    redundant as f64 / returned.len() as f64
+}
+
+/// SPEC-0003-R33: each union-find family (or lone document) is one target with
+/// its best grade; a positive target counts once when any member appears in the
+/// first `k` unique documents.
+fn family_recall(dataset: &Dataset, query_id: &str, returned: &[&str]) -> f64 {
+    let mut target_grades: BTreeMap<&str, u8> = BTreeMap::new();
+    for judgment in dataset.document_judgments(query_id) {
+        let target = dataset
+            .duplicate_family(&judgment.document_id)
+            .unwrap_or(&judgment.document_id);
+        let entry = target_grades.entry(target).or_insert(0);
+        *entry = (*entry).max(judgment.grade);
+    }
+    let positive: BTreeSet<&str> = target_grades
+        .iter()
+        .filter(|(_, grade)| **grade > 0)
+        .map(|(target, _)| *target)
+        .collect();
+    if positive.is_empty() {
+        return 0.0;
+    }
+    let mut found = BTreeSet::new();
+    for document_id in returned {
+        let target = dataset.duplicate_family(document_id).unwrap_or(document_id);
+        if positive.contains(target) {
+            found.insert(target);
+        }
+    }
+    found.len() as f64 / positive.len() as f64
 }
 
 fn covered_labels(dataset: &Dataset, query_id: &str, returned: &[&str]) -> BTreeSet<String> {
@@ -1204,9 +1284,177 @@ mod tests {
             system_id: "s".to_owned(),
             rows: vec![row("q1", "d1", 1)],
         };
-        let selection = MetricSelection::from_ids(&["duplicate_rate_10"]).unwrap();
+        let selection = MetricSelection::from_ids(&[
+            "duplicate_rate_10",
+            "collapsible_duplicate_rate_10",
+            "family_recall_10",
+        ])
+        .unwrap();
         let result = evaluate(&dataset, &run, &selection).unwrap();
-        assert!(result.unavailable_metrics.contains("duplicate_rate_10"));
+        for metric in [
+            "duplicate_rate_10",
+            "collapsible_duplicate_rate_10",
+            "family_recall_10",
+        ] {
+            assert!(
+                result.unavailable_metrics.contains(metric),
+                "SPEC-0003-R33: {metric} must be unavailable without cluster labels"
+            );
+            assert!(!result.macro_metrics.contains_key(metric));
+        }
+    }
+
+    /// SPEC-0003 §5.8 B: the collapsible/family fixture.
+    ///
+    /// `qcol` ranks `[a.md, b.md, c.pdf, d.md, e.md, f.rtf]` with `k = 6`.
+    /// Clusters: `exact_byte {a,b}`, `scanned_variant {a,c}`,
+    /// `version {d,e}`, `near_duplicate {d,e}`, `exact_text {b,f}`.
+    /// Qrels: `a=2`, `b=2`, `d=3`, `e=1`, `g=1` (unretrieved, no family).
+    fn collapsible_fixture() -> (Dataset, Run) {
+        let dataset = DatasetBuilder::new()
+            .document_with_path("a", "a", "files/documents/a.md")
+            .document_with_path("b", "b", "files/documents/b.md")
+            .document_with_path("c", "c", "files/documents/c.pdf")
+            .document_with_path("d", "d", "files/documents/d.md")
+            .document_with_path("e", "e", "files/documents/e.md")
+            .document_with_path("f", "f", "files/documents/f.rtf")
+            .document_with_path("g", "g", "files/documents/g.md")
+            .query(
+                "qcol",
+                "col",
+                Cat::Conceptual,
+                Slice::En,
+                Split::Dev,
+                Config::Default,
+            )
+            .cluster("exact_byte", "c-exact", &["a", "b"])
+            .cluster("scanned_variant", "c-scan", &["a", "c"])
+            .cluster("version", "c-version", &["d", "e"])
+            .cluster("near_duplicate", "c-near", &["d", "e"])
+            .cluster("exact_text", "c-text", &["b", "f"])
+            .document_judgment("qcol", "a", 2, &[], &[])
+            .document_judgment("qcol", "b", 2, &[], &[])
+            .document_judgment("qcol", "d", 3, &[], &[])
+            .document_judgment("qcol", "e", 1, &[], &[])
+            .document_judgment("qcol", "g", 1, &[], &[])
+            .build();
+        let run = Run {
+            run_id: "collapsible".to_owned(),
+            system_id: "s".to_owned(),
+            rows: vec![
+                row("qcol", "a", 1),
+                row("qcol", "b", 2),
+                row("qcol", "c", 3),
+                row("qcol", "d", 4),
+                row("qcol", "e", 5),
+                row("qcol", "f", 6),
+            ],
+        };
+        (dataset, run)
+    }
+
+    #[test]
+    fn collapsible_duplicate_rate_matches_reference_value() {
+        let (dataset, run) = collapsible_fixture();
+        let selection =
+            MetricSelection::from_ids(&["collapsible_duplicate_rate_6", "duplicate_rate_6"])
+                .unwrap();
+        let result = evaluate(&dataset, &run, &selection).unwrap();
+        assert_close(
+            result.per_query["qcol"]["collapsible_duplicate_rate_6"],
+            1.0 / 6.0,
+            "spec 5.8 B collapsible_duplicate_rate_6",
+        );
+        // R33 keeps the all-kinds rate reported beside the new metric.
+        assert_close(
+            result.per_query["qcol"]["duplicate_rate_6"],
+            4.0 / 6.0,
+            "spec 5.8 B duplicate_rate_6",
+        );
+    }
+
+    #[test]
+    fn family_recall_matches_reference_value() {
+        let (dataset, mut run) = collapsible_fixture();
+        let selection = MetricSelection::from_ids(&["family_recall_6", "recall_6"]).unwrap();
+        let result = evaluate(&dataset, &run, &selection).unwrap();
+        assert_close(
+            result.per_query["qcol"]["family_recall_6"],
+            2.0 / 3.0,
+            "spec 5.8 B family_recall_6",
+        );
+        assert_close(
+            result.per_query["qcol"]["recall_6"],
+            4.0 / 5.0,
+            "spec 5.8 B recall_6",
+        );
+
+        // Removing `b` leaves family recall at 2/3 but lowers literal recall.
+        run.rows.retain(|row| row.target.id() != "b");
+        for (index, row) in run.rows.iter_mut().enumerate() {
+            row.rank = u32::try_from(index + 1).unwrap_or(u32::MAX);
+        }
+        let reduced = evaluate(&dataset, &run, &selection).unwrap();
+        assert_close(
+            reduced.per_query["qcol"]["family_recall_6"],
+            2.0 / 3.0,
+            "spec 5.8 B family_recall_6 without b",
+        );
+        assert_close(
+            reduced.per_query["qcol"]["recall_6"],
+            3.0 / 5.0,
+            "spec 5.8 B recall_6 without b",
+        );
+    }
+
+    #[test]
+    fn collapsible_pairs_never_cross_extension_version_or_scan() {
+        let (dataset, _) = collapsible_fixture();
+        assert!(dataset.documents_form_collapsible_pair("a", "b"));
+        assert!(dataset.documents_form_collapsible_pair("b", "a"));
+        // Same extension but a scan, not a collapsible kind.
+        assert!(!dataset.documents_form_collapsible_pair("a", "c"));
+        // A `version` cluster blocks an otherwise collapsible near pair.
+        assert!(!dataset.documents_form_collapsible_pair("d", "e"));
+        // Same text, different recorded extension.
+        assert!(!dataset.documents_form_collapsible_pair("b", "f"));
+        // A document never forms a pair with itself.
+        assert!(!dataset.documents_form_collapsible_pair("a", "a"));
+
+        // Pairs are direct, not transitive: `x-y` and `y-z` are collapsible,
+        // but `x-z` shares no cluster, so in rank order `[x, z, y]` only `y`
+        // is redundant. A union-find family would wrongly count `z` too.
+        let transitive = DatasetBuilder::new()
+            .document_with_path("x", "x", "files/x.md")
+            .document_with_path("y", "y", "files/y.md")
+            .document_with_path("z", "z", "files/z.md")
+            .query(
+                "q",
+                "q",
+                Cat::Conceptual,
+                Slice::En,
+                Split::Dev,
+                Config::Default,
+            )
+            .cluster("exact_byte", "c1", &["x", "y"])
+            .cluster("exact_text", "c2", &["y", "z"])
+            .document_judgment("q", "x", 1, &[], &[])
+            .build();
+        assert!(transitive.documents_form_collapsible_pair("x", "y"));
+        assert!(transitive.documents_form_collapsible_pair("y", "z"));
+        assert!(!transitive.documents_form_collapsible_pair("x", "z"));
+        let run = Run {
+            run_id: "t".to_owned(),
+            system_id: "s".to_owned(),
+            rows: vec![row("q", "x", 1), row("q", "z", 2), row("q", "y", 3)],
+        };
+        let selection = MetricSelection::from_ids(&["collapsible_duplicate_rate_3"]).unwrap();
+        let result = evaluate(&transitive, &run, &selection).unwrap();
+        assert_close(
+            result.per_query["q"]["collapsible_duplicate_rate_3"],
+            1.0 / 3.0,
+            "collapsible pairs are judged directly",
+        );
     }
 
     fn diversity_fixture() -> (Dataset, Run) {
@@ -1519,6 +1767,44 @@ mod tests {
             duplicate_result.macro_metrics["duplicate_rate_5"],
             duplicates["macro"].as_f64().unwrap(),
             "duplicates-v1 macro",
+        );
+
+        // SPEC-0003-R33: the §5.8 B collapsible/family reference example.
+        let (collapsible_dataset, collapsible_run) = collapsible_fixture();
+        let collapsible_selection = MetricSelection::from_ids(&[
+            "collapsible_duplicate_rate_6",
+            "duplicate_rate_6",
+            "family_recall_6",
+            "recall_6",
+        ])
+        .unwrap();
+        let collapsible_result = evaluate(
+            &collapsible_dataset,
+            &collapsible_run,
+            &collapsible_selection,
+        )
+        .unwrap();
+        assert_close(
+            collapsible_result.per_query["qcol"]["collapsible_duplicate_rate_6"],
+            duplicates["collapsible_duplicate_rate_6_qcol"]
+                .as_f64()
+                .unwrap(),
+            "duplicates-v1 collapsible_duplicate_rate_6_qcol",
+        );
+        assert_close(
+            collapsible_result.per_query["qcol"]["duplicate_rate_6"],
+            duplicates["duplicate_rate_6_qcol"].as_f64().unwrap(),
+            "duplicates-v1 duplicate_rate_6_qcol",
+        );
+        assert_close(
+            collapsible_result.per_query["qcol"]["family_recall_6"],
+            duplicates["family_recall_6_qcol"].as_f64().unwrap(),
+            "duplicates-v1 family_recall_6_qcol",
+        );
+        assert_close(
+            collapsible_result.per_query["qcol"]["recall_6"],
+            duplicates["recall_6_qcol"].as_f64().unwrap(),
+            "duplicates-v1 recall_6_qcol",
         );
 
         // SPEC-0003-R9: §5.8 C.

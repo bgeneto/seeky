@@ -28,7 +28,20 @@ pub const DEFAULT_SEED: &str = "seeky-eval-v1";
 /// Default evaluation depth.
 pub const DEFAULT_LIMIT: usize = 100;
 /// Required macro metrics.
-pub const DEFAULT_METRICS: [&str; 4] = ["ndcg_10", "mrr_10", "recall_100", "success_1"];
+///
+/// Duplicate metrics are requested with every quality report so gate Q4's
+/// `CollapsibleDuplicateRate@10` and family `Recall@10` (SPEC-0003-R33,
+/// ADR-0036) are recorded beside the all-kinds `DuplicateRate@10`; on a
+/// dataset without cluster labels they are reported unavailable, never 0.
+pub const DEFAULT_METRICS: [&str; 7] = [
+    "ndcg_10",
+    "mrr_10",
+    "recall_100",
+    "success_1",
+    "duplicate_rate_10",
+    "collapsible_duplicate_rate_10",
+    "family_recall_10",
+];
 
 /// A typed failure carrying the SPEC-0003 exit code.
 #[derive(Debug)]

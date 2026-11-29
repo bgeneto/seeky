@@ -312,14 +312,15 @@ pub fn load_beir(manifest_path: &Path, split: Split) -> Result<Dataset> {
     });
     let fingerprint = value_sha256(&fingerprint_value)?;
 
-    let duplicate_families = if let Some(relative) = &manifest.duplicate_clusters {
-        let path = join_relative(root, relative)?;
-        let clusters = read_jsonl::<DuplicateCluster>(&path)?;
-        let (families, _) = validate_clusters(&clusters, &documents)?;
-        families
-    } else {
-        BTreeMap::new()
-    };
+    let (duplicate_families, duplicate_clusters) =
+        if let Some(relative) = &manifest.duplicate_clusters {
+            let path = join_relative(root, relative)?;
+            let clusters = read_jsonl::<DuplicateCluster>(&path)?;
+            let validation = validate_clusters(&clusters, &documents)?;
+            (validation.families, validation.labels)
+        } else {
+            (BTreeMap::new(), Vec::new())
+        };
     let duplicate_metrics_available = manifest.duplicate_clusters.is_some();
 
     Dataset::new(
@@ -336,6 +337,7 @@ pub fn load_beir(manifest_path: &Path, split: Split) -> Result<Dataset> {
         document_judgments,
         BTreeMap::new(),
         duplicate_families,
+        &duplicate_clusters,
         duplicate_metrics_available,
     )
 }

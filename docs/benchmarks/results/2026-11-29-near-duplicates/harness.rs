@@ -109,9 +109,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         Split::Dev,
         EvaluationConfiguration::Default,
     )?;
-    let lexical_path = repo.join(
-        "docs/benchmarks/results/2026-11-29-lexical-bakeoff/raw/fts5.trec",
-    );
+    let lexical_path =
+        repo.join("docs/benchmarks/results/2026-11-29-lexical-bakeoff/raw/fts5.trec");
     let lexical = read_trec_run(&lexical_path, &dataset)?;
 
     // One identity per corpus document, from the recorded metadata plus the
@@ -187,6 +186,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             MetricSpec::new(MetricKind::Ndcg, 10)?,
             MetricSpec::new(MetricKind::Recall, 10)?,
             MetricSpec::new(MetricKind::DuplicateRate, 10)?,
+            MetricSpec::new(MetricKind::CollapsibleDuplicateRate, 10)?,
+            MetricSpec::new(MetricKind::FamilyRecall, 10)?,
             MetricSpec::new(MetricKind::Mrr, 10)?,
         ],
     };
@@ -197,7 +198,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .collect();
 
     let mut rows = String::new();
-    rows.push_str("system\tlabel\tslice\tqueries\tndcg@10\trecall@10\tdup_rate@10\tmrr@10\tfamily_ndcg@10\tfamily_recall@10\texact\tnear\tmissing\n");
+    rows.push_str("system\tlabel\tslice\tqueries\tndcg@10\trecall@10\tdup_rate@10\tcollapsible_dup@10\tmrr@10\tfamily_ndcg@10\tfamily_recall@10\texact\tnear\tmissing\n");
     let mut setup = String::new();
     setup.push_str(&format!("corpus={}\n", dataset.id));
     setup.push_str(&format!("corpus_hash={}\n", dataset.corpus_hash));
@@ -210,7 +211,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         "duplicate_heavy_queries={}\n",
         duplicate_queries.len()
     ));
-    setup.push_str("lexical_run=docs/benchmarks/results/2026-11-29-lexical-bakeoff/raw/fts5.trec\n");
+    setup
+        .push_str("lexical_run=docs/benchmarks/results/2026-11-29-lexical-bakeoff/raw/fts5.trec\n");
     setup.push_str(&format!("lexical_rows={}\n", lexical.rows.len()));
     setup.push_str("doc_level=true\n");
 
@@ -226,22 +228,26 @@ fn main() -> Result<(), Box<dyn Error>> {
         usize,
     )> = Vec::new();
     for system in systems() {
-        let (run, exact, near, missing) =
-            collapse_run(&dataset, &lexical, &identities, &system)?;
+        let (run, exact, near, missing) = collapse_run(&dataset, &lexical, &identities, &system)?;
         let result = evaluate(&dataset, &run, &selection)?;
         results.push((system.id, system.label, result, run, exact, near, missing));
     }
 
     for (id, label, result, run, exact, near, missing) in &results {
         let row = |slice: &str, ids: &[QueryId]| {
-            let (ndcg, recall, dup, mrr) = means(&result.per_query, ids);
-            let (family_ndcg, family_recall) = family_means(&dataset, run, &family_of, ids);
+            let (ndcg, recall, dup, collapsible, family_recall, mrr) =
+                means(&result.per_query, ids);
+            let family_ndcg = family_ndcg(&dataset, run, &family_of, ids);
             format!(
-                "{id}\t{label}\t{slice}\t{}\t{ndcg:.6}\t{recall:.6}\t{dup:.6}\t{mrr:.6}\t{family_ndcg:.6}\t{family_recall:.6}\t{exact}\t{near}\t{missing}\n",
+                "{id}\t{label}\t{slice}\t{}\t{ndcg:.6}\t{recall:.6}\t{dup:.6}\t{collapsible:.6}\t{mrr:.6}\t{family_ndcg:.6}\t{family_recall:.6}\t{exact}\t{near}\t{missing}\n",
                 ids.len()
             )
         };
-        let all: Vec<QueryId> = dataset.queries().iter().map(|query| query.id.clone()).collect();
+        let all: Vec<QueryId> = dataset
+            .queries()
+            .iter()
+            .map(|query| query.id.clone())
+            .collect();
         rows.push_str(&row("all", &all));
         let dup_slice: Vec<QueryId> = duplicate_queries.iter().cloned().collect();
         rows.push_str(&row("duplicate-heavy", &dup_slice));
@@ -367,7 +373,8 @@ fn collapse_run(
 /// copies of an exact pair, which makes any collapse lower the literal
 /// Recall@10 even when no *content* is lost.
 fn duplicate_families(repo: &Path) -> Result<HashMap<String, String>, Box<dyn Error>> {
-    let text = fs::read_to_string(repo.join("bench/corpora/sdc/sdc-smoke/duplicate-clusters.jsonl"))?;
+    let text =
+        fs::read_to_string(repo.join("bench/corpora/sdc/sdc-smoke/duplicate-clusters.jsonl"))?;
     let mut parent: BTreeMap<String, String> = BTreeMap::new();
     fn find(parent: &mut BTreeMap<String, String>, id: &str) -> String {
         let mut current = id.to_string();
@@ -393,7 +400,9 @@ fn duplicate_families(repo: &Path) -> Result<HashMap<String, String>, Box<dyn Er
         parent.entry(first.clone()).or_insert_with(|| first.clone());
         for member in &members[1..] {
             let member = (*member).to_string();
-            parent.entry(member.clone()).or_insert_with(|| member.clone());
+            parent
+                .entry(member.clone())
+                .or_insert_with(|| member.clone());
             let left = find(&mut parent, &first);
             let right = find(&mut parent, &member);
             if left != right {
@@ -410,16 +419,16 @@ fn duplicate_families(repo: &Path) -> Result<HashMap<String, String>, Box<dyn Er
     Ok(families)
 }
 
-/// Family-aware nDCG@10 and Recall@10: a duplicate family counts once, with
-/// its best grade, so the metric measures whether the collapse lost content.
-fn family_means(
+/// Family-aware nDCG@10: a duplicate family counts once, with its best grade,
+/// so the metric measures whether the collapse lost content. Family Recall@10
+/// is the real SPEC-0003-R33 `seeky_eval` metric, read from `per_query`.
+fn family_ndcg(
     dataset: &seeky_eval::Dataset,
     run: &Run,
     families: &HashMap<String, String>,
     queries: &[QueryId],
-) -> (f64, f64) {
+) -> f64 {
     let mut ndcg = 0.0;
-    let mut recall = 0.0;
     let mut count = 0_usize;
     for query in queries {
         let judgments = dataset.document_judgments(query);
@@ -435,7 +444,6 @@ fn family_means(
             let entry = family_grades.entry(family).or_insert(0);
             *entry = (*entry).max(judgment.grade);
         }
-        let positives = family_grades.values().filter(|grade| **grade > 0).count();
         let mut returned = Vec::new();
         let mut seen = BTreeSet::new();
         for row in run.rows.iter().filter(|row| row.query_id == *query) {
@@ -467,17 +475,9 @@ fn family_means(
             .map(|(rank, grade)| gain(*grade) / (rank as f64 + 2.0).log2())
             .sum();
         ndcg += if idcg > 0.0 { dcg / idcg } else { 0.0 };
-        if positives > 0 {
-            let found = returned
-                .iter()
-                .filter(|family| family_grades.get(*family).is_some_and(|grade| *grade > 0))
-                .count();
-            recall += found as f64 / positives as f64;
-        }
         count += 1;
     }
-    let divisor = count.max(1) as f64;
-    (ndcg / divisor, recall / divisor)
+    ndcg / count.max(1) as f64
 }
 
 fn gain(grade: u8) -> f64 {
@@ -493,7 +493,8 @@ fn residual_by_kind(
     run: &Run,
     families: &HashMap<String, String>,
 ) -> Result<BTreeMap<String, usize>, Box<dyn Error>> {
-    let text = fs::read_to_string(repo.join("bench/corpora/sdc/sdc-smoke/duplicate-clusters.jsonl"))?;
+    let text =
+        fs::read_to_string(repo.join("bench/corpora/sdc/sdc-smoke/duplicate-clusters.jsonl"))?;
     let mut family_kind: BTreeMap<String, String> = BTreeMap::new();
     for line in text.lines().filter(|line| !line.is_empty()) {
         let value: serde_json::Value = serde_json::from_str(line)?;
@@ -510,7 +511,10 @@ fn residual_by_kind(
         else {
             continue;
         };
-        let root = families.get(first).cloned().unwrap_or_else(|| first.to_string());
+        let root = families
+            .get(first)
+            .cloned()
+            .unwrap_or_else(|| first.to_string());
         family_kind.insert(root, kind);
     }
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
@@ -541,7 +545,8 @@ fn residual_by_kind(
 fn means(
     per_query: &BTreeMap<QueryId, BTreeMap<String, f64>>,
     queries: &[QueryId],
-) -> (f64, f64, f64, f64) {    let mut sum = (0.0, 0.0, 0.0, 0.0);
+) -> (f64, f64, f64, f64, f64, f64) {
+    let mut sum = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     let mut count = 0_usize;
     for query in queries {
         let Some(metrics) = per_query.get(query) else {
@@ -550,11 +555,23 @@ fn means(
         sum.0 += metrics.get("ndcg_10").copied().unwrap_or(0.0);
         sum.1 += metrics.get("recall_10").copied().unwrap_or(0.0);
         sum.2 += metrics.get("duplicate_rate_10").copied().unwrap_or(0.0);
-        sum.3 += metrics.get("mrr_10").copied().unwrap_or(0.0);
+        sum.3 += metrics
+            .get("collapsible_duplicate_rate_10")
+            .copied()
+            .unwrap_or(0.0);
+        sum.4 += metrics.get("family_recall_10").copied().unwrap_or(0.0);
+        sum.5 += metrics.get("mrr_10").copied().unwrap_or(0.0);
         count += 1;
     }
     let divisor = count.max(1) as f64;
-    (sum.0 / divisor, sum.1 / divisor, sum.2 / divisor, sum.3 / divisor)
+    (
+        sum.0 / divisor,
+        sum.1 / divisor,
+        sum.2 / divisor,
+        sum.3 / divisor,
+        sum.4 / divisor,
+        sum.5 / divisor,
+    )
 }
 
 fn near_distance_report(
@@ -569,7 +586,10 @@ fn near_distance_report(
     let mut positives: Vec<u32> = Vec::new();
     for line in text.lines().filter(|line| !line.is_empty()) {
         let value: serde_json::Value = serde_json::from_str(line)?;
-        let kind = value.get("kind").and_then(|value| value.as_str()).unwrap_or("");
+        let kind = value
+            .get("kind")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
         if kind != "near_duplicate" {
             continue;
         }
@@ -587,8 +607,7 @@ fn near_distance_report(
         let mut ratio_max = 0.0_f64;
         for (index, left) in members.iter().enumerate() {
             for right in &members[index + 1..] {
-                let (Some(left), Some(right)) =
-                    (identities.get(*left), identities.get(*right))
+                let (Some(left), Some(right)) = (identities.get(*left), identities.get(*right))
                 else {
                     continue;
                 };
@@ -786,4 +805,3 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
     era * 146_097 + day_of_era - 719_468
 }
-
