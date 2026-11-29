@@ -52,6 +52,8 @@ pub struct FileRecord {
     pub modified: i64,
     /// Modified time in UTC nanoseconds.
     pub modified_ns: i64,
+    /// OS file identity, when the platform exposes one (SPEC-0007-R28).
+    pub file_key: Option<String>,
     /// Document text (the `file_contents` view).
     pub content: String,
 }
@@ -257,6 +259,37 @@ pub(crate) fn document_signature(
     )
     .optional()
     .map_err(sqlite_to_store_error)
+}
+
+/// Committed file signatures of one root, for the startup reconcile
+/// (SPEC-0007 §5.6, R27-R28).
+///
+/// The read carries the persisted OS identity so the walk can recognize a
+/// rename without re-extracting the file; it never touches a user file.
+pub(crate) fn reconcile_files(
+    conn: &Connection,
+    root_id: &str,
+) -> Result<Vec<seeky_core::ReconcileFile>> {
+    let mut statement = conn
+        .prepare(
+            "SELECT id, path, rel_path, size, modified_ns, file_key
+             FROM files WHERE root_id = ?1 ORDER BY path",
+        )
+        .map_err(sqlite_to_store_error)?;
+    let rows = statement
+        .query_map(params![root_id], |row| {
+            Ok(seeky_core::ReconcileFile {
+                file_id: FileId(row.get(0)?),
+                path: row.get(1)?,
+                rel_path: row.get(2)?,
+                size: row.get(3)?,
+                modified_ns: row.get(4)?,
+                file_key: row.get(5)?,
+            })
+        })
+        .map_err(sqlite_to_store_error)?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)
 }
 
 pub(crate) fn document_path(conn: &Connection, doc_id: &str) -> Result<Option<std::path::PathBuf>> {

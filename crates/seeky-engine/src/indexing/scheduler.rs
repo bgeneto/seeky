@@ -14,8 +14,7 @@ use super::{
 use crate::indexing::governor::Governor;
 use seeky_core::{
     FileSignature, GenerationId, IndexStatus, IndexSummary, IndexerEvent, JobErrorKind, JobId,
-    JobOutcome, JobTrigger, Lane, LaneStatus, NewJob, ReconcileState, ReindexScope, RelPath,
-    band_for_change,
+    JobOutcome, JobTrigger, Lane, LaneStatus, NewJob, ReindexScope, RelPath, band_for_change,
 };
 use seeky_store::{Store, WriteCommand};
 use std::collections::HashSet;
@@ -44,6 +43,8 @@ pub struct SchedulerConfig {
     pub ready_window: usize,
     /// `indexing.shutdown_budget_ms`.
     pub shutdown_budget_ms: u64,
+    /// Startup reconcile knobs (SPEC-0007 §4.7, WP-3.6).
+    pub reconcile: super::ReconcileConfig,
 }
 
 impl Default for SchedulerConfig {
@@ -56,6 +57,7 @@ impl Default for SchedulerConfig {
             poll_ms: 50,
             ready_window: 64,
             shutdown_budget_ms: 2_000,
+            reconcile: super::ReconcileConfig::default(),
         }
     }
 }
@@ -249,6 +251,7 @@ struct Inner {
     throughput: Mutex<[f32; 3]>,
     drained: Mutex<[bool; 3]>,
     code_indexing: bool,
+    reconcile: Arc<super::ReconcileCoordinator>,
     threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
 }
 
@@ -271,6 +274,7 @@ impl Scheduler {
         code_indexing: bool,
         metrics: Arc<IndexMetrics>,
         memory: Arc<dyn crate::indexing::MemoryGauge>,
+        reconcile: Arc<super::ReconcileCoordinator>,
     ) -> Scheduler {
         let (intake, receiver) = std::sync::mpsc::sync_channel(1024);
         let inner = Arc::new(Inner {
@@ -289,6 +293,7 @@ impl Scheduler {
             throughput: Mutex::new([0.0; 3]),
             drained: Mutex::new([false; 3]),
             code_indexing,
+            reconcile,
             threads: Mutex::new(Vec::new()),
         });
         let mut threads = Vec::new();
@@ -344,6 +349,62 @@ impl Scheduler {
         }
     }
 
+    /// Start a startup or watcher-resume reconcile (SPEC-0007-R27).
+    pub(crate) fn start_reconcile(&self, scope: super::ReconcileScope) {
+        self.inner.reconcile.spawn(scope);
+    }
+
+    /// Run one reconcile synchronously (tests and the `MissingOnly` seam).
+    pub(crate) fn reconcile_blocking(
+        &self,
+        scope: &super::ReconcileScope,
+    ) -> seeky_core::ReconcileReport {
+        self.inner.reconcile.run_blocking(scope)
+    }
+
+    /// Wait for the running or next reconcile to finish.
+    pub(crate) fn wait_for_reconcile(
+        &self,
+        timeout: Duration,
+    ) -> Option<seeky_core::ReconcileReport> {
+        self.inner.reconcile.wait_for_idle(timeout)
+    }
+
+    /// Cancel the active reconcile at its next batch boundary (SPEC-0007-R30).
+    pub(crate) fn cancel_reconcile(&self) {
+        self.inner.reconcile.cancel();
+    }
+
+    /// Resume a run deferred by a paused governor (SPEC-0007 §5.6).
+    pub(crate) fn resume_reconcile(&self) {
+        self.inner.reconcile.resume_deferred();
+    }
+
+    /// Interrupt a run after N committed batches, for the R30 test.
+    pub(crate) fn set_reconcile_cancel_after(&self, batches: Option<u64>) {
+        self.inner.reconcile.set_cancel_after_batches(batches);
+    }
+
+    /// Pause the walk after N scanned entries, for the search-isolation test.
+    pub(crate) fn set_reconcile_pause_after_scanned(&self, after: Option<u64>) {
+        self.inner.reconcile.set_pause_after_scanned(after);
+    }
+
+    /// Wait until the walk reached its pause point.
+    pub(crate) fn wait_for_reconcile_pause(&self, timeout: Duration) -> bool {
+        self.inner.reconcile.wait_until_paused(timeout)
+    }
+
+    /// Whether the walk is paused at its test point.
+    pub(crate) fn reconcile_is_paused(&self) -> bool {
+        self.inner.reconcile.is_paused()
+    }
+
+    /// Release the paused walk.
+    pub(crate) fn release_reconcile_pause(&self) {
+        self.inner.reconcile.release_pause();
+    }
+
     /// Cancel a scope cooperatively (SPEC-0007-R12).
     pub fn cancel(&self, scope: &ReindexScope) {
         if let Ok(trackers) = self.inner.trackers.lock() {
@@ -368,6 +429,9 @@ impl Scheduler {
         if let Ok(mut trackers) = self.inner.trackers.lock() {
             trackers.push(tracker.clone());
         }
+        // One discovery pass at a time: a v1 `index_path` racing the startup
+        // walk waits instead of walking the same root twice (SPEC-0007-R27).
+        let _walk_guard = self.inner.reconcile.lock_run();
         let walked = {
             let snapshot = self.inner.store.read()?;
             match &scope {
@@ -453,7 +517,7 @@ impl Scheduler {
             lanes,
             coverage,
             cache: self.inner.metrics.counters(),
-            reconcile: ReconcileState::Idle,
+            reconcile: self.inner.reconcile.state(),
             queued_since_ms: queued_since,
         }
     }
@@ -462,6 +526,7 @@ impl Scheduler {
     pub fn shutdown(&self, budget: Duration) -> ShutdownReport {
         let _ = self.inner.intake.send(Intake::Stop);
         self.inner.control.stop();
+        self.inner.reconcile.cancel();
         let abandoned = u64::try_from(
             self.inner
                 .in_flight
@@ -490,13 +555,13 @@ impl Scheduler {
                 let _ = thread.join();
             }
         }
+        let _ = self.inner.reconcile.wait_for_idle(budget);
         ShutdownReport {
             completed,
             abandoned,
         }
     }
 }
-
 /// Whether cancelling `requested` also cancels `scope`.
 fn scope_covers(requested: &ReindexScope, scope: &ReindexScope) -> bool {
     match requested {
@@ -645,30 +710,18 @@ fn new_jobs(
     trigger: JobTrigger,
     band: i32,
 ) -> Result<Vec<NewJob>, IndexerError> {
-    let now = inner.clock.now_ms();
-    let mut jobs = vec![NewJob {
-        root_id: root_id.to_string(),
-        rel_path: rel_path.clone(),
-        lane: Lane::Fast,
+    let generation = snapshot
+        .text()
+        .filter(|text| text.space_key.is_some())
+        .map(|text| text.generation);
+    Ok(super::reconcile::jobs_for(
+        root_id,
+        rel_path,
         trigger,
-        priority: band,
-        generation: GenerationId(0),
-        enqueued_at_ms: now,
-    }];
-    if let Some(text) = snapshot.text()
-        && text.space_key.is_some()
-    {
-        jobs.push(NewJob {
-            root_id: root_id.to_string(),
-            rel_path: rel_path.clone(),
-            lane: Lane::Semantic,
-            trigger,
-            priority: band,
-            generation: text.generation,
-            enqueued_at_ms: now,
-        });
-    }
-    Ok(jobs)
+        band,
+        generation,
+        inner.clock.now_ms(),
+    ))
 }
 
 /// R42: drop every index entry of one path, bypassing the ingress gate.

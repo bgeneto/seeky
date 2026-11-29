@@ -300,6 +300,7 @@ fn writer_api_takes_prepared_data_only() {
         size: 1,
         modified: 0,
         modified_ns: 0,
+        file_key: None,
         content: "alpha".into(),
     };
     let _ = seeky_store::PassageRecord {

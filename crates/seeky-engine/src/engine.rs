@@ -562,6 +562,15 @@ impl Engine {
             Arc::new(move || slot.lock().ok().and_then(|slot| slot.clone()))
         };
         let metrics = Arc::new(crate::indexing::IndexMetrics::default());
+        let scheduler_config = SchedulerConfig::default();
+        let reconcile = crate::indexing::ReconcileCoordinator::new(
+            store.clone(),
+            governor.clone(),
+            events_bus.clone(),
+            Arc::new(crate::indexing::SystemClock),
+            scheduler_config.reconcile,
+            code_indexing,
+        );
         let scheduler = Arc::new(Scheduler::start(
             store.clone(),
             governor.clone(),
@@ -576,10 +585,11 @@ impl Engine {
             events_bus.clone(),
             control_channel,
             Arc::new(crate::indexing::SystemClock),
-            SchedulerConfig::default(),
+            scheduler_config,
             code_indexing,
             metrics,
             Arc::new(crate::indexing::UnknownMemory),
+            reconcile,
         ));
         let control = IndexControl::new(scheduler.clone(), governor, store.clone());
         let inner = Arc::new(Inner {
@@ -614,7 +624,9 @@ impl Engine {
             .map_err(|_| internal!("watch worker lock poisoned"))? = Some(worker);
 
         let mut watcher_errors = Vec::new();
+        let mut has_roots = false;
         for root in roots {
+            has_roots = true;
             if root.watch_enabled
                 && let Err(err) = engine.inner.watcher.start(&root)
             {
@@ -633,6 +645,15 @@ impl Engine {
                 health.details = watcher_errors.iter().take(12).cloned().collect();
             }
         });
+        // SPEC-0007-R27: reconcile the filesystem against the committed
+        // signatures on every open; the walk runs off the caller's thread so
+        // `Engine::open` stays cheap. A paused governor defers it to resume.
+        if has_roots {
+            engine
+                .inner
+                .scheduler
+                .start_reconcile(crate::indexing::ReconcileScope::All);
+        }
         Ok(engine)
     }
 
@@ -731,6 +752,10 @@ impl Engine {
                 });
                 return Err(err);
             }
+            // SPEC-0007-R27: a watched root that resumes reconciles.
+            self.inner
+                .scheduler
+                .start_reconcile(crate::indexing::ReconcileScope::Root(id.clone()));
         } else {
             self.inner.watcher.stop(id);
         }
