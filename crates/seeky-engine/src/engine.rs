@@ -1,4 +1,5 @@
 use crate::Result;
+use crate::capability::{ProvisioningLink, lexical_first_capabilities};
 use crate::config_snapshot::EngineConfigSnapshot;
 use crate::indexer;
 use crate::indexing::{
@@ -9,22 +10,24 @@ use crate::indexing::{
 use notify::event::{ModifyKind, RenameMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use seeky_core::{
-    Backend, CandidateDepths, DeliveryStage, DocId, EngineInfo, EngineStatus, ExtractionService,
-    FilterSupport, GovernorCeilings, IndexHealth, IndexProgress, IndexSummary, MetadataFilter,
-    ProviderPolicy, QueryEmbeddingProbe, QueryEmbeddingTiming, ReindexScope, Root, RootId,
-    SearchMode, SearchOptions, SearchOutcome, SearchRequest, SearchResponse, SearchTelemetry,
-    SessionConfig, TextEmbedder,
+    Backend, CandidateDepths, CapabilityFailure, CapabilityKind, CapabilityState, DeliveryStage,
+    DocId, EngineInfo, EngineStatus, EpSupplier, ExtractionService, FilterSupport,
+    GovernorCeilings, IndexHealth, IndexProgress, IndexSummary, MetadataFilter, ProviderId,
+    ProviderKind, ProviderPolicy, ProvisionCapabilities, QueryEmbeddingProbe, QueryEmbeddingTiming,
+    ReindexScope, Root, RootCoverage, RootId, SearchMode, SearchOptions, SearchOutcome,
+    SearchRequest, SearchResponse, SearchTelemetry, SessionConfig, TextEmbedder,
 };
 use seeky_infer::{ModelRegistry, OrtRuntimeConfig};
+use seeky_provision::SemanticParity;
 use seeky_store::{
-    BackendDefaults, GenerationRecipe, Store, StoreConfig, VectorChoice, VolumeDiskSpace,
-    WriteCommand,
+    BackendDefaults, GenerationRecipe, ReadSnapshot, Store, StoreConfig, VectorChoice,
+    VolumeDiskSpace, WriteCommand,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 macro_rules! internal {
@@ -212,6 +215,10 @@ struct Inner {
 
     scheduler: Arc<Scheduler>,
     control: IndexControl,
+    /// The provisioning link, when the shell attached one (SPEC-0013-R17,
+    /// R18). Read on every search to gate the dense stage; replaced once at
+    /// startup.
+    provisioning: RwLock<Option<Arc<ProvisioningLink>>>,
     /// True while a v1 `index_path` session holds the single-flight gate; the v1
     /// health payload projects it.
     indexing: Arc<AtomicBool>,
@@ -335,6 +342,74 @@ fn session_config(backend: Backend) -> SessionConfig {
     }
 }
 
+/// Identity of the provider a backend selects, for a parity-failure reason
+/// (SPEC-0013-R21). Auto resolves to CPU until an accelerator is validated
+/// (ADR-0016, ADR-0025).
+fn provider_id(backend: Backend) -> ProviderId {
+    let kind = match backend {
+        Backend::Auto | Backend::Cpu => ProviderKind::Cpu,
+        Backend::Cuda => ProviderKind::Cuda,
+        Backend::Npu => ProviderKind::OpenVino,
+    };
+    ProviderId {
+        kind,
+        supplier: EpSupplier::Native,
+        device_index: 0,
+    }
+}
+
+fn provisioning(state: &Inner) -> Option<Arc<ProvisioningLink>> {
+    state.provisioning.read().ok().and_then(|link| link.clone())
+}
+
+/// The current capability value (SPEC-0013-R17, R18).
+///
+/// Without a provisioner the engine reports the install-time truth: filename
+/// and lexical search are ready, and everything that needs an asset is not.
+fn capabilities_of(state: &Inner) -> ProvisionCapabilities {
+    provisioning(state).map_or_else(lexical_first_capabilities, |link| link.capabilities())
+}
+
+/// Whether the semantic capability is `Ready`. With no provisioner attached
+/// there is no capability model to consult, so the loaded-model checks alone
+/// decide (the as-built development mode).
+fn semantic_ready(state: &Inner) -> bool {
+    provisioning(state).is_none_or(|link| link.capabilities().is_ready(CapabilityKind::Semantic))
+}
+
+/// Whether the loaded model is the one the active generation's recipe names
+/// (SPEC-0013-R20). A different model, variant, or embedding space never
+/// serves a dense query.
+fn dense_space_matches(state: &Inner, snapshot: &ReadSnapshot) -> bool {
+    let Ok(slot) = state.engine.lock() else {
+        return false;
+    };
+    let Some(embedder) = slot.as_ref() else {
+        return false;
+    };
+    crate::capability::model_matches_generation(embedder.descriptor(), snapshot.text())
+}
+
+/// Tell the provisioner what parity-on-load found, so the capability follows
+/// the model that is actually serving (SPEC-0005-R17, SPEC-0013-R17, R21).
+fn report_semantic_parity(state: &Inner, backend: Backend, passed: bool) {
+    let Some(link) = provisioning(state) else {
+        return;
+    };
+    if passed {
+        link.report_semantic_parity(SemanticParity::Passed);
+        return;
+    }
+    // Nothing installed is `Unavailable`, not a failure: only an installed set
+    // that cannot activate turns into `Failed`.
+    if link.capabilities().state(CapabilityKind::Semantic) == &CapabilityState::Unavailable {
+        return;
+    }
+    link.report_semantic_parity(SemanticParity::Failed(CapabilityFailure::ParityRejected {
+        provider: provider_id(backend),
+    }));
+}
+
 fn ensure_engine(state: &Inner) -> Result<()> {
     let mut slot = state
         .engine
@@ -358,11 +433,24 @@ fn ensure_engine(state: &Inner) -> Result<()> {
     )?;
     let manifest = registry.inspect_manifest(model_dir, false)?;
     let backend = backend_from_state(state)?;
-    let embedder = registry.load_text_embedder(&manifest, &session_config(backend))?;
+    let embedder = match registry.load_text_embedder(&manifest, &session_config(backend)) {
+        Ok(embedder) => embedder,
+        Err(error) => {
+            // Parity-on-load rejected the installed assets (SPEC-0005-R17):
+            // the semantic capability becomes `Failed` and keeps lexical search
+            // (SPEC-0013-R17, R21).
+            report_semantic_parity(state, backend, false);
+            return Err(error.into());
+        }
+    };
     let descriptor = embedder.descriptor().clone();
     *slot = Some(embedder);
     drop(slot);
-    ensure_semantic_generation(&state.store, &descriptor)
+    ensure_semantic_generation(&state.store, &descriptor)?;
+    // Only now can a dense query be answered, so only now does the capability
+    // flip to `Ready` (one event; SPEC-0013-R18).
+    report_semantic_parity(state, backend, true);
+    Ok(())
 }
 
 /// Start the text channel's semantic generation for this model space.
@@ -700,6 +788,7 @@ impl Engine {
             test_lexical,
             scheduler,
             control,
+            provisioning: RwLock::new(None),
             indexing: Arc::new(AtomicBool::new(false)),
         });
         let engine = Engine {
@@ -768,6 +857,45 @@ impl Engine {
     #[doc(hidden)]
     pub fn submit_index_change_for_test(&self, change: FileChangeEvent) {
         self.inner.scheduler.submit(change);
+    }
+
+    /// Attach the provisioning link the shell built (SPEC-0013-R17, R18).
+    ///
+    /// Additive internal surface: no v1 method, `EngineStatus` field, or
+    /// `EngineEvents` method changes. The shell creates one
+    /// [`ProvisioningLink`], hands its sink to the provisioner, and attaches
+    /// the open provisioner and then the link here.
+    #[doc(hidden)]
+    pub fn attach_provisioning(&self, link: Arc<ProvisioningLink>) {
+        match self.inner.provisioning.write() {
+            Ok(mut slot) => *slot = Some(link),
+            Err(_) => tracing::warn!("provisioning link lock poisoned"),
+        }
+    }
+
+    /// The current capability value (SPEC-0013-R17, R18).
+    ///
+    /// Additive internal surface for the app's provisioning status; the public
+    /// engine-level `Capabilities` accessor is API v2 (SPEC-0013-R31). Without
+    /// an attached provisioner this reports filename and lexical `Ready` and
+    /// everything else `Unavailable`.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn capabilities(&self) -> ProvisionCapabilities {
+        capabilities_of(&self.inner)
+    }
+
+    /// Semantic coverage per root of the active generation (SPEC-0013-R19).
+    ///
+    /// Exact counts from the store; `1.0` for a root with nothing to embed,
+    /// `0.0` with no generation (a reading, not an error).
+    ///
+    /// # Errors
+    ///
+    /// A typed store read failure.
+    #[doc(hidden)]
+    pub fn semantic_coverage(&self) -> Result<Vec<RootCoverage>> {
+        Ok(self.inner.store.root_coverage()?)
     }
 
     pub fn add_root(&self, path: &Path) -> Result<Root> {
@@ -1072,11 +1200,14 @@ impl Engine {
         let _query = self.inner.scheduler.query_guard();
 
         let semantic_used = ensure_engine(&self.inner).is_ok()
+            && semantic_ready(&self.inner)
             && self
                 .inner
                 .store
                 .read()
-                .map(|snapshot| snapshot.dense_available())
+                .map(|snapshot| {
+                    snapshot.dense_available() && dense_space_matches(&self.inner, &snapshot)
+                })
                 .unwrap_or(false);
         let mut query_embedding = None;
         let query_vector = if semantic_used {
