@@ -204,6 +204,8 @@ P3 WP-2.2 (Python stages) ──(after P1)──► WP-2.2 integration─┼─�
 | P4 | WP-2.13 modality-aware contracts with no visual model | this workstation | WP-2.1 and WP-2.4 merged; after WP-2.5 for the shared store/search paths | `wp/2.13-modality-contracts` |
 | P5 | WP-2.5 index backend traits and as-built adapters | this workstation | WP-2.4 merged | `wp/2.5-index-traits` |
 | P6 | WP-2.6 embedding bake-off, Stage 0 + Stage A screening | this workstation | WP-2.1 and WP-2.2 merged; WP-2.3 not triggered | `wp/2.6-embedding-bakeoff` |
+| P7 | WP-2.7 lexical engine and analyzer bake-off | this workstation | WP-2.5 merged | `wp/2.7-lexical-bakeoff` |
+| P8 | WP-2.8 filename/path index bake-off | this workstation | WP-2.5 merged | `wp/2.8-filename-bakeoff` |
 
 Shared files that need a single owner at a time:
 
@@ -1458,6 +1460,104 @@ STOP: a license is unclear (exclude it and report), a download would exceed
 the external workspace budget, a required dataset is unavailable, or a new
 dependency is needed; record the blocker, continue with the remaining
 candidates, and report.
+```
+
+### Lane P7: WP-2.7, lexical engine and analyzer bake-off
+
+```text
+WORK PACKAGE: WP-2.7 per plan §7, candidates §7, and methodology §7-§8. This
+lane compares the as-built FTS5 lexical backend against a Tantivy backend and
+the per-language analyzer variants, and records the numbers and an ADR draft.
+It does not switch the default; only an accepted ADR may.
+RUNS ON: this workstation. BRANCH: wp/2.7-lexical-bakeoff.
+READ: candidates §7 and §12; methodology §7, §8.2-§8.5; SPEC-0001 §4.2/§4.4;
+SPEC-0006 R20-R24 and §4.4; the WP-2.5 `LexicalIndex`/writer traits; ADR-0019,
+ADR-0020, ADR-0022; docs/architecture/indexing.md §2.5-§4.
+
+OWNED PATHS: `crates/seeky-store` (a challenger lexical adapter behind
+`LexicalIndex`, behind an off-by-default Cargo feature; the FTS5 trigram
+variant; analyzer configuration), `crates/seeky-core` only for analyzer config
+types the trait needs, `tools/seeky-bench/configs/` (candidate configs),
+`docs/benchmarks/results/<YYYY-MM-DD>-lexical-bakeoff/` (report, raw data,
+scripts), `docs/benchmarks/candidates.md §7` (Stage 0 findings), root
+`Cargo.toml`/`Cargo.lock` only for a license-checked `tantivy` (MIT) and any
+`fst`/analyzer dependency, and SPEC-0001/SPEC-0006 status cells only if the
+trait surface needs a clarification (prefer not). Do not edit the plan,
+CHANGELOG, audit, other specs, `apps/`, `tools/model-export`, or CI; propose
+records in the PR.
+
+CONTENT: Stage 0 license/format refresh; implement the Tantivy challenger and
+the FTS5 trigram/analyzer variants behind the trait with no default change;
+run the Stage A quality screen on a fixed `dev` set and the Stage B
+speed/RSS/disk/candidate-cost matrix on T1 or the approved T1-emulated
+profile (label provisional if emulated); include pt/en stemming and stopword
+ablations, identifier/substring behavior, push-down and update costs, and the
+deployment-cost table. Keep the as-built FTS5 default and the goldens
+unchanged. Write the report from `_report-template.md` and an ADR draft for
+the maintainer/reviewer; do not accept it.
+
+TESTS FIRST: the conformance suite instantiated for every backend, analyzer
+unit tests for pt/en (stemming, stopwords, diacritics, trigram), push-down
+and update/commit behavior, malformed-input tests, `golden_lexical` and
+`filename_channel_orders_by_whole_seconds_like_the_poc` unchanged, and a
+deterministic search-order property.
+
+GREEN: all AGENTS §5 checks, `cargo test --workspace --features hw-tests --
+--test-threads=1`, `pytest tools/model-export/tests` if tooling changed, and
+`cargo deny check` for the new dependency.
+
+DONE: report + ADR draft with the measured winner or an explicit tie/inconclusive
+result; WP-2.7 stays In progress until the ADR is accepted and the winner is
+the default. PR with PROPOSED RECORDS (SPEC-0006 status/index, plan WP-2.7,
+CHANGELOG, audit rows).
+
+STOP: a candidate license is not ADR-0022-allowed, a new dependency beyond the
+brief is needed, T1/T1-emulated is unavailable for every Stage B number, or
+the default/goldens would change; report.
+```
+
+### Lane P8: WP-2.8, filename/path index bake-off
+
+```text
+WORK PACKAGE: WP-2.8 per plan §7, candidates §8, methodology §7-§8. Compare
+the as-built SQL filename matcher against FTS5 field, `fst` prefix/Levenshtein,
+and a trigram/fuzzy in-memory path table behind `FilenameIndex`; record the
+numbers and an ADR draft. Do not switch the default without the ADR.
+RUNS ON: this workstation. BRANCH: wp/2.8-filename-bakeoff.
+READ: candidates §8 and §12; methodology §7, §8.2-§8.5; SPEC-0006 R20-R24
+and §4.4; the WP-2.5 `FilenameIndex` traits and the whole-second ordering fix
+(decision log D-0006); ADR-0020, ADR-0022.
+
+OWNED PATHS: `crates/seeky-store` (challenger filename adapters behind an
+off-by-default feature; the as-built SQL adapter stays the default),
+`crates/seeky-core` only for shared query/score types, `tools/seeky-bench/
+configs/`, `docs/benchmarks/results/<YYYY-MM-DD>-filename-bakeoff/`,
+`docs/benchmarks/candidates.md §8`, root `Cargo.toml`/`Cargo.lock` only for a
+license-checked `fst` (MIT/Unlicense) or `nucleo` (MPL-2.0, verify), and
+SPEC-0006 status cells only if needed. Do not edit the plan, CHANGELOG, audit,
+other specs, `apps/`, `tools/model-export`, or CI.
+
+CONTENT: Stage 0 license/format refresh; implement the challengers behind
+`FilenameIndex`; preserve the PoC `ORDER BY modified DESC, title, id` ordering
+for the default and pin it in every challenger that claims parity; measure
+partial-name, path-segment, diacritic, case, CJK/non-Latin, and exact-file
+queries on the fixed dev set; measure build/update cost, RSS, disk, and
+latency on T1/T1-emulated (label emulated); write the report and ADR draft.
+
+TESTS FIRST: the conformance suite for every backend; `filename_hits_map_to_
+ordinal_zero_passages`; the whole-second regression test; partial/path/
+diacritic/CJK cases; fuzzy/prefix bounds; malformed query/path tests; golden
+`golden_lexical` unchanged.
+
+GREEN: all AGENTS §5 checks, the hw-test matrix, `cargo deny check` for any
+new dependency.
+
+DONE: report + ADR draft with the measured winner or an explicit inconclusive
+result; WP-2.8 In progress until the ADR is accepted. PR with PROPOSED
+RECORDS.
+
+STOP: a license is not ADR-0022-allowed, the default or goldens would change
+before the ADR, or T1/T1-emulated is unavailable; report.
 ```
 
 ## 8. Where the unattended run ends
