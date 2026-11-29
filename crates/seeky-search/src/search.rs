@@ -504,14 +504,6 @@ mod tests {
             Ok(self.embeddings.clone())
         }
 
-        fn bm25(&self, _query: &str, limit: usize) -> seeky_store::Result<Vec<(i64, f64)>> {
-            Ok(self.lexical.iter().copied().take(limit).collect())
-        }
-
-        fn filename_chunks(&self, _query: &str, limit: usize) -> seeky_store::Result<Vec<i64>> {
-            Ok(self.filename.iter().copied().take(limit).collect())
-        }
-
         fn chunk_contexts(&self, ids: &[i64]) -> seeky_store::Result<Vec<ChunkContext>> {
             Ok(ids
                 .iter()

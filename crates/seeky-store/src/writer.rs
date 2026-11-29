@@ -1,0 +1,1017 @@
+//! The single store-writer actor (SPEC-0006 section 5.1, R7-R10, R15, R17).
+//!
+//! One OS thread owns the only write connection and every index writer. It
+//! groups submitted commands into transactions bounded by
+//! `store.writer.max_batch_units` and `store.writer.max_batch_ms`, applies each
+//! command inside its own savepoint so a validation failure fails alone,
+//! commits SQLite (with outbox rows) before touching any external instance,
+//! and resolves every submission with the `ChangeSeq` at which it became
+//! durable.
+
+use crate::db::{self, CacheRecord, FileRecord, PassageRecord, UnitKind, VectorRecord};
+use crate::error::sqlite_to_store_error;
+use crate::generations;
+use crate::{FailPoint, Result, StoreError, StoreInner, StoreMessage};
+use rusqlite::{Connection, OptionalExtension, params};
+use seeky_core::{
+    ChangeSeq, ChannelId, EntityKind, FileId, GenerationConflict, GenerationId, GenerationRecipe,
+    IndexError, IndexKind, Modality, StoreComponent,
+};
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender};
+use std::time::Duration;
+
+/// One submitted write command (SPEC-0006 section 4.5).
+#[derive(Clone, Debug)]
+pub enum WriteCommand {
+    /// Insert or replace one file with its prepared passages.
+    UpsertFile(FileRecord, Vec<PassageRecord>),
+    /// Delete one file and every derived unit.
+    DeleteFile(FileId),
+    /// Rename one file, keeping its identity.
+    RenameFile {
+        /// File to rename.
+        id: FileId,
+        /// New root-relative path with `/` separators.
+        rel_path: String,
+        /// New absolute path.
+        path: String,
+    },
+    /// Write prepared vectors into one generation.
+    PutVectors {
+        /// Target generation.
+        generation: GenerationId,
+        /// One record per retrieval unit.
+        entries: Vec<VectorRecord>,
+    },
+    /// Insert embeddings into the cache.
+    PutCache(Vec<CacheRecord>),
+    /// Start a building generation for its recipe's channel.
+    BeginGeneration(GenerationRecipe),
+    /// Promote a building generation.
+    Promote(GenerationId),
+    /// Abandon a building generation.
+    Abandon(GenerationId),
+    /// Collect retired and abandoned generations.
+    CollectGarbage,
+    /// Write settings pairs.
+    Settings(Vec<(String, String)>),
+    /// Register a root (absolute path).
+    AddRoot {
+        /// Absolute path of the folder.
+        path: String,
+    },
+    /// Unregister a root.
+    RemoveRoot {
+        /// Root identifier.
+        id: String,
+    },
+    /// Enable or disable watching a root.
+    SetRootWatching {
+        /// Root identifier.
+        id: String,
+        /// Whether to watch.
+        enabled: bool,
+    },
+    /// Replay outbox rows to every external instance (SPEC-0006-R17).
+    ReplayOutbox,
+    /// Delete the files of one root that are not in `keep`.
+    PruneMissing {
+        /// Root identifier.
+        root_id: String,
+        /// Absolute paths that still exist.
+        keep: Vec<PathBuf>,
+    },
+}
+
+impl WriteCommand {
+    /// How many units this command contributes to a batch bound.
+    fn units(&self) -> usize {
+        match self {
+            Self::UpsertFile(_, passages) => 1 + passages.len(),
+            Self::PutVectors { entries, .. } => 1 + entries.len(),
+            Self::PutCache(records) => 1 + records.len(),
+            Self::Settings(pairs) => 1 + pairs.len(),
+            Self::PruneMissing { keep, .. } => 1 + keep.len(),
+            _ => 1,
+        }
+    }
+}
+
+/// A submission that resolves once its command is durable.
+pub struct Pending<T> {
+    receiver: Receiver<std::result::Result<T, StoreError>>,
+}
+
+impl<T> Pending<T> {
+    /// Wait for the writer to resolve this submission.
+    ///
+    /// # Errors
+    ///
+    /// Returns the command's typed failure, or `WriterClosed` when the writer
+    /// thread is gone.
+    pub fn wait(self) -> Result<T> {
+        match self.receiver.recv() {
+            Ok(result) => result,
+            Err(_) => Err(StoreError::WriterClosed),
+        }
+    }
+}
+
+/// Cheap cloneable handle that submits work to the writer actor.
+#[derive(Clone)]
+pub struct WriterHandle {
+    pub(crate) sender: SyncSender<StoreMessage>,
+    pub(crate) paused: Arc<AtomicBool>,
+}
+
+impl WriterHandle {
+    /// Submit a command; blocks only when the bounded queue is full.
+    ///
+    /// # Errors
+    ///
+    /// `WritesPaused` after a full-disk failure until
+    /// [`crate::Store::resume_writes`], `WriterClosed` when the thread is gone.
+    pub fn submit(&self, command: WriteCommand) -> Result<Pending<ChangeSeq>> {
+        if self.paused.load(Ordering::SeqCst) {
+            return Err(StoreError::WritesPaused);
+        }
+        let (reply, receiver) = std::sync::mpsc::channel();
+        self.sender
+            .send(StoreMessage::Command(Box::new(command), reply))
+            .map_err(|_| StoreError::WriterClosed)?;
+        Ok(Pending { receiver })
+    }
+}
+
+/// One command in flight with its reply channel.
+pub(crate) struct InFlight {
+    command: WriteCommand,
+    reply: Sender<std::result::Result<ChangeSeq, StoreError>>,
+}
+
+/// Writer-thread state.
+pub(crate) struct WriterState {
+    conn: Connection,
+    commit_seq: u64,
+    paused: bool,
+    /// One-shot full-volume fault injected by a test hook.
+    fail_sqlite_full: bool,
+}
+
+/// Run the writer loop until shutdown, draining the queue on the way out.
+pub(crate) fn run_writer(
+    inner: &Arc<StoreInner>,
+    receiver: &Receiver<StoreMessage>,
+    mut state: WriterState,
+) {
+    loop {
+        let first = match receiver.recv() {
+            Ok(StoreMessage::Command(command, reply)) => InFlight {
+                command: *command,
+                reply,
+            },
+            Ok(StoreMessage::Shutdown) => return,
+            Err(_) => return,
+        };
+        let (batch, shutdown) = next_batch(
+            receiver,
+            first,
+            inner.config.max_batch_units,
+            inner.config.max_batch_ms,
+            &system_clock,
+        );
+        process_batch(inner, &mut state, batch);
+        if shutdown {
+            loop {
+                match receiver.try_recv() {
+                    Ok(StoreMessage::Command(command, reply)) => process_batch(
+                        inner,
+                        &mut state,
+                        vec![InFlight {
+                            command: *command,
+                            reply,
+                        }],
+                    ),
+                    Ok(StoreMessage::Shutdown) | Err(_) => return,
+                }
+            }
+        }
+    }
+}
+
+fn system_clock() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+/// Take commands until a unit or time bound is reached.
+///
+/// The clock is a parameter so the bound is tested without sleeping
+/// (SPEC-0006-R8).
+pub(crate) fn next_batch(
+    receiver: &Receiver<StoreMessage>,
+    first: InFlight,
+    max_units: usize,
+    max_ms: u64,
+    clock: &dyn Fn() -> u64,
+) -> (Vec<InFlight>, bool) {
+    let mut units = first.command.units();
+    let mut batch = vec![first];
+    let started = clock();
+    let max_units = max_units.max(1);
+    loop {
+        if units >= max_units {
+            break;
+        }
+        let elapsed = clock().saturating_sub(started);
+        if elapsed >= max_ms {
+            break;
+        }
+        let timeout = Duration::from_millis(max_ms.saturating_sub(elapsed).max(1));
+        match receiver.recv_timeout(timeout) {
+            Ok(StoreMessage::Command(command, reply)) => {
+                units = units.saturating_add(command.units());
+                batch.push(InFlight {
+                    command: *command,
+                    reply,
+                });
+            }
+            Ok(StoreMessage::Shutdown) => return (batch, true),
+            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    (batch, false)
+}
+
+/// Apply one batch, commit, resolve every submission, then apply externally.
+fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<InFlight>) {
+    if batch.is_empty() {
+        return;
+    }
+    let span = tracing::info_span!(
+        "store.write_batch",
+        commands = batch.len(),
+        commit_seq = state.commit_seq
+    );
+    let _entered = span.enter();
+    if state.paused && !inner.paused.load(Ordering::SeqCst) {
+        // `resume_writes` cleared the store-level pause.
+        state.paused = false;
+    }
+    if state.paused || inner.paused.load(Ordering::SeqCst) {
+        for flight in batch {
+            let _ = flight.reply.send(Err(StoreError::WritesPaused));
+        }
+        return;
+    }
+
+    if let Err(error) = state.conn.execute_batch("BEGIN IMMEDIATE") {
+        let failure = sqlite_to_store_error(error);
+        for flight in batch {
+            let _ = flight.reply.send(Err(failure.clone()));
+        }
+        return;
+    }
+
+    let mut touched: BTreeSet<i64> = BTreeSet::new();
+    let mut touched_vectors: BTreeSet<i64> = BTreeSet::new();
+    let mut outbox: Vec<(i64, UnitKind, i64, &'static str)> = Vec::new();
+    let mut resolved: Vec<(InFlight, Result<()>)> = Vec::with_capacity(batch.len());
+
+    for flight in batch {
+        let savepoint = state.conn.execute_batch("SAVEPOINT cmd");
+        if savepoint.is_err() {
+            resolved.push((
+                flight,
+                Err(StoreError::Corrupt {
+                    component: StoreComponent::Database,
+                }),
+            ));
+            continue;
+        }
+        let outcome = apply_one(
+            &state.conn,
+            inner,
+            &flight.command,
+            &mut touched,
+            &mut touched_vectors,
+            &mut outbox,
+        );
+        match outcome {
+            Ok(()) => {
+                let _ = state.conn.execute_batch("RELEASE cmd");
+                resolved.push((flight, Ok(())));
+            }
+            Err(error) => {
+                let _ = state.conn.execute_batch("ROLLBACK TO cmd; RELEASE cmd;");
+                resolved.push((flight, Err(error)));
+            }
+        }
+    }
+
+    match commit_batch(inner, state, &touched, &touched_vectors, &outbox) {
+        Ok(new_seq) => {
+            if inner.hooks.fail_point == Some(FailPoint::AfterSqliteCommit) {
+                std::process::abort();
+            }
+            apply_external(inner, state);
+            // Publish before resolving: after a submission resolves, every new
+            // read snapshot must observe the write (SPEC-0006-R8).
+            crate::publish(inner, &state.conn, state.commit_seq);
+            for (flight, outcome) in resolved {
+                let _ = flight.reply.send(outcome.map(|()| new_seq));
+            }
+        }
+        Err(error) => {
+            let _ = state.conn.execute_batch("ROLLBACK");
+            if matches!(error, StoreError::DiskFull) {
+                state.paused = true;
+                inner.paused.store(true, Ordering::SeqCst);
+                inner.emit(&seeky_core::StorageEvent::DiskFull);
+                for (flight, _) in resolved {
+                    let _ = flight.reply.send(Err(StoreError::DiskFull));
+                }
+            } else {
+                for (flight, _) in resolved {
+                    let _ = flight.reply.send(Err(error.clone()));
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn commit_batch(
+    inner: &Arc<StoreInner>,
+    state: &mut WriterState,
+    touched: &BTreeSet<i64>,
+    touched_vectors: &BTreeSet<i64>,
+    outbox: &[(i64, UnitKind, i64, &'static str)],
+) -> Result<ChangeSeq> {
+    let new_seq = ChangeSeq(state.commit_seq.saturating_add(1));
+    if state.fail_sqlite_full {
+        state.fail_sqlite_full = false;
+        return Err(StoreError::DiskFull);
+    }
+    if inner.hooks.fail_point == Some(FailPoint::BeforeCommit) {
+        std::process::abort();
+    }
+    if let Some(hook) = inner.hooks.before_commit.as_ref() {
+        // Parks the writer inside its transaction (SPEC-0006-R9 test).
+        hook();
+    }
+    db::apply_units(&state.conn, touched, touched_vectors)?;
+    crate::schema::write_commit_seq(&state.conn, new_seq.0)?;
+    for (instance_id, unit_kind, unit_id, op) in outbox {
+        state
+            .conn
+            .execute(
+                "INSERT OR REPLACE INTO index_outbox(seq, instance_id, unit_kind, unit_id, op)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    i64::try_from(new_seq.0).unwrap_or(i64::MAX),
+                    instance_id,
+                    unit_kind.as_str(),
+                    unit_id,
+                    op
+                ],
+            )
+            .map_err(sqlite_to_store_error)?;
+    }
+    // In-SQLite instances are durable with this commit; external ones advance
+    // only after their own apply (SPEC-0006-R17).
+    state
+        .conn
+        .execute(
+            "UPDATE index_instances SET applied_through = ?1 WHERE location = 'sqlite'",
+            params![i64::try_from(new_seq.0).unwrap_or(i64::MAX)],
+        )
+        .map_err(sqlite_to_store_error)?;
+    if let Err(error) = state.conn.execute_batch("COMMIT") {
+        return Err(sqlite_to_store_error(error));
+    }
+    state.commit_seq = new_seq.0;
+    inner.commit_seq.store(new_seq.0, Ordering::SeqCst);
+    Ok(new_seq)
+}
+
+fn apply_external(inner: &Arc<StoreInner>, state: &mut WriterState) {
+    let Some(applier) = inner.external.as_ref() else {
+        return;
+    };
+    if let Err(error) = generations::apply_outbox(&state.conn, state.commit_seq, applier.as_ref())
+        && matches!(error, StoreError::DiskFull)
+    {
+        state.paused = true;
+        inner.paused.store(true, Ordering::SeqCst);
+        inner.emit(&seeky_core::StorageEvent::DiskFull);
+    }
+    // Otherwise the outbox keeps the work; the next open replays it (R17).
+}
+
+/// Apply one command inside its savepoint.
+fn apply_one(
+    conn: &Connection,
+    inner: &StoreInner,
+    command: &WriteCommand,
+    touched: &mut BTreeSet<i64>,
+    touched_vectors: &mut BTreeSet<i64>,
+    outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
+) -> Result<()> {
+    match command {
+        WriteCommand::UpsertFile(file, passages) => {
+            upsert_file(conn, file, passages, touched, touched_vectors, outbox)
+        }
+        WriteCommand::DeleteFile(id) => delete_file(conn, id.0, touched, touched_vectors, outbox),
+        WriteCommand::RenameFile { id, rel_path, path } => {
+            conn.execute(
+                "UPDATE files SET rel_path = ?1, path = ?2 WHERE id = ?3",
+                params![rel_path, path, id.0],
+            )
+            .map_err(sqlite_to_store_error)?;
+            touched.insert(id.0);
+            Ok(())
+        }
+        WriteCommand::PutVectors {
+            generation,
+            entries,
+        } => put_vectors(conn, *generation, entries, touched_vectors),
+        WriteCommand::PutCache(records) => put_cache(conn, records),
+        WriteCommand::BeginGeneration(recipe) => {
+            generations::begin_generation(conn, &inner.index_dir, recipe)
+        }
+        WriteCommand::Promote(id) => generations::promote(conn, *id),
+        WriteCommand::Abandon(id) => generations::abandon(conn, *id),
+        WriteCommand::CollectGarbage => generations::collect_garbage(conn, &inner.index_dir),
+        WriteCommand::ReplayOutbox => match inner.external.as_ref() {
+            Some(applier) => {
+                generations::apply_outbox(conn, 0, applier.as_ref())?;
+                Ok(())
+            }
+            None => Ok(()),
+        },
+        WriteCommand::Settings(pairs) => {
+            for (key, value) in pairs {
+                db::set_setting(conn, key, value)?;
+            }
+            Ok(())
+        }
+        WriteCommand::AddRoot { path } => {
+            db::insert_root(conn, path)?;
+            Ok(())
+        }
+        WriteCommand::RemoveRoot { id } => db::remove_root(conn, id),
+        WriteCommand::SetRootWatching { id, enabled } => db::set_root_watching(conn, id, *enabled),
+        WriteCommand::PruneMissing { root_id, keep } => {
+            prune_missing(conn, root_id, keep, touched, touched_vectors, outbox)
+        }
+    }
+}
+
+fn active_text_chunking(conn: &Connection) -> Result<i64> {
+    let id: Option<i64> = conn
+        .query_row(
+            "SELECT chunking_id FROM generations
+             WHERE channel_id = 'text' AND state = 'active' AND chunking_id IS NOT NULL
+             ORDER BY id DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sqlite_to_store_error)?;
+    id.ok_or(StoreError::GenerationConflict(
+        GenerationConflict::NoActive(ChannelId::text()),
+    ))
+}
+
+/// Live (active or building) instances with their vector space.
+pub(crate) struct LiveInstance {
+    pub(crate) id: i64,
+    pub(crate) kind: IndexKind,
+    pub(crate) modality: Option<Modality>,
+    pub(crate) location: String,
+    pub(crate) space_key: Option<String>,
+    pub(crate) dimension: Option<u32>,
+    pub(crate) invalid: bool,
+}
+
+pub(crate) fn live_instances(conn: &Connection) -> Result<Vec<LiveInstance>> {
+    let rows = {
+        let mut statement = conn
+            .prepare(
+                "SELECT i.id, i.kind, i.modality, i.location, i.space_key, i.dimension, i.state
+                 FROM index_instances i
+                 JOIN generation_components gc ON gc.instance_id = i.id
+                 JOIN generations g ON g.id = gc.generation_id
+                 WHERE g.state IN ('active', 'building')
+                 ORDER BY i.id",
+            )
+            .map_err(sqlite_to_store_error)?;
+        statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<i64>>(5)?,
+                    row.get::<_, String>(6)?,
+                ))
+            })
+            .map_err(sqlite_to_store_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sqlite_to_store_error)?
+    };
+    let mut live = Vec::with_capacity(rows.len());
+    for (id, kind, modality, location, space_key, dimension, state) in rows {
+        let kind = match kind.as_str() {
+            "lexical" => IndexKind::Lexical,
+            "filename" => IndexKind::Filename,
+            "vector" => IndexKind::Vector,
+            _ => {
+                return Err(StoreError::Corrupt {
+                    component: StoreComponent::Index,
+                });
+            }
+        };
+        live.push(LiveInstance {
+            id,
+            kind,
+            modality: match modality.as_deref() {
+                Some("text") => Some(Modality::Text),
+                Some("image") => Some(Modality::Image),
+                _ => None,
+            },
+            location,
+            space_key,
+            dimension: dimension.and_then(|value| u32::try_from(value).ok()),
+            invalid: state == "invalid",
+        });
+    }
+    Ok(live)
+}
+
+fn upsert_file(
+    conn: &Connection,
+    file: &FileRecord,
+    passages: &[PassageRecord],
+    touched: &mut BTreeSet<i64>,
+    touched_vectors: &mut BTreeSet<i64>,
+    outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
+) -> Result<()> {
+    let path = file.path.to_string_lossy().to_string();
+    let root_path = db::root_path(conn, &file.root_id)?;
+    let doc_id = crate::hash_key(path.as_bytes());
+    let rel_path = crate::schema::root_relative(&root_path, &path);
+    let existing: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM files WHERE path = ?1",
+            params![path],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sqlite_to_store_error)?;
+    if let Some(id) = existing {
+        delete_file(conn, id, touched, touched_vectors, outbox)?;
+    }
+
+    let chunking_id = active_text_chunking(conn)?;
+    let live = live_instances(conn)?;
+    let lexical: Vec<i64> = live
+        .iter()
+        .filter(|instance| instance.kind == IndexKind::Lexical && instance.location == "sqlite")
+        .map(|instance| instance.id)
+        .collect();
+    let vector_instances: Vec<&LiveInstance> = live
+        .iter()
+        .filter(|instance| {
+            instance.kind == IndexKind::Vector
+                && instance.modality == Some(Modality::Text)
+                && !instance.invalid
+        })
+        .collect();
+
+    // A passage with an embedding must fit the active vector space; validate
+    // before writing anything of this file.
+    if let Some(instance) = vector_instances.first()
+        && let Some(record) = passages
+            .iter()
+            .find_map(|passage| passage.embedding.as_ref())
+    {
+        validate_vector(record, instance.dimension)?;
+    }
+
+    conn.execute(
+        "INSERT INTO files(
+           doc_id, root_id, rel_path, path, title, ext, file_class, size, modified,
+           modified_ns, status, indexed_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, 'indexed', ?10)",
+        params![
+            doc_id,
+            file.root_id,
+            rel_path,
+            path,
+            file.title,
+            file.ext,
+            file.size,
+            file.modified,
+            file.modified_ns,
+            db::now_secs()
+        ],
+    )
+    .map_err(sqlite_to_store_error)?;
+    let file_id = conn.last_insert_rowid();
+    touched.insert(file_id);
+    conn.execute(
+        "INSERT INTO file_contents(file_id, text) VALUES (?1, ?2)",
+        params![file_id, file.content],
+    )
+    .map_err(sqlite_to_store_error)?;
+
+    for passage in passages {
+        let text_hash = blake3::hash(passage.text.as_bytes());
+        conn.execute(
+            "INSERT INTO passages(
+               file_id, chunking_id, ordinal, text, start_offset, end_offset, page,
+               locator, heading_path, token_len, text_hash, source
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, NULL, NULL, ?8, 'extracted')",
+            params![
+                file_id,
+                chunking_id,
+                passage.ordinal,
+                passage.text,
+                passage.start,
+                passage.end,
+                passage.page,
+                text_hash.as_bytes().as_slice()
+            ],
+        )
+        .map_err(sqlite_to_store_error)?;
+        let passage_id = conn.last_insert_rowid();
+        for instance in &lexical {
+            let table = db::lexical_table_name(*instance);
+            conn.execute(
+                &format!("INSERT INTO {table}(rowid, text) VALUES (?1, ?2)"),
+                params![passage_id, passage.text],
+            )
+            .map_err(sqlite_to_store_error)?;
+            touched_vectors.insert(*instance);
+        }
+        if let Some(values) = passage.embedding.as_ref() {
+            let embed_key = *text_hash.as_bytes();
+            for instance in &vector_instances {
+                let space_key = instance.space_key.clone().ok_or(StoreError::Corrupt {
+                    component: StoreComponent::Index,
+                })?;
+                write_cache(conn, &space_key, &embed_key, values)?;
+                conn.execute(
+                    "INSERT OR REPLACE INTO vector_entries(instance_id, unit_kind, unit_id, embed_key)
+                     VALUES (?1, 'passage', ?2, ?3)",
+                    params![instance.id, passage_id, embed_key.as_slice()],
+                )
+                .map_err(sqlite_to_store_error)?;
+                touched_vectors.insert(instance.id);
+                if instance.location != "sqlite" {
+                    outbox.push((instance.id, UnitKind::Passage, passage_id, "upsert"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_vector(values: &[f32], dimension: Option<u32>) -> Result<()> {
+    if values.iter().any(|value| !value.is_finite()) {
+        return Err(IndexError::NonFiniteVector.into());
+    }
+    if let Some(expected) = dimension
+        && values.len() != usize::try_from(expected).unwrap_or(usize::MAX)
+    {
+        return Err(IndexError::DimensionMismatch {
+            expected,
+            got: u32::try_from(values.len()).unwrap_or(u32::MAX),
+        }
+        .into());
+    }
+    Ok(())
+}
+
+fn encode_f32(values: &[f32]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(values.len() * 4);
+    for value in values {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    bytes
+}
+
+fn write_cache(
+    conn: &Connection,
+    space_key: &str,
+    embed_key: &[u8; 32],
+    values: &[f32],
+) -> Result<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO embedding_cache(
+           space_key, embed_key, encoding, dimension, vector, created_at
+         ) VALUES (?1, ?2, 'f32le', ?3, ?4, ?5)",
+        params![
+            space_key,
+            embed_key.as_slice(),
+            i64::try_from(values.len()).unwrap_or(i64::MAX),
+            encode_f32(values),
+            db::now_secs()
+        ],
+    )
+    .map_err(sqlite_to_store_error)?;
+    Ok(())
+}
+
+fn delete_file(
+    conn: &Connection,
+    file_id: i64,
+    touched: &mut BTreeSet<i64>,
+    touched_vectors: &mut BTreeSet<i64>,
+    outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
+) -> Result<()> {
+    let live = live_instances(conn)?;
+    let lexical: Vec<i64> = live
+        .iter()
+        .filter(|instance| instance.kind == IndexKind::Lexical && instance.location == "sqlite")
+        .map(|instance| instance.id)
+        .collect();
+    let passages: Vec<(i64, String)> = {
+        let mut statement = conn
+            .prepare("SELECT id, text FROM passages WHERE file_id = ?1")
+            .map_err(sqlite_to_store_error)?;
+        statement
+            .query_map(params![file_id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(sqlite_to_store_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sqlite_to_store_error)?
+    };
+    for (passage_id, text) in &passages {
+        for instance in &lexical {
+            let table = db::lexical_table_name(*instance);
+            conn.execute(
+                &format!("INSERT INTO {table}({table}, rowid, text) VALUES ('delete', ?1, ?2)"),
+                params![passage_id, text],
+            )
+            .map_err(sqlite_to_store_error)?;
+        }
+        for instance in &live {
+            if instance.kind != IndexKind::Vector {
+                continue;
+            }
+            let removed = conn
+                .execute(
+                    "DELETE FROM vector_entries
+                     WHERE instance_id = ?1 AND unit_kind = 'passage' AND unit_id = ?2",
+                    params![instance.id, passage_id],
+                )
+                .map_err(sqlite_to_store_error)?;
+            if removed > 0 {
+                touched_vectors.insert(instance.id);
+                if instance.location != "sqlite" {
+                    outbox.push((instance.id, UnitKind::Passage, *passage_id, "delete"));
+                }
+            }
+        }
+    }
+    conn.execute("DELETE FROM files WHERE id = ?1", params![file_id])
+        .map_err(sqlite_to_store_error)?;
+    touched.insert(file_id);
+    Ok(())
+}
+
+fn prune_missing(
+    conn: &Connection,
+    root_id: &str,
+    keep: &[PathBuf],
+    touched: &mut BTreeSet<i64>,
+    touched_vectors: &mut BTreeSet<i64>,
+    outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
+) -> Result<()> {
+    let keep: std::collections::HashSet<String> = keep
+        .iter()
+        .map(|path| path.to_string_lossy().to_string())
+        .collect();
+    let existing: Vec<(i64, String)> = {
+        let mut statement = conn
+            .prepare("SELECT id, path FROM files WHERE root_id = ?1")
+            .map_err(sqlite_to_store_error)?;
+        statement
+            .query_map(params![root_id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(sqlite_to_store_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sqlite_to_store_error)?
+    };
+    for (id, path) in existing {
+        if !keep.contains(&path) {
+            delete_file(conn, id, touched, touched_vectors, outbox)?;
+        }
+    }
+    Ok(())
+}
+
+fn put_vectors(
+    conn: &Connection,
+    generation: GenerationId,
+    entries: &[VectorRecord],
+    touched_vectors: &mut BTreeSet<i64>,
+) -> Result<()> {
+    let components: Vec<(i64, Option<String>, Option<i64>)> = {
+        let mut statement = conn
+            .prepare(
+                "SELECT i.id, i.space_key, i.dimension
+                 FROM index_instances i
+                 JOIN generation_components gc ON gc.instance_id = i.id
+                 WHERE gc.generation_id = ?1 AND i.kind = 'vector'",
+            )
+            .map_err(sqlite_to_store_error)?;
+        statement
+            .query_map(params![generation.0], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .map_err(sqlite_to_store_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sqlite_to_store_error)?
+    };
+    let (instance_id, space_key, dimension) = components.first().ok_or(
+        StoreError::GenerationConflict(GenerationConflict::NotActive(generation)),
+    )?;
+    let space_key = space_key.clone().ok_or(StoreError::Corrupt {
+        component: StoreComponent::Index,
+    })?;
+    let dimension = dimension.and_then(|value| u32::try_from(value).ok());
+    for entry in entries {
+        validate_vector(&entry.values, dimension)?;
+        let encoded = encode_f32(&entry.values);
+        let embed_key = *blake3::hash(&encoded).as_bytes();
+        write_cache(conn, &space_key, &embed_key, &entry.values)?;
+        conn.execute(
+            "INSERT OR REPLACE INTO vector_entries(instance_id, unit_kind, unit_id, embed_key)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                instance_id,
+                entry.unit_kind.as_str(),
+                entry.unit_id,
+                embed_key.as_slice()
+            ],
+        )
+        .map_err(sqlite_to_store_error)?;
+        touched_vectors.insert(*instance_id);
+    }
+    Ok(())
+}
+
+fn put_cache(conn: &Connection, records: &[CacheRecord]) -> Result<()> {
+    let space: Option<String> = conn
+        .query_row(
+            "SELECT space_key FROM index_instances
+             WHERE kind = 'vector' AND space_key IS NOT NULL
+             ORDER BY id LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sqlite_to_store_error)?;
+    let Some(space) = space else {
+        return Err(StoreError::NotFound(EntityKind::Instance));
+    };
+    for record in records {
+        validate_vector(&record.values, Some(record.dimension))?;
+        write_cache(conn, &space, &record.embed_key, &record.values)?;
+    }
+    Ok(())
+}
+
+/// Create the writer's initial state from an opened connection.
+pub(crate) fn writer_state(
+    conn: Connection,
+    commit_seq: u64,
+    fail_sqlite_full: bool,
+) -> WriterState {
+    WriterState {
+        conn,
+        commit_seq,
+        paused: false,
+        fail_sqlite_full,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use seeky_core::FileId;
+    use std::path::PathBuf;
+    use std::sync::mpsc::channel;
+
+    fn reply() -> Sender<Result<ChangeSeq>> {
+        let (sender, receiver) = channel();
+        drop(receiver);
+        sender
+    }
+
+    fn file_with(passages: usize) -> WriteCommand {
+        let records = (0..passages)
+            .map(|ordinal| PassageRecord {
+                ordinal: ordinal as i64,
+                text: format!("passage {ordinal}"),
+                page: None,
+                start: 0,
+                end: 1,
+                embedding: None,
+            })
+            .collect();
+        WriteCommand::UpsertFile(
+            FileRecord {
+                root_id: "root".into(),
+                path: PathBuf::from("file.txt"),
+                title: "file".into(),
+                ext: "txt".into(),
+                size: 1,
+                modified: 0,
+                modified_ns: 0,
+                content: String::new(),
+            },
+            records,
+        )
+    }
+
+    #[test]
+    fn writer_batches_respect_unit_and_time_bounds() {
+        // SPEC-0006-R8: unit cap.
+        let (sender, receiver) = channel();
+        for _ in 0..3 {
+            sender
+                .send(StoreMessage::Command(Box::new(file_with(1)), reply()))
+                .unwrap();
+        }
+        let first = match receiver.recv().unwrap() {
+            StoreMessage::Command(command, reply) => InFlight {
+                command: *command,
+                reply,
+            },
+            StoreMessage::Shutdown => unreachable!(),
+        };
+        let clock = || 1_000u64;
+        let (batch, shutdown) = next_batch(&receiver, first, 4, 500, &clock);
+        assert!(!shutdown);
+        assert_eq!(batch.len(), 2, "two 2-unit commands fill the 4-unit cap");
+
+        // Time cap: the second clock read is already past the window.
+        let (sender, receiver) = channel();
+        for _ in 0..3 {
+            sender
+                .send(StoreMessage::Command(Box::new(file_with(1)), reply()))
+                .unwrap();
+        }
+        let first = match receiver.recv().unwrap() {
+            StoreMessage::Command(command, reply) => InFlight {
+                command: *command,
+                reply,
+            },
+            StoreMessage::Shutdown => unreachable!(),
+        };
+        let ticks = std::cell::Cell::new(0u64);
+        let clock = || {
+            let value = ticks.get();
+            ticks.set(value + 1);
+            if value == 0 { 1_000 } else { 1_600 }
+        };
+        let (batch, shutdown) = next_batch(&receiver, first, 100, 500, &clock);
+        assert!(!shutdown);
+        assert_eq!(batch.len(), 1, "the time bound ends the batch");
+
+        // A single oversized command still passes the unit cap alone.
+        let (sender, receiver) = channel();
+        sender
+            .send(StoreMessage::Command(Box::new(file_with(8)), reply()))
+            .unwrap();
+        let first = match receiver.recv().unwrap() {
+            StoreMessage::Command(command, reply) => InFlight {
+                command: *command,
+                reply,
+            },
+            StoreMessage::Shutdown => unreachable!(),
+        };
+        let clock = || 0u64;
+        let (batch, _) = next_batch(&receiver, first, 2, 500, &clock);
+        assert_eq!(batch.len(), 1);
+    }
+
+    #[test]
+    fn unit_counts_follow_the_command_shape() {
+        assert_eq!(file_with(3).units(), 4);
+        assert_eq!(WriteCommand::DeleteFile(FileId(1)).units(), 1);
+        assert_eq!(WriteCommand::CollectGarbage.units(), 1);
+    }
+}

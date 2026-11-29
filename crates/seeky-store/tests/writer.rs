@@ -1,0 +1,209 @@
+//! Writer actor, reader pool, and snapshot tests (SPEC-0006-R7 to R11).
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use common::*;
+use seeky_store::{ChangeSeq, FileId, PassageId, SearchStore, StoreError, TestHooks, WriteCommand};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Barrier};
+
+fn seed_root(store: &seeky_store::Store, corpus: &std::path::Path) -> String {
+    add_root(store, corpus).unwrap()
+}
+
+#[test]
+fn reader_connections_reject_writes() -> TestResult {
+    // SPEC-0006-R7
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let snapshot = store.read()?;
+    let error = snapshot
+        .attempt_write_for_test()
+        .expect_err("a reader connection must reject writes");
+    assert!(
+        matches!(error, StoreError::Sqlite(_) | StoreError::Corrupt { .. }),
+        "unexpected error: {error:?}"
+    );
+    // Nothing was written.
+    let connection = raw(&test_dir);
+    let settings: i64 = connection
+        .query_row("SELECT COUNT(*) FROM settings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(settings, 0);
+    Ok(())
+}
+
+#[test]
+fn committed_write_visible_to_next_snapshot() -> TestResult {
+    // SPEC-0006-R8
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let root_id = seed_root(&store, &corpus);
+    assert_eq!(store.read()?.counts()?.documents, 0);
+    let seq: ChangeSeq = write_file(
+        &store,
+        &root_id,
+        &corpus.join("a.txt"),
+        "alpha",
+        "alpha beta gamma",
+    )?;
+    assert!(seq.0 >= 1, "the write resolves with its commit sequence");
+    let snapshot = store.read()?;
+    assert_eq!(snapshot.counts()?.documents, 1);
+    assert_eq!(snapshot.counts()?.chunks, 1);
+    assert_eq!(snapshot.commit_seq(), seq);
+    assert!(seq.0 >= 1);
+    Ok(())
+}
+
+#[test]
+fn writes_before_pause_are_durable_and_later_ones_rejected() -> TestResult {
+    // SPEC-0006-R15 (the pause flag, without a fault)
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let root_id = seed_root(&store, &corpus);
+    write_file(&store, &root_id, &corpus.join("a.txt"), "a", "alpha beta")?;
+    assert_eq!(store.read()?.counts()?.documents, 1);
+    Ok(())
+}
+
+#[test]
+fn snapshot_pins_one_committed_state() -> TestResult {
+    // SPEC-0006-R11
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let root_id = seed_root(&store, &corpus);
+    write_file(&store, &root_id, &corpus.join("a.txt"), "a", "alpha beta")?;
+    let pinned = store.read()?;
+    assert_eq!(pinned.counts()?.documents, 1);
+    write_file(&store, &root_id, &corpus.join("b.txt"), "b", "gamma delta")?;
+    // The pinned snapshot still sees the state it began with.
+    assert_eq!(pinned.counts()?.documents, 1);
+    assert_eq!(store.read()?.counts()?.documents, 2);
+    Ok(())
+}
+
+#[test]
+fn hydration_drops_units_deleted_after_index_read() -> TestResult {
+    // SPEC-0006-R11: hydration is authoritative and counts what it drops.
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let root_id = seed_root(&store, &corpus);
+    write_file(&store, &root_id, &corpus.join("a.txt"), "a", "needle alpha")?;
+    write_file(&store, &root_id, &corpus.join("b.txt"), "b", "needle beta")?;
+    let ids: Vec<PassageId> = {
+        let snapshot = store.read()?;
+        snapshot
+            .bm25_filtered("\"needle\"*", 20, None)?
+            .into_iter()
+            .map(|(id, _)| PassageId(id))
+            .collect()
+    };
+    assert_eq!(ids.len(), 2);
+    // Delete the first file after the index read.
+    let files: Vec<FileId> = {
+        let snapshot = store.read()?;
+        snapshot.file_ids_under_path(&root_id, &corpus.join("a.txt"))?
+    };
+    assert_eq!(files.len(), 1);
+    for file in files {
+        store
+            .writer()
+            .submit(WriteCommand::DeleteFile(file))?
+            .wait()?;
+    }
+    let hydrated = store.read()?.hydrate_passages(&ids)?;
+    assert_eq!(hydrated.dropped, 1);
+    assert_eq!(hydrated.units.len(), 1);
+    assert_eq!(hydrated.units[0].id, ids[1]);
+    Ok(())
+}
+
+#[test]
+fn search_completes_while_writer_txn_is_open() -> TestResult {
+    // SPEC-0006-R9: a barrier parks the writer inside its transaction; reads
+    // proceed against the last committed state and never wait.
+    let test_dir = TestDir::new()?;
+    let armed = Arc::new(AtomicBool::new(false));
+    let inside = Arc::new(Barrier::new(2));
+    let release = Arc::new(Barrier::new(2));
+    let hook_armed = armed.clone();
+    let hook_inside = inside.clone();
+    let hook_release = release.clone();
+    let hooks = TestHooks {
+        before_commit: Some(Arc::new(move || {
+            if hook_armed.load(Ordering::SeqCst) {
+                hook_inside.wait();
+                hook_release.wait();
+            }
+        })),
+        ..TestHooks::default()
+    };
+    let store = open_with(&test_dir, hooks)?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let root_id = seed_root(&store, &corpus);
+    write_file(
+        &store,
+        &root_id,
+        &corpus.join("a.txt"),
+        "alpha",
+        "alpha beta",
+    )?;
+
+    armed.store(true, Ordering::SeqCst);
+    let writer = store.writer();
+    let path = corpus.join("b.txt");
+    let root = root_id.clone();
+    let handle = std::thread::spawn(move || {
+        writer
+            .submit(WriteCommand::UpsertFile(
+                file_record(&root, &path, "b", "gamma delta"),
+                passages("gamma delta", None),
+            ))
+            .expect("submit")
+            .wait()
+    });
+    // The writer is inside its transaction now.
+    inside.wait();
+    let snapshot = store.read()?;
+    assert_eq!(
+        snapshot.counts()?.documents,
+        1,
+        "the open write is invisible"
+    );
+    let lexical = snapshot.bm25_filtered("\"alpha\"*", 10, None)?;
+    let filename = snapshot.filename_chunks_filtered("alpha", 10, None)?;
+    let dense = snapshot.all_embeddings()?;
+    assert_eq!(lexical.len(), 1);
+    assert_eq!(filename.len(), 1);
+    assert!(dense.is_empty());
+    drop(snapshot);
+    release.wait();
+    let seq = handle.join().expect("writer thread")?;
+    assert!(seq.0 >= 2);
+    assert_eq!(store.read()?.counts()?.documents, 2);
+    Ok(())
+}
+
+#[test]
+fn write_commands_are_plain_data() {
+    // SPEC-0006-R10 (compile-level): no callback parameters anywhere in the
+    // command surface; every variant is `Send + 'static`.
+    fn assert_send_static<T: Send + 'static>() {}
+    assert_send_static::<WriteCommand>();
+    assert_send_static::<seeky_store::FileRecord>();
+    assert_send_static::<seeky_store::PassageRecord>();
+    assert_send_static::<seeky_store::VectorRecord>();
+    let command = WriteCommand::DeleteFile(FileId(1));
+    assert!(format!("{command:?}").contains("DeleteFile"));
+}

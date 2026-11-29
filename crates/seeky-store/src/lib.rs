@@ -1,50 +1,710 @@
-//! Seeky storage: SQLite schema and migrations, metadata, lexical (FTS5) and
-//! filename queries, and vector storage.
+//! Seeky storage: the versioned SQLite schema and its forward migrations, the
+//! single store-writer actor, the WAL reader pool and read snapshots, the
+//! as-built lexical/filename/vector queries, generation and embedding-cache
+//! rows, typed errors, and privacy-safe spans (SPEC-0006 R1-R19).
 //!
 //! Responsibilities and allowed dependencies:
-//! `docs/specs/SPEC-0001-workspace-and-crate-boundaries.md` (sections 4.2 and 4.4).
+//! `docs/specs/SPEC-0001-workspace-and-crate-boundaries.md` (sections 4.2 and
+//! 4.4). This crate depends on neither `seeky-infer` nor `seeky-extract`
+//! (SPEC-0006-R10): the writer accepts prepared data only.
 
-use std::fmt::Display;
-
-#[derive(Debug, thiserror::Error)]
-pub enum Error {
-    #[error("{0}")]
-    Message(String),
-    #[error("SQLite error: {0}")]
-    Sqlite(#[from] rusqlite::Error),
-    #[error("I/O error: {0}")]
-    Io(#[from] std::io::Error),
-}
-
-impl Error {
-    pub(crate) fn message(message: String) -> Self {
-        Self::Message(message)
-    }
-}
-
-pub type Result<T> = std::result::Result<T, Error>;
-
-pub(crate) trait Context<T> {
-    fn context<C: Display>(self, context: C) -> Result<T>;
-    fn with_context<C: Display, F: FnOnce() -> C>(self, context: F) -> Result<T>;
-}
-
-impl<T, E: Display> Context<T> for std::result::Result<T, E> {
-    fn context<C: Display>(self, context: C) -> Result<T> {
-        self.map_err(|error| Error::message(format!("{context}: {error}")))
-    }
-
-    fn with_context<C: Display, F: FnOnce() -> C>(self, context: F) -> Result<T> {
-        self.map_err(|error| Error::message(format!("{}: {error}", context())))
-    }
-}
-
-macro_rules! error {
-    ($($argument:tt)*) => {
-        $crate::Error::message(format!($($argument)*))
-    };
-}
+#![forbid(unsafe_code)]
 
 mod db;
-pub use db::*;
-pub use rusqlite::Connection;
+mod error;
+mod generations;
+mod reader;
+mod report;
+mod schema;
+mod writer;
+
+use rusqlite::Connection;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex, RwLock};
+
+pub use db::{
+    CacheRecord, ChunkContext, ChunkInput, FileRecord, FileView, PassageRecord, PassageView,
+    SearchStore, UnitKind, VectorRecord,
+};
+pub use reader::{FileSet, GenerationSnapshot, Hydrated, InstanceRef, ReadSnapshot, Retriever};
+pub use report::{ComponentStatus, GenerationStatus, InstanceStorage, StorageReport};
+pub use seeky_core::{
+    BackendChoice, ChangeSeq, ChannelId, EntityKind, FileId, GenerationConflict, GenerationId,
+    GenerationRecipe, GenerationState, IndexError, IndexKind, Metric, Modality, PassageId,
+    SpaceRecipe, StorageEvent, StoreComponent, StoreError, UnavailableReason, VectorChoice,
+};
+pub use writer::{Pending, WriteCommand, WriterHandle};
+
+/// Most recent schema version this build writes (SPEC-0006 section 4.2).
+pub const LATEST_SCHEMA_VERSION: u32 = schema::LATEST_SCHEMA;
+
+/// Input-recipe version of the as-built embedding input (heading path + text).
+pub const TEXT_INPUT_RECIPE_VERSION: u32 = schema::TEXT_INPUT_RECIPE_VERSION;
+
+/// Chunking key of the as-built chunker; SPEC-0008 replaces it and a new key
+/// creates a new lexical generation (SPEC-0006-R13, Q7).
+pub const TEXT_CHUNKING_KEY: &str = schema::POC_CHUNKING_KEY;
+
+/// Typed store failure.
+pub type Error = seeky_core::StoreError;
+
+/// Store result alias.
+pub type Result<T> = std::result::Result<T, seeky_core::StoreError>;
+
+/// Free space of the volume holding the data directory.
+///
+/// Tests inject fixed values (SPEC-0006 section 5.6). The production query is
+/// WP-3.7's (R39, plan section 16); until then the volume reports "unknown",
+/// which disables the pre-flight estimate instead of refusing every build.
+pub trait DiskSpace: Send + Sync {
+    /// Free bytes on the volume.
+    ///
+    /// # Errors
+    ///
+    /// The underlying I/O failure.
+    fn free_bytes(&self) -> std::io::Result<u64>;
+}
+
+/// The volume of the data directory.
+#[derive(Clone, Debug)]
+pub struct VolumeDiskSpace {
+    path: PathBuf,
+}
+
+impl VolumeDiskSpace {
+    /// Volume containing `path`.
+    #[must_use]
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
+    /// Path the probe would use.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl DiskSpace for VolumeDiskSpace {
+    fn free_bytes(&self) -> std::io::Result<u64> {
+        // A platform free-space query arrives with WP-3.7 (R39). Reporting an
+        // unknown limit keeps pre-flight checks from refusing every build.
+        let _ = &self.path;
+        Ok(u64::MAX)
+    }
+}
+
+/// As-built backend selection; the bake-offs (WP-2.7-WP-2.9) replace it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BackendDefaults {
+    /// Lexical backend choice.
+    pub lexical: BackendChoice,
+    /// Filename backend choice.
+    pub filename: BackendChoice,
+    /// Vector backend choice.
+    pub vector: BackendChoice,
+}
+
+impl Default for BackendDefaults {
+    fn default() -> Self {
+        Self {
+            lexical: BackendChoice {
+                backend: "fts5".to_string(),
+                backend_version: 1,
+                config: "{\"tokenizer\":\"unicode61 remove_diacritics 2\"}".to_string(),
+            },
+            filename: BackendChoice {
+                backend: "sql-filename".to_string(),
+                backend_version: 1,
+                config: "{}".to_string(),
+            },
+            vector: BackendChoice {
+                backend: "exact-f32".to_string(),
+                backend_version: 1,
+                config: "{}".to_string(),
+            },
+        }
+    }
+}
+
+/// Store configuration (SPEC-0006 section 4.5).
+#[derive(Clone, Debug)]
+pub struct StoreConfig {
+    /// Data directory; the store never writes outside it (R1).
+    pub data_dir: PathBuf,
+    /// Pooled read-only connections.
+    pub reader_pool_size: usize,
+    /// Writer transaction unit bound.
+    pub max_batch_units: usize,
+    /// Writer transaction time bound.
+    pub max_batch_ms: u64,
+    /// Bounded writer queue capacity (backpressure).
+    pub writer_queue: usize,
+    /// Free-space floor for pre-flight checks.
+    pub min_free_bytes: u64,
+    /// As-built backend defaults.
+    pub backends: BackendDefaults,
+}
+
+impl Default for StoreConfig {
+    fn default() -> Self {
+        Self {
+            data_dir: PathBuf::new(),
+            reader_pool_size: 4,
+            max_batch_units: 512,
+            max_batch_ms: 500,
+            writer_queue: 1024,
+            min_free_bytes: 1024 * 1024 * 1024,
+            backends: BackendDefaults::default(),
+        }
+    }
+}
+
+impl StoreConfig {
+    /// Configuration for one data directory with the documented defaults.
+    #[must_use]
+    pub fn new(data_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            data_dir: data_dir.into(),
+            ..Self::default()
+        }
+    }
+}
+
+/// Test-only fail points; selected by an environment variable in child
+/// processes (SPEC-0006-R16, R3, R15).
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FailPoint {
+    /// Abort inside the open write transaction.
+    BeforeCommit,
+    /// Abort right after the SQLite commit, before external apply.
+    AfterSqliteCommit,
+    /// Fail the next commit as if the volume were full.
+    SqliteFull,
+    /// Fail inside the migration step.
+    MigrationStep,
+}
+
+/// One outbox entry handed to an external index applier.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OutboxEntry {
+    /// Commit sequence of the change.
+    pub seq: ChangeSeq,
+    /// Retrieval-unit kind.
+    pub unit_kind: UnitKind,
+    /// Retrieval-unit identifier.
+    pub unit_id: i64,
+    /// True for upsert, false for delete.
+    pub upsert: bool,
+}
+
+/// Applies outbox rows to an index instance stored outside SQLite
+/// (SPEC-0006-R17).
+///
+/// This is a store-owned seam, not the SPEC-0006 section 4.4 writer traits
+/// (WP-2.5); it exists so replay and crash recovery are testable with a fake
+/// external backend while every as-built backend stays inside SQLite.
+pub trait ExternalIndexApplier: Send + Sync {
+    /// Apply entries idempotently.
+    ///
+    /// # Errors
+    ///
+    /// A typed index failure; the outbox keeps the work.
+    fn apply(
+        &self,
+        instance_id: i64,
+        entries: &[OutboxEntry],
+    ) -> std::result::Result<(), IndexError>;
+}
+
+/// Injected seams for tests and child processes.
+#[doc(hidden)]
+#[derive(Clone, Default)]
+pub struct TestHooks {
+    /// Runs inside the write transaction before commit (parks readers' writer).
+    pub before_commit: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Test-only failure injected by the process environment.
+    pub fail_point: Option<FailPoint>,
+    /// Fake external backend for outbox replay.
+    pub external: Option<Arc<dyn ExternalIndexApplier>>,
+}
+
+/// The published generation snapshot of every channel.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PublishedSnapshots {
+    channels: Vec<(ChannelId, Arc<GenerationSnapshot>)>,
+    commit_seq: ChangeSeq,
+}
+
+impl PublishedSnapshots {
+    pub(crate) fn channel(&self, id: &ChannelId) -> Option<&GenerationSnapshot> {
+        self.channels
+            .iter()
+            .find(|(channel, _)| channel == id)
+            .map(|(_, snapshot)| snapshot.as_ref())
+    }
+}
+
+/// Shared store state.
+pub(crate) struct StoreInner {
+    pub(crate) config: StoreConfig,
+    pub(crate) data_dir: PathBuf,
+    pub(crate) index_dir: PathBuf,
+    #[allow(dead_code)]
+    pub(crate) disk: Arc<dyn DiskSpace>,
+    pub(crate) readers: Arc<reader::ReaderPool>,
+    pub(crate) published: RwLock<Arc<PublishedSnapshots>>,
+    pub(crate) commit_seq: AtomicU64,
+    pub(crate) subscribers: Mutex<Vec<std::sync::mpsc::Sender<StorageEvent>>>,
+    pub(crate) paused: Arc<AtomicBool>,
+    pub(crate) external: Option<Arc<dyn ExternalIndexApplier>>,
+    pub(crate) hooks: TestHooks,
+}
+
+impl StoreInner {
+    pub(crate) fn emit(&self, event: &StorageEvent) {
+        let Ok(mut subscribers) = self.subscribers.lock() else {
+            return;
+        };
+        subscribers.retain(|sender| sender.send(event.clone()).is_ok());
+    }
+}
+
+/// Message the writer thread receives.
+pub(crate) enum StoreMessage {
+    Command(
+        Box<WriteCommand>,
+        std::sync::mpsc::Sender<Result<ChangeSeq>>,
+    ),
+    Shutdown,
+}
+
+/// The store. `Clone + Send + Sync`; cheap to clone.
+#[derive(Clone)]
+pub struct Store {
+    inner: Arc<StoreInner>,
+    writer: WriterHandle,
+    writer_thread: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
+}
+
+impl std::fmt::Debug for Store {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Store")
+            .field("commit_seq", &self.inner.commit_seq.load(Ordering::SeqCst))
+            .finish_non_exhaustive()
+    }
+}
+
+impl Store {
+    /// Open (or create) the store at `config.data_dir`.
+    ///
+    /// # Errors
+    ///
+    /// - `SchemaTooNew` / `UnrecognizedSchema` without writing to the database;
+    /// - `MigrationFailed` when a forward step fails and rolls back;
+    /// - `Corrupt { Database }` when SQLite reports the file as unusable;
+    /// - typed I/O and SQLite failures.
+    pub fn open(config: StoreConfig, disk: Arc<dyn DiskSpace>) -> Result<Self> {
+        Self::open_with(config, disk, TestHooks::default())
+    }
+
+    /// Open with injected test seams (fail points, external applier).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::open`].
+    pub fn open_with(
+        config: StoreConfig,
+        disk: Arc<dyn DiskSpace>,
+        mut hooks: TestHooks,
+    ) -> Result<Self> {
+        let span = tracing::info_span!("store.open");
+        let _entered = span.enter();
+        hooks = hooks_with_environment(hooks);
+        std::fs::create_dir_all(&config.data_dir)
+            .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
+        let index_dir = config.data_dir.join("index");
+        std::fs::create_dir_all(index_dir.join("components"))
+            .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
+        std::fs::create_dir_all(config.data_dir.join("quarantine"))
+            .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
+        std::fs::create_dir_all(config.data_dir.join("cache"))
+            .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
+
+        let db_path = config.data_dir.join("seeky.db");
+        let mut connection = open_write_connection(&db_path)?;
+        let schema_state = schema::inspect_schema(&connection)?;
+        if matches!(
+            schema_state,
+            schema::SchemaState::Current
+                | schema::SchemaState::Empty
+                | schema::SchemaState::Older(_)
+        ) {
+            apply_pragmas(&connection)?;
+        }
+        match schema_state {
+            schema::SchemaState::Current => {}
+            schema::SchemaState::Empty => {
+                schema::create_latest_schema(&mut connection, &config.backends)?;
+            }
+            schema::SchemaState::Older(version) => schema::migrate(
+                &mut connection,
+                version,
+                hooks.fail_point == Some(FailPoint::MigrationStep),
+            )?,
+            schema::SchemaState::TooNew(found) => {
+                return Err(seeky_core::StoreError::SchemaTooNew {
+                    found,
+                    supported: schema::LATEST_SCHEMA,
+                });
+            }
+            schema::SchemaState::Unknown => {
+                return Err(seeky_core::StoreError::UnrecognizedSchema);
+            }
+        }
+
+        let commit_seq = schema::read_commit_seq(&connection)?;
+        let _ = generations::verify_instances(&connection, &index_dir, commit_seq)?;
+        if let Some(applier) = hooks.external.as_ref() {
+            generations::apply_outbox(&connection, commit_seq, applier.as_ref())?;
+        }
+        // Recovery finishes any interrupted collection; a bad stored location
+        // is reported by the explicit `CollectGarbage` command instead of
+        // making the store unopenable (SPEC-0006 section 5.5).
+        let _ = generations::collect_garbage(&connection, &index_dir);
+        for generation in schema::generations_in_states(
+            &connection,
+            &[GenerationState::Active, GenerationState::Building],
+        )? {
+            let _ = generations::write_generation_file(&connection, &index_dir, generation.id);
+        }
+        let mut published = reader::build_snapshots(&connection)?;
+        published.commit_seq = ChangeSeq(commit_seq);
+
+        let paused = Arc::new(AtomicBool::new(false));
+        let fail_sqlite_full = hooks.fail_point == Some(FailPoint::SqliteFull);
+        let (sender, receiver) = std::sync::mpsc::sync_channel(config.writer_queue.max(1));
+        let inner = Arc::new(StoreInner {
+            readers: Arc::new(reader::ReaderPool::new(
+                db_path,
+                config.reader_pool_size.max(1),
+            )),
+            data_dir: config.data_dir.clone(),
+            index_dir,
+            disk,
+            config,
+            published: RwLock::new(Arc::new(published)),
+            commit_seq: AtomicU64::new(commit_seq),
+            subscribers: Mutex::new(Vec::new()),
+            paused: paused.clone(),
+            external: hooks.external.clone(),
+            hooks,
+        });
+        let writer = WriterHandle { sender, paused };
+        let state = writer::writer_state(connection, commit_seq, fail_sqlite_full);
+        let thread_inner = inner.clone();
+        let handle = std::thread::Builder::new()
+            .name("seeky-store-writer".to_string())
+            .spawn(move || writer::run_writer(&thread_inner, &receiver, state))
+            .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
+        Ok(Self {
+            inner,
+            writer,
+            writer_thread: Arc::new(Mutex::new(Some(handle))),
+        })
+    }
+
+    /// A cheap clone of the writer handle.
+    #[must_use]
+    pub fn writer(&self) -> WriterHandle {
+        self.writer.clone()
+    }
+
+    /// Open one read snapshot of the last committed state (R11).
+    ///
+    /// # Errors
+    ///
+    /// A typed connection or transaction failure.
+    pub fn read(&self) -> Result<ReadSnapshot> {
+        let span = tracing::info_span!("store.read");
+        let _entered = span.enter();
+        let connection = self.inner.readers.acquire()?;
+        connection
+            .execute_batch("BEGIN DEFERRED")
+            .map_err(error::sqlite_to_store_error)?;
+        let generations = self
+            .inner
+            .published
+            .read()
+            .map_err(|_| seeky_core::StoreError::Corrupt {
+                component: seeky_core::StoreComponent::Database,
+            })?
+            .clone();
+        Ok(ReadSnapshot::new(
+            connection,
+            self.inner.readers.clone(),
+            generations,
+        ))
+    }
+
+    /// Per-channel generation status with unit counts and no paths.
+    ///
+    /// # Errors
+    ///
+    /// A typed read failure.
+    pub fn generation_status(&self) -> Result<Vec<GenerationStatus>> {
+        let connection = self.inner.readers.acquire()?;
+        let result = report::generation_status_of(&connection);
+        self.inner.readers.release(connection);
+        result
+    }
+
+    /// Bytes per component and unit counts per generation (R14).
+    ///
+    /// # Errors
+    ///
+    /// A typed read failure.
+    pub fn storage_report(&self) -> Result<StorageReport> {
+        let connection = self.inner.readers.acquire()?;
+        let result = report::storage_report(&connection, &self.inner.data_dir);
+        self.inner.readers.release(connection);
+        result
+    }
+
+    /// Clear the write pause installed by a full-disk failure (R15).
+    ///
+    /// # Errors
+    ///
+    /// Never fails today; the signature is the spec's.
+    pub fn resume_writes(&self) -> Result<()> {
+        self.inner.paused.store(false, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Typed store events (full disk, low disk, invalid instance, state change).
+    #[must_use]
+    pub fn subscribe(&self) -> Receiver<StorageEvent> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        if let Ok(mut subscribers) = self.inner.subscribers.lock() {
+            subscribers.push(sender);
+        }
+        receiver
+    }
+
+    /// Start (and immediately promote) a generation for `recipe` unless the
+    /// active text generation already records the same embedding space.
+    ///
+    /// The full promotion rules are WP-3.7 (R35); this is the lexical-only to
+    /// first-model transition of SPEC-0006 section 5.3.
+    ///
+    /// # Errors
+    ///
+    /// Typed writer or generation conflicts.
+    pub fn ensure_text_generation(&self, recipe: GenerationRecipe) -> Result<GenerationId> {
+        let space = recipe
+            .space
+            .as_ref()
+            .map(generations::space_key)
+            .transpose()?;
+        if space.is_some() {
+            let snapshot = self.read()?;
+            if let Some(generation) = snapshot.text()
+                && generation.space_key == space
+            {
+                return Ok(generation.generation);
+            }
+        }
+        self.writer
+            .submit(WriteCommand::BeginGeneration(recipe))?
+            .wait()?;
+        let status = self.generation_status()?;
+        let building = status
+            .iter()
+            .find(|status| status.channel == ChannelId::text())
+            .and_then(|status| status.building);
+        if let Some(generation) = building {
+            self.writer
+                .submit(WriteCommand::Promote(generation))?
+                .wait()?;
+            return Ok(generation);
+        }
+        let snapshot = self.read()?;
+        snapshot
+            .text()
+            .map(|generation| generation.generation)
+            .ok_or(seeky_core::StoreError::GenerationConflict(
+                seeky_core::GenerationConflict::NoActive(ChannelId::text()),
+            ))
+    }
+
+    /// Replay outbox rows above each external instance's `applied_through`
+    /// (SPEC-0006-R17).
+    ///
+    /// # Errors
+    ///
+    /// Typed failures of the external applier.
+    pub fn replay_outbox(&self) -> Result<()> {
+        if self.inner.external.is_none() {
+            return Ok(());
+        }
+        self.writer
+            .submit(WriteCommand::ReplayOutbox)?
+            .wait()
+            .map(|_| ())
+    }
+
+    /// Rewrite `GENERATION.json` for every live generation.
+    ///
+    /// Public for recovery tests and WP-3.7 tooling; it writes only inside
+    /// `index/` and contains no path or content (SPEC-0006-R1, R13).
+    #[doc(hidden)]
+    pub fn refresh_manifests(&self) -> Result<()> {
+        let connection = self.inner.readers.acquire()?;
+        let result = (|| {
+            for generation in schema::generations_in_states(
+                &connection,
+                &[GenerationState::Active, GenerationState::Building],
+            )? {
+                generations::write_generation_file(
+                    &connection,
+                    &self.inner.index_dir,
+                    generation.id,
+                )?;
+            }
+            Ok(())
+        })();
+        self.inner.readers.release(connection);
+        result
+    }
+
+    /// Move a corrupt database aside and create an empty store (R18).
+    ///
+    /// # Errors
+    ///
+    /// A typed I/O failure while moving or creating.
+    pub fn quarantine_and_recreate(config: &StoreConfig) -> Result<()> {
+        std::fs::create_dir_all(&config.data_dir)
+            .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
+        let quarantine = config.data_dir.join("quarantine");
+        std::fs::create_dir_all(&quarantine)
+            .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
+        let stamp = seeky_core::now_secs();
+        let database = config.data_dir.join("seeky.db");
+        for suffix in ["", "-wal", "-shm"] {
+            let source = config.data_dir.join(format!("seeky.db{suffix}"));
+            if source.exists() {
+                let target = quarantine.join(format!("{stamp}-seeky.db{suffix}"));
+                std::fs::rename(&source, &target)
+                    .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
+            }
+        }
+        let mut connection = open_write_connection(&database)?;
+        apply_pragmas(&connection)?;
+        schema::create_latest_schema(&mut connection, &config.backends)?;
+        Ok(())
+    }
+
+    /// Drain the writer queue, commit, and join the writer thread.
+    ///
+    /// # Errors
+    ///
+    /// A typed join or channel failure.
+    pub fn shutdown(self) -> Result<()> {
+        let _ = self.writer.sender.send(StoreMessage::Shutdown);
+        let handle = self
+            .writer_thread
+            .lock()
+            .map_err(|_| seeky_core::StoreError::WriterClosed)?
+            .take();
+        if let Some(handle) = handle {
+            handle
+                .join()
+                .map_err(|_| seeky_core::StoreError::WriterClosed)?;
+        }
+        Ok(())
+    }
+}
+
+fn hooks_with_environment(mut hooks: TestHooks) -> TestHooks {
+    let Ok(value) = std::env::var("SEEKY_STORE_FAIL_POINT") else {
+        return hooks;
+    };
+    hooks.fail_point = match value.as_str() {
+        "before_commit" => Some(FailPoint::BeforeCommit),
+        "after_sqlite_commit" => Some(FailPoint::AfterSqliteCommit),
+        "sqlite_full" => Some(FailPoint::SqliteFull),
+        "migration_step" => Some(FailPoint::MigrationStep),
+        _ => hooks.fail_point,
+    };
+    hooks
+}
+
+/// Open the only write connection and validate the database header before any
+/// pragma that could write (R6, R18).
+fn open_write_connection(path: &Path) -> Result<Connection> {
+    let connection = Connection::open(path).map_err(error::sqlite_to_store_error)?;
+    connection
+        .execute_batch("PRAGMA busy_timeout=5000;")
+        .map_err(error::sqlite_to_store_error)?;
+    // Header read: a corrupt or not-a-database file fails here, untouched.
+    connection
+        .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+        .map_err(error::sqlite_to_store_error)?;
+    Ok(connection)
+}
+
+/// Journal and durability pragmas, applied only to a database this build may
+/// write to.
+fn apply_pragmas(connection: &Connection) -> Result<()> {
+    connection
+        .execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=NORMAL;
+             PRAGMA foreign_keys=ON;",
+        )
+        .map_err(error::sqlite_to_store_error)?;
+    Ok(())
+}
+
+pub(crate) fn hash_key(bytes: &[u8]) -> String {
+    generations::hash_key(bytes)
+}
+
+/// Lowercase hex blake3 of `bytes`; the hash the store records for keys and
+/// file checksums. Exposed for tests that build a synthetic manifest.
+#[doc(hidden)]
+#[must_use]
+pub fn blake3_hex(bytes: &[u8]) -> String {
+    generations::hash_key(bytes)
+}
+
+pub(crate) fn lexical_table_name(instance_id: i64) -> String {
+    db::lexical_table_name(instance_id)
+}
+
+pub(crate) fn lexical_build_key(chunking_key: &str, choice: &BackendChoice) -> Result<String> {
+    generations::lexical_build_key(chunking_key, choice)
+}
+
+pub(crate) fn filename_build_key(choice: &BackendChoice) -> Result<String> {
+    generations::filename_build_key(choice)
+}
+
+pub(crate) fn now_secs() -> i64 {
+    seeky_core::now_secs()
+}
+
+/// Rebuild and publish the generation snapshots after a commit.
+pub(crate) fn publish(inner: &StoreInner, connection: &Connection, commit_seq: u64) {
+    let Ok(mut snapshots) = reader::build_snapshots(connection) else {
+        return;
+    };
+    snapshots.commit_seq = ChangeSeq(commit_seq);
+    if let Ok(mut slot) = inner.published.write() {
+        *slot = Arc::new(snapshots);
+    }
+}
