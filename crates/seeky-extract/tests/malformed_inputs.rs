@@ -1,0 +1,191 @@
+//! Malformed, truncated, and hostile input (SPEC-0008-R4, R7).
+
+#![allow(clippy::unwrap_used)]
+
+use seeky_core::{
+    CancelToken, DocumentFormat, ExtractError, ExtractInput, ExtractLimits, ExtractionService,
+    FileClass,
+};
+use seeky_extract::InProcessExtraction;
+use std::path::{Path, PathBuf};
+
+struct Scratch {
+    directory: PathBuf,
+}
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let directory =
+            std::env::temp_dir().join(format!("seeky-malformed-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("temp dir");
+        Self { directory }
+    }
+
+    fn write(&self, name: &str, bytes: &[u8]) -> PathBuf {
+        let path = self.directory.join(name);
+        std::fs::write(&path, bytes).expect("write fixture");
+        path
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.directory);
+    }
+}
+
+fn extract(
+    path: &Path,
+    format: DocumentFormat,
+) -> Result<seeky_core::ExtractedDocument, ExtractError> {
+    let service = InProcessExtraction::new();
+    let limits = ExtractLimits::for_format(format);
+    let input = ExtractInput {
+        path,
+        format,
+        class: FileClass::Document,
+    };
+    service.extract(&input, &limits, &CancelToken::new())
+}
+
+// SPEC-0008-R4: an archive container fails atomically, never partially.
+#[test]
+fn broken_zip_container_is_a_hard_typed_error() {
+    let scratch = Scratch::new("zip");
+    for format in [
+        DocumentFormat::Docx,
+        DocumentFormat::Xlsx,
+        DocumentFormat::Pptx,
+        DocumentFormat::Odt,
+        DocumentFormat::Epub,
+    ] {
+        // A ZIP local header with a truncated body: the signature matches, the
+        // central directory does not.
+        let path = scratch.write("broken.bin", b"PK\x03\x04 truncated");
+        let error = extract(&path, format).expect_err("broken container");
+        assert!(
+            matches!(
+                error,
+                ExtractError::Malformed { .. } | ExtractError::TooLarge { .. }
+            ),
+            "{format:?} produced {error:?}"
+        );
+        assert_ne!(error, ExtractError::Empty);
+    }
+}
+
+// SPEC-0008-R4: above `max_failed_records` an MBOX is Malformed, not partial.
+#[test]
+fn mbox_partial_is_refused_above_max_failed_records() {
+    let scratch = Scratch::new("mbox");
+    let mut mailbox = String::new();
+    for index in 0..8 {
+        mailbox.push_str("From a@example.com Mon Jan  1 00:00:00 2024\n");
+        if index % 2 == 0 {
+            mailbox.push_str("Subject: good\n\nA readable body.\n");
+        } else {
+            mailbox.push_str("this is not a header\n");
+        }
+    }
+    let path = scratch.write("mixed.mbox", mailbox.as_bytes());
+    let service = InProcessExtraction::new();
+    let input = ExtractInput {
+        path: &path,
+        format: DocumentFormat::Mbox,
+        class: FileClass::Document,
+    };
+    // The default tolerance is 256 records, so half a mailbox of bad records is
+    // still a partial success.
+    let limits = ExtractLimits::for_format(DocumentFormat::Mbox);
+    let document = service
+        .extract(&input, &limits, &CancelToken::new())
+        .expect("partial");
+    assert_eq!(document.partial.failed_messages, 4);
+
+    // Tightening the tolerance makes the same file a hard error.
+    let strict = ExtractLimits {
+        max_failed_records: 2,
+        ..limits
+    };
+    assert!(matches!(
+        service.extract(&input, &strict, &CancelToken::new()),
+        Err(ExtractError::Malformed { .. })
+    ));
+}
+
+// SPEC-0008-R4: truncated and mislabeled inputs never panic.
+#[test]
+fn truncated_inputs_never_panic() {
+    let scratch = Scratch::new("truncated");
+    let fixtures: &[(&str, DocumentFormat, &[u8])] = &[
+        ("empty.md", DocumentFormat::Markdown, b""),
+        ("half.md", DocumentFormat::Markdown, b"# Ti"),
+        ("empty.html", DocumentFormat::Html, b"<html><body>"),
+        ("half.html", DocumentFormat::Html, b"<p>unclosed"),
+        ("empty.rtf", DocumentFormat::Rtf, b"{\\rtf1"),
+        ("half.rtf", DocumentFormat::Rtf, b"{\\rtf1 {\\fonttbl"),
+        ("empty.eml", DocumentFormat::Eml, b""),
+        ("half.eml", DocumentFormat::Eml, b"Subject: only a header"),
+        ("empty.csv", DocumentFormat::Csv, b""),
+        ("half.csv", DocumentFormat::Csv, b"\"unterminated"),
+        ("empty.json", DocumentFormat::Json, b"{"),
+        ("empty.xml", DocumentFormat::Xml, b"<a"),
+    ];
+    for (name, format, bytes) in fixtures {
+        let path = scratch.write(name, bytes);
+        let outcome = extract(&path, *format);
+        // A typed result or a typed error, never a panic.
+        match outcome {
+            Ok(document) => {
+                let total = document.char_len();
+                let mut previous = 0u32;
+                for block in &document.blocks {
+                    assert!(block.span.is_within(total));
+                    assert!(block.span.start >= previous);
+                    previous = block.span.end;
+                }
+            }
+            Err(error) => {
+                assert!(!format!("{error:?}").is_empty());
+            }
+        }
+    }
+}
+
+// SPEC-0008-R7: binary content never becomes text.
+#[test]
+fn binary_content_is_refused_for_a_text_format() {
+    let scratch = Scratch::new("binary");
+    let mut bytes = Vec::new();
+    for index in 0..256u16 {
+        bytes.push(u8::try_from(index % 256).unwrap());
+    }
+    let path = scratch.write("blob.txt", &bytes);
+    assert_eq!(
+        extract(&path, DocumentFormat::PlainText).expect_err("binary"),
+        ExtractError::Binary
+    );
+}
+
+// SPEC-0008-R4: an oversized input is refused before it is parsed.
+#[test]
+fn oversized_input_is_refused() {
+    let scratch = Scratch::new("oversized");
+    let path = scratch.write("big.txt", &vec![b'a'; 4096]);
+    let service = InProcessExtraction::new();
+    let limits = ExtractLimits {
+        max_input_bytes: 1024,
+        ..ExtractLimits::for_format(DocumentFormat::PlainText)
+    };
+    let input = ExtractInput {
+        path: &path,
+        format: DocumentFormat::PlainText,
+        class: FileClass::Document,
+    };
+    assert_eq!(
+        service
+            .extract(&input, &limits, &CancelToken::new())
+            .expect_err("too large"),
+        ExtractError::TooLarge { limit_bytes: 1024 }
+    );
+}

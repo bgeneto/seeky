@@ -1,0 +1,430 @@
+//! Per-format extraction goldens (SPEC-0008-R2, Appendix B).
+//!
+//! Every fixture is synthetic and built inside the test's own temporary
+//! directory, so the suite stays hermetic and the repository carries no binary
+//! blobs for the containers. The PDF case is `hw-tests`, because PDFium is a
+//! provisioned library.
+
+#![allow(clippy::unwrap_used)]
+
+use seeky_core::{
+    BlockKind, CancelToken, DocumentFormat, ExtractInput, ExtractLimits, ExtractedDocument,
+    ExtractionService, FileClass, Locator,
+};
+use seeky_extract::InProcessExtraction;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+struct Scratch {
+    directory: PathBuf,
+}
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let directory =
+            std::env::temp_dir().join(format!("seeky-golden-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("temp dir");
+        Self { directory }
+    }
+
+    fn write(&self, name: &str, bytes: &[u8]) -> PathBuf {
+        let path = self.directory.join(name);
+        std::fs::write(&path, bytes).expect("write fixture");
+        path
+    }
+
+    fn zip(&self, name: &str, entries: &[(&str, &[u8])]) -> PathBuf {
+        let path = self.directory.join(name);
+        let file = std::fs::File::create(&path).expect("create");
+        let mut writer = zip::ZipWriter::new(file);
+        for (entry, bytes) in entries {
+            let options: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default();
+            writer.start_file(*entry, options).expect("entry");
+            writer.write_all(bytes).expect("write entry");
+        }
+        writer.finish().expect("finish");
+        path
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.directory);
+    }
+}
+
+fn extract(path: &Path, format: DocumentFormat) -> ExtractedDocument {
+    let service = InProcessExtraction::new();
+    let limits = ExtractLimits::for_format(format);
+    let input = ExtractInput {
+        path,
+        format,
+        class: FileClass::Document,
+    };
+    service
+        .extract(&input, &limits, &CancelToken::new())
+        .expect("extracted")
+}
+
+fn kinds(document: &ExtractedDocument) -> Vec<BlockKind> {
+    document.blocks.iter().map(|block| block.kind).collect()
+}
+
+fn assert_spans(document: &ExtractedDocument) {
+    let total = document.char_len();
+    let mut previous = 0u32;
+    for block in &document.blocks {
+        assert!(block.span.is_within(total), "span out of bounds");
+        assert!(block.span.start >= previous, "spans overlap");
+        assert!(!block.span.is_empty(), "empty block");
+        previous = block.span.end;
+    }
+}
+
+const DOCX: &[(&str, &[u8])] = &[
+    ("[Content_Types].xml", b"<Types/>"),
+    (
+        "word/document.xml",
+        br#"<w:document><w:body>
+            <w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr><w:r><w:t>Renewal terms</w:t></w:r></w:p>
+            <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Term</w:t></w:r></w:p>
+            <w:p><w:r><w:t>The contract renews automatically.</w:t></w:r></w:p>
+            <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/></w:numPr></w:pPr><w:r><w:t>Notice of thirty days</w:t></w:r></w:p>
+            <w:tbl><w:tr><w:tc><w:p><w:r><w:t>Price</w:t></w:r></w:p></w:tc>
+            <w:tc><w:p><w:r><w:t>1200</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+        </w:body></w:document>"#,
+    ),
+    (
+        "word/header1.xml",
+        br#"<w:hdr><w:p><w:r><w:t>Acme Confidential</w:t></w:r></w:p></w:hdr>"#,
+    ),
+];
+
+// SPEC-0008-R2: DOCX keeps body order, style-derived headings, list items,
+// table cells, and marks headers as boilerplate.
+#[test]
+fn docx_golden() {
+    let scratch = Scratch::new("docx");
+    let path = scratch.zip("sample.docx", DOCX);
+    let document = extract(&path, DocumentFormat::Docx);
+    assert_spans(&document);
+    let kinds = kinds(&document);
+    assert_eq!(kinds[0], BlockKind::Boilerplate, "header part first");
+    assert_eq!(kinds[1], BlockKind::Title);
+    assert_eq!(kinds[2], BlockKind::Heading { level: 1 });
+    assert_eq!(kinds[3], BlockKind::Paragraph);
+    assert_eq!(kinds[4], BlockKind::ListItem);
+    assert_eq!(kinds[5], BlockKind::TableCell);
+    assert_eq!(kinds[6], BlockKind::TableCell);
+    assert!(document.text.contains("The contract renews automatically."));
+    assert!(document.language.is_some());
+}
+
+// SPEC-0008-R2: ODT reads content.xml in body order with text:h levels.
+#[test]
+fn odt_golden() {
+    let scratch = Scratch::new("odt");
+    let content = r#"<office:document-content><office:body><office:text>
+        <text:h text:outline-level="1">Termos</text:h>
+        <text:p>O contrato renova automaticamente.</text:p>
+        <text:list><text:list-item><text:p>Prazo de aviso</text:p></text:list-item></text:list>
+        <table:table><table:table-row><table:table-cell><text:p>Preço</text:p></table:table-cell></table:table-row></table:table>
+        </office:text></office:body></office:document-content>"#
+        .as_bytes();
+    let path = scratch.zip(
+        "sample.odt",
+        &[
+            ("mimetype", b"application/vnd.oasis.opendocument.text"),
+            ("content.xml", content),
+        ],
+    );
+    let document = extract(&path, DocumentFormat::Odt);
+    assert_spans(&document);
+    let kinds = kinds(&document);
+    assert_eq!(kinds[0], BlockKind::Heading { level: 1 });
+    assert_eq!(kinds[1], BlockKind::Paragraph);
+    assert_eq!(kinds[2], BlockKind::ListItem);
+    assert_eq!(kinds[3], BlockKind::TableCell);
+    assert!(document.text.contains("O contrato renova automaticamente."));
+}
+
+// SPEC-0008-R2: PPTX slides are numbered, titles and bodies are separate
+// kinds, notes are captions, and every block carries a slide locator.
+#[test]
+fn pptx_golden() {
+    let scratch = Scratch::new("pptx");
+    let slide = br#"<p:sld><p:cSld><p:spTree>
+        <p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>
+            <p:txBody><a:p><a:r><a:t>Renewal</a:t></a:r></a:p></p:txBody></p:sp>
+        <p:sp><p:nvSpPr><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr>
+            <p:txBody><a:p><a:r><a:t>Thirty days of notice</a:t></a:r></a:p></p:txBody></p:sp>
+        </p:spTree></p:cSld></p:sld>"#;
+    let notes = br#"<p:notes><p:cSld><p:spTree><p:sp><p:txBody>
+        <a:p><a:r><a:t>Remember the two slides in the annex</a:t></a:r></a:p>
+        </p:txBody></p:sp></p:spTree></p:cSld></p:notes>"#;
+    let path = scratch.zip(
+        "deck.pptx",
+        &[
+            ("[Content_Types].xml", b"<Types/>"),
+            ("ppt/slides/slide1.xml", slide),
+            ("ppt/slides/slide2.xml", slide),
+            ("ppt/notesSlides/notesSlide1.xml", notes),
+        ],
+    );
+    let document = extract(&path, DocumentFormat::Pptx);
+    assert_spans(&document);
+    let kinds = kinds(&document);
+    assert_eq!(kinds[0], BlockKind::SlideTitle);
+    assert_eq!(kinds[1], BlockKind::SlideBody);
+    assert!(kinds.contains(&BlockKind::Caption));
+    for block in &document.blocks {
+        assert!(
+            matches!(block.locator, Some(Locator::Slide { .. })),
+            "missing slide locator on {:?}",
+            block.kind
+        );
+    }
+}
+
+// SPEC-0008-R2: XLSX rows are SheetRow blocks with a cell locator, and the
+// sheet name is a level-1 heading.
+#[test]
+fn xlsx_golden() {
+    let scratch = Scratch::new("xlsx");
+    let path = scratch.zip(
+        "budget.xlsx",
+        &[
+            (
+                "[Content_Types].xml",
+                br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+                <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+                <Default Extension="xml" ContentType="application/xml"/>
+                <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+                <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+                </Types>"#,
+            ),
+            (
+                "_rels/.rels",
+                br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+                </Relationships>"#,
+            ),
+            (
+                "xl/workbook.xml",
+                br#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+                <sheets><sheet name="Budget" sheetId="1" r:id="rId1"/></sheets></workbook>"#,
+            ),
+            (
+                "xl/_rels/workbook.xml.rels",
+                br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+                </Relationships>"#,
+            ),
+            (
+                "xl/worksheets/sheet1.xml",
+                br#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+                <row r="1"><c r="A1" t="inlineStr"><is><t>Item</t></is></c><c r="B1" t="inlineStr"><is><t>Value</t></is></c></row>
+                <row r="2"><c r="A2" t="inlineStr"><is><t>Rent</t></is></c><c r="B2"><v>1200</v></c></row>
+                </sheetData></worksheet>"#,
+            ),
+        ],
+    );
+    let document = extract(&path, DocumentFormat::Xlsx);
+    assert_spans(&document);
+    let kinds = kinds(&document);
+    assert_eq!(kinds[0], BlockKind::Heading { level: 1 });
+    assert!(kinds.contains(&BlockKind::SheetRow));
+    let rows: Vec<&_> = document
+        .blocks
+        .iter()
+        .filter(|block| block.kind == BlockKind::SheetRow)
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].locator,
+        Some(Locator::SheetCell {
+            sheet: 1,
+            row: 1,
+            col: 0
+        })
+    );
+    assert!(
+        document.text.contains("Rent | 1200"),
+        "text={:?}",
+        document.text
+    );
+}
+
+// SPEC-0008-R2: EPUB reads the spine in order and skips the navigation
+// document.
+#[test]
+fn epub_golden() {
+    let scratch = Scratch::new("epub");
+    let container = br#"<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>"#;
+    let package = br#"<package><manifest>
+        <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+        <item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>
+        <item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/>
+        </manifest><spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>"#;
+    let chapter =
+        br#"<html><body><h1>Renewal</h1><p>The contract renews automatically.</p></body></html>"#;
+    let nav = br#"<html><body><h1>Contents</h1><p>Chapter one</p></body></html>"#;
+    let path = scratch.zip(
+        "book.epub",
+        &[
+            ("mimetype", b"application/epub+zip"),
+            ("META-INF/container.xml", container),
+            ("OEBPS/content.opf", package),
+            ("OEBPS/c1.xhtml", chapter),
+            ("OEBPS/c2.xhtml", chapter),
+            ("OEBPS/nav.xhtml", nav),
+        ],
+    );
+    let document = extract(&path, DocumentFormat::Epub);
+    assert_spans(&document);
+    let headings = document
+        .blocks
+        .iter()
+        .filter(|block| matches!(block.kind, BlockKind::Heading { level: 1 }))
+        .count();
+    assert_eq!(headings, 2, "one heading per spine item");
+    assert!(
+        !document.text.contains("Contents"),
+        "navigation was indexed"
+    );
+}
+
+// SPEC-0008-R2: EML keeps the four header fields together and the body
+// separate.
+#[test]
+fn eml_golden() {
+    let scratch = Scratch::new("eml");
+    let message = "Subject: Renewal\nFrom: a@example.com\nTo: b@example.com\n\
+Date: Mon, 1 Jan 2024\nContent-Type: text/plain; charset=utf-8\n\n\
+The contract renews on the first of March.\n";
+    let path = scratch.write("note.eml", message.as_bytes());
+    let document = extract(&path, DocumentFormat::Eml);
+    assert_spans(&document);
+    assert_eq!(document.blocks[0].kind, BlockKind::MessageHeader);
+    assert_eq!(document.blocks[1].kind, BlockKind::Paragraph);
+    assert!(document.text.contains("Subject: Renewal"));
+    assert!(document.text.contains("renews on the first of March"));
+}
+
+// SPEC-0008-R2: MBOX splits at records and keeps each header block.
+#[test]
+fn mbox_golden() {
+    let scratch = Scratch::new("mbox");
+    let mailbox = "From a@example.com Mon Jan  1 00:00:00 2024\n\
+Subject: One\n\nFirst message body.\n\
+From a@example.com Mon Jan  1 00:00:00 2024\n\
+Subject: Two\n\nSecond message body.\n";
+    let path = scratch.write("mail.mbox", mailbox.as_bytes());
+    let document = extract(&path, DocumentFormat::Mbox);
+    assert_spans(&document);
+    assert_eq!(
+        document
+            .blocks
+            .iter()
+            .filter(|block| block.kind == BlockKind::MessageHeader)
+            .count(),
+        2
+    );
+    assert!(document.text.contains("First message body."));
+    assert!(document.text.contains("Second message body."));
+}
+
+// SPEC-0008-R2: Markdown, HTML, RTF, and plain text keep the kinds Appendix B
+// names, and every block gets a line locator of the extracted text.
+#[test]
+fn text_family_golden() {
+    let scratch = Scratch::new("text");
+    let markdown = "# Title\n\nBody paragraph.\n\n- item\n\n```\ncode\n```\n";
+    let path = scratch.write("note.md", markdown.as_bytes());
+    let document = extract(&path, DocumentFormat::Markdown);
+    assert_spans(&document);
+    let found = kinds(&document);
+    assert_eq!(found[0], BlockKind::Heading { level: 1 });
+    assert!(found.contains(&BlockKind::ListItem));
+    assert!(found.contains(&BlockKind::Code));
+    for block in &document.blocks {
+        assert!(matches!(block.locator, Some(Locator::Line { .. })));
+    }
+
+    let html = "<html><head><title>Renewal</title></head><body><h2>Term</h2>\
+<p>Body text.</p><ul><li>item</li></ul></body></html>";
+    let path = scratch.write("note.html", html.as_bytes());
+    let document = extract(&path, DocumentFormat::Html);
+    assert_spans(&document);
+    let found = kinds(&document);
+    assert_eq!(found[0], BlockKind::Title);
+    assert_eq!(found[1], BlockKind::Heading { level: 2 });
+    assert!(found.contains(&BlockKind::ListItem));
+
+    let rtf = "{\\rtf1\\ansi\\outlinelevel0 Renewal\\par Body text.\\par}";
+    let path = scratch.write("note.rtf", rtf.as_bytes());
+    let document = extract(&path, DocumentFormat::Rtf);
+    assert_spans(&document);
+    assert_eq!(document.blocks[0].kind, BlockKind::Heading { level: 1 });
+
+    let text = "RENEWAL TERMS\nThe contract renews automatically.\n- notice of thirty days\n";
+    let path = scratch.write("note.txt", text.as_bytes());
+    let document = extract(&path, DocumentFormat::PlainText);
+    assert_spans(&document);
+    let found = kinds(&document);
+    assert_eq!(found[0], BlockKind::Heading { level: 1 });
+    assert!(found.contains(&BlockKind::ListItem));
+}
+
+// SPEC-0008-R2: CSV yields one TableCell per field, with a line locator.
+#[test]
+fn csv_golden() {
+    let scratch = Scratch::new("csv");
+    let path = scratch.write("budget.csv", b"Item,Value\nRent,1200\n");
+    let document = extract(&path, DocumentFormat::Csv);
+    assert_spans(&document);
+    assert_eq!(
+        document
+            .blocks
+            .iter()
+            .filter(|block| block.kind == BlockKind::TableCell)
+            .count(),
+        4
+    );
+}
+
+// SPEC-0008-R2: the PDF case needs PDFium, so it runs under `hw-tests`.
+#[test]
+#[cfg_attr(
+    not(feature = "hw-tests"),
+    ignore = "needs a local PDFium library; run with --features hw-tests"
+)]
+fn pdf_golden() {
+    let library = pdfium_library();
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("renewal.pdf");
+    let service = InProcessExtraction::with_pdfium(library);
+    let limits = ExtractLimits::for_format(DocumentFormat::Pdf);
+    let input = ExtractInput {
+        path: &path,
+        format: DocumentFormat::Pdf,
+        class: FileClass::Document,
+    };
+    let document = service
+        .extract(&input, &limits, &CancelToken::new())
+        .expect("pdf");
+    assert_spans(&document);
+    assert!(!document.text.trim().is_empty());
+    for block in &document.blocks {
+        assert!(matches!(block.locator, Some(Locator::Page { .. })));
+    }
+}
+
+fn pdfium_library() -> PathBuf {
+    PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default())
+        .join("Gety")
+        .join("lib")
+        .join("pdfium.dll")
+}
