@@ -27,6 +27,7 @@ from .npu_run import run_npu_gate
 from .ocr_data import render_ocr_pages
 from .ocr_memory import run_ocr_memory_gate
 from .ocr_run import run_ocr_gate
+from .ocr_screen import OcrScreenError, screen as run_ocr_screen
 from .offline import OFFLINE_STAGES, OfflineViolation, offline
 from .parity_run import ParityRunError, run_parity
 from .quantize import QuantizationError
@@ -39,7 +40,7 @@ from .t0_run import run_t0_functional
 
 TIMEOUT_EXIT_CODE = 124
 GATE_COMMANDS = ("encoders", "reranker", "ocr", "ocr-memory", "florence", "npu")
-V2_COMMANDS = ("export", "quantize", "parity", "emit-manifest", "screen")
+V2_COMMANDS = ("export", "quantize", "parity", "emit-manifest", "screen", "ocr-screen")
 DEFAULT_TIMEOUT_SECONDS = 1800.0
 SLUG = re.compile(r"[^a-z0-9._-]+")
 
@@ -76,6 +77,13 @@ def _parse_buckets(value: str | None) -> tuple[int, ...] | None:
 
 def _parse_ops(value: str) -> tuple[str, ...]:
     return tuple(item.strip() for item in value.split(",") if item.strip())
+
+
+def _split_list(value: str | None) -> tuple[str, ...] | None:
+    if value is None:
+        return None
+    items = tuple(item.strip() for item in value.split(",") if item.strip())
+    return items or None
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -152,6 +160,29 @@ def build_parser() -> argparse.ArgumentParser:
     screen.add_argument("--seeky-bench", required=True)
     screen.add_argument("--out", required=True)
     screen.add_argument("--timeout-seconds", type=float, default=DEFAULT_TIMEOUT_SECONDS)
+
+    ocr_screen = subcommands.add_parser(
+        "ocr-screen", help="Stage A OCR screening over the frozen public-domain pages"
+    )
+    ocr_screen.add_argument(
+        "--candidates",
+        help="comma-separated candidate IDs (default: every Stage 0 survivor)",
+    )
+    ocr_screen.add_argument("--variant", default="fp32")
+    ocr_screen.add_argument(
+        "--pages",
+        help="comma-separated page IDs overriding the candidate's probe subset",
+    )
+    ocr_screen.add_argument("--threads", type=int, default=4)
+    ocr_screen.add_argument("--repeat-pages", type=int, default=1)
+    ocr_screen.add_argument("--force", action="store_true")
+    ocr_screen.add_argument(
+        "--allow-download",
+        action="store_true",
+        help="fetch pinned weights; without it the run refuses the network",
+    )
+    ocr_screen.add_argument("--tables", help="write the sanitized markdown tables here")
+    ocr_screen.add_argument("--timeout-seconds", type=float, default=DEFAULT_TIMEOUT_SECONDS)
     return parser
 
 
@@ -290,6 +321,35 @@ def _dispatch(args: argparse.Namespace, workspace: Path, deadline: Deadline | No
             )
         )
         return 0
+    if args.command == "ocr-screen":
+        report = run_ocr_screen(
+            workspace,
+            candidate_ids=_split_list(args.candidates),
+            variant=args.variant,
+            force=args.force,
+            allow_download=args.allow_download,
+            repeat_pages=args.repeat_pages,
+            threads=args.threads,
+            tables_path=Path(args.tables) if args.tables else None,
+            deadline=deadline,
+        )
+        print(
+            json.dumps(
+                {
+                    "candidates": {
+                        row["id"]: {
+                            "CER": row["quality"]["CER"],
+                            "WER": row["quality"]["WER"],
+                            "ndcg_at_10": row["retrieval"]["ndcg_at_10"],
+                        }
+                        for row in report["candidates"]
+                    },
+                    "failures": [row["id"] for row in report["failures"]],
+                },
+                sort_keys=True,
+            )
+        )
+        return 0
     if args.command == "encoders":
         result = run_encoder_gate(
             workspace,
@@ -383,6 +443,7 @@ V2_FAILURES = (
     CandidateError,
     ExportError,
     ManifestError,
+    OcrScreenError,
     OfflineViolation,
     ParityRunError,
     QuantizationError,
