@@ -211,6 +211,8 @@ P3 WP-2.2 (Python stages) ──(after P1)──► WP-2.2 integration─┼─�
 | P11 | WP-2.9 vector store and quantization bake-off | this workstation | WP-2.5 and WP-2.6 finalists | `wp/2.9-vector-bakeoff` |
 | P12 | WP-2.10 chunking bake-off | this workstation | WP-2.6 finalists | `wp/2.10-chunking-bakeoff` |
 | P13 | SPEC-0012 and SPEC-0013 drafts (Phase 5/6 prerequisites) | anywhere | WP-2.1 contracts merged | `spec/0012-0013-phase56` |
+| P14 | SPEC-0009 OCR asset-pack draft | anywhere | WP-2.11 Stage A merged | `spec/0009-ocr-pack` |
+| P15 | SPEC-0010 and SPEC-0011 drafts (Phase 4 prerequisites) | anywhere | WP-2.5 contracts merged | `spec/0010-0011-phase4` |
 
 Shared files that need a single owner at a time:
 
@@ -1776,6 +1778,88 @@ CROSS-SPEC: do not duplicate SPEC-0005's manifest/inference traits or
 SPEC-0006's storage; reference them. Every requirement is testable and has a
 named test or benchmark gate. Mark both Draft. STOP on a conflict or an
 unclear licence/security decision; record it in §7 and report.
+```
+
+### Lane P14: SPEC-0009 OCR asset-pack draft
+
+```text
+TASK: write **Draft** SPEC-0009 (OCR asset pack: CPU default tier, optional GPU
+pack) from docs/specs/_template.md. Do not implement, accept, or select a
+default OCR model; WP-3.8's bake-off decides. Branch: spec/0009-ocr-pack.
+READ: plan §15.3 WP-2.11 and WP-3.8; SPEC-0007 (ImageOnly outcome, jobs,
+governor), SPEC-0008 R23/R24 and §7 (the OCR deferral), SPEC-0005 §4 (manifest,
+InferenceEngine, components), SPEC-0006 §4 (generations, channels, commands),
+SPEC-0002 §9 (events/privacy), ADR-0021, ADR-0022, ADR-0025, ADR-0019;
+architecture/indexing.md and inference-and-models.md; methodology O1-O4 and
+§8.6; the WP-2.11 screening report under docs/benchmarks/results/.
+
+OWNED PATHS: docs/specs/SPEC-0009-ocr-asset-pack.md only. Propose spec-index and
+plan records in the PR; do not touch code, other specs, CI, or deny.toml.
+
+MUST COVER: the `OcrEngine` trait and its place beside SPEC-0005's components
+(no second inference engine, ORT or the OS runtime only as already screened);
+the CPU default tier (PP-OCRv6 tiny/medium, `Windows.Media.Ocr` availability
+rule) and the optional GPU pack as separate asset classes with CPU parity and
+fallback; per-page provenance (`OcrPageRecord`: page, engine id, confidence,
+revision) and the re-OCR rule when engine/revision or page pixels change;
+candidate threshold and the `ImageOnly`/`TextOnly` outcome; PDF page rendering
+(PDFium) and image decoding with typed failures; language coverage (pt/en) and
+what happens for an unsupported language; resource budgets: memory ceiling,
+concurrency, cancellation, search preemption, O1-O4 gates and the §8.6 GPU
+margin; privacy (no page pixels or text leave the machine, no telemetry);
+typed events/errors; manifest/asset identity and licence metadata (ADR-0022),
+with provisioning mechanics left to SPEC-0013; named tests for every
+requirement (fixtures synthetic and committed; OCR accuracy itself is a
+benchmark gate, never a unit test).
+
+Scope: WP-2.11's remaining GPU tier and the WP-3.8 integration. Requirements
+EARS tagged WP-2.11/WP-3.8. Mark Draft. STOP if a licence is unclear, an engine
+choice would be forced before the bake-off, or the spec would duplicate
+SPEC-0013's provisioning contract; record it in §7 and report.
+```
+
+### Lane P15: SPEC-0010 and SPEC-0011 drafts (Phase 4 prerequisites)
+
+```text
+TASK: write **Draft** SPEC-0010 (ranking pipeline) and **Draft** SPEC-0011
+(snippet engine) from docs/specs/_template.md. Do not implement, accept, or
+change any default. Branch: spec/0010-0011-phase4.
+READ: plan §15.3 WP-4.1-WP-4.12; SPEC-0002 §4 and v2 §10 (progressive sessions,
+`RankingConfig`, stage budgets); SPEC-0003 (metrics), SPEC-0006 §4.4 (retrievers,
+filename), SPEC-0005 (embedders, reranker components), ADR-0003 (RRF baseline),
+ADR-0019, ADR-0023, ADR-0024, ADR-0027 (progressive reranking budget);
+architecture/retrieval-engine.md; methodology §5-§9 (R3, Q2, Q4, Q6, Q7, S1-S5,
+B3).
+
+OWNED PATHS: docs/specs/SPEC-0010-ranking-pipeline.md and
+docs/specs/SPEC-0011-snippet-engine.md only. Propose spec-index/plan records in
+the PR.
+
+SPEC-0010 MUST COVER: the `seeky-search` stage modules and `RankingConfig`
+(deterministic, versioned, hashed into the run); query analysis and routing
+(quoted, identifier, filename-like, inline pt/en date filters, query class);
+retrieval across lexical/vector/filename channels with per-channel caps; fusion
+(ADR-0003 RRF baseline and the challengers WP-4.7 measures) with no raw
+cross-modal score comparison; document layer (grouping, aggregation, signal
+ablations); near-duplicate detection (SimHash index-time, passage dedupe,
+boilerplate down-weighting); length-bias correction; progressive stages
+Instant/Hybrid/Refined as SPEC-0002 v2 owns them (reference, do not redefine);
+reranker integration mechanics (adaptive budget, score cache, fail-open) with
+ADR-0027; MMR diversity and final limits; cancellation; typed stage events and
+privacy; property tests for the invariants (stage monotonicity, deterministic
+tie-break, dedupe idempotence, no duplicate document ids, bounded work) and
+gate rows Q2/Q4/Q6/Q7/R3/S1-S5. Requirements EARS tagged WP-4.1, 4.2, 4.4-4.9.
+
+SPEC-0011 MUST COVER: snippet extraction over an extracted document and a query
+(locator/offset fidelity, multi-passage documents, CJK/whitespace, no HTML
+injection, locale-independent), the heuristic baseline and the bake-off
+scorer interface (bi-encoder/cross-encoder challengers) with the fallback rule,
+latency budget (S3/S4), typed failures for missing offsets, and named tests.
+Requirements EARS tagged WP-4.10.
+
+CROSS-SPEC: never contradict SPEC-0002 v1/v2, ADR-0003/0019/0023/0027; a fusion
+default changes only through the WP-4.7 bake-off and an ADR. Mark both Draft.
+STOP on a conflict; record it in §7 and report.
 ```
 
 ## 8. Where the unattended run ends
