@@ -62,7 +62,7 @@
 
 | setting | mean nDCG@10 | mean MRR | Δ nDCG vs off | Δ nDCG vs all | Δ MRR vs all |
 |---|---:|---:|---:|---:|---:|
-| document layer off | 0.8629 | 0.6667 | — | −0.0537 | −0.1666 |
+| document layer off | 0.8629 | 0.6667 | — | −0.0537 | −0.1667 |
 | **all signals** | **0.9166** | **0.8333** | **+0.0537** | — | — |
 | without `p_max` | 0.9166 | 0.8333 | +0.0537 | 0.0000 | 0.0000 |
 | without `p_topk` | 0.8629 | 0.6667 | 0.0000 | −0.0537 | −0.1666 |
