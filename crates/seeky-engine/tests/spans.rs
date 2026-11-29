@@ -64,28 +64,26 @@ fn spans_carry_no_content_or_paths() -> common::TestResult {
     write_documents(&corpus, 1)?;
     let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
     let capture = Capture::default();
+    // The pipeline's per-file spans are created on the lane threads, so the
+    // subscriber is process-wide: a thread-local one cannot see them.
     let subscriber = tracing_subscriber::registry().with(capture.clone());
+    let _ = tracing::subscriber::set_global_default(subscriber);
     let query = "private-query-token";
-    tracing::subscriber::with_default(subscriber, || -> common::TestResult {
-        engine.index_path(&corpus)?;
-        engine.search(&SearchRequest {
-            query: query.to_string(),
-            limit: Some(5),
-        })?;
-        engine.shutdown()?;
-        Ok(())
+    engine.index_path(&corpus)?;
+    engine.search(&SearchRequest {
+        query: query.to_string(),
+        limit: Some(5),
     })?;
+    engine.shutdown()?;
 
     let spans = capture.spans.lock().unwrap();
     let names: Vec<&str> = spans.iter().map(|(name, _)| name.as_str()).collect();
-    // The v1 path emits its own span on the calling thread; the per-file spans
-    // (`index.job`, `index.extract`, `index.chunk`) are created on the lane
-    // threads, which a thread-local subscriber cannot see. Their fields are
-    // covered by `indexer_spans_contain_no_sentinels` in the crate's tests
-    // (SPEC-0007-R39).
     for expected in [
         "index.path",
         "index.scan",
+        "index.job",
+        "index.extract",
+        "index.chunk",
         "search",
         "search.lexical",
         "search.filename",
