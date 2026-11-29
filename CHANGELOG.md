@@ -12,6 +12,13 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- OCR cross-spec amendments landed (SPEC-0005 v1.1, SPEC-0006 v0.4,
+  SPEC-0007 v0.5, SPEC-0008 v0.4, SPEC-0013 v0.4): `OcrEngine::identity()` and
+  an optional descriptor plus `recognize_page_detailed`, the `ocr_files`/
+  `ocr_pages` tables at schema step 4 (`user_version` 4, after WP-3.1's step 3),
+  `OcrJobSummary`/`JobTrigger::CapabilityReady`, the 1.0 OCR language rule, and
+  the OS capability identity. WP-3.8's spec gate is satisfied; the OCR default
+  still waits on the OCR selection decision.
 - Lexical and filename defaults accepted (ADR-0030 and ADR-0031, delegated
   under ADR-0029): the FTS5 `unicode61 remove_diacritics 2` lexical default and
   the SQL filename default stay, with Tantivy and the scored filename indexes

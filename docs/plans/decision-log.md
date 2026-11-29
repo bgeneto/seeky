@@ -22,6 +22,25 @@ Entry format:
 
 ## Entries
 
+### D-0057 — OCR schema is migration step 4, and `CapabilityReady` uses band 3 (2026-11-29)
+- By: orchestrator, WP-3.8 amendments
+- Question: SPEC-0009's A-2 says the OCR tables are SPEC-0006 "schema step 3";
+  the merged WP-3.1 job-key migration already owns `user_version` 3. A-3 names
+  no band for `JobTrigger::CapabilityReady`.
+- Options: keep step 3 (collides with the shipped migration), or renumber the
+  OCR tables to step 4; pick a new band, or reuse an existing one.
+- Chosen: step 4 (`user_version` 4), so the OCR tables are their own additive
+  migration and the `SchemaTooNew` test is a v3 binary against a v4 store; the
+  `CapabilityReady` re-enqueue uses the existing band 3 (reconcile-class system
+  re-derivation), revisable through `IndexJob.priority` only. SPEC-0009 v0.4
+  records both; no requirement text changed.
+- Revert: if the schema is renumbered before release, move the OCR tables into
+  the step the budgets ADR names and update A-2 in one change.
+- Links: [SPEC-0009 v0.4](../specs/SPEC-0009-ocr-asset-pack.md),
+  [SPEC-0006 v0.4](../specs/SPEC-0006-storage-index-backends-and-generations.md),
+  [SPEC-0007 v0.5](../specs/SPEC-0007-indexing-pipeline.md),
+  [PR #61](https://github.com/bgeneto/seeky/pull/61)
+
 ### D-0056 — Filename matching keeps the SQL default; trigram is the candidate (2026-11-29)
 - By: orchestrator, WP-2.8; accepted by the delegated reviewer under ADR-0029
 - Question: adopt a scored filename index after the Stage A gap?
