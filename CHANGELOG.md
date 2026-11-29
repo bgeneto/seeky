@@ -12,6 +12,13 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Execution-provider and provisioning specs accepted (SPEC-0012 v0.4 and
+  SPEC-0013 v0.3, delegated under ADR-0029): the provider abstraction and
+  measured, reversible NPU policy with CPU parity and fallback; NPU buckets and
+  compiled caches; the manifest v2 with Ed25519 asset trust, cloud-free
+  verifiable downloads, atomic install/repair/offline bundles, capability
+  states, and maintainer-only publishing. D2 is recorded as missed (305.6 MB
+  vs 250 MB) and escalated, not hidden.
 - Embedding-model bake-off, Stage 0 and Stage A (WP-2.6): ten candidates are
   screened and the pinned `dev` slices (`mldr-pt`, `beir-scifact`) rank them at
   512 tokens, with cached, repeat-verified artifacts and a documented

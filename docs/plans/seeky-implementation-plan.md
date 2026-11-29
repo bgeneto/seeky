@@ -775,9 +775,9 @@ maintainer are in the [decision log](decision-log.md).
    lane when its dependencies are merged.
 8. Phase 3: SPEC-0007 v0.4 and SPEC-0008 v0.3 are Accepted under ADR-0029
    (D-0017); WP-3.1 (jobs, scheduler, governor) is running and WP-3.4
-   (extraction, language ID, chunking) follows. The newer specs are Draft or in
-   review: SPEC-0009, SPEC-0010, SPEC-0011, SPEC-0012, SPEC-0013, SPEC-0015.
-   Phase 2 still owes WP-2.6 Stage B/C, WP-2.9 (running), WP-2.10 (after
-   WP-3.4), and WP-2.12.
+   (extraction, language ID, chunking) follows. SPEC-0010 and SPEC-0011 are
+   approved and integrating; SPEC-0009 and SPEC-0015 are in final review;
+   SPEC-0012 and SPEC-0013 are Accepted. Phase 2 still owes WP-2.6 Stage B/C,
+   WP-2.9 (running), WP-2.10 (after WP-3.4), and WP-2.12.
    Decide whether the lexical smoke gate should extract PDFs or be documented
    as PDF-free before WP-2.12 (D-0018).
