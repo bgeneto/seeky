@@ -604,10 +604,12 @@ impl ReadSnapshot {
                     .query_row(params![space_key, embed_key], |row| row.get(0))
                     .optional()
                     .map_err(sqlite_to_store_error)?;
-                results.push(match row {
-                    Some(bytes) => {
-                        crate::db::CacheLookup::Hit(decode_f32(&bytes).unwrap_or_default().into())
-                    }
+                // A row that is not a finite, non-empty f32 vector is not a hit:
+                // reusing it would write a corrupt vector into the index, and
+                // failing the job instead would leave the file unindexed. A
+                // miss re-embeds the passage (SPEC-0007-R22, R36).
+                results.push(match row.as_deref().and_then(readable_vector) {
+                    Some(values) => crate::db::CacheLookup::Hit(values.into()),
                     None => crate::db::CacheLookup::Miss,
                 });
             }
@@ -732,6 +734,15 @@ fn decode_f32(bytes: &[u8]) -> Option<Vec<f32>> {
         values.push(f32::from_le_bytes(*chunk));
     }
     Some(values)
+}
+
+/// A cache row that can be reused as-is: a non-empty vector of finite values.
+///
+/// The embedding-cache read path treats anything else as a miss so a corrupt
+/// row is re-embedded instead of poisoning the index or failing the job
+/// (SPEC-0007-R22, R36).
+fn readable_vector(bytes: &[u8]) -> Option<Vec<f32>> {
+    decode_f32(bytes).filter(|values| !values.is_empty() && values.iter().all(|v| v.is_finite()))
 }
 
 impl Drop for ReadSnapshot {
