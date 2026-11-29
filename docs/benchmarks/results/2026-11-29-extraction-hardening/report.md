@@ -182,7 +182,7 @@ recording `skipped: Panic`. Panic isolation is therefore effective in dev and CI
 (unwind) and ineffective in release, which is precisely the case R10 exists for.
 F1 makes this concrete: the same ten bytes that F1 fixed would have aborted a
 release build rather than skipped the file. Two ways out, both maintainer
-decisions: relax the release profile to `panic = "unwind"` for the engine (a
+decisions: relax the release profile to `panic = "unwind"` workspace-wide (a
 SPEC-0001-R8 change, so an ADR), or adopt the same-binary worker transport whose
 death is already a typed `WorkerExited`. The orchestrator is recording it as a
 Proposed ADR; the release profile is unchanged here.

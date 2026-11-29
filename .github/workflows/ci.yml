@@ -217,11 +217,11 @@ jobs:
 
       - name: Build the fuzz targets
         working-directory: crates/seeky-extract/fuzz
-        run: cargo +nightly fuzz build
+        run: cargo +nightly fuzz build --target x86_64-unknown-linux-gnu
 
       - name: Time-boxed smoke, 60 s per family
         working-directory: crates/seeky-extract/fuzz
         run: |
           for target in text markdown html office sheets rtf epub mail pdf; do
-            cargo +nightly fuzz run "$target" -- -max_total_time=60 -rss_limit_mb=2048
+            cargo +nightly fuzz run --target x86_64-unknown-linux-gnu "$target" -- -max_total_time=60 -rss_limit_mb=2048
           done
