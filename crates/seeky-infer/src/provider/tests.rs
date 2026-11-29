@@ -573,6 +573,52 @@ fn gpu_tier_offer_state_is_persisted_and_resettable() {
     assert!(reopened.gpu_tier_offered(), "a reset allows a new offer");
 }
 
+// SPEC-0012-R10, R23
+#[test]
+fn nvidia_discrete_gpu_is_never_offered_the_frozen_tier() {
+    let dir = TestDir::new("gpu-nvidia-frozen");
+    let (layer, events) = open_layer_with(&dir, ProviderConfig::new(ORT, DEVICE));
+    let profile = hardware_profile(
+        PowerState::Ac,
+        vec![seeky_core::GpuInfo {
+            vendor: GpuVendor::Nvidia,
+            is_discrete: true,
+            device_index: 0,
+        }],
+    );
+    let detected = layer.detect(Arc::new(StaticProbe { profile }));
+    assert!(detected.has_discrete_gpu());
+    assert!(
+        !layer.gpu_tier_offered(),
+        "no CUDA tier offer is persisted for an NVIDIA GPU"
+    );
+    assert!(layer.offer_gpu_tier().is_none());
+    assert!(
+        !events
+            .snapshot()
+            .events
+            .iter()
+            .any(|event| matches!(event, ProviderEvent::GpuTierOffered { .. })),
+        "no offer is reported when the only provider is frozen"
+    );
+    assert!(!layer.cache().gpu_tier_path().exists());
+    // A stale pre-freeze offer naming CUDA is never resurrected (R23).
+    save_gpu_tier(
+        &layer.cache().gpu_tier_path(),
+        &GpuTierState {
+            schema_version: GPU_TIER_SCHEMA_VERSION,
+            offered: true,
+            provider: Some(cuda_id()),
+        },
+    )
+    .expect("stale offer state");
+    assert!(
+        !layer.gpu_tier_offered(),
+        "an offer that names a frozen provider is stale, never live"
+    );
+    assert!(layer.offer_gpu_tier().is_none());
+}
+
 struct LicenceLoader {
     licence: EpLicence,
     present: bool,
@@ -686,6 +732,95 @@ fn review_required_ep_is_refused_even_with_the_model_licence_flag() {
             ..
         }
     ));
+}
+
+// SPEC-0012-R23
+#[test]
+fn cuda_is_not_provisionable() {
+    struct CudaLoader;
+
+    impl EpLoader for CudaLoader {
+        fn id(&self) -> ProviderId {
+            cuda_id()
+        }
+
+        fn probe(&self, _profile: &HardwareProfile) -> ProviderState {
+            ProviderState::Provisioned
+        }
+
+        fn licence(&self) -> EpLicence {
+            EpLicence::Allowed
+        }
+
+        fn compiled_cache_dir(&self, key: &CompiledCacheKey) -> Option<PathBuf> {
+            Some(key.directory(Path::new("cache")))
+        }
+
+        fn register(
+            &self,
+            _session: &mut crate::session::SessionBuilder,
+        ) -> Result<(), ProviderError> {
+            Ok(())
+        }
+    }
+
+    let dir = TestDir::new("cuda-not-provisionable");
+    let layer = open_layer(&dir);
+    let cuda = cuda_id();
+    // A stale library left in the asset cache is not a provisioning path.
+    let stale = layer.cache().ep_library_path(cuda);
+    std::fs::create_dir_all(stale.parent().expect("library parent")).expect("library dir");
+    std::fs::write(&stale, b"synthetic-stale-cuda-library").expect("stale library");
+    assert!(matches!(
+        layer.resolve_library(cuda),
+        Err(ProviderError::Library)
+    ));
+    // The refusal maps onto the existing public error surface (SPEC-0012 §5.9).
+    let mapped = layer
+        .resolve_library(cuda)
+        .expect_err("frozen provider resolved a library")
+        .into_infer(ProviderKind::Cuda);
+    assert!(matches!(
+        mapped,
+        seeky_core::InferError::ProviderUnavailable {
+            provider: ProviderKind::Cuda
+        }
+    ));
+    // A registered CUDA loader is refused before licence, probe, or a session.
+    let profile = hardware_profile(PowerState::Ac, Vec::new());
+    assert!(matches!(
+        layer.prepare(&CudaLoader, &profile),
+        Err(ProviderError::Library)
+    ));
+    let loaders: Vec<Arc<dyn EpLoader>> = vec![Arc::new(CudaLoader)];
+    let availability = layer.availability(&profile, &loaders);
+    let entry = availability
+        .iter()
+        .find(|entry| entry.id == cuda)
+        .expect("the frozen provider is reported, not omitted");
+    assert_eq!(
+        entry.state,
+        ProviderState::Refused(ProviderRefusal::CudaFrozen)
+    );
+    assert_eq!(entry.library_bytes, 0, "no CUDA runtime is counted");
+    assert!(
+        availability
+            .iter()
+            .all(|entry| !entry.state.is_usable() || entry.id.kind != ProviderKind::Cuda)
+    );
+    // CPU remains the only usable provider in 1.0.
+    assert_eq!(
+        availability.last().map(|entry| entry.id),
+        Some(ProviderId::cpu())
+    );
+}
+
+fn cuda_id() -> ProviderId {
+    ProviderId {
+        kind: ProviderKind::Cuda,
+        supplier: EpSupplier::Native,
+        device_index: 0,
+    }
 }
 
 struct CaptureProviderSink {

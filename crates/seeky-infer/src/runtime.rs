@@ -182,8 +182,14 @@ impl ModelRegistry {
             .text_component()
             .ok_or(InferError::ComponentNotFound { component: "text" })?;
         verify_component_files(manifest, component, &component.variants[0])?;
+        self.note_frozen_policy(manifest, component, config.provider_policy);
         let mut last_error: Option<InferError> = None;
         for provider in provider_candidates(config.provider_policy) {
+            if provider.frozen_refusal().is_some() {
+                // A frozen provider never reaches a session, even when the
+                // developer feature retains the PoC candidate order (R23).
+                continue;
+            }
             let Some(variant) = select_variant(component, provider) else {
                 if provider != ProviderKind::Cpu {
                     self.fallback(
@@ -195,10 +201,6 @@ impl ModelRegistry {
                 }
                 continue;
             };
-            if provider == ProviderKind::Cuda {
-                self.refuse_cuda(manifest, component);
-                continue;
-            }
             if provider != ProviderKind::Cpu && self.parity_refused(manifest, variant, provider) {
                 self.fallback(manifest, component, provider, FallbackReason::ParityFailed);
                 continue;
@@ -306,8 +308,14 @@ impl ModelRegistry {
         )
         .entered();
         verify_component_files(manifest, component, &component.variants[0])?;
+        self.note_frozen_policy(manifest, component, config.provider_policy);
         let mut last_error: Option<InferError> = None;
         for provider in provider_candidates(config.provider_policy) {
+            if provider.frozen_refusal().is_some() {
+                // A frozen provider never reaches a session, even when the
+                // developer feature retains the PoC candidate order (R23).
+                continue;
+            }
             let Some(variant) = select_variant(component, provider) else {
                 if provider != ProviderKind::Cpu {
                     self.fallback(
@@ -319,10 +327,6 @@ impl ModelRegistry {
                 }
                 continue;
             };
-            if provider == ProviderKind::Cuda {
-                self.refuse_cuda(manifest, component);
-                continue;
-            }
             if provider != ProviderKind::Cpu && self.parity_refused(manifest, variant, provider) {
                 self.fallback(manifest, component, provider, FallbackReason::ParityFailed);
                 continue;
@@ -407,8 +411,14 @@ impl ModelRegistry {
     ) -> Result<Arc<dyn CrossEncoderReranker>> {
         let component = rerank_component(manifest)?;
         verify_component_files(manifest, component, &component.variants[0])?;
+        self.note_frozen_policy(manifest, component, config.provider_policy);
         let mut last_error = None;
         for provider in provider_candidates(config.provider_policy) {
+            if provider.frozen_refusal().is_some() {
+                // A frozen provider never reaches a session, even when the
+                // developer feature retains the PoC candidate order (R23).
+                continue;
+            }
             let Some(variant) = select_variant(component, provider) else {
                 if provider != ProviderKind::Cpu {
                     self.fallback(
@@ -420,10 +430,6 @@ impl ModelRegistry {
                 }
                 continue;
             };
-            if provider == ProviderKind::Cuda {
-                self.refuse_cuda(manifest, component);
-                continue;
-            }
             if provider != ProviderKind::Cpu && self.parity_refused(manifest, variant, provider) {
                 self.fallback(manifest, component, provider, FallbackReason::ParityFailed);
                 continue;
@@ -499,8 +505,14 @@ impl ModelRegistry {
     ) -> Result<Arc<dyn SparseEncoder>> {
         let component = sparse_component(manifest)?;
         verify_component_files(manifest, component, &component.variants[0])?;
+        self.note_frozen_policy(manifest, component, config.provider_policy);
         let mut last_error = None;
         for provider in provider_candidates(config.provider_policy) {
+            if provider.frozen_refusal().is_some() {
+                // A frozen provider never reaches a session, even when the
+                // developer feature retains the PoC candidate order (R23).
+                continue;
+            }
             let Some(variant) = select_variant(component, provider) else {
                 if provider != ProviderKind::Cpu {
                     self.fallback(
@@ -512,10 +524,6 @@ impl ModelRegistry {
                 }
                 continue;
             };
-            if provider == ProviderKind::Cuda {
-                self.refuse_cuda(manifest, component);
-                continue;
-            }
             if provider != ProviderKind::Cpu && self.parity_refused(manifest, variant, provider) {
                 self.fallback(manifest, component, provider, FallbackReason::ParityFailed);
                 continue;
@@ -584,18 +592,19 @@ impl ModelRegistry {
         })?;
         verify_component_files(manifest, vision, &vision.variants[0])?;
         verify_component_files(manifest, decoder, &decoder.variants[0])?;
+        self.note_frozen_policy(manifest, vision, config.provider_policy);
         let mut last_error = None;
         for provider in provider_candidates(config.provider_policy) {
+            if provider.frozen_refusal().is_some() {
+                // A frozen provider never reaches a session (R23).
+                continue;
+            }
             let (Some(vision_variant), Some(decoder_variant)) = (
                 select_variant(vision, provider),
                 select_variant(decoder, provider),
             ) else {
                 continue;
             };
-            if provider == ProviderKind::Cuda {
-                self.refuse_cuda(manifest, vision);
-                continue;
-            }
             if provider != ProviderKind::Cpu
                 && (self.parity_refused(manifest, vision_variant, provider)
                     || self.parity_refused(manifest, decoder_variant, provider))
@@ -996,10 +1005,28 @@ impl ModelRegistry {
         });
     }
 
-    /// Refuse the frozen CUDA path before anything loads (SPEC-0012-R23).
-    fn refuse_cuda(&self, manifest: &ValidatedManifest, component: &ComponentSpec) {
+    /// Report a policy that names a frozen provider; it is never a candidate,
+    /// so nothing is registered or loaded (SPEC-0012-R23, §5.9). Reported once
+    /// per component and provider.
+    ///
+    /// The check is generic over `seeky_core::ProviderKind::frozen_refusal`, so
+    /// this file never names the frozen provider: only the non-default
+    /// `cuda-poc` module does (R24).
+    fn note_frozen_policy(
+        &self,
+        manifest: &ValidatedManifest,
+        component: &ComponentSpec,
+        policy: seeky_core::ProviderPolicy,
+    ) {
+        let seeky_core::ProviderPolicy::Explicit(kind) = policy else {
+            return;
+        };
+        let Some(reason) = kind.frozen_refusal() else {
+            return;
+        };
         let key = format!(
-            "cuda|{}|{}|{}",
+            "{}|{}|{}|{}",
+            kind.label(),
             manifest.manifest().id,
             manifest.manifest().revision,
             component.name
@@ -1010,8 +1037,8 @@ impl ModelRegistry {
             return;
         }
         self.provider_events.emit(ProviderEvent::ProviderRefused {
-            provider: provider_id(ProviderKind::Cuda),
-            reason: seeky_core::ProviderRefusal::CudaFrozen,
+            provider: provider_id(kind),
+            reason,
         });
     }
 
@@ -2224,6 +2251,21 @@ mod tests {
         assert!(
             specs.lock().map(|specs| specs.is_empty()).unwrap_or(false),
             "no session is created for a CUDA-only variant"
+        );
+        assert!(
+            registry
+                .provider_diagnostics()
+                .events
+                .iter()
+                .any(|event| matches!(
+                    event,
+                    ProviderEvent::ProviderRefused {
+                        reason: seeky_core::ProviderRefusal::CudaFrozen,
+                        provider,
+                    } if provider.kind == ProviderKind::Cuda
+                )),
+            "the frozen provider is reported before a session exists: {:?}",
+            registry.provider_diagnostics().events
         );
     }
 

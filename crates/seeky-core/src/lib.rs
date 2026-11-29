@@ -109,6 +109,10 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum Backend {
     Auto,
     Cpu,
+    /// Legacy PoC selector. `seeky-engine` maps it to
+    /// `ProviderPolicy::Explicit(Cuda)`, which the provider layer refuses
+    /// before a session exists (SPEC-0012-R23); 1.0 has no CUDA path, so the
+    /// request resolves to CPU.
     Cuda,
     Npu,
 }

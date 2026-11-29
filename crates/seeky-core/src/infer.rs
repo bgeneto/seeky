@@ -343,7 +343,12 @@ impl Precision {
     }
 }
 
-/// Execution provider. `Cuda` is opt-in only; `Auto` never selects it (v1).
+/// Execution provider.
+///
+/// `Cuda` stays a valid manifest value but is **frozen**: it is never selected,
+/// offered, provisioned, or loaded, and a policy that names it is reported as
+/// refused (SPEC-0012-R23). See [`ProviderKind::frozen_refusal`] and
+/// `crates/seeky-infer/Cargo.toml`'s non-default `cuda-poc` feature.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 pub enum ProviderKind {
     #[serde(rename = "cpu")]

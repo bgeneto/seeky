@@ -10,6 +10,13 @@ authors.workspace = true
 publish = false
 
 [features]
+# Developer-only PoC CUDA probe (SPEC-0012-R24). Never enabled by default and
+# refused in a release build (see the `compile_error!` guard in `src/lib.rs`):
+# the 1.0 freeze keeps CUDA out of every selection, registration, provisioning,
+# and loading path. The feature exists only so the PoC candidate order can be
+# exercised until that code is removed.
+cuda-poc = []
+default = []
 hw-tests = []
 
 [dependencies]
