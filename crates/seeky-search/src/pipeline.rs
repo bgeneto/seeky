@@ -590,6 +590,24 @@ pub fn search_with_ranking_layered_in(
         0,
     );
 
+    // R14: a quoted-phrase match is a constraint the ranking keeps. The dedupe
+    // collapse and the diversity stage both read these sets, so they are built
+    // once from the post-filter survivors.
+    let protected_passages: HashSet<i64> = if phrases.is_empty() {
+        HashSet::new()
+    } else {
+        survivors
+            .iter()
+            .filter(|(context, _)| query::phrase_matches(&context.text, &phrases))
+            .map(|(context, _)| context.chunk_id)
+            .collect()
+    };
+    let protected_documents: HashSet<DocId> = survivors
+        .iter()
+        .filter(|(context, _)| protected_passages.contains(&context.chunk_id))
+        .map(|(context, _)| context.doc_id.clone())
+        .collect();
+
     // Exact then near collapse over the score-ordered documents (R28–R33). The
     // v1 path keeps `document.enabled = false`, so this never changes it.
     let duplicates = if ranking.document.enabled && ranking.dedupe.enabled {
@@ -614,17 +632,8 @@ pub fn search_with_ranking_layered_in(
                 .collect(),
             None => HashMap::new(),
         };
-        // R14: a quoted-phrase match is never removed; keep it visible.
-        let protected: HashSet<DocId> = if phrases.is_empty() {
-            HashSet::new()
-        } else {
-            survivors
-                .iter()
-                .filter(|(context, _)| query::phrase_matches(&context.text, &phrases))
-                .map(|(context, _)| context.doc_id.clone())
-                .collect()
-        };
-        let collapse = collapse_documents(&ranked, &identities, &ranking.dedupe, &protected);
+        let collapse =
+            collapse_documents(&ranked, &identities, &ranking.dedupe, &protected_documents);
         report.exact_collapsed = collapse.report.exact_collapsed;
         report.near_collapsed = collapse.report.near_collapsed;
         report.missing_digest = collapse.report.missing_digest;
@@ -644,7 +653,8 @@ pub fn search_with_ranking_layered_in(
     // budget may stop the pass at Hybrid (R19); the stages still report why.
     let dropped_by_cap = grouping.dropped_by_cap;
     // The reranked emission needs the pre-diversity groups for its
-    // re-aggregation (R49); only clone when a model may actually run.
+    // re-aggregation (R49) and pair selection (R44); only clone when a model may
+    // actually run.
     let rerank_possible = refine_allowed
         && budget.rerank_allowed
         && ranking.rerank.enabled
@@ -654,10 +664,42 @@ pub fn search_with_ranking_layered_in(
     } else {
         None
     };
+    // MMR reads document vectors when the active generation hydrates them and
+    // the configured fallback otherwise (R51); a snapshot without vectors is a
+    // counted fallback, never a failure.
+    let diversity_vectors = if refine_allowed && ranking.diversity.enabled {
+        hydrate_diversity_vectors(params.dedupe_hydration, &grouping.candidates())?
+    } else {
+        None
+    };
+    let diversity_aspects: Vec<String> =
+        query::content_terms(&analysis.lexical_keys, &analysis.identifiers)
+            .into_iter()
+            .map(str::to_string)
+            .chain(analysis.phrases.iter().cloned())
+            .collect();
     retrieve::poll(cancel)?;
     let started = Instant::now();
+    let diversity_in = grouping.documents.len();
     let mut diverse = if refine_allowed {
-        diversity::diversify(grouping.documents, &ranking.diversity)
+        let diversity_texts: BTreeMap<i64, &str> = survivors
+            .iter()
+            .map(|(context, _)| (context.chunk_id, context.text.as_str()))
+            .collect();
+        diversity::diversify(
+            &diversity::DiversityInput {
+                documents: grouping.documents,
+                // R52: the requested result depth bounds the MMR prefix.
+                depth: limit,
+                vectors: diversity_vectors.as_ref(),
+                texts: &diversity_texts,
+                aspects: &diversity_aspects,
+                protected_documents: &protected_documents,
+                protected_passages: &protected_passages,
+            },
+            &ranking.diversity,
+        )
+        .documents
     } else {
         grouping.documents
     };
@@ -670,7 +712,7 @@ pub fn search_with_ranking_layered_in(
         } else {
             StageSwitch::SkippedByQueryClass
         },
-        Some(diverse.len()),
+        Some(diversity_in),
         Some(diverse.len()),
         retrieve::elapsed_ns(started),
     );
@@ -707,7 +749,9 @@ pub fn search_with_ranking_layered_in(
                 // R13: the reranker sees the original NFC query, not the keys.
                 query: &analysis.normalized,
                 class: analysis.class,
-                documents: &diverse,
+                // R44/§5.5: pairs are selected from the Hybrid aggregation, not
+                // from the MMR reordering.
+                documents: pre_diversity.as_ref().unwrap_or(&diverse),
                 texts: &texts,
                 length: &ranking.length,
                 per_pair_ms: wiring.per_pair_ms,
@@ -778,17 +822,33 @@ pub fn search_with_ranking_layered_in(
                 Some(reaggregation.documents.len()),
                 retrieve::elapsed_ns(started),
             );
-            // Diversify runs again for the reranked emission (5.5).
+            // Diversify runs again for the reranked emission (§5.5).
             retrieve::poll(cancel)?;
             let started = Instant::now();
-            let reranked_documents =
-                diversity::diversify(reaggregation.documents, &ranking.diversity);
+            let diversity_in = reaggregation.documents.len();
+            let reranked_texts: BTreeMap<i64, &str> = survivors
+                .iter()
+                .map(|(context, _)| (context.chunk_id, context.text.as_str()))
+                .collect();
+            let reranked_documents = diversity::diversify(
+                &diversity::DiversityInput {
+                    documents: reaggregation.documents,
+                    depth: limit,
+                    vectors: diversity_vectors.as_ref(),
+                    texts: &reranked_texts,
+                    aspects: &diversity_aspects,
+                    protected_documents: &protected_documents,
+                    protected_passages: &protected_passages,
+                },
+                &ranking.diversity,
+            )
+            .documents;
             record_event(
                 &mut events,
                 Emission::Reranked,
                 RankingStage::Diversify,
                 switch_for(ranking.diversity.enabled),
-                Some(reranked_documents.len()),
+                Some(diversity_in),
                 Some(reranked_documents.len()),
                 retrieve::elapsed_ns(started),
             );
@@ -826,6 +886,13 @@ pub fn search_with_ranking_layered_in(
             diverse = reranked_documents;
             document = refreshed.or(document);
         }
+    }
+
+    // Refined/Reranked final selection (R52, R53): keep only the passages of the
+    // documents MMR selected, in the stage's order and under the per-document
+    // limit. A disabled diversity stage leaves the previous order untouched.
+    if refine_allowed && ranking.diversity.enabled {
+        survivors = apply_diversity_selection(survivors, &diverse);
     }
 
     let selected = survivors.len().min(limit);
@@ -999,6 +1066,61 @@ fn hydrate_passage_vectors(
     } else {
         Ok(Some(vectors))
     }
+}
+
+/// Hydrate the passage vectors the diversity stage reads (SPEC-0010 R51).
+///
+/// A snapshot without vectors returns `None`, which makes the configured
+/// fallback similarity authoritative; it is not a failure (R30/R31 spirit).
+fn hydrate_diversity_vectors(
+    hydration: Option<&dyn DedupeHydration>,
+    candidates: &[Candidate],
+) -> std::result::Result<Option<HashMap<PassageId, Vec<f32>>>, RankingError> {
+    let Some(hydration) = hydration else {
+        return Ok(None);
+    };
+    if candidates.is_empty() {
+        return Ok(None);
+    }
+    let ids: Vec<PassageId> = candidates
+        .iter()
+        .map(|candidate| candidate.passage)
+        .collect();
+    let vectors: HashMap<PassageId, Vec<f32>> = hydration
+        .passage_vectors(&ids)
+        .map_err(RankingError::Store)?
+        .into_iter()
+        .collect();
+    if vectors.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(vectors))
+    }
+}
+
+/// Keep the passages of the MMR-selected documents, in the stage's order.
+///
+/// Diversity's document set is authoritative once the stage is enabled (R52,
+/// R53): a passage of a document the stage did not select is not a result, and
+/// a passage the per-document limit hid stays out. The hit list keeps the
+/// frozen score-first order because [`crate::outcome::build_hits`] sorts it.
+fn apply_diversity_selection(
+    survivors: Vec<(ChunkContext, f64)>,
+    documents: &[crate::document::DocumentGroup],
+) -> Vec<(ChunkContext, f64)> {
+    let by_passage: HashMap<i64, (ChunkContext, f64)> = survivors
+        .into_iter()
+        .map(|(context, score)| (context.chunk_id, (context, score)))
+        .collect();
+    let mut ordered = Vec::with_capacity(by_passage.len());
+    for document in documents {
+        for candidate in &document.candidates {
+            if let Some(entry) = by_passage.get(&candidate.passage.0) {
+                ordered.push(entry.clone());
+            }
+        }
+    }
+    ordered
 }
 
 /// Aggregate the document layer, or keep the as-built v1 document order.

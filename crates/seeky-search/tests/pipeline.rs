@@ -1169,6 +1169,13 @@ fn ties_are_broken_by_stable_ids() {
                 kind: seeky_core::FusionKind::Convex,
                 ..seeky_core::FusionConfig::default()
             },
+            // R8 is a property of the final list; the diversity stage's
+            // selection is exercised by its own tests and by
+            // `disabled_diversity_preserves_previous_order`.
+            diversity: DiversityConfig {
+                enabled: false,
+                ..DiversityConfig::default()
+            },
             ..RankingConfig::default()
         };
         let outcome = run_ranking(
@@ -1245,6 +1252,38 @@ fn tie_break_is_total_and_ascending() {
                 "tie-break is not ascending: {left:?} {right:?}"
             );
         }
+    }
+}
+
+#[test]
+fn diversity_floor_reports_shortfall() {
+    // SPEC-0010-R52: an exhausted diverse pool is a short list with `shortfall`,
+    // never padding, and it contains no duplicate document.
+    let store = long_store();
+    let config = RankingConfig {
+        diversity: DiversityConfig {
+            enabled: true,
+            lambda: 1.0,
+            // Only the top document survives: the other two normalize below it.
+            min_rel_ratio: 0.75,
+            ..DiversityConfig::default()
+        },
+        ..RankingConfig::default()
+    };
+    let outcome = run_ranking_in(
+        &store,
+        "orçamento",
+        None,
+        3,
+        &config,
+        &QueryEnvironment::default(),
+    )
+    .expect("search");
+    assert!(outcome.hits.len() < 3, "a short list, not padding");
+    assert_eq!(outcome.shortfall, Some(3 - outcome.hits.len()));
+    let mut documents = std::collections::BTreeSet::new();
+    for hit in &outcome.hits {
+        assert!(documents.insert(hit.doc_id.clone()), "duplicate document");
     }
 }
 
@@ -1437,38 +1476,54 @@ fn cancel_is_polled_at_every_stage_boundary() {
 
 #[test]
 fn disabling_each_stage_restores_previous_order() {
-    // SPEC-0010-R12: dedupe, length, rerank, and diversity fail open.
+    // SPEC-0010-R12: dedupe, length, and rerank are inert on this fixture (no
+    // digests, no enabled correction, no model), so their enabled path equals
+    // the previous stage's order. Diversity gets an own fixture below where
+    // MMR is the identity, because on a score-stratified set it deliberately
+    // changes the selection (R51-R53) and the identity claim is R54's.
     let store = small_store();
     let vector = dense_vec(3);
-    let enabled = RankingConfig::default();
-    let reference = run_ranking(&store, "any", Some(&vector), 10, &enabled, None).expect("enabled");
+    let base = RankingConfig {
+        dedupe: DedupeConfig {
+            enabled: false,
+            ..DedupeConfig::default()
+        },
+        rerank: RerankConfig {
+            enabled: false,
+            ..RerankConfig::default()
+        },
+        diversity: DiversityConfig {
+            enabled: false,
+            ..DiversityConfig::default()
+        },
+        ..RankingConfig::default()
+    };
+    let reference = run_ranking(&store, "any", Some(&vector), 10, &base, None).expect("reference");
+    let expected: Vec<(String, i64)> = reference
+        .hits
+        .iter()
+        .map(|hit| (hit.doc_id.clone(), hit.chunk_id))
+        .collect();
     let variants = [
         RankingConfig {
             dedupe: DedupeConfig {
-                enabled: false,
+                enabled: true,
                 ..DedupeConfig::default()
             },
-            ..RankingConfig::default()
+            ..base.clone()
         },
         RankingConfig {
             rerank: RerankConfig {
-                enabled: false,
+                enabled: true,
                 ..RerankConfig::default()
             },
-            ..RankingConfig::default()
+            ..base.clone()
         },
-        RankingConfig {
-            diversity: DiversityConfig {
-                enabled: false,
-                ..DiversityConfig::default()
-            },
-            ..RankingConfig::default()
-        },
-        // The length corrections are off by default (R38); disabling them is
-        // the same ordering by construction.
+        // The length corrections are off by default (R38); re-enabling the
+        // default corrections is the same ordering by construction.
         RankingConfig {
             length: seeky_core::LengthConfig::default(),
-            ..RankingConfig::default()
+            ..base.clone()
         },
     ];
     for variant in variants {
@@ -1479,13 +1534,84 @@ fn disabling_each_stage_restores_previous_order() {
             .iter()
             .map(|hit| (hit.doc_id.clone(), hit.chunk_id))
             .collect();
-        let expected: Vec<(String, i64)> = reference
+        assert_eq!(order, expected);
+    }
+
+    // Diversity identity fixture: every document's aggregation score is equal
+    // (only `coverage` is weighted and it is uniform), each document has one
+    // passage, and the passages share no shingle, so MMR selects in the
+    // previous order with no penalty.
+    let identity_store = FakeStore::new(
+        vec![
+            context(1, "a", 0, 10, "txt"),
+            context(2, "b", 0, 10, "txt"),
+            context(3, "c", 0, 10, "txt"),
+        ],
+        vec![(1, 1.0), (2, 1.0), (3, 1.0)],
+        Vec::new(),
+        Vec::new(),
+        true,
+    );
+    let uniform = seeky_core::DocumentWeights {
+        p_max: 0.0,
+        p_topk: 0.0,
+        coverage: 1.0,
+        title: 0.0,
+        consensus: 0.0,
+        length: 0.0,
+    };
+    let identity_base = RankingConfig {
+        dedupe: DedupeConfig {
+            enabled: false,
+            ..DedupeConfig::default()
+        },
+        rerank: RerankConfig {
+            enabled: false,
+            ..RerankConfig::default()
+        },
+        diversity: DiversityConfig {
+            enabled: false,
+            ..DiversityConfig::default()
+        },
+        document: seeky_core::DocumentConfig {
+            weights: uniform,
+            ..seeky_core::DocumentConfig::default()
+        },
+        ..RankingConfig::default()
+    };
+    let identity_reference = run_ranking(
+        &identity_store,
+        "any",
+        Some(&vector),
+        10,
+        &identity_base,
+        None,
+    )
+    .expect("identity reference");
+    let identity_diverse = RankingConfig {
+        diversity: DiversityConfig {
+            enabled: true,
+            ..DiversityConfig::default()
+        },
+        ..identity_base
+    };
+    let identity_outcome = run_ranking(
+        &identity_store,
+        "any",
+        Some(&vector),
+        10,
+        &identity_diverse,
+        None,
+    )
+    .expect("identity diverse");
+    let order = |outcome: &seeky_search::RankingOutcome| {
+        outcome
             .hits
             .iter()
             .map(|hit| (hit.doc_id.clone(), hit.chunk_id))
-            .collect();
-        assert_eq!(order, expected);
-    }
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(order(&identity_outcome), order(&identity_reference));
 }
 
 #[test]
@@ -2012,6 +2138,12 @@ fn reranked_order_replaces_refined_order() {
     let store = small_store();
     let config = RankingConfig {
         rerank: RerankConfig::default(),
+        // R49 tests the rerank -> reaggregate -> diversify replacement; the
+        // diversity selection itself is tested in `diversity` and by R54.
+        diversity: DiversityConfig {
+            enabled: false,
+            ..DiversityConfig::default()
+        },
         ..RankingConfig::default()
     };
     let refined =
@@ -2251,8 +2383,16 @@ fn missing_dedupe_hydration_is_a_counted_no_op() {
     // SPEC-0010-R30: without a dedupe seam every document is unique and
     // counted, never a panic or a guess.
     let store = small_store();
-    let outcome =
-        run_ranking(&store, "any", None, 10, &RankingConfig::default(), None).expect("ranking");
+    let config = RankingConfig {
+        // The dedupe report covers the pre-diversity document set; the
+        // diversity stage has its own tests.
+        diversity: DiversityConfig {
+            enabled: false,
+            ..DiversityConfig::default()
+        },
+        ..RankingConfig::default()
+    };
+    let outcome = run_ranking(&store, "any", None, 10, &config, None).expect("ranking");
     let documents = outcome.documents.len();
     assert!(documents > 0);
     assert_eq!(outcome.duplicates.len(), 0);
@@ -2303,7 +2443,15 @@ fn long_store() -> FakeStore {
 fn heuristic_snippets_work_without_any_model() {
     // SPEC-0011-R23: the deployed no-model wiring dresses every hit.
     let store = long_store();
-    let config = RankingConfig::default();
+    let config = RankingConfig {
+        // Snippets dress the results the ranking shows; diversity selection is
+        // not part of this requirement.
+        diversity: DiversityConfig {
+            enabled: false,
+            ..DiversityConfig::default()
+        },
+        ..RankingConfig::default()
+    };
     let outcome = run_ranking_in(
         &store,
         "orçamento",
@@ -2444,7 +2592,13 @@ fn snippet_knobs_are_threaded_from_config() {
     // cap are all observable in the hit list.
     let store = long_store();
     let environment = QueryEnvironment::default();
-    let base = RankingConfig::default();
+    let base = RankingConfig {
+        diversity: DiversityConfig {
+            enabled: false,
+            ..DiversityConfig::default()
+        },
+        ..RankingConfig::default()
+    };
     let outcome =
         run_ranking_in(&store, "orçamento", None, 3, &base, &environment).expect("search");
     let base_len = outcome.hits[0].snippet.chars().count();

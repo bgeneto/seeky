@@ -1,0 +1,21 @@
+corpus=sdc-smoke
+corpus_hash=365511dd074fea2c577f75cf160fc933c398954b8b3949a8c67d0a5c80118234
+judgment_set=sdc-smoke-v1
+judgment_hash=524300c7b5378ae2e8d96bdf9e06b131da99a285a00952a993327049c0e74c10
+split=dev
+queries=40
+documents=180
+passages=2172
+retriever=fixture BM25 k1=1.2 b=0.75, candidates=200, document_cap=8, depth=10
+vectors=none (sdc-smoke has no embeddings; fallback similarity measured)
+ranking_config_default_hash=7a461a3465d0bacd62d4d761d535e2a802947afddb7433abee3033640ca019a0
+systems
+mmr-off	diversity disabled (previous order)	shown_passages=5141	selected_documents=2112
+mmr-l060	λ = 0.6, jaccard shingles	shown_passages=545	selected_documents=354
+mmr-l080	λ = 0.8, jaccard shingles (initial value)	shown_passages=553	selected_documents=354
+mmr-l080-floor0	λ = 0.8, jaccard shingles, no relevance floor	shown_passages=602	selected_documents=400
+mmr-l090	λ = 0.9, jaccard shingles	shown_passages=551	selected_documents=354
+mmr-l100	λ = 1.0, jaccard shingles (pure relevance)	shown_passages=553	selected_documents=354
+mmr-none	λ = 0.8, none fallback	shown_passages=553	selected_documents=354
+mmr-l080-p1	λ = 0.8, one passage per document	shown_passages=354	selected_documents=354
+mmr-l050	λ = 0.5, jaccard shingles	shown_passages=541	selected_documents=354
