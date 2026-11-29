@@ -1,6 +1,6 @@
 # ADR-0033 - Chunking recipe and the context header
 
-- **Status:** Proposed
+- **Status:** Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029)
 - **Date:** 2026-11-29 (WP-2.10)
 - **Related:** [SPEC-0008](../specs/SPEC-0008-document-extraction.md),
   [WP-2.10 report](../benchmarks/results/2026-11-29-chunking-bakeoff/report.md),
@@ -12,8 +12,8 @@
 [SPEC-0008](../specs/SPEC-0008-document-extraction.md) defines the
 chunking recipe (`target_tokens`, `overlap_tokens`, `min_tokens`,
 `heading_path_format`, `max_chunks_per_file`) and leaves the values to
-WP-2.10. §4.5 currently carries provisional defaults of 384 / 48 / 24 with the
-heading path on. The deployed pipeline still chunks with the as-built 1,200
+WP-2.10. §4.5 carried provisional defaults of 384/48/24 before this ADR; the
+v0.5 amendment records the target 256/32/24 with the heading path on. The deployed pipeline still chunks with the as-built 1,200
 character / 200 character window (`seeky_extract::chunk_text`), which is what
 the WP-2.10 bake-off measured against.
 
@@ -60,7 +60,7 @@ What it found:
    `max_chunks_per_file = 2000`, on the evidence that:
    - it is the only family that is anchored (SPEC-0008-R19 property tests) and
      structure-aware (R17: never crosses a page, slide, section, or code block);
-   - it is quality-neutral on `dev`, so it costs nothing measurable in quality;
+   - it was quality-neutral on `dev` pre-fix, so it costs nothing measurable in quality; the 256/32 post-fix quality is the WP-2.10 follow-up;
    - after the budget fix of item 3 its truncation share is 0.00 % at 256/32
      (was 3.12 %); the fix's `2 × target` ceiling is a separate sizing bound on
      the chunk estimate, not a truncation allowance;

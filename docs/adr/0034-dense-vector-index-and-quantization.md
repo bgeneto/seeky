@@ -1,6 +1,6 @@
 # ADR-0034 - Dense-vector index backend and quantization
 
-- **Status:** Proposed
+- **Status:** Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029)
 - **Date:** 2026-11-29
 - **Related:** [ADR-0020](0020-pluggable-index-backends.md),
   [ADR-0019](0019-single-inference-engine.md),
@@ -67,7 +67,7 @@ no latency figure here is a T1 figure and no requirement is Verified.
    | Space | Clears Q5 | Clears R4 | Configuration |
    |---|---|---|---|
    | 384 dims | `int8-rescore` (1.0000), `usearch-f32` at ef ≥ 1024 (1.0000) | `int8` (0.47), `int8-rescore` (2.00), `binary` (0.13), `binary-rescore` (1.67), `usearch-i8` (0.53), `usearch-f32` (1.68) | **`int8-rescore`**: Q5 and R4 together, 0.56–0.66 ms |
-   | 768 dims | `int8-rescore` (1.0000) | `int8` (0.85), `binary` (0.18), `usearch-i8` (0.92) | **nothing**: the rescoring copy alone is 3.92 GB, and codes-only misses Q5 (0.9431–0.9731) |
+   | 768 dims | `int8-rescore` (1.0000) | `int8` (0.85), `binary` (0.18), `usearch-i8` (0.92) | **nothing on both slices**: the rescoring copy alone is 3.92 GB; `int8` is 0.9909 pt / 0.9898 en at `gte-base` and 0.9707/0.9737 at `granite-311m`, and `usearch-i8` is 0.9431-0.9731 |
 
    Two configurations clear both gates at 384 dimensions, not one: `int8-rescore`
    (2.00 GB, 0.56–0.66 ms) and `usearch-f32` at ef ≥ 1024 (1.68 GB, 1.22 ms).
@@ -119,9 +119,9 @@ no latency figure here is a T1 figure and no requirement is Verified.
 
 ## Consequences
 
-- **No shipped behavior changes.** The default backend, the golden tests, and
-  the WP-1.8 smoke gate are untouched: nothing is registered, and the new
-  features are never enabled by the product.
+- **The default backend's selection, ranking, and goldens are unchanged.** Its
+  access path was fixed (PR #66), with bit-identical scores: nothing is
+  registered, and the new features are never enabled by the product.
 - **The access-shape defect is fixed, so no follow-up work package gates
   quantization.** The 13.0–15.5× win came from the streaming scan plus the
   bounded mmap window in the as-built backend (decision item 1), and it is

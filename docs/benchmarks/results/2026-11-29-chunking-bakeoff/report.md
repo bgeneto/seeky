@@ -214,7 +214,7 @@ row.
 > **0.00 %** at 256/32 (was 3.12 %) and **0.01–0.05 %** at 384/48 (was 27.18 %);
 > chunk counts rise 1.5–1.7× (decision log D-0060). The `2 × target` ceiling is
 > a sizing bound on the estimate, not an allowance for truncation. Quality has
-> **not** been re-measured post-fix: that is the open follow-up for 384/48.
+> **not** been re-measured post-fix: that is the open follow-up for 256/32 and 384/48.
 
 ### Pareto view
 
@@ -311,10 +311,10 @@ machine-readable frontline.
   deployed chunker. The brief requires an accepted ADR before the default
   moves, and the quality evidence here is a tie.
 - **ADR** ([ADR-0033](../../../adr/0033-chunking-recipe-and-context-header.md),
-  filed as Proposed): structure-aware, anchored chunking at `target_tokens = 256`,
+  accepted (delegated): structure-aware, anchored chunking at `target_tokens = 256`,
   `overlap_tokens = 32`, `min_tokens = 24`, `heading_path_format = 1`. Rationale:
   it is the only family that is anchored and structure-aware, it is
-  quality-neutral on `dev`, and the budget fix below is **done**: the truncation
+  quality-neutral pre-fix, and the budget fix below is **done**: the truncation
   share is 0.00 % at 256/32 (was 3.12 %) and 0.01–0.05 % at 384/48 (was
   27.18 %). 384/48 is therefore **viable after the quality re-measure**, and it
   is also the best point estimate here; it is not the target until that

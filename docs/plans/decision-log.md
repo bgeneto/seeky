@@ -22,6 +22,36 @@ Entry format:
 
 ## Entries
 
+### D-0074 — ADR-0034 accepted: exact-f32 stays, int8-rescore is the candidate (2026-11-29)
+- By: orchestrator, WP-2.9; accepted by the delegated reviewer under ADR-0029
+- Question: accept the dense-vector Stage A conclusion after the access-path
+  fix?
+- Options: adopt `int8-rescore` now, or keep exact f32 and treat the quantized
+  configurations as candidates.
+- Chosen: keep `exact-f32`. The access path is fixed (PR #66: 13.0–15.5×,
+  bit-identical scores, bounded mmap), but Stage B/C and a paired test are
+  missing. `int8-rescore` is the leading candidate at up to 448 dims (Q5 1.0000,
+  2.00 GB/1M, R4 fit); at 768 dims nothing clears Q5 on both slices without the
+  3.92 GB rescoring copy. R4-vs-768 is a budget decision, not a code choice.
+- Revert: a later winning configuration supersedes the ADR with Stage B/C
+  evidence.
+- Links: [ADR-0034](../adr/0034-dense-vector-index-and-quantization.md),
+  [report](../benchmarks/results/2026-11-29-vector-bakeoff/report.md)
+
+### D-0073 — ADR-0033 accepted: structure 256/32 is the target recipe (2026-11-29)
+- By: orchestrator, WP-2.10; accepted by the delegated reviewer under ADR-0029
+- Question: accept the chunking recipe after the budget fix?
+- Options: keep only the as-built window, adopt 256/32 now, or adopt 384/48.
+- Chosen: keep the deployed window until a config change, with
+  structure-aware 256/32 as the target and 384/48 viable **after** the post-fix
+  quality re-measure. The budget fix is done (0.00 % at 256/32, 0.01–0.05 % at
+  384/48), the heading path stays on, and the remaining work is owned by
+  WP-2.10 (config snapshot/re-measure), WP-2.6 Stage B (dense evidence), and
+  WP-3.4/WP-3.7 (encoding detection).
+- Revert: a superseding ADR after the post-fix quality re-measure.
+- Links: [ADR-0033](../adr/0033-chunking-recipe-and-context-header.md),
+  [report](../benchmarks/results/2026-11-29-chunking-bakeoff/report.md)
+
 ### D-0072 — ADR-0035 accepted: fusion stays RRF k=60 (2026-11-29)
 - By: orchestrator, WP-4.7; accepted by the delegated reviewer under ADR-0029
 - Question: accept the fusion bake-off conclusion and its conditional

@@ -427,7 +427,7 @@ Decision per methodology §7, on the Stage A evidence only:
 4. **No challenger is selected and the default stays `exact-f32`.** Three of the
    four conditions an adoption needs are unmet: Stage B never ran, there is no
    paired test path, and the Q5/R4 intersection is dimension-dependent.
-   [ADR-0034](../../../adr/0034-dense-vector-index-and-quantization.md) is filed as **Proposed** and changes no default.
+   [ADR-0034](../../../adr/0034-dense-vector-index-and-quantization.md) is **accepted (delegated)** and changes no default.
 5. **What a reviewer should take forward, in order:**
    - `int8-rescore` at 384–448 dimensions as the default candidate, with
      `int8`-only as the disk-cheap alternative where its measured Q5 margin
@@ -449,7 +449,7 @@ Follow-ups this report justifies, none of them done here except the scan fix:
 1. **Stage B** (`run-stage-b.ps1`) at 100k and 1M passages on a real T1.
    Owner: WP-2.9's remaining rounds.
 2. **Stage C** on the SDC `test` split under a predeclared confirmation, for the
-   one or two variants a reviewer keeps. Owner: WP-2.9, after ADR-0034 is accepted.
+   one or two variants a reviewer keeps. Owner: WP-2.9, now that ADR-0034 is accepted.
 3. **A paired significance test path** so a 0.1-point difference can be called a
    tie or a loss instead of a note. Owner: `seeky-bench`/WP-2.9.
 4. **`file` in `VectorChange`**, so a writer-driven component can push a file
@@ -485,5 +485,5 @@ Follow-ups this report justifies, none of them done here except the scan fix:
   None of them computes a graded-relevance metric.
 - Not committed: the weight caches, the vector matrices (pinned in
   [`vectors.json`](vectors.json)), and the scratch data directories.
-- **[ADR-0034](../../../adr/0034-dense-vector-index-and-quantization.md)** - filed as Proposed.
+- **[ADR-0034](../../../adr/0034-dense-vector-index-and-quantization.md)** - accepted (delegated).
 
