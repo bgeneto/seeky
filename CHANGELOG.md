@@ -12,6 +12,12 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Startup reconcile (WP-3.6, SPEC-0007 R27-R30): a parallel, cancellable stat
+  walk with whole-second size/mtime skip, identity renames, crash resume, and
+  progress/cancellation through the existing status and events; search answers
+  while it walks (no lock held). The clean `sdc-s` walk is 31 ms
+  (205,774 files/s, ~161× inside the I4 5 s budget) and the USN/FSEvents screen
+  keeps the walk because neither journal is usable unprivileged here.
 - OCR asset-pack spec accepted (SPEC-0009 v0.3, delegated under ADR-0029): the
   CPU default tier and optional GPU pack as two asset classes, per-page
   provenance with selective re-OCR, the `ImageOnly`/`Unavailable` outcomes, the

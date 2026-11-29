@@ -22,6 +22,62 @@ Entry format:
 
 ## Entries
 
+### D-0050 — WP-3.6 adds `file_key` and `RenameFile` without a migration (2026-11-29)
+- By: orchestrator, WP-3.6
+- Question: identity renames need a stable file key and a title/ext update path;
+  the store's `FileRecord` did not expose either to the engine.
+- Options: add a schema migration, or use the existing `file_key` column and
+  an additive `RenameFile` command.
+- Chosen: the existing column plus `RenameFile`, so no migration and no command
+  shape change; existing rows gain the key on their next fast commit. Rename
+  pairing requires `(size, mtime, key)` after a Linux inode-reuse bug.
+- Revert: fold `RenameFile` back into `CommitFile` if the watcher stops needing
+  a title/ext-only update.
+- Links: [PR #57](https://github.com/bgeneto/seeky/pull/57),
+  [SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md)
+
+### D-0049 — The OS change-journal screen rejects both accelerators for 1.0 (2026-11-29)
+- By: orchestrator, WP-3.6
+- Question: should startup reconcile replay USN (Windows) or FSEvents (macOS)
+  instead of the stat walk?
+- Options: adopt one behind a feature, or screen both and keep the walk.
+- Chosen: keep the walk. USN's `readjournal` needs administrator rights and
+  FSEvents is unavailable on this platform, so neither can replace a walk that
+  already runs 161× inside I4 on `sdc-s`. `indexing.reconcile.journal` stays
+  `off`; no ADR and no new dependency.
+- Revert: re-screen on a platform where the journal is readable unprivileged,
+  with the same I4 harness and methodology §5.
+- Links: [report](../benchmarks/results/2026-11-29-reconcile/report.md),
+  [PR #57](https://github.com/bgeneto/seeky/pull/57)
+
+### D-0048 — Reconcile starts asynchronously after `Engine::open` (2026-11-29)
+- By: orchestrator, WP-3.6
+- Question: should the first open block until the reconcile walk finishes, or
+  return and run the walk on the indexing lanes?
+- Options: block the open (predictable status, slow first launch), or start the
+  walk asynchronously and report progress through the existing status/events.
+- Chosen: asynchronous, so search answers immediately and the walk yields to
+  search; the v1 façade still reports progress and cancellation as before.
+- Revert: make the first open await the walk if a caller needs a fully
+  reconciled snapshot at open.
+- Links: [PR #57](https://github.com/bgeneto/seeky/pull/57),
+  [SPEC-0007](../specs/SPEC-0007-indexing-pipeline.md)
+
+### D-0047 — The reconcile walk keeps the whole-second skip (2026-11-29)
+- By: orchestrator, WP-3.6
+- Question: SPEC-0007 §5.6 describes the skip in `modified_ns`, while the PoC
+  and the store's file rows use whole-second `modified`; using nanoseconds
+  would re-enqueue files whose rows only carry seconds.
+- Options: switch the skip to exact nanoseconds everywhere, or keep whole
+  seconds for the walk while the watcher uses exact nanoseconds.
+- Chosen: keep the whole-second walk skip, matching the as-built rows and the
+  filename ordering; the watcher still sees exact nanoseconds. Recorded as a
+  bounded deviation from the §5.6 wording; no behavior change for search.
+- Revert: store `modified_ns` in the file row and move both paths to it in one
+  migration.
+- Links: [PR #57](https://github.com/bgeneto/seeky/pull/57),
+  [SPEC-0007](../specs/SPEC-0007-indexing-pipeline.md)
+
 ### D-0046 — WP-3.4 ships no new crate and vendors the Unicode tables as data (2026-11-29)
 - By: orchestrator, WP-3.4
 - Question: SPEC-0008 needs NFC, a per-block language identifier, and XML/RTF/
