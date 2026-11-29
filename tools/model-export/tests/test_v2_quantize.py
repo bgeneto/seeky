@@ -7,7 +7,7 @@ import support_v2
 from seeky_model_export.deadline import Deadline
 from seeky_model_export.export_run import provenance_summary
 from seeky_model_export.quantize import QuantizationError
-from seeky_model_export.quantize_run import MATRIX, load_calibration, run_quantize
+from seeky_model_export.quantize_run import MATRIX, load_calibration, run_quantize, variant_precisions
 
 
 def _calibration(tmp_path, split="dev", name="input"):
@@ -96,3 +96,13 @@ def test_failed_quantization_cleans_up_partial_files(tmp_path):
     assert report["variants"] == []
     assert report["failures"][0]["precision"] == "int8_static_qdq"
     assert str(tmp_path) not in json.dumps(report)
+
+
+def test_variant_precisions_includes_published_mixed(tmp_path):
+    # SPEC-0005 R27: an ingested upstream graph is a deployment variant, so
+    # ``parity`` must compare it; otherwise the emitted manifest can never carry
+    # a parity group for it and the engine can never select it.
+    model_dir = support_v2.matmul_model_dir(tmp_path / "model")
+    support_v2.write_tiny_onnx(model_dir, "text.published_mixed.onnx", seed=5)
+
+    assert variant_precisions(model_dir) == {"text": ["fp32", "published_mixed"]}

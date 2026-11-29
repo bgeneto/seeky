@@ -365,7 +365,10 @@ def variant_precisions(model_dir: Path) -> dict[str, list[str]]:
     for component in spec.components:
         for graph in component.graphs:
             found = []
-            for precision in (("fp32",) + MATRIX):
+            # ``published_mixed`` is an ingested upstream graph: it reaches
+            # parity like any other variant, otherwise the emitted manifest can
+            # never select it (SPEC-0005 R27).
+            for precision in ("fp32",) + MATRIX + ("published_mixed",):
                 if precision == "fp32":
                     if (model_dir / f"{graph}.onnx").is_file():
                         found.append("fp32")

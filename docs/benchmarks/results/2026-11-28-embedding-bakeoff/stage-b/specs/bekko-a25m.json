@@ -1,0 +1,87 @@
+{
+  "schema_version": 1,
+  "id": "bekko-a25m/44f0b8af",
+  "revision": "44f0b8af",
+  "role": "embedding",
+  "modalities": [
+    "text"
+  ],
+  "space_id": "bekko-a25m/2026.11.r1",
+  "languages": [
+    "pt",
+    "en"
+  ],
+  "module": "../candidate_models.py",
+  "factory": "build_bekko_a25m",
+  "opset": 17,
+  "attention": "eager",
+  "static_buckets": [],
+  "components": [
+    {
+      "name": "text",
+      "modality": "text",
+      "graphs": [
+        "text"
+      ],
+      "inputs": [
+        {
+          "name": "input_ids",
+          "dtype": "i64",
+          "role": "input_ids"
+        },
+        {
+          "name": "attention_mask",
+          "dtype": "i64",
+          "role": "attention_mask"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "sentence_embedding",
+          "dtype": "f32",
+          "role": "embeddings"
+        }
+      ],
+      "pooling": "in_graph",
+      "normalize": true,
+      "metric": "cosine",
+      "dimension": 384,
+      "truncatable_to": [],
+      "output_activation": "none",
+      "tokenizer": {
+        "revision": "44f0b8af",
+        "files": [
+          "tokenizer.json"
+        ],
+        "padding_side": "right",
+        "pad_id": 0,
+        "bos_id": 2,
+        "eos_id": 1,
+        "max_tokens": 512,
+        "add_special_tokens": true,
+        "pair_format": null
+      },
+      "prompts": {
+        "query": null,
+        "passage": null,
+        "instruction": null,
+        "fixed_transcription_prompt": null
+      },
+      "image_preprocessing": null,
+      "decode": null,
+      "parity": {
+        "reference_precision": "fp32",
+        "metric": "cosine",
+        "load_check_tolerance": 0.99,
+        "thresholds": {
+          "min_mean_cosine": 0.99,
+          "min_neighbor_recall_at_100": 0.98,
+          "max_ndcg10_drop_points": 0.5,
+          "min_kendall_tau_b": null,
+          "max_cer_delta_points": null,
+          "min_cross_modal_recall_at_10": null
+        }
+      }
+    }
+  ]
+}
