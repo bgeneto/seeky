@@ -1,0 +1,4 @@
+# A 392-byte synthetic ONNX graph is a unit-test fixture, not a model
+# artifact: store the raw bytes so the contract test stays hermetic without
+# Git LFS. The manifest pins this exact file's SHA-256.
+*.onnx -filter -text
