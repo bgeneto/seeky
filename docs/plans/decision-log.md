@@ -22,6 +22,26 @@ Entry format:
 
 ## Entries
 
+### D-0010 — First review rejects the Phase 3 spec drafts (2026-11-29)
+- By: orchestrator, Phase 3
+- Question: accept SPEC-0007 v0.2 and SPEC-0008 v0.1 at the delegated review?
+- Options: accept with clarifications; revise and re-review; send to the
+  maintainer immediately.
+- Chosen: revise and re-review. The acceptance reviewer found blocking
+  inconsistencies in both drafts (job-key/lane coverage, duplicated
+  SPEC-0005 batching, the v1 `IndexProgress` path carve-out, an undeclared
+  SPEC-0002 amendment, cache/crash semantics, per-language analyzer ownership,
+  OCR requirements in the wrong spec, a false normalization property, the
+  golden re-capture, and R3's tier). The author is correcting the drafts;
+  no implementation starts until a reviewer accepts them. This is the first
+  rejection, so it stays with the author rather than the maintainer queue.
+- Revert: accept the drafts as-is only after a reviewer verifies each finding
+  is resolved or explicitly deferred.
+- Links: [PR #43 comment](https://github.com/bgeneto/seeky/pull/43#issuecomment-7251163657),
+  [PR #44 comment](https://github.com/bgeneto/seeky/pull/44#issuecomment-7251163696),
+  [SPEC-0007](../specs/SPEC-0007-indexing-pipeline.md),
+  [SPEC-0008](../specs/SPEC-0008-document-extraction.md)
+
 ### D-0009 — OCR Stage A retrieval proxy and GPU-tier boundary (2026-11-29)
 - By: orchestrator, WP-2.11
 - Question: the judged scanned-document slice required for a true retrieval
