@@ -12,6 +12,12 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- PDFium ships with the installer (WP-6.4, SPEC-0013/SPEC-0015): a stdlib
+  `tools/seeky-pdfium` fetches the pinned `chromium/8179` archive per platform,
+  verifies both archive and extracted-library SHA-256, stages atomically into
+  the existing bundle resources, and refuses stale/corrupt caches; Windows x64
+  adds 3.93 MB MSI / 3.05 MB NSIS and other platforms are estimated 3-4 MB
+  pending the pinned runners. No binary is committed.
 - Progressive search API v2 accepted (SPEC-0002 §10, delegated): pull-based
   `Instant`/`Hybrid`/`Refined`/`Reranked` sessions with start/next/cancel,
   S1-S6 budgets, supersession, typed terminal outcomes, interactive filters,
