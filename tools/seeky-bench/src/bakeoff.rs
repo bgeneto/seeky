@@ -20,13 +20,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-const AREAS: [&str; 6] = ["embedder", "reranker", "sparse", "snippet", "ocr", "visual"];
+const AREAS: [&str; 7] = [
+    "embedder", "reranker", "sparse", "snippet", "lexical", "ocr", "visual",
+];
 const STAGES: [&str; 3] = ["screen", "deploy", "confirm"];
 
 /// Budget limits copied from methodology sections 5.1, 5.2, 5.3, and 5.4.
 const D2_BYTES: u64 = 250 * 1024 * 1024;
 const O3_BYTES: u64 = 150 * 1024 * 1024;
 const V3_BYTES: u64 = 250 * 1024 * 1024;
+const S1_P95_MS: f64 = 30.0;
 const S2_P95_MS: f64 = 120.0;
 const S6_P95_MS: f64 = 1500.0;
 const I3_PASSAGES_PER_SECOND: f64 = 56.0;
@@ -1080,6 +1083,15 @@ fn budget_checks(area: &str, cost: &Cost) -> BTreeMap<String, Check> {
         }
         "sparse" | "snippet" => {
             checks.insert("S2".into(), check(cost.query_p95_ms, S2_P95_MS, true));
+            checks.insert(
+                "I3".into(),
+                check(cost.passages_per_second, I3_PASSAGES_PER_SECOND, false),
+            );
+        }
+        "lexical" => {
+            // S1 is the Instant stage (filename + lexical); the lexical
+            // candidate is measured against the same p95 ceiling.
+            checks.insert("S1".into(), check(cost.query_p95_ms, S1_P95_MS, true));
             checks.insert(
                 "I3".into(),
                 check(cost.passages_per_second, I3_PASSAGES_PER_SECOND, false),
