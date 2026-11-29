@@ -74,10 +74,20 @@ fn decode(image: ImageInput<'_>) -> Result<image::RgbImage> {
                 seeky_core::EncodedImageFormat::Jpeg => image::ImageFormat::Jpeg,
                 seeky_core::EncodedImageFormat::Webp => image::ImageFormat::WebP,
             };
-            let decoded = image::load_from_memory_with_format(bytes, format).map_err(|_| {
-                InferError::InvalidImage {
-                    reason: ImageErrorReason::Malformed,
-                }
+            // Bound the decoder before it allocates: a decompression bomb is
+            // reported as `Oversized`, never allowed to exhaust memory.
+            let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+            let mut limits = image::Limits::default();
+            let side = u32::try_from(MAX_IMAGE_PIXELS).unwrap_or(u32::MAX);
+            limits.max_image_width = Some(side);
+            limits.max_image_height = Some(side);
+            limits.max_alloc = Some(MAX_IMAGE_PIXELS.saturating_mul(4));
+            reader.limits(limits);
+            let decoded = reader.decode().map_err(|error| InferError::InvalidImage {
+                reason: match error {
+                    image::ImageError::Limits(_) => ImageErrorReason::Oversized,
+                    _ => ImageErrorReason::Malformed,
+                },
             })?;
             let rgb = decoded.to_rgb8();
             (rgb.width(), rgb.height(), rgb.into_raw())
