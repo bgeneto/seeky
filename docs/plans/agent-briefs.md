@@ -201,7 +201,8 @@ P3 WP-2.2 (Python stages) ──(after P1)──► WP-2.2 integration─┼─�
 | P1 | WP-2.1 model manifest, `seeky-core` traits, CPU ORT adapter | this workstation | Phase 1; SPEC-0005 v1.0 Accepted (H7) | `wp/2.1-inference-v2` |
 | P2 | WP-2.4 store v2, migration, writer actor, WAL readers | this workstation | WP-2.1 merged; SPEC-0006 v0.2 Accepted | `wp/2.4-store-v2` |
 | P3 | WP-2.2 offline export/quantization/parity/emit-manifest, then the bake-off integration | this workstation | SPEC-0005 v1.0; the Python stages may start before WP-2.1, the Rust integration after it | `wp/2.2-bakeoff-toolchain` |
-| P4 | WP-2.13 modality-aware contracts with no visual model | this workstation | WP-2.1 and WP-2.4 merged | `wp/2.13-modality-contracts` |
+| P4 | WP-2.13 modality-aware contracts with no visual model | this workstation | WP-2.1 and WP-2.4 merged; after WP-2.5 for the shared store/search paths | `wp/2.13-modality-contracts` |
+| P5 | WP-2.5 index backend traits and as-built adapters | this workstation | WP-2.4 merged | `wp/2.5-index-traits` |
 
 Shared files that need a single owner at a time:
 
@@ -1336,6 +1337,63 @@ not mark V1-V5 Verified (Phase 10).
 STOP: a visual model or weights are needed, a dependency beyond `image` is
 needed, a SPEC-0016 decision is required, or the text path would change;
 report.
+```
+
+### Lane P5: WP-2.5, index backend traits and as-built adapters
+
+```text
+WORK PACKAGE: WP-2.5 per SPEC-0006 v0.2, R20-R24. RUNS ON: this workstation.
+BRANCH: wp/2.5-index-traits. STARTS AFTER: WP-2.4 merged.
+SPECS: SPEC-0006 v0.2 R20-R24 and §4.4, §5.2, §5.4, §6.1, §6.3; SPEC-0002
+§9.4.4 (metadata filters) and §9.5; SPEC-0010 only for the fusion interface
+note; ADR-0018, ADR-0020, ADR-0023.
+
+OWNED PATHS: crates/seeky-core (`src/storage.rs`: FileId, PassageId,
+VisualUnitId, UnitRef, Scored, UnitFilter, FileSet, BackendDescriptor,
+VectorSpace, LexicalQuery, FilenameQuery, QueryVector, LexicalIndex,
+FilenameIndex, VectorIndex and their writer traits, plus any IndexError
+variants the traits require; `src/lib.rs`), crates/seeky-store (the as-built
+FTS5, SQL-filename, and exact-f32 adapters behind the traits, the backend
+factories and `IndexBackends` registry, and removal of the PoC `SearchStore`),
+crates/seeky-search (first-stage retrieval only through the traits; move the
+filename-hit → ordinal-0 passage mapping here; no SQL, no rusqlite type),
+crates/seeky-engine (wiring only), Cargo.lock, SPEC-0006 §3 Status cells
+R20-R24.
+MUST NOT TOUCH: crates/seeky-infer, crates/seeky-extract, apps/, tools/,
+bench/, .github/, deny.toml, the plan and its indexes, CHANGELOG.md, the
+audit, other docs. If removing a crate dependency would change the root
+Cargo.toml, propose it in the PR instead of editing it.
+
+TESTS FIRST (SPEC-0006 §6.1, R20-R24): inspection and `cargo tree` evidence
+that seeky-search has no rusqlite and no SQL and that `SearchStore` is gone;
+`backend_conformance::*` instantiated for every backend (at most `limit`,
+finite scores, descending score then ascending unit ID, only committed units,
+identical output for identical snapshot/input, tie order); property
+`results_sorted_bounded_finite_deterministic`; `pushdown_returns_top_k_of_allowed_units`;
+`non_pushdown_backend_reports_post`; `golden_lexical` and `golden_hybrid_cpu`
+with the committed snapshots unchanged; `vector_index_accepts_any_recorded_dimension`
+(1..=4096, loop test), `wrong_length_vector_is_rejected`,
+`non_finite_vector_is_rejected`. Fixtures are synthetic and per-test.
+
+ORDER (commit each step green): (1) core traits and conformance scaffolding;
+(2) move FTS5 behind `LexicalIndex`; (3) move the filename SQL behind
+`FilenameIndex` and the ordinal-0 mapping into seeky-search; (4) exact-f32
+`VectorIndex` driven by `VectorSpace` (no dimension constant); (5) delete
+`SearchStore`, wire seeky-search/engine, and keep the goldens unchanged.
+
+GREEN: all AGENTS §5 checks, `cargo test --workspace --features hw-tests --
+--test-threads=1` (golden_hybrid_cpu included), `cargo tree -p seeky-search -e
+normal` (no rusqlite), and the inspection that no dimension, model ID, tensor
+name, or path constant remains in seeky-store/seeky-search/seeky-core.
+
+DONE: R20-R24 Implemented; the as-built behavior is unchanged (goldens
+identical); PR "WP-2.5: index backend traits" with a requirement -> test table
+and PROPOSED RECORDS (SPEC-0006 status, plan WP-2.5 row/§15.2/§16, CHANGELOG,
+audit rows the change closes). Do not mark a requirement Verified.
+
+STOP: a backend cannot satisfy the trait without a new dependency, a golden
+mismatches, or the change would touch a path outside the list; report with the
+exact evidence.
 ```
 
 ## 8. Where the unattended run ends
