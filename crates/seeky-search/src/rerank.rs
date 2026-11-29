@@ -1,52 +1,1189 @@
-//! Reranker integration seam (SPEC-0010 §5.5; ADR-0027; WP-4.8 implements it).
+//! Reranker integration (SPEC-0010 5.5, R44-R50; ADR-0027; WP-4.8).
+//!
+//! The cross-encoder is a progressive refinement: the Refined ordering is
+//! already final when this stage starts, so every failure path here keeps it
+//! and only records why (R48). The stage selects the pairs, asks the model
+//! through [`CrossEncoderReranker::score_pairs`] in configured micro-batches,
+//! caches scores in a bounded process-local LRU (R47), and stops by whole
+//! micro-batches when the measured per-pair cost predicts an S6 overrun
+//! (5.5). S6 wins over the ten-pair floor: a query whose remaining headroom
+//! cannot fit one micro-batch of the floor is skipped, never overrun (R44).
+//!
+//! Nothing here holds a store snapshot or a writer lock: the stage is a pure
+//! function of the refined document groups, the hydrated passage text, the
+//! provisioned model, and a time source (R45).
+//!
+//! The cache key is `(SHA-256 of the NFC query, SHA-256 of the passage text,
+//! variant digest)`. It is process-local, never persisted, and never rendered
+//! into a log, span, or event (R47, R55); [`RerankCache`]'s `Debug` prints
+//! counters only.
 
+use crate::RankingError;
+use crate::document::DocumentGroup;
 use seeky_core::{
-    DegradeReason, Emission, RankingEvent, RankingStage, RerankConfig, RerankOutcome, SkipReason,
-    StageBudget,
+    ActiveModelDescriptor, CancelToken, CrossEncoderReranker, DegradeReason, Emission, InferError,
+    PassageId, QueryClass, RERANK_PAIR_FLOOR, RankingEvent, RankingStage, RerankConfig,
+    RerankOptions, RerankOutcome, RetrieverKind, S6_RERANK_BUDGET_MS, SkipReason, sha256_hex_bytes,
 };
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+use std::time::Instant;
 
-/// Decide the reranked emission's outcome for this pass.
+/// One `(query, passage)` pair handed to the cross-encoder (R44).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Pair {
+    /// Zero-based rank of the owning document in the refined ordering.
+    pub document_rank: usize,
+    /// Passage sent to the model.
+    pub passage: PassageId,
+}
+
+/// Select the reranking pairs of one pass (R44).
 ///
-/// WP-4.1 does not construct a `CrossEncoderReranker` (the engine wires the
-/// provisioned model in WP-4.8), so an enabled rerank stage reports the absent
-/// model and keeps the previous ordering, exactly the fail-open path of R48.
-/// Every returned event is informational; the ranking never changes here.
+/// Take the best `config.passages_per_document` passages of the top
+/// `config.documents` documents, order pairs by document rank and then
+/// passage rank, and truncate to `config.max_pairs`. The document layer
+/// already orders each document's candidates by score with the R8 tie-break,
+/// so the selection is deterministic for a fixed refined ordering and reads
+/// no query text: the model's input is the query plus the passage text, never
+/// the file name.
 #[must_use]
-pub fn outcome(
-    config: &RerankConfig,
-    budget: &StageBudget,
-) -> (RerankOutcome, Option<RankingEvent>) {
-    if !config.enabled || !budget.rerank_allowed {
-        return (RerankOutcome::Disabled, None);
+pub fn select_pairs(documents: &[DocumentGroup], config: &RerankConfig) -> Vec<Pair> {
+    let capacity = config.max_pairs.min(
+        config
+            .documents
+            .saturating_mul(config.passages_per_document),
+    );
+    let mut pairs = Vec::with_capacity(capacity);
+    for (document_rank, document) in documents.iter().take(config.documents).enumerate() {
+        for candidate in document
+            .candidates
+            .iter()
+            .take(config.passages_per_document)
+        {
+            if pairs.len() == config.max_pairs {
+                return pairs;
+            }
+            pairs.push(Pair {
+                document_rank,
+                passage: candidate.passage,
+            });
+        }
     }
+    pairs
+}
+
+/// Tuple key of a cached score (R47): query digest, passage digest, variant
+/// digest.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct CacheKey {
+    query: String,
+    passage: String,
+    variant: String,
+}
+
+/// One cached score and its last-use tick; the lowest tick is evicted first.
+#[derive(Clone, Copy, Debug)]
+struct CacheEntry {
+    score: f32,
+    tick: u64,
+}
+
+#[derive(Debug, Default)]
+struct CacheState {
+    entries: BTreeMap<CacheKey, CacheEntry>,
+    tick: u64,
+}
+
+/// Bounded process-local LRU of reranker scores (R47).
+///
+/// Shared across passes by the engine (one instance per engine), never
+/// persisted, and never keyed by anything but digests. The critical section
+/// contains no inference (5.7).
+pub struct RerankCache {
+    capacity: usize,
+    state: Mutex<CacheState>,
+}
+
+impl RerankCache {
+    /// A cache that holds at most `capacity` scores.
+    #[must_use]
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            capacity: capacity.max(1),
+            state: Mutex::new(CacheState::default()),
+        }
+    }
+
+    /// Number of cached scores.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.lock().entries.len()
+    }
+
+    /// Whether the cache is empty.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Remove every entry, used by a variant change or a benchmark reset.
+    pub fn clear(&self) {
+        self.lock().entries.clear();
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, CacheState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Look one score up and mark it most recently used.
+    fn get(&self, key: &CacheKey) -> Option<f32> {
+        let mut state = self.lock();
+        state.tick = state.tick.wrapping_add(1);
+        let tick = state.tick;
+        let entry = state.entries.get_mut(key)?;
+        entry.tick = tick;
+        Some(entry.score)
+    }
+
+    /// Insert one score, evicting the least recently used entry at capacity.
+    fn insert(&self, key: CacheKey, score: f32) {
+        let mut state = self.lock();
+        state.tick = state.tick.wrapping_add(1);
+        let tick = state.tick;
+        state.entries.insert(key, CacheEntry { score, tick });
+        while state.entries.len() > self.capacity {
+            let oldest = state
+                .entries
+                .iter()
+                .min_by(|left, right| {
+                    left.1
+                        .tick
+                        .cmp(&right.1.tick)
+                        .then_with(|| left.0.cmp(right.0))
+                })
+                .map(|(key, _)| key.clone());
+            match oldest {
+                Some(key) => {
+                    state.entries.remove(&key);
+                }
+                None => break,
+            }
+        }
+    }
+}
+
+impl std::fmt::Debug for RerankCache {
+    /// Counters only: a key must never reach a log or a span (R47, R55).
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RerankCache")
+            .field("capacity", &self.capacity)
+            .field("entries", &self.len())
+            .finish()
+    }
+}
+
+impl Default for RerankCache {
+    fn default() -> Self {
+        Self::new(RerankConfig::default().cache_capacity)
+    }
+}
+
+/// Time source of the adaptive budget (5.5).
+///
+/// Production uses [`PassClock`]; tests substitute a deterministic fake so a
+/// budget test never sleeps (AGENTS.md 6).
+pub trait RerankTime: Send + Sync {
+    /// Milliseconds since the pass started.
+    fn now_ms(&self) -> u64;
+}
+
+/// Wall clock started when a pass begins; the S6 budget counts from query
+/// submission (ADR-0027 decision 2).
+#[derive(Debug)]
+pub struct PassClock {
+    start: Instant,
+}
+
+impl Default for PassClock {
+    fn default() -> Self {
+        Self {
+            start: Instant::now(),
+        }
+    }
+}
+
+impl RerankTime for PassClock {
+    fn now_ms(&self) -> u64 {
+        self.start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64
+    }
+}
+
+/// Optional reranker wiring of one pass (WP-4.8).
+///
+/// The engine owns the provisioned model and the process-local score cache and
+/// passes them here; [`RerankWiring::none`] is the as-built no-model path, so
+/// the default pipeline never calls a model (R48).
+pub struct RerankWiring<'a> {
+    /// Provisioned cross-encoder; `None` keeps the refined ordering (R48).
+    pub reranker: Option<&'a dyn CrossEncoderReranker>,
+    /// Process-local score cache shared across passes (R47).
+    pub cache: Option<&'a RerankCache>,
+    /// Rolling per-pair cost estimate in milliseconds; `None` until measured.
+    pub per_pair_ms: Option<f64>,
+    /// Time source of the adaptive budget; `None` uses a [`PassClock`].
+    pub clock: Option<&'a dyn RerankTime>,
+}
+
+impl RerankWiring<'_> {
+    /// No model, no shared cache, a wall clock: the as-built path.
+    #[must_use]
+    pub const fn none() -> Self {
+        Self {
+            reranker: None,
+            cache: None,
+            per_pair_ms: None,
+            clock: None,
+        }
+    }
+}
+
+/// One pass's rerank input; every field is explicit (5.7).
+pub struct RerankRequest<'a> {
+    /// Rerank configuration of the pass.
+    pub config: &'a RerankConfig,
+    /// Original NFC query text, unfolded (R13); also the cache query digest.
+    pub query: &'a str,
+    /// Analyzer class, for the confident-filename skip (R46).
+    pub class: QueryClass,
+    /// Documents in the refined ordering, best first.
+    pub documents: &'a [DocumentGroup],
+    /// Hydrated text of the pass's passages, by passage ID.
+    pub texts: &'a BTreeMap<i64, &'a str>,
+    /// Rolling per-pair cost estimate in milliseconds; `None` until measured.
+    pub per_pair_ms: Option<f64>,
+    /// A skip the caller decided (for example a class that forbids reranking).
+    pub skip: Option<SkipReason>,
+}
+
+/// What one rerank attempt did.
+#[derive(Clone, Debug)]
+pub struct RerankReport {
+    /// Typed outcome for the diagnostics (R44, R48).
+    pub outcome: RerankOutcome,
+    /// Scores to integrate, empty unless [`RerankReport::applied`].
+    pub scores: BTreeMap<i64, f32>,
+    /// Pairs selected by [`select_pairs`].
+    pub selected: usize,
+    /// Pairs answered from the cache (R47).
+    pub cache_hits: usize,
+    /// A `Degraded` event when the stage failed open (R48).
+    pub event: Option<RankingEvent>,
+    /// Whether the scores replace the refined evidence.
+    pub applied: bool,
+    /// Stage duration in nanoseconds.
+    pub duration_ns: u64,
+}
+
+impl RerankReport {
+    fn terminal(outcome: RerankOutcome, event: Option<RankingEvent>, duration_ns: u64) -> Self {
+        Self {
+            outcome,
+            scores: BTreeMap::new(),
+            selected: 0,
+            cache_hits: 0,
+            event,
+            applied: false,
+            duration_ns,
+        }
+    }
+
+    fn skipped(reason: SkipReason, duration_ns: u64) -> Self {
+        Self::terminal(RerankOutcome::Skipped { reason }, None, duration_ns)
+    }
+
+    /// Fail open after partial or no work (R48).
+    fn degraded(reason: DegradeReason, duration_ns: u64) -> Self {
+        Self::terminal(
+            RerankOutcome::Applied {
+                pairs: 0,
+                reduced_by_budget: 0,
+                degraded: Some(reason),
+            },
+            Some(RankingEvent::Degraded {
+                emission: Emission::Reranked,
+                stage: RankingStage::Rerank,
+                reason,
+            }),
+            duration_ns,
+        )
+    }
+}
+
+/// The confident-filename skip of R46.
+///
+/// A `navigational` or `identifier` query whose leading document is a filename
+/// hit and whose observed score margin over the runner-up document reaches
+/// `config.skip_margin` does not need a reranker. The margin is
+/// `(leader - runner_up) / leader` over the refined document scores, which is
+/// defined for any backend and independent of the filename score's unit. The
+/// default (`skip_margin = None`) never skips (SPEC-0010 4.2).
+#[must_use]
+pub fn confident_filename_skip(
+    class: QueryClass,
+    config: &RerankConfig,
+    documents: &[DocumentGroup],
+) -> Option<SkipReason> {
+    let margin = config.skip_margin?;
+    if !matches!(class, QueryClass::Navigational | QueryClass::Identifier) {
+        return None;
+    }
+    let (leader, rest) = documents.split_first()?;
+    let from_filename = leader.candidates.iter().any(|candidate| {
+        candidate
+            .ranks
+            .iter()
+            .any(|rank| rank.kind == RetrieverKind::Filename)
+    });
+    if !from_filename || leader.score <= 0.0 {
+        return None;
+    }
+    let runner_up = rest
+        .iter()
+        .map(|document| document.score)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let observed = if runner_up.is_finite() {
+        (leader.score - runner_up) / leader.score
+    } else {
+        1.0
+    };
+    (observed >= margin).then_some(SkipReason::ConfidentFilename)
+}
+
+/// Run one rerank attempt (R44-R49).
+///
+/// Returns a report; only [`RankingError::Cancelled`] escapes, and only when
+/// the outer request's token is set (R11). An absent model, a typed inference
+/// error, a non-finite score, an exhausted budget, or a per-call abandonment
+/// keeps the refined ordering and reports `Degraded` (R48).
+///
+/// # Errors
+///
+/// [`RankingError::Cancelled`] when `cancel` is set at a stage boundary.
+pub fn run(
+    request: &RerankRequest<'_>,
+    reranker: Option<&dyn CrossEncoderReranker>,
+    cancel: Option<&CancelToken>,
+    cache: &RerankCache,
+    clock: &dyn RerankTime,
+) -> Result<RerankReport, RankingError> {
+    let started = clock.now_ms();
+    let config = request.config;
+    if !config.enabled {
+        return Ok(RerankReport::terminal(RerankOutcome::Disabled, None, 0));
+    }
+    if let Some(reason) = request.skip {
+        return Ok(RerankReport::skipped(
+            reason,
+            clock.now_ms().saturating_sub(started) * 1_000_000,
+        ));
+    }
+    if let Some(reason) = confident_filename_skip(request.class, config, request.documents) {
+        return Ok(RerankReport::skipped(
+            reason,
+            clock.now_ms().saturating_sub(started) * 1_000_000,
+        ));
+    }
+    let Some(reranker) = reranker else {
+        // R48: no provisioned model is the documented fail-open path, and
+        // `SkipReason::NoModel` is how R44 names it.
+        return Ok(RerankReport::terminal(
+            RerankOutcome::Skipped {
+                reason: SkipReason::NoModel,
+            },
+            Some(RankingEvent::Degraded {
+                emission: Emission::Reranked,
+                stage: RankingStage::Rerank,
+                reason: DegradeReason::RerankerAbsent,
+            }),
+            clock.now_ms().saturating_sub(started) * 1_000_000,
+        ));
+    };
+
+    let selected = select_pairs(request.documents, config);
+    let pairs: Vec<(PassageId, &str)> = selected
+        .iter()
+        .filter_map(|pair| {
+            request
+                .texts
+                .get(&pair.passage.0)
+                .map(|text| (pair.passage, *text))
+        })
+        .collect();
+    if pairs.is_empty() {
+        return Ok(RerankReport::skipped(
+            SkipReason::NoPairs,
+            clock.now_ms().saturating_sub(started) * 1_000_000,
+        ));
+    }
+
+    // The S6 remainder is the budget unless the config overrides it (5.5).
+    let budget_ms = config
+        .latency_budget_ms
+        .unwrap_or_else(|| S6_RERANK_BUDGET_MS.saturating_sub(started));
+    let floor = pairs.len().min(RERANK_PAIR_FLOOR);
+    let predicted_floor = request
+        .per_pair_ms
+        .map(|per_pair| per_pair.max(0.0) * floor as f64);
+    if budget_ms == 0 || predicted_floor.is_some_and(|cost| cost > budget_ms as f64) {
+        // R44/ADR-0027: the floor bounds the configured depth, it never
+        // overruns S6; the Refined ordering stays final for this query.
+        return Ok(RerankReport::skipped(
+            SkipReason::Budget,
+            clock.now_ms().saturating_sub(started) * 1_000_000,
+        ));
+    }
+
+    let variant = variant_identity(reranker.descriptor());
+    let query_digest = sha256_hex_bytes(request.query.as_bytes());
+    let mut scores: BTreeMap<i64, f32> = BTreeMap::new();
+    let mut uncached: Vec<(PassageId, String, &str)> = Vec::with_capacity(pairs.len());
+    let mut cache_hits = 0;
+    for (passage, text) in &pairs {
+        let passage_digest = sha256_hex_bytes(text.as_bytes());
+        let key = CacheKey {
+            query: query_digest.clone(),
+            passage: passage_digest.clone(),
+            variant: variant.clone(),
+        };
+        match cache.get(&key) {
+            Some(score) => {
+                scores.insert(passage.0, score);
+                cache_hits += 1;
+            }
+            None => uncached.push((*passage, passage_digest, text)),
+        }
+    }
+
+    let mut scored = cache_hits;
+    let mut reduced_by_budget = 0;
+    let mut measured_per_pair = request.per_pair_ms;
+    let _span = tracing::info_span!(
+        "search.rerank",
+        pairs = pairs.len(),
+        cached = cache_hits,
+        micro_batch = config.micro_batch
+    )
+    .entered();
+    for (batch_index, batch) in uncached.chunks(config.micro_batch.max(1)).enumerate() {
+        if cancel.is_some_and(CancelToken::is_cancelled) {
+            // R11: the whole pass is cancelled, never a partial result.
+            return Err(RankingError::Cancelled);
+        }
+        let elapsed = clock.now_ms().saturating_sub(started);
+        let remaining = budget_ms.saturating_sub(elapsed);
+        let predicted_batch =
+            measured_per_pair.map(|per_pair| per_pair.max(0.0) * batch.len() as f64);
+        if batch_index > 0 && predicted_batch.is_some_and(|cost| cost > remaining as f64) {
+            // 5.5: reduce the pair count by whole micro-batches.
+            reduced_by_budget = uncached.len() - scored;
+            break;
+        }
+        let passages: Vec<&str> = batch.iter().map(|(_, _, text)| *text).collect();
+        let before = clock.now_ms();
+        let outcome = reranker.score_pairs(
+            request.query,
+            &passages,
+            RerankOptions {
+                max_pairs: batch.len(),
+                max_pair_tokens: config.token_budget,
+                micro_batch_size: config.micro_batch,
+            },
+            cancel.unwrap_or(&CancelToken::new()),
+        );
+        let after = clock.now_ms();
+        let values = match outcome {
+            Ok(values) => values,
+            Err(InferError::Cancelled) => {
+                if cancel.is_some_and(CancelToken::is_cancelled) {
+                    return Err(RankingError::Cancelled);
+                }
+                // A per-call abandonment the outer request did not ask for is
+                // a degradation, not a cancellation (5.5).
+                return Ok(RerankReport::degraded(
+                    DegradeReason::Cancelled,
+                    clock.now_ms().saturating_sub(started) * 1_000_000,
+                ));
+            }
+            Err(_) => {
+                return Ok(RerankReport::degraded(
+                    DegradeReason::RerankerError,
+                    clock.now_ms().saturating_sub(started) * 1_000_000,
+                ));
+            }
+        };
+        if values.len() != batch.len() || values.iter().any(|value| !value.is_finite()) {
+            // SPEC-0005-R10 forbids a partial or non-finite score vector; the
+            // pipeline never integrates one (R48, R56).
+            return Ok(RerankReport::degraded(
+                DegradeReason::RerankerError,
+                clock.now_ms().saturating_sub(started) * 1_000_000,
+            ));
+        }
+        let cost = after.saturating_sub(before);
+        if cost > remaining {
+            // The call itself exceeded the S6 headroom; discard it entirely
+            // and keep the refined ordering (R48).
+            return Ok(RerankReport::degraded(
+                DegradeReason::RerankerBudget,
+                clock.now_ms().saturating_sub(started) * 1_000_000,
+            ));
+        }
+        measured_per_pair = Some(cost as f64 / batch.len() as f64);
+        for ((passage, passage_digest, _), value) in batch.iter().zip(values) {
+            scores.insert(passage.0, value);
+            cache.insert(
+                CacheKey {
+                    query: query_digest.clone(),
+                    passage: passage_digest.clone(),
+                    variant: variant.clone(),
+                },
+                value,
+            );
+        }
+        scored += batch.len();
+    }
+
+    let duration_ns = clock.now_ms().saturating_sub(started) * 1_000_000;
+    if scores.is_empty() {
+        return Ok(RerankReport::skipped(SkipReason::NoPairs, duration_ns));
+    }
+    Ok(RerankReport {
+        outcome: RerankOutcome::Applied {
+            pairs: scored,
+            reduced_by_budget,
+            degraded: None,
+        },
+        scores,
+        selected: pairs.len(),
+        cache_hits,
+        event: None,
+        applied: true,
+        duration_ns,
+    })
+}
+
+/// Stable variant identity of the cache key (R47).
+///
+/// The descriptor's variant digest is the canonical, path-free identity of the
+/// deployed artifact; the model id, revision, and variant id are mixed in so
+/// two artifacts that were never re-digested still cannot share a score.
+fn variant_identity(descriptor: &ActiveModelDescriptor) -> String {
+    format!(
+        "{}/{}/{}/{}",
+        descriptor.id, descriptor.revision, descriptor.variant_id, descriptor.sha256
+    )
+}
+
+/// The outcome recorded when the class forbids the reranked emission (R19).
+#[must_use]
+pub fn class_forbidden() -> (RerankOutcome, Option<RankingEvent>) {
     (
         RerankOutcome::Skipped {
-            reason: SkipReason::NoModel,
+            reason: SkipReason::QueryClass,
         },
-        Some(RankingEvent::Degraded {
-            emission: Emission::Reranked,
-            stage: RankingStage::Rerank,
-            reason: DegradeReason::RerankerAbsent,
-        }),
+        None,
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::document::Candidate;
+    use seeky_core::{
+        DocumentSignals, Modality, ModelRole, Precision, ProviderKind, RankingConfig, RetrieverRank,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // ------------------------------------------------------------------
+    // Fixtures
+    // ------------------------------------------------------------------
+
+    fn descriptor(sha: char) -> ActiveModelDescriptor {
+        ActiveModelDescriptor {
+            role: ModelRole::Rerank,
+            id: "rerank/example/v1".into(),
+            revision: "r1".into(),
+            component: "text".into(),
+            modality: Modality::Text,
+            variant_id: "fp32-cpu".into(),
+            precision: Precision::Fp32,
+            provider: ProviderKind::Cpu,
+            dimension: None,
+            space_id: None,
+            parity_group: None,
+            tokenizer_revision: Some("tok-v1".into()),
+            preprocessing: "tok-v1/192/right/1/in_graph/true".into(),
+            sha256: sha.to_string().repeat(64),
+        }
+    }
+
+    fn candidate(passage: i64, doc: &str, score: f64) -> Candidate {
+        Candidate {
+            passage: PassageId(passage),
+            doc_id: doc.to_string(),
+            score,
+            ranks: vec![RetrieverRank {
+                kind: RetrieverKind::Lexical,
+                rank: 1,
+            }],
+            content_hash: None,
+        }
+    }
+
+    fn filename_candidate(passage: i64, doc: &str, score: f64) -> Candidate {
+        Candidate {
+            ranks: vec![RetrieverRank {
+                kind: RetrieverKind::Filename,
+                rank: 1,
+            }],
+            ..candidate(passage, doc, score)
+        }
+    }
+
+    fn document(doc: &str, score: f64, candidates: Vec<Candidate>) -> DocumentGroup {
+        DocumentGroup {
+            doc_id: doc.to_string(),
+            candidates,
+            score,
+            signals: DocumentSignals::default(),
+            dropped: 0,
+        }
+    }
+
+    /// `documents` documents with `per_document` passages each, descending.
+    fn corpus(
+        documents: usize,
+        per_document: usize,
+    ) -> (Vec<DocumentGroup>, BTreeMap<i64, &'static str>) {
+        let mut groups = Vec::new();
+        let mut texts = BTreeMap::new();
+        for index in 0..documents {
+            let mut candidates = Vec::new();
+            for slot in 0..per_document {
+                let passage = (index * per_document + slot) as i64 + 1;
+                candidates.push(candidate(
+                    passage,
+                    &format!("doc-{index:02}"),
+                    1.0 / (passage as f64 + 1.0),
+                ));
+                let text: &'static str =
+                    Box::leak(format!("passage {passage} of document {index}").into_boxed_str());
+                texts.insert(passage, text);
+            }
+            groups.push(document(
+                &format!("doc-{index:02}"),
+                candidates[0].score,
+                candidates,
+            ));
+        }
+        (groups, texts)
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Behaviour {
+        Scores,
+        Error,
+        Cancelled,
+        NonFinite,
+        CancelsOuter,
+    }
+
+    struct FakeReranker {
+        descriptor: ActiveModelDescriptor,
+        behaviour: Behaviour,
+        calls: AtomicUsize,
+        batches: Mutex<Vec<usize>>,
+    }
+
+    impl FakeReranker {
+        fn new(behaviour: Behaviour) -> Self {
+            Self {
+                descriptor: descriptor('a'),
+                behaviour,
+                calls: AtomicUsize::new(0),
+                batches: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn calls(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
+        }
+
+        fn batches(&self) -> Vec<usize> {
+            self.batches
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        }
+    }
+
+    impl CrossEncoderReranker for FakeReranker {
+        fn descriptor(&self) -> &ActiveModelDescriptor {
+            &self.descriptor
+        }
+
+        fn score_pairs(
+            &self,
+            _query: &str,
+            passages: &[&str],
+            options: RerankOptions,
+            cancel: &CancelToken,
+        ) -> Result<Vec<f32>, InferError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            assert!(
+                passages.len() <= options.max_pairs,
+                "SPEC-0005-R13: one call never exceeds max_pairs"
+            );
+            self.batches
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(passages.len());
+            match self.behaviour {
+                Behaviour::Scores => Ok(passages
+                    .iter()
+                    .map(|text| (text.len() as f32).sin().abs())
+                    .collect()),
+                Behaviour::Error => Err(InferError::Runtime {
+                    provider: ProviderKind::Cpu,
+                    code: 1,
+                }),
+                Behaviour::Cancelled => Err(InferError::Cancelled),
+                Behaviour::NonFinite => Ok(vec![f32::NAN; passages.len()]),
+                Behaviour::CancelsOuter => {
+                    cancel.cancel();
+                    Err(InferError::Cancelled)
+                }
+            }
+        }
+    }
+
+    /// Deterministic time source: each read advances by a fixed step.
+    struct FakeClock {
+        now: Mutex<u64>,
+        step: u64,
+    }
+
+    impl FakeClock {
+        fn new(step: u64) -> Self {
+            Self {
+                now: Mutex::new(0),
+                step,
+            }
+        }
+    }
+
+    impl RerankTime for FakeClock {
+        fn now_ms(&self) -> u64 {
+            let mut now = self
+                .now
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let value = *now;
+            *now = now.saturating_add(self.step);
+            value
+        }
+    }
+
+    fn request<'a>(
+        config: &'a RerankConfig,
+        documents: &'a [DocumentGroup],
+        texts: &'a BTreeMap<i64, &'a str>,
+    ) -> RerankRequest<'a> {
+        RerankRequest {
+            config,
+            query: "the query",
+            class: QueryClass::Conceptual,
+            documents,
+            texts,
+            per_pair_ms: None,
+            skip: None,
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // R44 - pair selection, floor, cap, budget
+    // ------------------------------------------------------------------
 
     #[test]
-    fn skipped_rerank_is_recorded_and_keeps_the_order() {
-        // SPEC-0010-R44, R48: no model means a typed skip, never an error.
-        let (outcome, event) = outcome(&RerankConfig::default(), &StageBudget::full());
+    fn pair_selection_takes_best_passages_of_top_documents() {
+        // SPEC-0010-R44.
+        let (documents, _) = corpus(3, 3);
+        let config = RerankConfig {
+            documents: 2,
+            passages_per_document: 2,
+            ..RerankConfig::default()
+        };
+        let pairs = select_pairs(&documents, &config);
         assert_eq!(
-            outcome,
+            pairs,
+            vec![
+                Pair {
+                    document_rank: 0,
+                    passage: PassageId(1)
+                },
+                Pair {
+                    document_rank: 0,
+                    passage: PassageId(2)
+                },
+                Pair {
+                    document_rank: 1,
+                    passage: PassageId(4)
+                },
+                Pair {
+                    document_rank: 1,
+                    passage: PassageId(5)
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn pair_count_respects_max_and_floor() {
+        // SPEC-0010-R44 + property: over generated inputs the selection never
+        // exceeds `max_pairs`, never exceeds `documents * passages`, keeps at
+        // least the floor once requested, and never repeats a passage.
+        struct Lcg(u64);
+        impl Lcg {
+            fn next(&mut self) -> u64 {
+                self.0 = self
+                    .0
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                self.0 >> 11
+            }
+        }
+        let mut rng = Lcg(0x5eed_4e44);
+        for _ in 0..64 {
+            let documents = 10 + (rng.next() % 31) as usize;
+            let per_document = 1 + (rng.next() % 3) as usize;
+            let (groups, _) = corpus(documents, per_document);
+            let config = RerankConfig {
+                documents: 10 + (rng.next() % 31) as usize,
+                passages_per_document: 1 + (rng.next() % 2) as usize,
+                max_pairs: RERANK_PAIR_FLOOR + (rng.next() % 91) as usize,
+                ..RerankConfig::default()
+            };
+            RankingConfig {
+                rerank: config.clone(),
+                ..RankingConfig::default()
+            }
+            .validate()
+            .expect("generated config is valid");
+            let pairs = select_pairs(&groups, &config);
+            assert!(pairs.len() <= config.max_pairs);
+            assert!(pairs.len() <= config.documents * config.passages_per_document);
+            let eligible =
+                documents.min(config.documents) * per_document.min(config.passages_per_document);
+            assert!(pairs.len() <= eligible);
+            if eligible >= RERANK_PAIR_FLOOR {
+                assert!(
+                    pairs.len() >= RERANK_PAIR_FLOOR,
+                    "the floor is kept when enough candidates exist"
+                );
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            for pair in &pairs {
+                assert!(seen.insert(pair.passage), "a pair is requested twice");
+            }
+            let mut ordered = pairs.clone();
+            ordered.sort_by_key(|pair| (pair.document_rank, pair.passage));
+            assert_eq!(ordered, pairs, "document rank then passage rank");
+        }
+    }
+
+    #[test]
+    fn budget_below_one_batch_skips_rerank_instead_of_overrunning() {
+        // SPEC-0010-R44, 5.5: S6 wins over the floor.
+        let (documents, texts) = corpus(12, 2);
+        let config = RerankConfig::default();
+        let mut call = request(&config, &documents, &texts);
+        call.per_pair_ms = Some(10_000.0);
+        let reranker = FakeReranker::new(Behaviour::Scores);
+        let cache = RerankCache::new(16);
+        let clock = FakeClock::new(1);
+        let report = run(&call, Some(&reranker), None, &cache, &clock).expect("not cancelled");
+        assert_eq!(
+            report.outcome,
+            RerankOutcome::Skipped {
+                reason: SkipReason::Budget
+            }
+        );
+        assert!(!report.applied);
+        assert_eq!(reranker.calls(), 0, "the model is never called");
+    }
+
+    #[test]
+    fn adaptive_budget_reduces_whole_micro_batches() {
+        // SPEC-0010 5.5: reduce by whole micro-batches, keep completed scores.
+        let (documents, texts) = corpus(6, 2);
+        let config = RerankConfig {
+            latency_budget_ms: Some(500),
+            micro_batch: 2,
+            ..RerankConfig::default()
+        };
+        let reranker = FakeReranker::new(Behaviour::Scores);
+        let cache = RerankCache::new(64);
+        // 150 ms per clock read: each completed batch predicts an overrun
+        // after one batch, and the stage stops instead of overrunning.
+        let clock = FakeClock::new(150);
+        let report = run(
+            &request(&config, &documents, &texts),
+            Some(&reranker),
+            None,
+            &cache,
+            &clock,
+        )
+        .expect("not cancelled");
+        match report.outcome {
+            RerankOutcome::Applied {
+                pairs,
+                reduced_by_budget,
+                degraded,
+            } => {
+                assert_eq!(degraded, None);
+                assert!(pairs < report.selected, "some pairs were not scored");
+                assert!(reduced_by_budget > 0);
+            }
+            other => panic!("expected an applied outcome, got {other:?}"),
+        }
+        assert!(report.applied);
+        assert!(reranker.calls() >= 1);
+    }
+
+    #[test]
+    fn slow_reranker_is_abandoned_without_error() {
+        // SPEC-0010-R48: an over-budget call keeps the refined ordering.
+        let (documents, texts) = corpus(6, 2);
+        let config = RerankConfig {
+            latency_budget_ms: Some(100),
+            ..RerankConfig::default()
+        };
+        let reranker = FakeReranker::new(Behaviour::Scores);
+        let cache = RerankCache::new(64);
+        let clock = FakeClock::new(5_000);
+        let report = run(
+            &request(&config, &documents, &texts),
+            Some(&reranker),
+            None,
+            &cache,
+            &clock,
+        )
+        .expect("no error escapes");
+        assert!(!report.applied);
+        assert!(report.scores.is_empty());
+        assert_eq!(
+            report.outcome,
+            RerankOutcome::Applied {
+                pairs: 0,
+                reduced_by_budget: 0,
+                degraded: Some(DegradeReason::RerankerBudget),
+            }
+        );
+        assert_eq!(
+            report.event,
+            Some(RankingEvent::Degraded {
+                emission: Emission::Reranked,
+                stage: RankingStage::Rerank,
+                reason: DegradeReason::RerankerBudget,
+            })
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // R46 - confident filename skip
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn confident_navigational_query_skips_rerank() {
+        // SPEC-0010-R46.
+        let documents = vec![
+            document("leader", 1.0, vec![filename_candidate(1, "leader", 1.0)]),
+            document("runner", 0.5, vec![candidate(2, "runner", 0.5)]),
+        ];
+        let config = RerankConfig {
+            skip_margin: Some(0.25),
+            ..RerankConfig::default()
+        };
+        assert_eq!(
+            confident_filename_skip(QueryClass::Navigational, &config, &documents),
+            Some(SkipReason::ConfidentFilename)
+        );
+        assert_eq!(
+            confident_filename_skip(QueryClass::Identifier, &config, &documents),
+            Some(SkipReason::ConfidentFilename)
+        );
+        // A conceptual query, a larger margin, an unset margin, and a leader
+        // that no filename hit surfaced never skip.
+        assert_eq!(
+            confident_filename_skip(QueryClass::Conceptual, &config, &documents),
+            None
+        );
+        assert_eq!(
+            confident_filename_skip(
+                QueryClass::Navigational,
+                &RerankConfig {
+                    skip_margin: Some(0.9),
+                    ..RerankConfig::default()
+                },
+                &documents
+            ),
+            None
+        );
+        assert_eq!(
+            confident_filename_skip(
+                QueryClass::Navigational,
+                &RerankConfig::default(),
+                &documents
+            ),
+            None
+        );
+        let lexical_leader = vec![
+            document("leader", 1.0, vec![candidate(1, "leader", 1.0)]),
+            document("runner", 0.5, vec![candidate(2, "runner", 0.5)]),
+        ];
+        assert_eq!(
+            confident_filename_skip(QueryClass::Navigational, &config, &lexical_leader),
+            None
+        );
+    }
+
+    #[test]
+    fn skip_reason_is_recorded() {
+        // SPEC-0010-R46: a skipped rerank leaves the refined ordering final.
+        let (documents, texts) = corpus(2, 1);
+        let config = RerankConfig::default();
+        let reranker = FakeReranker::new(Behaviour::Scores);
+        let cache = RerankCache::new(8);
+        let clock = FakeClock::new(1);
+        let mut call = request(&config, &documents, &texts);
+        call.skip = Some(SkipReason::QueryClass);
+        let report = run(&call, Some(&reranker), None, &cache, &clock).expect("not cancelled");
+        assert_eq!(
+            report.outcome,
+            RerankOutcome::Skipped {
+                reason: SkipReason::QueryClass
+            }
+        );
+        assert!(!report.applied);
+        assert_eq!(reranker.calls(), 0);
+    }
+
+    // ------------------------------------------------------------------
+    // R47 - score cache
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn rerank_cache_hit_avoids_inference() {
+        // SPEC-0010-R47: a repeated pair never reaches the model.
+        let (documents, texts) = corpus(6, 2);
+        let config = RerankConfig::default();
+        let reranker = FakeReranker::new(Behaviour::Scores);
+        let cache = RerankCache::new(64);
+        let clock = FakeClock::new(1);
+        let first = run(
+            &request(&config, &documents, &texts),
+            Some(&reranker),
+            None,
+            &cache,
+            &clock,
+        )
+        .expect("not cancelled");
+        assert!(first.applied);
+        assert_eq!(first.cache_hits, 0);
+        let calls_after_first = reranker.calls();
+        let second = run(
+            &request(&config, &documents, &texts),
+            Some(&reranker),
+            None,
+            &cache,
+            &clock,
+        )
+        .expect("not cancelled");
+        assert_eq!(reranker.calls(), calls_after_first, "no new inference");
+        assert_eq!(second.cache_hits, first.selected);
+        assert_eq!(second.scores, first.scores, "a cache hit is equivalent");
+        assert_eq!(second.applied, first.applied);
+    }
+
+    #[test]
+    fn rerank_cache_evicts_at_capacity() {
+        // SPEC-0010-R47.
+        let cache = RerankCache::new(2);
+        for index in 0..3 {
+            cache.insert(
+                CacheKey {
+                    query: "q".into(),
+                    passage: format!("p{index}"),
+                    variant: "v".into(),
+                },
+                index as f32,
+            );
+        }
+        assert_eq!(cache.len(), 2);
+    }
+
+    #[test]
+    fn rerank_cache_key_never_appears_in_logs() {
+        // SPEC-0010-R47, R55: Debug is counters only.
+        let cache = RerankCache::new(4);
+        cache.insert(
+            CacheKey {
+                query: "sentinel-query".into(),
+                passage: "sentinel-passage".into(),
+                variant: "sentinel-variant".into(),
+            },
+            1.0,
+        );
+        let rendered = format!("{cache:?}");
+        for sentinel in ["sentinel-query", "sentinel-passage", "sentinel-variant"] {
+            assert!(!rendered.contains(sentinel));
+        }
+        assert!(rendered.contains("entries: 1"));
+    }
+
+    // ------------------------------------------------------------------
+    // R48 - fail-open
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn absent_reranker_keeps_refined_order() {
+        // SPEC-0010-R48.
+        let (documents, texts) = corpus(2, 1);
+        let config = RerankConfig::default();
+        let cache = RerankCache::new(8);
+        let clock = FakeClock::new(1);
+        let report = run(
+            &request(&config, &documents, &texts),
+            None,
+            None,
+            &cache,
+            &clock,
+        )
+        .expect("not cancelled");
+        assert!(!report.applied);
+        assert!(report.scores.is_empty());
+        assert_eq!(
+            report.outcome,
             RerankOutcome::Skipped {
                 reason: SkipReason::NoModel
             }
         );
         assert_eq!(
-            event,
+            report.event,
             Some(RankingEvent::Degraded {
                 emission: Emission::Reranked,
                 stage: RankingStage::Rerank,
@@ -56,23 +1193,179 @@ mod tests {
     }
 
     #[test]
-    fn disabled_or_class_forbidden_rerank_reports_disabled() {
-        // SPEC-0010-R19: a class may forbid the reranked emission.
-        let disabled = RerankConfig {
-            enabled: false,
+    fn reranker_error_fails_open_with_typed_event() {
+        // SPEC-0010-R48.
+        let (documents, texts) = corpus(4, 2);
+        let config = RerankConfig::default();
+        let reranker = FakeReranker::new(Behaviour::Error);
+        let cache = RerankCache::new(8);
+        let clock = FakeClock::new(1);
+        let report = run(
+            &request(&config, &documents, &texts),
+            Some(&reranker),
+            None,
+            &cache,
+            &clock,
+        )
+        .expect("an inference error never escapes");
+        assert!(!report.applied);
+        assert_eq!(
+            report.event,
+            Some(RankingEvent::Degraded {
+                emission: Emission::Reranked,
+                stage: RankingStage::Rerank,
+                reason: DegradeReason::RerankerError,
+            })
+        );
+    }
+
+    #[test]
+    fn non_finite_scores_fail_open() {
+        // SPEC-0010-R48, SPEC-0005-R10: never integrate a NaN.
+        let (documents, texts) = corpus(4, 2);
+        let config = RerankConfig::default();
+        let reranker = FakeReranker::new(Behaviour::NonFinite);
+        let cache = RerankCache::new(8);
+        let clock = FakeClock::new(1);
+        let report = run(
+            &request(&config, &documents, &texts),
+            Some(&reranker),
+            None,
+            &cache,
+            &clock,
+        )
+        .expect("not cancelled");
+        assert!(!report.applied);
+        assert!(report.scores.is_empty());
+    }
+
+    #[test]
+    fn per_call_cancellation_degrades_instead_of_failing_the_pass() {
+        // SPEC-0010 5.5: a per-call abandonment is `Degraded`, not `Cancelled`.
+        let (documents, texts) = corpus(4, 2);
+        let config = RerankConfig::default();
+        let reranker = FakeReranker::new(Behaviour::Cancelled);
+        let cache = RerankCache::new(8);
+        let clock = FakeClock::new(1);
+        let report = run(
+            &request(&config, &documents, &texts),
+            Some(&reranker),
+            None,
+            &cache,
+            &clock,
+        )
+        .expect("not cancelled");
+        assert!(!report.applied);
+        assert_eq!(
+            report.event,
+            Some(RankingEvent::Degraded {
+                emission: Emission::Reranked,
+                stage: RankingStage::Rerank,
+                reason: DegradeReason::Cancelled,
+            })
+        );
+    }
+
+    #[test]
+    fn cancel_between_rerank_pairs_stops_work() {
+        // SPEC-0010-R11: the whole pass is cancelled, no partial result.
+        let (documents, texts) = corpus(6, 2);
+        let config = RerankConfig::default();
+        let token = CancelToken::new();
+        let reranker = FakeReranker::new(Behaviour::CancelsOuter);
+        let cache = RerankCache::new(8);
+        let clock = FakeClock::new(1);
+        let error = run(
+            &request(&config, &documents, &texts),
+            Some(&reranker),
+            Some(&token),
+            &cache,
+            &clock,
+        )
+        .expect_err("the outer token was set");
+        assert!(matches!(error, RankingError::Cancelled));
+        assert_eq!(reranker.calls(), 1, "no further micro-batch ran");
+    }
+
+    #[test]
+    fn configured_options_reach_every_call() {
+        // SPEC-0010-R45: token budget and micro-batch come from config.
+        let (documents, texts) = corpus(10, 2);
+        let config = RerankConfig {
+            token_budget: 128,
+            micro_batch: 3,
             ..RerankConfig::default()
         };
+        let reranker = FakeReranker::new(Behaviour::Scores);
+        let cache = RerankCache::new(64);
+        let clock = FakeClock::new(1);
+        let report = run(
+            &request(&config, &documents, &texts),
+            Some(&reranker),
+            None,
+            &cache,
+            &clock,
+        )
+        .expect("not cancelled");
+        assert!(report.applied);
+        let batches = reranker.batches();
+        assert_eq!(batches.iter().sum::<usize>(), report.selected);
+        assert!(batches.iter().all(|size| *size <= config.micro_batch));
+    }
+
+    // ------------------------------------------------------------------
+    // Determinism
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn rerank_is_deterministic_given_fixed_scores() {
+        // SPEC-0010-R7: fixed component outcomes give identical results.
+        let (documents, texts) = corpus(12, 2);
+        let config = RerankConfig::default();
+        let first_cache = RerankCache::new(256);
+        let second_cache = RerankCache::new(256);
+        let first = run(
+            &request(&config, &documents, &texts),
+            Some(&FakeReranker::new(Behaviour::Scores)),
+            None,
+            &first_cache,
+            &FakeClock::new(0),
+        )
+        .expect("not cancelled");
+        let second = run(
+            &request(&config, &documents, &texts),
+            Some(&FakeReranker::new(Behaviour::Scores)),
+            None,
+            &second_cache,
+            &FakeClock::new(0),
+        )
+        .expect("not cancelled");
+        assert_eq!(first.outcome, second.outcome);
+        assert_eq!(first.scores, second.scores);
+        assert_eq!(first.selected, second.selected);
+    }
+
+    #[test]
+    fn empty_candidate_set_skips_with_no_pairs() {
+        // SPEC-0010-R44: no eligible pair is a typed skip, not an error.
+        let documents: Vec<DocumentGroup> = Vec::new();
+        let texts = BTreeMap::new();
+        let config = RerankConfig::default();
+        let reranker = FakeReranker::new(Behaviour::Scores);
+        let cache = RerankCache::new(8);
+        let report = run(
+            &request(&config, &documents, &texts),
+            Some(&reranker),
+            None,
+            &cache,
+            &FakeClock::new(1),
+        )
+        .expect("not cancelled");
         assert_eq!(
-            outcome(&disabled, &StageBudget::full()),
-            (RerankOutcome::Disabled, None)
-        );
-        let budget = StageBudget {
-            max_stage: seeky_core::MaxStage::Hybrid,
-            rerank_allowed: false,
-        };
-        assert_eq!(
-            outcome(&RerankConfig::default(), &budget),
-            (RerankOutcome::Disabled, None)
+            report.outcome,
+            RerankOutcome::Skipped {
+                reason: SkipReason::NoPairs
+            }
         );
     }
 }

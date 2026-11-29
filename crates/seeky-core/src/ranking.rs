@@ -17,6 +17,23 @@ use serde::{Deserialize, Serialize};
 /// Shape version of [`RankingConfig`] at SPEC-0010 v0.2 (R4).
 pub const RANKING_CONFIG_VERSION: u32 = 1;
 
+/// Floor of the configured rerank depth, in pairs (SPEC-0010-R44; ADR-0027
+/// decision 3).
+///
+/// The floor bounds the *configured* depth: an enabled rerank stage must offer
+/// at least this many pairs, so the pair count of one call can never be
+/// smaller than the floor when enough candidates exist. It never overruns the
+/// S6 budget: a query whose remaining headroom cannot fit the floor is skipped
+/// instead (SPEC-0010 5.5).
+pub const RERANK_PAIR_FLOOR: usize = 10;
+
+/// Provisional budget of the reranked emission at the default depth, in
+/// milliseconds from query submission (S6; ADR-0027 decision 2).
+///
+/// The remaining headroom of a pass is this value minus the time already
+/// spent; [`RerankConfig::latency_budget_ms`] overrides it when set.
+pub const S6_RERANK_BUDGET_MS: u64 = 1_500;
+
 // ---------------------------------------------------------------------------
 // RankingConfig and its sub-configs (§4.2)
 // ---------------------------------------------------------------------------
@@ -701,8 +718,16 @@ impl RerankConfig {
         if self.token_budget == 0 {
             return Err(invalid("rerank.token_budget"));
         }
-        if self.max_pairs == 0 {
-            return Err(invalid("rerank.max_pairs"));
+        if self.enabled {
+            // R44: an enabled stage keeps the ten-pair floor, so a smaller
+            // configured depth is out of range rather than a silently reduced
+            // one. A disabled stage is inert and may carry any value.
+            if self.max_pairs < RERANK_PAIR_FLOOR {
+                return Err(invalid("rerank.max_pairs"));
+            }
+            if self.documents.saturating_mul(self.passages_per_document) < RERANK_PAIR_FLOOR {
+                return Err(invalid("rerank.documents"));
+            }
         }
         if self.micro_batch == 0 {
             return Err(invalid("rerank.micro_batch"));
@@ -714,6 +739,11 @@ impl RerankConfig {
         }
         if self.cache_capacity == 0 {
             return Err(invalid("rerank.cache_capacity"));
+        }
+        if self.latency_budget_ms == Some(0) {
+            // A zero budget would silently disable the stage; express that
+            // with `enabled = false` instead (R3, R57).
+            return Err(invalid("rerank.latency_budget_ms"));
         }
         Ok(())
     }
@@ -782,6 +812,17 @@ impl RankingConfig {
     pub fn config_hash(&self) -> String {
         sha256::hex(self.canonical_json().as_bytes())
     }
+}
+
+/// Lowercase SHA-256 of arbitrary bytes.
+///
+/// The cache key of SPEC-0010-R47 hashes the NFC query text and the passage
+/// text; `seeky-core` keeps its `serde` + `thiserror` dependency set, so the
+/// digest that also renders [`RankingConfig::config_hash`] is exposed here
+/// instead of pulling a hashing crate into an engine crate.
+#[must_use]
+pub fn sha256_hex_bytes(data: &[u8]) -> String {
+    sha256::hex(data)
 }
 
 impl RankingCandidateDepths {
@@ -1819,6 +1860,9 @@ mod tests {
         assert_eq!(config.rerank.skip_margin, None);
         assert_eq!(config.rerank.cache_capacity, 1024);
         assert_eq!(config.rerank.latency_budget_ms, None);
+        // R44: the configured depth keeps the ADR-0027 ten-pair floor.
+        assert!(config.rerank.max_pairs >= RERANK_PAIR_FLOOR);
+        assert!(config.rerank.documents * config.rerank.passages_per_document >= RERANK_PAIR_FLOOR);
         assert!(config.diversity.enabled);
         assert_eq!(config.diversity.lambda, 0.8);
         assert_eq!(config.diversity.min_rel_ratio, 0.25);
@@ -1915,7 +1959,15 @@ mod tests {
             }),
             ("rerank.token_budget", |c| c.rerank.token_budget = 0),
             ("rerank.max_pairs", |c| c.rerank.max_pairs = 0),
+            ("rerank.max_pairs", |c| c.rerank.max_pairs = 5),
+            ("rerank.documents", |c| {
+                c.rerank.documents = 4;
+                c.rerank.max_pairs = 10;
+            }),
             ("rerank.micro_batch", |c| c.rerank.micro_batch = 0),
+            ("rerank.latency_budget_ms", |c| {
+                c.rerank.latency_budget_ms = Some(0);
+            }),
             ("rerank.skip_margin", |c| c.rerank.skip_margin = Some(1.5)),
             ("rerank.cache_capacity", |c| c.rerank.cache_capacity = 0),
             ("diversity.lambda", |c| c.diversity.lambda = 1.5),

@@ -25,8 +25,8 @@ use seeky_core::{
     BackendDescriptor, CancelToken, CandidateDepths, ChunkContext, DepthReport, DocumentMetadata,
     Emission, FilterApplication, FilterMode, FilterReport, FilterSupport, Hydration, MaxStage,
     PassageId, QueryAnalysis, RankingCandidateDepths, RankingConfig, RankingEvent, RankingStage,
-    ResolvedFilter, RetrieverKind, RetrieverRank, SearchHit, SearchStage, SkipReason, StageEvent,
-    StageSwitch, StageTiming, UnitFilter, UnitRef, document_matches,
+    ResolvedFilter, RetrieverKind, RetrieverRank, SearchHit, SearchStage, StageEvent, StageSwitch,
+    StageTiming, UnitFilter, UnitRef, document_matches,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;
@@ -122,7 +122,38 @@ pub fn search_with_ranking(
     ranking: &RankingConfig,
     cancel: Option<&CancelToken>,
 ) -> std::result::Result<RankingOutcome, RankingError> {
-    search_with_ranking_in(params, ranking, cancel, &QueryEnvironment::default())
+    search_with_ranking_reranked(
+        params,
+        ranking,
+        cancel,
+        &crate::rerank::RerankWiring::none(),
+    )
+}
+
+/// Run one ranking pass with a provisioned cross-encoder (WP-4.8).
+///
+/// The Refined ordering is final when reranking starts; the reranked emission
+/// replaces it only when the model returned finite scores within the S6 budget
+/// (SPEC-0010 5.5, R48). `wiring` carries the model, the process-local score
+/// cache, and the rolling per-pair cost estimate; [`crate::rerank::RerankWiring::none`]
+/// is the no-model path.
+///
+/// # Errors
+///
+/// As [`search_with_ranking`].
+pub fn search_with_ranking_reranked(
+    params: &SearchParameters<'_>,
+    ranking: &RankingConfig,
+    cancel: Option<&CancelToken>,
+    wiring: &crate::rerank::RerankWiring<'_>,
+) -> std::result::Result<RankingOutcome, RankingError> {
+    search_with_ranking_reranked_in(
+        params,
+        ranking,
+        cancel,
+        &QueryEnvironment::default(),
+        wiring,
+    )
 }
 
 /// Run one ranking pass with the analyzer's external inputs (WP-4.2).
@@ -148,8 +179,31 @@ pub fn search_with_ranking_in(
     cancel: Option<&CancelToken>,
     environment: &QueryEnvironment<'_>,
 ) -> std::result::Result<RankingOutcome, RankingError> {
+    search_with_ranking_reranked_in(
+        params,
+        ranking,
+        cancel,
+        environment,
+        &crate::rerank::RerankWiring::none(),
+    )
+}
+
+/// The one ranking pass body: analyzer inputs plus the optional reranker wiring
+/// (WP-4.8).
+///
+/// # Errors
+///
+/// As [`search_with_ranking`].
+pub fn search_with_ranking_reranked_in(
+    params: &SearchParameters<'_>,
+    ranking: &RankingConfig,
+    cancel: Option<&CancelToken>,
+    environment: &QueryEnvironment<'_>,
+    wiring: &crate::rerank::RerankWiring<'_>,
+) -> std::result::Result<RankingOutcome, RankingError> {
     ranking.validate()?;
     let limit = params.limit.max(1);
+    let pass_clock = crate::rerank::PassClock::default();
     let mut depths = ranking.candidate;
     if params.query_vector.is_none() {
         depths.dense = 0;
@@ -420,9 +474,21 @@ pub fn search_with_ranking_in(
 
     // Refined: diversity, then snippets over the returned candidates. The class
     // budget may stop the pass at Hybrid (R19); the stages still report why.
+    let dropped_by_cap = grouping.dropped_by_cap;
+    // The reranked emission needs the pre-diversity groups for its
+    // re-aggregation (R49); only clone when a model may actually run.
+    let rerank_possible = refine_allowed
+        && budget.rerank_allowed
+        && ranking.rerank.enabled
+        && wiring.reranker.is_some();
+    let pre_diversity = if rerank_possible {
+        Some(grouping.documents.clone())
+    } else {
+        None
+    };
     retrieve::poll(cancel)?;
     let started = Instant::now();
-    let diverse = if refine_allowed {
+    let mut diverse = if refine_allowed {
         diversity::diversify(grouping.documents, &ranking.diversity)
     } else {
         grouping.documents
@@ -440,6 +506,158 @@ pub fn search_with_ranking_in(
         Some(diverse.len()),
         retrieve::elapsed_ns(started),
     );
+
+    // Reranked emission (WP-4.8; R44-R50; ADR-0027). It starts from the final
+    // Refined ordering, so a skip or a failure keeps it untouched (R48).
+    let mut document = document;
+    let mut rerank = seeky_core::RerankOutcome::Disabled;
+    if !budget.rerank_allowed {
+        // R19: the class forbids the reranked emission and says so.
+        rerank = rerank::class_forbidden().0;
+        record_event(
+            &mut events,
+            Emission::Reranked,
+            RankingStage::Rerank,
+            StageSwitch::SkippedByQueryClass,
+            Some(survivors.len()),
+            Some(survivors.len()),
+            0,
+        );
+    } else if refine_allowed && ranking.rerank.enabled {
+        let texts: BTreeMap<i64, &str> = survivors
+            .iter()
+            .map(|(context, _)| (context.chunk_id, context.text.as_str()))
+            .collect();
+        // A pass-local cache is the default; the engine shares one instance.
+        let owned_cache = rerank::RerankCache::new(ranking.rerank.cache_capacity);
+        let cache = wiring.cache.unwrap_or(&owned_cache);
+        let clock: &dyn rerank::RerankTime = wiring.clock.unwrap_or(&pass_clock);
+        retrieve::poll(cancel)?;
+        let report = rerank::run(
+            &rerank::RerankRequest {
+                config: &ranking.rerank,
+                // R13: the reranker sees the original NFC query, not the keys.
+                query: &analysis.normalized,
+                class: analysis.class,
+                documents: &diverse,
+                texts: &texts,
+                per_pair_ms: wiring.per_pair_ms,
+                skip: None,
+            },
+            wiring.reranker,
+            cancel,
+            cache,
+            clock,
+        )?;
+        if let Some(event) = report.event {
+            events.push(event);
+        }
+        rerank = report.outcome;
+        if report.applied {
+            let scored_pairs = match report.outcome {
+                seeky_core::RerankOutcome::Applied { pairs, .. } => pairs,
+                _ => 0,
+            };
+            // R5: the reranked emission reports Rerank, Reaggregate, Diversify
+            // in canonical order and never a second Document stage.
+            record_event(
+                &mut events,
+                Emission::Reranked,
+                RankingStage::Rerank,
+                StageSwitch::Enabled,
+                Some(report.selected),
+                Some(scored_pairs),
+                report.duration_ns,
+            );
+            let scores = report.scores;
+            for (context, score) in &mut survivors {
+                if let Some(value) = scores.get(&context.chunk_id) {
+                    *score = f64::from(*value);
+                }
+            }
+            // Reaggregate: the same aggregation contract and the same disabled
+            // signals, over the reranked passage evidence (R49). There is no
+            // second Document stage.
+            let mut reaggregation = crate::document::Grouping {
+                documents: pre_diversity.unwrap_or_default(),
+                dropped_by_cap,
+            };
+            for grouped in &mut reaggregation.documents {
+                for candidate in &mut grouped.candidates {
+                    if let Some(value) = scores.get(&candidate.passage.0) {
+                        candidate.score = f64::from(*value);
+                    }
+                }
+            }
+            retrieve::poll(cancel)?;
+            let started = Instant::now();
+            let refreshed = aggregate_documents(
+                &mut reaggregation,
+                &ranking.document,
+                &ranking.length,
+                &analysis,
+                &retrieval.rankings,
+                &survivors,
+                &depths,
+            );
+            record_event(
+                &mut events,
+                Emission::Reranked,
+                RankingStage::Reaggregate,
+                switch_for(ranking.document.enabled),
+                Some(reaggregation.documents.len()),
+                Some(reaggregation.documents.len()),
+                retrieve::elapsed_ns(started),
+            );
+            // Diversify runs again for the reranked emission (5.5).
+            retrieve::poll(cancel)?;
+            let started = Instant::now();
+            let reranked_documents =
+                diversity::diversify(reaggregation.documents, &ranking.diversity);
+            record_event(
+                &mut events,
+                Emission::Reranked,
+                RankingStage::Diversify,
+                switch_for(ranking.diversity.enabled),
+                Some(reranked_documents.len()),
+                Some(reranked_documents.len()),
+                retrieve::elapsed_ns(started),
+            );
+            // The reranked ordering replaces the refined one: survivors follow
+            // the document order and each document's passage order.
+            let by_passage: HashMap<i64, (ChunkContext, f64)> = survivors
+                .drain(..)
+                .map(|(context, score)| (context.chunk_id, (context, score)))
+                .collect();
+            let mut ordered: Vec<(ChunkContext, f64)> = Vec::with_capacity(by_passage.len());
+            let mut placed: HashSet<i64> = HashSet::with_capacity(by_passage.len());
+            for grouped in &reranked_documents {
+                for candidate in &grouped.candidates {
+                    if placed.contains(&candidate.passage.0) {
+                        continue;
+                    }
+                    if let Some((context, _)) = by_passage.get(&candidate.passage.0) {
+                        placed.insert(candidate.passage.0);
+                        ordered.push((context.clone(), candidate.score));
+                    }
+                }
+            }
+            let mut leftovers: Vec<(ChunkContext, f64)> = by_passage
+                .into_values()
+                .filter(|(context, _)| !placed.contains(&context.chunk_id))
+                .collect();
+            leftovers.sort_by(|left, right| {
+                right
+                    .1
+                    .total_cmp(&left.1)
+                    .then_with(|| left.0.chunk_id.cmp(&right.0.chunk_id))
+            });
+            ordered.extend(leftovers);
+            survivors = ordered;
+            diverse = reranked_documents;
+            document = refreshed.or(document);
+        }
+    }
 
     let selected = survivors.len().min(limit);
     if !phrases.is_empty() {
@@ -511,34 +729,6 @@ pub fn search_with_ranking_in(
         Some(candidates_in),
         hits.len(),
     );
-
-    // The reranked emission is WP-4.8's; record why it did not replace the
-    // ordering instead of inventing one (R48). A class that forbids reranking
-    // says so, not "disabled by config" (R19).
-    let (rerank, rerank_event) = if budget.rerank_allowed {
-        rerank::outcome(&ranking.rerank, &budget)
-    } else {
-        (
-            seeky_core::RerankOutcome::Skipped {
-                reason: SkipReason::QueryClass,
-            },
-            None,
-        )
-    };
-    if let Some(event) = rerank_event {
-        events.push(event);
-    }
-    if !budget.rerank_allowed {
-        record_event(
-            &mut events,
-            Emission::Reranked,
-            RankingStage::Rerank,
-            StageSwitch::SkippedByQueryClass,
-            Some(hits.len()),
-            Some(hits.len()),
-            0,
-        );
-    }
 
     let mut distinct_documents = HashSet::with_capacity(hits.len());
     for hit in &hits {
