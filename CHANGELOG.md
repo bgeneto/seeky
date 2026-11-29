@@ -22,6 +22,15 @@ roadmap (§6), with the date.
   privacy-safe `tracing` spans. `seeky-core` owns the manifest and trait
   types; `seeky-infer` owns the runtime and has no `unsafe` or `PATH`
   mutation.
+- Store v2 (WP-2.4, SPEC-0006 R1–R19): schema v2 with `PRAGMA user_version`
+  and forward transactional migrations; the PoC database migrates without
+  losing roots, files, passages, or settings while dropping the
+  unknown-space PoC vectors; one store-writer actor with unit/time batching;
+  a WAL reader pool with pinned read snapshots; storage accounting, disk-full
+  pause/resume, corrupt-database quarantine, external-instance outbox replay,
+  invalid-instance detection, and the generation/channel/embedding-cache
+  skeletons. `seeky-engine` and `seeky-search` read and write only through
+  the store; lexical and filename ranking is unchanged.
 - `tools/model-export` v2 (WP-2.2): `export`, `quantize`, `parity`,
   `emit-manifest`, and `screen` subcommands for the SPEC-0005 bake-off
   protocol, with static-bucket exports, a quantization matrix, dev-only
