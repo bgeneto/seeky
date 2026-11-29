@@ -2,7 +2,7 @@
 //! evaluation diagnostics projection (SPEC-0010 §4.3).
 
 use crate::RankingError;
-use crate::document::DocumentGroup;
+use crate::document::{DocumentGroup, DocumentLayerReport};
 use seeky_core::{
     ChunkContext, DedupeReport, DepthReport, DocId, DocumentSignals, FilterReport, PassageId,
     QueryAnalysis, RankedHit, RankingCandidateDepths, RankingDiagnostics, RankingEvent,
@@ -54,6 +54,8 @@ pub struct RankingOutcome {
     pub analysis: QueryAnalysis,
     /// Document-layer groups.
     pub documents: Vec<DocumentGroup>,
+    /// What the document layer did; `None` when the layer is disabled (WP-4.4).
+    pub document: Option<DocumentLayerReport>,
     /// Dedupe counters when the stage ran.
     pub dedupe: Option<DedupeReport>,
     /// Reranked emission outcome.

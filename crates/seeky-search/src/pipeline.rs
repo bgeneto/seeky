@@ -11,7 +11,10 @@
 
 use crate::config;
 use crate::diversity;
-use crate::document::{Candidate, dedupe_passages, group};
+use crate::document::{
+    AggregateInput, Candidate, DocumentLayerReport, PassageEvidence, RankingEvidence, aggregate,
+    dedupe_passages, group, order_by_best_passage,
+};
 use crate::fuse;
 use crate::outcome::{self, HitSources, RankingOutcome, SearchResult};
 use crate::query;
@@ -21,11 +24,11 @@ use crate::{Error, RankingError, Result};
 use seeky_core::{
     BackendDescriptor, CancelToken, CandidateDepths, ChunkContext, DepthReport, DocumentMetadata,
     Emission, FilterApplication, FilterMode, FilterReport, FilterSupport, Hydration, MaxStage,
-    PassageId, RankingCandidateDepths, RankingConfig, RankingEvent, RankingStage, ResolvedFilter,
-    RetrieverRank, SearchHit, SearchStage, SkipReason, StageEvent, StageSwitch, StageTiming,
-    UnitFilter, UnitRef, document_matches,
+    PassageId, QueryAnalysis, RankingCandidateDepths, RankingConfig, RankingEvent, RankingStage,
+    ResolvedFilter, RetrieverKind, RetrieverRank, SearchHit, SearchStage, SkipReason, StageEvent,
+    StageSwitch, StageTiming, UnitFilter, UnitRef, document_matches,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;
 
 use crate::query::QueryEnvironment;
@@ -400,8 +403,20 @@ pub fn search_with_ranking_in(
         .map(|candidate| candidate.passage.0)
         .collect();
     grouping.retain(&kept_passages);
-    crate::document::order_documents(&mut grouping.documents);
     survivors.retain(|(context, _)| kept_passages.contains(&context.chunk_id));
+
+    // Aggregation (§5.4): the signals read the capped, deduped candidates'
+    // hydrated text and the rankings that surfaced them. This is the Document
+    // stage's second half — there is no separate stage event (R5).
+    let document = aggregate_documents(
+        &mut grouping,
+        &ranking.document,
+        &ranking.length,
+        &analysis,
+        &retrieval.rankings,
+        &survivors,
+        &depths,
+    );
 
     // Refined: diversity, then snippets over the returned candidates. The class
     // budget may stop the pass at Hybrid (R19); the stages still report why.
@@ -538,7 +553,10 @@ pub fn search_with_ranking_in(
             lexical: depths.lexical,
             dense: depths.dense,
         },
-        candidate_cap_reached: retrieval.candidate_cap_reached,
+        // R27: a truncation by the per-document cap is reported through the
+        // SPEC-0002 §9.4.1 flag, not a new one.
+        candidate_cap_reached: retrieval.candidate_cap_reached
+            || document.is_some_and(|report| report.dropped_by_cap > 0),
     };
     if params.telemetry {
         stages.sort_by_key(|timing| timing.stage as u8);
@@ -554,6 +572,7 @@ pub fn search_with_ranking_in(
         events,
         analysis,
         documents: diverse,
+        document,
         dedupe: if ranking.dedupe.enabled {
             Some(dedupe.report)
         } else {
@@ -572,6 +591,98 @@ fn switch_for(enabled: bool) -> StageSwitch {
         StageSwitch::Enabled
     } else {
         StageSwitch::DisabledByConfig
+    }
+}
+
+/// Aggregate the document layer, or keep the as-built v1 document order.
+///
+/// The evidence of §5.4 lives in the pass's hydrated candidates and the tagged
+/// rankings that produced them; this function builds those explicit inputs and
+/// hands them to the pure stage. With the layer disabled it scores each document
+/// by its best fused passage, which is exactly the order v1 had (R12).
+fn aggregate_documents(
+    grouping: &mut crate::document::Grouping,
+    config: &seeky_core::DocumentConfig,
+    length: &seeky_core::LengthConfig,
+    analysis: &QueryAnalysis,
+    rankings: &[retrieve::FusionRanking],
+    survivors: &[(ChunkContext, f64)],
+    depths: &RankingCandidateDepths,
+) -> Option<DocumentLayerReport> {
+    if !config.enabled {
+        order_by_best_passage(&mut grouping.documents);
+        return None;
+    }
+    let content_terms: Vec<String> =
+        query::content_terms(&analysis.lexical_keys, &analysis.identifiers)
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+    let mut evidence: BTreeMap<i64, PassageEvidence<'_>> = BTreeMap::new();
+    for (context, _) in survivors {
+        evidence.entry(context.chunk_id).or_insert(PassageEvidence {
+            text: &context.text,
+            filename_score: None,
+        });
+    }
+    // `title` reads the raw filename score of the ordinal-0 passage the
+    // retriever surfaced (§5.4); those are exactly the filename ranking's units.
+    let filename_scores: BTreeMap<i64, f32> = rankings
+        .iter()
+        .find(|ranking| ranking.tag.retriever == RetrieverKind::Filename)
+        .map(|ranking| {
+            ranking
+                .units
+                .iter()
+                .zip(ranking.scores.iter())
+                .filter_map(|(unit, score)| match unit {
+                    UnitRef::Passage(id) => Some((id.0, *score)),
+                    UnitRef::Visual(_) => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    for (passage, score) in &filename_scores {
+        if let Some(evidence) = evidence.get_mut(passage) {
+            evidence.filename_score = Some(*score);
+        }
+    }
+    // `consensus` counts only the rankings the pass enabled (R25); the
+    // denominator is the configured count, so an enabled but empty ranking still
+    // lowers consensus rather than disappearing from it.
+    let enabled_rankings: Vec<RankingEvidence> = rankings
+        .iter()
+        .filter(|ranking| ranking_enabled(ranking.tag.retriever, depths))
+        .map(|ranking| RankingEvidence {
+            tag: ranking.tag.clone(),
+            passages: ranking
+                .units
+                .iter()
+                .filter_map(|unit| match unit {
+                    UnitRef::Passage(id) => Some(*id),
+                    UnitRef::Visual(_) => None,
+                })
+                .collect(),
+        })
+        .collect();
+    Some(aggregate(
+        &mut grouping.documents,
+        &AggregateInput {
+            config,
+            length,
+            content_terms: &content_terms,
+            rankings: &enabled_rankings,
+            evidence: &evidence,
+        },
+    ))
+}
+
+/// Whether a first-stage ranking was enabled in this pass (R3, R25).
+fn ranking_enabled(kind: RetrieverKind, depths: &RankingCandidateDepths) -> bool {
+    match kind {
+        RetrieverKind::Filename => depths.filename > 0,
+        RetrieverKind::Lexical => depths.lexical > 0,
+        RetrieverKind::Dense => depths.dense > 0,
     }
 }
 
