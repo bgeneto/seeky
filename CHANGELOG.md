@@ -17,7 +17,7 @@ roadmap (§6), with the date.
   `sdc-smoke` dev with paired CIs. Two challengers beat the baseline on nDCG but
   fail Q2 on cross-lingual and filename categories, and none beats the best
   single retriever, so the default stays equal-weight RRF k=60; ADR-0035 is
-  Proposed and the config hash is unchanged.
+  accepted and the config hash is unchanged.
 - Installers and release record (WP-9.1, SPEC-0015 R1, R2, R5-R12, R14, R16):
   per-platform Tauri targets, PDFium staging, and `tools/seeky-release`, which
   emits canonical `release.json`/`SHA256SUMS` with per-build reproducibility and

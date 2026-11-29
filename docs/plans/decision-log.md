@@ -22,6 +22,24 @@ Entry format:
 
 ## Entries
 
+### D-0072 — ADR-0035 accepted: fusion stays RRF k=60 (2026-11-29)
+- By: orchestrator, WP-4.7; accepted by the delegated reviewer under ADR-0029
+- Question: accept the fusion bake-off conclusion and its conditional
+  candidates?
+- Options: accept the tie and keep the default, or adopt a conditional
+  challenger now.
+- Chosen: accept. Equal-weight `rrf` k=60 stays; `weighted_rrf` and `convex`
+  with a filename weight of 0.25 are the conditional candidates to re-test
+  after ADR-0031 is adopted, WP-4.3 supplies the engine environment, a dense
+  channel exists, and `sdc-v1` dev/test are available. The tie and Q1/Q2
+  failures are recorded in [ADR-0035](../adr/0035-fusion-default.md); no default
+  or spec change.
+- Revert: a later winning challenger supersedes the ADR; ADR-0003 is not
+  superseded now.
+- Links: [ADR-0035](../adr/0035-fusion-default.md),
+  [report](../benchmarks/results/2026-11-29-fusion-bakeoff/report.md),
+  [PR #78](https://github.com/bgeneto/seeky/pull/78)
+
 ### D-0071 — Fusion stays equal-weight RRF after the WP-4.7 screen (2026-11-29)
 - By: orchestrator, WP-4.7
 - Question: adopt weighted RRF, a different k, or a convex combination after the

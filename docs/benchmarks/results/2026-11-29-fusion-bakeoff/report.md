@@ -5,7 +5,7 @@
 | Work package / spec | WP-4.7 / [SPEC-0010](../../../specs/SPEC-0010-ranking-pipeline.md) v0.2 (R40–R43, §5.3) |
 | Hypothesis | A challenger fusion rule (RRF `k` variants, weighted RRF, per-ranking normalized convex combination, query-class weights) beats the ADR-0003 equal-weight RRF baseline on document-level quality without regressing a category or language slice beyond Q2 |
 | Gate(s) | **Q1** (default beats the best single retriever) and **Q2** (no category or language slice regresses by more than 2.0 nDCG@10 points) are evaluated in §2.6. S1–S6 are **not** measured: no index or latency run was made, and fusion adds one pass over at most 200 candidates |
-| Decision | **No challenger adopted — explicit tie and a Q2 failure.** Every challenger regresses at least one category or language slice beyond Q2's 2.0-point limit; the two that do not (RRF `k = 30`, `k = 100`) are inside the confidence interval of the baseline. The default stays `rrf`, `k = 60`, equal weights ([ADR-0003](../../../adr/0003-hybrid-retrieval-rrf.md)). A Proposed [ADR-0035](../../../adr/0035-fusion-default.md) records the outcome; it changes no default until accepted |
+| Decision | **No challenger adopted — explicit tie and a Q2 failure.** Every challenger regresses at least one category or language slice beyond Q2's 2.0-point limit; the two that do not (RRF `k = 30`, `k = 100`) are inside the confidence interval of the baseline. The default stays `rrf`, `k = 60`, equal weights ([ADR-0003](../../../adr/0003-hybrid-retrieval-rrf.md)). An accepted [ADR-0035](../../../adr/0035-fusion-default.md) records the outcome; it changes no default until accepted |
 | Commit | `e3d8824` (fusion tests); this report, the ADR draft and the raw runs are committed on top (`ebce07b`) |
 | Config hash | `ed861df4ecb28cf4186c2b75a0ec69771dd283a9b57798cebba5a27d2f1b8aec` (`RankingConfig::default()`, **unchanged** from WP-4.1/4.2/4.4 — challengers are non-default configurations measured offline, not a default or shape change) |
 | Hardware tier | **T2** (this workstation: Intel Core Ultra 7 265KF, 20 logical cores, 63.7 GB, Windows 11 Pro). No latency, throughput, or memory entry is a budget claim |
@@ -331,7 +331,7 @@ tied with the lexical channel alone, and it loses the cross-lingual slice and
 the `filename_partial` category by 17 points — far outside Q2. Weighted RRF at
 0.1–0.25 is the simpler equal-quality alternative and fails Q2 too. The
 Q2-clean `k` variants (`k = 30`, `k = 100`) are inside the baseline's CI, so
-they win nothing. A Proposed [ADR-0035](../../../adr/0035-fusion-default.md)
+they win nothing. An accepted [ADR-0035](../../../adr/0035-fusion-default.md)
 records the outcome; because it changes no default, it does not supersede
 ADR-0003.
 

@@ -57,4 +57,4 @@ Template: [`_template.md`](_template.md).
 | [0032](0032-release-builds-unwind-for-extraction-isolation.md) | Release builds unwind so extraction panics stay contained | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
 | [0033](0033-chunking-recipe-and-context-header.md) | Chunking recipe and the context header | Proposed |
 | [0034](0034-dense-vector-index-and-quantization.md) | Dense-vector index backend and quantization | Proposed |
-| [0035](0035-fusion-default.md) | Fusion default after the WP-4.7 bake-off | Proposed |
+| [0035](0035-fusion-default.md) | Fusion default after the WP-4.7 bake-off | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |

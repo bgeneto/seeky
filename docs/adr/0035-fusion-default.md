@@ -1,6 +1,6 @@
 # ADR-0035 - Fusion default after the WP-4.7 bake-off
 
-- **Status:** Proposed
+- **Status:** Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029)
 - **Date:** 2026-11-29
 - **Related:** [ADR-0003](0003-hybrid-retrieval-rrf.md),
   [ADR-0017](0017-spec-and-benchmark-driven-development.md),
