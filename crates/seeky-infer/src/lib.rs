@@ -10,6 +10,7 @@
 mod embedder;
 mod manifest;
 mod ocr;
+mod provider;
 mod reranker;
 mod runtime;
 mod session;

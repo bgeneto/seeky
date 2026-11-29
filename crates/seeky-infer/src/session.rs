@@ -101,6 +101,10 @@ pub(crate) trait SessionRunner: Send {
     fn reconfigure(&mut self, limits: SessionLimits) -> Result<()>;
 }
 
+/// ONNX Runtime session builder, kept crate-private so no ORT type crosses the
+/// crate boundary (SPEC-0005-R8, SPEC-0012-R1). EP loaders register here.
+pub(crate) type SessionBuilder = ort::session::builder::SessionBuilder;
+
 /// Creates sessions. Production uses [`OrtFactory`]; tests use fake runners.
 pub(crate) trait SessionFactory: Send + Sync {
     fn create(&self, spec: &SessionSpec) -> Result<Box<dyn SessionRunner>>;
