@@ -301,6 +301,28 @@ def test_unknown_candidate_is_a_typed_error():
         )
 
 
+def test_the_windows_ocr_adapter_is_committed_and_needs_only_an_interpreter(monkeypatch):
+    adapter = ocr_screen.DEFAULT_WINRT_ADAPTER
+    assert adapter.is_file(), "the Windows.Media.Ocr adapter must be reproducible from the repo"
+    assert adapter.name == "winrt_ocr_adapter.py"
+    requirements = adapter.parent.parent / "requirements-winrt.txt"
+    assert requirements.is_file()
+    pinned = requirements.read_text(encoding="utf-8")
+    assert "winsdk==" in pinned
+    assert "MIT" in pinned
+
+    monkeypatch.delenv("SEEKY_OCR_WINRT_PYTHON", raising=False)
+    monkeypatch.delenv("SEEKY_OCR_WINRT_ADAPTER", raising=False)
+    with pytest.raises(OcrScreenError) as raised:
+        ocr_screen.winrt_transcriber()
+    assert "requirements-winrt.txt" in str(raised.value)
+
+    monkeypatch.setenv("SEEKY_OCR_WINRT_PYTHON", "python")
+    assert callable(ocr_screen.winrt_transcriber())
+    with pytest.raises(OcrScreenError):
+        ocr_screen.winrt_transcriber(adapter=str(adapter.with_name("missing.py")))
+
+
 def test_render_tables_is_sanitized():
     report = {
         "variant": "fp32",

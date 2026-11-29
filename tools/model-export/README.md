@@ -41,6 +41,21 @@ licenses; pytest and setuptools MIT. Transitive versions and licenses are
 captured in the environment report. This tooling and its downloads are not
 shipped artifacts.
 
+`Windows.Media.Ocr` (a WP-2.11 OCR candidate: an OS component with no engine to
+ship) needs the Windows Runtime projection, which none of the environments above
+carry. It gets its own environment, and the adapter script is committed:
+
+```powershell
+py -3.11 -m venv "$env:LOCALAPPDATA%\seeky-dev\wp211\venv-winocr"
+& "$env:LOCALAPPDATA%\seeky-dev\wp211\venv-winocr\Scripts\python.exe" `
+    -m pip install -r tools/model-export/requirements-winrt.txt
+$env:SEEKY_OCR_WINRT_PYTHON = "$env:LOCALAPPDATA%\seeky-dev\wp211\venv-winocr\Scripts\python.exe"
+# tools/model-export/tools/winrt_ocr_adapter.py is the default adapter path.
+```
+
+`winsdk` is MIT (PyWinRT) and stays out of the product and of the pinned
+bake-off environments.
+
 ## Gate commands
 
 All commands refuse a workspace inside a Git worktree. Acquisition and reference
@@ -232,3 +247,35 @@ with the WP-2.1 integration; `seeky-bench bakeoff` already enforces the
 SPEC-0003-R21 test guard, so `screen`/`deploy` never open the `test` split. The
 Rust cross-language test that loads an emitted manifest in `seeky-infer` also
 lands after WP-2.1.
+
+### OCR screening (WP-2.11)
+
+`ocr-screen` is the Stage A screen for the OCR candidates in
+[`docs/benchmarks/candidates.md`](../../docs/benchmarks/candidates.md) §5. It
+runs each candidate in its reference runtime on the frozen public-domain pages
+that `prepare-ocr` renders, caches the transcript by
+`(candidate, revision, variant, input_sha256)`, and scores it.
+
+```powershell
+$python = "$env:LOCALAPPDATA\seeky-dev\wp06\venv\Scripts\python.exe"
+$workspace = "$env:LOCALAPPDATA\seeky-dev\wp211\wp211"
+$env:PYTHONPATH = "tools/model-export/src"
+
+& $python -m seeky_model_export.cli --workspace $workspace ocr-screen `
+    --candidates ppocrv6-tiny,florence2-base --threads 4 --allow-download `
+    --tables $workspace\tables.md
+```
+
+Candidates that need their own environment say so: `Windows.Media.Ocr` needs
+`SEEKY_OCR_WINRT_PYTHON` (above), and the transcription VLMs need the pinned
+Transformers environment. The cache is read before any runtime is built, so a
+repeat run loads no model, and the driver refuses the network unless
+`--allow-download` is passed.
+
+`--tables` writes sanitized markdown tables (no paths, no transcript text) for
+the committed report. CER/WER, the O4 hallucination counters, and the
+retrieval-impact proxy (document nDCG@10 / Recall@10 over deterministic
+anchored phrase queries) are computed here; the proxy uses
+`metrics.ndcg_at_k`, the same discount formula as `seeky-eval`. Stage B/C
+recompute retrieval impact with `seeky-eval` on the judged scanned-document
+slice.
