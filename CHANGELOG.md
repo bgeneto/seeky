@@ -12,6 +12,14 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Modality-aware engine contracts (WP-2.13, SPEC-0005 R20–R23, SPEC-0006
+  R25–R30): a manifest-validated `VisionEmbedder` with lazy, unloadable vision
+  sessions; manifest-driven Rust image preprocessing with raw-byte parity and
+  typed invalid/oversized-image errors; channels, `visual_units`, per-modality
+  vector instances, and lazy instance opening; rank-only fusion over a
+  variable list of tagged rankings; and the positive text-channel invariant.
+  `seeky-infer` gains `image` 0.25 (MIT/Apache-2.0, png/jpeg/webp); the text
+  path never opens or stats a vision component, and text results are unchanged.
 - Model Manifest v1 and the inference runtime v2 (WP-2.1, SPEC-0005
   R1–R19): a fail-closed `model.json` loader with SHA-256 asset checks,
   manifest-driven tokenizer, prompts, pooling, Matryoshka truncation and

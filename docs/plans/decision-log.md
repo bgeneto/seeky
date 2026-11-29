@@ -22,6 +22,32 @@ Entry format:
 
 ## Entries
 
+### D-0008 — Modality contract, residency, and preprocessing semantics (2026-11-29)
+- By: orchestrator, WP-2.13
+- Question: SPEC-0005 R20–R23 and SPEC-0006 R25–R30 leave several details
+  open: the typed error for a channel/component mismatch, when artifact
+  containment is checked, image size caps and resize semantics, and how the
+  text-channel invariant is enforced.
+- Chosen:
+  - `GenerationConflict::ComponentRequired` and `ComponentNotAllowed` for the
+    channel/component rules; a text channel requires lexical + filename (and
+    a text vector when it embeds), a non-text channel rejects them;
+  - structural manifest validation does not stat artifacts; containment is
+    checked at load before opening the selected component, satisfying R2 while
+    keeping R22 provable (the text load never touches vision files);
+  - image input is capped at 16 MP / 64 MiB with `ImageReader::limits`;
+    `shortest_edge`/`longest_edge` resize center crop-or-pad, `letterbox`
+    zero-pads, and `token_budget` is carried for the eventual visual model but
+    not applied now;
+  - the test-only counting backend proves text queries open no image instance.
+- Revert: change the error shape, caps, or resize rule in the manifest/preprocessing
+  implementation; no ADR is required, but a spec amendment is needed if the
+  observable contract changes.
+- Links: [PR #40](https://github.com/bgeneto/seeky/pull/40),
+  [SPEC-0005](../specs/SPEC-0005-model-manifest-and-ort-adapter.md) R20–R23,
+  [SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md)
+  R25–R30, [ADR-0023](../adr/0023-multimodal-ready-engine.md)
+
 ### D-0007 — Retrieval seam placement and filename scores in WP-2.5 (2026-11-29)
 - By: orchestrator, WP-2.5
 - Question: R20 requires `seeky-search` to retrieve only through core types and
