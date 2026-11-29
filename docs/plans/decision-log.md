@@ -22,6 +22,38 @@ Entry format:
 
 ## Entries
 
+### D-0076 — Stage B recommends `bekko-a8m`; no default yet (2026-11-29)
+- By: orchestrator, WP-2.6
+- Question: which compact embedder should be the deployment candidate after
+  Stage B?
+- Options: `bekko-a8m`, `bekko-a25m`, `granite-97m-r2`; exclude the mid tier or
+  wait for it.
+- Chosen: recommend **`bekko-a8m`** for the compact tier (best deployed
+  nDCG@10, lowest RSS and artifact size, only compact candidate at the I3 rate
+  on long documents); `bekko-a25m` loses deployed quality despite the Stage A
+  rank, and `granite-97m-r2` is slower. `gte-multilingual-base` fp16 fails
+  parity-on-load (0.9215) and is refused by the engine; `arctic-m-v2` and
+  `granite-311m-r2` are timeboxed out, so the mid tier is an explicit tie. No
+  default is selected; Stage B S2 failed on the pre-fix vector path and must be
+  re-measured after PR #66; Stage C (`sdc` test, CIs, ADR) remains.
+- Revert: re-run Stage B/C with the mid tier and the fixed vector scan before
+  the embedder ADR.
+- Links: [PR #82](https://github.com/bgeneto/seeky/pull/82),
+  [report](../benchmarks/results/2026-11-28-embedding-bakeoff/summary.md)
+
+### D-0075 — Reranker stays enabled and fails open with no model (2026-11-29)
+- By: orchestrator, WP-4.8
+- Question: should `rerank.enabled` stay true when no cross-encoder exists?
+- Options: turn it off until WP-2.3, or keep the seam active with a typed skip.
+- Chosen: keep it true; the deployed path reports `Skipped { NoModel }` with
+  `Degraded`, and the fail-open identity is measured (all metrics +0.000000).
+  The mechanics (pair floor vs S6, cache, reaggregation) are implemented and
+  tested; Q6/S6/K1 wait on a real reranker (WP-2.3 not triggered) and the
+  engine wiring (WP-4.3). No config hash change.
+- Revert: disable by config if a future model makes the default undesirable.
+- Links: [PR #80](https://github.com/bgeneto/seeky/pull/80),
+  [report](../benchmarks/results/2026-11-29-reranker/report.md)
+
 ### D-0074 — ADR-0034 accepted: exact-f32 stays, int8-rescore is the candidate (2026-11-29)
 - By: orchestrator, WP-2.9; accepted by the delegated reviewer under ADR-0029
 - Question: accept the dense-vector Stage A conclusion after the access-path

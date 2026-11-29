@@ -12,6 +12,18 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Embedding Stage B (WP-2.6): the three compact finalists are exported and
+  measured with parity-on-load (cos 0.9999–1.0000, R@100 0.9885–0.9988);
+  `gte-multilingual-base` fp16 fails parity-on-load and is refused, so the mid
+  tier is a timeboxed tie. `bekko-a8m` is the compact recommendation (best
+  deployed nDCG, lowest RSS/size); no default is selected, and S2 must be
+  re-measured after the vector-scan fix.
+- Reranker integration (WP-4.8, SPEC-0010 R44–R49): deterministic pair
+  selection with the 10-pair floor and S6 headroom skip, micro-batched
+  `score_pairs`, a bounded SHA-256 keyed cache, navigational/identifier skip,
+  and fail-open on absent/error/overrun/cancel with Reaggregate rather than a
+  second Document stage. With no cross-encoder the path reports
+  `Skipped { NoModel }`; Q6/S6 wait on WP-2.3.
 - Fusion bake-off (WP-4.7, SPEC-0010 R40-R43): RRF k variants, weighted RRF by
   retriever/query class, and normalized convex combination are measured on
   `sdc-smoke` dev with paired CIs. Two challengers beat the baseline on nDCG but
