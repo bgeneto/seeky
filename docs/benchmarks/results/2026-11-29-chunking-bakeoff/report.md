@@ -132,6 +132,15 @@ is a coverage and small-sample artefact, not a ranking result.
 From [`raw/measurements.csv`](raw/measurements.csv) (whole data directory,
 SQLite + FTS5, measured after each run):
 
+> **Base note (2026-11-29, after the rebase onto `main`).** The quality rows and
+> the chunk counts in this report reproduce byte-for-byte on the current base
+> (verified for `mldr-pt` `legacy` and `structure-384-48` and four `sdc-smoke`
+> rows: identical `run.trec` hashes). The **index-time column does not**: those
+> runs used the pre-scheduler synchronous pipeline, while `main` now indexes
+> through the job scheduler, which is slower for a bulk first index on this
+> host. Read the column as the pre-scheduler cost of each variant, and do not
+> compare it with any run after that landing.
+
 | Corpus / variant | Chunks | Index s | chunks/s | Data bytes | Bytes / 1M passages |
 |---|---:|---:|---:|---:|---:|
 | `mldr-pt` `legacy` | 213,695 | 39.2 | 5,452 | 653,062,783 | 3.06 GB |
