@@ -86,6 +86,19 @@ pub const TEXT_INPUT_RECIPE_VERSION: u32 = schema::TEXT_INPUT_RECIPE_VERSION;
 /// creates a new lexical generation (SPEC-0006-R13, Q7).
 pub const TEXT_CHUNKING_KEY: &str = schema::POC_CHUNKING_KEY;
 
+/// Canonical key of an embedding space (SPEC-0006 §4.1).
+///
+/// The engine compares this key of the model it loaded with the active
+/// generation's `space_key`, so a model that is not the one the generation's
+/// recipe names never contributes a dense query vector (SPEC-0013-R20).
+///
+/// # Errors
+///
+/// A typed failure when the recipe cannot be canonicalized.
+pub fn space_key(space: &SpaceRecipe) -> Result<String> {
+    generations::space_key(space)
+}
+
 /// Typed store failure.
 pub type Error = seeky_core::StoreError;
 
@@ -504,6 +517,25 @@ impl Store {
     pub fn generation_status(&self) -> Result<Vec<GenerationStatus>> {
         let connection = self.inner.readers.acquire()?;
         let result = report::generation_status_of(&connection);
+        self.inner.readers.release(connection);
+        result
+    }
+
+    /// Semantic coverage of the active text generation, per root
+    /// (SPEC-0013-R19).
+    ///
+    /// Exact counts from one grouped query: passages in the generation's
+    /// chunking and passages that carry a vector for it, with `1.0` for a root
+    /// that has nothing to embed and `0.0` with no generation when no model has
+    /// been installed yet. It opens no index backend and returns no root path,
+    /// so a status poll stays cheap.
+    ///
+    /// # Errors
+    ///
+    /// A typed read failure.
+    pub fn root_coverage(&self) -> Result<Vec<seeky_core::RootCoverage>> {
+        let connection = self.inner.readers.acquire()?;
+        let result = db::root_coverage(&connection, &ChannelId::text());
         self.inner.readers.release(connection);
         result
     }

@@ -1083,6 +1083,222 @@ pub(crate) fn passages_for_file(conn: &Connection, file_id: i64) -> Result<Vec<F
         .map_err(sqlite_to_store_error)
 }
 
+/// Per-root coverage of the active semantic generation (SPEC-0013-R19).
+///
+/// The counts are exact and come from the committed store, never an estimate.
+/// Every root appears, including one with no file: a root with nothing to embed
+/// is complete (`1.0`). A text generation that declares no embedding space is
+/// not a semantic generation, so before the first model the result names no
+/// generation and reports `0.0` — a reading, not an error.
+///
+/// A single-root installation — the common case and the shape the R19 budget is
+/// stated for — is answered by two scalar counts, so one poll stays in the low
+/// milliseconds at a hundred thousand passages. Several roots need the per-file
+/// split, which costs a proportional scan; it is exact either way.
+pub(crate) fn root_coverage(
+    conn: &Connection,
+    channel: &seeky_core::ChannelId,
+) -> Result<Vec<seeky_core::RootCoverage>> {
+    let active: Option<(i64, Option<i64>)> = conn
+        .query_row(
+            "SELECT id, chunking_id FROM generations
+             WHERE channel_id = ?1 AND state = 'active' AND space_key IS NOT NULL
+             LIMIT 1",
+            params![channel.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(sqlite_to_store_error)?;
+
+    let roots = root_ids(conn)?;
+    let Some((generation, Some(chunking))) = active else {
+        return Ok(roots
+            .into_iter()
+            .map(|root_id| seeky_core::RootCoverage::new(root_id, None, 0, 0))
+            .collect());
+    };
+    let instances = vector_instances(conn, generation)?;
+
+    let mut counts: std::collections::HashMap<String, (u64, u64)> =
+        std::collections::HashMap::new();
+    if let [root_id] = roots.as_slice() {
+        counts.insert(
+            root_id.clone(),
+            (
+                count_passages(conn, chunking)?,
+                count_embedded(conn, generation, &instances)?,
+            ),
+        );
+    } else {
+        let file_roots = file_roots(conn)?;
+        let mut add = |root_id: &str, total: bool, count: u64| {
+            let entry = counts.entry(root_id.to_owned()).or_insert((0, 0));
+            if total {
+                entry.0 = entry.0.saturating_add(count);
+            } else {
+                entry.1 = entry.1.saturating_add(count);
+            }
+        };
+        for (file, count) in passages_per_file(conn, chunking)? {
+            if let Some(root_id) = file_roots.get(&file) {
+                add(root_id, true, count);
+            }
+        }
+        for (file, count) in embedded_per_file(conn, generation, chunking, &instances)? {
+            if let Some(root_id) = file_roots.get(&file) {
+                add(root_id, false, count);
+            }
+        }
+    }
+
+    Ok(roots
+        .into_iter()
+        .map(|root_id| {
+            let (total, embedded) = counts.get(&root_id).copied().unwrap_or((0, 0));
+            seeky_core::RootCoverage::new(root_id, Some(generation), total, embedded)
+        })
+        .collect())
+}
+
+fn root_ids(conn: &Connection) -> Result<Vec<String>> {
+    let mut statement = conn
+        .prepare("SELECT id FROM roots ORDER BY id")
+        .map_err(sqlite_to_store_error)?;
+    statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(sqlite_to_store_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)
+}
+
+fn file_roots(conn: &Connection) -> Result<std::collections::HashMap<i64, String>> {
+    let mut statement = conn
+        .prepare("SELECT id, root_id FROM files")
+        .map_err(sqlite_to_store_error)?;
+    statement
+        .query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(sqlite_to_store_error)?
+        .collect::<rusqlite::Result<std::collections::HashMap<_, _>>>()
+        .map_err(sqlite_to_store_error)
+}
+
+/// The generation's text vector instances, in instance order.
+fn vector_instances(conn: &Connection, generation: i64) -> Result<Vec<i64>> {
+    let mut statement = conn
+        .prepare(
+            "SELECT gc.instance_id FROM generation_components gc
+             JOIN index_instances i ON i.id = gc.instance_id
+             WHERE gc.generation_id = ?1 AND i.kind = 'vector' AND i.modality = ?2
+             ORDER BY gc.instance_id",
+        )
+        .map_err(sqlite_to_store_error)?;
+    statement
+        .query_map(
+            // `Modality::Text`'s store representation (SPEC-0006 §4.2).
+            params![generation, "text"],
+            |row| row.get::<_, i64>(0),
+        )
+        .map_err(sqlite_to_store_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)
+}
+
+fn count_passages(conn: &Connection, chunking: i64) -> Result<u64> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM passages WHERE chunking_id = ?1",
+        params![chunking],
+        |row| row.get::<_, i64>(0),
+    )
+    .map(|count| u64::try_from(count).unwrap_or(0))
+    .map_err(sqlite_to_store_error)
+}
+
+/// Passages embedded for the generation, counted from its vector entries.
+///
+/// One instance holds at most one entry per passage, so its row count is exact.
+/// A generation that names several instances (one flat and one approximate, for
+/// example) is deduplicated by passage ID.
+fn count_embedded(conn: &Connection, generation: i64, instances: &[i64]) -> Result<u64> {
+    let count = match instances {
+        [] => 0,
+        [instance] => conn
+            .query_row(
+                "SELECT COUNT(*) FROM vector_entries
+                 WHERE instance_id = ?1 AND unit_kind = 'passage'",
+                params![instance],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(sqlite_to_store_error)?,
+        _ => conn
+            .query_row(
+                "SELECT COUNT(DISTINCT ve.unit_id) FROM generation_components gc
+                 JOIN vector_entries ve
+                   ON ve.instance_id = gc.instance_id AND ve.unit_kind = 'passage'
+                 WHERE gc.generation_id = ?1",
+                params![generation],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(sqlite_to_store_error)?,
+    };
+    Ok(u64::try_from(count).unwrap_or(0))
+}
+
+/// Passages of the generation's chunking per file, from the covering index.
+fn passages_per_file(conn: &Connection, chunking: i64) -> Result<Vec<(i64, u64)>> {
+    let mut statement = conn
+        .prepare("SELECT file_id, COUNT(*) FROM passages WHERE chunking_id = ?1 GROUP BY file_id")
+        .map_err(sqlite_to_store_error)?;
+    statement
+        .query_map(params![chunking], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                u64::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
+            ))
+        })
+        .map_err(sqlite_to_store_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)
+}
+
+/// Embedded passages per file, exact when a generation names several instances.
+fn embedded_per_file(
+    conn: &Connection,
+    generation: i64,
+    chunking: i64,
+    instances: &[i64],
+) -> Result<Vec<(i64, u64)>> {
+    let sql = if instances.len() <= 1 {
+        "SELECT p.file_id, COUNT(*)
+         FROM generation_components gc
+         JOIN vector_entries ve
+           ON ve.instance_id = gc.instance_id AND ve.unit_kind = 'passage'
+         JOIN passages p ON p.id = ve.unit_id AND p.chunking_id = ?2
+         WHERE gc.generation_id = ?1
+         GROUP BY p.file_id"
+    } else {
+        "SELECT p.file_id, COUNT(DISTINCT ve.unit_id)
+         FROM generation_components gc
+         JOIN vector_entries ve
+           ON ve.instance_id = gc.instance_id AND ve.unit_kind = 'passage'
+         JOIN passages p ON p.id = ve.unit_id AND p.chunking_id = ?2
+         WHERE gc.generation_id = ?1
+         GROUP BY p.file_id"
+    };
+    let mut statement = conn.prepare(sql).map_err(sqlite_to_store_error)?;
+    statement
+        .query_map(params![generation, chunking], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                u64::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
+            ))
+        })
+        .map_err(sqlite_to_store_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)
+}
+
 /// Coverage of every live generation, active first (SPEC-0007-R14, R17).
 ///
 /// Coverage counts only passages present in this committed state, so a deleted
