@@ -47,8 +47,8 @@ mod screen {
         VectorIndex, VectorIndexWriter, VectorSpace,
     };
     use seeky_store::{
-        BackendDefaults, DiskSpace, FileRecord, FlatConfig, FlatVectorIndex, FlatVectorWriter,
-        GenerationId, PassageRecord, Precision, Rescore, Store, StoreConfig, VectorRecord,
+        BackendDefaults, DiskSpace, EmbeddedUnit, FileRecord, FlatConfig, FlatVectorIndex,
+        FlatVectorWriter, GenerationId, PassageRecord, Precision, Rescore, Store, StoreConfig,
         WriteCommand, matryoshka_truncate,
     };
     use std::collections::BTreeMap;
@@ -469,6 +469,9 @@ variants:
                 std::fs::remove_dir_all(data_dir)?;
             }
             let store = Store::open(StoreConfig::new(data_dir), Arc::new(UnlimitedDisk))?;
+            // The space's parity group, shared by the recipe and every vector
+            // commit below so the two can never drift.
+            let parity_group = format!("{model}@stage-a");
             let recipe = GenerationRecipe {
                 format: GenerationRecipe::FORMAT,
                 channel: ChannelId::text(),
@@ -479,7 +482,7 @@ variants:
                     dimension: documents.dimension as u32,
                     tokenizer_revision: "wp26-stage-a".to_string(),
                     input_recipe_version: seeky_store::TEXT_INPUT_RECIPE_VERSION,
-                    parity_group: format!("{model}@stage-a"),
+                    parity_group: parity_group.clone(),
                     image_preprocessing: None,
                 }),
                 chunking_key: Some(seeky_store::TEXT_CHUNKING_KEY.to_string()),
@@ -518,9 +521,15 @@ variants:
                 let start = index * documents.dimension;
                 let vector = documents.values[start..start + documents.dimension].to_vec();
                 let path = format!("documents/{index:07}.txt");
+                // SPEC-0007 §4.6: the file commit never embeds, and the vector
+                // arrives in the semantic-lane commit below, keyed by its own
+                // preimage. The document id is that preimage here: the driver
+                // supplies the values, so the text is never tokenised, but the
+                // key must stay distinct per document or every unit would share
+                // one cache row.
                 writer
-                    .submit(WriteCommand::UpsertFile(
-                        FileRecord {
+                    .submit(WriteCommand::CommitFile {
+                        file: FileRecord {
                             root_id: root.clone(),
                             path: root_path.join(&path),
                             title: id.clone(),
@@ -528,26 +537,29 @@ variants:
                             size: 0,
                             modified: 1_700_000_000,
                             modified_ns: 1_700_000_000_000_000_000,
+                            file_key: None,
                             content: String::new(),
                         },
-                        vec![PassageRecord {
+                        passages: vec![PassageRecord {
                             ordinal: 0,
                             text: "body".to_string(),
                             page: None,
                             start: 0,
                             end: 4,
-                            embedding: None,
                         }],
-                    ))?
+                        jobs_done: Vec::new(),
+                    })?
                     .wait()?;
                 writer
-                    .submit(WriteCommand::PutVectors {
+                    .submit(WriteCommand::CommitEmbeddings {
                         generation: GenerationId(generation.0),
-                        entries: vec![VectorRecord {
-                            unit_kind: seeky_store::UnitKind::Passage,
-                            unit_id: index as i64 + 1,
+                        entries: vec![EmbeddedUnit {
+                            unit: UnitRef::Passage(PassageId(index as i64 + 1)),
+                            parity_group: parity_group.clone(),
+                            input: id.clone(),
                             values: vector,
                         }],
+                        jobs_done: Vec::new(),
                     })?
                     .wait()?;
             }
@@ -705,25 +717,29 @@ variants:
                 }));
             }
             // The as-built store writes vectors through the writer transaction;
-            // time a batch of the same size.
+            // time a batch of the same size. The entries keep the build-time
+            // preimage, so the cache write is the same no-op the old content
+            // hash produced and only the vector entries are replaced.
             if let Some(store) = &self.store {
                 let snapshot = store.read()?;
                 let generation = snapshot
                     .text()
                     .map(|generation| generation.generation)
                     .ok_or("no text generation")?;
-                let entries: Vec<VectorRecord> = (0..take)
-                    .map(|index| VectorRecord {
-                        unit_kind: seeky_store::UnitKind::Passage,
-                        unit_id: index as i64 + 1,
+                let entries: Vec<EmbeddedUnit> = (0..take)
+                    .map(|index| EmbeddedUnit {
+                        unit: UnitRef::Passage(PassageId(index as i64 + 1)),
+                        parity_group: parity_group.clone(),
+                        input: documents.ids[index].clone(),
                         values: values[index].clone(),
                     })
                     .collect();
                 store
                     .writer()
-                    .submit(WriteCommand::PutVectors {
+                    .submit(WriteCommand::CommitEmbeddings {
                         generation,
                         entries,
+                        jobs_done: Vec::new(),
                     })?
                     .wait()?;
                 let elapsed = started.elapsed().as_secs_f64() * 1000.0;
