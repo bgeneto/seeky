@@ -1,9 +1,14 @@
-//! Typed provisioning errors (SPEC-0013-R1, R2, R7, R16).
+//! Typed provisioning errors (SPEC-0013-R1, R2, R7, R8, R9, R13, R14, R16).
 //!
 //! Every variant describes *what* failed and names an asset or a field, never
 //! a filesystem path, a document, or a user identifier: an error can be
 //! forwarded to the shell or written to a diagnostics record (SPEC-0013 §5.6).
+//! The [`ProvisionError::kind`] projection is what events and the provisioning
+//! record carry, so a payload never reaches a log line by accident.
 
+use std::io;
+
+use seeky_core::{AssetId, FileRole};
 use thiserror::Error;
 
 /// A manifest that cannot be parsed or does not satisfy schema v2.
@@ -115,8 +120,76 @@ pub enum SignatureRejection {
     KeyDoesNotVerify,
 }
 
-/// A provisioning failure (SPEC-0013-R16; WP-6.1 defines the manifest and
-/// signature subset).
+/// Why an offline bundle was refused (SPEC-0013-R13).
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum BundleRejection {
+    /// The file is not a ZIP archive at all.
+    #[error("the offline bundle is not a readable ZIP archive")]
+    NotAnArchive,
+    /// The archive ended before an entry's declared bytes did.
+    #[error("the offline bundle is truncated")]
+    Truncated,
+    /// An entry uses a feature this reader refuses (encryption, a data
+    /// descriptor, or a compression method other than `store`).
+    #[error("the offline bundle uses an unsupported entry feature (method {method})")]
+    UnsupportedEntry {
+        /// The ZIP compression method the entry declared.
+        method: u16,
+    },
+    /// An entry's name is absolute or escapes the archive root.
+    #[error("the offline bundle has an entry that escapes the bundle root")]
+    EscapesBundleRoot,
+    /// The archive carries no `manifest.json` or no `manifest.json.sig`.
+    #[error("the offline bundle does not carry a signed manifest")]
+    MissingManifest,
+    /// An entry's header or name is internally inconsistent.
+    #[error("the offline bundle is malformed")]
+    Malformed,
+    /// The bundle's channel is not the channel of the installed set.
+    #[error("the offline bundle is for channel `{bundle}`, not the installed channel `{active}`")]
+    ChannelMismatch {
+        /// The channel the bundle's manifest names.
+        bundle: String,
+        /// The channel the installed set belongs to.
+        active: String,
+    },
+    /// A file the bundle's manifest names is absent from the archive.
+    #[error(
+        "the offline bundle is missing the `{}` file of asset `{asset}`",
+        role_label(.role)
+    )]
+    EntryMissing {
+        /// The asset whose file is missing.
+        asset: AssetId,
+        /// The missing file role.
+        role: FileRole,
+    },
+    /// An entry is larger than this reader accepts.
+    #[error("the offline bundle carries an entry larger than the supported limit")]
+    ArchiveTooLarge,
+    /// A file the bundle's manifest names is larger than the manifest declares.
+    #[error(
+        "the offline bundle's `{}` file of asset `{asset}` is larger than declared",
+        role_label(.role)
+    )]
+    EntryTooLarge {
+        /// The asset whose file is oversized.
+        asset: AssetId,
+        /// The oversized file role.
+        role: FileRole,
+    },
+    /// No imported bundle carries this identifier.
+    #[error("no imported offline bundle has the identifier `{bundle}`")]
+    UnknownBundle {
+        /// The bundle identifier no record matches.
+        bundle: String,
+    },
+}
+
+/// A provisioning failure (SPEC-0013-R16).
+/// The taxonomy is SPEC-0013 §5.6. `Display` never contains a filesystem path,
+/// document content, or an installation identifier; the payload is an asset ID,
+/// a role, a status code, or a byte count.
 #[derive(Debug, Error)]
 pub enum ProvisionError {
     /// The manifest failed parsing or validation.
@@ -136,11 +209,372 @@ pub enum ProvisionError {
         /// The running application version.
         running: String,
     },
+    /// No network, or a connection that dropped mid-body.
+    #[error(
+        "the asset source is unreachable{}; retry, or import an offline bundle",
+        asset_note(.asset)
+    )]
+    Offline {
+        /// The asset that could not be fetched, when one was being fetched.
+        asset: Option<AssetId>,
+    },
+    /// The asset source refused or failed the request.
+    #[error(
+        "the asset source could not provide {}{}; retry later",
+        asset_note(.asset),
+        status_note(.status)
+    )]
+    ManifestUnavailable {
+        /// The asset that could not be fetched, when one was being fetched.
+        asset: Option<AssetId>,
+        /// The HTTP status the source returned, when it returned one.
+        status: Option<u16>,
+    },
+    /// A downloaded file does not hash to the manifest's digest.
+    #[error(
+        "hash mismatch for the `{}` file of asset `{asset}` after the allowed retries; retry \
+         provisioning or run repair",
+        role_label(.role)
+    )]
+    ChecksumMismatch {
+        /// The asset whose file does not match.
+        asset: AssetId,
+        /// The file role that does not match.
+        role: FileRole,
+    },
+    /// The asset does not support this platform or hardware.
+    #[error("asset `{asset}` does not support this platform or hardware")]
+    UnsupportedPlatform {
+        /// The incompatible asset.
+        asset: AssetId,
+    },
+    /// Free space is below the required bytes plus the safety margin.
+    #[error(
+        "not enough free space: {required_bytes} bytes are required (including the margin) but \
+         only {available_bytes} are available"
+    )]
+    InsufficientSpace {
+        /// Required bytes, including the configured margin.
+        required_bytes: u64,
+        /// Bytes the volume reports as available.
+        available_bytes: u64,
+    },
+    /// Another provisioner already holds the data directory.
+    #[error("another provisioning run is using this data directory; wait for it to finish")]
+    Busy,
+    /// A disk operation failed.
+    #[error("disk I/O error while {operation} ({kind}); retry, or check the disk")]
+    Io {
+        /// What the provisioner was doing, for example `writing an asset file`.
+        operation: &'static str,
+        /// The underlying error kind; never a path or a message.
+        kind: io::ErrorKind,
+    },
+    /// An offline bundle was refused.
+    #[error("offline bundle rejected: {reason}")]
+    BundleRejected {
+        /// The reason the bundle was refused.
+        reason: BundleRejection,
+    },
+}
+
+/// The `for asset ...` clause an error message adds when it names an asset.
+fn asset_note(asset: &Option<AssetId>) -> String {
+    asset
+        .as_ref()
+        .map(|id| format!(" for asset `{id}`"))
+        .unwrap_or_default()
+}
+
+/// The ` (HTTP ...)` clause an error message adds when it has a status.
+fn status_note(status: &Option<u16>) -> String {
+    status
+        .map(|status| format!(" (HTTP {status})"))
+        .unwrap_or_default()
+}
+
+/// The wire label of a file role, for error text.
+fn role_label(role: &FileRole) -> &'static str {
+    role.as_str()
 }
 
 impl ProvisionError {
     /// Build a `SignatureRejected` error.
     pub(crate) fn signature(reason: SignatureRejection) -> Self {
         Self::SignatureRejected { reason }
+    }
+
+    /// Build an `Io` error from an underlying failure.
+    pub(crate) fn io(operation: &'static str, error: &io::Error) -> Self {
+        Self::Io {
+            operation,
+            kind: error.kind(),
+        }
+    }
+
+    /// Build a typed I/O error from a bare error kind.
+    pub(crate) fn io_kind(operation: &'static str, kind: io::ErrorKind) -> Self {
+        Self::Io { operation, kind }
+    }
+
+    /// Build an `Offline` error.
+    pub(crate) fn offline(asset: Option<AssetId>) -> Self {
+        Self::Offline { asset }
+    }
+
+    /// Whether retrying the same operation can succeed without the user acting.
+    #[must_use]
+    pub fn is_retryable(&self) -> bool {
+        match self {
+            Self::Offline { .. } => true,
+            Self::ManifestUnavailable { status, .. } => status.is_none_or(|status| status >= 500),
+            Self::Io { kind, .. } => matches!(
+                kind,
+                io::ErrorKind::Interrupted
+                    | io::ErrorKind::WouldBlock
+                    | io::ErrorKind::TimedOut
+                    | io::ErrorKind::ConnectionAborted
+                    | io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::UnexpectedEof
+                    | io::ErrorKind::Other
+            ),
+            Self::ManifestInvalid(_)
+            | Self::SignatureRejected { .. }
+            | Self::VersionMismatch { .. }
+            | Self::ChecksumMismatch { .. }
+            | Self::UnsupportedPlatform { .. }
+            | Self::InsufficientSpace { .. }
+            | Self::Busy
+            | Self::BundleRejected { .. } => false,
+        }
+    }
+
+    /// The payload-free kind carried by `ProvisionEvent::ProvisionFailed` and
+    /// the provisioning record (SPEC-0013 §4.5, R30).
+    #[must_use]
+    pub fn kind(&self) -> ProvisionErrorKind {
+        match self {
+            Self::ManifestInvalid(_) => ProvisionErrorKind::ManifestInvalid,
+            Self::SignatureRejected { .. } => ProvisionErrorKind::SignatureRejected,
+            Self::VersionMismatch { .. } => ProvisionErrorKind::VersionMismatch,
+            Self::Offline { .. } => ProvisionErrorKind::Offline,
+            Self::ManifestUnavailable { .. } => ProvisionErrorKind::ManifestUnavailable,
+            Self::ChecksumMismatch { .. } => ProvisionErrorKind::ChecksumMismatch,
+            Self::UnsupportedPlatform { .. } => ProvisionErrorKind::UnsupportedPlatform,
+            Self::InsufficientSpace { .. } => ProvisionErrorKind::InsufficientSpace,
+            Self::Busy => ProvisionErrorKind::Busy,
+            Self::Io { .. } => ProvisionErrorKind::Io,
+            Self::BundleRejected { .. } => ProvisionErrorKind::BundleRejected,
+        }
+    }
+}
+
+/// The payload-free form of [`ProvisionError`] carried by events and records.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProvisionErrorKind {
+    /// No network, or a dropped connection.
+    Offline,
+    /// The asset source refused or failed the request.
+    ManifestUnavailable,
+    /// The manifest failed parsing or validation.
+    ManifestInvalid,
+    /// The manifest signature was refused.
+    SignatureRejected,
+    /// A downloaded file does not match its pinned digest.
+    ChecksumMismatch,
+    /// The asset does not support this platform or hardware.
+    UnsupportedPlatform,
+    /// Not enough free space for the set plus the margin.
+    InsufficientSpace,
+    /// The manifest requires a newer application.
+    VersionMismatch,
+    /// Another provisioner holds the data directory.
+    Busy,
+    /// A disk operation failed.
+    Io,
+    /// An offline bundle was refused.
+    BundleRejected,
+}
+
+impl ProvisionErrorKind {
+    /// Stable label for events, logs, and the provisioning record.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Offline => "offline",
+            Self::ManifestUnavailable => "manifest_unavailable",
+            Self::ManifestInvalid => "manifest_invalid",
+            Self::SignatureRejected => "signature_rejected",
+            Self::ChecksumMismatch => "checksum_mismatch",
+            Self::UnsupportedPlatform => "unsupported_platform",
+            Self::InsufficientSpace => "insufficient_space",
+            Self::VersionMismatch => "version_mismatch",
+            Self::Busy => "busy",
+            Self::Io => "io",
+            Self::BundleRejected => "bundle_rejected",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_asset() -> AssetId {
+        AssetId("embed/example-multilingual/2026.12".to_owned())
+    }
+
+    // SPEC-0013-R16: every failure is typed and tells the user what to do.
+    #[test]
+    fn provision_errors_are_typed_and_actionable() {
+        let cases: Vec<(ProvisionError, ProvisionErrorKind, &str)> = vec![
+            (
+                ProvisionError::offline(Some(sample_asset())),
+                ProvisionErrorKind::Offline,
+                "retry",
+            ),
+            (
+                ProvisionError::ManifestUnavailable {
+                    asset: None,
+                    status: Some(503),
+                },
+                ProvisionErrorKind::ManifestUnavailable,
+                "retry later",
+            ),
+            (
+                ProvisionError::ChecksumMismatch {
+                    asset: sample_asset(),
+                    role: FileRole::Onnx,
+                },
+                ProvisionErrorKind::ChecksumMismatch,
+                "repair",
+            ),
+            (
+                ProvisionError::UnsupportedPlatform {
+                    asset: sample_asset(),
+                },
+                ProvisionErrorKind::UnsupportedPlatform,
+                "platform",
+            ),
+            (
+                ProvisionError::InsufficientSpace {
+                    required_bytes: 10,
+                    available_bytes: 5,
+                },
+                ProvisionErrorKind::InsufficientSpace,
+                "free space",
+            ),
+            (ProvisionError::Busy, ProvisionErrorKind::Busy, "wait"),
+            (
+                ProvisionError::io_kind("writing an asset", io::ErrorKind::StorageFull),
+                ProvisionErrorKind::Io,
+                "disk",
+            ),
+            (
+                ProvisionError::VersionMismatch {
+                    required: "0.9.0".to_owned(),
+                    running: "0.6.0".to_owned(),
+                },
+                ProvisionErrorKind::VersionMismatch,
+                "app",
+            ),
+            (
+                ProvisionError::signature(SignatureRejection::KeyDoesNotVerify),
+                ProvisionErrorKind::SignatureRejected,
+                "signature",
+            ),
+            (
+                ProvisionError::BundleRejected {
+                    reason: BundleRejection::EscapesBundleRoot,
+                },
+                ProvisionErrorKind::BundleRejected,
+                "bundle",
+            ),
+        ];
+        for (error, kind, hint) in cases {
+            assert_eq!(error.kind(), kind);
+            let text = error.to_string();
+            assert!(
+                text.to_lowercase().contains(hint),
+                "`{text}` should tell the user what to do ({hint})"
+            );
+            assert!(!text.contains('\0'));
+        }
+    }
+
+    // SPEC-0013-R16: no error text carries a path, a file name, or content.
+    #[test]
+    fn error_text_contains_no_path_or_content() {
+        let errors = vec![
+            ProvisionError::offline(Some(sample_asset())),
+            ProvisionError::ManifestUnavailable {
+                asset: Some(sample_asset()),
+                status: Some(403),
+            },
+            ProvisionError::ChecksumMismatch {
+                asset: sample_asset(),
+                role: FileRole::Onnx,
+            },
+            ProvisionError::InsufficientSpace {
+                required_bytes: 1,
+                available_bytes: 0,
+            },
+            ProvisionError::Io {
+                operation: "writing an asset",
+                kind: io::ErrorKind::PermissionDenied,
+            },
+            ProvisionError::BundleRejected {
+                reason: BundleRejection::EntryMissing {
+                    asset: sample_asset(),
+                    role: FileRole::Parity,
+                },
+            },
+        ];
+        for error in errors {
+            let text = error.to_string();
+            assert!(!text.contains("C:\\"), "no drive path in `{text}`");
+            assert!(!text.contains("/home/"), "no home path in `{text}`");
+            assert!(!text.contains("Users"), "no user directory in `{text}`");
+            assert!(!text.contains(".part"), "no temporary name in `{text}`");
+            assert!(!text.contains(".onnx"), "no file name in `{text}`");
+        }
+    }
+
+    #[test]
+    fn retryability_matches_the_taxonomy() {
+        assert!(
+            ProvisionError::ManifestUnavailable {
+                asset: None,
+                status: Some(500)
+            }
+            .is_retryable()
+        );
+        assert!(
+            !ProvisionError::ManifestUnavailable {
+                asset: None,
+                status: Some(403)
+            }
+            .is_retryable()
+        );
+        assert!(!ProvisionError::Busy.is_retryable());
+        assert!(
+            !ProvisionError::InsufficientSpace {
+                required_bytes: 2,
+                available_bytes: 1
+            }
+            .is_retryable()
+        );
+        assert!(ProvisionError::io_kind("reading", io::ErrorKind::TimedOut).is_retryable());
+        assert!(!ProvisionError::io_kind("writing", io::ErrorKind::StorageFull).is_retryable());
+    }
+
+    #[test]
+    fn error_kind_labels_are_stable() {
+        assert_eq!(ProvisionErrorKind::Io.as_str(), "io");
+        assert_eq!(ProvisionErrorKind::Busy.as_str(), "busy");
+        assert_eq!(
+            ProvisionErrorKind::SignatureRejected.as_str(),
+            "signature_rejected"
+        );
     }
 }

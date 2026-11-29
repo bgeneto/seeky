@@ -1,25 +1,65 @@
-//! Seeky provisioning: asset manifest, verification, selection, and asset
-//! cache (SPEC-0013).
+//! Seeky provisioning: asset manifest, verification, selection, resumable
+//! download, atomic install, the versioned cache, repair, and offline bundles
+//! (SPEC-0013).
 //!
 //! WP-6.1 covers the manifest v2 schema, Ed25519 signature verification with a
 //! compile-time trusted key set, the compatibility/default-set rules, and the
-//! byte budgets. WP-6.2 adds the resumable download, atomic install, versioned
-//! cache, repair, and offline-bundle lanes on top of these types.
+//! byte budgets. WP-6.2 adds the download, install, cache, repair, and
+//! bundle lanes, the capability value the engine exposes, and the provisioning
+//! record.
 //!
 //! Responsibilities and allowed dependencies:
-//! `docs/specs/SPEC-0001-workspace-and-crate-boundaries.md` (sections 4.2 and 4.4).
-//! The crate depends on `seeky-core` and on no other internal crate; it has no
-//! network client and no object-storage or publish credential (SPEC-0013-R4).
+//! `docs/specs/SPEC-0001-workspace-and-crate-boundaries.md` (sections 4.2 and
+//! 4.4). The crate depends on `seeky-core` and on no other internal crate; it
+//! has no write-capable object-storage client and no publish credential
+//! (SPEC-0013-R4).
+//!
+//! Everything that touches the network or the wall clock goes through a trait
+//! ([`HttpTransport`], [`Clock`], [`Sleeper`], [`Jitter`], [`FreeSpaceProbe`]),
+//! so the whole suite is hermetic. WP-6.2 ships the `HttpTransport` contract and
+//! its scripted fake only: every candidate real client (`ureq` + `rustls`,
+//! `ureq` + `platform-verifier`) pulls `webpki-roots`/`webpki-root-certs`
+//! (CDLA-Permissive-2.0), which ADR-0022 does not allow and which needs a
+//! maintainer licence decision (SPEC-0013 section 4.3, Q3). The real transport
+//! lands with that decision.
 
+mod bundle;
+mod cache;
+mod capability;
+mod download;
 mod error;
+mod events;
+#[cfg(test)]
+mod fake;
 #[cfg(test)]
 mod fixture;
 mod manifest;
+mod provision;
 mod selection;
 mod signature;
+mod transport;
 
-pub use error::{ManifestError, ProvisionError, SignatureRejection};
+pub use bundle::{
+    BundleEntry, MANIFEST_NAME, SIGNATURE_NAME, bundle_file_name, read_bundle, write_bundle,
+};
+pub use cache::{
+    AssetPaths, BundleAssetRef, BundleRecord, InstalledAsset, InstalledFile, PreviousSet,
+    ProvisionedMetadata,
+};
+pub use capability::{
+    SemanticParity, capability_for_class, derive_capabilities, keeps_lexical_search,
+};
+pub use error::{
+    BundleRejection, ManifestError, ProvisionError, ProvisionErrorKind, SignatureRejection,
+};
+pub use events::{ProvisionEvent, ProvisionEventSink};
 pub use manifest::{is_contained_relative, parse_manifest, validate_manifest};
+pub use provision::{
+    AssetRepair, AssetRetention, BundleId, BundleOutcome, FreeSpaceProbe, Fs4FreeSpaceProbe,
+    InstalledSet, NoRetention, ProvisionConfig, ProvisionOutcome, ProvisionPlan, ProvisionTuning,
+    Provisioner, ProvisioningRecord, RecordAsset, RecordCapability, RepairOffer, RepairOutcome,
+    StageTiming,
+};
 pub use selection::{
     AssetSelection, BudgetCheck, ByteReport, DEFAULT_SET_LIMIT_BYTES, DefaultSet, DefaultSetReport,
     INSTALLER_LIMIT_BYTES, OCR_PACK_LIMIT_BYTES, SkipReason, SkippedAsset, TargetProfile,
@@ -28,6 +68,10 @@ pub use selection::{
 pub use signature::{
     DevOverrideRecord, TRUSTED_KEYS, TrustedKey, VerifiedManifest, Verifier,
     check_app_compatibility,
+};
+pub use transport::{
+    Clock, GetRequest, GetResponse, HttpTransport, Jitter, PRODUCT_TOKEN, RetryPolicy, Sleeper,
+    SystemClock, SystemJitter, ThreadSleeper, TransportError,
 };
 
 #[cfg(debug_assertions)]

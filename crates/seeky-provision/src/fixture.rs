@@ -7,10 +7,55 @@ use seeky_core::{
     ASSET_MANIFEST_SCHEMA_VERSION, AssetClass, AssetEntry, AssetFile, AssetId, AssetLicense,
     AssetManifest, CpuIsaLevel, FileRole, LicenseStatus, PlatformArch, PlatformOs, PlatformReq,
 };
+use sha2::{Digest, Sha256};
 
 /// A deterministic 32-byte digest (every byte equal to `byte`).
 pub(crate) fn sha(byte: u8) -> [u8; 32] {
     [byte; 32]
+}
+
+/// The SHA-256 of a payload, as the manifest records it.
+pub(crate) fn digest_bytes(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
+/// Deterministic payload bytes, seeded so two calls with one seed are equal.
+pub(crate) fn payload(len: usize, seed: u8) -> Vec<u8> {
+    (0..len)
+        .map(|index| (index as u8).wrapping_mul(31).wrapping_add(seed))
+        .collect()
+}
+
+/// An asset whose files carry real content, plus that content keyed by the
+/// manifest path, so a test can serve it through the scripted transport.
+pub(crate) fn content_asset(
+    id: &str,
+    class: AssetClass,
+    prefix: &str,
+    payloads: &[(FileRole, &str, &[u8])],
+) -> (AssetEntry, Vec<(String, Vec<u8>)>) {
+    let mut files = Vec::with_capacity(payloads.len());
+    let mut contents = Vec::with_capacity(payloads.len());
+    for (role, name, bytes) in payloads {
+        let path = format!("{prefix}/{name}");
+        files.push(AssetFile {
+            role: *role,
+            path: path.clone(),
+            bytes: bytes.len() as u64,
+            sha256: digest_bytes(bytes),
+        });
+        contents.push((path, (*bytes).to_vec()));
+    }
+    let entry = asset(
+        id,
+        class,
+        "cpu",
+        PlatformOs::Any,
+        PlatformArch::Any,
+        None,
+        files,
+    );
+    (entry, contents)
 }
 
 /// One file entry with a synthetic digest.
