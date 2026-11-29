@@ -22,6 +22,21 @@ Entry format:
 
 ## Entries
 
+### D-0067 — Provider probing reports unknown capability and keeps Auto on CPU (2026-11-29)
+- By: orchestrator, WP-5.1
+- Question: should WP-5.1 query the OS for NPU/GPU/power and enable provider
+  compilation, or keep the layer pure until measurements exist?
+- Options: add platform probes and vendor dependencies now, or report unknown
+  capability and leave `Auto` CPU-only.
+- Chosen: `PlatformProbe` reports NPU/GPU/power as `Unknown` (no platform
+  dependency), `providers.compiled_cache_enabled` stays false until WP-5.2 owns compilation, and `Auto` selects CPU because no measurement/EP exists. CUDA is
+  refused before a session. The `#[allow(dead_code)]` seam will be dropped when
+  WP-5.2 wires measurement/compile. Spec Q2 is closed: `allow_discrete_gpu`
+  exists but nothing can satisfy it in 1.0.
+- Revert: wire the probes and compilation in WP-5.2 with the measured parity gate.
+- Links: [PR #72](https://github.com/bgeneto/seeky/pull/72),
+  [SPEC-0012](../specs/SPEC-0012-execution-providers-and-npu.md)
+
 ### D-0066 — Query analysis never reads the filesystem (2026-11-29)
 - By: orchestrator, WP-4.2
 - Question: how should `in:` roots and the extension registry resolve during

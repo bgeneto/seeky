@@ -631,7 +631,7 @@ Rules:
 | 4.10 | Not started | — | — |
 | 4.11 | Not started | — | Gated |
 | 4.12 | Not started | — | — |
-| 5.1 | Not started | — | — |
+| 5.1 | In progress | SPEC-0012 R1-R14: core provider types (`HardwareProfile`, `ProviderState`/`ProviderAvailability`/`ProviderRefusal`, `EnergySample`, `WorkloadMeasurement` with `schema_version`/`peak_rss_bytes`, the pure total `select_provider`, diagnostics/events), asset-cache-only ORT/EP resolution that never touches `PATH`, bounded 250 ms-per-field detection, tuple-keyed measurement records, parity reuse and scoped refusal, all-or-nothing CPU fallback, once-per-tuple fallback events, the ADR-0022 EP gate, and CUDA refused before a session exists; `Auto` stays CPU-only because no provider is measured or registered; hardware-free selection/parity tests and the CUDA-freeze behavior; [PR #72](https://github.com/bgeneto/seeky/pull/72) | Remaining: engine-side `ProviderEvent` forwarding and `providers.*` config plumbing, `Auto` wired into per-workload sessions after the first measured provider, and the WP-5.2+ vendor/plugin measurements (hardware). `peak_rss_bytes` sampling and EP compilation stay with WP-5.2. |
 | 5.2 | Not started | — | — |
 | 5.3 | Not started | — | — |
 | 5.4 | Not started | — | — |

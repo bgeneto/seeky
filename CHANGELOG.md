@@ -12,6 +12,13 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Execution-provider abstraction (WP-5.1, SPEC-0012 R1-R14): pure, total
+  provider selection with per-workload measurements; asset-cache-only ORT/EP
+  loading that never mutates `PATH`; bounded hardware detection; parity reuse
+  and scoped refusal; all-or-nothing CPU fallback with one event per tuple;
+  provider diagnostics; and the ADR-0022 EP gate. `Auto` stays CPU-only
+  because no provider is measured or registered; CUDA is refused before a
+  session.
 - Query analysis and routing (WP-4.2, SPEC-0010 R13-R22): quoted phrases,
   identifier/filename-like detection, inline `ext:`/`in:`/ISO and pt/en relative
   date filters against a supplied clock, four query classes with per-class
