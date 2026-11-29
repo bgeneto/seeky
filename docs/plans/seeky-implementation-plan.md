@@ -35,7 +35,7 @@ Seeky 1.0 is successful when, on CPU-only reference hardware (tier T1) with
    **≤ 10 s**; renames never trigger re-embedding; offline edits are reconciled
    at startup.
 4. The installer is **≤ 25 MB**, search works immediately after install, and the
-   default model download is **≤ 250 MB**.
+   default model download is **≤ 350 MB** ([ADR-0037](../adr/0037-d2-default-download-350-mb.md)).
 5. Every one of those claims is backed by a committed benchmark report.
 
 Budget and gate IDs (S1–S5, I1–I5, R1–R6, D1–D2, O1–O4, V1–V5, Q1–Q8) are defined in
@@ -303,9 +303,12 @@ mechanism has an ablation result; failing mechanisms ship disabled by config.
 | 5.6 | Windows ML as an EP supplier: evaluation | SPEC-0012 | 5.1 | Report + decision |
 | 5.7 | Freeze the PoC CUDA path: remove from auto-selection and defaults; keep code only behind a dev feature until removal | — | 5.1 | ADR-0016 compliance |
 
-**Exit evidence:** at least Intel NPU validated with vector parity; auto mode
-never selects a provider slower than CPU for a workload; R6 met with compiled
-caches; energy per 1k passages reported.
+**Exit evidence (1.0, [ADR-0038](../adr/0038-release-1-0-cpu-only-npu-deferred.md)):**
+WP-5.1 and WP-5.7 only: the provider layer resolves to CPU with
+parity-checked fallback, auto mode never selects a provider slower than CPU for
+a workload, and R6 is met on CPU. WP-5.2 to WP-5.6 (NPU vendors, Windows ML)
+are deferred post-1.0; their exit evidence (an NPU validated with vector
+parity, compiled caches, energy per 1k passages) applies when they resume.
 
 ### Phase 6 — Slim provisioning and distribution (parallel track)
 
@@ -632,11 +635,11 @@ Rules:
 | 4.11 | Not started | — | Gated |
 | 4.12 | Not started | — | — |
 | 5.1 | In progress | SPEC-0012 R1-R14: core provider types (`HardwareProfile`, `ProviderState`/`ProviderAvailability`/`ProviderRefusal`, `EnergySample`, `WorkloadMeasurement` with `schema_version`/`peak_rss_bytes`, the pure total `select_provider`, diagnostics/events), asset-cache-only ORT/EP resolution that never touches `PATH`, bounded 250 ms-per-field detection, tuple-keyed measurement records, parity reuse and scoped refusal, all-or-nothing CPU fallback, once-per-tuple fallback events, the ADR-0022 EP gate, and CUDA refused before a session exists; `Auto` stays CPU-only because no provider is measured or registered; hardware-free selection/parity tests and the CUDA-freeze behavior; [PR #72](https://github.com/bgeneto/seeky/pull/72) | Remaining: engine-side `ProviderEvent` forwarding and `providers.*` config plumbing, `Auto` wired into per-workload sessions after the first measured provider, and the WP-5.2+ vendor/plugin measurements (hardware). `peak_rss_bytes` sampling and EP compilation stay with WP-5.2. |
-| 5.2 | Not started | — | — |
-| 5.3 | Not started | — | — |
-| 5.4 | Not started | — | — |
-| 5.5 | Not started | — | — |
-| 5.6 | Not started | — | — |
+| 5.2 | Deferred (post-1.0) | — | [ADR-0038](../adr/0038-release-1-0-cpu-only-npu-deferred.md): 1.0 ships CPU-only |
+| 5.3 | Deferred (post-1.0) | — | ADR-0038 |
+| 5.4 | Deferred (post-1.0) | — | ADR-0038 |
+| 5.5 | Deferred (post-1.0) | — | ADR-0038 |
+| 5.6 | Deferred (post-1.0) | — | ADR-0038 |
 | 5.7 | Not started | — | — |
 | 6.1 | In progress | SPEC-0013 R1-R3, R5-R7: namespace-safe manifest v2 parsing (`deny_unknown_fields`, POSIX paths, duplicate checks, hash-pinned `model_json`, RFC 3339), Ed25519 `verify_strict` over exact bytes with compile-time keys and a private `VerifiedManifest` constructor, deterministic per-role/per-class selection with D1/D2/O3 verdicts, and `tools/seeky-publish` (hash, immutable upload, re-download/re-hash, sig then manifest, fake-store tests, no keygen); `ed25519-dalek` 3.0 (BSD-3) is the only new shipped dependency; [PR #63](https://github.com/bgeneto/seeky/pull/63) | R4 stays Open because its CI-scan inspections are orchestrator-owned. Remaining: the maintainer key ceremony, real bucket/first publish (R32), the Q4 D2 decision, and WP-6.2 download/install/repair. The placeholder key rejects every signature until the ceremony; no secret or credential exists in the repo. |
 | 6.2 | In progress | SPEC-0013 R8-R16, R29, R30: resumable download with `Range`/`Content-Range` and bounded retries, SHA-256 before use, atomic versioned install/cache, repair, signed offline bundles (containment before extraction), free-space precheck, path-free requests and typed errors, OS-trust HTTP transport behind the `http` feature, plus capability/coverage and the provisioning record; `ed25519-dalek` + `fs4` only, `cargo deny` clean; [PR #67](https://github.com/bgeneto/seeky/pull/67) | R17-R19/R21 are implemented on the provisioner side and stay Open until WP-6.3 wires the engine/store halves. Remaining: the engine-side capability/coverage wiring, a concurrency measurement, and the CI job building `seeky-provision --features http` (needs OpenSSL headers on Linux). The maintainer key ceremony and first publish remain R32. |
@@ -685,15 +688,12 @@ maintainer are in the [decision log](decision-log.md).
 
 | Item | Options | Recommendation | Unlocks |
 |---|---|---|---|
-| Let the orchestrator run `gh pr merge` without a prompt (Claude Code permission settings) | allow; keep prompting | allow | Unattended merges |
+| Let the orchestrator run `gh pr merge` without a prompt (Claude Code permission settings) | approved 2026-11-29 | maintainer adds the allow rule to the Claude Code settings (agents may not change their own permissions) | Unattended merges |
 | WP-1.8: make `Smoke gate (WP-1.8)` a required check (repository settings; the `smoke-rebaseline` label now exists) | do it; leave optional | do it | WP-1.8 Done |
 | WP-1.7: a quiet window on this workstation for the timed `sdc-s` perf series | schedule; use the CI runner | schedule | B0 perf numbers, budget lock |
-| Phase 5 exit: K3 (Intel NPU parity) fires on OpenVINO 2025.1 / driver 32.0.100.3717, so `Auto` stays CPU-only | re-test on newer ORT/OpenVINO/driver; ship 1.0 with CPU and no NPU speedup | re-test before Phase 5 exit; do not lower the parity bar | WP-5.x Accelerated claims; ADR "NPU acceleration" |
-| EP-library binary size is not covered by a locked budget (SPEC-0012 Q3) | set a new ceiling; measure and report | measure on T1 and add a budget row by ADR | Shipping vendor EP libraries |
-| D2 is missed: the smallest parity-passing pair is ~305.6 MB (1.22× D2), not just the 6.8× proxy set (SPEC-0013 Q4) | raise D2 by ADR; pick a smaller model; accept the miss | decide at the budgets ADR before Phase 6 exit | Phase 6 exit evidence, installer size |
 | Provisioning trust root: key generation/custody, bucket and CI secrets, certificate, and the first publish (SPEC-0013 R32) | maintainer actions; delegate later | perform once, outside the repo | Signed publish path, WP-6.4 |
 | Phase 0 manual checks: the app opens an existing index; a PDF result opens and a `.py` result is revealed in Explorer | run them | run them | Phase 0 exit evidence |
-| WP-5.2–5.4 (NPU hardware) and WP-6.6 (clean VMs) | provide hardware; defer | defer until Phase 5/6 | Those WPs only |
+| WP-6.6 (clean VMs) | provide VMs; defer | defer until Phase 6 | WP-6.6 only (WP-5.2–5.6 are post-1.0, ADR-0038) |
 
 1. Maintainer reviews and accepts this plan (the
    [vision](../product/vision.md) and ADR-0015 to ADR-0023 are Accepted).
@@ -787,3 +787,10 @@ maintainer are in the [decision log](decision-log.md).
    family Recall@10 not lower. Implement SPEC-0003-R33 in `seeky-eval` (the
    two metrics and their reference tests) before WP-4.12 measures Q4; record
    WP-4.5 when [PR #81](https://github.com/bgeneto/seeky/pull/81) merges.
+10. Maintainer decisions of 2026-11-29: D2 is 350 MB
+    ([ADR-0037](../adr/0037-d2-default-download-350-mb.md), D-0080); 1.0 ships
+    CPU-only and WP-5.2–5.6 are post-1.0
+    ([ADR-0038](../adr/0038-release-1-0-cpu-only-npu-deferred.md), D-0081);
+    execution-provider library sizes are measured on T1 and get a budget row by
+    ADR (D-0082). Agent task: report the GPU-tier EP libraries per platform
+    under `docs/benchmarks/results/<date>-ep-sizes/`, then propose the ADR.

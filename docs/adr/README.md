@@ -59,3 +59,5 @@ Template: [`_template.md`](_template.md).
 | [0034](0034-dense-vector-index-and-quantization.md) | Dense-vector index backend and quantization | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
 | [0035](0035-fusion-default.md) | Fusion default after the WP-4.7 bake-off | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
 | [0036](0036-q4-gate-counts-collapsible-duplicates.md) | Gate Q4 counts only collapsible duplicates and family recall | Accepted (maintainer decision, 2026-11-29) |
+| [0037](0037-d2-default-download-350-mb.md) | Default first-run download budget D2 is 350 MB | Accepted (maintainer decision, 2026-11-29) |
+| [0038](0038-release-1-0-cpu-only-npu-deferred.md) | Release 1.0 ships CPU-only; NPU acceleration is deferred | Accepted (maintainer decision, 2026-11-29) |

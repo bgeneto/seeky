@@ -8,7 +8,7 @@
 | Phase / work packages | Phase 6 — WP-6.1, WP-6.2, WP-6.3, WP-6.4, WP-6.5 (WP-6.6 is the maintainer's clean-VM validation and is out of scope) |
 | Crates touched | `seeky-provision` (manifest, download, verify, install, cache, repair, bundle), `seeky-core` (public types), `seeky-engine` (composition and event forwarding only), new `tools/seeky-publish` (non-shipping publisher, `publish = false`); `apps/desktop/src-tauri` supplies the data directory and the UI channel, and owns no provisioning logic |
 | Governing docs | vision P3, P4; [ADR-0007](../adr/0007-temporary-lfs-model-asset.md), [ADR-0010](../adr/0010-no-account-no-license-key.md), [ADR-0011](../adr/0011-slim-first-run-provisioning.md), [ADR-0016](../adr/0016-cpu-first-npu-ready-execution.md), [ADR-0018](../adr/0018-lexical-first-availability.md), [ADR-0022](../adr/0022-permissive-license-gate.md); [`architecture/distribution-and-provisioning.md`](../architecture/distribution-and-provisioning.md) §1–§13; SPEC-0001 §4.2/§4.4, SPEC-0002 (v1 command surface), SPEC-0005 §4.1, SPEC-0006 §4.1/§4.3 |
-| Benchmark gates | D1 (installer ≤ 25 MB), D2 (default first-run download ≤ 250 MB), O3 (CPU OCR pack ≤ 150 MB) — methodology §5.3/§5.4 |
+| Benchmark gates | D1 (installer ≤ 25 MB), D2 (default first-run download ≤ 350 MB, ADR-0037), O3 (CPU OCR pack ≤ 150 MB) — methodology §5.3/§5.4 |
 
 > **Draft.** Written to the [template](_template.md); **not Accepted**. No work
 > package may start until an independent acceptance reviewer records its verdict
@@ -680,7 +680,7 @@ after rename, before metadata write, during metadata write) compiled into
 | Gate | Dataset/split | Tier | Threshold | Baseline report |
 |---|---|---|---|---|
 | D1 (installer size) | release installer per platform | Windows x64, macOS ARM64, Linux x64 | ≤ 25 MB | WP-6.4 report |
-| D2 (default first-run download) | CPU set: runtime + embedder + reranker | Windows x64, Windows ARM64, macOS, Linux | ≤ 250 MB | WP-6.1 report |
+| D2 (default first-run download) | CPU set: runtime + embedder + reranker | Windows x64, Windows ARM64, macOS, Linux | ≤ 350 MB (ADR-0037) | WP-6.1 report |
 | O3 (CPU OCR pack) | OCR pack: models + any runtime delta | CPU | ≤ 150 MB | WP-3.8 report, re-measured in WP-6.1 |
 | Coverage poll | `sdc-m` at about 100 000 passages, one root, active generation | T1 | p95 ≤ 5 ms per read | WP-6.3 report |
 | No user data in requests | captured traffic of a full provisioning run | any | zero user-derived fields | WP-6.6 validation record (maintainer) |
@@ -691,9 +691,10 @@ its smallest **parity-passing** supplementary pair is `bekko-a8m`
 published-default (130,099,079 B) + `hs-rerank-1` published-default
 (160,582,339 B) together with the ORT CPU runtime (14,877,304 B) ≈ **305.6 MB,
 about 1.22× D2**. Those are supplementary, not kill-criterion, rows, but they are
-the number a budget decision needs. No measured set meets D2 today, so Phase 6's
-exit evidence ("D1/D2 met") is **contingent** on either a smaller selected model
-(WP-2.6 / WP-4.8) or a budget ADR (§7 Q4; plan §16 item).
+the number a budget decision needs. [ADR-0037](../adr/0037-d2-default-download-350-mb.md)
+(maintainer, 2026-11-29) raised D2 from 250 MB to **350 MB**; that set fits it
+with about 44.4 MB of headroom, and the WP-6.1 report still proves the selected
+set.
 
 Reports live in `docs/benchmarks/results/<date>-distribution/`; a gate is
 `Verified` only with the report committed and linked here. WP-6.6 (clean VMs) is
@@ -726,7 +727,7 @@ the maintainer's validation and is **not** a CI gate.
 | Q1 | **Resolved in §4.1:** the manifest carries a hash-pinned `model_json` file reference instead of embedding the full `model.json`. Architecture §5 allows either; pinning avoids two copies of one truth and keeps SPEC-0005's schema the only model schema. The same section records the `files[]`/`bytes` and `manifest_id`/`signing_key_id` refinements of architecture §5 and §7's asset directories; the lower document is corrected with this change. | WP-6.1 | No |
 | Q2 | **Boundary with SPEC-0015 (unwritten):** key generation, custody, rotation ceremony, the installer signing certificate, and the update manifest belong to release packaging. **Recommendation for SPEC-0015:** keep Ed25519 detached signatures over the exact manifest bytes, with this spec owning the client trust set and the publish contract; if SPEC-0015 chooses another container (for example JWS), §4.1 and R2 change together before WP-6.1 starts. | WP-6.1 author, coordinated with SPEC-0015 | No (must be settled before implementation) |
 | Q3 | The verification crate and the HTTP client are not named here; each must pass ADR-0022, and so must every dependency of `tools/seeky-publish` (Ed25519 verification is expected from a permissive crate such as `ed25519-dalek` (BSD-3-Clause) or `ed25519-compact` (Apache-2.0/MIT)). A licence that fails the gate stops the work package; the choice is recorded in the WP-6.1/WP-6.2 PR. | WP-6.1, WP-6.2 | No |
-| Q4 | **D2 is currently missed:** the WP-0.6 gate report measured the best parity-passing proxies at 470 MB + 1.22 GB (6.8× D2), and its smallest parity-passing *supplementary* pair plus ORT is ≈ 305.6 MB (1.22× D2 — see §6.2). Phase 6's exit evidence depends on a smaller selected model (WP-2.6/WP-4.8) or a budget ADR; neither exists yet, so this is escalated to plan §16 and the budgets ADR now. | WP-2.6/WP-4.8 + budgets ADR + maintainer | No (reported and escalated, not hidden) |
+| Q4 | **Resolved** by [ADR-0037](../adr/0037-d2-default-download-350-mb.md) (2026-11-29): D2 is 350 MB; the smallest parity-passing set plus ORT (≈ 305.6 MB, §6.2) fits it. | maintainer | No |
 | Q5 | `provisioning.max_concurrency` = 3 is a guess until measured against the real CDN; it is benchmark-owned by WP-6.2 and must not be tuned on `test`. | WP-6.2 | No |
 | Q6 | The bundle format is ZIP for tooling simplicity. A future change (for example a signed container) must keep R13's containment and verification rules; if it changes the file format, bump §4.7 and this spec's version. | WP-6.2 / future ADR | No |
 | Q7 | `provisioned.json` rebuild by re-hashing is O(installed bytes); on a multi-GB set it is a startup cost. R6's 3 s covers the semantic cold start, not a rebuild; a rebuild is bounded by the small file count and reported as `Provisioning`. | WP-6.2 | No |
@@ -739,6 +740,7 @@ the maintainer's validation and is **not** a CI gate.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.4 | 2026-11-29 | Maintainer decision (ADR-0037, D-0080): D2 is 350 MB in the header, §6.2, and §7 Q4 (resolved); no requirement text changed |
 | 0.4 | 2026-11-29 | Records the OS-native OCR component as a non-downloadable capability identity ([SPEC-0009](SPEC-0009-ocr-asset-pack.md) §7.1 A-4, decision log D-0041): §4.4 adds `OcrCapabilityIdentity` with `OsComponent { api, revision }`, resolved from the capability probe and stored in the resolver/config; §4.1 states that `assets[]` lists redistributed assets only; `AssetClass` and `files[]` stay untouched (no OS or non-redistributed asset variant), R25's licence refusal applies to redistributed manifest assets only, and nothing about the OS component is downloaded, hashed, signed, repaired, or recorded as an installed asset. No requirement ID or requirement text changed. |
 | 0.3 | 2026-11-29 | Delegated acceptance (ADR-0029) after the second review of v0.3: status set to `Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029)`; no requirement text changed. Decision log D-0023–D-0027. |
 | 0.3 | 2026-11-29 | Second-review corrections: R20 drops result-carried capability flags and points at ProvisionEvent/ProvisionCapabilities, with the v1 search-response shape left unchanged and an inspection for it; R32 permits the maintainer-triggered CI publish job while still forbidding any agent-run or unattended write; R18 names the accessor (Provisioner::capabilities()) and the provisioner-owned ProvisionEventSink, and records the EngineEvents addition as a proposed additive SPEC-0002 v1.x row (Q11); R23 uses the ADR index's **Deprecated** status; Q10 is marked as a proposal for the orchestrator. |

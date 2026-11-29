@@ -22,6 +22,41 @@ Entry format:
 
 ## Entries
 
+### D-0082 — EP library size: measure on T1, then a budget row by ADR (2026-11-29)
+- By: maintainer (recorded by `llm:claude-opus-5-5@claude-opus-5-5`)
+- Question: hardware-conditional execution-provider libraries have no locked
+  size budget (SPEC-0012 §7 Q3, SPEC-0013 §7 Q8).
+- Options: set a ceiling now; measure and only report; measure on T1 and add a
+  budget row by ADR.
+- Chosen: measure on T1 and add the row by ADR. Under ADR-0038 no NPU EP ships
+  in 1.0, so the measurement covers the GPU-tier EP libraries per platform
+  first; NPU EPs are measured when that work resumes. Agent task (plan §16).
+- Revert: drop the plan item; the libraries stay reported without a ceiling.
+- Links: [SPEC-0012](../specs/SPEC-0012-execution-providers-and-npu.md) §7 Q3,
+  [SPEC-0013](../specs/SPEC-0013-provisioning-and-distribution.md) §7 Q8
+
+### D-0081 — Release 1.0 ships CPU-only (2026-11-29)
+- By: maintainer (recorded by `llm:claude-opus-5-5@claude-opus-5-5`)
+- Question: K3 (Intel NPU parity) fails on OpenVINO 2025.1 / driver
+  32.0.100.3717; re-test before the Phase 5 exit, or ship 1.0 without NPU?
+- Options: re-test on newer ORT/OpenVINO/driver; ship 1.0 CPU-only.
+- Chosen: ship 1.0 CPU-only; WP-5.2–5.6 are post-1.0, WP-5.1 and WP-5.7 stay;
+  P2 remains an architectural rule. ADR-0038; vision §7 moves NPU acceleration
+  to the deferred list (maintainer-authorized vision edit).
+- Revert: supersede ADR-0038 and restore the vision line and Phase 5 exit.
+- Links: [ADR-0038](../adr/0038-release-1-0-cpu-only-npu-deferred.md)
+
+### D-0080 — D2 raised to 350 MB (2026-11-29)
+- By: maintainer (recorded by `llm:claude-opus-5-5@claude-opus-5-5`)
+- Question: no parity-passing default set meets D2 ≤ 250 MB (smallest ≈
+  305.6 MB, D-0026).
+- Options: raise D2 by ADR; pick smaller models; accept the miss.
+- Chosen: raise D2 to 350 MB (decimal bytes) by ADR-0037; what D2 counts is
+  unchanged.
+- Revert: supersede ADR-0037 and restore 250 MB in methodology §5.3, plan §1,
+  and SPEC-0013.
+- Links: [ADR-0037](../adr/0037-d2-default-download-350-mb.md), D-0026, D-0076
+
 ### D-0079 — Snippet config shape is v2; the smoke-gate hash stays stable (2026-11-29)
 - By: orchestrator, WP-4.10
 - Question: SPEC-0011 adds snippet fields to `RankingConfig`, which changes

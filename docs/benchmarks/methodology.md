@@ -242,7 +242,7 @@ Search budgets use the `S` prefix; `P1`–`P8` are the product principles in
 | R5 | Cold start to Instant-capable | ≤ 1.5 s |
 | R6 | Cold start to semantic-capable (CPU; NPU with compiled cache) | ≤ 3 s |
 | D1 | Installer size | ≤ 25 MB |
-| D2 | Default first-run download (runtime + embedder + reranker, CPU) | ≤ 250 MB |
+| D2 | Default first-run download (runtime + embedder + reranker, CPU) | ≤ 350 MB ([ADR-0037](../adr/0037-d2-default-download-350-mb.md)) |
 
 ### 5.4 OCR (optional pack)
 

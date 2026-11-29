@@ -103,7 +103,7 @@ Derived principles (equally binding):
   engine: it selects original text for a human, never rewrites it).
 - Metadata filters: folder, extension/type, modified date, size.
 - Embedded storage only (SQLite + embedded lexical/vector indexes).
-- CPU inference everywhere; optional NPU acceleration.
+- CPU inference everywhere (1.0 ships CPU-only; [ADR-0038](../adr/0038-release-1-0-cpu-only-npu-deferred.md)).
 - Slim installer; first-run download of models/runtimes from the `seeky`
   Cloudflare R2 bucket; fully offline afterward ([ADR-0011](../adr/0011-slim-first-run-provisioning.md)).
 - Light and dark themes; English and Portuguese UI ([ADR-0012](../adr/0012-two-themes-minimal-ui-en-pt.md)).
@@ -113,6 +113,8 @@ Derived principles (equally binding):
 
 - Audio and video search or transcription.
 - Search inside archives (zip, 7z), network drives, removable-drive indexes.
+- NPU acceleration through ONNX Runtime execution providers (the engine stays
+  NPU-ready under P2; [ADR-0038](../adr/0038-release-1-0-cpu-only-npu-deferred.md)).
 - Saved searches; search history beyond a small local recent-queries list.
 - Other opt-in GPU asset packs (for example faster initial indexing).
 

@@ -627,6 +627,12 @@ roadmap (§6), with the date.
 
 ### Product decisions
 
+- The default first-run download budget D2 is 350 MB, up from 250 MB
+  (ADR-0037): no parity-passing embedder and reranker set fits 250 MB, and the
+  smallest measured one is about 305.6 MB.
+- Release 1.0 ships CPU-only inference (ADR-0038): NPU acceleration and the
+  NPU work packages WP-5.2 to WP-5.6 are deferred post-1.0; the engine stays
+  NPU-ready through its execution-provider layer.
 - Gate Q4 is redefined (ADR-0036): it counts only duplicates the engine may
   collapse under SPEC-0010-R29 (same extension, not a scan, not a labeled
   version) and checks family Recall@10 instead of literal Recall@10. The 5 %
