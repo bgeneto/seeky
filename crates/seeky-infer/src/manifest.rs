@@ -1251,6 +1251,36 @@ mod tests {
         }
     }
 
+    // SPEC-0005-R7
+    #[test]
+    fn descriptor_is_path_independent() {
+        fn built(manifest: &ValidatedManifest) -> ActiveModelDescriptor {
+            let component = manifest.component("text").expect("text");
+            component_descriptor(
+                manifest.manifest(),
+                component,
+                &component.variants[0],
+                ProviderKind::Cpu,
+                &SessionConfig::default(),
+                variant_digest(&component.variants[0]),
+            )
+            .expect("descriptor")
+        }
+        let first = TestDir::new("indep-a");
+        let second = TestDir::new("indep-b");
+        let json = base_manifest_json();
+        let first_dir = write_model_dir(&first, "model", &json);
+        let second_dir = write_model_dir(&second, "model", &json);
+        let first_manifest = inspect_manifest(&first_dir, false).expect("first");
+        let second_manifest = inspect_manifest(&second_dir, false).expect("second");
+        let left = built(&first_manifest);
+        let right = built(&second_manifest);
+        assert_eq!(left, right, "same bytes, same descriptor");
+        let debug = format!("{left:?}");
+        assert!(!debug.contains(&first_dir.to_string_lossy().to_string()));
+        assert!(!debug.contains(&second_dir.to_string_lossy().to_string()));
+    }
+
     #[test]
     fn variant_digest_is_order_independent_and_path_free() {
         let dir = TestDir::new("digest");
