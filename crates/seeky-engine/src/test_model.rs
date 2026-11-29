@@ -6,9 +6,17 @@
 //! relative. Gety discovery exists only here, in test-only code.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 #[path = "test_model_vectors.rs"]
 mod test_model_vectors;
+
+/// Fixture schema/content marker version; bump when the generated manifest or
+/// any fixture file changes shape.
+const FIXTURE_VERSION: &str = "seeky-gety-fixture-v2";
+
+/// The fixture directory is materialized exactly once per process.
+static FIXTURE: OnceLock<Result<PathBuf, String>> = OnceLock::new();
 
 /// Local artifact root, honouring the same overrides as the PoC.
 pub fn gety_model_root() -> Option<PathBuf> {
@@ -50,30 +58,56 @@ fn gety_data_dir() -> Option<PathBuf> {
     std::env::var_os("APPDATA").map(|path| PathBuf::from(path).join("ai.gety").join("data"))
 }
 
-/// Materialize (once per process temp directory) the manifest fixture.
+/// Materialize the manifest fixture once per process, under a directory that is
+/// unique to this process and validated by a content marker.
+///
+/// Two test threads cannot race: the directory is created inside a `OnceLock`.
+/// Two processes cannot race: the directory name contains the process ID. A
+/// stale fixture from an older model artifact or fixture shape is detected by
+/// the marker (source weights and tokenizer digests plus [`FIXTURE_VERSION`])
+/// and rebuilt; the marker is written last, so a partially written fixture is
+/// never reused.
 pub fn manifest_dir() -> Result<PathBuf, String> {
+    FIXTURE.get_or_init(materialize).clone()
+}
+
+fn materialize() -> Result<PathBuf, String> {
     let source =
         gety_model_root().ok_or("gety-embed-v0 not found; run with --features hw-tests")?;
-    let dir = std::env::temp_dir().join("seeky-gety-manifest-v1");
-    if dir.join("model.json").is_file() {
+    let weights_bytes = std::fs::read(source.join("onnx").join("model_uint8.onnx"))
+        .map_err(|error| error.to_string())?;
+    let tokenizer_bytes =
+        std::fs::read(source.join("tokenizer.json")).map_err(|error| error.to_string())?;
+    let marker = format!(
+        "{FIXTURE_VERSION} weights={} tokenizer={}\n",
+        sha256_hex(&weights_bytes),
+        sha256_hex(&tokenizer_bytes)
+    );
+    let dir = std::env::temp_dir().join(format!("{FIXTURE_VERSION}-{}", std::process::id()));
+    if fixture_is_current(&dir, &marker) {
         return Ok(dir);
     }
+    if dir.exists() {
+        // Only this process owns this path, so removing it cannot disturb
+        // another test run.
+        std::fs::remove_dir_all(&dir).map_err(|error| error.to_string())?;
+    }
     std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
-    std::fs::copy(source.join("tokenizer.json"), dir.join("tokenizer.json"))
+    std::fs::write(dir.join("model_uint8.onnx"), &weights_bytes)
         .map_err(|error| error.to_string())?;
-    std::fs::copy(
-        source.join("onnx").join("model_uint8.onnx"),
-        dir.join("model_uint8.onnx"),
-    )
-    .map_err(|error| error.to_string())?;
+    std::fs::write(dir.join("tokenizer.json"), &tokenizer_bytes)
+        .map_err(|error| error.to_string())?;
     std::fs::write(
         dir.join("LICENSE.txt"),
-        b"gety-embed-v0 fixture; see docs/research/gety for provenance\n",
+        b"test-only fixture generated from a local, non-shipped artifact;\n\
+          see docs/research/gety for local provenance notes\n",
     )
     .map_err(|error| error.to_string())?;
     std::fs::write(
         dir.join("NOTICE.txt"),
-        b"test-only fixture generated from a local artifact\n",
+        b"test-only fixture; not distributed. The manifest SPDX value is a\n\
+          placeholder required by the fail-closed validator, not a licensing\n\
+          claim for any shipped asset.\n",
     )
     .map_err(|error| error.to_string())?;
 
@@ -83,6 +117,10 @@ pub fn manifest_dir() -> Result<PathBuf, String> {
     std::fs::write(dir.join("parity_text.jsonl"), &parity).map_err(|error| error.to_string())?;
     let parity_file = artifact(&dir, "parity_text.jsonl");
 
+    // The local artifact's license is not established in the repository. The
+    // manifest schema has no "unknown" license state and the validator is
+    // fail-closed, so a placeholder SPDX identifier is used *for this test-only
+    // fixture only*; `use_policy_note` records that it is not a licensing claim.
     let manifest = serde_json::json!({
         "schema_version": 1,
         "id": "gety-embed-v0",
@@ -98,7 +136,7 @@ pub fn manifest_dir() -> Result<PathBuf, String> {
             "license_file": "LICENSE.txt",
             "notice_file": "NOTICE.txt",
             "upstream_url": null,
-            "use_policy_note": "test-only fixture; not shipped"
+            "use_policy_note": "TEST-ONLY FIXTURE: not shipped; SPDX is a placeholder required by the validator, not a licensing claim; local artifact provenance in docs/research/gety"
         },
         "components": [{
             "name": "text",
@@ -179,7 +217,22 @@ pub fn manifest_dir() -> Result<PathBuf, String> {
         serde_json::to_string_pretty(&manifest).map_err(|error| error.to_string())?,
     )
     .map_err(|error| error.to_string())?;
+    // Written last: a directory is reusable only when every file and this
+    // marker are complete and match the current source artifact.
+    std::fs::write(dir.join("fixture.marker"), &marker).map_err(|error| error.to_string())?;
     Ok(dir)
+}
+
+/// A fixture directory is current only when the marker matches and the
+/// manifest exists (the marker is written after the manifest).
+fn fixture_is_current(dir: &Path, marker: &str) -> bool {
+    let existing = std::fs::read_to_string(dir.join("fixture.marker"));
+    matches!(existing.as_deref(), Ok(value) if value == marker) && dir.join("model.json").is_file()
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(bytes))
 }
 
 /// Pinned expected vectors measured once from the PoC ONNX path; the 1e-6
