@@ -13,9 +13,11 @@ publish = false
 hw-tests = []
 
 [dependencies]
+blake3.workspace = true
 calamine.workspace = true
 pdfium-render.workspace = true
 regex.workspace = true
+seeky-core = { path = "../seeky-core" }
 thiserror.workspace = true
 zip.workspace = true
 

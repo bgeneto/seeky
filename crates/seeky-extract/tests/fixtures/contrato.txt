@@ -1,0 +1,11 @@
+Termos de renovação
+
+O contrato de renovação não foi assinado pela empresa, mas o prazo para a
+resposta é de trinta dias e o valor não muda. As partes concordaram que o prazo
+de aviso continua o mesmo para o próximo período de vigência.
+
+- O fornecedor mantém o preço atual por um ano.
+- Qualquer parte pode cancelar com trinta dias de aviso.
+
+Este trecho acrescenta texto suficiente em português para que o identificador de
+idioma reconheça a língua, porque um bloco curto nunca é adivinhado.
