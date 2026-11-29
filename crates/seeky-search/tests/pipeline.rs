@@ -16,9 +16,9 @@ use seeky_core::{
     UnitRef, VectorIndex, VectorSpace,
 };
 use seeky_search::{
-    FirstStage, RankingError, RankingOutcome, RerankCache, RerankWiring, SearchParameters,
-    SearchResult, search_first_stage, search_with_ranking, search_with_ranking_in,
-    search_with_ranking_reranked,
+    FirstStage, QueryEnvironment, RankingError, RankingOutcome, RerankCache, RerankWiring,
+    SearchParameters, SearchResult, search_first_stage, search_with_ranking,
+    search_with_ranking_in, search_with_ranking_reranked,
 };
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1634,7 +1634,7 @@ fn every_ranking_knob_is_threaded_from_config() {
     // only for a query that contains filter syntax.
     type Threaded = (&'static str, &'static str, fn(&mut RankingConfig));
     let threaded: Vec<Threaded> = vec![
-        ("version", "any", |config| config.version = 2),
+        ("version", "any", |config| config.version = 3),
         ("candidate.filename", "any", |config| {
             config.candidate.filename = 1;
         }),
@@ -2207,4 +2207,217 @@ fn missing_dedupe_hydration_is_a_counted_no_op() {
         documents,
         "every document without a digest is counted once"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Snippet engine at the pipeline call site (WP-4.10; SPEC-0011-R2, R16, R23, R26, R30, R31)
+// ---------------------------------------------------------------------------
+
+/// A passage long enough that the default window must clip it.
+fn long_text(index: usize) -> String {
+    let sentence =
+        "O orçamento anual cresceu de forma significativa em todas as áreas da organização.";
+    format!(
+        "Relatório {index}. {sentence} {sentence} {sentence} {sentence} Fim do relatório {index}."
+    )
+}
+
+/// Three long passages, one per document, ranked 1-2-3 by the lexical channel.
+fn long_store() -> FakeStore {
+    let mut chunks = Vec::new();
+    for (index, chunk_id) in [1_i64, 2, 3].into_iter().enumerate() {
+        let mut chunk = context(
+            chunk_id,
+            &format!("doc{chunk_id}"),
+            index as i64 * 500,
+            index as i64 * 500 + 400,
+            "txt",
+        );
+        chunk.text = long_text(chunk_id as usize);
+        chunks.push(chunk);
+    }
+    FakeStore::new(
+        chunks,
+        vec![(1, 3.0), (2, 2.0), (3, 1.0)],
+        vec![],
+        vec![],
+        true,
+    )
+}
+
+#[test]
+fn heuristic_snippets_work_without_any_model() {
+    // SPEC-0011-R23: the deployed no-model wiring dresses every hit.
+    let store = long_store();
+    let config = RankingConfig::default();
+    let outcome = run_ranking_in(
+        &store,
+        "orçamento",
+        None,
+        3,
+        &config,
+        &seeky_search::QueryEnvironment::default(),
+    )
+    .expect("search");
+    assert!(outcome.hits.iter().all(|hit| !hit.snippet.is_empty()));
+    let report = outcome.snippets.expect("snippet report");
+    assert_eq!(report.computed, 3);
+    assert_eq!(report.degraded, 0);
+    for hit in &outcome.hits {
+        let chunk = store
+            .chunks
+            .iter()
+            .find(|chunk| chunk.chunk_id == hit.chunk_id)
+            .expect("chunk");
+        assert!(chunk.text.contains(hit.snippet.as_str()), "not a slice");
+        assert!(!hit.snippet.contains('…'));
+    }
+    assert!(!outcome.events.iter().any(|event| matches!(
+        event,
+        RankingEvent::Degraded {
+            stage: RankingStage::Snippets,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn v1_snippet_is_the_bare_slice() {
+    // SPEC-0011-R5, R31: the v1 string is the snippet text, with no marker.
+    let mut chunk = context(1, "doc1", 0, 400, "txt");
+    chunk.text = format!("{}\n\tfim", "palavra ".repeat(80));
+    let store = FakeStore::new(vec![chunk.clone()], vec![(1, 1.0)], vec![], vec![], true);
+    let config = RankingConfig::default();
+    let outcome = run_ranking_in(
+        &store,
+        "palavra",
+        None,
+        1,
+        &config,
+        &seeky_search::QueryEnvironment::default(),
+    )
+    .expect("search");
+    let snippet = &outcome.hits[0].snippet;
+    assert!(!snippet.contains('…'));
+    assert!(!snippet.starts_with('…'));
+    assert!(chunk.text.contains(snippet.as_str()));
+}
+
+#[test]
+fn snippet_degradation_reports_the_snippets_stage() {
+    // SPEC-0011-R26, R30: an absent model scorer degrades in the Snippets stage
+    // and the heuristic still dresses the result.
+    let store = long_store();
+    let mut config = RankingConfig::default();
+    config.snippets.engine = seeky_core::SnippetEngineKind::BiEncoder;
+    let outcome = run_ranking_in(
+        &store,
+        "orçamento",
+        None,
+        1,
+        &config,
+        &seeky_search::QueryEnvironment::default(),
+    )
+    .expect("search");
+    assert!(!outcome.hits[0].snippet.is_empty());
+    assert!(outcome.events.iter().any(|event| matches!(
+        event,
+        RankingEvent::Degraded {
+            emission: Emission::Refined,
+            stage: RankingStage::Snippets,
+            reason: seeky_core::DegradeReason::SnippetScorerAbsent,
+        }
+    )));
+}
+
+#[test]
+fn hybrid_emits_before_any_snippet_is_computed() {
+    // SPEC-0011-R30: the Hybrid budget of an identifier query never computes a
+    // snippet, and the Refined emission reports snippets after diversity.
+    let store = small_store();
+    let config = RankingConfig::default();
+    let hybrid = run_ranking_in(
+        &store,
+        "123e4567-e89b-12d3-a456-426614174000",
+        None,
+        5,
+        &config,
+        &QueryEnvironment::default(),
+    )
+    .expect("search");
+    assert!(hybrid.hits.iter().all(|hit| hit.snippet.is_empty()));
+    assert!(hybrid.events.iter().any(|event| matches!(
+        event,
+        RankingEvent::Stage(seeky_core::StageEvent {
+            stage: RankingStage::Snippets,
+            switch: seeky_core::StageSwitch::SkippedByQueryClass,
+            ..
+        })
+    )));
+
+    let refined = run_ranking_in(
+        &store,
+        "chunk text",
+        None,
+        5,
+        &config,
+        &seeky_search::QueryEnvironment::default(),
+    )
+    .expect("search");
+    assert!(refined.hits.iter().any(|hit| !hit.snippet.is_empty()));
+    let stages: Vec<RankingStage> = refined
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            RankingEvent::Stage(stage) if stage.emission == Emission::Refined => Some(stage.stage),
+            _ => None,
+        })
+        .collect();
+    let diversify = stages
+        .iter()
+        .position(|stage| *stage == RankingStage::Diversify)
+        .expect("diversity ran");
+    let snippets = stages
+        .iter()
+        .position(|stage| *stage == RankingStage::Snippets)
+        .expect("snippets ran");
+    assert!(diversify < snippets, "snippets must follow diversity");
+}
+
+#[test]
+fn snippet_knobs_are_threaded_from_config() {
+    // SPEC-0011-R6, R16: the window bounds, the sentence cap, and the result
+    // cap are all observable in the hit list.
+    let store = long_store();
+    let environment = QueryEnvironment::default();
+    let base = RankingConfig::default();
+    let outcome =
+        run_ranking_in(&store, "orçamento", None, 3, &base, &environment).expect("search");
+    let base_len = outcome.hits[0].snippet.chars().count();
+    assert!((200..=320).contains(&base_len), "base window {base_len}");
+
+    let mut narrow = base.clone();
+    narrow.snippets.window_min_chars = 1;
+    narrow.snippets.window_max_chars = 80;
+    let narrowed =
+        run_ranking_in(&store, "orçamento", None, 3, &narrow, &environment).expect("search");
+    assert!(narrowed.hits[0].snippet.chars().count() < base_len);
+
+    let mut capped = base.clone();
+    capped.snippets.max_results = 1;
+    let capped_outcome =
+        run_ranking_in(&store, "orçamento", None, 3, &capped, &environment).expect("search");
+    assert!(!capped_outcome.hits[0].snippet.is_empty());
+    assert!(
+        capped_outcome.hits[1..]
+            .iter()
+            .all(|hit| hit.snippet.is_empty())
+    );
+    assert_eq!(capped_outcome.snippets.expect("report").beyond_cap, 2);
+
+    let mut one_sentence = base.clone();
+    one_sentence.snippets.max_sentences_examined = 1;
+    let one =
+        run_ranking_in(&store, "orçamento", None, 1, &one_sentence, &environment).expect("search");
+    assert!(one.hits[0].snippet.chars().count() < base_len);
 }

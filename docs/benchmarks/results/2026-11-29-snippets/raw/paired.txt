@@ -1,0 +1,6 @@
+metric	delta	delta_bootstrap_ci_low	delta_bootstrap_ci_high	randomization_p
+hit_micro	0.000000	0.000000	0.000000	1.000000
+# hit_micro: preregistered minimum effect 0.020, verdict tie/fail
+f1_micro	0.000000	0.000000	0.000000	1.000000
+# f1_micro: preregistered minimum effect 0.020, verdict tie/fail
+# heuristic misses 0 of 22; not returned at depth 50: 0

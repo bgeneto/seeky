@@ -11,11 +11,14 @@
 //! it for the run record (SPEC-0010-R4). A field added, removed, or retyped
 //! bumps [`RANKING_CONFIG_VERSION`]; a value change never does (§4.2).
 
-use crate::{DocId, PassageId, RetrieverKind, SearchOutcome};
+use crate::{DocId, PassageId, RetrieverKind, SearchOutcome, SnippetEngineKind};
 use serde::{Deserialize, Serialize};
 
 /// Shape version of [`RankingConfig`] at SPEC-0010 v0.2 (R4).
-pub const RANKING_CONFIG_VERSION: u32 = 1;
+///
+/// Version 2 adds the SPEC-0011 snippet keys to [`SnippetConfig`]; a field
+/// added, removed, or retyped bumps this value, a value change never does.
+pub const RANKING_CONFIG_VERSION: u32 = 2;
 
 /// Floor of the configured rerank depth, in pairs (SPEC-0010-R44; ADR-0027
 /// decision 3).
@@ -63,7 +66,7 @@ pub struct RankingConfig {
     pub rerank: RerankConfig,
     /// MMR diversity and the final per-document passage limit.
     pub diversity: DiversityConfig,
-    /// Snippet stage switch; SPEC-0011 adds the rest at WP-4.10.
+    /// Snippet stage: scorer, window bounds, work caps (SPEC-0011).
     pub snippets: SnippetConfig,
     /// Query analysis, filters, and class rules (WP-4.2).
     pub query: QueryConfig,
@@ -424,16 +427,53 @@ pub enum SimilarityFallback {
     NoPenalty,
 }
 
-/// Snippet stage configuration; SPEC-0011 v0.2 adds the rest at WP-4.10.
+/// Snippet stage configuration (SPEC-0011 §4.2; WP-4.10).
+///
+/// Values are the SPEC-0011 "Initial value" column and are owned by the WP-4.10
+/// report; no default changes without that report and, where a rule is set, an
+/// ADR (ADR-0029). Window bounds are counted in **characters** while every
+/// emitted offset is a **byte** offset (SPEC-0011-R6, R33).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SnippetConfig {
     /// Whether snippets are produced.
     pub enabled: bool,
+    /// Active scorer; `heuristic` is the default (R24).
+    pub engine: SnippetEngineKind,
+    /// Lower bound of a snippet window, in characters.
+    pub window_min_chars: usize,
+    /// Upper bound of a snippet window, in characters.
+    pub window_max_chars: usize,
+    /// Candidate sentences scored per result (R16).
+    pub max_sentences_examined: usize,
+    /// Results dressed per query; defaults to the interactive response depth.
+    pub max_results: usize,
+    /// Hard evaluation-only ceiling of [`Self::max_results`] (R16).
+    pub max_results_cap: usize,
+    /// Whether diacritic-folded matches are highlighted (R9).
+    pub highlight_folded: bool,
+    /// Per-result budget of a model scorer; never more than the S3 headroom.
+    pub scorer_time_budget_ms: u64,
+    /// Call cap while `TextEmbedder::embed_query_batch` is missing (R25).
+    pub query_batch_limit: usize,
+    /// Capacity of the process-local scorer cache (WP-1.6 value; R29).
+    pub cache_capacity: usize,
 }
 
 impl Default for SnippetConfig {
     fn default() -> Self {
-        Self { enabled: true }
+        Self {
+            enabled: true,
+            engine: SnippetEngineKind::Heuristic,
+            window_min_chars: 200,
+            window_max_chars: 320,
+            max_sentences_examined: 60,
+            max_results: 50,
+            max_results_cap: 1000,
+            highlight_folded: true,
+            scorer_time_budget_ms: 20,
+            query_batch_limit: 8,
+            cache_capacity: 1024,
+        }
     }
 }
 
@@ -552,6 +592,7 @@ impl RankingConfig {
         self.length.validate()?;
         self.rerank.validate()?;
         self.diversity.validate()?;
+        self.snippets.validate()?;
         self.query.validate()?;
         Ok(())
     }
@@ -759,6 +800,39 @@ impl DiversityConfig {
         }
         if self.passages_per_document == 0 {
             return Err(invalid("diversity.passages_per_document"));
+        }
+        Ok(())
+    }
+}
+
+impl SnippetConfig {
+    /// SPEC-0011 §4.2 ranges. A window bound of zero can never be met, and a
+    /// zero work cap would silently disable work the config asked for, so both
+    /// are typed rejections rather than clamped values (R24).
+    fn validate(&self) -> Result<(), RankingConfigError> {
+        if self.window_min_chars == 0 {
+            return Err(invalid("snippets.window_min_chars"));
+        }
+        if self.window_max_chars < self.window_min_chars {
+            return Err(invalid("snippets.window_max_chars"));
+        }
+        if self.max_sentences_examined == 0 {
+            return Err(invalid("snippets.max_sentences_examined"));
+        }
+        if self.max_results == 0 {
+            return Err(invalid("snippets.max_results"));
+        }
+        if self.max_results_cap == 0 {
+            return Err(invalid("snippets.max_results_cap"));
+        }
+        if self.scorer_time_budget_ms == 0 {
+            return Err(invalid("snippets.scorer_time_budget_ms"));
+        }
+        if self.query_batch_limit == 0 {
+            return Err(invalid("snippets.query_batch_limit"));
+        }
+        if self.cache_capacity == 0 {
+            return Err(invalid("snippets.cache_capacity"));
         }
         Ok(())
     }
@@ -973,7 +1047,22 @@ impl DiversityConfig {
 
 impl SnippetConfig {
     fn canonical(&self) -> String {
-        object(vec![("enabled", boolean(self.enabled))])
+        object(vec![
+            ("cache_capacity", integer(self.cache_capacity)),
+            ("enabled", boolean(self.enabled)),
+            ("engine", enum_name(self.engine)),
+            ("highlight_folded", boolean(self.highlight_folded)),
+            ("max_results", integer(self.max_results)),
+            ("max_results_cap", integer(self.max_results_cap)),
+            (
+                "max_sentences_examined",
+                integer(self.max_sentences_examined),
+            ),
+            ("query_batch_limit", integer(self.query_batch_limit)),
+            ("scorer_time_budget_ms", integer(self.scorer_time_budget_ms)),
+            ("window_max_chars", integer(self.window_max_chars)),
+            ("window_min_chars", integer(self.window_min_chars)),
+        ])
     }
 }
 
@@ -1099,6 +1188,11 @@ impl WireName for DateLocale {
     }
 }
 
+impl WireName for SnippetEngineKind {
+    fn wire(self) -> &'static str {
+        self.label()
+    }
+}
 fn enum_name<T: WireName>(value: T) -> String {
     format!("\"{}\"", value.wire())
 }
@@ -1791,7 +1885,7 @@ mod tests {
     /// A committed constant is the platform-independence check of R4 and the
     /// guard of R57: changing any default changes this hash and fails here.
     const DEFAULT_CONFIG_HASH: &str =
-        "ed861df4ecb28cf4186c2b75a0ec69771dd283a9b57798cebba5a27d2f1b8aec";
+        "7a461a3465d0bacd62d4d761d535e2a802947afddb7433abee3033640ca019a0";
 
     fn mutated(apply: impl FnOnce(&mut RankingConfig)) -> RankingConfig {
         let mut config = RankingConfig::default();
@@ -1872,6 +1966,17 @@ mod tests {
             SimilarityFallback::JaccardShingles
         );
         assert!(config.snippets.enabled);
+        assert_eq!(config.snippets.engine, SnippetEngineKind::Heuristic);
+        assert_eq!(config.snippets.window_min_chars, 200);
+        assert_eq!(config.snippets.window_max_chars, 320);
+        assert_eq!(config.snippets.max_sentences_examined, 60);
+        assert_eq!(config.snippets.max_results, 50);
+        assert_eq!(config.snippets.max_results_cap, 1000);
+        assert!(config.snippets.highlight_folded);
+        assert_eq!(config.snippets.scorer_time_budget_ms, 20);
+        assert_eq!(config.snippets.query_batch_limit, 8);
+        assert_eq!(config.snippets.cache_capacity, 1024);
+        assert!(!config.snippets.engine.needs_model());
         assert!(config.query.filters_enabled);
         assert_eq!(
             config.query.date_locales,
@@ -1976,6 +2081,28 @@ mod tests {
             }),
             ("diversity.passages_per_document", |c| {
                 c.diversity.passages_per_document = 0;
+            }),
+            ("snippets.window_min_chars", |c| {
+                c.snippets.window_min_chars = 0;
+            }),
+            ("snippets.window_max_chars", |c| {
+                c.snippets.window_max_chars = 199;
+            }),
+            ("snippets.max_sentences_examined", |c| {
+                c.snippets.max_sentences_examined = 0;
+            }),
+            ("snippets.max_results", |c| c.snippets.max_results = 0),
+            ("snippets.max_results_cap", |c| {
+                c.snippets.max_results_cap = 0;
+            }),
+            ("snippets.scorer_time_budget_ms", |c| {
+                c.snippets.scorer_time_budget_ms = 0;
+            }),
+            ("snippets.query_batch_limit", |c| {
+                c.snippets.query_batch_limit = 0;
+            }),
+            ("snippets.cache_capacity", |c| {
+                c.snippets.cache_capacity = 0;
             }),
             ("query.date_locales", |c| c.query.date_locales.clear()),
             ("query.class_rules.navigational_max_phrase_terms", |c| {
@@ -2110,6 +2237,9 @@ mod tests {
             |c| c.length.buckets[0].factor = 0.9,
             |c| c.query.date_locales = vec![DateLocale::En],
             |c| c.snippets.enabled = false,
+            |c| c.snippets.engine = SnippetEngineKind::BiEncoder,
+            |c| c.snippets.window_max_chars = 300,
+            |c| c.snippets.highlight_folded = false,
         ];
         let mut seen = std::collections::HashSet::new();
         seen.insert(base.config_hash());

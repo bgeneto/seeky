@@ -69,6 +69,9 @@ pub enum RankingError {
     /// Hydration or another store read failed.
     #[error("store error: {0}")]
     Store(#[from] seeky_core::StoreError),
+    /// The snippet engine returned a typed per-pass failure (SPEC-0011 §4.5).
+    #[error("snippet error: {0}")]
+    Snippet(#[from] seeky_core::SnippetError),
 }
 
 impl From<RankingError> for Error {
@@ -92,6 +95,7 @@ mod pipeline;
 mod query;
 mod rerank;
 mod retrieve;
+mod snippet;
 
 pub use document::Candidate as PassageCandidate;
 pub use document::{
@@ -103,7 +107,7 @@ pub use fuse::{FusedUnit, fuse, fuse_tagged_rankings};
 pub use outcome::{HitSources, RankingOutcome, SearchResult};
 pub use pipeline::{
     SearchParameters, search, search_first_stage, search_with_ranking, search_with_ranking_in,
-    search_with_ranking_reranked, search_with_ranking_reranked_in,
+    search_with_ranking_layered_in, search_with_ranking_reranked, search_with_ranking_reranked_in,
 };
 pub use query::{QueryEnvironment, QueryRoot, Route, analyze, phrase_matches, route, try_analyze};
 pub use rerank::{
@@ -112,3 +116,7 @@ pub use rerank::{
 };
 pub use retrieve::FirstStage;
 pub use seeky_core::SearchHit;
+pub use snippet::{
+    BatchOutcome, ExtractOptions, ExtractOutcome, HEURISTIC_VERSION, HeuristicScorer, PassageInput,
+    SnippetClock, SnippetPassClock, SnippetReport, SnippetWiring, extract, extract_many,
+};

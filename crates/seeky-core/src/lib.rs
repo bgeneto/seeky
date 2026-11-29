@@ -13,6 +13,7 @@ mod provider;
 mod provision;
 mod ranking;
 mod reconcile;
+mod snippet;
 mod storage;
 pub use evaluation::{
     CandidateDepths, DeliveryStage, DepthReport, DocumentMetadata, FilterApplication, FilterKind,
@@ -77,6 +78,10 @@ pub use ranking::{
 };
 pub use reconcile::{ReconcileFile, ReconcileReport};
 use serde::Serialize;
+pub use snippet::{
+    Highlight, HighlightKind, PassageSpan, Snippet, SnippetEngineKind, SnippetError,
+    SnippetOptions, SnippetRequest, SnippetScorer, SnippetScorerId, SnippetStrategy,
+};
 use std::time::{SystemTime, UNIX_EPOCH};
 pub use storage::{
     BackendChoice, BackendDescriptor, ChangeSeq, ChunkContext, DedupeHydration, DocumentDigest,

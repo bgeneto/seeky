@@ -1,0 +1,11 @@
+system	pairs	hit_micro	hit_macro	f1_micro	f1_macro	precision_micro	recall_micro	misses	window_min	window_mean	window_max
+heuristic	22	1.000000	1.000000	0.616413	0.598713	0.445518	1.000000	0	16	84	108
+uniform	22	1.000000	1.000000	0.616413	0.598713	0.445518	1.000000	0	16	84	108
+breakdown	heuristic	slice	en	22	1.000000	0.616413
+breakdown	heuristic	category	ExactIdentifier	5	1.000000	0.452830
+breakdown	heuristic	category	FilenamePartial	2	1.000000	0.718750
+breakdown	heuristic	category	NeedleInHaystack	15	1.000000	0.624309
+breakdown	uniform	slice	en	22	1.000000	0.616413
+breakdown	uniform	category	ExactIdentifier	5	1.000000	0.452830
+breakdown	uniform	category	FilenamePartial	2	1.000000	0.718750
+breakdown	uniform	category	NeedleInHaystack	15	1.000000	0.624309

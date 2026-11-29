@@ -62,6 +62,10 @@ thiserror = "2.0.21"
 tokenizers = "0.23.2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
+# Grapheme-safe snippet windows (SPEC-0011-R3). Already in the workspace lock at
+# 1.13.3; MIT OR Apache-2.0 (ADR-0022 allowed). Direct dependency of
+# `seeky-search` only: UAX #29 grapheme clusters, no locale data, pure Rust.
+unicode-segmentation = "1.13.3"
 # Vector bake-off challenger (WP-2.9), off by default: Apache-2.0 (ADR-0022
 # allowed). One HNSW graph with f32/f16/i8 scalar variants, predicate filtering,
 # and a memory-mapped view of a saved index. No default path depends on it.

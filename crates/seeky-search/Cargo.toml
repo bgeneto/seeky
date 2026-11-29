@@ -16,6 +16,7 @@ hw-tests = []
 seeky-core = { path = "../seeky-core" }
 thiserror.workspace = true
 tracing.workspace = true
+unicode-segmentation.workspace = true
 
 [lints]
 workspace = true

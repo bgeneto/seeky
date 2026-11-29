@@ -1,0 +1,15 @@
+corpus_id	sdc-smoke
+corpus_hash	365511dd074fea2c577f75cf160fc933c398954b8b3949a8c67d0a5c80118234
+judgment_set_id	sdc-smoke-v1
+judgment_set_hash	524300c7b5378ae2e8d96bdf9e06b131da99a285a00952a993327049c0e74c10
+split	dev
+queries	40
+pairs	22
+pairs_with_gold	22
+pairs_returned_at_depth	22
+depth	50
+snippet_config	engine=Heuristic window=200..320 max_sentences=60 max_results=50 cap=1000 highlight_folded=true budget_ms=20
+heuristic_version	1
+model_scorers	not evaluable: no snippet model is provisioned in this tree
+window_heuristic	16/84/108
+window_uniform	16/84/108
