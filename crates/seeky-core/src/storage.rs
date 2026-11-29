@@ -613,6 +613,111 @@ pub trait Hydration {
     -> Result<Vec<Option<PassageId>>, StoreError>;
 }
 
+/// One passage's recorded content digest, the near-duplicate key of
+/// SPEC-0010 R31.
+///
+/// `text_hash` is the index-time `blake3` of the passage text
+/// (SPEC-0007 §5.5); `None` means the index records none (an index built
+/// before WP-3.2), which the pipeline treats as unique and counts (R30).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PassageDigest {
+    /// Passage the digest belongs to.
+    pub passage: PassageId,
+    /// Recorded content hash.
+    pub text_hash: Option<[u8; 32]>,
+}
+
+/// One document's recorded near-duplicate identity (SPEC-0010 R28–R30).
+///
+/// `content_hash` and `simhash` are the index-time values of SPEC-0007 §5.5;
+/// `ext`, `size`, `modified_ns`, and `rel_path` are the guards and tie-breaks
+/// of R28/R29. `version_group` and `duplicate_cluster` carry the evaluation
+/// corpus's labels (SPEC-0004); the store records none, so they stay `None`
+/// until a labeled corpus supplies them.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DocumentDigest {
+    /// Public opaque document identifier.
+    pub doc_id: String,
+    /// `blake3` of the committed document content.
+    pub content_hash: Option<[u8; 32]>,
+    /// 64-bit SimHash of the document's word tokens.
+    pub simhash: Option<u64>,
+    /// Lowercase extension without a leading dot.
+    pub ext: String,
+    /// Indexed size in bytes.
+    pub size: i64,
+    /// Indexed modified time in UTC nanoseconds.
+    pub modified_ns: i64,
+    /// Root-relative path with `/` separators.
+    pub rel_path: String,
+    /// Labeled version group, when an evaluation corpus supplied one.
+    pub version_group: Option<String>,
+    /// Labeled duplicate cluster, when an evaluation corpus supplied one.
+    pub duplicate_cluster: Option<String>,
+}
+
+/// Read-only near-duplicate seam the dedupe stage needs
+/// (SPEC-0010 R28–R32).
+///
+/// Like [`Hydration`], this keeps SQL and `rusqlite` types out of
+/// `seeky-search` (SPEC-0006-R20). Every method has an empty default so a
+/// snapshot without digests stays a counted no-op instead of a panic (R30);
+/// the pipeline compares what it asked for with what it received.
+pub trait DedupeHydration {
+    /// Recorded passage digests in input order; passages absent from the
+    /// snapshot are dropped.
+    ///
+    /// # Errors
+    ///
+    /// Typed store failures; malformed rows report `Corrupt`.
+    fn passage_digests(&self, passages: &[PassageId]) -> Result<Vec<PassageDigest>, StoreError> {
+        let _ = passages;
+        Ok(Vec::new())
+    }
+
+    /// Recorded document identities in input order; documents absent from the
+    /// snapshot are dropped.
+    ///
+    /// # Errors
+    ///
+    /// Typed store failures; malformed rows report `Corrupt`.
+    fn document_digests(&self, documents: &[String]) -> Result<Vec<DocumentDigest>, StoreError> {
+        let _ = documents;
+        Ok(Vec::new())
+    }
+
+    /// Distinct-document frequencies of the supplied passage content hashes.
+    ///
+    /// A hash absent from the result occurs in no recorded document, so its
+    /// frequency is zero. The grouped query reads `passages.text_hash` only;
+    /// SPEC-0010 §7 Q2 forbids a new column.
+    ///
+    /// # Errors
+    ///
+    /// Typed store failures; malformed rows report `Corrupt`.
+    fn passage_document_frequencies(
+        &self,
+        hashes: &[[u8; 32]],
+    ) -> Result<Vec<([u8; 32], u32)>, StoreError> {
+        let _ = hashes;
+        Ok(Vec::new())
+    }
+
+    /// Passage vectors of the active text generation, in input order; a
+    /// passage whose vector the snapshot cannot hydrate is absent (R31).
+    ///
+    /// # Errors
+    ///
+    /// Typed store failures; malformed rows report `Corrupt`.
+    fn passage_vectors(
+        &self,
+        passages: &[PassageId],
+    ) -> Result<Vec<(PassageId, Vec<f32>)>, StoreError> {
+        let _ = passages;
+        Ok(Vec::new())
+    }
+}
+
 /// Which store component a corruption report refers to.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

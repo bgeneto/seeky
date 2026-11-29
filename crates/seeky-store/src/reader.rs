@@ -765,6 +765,21 @@ impl Hydration for ReadSnapshot {
     }
 }
 
+impl seeky_core::DedupeHydration for ReadSnapshot {
+    fn passage_digests(&self, passages: &[PassageId]) -> Result<Vec<seeky_core::PassageDigest>> {
+        let raw: Vec<i64> = passages.iter().map(|id| id.0).collect();
+        self.with(|connection| db::passage_digests(connection, &raw))
+    }
+
+    fn document_digests(&self, documents: &[String]) -> Result<Vec<seeky_core::DocumentDigest>> {
+        self.with(|connection| db::document_digests(connection, documents))
+    }
+
+    fn passage_document_frequencies(&self, hashes: &[[u8; 32]]) -> Result<Vec<([u8; 32], u32)>> {
+        self.with(|connection| db::passage_document_frequencies(connection, hashes))
+    }
+}
+
 /// Load the active generation of every channel.
 pub(crate) fn build_snapshots(connection: &Connection) -> Result<PublishedSnapshots> {
     let generations =
