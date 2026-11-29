@@ -380,7 +380,10 @@ pub(crate) fn filename_filtered(
     if let Some(filter) = filter {
         push_filter_predicates(filter, &mut sql, &mut values);
     }
-    sql.push_str(" ORDER BY f.modified_ns DESC, f.title, p.id LIMIT ?");
+    // Whole seconds, like the PoC: files written in the same second keep the
+    // title/id order, so the candidate set and RRF ranks do not shift
+    // (SPEC-0006-R23, the WP-1.8 smoke gate).
+    sql.push_str(" ORDER BY f.modified DESC, f.title, p.id LIMIT ?");
     values.push(rusqlite::types::Value::Integer(limit.clamp(1, 200) as i64));
     let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
     let rows = statement
