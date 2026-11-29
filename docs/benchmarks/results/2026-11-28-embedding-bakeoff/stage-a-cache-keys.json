@@ -1,0 +1,176 @@
+{
+  "schema_version": 1,
+  "objective": "reproducible Stage A cache keys",
+  "keys": [
+    {
+      "slice": "mldr-pt",
+      "candidate": "e5-small",
+      "revision": "614241f6",
+      "variant": "fp32-reference",
+      "input_sha256": "03a3436776e55585a658022695ea93499c50e821ec9897613cf2c8f3a5c671dc",
+      "run_trec": "<cache>/stage-a/<candidate>/<revision>/<variant>/<input_sha256>/run.trec"
+    },
+    {
+      "slice": "mldr-pt",
+      "candidate": "granite-97m-r2",
+      "revision": "835ad140",
+      "variant": "fp32-reference",
+      "input_sha256": "03a3436776e55585a658022695ea93499c50e821ec9897613cf2c8f3a5c671dc",
+      "run_trec": "<cache>/stage-a/<candidate>/<revision>/<variant>/<input_sha256>/run.trec"
+    },
+    {
+      "slice": "mldr-pt",
+      "candidate": "bekko-a25m",
+      "revision": "44f0b8af",
+      "variant": "fp32-reference",
+      "input_sha256": "03a3436776e55585a658022695ea93499c50e821ec9897613cf2c8f3a5c671dc",
+      "run_trec": "<cache>/stage-a/<candidate>/<revision>/<variant>/<input_sha256>/run.trec"
+    },
+    {
+      "slice": "mldr-pt",
+      "candidate": "bekko-a8m",
+      "revision": "c721113d",
+      "variant": "fp32-reference",
+      "input_sha256": "03a3436776e55585a658022695ea93499c50e821ec9897613cf2c8f3a5c671dc",
+      "run_trec": "<cache>/stage-a/<candidate>/<revision>/<variant>/<input_sha256>/run.trec"
+    },
+    {
+      "slice": "mldr-pt",
+      "candidate": "e5-base",
+      "revision": "d1287505",
+      "variant": "fp32-reference",
+      "input_sha256": "03a3436776e55585a658022695ea93499c50e821ec9897613cf2c8f3a5c671dc",
+      "run_trec": "<cache>/stage-a/<candidate>/<revision>/<variant>/<input_sha256>/run.trec"
+    },
+    {
+      "slice": "mldr-pt",
+      "candidate": "granite-278m",
+      "revision": "a9cb5338",
+      "variant": "fp32-reference",
+      "input_sha256": "03a3436776e55585a658022695ea93499c50e821ec9897613cf2c8f3a5c671dc",
+      "run_trec": "<cache>/stage-a/<candidate>/<revision>/<variant>/<input_sha256>/run.trec"
+    },
+    {
+      "slice": "mldr-pt",
+      "candidate": "granite-311m-r2",
+      "revision": "44399559",
+      "variant": "fp32-reference",
+      "input_sha256": "03a3436776e55585a658022695ea93499c50e821ec9897613cf2c8f3a5c671dc",
+      "run_trec": "<cache>/stage-a/<candidate>/<revision>/<variant>/<input_sha256>/run.trec"
+    },
+    {
+      "slice": "mldr-pt",
+      "candidate": "arctic-m-v2",
+      "revision": "95c27414",
+      "variant": "fp32-reference",
+      "input_sha256": "03a3436776e55585a658022695ea93499c50e821ec9897613cf2c8f3a5c671dc",
+      "run_trec": "<cache>/stage-a/<candidate>/<revision>/<variant>/<input_sha256>/run.trec"
+    },
+    {
+      "slice": "mldr-pt",
+      "candidate": "gte-multilingual-base",
+      "revision": "6dde5e2e",
+      "variant": "fp32-reference",
+      "input_sha256": "03a3436776e55585a658022695ea93499c50e821ec9897613cf2c8f3a5c671dc",
+      "run_trec": "<cache>/stage-a/<candidate>/<revision>/<variant>/<input_sha256>/run.trec"
+    },
+    {
+      "slice": "mldr-pt",
+      "candidate": "potion-128m",
+      "revision": "73908c34",
+      "variant": "fp32-reference",
+      "input_sha256": "03a3436776e55585a658022695ea93499c50e821ec9897613cf2c8f3a5c671dc",
+      "run_trec": "<cache>/stage-a/<candidate>/<revision>/<variant>/<input_sha256>/run.trec"
+    },
+    {
+      "slice": "beir-scifact",
+      "candidate": "e5-small",
+      "revision": "614241f6",
+      "variant": "fp32-reference",
+      "input_sha256": "4f85731459551fb4e7bc733d66b9828d99c595e04f64d0c46becf8af1d96fe92",
+      "run_trec": "<cache>/stage-a/<candidate>/<revision>/<variant>/<input_sha256>/run.trec"
+    },
+    {
+      "slice": "beir-scifact",
+      "candidate": "granite-97m-r2",
+      "revision": "835ad140",
+      "variant": "fp32-reference",
+      "input_sha256": "4f85731459551fb4e7bc733d66b9828d99c595e04f64d0c46becf8af1d96fe92",
+      "run_trec": "<cache>/stage-a/<candidate>/<revision>/<variant>/<input_sha256>/run.trec"
+    },
+    {
+      "slice": "beir-scifact",
+      "candidate": "bekko-a25m",
+      "revision": "44f0b8af",
+      "variant": "fp32-reference",
+      "input_sha256": "4f85731459551fb4e7bc733d66b9828d99c595e04f64d0c46becf8af1d96fe92",
+      "run_trec": "<cache>/stage-a/<candidate>/<revision>/<variant>/<input_sha256>/run.trec"
+    },
+    {
+      "slice": "beir-scifact",
+      "candidate": "bekko-a8m",
+      "revision": "c721113d",
+      "variant": "fp32-reference",
+      "input_sha256": "4f85731459551fb4e7bc733d66b9828d99c595e04f64d0c46becf8af1d96fe92",
+      "run_trec": "<cache>/stage-a/<candidate>/<revision>/<variant>/<input_sha256>/run.trec"
+    },
+    {
+      "slice": "beir-scifact",
+      "candidate": "e5-base",
+      "revision": "d1287505",
+      "variant": "fp32-reference",
+      "input_sha256": "4f85731459551fb4e7bc733d66b9828d99c595e04f64d0c46becf8af1d96fe92",
+      "run_trec": "<cache>/stage-a/<candidate>/<revision>/<variant>/<input_sha256>/run.trec"
+    },
+    {
+      "slice": "beir-scifact",
+      "candidate": "granite-278m",
+      "revision": "a9cb5338",
+      "variant": "fp32-reference",
+      "input_sha256": "4f85731459551fb4e7bc733d66b9828d99c595e04f64d0c46becf8af1d96fe92",
+      "run_trec": "<cache>/stage-a/<candidate>/<revision>/<variant>/<input_sha256>/run.trec"
+    },
+    {
+      "slice": "beir-scifact",
+      "candidate": "granite-311m-r2",
+      "revision": "44399559",
+      "variant": "fp32-reference",
+      "input_sha256": "4f85731459551fb4e7bc733d66b9828d99c595e04f64d0c46becf8af1d96fe92",
+      "run_trec": "<cache>/stage-a/<candidate>/<revision>/<variant>/<input_sha256>/run.trec"
+    },
+    {
+      "slice": "beir-scifact",
+      "candidate": "arctic-m-v2",
+      "revision": "95c27414",
+      "variant": "fp32-reference",
+      "input_sha256": "4f85731459551fb4e7bc733d66b9828d99c595e04f64d0c46becf8af1d96fe92",
+      "run_trec": "<cache>/stage-a/<candidate>/<revision>/<variant>/<input_sha256>/run.trec"
+    },
+    {
+      "slice": "beir-scifact",
+      "candidate": "gte-multilingual-base",
+      "revision": "6dde5e2e",
+      "variant": "fp32-reference",
+      "input_sha256": "4f85731459551fb4e7bc733d66b9828d99c595e04f64d0c46becf8af1d96fe92",
+      "run_trec": "<cache>/stage-a/<candidate>/<revision>/<variant>/<input_sha256>/run.trec"
+    },
+    {
+      "slice": "beir-scifact",
+      "candidate": "potion-128m",
+      "revision": "73908c34",
+      "variant": "fp32-reference",
+      "input_sha256": "4f85731459551fb4e7bc733d66b9828d99c595e04f64d0c46becf8af1d96fe92",
+      "run_trec": "<cache>/stage-a/<candidate>/<revision>/<variant>/<input_sha256>/run.trec"
+    }
+  ],
+  "repeat": {
+    "mldr-pt": {
+      "computed": 0,
+      "reused": 10
+    },
+    "beir-scifact": {
+      "computed": 0,
+      "reused": 10
+    }
+  }
+}

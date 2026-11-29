@@ -1,0 +1,580 @@
+{
+  "schema_version": 1,
+  "kind": "bakeoff",
+  "stage": "screen",
+  "area": "embedder",
+  "corpus": "beir-scifact",
+  "split": "dev",
+  "limit": 100,
+  "tier": null,
+  "confirmation": null,
+  "generated_at": "2026-11-29T06:09:58Z",
+  "command": [
+    "seeky-bench",
+    "embedder",
+    "--stage",
+    "screen",
+    "--candidates",
+    "<path>",
+    "--output",
+    "<path>",
+    "--corpus",
+    "beir-scifact"
+  ],
+  "dataset": {
+    "id": "beir-scifact",
+    "split": "dev",
+    "configuration": "default",
+    "corpus_hash": "52fd2923f7f6942f38dfc583645ac50ee558c9ce488ad9792971abd18ad1d17f",
+    "fingerprint": "07305042eaf2792854974f90bf553d6529a0126d130a93922aed896ec7e3387f",
+    "judgment_set_id": "beir-scifact-dev",
+    "judgment_set_hash": "ce506754ba276ece6b88e9dc2bba0f955e55d1fb2f0aad9f4436ffa160667269",
+    "query_count": 809,
+    "query_set_sha256": "8a8729d15332a46f14a9c9cee2c38dadd17e87e17ac1213e17e1e93ab682c5e2",
+    "visibility": "public"
+  },
+  "candidates": [
+    {
+      "id": "arctic-m-v2",
+      "revision": "95c27414",
+      "variant": "fp32-reference",
+      "engine": "pytorch-reference",
+      "run_trec_sha256": "af762965651fc016f61f8e968b76378cfee653e8e6a7bb98edf9704e2771eb9f",
+      "quality": {
+        "weighted_primary": null,
+        "ndcg_10": 0.7322640153886353,
+        "mrr_10": 0.7011576117880196,
+        "recall_100": 0.945817882159044,
+        "success_1": 0.6205191594561187,
+        "queries_without_positive": 0,
+        "unavailable_metrics": []
+      },
+      "cost": {
+        "new_engine": false,
+        "model_bytes": null,
+        "runtime_bytes": null,
+        "total_bytes": null,
+        "load_ms": null,
+        "peak_rss_bytes": null,
+        "query_p95_ms": null,
+        "passages_per_second": null,
+        "integration_cost": null,
+        "coverage": null
+      },
+      "measured": null,
+      "pareto": null,
+      "pareto_reason": "quality or cost is not measured",
+      "budget_checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "I3": {
+          "limit": 56.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "S2": {
+          "limit": 120.0,
+          "value": null,
+          "status": "not_measured"
+        }
+      },
+      "new_engine_margin": null
+    },
+    {
+      "id": "bekko-a25m",
+      "revision": "44f0b8af",
+      "variant": "fp32-reference",
+      "engine": "pytorch-reference",
+      "run_trec_sha256": "9973ecdebfc8bf1970f88351307dac4e7375ac008fb9deaf184aa8db11d40993",
+      "quality": {
+        "weighted_primary": null,
+        "ndcg_10": 0.7303229212035757,
+        "mrr_10": 0.6978530225439995,
+        "recall_100": 0.9528224145035024,
+        "success_1": 0.6118665018541409,
+        "queries_without_positive": 0,
+        "unavailable_metrics": []
+      },
+      "cost": {
+        "new_engine": false,
+        "model_bytes": null,
+        "runtime_bytes": null,
+        "total_bytes": null,
+        "load_ms": null,
+        "peak_rss_bytes": null,
+        "query_p95_ms": null,
+        "passages_per_second": null,
+        "integration_cost": null,
+        "coverage": null
+      },
+      "measured": null,
+      "pareto": null,
+      "pareto_reason": "quality or cost is not measured",
+      "budget_checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "I3": {
+          "limit": 56.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "S2": {
+          "limit": 120.0,
+          "value": null,
+          "status": "not_measured"
+        }
+      },
+      "new_engine_margin": null
+    },
+    {
+      "id": "bekko-a8m",
+      "revision": "c721113d",
+      "variant": "fp32-reference",
+      "engine": "pytorch-reference",
+      "run_trec_sha256": "6de0fad5b69e41f1f37eff9d20b7dfd386aad2772ea2ec0004860b6ffcbd162e",
+      "quality": {
+        "weighted_primary": null,
+        "ndcg_10": 0.7226047622527382,
+        "mrr_10": 0.694338003021563,
+        "recall_100": 0.9503502266172228,
+        "success_1": 0.6168108776266996,
+        "queries_without_positive": 0,
+        "unavailable_metrics": []
+      },
+      "cost": {
+        "new_engine": false,
+        "model_bytes": null,
+        "runtime_bytes": null,
+        "total_bytes": null,
+        "load_ms": null,
+        "peak_rss_bytes": null,
+        "query_p95_ms": null,
+        "passages_per_second": null,
+        "integration_cost": null,
+        "coverage": null
+      },
+      "measured": null,
+      "pareto": null,
+      "pareto_reason": "quality or cost is not measured",
+      "budget_checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "I3": {
+          "limit": 56.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "S2": {
+          "limit": 120.0,
+          "value": null,
+          "status": "not_measured"
+        }
+      },
+      "new_engine_margin": null
+    },
+    {
+      "id": "e5-base",
+      "revision": "d1287505",
+      "variant": "fp32-reference",
+      "engine": "pytorch-reference",
+      "run_trec_sha256": "3b2c545eb3b69e5d7944cf6963ecc0dfbc2f49abe5be8b38f156aa848a589845",
+      "quality": {
+        "weighted_primary": null,
+        "ndcg_10": 0.6999792154081782,
+        "mrr_10": 0.6674912198088957,
+        "recall_100": 0.9484960857025133,
+        "success_1": 0.5797280593325093,
+        "queries_without_positive": 0,
+        "unavailable_metrics": []
+      },
+      "cost": {
+        "new_engine": false,
+        "model_bytes": null,
+        "runtime_bytes": null,
+        "total_bytes": null,
+        "load_ms": null,
+        "peak_rss_bytes": null,
+        "query_p95_ms": null,
+        "passages_per_second": null,
+        "integration_cost": null,
+        "coverage": null
+      },
+      "measured": null,
+      "pareto": null,
+      "pareto_reason": "quality or cost is not measured",
+      "budget_checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "I3": {
+          "limit": 56.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "S2": {
+          "limit": 120.0,
+          "value": null,
+          "status": "not_measured"
+        }
+      },
+      "new_engine_margin": null
+    },
+    {
+      "id": "e5-small",
+      "revision": "614241f6",
+      "variant": "fp32-reference",
+      "engine": "pytorch-reference",
+      "run_trec_sha256": "3f8fafede29d2a2c7cfe8faa1262c786b98c37aaf8bb4236a3f64fe615920ce2",
+      "quality": {
+        "weighted_primary": null,
+        "ndcg_10": 0.6765762996568712,
+        "mrr_10": 0.6448785488649518,
+        "recall_100": 0.9259991759373712,
+        "success_1": 0.5599505562422744,
+        "queries_without_positive": 0,
+        "unavailable_metrics": []
+      },
+      "cost": {
+        "new_engine": false,
+        "model_bytes": null,
+        "runtime_bytes": null,
+        "total_bytes": null,
+        "load_ms": null,
+        "peak_rss_bytes": null,
+        "query_p95_ms": null,
+        "passages_per_second": null,
+        "integration_cost": null,
+        "coverage": null
+      },
+      "measured": null,
+      "pareto": null,
+      "pareto_reason": "quality or cost is not measured",
+      "budget_checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "I3": {
+          "limit": 56.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "S2": {
+          "limit": 120.0,
+          "value": null,
+          "status": "not_measured"
+        }
+      },
+      "new_engine_margin": null
+    },
+    {
+      "id": "granite-278m",
+      "revision": "a9cb5338",
+      "variant": "fp32-reference",
+      "engine": "pytorch-reference",
+      "run_trec_sha256": "6ca4ae7e72162f521b3a88e58c9907faa76ae502b3163b68e967c631f62a9721",
+      "quality": {
+        "weighted_primary": null,
+        "ndcg_10": 0.6737677539630541,
+        "mrr_10": 0.6402328957953184,
+        "recall_100": 0.9338689740420271,
+        "success_1": 0.5500618046971569,
+        "queries_without_positive": 0,
+        "unavailable_metrics": []
+      },
+      "cost": {
+        "new_engine": false,
+        "model_bytes": null,
+        "runtime_bytes": null,
+        "total_bytes": null,
+        "load_ms": null,
+        "peak_rss_bytes": null,
+        "query_p95_ms": null,
+        "passages_per_second": null,
+        "integration_cost": null,
+        "coverage": null
+      },
+      "measured": null,
+      "pareto": null,
+      "pareto_reason": "quality or cost is not measured",
+      "budget_checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "I3": {
+          "limit": 56.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "S2": {
+          "limit": 120.0,
+          "value": null,
+          "status": "not_measured"
+        }
+      },
+      "new_engine_margin": null
+    },
+    {
+      "id": "granite-311m-r2",
+      "revision": "44399559",
+      "variant": "fp32-reference",
+      "engine": "pytorch-reference",
+      "run_trec_sha256": "0896f0812c6b7c12392842405312ddac45ebd8dd8a058854d69dede009de21f9",
+      "quality": {
+        "weighted_primary": null,
+        "ndcg_10": 0.7306989222176284,
+        "mrr_10": 0.7019311515294205,
+        "recall_100": 0.9561186650185413,
+        "success_1": 0.6217552533992583,
+        "queries_without_positive": 0,
+        "unavailable_metrics": []
+      },
+      "cost": {
+        "new_engine": false,
+        "model_bytes": null,
+        "runtime_bytes": null,
+        "total_bytes": null,
+        "load_ms": null,
+        "peak_rss_bytes": null,
+        "query_p95_ms": null,
+        "passages_per_second": null,
+        "integration_cost": null,
+        "coverage": null
+      },
+      "measured": null,
+      "pareto": null,
+      "pareto_reason": "quality or cost is not measured",
+      "budget_checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "I3": {
+          "limit": 56.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "S2": {
+          "limit": 120.0,
+          "value": null,
+          "status": "not_measured"
+        }
+      },
+      "new_engine_margin": null
+    },
+    {
+      "id": "granite-97m-r2",
+      "revision": "835ad140",
+      "variant": "fp32-reference",
+      "engine": "pytorch-reference",
+      "run_trec_sha256": "7aad519af74ccf7328194a8a186995a84914fd0a27adb8020a7fe8eb659dac3e",
+      "quality": {
+        "weighted_primary": null,
+        "ndcg_10": 0.692110207682592,
+        "mrr_10": 0.6623609394313966,
+        "recall_100": 0.9451998351874742,
+        "success_1": 0.584672435105068,
+        "queries_without_positive": 0,
+        "unavailable_metrics": []
+      },
+      "cost": {
+        "new_engine": false,
+        "model_bytes": null,
+        "runtime_bytes": null,
+        "total_bytes": null,
+        "load_ms": null,
+        "peak_rss_bytes": null,
+        "query_p95_ms": null,
+        "passages_per_second": null,
+        "integration_cost": null,
+        "coverage": null
+      },
+      "measured": null,
+      "pareto": null,
+      "pareto_reason": "quality or cost is not measured",
+      "budget_checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "I3": {
+          "limit": 56.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "S2": {
+          "limit": 120.0,
+          "value": null,
+          "status": "not_measured"
+        }
+      },
+      "new_engine_margin": null
+    },
+    {
+      "id": "gte-multilingual-base",
+      "revision": "6dde5e2e",
+      "variant": "fp32-reference",
+      "engine": "pytorch-reference",
+      "run_trec_sha256": "9efcdc177001e7fa8a7c7490dfa01ad7aa37d67026be2251067c3a93fd7f8207",
+      "quality": {
+        "weighted_primary": null,
+        "ndcg_10": 0.7192815473455993,
+        "mrr_10": 0.6840794043204423,
+        "recall_100": 0.9530284301606922,
+        "success_1": 0.595797280593325,
+        "queries_without_positive": 0,
+        "unavailable_metrics": []
+      },
+      "cost": {
+        "new_engine": false,
+        "model_bytes": null,
+        "runtime_bytes": null,
+        "total_bytes": null,
+        "load_ms": null,
+        "peak_rss_bytes": null,
+        "query_p95_ms": null,
+        "passages_per_second": null,
+        "integration_cost": null,
+        "coverage": null
+      },
+      "measured": null,
+      "pareto": null,
+      "pareto_reason": "quality or cost is not measured",
+      "budget_checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "I3": {
+          "limit": 56.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "S2": {
+          "limit": 120.0,
+          "value": null,
+          "status": "not_measured"
+        }
+      },
+      "new_engine_margin": null
+    },
+    {
+      "id": "potion-128m",
+      "revision": "73908c34",
+      "variant": "fp32-reference",
+      "engine": "pytorch-reference",
+      "run_trec_sha256": "4a59a4a3784f8fd7006f212cd53174025824ae7ba1367aedee50916e57ceafcf",
+      "quality": {
+        "weighted_primary": null,
+        "ndcg_10": 0.4368838018631054,
+        "mrr_10": 0.40496007220358265,
+        "recall_100": 0.8147919241862381,
+        "success_1": 0.3176761433868974,
+        "queries_without_positive": 0,
+        "unavailable_metrics": []
+      },
+      "cost": {
+        "new_engine": false,
+        "model_bytes": null,
+        "runtime_bytes": null,
+        "total_bytes": null,
+        "load_ms": null,
+        "peak_rss_bytes": null,
+        "query_p95_ms": null,
+        "passages_per_second": null,
+        "integration_cost": null,
+        "coverage": null
+      },
+      "measured": null,
+      "pareto": null,
+      "pareto_reason": "quality or cost is not measured",
+      "budget_checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "I3": {
+          "limit": 56.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "S2": {
+          "limit": 120.0,
+          "value": null,
+          "status": "not_measured"
+        }
+      },
+      "new_engine_margin": null
+    }
+  ],
+  "pareto": [],
+  "new_engine_margins": []
+}

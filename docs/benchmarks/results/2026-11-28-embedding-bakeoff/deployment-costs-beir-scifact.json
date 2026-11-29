@@ -1,0 +1,399 @@
+{
+  "area": "embedder",
+  "methodology": "section 8.5",
+  "rows": [
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "not_measured",
+          "value": null
+        }
+      },
+      "coverage": null,
+      "deployment_variant": "pytorch-reference/fp32-reference",
+      "engine": "pytorch-reference",
+      "id": "arctic-m-v2",
+      "integration_cost": null,
+      "load_ms": null,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": null,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": null,
+      "revision": "95c27414",
+      "runtime_bytes": null,
+      "variant": "fp32-reference"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "not_measured",
+          "value": null
+        }
+      },
+      "coverage": null,
+      "deployment_variant": "pytorch-reference/fp32-reference",
+      "engine": "pytorch-reference",
+      "id": "bekko-a25m",
+      "integration_cost": null,
+      "load_ms": null,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": null,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": null,
+      "revision": "44f0b8af",
+      "runtime_bytes": null,
+      "variant": "fp32-reference"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "not_measured",
+          "value": null
+        }
+      },
+      "coverage": null,
+      "deployment_variant": "pytorch-reference/fp32-reference",
+      "engine": "pytorch-reference",
+      "id": "bekko-a8m",
+      "integration_cost": null,
+      "load_ms": null,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": null,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": null,
+      "revision": "c721113d",
+      "runtime_bytes": null,
+      "variant": "fp32-reference"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "not_measured",
+          "value": null
+        }
+      },
+      "coverage": null,
+      "deployment_variant": "pytorch-reference/fp32-reference",
+      "engine": "pytorch-reference",
+      "id": "e5-base",
+      "integration_cost": null,
+      "load_ms": null,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": null,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": null,
+      "revision": "d1287505",
+      "runtime_bytes": null,
+      "variant": "fp32-reference"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "not_measured",
+          "value": null
+        }
+      },
+      "coverage": null,
+      "deployment_variant": "pytorch-reference/fp32-reference",
+      "engine": "pytorch-reference",
+      "id": "e5-small",
+      "integration_cost": null,
+      "load_ms": null,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": null,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": null,
+      "revision": "614241f6",
+      "runtime_bytes": null,
+      "variant": "fp32-reference"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "not_measured",
+          "value": null
+        }
+      },
+      "coverage": null,
+      "deployment_variant": "pytorch-reference/fp32-reference",
+      "engine": "pytorch-reference",
+      "id": "granite-278m",
+      "integration_cost": null,
+      "load_ms": null,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": null,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": null,
+      "revision": "a9cb5338",
+      "runtime_bytes": null,
+      "variant": "fp32-reference"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "not_measured",
+          "value": null
+        }
+      },
+      "coverage": null,
+      "deployment_variant": "pytorch-reference/fp32-reference",
+      "engine": "pytorch-reference",
+      "id": "granite-311m-r2",
+      "integration_cost": null,
+      "load_ms": null,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": null,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": null,
+      "revision": "44399559",
+      "runtime_bytes": null,
+      "variant": "fp32-reference"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "not_measured",
+          "value": null
+        }
+      },
+      "coverage": null,
+      "deployment_variant": "pytorch-reference/fp32-reference",
+      "engine": "pytorch-reference",
+      "id": "granite-97m-r2",
+      "integration_cost": null,
+      "load_ms": null,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": null,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": null,
+      "revision": "835ad140",
+      "runtime_bytes": null,
+      "variant": "fp32-reference"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "not_measured",
+          "value": null
+        }
+      },
+      "coverage": null,
+      "deployment_variant": "pytorch-reference/fp32-reference",
+      "engine": "pytorch-reference",
+      "id": "gte-multilingual-base",
+      "integration_cost": null,
+      "load_ms": null,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": null,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": null,
+      "revision": "6dde5e2e",
+      "runtime_bytes": null,
+      "variant": "fp32-reference"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "not_measured",
+          "value": null
+        }
+      },
+      "coverage": null,
+      "deployment_variant": "pytorch-reference/fp32-reference",
+      "engine": "pytorch-reference",
+      "id": "potion-128m",
+      "integration_cost": null,
+      "load_ms": null,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": null,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": null,
+      "revision": "73908c34",
+      "runtime_bytes": null,
+      "variant": "fp32-reference"
+    }
+  ],
+  "schema_version": 1,
+  "stage": "screen",
+  "tier": null
+}
