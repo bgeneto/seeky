@@ -35,21 +35,22 @@ pub use indexing::{
 };
 pub use infer::{
     ActiveModelDescriptor, ArtifactFile, AssetKind, CancelToken, ChannelId, ColorSpace,
-    ComponentIo, ComponentSpec, CrossEncoderReranker, EncodedImageFormat, EpHints, FallbackReason,
-    GovernorHint, GreedyDecodeSpec, GreedyStrategy, ImageErrorReason, ImageInput, ImageLayout,
-    ImagePreprocessingSpec, InferError, InferEvent, InferEventSink, Interpolation, LicenseInfo,
-    LicenseStatus, MODEL_MANIFEST_SCHEMA_VERSION, ManifestViolation, Metric, Modality,
+    ComponentIo, ComponentSpec, CrossEncoderReranker, EncodedImageFormat, EpHints, EpSupplier,
+    FallbackReason, GovernorHint, GreedyDecodeSpec, GreedyStrategy, ImageErrorReason, ImageInput,
+    ImageLayout, ImagePreprocessingSpec, InferError, InferEvent, InferEventSink, Interpolation,
+    LicenseInfo, LicenseStatus, MODEL_MANIFEST_SCHEMA_VERSION, ManifestViolation, Metric, Modality,
     ModelManifest, ModelRole, ModelVariant, NoopEventSink, OcrEngine, OcrTranscriber,
     OcrTranscription, OutputActivation, PaddingSide, PairFormat, ParityMetric, ParitySpec,
-    ParityThresholds, PoolingMode, Precision, PromptTemplates, ProviderKind, ProviderPolicy,
-    RerankOptions, ResizePolicy, SessionConfig, ShapeMode, SpaceRecipe, SparseEncoder,
-    SparseVector, TaggedVector, TensorDtype, TensorRole, TensorSpec, TextEmbedder,
+    ParityThresholds, PoolingMode, Precision, PromptTemplates, ProviderId, ProviderKind,
+    ProviderPolicy, RerankOptions, ResizePolicy, SessionConfig, ShapeMode, SpaceRecipe,
+    SparseEncoder, SparseVector, TaggedVector, TensorDtype, TensorRole, TensorSpec, TextEmbedder,
     TokenizerErrorKind, TokenizerSpec, VisionEmbedder, Workload,
 };
 pub use provision::{
     ASSET_MANIFEST_SCHEMA_VERSION, AssetClass, AssetEntry, AssetFile, AssetId, AssetLicense,
-    AssetManifest, CpuIsaLevel, FileRole, HardwareReq, PlatformArch, PlatformOs, PlatformReq,
-    sha256_from_hex, sha256_hex,
+    AssetManifest, CapabilityFailure, CapabilityKind, CapabilityState, CpuIsaLevel, FileRole,
+    HardwareReq, PlatformArch, PlatformOs, PlatformReq, ProvisionCapabilities, RootCoverage,
+    coverage_ratio, sha256_from_hex, sha256_hex,
 };
 pub use ranking::{
     ClassWeights, DateLocale, DedupeConfig, DedupeReport, DegradeReason, DiversityConfig,

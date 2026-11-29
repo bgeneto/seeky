@@ -375,6 +375,70 @@ impl ProviderKind {
     }
 }
 
+/// Who supplies an execution provider (SPEC-0012 §4.1).
+///
+/// `Native` is the provider's own runtime library; `WindowsMl` is the same
+/// provider kind delivered by the operating system. The distinction never
+/// changes the model, variant, space recipe, or index generation
+/// (SPEC-0012-R22); it exists so diagnostics can name the supplier.
+#[derive(
+    Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize,
+)]
+pub enum EpSupplier {
+    #[default]
+    #[serde(rename = "native")]
+    Native,
+    #[serde(rename = "windows_ml")]
+    WindowsMl,
+}
+
+impl EpSupplier {
+    /// Stable lowercase label used in descriptors and diagnostics.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Native => "native",
+            Self::WindowsMl => "windows_ml",
+        }
+    }
+}
+
+/// Identity of one execution provider (SPEC-0012 §4.1, R1).
+///
+/// `device_index` distinguishes several GPUs or NPUs of the same kind and is
+/// `0` for CPU and single-device NPUs. The type is pure data and carries no
+/// ONNX Runtime type; `seeky-infer` maps it onto a runtime session.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderId {
+    pub kind: ProviderKind,
+    pub supplier: EpSupplier,
+    pub device_index: u8,
+}
+
+impl ProviderId {
+    /// The CPU provider, supplier `Native`, device `0`.
+    #[must_use]
+    pub const fn cpu() -> Self {
+        Self {
+            kind: ProviderKind::Cpu,
+            supplier: EpSupplier::Native,
+            device_index: 0,
+        }
+    }
+
+    /// Stable label, for example `openvino/windows_ml/0`.
+    #[must_use]
+    pub fn label(&self) -> String {
+        format!(
+            "{}/{}/{}",
+            self.kind.label(),
+            self.supplier.label(),
+            self.device_index
+        )
+    }
+}
+
 /// Static or dynamic tensor shapes of a variant.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
