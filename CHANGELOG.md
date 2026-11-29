@@ -12,6 +12,13 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Ranking pipeline and snippet engine specs accepted (SPEC-0010 v0.2 and
+  SPEC-0011 v0.2, delegated under ADR-0029): the stage modules and
+  `RankingConfig` in `seeky-core`, routing and fusion on ADR-0003's RRF
+  baseline, the document layer and near-duplicate handling, ADR-0027's
+  reranker mechanics, MMR diversity, and exact-slice snippets with one
+  char→byte conversion and report-owned scorer metrics now bind WP-4.1, 4.2,
+  4.4–4.10.
 - Execution-provider and provisioning specs accepted (SPEC-0012 v0.4 and
   SPEC-0013 v0.3, delegated under ADR-0029): the provider abstraction and
   measured, reversible NPU policy with CPU parity and fallback; NPU buckets and
