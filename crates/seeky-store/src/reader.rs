@@ -12,8 +12,8 @@ use crate::error::sqlite_to_store_error;
 use crate::{PublishedSnapshots, Result, StoreError};
 use rusqlite::{Connection, OpenFlags, params};
 use seeky_core::{
-    ChangeSeq, ChannelId, FileId, GenerationId, IndexError, IndexKind, MetadataFilter, Metric,
-    Modality, PassageId, Root, StoreComponent, UnavailableReason,
+    ChangeSeq, ChannelId, FileId, FileSet, GenerationId, IndexError, IndexKind, MetadataFilter,
+    Metric, Modality, PassageId, Root, StoreComponent, UnavailableReason,
 };
 
 /// A pool of read-only connections.
@@ -255,7 +255,7 @@ impl ReadSnapshot {
         }
         ids.sort();
         ids.dedup();
-        Ok(FileSet { ids })
+        Ok(FileSet::new(ids))
     }
 
     /// Hydrate passages in input order, dropping units absent from this state.
@@ -467,38 +467,6 @@ impl Drop for ReadSnapshot {
             let _ = connection.execute_batch("ROLLBACK");
             self.pool.release(connection);
         }
-    }
-}
-
-/// A sorted, deduplicated set of file IDs.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct FileSet {
-    ids: Vec<FileId>,
-}
-
-impl FileSet {
-    /// Contained IDs.
-    #[must_use]
-    pub fn ids(&self) -> &[FileId] {
-        &self.ids
-    }
-
-    /// Whether the set contains one file.
-    #[must_use]
-    pub fn contains(&self, id: FileId) -> bool {
-        self.ids.binary_search(&id).is_ok()
-    }
-
-    /// Number of files.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.ids.len()
-    }
-
-    /// Whether the set is empty.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.ids.is_empty()
     }
 }
 

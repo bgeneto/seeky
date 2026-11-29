@@ -26,14 +26,16 @@ pub use infer::{
     SparseVector, TaggedVector, TensorDtype, TensorRole, TensorSpec, TextEmbedder,
     TokenizerErrorKind, TokenizerSpec, VisionEmbedder, Workload,
 };
-pub use storage::{
-    BackendChoice, ChangeSeq, EntityKind, FileId, GenerationConflict, GenerationId,
-    GenerationRecipe, GenerationState, IndexError, IndexKind, PassageId, StorageEvent,
-    StoreComponent, StoreError, UnavailableReason, VectorChoice, VisualUnitId,
-};
-
 use serde::Serialize;
 use std::time::{SystemTime, UNIX_EPOCH};
+pub use storage::{
+    BackendChoice, BackendDescriptor, ChangeSeq, ChunkContext, EntityKind, FileChange, FileId,
+    FileSet, FilenameIndex, FilenameIndexWriter, FilenameQuery, GenerationConflict, GenerationId,
+    GenerationRecipe, GenerationState, Hydration, IndexError, IndexKind, LexicalIndex,
+    LexicalIndexWriter, LexicalQuery, PassageChange, PassageId, QueryVector, Scored, StorageEvent,
+    StoreComponent, StoreError, UnavailableReason, UnitFilter, UnitRef, VectorChange, VectorChoice,
+    VectorIndex, VectorIndexWriter, VectorSpace, VisualUnitId,
+};
 
 pub type RootId = String;
 pub type DocId = String;
