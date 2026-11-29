@@ -12,6 +12,11 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Indexing pipeline spec accepted (SPEC-0007 v0.4, delegated under
+  ADR-0029): durable jobs keyed by root, path, lane, and generation; the
+  migration v3 mapping; two-speed lanes; the governor modes and battery
+  policy; live removal; and the frozen v1 façade are now the binding contract
+  for WP-3.1, WP-3.2, WP-3.3, and WP-3.6.
 - Filename/path index bake-off, Stage A (WP-2.8, ADR-0031 Proposed): the
   as-built SQL matcher is compared with an FTS5 field, an `fst` term
   dictionary, and an in-memory trigram table behind the off-by-default
