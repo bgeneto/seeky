@@ -6,7 +6,7 @@
 | Hypothesis | A challenger fusion rule (RRF `k` variants, weighted RRF, per-ranking normalized convex combination, query-class weights) beats the ADR-0003 equal-weight RRF baseline on document-level quality without regressing a category or language slice beyond Q2 |
 | Gate(s) | **Q1** (default beats the best single retriever) and **Q2** (no category or language slice regresses by more than 2.0 nDCG@10 points) are evaluated in §2.6. S1–S6 are **not** measured: no index or latency run was made, and fusion adds one pass over at most 200 candidates |
 | Decision | **No challenger adopted — explicit tie and a Q2 failure.** Every challenger regresses at least one category or language slice beyond Q2's 2.0-point limit; the two that do not (RRF `k = 30`, `k = 100`) are inside the confidence interval of the baseline. The default stays `rrf`, `k = 60`, equal weights ([ADR-0003](../../../adr/0003-hybrid-retrieval-rrf.md)). A Proposed [ADR-0035 draft](ADR-0035-draft-fusion-default.md) records the outcome; it changes no default until accepted |
-| Commit | the WP-4.7 code commit (`fuse.rs` tests); this report, the ADR draft and the raw runs are committed on top |
+| Commit | `e3d8824` (fusion tests); this report, the ADR draft and the raw runs are committed on top (`ebce07b`) |
 | Config hash | `ed861df4ecb28cf4186c2b75a0ec69771dd283a9b57798cebba5a27d2f1b8aec` (`RankingConfig::default()`, **unchanged** from WP-4.1/4.2/4.4 — challengers are non-default configurations measured offline, not a default or shape change) |
 | Hardware tier | **T2** (this workstation: Intel Core Ultra 7 265KF, 20 logical cores, 63.7 GB, Windows 11 Pro). No latency, throughput, or memory entry is a budget claim |
 
@@ -20,8 +20,9 @@
   `code_search` queries need `code_enabled`); the `test` split does not exist
   for this set and none was used.
 - **Inputs are committed first-stage runs, not re-ranked candidates.** The only
-  committed document-level `sdc-smoke` dev runs are the lexical and filename
-  screens:
+  committed document-level **single-retriever** `sdc-smoke` dev runs are the
+  lexical and filename screens (the smoke-evaluation `run.trec` is the engine's
+  already-fused output, so it can never be a fusion input):
 
   | Retriever | Run | alone nDCG@10 | SHA-256 |
   |---|---|---:|---|
