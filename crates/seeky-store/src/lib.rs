@@ -10,6 +10,7 @@
 
 #![forbid(unsafe_code)]
 
+mod analyzer;
 mod db;
 mod error;
 mod generations;
@@ -25,6 +26,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, RwLock};
 
+pub use analyzer::{AnalyzerError, AnalyzerLanguage, DEFAULT_ANALYZER_CONFIG, LexicalAnalyzer};
 pub use db::{
     CacheRecord, ChunkInput, FileRecord, FileView, PassageRecord, PassageView, UnitKind,
     VectorRecord,

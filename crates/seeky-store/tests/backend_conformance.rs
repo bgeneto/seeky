@@ -315,6 +315,89 @@ mod backend_conformance {
     }
 }
 
+/// R21 and R22 for the WP-2.7 FTS5 trigram variant: the conformance suite runs
+/// over every backend, not only the as-built one.
+mod lexical_variant_conformance {
+    use super::*;
+
+    /// A trigram store with six files, seeded before any write.
+    fn seeded_trigram() -> Result<(TestDir, Store), Box<dyn std::error::Error>> {
+        let test_dir = TestDir::new()?;
+        let store = common::open(&test_dir)?;
+        store.ensure_text_generation(common::lexical_recipe(
+            seeky_store::LexicalAnalyzer::Fts5Trigram {
+                remove_diacritics: 1,
+                case_sensitive: false,
+            },
+        ))?;
+        let root = common::add_root(&store, test_dir.path())?;
+        for index in 0..6 {
+            let path = test_dir.join(&format!("subjects/alpha-{index}.txt"));
+            let name = format!("subject {index} alpha");
+            common::write_file(&store, &root, &path, &name, "alpha body\nsecond line")?;
+        }
+        Ok((test_dir, store))
+    }
+
+    #[test]
+    fn trigram_variant_obeys_r21() -> Result<(), Box<dyn std::error::Error>> {
+        // SPEC-0006-R21
+        let (_dir, store) = seeded_trigram()?;
+        let snapshot = store.read()?;
+        let index = snapshot.lexical()?.expect("lexical backend");
+        assert_eq!(index.descriptor().backend, "fts5-trigram");
+        assert!(index.descriptor().supports_pushdown);
+        let query = LexicalQuery {
+            text: "\"alpha\"*".into(),
+        };
+        let first = index.search(&query, UnitFilter::All, 2)?;
+        assert_contract(&first, 2);
+        assert_eq!(first.len(), 2);
+        assert_eq!(first, index.search(&query, UnitFilter::All, 2)?);
+        let hydrated = seeky_core::Hydration::hydrate(
+            &snapshot,
+            &first.iter().map(|hit| hit.unit).collect::<Vec<_>>(),
+        )?;
+        assert_eq!(hydrated.len(), first.len());
+        // A limit of zero and an off-by-one limit keep the contract.
+        assert!(index.search(&query, UnitFilter::All, 0)?.is_empty());
+        assert_eq!(index.search(&query, UnitFilter::All, 6)?.len(), 6);
+        Ok(())
+    }
+
+    #[test]
+    fn trigram_variant_pushes_down_top_k_of_allowed_units() -> Result<(), Box<dyn std::error::Error>>
+    {
+        // SPEC-0006-R22
+        let (_dir, store) = seeded_trigram()?;
+        let snapshot = store.read()?;
+        let files = all_files(&store);
+        let allowed = FileSet::new(vec![files[4], files[5]]);
+        let index = snapshot.lexical()?.expect("lexical");
+        let query = LexicalQuery {
+            text: "\"alpha\"*".into(),
+        };
+        let unfiltered = index.search(&query, UnitFilter::All, 20)?;
+        let pushed = index.search(&query, UnitFilter::Files(&allowed), 2)?;
+        assert_eq!(pushed.len(), 2);
+        let allowed_passages: Vec<PassageId> =
+            seeky_core::Hydration::ordinal_zero_passages(&snapshot, &[files[4], files[5]])?
+                .into_iter()
+                .flatten()
+                .collect();
+        assert_eq!(
+            pushed,
+            unfiltered
+                .iter()
+                .copied()
+                .filter(|hit| allowed_passages.contains(&hit.unit))
+                .take(2)
+                .collect::<Vec<_>>()
+        );
+        Ok(())
+    }
+}
+
 /// R22: a backend without push-down reports `Post` — proven in `seeky-search`
 /// (`non_pushdown_backend_reports_post`); this test keeps the descriptor honest.
 #[test]
