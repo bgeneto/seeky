@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Draft |
-| Version | 0.3 |
+| Version | 0.4 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 3 — WP-3.1, WP-3.2, WP-3.3, WP-3.6 |
 | Crates touched | `seeky-engine` (scheduler, lanes, reconcile, governor, instance lock), `seeky-store` (job rows, cache protocol; storage stays SPEC-0006's), `seeky-core` (types, errors, events), `seeky-infer` (sessions, governor hints; intra-batch work is SPEC-0005's) |
@@ -73,18 +73,18 @@ SPEC-0007-R7. New requirements continue from R9.
 | SPEC-0007-R7 | The governor shall never change the active model, start a download, or start a reindex as a consequence of a mode change or of detected hardware. | unit `mode_change_keeps_model_and_generation`; inspection | Open |
 | SPEC-0007-R8 | When the mode changes, the engine shall emit a typed event carrying the new mode, the reason (`user`, `backlog_drained`, `power_lost`, `restart`), and whether the machine is on battery, so the UI never parses strings. | unit `mode_events_are_typed`, `mode_change_reasons_are_exhaustive` | Open |
 | | **Durable jobs and scheduler (WP-3.1)** | | |
-| SPEC-0007-R9 | The engine shall represent pending indexing work as durable job rows keyed by `(root, relative path, lane, generation)`, where lanes that need no generation use the sentinel `0`, so a path holds at most one pending job per lane **and per generation** (an `active` and a `building` semantic job for the same path coexist); a new change to the same key shall update that row instead of adding another; a row that is `done` shall be re-armed only when the observed signature differs; and every pending job shall survive a process kill and be replayed on the next session. | unit `job_enqueue_is_idempotent_per_path_lane_and_generation`; unit `new_change_updates_one_pending_job`; unit `active_and_building_generations_hold_separate_jobs`; crash test `pending_jobs_replay_after_kill` | Open |
+| SPEC-0007-R9 | The engine shall represent pending indexing work as durable job rows keyed by `(root, relative path, lane, generation)`, where lanes that need no generation use the sentinel `0`, so a path holds at most one pending job per lane **and per generation** (an `active` and a `building` semantic job for the same path coexist); a new change to the same key shall update that row instead of adding another; a row that is `done` shall be re-armed only when the observed signature differs; every pending job shall survive a process kill and be replayed on the next session; and the schema migration that introduces the key shall preserve every existing job row — `state = 'pending'`, `enqueued_at` = migration time, `updated_seq` = the migration's `commit_seq`, `lane`/`trigger` mapped from the old `kind` (§4.6) — binding an old `semantic` row to the active text generation when one exists and otherwise leaving `generation_id = 0` with the documented bind-on-claim semantics, and asserting the preserved row count. | unit `job_enqueue_is_idempotent_per_path_lane_and_generation`; unit `new_change_updates_one_pending_job`; unit `active_and_building_generations_hold_separate_jobs`; crash test `pending_jobs_replay_after_kill`; migration test `migration_v3_preserves_jobs_and_maps_kind`; migration test `migration_v3_binds_orphan_semantic_rows_to_the_active_generation` | Open |
 | SPEC-0007-R10 | A job shall reach exactly one terminal outcome — `done`, `skipped`, or `failed` — and its result shall not depend on the job row for correctness: replaying a job whose data commit already happened shall produce no second lexical write for an unchanged signature and no second embedding for a cached passage; a transient failure shall be retried with exponential backoff up to a configured bound, and a permanent failure shall be recorded once with a typed reason and never retried. | unit `replaying_a_completed_job_writes_nothing_and_embeds_nothing`; unit with fake clock `transient_failure_backs_off_then_succeeds`; unit `permanent_failure_is_recorded_once_with_typed_reason`; unit `attempts_are_bounded_and_exhaustion_is_terminal` | Open |
 | SPEC-0007-R11 | The scheduler shall order ready jobs by effective priority — user-opened documents, then recently modified or small files, then watcher-observed changes, then reconcile differences, then the bulk initial scan — shall raise the effective priority of a pending job as it waits so that no job starves behind jobs of equal or lower bands, and shall break ties deterministically. | unit `priority_orders_user_open_recent_and_small_before_bulk`; unit with fake clock `aging_lifts_waiting_jobs_above_equal_bands`; unit with fake clock `bulk_jobs_run_between_user_work`; property `scheduler_pop_order_is_deterministic` | Open |
 | SPEC-0007-R12 | When indexing is cancelled by the user or by a scope replacement, the engine shall stop at the next batch boundary, leave every unfinished job pending, mark nothing as failed because of the cancellation, and resume those jobs in a later session. | integration `cancel_stops_at_a_batch_boundary_and_leaves_jobs_pending`; integration `cancelled_lane_resumes_without_rework` | Open |
-| SPEC-0007-R13 | The engine shall acquire an exclusive advisory lock on `<data-dir>/index.lock` **before it opens the store** and hold it for the process lifetime; if another process holds it, `Engine::open` shall fail without opening the store and without creating, modifying, or deleting any other file in that directory, and the operating system shall release the lock when the process exits or is killed. | integration `refused_open_creates_no_files_in_an_empty_dir` (lock held by a fake locker); integration `second_engine_open_is_refused_before_the_store_opens` (store file hashes unchanged); integration `advisory_lock_is_released_on_shutdown_and_on_kill` | Open |
+| SPEC-0007-R13 | The engine shall acquire an exclusive advisory lock on `<data-dir>/index.lock` **before it opens the store** and hold it for the process lifetime; if another process holds it, `Engine::open` shall fail without opening the store and without creating, modifying, or deleting any file other than that lock file (which it may create and open to attempt the lock), and the operating system shall release the lock when the process exits or is killed. | integration `refused_open_creates_only_the_lock_file` (lock held by a fake locker in an empty dir); integration `second_engine_open_is_refused_before_the_store_opens` (store file hashes unchanged); integration `advisory_lock_is_released_on_shutdown_and_on_kill` | Open |
 | SPEC-0007-R14 | The engine shall expose a cheap status snapshot with the governor mode, per-lane pending and in-flight counts, per-lane pause reason, per-channel and per-generation coverage, cache counters, and the reconcile state, consistent with the durable job rows, bounded in size, and computed without reading any user file. | unit `index_status_matches_job_rows`; unit `index_status_coverage_is_per_generation`; unit `index_status_reads_no_user_files` (counting `Extractor`/filesystem spy) | Open |
 | | **Two-speed lanes and search isolation (WP-3.2)** | | |
 | SPEC-0007-R15 | When a change is accepted (R40), the engine shall commit it in the fast lane without any embedding model: a lexical-only engine (no model provisioned) shall make every supported document findable by file name and by words, and the fast lane shall open no inference session. | integration `lexical_only_engine_makes_files_findable` (no model configured); inspection `fast_lane_opens_no_inference_session` (counting `TextEmbedder` is never constructed on the fast path) | Open |
 | SPEC-0007-R16 | The fast lane shall commit, in one store-writer transaction per batch, the file row with its signature, content hash, SimHash, language and length statistics, its filename entry, its passages for every live text chunking, and its lexical postings, so that after the commit the file is name- and word-searchable and the semantic lane can be scheduled from durable state alone. | integration with a counting backend `fast_commit_makes_file_findable_by_name_and_words`; unit `fast_commit_writes_signature_hash_simhash_and_language`; unit `fast_commit_uses_one_writer_transaction_per_batch` | Open |
 | SPEC-0007-R17 | The semantic lane shall process files in scheduler order and shall mark a file semantically searchable only when every passage of its chunking in the active generation has a committed vector; a partially committed batch shall count as partial coverage, never as complete. | unit `semantic_coverage_requires_every_passage_committed`; unit `partial_batch_reports_partial_coverage` | Open |
 | SPEC-0007-R18 | The pipeline shall never hold a store lock, read snapshot, generation snapshot, or inference session in a way that makes a search wait: a search issued while a semantic batch is being embedded shall return the last committed results without joining the batch. | integration `search_completes_while_semantic_batch_is_embedding` (fake embedder parked on a barrier inside `embed_passages`; no sleeps); benchmark gate S5 | Open |
-| SPEC-0007-R19 | The engine shall embed at most one file's passages per batch window, shall take that file's passages in passage order, and shall never mix two files in one window, so a low-priority file cannot ride along with a high-priority one; the window's internal length sorting, padding, static-shape buckets, and within-model batching are `seeky-infer`'s (SPEC-0005-R12) and shall not be reimplemented in the pipeline; the pipeline shall report, per window, the passages sent and how many the manifest truncation rule shortened. | unit `file_window_contains_one_file_in_passage_order`; property with a recording fake embedder `windowing_does_not_change_vectors` (the same passage is embedded identically whether it is the only one in its window or the last); unit `truncation_count_is_reported_per_window` | Open |
+| SPEC-0007-R19 | The engine shall embed at most one file's passages per batch window, shall take that file's passages in passage order, and shall never mix two files in one window, so a low-priority file cannot ride along with a high-priority one; the window's internal length sorting, padding, static-shape buckets, micro-batching, and manifest truncation are `seeky-infer`'s (SPEC-0005-R12) and shall not be reimplemented or re-counted in the pipeline; the pipeline shall hand every passage to the embedder once, unmodified, and write exactly the vectors it returns. | unit `file_window_contains_one_file_in_passage_order`; unit with a recording fake `window_passes_each_passage_once_and_unmodified`; unit `window_writes_exactly_the_returned_vectors` | Open |
 | SPEC-0007-R20 | The pipeline shall bound its own in-flight work with bounded queues between stages, shall apply backpressure to discovery instead of buffering an unbounded number of files or documents, and shall release memory as it goes. | integration `flood_of_changes_bounds_in_flight_units` (counting fake stages); property `pipeline_backpressure_is_bounded` | Open |
 | SPEC-0007-R21 | While a generation is `building` for a channel, the engine shall hold that generation's semantic jobs as separate rows from the `active` generation's jobs for the same path (R9), and shall serve the active generation's backlog before the building generation's, so a background rebuild never delays the coverage of the generation that answers queries. | integration `active_generation_backlog_outranks_building_generation` (two fake generations, shared counting embedder); unit `building_generation_job_survives_active_job_completion` | Open |
 | | **Embedding cache protocol (WP-3.3)** | | |
@@ -112,7 +112,8 @@ SPEC-0007-R7. New requirements continue from R9.
 | | **Change ingress (WP-3.1)** | | |
 | SPEC-0007-R40 | A filesystem change shall be *accepted* only when the path's extension is in SPEC-0008 Appendix A and its file class is enabled — always for `Document`, and for `Code` only while `index.code_indexing` is on (SPEC-0008-R6, ADR-0024); a change that is not accepted shall create no job, no file row, and no filename entry, and a path whose extension changes to one that is not accepted shall be treated as a removal of the old entry in the same commit. | unit `unsupported_extension_change_is_not_accepted_and_removes_the_old_entry`; unit `code_file_change_is_not_accepted_while_code_indexing_is_off`; unit `document_change_is_accepted_with_code_indexing_off` | Open |
 | | **v1 API compatibility (WP-3.1)** | | |
-| SPEC-0007-R41 | The v1 `Engine::index_path` and `Engine::cancel_indexing` shall be façades over the scheduler: `index_path` shall add or reuse the root, submit a `Root` reindex scope, and block the calling thread until that scope's job handle resolves (never starting a second pipeline), and `cancel_indexing` shall cancel the `All` scope immediately so a blocked `index_path` returns with `cancelled` set; the v1 signatures and payloads shall not change. | integration `index_path_runs_through_the_scheduler_and_is_single_flight`; integration `cancel_indexing_cancels_the_scope_and_unblocks_index_path`; unit `v1_index_path_payload_is_unchanged` | Open |
+| SPEC-0007-R41 | The v1 `Engine::index_path` and `Engine::cancel_indexing` shall be façades over the scheduler: `index_path` shall add or reuse the root, start watching it when the root's watch setting is enabled (SPEC-0002 §4.2), submit a `Root` reindex scope, and block the calling thread until that scope's job handle resolves (never starting a second pipeline), and `cancel_indexing` shall cancel the `All` scope immediately so a blocked `index_path` returns with `cancelled` set; the v1 signatures and payloads shall not change. | integration `index_path_runs_through_the_scheduler_and_is_single_flight`; integration `cancel_indexing_cancels_the_scope_and_unblocks_index_path`; unit `index_path_starts_watching_when_enabled`; unit `v1_index_path_payload_is_unchanged` | Open |
+| SPEC-0007-R42 | When the watcher reports that a path was removed, the engine shall bypass the ingress gate of R40, drop that path's pending jobs, delete its file row, passages, filename entry, and vector entries through one `DeleteFile` command (never a `CommitFile`), and treat the deletion as committed once the writer resolves, so the file is absent from every snapshot taken afterwards. | integration `removed_file_is_deleted_from_every_index`; unit `removal_bypasses_the_ingress_gate`; unit `removal_drops_pending_jobs_for_the_path`; integration `deleted_file_is_absent_from_the_next_snapshot` | Open |
 
 Status: `Open` → `Implemented` (code and its test merged; the WP is named, for
 example `Implemented (WP-3.1)`) → `Verified` (benchmark gate passed; report
@@ -158,7 +159,7 @@ pub enum JobErrorKind {
     ModelUnavailable, Store, Inference,
 }
 
-pub enum JobOutcome { Done { passages: u32, embedded: u32, cached: u32, truncated: u32 }, Skipped { reason: JobErrorKind }, Failed { reason: JobErrorKind, attempts: u32 } }
+pub enum JobOutcome { Done { passages: u32, embedded: u32, cached: u32 }, Skipped { reason: JobErrorKind }, Failed { reason: JobErrorKind, attempts: u32 } }
 ```
 
 A job is a **work item, not a transaction**: `done` means "the data for this
@@ -339,6 +340,9 @@ impl IndexControl {
 }
 
 /// The pipeline's only error type (R36): typed, exhaustive, no free text.
+/// Lives in `seeky-engine`, not `seeky-core`: it carries `#[from]` conversions to
+/// `StoreError`, `InferError`, and `ExtractError`, which would violate the
+/// core-dependency limit of SPEC-0001 §4.4 (review correction).
 #[derive(Debug, thiserror::Error)]
 pub enum IndexerError {
     #[error("indexing is already running for this data directory")] InstanceBusy,
@@ -361,7 +365,7 @@ The v1 `Engine` methods are façades over it and keep their signatures and paylo
 | v1 method | Phase 3 behavior |
 |---|---|
 | `Engine::open(config, events)` | acquires the instance lock, then opens the store (R13) |
-| `Engine::index_path(path)` | `add_root` if needed, `control.reindex(ReindexScope::Root)`, then block on the `JobHandle`; never starts a second pipeline |
+| `Engine::index_path(path)` | `add_root` if needed, start watching when the root's setting is enabled, `control.reindex(ReindexScope::Root)`, then block on the `JobHandle`; never starts a second pipeline |
 | `Engine::cancel_indexing()` | `control.cancel(&ReindexScope::All)`; the blocked `index_path` returns with `IndexSummary.cancelled = true` |
 | `Engine::status()` | unchanged `EngineStatus`; `health` counters are a projection of `IndexStatus` |
 | `Engine::set_backend` / `probe_backend` | unchanged; provider selection is SPEC-0012's, not a generation or governor concern (R7) |
@@ -390,14 +394,23 @@ commit has exactly one canonical path (F8).
 // jobs is recreated with its rows preserved:
 //   PRIMARY KEY id; UNIQUE (root_id, rel_path, lane, generation_id)
 //     generation_id INTEGER NOT NULL DEFAULT 0   -- 0 = not per-generation
-//   adds: lane TEXT NOT NULL, state TEXT NOT NULL, trigger TEXT NOT NULL,
-//         enqueued_at INTEGER NOT NULL, updated_seq INTEGER NOT NULL
+//   adds, with these exact values for every preserved row:
+//     lane        TEXT NOT NULL   -- 'fast' for kind in ('fast','lexical','extract'),
+//                                 -- 'semantic' for kind in ('semantic','embed','embedding'),
+//                                 -- 'fast' for anything else
+//     trigger     TEXT NOT NULL   -- 'BulkScan' (every preserved job predates this schema)
+//     state       TEXT NOT NULL   -- 'pending'
+//     enqueued_at INTEGER NOT NULL-- the migration instant (now_ms)
+//     updated_seq INTEGER NOT NULL-- commit_seq after the migration transaction
 //   keeps: priority, attempts, not_before, last_error_kind
-//   drops: kind  (mapped at migration: 'fast'|'lexical' -> lane 'fast';
-//                 'semantic'|'embed'|'embedding' -> lane 'semantic', generation 0;
-//                 anything else -> lane 'fast', trigger 'BulkScan')
-//   a row whose mapped key collides keeps the higher priority and the later
-//   enqueued_at; nothing is silently dropped (the count is asserted in the test).
+//   drops: kind (mapped into lane above)
+//   semantic rows: generation_id = the active text generation when one exists,
+//     else 0 = "bind on claim": the scheduler resolves generation 0 to the
+//     active text generation when it claims the job and waits with
+//     PauseReason::GenerationNotReady while none exists, so a semantic row is
+//     never inert.
+//   collisions: a merged row keeps the higher priority; on equal priority it
+//     keeps the lowest (oldest) id; the preserved-row count is asserted.
 
 impl WriterHandle {
     pub fn submit(&self, cmd: WriteCommand) -> Result<Pending<ChangeSeq>, StoreError>;
@@ -523,8 +536,11 @@ persisted as a boolean user setting, not as a governor mode string.
 **Ingress.** A change becomes a job only if it is accepted (R40): its extension is
 in SPEC-0008 Appendix A and its class is enabled. A rejected change creates no
 row; a path that changes to an unaccepted extension commits a removal of the old
-entry. The watcher owns debounce and path dedupe (ADR-0005); the scheduler owns
-coalescing by job identity only.
+entry. A `Removed` event is not a job at all: it bypasses the class gate and the
+signature comparison, drops every pending job for the path, and issues one
+`DeleteFile` (R42). If the path reappears before the delete commits, the create
+re-arms from scratch. The watcher owns debounce and path dedupe (ADR-0005); the
+scheduler owns coalescing by job identity only.
 
 **Identity and coalescing.** One row per `(root, rel_path, lane, generation)`,
 with generation `0` for lanes that are not per-generation. A change whose key
@@ -655,12 +671,12 @@ restoration, cancellation):
    the results.
 
 Rules: the window never contains two files, so a low-priority file cannot ride
-along with a high-priority one (R19); the same passage embedded alone or inside a
-window must produce an identical vector (the property test uses a recording fake
-and, on hardware, the manifest parity tolerance); the pipeline counts how many
-passages the manifest truncation rule shortened and reports that count per window
-in `JobOutcome::Done { truncated }` and `IndexStatus`; the pipeline does not sort,
-pad, or truncate itself, because the seam passes text, not tensors.
+along with a high-priority one (R19); the pipeline passes every passage to the
+embedder once and unmodified and writes exactly the returned vectors, which is
+what the recording-fake test asserts; the pipeline does not sort, pad, or
+truncate itself, because the seam passes text, not tensors, and how much the
+manifest truncation shortened is a `seeky-infer` span fact (SPEC-0005, decision
+log D-0014), not a pipeline counter.
 
 ### 5.5 Embedding cache protocol
 
@@ -807,17 +823,17 @@ CPU meters, and the `TextEmbedder` are injected fakes; no test sleeps.
 | `queued_batch_yields_to_interactive_query`; gate S5 | integration / bench | R6 |
 | `mode_change_keeps_model_and_generation` + inspection | unit / inspection | R7 |
 | `mode_events_are_typed`, `mode_change_reasons_are_exhaustive` | unit | R8 |
-| `job_enqueue_is_idempotent_per_path_lane_and_generation`, `new_change_updates_one_pending_job`, `active_and_building_generations_hold_separate_jobs`, `pending_jobs_replay_after_kill` | unit / crash | R9 |
+| `job_enqueue_is_idempotent_per_path_lane_and_generation`, `new_change_updates_one_pending_job`, `active_and_building_generations_hold_separate_jobs`, `pending_jobs_replay_after_kill`, `migration_v3_preserves_jobs_and_maps_kind`, `migration_v3_binds_orphan_semantic_rows_to_the_active_generation` | unit / crash / migration | R9 |
 | `replaying_a_completed_job_writes_nothing_and_embeds_nothing`, `transient_failure_backs_off_then_succeeds`, `permanent_failure_is_recorded_once_with_typed_reason`, `attempts_are_bounded_and_exhaustion_is_terminal` | unit | R10 |
 | `priority_orders_user_open_recent_and_small_before_bulk`, `aging_lifts_waiting_jobs_above_equal_bands`, `bulk_jobs_run_between_user_work`, `scheduler_pop_order_is_deterministic` | unit / property | R11 |
 | `cancel_stops_at_a_batch_boundary_and_leaves_jobs_pending`, `cancelled_lane_resumes_without_rework` | integration | R12 |
-| `refused_open_creates_no_files_in_an_empty_dir` (fake locker), `second_engine_open_is_refused_before_the_store_opens` (store hashes unchanged), `advisory_lock_is_released_on_shutdown_and_on_kill` | integration | R13 |
+| `refused_open_creates_only_the_lock_file` (fake locker), `second_engine_open_is_refused_before_the_store_opens` (store hashes unchanged), `advisory_lock_is_released_on_shutdown_and_on_kill` | integration | R13 |
 | `index_status_matches_job_rows`, `index_status_coverage_is_per_generation`, `index_status_reads_no_user_files` | unit | R14 |
 | `lexical_only_engine_makes_files_findable`; inspection `fast_lane_opens_no_inference_session` | integration / inspection | R15 |
 | `fast_commit_makes_file_findable_by_name_and_words`, `fast_commit_writes_signature_hash_simhash_and_language`, `fast_commit_uses_one_writer_transaction_per_batch` | integration / unit | R16 |
 | `semantic_coverage_requires_every_passage_committed`, `partial_batch_reports_partial_coverage` | unit | R17 |
 | `search_completes_while_semantic_batch_is_embedding`; gate S5 | integration / bench | R18 |
-| `file_window_contains_one_file_in_passage_order`, `windowing_does_not_change_vectors`, `truncation_count_is_reported_per_window` | unit / property | R19 |
+| `file_window_contains_one_file_in_passage_order`, `window_passes_each_passage_once_and_unmodified`, `window_writes_exactly_the_returned_vectors` | unit (recording fake) | R19 |
 | `flood_of_changes_bounds_in_flight_units`, `pipeline_backpressure_is_bounded` | integration / property | R20 |
 | `active_generation_backlog_outranks_building_generation`, `building_generation_job_survives_active_job_completion` | integration / unit | R21 |
 | `cache_hit_skips_inference`, `cache_miss_embeds_once_and_writes_cache_atomically`, `kill_after_embedding_commit_replays_without_a_second_embedding`, `kill_between_embed_and_commit_embeds_again_on_replay` | unit / crash | R22 |
@@ -839,7 +855,8 @@ CPU meters, and the `TextEmbedder` are injected fakes; no test sleeps.
 | `shutdown_finishes_or_requeues_within_budget`, `shutdown_never_loses_a_committed_file` | integration / unit | R38 |
 | `indexer_errors_contain_no_sentinels`, `indexer_spans_contain_no_sentinels`, `v1_index_progress_payload_is_the_only_path_bearing_event` | unit | R39 |
 | `unsupported_extension_change_is_not_accepted_and_removes_the_old_entry`, `code_file_change_is_not_accepted_while_code_indexing_is_off`, `document_change_is_accepted_with_code_indexing_off` | unit | R40 |
-| `index_path_runs_through_the_scheduler_and_is_single_flight`, `cancel_indexing_cancels_the_scope_and_unblocks_index_path`, `v1_index_path_payload_is_unchanged` | integration / unit | R41 |
+| `index_path_runs_through_the_scheduler_and_is_single_flight`, `cancel_indexing_cancels_the_scope_and_unblocks_index_path`, `index_path_starts_watching_when_enabled`, `v1_index_path_payload_is_unchanged` | integration / unit | R41 |
+| `removed_file_is_deleted_from_every_index`, `removal_bypasses_the_ingress_gate`, `removal_drops_pending_jobs_for_the_path`, `deleted_file_is_absent_from_the_next_snapshot` | integration / unit | R42 |
 
 Concurrency tests synchronize with barriers and channels, never sleeps (AGENTS.md
 §6 Tests). Unit tests never assert ranking quality. `hw-tests` rows run only with
@@ -891,17 +908,17 @@ header lists only the gates this spec can move.
 
 ## 7. Risks and open questions
 
-Blocking questions first. A spec cannot be accepted while a blocking question is
-open; each names a recommendation and the decision it needs. Resolved questions
-keep their number and record what changed in v0.3, because the first review
-(#43) cited them.
+**No blocking question remains after v0.4.** Q1–Q3, Q6, Q8, Q10, Q12, and Q3b are
+resolved and record what changed; the rest are recommendations. The SPEC-0006
+§4.5 amendment (Q3b) and the truncation decision (Q12) are recorded in the
+decision log as D-0012 and D-0014.
 
 | # | Question or risk | Recommendation / decided default | Owner, when | Blocking? |
 |---|---|---|---|---|
 | Q1 | **Where the control surface lives.** The reviewer rejected adding `set_governor_mode`, `governor_status`, `index_status`, `reindex`, `subscribe_index`, and new `EngineError` variants to the Accepted SPEC-0002 v1 API from Phase 3. | **Resolved in v0.3 (reviewer's option b).** Phase 3 adds no public `Engine` method and no `EngineError` variant: the surface is `IndexControl` inside `seeky-engine` (§4.5), and the v1 methods are façades over it (R41). The v2 §10 text is proposed as a PR record for WP-4.3 to accept; WP-3.1 does not depend on it. A busy directory surfaces as `EngineError::Io(WouldBlock)`, so no exhaustive match breaks. | Acceptance reviewer | Resolved |
 | Q2 | **Job completion relative to the data commit.** A separate `FinishJob` leaves a replay window; riding in the data transaction couples job state to store commands. | **Resolved in v0.3:** both `CommitFile` and `CommitEmbeddings` carry `jobs_done` (§4.6), and §5.7 documents the only remaining window (shutdown). | Implementer / WP-3.1 | Resolved |
 | Q3 | **`jobs` key vs two lanes and two generations.** SPEC-0006 §4.2 declares `UNIQUE (root_id, rel_path)` with one `kind` column; R21 additionally needs active and building semantic jobs for one path. | **Resolved in v0.3:** migration v3 makes the key `(root_id, rel_path, lane, generation_id)` with the sentinel `0` for non-generation lanes, so a fast row and one row per live generation coexist without a `NULL`-distinctness hole; `kind` is mapped, `priority`/`attempts`/`not_before`/`last_error_kind` are kept (§4.6). SPEC-0006 §7 Q12 permits the migration. | Implementer / WP-3.1 | Resolved |
-| Q3b | **SPEC-0006 §4.5 lists `UpsertFile`, `PutVectors`, and `PutCache`; this spec replaces them with `CommitFile` and `CommitEmbeddings`** so each data commit has one canonical path (F8). That is an API-shape change to an Accepted spec's §4.5 code block, not a requirement change (R8/R9/R10/R16/R17 hold). | Accept a SPEC-0006 §4.5 amendment in the same acceptance record: delete the three old commands, add the two new ones with `jobs_done`, and note that the PoC migration path calls `CommitFile` with an empty `jobs_done`. Until the amendment lands, WP-3.1 must not merge. | Acceptance reviewer + SPEC-0006 owner | **Yes** |
+| Q3b | **SPEC-0006 §4.5 listed `UpsertFile`, `PutVectors`, and `PutCache`; this spec replaces them with `CommitFile` and `CommitEmbeddings`** so each data commit has one canonical path (F8). That is an API-shape change to an Accepted spec's §4.5 code block, not a requirement change (R8/R9/R10/R16/R17 hold). | **Resolved in v0.4:** SPEC-0006 is now v0.3 with the §4.5 amendment applied — `CommitFile { file, passages, jobs_done }` and `CommitEmbeddings { generation, entries, jobs_done }` replace the three old commands, `EmbeddedUnit` folds `VectorRecord` + `CacheRecord`, §5.1/§5.3 prose updated, and a changelog row added; decision log D-0012 records it. The "WP-3.1 must not merge until then" condition is satisfied. | Acceptance reviewer + SPEC-0006 owner | Resolved (SPEC-0006 v0.3, D-0012) |
 | Q4 | **Memory-ceiling enforcement mechanism.** In-flight accounting is deterministic and testable but guesses at real RSS; an OS gauge is honest but platform-specific and can lag. | Both (R31): accounting bounds allocation, a trait-based gauge (`MemoryGauge`, faked in tests) pauses the lanes above the ceiling with hysteresis, default ceiling derived from R3 until WP-8.5 measures. No OS memory limit is imposed on the process. | WP-3.1; measured by WP-8.5 | No |
 | Q5 | **`paused` persistence.** R1 assumes the pause survives a restart. A user who paused indexing to save battery expects that; a user who paused to finish one task may not. | Persist the pause (R1): it is a user setting, visible in status, one click to undo. | Maintainer / WP-3.1 | No |
 | Q6 | **Inter-process single instance (R13).** Two app instances on one data directory would corrupt job semantics and double-embed. | **Resolved in v0.3:** `InstanceLock` is acquired in `Engine::open` **before** `Store::open`, so a refused open creates no file at all (F5); the lock is an OS advisory lock on `<data-dir>/index.lock`, released on process death, and the wrapper crate is chosen in the WP-3.1 brief under ADR-0022. | WP-3.1 | Resolved |
@@ -910,35 +927,44 @@ keep their number and record what changed in v0.3, because the first review
 | Q9 | **Semantic priority during a generation build.** SPEC-0006 §5.3 delegates this to SPEC-0007. A build that competes with the active backlog delays the generation that answers queries. | Active backlog strictly first (R21); the build fills idle capacity and pauses when the active backlog reappears. | WP-3.1 | No |
 | Q10 | **Watcher debounce ownership.** ADR-0005 requires debounce and path dedupe; the v0.2 draft also added a scheduler window. Two windows multiply the latency in I1. | **Resolved in v0.3:** the watcher owns the window (ADR-0005, 600 ms as built); the scheduler only coalesces re-submissions of the same job key (R9) and has no timer. No ADR-0005 change and no decision-log deviation. | WP-3.1, measured by I1 | Resolved |
 | Q11 | **Reconcile on network/removable volumes.** `FileKey` may be absent, `mtime` granularity can be 2 s (FAT), and a volume can disappear mid-walk, producing a mass delete. | Absent identity → cache-based rename handling (R28). A root whose volume is unavailable is marked degraded, not emptied: the walk aborts for that root and reports `ReconcileState::Failed`, preserving entries. | WP-3.6 | No |
-| Q12 | **`truncated` counts in `JobOutcome` are produced by the pipeline but decided by `seeky-infer`.** The manifest truncation rule runs inside the embedder. | `seeky-infer` reports per-call truncation through its result (SPEC-0005); the pipeline aggregates it into `JobOutcome::Done { truncated }`. If SPEC-0005 has no such field, WP-3.2 adds it there first, not in the pipeline. | WP-3.2 / SPEC-0005 owner | No |
+| Q12 | **Where truncation is counted.** The manifest truncation rule runs inside `TextEmbedder::embed_passages`, whose return type carries no count; `seeky-infer` records it only as a span field. v0.3 asked the pipeline to report it, which is unwritable against the trait. | **Resolved in v0.4 (D-0014):** truncation stays a `seeky-infer` fact (span + the WP-3.4 report's truncated fraction). R19 no longer counts it and only requires the pipeline to pass every passage once, unmodified, and write exactly the returned vectors. No SPEC-0005 change is needed. | WP-3.2 / WP-3.4 report | Resolved |
 | R-a | Disk full or low disk during a batch (heavy COW in WAL) can fail several commands in a row and fill the health log. | Pause on the first `DiskFull`, dedupe the health entry, resume on `resume_writes()` (R33); report the event once per transition. | WP-3.1 | No |
 | R-b | Two embedders resident during a model swap (old for queries, new for indexing) can exceed R3 while the governor's ceiling is also trying to protect R3 (SPEC-0006 §7 R-a). | Serialize the build's semantic lane when both would be resident above the ceiling; measure in WP-3.7, tune in WP-8.5. | WP-3.7 / WP-8.5 | No |
 | R-c | The CPU-share throttle can cause I3 to slip on a busy machine, because the cap is relative to granted cores. | I3 is measured with the default cap on an otherwise idle T1, which is the budget's condition; full speed is reported separately and never relaxes I3 (ADR-0025 item 7). | WP-8.5 | No |
 
-### Review findings and where v0.3 fixes them
+### Review findings and where v0.4 fixes them
 
-The first delegated review rejected v0.2; this table is the response so the
-re-reviewer can check each finding directly.
+The first two delegated reviews rejected v0.2 and v0.3; this table is the response
+so the re-reviewer can check each finding directly. Rows kept from v0.3 say so.
 
-| Finding | Correction in v0.3 |
+| Finding | Correction |
 |---|---|
-| F1 job key lacks the generation | §4.1 identity paragraph, §4.6 migration (`UNIQUE (…, lane, generation_id)`, sentinel `0`), R9, R21, and the `active_and_building_generations_hold_separate_jobs` test |
-| F2 R19 duplicates SPEC-0005-R12 | R19 now owns only the one-file window, the passage order, and the truncation count; intra-batch work is explicitly SPEC-0005-R12's; §5.4 rewritten; the three batch tests removed |
-| F3 R35/R39 vs v1 `IndexProgress` | R35 and R39 scope themselves to `IndexerEvent`/`IndexerError`/spans and name the frozen v1 payload as out of scope; §5.9 and the two tests (`v1_index_progress_keeps_file_and_message`, `v1_index_progress_payload_is_the_only_path_bearing_event`) |
-| F4 Q1 and the v1 ingress | §4.5 rewritten: no public `Engine`/`EngineError` change (option b), `IndexControl` internal, v1 `index_path`/`cancel_indexing` mapped in a table and in R41; the v2 §10 text is a PR record |
-| F5 lock after the store opened | R13 + §4.2: `InstanceLock::acquire` in `Engine::open` before `Store::open`; `refused_open_creates_no_files_in_an_empty_dir`; `seeky-store` has no lock method |
-| F6 R22 crash test inverted | R22 now states both sides; tests renamed to `kill_after_embedding_commit_replays_without_a_second_embedding` and `kill_between_embed_and_commit_embeds_again_on_replay`; §5.7 rows match |
-| F7 `CommitEmbeddings` had no `jobs_done` | §4.6 adds it; Q2 closed; §5.7 rows rewritten |
-| F8 duplicated commands | §4.6 states which command replaces which, that the old three are deleted, and Q3b carries the SPEC-0006 §4.5 amendment; §6.3 inspects "one command per commit" |
-| F9 wrong gate statement | Header drops R2; §6.2 states why R2 is not gated here |
-| F10 undefined "accepted" change | R40 defines acceptance (SPEC-0008 Appendix A + `index.code_indexing`, SPEC-0008-R6) and the extension-change removal; §5.2 ingress paragraph |
-| `ProviderId` does not exist | §4.3 `ProviderIdentity { kind: ProviderKind, device, ep }`; §6.3 inspection |
-| `CoverageSummary` was global | §4.4 `ChannelCoverage` carries `channel` + `generation`; R14 says per generation |
-| Q10 debounce deviation | Q10 resolved in favor of the watcher (ADR-0005); no scheduler timer |
-| R11 starvation wording | R11 and §5.2 now say "behind jobs of equal or lower bands" and accept that bulk may wait |
-| `index_status_is_lock_free_and_bounded` | Renamed `index_status_reads_no_user_files`; R14 says bounded and cheap, not lock-free |
-| `cpu_share_percent` owner | §4.7 and §4.3 mark 50 % provisional, measured by WP-8.5 |
-| v1 projection unclear | §4.5 table + R35 + §5.9: v1 keeps `file`/`message`; v2 events do not carry them |
+| F1 job key lacks the generation | §4.1 identity paragraph, §4.6 migration (`UNIQUE (…, lane, generation_id)`, sentinel `0`), R9, R21, and `active_and_building_generations_hold_separate_jobs` |
+| F2 R19 duplicated SPEC-0005-R12 | R19 owns only the one-file window, passage order, and "pass once, unmodified"; sorting/padding/buckets/truncation are SPEC-0005-R12's; §5.4 rewritten; the three batch tests removed |
+| F3 R35/R39 vs v1 `IndexProgress` | R35/R39 scope themselves to `IndexerEvent`/`IndexerError`/spans; §5.9 and the two v1 tests |
+| F4 Q1 and the v1 ingress | §4.5: no public `Engine`/`EngineError` change (option b), `IndexControl` internal, v1 `index_path`/`cancel_indexing` mapped (R41); the v2 §10 text is a PR record |
+| F5 lock after the store opened | R13 + §4.2: lock acquired before `Store::open`; `refused_open_creates_only_the_lock_file`; no store lock method |
+| F6 R22 crash test inverted | R22 states both sides; the two crash tests and §5.7 rows |
+| F7 `CommitEmbeddings` had no `jobs_done` | §4.6 adds it; Q2 closed; §5.7 rewritten |
+| F8 duplicated commands | §4.6 + SPEC-0006 §4.5 (v0.3) now agree; Q3b closed; §6.3 inspects "one command per commit" |
+| F9 wrong gate statement | Header drops R2; §6.2 explains why R2 is not gated here |
+| F10 undefined "accepted" change | R40 defines acceptance and the extension-change removal |
+| `ProviderId` does not exist | §4.3 `ProviderIdentity { kind: ProviderKind, device, ep }` |
+| `CoverageSummary` was global | §4.4 `ChannelCoverage` carries `channel` + `generation` |
+| Q10 debounce | Watcher owns the window (ADR-0005); no scheduler timer |
+| R11 starvation wording | "behind jobs of equal or lower bands" |
+| `index_status_is_lock_free_and_bounded` | Renamed `index_status_reads_no_user_files` |
+| `cpu_share_percent` owner | Provisional, measured by WP-8.5 |
+| v1 projection unclear | §4.5 + R35 + §5.9 |
+| **B1 Q3b unresolved** | SPEC-0006 v0.3 §4.5 amendment applied and logged (D-0012); Q3b is Resolved |
+| **B2 migration v3 untested/undefined** | §4.6 gives every new NOT NULL column an exact value for preserved rows, maps lane/trigger from `kind`, sets `enqueued_at` = migration time and `updated_seq` = post-migration `commit_seq`, binds `semantic` rows to the active generation or documents bind-on-claim, and replaces the impossible `enqueued_at` collision rule with priority-then-oldest-id; R9 gains `migration_v3_preserves_jobs_and_maps_kind` and `migration_v3_binds_orphan_semantic_rows_to_the_active_generation` |
+| **B3 truncation count had no contract** | Q12 Resolved: R19 no longer counts truncation, `JobOutcome` loses `truncated`, §5.4 says it is a `seeky-infer` span fact and a report gate (D-0014); no SPEC-0005 amendment |
+| **B4 live removal path unspecified** | R42 + §5.2 ingress paragraph: a `Removed` event bypasses the gate, drops pending jobs, issues one `DeleteFile` (never `CommitFile`), and is absent from the next snapshot; four named tests |
+| `IndexerError` crate placement | §4.5 notes it lives in `seeky-engine`, not `seeky-core`, because of its `#[from]` conversions (SPEC-0001 §4.4) |
+| R41 omitted "start watching" | R41, the §4.5 table, and `index_path_starts_watching_when_enabled` |
+| R13 lock-file wording | R13: no file other than `index.lock`; `refused_open_creates_only_the_lock_file` |
+| `windowing_does_not_change_vectors` was an embedder property | Replaced by seam tests with a recording fake: `window_passes_each_passage_once_and_unmodified`, `window_writes_exactly_the_returned_vectors` |
+| §5.2 coalescing vs `Removed` | §5.2 now states what a `Removed` event does to the signature rule |
 
 ### Document conflicts noted while drafting
 
@@ -947,7 +973,8 @@ confirmed by the first reviewer (2026-11-29) and are kept for the record.
 
 1. **`jobs` table shape (Q3).** SPEC-0006 §4.2's skeleton (`kind`, one row per
    path) predates the two-lane, two-generation model this spec must schedule;
-   migration v3 is required, and its §4.5 command list needs the Q3b amendment.
+   migration v3 is required, and its §4.5 command list was amended in SPEC-0006
+   v0.3 (Q3b, D-0012).
 2. **Provider order on battery — confirmed.** ADR-0025 item 1 ("measured, never
    fixed") governs; item 3's "(NPU, then CPU)" is the fallback when no local
    measurement exists. Passing `allow_discrete_gpu = false` plus `PowerSource`
@@ -967,14 +994,15 @@ confirmed by the first reviewer (2026-11-29) and are kept for the record.
 6. **`full_speed` batch bounds vs the manifest — confirmed.** ADR-0025 item 4
    allows "larger batches" only up to the manifest maximum; no budget relaxes
    (ADR-0025 item 7). R3/R19 say so.
-7. **`seeky-store` command list (Q3b).** SPEC-0006 §4.5 is an Accepted spec's
-   code block; this spec changes its shape, so the amendment is tracked rather
-   than assumed.
+7. **`seeky-store` command list (Q3b) — applied.** SPEC-0006 §4.5 is an Accepted
+   spec's code block; the amendment now exists in SPEC-0006 v0.3 and is recorded
+   in D-0012, so the replacement is explicit rather than assumed.
 
 ## 8. Changelog
 
 | Version | Date | Change |
 |---|---|---|
+| 0.4 | 2026-11-29 | Third-pass revision (PR #43 second review): Q3b is closed by the SPEC-0006 v0.3 §4.5 amendment (`CommitFile`/`CommitEmbeddings` with `jobs_done`; D-0012); migration v3 now gives every new NOT NULL column an explicit value, maps `kind` to lane/trigger, sets `enqueued_at`/`updated_seq`, binds old semantic rows to the active generation (or documents bind-on-claim), replaces the impossible `enqueued_at` collision rule, and has two named migration tests in R9/§6.1; R19 no longer counts truncation (a `seeky-infer` fact; D-0014) and its seam tests use a recording fake; R42 adds the live `Removed` path with four tests and §5.2 states its effect on coalescing; `IndexerError` is placed in `seeky-engine`; R41 starts watching when enabled; R13 allows only the lock file; the review-response table covers both passes. Still **Draft**. |
 | 0.3 | 2026-11-29 | Revision after the first delegated review (PR #43): job identity is `(root, rel_path, lane, generation)` with the `0` sentinel, so active and building semantic jobs coexist (R9, R21, §4.6) and migration v3 says what happens to the old columns; R19 is reduced to one-file windowing and the truncation count, with intra-batch work left to SPEC-0005-R12 (§5.4); R35/R39 scope themselves to `IndexerEvent`/`IndexerError`/spans and name the frozen v1 `IndexProgress` out of scope; the control surface moves inside `seeky-engine` (no public `Engine`/`EngineError` change) with v1 `index_path`/`cancel_indexing` mapped onto the scheduler (R41, §4.5); the instance lock is taken before `Store::open` (R13); R22 states both crash sides and the test is repointed; `CommitEmbeddings` carries `jobs_done` (Q2, §5.7); the duplicated store commands are replaced explicitly with Q3b tracking the SPEC-0006 §4.5 amendment (§4.6); R2 is dropped from the gates (§6.2); R40 defines an accepted change and the extension-change removal; `ProviderIdentity`, per-generation `ChannelCoverage`, watcher-owned debounce, the revised starvation wording, and the provisional CPU share are fixed. Still **Draft**. |
 | 0.2 | 2026-11-29 | Complete draft (Lane P10): durable jobs and scheduler (§4.1, §5.2), two-speed lanes and search isolation (§5.3), dynamic batching (§5.4), content-addressed cache protocol and rename/copy reuse (§5.5), startup reconcile and gated OS journals (§5.6), crash recovery and shutdown (§5.7), memory/CPU/disk/power ceilings (§5.8), typed events/errors/privacy (§5.9), the additive engine and store interfaces (§4.5, §4.6), and R9–R39. R1–R8 kept verbatim from v0.1 (SPEC-0006 §6.3 cites R7). `JobErrorKind::ImageOnly` keeps the typed scanned-path reason of SPEC-0008 R8/R24 as a permanent skip. Status stays **Draft**. |
 | 0.1 | 2026-11-27 | Partial draft: governor modes and full-speed indexing from ADR-0025; other sections pending Phase 3 |
