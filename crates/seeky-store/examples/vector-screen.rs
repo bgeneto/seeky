@@ -135,12 +135,11 @@ variants:
             if target == 0 || target as usize > dimension {
                 return Err(format!("--truncate {target} is not within 1..={dimension}").into());
             }
-            let mut reflowed = Vec::with_capacity(documents.ids.len() * target as usize);
-            for row in documents.values.chunks_exact(dimension) {
-                reflowed.extend_from_slice(&matryoshka_truncate(row, target)?);
-            }
-            documents.values = reflowed;
-            documents.dimension = target as usize;
+            // Truncation is a property of the space, so the query matrix is
+            // truncated with the document matrix: a 256-dimensional index
+            // cannot answer a 384-dimensional query.
+            truncate_matrix(&mut documents, target)?;
+            truncate_matrix(&mut queries, target)?;
             truncated_dimension = target as usize;
         }
         if let Some(scale) = scale_docs
@@ -360,6 +359,18 @@ variants:
             dimension,
             values,
         })
+    }
+
+    /// Truncate every row of `matrix` to `target` dimensions, renormalized.
+    fn truncate_matrix(matrix: &mut Matrix, target: u32) -> Result<(), Box<dyn std::error::Error>> {
+        let dimension = matrix.dimension;
+        let mut reflowed = Vec::with_capacity(matrix.ids.len() * target as usize);
+        for row in matrix.values.chunks_exact(dimension) {
+            reflowed.extend_from_slice(&matryoshka_truncate(row, target)?);
+        }
+        matrix.values = reflowed;
+        matrix.dimension = target as usize;
+        Ok(())
     }
 
     /// The component configuration one variant name selects.
