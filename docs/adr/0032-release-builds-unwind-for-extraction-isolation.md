@@ -5,9 +5,9 @@
 - **Related:** [SPEC-0001](../specs/SPEC-0001-workspace-and-crate-boundaries.md)
   R8, [SPEC-0008](../specs/SPEC-0008-document-extraction.md) R10-R12,
   [SPEC-0007](../specs/SPEC-0007-indexing-pipeline.md) job outcomes,
-  [ADR-0015](0015-engine-shell-boundary.md), [ADR-0029](0029-autonomous-agent-operation.md),
-  [WP-3.5 report](../benchmarks/results/2026-11-29-extraction-hardening/report.md),
-  [conformance audit](../validation/poc-conformance-audit.md) finding 1
+  [ADR-0015](0015-engine-first-architecture.md),
+  [ADR-0029](0029-autonomous-agent-operation.md),
+  [WP-3.5 report](../benchmarks/results/2026-11-29-extraction-hardening/report.md)
 
 ## Context
 
@@ -15,9 +15,17 @@ The PoC set `panic = "abort"` in the release profile (SPEC-0001-R8). The engine
 now isolates extraction with `catch_unwind` so a malformed file cannot take the
 indexer or the app down (SPEC-0008-R10). Under `panic = "abort"` that isolation
 is inert: `catch_unwind` compiles, but the first panic aborts the process
-before the guard runs. The conformance audit already records this conflict
-(finding 1), and WP-3.5 measured it while fuzzing: every seeded parser panic is
-contained in `debug`/test builds and fatal in `release`.
+before the guard runs.
+
+WP-3.5 measured the conflict while fuzzing the extraction seam: the parser
+panics are contained (typed `PanicContained`, previous version kept) in
+test/debug builds, and fatal in `release`. Its report records the minimized
+RTF slice panic (`start byte index 8 is not a char boundary`, fixed by
+converting to a char boundary) and the release-profile observation; the report
+lands with the WP-3.5 PR. The conflict is between two Accepted requirements —
+SPEC-0001-R8 (`panic = "abort"`) and SPEC-0008-R10 (in-process isolation) — so
+it is resolved here, not by adding a conformance-audit row (the audit's
+maintenance rule keeps new deviations out of it).
 
 The alternative — running extraction in a same-binary worker process — is the
 transport SPEC-0008 Q2 defers until evidence requires it. The evidence now
@@ -31,20 +39,29 @@ release profile change is smaller and can land first.
 2. The extraction guard keeps `catch_unwind`; a caught panic becomes the typed
    `PanicContained` error, the previous document version is kept, and the job
    continues (SPEC-0008-R10).
-3. `panic = "abort"` may return only with a same-binary worker transport that
+3. SPEC-0001-R8 is amended to v0.2 in the same change: `panic = "unwind"`,
+   the other profile values unchanged, with a version and changelog row.
+4. The proving test is `extractor_panic_is_contained_and_typed` run against a
+   `release`-profile build as well as the default test profile.
+5. The cost is measured before the 1.0 gate and reported at
+   `docs/benchmarks/results/<date>-release-unwind/report.md`: installer and
+   engine binary bytes (D1 is reported as a miss, never silently relaxed) and
+   query/index latency on the same fixtures. If the report finds the cost
+   unacceptable against the locked budgets, the fallback is the same-binary
+   worker transport (SPEC-0008 Q2) and a superseding ADR; the report owns that
+   call with its numbers.
+6. `panic = "abort"` may return only with a same-binary worker transport that
    makes in-process isolation unnecessary, recorded in a new ADR.
-4. The size and runtime cost is measured on the release build before the 1.0
-   gate and reported; the profile values are not otherwise tuned here.
 
 ## Consequences
 
 - Malformed input cannot abort the app in a shipped build; the fuzz gate's
   "no crash" requirement is meaningful in release, not only in tests.
-- Unwind tables add binary size (expected a few percent on the engine, to be
-  measured) and panics become slightly more expensive; extraction panics are
-  an error path, so the cost is paid only on malformed files.
-- SPEC-0001-R8 must be amended (v0.2) in the same change that updates the
-  profile; the conformance-audit finding closes with the proving test.
+- Unwind tables add binary size (expected a few percent on the engine, measured
+  by decision 5) and panics become slightly more expensive; extraction panics
+  are an error path, so the cost is paid only on malformed files.
+- SPEC-0001-R8 moves to v0.2; SPEC-0008-R10's panic-isolation claim becomes true
+  in every profile, and its proving test runs in release too.
 - `abort` on allocation failure and fatal runtime errors is unchanged.
 
 ## Alternatives
@@ -53,7 +70,7 @@ release profile change is smaller and can land first.
   already found a reachable slice panic in a parser; totality is not
   verifiable for every future format and third-party container edge.
 - **Same-binary worker process now.** Rejected for this step: larger change,
-  and SPEC-0008 Q2 wants the in-process path first. It remains the option if
-  measurement shows the unwind cost is unacceptable.
+  and SPEC-0008 Q2 wants the in-process path first. It remains the named
+  fallback if decision 5's measurement fails the budgets.
 - **Per-crate panic strategy.** Rejected: Cargo profiles are workspace-wide,
   so a per-crate setting cannot express this.
