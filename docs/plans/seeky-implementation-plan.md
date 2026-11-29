@@ -739,8 +739,11 @@ maintainer are in the [decision log](decision-log.md).
    [PR #36](https://github.com/bgeneto/seeky/pull/36)): R24–R30 Implemented,
    including the R28 cross-language contract and the Stage B/C
    `bakeoff deploy|confirm` path; no model is selected and no result is
-   Verified. Next: WP-2.4 (store v2), then WP-2.5 (index traits) and WP-2.13
-   (modality contracts). The SDC dev Stage A export is the benchmark lane's
-   input before WP-2.6 (decision log D-0003); accelerator provider metadata
+   Verified. WP-2.4 (store v2) is in progress; WP-2.6's Stage 0 paper screen
+   and Stage A quality screen are running in parallel (ten candidates on the
+   pinned `mldr-pt` and `beir-scifact` dev slices; Stage B/C await
+   T1/T1-emulated). Then WP-2.5 (index traits) and WP-2.13 (modality
+   contracts). The SDC dev Stage A export is the benchmark lane's input before
+   WP-2.6's SDC screen (decision log D-0003); accelerator provider metadata
    follows WP-2.13/Phase 5. The orchestrator starts each lane when its
    dependencies are merged.

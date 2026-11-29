@@ -1470,8 +1470,10 @@ reach:
 - **Phase 2 wave 2 (running):** WP-2.4 store v2 (SPEC-0006 R1-R19) and the
   WP-2.2 Rust integration (R28's cross-language test and R30 deploy/confirm).
   WP-2.5 index traits follows WP-2.4; WP-2.13 follows WP-2.4 and WP-2.5.
-- **Bake-offs:** WP-2.6 to WP-2.12 start only after their dependencies in the
-  plan §7 are done; the orchestrator writes their briefs from the Accepted
+- **Bake-offs:** WP-2.6 Stage 0/Stage A is running (report
+  `docs/benchmarks/results/2026-11-28-embedding-bakeoff/`; Stage B/C await
+  T1/T1-emulated). WP-2.7 to WP-2.12 start only after their dependencies in
+  the plan §7 are done; the orchestrator writes their briefs from the Accepted
   specs and the methodology before launching them.
 - **Maintainer queue:** WP-1.7 (T1 perf and B0), WP-1.8 activation, the Phase 0
   manual checks, hardware WPs, and any ADR-0022/ADR-0029 hard stop. Nothing
