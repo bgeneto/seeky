@@ -1,7 +1,7 @@
 //! Real-ONNX-Runtime vision test on a tiny synthetic graph (SPEC-0005-R21,
 //! R22, R23).
 //!
-//! The graph is a single `Reshape` from `pixel_values [1,3,2,2]` to
+//! The graph is a single `Reshape` from `pixel_values [1,2,2,3]` to
 //! `[1,12]`; it has no weights (about 150 bytes), so it proves the Rust
 //! preprocessing and the ORT session path end to end without shipping a model.
 //! The test is opt-in (`--features hw-tests`) because CI has no ONNX Runtime
@@ -105,7 +105,7 @@ fn build_vision_model(dir: &Path) {
             "tokenizer": null,
             "prompts": null,
             "image_preprocessing": {
-                "recipe_id": "img-exact2-rgb-raw-nchw-v1",
+                "recipe_id": "img-exact2-rgb-raw-nhwc-v1",
                 "resize_policy": "exact",
                 "width": 2,
                 "height": 2,
@@ -114,7 +114,7 @@ fn build_vision_model(dir: &Path) {
                 "rescale_factor": 1.0,
                 "mean": [0.0, 0.0, 0.0],
                 "std": [1.0, 1.0, 1.0],
-                "layout": "nchw",
+                "layout": "nhwc",
                 "token_budget": null
             },
             "decode": null,
@@ -150,7 +150,7 @@ fn build_vision_model(dir: &Path) {
     .expect("model.json");
 }
 
-/// A minimal ONNX `Reshape` graph: `pixel_values [1,3,2,2]` -> `[1,12]`.
+/// A minimal ONNX `Reshape` graph: `pixel_values [1,2,2,3]` -> `[1,12]`.
 fn reshape_onnx_model() -> Vec<u8> {
     fn varint(mut value: u64, out: &mut Vec<u8>) {
         while value >= 0x80 {
@@ -195,7 +195,7 @@ fn reshape_onnx_model() -> Vec<u8> {
     let mut model = Vec::new();
     varint_field(1, 8, &mut model); // ir_version
     let mut opset = Vec::new();
-    varint_field(1, 17, &mut opset); // opset import version
+    varint_field(2, 17, &mut opset); // OperatorSetIdProto.version
     bytes_field(8, &opset, &mut model);
 
     let mut graph = Vec::new();
@@ -217,7 +217,7 @@ fn reshape_onnx_model() -> Vec<u8> {
     bytes_field(9, &raw, &mut tensor);
     bytes_field(5, &tensor, &mut graph);
 
-    bytes_field(11, &value_info("pixel_values", &[1, 3, 2, 2]), &mut graph);
+    bytes_field(11, &value_info("pixel_values", &[1, 2, 2, 3]), &mut graph);
     bytes_field(12, &value_info("image_embedding", &[1, 12]), &mut graph);
     bytes_field(7, &graph, &mut model);
     model
