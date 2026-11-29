@@ -236,11 +236,9 @@ impl ReadSnapshot {
             .map_err(|_| StoreError::Corrupt {
                 component: StoreComponent::Database,
             })?;
-        if resolved.is_empty() {
-            return Ok(FileSet::default());
-        }
         let mut ids = Vec::new();
         {
+            // An empty filter matches every file (vacuous conjunction).
             let mut sql = String::from("SELECT f.id FROM files f WHERE 1 = 1");
             let mut values = Vec::new();
             db::push_filter_predicates(&resolved, &mut sql, &mut values);
