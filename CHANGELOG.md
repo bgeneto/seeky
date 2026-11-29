@@ -12,6 +12,13 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Durable indexing scheduler and governor (WP-3.1, SPEC-0007 R1, R2, R4, R5,
+  R7-R9, R11-R14, R31, R32, R35, R36, R39-R42): the job model and two-speed
+  lanes, the store's migration v3 and atomic `CommitFile`/`CommitEmbeddings`,
+  the instance lock taken before the store opens, the governor modes with
+  search and indexing lanes, live removal, typed sentinel-free events, and the
+  frozen v1 façade. A directory already in use now fails with a typed busy
+  error, and source-code files are not indexed while that setting is off.
 - Structured extraction and model-independent chunking (WP-3.4, SPEC-0008
   R1-R5, R7, R9, R13-R15, R17-R24): every Appendix A format returns ordered
   blocks with locators and a span-preserving normalizer (NFC from generated

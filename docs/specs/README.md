@@ -71,7 +71,7 @@ Specs are written just-in-time, as the first task of their phase (see the
 | [SPEC-0004](SPEC-0004-sdc-corpus-and-judgments.md) | Seeky Desktop Corpus and relevance judgments (incl. the visual slice) | 1, 10 | WP-1.3, WP-1.4, WP-10.1 | Accepted (maintainer pre-approval in /goal; amended to 0.8) (24/27 implemented) |
 | [SPEC-0005](SPEC-0005-model-manifest-and-ort-adapter.md) | Model manifest (incl. modalities and components), ONNX Runtime adapter, and bake-off toolchain | 2 | WP-2.1, WP-2.2, WP-2.13 | Implemented (WP-2.1, WP-2.2, WP-2.13; gates not Verified) |
 | [SPEC-0006](SPEC-0006-storage-index-backends-and-generations.md) | Storage, index backends, index generations, and embedding channels | 2, 3 | WP-2.4, WP-2.5, WP-2.13, WP-3.7 | Accepted (30/40 implemented) |
-| [SPEC-0007](SPEC-0007-indexing-pipeline.md) | Indexing pipeline: jobs, two-speed lanes, cache, reconcile, governor | 3 | WP-3.1, WP-3.2, WP-3.3, WP-3.6 | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
+| [SPEC-0007](SPEC-0007-indexing-pipeline.md) | Indexing pipeline: jobs, two-speed lanes, cache, reconcile, governor | 3 | WP-3.1, WP-3.2, WP-3.3, WP-3.6 | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) (19/42 implemented) |
 | [SPEC-0008](SPEC-0008-document-extraction.md) | Document extraction, language ID, and chunking | 3 | WP-3.4, WP-3.5, WP-3.9 | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) (18/24 implemented) |
 | SPEC-0009 | OCR asset pack (CPU default tier, optional GPU pack) | 2, 3 | WP-2.11, WP-3.8 | Not written |
 | [SPEC-0010](SPEC-0010-ranking-pipeline.md) | Ranking pipeline: query analysis to diversity | 4 | WP-4.1, WP-4.2, WP-4.4-WP-4.9 | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
