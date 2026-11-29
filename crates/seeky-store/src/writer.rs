@@ -765,6 +765,7 @@ fn delete_file(
                 params![passage_id, text],
             )
             .map_err(sqlite_to_store_error)?;
+            touched_vectors.insert(*instance);
         }
         for instance in &live {
             if instance.kind != IndexKind::Vector {
