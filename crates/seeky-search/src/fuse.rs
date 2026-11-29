@@ -25,9 +25,11 @@ pub struct FusedUnit {
 ///
 /// `Σ w_r / (k + rank_r)`, with `w_r` from the configured strategy and `rank_r`
 /// one-based. A unit absent from a ranking contributes nothing; a unit listed
-/// twice in one ranking keeps its best rank and adds once (R43). The reduction
-/// walks the rankings in their given (fixed) order, so the floating-point sum is
-/// reproducible (§5.7).
+/// twice in one ranking keeps its best rank and adds once (R43). A disabled
+/// retriever never produces a ranking (its configured depth is zero), so its
+/// candidates cannot enter the fusion at all. The reduction walks the rankings
+/// in their given (fixed) order, so the floating-point sum is reproducible
+/// (§5.7).
 #[must_use]
 pub fn fuse(
     rankings: &[FusionRanking],
@@ -135,8 +137,10 @@ pub fn fuse_tagged_rankings(rankings: &[TaggedRanking], k: f64) -> Vec<(UnitRef,
 mod tests {
     use super::*;
     use seeky_core::{
-        ChannelId, Modality, PassageId, RankingTag, RetrieverKind, Scored, VisualUnitId,
+        ChannelId, ClassWeights, Modality, PassageId, RankingTag, RetrieverKind, Scored,
+        VisualUnitId,
     };
+    use std::collections::BTreeSet;
 
     fn tag(retriever: RetrieverKind) -> RankingTag {
         RankingTag {
@@ -351,5 +355,397 @@ mod tests {
         let fused = fuse_tagged_rankings(std::slice::from_ref(&ranking_a), 60.0);
         assert_eq!(fused[0].0, UnitRef::Passage(PassageId(1)));
         assert!((fused[0].1 - 1.0 / 61.0).abs() < 1e-12);
+    }
+
+    fn scored_ranking(retriever: RetrieverKind, pairs: &[(i64, f32)]) -> FusionRanking {
+        FusionRanking {
+            tag: tag(retriever),
+            units: pairs
+                .iter()
+                .map(|(id, _)| UnitRef::Passage(PassageId(*id)))
+                .collect(),
+            scores: pairs.iter().map(|(_, score)| *score).collect(),
+        }
+    }
+
+    fn weights(filename: f64, lexical: f64, dense: f64, visual: f64) -> FusionWeights {
+        FusionWeights {
+            filename,
+            lexical,
+            dense,
+            visual,
+        }
+    }
+
+    fn score_of(fused: &[FusedUnit], id: i64) -> f64 {
+        fused
+            .iter()
+            .find(|unit| unit.unit == UnitRef::Passage(PassageId(id)))
+            .map_or_else(|| panic!("unit {id} is missing"), |unit| unit.score)
+    }
+
+    fn order_of(fused: &[FusedUnit]) -> Vec<i64> {
+        fused
+            .iter()
+            .filter_map(|unit| match unit.unit {
+                UnitRef::Passage(id) => Some(id.0),
+                UnitRef::Visual(_) => None,
+            })
+            .collect()
+    }
+
+    /// Fixed-seed generator for the property tests (no external crate, no
+    /// clock; the same seed always produces the same rankings).
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            self.0 >> 33
+        }
+
+        fn below(&mut self, bound: u64) -> u64 {
+            self.next() % bound
+        }
+    }
+
+    fn generated_rankings(seed: u64) -> Vec<FusionRanking> {
+        let mut rng = Lcg(seed);
+        let retrievers = [
+            RetrieverKind::Filename,
+            RetrieverKind::Lexical,
+            RetrieverKind::Dense,
+        ];
+        (0..5)
+            .map(|index| {
+                let retriever = retrievers[index % retrievers.len()];
+                let length = 1 + rng.below(5) as usize;
+                let mut pairs: Vec<(i64, f32)> = (0..length)
+                    .map(|_| {
+                        let id = rng.below(10) as i64;
+                        let score = rng.below(1_000) as f32 / 100.0;
+                        (id, score)
+                    })
+                    .collect();
+                pairs.sort_by(|left, right| {
+                    right
+                        .1
+                        .total_cmp(&left.1)
+                        .then_with(|| left.0.cmp(&right.0))
+                });
+                scored_ranking(retriever, &pairs)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn fusion_uses_ranks_not_raw_scores() {
+        // SPEC-0010-R41: a rank-only strategy is invariant to any score change
+        // that keeps the order, and `convex` is invariant to a per-ranking
+        // positive affine transform because it normalizes inside the ranking.
+        let lexical = scored_ranking(RetrieverKind::Lexical, &[(1, 10.0), (2, 4.0), (3, 1.0)]);
+        let filename = scored_ranking(RetrieverKind::Filename, &[(2, 0.9), (3, 0.1)]);
+        let rescaled_lexical = scored_ranking(
+            RetrieverKind::Lexical,
+            &[(1, 7_003.0), (2, 2_803.0), (3, 703.0)],
+        );
+        let rescaled_filename = scored_ranking(RetrieverKind::Filename, &[(2, 900.0), (3, 100.0)]);
+        for kind in [
+            FusionKind::Rrf,
+            FusionKind::WeightedRrf,
+            FusionKind::QueryClassWeighted,
+        ] {
+            let config = FusionConfig {
+                kind,
+                ..FusionConfig::default()
+            };
+            assert_eq!(
+                fuse(
+                    &[lexical.clone(), filename.clone()],
+                    &config,
+                    QueryClass::Mixed
+                ),
+                fuse(
+                    &[rescaled_lexical.clone(), rescaled_filename.clone()],
+                    &config,
+                    QueryClass::Mixed
+                ),
+                "{kind:?} must read ranks only"
+            );
+        }
+        let convex = FusionConfig {
+            kind: FusionKind::Convex,
+            ..FusionConfig::default()
+        };
+        let base = fuse(
+            &[lexical.clone(), filename.clone()],
+            &convex,
+            QueryClass::Mixed,
+        );
+        let rescaled = fuse(
+            &[rescaled_lexical, rescaled_filename],
+            &convex,
+            QueryClass::Mixed,
+        );
+        assert_eq!(order_of(&base), order_of(&rescaled));
+        for unit in &base {
+            let other = rescaled
+                .iter()
+                .find(|candidate| candidate.unit == unit.unit)
+                .expect("same unit set");
+            assert!(
+                (unit.score - other.score).abs() < 1e-6,
+                "convex normalizes per ranking, so a per-ranking rescale must not move a score"
+            );
+        }
+    }
+
+    #[test]
+    fn fused_unit_keeps_per_retriever_ranks() {
+        // SPEC-0010-R43: provenance is the tuple of (retriever kind, rank).
+        let fused = fuse(
+            &[
+                scored_ranking(RetrieverKind::Filename, &[(5, 1.0), (2, 0.5)]),
+                scored_ranking(RetrieverKind::Lexical, &[(2, 9.0), (7, 1.0)]),
+                scored_ranking(RetrieverKind::Dense, &[(5, 0.4)]),
+            ],
+            &FusionConfig::default(),
+            QueryClass::Mixed,
+        );
+        let unit = fused
+            .iter()
+            .find(|unit| unit.unit == UnitRef::Passage(PassageId(2)))
+            .expect("unit 2");
+        assert_eq!(
+            unit.ranks,
+            vec![
+                RetrieverRank {
+                    kind: RetrieverKind::Filename,
+                    rank: 2
+                },
+                RetrieverRank {
+                    kind: RetrieverKind::Lexical,
+                    rank: 1
+                }
+            ]
+        );
+        let shared = fused
+            .iter()
+            .find(|unit| unit.unit == UnitRef::Passage(PassageId(5)))
+            .expect("unit 5");
+        assert_eq!(
+            shared.ranks,
+            vec![
+                RetrieverRank {
+                    kind: RetrieverKind::Filename,
+                    rank: 1
+                },
+                RetrieverRank {
+                    kind: RetrieverKind::Dense,
+                    rank: 1
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn fusion_is_deterministic() {
+        // SPEC-0010 §5.7: the same input always yields the same output.
+        let rankings = generated_rankings(0x5eed_4f07);
+        for kind in [
+            FusionKind::Rrf,
+            FusionKind::WeightedRrf,
+            FusionKind::Convex,
+            FusionKind::QueryClassWeighted,
+        ] {
+            let config = FusionConfig {
+                kind,
+                ..FusionConfig::default()
+            };
+            let first = fuse(&rankings, &config, QueryClass::Mixed);
+            let second = fuse(&rankings, &config, QueryClass::Mixed);
+            assert_eq!(first, second, "{kind:?} must be reproducible");
+        }
+    }
+
+    #[test]
+    fn fusion_never_invents_units() {
+        // SPEC-0010-R6 analogue for fusion: every output unit came in.
+        let rankings = generated_rankings(0xc0f_fee5);
+        let allowed: BTreeSet<UnitRef> = rankings
+            .iter()
+            .flat_map(|ranking| ranking.units.iter().copied())
+            .collect();
+        for kind in [
+            FusionKind::Rrf,
+            FusionKind::WeightedRrf,
+            FusionKind::Convex,
+            FusionKind::QueryClassWeighted,
+        ] {
+            let config = FusionConfig {
+                kind,
+                ..FusionConfig::default()
+            };
+            let fused = fuse(&rankings, &config, QueryClass::Mixed);
+            let mut seen = BTreeSet::new();
+            for unit in &fused {
+                assert!(allowed.contains(&unit.unit), "{kind:?} invented a unit");
+                assert!(seen.insert(unit.unit), "{kind:?} repeated a unit");
+            }
+        }
+    }
+
+    #[test]
+    fn fusion_is_monotone_in_a_retrievers_score() {
+        // SPEC-0010-R41: raising a score without changing its rank never lowers
+        // the fused score for convex; rank-only strategies are unaffected.
+        let base = [
+            scored_ranking(RetrieverKind::Lexical, &[(1, 10.0), (2, 5.0), (3, 1.0)]),
+            scored_ranking(RetrieverKind::Filename, &[(3, 1.0), (2, 0.5)]),
+        ];
+        let raised = [
+            scored_ranking(RetrieverKind::Lexical, &[(1, 10.0), (2, 9.0), (3, 4.0)]),
+            base[1].clone(),
+        ];
+        let convex = FusionConfig {
+            kind: FusionKind::Convex,
+            ..FusionConfig::default()
+        };
+        let before = fuse(&base, &convex, QueryClass::Mixed);
+        let after = fuse(&raised, &convex, QueryClass::Mixed);
+        for id in [2, 3] {
+            assert!(
+                score_of(&after, id) >= score_of(&before, id),
+                "unit {id} must not lose fused score when its own retriever score rises"
+            );
+        }
+        assert!(
+            score_of(&after, 2) > score_of(&before, 2),
+            "the fixture must move the normalized score"
+        );
+        for kind in [FusionKind::Rrf, FusionKind::WeightedRrf] {
+            let config = FusionConfig {
+                kind,
+                ..FusionConfig::default()
+            };
+            assert_eq!(
+                fuse(&base, &config, QueryClass::Mixed),
+                fuse(&raised, &config, QueryClass::Mixed),
+                "{kind:?} reads ranks, so a score change with the same order is a no-op"
+            );
+        }
+    }
+
+    #[test]
+    fn fusion_is_invariant_to_rank_padding() {
+        // Appending worse-ranked units must not perturb the units already
+        // present. The padded tail is in score range, so even convex keeps its
+        // per-ranking normalization bounds.
+        let base = [
+            scored_ranking(RetrieverKind::Lexical, &[(1, 3.0), (2, 2.0), (3, 1.0)]),
+            scored_ranking(RetrieverKind::Filename, &[(2, 1.0), (4, 0.5)]),
+        ];
+        let padded = [
+            scored_ranking(
+                RetrieverKind::Lexical,
+                &[(1, 3.0), (2, 2.0), (3, 1.0), (7, 1.0), (8, 1.0)],
+            ),
+            base[1].clone(),
+        ];
+        for kind in [
+            FusionKind::Rrf,
+            FusionKind::WeightedRrf,
+            FusionKind::Convex,
+            FusionKind::QueryClassWeighted,
+        ] {
+            let config = FusionConfig {
+                kind,
+                ..FusionConfig::default()
+            };
+            let before = fuse(&base, &config, QueryClass::Mixed);
+            let after = fuse(&padded, &config, QueryClass::Mixed);
+            for unit in &before {
+                let other = after
+                    .iter()
+                    .find(|candidate| candidate.unit == unit.unit)
+                    .expect("padding never drops a unit");
+                assert_eq!(
+                    unit.score, other.score,
+                    "{kind:?} changed a present unit's score under rank padding"
+                );
+            }
+            let present: Vec<UnitRef> = after
+                .iter()
+                .map(|unit| unit.unit)
+                .filter(|unit| before.iter().any(|kept| kept.unit == *unit))
+                .collect();
+            assert_eq!(
+                present,
+                before.iter().map(|unit| unit.unit).collect::<Vec<_>>(),
+                "{kind:?} changed the relative order of present units"
+            );
+        }
+    }
+
+    #[test]
+    fn query_class_weighting_uses_the_class_table() {
+        // SPEC-0010-R42 / §5.2: the class table decides which retriever leads.
+        let class_weights = ClassWeights {
+            navigational: weights(3.0, 0.25, 1.0, 1.0),
+            conceptual: weights(0.25, 3.0, 1.0, 1.0),
+            ..ClassWeights::default()
+        };
+        let config = FusionConfig {
+            kind: FusionKind::QueryClassWeighted,
+            class_weights,
+            ..FusionConfig::default()
+        };
+        let rankings = [
+            scored_ranking(RetrieverKind::Filename, &[(1, 2.0)]),
+            scored_ranking(RetrieverKind::Lexical, &[(2, 1.0)]),
+        ];
+        assert_eq!(
+            order_of(&fuse(&rankings, &config, QueryClass::Navigational)),
+            vec![1, 2]
+        );
+        assert_eq!(
+            order_of(&fuse(&rankings, &config, QueryClass::Conceptual)),
+            vec![2, 1]
+        );
+        assert_eq!(
+            order_of(&fuse(&rankings, &config, QueryClass::Identifier)),
+            vec![1, 2],
+            "a class with the default table keeps equal weights"
+        );
+    }
+
+    #[test]
+    fn rrf_k_variants_change_the_rank_emphasis() {
+        // SPEC-0010 §5.3: k is config; a smaller k sharpens the top ranks. The
+        // reference value stays `1 / (k + 1)`.
+        let rankings = [scored_ranking(
+            RetrieverKind::Lexical,
+            &[(1, 3.0), (2, 2.0)],
+        )];
+        let mut previous_gap = 0.0;
+        for k in [10.0, 30.0, 60.0, 100.0] {
+            let config = FusionConfig {
+                kind: FusionKind::Rrf,
+                k,
+                ..FusionConfig::default()
+            };
+            let fused = fuse(&rankings, &config, QueryClass::Mixed);
+            assert!((score_of(&fused, 1) - 1.0 / (k + 1.0)).abs() < 1e-12);
+            let gap = score_of(&fused, 1) - score_of(&fused, 2);
+            assert!(
+                gap < previous_gap || previous_gap == 0.0,
+                "a larger k must not sharpen the rank gap"
+            );
+            assert!(gap > 0.0);
+            previous_gap = gap;
+        }
     }
 }
