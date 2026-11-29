@@ -712,6 +712,66 @@ fn promotion_refused_below_active_coverage() -> TestResult {
 
 // SPEC-0006-R35
 #[test]
+fn failed_build_leaves_active_generation_untouched() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let corpus = seed(
+        &test_dir,
+        &[("alpha.txt", "alpha beta gamma delta epsilon")],
+        semantic_recipe(4),
+    )?;
+    let active = active_of(&corpus.store, "text");
+    let units = corpus.units();
+    embed_all(&corpus.store, active, &units, 4, "pg-test")?;
+    let building = begin(&corpus.store, recipe_in_space("test/space-b", 4));
+
+    // A build that writes a bad vector fails on its own and changes nothing:
+    // a wrong dimension and a foreign parity group are both typed refusals.
+    let wrong_dimension = seeky_store::EmbeddedUnit {
+        unit: UnitRef::Passage(units[0].0),
+        parity_group: "pg-test".to_string(),
+        input: units[0].1.clone(),
+        values: vec![1.0, 2.0],
+    };
+    let dimension_error = corpus
+        .store
+        .writer()
+        .submit(WriteCommand::CommitEmbeddings {
+            generation: building,
+            entries: vec![wrong_dimension],
+            jobs_done: Vec::new(),
+        })?
+        .wait()
+        .expect_err("a wrong dimension is refused");
+    assert!(
+        matches!(
+            dimension_error,
+            StoreError::Index(seeky_core::IndexError::DimensionMismatch { .. })
+        ),
+        "unexpected {dimension_error:?}"
+    );
+    assert!(embed_all(&corpus.store, building, &units, 4, "pg-foreign").is_err());
+
+    // The active generation is exactly as it was: still active, still complete,
+    // and every retriever answers.
+    assert_eq!(active_of(&corpus.store, "text"), active);
+    assert_eq!(building_of(&corpus.store, "text"), Some(building));
+    let snapshot = corpus.store.read()?;
+    assert_eq!(snapshot.text().expect("text").generation, active);
+    assert!(snapshot.dense_available());
+    assert_eq!(lexical_ids(&snapshot, "\"alpha\"*", 10)?.len(), 1);
+    assert_eq!(filename_passage_ids(&snapshot, "alpha", 10)?.len(), 1);
+    assert_eq!(vector_hits(&snapshot, &[1.0, 0.0, 0.0, 0.0], 10)?.len(), 1);
+    drop(snapshot);
+    let vectors: i64 = raw(&test_dir)
+        .query_row("SELECT COUNT(*) FROM vector_entries", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(vectors, 1, "the failed build wrote no vector");
+    corpus.store.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0006-R35
+#[test]
 fn readers_never_observe_mixed_generations() -> TestResult {
     let test_dir = TestDir::new()?;
     let corpus = seed(
@@ -878,6 +938,16 @@ fn gc_waits_for_snapshot_release() -> TestResult {
         )
         .unwrap();
     assert_eq!(instance_rows, 0, "the exclusive instance is removed");
+    // Disk accounting: the storage report no longer lists that instance.
+    assert!(
+        !corpus
+            .store
+            .storage_report()?
+            .index_instances
+            .iter()
+            .any(|entry| entry.instance_id == first_vector),
+        "a collected instance leaves the storage report"
+    );
     // The embedding cache of the retired space is gone; the live space stays.
     let connection = raw(&test_dir);
     let retired_space: String = connection
@@ -1039,6 +1109,61 @@ fn generation_state_session(test_dir: &TestDir, generation: GenerationId) -> Str
             |row| row.get(0),
         )
         .unwrap()
+}
+
+// SPEC-0006-R37
+#[test]
+fn gc_removes_crash_leftovers_and_keeps_referenced_components() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let corpus = seed(
+        &test_dir,
+        &[("alpha.txt", "alpha beta")],
+        semantic_recipe(4),
+    )?;
+    let first = active_of(&corpus.store, "text");
+    embed_all(&corpus.store, first, &corpus.units(), 4, "pg-test")?;
+    // A referenced external component is the control: the sweep must keep it.
+    let instance = install_external_vector_instance(&test_dir, &corpus.store)?;
+    let location: String = raw(&test_dir)
+        .query_row(
+            "SELECT location FROM index_instances WHERE id = ?1",
+            [instance],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let index_dir = test_dir.data_dir().join("index");
+    let referenced = index_dir.join(&location);
+    assert!(referenced.is_dir());
+    // A crash between the directory write and the row write leaves a generation
+    // directory no row references; a killed instance commit can leave a
+    // component directory no instance references.
+    let orphan_generation = index_dir.join("gen-9999");
+    std::fs::create_dir_all(&orphan_generation)?;
+    std::fs::write(orphan_generation.join("GENERATION.json"), b"{}")?;
+    let orphan_component = index_dir.join("components").join("b".repeat(64));
+    std::fs::create_dir_all(&orphan_component)?;
+    std::fs::write(orphan_component.join("data.bin"), b"orphan")?;
+
+    collect(&corpus.store)?;
+    assert!(!orphan_generation.exists(), "an orphan generation is swept");
+    assert!(!orphan_component.exists(), "an orphan component is swept");
+    assert!(
+        referenced.is_dir(),
+        "a component a live generation references is never swept"
+    );
+    // The report still counts that referenced component and the store is
+    // consistent after the sweep.
+    let report = corpus.store.storage_report()?;
+    assert!(
+        report
+            .index_instances
+            .iter()
+            .any(|entry| entry.instance_id == instance && entry.external),
+        "the referenced instance is still accounted"
+    );
+    assert_eq!(corpus.store.read()?.counts()?.documents, 1);
+    corpus.store.shutdown()?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
