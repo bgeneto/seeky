@@ -81,8 +81,8 @@ committed-report checks. No network, no model, no certificate, no archive tool.
 | OCR pack keeps O3 and never enters D1/D2 | `test_opt_in_pack_keeps_its_own_download_budget` |
 | Malformed input is typed and path-free | `test_checklist_errors_are_typed_and_path_free` |
 
-All 29 checklist tests and the 57 existing tool tests pass under
-`python -m unittest discover -s tools/seeky-release/tests` (86 total).
+All 30 checklist tests and the 57 existing tool tests pass under
+`python -m unittest discover -s tools/seeky-release/tests` (87 total).
 
 ## 3. Analysis
 

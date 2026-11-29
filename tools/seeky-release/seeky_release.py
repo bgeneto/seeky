@@ -3119,7 +3119,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--helper-command",
         help="release-trust helper command prefix (for example a cargo example)",
     )
-    checklist_parser.add_argument("--out", type=Path, help="checklist.json output path")
+    checklist_parser.add_argument("--out", "--report", dest="out", type=Path, help="checklist.json output path")
     checklist_parser.add_argument(
         "--generated-at",
         type=int,
