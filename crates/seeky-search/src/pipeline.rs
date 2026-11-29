@@ -12,8 +12,9 @@
 use crate::config;
 use crate::diversity;
 use crate::document::{
-    AggregateInput, Candidate, DocumentLayerReport, PassageEvidence, RankingEvidence, aggregate,
-    dedupe_passages, group, order_by_best_passage,
+    AggregateInput, Candidate, DocumentLayerReport, PassageEvidence, RankingEvidence,
+    ScoredDocument, aggregate, collapse_documents, dedupe_passages, down_weight_boilerplate, group,
+    order_by_best_passage,
 };
 use crate::fuse;
 use crate::outcome::{self, HitSources, RankingOutcome, SearchResult};
@@ -22,11 +23,12 @@ use crate::rerank;
 use crate::retrieve::{self, FirstStage, RetrievalRequest};
 use crate::{Error, RankingError, Result};
 use seeky_core::{
-    BackendDescriptor, CancelToken, CandidateDepths, ChunkContext, DepthReport, DocumentMetadata,
-    Emission, FilterApplication, FilterMode, FilterReport, FilterSupport, Hydration, MaxStage,
-    PassageId, QueryAnalysis, RankingCandidateDepths, RankingConfig, RankingEvent, RankingStage,
-    ResolvedFilter, RetrieverKind, RetrieverRank, SearchHit, SearchStage, StageEvent, StageSwitch,
-    StageTiming, UnitFilter, UnitRef, document_matches,
+    BackendDescriptor, CancelToken, CandidateDepths, ChunkContext, DedupeHydration, DedupeReport,
+    DepthReport, DocId, DocumentMetadata, Emission, FilterApplication, FilterMode, FilterReport,
+    FilterSupport, Hydration, MaxStage, PassageId, QueryAnalysis, RankingCandidateDepths,
+    RankingConfig, RankingEvent, RankingStage, ResolvedFilter, RetrieverKind, RetrieverRank,
+    SearchHit, SearchStage, StageEvent, StageSwitch, StageTiming, UnitFilter, UnitRef,
+    document_matches,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;
@@ -57,6 +59,9 @@ pub struct SearchParameters<'a> {
     pub first_stage: FirstStage<'a>,
     /// Hydration seam of the same snapshot.
     pub hydration: &'a dyn Hydration,
+    /// Near-duplicate seam of the same snapshot; `None` makes the dedupe rules
+    /// a counted no-op (SPEC-0010 R30).
+    pub dedupe_hydration: Option<&'a dyn DedupeHydration>,
     /// Opt-in stage timings.
     pub telemetry: bool,
 }
@@ -85,6 +90,7 @@ pub fn search(
         allowed_files: None,
         first_stage: *first_stage,
         hydration,
+        dedupe_hydration: None,
         telemetry: false,
     })?;
     Ok(result.hits)
@@ -409,8 +415,24 @@ pub fn search_with_ranking_reranked_in(
         });
     }
 
-    // Document layer: group with the passage cap (Document), passage dedupe over
-    // the capped set (Dedupe), then the document ordering (§5.4 order).
+    // Document layer: group with the passage cap (Document), passage dedupe and
+    // boilerplate down-weighting over the capped set (Dedupe), then the
+    // document ordering and the exact/near collapse (§5.4 order).
+    let passage_digests = match params.dedupe_hydration {
+        Some(hydration) if ranking.dedupe.enabled => {
+            let ids: Vec<PassageId> = survivors
+                .iter()
+                .map(|(context, _)| PassageId(context.chunk_id))
+                .collect();
+            hydration
+                .passage_digests(&ids)
+                .map_err(RankingError::Store)?
+                .into_iter()
+                .map(|digest| (digest.passage, digest.text_hash))
+                .collect()
+        }
+        _ => HashMap::new(),
+    };
     let candidates: Vec<Candidate> = survivors
         .iter()
         .map(|(context, score)| Candidate {
@@ -421,7 +443,10 @@ pub fn search_with_ranking_reranked_in(
                 .get(&context.chunk_id)
                 .cloned()
                 .unwrap_or_default(),
-            content_hash: None,
+            content_hash: passage_digests
+                .get(&PassageId(context.chunk_id))
+                .copied()
+                .flatten(),
         })
         .collect();
     let candidates_in_group = candidates.len();
@@ -441,7 +466,58 @@ pub fn search_with_ranking_reranked_in(
     retrieve::poll(cancel)?;
     let started = Instant::now();
     let grouped_candidates = grouping.candidates();
-    let dedupe = dedupe_passages(&grouped_candidates, &ranking.dedupe);
+    let vectors = hydrate_passage_vectors(params.dedupe_hydration, &grouped_candidates, ranking)?;
+    let dedupe = dedupe_passages(&grouped_candidates, &ranking.dedupe, vectors.as_ref());
+    let kept_passages: HashSet<i64> = dedupe
+        .candidates
+        .iter()
+        .map(|candidate| candidate.passage.0)
+        .collect();
+    grouping.retain(&kept_passages);
+    survivors.retain(|(context, _)| kept_passages.contains(&context.chunk_id));
+
+    // R32: boilerplate runs after the collapse and before aggregation, so a
+    // down-weighted passage cannot dominate `p_topk` and is never removed.
+    let boilerplate_down_weighted = if ranking.dedupe.enabled {
+        let hashes: Vec<[u8; 32]> = dedupe
+            .candidates
+            .iter()
+            .filter_map(|candidate| candidate.content_hash)
+            .collect();
+        let frequencies = match params.dedupe_hydration {
+            Some(hydration) if !hashes.is_empty() => hydration
+                .passage_document_frequencies(&hashes)
+                .map_err(RankingError::Store)?
+                .into_iter()
+                .collect(),
+            _ => HashMap::new(),
+        };
+        let mut down_weighted = 0;
+        for document in &mut grouping.documents {
+            down_weighted +=
+                down_weight_boilerplate(&mut document.candidates, &ranking.dedupe, &frequencies);
+        }
+        let scores: HashMap<i64, f64> = grouping
+            .documents
+            .iter()
+            .flat_map(|document| document.candidates.iter())
+            .map(|candidate| (candidate.passage.0, candidate.score))
+            .collect();
+        for (context, score) in &mut survivors {
+            if let Some(updated) = scores.get(&context.chunk_id) {
+                *score = *updated;
+            }
+        }
+        down_weighted
+    } else {
+        0
+    };
+    let mut report = DedupeReport {
+        passage_collapsed: dedupe.passage_collapsed,
+        passage_vector_unavailable: dedupe.passage_vector_unavailable,
+        boilerplate_down_weighted,
+        ..DedupeReport::default()
+    };
     record_event(
         &mut events,
         Emission::Hybrid,
@@ -451,13 +527,6 @@ pub fn search_with_ranking_reranked_in(
         Some(dedupe.candidates.len()),
         retrieve::elapsed_ns(started),
     );
-    let kept_passages: HashSet<i64> = dedupe
-        .candidates
-        .iter()
-        .map(|candidate| candidate.passage.0)
-        .collect();
-    grouping.retain(&kept_passages);
-    survivors.retain(|(context, _)| kept_passages.contains(&context.chunk_id));
 
     // Aggregation (§5.4): the signals read the capped, deduped candidates'
     // hydrated text and the rankings that surfaced them. This is the Document
@@ -471,6 +540,56 @@ pub fn search_with_ranking_reranked_in(
         &survivors,
         &depths,
     );
+
+    // Exact then near collapse over the score-ordered documents (R28–R33). The
+    // v1 path keeps `document.enabled = false`, so this never changes it.
+    let duplicates = if ranking.document.enabled && ranking.dedupe.enabled {
+        let ranked: Vec<ScoredDocument<'_>> = grouping
+            .documents
+            .iter()
+            .map(|document| ScoredDocument {
+                doc_id: document.doc_id.as_str(),
+                score: document.score,
+            })
+            .collect();
+        let doc_ids: Vec<DocId> = ranked
+            .iter()
+            .map(|document| document.doc_id.to_string())
+            .collect();
+        let identities = match params.dedupe_hydration {
+            Some(hydration) => hydration
+                .document_digests(&doc_ids)
+                .map_err(RankingError::Store)?
+                .into_iter()
+                .map(|digest| (digest.doc_id.clone(), digest))
+                .collect(),
+            None => HashMap::new(),
+        };
+        // R14: a quoted-phrase match is never removed; keep it visible.
+        let protected: HashSet<DocId> = if phrases.is_empty() {
+            HashSet::new()
+        } else {
+            survivors
+                .iter()
+                .filter(|(context, _)| query::phrase_matches(&context.text, &phrases))
+                .map(|(context, _)| context.doc_id.clone())
+                .collect()
+        };
+        let collapse = collapse_documents(&ranked, &identities, &ranking.dedupe, &protected);
+        report.exact_collapsed = collapse.report.exact_collapsed;
+        report.near_collapsed = collapse.report.near_collapsed;
+        report.missing_digest = collapse.report.missing_digest;
+        let hidden = collapse.hidden(&ranked);
+        if !hidden.is_empty() {
+            grouping
+                .documents
+                .retain(|document| !hidden.contains(&document.doc_id));
+            survivors.retain(|(context, _)| !hidden.contains(&context.doc_id));
+        }
+        collapse.clusters
+    } else {
+        Vec::new()
+    };
 
     // Refined: diversity, then snippets over the returned candidates. The class
     // budget may stop the pass at Hybrid (R19); the stages still report why.
@@ -764,10 +883,11 @@ pub fn search_with_ranking_reranked_in(
         documents: diverse,
         document,
         dedupe: if ranking.dedupe.enabled {
-            Some(dedupe.report)
+            Some(report)
         } else {
             None
         },
+        duplicates,
         rerank,
         shortfall: (shortfall > 0).then_some(shortfall),
         candidate_depths: depths,
@@ -781,6 +901,38 @@ fn switch_for(enabled: bool) -> StageSwitch {
         StageSwitch::Enabled
     } else {
         StageSwitch::DisabledByConfig
+    }
+}
+
+/// Hydrate the passage vectors the cosine rule needs (SPEC-0010 R31).
+///
+/// Returns `None` when the rule is off or the snapshot cannot hydrate vectors;
+/// the stage then counts the skip instead of guessing. A store failure is
+/// typed, never swallowed.
+fn hydrate_passage_vectors(
+    hydration: Option<&dyn DedupeHydration>,
+    candidates: &[Candidate],
+    ranking: &RankingConfig,
+) -> std::result::Result<Option<HashMap<PassageId, Vec<f32>>>, RankingError> {
+    if ranking.dedupe.passage_cosine_threshold.is_none() {
+        return Ok(None);
+    }
+    let Some(hydration) = hydration else {
+        return Ok(None);
+    };
+    let ids: Vec<PassageId> = candidates
+        .iter()
+        .map(|candidate| candidate.passage)
+        .collect();
+    let vectors: HashMap<PassageId, Vec<f32>> = hydration
+        .passage_vectors(&ids)
+        .map_err(RankingError::Store)?
+        .into_iter()
+        .collect();
+    if vectors.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(vectors))
     }
 }
 

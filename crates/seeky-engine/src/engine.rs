@@ -1161,6 +1161,7 @@ impl Engine {
                     vector,
                 },
                 hydration: &snapshot,
+                dedupe_hydration: Some(&snapshot),
                 telemetry: options.telemetry,
             })
             .map_err(map_search_error)?

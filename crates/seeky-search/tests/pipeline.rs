@@ -7,12 +7,13 @@
 
 use seeky_core::{
     ActiveModelDescriptor, BackendDescriptor, CancelToken, CandidateDepths, ChannelId,
-    ChunkContext, CrossEncoderReranker, DedupeConfig, DiversityConfig, DocumentConfig, Emission,
-    FileId, FileSet, FilenameIndex, FilterKind, FilterSupport, Hydration, IndexError, IndexKind,
-    InferError, LexicalIndex, LexicalQuery, Metric, Modality, ModelRole, PassageId, Precision,
-    ProviderKind, QueryVector, RankingConfig, RankingEvent, RankingStage, RankingTag, RerankConfig,
-    RerankOptions, RerankOutcome, ResolvedFilter, RetrieverKind, Scored, SkipReason, StoreError,
-    TaggedRanking, UnitFilter, UnitRef, VectorIndex, VectorSpace,
+    ChunkContext, CrossEncoderReranker, DedupeConfig, DedupeHydration, DiversityConfig,
+    DocumentConfig, DocumentDigest, Emission, FileId, FileSet, FilenameIndex, FilterKind,
+    FilterSupport, Hydration, IndexError, IndexKind, InferError, LexicalIndex, LexicalQuery,
+    Metric, Modality, ModelRole, PassageId, Precision, ProviderKind, QueryVector, RankingConfig,
+    RankingEvent, RankingStage, RankingTag, RerankConfig, RerankOptions, RerankOutcome,
+    ResolvedFilter, RetrieverKind, Scored, SkipReason, StoreError, TaggedRanking, UnitFilter,
+    UnitRef, VectorIndex, VectorSpace,
 };
 use seeky_search::{
     FirstStage, RankingError, RankingOutcome, RerankCache, RerankWiring, SearchParameters,
@@ -45,6 +46,7 @@ struct FakeStore {
     dense_limits: Mutex<Vec<usize>>,
     cancel: Option<CancelToken>,
     cancel_on: Option<CancelPoint>,
+    digests: std::collections::HashMap<String, DocumentDigest>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,7 +97,13 @@ impl FakeStore {
             dense_limits: Mutex::new(Vec::new()),
             cancel: None,
             cancel_on: None,
+            digests: std::collections::HashMap::new(),
         }
+    }
+
+    fn with_digests(mut self, digests: std::collections::HashMap<String, DocumentDigest>) -> Self {
+        self.digests = digests;
+        self
     }
 
     fn with_cancel(mut self, token: CancelToken, point: CancelPoint) -> Self {
@@ -305,6 +313,18 @@ impl Hydration for FakeStore {
     }
 }
 
+impl DedupeHydration for FakeStore {
+    fn document_digests(
+        &self,
+        documents: &[String],
+    ) -> std::result::Result<Vec<DocumentDigest>, StoreError> {
+        Ok(documents
+            .iter()
+            .filter_map(|document| self.digests.get(document).cloned())
+            .collect())
+    }
+}
+
 fn context(chunk_id: i64, doc: &str, start: i64, end: i64, ext: &str) -> ChunkContext {
     ChunkContext {
         chunk_id,
@@ -365,6 +385,7 @@ fn run(
         allowed_files: allowed_files.as_ref(),
         first_stage,
         hydration: store,
+        dedupe_hydration: None,
         telemetry,
     })
 }
@@ -413,6 +434,7 @@ fn run_ranking(
             allowed_files: None,
             first_stage,
             hydration: store,
+            dedupe_hydration: Some(store),
             telemetry: false,
         },
         config,
@@ -452,6 +474,7 @@ fn run_ranking_in(
             allowed_files: None,
             first_stage,
             hydration: store,
+            dedupe_hydration: None,
             telemetry: false,
         },
         config,
@@ -803,6 +826,7 @@ fn missing_indexes_leave_the_other_channels_serving() {
             vector: None,
         },
         hydration: &store,
+        dedupe_hydration: None,
         telemetry: false,
     })
     .expect("search");
@@ -1918,6 +1942,7 @@ fn run_ranking_reranked(
             allowed_files: None,
             first_stage,
             hydration: store,
+            dedupe_hydration: Some(store),
             telemetry: false,
         },
         config,
@@ -2086,5 +2111,100 @@ fn failed_rerank_call_keeps_the_refined_order() {
             reduced_by_budget: 0,
             degraded: Some(seeky_core::DegradeReason::RerankerError),
         }
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Near-duplicate collapse at the pipeline level (SPEC-0010 R28-R33, WP-4.5)
+// ---------------------------------------------------------------------------
+
+fn identity(doc: &str, content_hash: [u8; 32], simhash: u64, ext: &str) -> DocumentDigest {
+    DocumentDigest {
+        doc_id: doc.to_string(),
+        content_hash: Some(content_hash),
+        simhash: Some(simhash),
+        ext: ext.to_string(),
+        size: 100,
+        modified_ns: 1_000,
+        rel_path: format!("{doc}.{ext}"),
+        version_group: None,
+        duplicate_cluster: None,
+    }
+}
+
+#[test]
+fn exact_duplicate_documents_collapse_and_keep_the_top_result() {
+    // SPEC-0010-R28, R33: the pipeline hides the alternate from the hits and
+    // the document list, reports the collapse, and never removes the top
+    // result.
+    let digests = std::collections::HashMap::from([
+        ("a".to_string(), identity("a", [1; 32], 1, "txt")),
+        ("b".to_string(), identity("b", [1; 32], 1, "txt")),
+    ]);
+    let store = small_store().with_digests(digests);
+    let config = RankingConfig {
+        document: DocumentConfig {
+            enabled: true,
+            ..DocumentConfig::default()
+        },
+        dedupe: DedupeConfig {
+            enabled: true,
+            ..DedupeConfig::default()
+        },
+        diversity: DiversityConfig {
+            enabled: false,
+            ..DiversityConfig::default()
+        },
+        rerank: RerankConfig {
+            enabled: false,
+            ..RerankConfig::default()
+        },
+        ..RankingConfig::default()
+    };
+    let outcome = run_ranking(&store, "any", None, 10, &config, None).expect("ranking");
+    assert_eq!(
+        outcome
+            .documents
+            .iter()
+            .map(|document| document.doc_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["a", "c"],
+        "the collapsed alternate is not a document result"
+    );
+    assert!(
+        outcome.hits.iter().all(|hit| hit.doc_id != "b"),
+        "the collapsed alternate is not a hit"
+    );
+    assert_eq!(
+        outcome.hits.first().map(|hit| hit.doc_id.as_str()),
+        Some("a"),
+        "the top result survives the collapse"
+    );
+    let cluster = outcome
+        .duplicates
+        .iter()
+        .find(|cluster| cluster.canonical == "a")
+        .expect("the canonical carries the cluster");
+    assert_eq!(cluster.alternates, vec!["b"]);
+    let report = outcome.dedupe.expect("the stage ran");
+    assert_eq!(report.exact_collapsed, 1);
+    assert_eq!(report.near_collapsed, 0);
+    assert_eq!(report.missing_digest, 1, "c has no recorded digest");
+}
+
+#[test]
+fn missing_dedupe_hydration_is_a_counted_no_op() {
+    // SPEC-0010-R30: without a dedupe seam every document is unique and
+    // counted, never a panic or a guess.
+    let store = small_store();
+    let outcome =
+        run_ranking(&store, "any", None, 10, &RankingConfig::default(), None).expect("ranking");
+    let documents = outcome.documents.len();
+    assert!(documents > 0);
+    assert_eq!(outcome.duplicates.len(), 0);
+    assert_eq!(
+        outcome.dedupe.expect("the stage ran").missing_digest,
+        documents,
+        "every document without a digest is counted once"
     );
 }

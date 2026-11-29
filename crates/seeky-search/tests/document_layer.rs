@@ -410,6 +410,7 @@ fn run(corpus: &Corpus, query: &str, config: &RankingConfig) -> RankingOutcome {
                 vector: Some(&vector),
             },
             hydration: &hydration,
+            dedupe_hydration: None,
             telemetry: false,
         },
         config,

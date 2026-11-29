@@ -93,7 +93,12 @@ mod query;
 mod rerank;
 mod retrieve;
 
-pub use document::{Candidate, DocumentGroup, DocumentLayerReport, DocumentSignal, SignalMask};
+pub use document::Candidate as PassageCandidate;
+pub use document::{
+    Candidate, CollapseOutcome, CollapseReason, CollapseReport, DedupeOutcome, DocumentGroup,
+    DocumentLayerReport, DocumentSignal, DuplicateCluster, ScoredDocument, SignalMask,
+    collapse_documents, dedupe_passages, down_weight_boilerplate,
+};
 pub use fuse::{FusedUnit, fuse, fuse_tagged_rankings};
 pub use outcome::{HitSources, RankingOutcome, SearchResult};
 pub use pipeline::{

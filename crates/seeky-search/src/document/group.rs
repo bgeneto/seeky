@@ -15,7 +15,7 @@ pub struct Candidate {
     /// Per-retriever provenance carried through the stages (R43).
     pub ranks: Vec<RetrieverRank>,
     /// Recorded passage content hash; `None` when the index has none (R30, R31).
-    pub content_hash: Option<u64>,
+    pub content_hash: Option<[u8; 32]>,
 }
 
 /// One document with its capped candidate passages.
