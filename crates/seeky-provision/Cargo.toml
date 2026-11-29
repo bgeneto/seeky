@@ -12,6 +12,10 @@ publish = false
 [features]
 # Hardware/asset tests (SPEC-0001 R15); empty until this crate has any.
 hw-tests = []
+# The real HTTP transport (SPEC-0013 section 4.3, Q3): `ureq` over the OS trust
+# store (`native-tls`). The tested contract stays the `HttpTransport` trait and
+# its fake; the shell can enable this feature without any bundled root store.
+http = ["dep:ureq"]
 
 [dependencies]
 seeky-core = { path = "../seeky-core" }
@@ -27,6 +31,8 @@ ed25519-dalek.workspace = true
 # Available bytes for the free-space precheck (SPEC-0013-R14). MIT OR
 # Apache-2.0 (ADR-0022 allowed), no libc, no unsafe in this crate.
 fs4 = { workspace = true }
+# The real transport, only with the `http` feature (MIT OR Apache-2.0).
+ureq = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

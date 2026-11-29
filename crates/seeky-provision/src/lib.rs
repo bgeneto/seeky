@@ -16,12 +16,12 @@
 //!
 //! Everything that touches the network or the wall clock goes through a trait
 //! ([`HttpTransport`], [`Clock`], [`Sleeper`], [`Jitter`], [`FreeSpaceProbe`]),
-//! so the whole suite is hermetic. WP-6.2 ships the `HttpTransport` contract and
-//! its scripted fake only: every candidate real client (`ureq` + `rustls`,
-//! `ureq` + `platform-verifier`) pulls `webpki-roots`/`webpki-root-certs`
-//! (CDLA-Permissive-2.0), which ADR-0022 does not allow and which needs a
-//! maintainer licence decision (SPEC-0013 section 4.3, Q3). The real transport
-//! lands with that decision.
+//! so the whole suite is hermetic. The real client is
+//! [`UreqTransport`] behind the off-by-default `http` feature: `ureq` with
+//! `native-tls-no-default`, which uses the operating system's trust store
+//! (SChannel / Security Framework / OpenSSL) and deliberately omits ureq's own
+//! bundled `webpki-root-certs` (CDLA-Permissive-2.0, not allowed by ADR-0022).
+//! The default feature set never links a network stack.
 
 mod bundle;
 mod cache;
@@ -73,6 +73,9 @@ pub use transport::{
     Clock, GetRequest, GetResponse, HttpTransport, Jitter, PRODUCT_TOKEN, RetryPolicy, Sleeper,
     SystemClock, SystemJitter, ThreadSleeper, TransportError,
 };
+
+#[cfg(feature = "http")]
+pub use transport::ureq_transport::{UreqOptions, UreqTransport};
 
 #[cfg(debug_assertions)]
 pub use signature::DevUnsigned;
