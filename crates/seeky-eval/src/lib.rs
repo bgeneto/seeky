@@ -17,8 +17,9 @@ mod util;
 
 pub use beir::load_beir;
 pub use dataset::{
-    Dataset, Document, DocumentId, DocumentJudgment, EvaluationConfiguration, LanguageSlice,
-    Passage, PassageId, PassageJudgment, Query, QueryCategory, QueryId, Split,
+    Dataset, Document, DocumentId, DocumentJudgment, DuplicateClusterKind, DuplicateClusterLabel,
+    EvaluationConfiguration, LanguageSlice, Passage, PassageId, PassageJudgment, Query,
+    QueryCategory, QueryId, Split,
 };
 pub use error::{EvalError, Result};
 pub use metrics::{

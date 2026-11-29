@@ -28,7 +28,13 @@
   "duplicates-v1": {
     "duplicate_rate_5_qdup": 0.6,
     "duplicate_rate_5_qclean": 0.0,
-    "macro": 0.3
+    "macro": 0.3,
+    "collapsible_duplicate_rate_6_qcol": 0.16666666666666666,
+    "duplicate_rate_6_qcol": 0.6666666666666666,
+    "family_recall_6_qcol": 0.6666666666666666,
+    "recall_6_qcol": 0.8,
+    "family_recall_6_qcol_without_b": 0.6666666666666666,
+    "recall_6_qcol_without_b": 0.6
   },
   "diversity-v1": {
     "alpha_ndcg_10": 0.6827811756998109,

@@ -6,8 +6,9 @@ use std::path::Path;
 use serde::Deserialize;
 
 use crate::dataset::{
-    Dataset, Document, DocumentId, DocumentJudgment, EvaluationConfiguration, LanguageSlice,
-    Passage, PassageId, PassageJudgment, Query, QueryCategory, QueryId, Split,
+    Dataset, Document, DocumentId, DocumentJudgment, DuplicateClusterKind, DuplicateClusterLabel,
+    EvaluationConfiguration, LanguageSlice, Passage, PassageId, PassageJudgment, Query,
+    QueryCategory, QueryId, Split, duplicate_families_from_clusters,
 };
 use crate::error::{EvalError, Result, display_path};
 use crate::qrels::{DocumentQrel, EvidenceSpan, PassageQrel, Provenance, validate_grade};
@@ -249,9 +250,16 @@ pub fn load_sdc(
     }
 
     let clusters = read_jsonl::<DuplicateCluster>(&corpus_dir.join("duplicate-clusters.jsonl"))?;
-    let (duplicate_families, cluster_kinds) = validate_clusters(&clusters, &all_documents)?;
+    let cluster_validation = validate_clusters(&clusters, &all_documents)?;
+    let duplicate_families = cluster_validation.families;
+    let duplicate_clusters = cluster_validation.labels;
     let versions = read_jsonl::<VersionGroup>(&corpus_dir.join("versions.jsonl"))?;
-    validate_versions(&versions, &all_documents, &all_passages, &cluster_kinds)?;
+    validate_versions(
+        &versions,
+        &all_documents,
+        &all_passages,
+        &cluster_validation.kinds,
+    )?;
 
     let judgment_manifest_path = judgment_set_dir.join("judgment-set.json");
     let judgment_manifest: JudgmentSetManifest = read_json(&judgment_manifest_path)?;
@@ -402,6 +410,7 @@ pub fn load_sdc(
         document_judgments,
         passage_judgments,
         duplicate_families,
+        &duplicate_clusters,
         true,
     )
 }
@@ -702,20 +711,28 @@ fn validate_extraction_truth(
     Ok(())
 }
 
+pub(crate) struct ClusterValidation {
+    pub(crate) families: BTreeMap<DocumentId, String>,
+    pub(crate) kinds: BTreeMap<String, String>,
+    pub(crate) labels: Vec<DuplicateClusterLabel>,
+}
+
 pub(crate) fn validate_clusters(
     clusters: &[DuplicateCluster],
     documents: &BTreeMap<DocumentId, Document>,
-) -> Result<(BTreeMap<DocumentId, String>, BTreeMap<String, String>)> {
-    let mut adjacency: BTreeMap<DocumentId, BTreeSet<DocumentId>> = BTreeMap::new();
+) -> Result<ClusterValidation> {
     let mut cluster_kinds = BTreeMap::new();
+    let mut labels = Vec::with_capacity(clusters.len());
     for (index, cluster) in clusters.iter().enumerate() {
         let location = format!("duplicate-clusters.jsonl:{}", index + 1);
-        if cluster.cluster_id.trim().is_empty()
-            || !matches!(
-                cluster.kind.as_str(),
-                "exact_byte" | "exact_text" | "near_duplicate" | "version" | "scanned_variant"
-            )
-        {
+        let Some(kind) = DuplicateClusterKind::parse(&cluster.kind) else {
+            return Err(EvalError::data(
+                "SCHEMA",
+                location,
+                "invalid duplicate cluster ID or kind",
+            ));
+        };
+        if cluster.cluster_id.trim().is_empty() {
             return Err(EvalError::data(
                 "SCHEMA",
                 location,
@@ -754,10 +771,6 @@ pub(crate) fn validate_clusters(
                     "cluster member metadata does not list the cluster ID",
                 ));
             }
-            adjacency
-                .entry(member.clone())
-                .or_default()
-                .extend(cluster.member_document_ids.iter().cloned());
         }
         if cluster_kinds
             .insert(cluster.cluster_id.clone(), cluster.kind.clone())
@@ -769,6 +782,11 @@ pub(crate) fn validate_clusters(
                 "duplicate cluster ID",
             ));
         }
+        labels.push(DuplicateClusterLabel {
+            cluster_id: cluster.cluster_id.clone(),
+            kind,
+            member_document_ids: cluster.member_document_ids.clone(),
+        });
     }
     for document in documents.values() {
         if let Some(ids) = document
@@ -787,31 +805,12 @@ pub(crate) fn validate_clusters(
             }
         }
     }
-    let mut families = BTreeMap::new();
-    let mut visited = BTreeSet::new();
-    for document_id in adjacency.keys() {
-        if visited.contains(document_id) {
-            continue;
-        }
-        let mut component = BTreeSet::new();
-        let mut queue = vec![document_id.clone()];
-        while let Some(current) = queue.pop() {
-            if !component.insert(current.clone()) {
-                continue;
-            }
-            if let Some(neighbors) = adjacency.get(&current) {
-                queue.extend(neighbors.iter().cloned());
-            }
-        }
-        visited.extend(component.iter().cloned());
-        let key = component.iter().next().cloned().ok_or_else(|| {
-            EvalError::data("SCHEMA", "duplicate-clusters.jsonl", "empty component")
-        })?;
-        for member in component {
-            families.insert(member, key.clone());
-        }
-    }
-    Ok((families, cluster_kinds))
+    let families = duplicate_families_from_clusters(&labels);
+    Ok(ClusterValidation {
+        families,
+        kinds: cluster_kinds,
+        labels,
+    })
 }
 
 fn validate_versions(
