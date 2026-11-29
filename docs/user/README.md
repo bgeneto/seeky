@@ -1,0 +1,72 @@
+# Seeky user documentation
+
+Seeky is a local search engine for the files on your computer. It indexes the
+folders you choose and finds files by name, by words, and — once the local
+semantic model is available — by meaning. Results show the matching passages
+with your terms highlighted, and open the file in its usual application.
+
+Seeky is **search-only**: there is no chat, no generated answer or summary, no
+account, no license key, and no telemetry. Nothing you index, search, or preview
+is sent anywhere.
+
+## Start here
+
+| I want to… | Read |
+|---|---|
+| Launch Seeky, add a folder, and search | [Getting started](getting-started.md) |
+| Know what stays on my machine and what uses the network | [Privacy](privacy.md) |
+| Fix an error or a slow index | [Troubleshooting](troubleshooting.md) |
+
+Portuguese (European) versions: [Português](pt/README.md).
+
+## Current status
+
+Seeky is at **0.1.0**, a Windows proof of concept. Some flows described here are
+part of the accepted product design but are not in the current build. Every page
+marks them as **planned** rather than describing them as working features.
+
+| Area | Current build (0.1.0) | Target 1.0 |
+|---|---|---|
+| Install | Built and run from the repository, Windows x64 | Signed installers for Windows, macOS, and Linux |
+| Search | Filename, words (BM25), and meaning when a local model is configured | Progressive Instant → Hybrid → Refined results |
+| Models | Read from a local Gety installation or explicit paths | Verified background download on first run, repair, offline bundle |
+| OCR for scanned PDFs and images | Not available | Optional CPU asset pack |
+| Image search | Not available | Optional visual pack |
+
+The engineering status behind each row is tracked in the
+[implementation plan](../plans/seeky-implementation-plan.md).
+
+## Scope
+
+Seeky finds files and shows evidence. It does not summarize, rewrite, or
+generate text; it does not connect to cloud services, MCP servers, or external
+APIs; and it has no dashboards or usage metrics. The product definition and its
+non-negotiable principles are in the [product vision](../product/vision.md).
+
+## Product and technical documentation
+
+- [Documentation map](../README.md) — the full document set and its precedence.
+- [Architecture](../architecture/README.md) — indexing, retrieval, inference,
+  provisioning.
+- [Specifications](../specs/README.md) — the accepted behaviour contracts,
+  including [SPEC-0013 provisioning](../specs/SPEC-0013-provisioning-and-distribution.md)
+  and [SPEC-0014 desktop experience](../specs/SPEC-0014-desktop-experience.md).
+- [Benchmarks](../benchmarks/README.md) — methodology and committed reports. Any
+  performance or quality figure in these pages is cited from one of them.
+
+## Conventions
+
+- Screen and control names appear as they do in the English interface. The
+  Portuguese pages use European Portuguese; the interface catalog is a separate
+  translation and may use a different regional variant.
+- Paths are written as `%APPDATA%`, `%LOCALAPPDATA%`, or `<repo>`; never as a
+  personal path.
+- "Today" means the current build; "planned" means designed and specified but
+  not shipped. Planned behaviour links to its specification or work package.
+
+## Reporting a problem
+
+Use the repository's issue tracker. Include the exact message the app shows, the
+Seeky version, and your Windows version. Do not attach documents, full folder
+paths, or anything else you would not publish; Seeky never uploads them for you
+(see [Privacy](privacy.md)).
