@@ -438,6 +438,11 @@ impl IndexBackends {
 }
 
 /// The adapter accessors a read snapshot exposes to the search pipeline.
+///
+/// Adapters are built from the pinned snapshot rows and perform no I/O, so
+/// opening a snapshot stays cheap. R28's lazy per-modality opening of external
+/// instances arrives with the channel machinery of WP-2.13, which replaces the
+/// `Modality`/`Retriever` pairs with the section 4.5 shape.
 pub(crate) struct GenerationIndexes {
     pub(crate) lexical: Opened<SqliteLexicalIndex>,
     pub(crate) filename: Opened<SqlFilenameIndex>,
