@@ -1,0 +1,79 @@
+# Documentação do utilizador do Seeky
+
+O Seeky é um motor de pesquisa local para os ficheiros do seu computador. Indexa
+as pastas que escolher e encontra ficheiros pelo nome, por palavras e — quando o
+modelo semântico local está disponível — pelo significado. Os resultados mostram
+os trechos correspondentes com os termos realçados e abrem o ficheiro na
+aplicação habitual.
+
+O Seeky é **apenas pesquisa**: não tem chat, respostas ou resumos gerados, conta,
+chave de licença nem telemetria. Nada do que indexa, pesquisa ou pré-visualiza é
+enviado para fora.
+
+## Começar por aqui
+
+| Quero… | Ler |
+|---|---|
+| Iniciar o Seeky, adicionar uma pasta e pesquisar | [Primeiros passos](getting-started.md) |
+| Saber o que fica no meu computador e o que usa a rede | [Privacidade](privacy.md) |
+| Resolver um erro ou um índice lento | [Resolução de problemas](troubleshooting.md) |
+
+Versão em inglês: [English](../README.md).
+
+## Estado atual
+
+O Seeky está na versão **0.1.0**, uma prova de conceito para Windows. Alguns
+fluxos descritos aqui fazem parte do produto aprovado mas ainda não existem na
+compilação atual. Todas as páginas os assinalam como **previsto**, em vez de os
+descrever como funcionalidades disponíveis.
+
+| Área | Compilação atual (0.1.0) | Objetivo 1.0 |
+|---|---|---|
+| Instalação | Compilada e executada a partir do repositório, Windows x64 | Instaladores assinados para Windows, macOS e Linux |
+| Pesquisa | Nome, palavras (BM25) e significado quando há um modelo local configurado | Resultados progressivos Instant → Hybrid → Refined |
+| Modelos | Lidos de uma instalação local do Gety ou de caminhos explícitos | Transferência verificada em segundo plano no primeiro arranque, reparação, pacote offline |
+| OCR para PDF digitalizado e imagens | Indisponível | Pacote de recursos opcional para CPU |
+| Pesquisa de imagens | Indisponível | Pacote visual opcional |
+
+O estado de engenharia de cada linha é acompanhado no
+[plano de implementação](../../plans/seeky-implementation-plan.md).
+
+## Âmbito
+
+O Seeky encontra ficheiros e mostra provas. Não resume, reescreve nem gera texto;
+não se liga a serviços na nuvem, servidores MCP ou APIs externas; e não tem
+painéis de métricas nem estatísticas de utilização. A definição do produto e os
+princípios não negociáveis estão na [visão do produto](../../product/vision.md).
+
+## Documentação do produto e técnica
+
+- [Mapa da documentação](../../README.md) — o conjunto completo e a sua
+  precedência.
+- [Arquitetura](../../architecture/README.md) — indexação, recuperação,
+  inferência, aprovisionamento.
+- [Especificações](../../specs/README.md) — os contratos de comportamento
+  aprovados, incluindo a
+  [SPEC-0013 (aprovisionamento)](../../specs/SPEC-0013-provisioning-and-distribution.md)
+  e a [SPEC-0014 (experiência de ambiente de trabalho)](../../specs/SPEC-0014-desktop-experience.md).
+- [Benchmarks](../../benchmarks/README.md) — metodologia e relatórios
+  registados. Qualquer valor de desempenho ou qualidade nestas páginas é citado
+  de um deles.
+
+## Convenções
+
+- Estes documentos estão em português europeu. Os rótulos da interface são uma
+  tradução separada e podem usar outra variante regional (por exemplo,
+  «Configurações» em vez de «Definições»); os nomes de ecrãs e controlos são
+  indicados como aparecem na interface em inglês.
+- Os caminhos são escritos como `%APPDATA%`, `%LOCALAPPDATA%` ou `<repo>`, nunca
+  como um caminho pessoal.
+- «Hoje» significa a compilação atual; «previsto» significa concebido e
+  especificado, mas ainda não distribuído. O comportamento previsto aponta para a
+  especificação ou o pacote de trabalho correspondente.
+
+## Comunicar um problema
+
+Use o sistema de issues do repositório. Indique a mensagem exata que a aplicação
+mostra, a versão do Seeky e a versão do Windows. Não anexe documentos, caminhos
+completos de pastas nem nada que não publicaria; o Seeky nunca os envia por si
+(ver [Privacidade](privacy.md)).
