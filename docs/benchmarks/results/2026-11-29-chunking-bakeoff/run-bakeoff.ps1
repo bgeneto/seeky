@@ -97,7 +97,7 @@ foreach ($corpus in $Corpora) {
             Source      = $evalOut
             Files       = @("results.json", "run.trec", "summary.md", "config.snapshot.json", "environment.json")
         }
-        Remove-Item -Recurse -Force $data, $indexOut, $evalOut
+        Remove-Item -Recurse -Force $data
     }
 }
 
@@ -107,6 +107,8 @@ foreach ($copy in $copies) {
         Copy-Item (Join-Path $copy.Source $file) $copy.Destination -Force
     }
 }
+
+Get-ChildItem $Scratch -Directory | Remove-Item -Recurse -Force
 
 $csv = Join-Path $results "raw/measurements.csv"
 $measurements | ConvertTo-Csv -NoTypeInformation | Set-Content -Encoding utf8 $csv
