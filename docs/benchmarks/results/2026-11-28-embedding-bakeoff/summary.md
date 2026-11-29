@@ -22,7 +22,7 @@
 Both are the **full pinned `dev` split** of datasets already in `bench/datasets/`
 (manifest, lock and NOTICE reviewed under SPEC-0003 R23–R24), prepared offline
 from the local download cache with `dataset_fetch prepare --offline`. No new
-pinned screening subset was invented (decision D-0006).
+pinned screening subset was invented (decision D-0019).
 
 Why these two: the product ranks both Portuguese and English first (P5), MLDR
 is a long-document task closest to desktop content, and SciFact is the pinned
@@ -42,7 +42,7 @@ Ten reference-runtime bundles survived the Stage 0 paper screen and fit the
 Stage A timebox. Weights are pinned by repository commit and hashed in
 [`model-lock.json`](model-lock.json); the bundles, pooling modes and prompts
 are in [`reference_embedder.py`](reference_embedder.py). Documents and queries
-are truncated to 512 tokens for every candidate (decision D-0008).
+are truncated to 512 tokens for every candidate (decision D-0021).
 
 | Candidate | Revision | Tier | Dims | Pooling | Prompts | fp32 weights (MB) | Deployed ONNX (MB) | ONNX path |
 |---|---|---|---:|---|---|---:|---:|---|
@@ -60,7 +60,7 @@ are truncated to 512 tokens for every candidate (decision D-0008).
 Both ceilings (`BAAI/bge-m3`, `Qwen/Qwen3-Embedding-0.6B`) were screened out on
 cost, not on quality: at ~1 s/doc and ~2 s/doc on this CPU reference runtime
 they need ~1.8 h and ~3.6 h for the Portuguese slice alone, past the "≤ 1 h per
-candidate" timebox of methodology §8.2 (decision D-0009). They remain
+candidate" timebox of methodology §8.2 (decision D-0022). They remain
 `ceiling` rows in the registry and can bound Stage B offline.
 
 "Deployed ONNX" is the smallest *published* ONNX file (what Stage B would try
@@ -85,8 +85,8 @@ Excluded, with reasons:
 | `google/embeddinggemma-300m` | `license: gemma`, gated `manual`: use-policy license, accepts terms manually — ADR-0022 "review required", and the gate is a hard stop. |
 | `google/embeddinggemma-2` | An `apache-2.0` tag over a Gemma-family use policy, no `LICENSE` file, no published ONNX. ADR-0022 "review required" → not screened, not guessed; revisit at Stage B after a maintainer review. |
 | `nomic-ai/nomic-embed-text-v2-moe` | No published ONNX; the model needs remote custom code (`nomic-bert-2048`) and MoE routing, so the ONNX path is unproven — excluded rather than guessed. |
-| `Snowflake/snowflake-arctic-embed-l-v2.0` | Second ceiling; the ceiling role stays with `bge-m3`, which is also not screened (D-0009). |
-| `BAAI/bge-m3`, `Qwen/Qwen3-Embedding-0.6B` | Ceilings kept in the registry but **not screened**: reference-runtime cost exceeds the Stage A timebox (decision D-0009). |
+| `Snowflake/snowflake-arctic-embed-l-v2.0` | Second ceiling; the ceiling role stays with `bge-m3`, which is also not screened (D-0022). |
+| `BAAI/bge-m3`, `Qwen/Qwen3-Embedding-0.6B` | Ceilings kept in the registry but **not screened**: reference-runtime cost exceeds the Stage A timebox (decision D-0022). |
 | `jinaai/jina-embeddings-v3` / `v4` / `v5-text-*` | CC-BY-NC-4.0 (re-verified 2026-11-28): forbidden in shipped artifacts. |
 | `Qwen3-Embedding-4B` / `8B` | GPU-class decoders; violate CPU-first (P1). |
 
@@ -238,7 +238,7 @@ reference within the §8.4 tolerance (mean cosine ≥ 0.99, neighbor Recall@100
 
 ### 3.2 Threats to validity
 
-1. **512-token truncation** (D-0008) means each MLDR document is represented by
+1. **512-token truncation** (D-0021) means each MLDR document is represented by
    its first ~512 tokens. Models with longer native context
    (`granite-*-r2`, `arctic`, `gte`) get no credit for it, and long-document
    recall is understated for all candidates. Passage-level indexing, which is
@@ -257,10 +257,10 @@ reference within the §8.4 tolerance (mean cosine ≥ 0.99, neighbor Recall@100
    fp16 or fp32) moves right on the frontier. Stage B decides this.
 5. **The English slice is narrow** (one scientific corpus, 809 queries), the
    Portuguese slice is one domain (Wikipedia, 200 queries). Spanish, French and
-   German are unmeasured (D-0006).
+   German are unmeasured (D-0019).
 6. **One reference-runtime deviation:** `arctic-m-v2` ran through
    transformers' native `gte` implementation instead of its in-repo
-   `trust_remote_code` module, which requires xformers (D-0008). Numerically
+   `trust_remote_code` module, which requires xformers (D-0021). Numerically
    close, not identical.
 7. **No quantization, no ONNX, no batching hygiene at Stage A.** Timings are
    absent by design; the pass/fail gates in §5 of the methodology are Stage B
