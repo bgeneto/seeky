@@ -1,0 +1,125 @@
+{
+  "area": "filename",
+  "methodology": "section 8.5",
+  "rows": [
+    {
+      "checks": {
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S1": {
+          "limit": 30.0,
+          "status": "pass",
+          "value": 3.3881
+        }
+      },
+      "coverage": "Windows x64 (T2 development host); T1 CPU-only not available for Stage B",
+      "deployment_variant": "reference/prefix-levenshtein-distance-1",
+      "engine": "reference",
+      "id": "fst",
+      "integration_cost": "external component: fst dictionary plus postings and a rows sidecar; rebuild per commit",
+      "load_ms": null,
+      "model_bytes": 0,
+      "new_engine": false,
+      "passages_per_second": null,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 3.3881,
+      "revision": "fst-0.4.7",
+      "runtime_bytes": 38145,
+      "variant": "prefix-levenshtein-distance-1"
+    },
+    {
+      "checks": {
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S1": {
+          "limit": 30.0,
+          "status": "pass",
+          "value": 0.1272
+        }
+      },
+      "coverage": "Windows x64 (T2 development host); T1 CPU-only not available for Stage B",
+      "deployment_variant": "reference/fts5-field-unicode61-remove_diacritics-2",
+      "engine": "reference",
+      "id": "fts5",
+      "integration_cost": "external component: own SQLite file, rebuild per commit; query-translation shim (quoted prefix terms)",
+      "load_ms": null,
+      "model_bytes": 0,
+      "new_engine": false,
+      "passages_per_second": null,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.1272,
+      "revision": "sqlite-3.54.1",
+      "runtime_bytes": 77827,
+      "variant": "fts5-field-unicode61-remove_diacritics-2"
+    },
+    {
+      "checks": {
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S1": {
+          "limit": 30.0,
+          "status": "pass",
+          "value": 0.4889
+        }
+      },
+      "coverage": "Windows x64 (T2 development host); T1 CPU-only not available for Stage B",
+      "deployment_variant": "reference/instr-lower-title-path",
+      "engine": "reference",
+      "id": "sql",
+      "integration_cost": "as built; in-SQLite rows, no external files",
+      "load_ms": null,
+      "model_bytes": 0,
+      "new_engine": false,
+      "passages_per_second": null,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.4889,
+      "revision": "sqlite-3.54.1",
+      "runtime_bytes": 0,
+      "variant": "instr-lower-title-path"
+    },
+    {
+      "checks": {
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S1": {
+          "limit": 30.0,
+          "status": "pass",
+          "value": 0.0251
+        }
+      },
+      "coverage": "Windows x64 (T2 development host); T1 CPU-only not available for Stage B",
+      "deployment_variant": "reference/trigram-and-subsequence",
+      "engine": "reference",
+      "id": "trigram",
+      "integration_cost": "external component: in-memory trigram table, a sidecar per commit, resident in RSS",
+      "load_ms": null,
+      "model_bytes": 0,
+      "new_engine": false,
+      "passages_per_second": null,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.0251,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 118302,
+      "variant": "trigram-and-subsequence"
+    }
+  ],
+  "schema_version": 1,
+  "stage": "screen",
+  "tier": null
+}

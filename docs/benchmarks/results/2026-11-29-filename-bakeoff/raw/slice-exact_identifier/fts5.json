@@ -1,0 +1,20 @@
+{
+  "backend": "sql-filename",
+  "component_ms": 155.3767,
+  "corpus": "sdc-smoke",
+  "derived_index_bytes": 77827,
+  "documents": 180,
+  "max_distance": 0,
+  "passes": 5,
+  "queries": 5,
+  "query_p50_ms": 0.08339999999999999,
+  "query_p95_ms": 0.1648,
+  "query_p99_ms": 0.4577,
+  "run": "fts5.trec",
+  "samples": 25,
+  "schema_version": 1,
+  "slice": "exact_identifier",
+  "split": "dev",
+  "store_ms": 96.60000000000001,
+  "variant": "fts5"
+}

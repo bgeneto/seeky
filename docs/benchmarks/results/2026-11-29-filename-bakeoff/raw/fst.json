@@ -1,0 +1,20 @@
+{
+  "backend": "sql-filename",
+  "component_ms": 2.0187,
+  "corpus": "sdc-smoke",
+  "derived_index_bytes": 38145,
+  "documents": 180,
+  "max_distance": 1,
+  "passes": 5,
+  "queries": 40,
+  "query_p50_ms": 2.0282999999999998,
+  "query_p95_ms": 2.9689,
+  "query_p99_ms": 3.319,
+  "run": "fst.trec",
+  "samples": 200,
+  "schema_version": 1,
+  "slice": "all",
+  "split": "dev",
+  "store_ms": 106.0791,
+  "variant": "fst"
+}

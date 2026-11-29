@@ -1,0 +1,91 @@
+{
+  "schema_version": 1,
+  "note": "diagnostics only: no retrieval metric is computed here",
+  "corpus_hash": null,
+  "filename_partial_ranks": [
+    {
+      "query": "q-sdc-smoke-v1-000026",
+      "text": "Service Agreement — Client Alpha.epub",
+      "positive": "doc-contracts-en-00017",
+      "sql": 21,
+      "fts5": 1,
+      "fst": 1,
+      "trigram": 1
+    },
+    {
+      "query": "q-sdc-smoke-v1-000027",
+      "text": "Service Agreement — Delta Cooperative (digitalizado 10).png",
+      "positive": "doc-contracts-en-00032",
+      "sql": 23,
+      "fts5": 2,
+      "fst": 2,
+      "trigram": 2
+    },
+    {
+      "query": "q-sdc-smoke-v1-000028",
+      "text": "Supply Agreement — technical training.pdf",
+      "positive": "doc-contracts-en-00107",
+      "sql": 26,
+      "fts5": 1,
+      "fst": 1,
+      "trigram": 1
+    },
+    {
+      "query": "q-sdc-smoke-v1-000029",
+      "text": "Delivery Receipt — Client Beta (digitalizado 12).png",
+      "positive": "doc-invoices-en-00034",
+      "sql": 29,
+      "fts5": 2,
+      "fst": 2,
+      "trigram": 2
+    },
+    {
+      "query": "q-sdc-smoke-v1-000030",
+      "text": "Debit Note — material transport.pptx",
+      "positive": "doc-invoices-en-00064",
+      "sql": 17,
+      "fts5": 1,
+      "fst": 1,
+      "trigram": 1
+    }
+  ],
+  "depth": [
+    {
+      "variant": "sql",
+      "mean_documents": 48.6,
+      "empty_result_queries": 6
+    },
+    {
+      "variant": "fts5",
+      "mean_documents": 39.18,
+      "empty_result_queries": 10
+    },
+    {
+      "variant": "fst",
+      "mean_documents": 46.58,
+      "empty_result_queries": 7
+    },
+    {
+      "variant": "trigram",
+      "mean_documents": 71.87,
+      "empty_result_queries": 5
+    }
+  ],
+  "overlap": [
+    {
+      "variant": "fts5",
+      "identical_top10_queries": 8,
+      "mean_share_of_baseline_top10": 0.387
+    },
+    {
+      "variant": "fst",
+      "identical_top10_queries": 8,
+      "mean_share_of_baseline_top10": 0.465
+    },
+    {
+      "variant": "trigram",
+      "identical_top10_queries": 7,
+      "mean_share_of_baseline_top10": 0.522
+    }
+  ]
+}

@@ -1,0 +1,45 @@
+{
+  "area": "filename",
+  "frontier": [
+    "fst",
+    "sql",
+    "trigram"
+  ],
+  "objective": "maximise weighted nDCG@10 at the smallest total bytes",
+  "rows": [
+    {
+      "id": "fst",
+      "pareto": true,
+      "quality": 0.5660997165170862,
+      "query_p95_ms": 2.9689,
+      "reason": null,
+      "total_bytes": 38145
+    },
+    {
+      "id": "fts5",
+      "pareto": false,
+      "quality": 0.5596328717745532,
+      "query_p95_ms": 0.2026,
+      "reason": null,
+      "total_bytes": 77827
+    },
+    {
+      "id": "sql",
+      "pareto": true,
+      "quality": 0.09459037196968129,
+      "query_p95_ms": 0.562,
+      "reason": null,
+      "total_bytes": 0
+    },
+    {
+      "id": "trigram",
+      "pareto": true,
+      "quality": 0.5954467347302739,
+      "query_p95_ms": 0.1016,
+      "reason": null,
+      "total_bytes": 118302
+    }
+  ],
+  "schema_version": 1,
+  "stage": "screen"
+}

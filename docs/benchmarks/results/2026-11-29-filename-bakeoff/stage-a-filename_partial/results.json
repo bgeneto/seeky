@@ -1,0 +1,221 @@
+{
+  "schema_version": 1,
+  "kind": "bakeoff",
+  "stage": "screen",
+  "area": "filename",
+  "corpus": "sdc-smoke",
+  "split": "dev",
+  "limit": 100,
+  "tier": null,
+  "confirmation": null,
+  "generated_at": "2026-11-29T05:27:07Z",
+  "command": [
+    "seeky-bench",
+    "filename",
+    "--stage",
+    "screen",
+    "--candidates",
+    "docs/benchmarks/results/2026-11-29-filename-bakeoff/candidates-filename_partial.json",
+    "--corpus",
+    "sdc-smoke",
+    "--split",
+    "dev",
+    "--output",
+    "docs/benchmarks/results/2026-11-29-filename-bakeoff/stage-a-filename_partial"
+  ],
+  "dataset": {
+    "id": "sdc-smoke",
+    "split": "dev",
+    "configuration": "default",
+    "corpus_hash": "365511dd074fea2c577f75cf160fc933c398954b8b3949a8c67d0a5c80118234",
+    "fingerprint": "7f6cd6369ef49a6251a65fcce1ee542c0993792f94350438f36a1ba763bb4821",
+    "judgment_set_id": "sdc-smoke-v1",
+    "judgment_set_hash": "524300c7b5378ae2e8d96bdf9e06b131da99a285a00952a993327049c0e74c10",
+    "query_count": 40,
+    "query_set_sha256": "7fdbaa702fb1da39b65d17f52f46047d6f17785d3816c88af100d3005543eba3",
+    "visibility": "public"
+  },
+  "candidates": [
+    {
+      "id": "fst",
+      "revision": "fst-0.4.7",
+      "variant": "prefix-levenshtein-distance-1",
+      "engine": "reference",
+      "run_trec_sha256": "e049147e0cec33f1aaacdb7131c1839b8e5aa509579ccfb850e1908110a67da3",
+      "quality": {
+        "weighted_primary": null,
+        "ndcg_10": 0.125,
+        "mrr_10": 0.125,
+        "recall_100": 0.125,
+        "success_1": 0.125,
+        "queries_without_positive": 0,
+        "unavailable_metrics": []
+      },
+      "cost": {
+        "new_engine": false,
+        "model_bytes": 0,
+        "runtime_bytes": 38145,
+        "total_bytes": 38145,
+        "load_ms": null,
+        "peak_rss_bytes": null,
+        "query_p95_ms": 3.3881,
+        "passages_per_second": null,
+        "integration_cost": "external component: fst dictionary plus postings and a rows sidecar; rebuild per commit",
+        "coverage": "Windows x64 (T2 development host); T1 CPU-only not available for Stage B"
+      },
+      "measured": null,
+      "pareto": true,
+      "pareto_reason": null,
+      "budget_checks": {
+        "R3": {
+          "limit": 1572864000.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "S1": {
+          "limit": 30.0,
+          "value": 3.3881,
+          "status": "pass"
+        }
+      },
+      "new_engine_margin": null
+    },
+    {
+      "id": "fts5",
+      "revision": "sqlite-3.54.1",
+      "variant": "fts5-field-unicode61-remove_diacritics-2",
+      "engine": "reference",
+      "run_trec_sha256": "f03b8eca607581a84aeb0deaf72a94585749fd67f1fe950085c5895956d260d7",
+      "quality": {
+        "weighted_primary": null,
+        "ndcg_10": 0.125,
+        "mrr_10": 0.125,
+        "recall_100": 0.125,
+        "success_1": 0.125,
+        "queries_without_positive": 0,
+        "unavailable_metrics": []
+      },
+      "cost": {
+        "new_engine": false,
+        "model_bytes": 0,
+        "runtime_bytes": 77827,
+        "total_bytes": 77827,
+        "load_ms": null,
+        "peak_rss_bytes": null,
+        "query_p95_ms": 0.1272,
+        "passages_per_second": null,
+        "integration_cost": "external component: own SQLite file, rebuild per commit; query-translation shim (quoted prefix terms)",
+        "coverage": "Windows x64 (T2 development host); T1 CPU-only not available for Stage B"
+      },
+      "measured": null,
+      "pareto": false,
+      "pareto_reason": null,
+      "budget_checks": {
+        "R3": {
+          "limit": 1572864000.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "S1": {
+          "limit": 30.0,
+          "value": 0.1272,
+          "status": "pass"
+        }
+      },
+      "new_engine_margin": null
+    },
+    {
+      "id": "sql",
+      "revision": "sqlite-3.54.1",
+      "variant": "instr-lower-title-path",
+      "engine": "reference",
+      "run_trec_sha256": "dde2dbec806535bac09448a06a234c65d1c7cd1ce91f93fce1607506d7ba09c2",
+      "quality": {
+        "weighted_primary": null,
+        "ndcg_10": 0.0,
+        "mrr_10": 0.0,
+        "recall_100": 0.125,
+        "success_1": 0.0,
+        "queries_without_positive": 0,
+        "unavailable_metrics": []
+      },
+      "cost": {
+        "new_engine": false,
+        "model_bytes": 0,
+        "runtime_bytes": 0,
+        "total_bytes": 0,
+        "load_ms": null,
+        "peak_rss_bytes": null,
+        "query_p95_ms": 0.4889,
+        "passages_per_second": null,
+        "integration_cost": "as built; in-SQLite rows, no external files",
+        "coverage": "Windows x64 (T2 development host); T1 CPU-only not available for Stage B"
+      },
+      "measured": null,
+      "pareto": true,
+      "pareto_reason": null,
+      "budget_checks": {
+        "R3": {
+          "limit": 1572864000.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "S1": {
+          "limit": 30.0,
+          "value": 0.4889,
+          "status": "pass"
+        }
+      },
+      "new_engine_margin": null
+    },
+    {
+      "id": "trigram",
+      "revision": "seeky-0.1.0",
+      "variant": "trigram-and-subsequence",
+      "engine": "reference",
+      "run_trec_sha256": "4afd1aca75157bb8bfa742ac39b878afccc74080858cd932768515f509dc06f5",
+      "quality": {
+        "weighted_primary": null,
+        "ndcg_10": 0.125,
+        "mrr_10": 0.125,
+        "recall_100": 0.125,
+        "success_1": 0.125,
+        "queries_without_positive": 0,
+        "unavailable_metrics": []
+      },
+      "cost": {
+        "new_engine": false,
+        "model_bytes": 0,
+        "runtime_bytes": 118302,
+        "total_bytes": 118302,
+        "load_ms": null,
+        "peak_rss_bytes": null,
+        "query_p95_ms": 0.0251,
+        "passages_per_second": null,
+        "integration_cost": "external component: in-memory trigram table, a sidecar per commit, resident in RSS",
+        "coverage": "Windows x64 (T2 development host); T1 CPU-only not available for Stage B"
+      },
+      "measured": null,
+      "pareto": false,
+      "pareto_reason": null,
+      "budget_checks": {
+        "R3": {
+          "limit": 1572864000.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "S1": {
+          "limit": 30.0,
+          "value": 0.0251,
+          "status": "pass"
+        }
+      },
+      "new_engine_margin": null
+    }
+  ],
+  "pareto": [
+    "fst",
+    "sql"
+  ],
+  "new_engine_margins": []
+}

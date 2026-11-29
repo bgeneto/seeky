@@ -1,0 +1,20 @@
+{
+  "backend": "sql-filename",
+  "component_ms": 0.0,
+  "corpus": "sdc-smoke",
+  "derived_index_bytes": 0,
+  "documents": 180,
+  "max_distance": 0,
+  "passes": 5,
+  "queries": 5,
+  "query_p50_ms": 0.3892,
+  "query_p95_ms": 0.4889,
+  "query_p99_ms": 0.49030000000000007,
+  "run": "sql.trec",
+  "samples": 25,
+  "schema_version": 1,
+  "slice": "filename_partial",
+  "split": "dev",
+  "store_ms": 97.10340000000001,
+  "variant": "sql"
+}
