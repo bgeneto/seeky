@@ -22,6 +22,27 @@ Entry format:
 
 ## Entries
 
+### D-0011 — Third Phase 3 spec pass with delegated cross-spec amendments (2026-11-29)
+- By: orchestrator, Phase 3
+- Question: the second delegated review still withholds SPEC-0007/0008 on
+  cross-spec blockers (SPEC-0006 §4.5 command list, the SPEC-0002 §5.5 golden
+  snapshot, the model-independent chunking note, plus two interface details).
+  ADR-0029 normally sends a twice-rejected item to the maintainer queue.
+- Options: park both specs; or, under the user's explicit autonomous
+  mandate for this run, authorize the narrow amendments and a third review.
+- Chosen: authorize the narrow amendments (SPEC-0006 §4.5 `CommitFile`/
+  `CommitEmbeddings`; SPEC-0002 §5.5 versioned golden snapshots;
+  `indexing.md` §2.4 model-independent chunking), have the author resolve
+  the remaining interface findings, and run a third acceptance review before
+  any Phase 3 implementation starts. This is not a blanket spec acceptance:
+  the amendments still require the reviewer's verdict.
+- Revert: restore the pre-amendment SPEC-0002/SPEC-0006/indexing text and leave
+  WP-3.1/WP-3.4 blocked.
+- Links: [PR #43 second review](https://github.com/bgeneto/seeky/pull/43#issuecomment-7251360854),
+  [PR #44 second review](https://github.com/bgeneto/seeky/pull/44#issuecomment-7251360853),
+  [SPEC-0007](../specs/SPEC-0007-indexing-pipeline.md),
+  [SPEC-0008](../specs/SPEC-0008-document-extraction.md)
+
 ### D-0010 — First review rejects the Phase 3 spec drafts (2026-11-29)
 - By: orchestrator, Phase 3
 - Question: accept SPEC-0007 v0.2 and SPEC-0008 v0.1 at the delegated review?
