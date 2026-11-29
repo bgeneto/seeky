@@ -12,6 +12,10 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- User documentation (WP-9.3): English and European Portuguese guides for
+  getting started, privacy, and troubleshooting under `docs/user/`. They state
+  the shipped behavior (lexical-first, local-only, no telemetry) and mark the
+  installer, provisioning UI, OCR, reranking, and visual pack as planned.
 - Asset licence gate and third-party notices (WP-6.5, SPEC-0013 R25-R27): an
   asset with a missing, forbidden, or `review_required` licence is refused
   before any request unless the explicit review flag is set; the deterministic

@@ -23,6 +23,7 @@ corrected:
 | [`plans/`](plans/README.md) | The single active implementation plan and work-package status (§15) | Yes |
 | [`benchmarks/`](benchmarks/README.md) | Methodology, candidate registry, report template, results | Yes (protocol); results are evidence |
 | [`validation/`](validation/seeky-poc-validation.md) | As-built PoC runtime evidence; [conformance audit](validation/poc-conformance-audit.md) against the ADRs | Evidence |
+| [`user/`](user/README.md) | User guides: getting started, privacy, troubleshooting (en, pt) | Yes |
 | [`glossary.md`](glossary.md) | Terminology | Reference |
 | [`research/`](research/README.md) | Gety reverse-engineering notes, supplied reports | No — context only |
 | [`archive/`](archive/README.md) | Superseded documents | No |

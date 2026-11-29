@@ -660,7 +660,7 @@ Rules:
 | 8.5 | Not started | — | — |
 | 9.1 | Not started | — | — |
 | 9.2 | Not started | — | — |
-| 9.3 | Not started | — | — |
+| 9.3 | Done | User guides in English and European Portuguese: `docs/user/` getting started, privacy, and troubleshooting, stating what is shipped and marking provisioning UI, OCR, reranking, and the visual pack as planned with their WPs; [PR #71](https://github.com/bgeneto/seeky/pull/71) | The pt UI catalog variant may differ from the pt-PT guide labels; the guide says so. No installer or release artifact claim is made. |
 | 9.4 | Not started | — | — |
 | 10.1 | Not started | — | — |
 | 10.2 | Not started | — | — |
