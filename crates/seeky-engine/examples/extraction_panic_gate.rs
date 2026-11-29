@@ -7,6 +7,10 @@
 //! asserts the typed `PanicContained` outcome; the CI job runs it with
 //! `--release`, where `panic = "unwind"` must be in force (SPEC-0001-R8 v0.3).
 
+// This is an operator-facing gate binary, not engine code: its whole job is to
+// print the outcome and set the exit status.
+#![allow(clippy::print_stdout, clippy::print_stderr)]
+
 use std::path::Path;
 use std::sync::Arc;
 
