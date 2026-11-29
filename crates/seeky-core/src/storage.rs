@@ -727,6 +727,13 @@ pub enum GenerationConflict {
         /// Component kind that is not allowed there.
         component: IndexKind,
     },
+    /// A recipe omits a component its channel must own (R26).
+    ComponentRequired {
+        /// Channel whose recipe is rejected.
+        channel: ChannelId,
+        /// Component kind that is required there.
+        component: IndexKind,
+    },
 }
 
 /// A backend selection with its canonical configuration.
