@@ -9,7 +9,7 @@
 
 use crate::db::{self, FileView, PassageView};
 use crate::error::sqlite_to_store_error;
-use crate::index::{GenerationIndexes, SharedConnection};
+use crate::index::{BackendOpenCounts, GenerationIndexes, SharedConnection};
 use crate::{PublishedSnapshots, Result, StoreError};
 use rusqlite::{Connection, OpenFlags, params};
 use seeky_core::{
@@ -168,9 +168,11 @@ impl ReadSnapshot {
         connection: Connection,
         pool: std::sync::Arc<ReaderPool>,
         generations: std::sync::Arc<PublishedSnapshots>,
+        counts: Option<std::sync::Arc<BackendOpenCounts>>,
     ) -> Self {
         let connection = SharedConnection::new(connection);
-        let indexes = GenerationIndexes::open(&connection, generations.channel(&ChannelId::text()));
+        let indexes =
+            GenerationIndexes::open(&connection, generations.channel(&ChannelId::text()), counts);
         Self {
             connection,
             pool,
@@ -630,13 +632,31 @@ fn build_generation_snapshot(
             })
         };
         match kind {
-            IndexKind::Lexical => snapshot.lexical = retriever,
-            IndexKind::Filename => snapshot.filename = retriever,
-            IndexKind::Vector => {
-                let modality = row.modality.as_deref().and_then(modality_from_str);
-                if let Some(modality) = modality {
-                    snapshot.vectors.push((modality, retriever));
+            IndexKind::Lexical => {
+                if generation.channel != ChannelId::text() {
+                    // R26: only the text channel owns lexical components.
+                    return Err(StoreError::Corrupt {
+                        component: StoreComponent::Index,
+                    });
                 }
+                snapshot.lexical = retriever;
+            }
+            IndexKind::Filename => {
+                if generation.channel != ChannelId::text() {
+                    return Err(StoreError::Corrupt {
+                        component: StoreComponent::Index,
+                    });
+                }
+                snapshot.filename = retriever;
+            }
+            IndexKind::Vector => {
+                // R27: a vector instance always records its modality.
+                let modality = row.modality.as_deref().and_then(modality_from_str).ok_or(
+                    StoreError::Corrupt {
+                        component: StoreComponent::Index,
+                    },
+                )?;
+                snapshot.vectors.push((modality, retriever));
             }
         }
     }

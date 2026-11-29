@@ -29,7 +29,9 @@ pub use db::{
     CacheRecord, ChunkInput, FileRecord, FileView, PassageRecord, PassageView, UnitKind,
     VectorRecord,
 };
-pub use index::{ExactF32VectorIndex, IndexBackends, SqlFilenameIndex, SqliteLexicalIndex};
+pub use index::{
+    BackendOpenCounts, ExactF32VectorIndex, IndexBackends, SqlFilenameIndex, SqliteLexicalIndex,
+};
 pub use reader::{GenerationSnapshot, Hydrated, InstanceRef, ReadSnapshot, Retriever};
 pub use report::{ComponentStatus, GenerationStatus, InstanceStorage, StorageReport};
 pub use seeky_core::{
@@ -233,6 +235,8 @@ pub struct TestHooks {
     pub fail_point: Option<FailPoint>,
     /// Fake external backend for outbox replay.
     pub external: Option<Arc<dyn ExternalIndexApplier>>,
+    /// Counts the index adapters a snapshot opens (SPEC-0006-R28).
+    pub backend_counts: Option<Arc<index::BackendOpenCounts>>,
 }
 
 /// The published generation snapshot of every channel.
@@ -264,6 +268,7 @@ pub(crate) struct StoreInner {
     pub(crate) subscribers: Mutex<Vec<std::sync::mpsc::Sender<StorageEvent>>>,
     pub(crate) paused: Arc<AtomicBool>,
     pub(crate) external: Option<Arc<dyn ExternalIndexApplier>>,
+    pub(crate) backend_counts: Option<Arc<index::BackendOpenCounts>>,
     pub(crate) hooks: TestHooks,
 }
 
@@ -390,6 +395,7 @@ impl Store {
 
         let paused = Arc::new(AtomicBool::new(false));
         let fail_sqlite_full = hooks.fail_point == Some(FailPoint::SqliteFull);
+        let backend_counts = hooks.backend_counts.clone();
         let (sender, receiver) = std::sync::mpsc::sync_channel(config.writer_queue.max(1));
         let inner = Arc::new(StoreInner {
             readers: Arc::new(reader::ReaderPool::new(
@@ -405,6 +411,7 @@ impl Store {
             subscribers: Mutex::new(Vec::new()),
             paused: paused.clone(),
             external: hooks.external.clone(),
+            backend_counts,
             hooks,
         });
         let writer = WriterHandle { sender, paused };
@@ -451,6 +458,7 @@ impl Store {
             connection,
             self.inner.readers.clone(),
             generations,
+            self.inner.backend_counts.clone(),
         ))
     }
 

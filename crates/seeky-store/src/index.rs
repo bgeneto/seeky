@@ -17,11 +17,12 @@ use crate::reader::InstanceRef;
 use crate::{Result, StoreError};
 use rusqlite::Connection;
 use seeky_core::{
-    BackendDescriptor, FileId, FileSet, FilenameIndex, FilenameQuery, IndexError, IndexKind,
-    LexicalIndex, LexicalQuery, Metric, Modality, PassageId, QueryVector, Scored, UnitFilter,
-    UnitRef, VectorIndex, VectorSpace,
+    BackendDescriptor, ChannelId, FileId, FileSet, FilenameIndex, FilenameQuery, IndexError,
+    IndexKind, LexicalIndex, LexicalQuery, Metric, Modality, PassageId, QueryVector, Scored,
+    UnitFilter, UnitRef, VectorIndex, VectorSpace,
 };
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Write a base-SQL predicate that keeps only files of `files`.
 ///
@@ -341,7 +342,9 @@ impl VectorIndex for ExactF32VectorIndex {
         }
         let rows = self
             .connection
-            .with(|connection| db::all_embeddings(connection, self.instance_id, files))
+            .with(|connection| {
+                db::all_embeddings(connection, self.instance_id, self.space.modality, files)
+            })
             .map_err(|error| index_error(self.descriptor.backend, IndexKind::Vector, error))?;
         let query_norm = match self.space.metric {
             Metric::Dot => 1.0,
@@ -374,7 +377,10 @@ impl VectorIndex for ExactF32VectorIndex {
                 return Err(IndexError::NonFiniteVector);
             }
             hits.push(Scored {
-                unit: UnitRef::Passage(PassageId(unit_id)),
+                unit: match self.space.modality {
+                    Modality::Text => UnitRef::Passage(PassageId(unit_id)),
+                    Modality::Image => UnitRef::Visual(seeky_core::VisualUnitId(unit_id)),
+                },
                 score,
             });
         }
@@ -440,49 +446,120 @@ impl IndexBackends {
 /// The adapter accessors a read snapshot exposes to the search pipeline.
 ///
 /// Adapters are built from the pinned snapshot rows and perform no I/O, so
-/// opening a snapshot stays cheap. R28's lazy per-modality opening of external
-/// instances arrives with the channel machinery of WP-2.13, which replaces the
-/// `Modality`/`Retriever` pairs with the section 4.5 shape.
+/// opening a snapshot stays cheap. Vector adapters open lazily, per modality,
+/// so a text query never opens an image instance even when the text channel
+/// owns one (SPEC-0006-R28); [`BackendOpenCounts`] lets tests prove it.
 pub(crate) struct GenerationIndexes {
-    pub(crate) lexical: Opened<SqliteLexicalIndex>,
-    pub(crate) filename: Opened<SqlFilenameIndex>,
-    pub(crate) vectors: Vec<(Modality, Opened<ExactF32VectorIndex>)>,
+    connection: SharedConnection,
+    counts: Option<Arc<BackendOpenCounts>>,
+    lexical: Opened<SqliteLexicalIndex>,
+    filename: Opened<SqlFilenameIndex>,
+    vectors: Vec<(
+        Modality,
+        crate::Retriever,
+        OnceLock<Opened<ExactF32VectorIndex>>,
+    )>,
+}
+
+/// Test seam that counts which index adapters a snapshot actually opens.
+///
+/// Production never sets it; tests inject it through [`crate::TestHooks`] to
+/// prove that serving a text query opens no image-modality instance
+/// (SPEC-0006-R28).
+#[doc(hidden)]
+#[derive(Debug, Default)]
+pub struct BackendOpenCounts {
+    lexical: AtomicUsize,
+    filename: AtomicUsize,
+    vectors: Mutex<Vec<Modality>>,
+}
+
+impl BackendOpenCounts {
+    /// Number of lexical adapters opened.
+    #[must_use]
+    pub fn lexical_opens(&self) -> usize {
+        self.lexical.load(Ordering::SeqCst)
+    }
+
+    /// Number of filename adapters opened.
+    #[must_use]
+    pub fn filename_opens(&self) -> usize {
+        self.filename.load(Ordering::SeqCst)
+    }
+
+    /// Modalities of the vector adapters opened, in order.
+    #[must_use]
+    pub fn vector_opens(&self) -> Vec<Modality> {
+        self.vectors
+            .lock()
+            .map(|modalities| modalities.clone())
+            .unwrap_or_default()
+    }
+
+    fn record_lexical(&self) {
+        self.lexical.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn record_filename(&self) {
+        self.filename.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn record_vector(&self, modality: Modality) {
+        if let Ok(mut modalities) = self.vectors.lock() {
+            modalities.push(modality);
+        }
+    }
 }
 
 impl GenerationIndexes {
-    /// Open every ready component of one published generation.
+    /// Open the eagerly opened components of one published generation.
+    ///
+    /// Lexical and filename components exist only on the text channel (R26);
+    /// vector adapters are constructed on first use (R28).
     pub(crate) fn open(
         connection: &SharedConnection,
         generation: Option<&crate::GenerationSnapshot>,
+        counts: Option<Arc<BackendOpenCounts>>,
     ) -> Self {
         let backends = IndexBackends::as_built();
         let Some(generation) = generation else {
             return Self {
+                connection: connection.clone(),
+                counts,
                 lexical: Opened::Absent,
                 filename: Opened::Absent,
                 vectors: Vec::new(),
             };
         };
-        let lexical = match &generation.lexical {
-            crate::Retriever::Ready(instance) => backends.lexical(connection.clone(), instance),
-            crate::Retriever::Unavailable(_) => Opened::Unavailable,
-            crate::Retriever::Absent => Opened::Absent,
+        let is_text = generation.channel == ChannelId::text();
+        let lexical = match (&generation.lexical, is_text) {
+            (crate::Retriever::Ready(instance), true) => {
+                if let Some(counts) = &counts {
+                    counts.record_lexical();
+                }
+                backends.lexical(connection.clone(), instance)
+            }
+            (crate::Retriever::Unavailable(_), true) => Opened::Unavailable,
+            _ => Opened::Absent,
         };
-        let filename = match &generation.filename {
-            crate::Retriever::Ready(instance) => backends.filename(connection.clone(), instance),
-            crate::Retriever::Unavailable(_) => Opened::Unavailable,
-            crate::Retriever::Absent => Opened::Absent,
+        let filename = match (&generation.filename, is_text) {
+            (crate::Retriever::Ready(instance), true) => {
+                if let Some(counts) = &counts {
+                    counts.record_filename();
+                }
+                backends.filename(connection.clone(), instance)
+            }
+            (crate::Retriever::Unavailable(_), true) => Opened::Unavailable,
+            _ => Opened::Absent,
         };
-        let mut vectors = Vec::with_capacity(generation.vectors.len());
-        for (modality, retriever) in &generation.vectors {
-            let opened = match retriever {
-                crate::Retriever::Ready(instance) => backends.vector(connection.clone(), instance),
-                crate::Retriever::Unavailable(_) => Opened::Unavailable,
-                crate::Retriever::Absent => Opened::Absent,
-            };
-            vectors.push((*modality, opened));
-        }
+        let vectors = generation
+            .vectors
+            .iter()
+            .map(|(modality, retriever)| (*modality, retriever.clone(), OnceLock::new()))
+            .collect();
         Self {
+            connection: connection.clone(),
+            counts,
             lexical,
             filename,
             vectors,
@@ -504,24 +581,35 @@ impl GenerationIndexes {
     }
 
     pub(crate) fn vector(&self, modality: Modality) -> Result<Option<&dyn VectorIndex>> {
-        match self
+        let Some((_, retriever, slot)) = self
             .vectors
             .iter()
-            .find(|(candidate, _)| *candidate == modality)
-            .map(|(_, opened)| opened)
-        {
-            Some(opened) => Ok(opened
-                .get(IndexKind::Vector)?
-                .map(|index| index as &dyn VectorIndex)),
-            None => Ok(None),
-        }
+            .find(|(candidate, _, _)| *candidate == modality)
+        else {
+            return Ok(None);
+        };
+        let opened = slot.get_or_init(|| {
+            if let Some(counts) = &self.counts {
+                counts.record_vector(modality);
+            }
+            match retriever {
+                crate::Retriever::Ready(instance) => {
+                    IndexBackends::as_built().vector(self.connection.clone(), instance)
+                }
+                crate::Retriever::Unavailable(_) => Opened::Unavailable,
+                crate::Retriever::Absent => Opened::Absent,
+            }
+        });
+        Ok(opened
+            .get(IndexKind::Vector)?
+            .map(|index| index as &dyn VectorIndex))
     }
 
-    /// Whether the modality's vector instance can serve.
+    /// Whether the modality's vector instance is ready, without opening it.
     pub(crate) fn vector_available(&self, modality: Modality) -> bool {
-        self.vectors
-            .iter()
-            .any(|(candidate, opened)| *candidate == modality && matches!(opened, Opened::Ready(_)))
+        self.vectors.iter().any(|(candidate, retriever, _)| {
+            *candidate == modality && matches!(retriever, crate::Retriever::Ready(_))
+        })
     }
 }
 
