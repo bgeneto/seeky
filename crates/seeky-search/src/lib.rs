@@ -97,6 +97,7 @@ mod rerank;
 mod retrieve;
 mod snippet;
 
+pub use diversity::{DiversityInput, DiversityOutcome, SimilarityUsed, diversify};
 pub use document::Candidate as PassageCandidate;
 pub use document::length as length_bias;
 pub use document::{
