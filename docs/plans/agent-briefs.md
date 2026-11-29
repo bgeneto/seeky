@@ -206,6 +206,7 @@ P3 WP-2.2 (Python stages) ──(after P1)──► WP-2.2 integration─┼─�
 | P6 | WP-2.6 embedding bake-off, Stage 0 + Stage A screening | this workstation | WP-2.1 and WP-2.2 merged; WP-2.3 not triggered | `wp/2.6-embedding-bakeoff` |
 | P7 | WP-2.7 lexical engine and analyzer bake-off | this workstation | WP-2.5 merged | `wp/2.7-lexical-bakeoff` |
 | P8 | WP-2.8 filename/path index bake-off | this workstation | WP-2.5 merged | `wp/2.8-filename-bakeoff` |
+| P9 | WP-2.11 OCR screening, Stage 0 + Stage A | this workstation | WP-1.1, WP-1.3, WP-2.2 done | `wp/2.11-ocr-screening` |
 
 Shared files that need a single owner at a time:
 
@@ -1558,6 +1559,60 @@ RECORDS.
 
 STOP: a license is not ADR-0022-allowed, the default or goldens would change
 before the ADR, or T1/T1-emulated is unavailable; report.
+```
+
+### Lane P9: WP-2.11, OCR screening (Stage 0 + Stage A)
+
+```text
+WORK PACKAGE: WP-2.11 per plan §7, methodology §2.5, §7, §8.2, §8.8, and
+candidates §5. Deliver the Stage 0 licence/name/format screen and the Stage A
+reference-runtime CER/WER, hallucination, and retrieval-impact screen over the
+OCR candidates; select at most four finalists per tier (CPU default, GPU
+opt-in) for WP-3.8. Do not select a default OCR model or write its ADR.
+RUNS ON: this workstation. BRANCH: wp/2.11-ocr-screening.
+READ: candidates §5; methodology §2.5, §7, §8.2, §8.8; ADR-0019, ADR-0021,
+ADR-0022; tools/model-export/README.md and its `ocr_run`/`ocr_data` modules;
+the WP-0.6 OCR gate report.
+
+OWNED PATHS: `tools/model-export/` (OCR screening driver, cache keys, tests,
+and pinned requirements), `docs/benchmarks/candidates.md §5` (verified
+names, revisions, licences, links, dates), `docs/benchmarks/results/
+<YYYY-MM-DD>-ocr-screening/` (report, raw small data, scripts), and small
+synthetic/public-domain fixtures under `bench/` only if the existing screening
+set is insufficient. Do not edit crates/, apps/, .github/, deny.toml, the plan,
+CHANGELOG, audit, or other specs; propose records in the PR. Weights, pages,
+and caches stay outside every Git worktree.
+
+CONTENT: Stage 0 checks every §5 row's exact name, open weights, LICENSE at
+the source, size, language coverage (pt/en), revision, and ONNX/runtime path;
+exclude ineligible or unclear rows with a reason (OCRia's custom licence and
+`gety-ocr` are excluded; dots.ocr is review-only unless the maintainer
+clears it) and report them, do not guess. Stage A runs the survivors in their
+reference runtime on the fixed OCR screening set already used by the WP-0.6
+tooling, caches outputs by (candidate, revision, variant, input_sha256), and
+measures CER/WER on pt/en, the hallucination rate, and retrieval impact by
+re-indexing the cached OCR text and comparing document recall/nDCG on a dev
+set. Never use the `test` split. Keep ≤4 finalists per tier.
+
+TESTS: deterministic cache keys and repeat reuse; offline/no-network after
+fetch; licence/revision manifest completeness; malformed or empty OCR output;
+no bulk data, weights, personal paths, or secrets in the repo.
+
+GREEN: `pytest tools/model-export/tests`, all AGENTS §5 checks (the workspace
+is unchanged except tooling), and a licence inspection of every new
+dependency. Note that WP-2.6 may be using the same CPU; run serially and
+record contention.
+
+DONE: a report from _report-template.md with Stage 0 exclusions, Stage A
+CER/WER, hallucination and retrieval-impact tables, finalists per tier, and
+the exact reproduction commands; WP-2.11 In progress only if a required
+reference runtime or dataset is unavailable. PR with PROPOSED RECORDS (plan
+WP-2.11, CHANGELOG, spec index if relevant).
+
+STOP: a licence is not clearly ADR-0022-allowed (exclude and report), a
+candidate's weights/runtime cannot be reproduced offline, downloads exceed
+the external workspace budget, or a new dependency is not licence-screened;
+report.
 ```
 
 ## 8. Where the unattended run ends
