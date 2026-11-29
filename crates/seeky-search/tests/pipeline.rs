@@ -6,16 +6,18 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use seeky_core::{
-    BackendDescriptor, CancelToken, CandidateDepths, ChannelId, ChunkContext, DedupeConfig,
-    DiversityConfig, DocumentConfig, Emission, FileId, FileSet, FilenameIndex, FilterKind,
-    FilterSupport, Hydration, IndexError, IndexKind, LexicalIndex, LexicalQuery, Metric, Modality,
-    PassageId, QueryVector, RankingConfig, RankingEvent, RankingStage, RankingTag, RerankConfig,
-    ResolvedFilter, RetrieverKind, Scored, StoreError, TaggedRanking, UnitFilter, UnitRef,
-    VectorIndex, VectorSpace,
+    ActiveModelDescriptor, BackendDescriptor, CancelToken, CandidateDepths, ChannelId,
+    ChunkContext, CrossEncoderReranker, DedupeConfig, DiversityConfig, DocumentConfig, Emission,
+    FileId, FileSet, FilenameIndex, FilterKind, FilterSupport, Hydration, IndexError, IndexKind,
+    InferError, LexicalIndex, LexicalQuery, Metric, Modality, ModelRole, PassageId, Precision,
+    ProviderKind, QueryVector, RankingConfig, RankingEvent, RankingStage, RankingTag, RerankConfig,
+    RerankOptions, RerankOutcome, ResolvedFilter, RetrieverKind, Scored, SkipReason, StoreError,
+    TaggedRanking, UnitFilter, UnitRef, VectorIndex, VectorSpace,
 };
 use seeky_search::{
-    FirstStage, RankingError, RankingOutcome, SearchParameters, SearchResult, search_first_stage,
-    search_with_ranking, search_with_ranking_in,
+    FirstStage, RankingError, RankingOutcome, RerankCache, RerankWiring, SearchParameters,
+    SearchResult, search_first_stage, search_with_ranking, search_with_ranking_in,
+    search_with_ranking_reranked,
 };
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1260,7 +1262,9 @@ fn stage_work_is_bounded_by_config() {
         },
         rerank: RerankConfig {
             enabled: true,
-            max_pairs: 1,
+            // R44/ADR-0027: an enabled rerank stage keeps the ten-pair floor;
+            // no model is wired here, so the bound stays empty (R10, R48).
+            max_pairs: seeky_core::RERANK_PAIR_FLOOR,
             ..RerankConfig::default()
         },
         ..RankingConfig::default()
@@ -1802,4 +1806,285 @@ fn every_ranking_knob_is_threaded_from_config() {
         );
     }
     assert_eq!(INERT.len(), 29, "the inert list is the §4.2 remainder");
+}
+
+// ---------------------------------------------------------------------------
+// Reranker integration (WP-4.8; R44-R49)
+// ---------------------------------------------------------------------------
+
+/// Cross-encoder double: scores the passage ordinal, so the reranked order is
+/// the reverse of the refined one. Deterministic, no model, no clock.
+struct OrdinalReranker {
+    descriptor: ActiveModelDescriptor,
+    calls: AtomicUsize,
+}
+
+impl OrdinalReranker {
+    fn new() -> Self {
+        Self {
+            descriptor: ActiveModelDescriptor {
+                role: ModelRole::Rerank,
+                id: "rerank/fake/v1".into(),
+                revision: "r1".into(),
+                component: "text".into(),
+                modality: Modality::Text,
+                variant_id: "fp32-cpu".into(),
+                precision: Precision::Fp32,
+                provider: ProviderKind::Cpu,
+                dimension: None,
+                space_id: None,
+                parity_group: None,
+                tokenizer_revision: Some("tok-v1".into()),
+                preprocessing: "tok-v1/192/right/1/in_graph/true".into(),
+                sha256: "b".repeat(64),
+            },
+            calls: AtomicUsize::new(0),
+        }
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+impl CrossEncoderReranker for OrdinalReranker {
+    fn descriptor(&self) -> &ActiveModelDescriptor {
+        &self.descriptor
+    }
+
+    fn score_pairs(
+        &self,
+        _query: &str,
+        passages: &[&str],
+        _options: RerankOptions,
+        _cancel: &CancelToken,
+    ) -> std::result::Result<Vec<f32>, InferError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        // The fixture text is "chunk {id} text"; prefer the later passages so
+        // the reranked ordering is observably different from the fused one.
+        Ok(passages
+            .iter()
+            .map(|text| {
+                let id: i64 = text
+                    .split_whitespace()
+                    .nth(1)
+                    .and_then(|value| value.parse().ok())
+                    .unwrap_or(0);
+                match id {
+                    4 => 0.9,
+                    2 => 0.8,
+                    3 => 0.2,
+                    _ => 0.1,
+                }
+            })
+            .collect())
+    }
+}
+
+/// Paragraph IDs of one outcome's hits, for order comparisons.
+fn hit_ids(outcome: &RankingOutcome) -> Vec<i64> {
+    outcome.hits.iter().map(|hit| hit.chunk_id).collect()
+}
+
+/// Run the pipeline with an explicit reranker wiring (WP-4.8).
+fn run_ranking_reranked(
+    store: &FakeStore,
+    query: &str,
+    query_vector: Option<&[f32]>,
+    limit: usize,
+    config: &RankingConfig,
+    wiring: &RerankWiring<'_>,
+) -> Result<RankingOutcome, RankingError> {
+    let lexical = FakeLexical { store };
+    let filename = FakeFilename { store };
+    let vector = FakeVector { store };
+    let first_stage = FirstStage {
+        lexical: Some(&lexical),
+        filename: Some(&filename),
+        vector: Some(&vector),
+    };
+    search_with_ranking_reranked(
+        &SearchParameters {
+            query,
+            query_vector,
+            limit,
+            candidate_depths: CandidateDepths {
+                filename: config.candidate.filename,
+                lexical: config.candidate.lexical,
+                dense: config.candidate.dense,
+            },
+            filter: None,
+            filter_support: FilterSupport::FULL,
+            allowed_files: None,
+            first_stage,
+            hydration: store,
+            telemetry: false,
+        },
+        config,
+        None,
+        wiring,
+    )
+}
+
+#[test]
+fn reranked_order_replaces_refined_order() {
+    // SPEC-0010-R49: Reaggregate then Diversify replace the refined ordering,
+    // and the reranked emission never runs a second Document stage.
+    let store = small_store();
+    let config = RankingConfig {
+        rerank: RerankConfig::default(),
+        ..RankingConfig::default()
+    };
+    let refined =
+        run_ranking(&store, "chunk", Some(&dense_vec(3)), 10, &config, None).expect("ranking");
+    // No model wired: the refined ordering is final (R48).
+    assert_eq!(
+        refined.rerank,
+        RerankOutcome::Skipped {
+            reason: SkipReason::NoModel
+        }
+    );
+    assert!(refined.events.iter().any(|event| matches!(
+        event,
+        RankingEvent::Degraded {
+            emission: Emission::Reranked,
+            stage: RankingStage::Rerank,
+            ..
+        }
+    )));
+
+    let reranker = OrdinalReranker::new();
+    let cache = RerankCache::new(64);
+    let reranked = run_ranking_reranked(
+        &store,
+        "chunk",
+        Some(&dense_vec(3)),
+        10,
+        &config,
+        &RerankWiring {
+            reranker: Some(&reranker),
+            cache: Some(&cache),
+            per_pair_ms: None,
+            clock: None,
+        },
+    )
+    .expect("ranking");
+    assert!(reranked.rerank.is_applied());
+    assert!(reranker.calls() > 0);
+
+    let before: Vec<i64> = refined.hits.iter().map(|hit| hit.chunk_id).collect();
+    let after: Vec<i64> = reranked.hits.iter().map(|hit| hit.chunk_id).collect();
+    assert_ne!(
+        before, after,
+        "the reranked ordering replaced the refined one"
+    );
+    assert_eq!(after[0], 4, "the highest cross-encoder score leads");
+    let mut sorted_before = before.clone();
+    let mut sorted_after = after.clone();
+    sorted_before.sort_unstable();
+    sorted_after.sort_unstable();
+    assert_eq!(
+        sorted_before, sorted_after,
+        "no unit is invented or lost (R6)"
+    );
+
+    // R5: the reranked emission reports its three stages in canonical order.
+    let stages: Vec<RankingStage> = reranked
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            RankingEvent::Stage(stage) if stage.emission == Emission::Reranked => Some(stage.stage),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        stages,
+        vec![
+            RankingStage::Rerank,
+            RankingStage::Reaggregate,
+            RankingStage::Diversify
+        ]
+    );
+    assert!(!stages.contains(&RankingStage::Document));
+}
+
+#[test]
+fn absent_reranker_keeps_refined_order() {
+    // SPEC-0010-R48: an absent model is a typed skip with the refined hits.
+    let store = small_store();
+    let config = RankingConfig {
+        rerank: RerankConfig::default(),
+        ..RankingConfig::default()
+    };
+    let refined =
+        run_ranking(&store, "chunk", Some(&dense_vec(3)), 10, &config, None).expect("ranking");
+    let absent = run_ranking_reranked(
+        &store,
+        "chunk",
+        Some(&dense_vec(3)),
+        10,
+        &config,
+        &RerankWiring::none(),
+    )
+    .expect("ranking");
+    assert_eq!(hit_ids(&refined), hit_ids(&absent));
+    assert_eq!(refined.rerank, absent.rerank);
+}
+
+#[test]
+fn failed_rerank_call_keeps_the_refined_order() {
+    // SPEC-0010-R48: a typed inference error never changes the ordering.
+    struct FailingReranker(OrdinalReranker);
+
+    impl CrossEncoderReranker for FailingReranker {
+        fn descriptor(&self) -> &ActiveModelDescriptor {
+            self.0.descriptor()
+        }
+
+        fn score_pairs(
+            &self,
+            _query: &str,
+            _passages: &[&str],
+            _options: RerankOptions,
+            _cancel: &CancelToken,
+        ) -> std::result::Result<Vec<f32>, InferError> {
+            Err(InferError::Runtime {
+                provider: ProviderKind::Cpu,
+                code: 1,
+            })
+        }
+    }
+
+    let store = small_store();
+    let config = RankingConfig {
+        rerank: RerankConfig::default(),
+        ..RankingConfig::default()
+    };
+    let refined =
+        run_ranking(&store, "chunk", Some(&dense_vec(3)), 10, &config, None).expect("ranking");
+    let failing = FailingReranker(OrdinalReranker::new());
+    let cache = RerankCache::new(16);
+    let outcome = run_ranking_reranked(
+        &store,
+        "chunk",
+        Some(&dense_vec(3)),
+        10,
+        &config,
+        &RerankWiring {
+            reranker: Some(&failing),
+            cache: Some(&cache),
+            per_pair_ms: None,
+            clock: None,
+        },
+    )
+    .expect("a failed rerank still returns a result");
+    assert_eq!(hit_ids(&refined), hit_ids(&outcome));
+    assert_eq!(
+        outcome.rerank,
+        RerankOutcome::Applied {
+            pairs: 0,
+            reduced_by_budget: 0,
+            degraded: Some(seeky_core::DegradeReason::RerankerError),
+        }
+    );
 }

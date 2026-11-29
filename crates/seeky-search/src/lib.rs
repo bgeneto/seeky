@@ -93,12 +93,17 @@ mod query;
 mod rerank;
 mod retrieve;
 
-pub use document::{DocumentLayerReport, DocumentSignal, SignalMask};
+pub use document::{Candidate, DocumentGroup, DocumentLayerReport, DocumentSignal, SignalMask};
 pub use fuse::{FusedUnit, fuse, fuse_tagged_rankings};
 pub use outcome::{HitSources, RankingOutcome, SearchResult};
 pub use pipeline::{
     SearchParameters, search, search_first_stage, search_with_ranking, search_with_ranking_in,
+    search_with_ranking_reranked, search_with_ranking_reranked_in,
 };
 pub use query::{QueryEnvironment, QueryRoot, Route, analyze, phrase_matches, route, try_analyze};
+pub use rerank::{
+    Pair, PassClock, RerankCache, RerankReport, RerankRequest, RerankTime, RerankWiring,
+    confident_filename_skip, run as run_rerank, select_pairs,
+};
 pub use retrieve::FirstStage;
 pub use seeky_core::SearchHit;
