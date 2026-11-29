@@ -105,8 +105,8 @@ deny = [
     # --- Owners of heavy dependencies (SPEC-0001 R13) ---------------------
     { crate = "rusqlite", wrappers = ["seeky-store"] },
     { crate = "ort", wrappers = ["seeky-infer"] },
-    { crate = "openvino", wrappers = ["seeky-infer"] },
-    { crate = "openvino-sys", wrappers = ["seeky-infer", "openvino"] },
+    # Native OpenVINO was deleted in WP-2.1 (SPEC-0005-R6, decision log D-0004);
+    # WP-5.2 re-adds a wrapper only if it compares a native IR path.
     { crate = "tokenizers", wrappers = ["seeky-infer"] },
     { crate = "half", wrappers = ["seeky-infer", "ort"] },
     { crate = "pdfium-render", wrappers = ["seeky-extract"] },
