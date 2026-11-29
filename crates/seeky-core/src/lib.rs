@@ -5,6 +5,7 @@
 //! `docs/specs/SPEC-0001-workspace-and-crate-boundaries.md` (sections 4.2 and 4.4).
 
 mod evaluation;
+mod extraction;
 mod infer;
 mod storage;
 pub use evaluation::{
@@ -12,6 +13,13 @@ pub use evaluation::{
     FilterMode, FilterReport, FilterSupport, FilterValidationError, FolderFilter, MetadataFilter,
     ModelIdentity, QueryEmbeddingProbe, QueryEmbeddingTiming, ResolvedFilter, SearchMode,
     SearchOptions, SearchOutcome, SearchStage, SearchTelemetry, StageTiming, document_matches,
+};
+pub use extraction::{
+    Block, BlockKind, Chunk, ChunkRecipe, ChunkSource, ChunkStats, DocumentFormat, EstimatorId,
+    ExtensionEntry, ExtractError, ExtractInput, ExtractLimits, ExtractedDocument,
+    ExtractionService, ExtractionStats, Extractor, FileClass, HeadingRef, LanguageGuess,
+    LanguageIdentifier, OcrPageRecord, OcrProvenance, ParseStage, PartialInfo,
+    SUPPORTED_EXTENSIONS, TextSpan, classify_extension, supported_formats,
 };
 pub use infer::{
     ActiveModelDescriptor, ArtifactFile, AssetKind, CancelToken, ChannelId, ColorSpace,
