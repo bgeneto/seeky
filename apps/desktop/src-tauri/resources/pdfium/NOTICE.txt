@@ -5,8 +5,11 @@ Seeky ships PDFium inside the installer so that filename and lexical search
 work on a machine with no network and no provisioned asset
 (SPEC-0013-R24, SPEC-0015-R2).
 
-The shared library is placed in this directory at packaging time (WP-9.1 /
-SPEC-0015) and is NOT committed to the repository (SPEC-0013-R23):
+The shared library is placed in this directory at packaging time by
+`tools/seeky-pdfium/fetch_pdfium.py` (WP-6.4 / SPEC-0015), which downloads a
+pinned upstream release and verifies both the archive's and the library's
+SHA-256 before staging it. The library is NOT committed to the repository
+(SPEC-0013-R23):
 
     Windows      pdfium.dll
     macOS        libpdfium.dylib
@@ -22,6 +25,8 @@ with the documented override `SEEKY_PDFIUM_DLL`; a release build ignores it
 
 Upstream: <https://pdfium.googlesource.com/pdfium/>
 Binary source: <https://github.com/bblanchon/pdfium-binaries>
+Pinned build: `chromium/8179` (PDFium 160.0.8179.0); the exact archive and
+library byte counts and SHA-256 values are in `tools/seeky-pdfium/pins.json`.
 
 Licence: PDFium is developed by the Chromium project and distributed under its
 BSD 3-Clause licence; the `pdfium-binaries` build scripts are Apache-2.0. Both
