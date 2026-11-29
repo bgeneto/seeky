@@ -1,20 +1,23 @@
-//! Generation recipes, keys, lifecycle, `GENERATION.json`, outbox replay, and
-//! recovery checks (SPEC-0006 sections 4.1, 4.3, 5.3, 5.5).
+//! Generation recipes, keys, lifecycle, `GENERATION.json`, promotion, garbage
+//! collection, outbox replay, and recovery checks (SPEC-0006 sections 4.1, 4.3,
+//! 5.3, 5.5; R31-R40).
 //!
-//! WP-2.4 owns the skeleton: recipe canonicalization and keys, begin/promote/
-//! abandon, the on-disk generation file with checksums, outbox replay, and the
-//! conservative collection of retired and abandoned generations. The full
-//! coverage, catch-up, and retention rules are WP-3.7 (SPEC-0006-R31-R40).
+//! The lifecycle is blue/green: `BeginGeneration` creates a `building` set of
+//! instances, the writer keeps them in step with every committed change
+//! (R34), promotion switches the channel in one SQLite transaction only after
+//! catch-up, integrity, and coverage checks pass (R35), and garbage collection
+//! removes a retired generation once no read snapshot references it (R37).
 
 use crate::error::sqlite_to_store_error;
-use crate::writer::live_instances;
-use crate::{ExternalIndexApplier, OutboxEntry, Result, StoreError, UnitKind};
+use crate::writer::{LiveInstance, live_instances};
+use crate::{DiskSpace, ExternalIndexApplier, OutboxEntry, Result, StoreError, UnitKind};
 use rusqlite::{Connection, OptionalExtension, params};
 use seeky_core::{
-    ChannelId, GenerationConflict, GenerationId, GenerationRecipe, IndexKind, Modality,
-    StorageEvent, StoreComponent, UnavailableReason,
+    ChannelId, GenerationConflict, GenerationId, GenerationRecipe, GenerationState, IndexKind,
+    Modality, StorageEvent, StoreComponent, UnavailableReason,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 /// Lowercase hex blake3 of one key input.
@@ -219,15 +222,90 @@ fn load_component_files(conn: &Connection, generation: GenerationId) -> Result<V
     Ok(rows)
 }
 
-/// Begin a building generation for one recipe (SPEC-0006 section 5.3).
+/// Bytes of element storage for one vector of `encoding` (SPEC-0006 §5.6).
+fn vector_bytes_per_unit(encoding: &str, dimension: u32) -> u64 {
+    let dimension = u64::from(dimension);
+    let bytes = match encoding {
+        "int8" => dimension,
+        "binary" => dimension.div_ceil(8),
+        // `f32le` as built; an unknown encoding is priced as f32.
+        _ => dimension.saturating_mul(4),
+    };
+    bytes.saturating_add(64)
+}
+
+/// Estimated bytes one build needs before it starts (SPEC-0006-R39, §5.6).
 ///
-/// Reuses every instance whose build key already exists (shared component) and
-/// abandons an existing building generation of the same channel.
+/// `units × bytes_per_unit(encoding, dimension)` per new vector instance plus
+/// 10 % slack. The as-built lexical and filename components live inside
+/// `seeky.db`, so their growth is part of the database file the build shares
+/// with the active generation and cannot be attributed to the candidate; the
+/// vector estimate dominates on any semantic build. The formula is provisional
+/// and is checked against the WP-3.7 report's measured numbers.
+pub(crate) fn estimate_build_bytes(conn: &Connection, recipe: &GenerationRecipe) -> Result<u64> {
+    let units: i64 = if recipe.channel == ChannelId::text() {
+        match recipe.chunking_key.as_deref() {
+            Some(key) => conn
+                .query_row(
+                    "SELECT COUNT(*) FROM passages WHERE chunking_id =
+                       (SELECT id FROM chunkings WHERE chunking_key = ?1)",
+                    params![key],
+                    |row| row.get(0),
+                )
+                .map_err(sqlite_to_store_error)?,
+            None => conn
+                .query_row("SELECT COUNT(*) FROM passages", [], |row| row.get(0))
+                .map_err(sqlite_to_store_error)?,
+        }
+    } else {
+        conn.query_row("SELECT COUNT(*) FROM visual_units", [], |row| row.get(0))
+            .map_err(sqlite_to_store_error)?
+    };
+    let units = u64::try_from(units).unwrap_or(0);
+    let dimension = recipe.space.as_ref().map_or(0, |space| space.dimension);
+    let mut bytes = 0_u64;
+    for choice in &recipe.vectors {
+        bytes = bytes.saturating_add(
+            vector_bytes_per_unit(&choice.encoding, dimension).saturating_mul(units),
+        );
+    }
+    Ok(bytes.saturating_add(bytes / 10))
+}
+
+/// Refuse a build whose estimate does not fit the free space (SPEC-0006-R39).
+///
+/// An unknown free space (`Io`) disables the check instead of refusing every
+/// build, so a platform without a usable probe keeps working.
+fn check_disk_space(
+    conn: &Connection,
+    disk: &dyn DiskSpace,
+    min_free_bytes: u64,
+    recipe: &GenerationRecipe,
+) -> Result<u64> {
+    let needed = estimate_build_bytes(conn, recipe)?;
+    let Ok(available) = disk.free_bytes() else {
+        return Ok(needed);
+    };
+    if available.saturating_sub(needed) < min_free_bytes {
+        return Err(StoreError::InsufficientDisk { needed, available });
+    }
+    Ok(needed)
+}
+
+/// Begin a building generation for one recipe (SPEC-0006 §5.3, R34, R38).
+///
+/// The candidate is a *new* generation row with fresh `building` instances for
+/// every component whose build key it does not share; the active generation
+/// keeps serving. A second request for the same channel abandons the current
+/// `building` generation, and a request that does not fit the free space is
+/// refused before anything is written (R39).
 pub(crate) fn begin_generation(
     conn: &Connection,
     index_dir: &Path,
+    disk: &dyn DiskSpace,
+    min_free_bytes: u64,
     recipe: &GenerationRecipe,
-) -> Result<()> {
+) -> Result<Vec<StorageEvent>> {
     if recipe.format != GenerationRecipe::FORMAT {
         return Err(StoreError::Corrupt {
             component: StoreComponent::Index,
@@ -283,6 +361,10 @@ pub(crate) fn begin_generation(
             ));
         }
     }
+    // R39: a build that cannot fit is refused before any row or file exists,
+    // so the active generation keeps serving untouched.
+    check_disk_space(conn, disk, min_free_bytes, recipe)?;
+    let mut events = Vec::new();
     let modalities = if recipe
         .vectors
         .iter()
@@ -313,6 +395,11 @@ pub(crate) fn begin_generation(
             params![id],
         )
         .map_err(sqlite_to_store_error)?;
+        events.push(StorageEvent::GenerationStateChanged {
+            channel: channel.clone(),
+            generation: GenerationId(id),
+            state: GenerationState::Abandoned,
+        });
     }
 
     let recipe_json = canonical(recipe)?;
@@ -396,7 +483,12 @@ pub(crate) fn begin_generation(
     // A new lexical instance owns a new FTS5 table; existing ones are reused.
     crate::schema::create_lexical_tables(conn)?;
     write_generation_file(conn, index_dir, GenerationId(generation))?;
-    Ok(())
+    events.push(StorageEvent::GenerationStateChanged {
+        channel,
+        generation: GenerationId(generation),
+        state: GenerationState::Building,
+    });
+    Ok(events)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -421,11 +513,16 @@ fn reuse_or_create(
         return Ok(id);
     }
     let location = "sqlite";
+    // A new instance is born empty and is therefore caught up with every change
+    // committed so far: the writer applies each later change to it, and the
+    // build supplies its historical units. Recording the sequence in force
+    // keeps the R35 catch-up rule about *stale* instances, not new ones.
+    let commit_seq = crate::schema::read_commit_seq(conn)?;
     conn.execute(
         "INSERT INTO index_instances(
            kind, modality, backend, backend_version, build_key, space_key, parity_group,
            dimension, encoding, metric, location, state, applied_through, units
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'building', 0, 0)",
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'building', ?12, 0)",
         params![
             kind,
             modality.map(modality_str),
@@ -439,7 +536,8 @@ fn reuse_or_create(
                 .map(|(dimension, _, _, _)| i64::from(*dimension)),
             vector.as_ref().map(|(_, encoding, _, _)| *encoding),
             vector.as_ref().map(|(_, _, metric, _)| metric_str(*metric)),
-            location
+            location,
+            i64::try_from(commit_seq).unwrap_or(i64::MAX)
         ],
     )
     .map_err(sqlite_to_store_error)?;
@@ -460,12 +558,109 @@ fn metric_str(metric: seeky_core::Metric) -> &'static str {
     }
 }
 
-/// Promote a building generation in one transaction (SPEC-0006 section 5.3).
+/// One component row of a generation while promoting or collecting.
+struct ComponentRow {
+    id: i64,
+    kind: String,
+    modality: Option<String>,
+    parity_group: Option<String>,
+    location: String,
+    applied_through: i64,
+    units: i64,
+}
+
+fn components_of(conn: &Connection, generation: GenerationId) -> Result<Vec<ComponentRow>> {
+    let rows = {
+        let mut statement = conn
+            .prepare(
+                "SELECT i.id, i.kind, i.modality, i.parity_group, i.location,
+                        i.applied_through, i.units
+                 FROM index_instances i
+                 JOIN generation_components gc ON gc.instance_id = i.id
+                 WHERE gc.generation_id = ?1
+                 ORDER BY i.id",
+            )
+            .map_err(sqlite_to_store_error)?;
+        statement
+            .query_map(params![generation.0], |row| {
+                Ok(ComponentRow {
+                    id: row.get(0)?,
+                    kind: row.get(1)?,
+                    modality: row.get(2)?,
+                    parity_group: row.get(3)?,
+                    location: row.get(4)?,
+                    applied_through: row.get(5)?,
+                    units: row.get(6)?,
+                })
+            })
+            .map_err(sqlite_to_store_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sqlite_to_store_error)?
+    };
+    Ok(rows)
+}
+
+fn kind_of(kind: &str) -> Result<IndexKind> {
+    match kind {
+        "lexical" => Ok(IndexKind::Lexical),
+        "filename" => Ok(IndexKind::Filename),
+        "vector" => Ok(IndexKind::Vector),
+        _ => Err(StoreError::Corrupt {
+            component: StoreComponent::Index,
+        }),
+    }
+}
+
+/// Real unit count of one component as SQLite holds it (SPEC-0006-R35).
 ///
-/// The WP-2.4 skeleton enforces identity, component presence, coverage of the
-/// active generation's components, and the parity-group rule for vectors. The
-/// full catch-up and integrity rule is R35 (WP-3.7).
-pub(crate) fn promote(conn: &Connection, generation: GenerationId) -> Result<()> {
+/// The recorded `units` column is a summary refreshed by the writer; promotion
+/// counts what the instance actually holds so an empty or partial rebuild can
+/// never replace a complete generation. An external instance reports its
+/// recorded count, which its own `applied_through` and checksum checks gate.
+fn component_units(conn: &Connection, component: &ComponentRow) -> Result<i64> {
+    if component.location != "sqlite" {
+        return Ok(component.units);
+    }
+    match component.kind.as_str() {
+        "lexical" => {
+            let table = crate::db::lexical_table_name(component.id);
+            conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .map_err(|_| StoreError::Corrupt {
+                component: StoreComponent::Index,
+            })
+        }
+        "vector" => conn
+            .query_row(
+                "SELECT COUNT(*) FROM vector_entries WHERE instance_id = ?1",
+                params![component.id],
+                |row| row.get(0),
+            )
+            .map_err(sqlite_to_store_error),
+        // The filename index reads the `files` table; the count is the corpus.
+        _ => conn
+            .query_row("SELECT COUNT(*) FROM files", [], |row| row.get(0))
+            .map_err(sqlite_to_store_error),
+    }
+}
+
+/// Promote a building generation in one transaction (SPEC-0006 §5.3, R35).
+///
+/// The candidate becomes active only when it is caught up to the committed
+/// sequence, every external component passes its presence and checksum checks,
+/// and each component covers at least as many units as the active generation's
+/// component of the same kind and modality (counted over the same
+/// `commit_seq`, so a deletion never counts as coverage). A vector component
+/// without a parity group is never promoted (R32). The switch is one UPDATE pair
+/// inside the caller's transaction; the caller publishes the new snapshot after
+/// the commit, so a reader sees either the old or the new generation for every
+/// component and never a mix.
+pub(crate) fn promote(
+    conn: &Connection,
+    index_dir: &Path,
+    generation: GenerationId,
+) -> Result<Vec<StorageEvent>> {
     let state: Option<String> = conn
         .query_row(
             "SELECT state FROM generations WHERE id = ?1",
@@ -490,26 +685,31 @@ pub(crate) fn promote(conn: &Connection, generation: GenerationId) -> Result<()>
             |row| row.get(0),
         )
         .map_err(sqlite_to_store_error)?;
-    let components: Vec<(i64, String, Option<String>)> = {
-        let mut statement = conn
-            .prepare(
-                "SELECT i.id, i.kind, i.parity_group
-                 FROM index_instances i
-                 JOIN generation_components gc ON gc.instance_id = i.id
-                 WHERE gc.generation_id = ?1",
-            )
-            .map_err(sqlite_to_store_error)?;
-        statement
-            .query_map(params![generation.0], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-            })
-            .map_err(sqlite_to_store_error)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(sqlite_to_store_error)?
-    };
-    for (_, kind, parity) in &components {
-        if kind == "vector" && parity.is_none() {
+    let commit_seq = crate::schema::read_commit_seq(conn)?;
+    let components = components_of(conn, generation)?;
+    for component in &components {
+        if u64::try_from(component.applied_through).unwrap_or(0) < commit_seq {
+            return Err(StoreError::GenerationConflict(
+                GenerationConflict::NotCaughtUp(generation),
+            ));
+        }
+        if component.kind == "vector" && component.parity_group.is_none() {
             return Err(seeky_core::IndexError::SpaceMismatch.into());
+        }
+        // Integrity: an external instance must still be present and match its
+        // `GENERATION.json` checksums before it can become the served one.
+        if component.location != "sqlite" {
+            let live = LiveInstance {
+                id: component.id,
+                kind: kind_of(&component.kind)?,
+                location: component.location.clone(),
+                invalid: false,
+            };
+            if instance_reason(conn, index_dir, commit_seq, &live)?.is_some() {
+                return Err(StoreError::Corrupt {
+                    component: StoreComponent::Index,
+                });
+            }
         }
     }
 
@@ -523,46 +723,21 @@ pub(crate) fn promote(conn: &Connection, generation: GenerationId) -> Result<()>
         .map_err(sqlite_to_store_error)?;
 
     if let Some(active) = active {
-        // Coverage: every active component must be present here with at least
-        // as many units (deletions never count as coverage).
-        let active_components: Vec<(String, Option<String>, i64)> = {
-            let mut statement = conn
-                .prepare(
-                    "SELECT i.kind, i.space_key, i.units
-                     FROM index_instances i
-                     JOIN generation_components gc ON gc.instance_id = i.id
-                     WHERE gc.generation_id = ?1",
-                )
-                .map_err(sqlite_to_store_error)?;
-            statement
-                .query_map(params![active], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-                })
-                .map_err(sqlite_to_store_error)?
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .map_err(sqlite_to_store_error)?
-        };
-        for (kind, space, units) in active_components {
-            if kind == "vector" {
-                // A first model after a lexical-only start grows in place
-                // (ADR-0018, SPEC-0006 section 5.3).
-                continue;
-            }
-            let candidate: Option<i64> = conn
-                .query_row(
-                    "SELECT i.units FROM index_instances i
-                     JOIN generation_components gc ON gc.instance_id = i.id
-                     WHERE gc.generation_id = ?1 AND i.kind = ?2
-                       AND (?3 IS NULL OR i.space_key = ?3)",
-                    params![generation.0, kind, space],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(sqlite_to_store_error)?;
-            let candidate = candidate.ok_or(StoreError::GenerationConflict(
-                GenerationConflict::BelowCoverage(generation),
-            ))?;
-            if candidate < units {
+        // Coverage: for every active component there must be a candidate
+        // component of the same kind and modality with at least as many units.
+        // A lexical-only active generation has no vector component, so the
+        // first model starts at 0 ≥ 0 and semantic coverage grows in place
+        // (ADR-0018, §5.3).
+        for expected in components_of(conn, GenerationId(active))? {
+            let candidate = components
+                .iter()
+                .find(|row| row.kind == expected.kind && row.modality == expected.modality);
+            let Some(candidate) = candidate else {
+                return Err(StoreError::GenerationConflict(
+                    GenerationConflict::BelowCoverage(generation),
+                ));
+            };
+            if component_units(conn, candidate)? < component_units(conn, &expected)? {
                 return Err(StoreError::GenerationConflict(
                     GenerationConflict::BelowCoverage(generation),
                 ));
@@ -579,18 +754,31 @@ pub(crate) fn promote(conn: &Connection, generation: GenerationId) -> Result<()>
         params![crate::db::now_secs(), generation.0],
     )
     .map_err(sqlite_to_store_error)?;
-    for (instance, _, _) in components {
+    for component in &components {
         conn.execute(
             "UPDATE index_instances SET state = 'ready' WHERE id = ?1 AND state = 'building'",
-            params![instance],
+            params![component.id],
         )
         .map_err(sqlite_to_store_error)?;
     }
-    Ok(())
+    let mut events = Vec::new();
+    if let Some(active) = active {
+        events.push(StorageEvent::GenerationStateChanged {
+            channel: ChannelId(channel.clone()),
+            generation: GenerationId(active),
+            state: GenerationState::Retired,
+        });
+    }
+    events.push(StorageEvent::GenerationStateChanged {
+        channel: ChannelId(channel),
+        generation,
+        state: GenerationState::Active,
+    });
+    Ok(events)
 }
 
-/// Abandon a building generation (SPEC-0006-R38 skeleton).
-pub(crate) fn abandon(conn: &Connection, generation: GenerationId) -> Result<()> {
+/// Abandon a building generation (SPEC-0006-R38).
+pub(crate) fn abandon(conn: &Connection, generation: GenerationId) -> Result<Vec<StorageEvent>> {
     let changed = conn
         .execute(
             "UPDATE generations SET state = 'abandoned'
@@ -603,20 +791,64 @@ pub(crate) fn abandon(conn: &Connection, generation: GenerationId) -> Result<()>
             GenerationConflict::NotBuilding(generation),
         ));
     }
-    Ok(())
+    let channel: String = conn
+        .query_row(
+            "SELECT channel_id FROM generations WHERE id = ?1",
+            params![generation.0],
+            |row| row.get(0),
+        )
+        .map_err(sqlite_to_store_error)?;
+    Ok(vec![StorageEvent::GenerationStateChanged {
+        channel: ChannelId(channel),
+        generation,
+        state: GenerationState::Abandoned,
+    }])
 }
 
-/// Conservative garbage collection: retired and abandoned generations and the
-/// component directories no live or retained generation references.
+fn directory_bytes(path: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if metadata.is_dir() {
+            total = total.saturating_add(directory_bytes(&entry.path()));
+        } else {
+            total = total.saturating_add(metadata.len());
+        }
+    }
+    total
+}
+
+/// Garbage collection of superseded generations (SPEC-0006 §5.3, R37).
 ///
-/// Every path is validated to stay inside `index/` before anything is deleted
-/// (SPEC-0006-R1, R37).
-pub(crate) fn collect_garbage(conn: &Connection, index_dir: &Path) -> Result<()> {
+/// A `retired` or `abandoned` generation is collected only when no read
+/// snapshot still references it (`blocked` answers that) and it is not
+/// `retained`. Component directories are shared by build key, so an instance
+/// lives while any live, retained, or still-referenced generation owns it.
+/// Cache rows of a space no surviving generation uses are deleted, because
+/// keeping a retired space is only useful for a rollback the spec does not
+/// offer (Q6). Every step is idempotent, so a collection interrupted by a crash
+/// resumes on the next open; every path is validated to stay inside `index/`
+/// before anything is deleted (R1).
+pub(crate) fn collect_garbage(
+    conn: &Connection,
+    index_dir: &Path,
+    blocked: &dyn Fn(GenerationId) -> bool,
+    abort_after_directory: bool,
+) -> Result<Vec<StorageEvent>> {
     let span = tracing::info_span!("store.gc");
     let _entered = span.enter();
     let retired: Vec<i64> = {
         let mut statement = conn
-            .prepare("SELECT id FROM generations WHERE state IN ('retired', 'abandoned')")
+            .prepare(
+                "SELECT id FROM generations
+                 WHERE state IN ('retired', 'abandoned') AND retained = 0
+                 ORDER BY id",
+            )
             .map_err(sqlite_to_store_error)?;
         statement
             .query_map([], |row| row.get::<_, i64>(0))
@@ -624,9 +856,18 @@ pub(crate) fn collect_garbage(conn: &Connection, index_dir: &Path) -> Result<()>
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(sqlite_to_store_error)?
     };
+    // A generation a reader still holds stays, and so does every component it
+    // owns; deleting underneath a pinned snapshot would break that reader.
+    let collectible: Vec<i64> = retired
+        .into_iter()
+        .filter(|id| !blocked(GenerationId(*id)))
+        .collect();
+    if collectible.is_empty() {
+        return Ok(Vec::new());
+    }
     // Collect and validate every path before deleting anything (R1, R37).
-    let mut validated = Vec::with_capacity(retired.len());
-    for id in &retired {
+    let mut validated = Vec::with_capacity(collectible.len());
+    for id in &collectible {
         let instances: Vec<(i64, String)> = {
             let mut statement = conn
                 .prepare(
@@ -642,11 +883,10 @@ pub(crate) fn collect_garbage(conn: &Connection, index_dir: &Path) -> Result<()>
                 .map_err(sqlite_to_store_error)?
         };
         let mut component_paths = Vec::with_capacity(instances.len());
-        for (instance, location) in &instances {
+        for (_, location) in &instances {
             if location != "sqlite" {
                 component_paths.push(safe_index_path(index_dir, location)?);
             }
-            let _ = instance;
         }
         validated.push((
             *id,
@@ -656,7 +896,7 @@ pub(crate) fn collect_garbage(conn: &Connection, index_dir: &Path) -> Result<()>
         ));
     }
     let mut referenced: Vec<String> = Vec::new();
-    let mut live_instances: std::collections::HashSet<i64> = std::collections::HashSet::new();
+    let mut live_instances: HashSet<i64> = HashSet::new();
     {
         let mut statement = conn
             .prepare(
@@ -677,18 +917,28 @@ pub(crate) fn collect_garbage(conn: &Connection, index_dir: &Path) -> Result<()>
             live_instances.insert(instance);
         }
     }
+    let mut freed = 0u64;
+    let mut events = Vec::with_capacity(collectible.len());
     for (id, directory, instances, component_paths) in &validated {
         if directory.exists() {
+            freed = freed.saturating_add(directory_bytes(directory));
             std::fs::remove_dir_all(directory).map_err(|error| StoreError::Io(error.kind()))?;
+            // Fault injection for the crash test: the directory is gone and the
+            // rows are not yet collected, which is exactly the state a resume
+            // has to finish (R37).
+            if abort_after_directory {
+                std::process::abort();
+            }
         }
         for (instance, _location) in instances {
-            // An instance shared with a live or retained generation stays
-            // (SPEC-0006 section 4.1, R37).
+            // An instance shared with a live, retained, or still-referenced
+            // generation stays (SPEC-0006 section 4.1, R37).
             if live_instances.contains(instance) {
                 continue;
             }
             for path in component_paths {
                 if path.exists() {
+                    freed = freed.saturating_add(directory_bytes(path));
                     std::fs::remove_dir_all(path).map_err(|error| StoreError::Io(error.kind()))?;
                 }
             }
@@ -721,6 +971,18 @@ pub(crate) fn collect_garbage(conn: &Connection, index_dir: &Path) -> Result<()>
             params![id],
         )
         .map_err(sqlite_to_store_error)?;
+        let channel: String = conn
+            .query_row(
+                "SELECT channel_id FROM generations WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .map_err(sqlite_to_store_error)?;
+        events.push(StorageEvent::GenerationStateChanged {
+            channel: ChannelId(channel),
+            generation: GenerationId(*id),
+            state: GenerationState::Collected,
+        });
     }
     // Unreferenced component directories (crash between apply and row write).
     let components_dir = index_dir.join("components");
@@ -734,6 +996,7 @@ pub(crate) fn collect_garbage(conn: &Connection, index_dir: &Path) -> Result<()>
             let relative = format!("components/{name}");
             let path = safe_index_path(index_dir, &relative)?;
             if path.exists() {
+                freed = freed.saturating_add(directory_bytes(&path));
                 std::fs::remove_dir_all(&path).map_err(|error| StoreError::Io(error.kind()))?;
             }
         }
@@ -757,11 +1020,25 @@ pub(crate) fn collect_garbage(conn: &Connection, index_dir: &Path) -> Result<()>
                 .optional()
                 .map_err(sqlite_to_store_error)?;
             if id.is_none() && path.exists() {
+                freed = freed.saturating_add(directory_bytes(&path));
                 std::fs::remove_dir_all(&path).map_err(|error| StoreError::Io(error.kind()))?;
             }
         }
     }
-    Ok(())
+    // Embedding-cache rows of a space no surviving generation references.
+    conn.execute(
+        "DELETE FROM embedding_cache WHERE space_key NOT IN (
+           SELECT space_key FROM generations
+           WHERE state != 'collected' AND space_key IS NOT NULL)",
+        [],
+    )
+    .map_err(sqlite_to_store_error)?;
+    tracing::debug!(
+        generations = events.len(),
+        bytes = freed,
+        "collected superseded generations"
+    );
+    Ok(events)
 }
 
 /// Mark every instance that fails its presence, checksum, or sequence check

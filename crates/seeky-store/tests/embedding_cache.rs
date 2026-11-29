@@ -16,7 +16,18 @@ use seeky_core::{PassageId, UnitRef};
 use seeky_store::{CacheLookup, EmbedRequest, GenerationRecipe, Store, WriteCommand};
 
 /// Begin and promote a text generation, returning it.
+///
+/// Promotion passes only because the new generation shares the active
+/// generation's lexical and filename instances and has no vector units to
+/// cover yet (the lexical-only start of SPEC-0006 §5.3).
 fn begin_and_promote(store: &Store, recipe: GenerationRecipe) -> seeky_core::GenerationId {
+    let building = begin(store, recipe);
+    promote(store, building);
+    building
+}
+
+/// Begin a text generation without promoting it (a background build).
+fn begin(store: &Store, recipe: GenerationRecipe) -> seeky_core::GenerationId {
     let channel = recipe.channel.clone();
     store
         .writer()
@@ -24,20 +35,22 @@ fn begin_and_promote(store: &Store, recipe: GenerationRecipe) -> seeky_core::Gen
         .unwrap()
         .wait()
         .unwrap();
-    let building = store
+    store
         .generation_status()
         .unwrap()
         .into_iter()
         .find(|status| status.channel == channel)
         .and_then(|status| status.building)
-        .expect("a building generation");
+        .expect("a building generation")
+}
+
+fn promote(store: &Store, generation: seeky_core::GenerationId) {
     store
         .writer()
-        .submit(WriteCommand::Promote(building))
+        .submit(WriteCommand::Promote(generation))
         .unwrap()
         .wait()
         .unwrap();
-    building
 }
 
 fn space_of(store: &Store, generation: seeky_core::GenerationId) -> String {
@@ -132,7 +145,7 @@ fn generation_change_misses() -> TestResult {
         CacheLookup::Hit(_)
     ));
 
-    let second = begin_and_promote(&store, recipe_in_space(4, "test/space-b"));
+    let second = begin(&store, recipe_in_space(4, "test/space-b"));
     let second_space = space_of(&store, second);
     assert_ne!(
         first_space, second_space,
@@ -181,7 +194,7 @@ fn input_recipe_version_change_changes_the_embed_key() -> TestResult {
         CacheLookup::Hit(_)
     ));
 
-    let next = begin_and_promote(&store, recipe_with_input_version(4, version + 1));
+    let next = begin(&store, recipe_with_input_version(4, version + 1));
     let next_space = space_of(&store, next);
     assert_ne!(
         current_space, next_space,
@@ -298,7 +311,7 @@ fn cache_never_returns_a_vector_from_another_recipe() -> TestResult {
         commit_one(&store, current, passage, &input);
         inputs.push(input);
     }
-    let next = begin_and_promote(&store, recipe_with_input_version(4, version + 1));
+    let next = begin(&store, recipe_with_input_version(4, version + 1));
     let next_space = space_of(&store, next);
     for input in &inputs {
         assert!(

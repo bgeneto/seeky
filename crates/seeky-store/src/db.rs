@@ -1377,3 +1377,52 @@ pub(crate) fn coverage(conn: &Connection) -> Result<Vec<seeky_core::ChannelCover
     }
     Ok(coverage)
 }
+
+/// Files whose passages still lack a vector in one generation (SPEC-0006-R38).
+///
+/// Returns `(root_id, rel_path)` pairs, sorted. A file counts when at least one
+/// of its passages in the generation's chunking has no `vector_entries` row in
+/// any text vector instance of that generation, so a resumed build enqueues
+/// exactly the files that still need work.
+pub(crate) fn rebuild_targets(
+    conn: &Connection,
+    generation: seeky_core::GenerationId,
+) -> Result<Vec<(String, String)>> {
+    let chunking: Option<i64> = conn
+        .query_row(
+            "SELECT chunking_id FROM generations WHERE id = ?1",
+            params![generation.0],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sqlite_to_store_error)?
+        .flatten();
+    let Some(chunking) = chunking else {
+        return Ok(Vec::new());
+    };
+    let mut statement = conn
+        .prepare(
+            "SELECT DISTINCT f.root_id, f.rel_path
+             FROM files f
+             JOIN passages p ON p.file_id = f.id AND p.chunking_id = ?2
+             WHERE EXISTS (
+                 SELECT 1 FROM passages pending
+                 WHERE pending.file_id = f.id AND pending.chunking_id = ?2
+                   AND NOT EXISTS (
+                       SELECT 1 FROM vector_entries ve
+                       JOIN generation_components gc ON gc.instance_id = ve.instance_id
+                       JOIN index_instances i ON i.id = ve.instance_id
+                       WHERE gc.generation_id = ?1
+                         AND i.kind = 'vector' AND i.modality = 'text'
+                         AND ve.unit_kind = 'passage' AND ve.unit_id = pending.id))
+             ORDER BY f.root_id, f.rel_path",
+        )
+        .map_err(sqlite_to_store_error)?;
+    statement
+        .query_map(params![generation.0, chunking], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .map_err(sqlite_to_store_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)
+}

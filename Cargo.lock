@@ -4729,6 +4729,7 @@ name = "seeky-store"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "fs4",
  "fst",
  "rusqlite",
  "seeky-core",

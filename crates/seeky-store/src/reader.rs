@@ -206,6 +206,11 @@ pub struct ReadSnapshot {
     connection: SharedConnection,
     pool: std::sync::Arc<ReaderPool>,
     generations: std::sync::Arc<PublishedSnapshots>,
+    /// Generations this snapshot pins; released on drop so garbage collection
+    /// can tell when no search is inside a retired generation
+    /// (SPEC-0006-R37).
+    pinned: Vec<GenerationId>,
+    readers: std::sync::Arc<crate::GenerationReaders>,
     indexes: GenerationIndexes,
 }
 
@@ -214,6 +219,8 @@ impl ReadSnapshot {
         connection: Connection,
         pool: std::sync::Arc<ReaderPool>,
         generations: std::sync::Arc<PublishedSnapshots>,
+        pinned: Vec<GenerationId>,
+        readers: std::sync::Arc<crate::GenerationReaders>,
         counts: Option<std::sync::Arc<BackendOpenCounts>>,
     ) -> Self {
         let connection = SharedConnection::new(connection);
@@ -223,6 +230,8 @@ impl ReadSnapshot {
             connection,
             pool,
             generations,
+            pinned,
+            readers,
             indexes,
         }
     }
@@ -721,6 +730,21 @@ impl ReadSnapshot {
     pub fn coverage(&self) -> Result<Vec<seeky_core::ChannelCoverage>> {
         self.with(crate::db::coverage)
     }
+
+    /// Files whose passages still lack a vector in one generation, for a
+    /// resumed build (SPEC-0006-R38).
+    ///
+    /// The list is `(root_id, rel_path)` pairs, sorted; no path, content, or
+    /// count of embedded units leaves the store. Resuming enqueues only these,
+    /// so a build that was interrupted after committing some files never
+    /// re-embeds or re-visits the ones already inside the generation.
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn rebuild_targets(&self, generation: GenerationId) -> Result<Vec<(String, String)>> {
+        self.with(|connection| crate::db::rebuild_targets(connection, generation))
+    }
 }
 
 /// Decode little-endian `f32` bytes; a length that is not a multiple of four is
@@ -751,6 +775,7 @@ impl Drop for ReadSnapshot {
             let _ = connection.execute_batch("ROLLBACK");
             self.pool.release(connection);
         }
+        self.readers.release(&self.pinned);
     }
 }
 
