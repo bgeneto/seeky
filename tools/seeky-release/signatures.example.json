@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "release_date": "2026-11-29",
+  "default": {
+    "state": "unsigned",
+    "reason": "no signing certificate was supplied; declared unsigned under release.signature_policy=declared (SPEC-0015-R14)"
+  }
+}
