@@ -105,6 +105,8 @@ impl RankingOutcome {
                 .iter()
                 .map(|document| (document.doc_id.clone(), document.signals))
                 .collect::<Vec<(DocId, DocumentSignals)>>(),
+            query_rules: self.analysis.rules.clone(),
+            query_emphasis: crate::query::route(self.analysis.class, &self.analysis.rules).emphasis,
             dedupe: self.dedupe,
             rerank: self.rerank,
             shortfall: self.shortfall,

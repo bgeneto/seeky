@@ -20,13 +20,15 @@ use crate::retrieve::{self, FirstStage, RetrievalRequest};
 use crate::{Error, RankingError, Result};
 use seeky_core::{
     BackendDescriptor, CancelToken, CandidateDepths, ChunkContext, DepthReport, DocumentMetadata,
-    Emission, FilterApplication, FilterMode, FilterReport, FilterSupport, Hydration, PassageId,
-    RankingCandidateDepths, RankingConfig, RankingEvent, RankingStage, ResolvedFilter,
-    RetrieverRank, SearchHit, SearchStage, StageEvent, StageSwitch, StageTiming, UnitFilter,
-    UnitRef, document_matches,
+    Emission, FilterApplication, FilterMode, FilterReport, FilterSupport, Hydration, MaxStage,
+    PassageId, RankingCandidateDepths, RankingConfig, RankingEvent, RankingStage, ResolvedFilter,
+    RetrieverRank, SearchHit, SearchStage, SkipReason, StageEvent, StageSwitch, StageTiming,
+    UnitFilter, UnitRef, document_matches,
 };
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
+
+use crate::query::QueryEnvironment;
 
 /// One search pipeline invocation.
 #[derive(Clone, Copy)]
@@ -102,6 +104,11 @@ pub fn search_first_stage(params: &SearchParameters<'_>) -> Result<SearchResult>
 /// The config is authoritative for every knob, including the candidate depths;
 /// `params.candidate_depths` is only the bridge input of [`search_first_stage`].
 ///
+/// The analysis runs with the default [`QueryEnvironment`]: no supplied `now`,
+/// no extension registry, and no registered roots, so relative dates and `in:`
+/// stay literal text. [`search_with_ranking_in`] passes what the engine
+/// resolved.
+///
 /// # Errors
 ///
 /// [`RankingError::InvalidConfig`] before any retrieval, a typed index or store
@@ -111,6 +118,32 @@ pub fn search_with_ranking(
     params: &SearchParameters<'_>,
     ranking: &RankingConfig,
     cancel: Option<&CancelToken>,
+) -> std::result::Result<RankingOutcome, RankingError> {
+    search_with_ranking_in(params, ranking, cancel, &QueryEnvironment::default())
+}
+
+/// Run one ranking pass with the analyzer's external inputs (WP-4.2).
+///
+/// `environment` supplies the UTC `now` for relative dates, the index's
+/// extension registry, and the registered roots for `in:`. Every input is
+/// caller-supplied: the pass never reads the wall clock (R18) or the
+/// filesystem (R1).
+///
+/// The class budget of §5.2 shortens the pass: a budget below `Refined` stops
+/// before diversity and snippets and reports both stages as
+/// `SkippedByQueryClass`, and a budget that forbids reranking records
+/// `RerankOutcome::Skipped { QueryClass }`. The blocking pass still fuses the
+/// Instant retrievers into one list — the Instant-only delivery is SPEC-0002
+/// v2's (WP-4.3) — but it never runs dense retrieval for an `Instant` budget.
+///
+/// # Errors
+///
+/// As [`search_with_ranking`].
+pub fn search_with_ranking_in(
+    params: &SearchParameters<'_>,
+    ranking: &RankingConfig,
+    cancel: Option<&CancelToken>,
+    environment: &QueryEnvironment<'_>,
 ) -> std::result::Result<RankingOutcome, RankingError> {
     ranking.validate()?;
     let limit = params.limit.max(1);
@@ -122,10 +155,16 @@ pub fn search_with_ranking(
     let mut stages: Vec<StageTiming> = Vec::with_capacity(5);
     let mut events: Vec<RankingEvent> = Vec::new();
 
-    // Analyze (§5.1: Instant).
+    // Analyze (§5.1: Instant). The budget the class allows shortens the pass.
     retrieve::poll(cancel)?;
     let started = Instant::now();
-    let analysis = query::analyze(params.query, &ranking.query);
+    let analysis = query::analyze(params.query, &ranking.query, environment);
+    let budget = analysis.stage_budget;
+    let refine_allowed = budget.max_stage >= MaxStage::Refined;
+    if budget.max_stage < MaxStage::Hybrid {
+        // The Instant emission has no dense retrieval (§5.1).
+        depths.dense = 0;
+    }
     record_event(
         &mut events,
         Emission::Instant,
@@ -163,7 +202,8 @@ pub fn search_with_ranking(
         Some(instant_units),
         retrieval.timings.lexical_ns + retrieval.timings.filename_ns,
     );
-    if retrieval.timings.dense_ns.is_some() {
+    let dense_executed = params.query_vector.is_some() && depths.dense > 0;
+    if dense_executed {
         record_event(
             &mut events,
             Emission::Hybrid,
@@ -182,7 +222,7 @@ pub fn search_with_ranking(
         None,
         retrieval.lexical.len(),
     );
-    if params.query_vector.is_some() {
+    if dense_executed {
         record_stage(
             params.telemetry,
             &mut stages,
@@ -232,16 +272,21 @@ pub fn search_with_ranking(
         fused_ns,
     );
     let pool_len = fused_passages.len();
-    let post_filtering = params.filter.is_some() && pushdown.is_none();
+    let inline_filter = inline_filter(&analysis, environment);
+    let inline_active = inline_filter.is_some();
+    let post_filtering = (params.filter.is_some() && pushdown.is_none()) || inline_active;
+    let phrases = analysis.phrases.clone();
 
     let mut filter_report = None;
     let mut survivors: Vec<(ChunkContext, f64)> = Vec::new();
     let mut examined = pool_len;
     let mut matched = pool_len;
     if !fused_passages.is_empty() {
-        // Post filtering must see the complete pool; every other path only
-        // needs the response depth, so the interactive cost is unchanged.
-        let fetch = if post_filtering {
+        // Post filtering must see the complete pool; the phrase survival rule
+        // needs it too, because the requested depth must not drop a phrase
+        // match the pool contains (R14). Every other path only needs the
+        // response depth, so the interactive cost is unchanged.
+        let fetch = if post_filtering || !phrases.is_empty() {
             pool_len
         } else {
             pool_len.min(limit)
@@ -261,35 +306,41 @@ pub fn search_with_ranking(
                 candidates.push((context.clone(), *score));
             }
         }
-        survivors = match params.filter {
-            Some(filter) if post_filtering => {
-                let survivors: Vec<(ChunkContext, f64)> = candidates
-                    .into_iter()
-                    .filter(|(context, _)| context_matches(filter, context))
-                    .collect();
-                examined = pool_len;
-                matched = survivors.len();
-                survivors
-            }
-            _ => candidates,
-        };
+        survivors = candidates;
+        if let Some(filter) = params.filter
+            && post_filtering
+        {
+            survivors.retain(|(context, _)| context_matches(filter, context));
+        }
+        if let Some(filter) = &inline_filter {
+            survivors.retain(|(context, _)| context_matches(filter, context));
+        }
+        if post_filtering {
+            examined = pool_len;
+            matched = survivors.len();
+        }
     }
-    if params.filter.is_some() {
-        let mode = if pushdown.is_some() {
-            FilterMode::Pushdown
-        } else {
+    if params.filter.is_some() || inline_active {
+        let mode = if inline_active || pushdown.is_none() {
             FilterMode::Post
+        } else {
+            FilterMode::Pushdown
         };
-        let applications = params
+        let mut applications = params
             .filter
-            .map(|filter| {
-                filter
-                    .active_kinds()
-                    .into_iter()
-                    .map(|kind| FilterApplication { kind, mode })
-                    .collect::<Vec<_>>()
-            })
+            .map(ResolvedFilter::active_kinds)
             .unwrap_or_default();
+        if let Some(filter) = &inline_filter {
+            for kind in filter.active_kinds() {
+                if !applications.contains(&kind) {
+                    applications.push(kind);
+                }
+            }
+        }
+        let applications = applications
+            .into_iter()
+            .map(|kind| FilterApplication { kind, mode })
+            .collect::<Vec<_>>();
         let returned = matched.min(limit);
         filter_report = Some(FilterReport {
             mode,
@@ -352,53 +403,90 @@ pub fn search_with_ranking(
     crate::document::order_documents(&mut grouping.documents);
     survivors.retain(|(context, _)| kept_passages.contains(&context.chunk_id));
 
-    // Refined: diversity, then snippets over the returned candidates.
+    // Refined: diversity, then snippets over the returned candidates. The class
+    // budget may stop the pass at Hybrid (R19); the stages still report why.
     retrieve::poll(cancel)?;
     let started = Instant::now();
-    let diverse = diversity::diversify(grouping.documents, &ranking.diversity);
+    let diverse = if refine_allowed {
+        diversity::diversify(grouping.documents, &ranking.diversity)
+    } else {
+        grouping.documents
+    };
     record_event(
         &mut events,
         Emission::Refined,
         RankingStage::Diversify,
-        switch_for(ranking.diversity.enabled),
+        if refine_allowed {
+            switch_for(ranking.diversity.enabled)
+        } else {
+            StageSwitch::SkippedByQueryClass
+        },
         Some(diverse.len()),
         Some(diverse.len()),
         retrieve::elapsed_ns(started),
     );
 
     let selected = survivors.len().min(limit);
+    if !phrases.is_empty() {
+        // R14: a quoted-phrase match inside the filtered candidate set is never
+        // removed by the requested depth. Stable: non-matches keep fused order,
+        // and the final hit order is still score-first inside `build_hits`.
+        survivors.sort_by_key(|(context, _)| !query::phrase_matches(&context.text, &phrases));
+    }
     survivors.truncate(selected);
     retrieve::poll(cancel)?;
     let started = Instant::now();
-    let hits = outcome::build_hits(
-        survivors,
-        params.query,
-        &HitSources {
-            lexical: &retrieval.lexical,
-            dense: &retrieval.dense,
-            filename: &retrieval.filename,
-        },
-        ranking.snippets.enabled,
-    )?;
+    let hits = if refine_allowed {
+        outcome::build_hits(
+            survivors,
+            &analysis.normalized,
+            &HitSources {
+                lexical: &retrieval.lexical,
+                dense: &retrieval.dense,
+                filename: &retrieval.filename,
+            },
+            ranking.snippets.enabled,
+        )?
+    } else {
+        // The Hybrid budget stops before snippets (R19); the hit list is the
+        // same shape with the snippet switch reported as skipped.
+        outcome::build_hits(
+            survivors,
+            &analysis.normalized,
+            &HitSources {
+                lexical: &retrieval.lexical,
+                dense: &retrieval.dense,
+                filename: &retrieval.filename,
+            },
+            false,
+        )?
+    };
     let snippets_ns = retrieve::elapsed_ns(started);
     if selected > 0 {
+        let switch = if refine_allowed {
+            switch_for(ranking.snippets.enabled)
+        } else {
+            StageSwitch::SkippedByQueryClass
+        };
         record_event(
             &mut events,
             Emission::Refined,
             RankingStage::Snippets,
-            switch_for(ranking.snippets.enabled),
+            switch,
             Some(selected),
             Some(hits.len()),
             snippets_ns,
         );
-        record_stage(
-            params.telemetry,
-            &mut stages,
-            SearchStage::Snippets,
-            snippets_ns,
-            Some(selected),
-            hits.len(),
-        );
+        if refine_allowed {
+            record_stage(
+                params.telemetry,
+                &mut stages,
+                SearchStage::Snippets,
+                snippets_ns,
+                Some(selected),
+                hits.len(),
+            );
+        }
     }
     record_stage(
         params.telemetry,
@@ -410,10 +498,31 @@ pub fn search_with_ranking(
     );
 
     // The reranked emission is WP-4.8's; record why it did not replace the
-    // ordering instead of inventing one (R48).
-    let (rerank, rerank_event) = rerank::outcome(&ranking.rerank, &analysis.stage_budget);
+    // ordering instead of inventing one (R48). A class that forbids reranking
+    // says so, not "disabled by config" (R19).
+    let (rerank, rerank_event) = if budget.rerank_allowed {
+        rerank::outcome(&ranking.rerank, &budget)
+    } else {
+        (
+            seeky_core::RerankOutcome::Skipped {
+                reason: SkipReason::QueryClass,
+            },
+            None,
+        )
+    };
     if let Some(event) = rerank_event {
         events.push(event);
+    }
+    if !budget.rerank_allowed {
+        record_event(
+            &mut events,
+            Emission::Reranked,
+            RankingStage::Rerank,
+            StageSwitch::SkippedByQueryClass,
+            Some(hits.len()),
+            Some(hits.len()),
+            0,
+        );
     }
 
     let mut distinct_documents = HashSet::with_capacity(hits.len());
@@ -550,4 +659,46 @@ fn context_matches(filter: &ResolvedFilter, context: &ChunkContext) -> bool {
             path: &context.path,
         },
     )
+}
+
+/// The inline filter of the query in the pipeline's resolved shape (R17).
+///
+/// `ext:` and date predicates need no store lookup; `in:` uses the root the
+/// analyzer resolved against the caller's registry. A folder whose root is
+/// absent fails closed with a prefix no path can carry, so a filtered-out
+/// document is never resurrected (R20).
+fn inline_filter(
+    analysis: &seeky_core::QueryAnalysis,
+    environment: &QueryEnvironment<'_>,
+) -> Option<ResolvedFilter> {
+    let filter = analysis.filters.as_ref()?;
+    let folder_absolute_prefix = filter.folder.as_ref().map(|folder| {
+        environment
+            .roots
+            .iter()
+            .find(|root| root.id == folder.root_id)
+            .map_or_else(
+                || format!("\u{0}/{}", folder.relative_prefix),
+                |root| {
+                    format!(
+                        "{}/{}",
+                        root.absolute_prefix.trim_end_matches('/'),
+                        folder.relative_prefix
+                    )
+                },
+            )
+    });
+    let resolved = ResolvedFilter {
+        extensions: filter.extensions.clone(),
+        modified_after_ns: filter.modified_after_ns,
+        modified_before_ns: filter.modified_before_ns,
+        folder_absolute_prefix,
+        min_bytes: filter.min_bytes,
+        max_bytes: filter.max_bytes,
+    };
+    if resolved.is_empty() {
+        None
+    } else {
+        Some(resolved)
+    }
 }

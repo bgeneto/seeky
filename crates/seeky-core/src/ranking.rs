@@ -1191,6 +1191,11 @@ pub struct QueryAnalysis {
     pub class: QueryClass,
     /// Work the class allows.
     pub stage_budget: StageBudget,
+    /// Analyzer rules that fired, in the order they fired (WP-4.2).
+    ///
+    /// Rule identities only, never query text (R55). The last entry is always
+    /// the class row that won.
+    pub rules: Vec<QueryRule>,
 }
 
 /// One removed inline filter fragment.
@@ -1200,6 +1205,140 @@ pub struct FilterFragment {
     pub kind: crate::FilterKind,
     /// Character span in the original query.
     pub text_span: (u32, u32),
+}
+
+/// One analyzer rule that fired for a query (SPEC-0010 §5.2, WP-4.2).
+///
+/// The set is closed and ordered so a report can print it deterministically:
+/// identifier and filename-like detections, inline-filter fragments, the
+/// quoted-phrase fact, and the class row that won. It carries a rule identity
+/// only, never query text (R55).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QueryRule {
+    /// A `8-4-4-4-12` hexadecimal UUID token.
+    IdentifierUuid,
+    /// A 32, 40, or 64 character hexadecimal hash.
+    IdentifierHash,
+    /// A mixed digit/letter code token, 4–32 characters.
+    IdentifierCode,
+    /// A `v?<digits>.<digits>(.<digits>)?(-<alnum>)?` version token.
+    IdentifierVersion,
+    /// A local-part `@` domain with a dot.
+    IdentifierEmail,
+    /// A token with a path separator and one component.
+    IdentifierPath,
+    /// A recognised extension token (`.pdf`, `ext:pdf`).
+    FilenameExtension,
+    /// A path separator in the query.
+    FilenamePathSeparator,
+    /// A camelCase or PascalCase token.
+    FilenameCamelCase,
+    /// A snake_case token.
+    FilenameSnakeCase,
+    /// A `<name> <ext>` known-item shape.
+    FilenameKnownItemShape,
+    /// An `ext:` inline filter.
+    FilterExtension,
+    /// An `in:` inline filter.
+    FilterFolder,
+    /// An ISO-8601 date or date range.
+    FilterDate,
+    /// A Portuguese relative-date expression.
+    FilterRelativeDatePt,
+    /// An English relative-date expression.
+    FilterRelativeDateEn,
+    /// A balanced quoted phrase.
+    QuotedPhrase,
+    /// The `identifier` class row won.
+    ClassIdentifier,
+    /// The `navigational` class row won.
+    ClassNavigational,
+    /// The `conceptual` class row won.
+    ClassConceptual,
+    /// The `mixed` catch-all row won.
+    ClassMixed,
+}
+
+impl QueryRule {
+    /// Stable label for reports and diagnostics.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::IdentifierUuid => "identifier_uuid",
+            Self::IdentifierHash => "identifier_hash",
+            Self::IdentifierCode => "identifier_code",
+            Self::IdentifierVersion => "identifier_version",
+            Self::IdentifierEmail => "identifier_email",
+            Self::IdentifierPath => "identifier_path",
+            Self::FilenameExtension => "filename_extension",
+            Self::FilenamePathSeparator => "filename_path_separator",
+            Self::FilenameCamelCase => "filename_camel_case",
+            Self::FilenameSnakeCase => "filename_snake_case",
+            Self::FilenameKnownItemShape => "filename_known_item_shape",
+            Self::FilterExtension => "filter_extension",
+            Self::FilterFolder => "filter_folder",
+            Self::FilterDate => "filter_date",
+            Self::FilterRelativeDatePt => "filter_relative_date_pt",
+            Self::FilterRelativeDateEn => "filter_relative_date_en",
+            Self::QuotedPhrase => "quoted_phrase",
+            Self::ClassIdentifier => "class_identifier",
+            Self::ClassNavigational => "class_navigational",
+            Self::ClassConceptual => "class_conceptual",
+            Self::ClassMixed => "class_mixed",
+        }
+    }
+}
+
+/// Retriever the analyzer emphasized for a query class (§5.2, R15, R16).
+///
+/// Emphasis is applied by the fusion stage through
+/// [`FusionConfig::class_weights`] when the strategy is
+/// [`FusionKind::QueryClassWeighted`]; the router records the decision so a
+/// report can attribute an ordering change to it. It never enables a stage the
+/// class forbids (R19).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RetrieverEmphasis {
+    /// Filename retrieval is emphasized.
+    pub filename: bool,
+    /// Lexical retrieval is emphasized.
+    pub lexical: bool,
+    /// Dense retrieval is emphasized.
+    pub dense: bool,
+}
+
+impl RetrieverEmphasis {
+    /// No retriever is emphasized.
+    #[must_use]
+    pub const fn none() -> Self {
+        Self {
+            filename: false,
+            lexical: false,
+            dense: false,
+        }
+    }
+
+    /// The §5.2 emphasis of a query class.
+    ///
+    /// `identifier` emphasizes lexical and filename retrieval (an exact-match
+    /// query), `navigational` emphasizes filename retrieval, and the two broad
+    /// classes emphasize nothing.
+    #[must_use]
+    pub const fn for_class(class: QueryClass) -> Self {
+        match class {
+            QueryClass::Identifier => Self {
+                filename: true,
+                lexical: true,
+                dense: false,
+            },
+            QueryClass::Navigational => Self {
+                filename: true,
+                lexical: false,
+                dense: false,
+            },
+            QueryClass::Conceptual | QueryClass::Mixed => Self::none(),
+        }
+    }
 }
 
 /// Deterministic query class (§5.2).
@@ -1214,6 +1353,25 @@ pub enum QueryClass {
     Conceptual,
     /// Anything else.
     Mixed,
+}
+
+impl QueryClass {
+    /// The stage budget of the §5.2 class table.
+    ///
+    /// This mapping is the spec's rule table, not a tunable: `identifier`
+    /// reaches Hybrid and never reranks, and the other three reach Refined
+    /// with reranking allowed. A class may only shorten work, never enable a
+    /// stage another class forbids (R19).
+    #[must_use]
+    pub const fn stage_budget(self) -> StageBudget {
+        match self {
+            Self::Identifier => StageBudget {
+                max_stage: MaxStage::Hybrid,
+                rerank_allowed: false,
+            },
+            Self::Navigational | Self::Conceptual | Self::Mixed => StageBudget::full(),
+        }
+    }
 }
 
 /// Work the query class allows.
@@ -1546,6 +1704,10 @@ pub struct RankingDiagnostics {
     pub query_class: QueryClass,
     /// Work the class allowed.
     pub stage_budget: StageBudget,
+    /// Analyzer rules that fired (WP-4.2): rule identities, never query text.
+    pub query_rules: Vec<QueryRule>,
+    /// Retriever emphasis the class implied (R15, R16).
+    pub query_emphasis: RetrieverEmphasis,
     /// Executed stages, one per (emission, stage), in canonical order.
     pub stages: Vec<StageEvent>,
     /// Per-document signals, empty until the document layer computes them.
