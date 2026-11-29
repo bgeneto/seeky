@@ -9,6 +9,10 @@ use crate::manifest::{
     variant_digest, verify_component_files,
 };
 use crate::ocr::OrtOcrTranscriber;
+use crate::provider::{
+    AssetCache, DiagnosticsLog, HardwareProbe, PlatformProbe, ProviderConfig, ProviderLayer,
+    ResilientRunner,
+};
 use crate::reranker::OrtCrossEncoderReranker;
 use crate::session::{
     OrtFactory, SessionFactory, SessionLimits, SessionRunner, SessionSpec, init_runtime,
@@ -18,12 +22,15 @@ use crate::sparse::{OrtSparseEncoder, SparseLimits};
 use crate::tokens::{RealTokenizerFactory, TokenizerFactory};
 use crate::vision::OrtVisionEmbedder;
 use seeky_core::{
-    ActiveModelDescriptor, AssetKind, ComponentSpec, CrossEncoderReranker, InferError, InferEvent,
-    InferEventSink, Modality, ModelRole, ModelVariant, OcrTranscriber, ProviderKind, SparseEncoder,
-    TensorRole, TextEmbedder, TokenizerSpec, VisionEmbedder, Workload,
+    ActiveModelDescriptor, AssetKind, ComponentSpec, CrossEncoderReranker, EpSupplier,
+    FallbackReason, HardwareProfile, InferError, InferEvent, InferEventSink, Modality, ModelRole,
+    ModelVariant, OcrTranscriber, ProviderAvailability, ProviderDiagnostics, ProviderEvent,
+    ProviderEventSink, ProviderId, ProviderKind, SparseEncoder, TensorRole, TextEmbedder,
+    TokenizerSpec, VisionEmbedder, Workload,
 };
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Process-wide ORT runtime configuration (SPEC-0005 §4.3).
@@ -42,6 +49,14 @@ pub struct ModelRegistry {
     factory: Arc<dyn SessionFactory>,
     tokenizers: Arc<dyn TokenizerFactory>,
     verified: Mutex<HashSet<String>>,
+    /// Providers refused for this process, keyed by SPEC-0005-R17's tuple
+    /// (SPEC-0012-R6, §5.1).
+    refused: Arc<Mutex<HashSet<String>>>,
+    /// Fallback events already reported, keyed per (component, provider,
+    /// reason), so one state change is reported once (SPEC-0012-R7).
+    fallbacks: Arc<Mutex<HashSet<String>>>,
+    provider: Arc<ProviderLayer>,
+    provider_events: Arc<DiagnosticsLog>,
     device_fingerprint: String,
     ort_label: String,
 }
@@ -52,14 +67,26 @@ impl ModelRegistry {
     /// was already initialized.
     pub fn init(config: OrtRuntimeConfig, events: Arc<dyn InferEventSink>) -> Result<Self> {
         init_runtime(&config.ort_library_path)?;
+        let ort_label = "ort-2.0.0-rc.10".to_string();
+        let device_fingerprint = device_fingerprint();
+        let provider_events = Arc::new(DiagnosticsLog::default());
+        let provider = Arc::new(ProviderLayer::new(
+            AssetCache::from_ort_cache(&config.cache_dir),
+            ProviderConfig::new(ort_label.clone(), device_fingerprint.clone()),
+            Arc::clone(&provider_events),
+        ));
         Ok(Self {
             cache_dir: config.cache_dir,
             events,
             factory: Arc::new(OrtFactory),
             tokenizers: Arc::new(RealTokenizerFactory),
             verified: Mutex::new(HashSet::new()),
-            device_fingerprint: device_fingerprint(),
-            ort_label: "ort-2.0.0-rc.10".to_string(),
+            refused: Arc::new(Mutex::new(HashSet::new())),
+            fallbacks: Arc::new(Mutex::new(HashSet::new())),
+            provider,
+            provider_events,
+            device_fingerprint,
+            ort_label,
         })
     }
 
@@ -72,12 +99,22 @@ impl ModelRegistry {
         factory: Arc<dyn SessionFactory>,
         tokenizers: Arc<dyn TokenizerFactory>,
     ) -> Self {
+        let provider_events = Arc::new(DiagnosticsLog::default());
+        let provider = Arc::new(ProviderLayer::new(
+            AssetCache::from_ort_cache(&cache_dir),
+            ProviderConfig::new("test", device_fingerprint()),
+            Arc::clone(&provider_events),
+        ));
         Self {
             cache_dir,
             events,
             factory,
             tokenizers,
             verified: Mutex::new(HashSet::new()),
+            refused: Arc::new(Mutex::new(HashSet::new())),
+            fallbacks: Arc::new(Mutex::new(HashSet::new())),
+            provider,
+            provider_events,
             device_fingerprint: device_fingerprint(),
             ort_label: "test".to_string(),
         }
@@ -91,6 +128,42 @@ impl ModelRegistry {
         allow_review_required: bool,
     ) -> Result<ValidatedManifest> {
         inspect_manifest(model_dir, allow_review_required)
+    }
+
+    /// Install the shell's provider diagnostics sink (SPEC-0012 §4.3).
+    pub fn set_provider_event_sink(&self, sink: Arc<dyn ProviderEventSink>) {
+        self.provider_events.set_sink(sink);
+    }
+
+    /// The versioned provider diagnostics envelope (SPEC-0012 §4.3).
+    #[must_use]
+    pub fn provider_diagnostics(&self) -> ProviderDiagnostics {
+        self.provider.diagnostics()
+    }
+
+    /// Probe the hardware profile in-process (SPEC-0012-R3).
+    pub fn detect_hardware(&self) -> HardwareProfile {
+        self.provider
+            .detect(Arc::new(PlatformProbe) as Arc<dyn HardwareProbe>)
+    }
+
+    /// Providers the process can currently offer (SPEC-0012 §4.2).
+    ///
+    /// WP-5.1 registers no vendor EP, so this is the CPU baseline plus an
+    /// optional GPU-tier offer; WP-5.2+ adds its loaders here.
+    #[must_use]
+    pub fn provider_availability(&self) -> Vec<ProviderAvailability> {
+        let profile = self
+            .provider
+            .profile()
+            .unwrap_or_else(|| self.detect_hardware());
+        self.provider.availability(&profile, &[])
+    }
+
+    /// The persisted measurement table (SPEC-0012-R5).
+    #[must_use]
+    pub fn provider_measurements(&self) -> seeky_core::MeasurementTable {
+        self.provider.measurements()
     }
 
     /// Load only the text component; never opens or stats vision assets (R22).
@@ -122,9 +195,17 @@ impl ModelRegistry {
                 }
                 continue;
             };
+            if provider == ProviderKind::Cuda {
+                self.refuse_cuda(manifest, component);
+                continue;
+            }
+            if provider != ProviderKind::Cpu && self.parity_refused(manifest, variant, provider) {
+                self.fallback(manifest, component, provider, FallbackReason::ParityFailed);
+                continue;
+            }
             verify_component_files(manifest, component, variant)?;
             let tokenizer = self.tokenizer(manifest, component)?;
-            let (query, indexing) =
+            let (query, indexing, armed) =
                 match self.create_pair(manifest, component, variant, provider, config) {
                     Ok(sessions) => sessions,
                     Err(error) if provider != ProviderKind::Cpu => {
@@ -165,16 +246,19 @@ impl ModelRegistry {
                 provider,
                 |records, tolerance| embedder.parity(records, tolerance),
             ) {
-                Ok(()) => return Ok(Arc::new(embedder)),
+                Ok(()) => {
+                    // Only a provider that reproduced the reference output may
+                    // serve; its CPU fallback is armed from here on (R6, R7).
+                    armed.store(true, Ordering::SeqCst);
+                    self.selected(manifest, component, provider, Workload::Query);
+                    self.selected(manifest, component, provider, Workload::Indexing);
+                    return Ok(Arc::new(embedder));
+                }
                 Err(ParityFailure::Fallback { measured, required })
                     if provider != ProviderKind::Cpu =>
                 {
-                    self.fallback(
-                        manifest,
-                        component,
-                        provider,
-                        seeky_core::FallbackReason::ParityFailed,
-                    );
+                    self.refuse_parity(manifest, variant, provider);
+                    self.fallback(manifest, component, provider, FallbackReason::ParityFailed);
                     let _ = (measured, required);
                     continue;
                 }
@@ -235,8 +319,16 @@ impl ModelRegistry {
                 }
                 continue;
             };
+            if provider == ProviderKind::Cuda {
+                self.refuse_cuda(manifest, component);
+                continue;
+            }
+            if provider != ProviderKind::Cpu && self.parity_refused(manifest, variant, provider) {
+                self.fallback(manifest, component, provider, FallbackReason::ParityFailed);
+                continue;
+            }
             verify_component_files(manifest, component, variant)?;
-            let session = match self.create_one(
+            let (session, armed) = match self.create_one(
                 manifest,
                 component,
                 variant,
@@ -244,7 +336,7 @@ impl ModelRegistry {
                 config,
                 Workload::Query,
             ) {
-                Ok(session) => session,
+                Ok(created) => created,
                 Err(error) if provider != ProviderKind::Cpu => {
                     self.fallback(
                         manifest,
@@ -283,14 +375,13 @@ impl ModelRegistry {
                 provider,
                 |records, tolerance| embedder.parity(records, tolerance),
             ) {
-                Ok(()) => return Ok(Arc::new(embedder)),
+                Ok(()) => {
+                    armed.store(true, Ordering::SeqCst);
+                    self.selected(manifest, component, provider, Workload::Query);
+                    return Ok(Arc::new(embedder));
+                }
                 Err(ParityFailure::Fallback { .. }) if provider != ProviderKind::Cpu => {
-                    self.fallback(
-                        manifest,
-                        component,
-                        provider,
-                        seeky_core::FallbackReason::ParityFailed,
-                    );
+                    self.fallback(manifest, component, provider, FallbackReason::ParityFailed);
                     continue;
                 }
                 Err(ParityFailure::Fallback { measured, required }) => {
@@ -329,9 +420,17 @@ impl ModelRegistry {
                 }
                 continue;
             };
+            if provider == ProviderKind::Cuda {
+                self.refuse_cuda(manifest, component);
+                continue;
+            }
+            if provider != ProviderKind::Cpu && self.parity_refused(manifest, variant, provider) {
+                self.fallback(manifest, component, provider, FallbackReason::ParityFailed);
+                continue;
+            }
             verify_component_files(manifest, component, variant)?;
             let tokenizer = self.tokenizer(manifest, component)?;
-            let session = match self.create_one(
+            let (session, armed) = match self.create_one(
                 manifest,
                 component,
                 variant,
@@ -339,7 +438,7 @@ impl ModelRegistry {
                 config,
                 Workload::Query,
             ) {
-                Ok(session) => session,
+                Ok(created) => created,
                 Err(error) if provider != ProviderKind::Cpu => {
                     self.fallback(
                         manifest,
@@ -367,14 +466,14 @@ impl ModelRegistry {
                 provider,
                 |records, tolerance| reranker.parity(records, tolerance),
             ) {
-                Ok(()) => return Ok(Arc::new(reranker)),
+                Ok(()) => {
+                    armed.store(true, Ordering::SeqCst);
+                    self.selected(manifest, component, provider, Workload::Query);
+                    return Ok(Arc::new(reranker));
+                }
                 Err(ParityFailure::Fallback { .. }) if provider != ProviderKind::Cpu => {
-                    self.fallback(
-                        manifest,
-                        component,
-                        provider,
-                        seeky_core::FallbackReason::ParityFailed,
-                    );
+                    self.refuse_parity(manifest, variant, provider);
+                    self.fallback(manifest, component, provider, FallbackReason::ParityFailed);
                     continue;
                 }
                 Err(ParityFailure::Fallback { measured, required }) => {
@@ -413,9 +512,17 @@ impl ModelRegistry {
                 }
                 continue;
             };
+            if provider == ProviderKind::Cuda {
+                self.refuse_cuda(manifest, component);
+                continue;
+            }
+            if provider != ProviderKind::Cpu && self.parity_refused(manifest, variant, provider) {
+                self.fallback(manifest, component, provider, FallbackReason::ParityFailed);
+                continue;
+            }
             verify_component_files(manifest, component, variant)?;
             let tokenizer = self.tokenizer(manifest, component)?;
-            let session = match self.create_one(
+            let (session, armed) = match self.create_one(
                 manifest,
                 component,
                 variant,
@@ -423,7 +530,7 @@ impl ModelRegistry {
                 config,
                 Workload::Query,
             ) {
-                Ok(session) => session,
+                Ok(created) => created,
                 Err(error) if provider != ProviderKind::Cpu => {
                     self.fallback(
                         manifest,
@@ -436,6 +543,10 @@ impl ModelRegistry {
                 }
                 Err(error) => return Err(error),
             };
+            // A sparse encoder has no parity contract yet: its fallback is
+            // armed immediately (WP-4.11 owns its parity gate).
+            armed.store(true, Ordering::SeqCst);
+            self.selected(manifest, component, provider, Workload::Query);
             let descriptor = self.descriptor(manifest, component, variant, provider, config)?;
             return Ok(Arc::new(OrtSparseEncoder::new(
                 descriptor,
@@ -481,7 +592,18 @@ impl ModelRegistry {
             ) else {
                 continue;
             };
-            let vision_session = match self.create_one(
+            if provider == ProviderKind::Cuda {
+                self.refuse_cuda(manifest, vision);
+                continue;
+            }
+            if provider != ProviderKind::Cpu
+                && (self.parity_refused(manifest, vision_variant, provider)
+                    || self.parity_refused(manifest, decoder_variant, provider))
+            {
+                self.fallback(manifest, vision, provider, FallbackReason::ParityFailed);
+                continue;
+            }
+            let (vision_session, vision_armed) = match self.create_one(
                 manifest,
                 vision,
                 vision_variant,
@@ -489,7 +611,7 @@ impl ModelRegistry {
                 config,
                 Workload::Query,
             ) {
-                Ok(session) => session,
+                Ok(created) => created,
                 Err(error) if provider != ProviderKind::Cpu => {
                     self.fallback(
                         manifest,
@@ -502,7 +624,7 @@ impl ModelRegistry {
                 }
                 Err(error) => return Err(error),
             };
-            let decoder_session = match self.create_one(
+            let (decoder_session, decoder_armed) = match self.create_one(
                 manifest,
                 decoder,
                 decoder_variant,
@@ -510,7 +632,7 @@ impl ModelRegistry {
                 config,
                 Workload::Query,
             ) {
-                Ok(session) => session,
+                Ok(created) => created,
                 Err(error) if provider != ProviderKind::Cpu => {
                     self.fallback(
                         manifest,
@@ -542,6 +664,9 @@ impl ModelRegistry {
             // OCR parity-on-load needs a deployed transcriber model and the
             // image pipeline (WP-3.8, WP-2.13); v1 verifies hashes and records
             // the load, and the CPU parity contract applies to text roles.
+            vision_armed.store(true, Ordering::SeqCst);
+            decoder_armed.store(true, Ordering::SeqCst);
+            self.selected(manifest, decoder, provider, Workload::Query);
             self.mark_verified(manifest, decoder, decoder_variant, provider);
             return Ok(Arc::new(transcriber));
         }
@@ -622,15 +747,16 @@ impl ModelRegistry {
     fn create_one(
         &self,
         manifest: &ValidatedManifest,
-        _component: &ComponentSpec,
+        component: &ComponentSpec,
         variant: &ModelVariant,
         provider: ProviderKind,
         config: &seeky_core::SessionConfig,
         workload: Workload,
-    ) -> Result<Box<dyn SessionRunner>> {
+    ) -> Result<(Box<dyn SessionRunner>, Arc<AtomicBool>)> {
         let specs =
-            self.session_specs(manifest, _component, variant, provider, config, &[workload])?;
-        self.factory.create(&specs[0])
+            self.session_specs(manifest, component, variant, provider, config, &[workload])?;
+        let runner = self.factory.create(&specs[0])?;
+        self.wrap_runner(manifest, component, specs[0].clone(), runner)
     }
 
     fn create_pair(
@@ -640,7 +766,7 @@ impl ModelRegistry {
         variant: &ModelVariant,
         provider: ProviderKind,
         config: &seeky_core::SessionConfig,
-    ) -> Result<(Box<dyn SessionRunner>, Box<dyn SessionRunner>)> {
+    ) -> Result<ComponentSessions> {
         let specs = self.session_specs(
             manifest,
             component,
@@ -651,7 +777,69 @@ impl ModelRegistry {
         )?;
         let query = self.factory.create(&specs[0])?;
         let indexing = self.factory.create(&specs[1])?;
-        Ok((query, indexing))
+        let (query, armed) = self.wrap_runner(manifest, component, specs[0].clone(), query)?;
+        let (indexing, _) = self.wrap_runner_with(
+            manifest,
+            component,
+            specs[1].clone(),
+            indexing,
+            Arc::clone(&armed),
+        )?;
+        Ok((query, indexing, armed))
+    }
+
+    /// Wrap a non-CPU session so a runtime failure is redone on CPU, armed only
+    /// after parity passes (SPEC-0012-R7, R13).
+    fn wrap_runner(
+        &self,
+        manifest: &ValidatedManifest,
+        component: &ComponentSpec,
+        spec: SessionSpec,
+        runner: Box<dyn SessionRunner>,
+    ) -> Result<(Box<dyn SessionRunner>, Arc<AtomicBool>)> {
+        self.wrap_runner_with(
+            manifest,
+            component,
+            spec,
+            runner,
+            Arc::new(AtomicBool::new(false)),
+        )
+    }
+
+    fn wrap_runner_with(
+        &self,
+        manifest: &ValidatedManifest,
+        component: &ComponentSpec,
+        spec: SessionSpec,
+        runner: Box<dyn SessionRunner>,
+        armed: Arc<AtomicBool>,
+    ) -> Result<(Box<dyn SessionRunner>, Arc<AtomicBool>)> {
+        if spec.provider == ProviderKind::Cpu {
+            armed.store(true, Ordering::SeqCst);
+            return Ok((runner, armed));
+        }
+        let from = spec.provider;
+        let cpu_spec = SessionSpec {
+            provider: ProviderKind::Cpu,
+            ..spec
+        };
+        let factory = Arc::clone(&self.factory);
+        let notifier = FallbackNotifier {
+            events: Arc::clone(&self.events),
+            seen: Arc::clone(&self.fallbacks),
+            model_id: manifest.manifest().id.clone(),
+            revision: manifest.manifest().revision.clone(),
+            component: component.name.clone(),
+            from,
+        };
+        let armed_for_runner = Arc::clone(&armed);
+        let runner: Box<dyn SessionRunner> = Box::new(ResilientRunner::new(
+            runner,
+            Box::new(move || factory.create(&cpu_spec)),
+            Box::new(move || notifier.emit(FallbackReason::RuntimeFailed)),
+            armed_for_runner,
+        ));
+        Ok((runner, armed))
     }
 
     fn descriptor(
@@ -777,16 +965,79 @@ impl ModelRegistry {
         manifest: &ValidatedManifest,
         component: &ComponentSpec,
         from: ProviderKind,
-        reason: seeky_core::FallbackReason,
+        reason: FallbackReason,
     ) {
-        self.events.emit(InferEvent::ProviderFallback {
+        FallbackNotifier {
+            events: Arc::clone(&self.events),
+            seen: Arc::clone(&self.fallbacks),
             model_id: manifest.manifest().id.clone(),
             revision: manifest.manifest().revision.clone(),
             component: component.name.clone(),
             from,
-            to: ProviderKind::Cpu,
-            reason,
+        }
+        .emit(reason);
+    }
+
+    /// Report a success that is not a fallback: which provider serves what
+    /// (SPEC-0012 §4.3, R11).
+    fn selected(
+        &self,
+        manifest: &ValidatedManifest,
+        component: &ComponentSpec,
+        provider: ProviderKind,
+        workload: Workload,
+    ) {
+        self.provider_events.emit(ProviderEvent::ProviderSelected {
+            model_id: manifest.manifest().id.clone(),
+            revision: manifest.manifest().revision.clone(),
+            component: component.name.clone(),
+            workload,
+            provider: provider_id(provider),
         });
+    }
+
+    /// Refuse the frozen CUDA path before anything loads (SPEC-0012-R23).
+    fn refuse_cuda(&self, manifest: &ValidatedManifest, component: &ComponentSpec) {
+        let key = format!(
+            "cuda|{}|{}|{}",
+            manifest.manifest().id,
+            manifest.manifest().revision,
+            component.name
+        );
+        if let Ok(mut seen) = self.fallbacks.lock()
+            && !seen.insert(key)
+        {
+            return;
+        }
+        self.provider_events.emit(ProviderEvent::ProviderRefused {
+            provider: provider_id(ProviderKind::Cuda),
+            reason: seeky_core::ProviderRefusal::CudaFrozen,
+        });
+    }
+
+    /// Whether this provider was refused for this model in this process (R6).
+    fn parity_refused(
+        &self,
+        manifest: &ValidatedManifest,
+        variant: &ModelVariant,
+        provider: ProviderKind,
+    ) -> bool {
+        self.refused
+            .lock()
+            .map(|refused| refused.contains(&self.parity_key(manifest, variant, provider)))
+            .unwrap_or(false)
+    }
+
+    /// Disable one provider for one model and tuple (SPEC-0005-R17, R6).
+    fn refuse_parity(
+        &self,
+        manifest: &ValidatedManifest,
+        variant: &ModelVariant,
+        provider: ProviderKind,
+    ) {
+        if let Ok(mut refused) = self.refused.lock() {
+            refused.insert(self.parity_key(manifest, variant, provider));
+        }
     }
 }
 
@@ -828,6 +1079,62 @@ pub fn describe_model(
 enum ParityFailure {
     Fallback { measured: f64, required: f64 },
     Fatal(InferError),
+}
+
+/// Reports one `ProviderFallback` per (component, provider, reason) per process
+/// (SPEC-0012-R7). Cloneable so the fallback runner can own one.
+#[derive(Clone)]
+struct FallbackNotifier {
+    events: Arc<dyn InferEventSink>,
+    seen: Arc<Mutex<HashSet<String>>>,
+    model_id: String,
+    revision: String,
+    component: String,
+    from: ProviderKind,
+}
+
+impl FallbackNotifier {
+    fn emit(&self, reason: FallbackReason) {
+        let key = format!(
+            "{}|{}|{}|{}|{:?}",
+            self.model_id,
+            self.revision,
+            self.component,
+            self.from.label(),
+            reason
+        );
+        if let Ok(mut seen) = self.seen.lock()
+            && !seen.insert(key)
+        {
+            // Already reported for this tuple.
+            return;
+        }
+        self.events.emit(InferEvent::ProviderFallback {
+            model_id: self.model_id.clone(),
+            revision: self.revision.clone(),
+            component: self.component.clone(),
+            from: self.from,
+            to: ProviderKind::Cpu,
+            reason,
+        });
+    }
+}
+
+/// The two sessions of one component plus the flag that arms their CPU
+/// fallback once parity passes (SPEC-0012-R6, R7).
+type ComponentSessions = (
+    Box<dyn SessionRunner>,
+    Box<dyn SessionRunner>,
+    Arc<AtomicBool>,
+);
+
+/// Provider identity of one provider kind on the first device.
+fn provider_id(kind: ProviderKind) -> ProviderId {
+    ProviderId {
+        kind,
+        supplier: EpSupplier::Native,
+        device_index: 0,
+    }
 }
 
 fn device_fingerprint() -> String {
@@ -882,10 +1189,22 @@ mod tests {
         factory: FakeFactory,
         max_tokens: u32,
     ) -> (ModelRegistry, Arc<FakeTokenizer>, CaptureSink) {
+        registry_in(
+            &std::env::temp_dir().join("seeky-infer-parity-cache"),
+            factory,
+            max_tokens,
+        )
+    }
+
+    fn registry_in(
+        cache_dir: &Path,
+        factory: FakeFactory,
+        max_tokens: u32,
+    ) -> (ModelRegistry, Arc<FakeTokenizer>, CaptureSink) {
         let sink = CaptureSink::default();
         let tokenizer = Arc::new(FakeTokenizer::new(max_tokens));
         let registry = ModelRegistry::with_factory(
-            std::env::temp_dir().join("seeky-infer-parity-cache"),
+            cache_dir.to_path_buf(),
             Arc::new(sink.clone()),
             Arc::new(factory),
             Arc::new(FakeTokenizerFactory {
@@ -922,13 +1241,14 @@ mod tests {
         )
         .expect("value");
         let files = value["components"][0]["variants"][0]["files"].clone();
+        let parity_group = value["components"][0]["variants"][0]["parity_group"].clone();
         let variant = serde_json::json!({
             "variant_id": "fp32-openvino",
             "precision": "fp32",
             "providers": ["openvino"],
             "shape_mode": {"kind": "dynamic"},
             "files": files,
-            "parity_group": null,
+            "parity_group": parity_group,
             "ep_hints": null
         });
         value["components"][0]["variants"]
@@ -1385,6 +1705,844 @@ mod tests {
             ),
             Err(InferError::Cancelled)
         ));
+    }
+
+    // ------------------------------------------------------------------
+    // WP-5.1: provider identity, parity on load, fallback, diagnostics.
+    // ------------------------------------------------------------------
+
+    /// A runner that delegates to a fake until `fail` is set, then fails once
+    /// and serves again (so the CPU rerun is the only recovery path).
+    struct FaultyRunner {
+        inner: crate::fake::FakeRunner,
+        fail: Arc<AtomicBool>,
+        failed: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl SessionRunner for FaultyRunner {
+        fn run(
+            &mut self,
+            inputs: Vec<crate::session::NamedTensor>,
+            outputs: &[seeky_core::TensorSpec],
+        ) -> Result<Vec<crate::session::NamedTensor>> {
+            if self.fail.load(Ordering::SeqCst)
+                && self
+                    .failed
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                    == 0
+            {
+                return Err(InferError::Runtime {
+                    provider: ProviderKind::OpenVino,
+                    code: 7,
+                });
+            }
+            self.inner.run(inputs, outputs)
+        }
+
+        fn reconfigure(&mut self, limits: crate::session::SessionLimits) -> Result<()> {
+            self.inner.reconfigure(limits)
+        }
+    }
+
+    fn openvino_id() -> ProviderId {
+        ProviderId {
+            kind: ProviderKind::OpenVino,
+            supplier: EpSupplier::Native,
+            device_index: 0,
+        }
+    }
+
+    /// Append a QNN variant next to the OpenVINO one.
+    fn add_qnn_variant(model_dir: &Path) {
+        let mut value: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(model_dir.join("model.json")).expect("manifest"),
+        )
+        .expect("value");
+        let files = value["components"][0]["variants"][0]["files"].clone();
+        let variant = serde_json::json!({
+            "variant_id": "fp32-qnn",
+            "precision": "fp32",
+            "providers": ["qnn"],
+            "shape_mode": {"kind": "dynamic"},
+            "files": files,
+            "parity_group": null,
+            "ep_hints": null
+        });
+        value["components"][0]["variants"]
+            .as_array_mut()
+            .expect("variants")
+            .push(variant);
+        std::fs::write(
+            model_dir.join("model.json"),
+            serde_json::to_string_pretty(&value).expect("json"),
+        )
+        .expect("write manifest");
+    }
+
+    /// Counts every session run, so a reused parity verdict is observable.
+    struct CountingRunner {
+        inner: crate::fake::FakeRunner,
+        runs: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl SessionRunner for CountingRunner {
+        fn run(
+            &mut self,
+            inputs: Vec<crate::session::NamedTensor>,
+            outputs: &[seeky_core::TensorSpec],
+        ) -> Result<Vec<crate::session::NamedTensor>> {
+            self.runs.fetch_add(1, Ordering::SeqCst);
+            self.inner.run(inputs, outputs)
+        }
+
+        fn reconfigure(&mut self, limits: crate::session::SessionLimits) -> Result<()> {
+            self.inner.reconfigure(limits)
+        }
+    }
+
+    // SPEC-0012-R6
+    #[test]
+    fn parity_on_load_reuses_spec0005_tuple() {
+        let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&runs);
+        let factory = FakeFactory::new(move |spec: &SessionSpec| {
+            Ok(Box::new(CountingRunner {
+                inner: FakeRunner::embedding(spec.provider, spec.workload, 8),
+                runs: Arc::clone(&counted),
+            }))
+        });
+        let (registry, _, sink) = registry(factory, 512);
+        let dir = TestDir::new("parity-tuple");
+        let manifest = parity_manifest(&dir, "model");
+        let config = SessionConfig {
+            provider_policy: ProviderPolicy::Explicit(ProviderKind::OpenVino),
+            ..SessionConfig::default()
+        };
+        let first = registry
+            .load_text_embedder(&manifest, &config)
+            .expect("loaded on openvino");
+        assert_eq!(first.descriptor().provider, ProviderKind::OpenVino);
+        let sessions_after_first = runs.load(Ordering::SeqCst);
+        let second = registry
+            .load_text_embedder(&manifest, &config)
+            .expect("loaded again");
+        assert_eq!(second.descriptor().provider, ProviderKind::OpenVino);
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            sessions_after_first,
+            "the same (model, revision, variant, provider, ort, device) tuple reuses the verdict"
+        );
+        // The verdict is reported once, when it is actually checked.
+        let passed = sink
+            .events()
+            .into_iter()
+            .filter(|event| matches!(event, InferEvent::ParityVerified { passed: true, .. }))
+            .count();
+        assert_eq!(passed, 1, "a reused verdict is not re-checked");
+    }
+
+    // SPEC-0012-R6
+    #[test]
+    fn parity_failure_disables_only_that_provider_for_that_model() {
+        let specs = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&specs);
+        let factory = FakeFactory::new(move |spec: &SessionSpec| {
+            if let Ok(mut specs) = recorded.lock() {
+                specs.push(spec.provider);
+            }
+            if spec.provider == ProviderKind::OpenVino {
+                Ok(Box::new(FakeRunner::scripted(
+                    ProviderKind::OpenVino,
+                    spec.workload,
+                    vec![vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]],
+                    vec![1, 8],
+                )))
+            } else {
+                Ok(Box::new(FakeRunner::embedding(
+                    spec.provider,
+                    spec.workload,
+                    8,
+                )))
+            }
+        });
+        let (registry, _, _) = registry(factory, 512);
+        let dir = TestDir::new("parity-scope");
+        let model_dir = crate::test_support::write_fake_parity_model(&dir, "model");
+        add_openvino_variant(&model_dir);
+        add_qnn_variant(&model_dir);
+        let manifest = inspect_manifest(&model_dir, false).expect("manifest");
+
+        let openvino = SessionConfig {
+            provider_policy: ProviderPolicy::Explicit(ProviderKind::OpenVino),
+            ..SessionConfig::default()
+        };
+        let embedder = registry
+            .load_text_embedder(&manifest, &openvino)
+            .expect("CPU after parity miss");
+        assert_eq!(embedder.descriptor().provider, ProviderKind::Cpu);
+        let attempts_after_failure = specs
+            .lock()
+            .map(|specs| {
+                specs
+                    .iter()
+                    .filter(|p| **p == ProviderKind::OpenVino)
+                    .count()
+            })
+            .unwrap_or(0);
+        assert!(attempts_after_failure > 0);
+
+        // A second request does not retry the refused provider in this process.
+        let again = registry
+            .load_text_embedder(&manifest, &openvino)
+            .expect("CPU again");
+        assert_eq!(again.descriptor().provider, ProviderKind::Cpu);
+        assert_eq!(
+            specs
+                .lock()
+                .map(|specs| specs
+                    .iter()
+                    .filter(|p| **p == ProviderKind::OpenVino)
+                    .count())
+                .unwrap_or(0),
+            attempts_after_failure,
+            "the refused provider is not re-attempted for this model"
+        );
+
+        // Another provider for the same model is still attempted and used.
+        let qnn = registry
+            .load_text_embedder(
+                &manifest,
+                &SessionConfig {
+                    provider_policy: ProviderPolicy::Explicit(ProviderKind::Qnn),
+                    ..SessionConfig::default()
+                },
+            )
+            .expect("qnn loads");
+        assert_eq!(qnn.descriptor().provider, ProviderKind::Qnn);
+    }
+
+    // SPEC-0012-R6
+    #[test]
+    fn parity_vectors_are_read_from_the_verified_manifest() {
+        let factory = FakeFactory::new(|spec: &SessionSpec| {
+            Ok(Box::new(FakeRunner::embedding(
+                spec.provider,
+                spec.workload,
+                8,
+            )))
+        });
+        let (registry, _, _) = registry(factory, 512);
+        let dir = TestDir::new("parity-path");
+        let model_dir = crate::test_support::write_fake_parity_model(&dir, "model");
+        add_openvino_variant(&model_dir);
+        let counted = CountedAssets::default();
+        let manifest =
+            crate::manifest::inspect_manifest_with(&model_dir, false, Arc::new(counted.clone()))
+                .expect("manifest");
+        let embedder = registry
+            .load_text_embedder(&manifest, &SessionConfig::default())
+            .expect("loaded");
+        assert_eq!(embedder.descriptor().provider, ProviderKind::Cpu);
+        let declared = manifest
+            .text_component()
+            .expect("text")
+            .parity
+            .vectors_file
+            .path
+            .clone();
+        assert!(
+            counted.paths().iter().any(|path| path.ends_with(&declared)),
+            "parity vectors come from the verified manifest: {:?}",
+            counted.paths()
+        );
+    }
+
+    // SPEC-0012-R6
+    #[test]
+    fn parity_result_is_reported_through_infer_events_only() {
+        let factory = FakeFactory::new(|spec: &SessionSpec| {
+            if spec.provider == ProviderKind::OpenVino {
+                Ok(Box::new(FakeRunner::scripted(
+                    ProviderKind::OpenVino,
+                    spec.workload,
+                    vec![vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]],
+                    vec![1, 8],
+                )))
+            } else {
+                Ok(Box::new(FakeRunner::embedding(
+                    spec.provider,
+                    spec.workload,
+                    8,
+                )))
+            }
+        });
+        let (registry, _, sink) = registry(factory, 512);
+        let dir = TestDir::new("parity-events");
+        let manifest = parity_manifest(&dir, "model");
+        let embedder = registry
+            .load_text_embedder(
+                &manifest,
+                &SessionConfig {
+                    provider_policy: ProviderPolicy::Explicit(ProviderKind::OpenVino),
+                    ..SessionConfig::default()
+                },
+            )
+            .expect("CPU after parity miss");
+        assert_eq!(embedder.descriptor().provider, ProviderKind::Cpu);
+        assert!(
+            sink.events()
+                .iter()
+                .any(|event| matches!(event, InferEvent::ParityVerified { passed: false, .. }))
+        );
+        assert!(sink.events().iter().any(|event| matches!(
+            event,
+            InferEvent::ProviderFallback {
+                reason: FallbackReason::ParityFailed,
+                ..
+            }
+        )));
+        // The provider diagnostics surface carries no parity verdict (R6).
+        let diagnostics = registry.provider_diagnostics();
+        for event in &diagnostics.events {
+            let json = serde_json::to_string(event).expect("serialize event");
+            assert!(
+                !json.to_ascii_lowercase().contains("parity"),
+                "parity belongs to InferEvent: {json}"
+            );
+        }
+    }
+
+    // SPEC-0012-R7
+    #[test]
+    fn load_failure_falls_back_to_cpu() {
+        let factory = FakeFactory::new(|spec: &SessionSpec| {
+            if spec.provider == ProviderKind::OpenVino {
+                Err(InferError::ProviderUnavailable {
+                    provider: ProviderKind::OpenVino,
+                })
+            } else {
+                Ok(Box::new(FakeRunner::embedding(
+                    spec.provider,
+                    spec.workload,
+                    8,
+                )))
+            }
+        });
+        let (registry, _, sink) = registry(factory, 512);
+        let dir = TestDir::new("load-fallback");
+        let manifest = parity_manifest(&dir, "model");
+        let embedder = registry
+            .load_text_embedder(
+                &manifest,
+                &SessionConfig {
+                    provider_policy: ProviderPolicy::Explicit(ProviderKind::OpenVino),
+                    ..SessionConfig::default()
+                },
+            )
+            .expect("CPU after load failure");
+        assert_eq!(embedder.descriptor().provider, ProviderKind::Cpu);
+        assert!(sink.events().iter().any(|event| matches!(
+            event,
+            InferEvent::ProviderFallback {
+                reason: FallbackReason::LoadFailed,
+                ..
+            }
+        )));
+    }
+
+    // SPEC-0012-R7
+    #[test]
+    fn runtime_failure_mid_batch_is_all_or_nothing() {
+        let fail = Arc::new(AtomicBool::new(false));
+        let failed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let fail_flag = Arc::clone(&fail);
+        let failed_count = Arc::clone(&failed);
+        let factory = FakeFactory::new(move |spec: &SessionSpec| {
+            let inner = FakeRunner::embedding(spec.provider, spec.workload, 8);
+            if spec.provider == ProviderKind::OpenVino {
+                Ok(Box::new(FaultyRunner {
+                    inner,
+                    fail: Arc::clone(&fail_flag),
+                    failed: Arc::clone(&failed_count),
+                }))
+            } else {
+                Ok(Box::new(inner))
+            }
+        });
+        let (registry, _, sink) = registry(factory, 512);
+        let dir = TestDir::new("runtime-fallback");
+        let manifest = parity_manifest(&dir, "model");
+        let embedder = registry
+            .load_text_embedder(
+                &manifest,
+                &SessionConfig {
+                    provider_policy: ProviderPolicy::Explicit(ProviderKind::OpenVino),
+                    ..SessionConfig::default()
+                },
+            )
+            .expect("openvino passes parity");
+        assert_eq!(embedder.descriptor().provider, ProviderKind::OpenVino);
+        // The accelerator now fails mid-batch.
+        fail.store(true, Ordering::SeqCst);
+        let vectors = embedder
+            .embed_passages(&["one", "two", "three", "four"], &CancelToken::new())
+            .expect("served on CPU");
+        assert_eq!(vectors.len(), 4, "every row comes back, none half-done");
+        assert!(vectors.iter().all(|vector| vector.values.len() == 8));
+        assert_eq!(failed.load(Ordering::SeqCst), 1, "one failure observed");
+        assert!(
+            sink.events().iter().any(|event| matches!(
+                event,
+                InferEvent::ProviderFallback {
+                    reason: FallbackReason::RuntimeFailed,
+                    ..
+                }
+            )),
+            "the state change is reported"
+        );
+        // Later calls go straight to CPU, without a second event.
+        let before = sink.events().len();
+        embedder
+            .embed_query("after the fallback")
+            .expect("cpu query");
+        assert_eq!(sink.events().len(), before);
+    }
+
+    // SPEC-0012-R7
+    #[test]
+    fn fallback_event_is_emitted_once_per_tuple() {
+        let factory = FakeFactory::new(|spec: &SessionSpec| {
+            if spec.provider == ProviderKind::OpenVino {
+                Err(InferError::ProviderUnavailable {
+                    provider: ProviderKind::OpenVino,
+                })
+            } else {
+                Ok(Box::new(FakeRunner::embedding(
+                    spec.provider,
+                    spec.workload,
+                    8,
+                )))
+            }
+        });
+        let (registry, _, sink) = registry(factory, 512);
+        let dir = TestDir::new("fallback-once");
+        let manifest = parity_manifest(&dir, "model");
+        let config = SessionConfig {
+            provider_policy: ProviderPolicy::Explicit(ProviderKind::OpenVino),
+            ..SessionConfig::default()
+        };
+        for _ in 0..3 {
+            registry
+                .load_text_embedder(&manifest, &config)
+                .expect("CPU");
+        }
+        let fallbacks = sink
+            .events()
+            .into_iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    InferEvent::ProviderFallback {
+                        from: ProviderKind::OpenVino,
+                        reason: FallbackReason::LoadFailed,
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert_eq!(fallbacks, 1, "one event per (component, provider, reason)");
+    }
+
+    // SPEC-0012-R8, R12
+    #[test]
+    fn policy_change_applies_to_new_sessions() {
+        let factory = FakeFactory::new(|spec: &SessionSpec| {
+            Ok(Box::new(FakeRunner::embedding(
+                spec.provider,
+                spec.workload,
+                8,
+            )))
+        });
+        let (registry, _, _) = registry(factory, 512);
+        let dir = TestDir::new("policy-change");
+        let manifest = parity_manifest(&dir, "model");
+        let cpu = registry
+            .load_text_embedder(&manifest, &SessionConfig::default())
+            .expect("cpu");
+        assert_eq!(cpu.descriptor().provider, ProviderKind::Cpu);
+        let openvino = registry
+            .load_text_embedder(
+                &manifest,
+                &SessionConfig {
+                    provider_policy: ProviderPolicy::Explicit(ProviderKind::OpenVino),
+                    ..SessionConfig::default()
+                },
+            )
+            .expect("openvino");
+        assert_eq!(openvino.descriptor().provider, ProviderKind::OpenVino);
+        // The recipe a vector would be written with is unchanged (R12).
+        assert_eq!(
+            cpu.descriptor().space_recipe(1),
+            openvino.descriptor().space_recipe(1)
+        );
+        assert_eq!(
+            cpu.descriptor().parity_group,
+            openvino.descriptor().parity_group
+        );
+        // The already-loaded handle keeps its own provider.
+        assert_eq!(cpu.descriptor().provider, ProviderKind::Cpu);
+    }
+
+    // SPEC-0012-R23
+    #[test]
+    fn cuda_only_variant_is_reported_unusable() {
+        let factory = FakeFactory::new(|spec: &SessionSpec| {
+            Ok(Box::new(FakeRunner::embedding(
+                spec.provider,
+                spec.workload,
+                8,
+            )))
+        });
+        let specs = Arc::clone(&factory.specs);
+        let (registry, _, _) = registry(factory, 512);
+        let dir = TestDir::new("cuda-only");
+        let mut value = crate::test_support::base_manifest_value();
+        value["components"][0]["variants"][0]["providers"] = serde_json::json!(["cuda"]);
+        let manifest_json = serde_json::to_string_pretty(&value).expect("json");
+        let model_dir = crate::test_support::write_model_dir(&dir, "model", &manifest_json);
+        let manifest = inspect_manifest(&model_dir, false).expect("manifest");
+        assert!(matches!(
+            registry.load_text_embedder(
+                &manifest,
+                &SessionConfig {
+                    provider_policy: ProviderPolicy::Explicit(ProviderKind::Cuda),
+                    ..SessionConfig::default()
+                }
+            ),
+            Err(InferError::NoCompatibleVariant { .. })
+        ));
+        assert!(
+            specs.lock().map(|specs| specs.is_empty()).unwrap_or(false),
+            "no session is created for a CUDA-only variant"
+        );
+    }
+
+    // SPEC-0012-R10
+    #[test]
+    fn hardware_detection_triggers_no_download_or_reindex() {
+        let dir = TestDir::new("detect-noop");
+        let (registry, _, _) = registry_in(
+            &dir.path().join("cache"),
+            FakeFactory::new(|spec: &SessionSpec| {
+                Ok(Box::new(FakeRunner::embedding(
+                    spec.provider,
+                    spec.workload,
+                    8,
+                )))
+            }),
+            512,
+        );
+        let model_dir = crate::test_support::write_fake_parity_model(&dir, "model");
+        let before: Vec<(String, u64)> = std::fs::read_dir(&model_dir)
+            .expect("model dir")
+            .map(|entry| {
+                let entry = entry.expect("entry");
+                (
+                    entry.file_name().to_string_lossy().to_string(),
+                    std::fs::metadata(entry.path())
+                        .map(|meta| meta.len())
+                        .unwrap_or(0),
+                )
+            })
+            .collect();
+        let profile = registry.detect_hardware();
+        assert!(
+            profile
+                .probed
+                .missing()
+                .contains(&seeky_core::ProbeField::Power)
+        );
+        let after: Vec<(String, u64)> = std::fs::read_dir(&model_dir)
+            .expect("model dir")
+            .map(|entry| {
+                let entry = entry.expect("entry");
+                (
+                    entry.file_name().to_string_lossy().to_string(),
+                    std::fs::metadata(entry.path())
+                        .map(|meta| meta.len())
+                        .unwrap_or(0),
+                )
+            })
+            .collect();
+        assert_eq!(before, after, "detection touched no model asset");
+        assert!(
+            registry.provider_measurements().records.is_empty(),
+            "detection measured nothing"
+        );
+        assert!(
+            registry
+                .provider_diagnostics()
+                .events
+                .iter()
+                .any(|event| matches!(event, ProviderEvent::HardwareDetected { .. }))
+        );
+        // Availability is the CPU baseline: WP-5.1 registers no vendor EP.
+        let availability = registry.provider_availability();
+        assert!(
+            availability
+                .iter()
+                .any(|entry| entry.id == ProviderId::cpu())
+        );
+        assert_eq!(availability.len(), 1);
+        // A profile with a capable discrete GPU offers the tier, once (R10).
+        let offered = registry.provider.detect(Arc::new(StaticProbe {
+            profile: gpu_profile(),
+        }));
+        assert!(offered.has_discrete_gpu());
+        assert!(registry.provider.gpu_tier_offered());
+    }
+
+    // SPEC-0012-R11
+    #[test]
+    fn provider_diagnostics_are_retained_and_forwarded() {
+        let (registry, _, _) = registry(
+            FakeFactory::new(|spec: &SessionSpec| {
+                Ok(Box::new(FakeRunner::embedding(
+                    spec.provider,
+                    spec.workload,
+                    8,
+                )))
+            }),
+            512,
+        );
+        let sink = Arc::new(CaptureProviderSink::default());
+        registry.set_provider_event_sink(Arc::clone(&sink) as Arc<dyn ProviderEventSink>);
+        registry.detect_hardware();
+        let diagnostics = registry.provider_diagnostics();
+        assert_eq!(
+            diagnostics.schema_version,
+            seeky_core::PROVIDER_DIAGNOSTICS_SCHEMA_VERSION
+        );
+        assert_eq!(diagnostics.events.len(), 1);
+        assert_eq!(sink.events().len(), 1);
+        assert!(matches!(
+            sink.events().first(),
+            Some(ProviderEvent::HardwareDetected { .. })
+        ));
+    }
+
+    /// A probe that blocks until the test releases it.
+    struct BlockingProbe {
+        gate: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl HardwareProbe for BlockingProbe {
+        fn cpu(&self) -> Option<seeky_core::CpuInfo> {
+            None
+        }
+
+        fn npus(&self) -> Option<Vec<seeky_core::NpuInfo>> {
+            None
+        }
+
+        fn gpus(&self) -> Option<Vec<seeky_core::GpuInfo>> {
+            if let Ok(gate) = self.gate.lock() {
+                let _ = gate.recv_timeout(std::time::Duration::from_secs(5));
+            }
+            Some(vec![seeky_core::GpuInfo {
+                vendor: seeky_core::GpuVendor::Amd,
+                is_discrete: true,
+                device_index: 0,
+            }])
+        }
+
+        fn power(&self) -> Option<seeky_core::PowerState> {
+            Some(seeky_core::PowerState::Ac)
+        }
+    }
+
+    struct StaticProbe {
+        profile: seeky_core::HardwareProfile,
+    }
+
+    impl HardwareProbe for StaticProbe {
+        fn cpu(&self) -> Option<seeky_core::CpuInfo> {
+            Some(self.profile.cpu.clone())
+        }
+
+        fn npus(&self) -> Option<Vec<seeky_core::NpuInfo>> {
+            Some(self.profile.npus.clone())
+        }
+
+        fn gpus(&self) -> Option<Vec<seeky_core::GpuInfo>> {
+            Some(self.profile.gpus.clone())
+        }
+
+        fn power(&self) -> Option<seeky_core::PowerState> {
+            Some(self.profile.power)
+        }
+    }
+
+    fn gpu_profile() -> seeky_core::HardwareProfile {
+        seeky_core::HardwareProfile {
+            os: seeky_core::Os::Windows,
+            arch: seeky_core::Arch::X86_64,
+            cpu: seeky_core::CpuInfo {
+                isa: seeky_core::CpuIsaLevel::Avx2,
+                physical_cores: 4,
+                logical_cores: 8,
+            },
+            npus: Vec::new(),
+            gpus: vec![seeky_core::GpuInfo {
+                vendor: seeky_core::GpuVendor::Amd,
+                is_discrete: true,
+                device_index: 0,
+            }],
+            power: seeky_core::PowerState::Ac,
+            probed: seeky_core::ProbeCompleteness::Complete,
+        }
+    }
+
+    #[derive(Default)]
+    struct CaptureProviderSink {
+        events: Mutex<Vec<ProviderEvent>>,
+    }
+
+    impl CaptureProviderSink {
+        fn events(&self) -> Vec<ProviderEvent> {
+            self.events
+                .lock()
+                .map(|events| events.clone())
+                .unwrap_or_default()
+        }
+    }
+
+    impl ProviderEventSink for CaptureProviderSink {
+        fn on_provider_event(&self, event: &ProviderEvent) {
+            if let Ok(mut events) = self.events.lock() {
+                events.push(event.clone());
+            }
+        }
+    }
+
+    /// Sampler that blocks until released, for the concurrency tests.
+    struct GatedSampler {
+        gate: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl crate::provider::MetricSampler for GatedSampler {
+        fn sample(
+            &self,
+            _workload: Workload,
+        ) -> std::result::Result<crate::provider::measurement::Sample, crate::provider::ProviderError>
+        {
+            if let Ok(gate) = self.gate.lock() {
+                let _ = gate.recv_timeout(std::time::Duration::from_secs(5));
+            }
+            Ok(crate::provider::measurement::Sample {
+                metric: seeky_core::WorkloadMetric::QueryLatency {
+                    p50_us: 2_000,
+                    p95_us: 3_000,
+                },
+                peak_rss_bytes: None,
+                energy: seeky_core::EnergySample::unavailable(),
+            })
+        }
+    }
+
+    fn measurement_key(workload: Workload) -> crate::provider::MeasurementKey {
+        crate::provider::MeasurementKey {
+            provider: openvino_id(),
+            model_revision: "2026.11.r1".to_string(),
+            variant_id: "fp32-openvino".to_string(),
+            workload,
+            ort_version: "test".to_string(),
+            device_fingerprint: device_fingerprint(),
+            driver_version: Some("32.0".to_string()),
+        }
+    }
+
+    // SPEC-0012-R13
+    #[test]
+    fn query_during_cold_compile_is_served_by_cpu() {
+        let (registry, _, _) = registry(
+            FakeFactory::new(|spec: &SessionSpec| {
+                Ok(Box::new(FakeRunner::embedding(
+                    spec.provider,
+                    spec.workload,
+                    8,
+                )))
+            }),
+            512,
+        );
+        let registry = Arc::new(registry);
+        let dir = TestDir::new("cold-provider-work");
+        let manifest = parity_manifest(&dir, "model");
+        let embedder = registry
+            .load_text_embedder(&manifest, &SessionConfig::default())
+            .expect("cpu embedder");
+        let (release, gate) = std::sync::mpsc::channel();
+        let probe = Arc::new(BlockingProbe {
+            gate: Mutex::new(gate),
+        });
+        let worker = {
+            let registry = Arc::clone(&registry);
+            std::thread::spawn(move || {
+                let _ = registry.provider.detect(probe);
+            })
+        };
+        // The provider is busy; queries keep being served by the ready CPU
+        // session and never wait for provider work.
+        let vector = embedder.embed_query("served while the provider works");
+        assert!(vector.is_ok());
+        assert_eq!(embedder.descriptor().provider, ProviderKind::Cpu);
+        release.send(()).expect("release the provider work");
+        worker.join().expect("provider work finished");
+    }
+
+    // SPEC-0012-R13
+    #[test]
+    fn provider_work_never_holds_query_session_mutex() {
+        let dir = TestDir::new("provider-lock");
+        let (registry, _, _) = registry_in(
+            &dir.path().join("cache"),
+            FakeFactory::new(|spec: &SessionSpec| {
+                Ok(Box::new(FakeRunner::embedding(
+                    spec.provider,
+                    spec.workload,
+                    8,
+                )))
+            }),
+            512,
+        );
+        let registry = Arc::new(registry);
+        let manifest = parity_manifest(&dir, "model");
+        let embedder = registry
+            .load_text_embedder(&manifest, &SessionConfig::default())
+            .expect("cpu embedder");
+        let (release, gate) = std::sync::mpsc::channel();
+        let sampler: Arc<dyn crate::provider::MetricSampler> = Arc::new(GatedSampler {
+            gate: Mutex::new(gate),
+        });
+        let job = registry
+            .provider
+            .spawn_measurement(measurement_key(Workload::Query), sampler)
+            .expect("measurement job");
+        assert!(!job.is_finished(), "provider work is in flight");
+        // The query session is free: a real query completes while the provider
+        // work is still blocked on its gate.
+        let vectors = embedder
+            .embed_passages(&["passage one", "passage two"], &CancelToken::new())
+            .expect("query session not held by provider work");
+        assert_eq!(vectors.len(), 2);
+        release.send(()).expect("release");
+        job.join().expect("measurement finished");
+        assert!(
+            registry
+                .provider
+                .measurement(&measurement_key(Workload::Query))
+                .is_some()
+        );
     }
 
     /// Encode a raw RGB buffer as PNG in memory (test-only fixture).
