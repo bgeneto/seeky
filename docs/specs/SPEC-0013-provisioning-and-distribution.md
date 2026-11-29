@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Draft |
-| Version | 0.2 |
+| Version | 0.3 |
 | Owner | Maintainer (draft written by an agent under [ADR-0029](../adr/0029-autonomous-agent-operation.md)) |
 | Phase / work packages | Phase 6 — WP-6.1, WP-6.2, WP-6.3, WP-6.4, WP-6.5 (WP-6.6 is the maintainer's clean-VM validation and is out of scope) |
 | Crates touched | `seeky-provision` (manifest, download, verify, install, cache, repair, bundle), `seeky-core` (public types), `seeky-engine` (composition and event forwarding only), new `tools/seeky-publish` (non-shipping publisher, `publish = false`); `apps/desktop/src-tauri` supplies the data directory and the UI channel, and owns no provisioning logic |
@@ -114,9 +114,9 @@ linked).
 | ID | Requirement | Verification | Status |
 |---|---|---|---|
 | SPEC-0013-R17 | The engine shall model a capability state (`Unavailable`, `Provisioning`, `Ready`, `Failed{reason}`) for each of filename, lexical, semantic, rerank, OCR, visual, and NPU; filename and lexical shall be `Ready` at install with no provisioned asset, and semantic shall become `Ready` only when the runtime and embedder are installed, hash-verified, and have passed parity-on-load — **SPEC-0005-R17** (implemented, WP-2.1) is the dependency, with SPEC-0012-R6 refining it when WP-5.1 lands. | unit `lexical_is_ready_before_any_asset`; unit `semantic_requires_verified_assets_and_parity`; unit `capability_state_survives_restart_from_installed_set` | Open |
-| SPEC-0013-R18 | When a capability state changes, the engine shall emit exactly one `ProvisionEvent::CapabilityChanged` per transition carrying the capability, the new state, and a typed reason (never a path, content, or identifier) through the engine's event channel, and shall expose the same value as `ProvisionCapabilities` (§4.4); the v1/v1.1 engine status payloads shall not change — the engine-level `Capabilities` surface is API v2 (SPEC-0002 §2) and is covered by R31. | unit `capability_change_emits_one_event_per_transition`; unit `capability_event_contains_no_paths_or_content`; inspection `v1_status_payload_is_unchanged` | Open |
+| SPEC-0013-R18 | When a capability state changes, the engine shall emit exactly one `ProvisionEvent::CapabilityChanged` per transition carrying the capability, the new state, and a typed reason (never a path, content, or identifier), and shall expose the current value through `Provisioner::capabilities()` (§4.3) and `ProvisionOutcome::capabilities`; the event reaches the shell through a provisioner-owned sink implemented by `apps/desktop/src-tauri`, and adding `provisioning_progress` / `capabilities_changed` to SPEC-0002's `EngineEvents` is an additive SPEC-0002 v1.x row proposed in §7 Q11, not assumed here; the v1/v1.1 status and search payloads shall not change — the engine-level `Capabilities` surface is API v2 (SPEC-0002 §2) and is covered by R31. | unit `capability_change_emits_one_event_per_transition`; unit `capability_event_contains_no_paths_or_content`; inspection `v1_status_payload_is_unchanged`; inspection `capability_events_use_the_provisioner_sink` | Open |
 | SPEC-0013-R19 | The engine shall report semantic coverage per root and per active generation as exact counts — passages embedded and passages pending — with `coverage = embedded / total`, `total == 0` yielding `1.0`, and no active semantic generation yielding `0.0` with state `Unavailable` (not an error); coverage shall be computed from the store, never estimated, and one coverage read shall take p95 ≤ 5 ms on `sdc-m` at about 100 000 passages on T1. | unit `coverage_uses_exact_counts`; unit `coverage_of_empty_root_is_complete`; unit `coverage_without_generation_is_zero`; unit `coverage_is_per_root_and_generation`; gate Coverage poll (§6.2); integration `coverage_read_p95_is_within_budget` | Open |
-| SPEC-0013-R20 | While the semantic capability is not `Ready`, a search request shall return filename and lexical results with capability flags and no error, and shall never substitute a different model, variant, or embedding space for the one the active generation's recipe names. | integration `search_works_during_provisioning`; integration `search_never_uses_a_model_different_from_the_recipe`; unit `capability_flags_are_reported_on_every_stage` | Open |
+| SPEC-0013-R20 | While the semantic capability is not `Ready`, a search request shall return filename and lexical results and no error, shall never substitute a different model, variant, or embedding space for the one the active generation's recipe names, and shall leave the v1 `SearchResponse`/`SearchHit` shape unchanged; the capability state is observable through `ProvisionEvent::CapabilityChanged` and `ProvisionCapabilities` (§4.4), and flags carried on results arrive only with R31 (SPEC-0002 v2). | integration `search_works_during_provisioning`; integration `search_never_uses_a_model_different_from_the_recipe`; inspection `v1_search_response_shape_is_unchanged_during_provisioning` | Open |
 | SPEC-0013-R21 | If an installed asset fails verification or parity, then the dependent capability shall move to `Failed{reason}`, lexical search shall remain available, and the engine shall offer repair without changing the index generation or the vector space. | integration `failed_asset_demotes_capability_and_keeps_lexical`; unit `repair_offer_carries_the_asset_id_not_a_path` | Open |
 
 ### 3.4 WP-6.4 — Gety removal, PDFium, installer size
@@ -124,7 +124,7 @@ linked).
 | ID | Requirement | Verification | Status |
 |---|---|---|---|
 | SPEC-0013-R22 | Every runtime, execution-provider library, model, tokenizer, and PDFium build shall be resolved through the asset resolver by asset ID; the workspace shall contain no Gety path discovery, and no environment variable shall influence an asset path in a release build, while documented development overrides remain available to debug builds only. | inspection `no_gety_path_references_in_workspace`; unit `release_build_ignores_path_env_overrides`; unit `pdfium_and_runtime_load_from_asset_ids_only` | Open |
-| SPEC-0013-R23 | The repository shall contain no model weights, no OpenVINO IR, and no Git LFS rule for one; a model is available in a developer build only through the asset resolver or a documented external directory, and the removal shall retire ADR-0007 (transitional) in the same change, with the ADR index updated to say so. | inspection `no_model_weights_or_ir_in_git`; inspection `no_model_lfs_rule`; existing `no_model_weights_in_git` check in CI; ADR index shows ADR-0007 retired | Open |
+| SPEC-0013-R23 | The repository shall contain no model weights, no OpenVINO IR, and no Git LFS rule for one; a model is available in a developer build only through the asset resolver or a documented external directory, and the removal shall retire ADR-0007 in the same change by marking it **Deprecated** (the ADR index's own vocabulary: no longer relevant, nothing replaces it) in both ADR-0007's status line and the index. | inspection `no_model_weights_or_ir_in_git`; inspection `no_model_lfs_rule`; existing `no_model_weights_in_git` check in CI; inspection `adr_0007_is_marked_deprecated` (status line and index) | Open |
 | SPEC-0013-R24 | Tier-0 extraction dependencies that lexical search needs — PDFium in particular — shall ship inside the installer and load from the application directory by absolute path, so that filename and lexical search work on a machine with no network and no provisioned asset, and the installer shall fit D1. | gate D1 (§6.2); integration `lexical_search_on_a_clean_profile_with_no_assets`; unit `pdfium_loads_from_app_dir_not_path` | Open |
 
 ### 3.5 WP-6.5 — licences, notices, and the no-account rule
@@ -143,7 +143,7 @@ linked).
 | SPEC-0013-R29 | When the app points at a newer manifest, the provisioner shall verify compatibility and hashes before activation, keep the previous set until the new one is verified, roll back to it when activation fails, and never self-update the application binary. | integration `newer_manifest_activates_after_verification`; integration `failed_activation_rolls_back_to_previous_set`; inspection `no_self_update_of_app_binary` | Open |
 | SPEC-0013-R30 | The engine shall write a machine-readable provisioning record (manifest ID and digest, channel, installed asset IDs and hashes, capability states, and per-stage timings) into the app data directory for the clean-VM validation, containing no document content, user path, host name, or account data. | unit `provisioning_record_is_complete_and_path_free`; unit `provisioning_record_omits_user_identifiers` | Open |
 | SPEC-0013-R31 | When SPEC-0002 v2 exposes the engine capability surface (WP-4.3), the engine shall publish the provisioner's `ProvisionCapabilities` values there unchanged, without adding a v1/v1.1 field, so that search stages can carry the capability flags the UI needs; until that surface exists this requirement is not implemented and no v1 or v1.1 payload changes. | deferred to WP-4.3: integration `capability_flags_are_reported_on_every_stage` lands with the v2 surface; inspection `v1_v1_1_payload_shapes_unchanged` now | Open |
-| SPEC-0013-R32 | Generating the signing key pair, holding or rotating it, provisioning the bucket, writing CI secrets, signing the installer, and performing the first real publish shall be maintainer actions under ADR-0029 decision 5 (AGENTS §4 hard stops); WP-6.1 and WP-6.2 shall implement and test the publisher against a fake store only, and no automated worker, test, or pipeline step shall generate a key or write to the real bucket. | inspection `publish_job_requires_maintainer_provisioned_secrets`; inspection `no_key_generation_code_outside_the_documented_ceremony`; all publish tests use the fake store (R5) | Open |
+| SPEC-0013-R32 | Generating the signing key pair, holding or rotating it, provisioning the bucket, writing CI secrets, signing the installer, and performing the first real publish shall be maintainer actions under ADR-0029 decision 5 (AGENTS §4 hard stops); WP-6.1 and WP-6.2 shall implement and test the publisher against a fake store only, and **no agent-run or unattended job, test, worker, or pipeline step** shall generate a key or write to the real bucket — the CI publish job runs only from maintainer-provisioned secrets and a maintainer trigger, and is the only path to the real bucket. | inspection `publish_job_requires_maintainer_provisioned_secrets`; inspection `publish_job_has_a_maintainer_trigger_only`; inspection `no_key_generation_code_outside_the_documented_ceremony`; all publish tests use the fake store (R5) | Open |
 
 ## 4. Interfaces
 
@@ -314,6 +314,7 @@ impl Provisioner {
     pub fn import_bundle(&self, path: &Path) -> Result<BundleOutcome, ProvisionError>;
     pub fn remove_bundle(&self, bundle: &BundleId) -> Result<(), ProvisionError>;
     pub fn installed_set(&self) -> InstalledSet;
+    pub fn capabilities(&self) -> ProvisionCapabilities;   // current value (R18)
     pub fn write_record(&self) -> Result<(), ProvisionError>;     // R30
 }
 
@@ -374,9 +375,13 @@ pub enum ProvisionEvent {
 }
 ```
 
-Events carry asset IDs, byte counts, and states only. The shell forwards them to
-the `provisioning-progress` / `capabilities-changed` channels (architecture
-overview §6); the UI is SPEC-0014's.
+Events carry asset IDs, byte counts, and states only. `seeky-engine` delivers
+them to a **provisioner-owned sink** (`ProvisionEventSink`) that
+`apps/desktop/src-tauri` implements and forwards to the shell's
+`provisioning-progress` / `capabilities-changed` channels (architecture
+overview §6). SPEC-0002's v1 `EngineEvents` (SPEC-0002 §4.1) is not extended by
+this spec; adding those two events to it is an additive SPEC-0002 v1.x row
+proposed in §7 Q11. The UI is SPEC-0014's.
 
 ### 4.6 Cache layout and metadata
 
@@ -590,6 +595,7 @@ directory, and a fake clock).
 | `capability_state_survives_restart_from_installed_set` | integration | R17 |
 | `capability_change_emits_one_event_per_transition` | unit | R18 |
 | `capability_event_contains_no_paths_or_content` | unit | R18 |
+| `capability_events_use_the_provisioner_sink` | inspection | R18 |
 | `v1_status_payload_is_unchanged` | inspection | R18, R31 |
 | `coverage_uses_exact_counts` | unit | R19 |
 | `coverage_of_empty_root_is_complete` | unit | R19 |
@@ -598,6 +604,7 @@ directory, and a fake clock).
 | `coverage_read_p95_is_within_budget` | integration + gate Coverage poll (§6.2) | R19 |
 | `search_works_during_provisioning` | integration | R20 |
 | `search_never_uses_a_model_different_from_the_recipe` | integration | R20 |
+| `v1_search_response_shape_is_unchanged_during_provisioning` | inspection | R20 |
 | `failed_asset_demotes_capability_and_keeps_lexical` | integration | R21 |
 | `repair_offer_carries_the_asset_id_not_a_path` | unit | R21 |
 | `no_gety_path_references_in_workspace` | inspection | R22 |
@@ -605,6 +612,7 @@ directory, and a fake clock).
 | `pdfium_and_runtime_load_from_asset_ids_only` | unit | R22 |
 | `no_model_weights_or_ir_in_git` | inspection | R23 |
 | `no_model_lfs_rule` | inspection | R23 |
+| `adr_0007_is_marked_deprecated` | inspection | R23 |
 | `lexical_search_on_a_clean_profile_with_no_assets` | integration | R24 |
 | `pdfium_loads_from_app_dir_not_path` | unit | R24 |
 | `asset_without_licence_or_notice_is_refused` | unit | R25 |
@@ -624,6 +632,7 @@ directory, and a fake clock).
 | `provisioning_record_omits_user_identifiers` | unit | R30 |
 | `capability_flags_are_reported_on_every_stage` | integration (deferred to WP-4.3 / SPEC-0002 v2) | R31 |
 | `publish_job_requires_maintainer_provisioned_secrets` | inspection | R32 |
+| `publish_job_has_a_maintainer_trigger_only` | inspection | R32 |
 | `no_key_generation_code_outside_the_documented_ceremony` | inspection | R32 |
 
 Fault injection uses a rigged `HttpTransport`, a rigged `Clock`, and a
@@ -688,11 +697,13 @@ the maintainer's validation and is **not** a CI gate.
 | Q7 | `provisioned.json` rebuild by re-hashing is O(installed bytes); on a multi-GB set it is a startup cost. R6's 3 s covers the semantic cold start, not a rebuild; a rebuild is bounded by the small file count and reported as `Provisioning`. | WP-6.2 | No |
 | Q8 | No locked budget covers hardware-conditional execution-provider libraries (D2 counts the CPU set). This spec reports them separately, as SPEC-0012 §7 Q3 also records; a ceiling needs the budgets ADR. | maintainer / budgets ADR | No |
 | Q9 | **Plan §7 WP-6.5 says "third-party notices view"; this spec delivers the notices data and leaves the view to SPEC-0014 / WP-7.6** (a screen is not engine work). The plan row is corrected to "notices data (view in SPEC-0014/WP-7.6)" with this change. | orchestrator, on merge | No |
-| Q10 | Plan §16 items added with this revision: (a) no measured CPU set meets D2 — budget ADR or a smaller selected model; (b) key custody/bucket/CI secrets/first publish remain maintainer actions. | orchestrator, on merge | No |
+| Q10 | Plan §16 items **proposed** with this revision (the orchestrator adds them on merge): (a) no measured CPU set meets D2 — budget ADR or a smaller selected model; (b) key custody/bucket/CI secrets/first publish remain maintainer actions. | orchestrator, on merge | No |
+| Q11 | **Proposed additive SPEC-0002 v1.x row:** `EngineEvents` (SPEC-0002 §4.1) currently has `index_progress`/`index_health` only. This spec avoids amending it by delivering `ProvisionEvent` through a provisioner-owned `ProvisionEventSink` implemented by the shell; adding `provisioning_progress`/`capabilities_changed` to `EngineEvents` is recorded as a proposal for the orchestrator, not assumed here. | orchestrator + SPEC-0002 owner | No |
 
 ## 8. Changelog
 
 | Version | Date | Change |
 |---|---|---|
+| 0.3 | 2026-11-29 | Second-review corrections: R20 drops result-carried capability flags and points at ProvisionEvent/ProvisionCapabilities, with the v1 search-response shape left unchanged and an inspection for it; R32 permits the maintainer-triggered CI publish job while still forbidding any agent-run or unattended write; R18 names the accessor (Provisioner::capabilities()) and the provisioner-owned ProvisionEventSink, and records the EngineEvents addition as a proposed additive SPEC-0002 v1.x row (Q11); R23 uses the ADR index's **Deprecated** status; Q10 is marked as a proposal for the orchestrator. |
 | 0.2 | 2026-11-29 | First-review corrections: R2 fixes the verification order (only `signing_key_id` is read first) and routes an unknown key to `SignatureRejected`; R8/R9/§4.8 agree on 3 attempts per file; R5 names `tools/seeky-publish` as the publisher and R32 states the maintainer-only hard stops; R18 no longer reaches the frozen v1 status surface and the conditional exposure moves to R31; R17 cites SPEC-0005-R17; R11 clears `previous` in the write that permits removal; R19 bounds the coverage read; D2 is escalated with the 305.6 MB measured pair; R26 and §2 agree that the notices view is SPEC-0014's; §4.1/§4.6/§6.3 record the architecture refinements and the ADR-0007 retirement. |
 | 0.1 | 2026-11-29 | Initial draft (Lane P13): WP-6.1–WP-6.5, 30 requirements |
