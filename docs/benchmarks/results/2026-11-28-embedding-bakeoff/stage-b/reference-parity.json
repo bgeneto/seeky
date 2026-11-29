@@ -1,0 +1,142 @@
+{
+  "batch_size": 16,
+  "candidates": {
+    "bekko-a25m": {
+      "slices": {
+        "beir-scifact": {
+          "batch_sensitivity": {
+            "batched_cosine": 0.9999832386868881,
+            "drop": 0.0,
+            "single_cosine": 0.9999832386868881
+          },
+          "deployed_nDCG@10": 0.8434402981815833,
+          "mean_cosine": 0.9999833637020319,
+          "nDCG@10_delta": -0.0014536463469321248,
+          "neighbor_recall_at_100": 0.9948,
+          "passages": 1000,
+          "queries": 100,
+          "reference_nDCG@10": 0.8448939445285154
+        },
+        "mldr-pt": {
+          "batch_sensitivity": {
+            "batched_cosine": 0.999974406009754,
+            "drop": 0.0,
+            "single_cosine": 0.999974406009754
+          },
+          "deployed_nDCG@10": 0.6675137544493753,
+          "mean_cosine": 0.9999765832391462,
+          "nDCG@10_delta": -0.00022873853774685315,
+          "neighbor_recall_at_100": 0.9936,
+          "passages": 1000,
+          "queries": 100,
+          "reference_nDCG@10": 0.6677424929871222
+        }
+      },
+      "variant_id": "text-published_mixed"
+    },
+    "bekko-a8m": {
+      "slices": {
+        "beir-scifact": {
+          "batch_sensitivity": {
+            "batched_cosine": 0.9999168320966332,
+            "drop": 0.0,
+            "single_cosine": 0.9999168320966332
+          },
+          "deployed_nDCG@10": 0.8644265350844293,
+          "mean_cosine": 0.9999168820935423,
+          "nDCG@10_delta": 0.0,
+          "neighbor_recall_at_100": 0.9911,
+          "passages": 1000,
+          "queries": 100,
+          "reference_nDCG@10": 0.8644265350844293
+        },
+        "mldr-pt": {
+          "batch_sensitivity": {
+            "batched_cosine": 0.9999090189758657,
+            "drop": 0.0,
+            "single_cosine": 0.9999090189758657
+          },
+          "deployed_nDCG@10": 0.6189839743829272,
+          "mean_cosine": 0.9999029627232187,
+          "nDCG@10_delta": -0.0016157537369797526,
+          "neighbor_recall_at_100": 0.9885,
+          "passages": 1000,
+          "queries": 100,
+          "reference_nDCG@10": 0.6205997281199069
+        }
+      },
+      "variant_id": "text-published_mixed"
+    },
+    "granite-97m-r2": {
+      "slices": {
+        "beir-scifact": {
+          "batch_sensitivity": {
+            "batched_cosine": 0.9999999288358252,
+            "drop": -2.785059960430658e-09,
+            "single_cosine": 0.9999999260507653
+          },
+          "deployed_nDCG@10": 0.8325422824552411,
+          "mean_cosine": 0.9999999231422217,
+          "nDCG@10_delta": 0.0,
+          "neighbor_recall_at_100": 0.9989,
+          "passages": 1000,
+          "queries": 100,
+          "reference_nDCG@10": 0.8325422824552411
+        },
+        "mldr-pt": {
+          "batch_sensitivity": {
+            "batched_cosine": 0.9999999174441552,
+            "drop": 1.9173650445125645e-09,
+            "single_cosine": 0.9999999193615202
+          },
+          "deployed_nDCG@10": 0.6112851070043712,
+          "mean_cosine": 0.9999999106207776,
+          "nDCG@10_delta": 0.0,
+          "neighbor_recall_at_100": 0.9988,
+          "passages": 1000,
+          "queries": 100,
+          "reference_nDCG@10": 0.6112851070043712
+        }
+      },
+      "variant_id": "text-fp16"
+    },
+    "gte-multilingual-base": {
+      "slices": {
+        "beir-scifact": {
+          "batch_sensitivity": {
+            "batched_cosine": 0.9999996544066456,
+            "drop": -4.455488422649978e-09,
+            "single_cosine": 0.9999996499511572
+          },
+          "deployed_nDCG@10": 0.8616568099188497,
+          "mean_cosine": 0.9999996564731943,
+          "nDCG@10_delta": 0.0,
+          "neighbor_recall_at_100": 0.9994,
+          "passages": 1000,
+          "queries": 100,
+          "reference_nDCG@10": 0.8616568099188497
+        },
+        "mldr-pt": {
+          "batch_sensitivity": {
+            "batched_cosine": 0.9999993775769891,
+            "drop": 4.4931763198974295e-08,
+            "single_cosine": 0.9999994225087523
+          },
+          "deployed_nDCG@10": 0.6720707624104943,
+          "mean_cosine": 0.9999994989514155,
+          "nDCG@10_delta": 0.0,
+          "neighbor_recall_at_100": 0.9986,
+          "passages": 1000,
+          "queries": 100,
+          "reference_nDCG@10": 0.6720707624104943
+        }
+      },
+      "variant_id": "text-fp16"
+    }
+  },
+  "methodology": "8.2, 8.4",
+  "reference": "WP-2.9 PyTorch fp32 dev vectors (Stage A bundles)",
+  "schema_version": 1,
+  "spec": "SPEC-0005-R17",
+  "work_package": "WP-2.6"
+}
