@@ -456,6 +456,11 @@ pub struct EmbedRequest { pub unit: UnitRef, pub input: String }
 pub enum CacheLookup { Hit(Arc<[f32]>), Miss }
 ```
 
+`NewJob.generation` is `0` only for lanes that need none (and for the
+bind-on-claim semantic rows described above); `ready_jobs(Semantic, None, ..)`
+returns those rows so the scheduler can bind them to the active generation once,
+and `ready_jobs(Semantic, Some(g), ..)` returns one generation's backlog (R21).
+
 **Which commands remain.** `UpsertFile`, `PutVectors`, and `PutCache` are
 *deleted* from `WriteCommand` in the same commit that adds `CommitFile` and
 `CommitEmbeddings`; every caller (engine, `seeky-store` tests, the PoC migration
