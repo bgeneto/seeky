@@ -1,0 +1,9 @@
+{"target":"text","outcome":"clean","runs":13303,"coverage":5039,"features":9587,"corpus_files":765,"exec_per_s":633,"rss_mb":356,"counter":"DONE","window_s":20}
+{"target":"markdown","outcome":"clean","runs":16388,"coverage":4856,"features":8007,"corpus_files":629,"exec_per_s":780,"rss_mb":303,"counter":"DONE","window_s":20}
+{"target":"html","outcome":"clean","runs":12531,"coverage":4787,"features":7983,"corpus_files":575,"exec_per_s":596,"rss_mb":260,"counter":"DONE","window_s":20}
+{"target":"office","outcome":"parser_panic","runs":1912,"coverage":4117,"features":4959,"corpus_files":62,"exec_per_s":956,"rss_mb":69,"counter":"last_progress","window_s":20,"panic_site":"crates/seeky-extract/src/formats/rtf.rs:241"}
+{"target":"sheets","outcome":"parser_panic","runs":4187,"coverage":4079,"features":4981,"corpus_files":103,"exec_per_s":1046,"rss_mb":82,"counter":"last_progress","window_s":20,"panic_site":"crates/seeky-extract/src/formats/rtf.rs:241"}
+{"target":"rtf","outcome":"parser_panic","runs":88,"coverage":915,"features":1935,"corpus_files":31,"exec_per_s":0,"rss_mb":46,"counter":"last_progress","window_s":20,"panic_site":"crates/seeky-extract/src/formats/rtf.rs:241"}
+{"target":"epub","outcome":"parser_panic","runs":5227,"coverage":4154,"features":5001,"corpus_files":87,"exec_per_s":1306,"rss_mb":87,"counter":"last_progress","window_s":20,"panic_site":"crates/seeky-extract/src/formats/rtf.rs:241"}
+{"target":"mail","outcome":"parser_panic","runs":3426,"coverage":4939,"features":7482,"corpus_files":314,"exec_per_s":685,"rss_mb":114,"counter":"last_progress","window_s":20,"panic_site":"crates/seeky-extract/src/formats/rtf.rs:241"}
+{"target":"pdf","outcome":"parser_panic","runs":2411,"coverage":4138,"features":5322,"corpus_files":131,"exec_per_s":1205,"rss_mb":78,"counter":"last_progress","window_s":20,"panic_site":"crates/seeky-extract/src/formats/rtf.rs:241"}
