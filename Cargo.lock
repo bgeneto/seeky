@@ -4338,7 +4338,9 @@ dependencies = [
  "pdfium-render",
  "regex",
  "seeky-core",
+ "serde_json",
  "thiserror 2.0.21",
+ "tokenizers",
  "zip",
 ]
 

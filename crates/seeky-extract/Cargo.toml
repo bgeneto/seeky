@@ -23,6 +23,10 @@ zip.workspace = true
 
 [dev-dependencies]
 zip = { workspace = true }
+# WP-2.10 bake-off: real-token counts for the chunker's budget, using the
+# WP-2.6 finalist tokenizers from a path outside the repository.
+tokenizers.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true
