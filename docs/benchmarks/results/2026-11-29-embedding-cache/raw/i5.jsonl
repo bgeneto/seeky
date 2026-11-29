@@ -1,0 +1,5 @@
+{"phase":"index","documents":5589,"chunks":5829,"embeddings":5829,"passages_embedded":5513,"inference_calls":5286,"cache_hits":403,"cache_misses":5513,"ms":377289}
+{"phase":"rename","files":800,"passages_embedded":0,"inference_calls":0,"cache_hits":800,"cache_misses":0,"hit_rate":1.0000,"passages_reused":800,"documents_delta":0,"chunks_delta":0,"embeddings_delta":0,"ms":49147}
+{"phase":"move","files":800,"passages_embedded":0,"inference_calls":0,"cache_hits":1029,"cache_misses":0,"hit_rate":1.0000,"passages_reused":1029,"documents_delta":0,"chunks_delta":0,"embeddings_delta":0,"ms":50152}
+{"phase":"copy","files":400,"passages_embedded":0,"inference_calls":0,"cache_hits":400,"cache_misses":0,"hit_rate":1.0000,"passages_reused":400,"documents_delta":400,"chunks_delta":400,"embeddings_delta":400,"ms":26718}
+{"phase":"edit","files":5,"passages_embedded":10,"inference_calls":5,"cache_hits":0,"cache_misses":10,"hit_rate":0.0000,"passages_reused":0,"documents_delta":0,"chunks_delta":5,"embeddings_delta":5,"ms":600}

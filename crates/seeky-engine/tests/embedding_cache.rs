@@ -1,0 +1,895 @@
+//! The content-addressed embedding cache end to end (SPEC-0007 R22-R26, §5.5):
+//! a rename, a move, and a copy reuse committed vectors and run no inference; a
+//! text or generation change misses; the cache survives a reopen; and a kill at
+//! either side of the embedding commit replays without duplication.
+//!
+//! Hardware-free: a counting `TextEmbedder` stands in for inference, every wait
+//! is a condition on observable state (a counter, a status snapshot), and the
+//! corpus is synthetic.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use common::{NoopEvents, TestDir, config};
+use seeky_core::{
+    ActiveModelDescriptor, CancelToken, GovernorHint, InferError, Modality, ModelRole, Precision,
+    ProviderKind, RelPath, SpaceRecipe, TaggedVector, TextEmbedder,
+};
+use seeky_engine::indexing::{ChangeKind, FileChangeEvent};
+use seeky_engine::{Engine, EngineConfig, SearchRequest};
+use seeky_store::{
+    BackendDefaults, GenerationRecipe, Store, StoreConfig, TEXT_CHUNKING_KEY,
+    TEXT_INPUT_RECIPE_VERSION, VectorChoice, VolumeDiskSpace, WriteCommand,
+};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+const DIMENSION: usize = 8;
+
+// ---------------------------------------------------------------------------
+// A deterministic embedder that counts inference
+// ---------------------------------------------------------------------------
+
+/// A fake text embedder whose vectors depend only on the input bytes, so a test
+/// can prove the pipeline wrote what it returned, and whose counters prove how
+/// many passages reached inference.
+struct CountingEmbedder {
+    descriptor: ActiveModelDescriptor,
+    /// Passages handed to `embed_passages` in total.
+    passages: AtomicUsize,
+    /// `embed_passages` calls made (a cache hit makes none).
+    calls: AtomicUsize,
+}
+
+impl CountingEmbedder {
+    fn new(space_id: &str) -> Self {
+        Self {
+            descriptor: ActiveModelDescriptor {
+                role: ModelRole::Embedding,
+                id: format!("fake-cache-{space_id}"),
+                revision: "test".into(),
+                component: "text".into(),
+                modality: Modality::Text,
+                variant_id: "fake".into(),
+                precision: Precision::Fp32,
+                provider: ProviderKind::Cpu,
+                dimension: Some(u32::try_from(DIMENSION).unwrap()),
+                space_id: Some(space_id.to_string()),
+                parity_group: Some("pg-fake-cache".into()),
+                tokenizer_revision: Some("fake-tokenizer".into()),
+                preprocessing: "fake".into(),
+                sha256: "0".repeat(64),
+            },
+            passages: AtomicUsize::new(0),
+            calls: AtomicUsize::new(0),
+        }
+    }
+
+    fn passages(&self) -> usize {
+        self.passages.load(Ordering::SeqCst)
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+
+    fn space(&self) -> SpaceRecipe {
+        self.descriptor
+            .space_recipe(TEXT_INPUT_RECIPE_VERSION)
+            .expect("the fake descriptor has a space")
+    }
+}
+
+fn vector_for(text: &str) -> Vec<f32> {
+    let mut values = vec![0.0_f32; DIMENSION];
+    for (index, byte) in text.bytes().enumerate() {
+        values[index % DIMENSION] += f32::from(byte);
+    }
+    values[0] += text.len() as f32;
+    values
+}
+
+impl TextEmbedder for CountingEmbedder {
+    fn descriptor(&self) -> &ActiveModelDescriptor {
+        &self.descriptor
+    }
+
+    fn dimension(&self) -> u32 {
+        u32::try_from(DIMENSION).unwrap()
+    }
+
+    fn embed_query(&self, text: &str) -> Result<TaggedVector, InferError> {
+        Ok(TaggedVector {
+            space_id: self.descriptor.space_id.clone().unwrap_or_default(),
+            parity_group: Some("pg-fake-cache".into()),
+            modality: Modality::Text,
+            values: vector_for(text),
+        })
+    }
+
+    fn embed_passages(
+        &self,
+        passages: &[&str],
+        _cancel: &CancelToken,
+    ) -> Result<Vec<TaggedVector>, InferError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.passages.fetch_add(passages.len(), Ordering::SeqCst);
+        Ok(passages
+            .iter()
+            .map(|text| TaggedVector {
+                space_id: self.descriptor.space_id.clone().unwrap_or_default(),
+                parity_group: Some("pg-fake-cache".into()),
+                modality: Modality::Text,
+                values: vector_for(text),
+            })
+            .collect())
+    }
+
+    fn apply_governor_hint(&self, _hint: GovernorHint) -> Result<(), InferError> {
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Harness
+// ---------------------------------------------------------------------------
+
+fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        if condition() {
+            return true;
+        }
+        std::thread::yield_now();
+    }
+    condition()
+}
+
+fn write(path: &Path, text: &str) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, text)?;
+    Ok(())
+}
+
+fn paragraph(index: usize) -> String {
+    format!(
+        "Parágrafo {index} descreve a renovação contratual com cláusulas de aviso prévio, \
+         orçamento anual aprovado, prazos de entrega e responsabilidades das partes. \
+         O texto é sintético e produz passagens distintas no índice local. "
+    )
+}
+
+fn long_document(paragraphs: usize) -> String {
+    (0..paragraphs)
+        .map(paragraph)
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn data_dir(test_dir: &TestDir) -> PathBuf {
+    test_dir.join("data")
+}
+
+fn fake_engine(
+    test_dir: &TestDir,
+    space_id: &str,
+) -> Result<(Engine, Arc<CountingEmbedder>), Box<dyn std::error::Error>> {
+    let embedder = Arc::new(CountingEmbedder::new(space_id));
+    let engine = Engine::open_with_embedder_for_test(
+        config(test_dir),
+        Arc::new(NoopEvents),
+        embedder.clone(),
+    )?;
+    Ok((engine, embedder))
+}
+
+fn open_store(test_dir: &TestDir) -> Result<Store, Box<dyn std::error::Error>> {
+    let dir = data_dir(test_dir);
+    Ok(Store::open(
+        StoreConfig::new(dir.clone()),
+        Arc::new(VolumeDiskSpace::new(dir)),
+    )?)
+}
+
+fn generation_recipe(space: SpaceRecipe) -> GenerationRecipe {
+    let defaults = BackendDefaults::default();
+    GenerationRecipe {
+        format: GenerationRecipe::FORMAT,
+        channel: seeky_core::ChannelId::text(),
+        space: Some(space),
+        chunking_key: Some(TEXT_CHUNKING_KEY.to_string()),
+        lexical: Some(defaults.lexical),
+        filename: Some(defaults.filename),
+        vectors: vec![VectorChoice {
+            modality: Modality::Text,
+            backend: defaults.vector,
+            encoding: "f32le".to_string(),
+            metric: seeky_core::Metric::Dot,
+        }],
+    }
+}
+
+fn submit(engine: &Engine, root_id: &str, rel_path: &str, kind: ChangeKind) {
+    engine.submit_index_change_for_test(FileChangeEvent {
+        root_id: root_id.to_string(),
+        rel_path: RelPath(rel_path.to_string()),
+        kind,
+        observed_at_ms: seeky_engine::indexing::now_ms(),
+        file_key: None,
+    });
+}
+
+fn lanes_idle(engine: &Engine) -> bool {
+    let status = engine.index_control().status();
+    status.lanes[0].pending == 0
+        && status.lanes[0].in_flight == 0
+        && status.lanes[1].pending == 0
+        && status.lanes[1].in_flight == 0
+}
+
+fn coverage_complete(engine: &Engine, files: u64) -> bool {
+    engine
+        .index_control()
+        .status()
+        .coverage
+        .iter()
+        .any(|coverage| coverage.active && coverage.files_complete == files)
+}
+
+fn active_coverage(engine: &Engine) -> seeky_core::ChannelCoverage {
+    engine
+        .index_control()
+        .status()
+        .coverage
+        .into_iter()
+        .find(|coverage| coverage.active)
+        .expect("an active generation")
+}
+
+fn status(engine: &Engine) -> seeky_core::IndexStatus {
+    engine.index_control().status()
+}
+
+/// Index the corpus and wait until the semantic lane has covered `files`.
+fn index_and_wait(
+    engine: &Engine,
+    corpus: &Path,
+    files: u64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    engine.index_path(corpus)?;
+    assert!(
+        wait_until(|| coverage_complete(engine, files) && lanes_idle(engine)),
+        "initial coverage: {:?}",
+        status(engine)
+    );
+    Ok(())
+}
+
+/// Assert the active generation has a committed vector for every passage.
+fn assert_full_coverage(engine: &Engine) {
+    let coverage = active_coverage(engine);
+    assert_eq!(
+        coverage.passages_embedded, coverage.passages_total,
+        "every passage has a committed vector: {coverage:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// R23: rename and move reuse committed vectors and run no inference
+// ---------------------------------------------------------------------------
+
+/// A corpus of one document with several passages.
+fn reusable_corpus(test_dir: &TestDir) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let corpus = test_dir.join("corpus");
+    write(&corpus.join("renewal.txt"), &long_document(12))?;
+    Ok(corpus)
+}
+
+// SPEC-0007-R23: a rename on disk updates the index without a second embedding.
+#[test]
+fn rename_keeps_vectors() -> common::TestResult {
+    let test_dir = TestDir::new("embedding-cache-rename")?;
+    let corpus = reusable_corpus(&test_dir)?;
+    let (engine, embedder) = fake_engine(&test_dir, "fake/cache-rename")?;
+    index_and_wait(&engine, &corpus, 1)?;
+    let embedded = embedder.passages();
+    assert!(embedded > 0, "the initial index embedded the file");
+    let before = status(&engine).cache;
+    assert_full_coverage(&engine);
+    let root = engine.status()?.roots[0].id.clone();
+
+    std::fs::rename(
+        corpus.join("renewal.txt"),
+        corpus.join("renewal-renamed.txt"),
+    )?;
+    submit(
+        &engine,
+        &root,
+        "renewal-renamed.txt",
+        ChangeKind::Renamed {
+            from: RelPath("renewal.txt".into()),
+        },
+    );
+
+    assert!(
+        wait_until(|| status(&engine).cache.hits > before.hits && lanes_idle(&engine)),
+        "the renamed file was served from the cache: {:?}",
+        status(&engine)
+    );
+    assert_eq!(embedder.passages(), embedded, "a rename embeds no passage");
+    assert_full_coverage(&engine);
+    let after = status(&engine).cache;
+    assert!(
+        after.hits >= before.hits + u64::try_from(embedded)?,
+        "every passage of the renamed file was a hit: {after:?}"
+    );
+    // The renamed path is the one the index holds and it is content-searchable.
+    let response = engine.search(&SearchRequest {
+        query: "renovação contratual".into(),
+        limit: Some(5),
+    })?;
+    assert!(
+        response
+            .hits
+            .iter()
+            .any(|hit| hit.path.ends_with("renewal-renamed.txt")),
+        "the renamed file is findable: {response:?}"
+    );
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R23: a move into a subdirectory is the same zero-inference path.
+#[test]
+fn move_keeps_vectors() -> common::TestResult {
+    let test_dir = TestDir::new("embedding-cache-move")?;
+    let corpus = reusable_corpus(&test_dir)?;
+    let (engine, embedder) = fake_engine(&test_dir, "fake/cache-move")?;
+    index_and_wait(&engine, &corpus, 1)?;
+    let embedded = embedder.passages();
+    let before = status(&engine).cache;
+    let root = engine.status()?.roots[0].id.clone();
+
+    std::fs::create_dir_all(corpus.join("archive"))?;
+    std::fs::rename(
+        corpus.join("renewal.txt"),
+        corpus.join("archive/renewal.txt"),
+    )?;
+    submit(
+        &engine,
+        &root,
+        "archive/renewal.txt",
+        ChangeKind::Renamed {
+            from: RelPath("renewal.txt".into()),
+        },
+    );
+
+    assert!(
+        wait_until(|| status(&engine).cache.hits > before.hits && lanes_idle(&engine)),
+        "the moved file was served from the cache: {:?}",
+        status(&engine)
+    );
+    assert_eq!(embedder.passages(), embedded, "a move embeds no passage");
+    assert_full_coverage(&engine);
+    engine.shutdown()?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// R24: a copy reuses the cached vectors of the original
+// ---------------------------------------------------------------------------
+
+// SPEC-0007-R22/R24: a copy of an indexed file embeds nothing new; every one of
+// its passages is a cache hit, and no inference call is made at all.
+#[test]
+fn copy_reuses_vectors() -> common::TestResult {
+    let test_dir = TestDir::new("embedding-cache-copy")?;
+    let corpus = reusable_corpus(&test_dir)?;
+    let (engine, embedder) = fake_engine(&test_dir, "fake/cache-copy")?;
+    index_and_wait(&engine, &corpus, 1)?;
+    let embedded = embedder.passages();
+    let calls = embedder.calls();
+    let before = status(&engine).cache;
+    let root = engine.status()?.roots[0].id.clone();
+
+    std::fs::copy(corpus.join("renewal.txt"), corpus.join("renewal-copy.txt"))?;
+    submit(&engine, &root, "renewal-copy.txt", ChangeKind::Created);
+
+    assert!(
+        wait_until(|| {
+            coverage_complete(&engine, 2)
+                && status(&engine).cache.hits > before.hits
+                && lanes_idle(&engine)
+        }),
+        "the copy is covered from the cache: {:?}",
+        status(&engine)
+    );
+    assert_eq!(embedder.passages(), embedded, "a copy embeds no passage");
+    assert_eq!(
+        embedder.calls(),
+        calls,
+        "a cache hit performs no inference call"
+    );
+    assert_full_coverage(&engine);
+    engine.shutdown()?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// R22/R25: a changed text or embedding space misses
+// ---------------------------------------------------------------------------
+
+// SPEC-0007-R22/R25: a changed passage is a miss, so exactly that new text is
+// embedded and the old vectors do not hide it.
+#[test]
+fn text_change_misses() -> common::TestResult {
+    let test_dir = TestDir::new("embedding-cache-text-change")?;
+    let corpus = reusable_corpus(&test_dir)?;
+    let (engine, embedder) = fake_engine(&test_dir, "fake/cache-text-change")?;
+    index_and_wait(&engine, &corpus, 1)?;
+    let embedded = embedder.passages();
+    let before = status(&engine).cache;
+    let root = engine.status()?.roots[0].id.clone();
+
+    let changed = "Um texto completamente novo trata da renovação do aluguel, do \
+                   inventário anual e do planejamento de viagens da equipe. ";
+    write(&corpus.join("renewal.txt"), &changed.repeat(12))?;
+    submit(&engine, &root, "renewal.txt", ChangeKind::Modified);
+
+    assert!(
+        wait_until(|| status(&engine).cache.misses > before.misses && lanes_idle(&engine)),
+        "the changed text missed the cache: {:?}",
+        status(&engine)
+    );
+    assert!(
+        embedder.passages() > embedded,
+        "the changed text is embedded once: before={embedded} after={}",
+        embedder.passages()
+    );
+    assert_full_coverage(&engine);
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R25: a new generation in a different embedding space re-embeds every
+// passage; the previous generation's cached vectors are unreachable.
+#[test]
+fn generation_change_misses() -> common::TestResult {
+    let test_dir = TestDir::new("embedding-cache-generation")?;
+    let corpus = reusable_corpus(&test_dir)?;
+    let (engine, first) = fake_engine(&test_dir, "fake/cache-space-a")?;
+    index_and_wait(&engine, &corpus, 1)?;
+    let passages = u64::try_from(first.passages())?;
+    assert!(passages > 0);
+    engine.shutdown()?;
+
+    // Seed a generation in a second space with one semantic job for the file.
+    // The engine's own generation for the new descriptor then already exists,
+    // so opening it never replaces the seeded one.
+    let second = CountingEmbedder::new("fake/cache-space-b");
+    {
+        let store = open_store(&test_dir)?;
+        store
+            .writer()
+            .submit(WriteCommand::BeginGeneration(generation_recipe(
+                second.space(),
+            )))?
+            .wait()?;
+        let generation = store
+            .generation_status()?
+            .into_iter()
+            .find(|status| status.channel == seeky_core::ChannelId::text())
+            .and_then(|status| status.building)
+            .expect("a building generation");
+        store
+            .writer()
+            .submit(WriteCommand::Promote(generation))?
+            .wait()?;
+        let root = store
+            .read()?
+            .list_roots()?
+            .first()
+            .expect("root")
+            .id
+            .clone();
+        store
+            .writer()
+            .submit(WriteCommand::EnqueueJobs(vec![seeky_core::NewJob {
+                root_id: root,
+                rel_path: RelPath("renewal.txt".into()),
+                lane: seeky_core::Lane::Semantic,
+                trigger: seeky_core::JobTrigger::Watcher,
+                priority: seeky_core::BAND_WATCHER,
+                generation,
+                enqueued_at_ms: seeky_engine::indexing::now_ms(),
+            }]))?
+            .wait()?;
+        store.shutdown()?;
+    }
+
+    let (engine, second) = {
+        let embedder = Arc::new(second);
+        let engine = Engine::open_with_embedder_for_test(
+            config(&test_dir),
+            Arc::new(NoopEvents),
+            embedder.clone(),
+        )?;
+        (engine, embedder)
+    };
+    assert!(
+        wait_until(|| {
+            coverage_complete(&engine, 1) && status(&engine).cache.misses > 0 && lanes_idle(&engine)
+        }),
+        "the new space is filled: {:?}",
+        status(&engine)
+    );
+    let coverage = active_coverage(&engine);
+    assert_eq!(coverage.passages_total, passages);
+    assert_eq!(
+        u64::try_from(second.passages())?,
+        passages,
+        "a new space embeds every passage again"
+    );
+    assert_eq!(
+        status(&engine).cache.hits,
+        0,
+        "no vector from the previous space is reused"
+    );
+    assert_full_coverage(&engine);
+    engine.shutdown()?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// R22/R26: durability and counters
+// ---------------------------------------------------------------------------
+
+// SPEC-0007-R22: the cache is durable through the store commit, so a reopen
+// still serves a copy without inference.
+#[test]
+fn cache_survives_reopen() -> common::TestResult {
+    let test_dir = TestDir::new("embedding-cache-reopen")?;
+    let corpus = reusable_corpus(&test_dir)?;
+    {
+        let (engine, embedder) = fake_engine(&test_dir, "fake/cache-reopen")?;
+        index_and_wait(&engine, &corpus, 1)?;
+        assert!(embedder.passages() > 0);
+        engine.shutdown()?;
+    }
+
+    let (engine, embedder) = fake_engine(&test_dir, "fake/cache-reopen")?;
+    assert!(
+        wait_until(|| lanes_idle(&engine)),
+        "the reopened lanes are idle: {:?}",
+        status(&engine)
+    );
+    assert_eq!(embedder.passages(), 0, "opening never embeds on its own");
+    let root = engine.status()?.roots[0].id.clone();
+    std::fs::copy(corpus.join("renewal.txt"), corpus.join("renewal-copy.txt"))?;
+    submit(&engine, &root, "renewal-copy.txt", ChangeKind::Created);
+    assert!(
+        wait_until(|| {
+            coverage_complete(&engine, 2) && status(&engine).cache.hits > 0 && lanes_idle(&engine)
+        }),
+        "the copy after reopen is served from the durable cache: {:?}",
+        status(&engine)
+    );
+    assert_eq!(
+        embedder.passages(),
+        0,
+        "the durable cache performed no inference"
+    );
+    assert_full_coverage(&engine);
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R22: a cache hit performs no inference for that passage, while the
+// miss of the initial index does.
+#[test]
+fn no_inference_on_hit() -> common::TestResult {
+    let test_dir = TestDir::new("embedding-cache-no-inference")?;
+    let corpus = reusable_corpus(&test_dir)?;
+    let (engine, embedder) = fake_engine(&test_dir, "fake/cache-no-inference")?;
+    index_and_wait(&engine, &corpus, 1)?;
+    let embedded = embedder.passages();
+    let calls = embedder.calls();
+    assert!(embedded > 0 && calls > 0, "the miss embedded");
+    let root = engine.status()?.roots[0].id.clone();
+
+    std::fs::copy(corpus.join("renewal.txt"), corpus.join("renewal-copy.txt"))?;
+    submit(&engine, &root, "renewal-copy.txt", ChangeKind::Created);
+    assert!(
+        wait_until(|| coverage_complete(&engine, 2) && lanes_idle(&engine)),
+        "the copy is covered: {:?}",
+        status(&engine)
+    );
+    assert_eq!(
+        embedder.passages(),
+        embedded,
+        "no passage reached inference"
+    );
+    assert_eq!(embedder.calls(), calls, "no inference call was made");
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R26: the status counters equal the lookup outcomes of the run.
+#[test]
+fn cache_counters_match_lookup_outcomes() -> common::TestResult {
+    let test_dir = TestDir::new("embedding-cache-counters")?;
+    let corpus = reusable_corpus(&test_dir)?;
+    let (engine, embedder) = fake_engine(&test_dir, "fake/cache-counters")?;
+    index_and_wait(&engine, &corpus, 1)?;
+    let passages = u64::try_from(embedder.passages())?;
+    let after_index = status(&engine).cache;
+    assert_eq!(after_index.hits, 0, "{after_index:?}");
+    assert_eq!(after_index.misses, passages, "{after_index:?}");
+    assert_eq!(after_index.passages_reused, 0, "{after_index:?}");
+
+    let root = engine.status()?.roots[0].id.clone();
+    std::fs::copy(corpus.join("renewal.txt"), corpus.join("renewal-copy.txt"))?;
+    submit(&engine, &root, "renewal-copy.txt", ChangeKind::Created);
+    assert!(
+        wait_until(|| coverage_complete(&engine, 2) && lanes_idle(&engine)),
+        "the copy is covered: {:?}",
+        status(&engine)
+    );
+    let after_copy = status(&engine).cache;
+    // The copy's passages are the same preimages as the original's, so the copy
+    // job is exactly `passages` hits and no miss; the original's misses stand.
+    assert_eq!(after_copy.hits, passages, "{after_copy:?}");
+    assert_eq!(after_copy.misses, passages, "{after_copy:?}");
+    assert_eq!(after_copy.passages_reused, passages, "{after_copy:?}");
+    engine.shutdown()?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// R22: kill boundaries around the embedding commit
+// ---------------------------------------------------------------------------
+
+/// One committed fast file with several passages, one active semantic
+/// generation, and one pending semantic job: the state every crash test starts
+/// from. Returns the passage count.
+fn seed_semantic_job(
+    test_dir: &TestDir,
+    space: SpaceRecipe,
+    content: &str,
+) -> Result<usize, Box<dyn std::error::Error>> {
+    let corpus = test_dir.join("corpus");
+    write(&corpus.join("long.txt"), content)?;
+    let path = corpus.join("long.txt");
+    let store = open_store(test_dir)?;
+    store
+        .writer()
+        .submit(WriteCommand::AddRoot {
+            path: corpus.to_string_lossy().to_string(),
+        })?
+        .wait()?;
+    let root = store
+        .read()?
+        .list_roots()?
+        .first()
+        .expect("root")
+        .id
+        .clone();
+    store
+        .writer()
+        .submit(WriteCommand::SetRootWatching {
+            id: root.clone(),
+            enabled: false,
+        })?
+        .wait()?;
+    let passages: Vec<seeky_store::PassageRecord> = seeky_extract::chunk_text(content)
+        .into_iter()
+        .enumerate()
+        .map(|(ordinal, (text, start, end))| seeky_store::PassageRecord {
+            ordinal: ordinal as i64,
+            token_len: Some(seeky_extract::estimate_tokens(&text)),
+            text,
+            page: None,
+            start: start as i64,
+            end: end as i64,
+        })
+        .collect();
+    let total = passages.len();
+    assert!(total > 0);
+    let metadata = std::fs::metadata(&path)?;
+    let modified = metadata.modified()?;
+    let duration = modified.duration_since(std::time::UNIX_EPOCH)?;
+    store
+        .writer()
+        .submit(WriteCommand::CommitFile {
+            file: seeky_store::FileRecord {
+                root_id: root.clone(),
+                path,
+                title: "long".into(),
+                ext: "txt".into(),
+                size: metadata.len() as i64,
+                modified: duration.as_secs() as i64,
+                modified_ns: duration.as_nanos().min(i64::MAX as u128) as i64,
+                file_key: None,
+                language: Some("pt".into()),
+                content: content.to_string(),
+            },
+            passages,
+            jobs_done: Vec::new(),
+        })?
+        .wait()?;
+    store
+        .writer()
+        .submit(WriteCommand::BeginGeneration(generation_recipe(space)))?
+        .wait()?;
+    let generation = store
+        .generation_status()?
+        .into_iter()
+        .find(|status| status.channel == seeky_core::ChannelId::text())
+        .and_then(|status| status.building)
+        .expect("a semantic generation");
+    store
+        .writer()
+        .submit(WriteCommand::Promote(generation))?
+        .wait()?;
+    store
+        .writer()
+        .submit(WriteCommand::EnqueueJobs(vec![seeky_core::NewJob {
+            root_id: root,
+            rel_path: RelPath("long.txt".into()),
+            lane: seeky_core::Lane::Semantic,
+            trigger: seeky_core::JobTrigger::Reconcile,
+            priority: seeky_core::BAND_RECONCILE,
+            generation,
+            enqueued_at_ms: seeky_engine::indexing::now_ms(),
+        }]))?
+        .wait()?;
+    store.shutdown()?;
+    Ok(total)
+}
+
+/// The child half of the crash tests: open the engine and let the pending
+/// semantic job reach the fail point.
+fn crash_child(space_id: &str, wait_for_commit: bool) -> ! {
+    let dir = std::env::var("SEEKY_CACHE_CRASH_DIR").expect("SEEKY_CACHE_CRASH_DIR");
+    let embedder = Arc::new(CountingEmbedder::new(space_id));
+    let engine = Engine::open_with_embedder_for_test(
+        EngineConfig {
+            data_dir: PathBuf::from(dir),
+            resource_dir: None,
+        },
+        Arc::new(NoopEvents),
+        embedder.clone(),
+    )
+    .expect("child engine");
+    if wait_for_commit {
+        let _ = wait_until(|| {
+            engine
+                .index_control()
+                .status()
+                .coverage
+                .iter()
+                .any(|coverage| coverage.passages_embedded > 0)
+        });
+    } else {
+        let _ = wait_until(|| embedder.passages.load(Ordering::SeqCst) > 0);
+    }
+    // Shutdown waits for the in-flight lane; the lane's commit reaches the
+    // fail point, which aborts this process.
+    let _ = engine.shutdown();
+    std::process::exit(0);
+}
+
+fn run_crash_child(test_name: &str, data_dir: &Path, fail_point: (&str, &str)) {
+    let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .arg("--exact")
+        .arg(test_name)
+        .arg("--nocapture")
+        .env("SEEKY_CACHE_CRASH_DIR", data_dir)
+        .env(fail_point.0, fail_point.1)
+        .env("RUST_BACKTRACE", "1")
+        .output()
+        .expect("child output");
+    assert!(
+        !output.status.success(),
+        "the child aborts at {}: stdout={} stderr={}",
+        fail_point.1,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+// SPEC-0007-R22: a kill after an embedding commit keeps the cache rows, so the
+// replay does not embed the committed passages a second time.
+#[test]
+fn kill_after_embedding_commit_replays_without_a_second_embedding() -> common::TestResult {
+    if std::env::var("SEEKY_CACHE_CRASH_DIR").is_ok() {
+        crash_child("fake/cache-crash-after", true);
+    }
+    let test_dir = TestDir::new("embedding-cache-crash-after")?;
+    let total = seed_semantic_job(
+        &test_dir,
+        CountingEmbedder::new("fake/cache-crash-after").space(),
+        &long_document(200),
+    )?;
+    run_crash_child(
+        "kill_after_embedding_commit_replays_without_a_second_embedding",
+        &data_dir(&test_dir),
+        ("SEEKY_TWO_SPEED_ABORT", "semantic-window"),
+    );
+
+    let (engine, embedder) = fake_engine(&test_dir, "fake/cache-crash-after")?;
+    let _ = engine
+        .index_control()
+        .wait_for_reconcile(Duration::from_secs(30));
+    assert!(
+        wait_until(|| coverage_complete(&engine, 1) && lanes_idle(&engine)),
+        "the replay completes the file: {:?}",
+        status(&engine)
+    );
+    let coverage = active_coverage(&engine);
+    assert_eq!(coverage.passages_total, u64::try_from(total)?);
+    let replayed = embedder.passages();
+    assert!(
+        replayed > 0 && replayed < total,
+        "only the passages after the committed window are embedded again: \
+         replayed={replayed} total={total}"
+    );
+    assert!(
+        status(&engine).cache.hits > 0,
+        "the committed window came from the cache: {:?}",
+        status(&engine)
+    );
+    assert_full_coverage(&engine);
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R22: a kill between the embedding and its commit loses the vectors,
+// so the replay embeds the whole file again and nothing is half-cached.
+#[test]
+fn kill_between_embed_and_commit_embeds_again_on_replay() -> common::TestResult {
+    if std::env::var("SEEKY_CACHE_CRASH_DIR").is_ok() {
+        crash_child("fake/cache-crash-between", false);
+    }
+    let test_dir = TestDir::new("embedding-cache-crash-between")?;
+    let total = seed_semantic_job(
+        &test_dir,
+        CountingEmbedder::new("fake/cache-crash-between").space(),
+        &long_document(200),
+    )?;
+    run_crash_child(
+        "kill_between_embed_and_commit_embeds_again_on_replay",
+        &data_dir(&test_dir),
+        ("SEEKY_STORE_FAIL_POINT", "before_commit"),
+    );
+
+    let (engine, embedder) = fake_engine(&test_dir, "fake/cache-crash-between")?;
+    let _ = engine
+        .index_control()
+        .wait_for_reconcile(Duration::from_secs(30));
+    assert!(
+        wait_until(|| coverage_complete(&engine, 1) && lanes_idle(&engine)),
+        "the replay completes the file: {:?}",
+        status(&engine)
+    );
+    let coverage = active_coverage(&engine);
+    assert_eq!(coverage.passages_total, u64::try_from(total)?);
+    assert_eq!(
+        embedder.passages(),
+        total,
+        "the lost window is embedded again in full"
+    );
+    assert_eq!(
+        status(&engine).cache.hits,
+        0,
+        "nothing was cached before the kill"
+    );
+    assert_full_coverage(&engine);
+    engine.shutdown()?;
+    Ok(())
+}
