@@ -1,7 +1,7 @@
-# ADR-0032 (DRAFT, not filed): chunking default and the context header
+# ADR-0033 (DRAFT, not filed): chunking default and the context header
 
 **Status:** Proposed — **draft for the orchestrator to file** as
-`docs/adr/0032-chunking-recipe-and-context-header.md` and to index in
+`docs/adr/0033-chunking-recipe-and-context-header.md` and to index in
 `docs/adr/README.md`. A worker on WP-2.10 does not edit the ADR directory, the
 plan, or the indexes; this file is the proposal, in ADR shape, with the evidence
 of [`report.md`](report.md).

@@ -288,7 +288,7 @@ machine-readable frontline.
 - **No default change.** The as-built 1,200/200 character window stays the
   deployed chunker. The brief requires an accepted ADR before the default
   moves, and the quality evidence here is a tie.
-- **ADR draft** ([`adr-draft.md`](adr-draft.md), to be filed as ADR-0032 by the
+- **ADR draft** ([`adr-draft.md`](adr-draft.md), to be filed as ADR-0033 by the
   orchestrator): structure-aware, anchored chunking at `target_tokens = 256`,
   `overlap_tokens = 32`, `min_tokens = 24`, `heading_path_format = 1`, **after**
   the budget-conformance fix in the next bullet. Rationale: it is the only
