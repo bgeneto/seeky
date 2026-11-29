@@ -78,12 +78,21 @@ def quantize_static_model(
     calibration_reader: CalibrationDataReader,
     *,
     op_types: list[str] | None = None,
+    method: str = "minmax",
+    nodes_to_exclude: list[str] | None = None,
 ) -> Path:
     source_path = Path(source)
     output_path = Path(destination)
     if not source_path.is_file():
         raise QuantizationError("static quantization input model is missing")
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    methods = {
+        "minmax": CalibrationMethod.MinMax,
+        "entropy": CalibrationMethod.Entropy,
+        "percentile": CalibrationMethod.Percentile,
+    }
+    if method not in methods:
+        raise QuantizationError("unknown static calibration method")
     quant_source = _static_quantization_source(source_path, output_path)
     try:
         quantize_static(
@@ -92,12 +101,13 @@ def quantize_static_model(
             calibration_reader,
             quant_format=QuantFormat.QDQ,
             op_types_to_quantize=op_types,
+            nodes_to_exclude=nodes_to_exclude,
             per_channel=True,
             reduce_range=False,
             activation_type=QuantType.QUInt8,
             weight_type=QuantType.QInt8,
             use_external_data_format=True,
-            calibrate_method=CalibrationMethod.MinMax,
+            calibrate_method=methods[method],
             calibration_providers=["CPUExecutionProvider"],
         )
         import onnxruntime as ort
