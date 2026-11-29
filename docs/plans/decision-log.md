@@ -22,6 +22,22 @@ Entry format:
 
 ## Entries
 
+### D-0066 — Query analysis never reads the filesystem (2026-11-29)
+- By: orchestrator, WP-4.2
+- Question: how should `in:` roots and the extension registry resolve during
+  query analysis?
+- Options: let the analyzer read the filesystem/store, or accept a
+  caller-supplied environment (`now`, extension registry, root list).
+- Chosen: the analyzer is pure over `QueryEnvironment`; `in:` resolves only
+  against the caller's root registry, dates against the supplied `now`, and
+  extensions from the index registry. The default environment leaves them inert
+  until `seeky-engine` supplies them (WP-4.3). Inline filters are post-filters,
+  which R17 permits; `RankingConfig` shape and hash are unchanged.
+- Revert: none planned; pushing filters into the store would be a config/index
+  change under a later spec.
+- Links: [PR #73](https://github.com/bgeneto/seeky/pull/73),
+  [SPEC-0010](../specs/SPEC-0010-ranking-pipeline.md)
+
 ### D-0065 — Asset licence review is opt-in, never silent (2026-11-29)
 - By: orchestrator, WP-6.5
 - Question: how should `review_required` assets (an ambiguous licence) flow

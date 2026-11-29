@@ -12,6 +12,12 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Query analysis and routing (WP-4.2, SPEC-0010 R13-R22): quoted phrases,
+  identifier/filename-like detection, inline `ext:`/`in:`/ISO and pt/en relative
+  date filters against a supplied clock, four query classes with per-class
+  budgets and retriever emphasis, and phrase-survival ordering. Identifier
+  queries stop before the Refined stage; the v1 config hash and goldens are
+  unchanged.
 - User documentation (WP-9.3): English and European Portuguese guides for
   getting started, privacy, and troubleshooting under `docs/user/`. They state
   the shipped behavior (lexical-first, local-only, no telemetry) and mark the

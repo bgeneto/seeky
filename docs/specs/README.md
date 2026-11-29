@@ -74,7 +74,7 @@ Specs are written just-in-time, as the first task of their phase (see the
 | [SPEC-0007](SPEC-0007-indexing-pipeline.md) | Indexing pipeline: jobs, two-speed lanes, cache, reconcile, governor | 3 | WP-3.1, WP-3.2, WP-3.3, WP-3.6 | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) (23/42 implemented) |
 | [SPEC-0008](SPEC-0008-document-extraction.md) | Document extraction, language ID, and chunking | 3 | WP-3.4, WP-3.5, WP-3.9 | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) (20/24 implemented) |
 | [SPEC-0009](SPEC-0009-ocr-asset-pack.md) | OCR asset pack (CPU default tier, optional GPU pack) | 2, 3 | WP-2.11, WP-3.8 | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
-| [SPEC-0010](SPEC-0010-ranking-pipeline.md) | Ranking pipeline: query analysis to diversity | 4 | WP-4.1, WP-4.2, WP-4.4-WP-4.9 | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) (11/58 implemented) |
+| [SPEC-0010](SPEC-0010-ranking-pipeline.md) | Ranking pipeline: query analysis to diversity | 4 | WP-4.1, WP-4.2, WP-4.4-WP-4.9 | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) (21/58 implemented) |
 | [SPEC-0011](SPEC-0011-snippet-engine.md) | Snippet engine | 4 | WP-4.10 | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
 | [SPEC-0012](SPEC-0012-execution-providers-and-npu.md) | Execution providers and NPU acceleration | 5 | WP-5.1–WP-5.7 | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
 | [SPEC-0013](SPEC-0013-provisioning-and-distribution.md) | Provisioning and distribution | 6 | WP-6.1–WP-6.5 | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) (22/32 implemented) |
