@@ -108,6 +108,60 @@ def embedding_parity(
     }
 
 
+def character_error_rate(reference: str, hypothesis: str) -> float:
+    """Levenshtein distance over the reference length (NFC already applied)."""
+    if len(reference) == 0:
+        return 0.0 if len(hypothesis) == 0 else 1.0
+    previous = list(range(len(hypothesis) + 1))
+    for row, ref_char in enumerate(reference, start=1):
+        current = [row]
+        for column, hyp_char in enumerate(hypothesis, start=1):
+            current.append(
+                min(
+                    previous[column] + 1,
+                    current[column - 1] + 1,
+                    previous[column - 1] + (ref_char != hyp_char),
+                )
+            )
+        previous = current
+    return previous[-1] / len(reference)
+
+
+def ocr_parity(
+    expected_texts: Sequence[str],
+    reference_texts: Sequence[str],
+    candidate_texts: Sequence[str],
+) -> dict[str, Any]:
+    """CER delta and hallucination rate for a transcription candidate.
+
+    Hallucination is the share of no-text items that produce any text
+    (methodology section 5.4 O4).
+    """
+    if not (len(expected_texts) == len(reference_texts) == len(candidate_texts)):
+        raise ParityError("OCR parity inputs must be aligned")
+    if not expected_texts:
+        raise ParityError("OCR parity needs at least one item")
+    reference_cer = [character_error_rate(ref, hyp) for ref, hyp in zip(expected_texts, reference_texts, strict=True)]
+    candidate_cer = [character_error_rate(ref, hyp) for ref, hyp in zip(expected_texts, candidate_texts, strict=True)]
+    blank = [index for index, text in enumerate(expected_texts) if text.strip() == ""]
+    reference_hallucinated = sum(1 for index in blank if reference_texts[index].strip())
+    candidate_hallucinated = sum(1 for index in blank if candidate_texts[index].strip())
+    return {
+        "item_count": len(expected_texts),
+        "mean_cer": float(np.mean(candidate_cer)),
+        "reference_mean_cer": float(np.mean(reference_cer)),
+        "cer_delta_points": float(100.0 * (np.mean(candidate_cer) - np.mean(reference_cer))),
+        "hallucination_rate": (candidate_hallucinated / len(blank)) if blank else None,
+        "reference_hallucination_rate": (reference_hallucinated / len(blank)) if blank else None,
+        "hallucination_delta_points": (
+            float(100.0 * (candidate_hallucinated - reference_hallucinated) / len(blank))
+            if blank
+            else 0.0
+        ),
+        "blank_item_count": len(blank),
+    }
+
+
 def reranker_parity(
     reference_scores: Sequence[Mapping[str, Mapping[str, float]]],
     candidate_scores: Sequence[Mapping[str, Mapping[str, float]]],
