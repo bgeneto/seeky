@@ -69,7 +69,9 @@
   [`raw/simhash-distances.txt`](raw/simhash-distances.txt),
   [`raw/boilerplate.txt`](raw/boilerplate.txt),
   [`raw/setup.txt`](raw/setup.txt), [`raw/inputs.sha256`](raw/inputs.sha256).
-  Running it twice produced a byte-identical `metrics.tsv`.
+  Running it twice produced byte-identical `metrics.tsv` and
+  `simhash-distances.txt` (the negative-control draw sorts candidates by
+  document ID).
 
 ## 2. Results
 
@@ -126,15 +128,17 @@ same extension and a size ratio of at most 1.5
 | population | pairs | Hamming min | Hamming p05/median | Hamming max |
 |---|---:|---:|---:|---:|
 | labeled `near_duplicate` | 12 | 4 | 10 (median) | 16 |
-| negative control | 500 | 14 | 16 / 29 | 44 |
+| negative control | 500 | 13 | 17 / 27 | 44 |
 
 Nine of the twelve labeled near pairs are at or below 12; the other three are
-13, 16, and 16. The control's minimum is 14, so **12 is the largest threshold
-with no control pair inside it**; 16 overlaps the control's 5th percentile. On
-this corpus 12 and 16 produce identical top-10 metrics and both remove every
-near-duplicate from the slice, so 12 is the conservative value. The size guard
-is visible in `near-h16-ratio1`: every labeled near pair has a size ratio
-strictly above 1.0, so `max_size_ratio = 1.0` collapses none of them.
+13, 16, and 16. The control's minimum is 13, so **12 is still the largest
+threshold with no control pair inside it**; 16 puts 16 of 500 control pairs
+(3.2 %) at or below it. The sample is deterministic: the candidate list is
+sorted by document ID before the seeded draw. On this corpus 12 and 16 produce
+identical top-10 metrics and both remove every near-duplicate from the slice,
+so 12 remains the conservative value. The size guard is visible in
+`near-h16-ratio1`: every labeled near pair has a size ratio strictly above 1.0,
+so `max_size_ratio = 1.0` collapses none of them.
 
 ### 2.4 Boilerplate
 
@@ -255,10 +259,8 @@ report adopts a value.
 Follow-ups:
 
 - **WP-4.12**: if a threshold is adopted, **12** is the measured conservative
-  value from the committed control sample (no negative-control pair at or below
-  it; same top-10 result as 16). The control sample depends on HashMap iteration
-  order, so re-derive it with a fixed document order before relying on that
-  margin.
+  value (the deterministic control sample has no pair at or below 12; same
+  top-10 result as 16).
 - **Spec change (needs an ADR)**: cross-extension or scan-to-text collapse is
   the remaining source of the all-kinds duplicate rate; it must not be smuggled
   in through the SimHash threshold.
