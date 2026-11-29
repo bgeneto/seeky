@@ -210,6 +210,7 @@ P3 WP-2.2 (Python stages) ──(after P1)──► WP-2.2 integration─┼─�
 | P10 | SPEC-0007 and SPEC-0008 drafts (Phase 3 prerequisites) | anywhere | WP-2.4/2.5/2.13 contracts merged | `spec/0007-0008-phase3` |
 | P11 | WP-2.9 vector store and quantization bake-off | this workstation | WP-2.5 and WP-2.6 finalists | `wp/2.9-vector-bakeoff` |
 | P12 | WP-2.10 chunking bake-off | this workstation | WP-2.6 finalists | `wp/2.10-chunking-bakeoff` |
+| P13 | SPEC-0012 and SPEC-0013 drafts (Phase 5/6 prerequisites) | anywhere | WP-2.1 contracts merged | `spec/0012-0013-phase56` |
 
 Shared files that need a single owner at a time:
 
@@ -1732,6 +1733,49 @@ DONE: report + ADR draft; WP-2.10 In progress until accepted. PR with
 PROPOSED RECORDS.
 STOP: a licence is not ADR-0022-allowed, a new dependency beyond the brief is
 needed, WP-2.6 is unavailable, or the default/goldens would change; report.
+```
+
+### Lane P13: SPEC-0012 and SPEC-0013 drafts (Phase 5/6 prerequisites)
+
+```text
+TASK: write **Draft** SPEC-0012 (execution-provider abstraction and NPU
+acceleration) and SPEC-0013 (slim provisioning and distribution) from
+docs/specs/_template.md. Do not implement, accept, or publish anything. The
+publishing/signing hard stops remain human-only; the spec may describe the
+pipeline without creating keys or accounts.
+RUNS ON: anywhere. BRANCH: spec/0012-0013-phase56 (two Draft PRs).
+READ: plan §7 Phases 5 and 6, §13; architecture/inference-and-models.md,
+distribution-and-provisioning.md, overview.md; SPEC-0002 §9, SPEC-0005
+§4.1-§4.4, SPEC-0006 §4.3; ADR-0016, ADR-0019, ADR-0022, ADR-0025; the WP-0.6
+gate report; methodology §8.6/§8.7; AGENTS.md.
+
+OWNED PATHS: docs/specs/SPEC-0012-execution-providers-and-npu.md and
+docs/specs/SPEC-0013-provisioning-and-distribution.md only. Nothing else.
+Propose spec-index/plan/CHANGELOG records in the PRs.
+
+SPEC-0012 MUST COVER: `ProviderKind`/EP abstraction; explicit-path ORT
+loading and no `PATH` mutation; hardware detection and a measured, reversible
+provider policy (`Auto` stays CPU until validated); parity-on-load and
+automatic CPU fallback; per-workload measurement with energy awareness
+(ADR-0025), NPU shape buckets and compiled-model caches; Intel OpenVINO EP,
+Qualcomm QNN, AMD VitisAI, Apple CoreML, Windows ML; the native-OpenVINO
+comparison/fate (WP-5.2); CUDA frozen/removal; typed events/errors/privacy;
+named tests and benchmark gates R3/R6/S5 and the NPU parity criteria.
+Requirements EARS tagged WP-5.1-WP-5.7.
+
+SPEC-0013 MUST COVER: asset manifest v2 and Ed25519 signing/verification;
+the CI-only publish pipeline (no keys in the repo); resumable download,
+hash/signature verification, atomic install, versioned cache, repair, offline
+bundle import/removal; lexical-first capability events and coverage per root;
+model/licence/notice metadata and the third-party notices view; size gates
+D1/D2/O3; local-first/no user content in requests; typed failures and
+fault-injection tests. Requirements EARS tagged WP-6.1-WP-6.5; WP-6.6 stays
+the maintainer's clean-VM validation.
+
+CROSS-SPEC: do not duplicate SPEC-0005's manifest/inference traits or
+SPEC-0006's storage; reference them. Every requirement is testable and has a
+named test or benchmark gate. Mark both Draft. STOP on a conflict or an
+unclear licence/security decision; record it in §7 and report.
 ```
 
 ## 8. Where the unattended run ends
