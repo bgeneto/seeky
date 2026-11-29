@@ -1,24 +1,27 @@
 //! `seeky-bench bakeoff` (SPEC-0005 R30, methodology section 8).
 //!
-//! Stage A screens reference-runtime candidates from their cached TREC runs and
-//! scores them exclusively through `seeky-eval`; the Pareto frontier and the
-//! deployment-cost table are written atomically with the report. Stages B and C
-//! need the WP-2.1 engine and land with that integration; this command already
-//! enforces the SPEC-0003-R21 test guard, so the test split can never be opened
-//! by a screen or deploy run.
+//! Stage A scores reference-runtime candidates from their cached TREC runs;
+//! Stage B runs deployed variants through the `seeky-engine` API on the declared
+//! tier; Stage C repeats the measurement on the confirmation-guarded `test`
+//! split. Every retrieval metric comes from `seeky-eval`; this module never
+//! implements one. The SPEC-0003-R21 guard runs before any engine or test data
+//! is opened.
 
 use crate::artifact::ArtifactDir;
 use crate::corpus::{self, BenchPaths};
-use crate::{DEFAULT_METRICS, Failure, Result, command_display, dataset_info};
-use seeky_eval::{Dataset, MetricSelection, Split};
+use crate::engine::{self, EngineAdapter};
+use crate::environment::{self, EvaluationSettings};
+use crate::perf::budget::Tier;
+use crate::{DEFAULT_METRICS, DEFAULT_SEED, Failure, Result, command_display, dataset_info};
+use seeky_engine::{SearchMode, SearchOptions, SearchRequest};
+use seeky_eval::{Dataset, EvaluationResult, MetricSelection, Run, RunRow, RunTarget, Split};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 const AREAS: [&str; 6] = ["embedder", "reranker", "sparse", "snippet", "ocr", "visual"];
 const STAGES: [&str; 3] = ["screen", "deploy", "confirm"];
-const NO_ENGINE_YET: &str =
-    "stages B and C need the WP-2.1 engine integration; only --stage screen is available";
 
 /// Budget limits copied from methodology sections 5.1, 5.2, 5.3, and 5.4.
 const D2_BYTES: u64 = 250 * 1024 * 1024;
@@ -67,6 +70,10 @@ struct CandidateEntry {
     #[serde(default)]
     run_trec: Option<String>,
     #[serde(default)]
+    config: Option<String>,
+    #[serde(default)]
+    data_dir: Option<String>,
+    #[serde(default)]
     load_ms: Option<f64>,
     #[serde(default)]
     peak_rss_bytes: Option<u64>,
@@ -102,6 +109,16 @@ struct Cost {
 }
 
 #[derive(Debug, Serialize)]
+struct Measured {
+    config_hash: String,
+    queries: usize,
+    query_p95_ms: Option<f64>,
+    load_ms: Option<f64>,
+    /// Methodology section 6: 1,000 query executions or 30 repetitions.
+    qualifies_for_budget: bool,
+}
+
+#[derive(Debug, Serialize)]
 struct Check {
     limit: f64,
     value: Option<f64>,
@@ -120,14 +137,21 @@ struct Margin {
 }
 
 #[derive(Debug, Serialize)]
+struct ConfirmationSummary {
+    confirmation_id: String,
+    confirmation_sha256: String,
+}
+
+#[derive(Debug, Serialize)]
 struct CandidateResult {
     id: String,
     revision: String,
     variant: String,
     engine: String,
-    run_trec_sha256: String,
+    run_trec_sha256: Option<String>,
     quality: Quality,
     cost: Cost,
+    measured: Option<Measured>,
     pareto: Option<bool>,
     pareto_reason: Option<String>,
     budget_checks: BTreeMap<String, Check>,
@@ -143,12 +167,31 @@ struct BakeoffReport<'a> {
     corpus: String,
     split: &'a str,
     limit: usize,
+    tier: Option<String>,
+    confirmation: Option<ConfirmationSummary>,
     generated_at: String,
     command: Vec<String>,
     dataset: seeky_eval::DatasetInfo,
     candidates: Vec<CandidateResult>,
     pareto: Vec<String>,
     new_engine_margins: Vec<Margin>,
+}
+
+/// Parsed Stage B/C engine inputs.
+struct EngineInput {
+    config_path: PathBuf,
+    data_dir: PathBuf,
+    limit: usize,
+    confirmation: Option<PathBuf>,
+}
+
+struct EngineMeasurement {
+    evaluation: EvaluationResult,
+    load_ms: f64,
+    query_p95_ms: Option<f64>,
+    queries: usize,
+    config_hash: String,
+    exposure: Option<serde_json::Value>,
 }
 
 /// Dispatch `seeky-bench bakeoff <area> ...`.
@@ -173,6 +216,10 @@ pub fn command(paths: &BenchPaths, args: &[String]) -> Result<()> {
             "--split",
             "--confirmation",
             "--tier",
+            "--config",
+            "--data-dir",
+            "--cpus",
+            "--memory-limit",
         ],
     )?;
     let stage = parsed.value("--stage").unwrap_or("screen").to_string();
@@ -219,10 +266,27 @@ pub fn command(paths: &BenchPaths, args: &[String]) -> Result<()> {
         return Err(Failure::dataset("candidates document has no candidates"));
     }
     validate_entries(&document.candidates)?;
+    let limit = document.limit.unwrap_or(100);
+    if !(1..=1000).contains(&limit) {
+        return Err(Failure::usage("--limit must be in 1..=1000"));
+    }
 
     match stage.as_str() {
-        "confirm" => command_confirm(paths, &parsed, &corpus_id, &split),
-        "deploy" => Err(Failure::usage(NO_ENGINE_YET)),
+        "confirm" => command_confirm(
+            paths, &parsed, area, &corpus_id, &split, &document, &output, args,
+        ),
+        "deploy" => command_deploy(
+            paths,
+            &parsed,
+            area,
+            &corpus_id,
+            &split,
+            &document,
+            &candidates_path,
+            &output,
+            limit,
+            args,
+        ),
         _ => command_screen(
             paths,
             area,
@@ -230,16 +294,221 @@ pub fn command(paths: &BenchPaths, args: &[String]) -> Result<()> {
             &document,
             &candidates_path,
             &output,
+            limit,
             args,
         ),
     }
 }
 
+// ---------------------------------------------------------------------------
+// Stage A: screen
+// ---------------------------------------------------------------------------
+
+#[allow(clippy::too_many_arguments)]
+fn command_screen(
+    paths: &BenchPaths,
+    area: &str,
+    corpus_id: &str,
+    document: &CandidatesFile,
+    candidates_path: &Path,
+    output: &Path,
+    limit: usize,
+    args: &[String],
+) -> Result<()> {
+    let corpus = corpus::resolve(paths, corpus_id, false)?;
+    let dataset = corpus::load_dataset(
+        &corpus,
+        Split::Dev,
+        corpus.evaluation_configuration(false),
+        None,
+    )?;
+    let selection = MetricSelection::from_ids(&DEFAULT_METRICS)
+        .map_err(|error| Failure::report(error.to_string()))?;
+    let base = candidates_path.parent().unwrap_or_else(|| Path::new("."));
+    let mut results = Vec::new();
+    for entry in &document.candidates {
+        let run_path = entry
+            .run_trec
+            .as_deref()
+            .map(|run| resolve_relative(base, run))
+            .ok_or_else(|| Failure::dataset("a screen candidate needs run_trec"))?;
+        results.push(evaluate_entry(
+            entry, &dataset, &selection, &run_path, limit, area,
+        )?);
+    }
+    finish_report(
+        paths, area, "screen", None, &corpus, "dev", limit, &dataset, results, None, output, args,
+    )
+}
+
+fn evaluate_entry(
+    entry: &CandidateEntry,
+    dataset: &Dataset,
+    selection: &MetricSelection,
+    run_path: &Path,
+    limit: usize,
+    area: &str,
+) -> Result<CandidateResult> {
+    let run = seeky_eval::read_trec_run(run_path, dataset)
+        .map_err(|error| Failure::dataset(error.to_string()))?;
+    let evaluation = seeky_eval::evaluate(dataset, &run, selection)
+        .map_err(|error| Failure::report(error.to_string()))?;
+    if selection.max_cutoff() as usize > limit {
+        return Err(Failure::report(
+            "INSUFFICIENT_DEPTH: --limit is below the metric cutoff",
+        ));
+    }
+    let quality = quality_from(&evaluation);
+    let cost = cost_from(entry);
+    let checks = budget_checks(area, &cost);
+    Ok(CandidateResult {
+        id: entry.id.clone(),
+        revision: entry.revision.clone(),
+        variant: entry.variant.clone(),
+        engine: entry
+            .engine
+            .clone()
+            .unwrap_or_else(|| "reference".to_string()),
+        run_trec_sha256: Some(crate::environment::sha256_hex(
+            &std::fs::read(run_path)
+                .map_err(|_| Failure::dataset("candidate run cannot be read"))?,
+        )),
+        quality,
+        cost,
+        measured: None,
+        pareto: None,
+        pareto_reason: None,
+        budget_checks: checks,
+        new_engine_margin: None,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Stage B: deploy
+// ---------------------------------------------------------------------------
+
+#[allow(clippy::too_many_arguments)]
+fn command_deploy(
+    paths: &BenchPaths,
+    parsed: &crate::Parsed,
+    area: &str,
+    corpus_id: &str,
+    split: &str,
+    document: &CandidatesFile,
+    candidates_path: &Path,
+    output: &Path,
+    limit: usize,
+    args: &[String],
+) -> Result<()> {
+    if split != "dev" {
+        return Err(Failure::usage("Stage B measures the dev split"));
+    }
+    let tier = parse_tier(parsed)?;
+    let corpus = corpus::resolve(paths, corpus_id, false)?;
+    let dataset = corpus::load_dataset(
+        &corpus,
+        Split::Dev,
+        corpus.evaluation_configuration(false),
+        None,
+    )?;
+    let base = candidates_path.parent().unwrap_or_else(|| Path::new("."));
+    let mut results = Vec::new();
+    for entry in &document.candidates {
+        let config = entry
+            .config
+            .as_deref()
+            .map(|path| resolve_relative(base, path))
+            .ok_or_else(|| Failure::dataset("a deploy candidate needs config"))?;
+        let data_dir = entry
+            .data_dir
+            .as_deref()
+            .map(|path| resolve_relative(base, path))
+            .ok_or_else(|| Failure::dataset("a deploy candidate needs data_dir"))?;
+        let measurement = run_engine_system(
+            paths,
+            &corpus,
+            &dataset,
+            &EngineInput {
+                config_path: config,
+                data_dir,
+                limit,
+                confirmation: None,
+            },
+            output,
+        )?;
+        results.push(deployed_result(entry, area, &measurement));
+    }
+    finish_report(
+        paths,
+        area,
+        "deploy",
+        Some(tier.as_str().to_string()),
+        &corpus,
+        "dev",
+        limit,
+        &dataset,
+        results,
+        None,
+        output,
+        args,
+    )
+}
+
+fn deployed_result(
+    entry: &CandidateEntry,
+    area: &str,
+    measurement: &EngineMeasurement,
+) -> CandidateResult {
+    let mut cost = cost_from(entry);
+    if cost.query_p95_ms.is_none() {
+        cost.query_p95_ms = measurement.query_p95_ms;
+    }
+    if cost.load_ms.is_none() {
+        cost.load_ms = Some(measurement.load_ms);
+    }
+    let checks = budget_checks(area, &cost);
+    CandidateResult {
+        id: entry.id.clone(),
+        revision: entry.revision.clone(),
+        variant: entry.variant.clone(),
+        engine: entry
+            .engine
+            .clone()
+            .unwrap_or_else(|| "seeky-engine".to_string()),
+        run_trec_sha256: None,
+        quality: quality_from(&measurement.evaluation),
+        cost,
+        measured: Some(Measured {
+            config_hash: measurement.config_hash.clone(),
+            queries: measurement.queries,
+            query_p95_ms: measurement.query_p95_ms,
+            load_ms: Some(measurement.load_ms),
+            qualifies_for_budget: crate::perf::budget::sample_criteria_met(
+                measurement.queries as u64,
+                1,
+            ),
+        }),
+        pareto: None,
+        pareto_reason: None,
+        budget_checks: checks,
+        new_engine_margin: None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Stage C: confirm
+// ---------------------------------------------------------------------------
+
+#[allow(clippy::too_many_arguments)]
 fn command_confirm(
     paths: &BenchPaths,
     parsed: &crate::Parsed,
+    area: &str,
     corpus_id: &str,
     split: &str,
+    document: &CandidatesFile,
+    output: &Path,
+    args: &[String],
 ) -> Result<()> {
     if split != "test" {
         return Err(Failure::usage(
@@ -251,7 +520,80 @@ fn command_confirm(
         .map(Path::new)
         .ok_or_else(|| Failure::usage("the test split requires --confirmation"))?;
     crate::gate::require_clean_tree(&paths.root)?;
-    let text = std::fs::read_to_string(confirmation)
+    validate_confirmation(confirmation, corpus_id)?;
+    let config_path = parsed
+        .value("--config")
+        .map(Path::new)
+        .ok_or_else(|| Failure::usage("--stage confirm needs --config"))?;
+    let data_dir = parsed
+        .value("--data-dir")
+        .map(Path::new)
+        .ok_or_else(|| Failure::usage("--stage confirm needs --data-dir"))?;
+    let limit = document.limit.unwrap_or(100);
+    let corpus = corpus::resolve(paths, corpus_id, false)?;
+    let dataset = corpus::load_dataset(
+        &corpus,
+        Split::Test,
+        corpus.evaluation_configuration(false),
+        None,
+    )?;
+    let measurement = run_engine_system(
+        paths,
+        &corpus,
+        &dataset,
+        &EngineInput {
+            config_path: config_path.to_path_buf(),
+            data_dir: data_dir.to_path_buf(),
+            limit,
+            confirmation: Some(confirmation.to_path_buf()),
+        },
+        output,
+    )?;
+    let entry = matching_entry(document)
+        .ok_or_else(|| Failure::dataset("a confirm candidate needs a matching config"))?;
+    let mut result = deployed_result(entry, area, &measurement);
+    // Stage C is a quality confirmation: cost fields are metadata only.
+    result.cost = cost_from(entry);
+    let confirmation_summary = measurement
+        .exposure
+        .as_ref()
+        .and_then(|exposure| {
+            Some(ConfirmationSummary {
+                confirmation_id: exposure.get("confirmation_id")?.as_str()?.to_string(),
+                confirmation_sha256: exposure.get("confirmation_sha256")?.as_str()?.to_string(),
+            })
+        })
+        .ok_or_else(|| Failure::dataset("the exposure record is missing its confirmation"))?;
+    finish_report(
+        paths,
+        area,
+        "confirm",
+        None,
+        &corpus,
+        "test",
+        limit,
+        &dataset,
+        vec![result],
+        Some((confirmation_summary, measurement.exposure.clone())),
+        output,
+        args,
+    )
+}
+
+fn matching_entry(document: &CandidatesFile) -> Option<&CandidateEntry> {
+    if document.candidates.len() == 1 {
+        return document.candidates.first();
+    }
+    document
+        .candidates
+        .iter()
+        .find(|entry| entry.config.is_some())
+}
+
+/// Early SPEC-0003-R21 checks so a stale confirmation fails before engine work.
+/// `gate::begin_test_run` repeats the full validation, including the ledger.
+fn validate_confirmation(path: &Path, corpus_id: &str) -> Result<()> {
+    let text = std::fs::read_to_string(path)
         .map_err(|_| Failure::dataset("confirmation manifest cannot be read"))?;
     let value: serde_json::Value = serde_json::from_str(&text)
         .map_err(|_| Failure::dataset("confirmation manifest is not valid JSON"))?;
@@ -278,14 +620,397 @@ fn command_confirm(
             "confirmation manifest dataset does not match --corpus",
         ));
     }
-    Err(Failure::usage(NO_ENGINE_YET))
+    Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// Engine execution shared by Stage B and Stage C
+// ---------------------------------------------------------------------------
+
+fn run_engine_system(
+    paths: &BenchPaths,
+    corpus: &corpus::Corpus,
+    dataset: &Dataset,
+    input: &EngineInput,
+    output: &Path,
+) -> Result<EngineMeasurement> {
+    let sidecar = engine::sidecar_path(&input.data_dir);
+    if !sidecar.is_file() {
+        return Err(Failure::engine(
+            "INDEX_INCOMPATIBLE: no index metadata; run `seeky-bench index` first",
+        ));
+    }
+    let config = environment::load_run_config(&input.config_path)?;
+    let started = Instant::now();
+    let adapter = EngineAdapter::open(&input.data_dir, &config)?;
+    let load_ms = started.elapsed().as_secs_f64() * 1000.0;
+    engine::verify_index(
+        adapter.engine(),
+        &sidecar,
+        corpus,
+        &dataset.corpus_hash,
+        false,
+    )?;
+    let snapshot_json = adapter
+        .engine()
+        .config_snapshot()
+        .map_err(|error| Failure::engine(error.to_string()))?
+        .canonical_json();
+    let settings = EvaluationSettings {
+        split: dataset.split,
+        configuration: dataset.configuration,
+        limit: input.limit,
+        metrics: crate::metric_ids(),
+        seed: DEFAULT_SEED.to_string(),
+    };
+    let combined = crate::combined(&snapshot_json, &config, &settings)?;
+    let config_hash = combined.sha256();
+    let mut system_id: String = config_hash.chars().take(8).collect();
+    let mut exposure_started = None;
+    if let Some(confirmation) = input.confirmation.as_deref() {
+        let began = crate::gate::begin_test_run(
+            paths,
+            corpus,
+            dataset,
+            confirmation,
+            &input.config_path,
+            &config_hash,
+            &settings,
+            output,
+        )?;
+        system_id = began.system_id().to_string();
+        exposure_started = Some(began);
+    }
+
+    let roots = root_prefixes(corpus);
+    let root_id = adapter
+        .engine()
+        .list_roots()
+        .map_err(|error| Failure::engine(error.to_string()))?
+        .first()
+        .map(|root| root.id.clone())
+        .ok_or_else(|| Failure::engine("the data directory has no indexed root"))?;
+    let root_label = corpus
+        .root_labels
+        .first()
+        .cloned()
+        .ok_or_else(|| Failure::engine("the corpus declares no indexed root"))?;
+    let selection = crate::selection()?;
+    let max_cutoff = selection.max_cutoff() as usize;
+    let query_filters = corpus::query_filters(corpus, dataset.split)?;
+    let mut queries = dataset.queries().to_vec();
+    queries.sort_by(|left, right| left.id.cmp(&right.id));
+
+    let mut document_rows: BTreeMap<String, Vec<(String, f64)>> = BTreeMap::new();
+    let mut samples_ms = Vec::new();
+    for query in &queries {
+        if query.split != dataset.split || query.configuration != dataset.configuration {
+            continue;
+        }
+        let filter = match query
+            .filters
+            .as_ref()
+            .or_else(|| query_filters.get(&query.id))
+        {
+            Some(value) => Some(
+                engine::parse_query_filter(value, &root_id, &root_label)
+                    .map_err(|error| Failure::dataset(error.to_string()))?,
+            ),
+            None => None,
+        };
+        let began = Instant::now();
+        let outcome = adapter
+            .engine()
+            .search_with(
+                &SearchRequest {
+                    query: query.text.clone(),
+                    limit: Some(input.limit),
+                },
+                &SearchOptions {
+                    mode: SearchMode::Evaluation,
+                    filters: filter,
+                    telemetry: false,
+                },
+            )
+            .map_err(|error| Failure::engine(error.to_string()))?;
+        samples_ms.push(began.elapsed().as_secs_f64() * 1000.0);
+        if engine::depth_is_insufficient(&outcome.depth, outcome.filter.as_ref(), max_cutoff) {
+            return Err(Failure::report(format!(
+                "INSUFFICIENT_DEPTH: query {} returned {} hits below the {max_cutoff} cutoff",
+                query.id, outcome.depth.returned_hits
+            )));
+        }
+        let mut seen = BTreeSet::new();
+        for (index, hit) in outcome.response.hits.iter().enumerate() {
+            let document_id = engine::hit_document(dataset, hit, &roots)
+                .map_err(|error| Failure::dataset(error.to_string()))?;
+            if seen.insert(document_id.clone()) {
+                document_rows
+                    .entry(query.id.clone())
+                    .or_default()
+                    .push((document_id, hit.score));
+            }
+            let _ = index;
+        }
+    }
+
+    let run_id = format!("seekybench{}", &config_hash[..12]);
+    let mut rows = Vec::new();
+    for (query_id, documents) in &document_rows {
+        for (index, (document_id, score)) in documents.iter().enumerate() {
+            rows.push(RunRow {
+                query_id: query_id.clone(),
+                target: RunTarget::Document(document_id.clone()),
+                rank: u32::try_from(index + 1).unwrap_or(u32::MAX),
+                score: *score,
+            });
+        }
+    }
+    let document_run = Run {
+        run_id,
+        system_id: system_id.clone(),
+        rows,
+    };
+    let evaluation = seeky_eval::evaluate(dataset, &document_run, &selection)
+        .map_err(|error| Failure::report(error.to_string()))?;
+    let exposure = match exposure_started.as_ref() {
+        Some(began) => Some(crate::gate::complete_test_run(paths, began, &config_hash)?),
+        None => None,
+    };
+    adapter.shutdown()?;
+    Ok(EngineMeasurement {
+        evaluation,
+        load_ms,
+        query_p95_ms: percentile95(&samples_ms),
+        queries: samples_ms.len(),
+        config_hash,
+        exposure,
+    })
+}
+
+fn root_prefixes(corpus: &corpus::Corpus) -> Vec<(String, String)> {
+    let mut prefixes: Vec<(String, String)> = corpus
+        .roots
+        .iter()
+        .zip(&corpus.root_labels)
+        .map(|(root, label)| {
+            let canonical = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+            let prefix = canonical
+                .to_string_lossy()
+                .replace('\\', "/")
+                .trim_end_matches('/')
+                .to_string();
+            (prefix, label.clone())
+        })
+        .collect();
+    prefixes.sort_by_key(|(prefix, _)| std::cmp::Reverse(prefix.len()));
+    prefixes
+}
+
+fn percentile95(samples: &[f64]) -> Option<f64> {
+    if samples.is_empty() {
+        return None;
+    }
+    let mut sorted = samples.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let index = ((sorted.len() as f64 * 0.95).ceil() as usize)
+        .saturating_sub(1)
+        .min(sorted.len() - 1);
+    Some(sorted[index])
+}
+
+// ---------------------------------------------------------------------------
+// Report assembly
+// ---------------------------------------------------------------------------
+
+#[allow(clippy::too_many_arguments)]
+fn finish_report(
+    paths: &BenchPaths,
+    area: &str,
+    stage: &str,
+    tier: Option<String>,
+    corpus: &corpus::Corpus,
+    split: &str,
+    limit: usize,
+    dataset: &Dataset,
+    mut results: Vec<CandidateResult>,
+    confirmation: Option<(ConfirmationSummary, Option<serde_json::Value>)>,
+    output: &Path,
+    args: &[String],
+) -> Result<()> {
+    results.sort_by(|left, right| left.id.cmp(&right.id));
+    let pareto = mark_pareto(&mut results);
+    let margins = new_engine_margins(&results);
+    let mut assigned = margins.iter();
+    for result in &mut results {
+        if result.cost.new_engine
+            && let Some(margin) = assigned.next()
+        {
+            result.new_engine_margin = Some(margin.clone());
+        }
+    }
+    let (confirmation_summary, exposure) = match confirmation {
+        Some((summary, exposure)) => (Some(summary), exposure),
+        None => (None, None),
+    };
+    let report = BakeoffReport {
+        schema_version: 1,
+        kind: "bakeoff",
+        stage,
+        area,
+        corpus: corpus.id.clone(),
+        split,
+        limit,
+        tier,
+        confirmation: confirmation_summary,
+        generated_at: crate::environment::rfc3339_now(),
+        command: command_display(paths, &[], args),
+        dataset: dataset_info(dataset, &corpus.visibility),
+        candidates: results,
+        pareto,
+        new_engine_margins: margins,
+    };
+    let artifacts = ArtifactDir::new(output)?;
+    artifacts.write_json("results.json", &report)?;
+    artifacts.write_json(
+        "pareto.json",
+        &serde_json::json!({
+            "schema_version": 1,
+            "area": area,
+            "stage": stage,
+            "objective": "maximise weighted nDCG@10 at the smallest total bytes",
+            "frontier": &report.pareto,
+            "rows": report.candidates.iter().map(|candidate| serde_json::json!({
+                "id": candidate.id,
+                "quality": quality_value(&candidate.quality),
+                "total_bytes": candidate.cost.total_bytes,
+                "query_p95_ms": candidate.cost.query_p95_ms,
+                "pareto": candidate.pareto,
+                "reason": candidate.pareto_reason,
+            })).collect::<Vec<_>>(),
+        }),
+    )?;
+    artifacts.write_json(
+        "deployment-costs.json",
+        &serde_json::json!({
+            "schema_version": 1,
+            "area": area,
+            "stage": stage,
+            "tier": report.tier,
+            "methodology": "section 8.5",
+            "rows": report.candidates.iter().map(|candidate| serde_json::json!({
+                "id": candidate.id,
+                "revision": candidate.revision,
+                "variant": candidate.variant,
+                "engine": candidate.engine,
+                "deployment_variant": format!("{}/{}", candidate.engine, candidate.variant),
+                "new_engine": candidate.cost.new_engine,
+                "runtime_bytes": candidate.cost.runtime_bytes,
+                "model_bytes": candidate.cost.model_bytes,
+                "load_ms": candidate.cost.load_ms,
+                "peak_rss_bytes": candidate.cost.peak_rss_bytes,
+                "query_p95_ms": candidate.cost.query_p95_ms,
+                "passages_per_second": candidate.cost.passages_per_second,
+                "integration_cost": candidate.cost.integration_cost.as_deref(),
+                "coverage": candidate.cost.coverage.as_deref(),
+                "qualifies_for_budget": candidate
+                    .measured
+                    .as_ref()
+                    .is_some_and(|measured| measured.qualifies_for_budget),
+                "checks": &candidate.budget_checks,
+            })).collect::<Vec<_>>(),
+        }),
+    )?;
+    if let Some(exposure) = &exposure {
+        artifacts.write_json("exposure.json", exposure)?;
+    }
+    artifacts.write_text("summary.md", &render_summary(&report))?;
+    artifacts.commit()?;
+    println!(
+        "bakeoff {} {}: {} candidates, Pareto frontier {:?}",
+        area,
+        stage,
+        report.candidates.len(),
+        report.pareto
+    );
+    Ok(())
+}
+
+fn quality_from(evaluation: &EvaluationResult) -> Quality {
+    let macro_metric = |id: &str| evaluation.macro_metrics.get(id).copied();
+    Quality {
+        weighted_primary: evaluation.weighted_primary,
+        ndcg_10: macro_metric("ndcg_10"),
+        mrr_10: macro_metric("mrr_10"),
+        recall_100: macro_metric("recall_100"),
+        success_1: macro_metric("success_1"),
+        queries_without_positive: evaluation.queries_without_positive,
+        unavailable_metrics: evaluation.unavailable_metrics.iter().cloned().collect(),
+    }
+}
+
+fn cost_from(entry: &CandidateEntry) -> Cost {
+    let total_bytes = match (entry.model_bytes, entry.runtime_bytes) {
+        (Some(model), Some(runtime)) => Some(model + runtime),
+        (Some(model), None) => Some(model),
+        (None, Some(runtime)) => Some(runtime),
+        (None, None) => None,
+    };
+    Cost {
+        new_engine: entry.new_engine,
+        model_bytes: entry.model_bytes,
+        runtime_bytes: entry.runtime_bytes,
+        total_bytes,
+        load_ms: entry.load_ms,
+        peak_rss_bytes: entry.peak_rss_bytes,
+        query_p95_ms: entry.query_p95_ms,
+        passages_per_second: entry.passages_per_second,
+        integration_cost: entry.integration_cost.clone(),
+        coverage: entry.coverage.clone(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Candidate document validation
+// ---------------------------------------------------------------------------
 
 fn load_candidates(path: &Path) -> Result<CandidatesFile> {
     let text = std::fs::read_to_string(path)
         .map_err(|_| Failure::dataset("candidates document cannot be read"))?;
     serde_json::from_str(&text)
         .map_err(|error| Failure::dataset(format!("candidates document is invalid: {error}")))
+}
+
+fn resolve_relative(base: &Path, value: &str) -> PathBuf {
+    let path = Path::new(value);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        base.join(path)
+    }
+}
+
+fn parse_tier(parsed: &crate::Parsed) -> Result<Tier> {
+    let tier = parsed
+        .value("--tier")
+        .ok_or_else(|| Failure::usage("Stage B requires --tier"))?;
+    let tier = Tier::parse(tier)?;
+    let cpus = parsed
+        .value("--cpus")
+        .map(crate::perf::platform::parse_cpu_list)
+        .transpose()
+        .map_err(|error| Failure::usage(format!("--cpus: {error}")))?;
+    let memory_limit_bytes = parsed
+        .value("--memory-limit")
+        .map(|value| crate::perf::parse_positive("--memory-limit", value, u64::MAX))
+        .transpose()?;
+    let declaration = crate::perf::budget::TierDeclaration {
+        tier,
+        cpus,
+        memory_limit_bytes,
+    };
+    crate::perf::budget::validate_tier(&declaration, &crate::perf::capture_host())?;
+    Ok(tier)
 }
 
 fn validate_entries(entries: &[CandidateEntry]) -> Result<()> {
@@ -319,193 +1044,9 @@ fn validate_entries(entries: &[CandidateEntry]) -> Result<()> {
     Ok(())
 }
 
-fn command_screen(
-    paths: &BenchPaths,
-    area: &str,
-    corpus_id: &str,
-    document: &CandidatesFile,
-    candidates_path: &Path,
-    output: &Path,
-    args: &[String],
-) -> Result<()> {
-    let corpus = corpus::resolve(paths, corpus_id, false)?;
-    let dataset = corpus::load_dataset(
-        &corpus,
-        Split::Dev,
-        corpus.evaluation_configuration(false),
-        None,
-    )?;
-    let selection = MetricSelection::from_ids(&DEFAULT_METRICS)
-        .map_err(|error| Failure::report(error.to_string()))?;
-    let limit = document.limit.unwrap_or(100);
-    if !(1..=1000).contains(&limit) {
-        return Err(Failure::usage("--limit must be in 1..=1000"));
-    }
-    let base = candidates_path.parent().unwrap_or_else(|| Path::new("."));
-    let mut results = Vec::new();
-    for entry in &document.candidates {
-        let run_path = entry
-            .run_trec
-            .as_deref()
-            .map(|run| {
-                let path = Path::new(run);
-                if path.is_absolute() {
-                    path.to_path_buf()
-                } else {
-                    base.join(path)
-                }
-            })
-            .ok_or_else(|| Failure::dataset("a screen candidate needs run_trec"))?;
-        results.push(evaluate_entry(
-            entry, &dataset, &selection, &run_path, limit, area,
-        )?);
-    }
-    results.sort_by(|left, right| left.id.cmp(&right.id));
-    let pareto = mark_pareto(&mut results);
-    let margins = new_engine_margins(&results);
-    let mut assigned = margins.iter();
-    for result in &mut results {
-        if result.cost.new_engine
-            && let Some(margin) = assigned.next()
-        {
-            result.new_engine_margin = Some(margin.clone());
-        }
-    }
-    let report = BakeoffReport {
-        schema_version: 1,
-        kind: "bakeoff",
-        stage: "screen",
-        area,
-        corpus: corpus.id.clone(),
-        split: "dev",
-        limit,
-        generated_at: crate::environment::rfc3339_now(),
-        command: command_display(paths, &[], args),
-        dataset: dataset_info(&dataset, &corpus.visibility),
-        candidates: results,
-        pareto,
-        new_engine_margins: margins,
-    };
-    let artifacts = ArtifactDir::new(output)?;
-    artifacts.write_json("results.json", &report)?;
-    artifacts.write_json(
-        "pareto.json",
-        &serde_json::json!({
-            "schema_version": 1,
-            "area": area,
-            "objective": "maximise weighted nDCG@10 at the smallest total bytes",
-            "frontier": &report.pareto,
-            "rows": report.candidates.iter().map(|candidate| serde_json::json!({
-                "id": candidate.id,
-                "quality": candidate.quality.weighted_primary,
-                "total_bytes": candidate.cost.total_bytes,
-                "pareto": candidate.pareto,
-                "reason": candidate.pareto_reason,
-            })).collect::<Vec<_>>(),
-        }),
-    )?;
-    artifacts.write_json(
-        "deployment-costs.json",
-        &serde_json::json!({
-            "schema_version": 1,
-            "area": area,
-            "methodology": "section 8.5",
-            "rows": report.candidates.iter().map(|candidate| serde_json::json!({
-                "id": candidate.id,
-                "revision": candidate.revision,
-                "variant": candidate.variant,
-                "engine": candidate.engine,
-                "deployment_variant": format!("{}/{}", candidate.engine, candidate.variant),
-                "new_engine": candidate.cost.new_engine,
-                "runtime_bytes": candidate.cost.runtime_bytes,
-                "model_bytes": candidate.cost.model_bytes,
-                "load_ms": candidate.cost.load_ms,
-                "peak_rss_bytes": candidate.cost.peak_rss_bytes,
-                "query_p95_ms": candidate.cost.query_p95_ms,
-                "passages_per_second": candidate.cost.passages_per_second,
-                "integration_cost": candidate.cost.integration_cost.as_deref(),
-                "coverage": candidate.cost.coverage.as_deref(),
-                "checks": &candidate.budget_checks,
-            })).collect::<Vec<_>>(),
-        }),
-    )?;
-    artifacts.write_text("summary.md", &render_summary(&report))?;
-    artifacts.commit()?;
-    println!(
-        "bakeoff {} screen: {} candidates, Pareto frontier {:?}",
-        area,
-        report.candidates.len(),
-        report.pareto
-    );
-    Ok(())
-}
-
-fn evaluate_entry(
-    entry: &CandidateEntry,
-    dataset: &Dataset,
-    selection: &MetricSelection,
-    run_path: &Path,
-    limit: usize,
-    area: &str,
-) -> Result<CandidateResult> {
-    let run = seeky_eval::read_trec_run(run_path, dataset)
-        .map_err(|error| Failure::dataset(error.to_string()))?;
-    let evaluation = seeky_eval::evaluate(dataset, &run, selection)
-        .map_err(|error| Failure::report(error.to_string()))?;
-    if selection.max_cutoff() as usize > limit {
-        return Err(Failure::report(
-            "INSUFFICIENT_DEPTH: --limit is below the metric cutoff",
-        ));
-    }
-    let macro_metric = |id: &str| evaluation.macro_metrics.get(id).copied();
-    let total_bytes = match (entry.model_bytes, entry.runtime_bytes) {
-        (Some(model), Some(runtime)) => Some(model + runtime),
-        (Some(model), None) => Some(model),
-        (None, Some(runtime)) => Some(runtime),
-        (None, None) => None,
-    };
-    let quality = Quality {
-        weighted_primary: evaluation.weighted_primary,
-        ndcg_10: macro_metric("ndcg_10"),
-        mrr_10: macro_metric("mrr_10"),
-        recall_100: macro_metric("recall_100"),
-        success_1: macro_metric("success_1"),
-        queries_without_positive: evaluation.queries_without_positive,
-        unavailable_metrics: evaluation.unavailable_metrics.iter().cloned().collect(),
-    };
-    let cost = Cost {
-        new_engine: entry.new_engine,
-        model_bytes: entry.model_bytes,
-        runtime_bytes: entry.runtime_bytes,
-        total_bytes,
-        load_ms: entry.load_ms,
-        peak_rss_bytes: entry.peak_rss_bytes,
-        query_p95_ms: entry.query_p95_ms,
-        passages_per_second: entry.passages_per_second,
-        integration_cost: entry.integration_cost.clone(),
-        coverage: entry.coverage.clone(),
-    };
-    let checks = budget_checks(area, &cost);
-    Ok(CandidateResult {
-        id: entry.id.clone(),
-        revision: entry.revision.clone(),
-        variant: entry.variant.clone(),
-        engine: entry
-            .engine
-            .clone()
-            .unwrap_or_else(|| "reference".to_string()),
-        run_trec_sha256: crate::environment::sha256_hex(
-            &std::fs::read(run_path)
-                .map_err(|_| Failure::dataset("candidate run cannot be read"))?,
-        ),
-        quality,
-        cost,
-        pareto: None,
-        pareto_reason: None,
-        budget_checks: checks,
-        new_engine_margin: None,
-    })
-}
+// ---------------------------------------------------------------------------
+// Checks, frontier, margins, summary
+// ---------------------------------------------------------------------------
 
 fn check(value: Option<f64>, limit: f64, at_most: bool) -> Check {
     let status = match value {
@@ -660,10 +1201,23 @@ fn format_option(value: Option<f64>, digits: usize) -> String {
 
 fn render_summary(report: &BakeoffReport<'_>) -> String {
     let mut text = String::new();
-    text.push_str(&format!("# {} bake-off — stage A screen\n\n", report.area));
+    text.push_str(&format!(
+        "# {} bake-off — stage {:?}\n\n",
+        report.area, report.stage
+    ));
     text.push_str("| Field | Value |\n|---|---|\n");
     text.push_str("| Work package / spec | WP-2.2 / SPEC-0005-R30 |\n");
     text.push_str(&format!("| Stage | {} |\n", report.stage));
+    text.push_str(&format!(
+        "| Tier | {} |\n",
+        report.tier.as_deref().unwrap_or("not declared")
+    ));
+    if let Some(confirmation) = &report.confirmation {
+        text.push_str(&format!(
+            "| Confirmation | {} (`{}`) |\n",
+            confirmation.confirmation_id, confirmation.confirmation_sha256
+        ));
+    }
     text.push_str(&format!(
         "| Dataset | {} ({:?}, limit {}) |\n",
         report.dataset.id, report.dataset.split, report.limit
@@ -675,13 +1229,11 @@ fn render_summary(report: &BakeoffReport<'_>) -> String {
     text.push_str(&format!("| Generated | {} |\n\n", report.generated_at));
     text.push_str(
         "No model is selected by this report. Stage A ranks reference-runtime candidates; \
-         Stage B deployment costs and Stage C confirmation follow the funnel.\n\n",
+         Stage B measures deployed variants on the declared tier; Stage C confirms on the \
+         test split under a predeclared confirmation. Metrics come from `seeky-eval` only.\n\n",
     );
     text.push_str("## 1. Setup\n\n");
-    text.push_str(&format!(
-        "- Candidates: {}; metrics computed by `seeky-eval` only.\n",
-        report.candidates.len()
-    ));
+    text.push_str(&format!("- Candidates: {}.\n", report.candidates.len()));
     text.push_str(&format!("- Command: `{}`\n\n", report.command.join(" ")));
     text.push_str("## 2. Results\n\n### Quality\n\n");
     text.push_str("| Candidate | Weighted nDCG@10 | nDCG@10 | MRR@10 | Recall@100 | Success@1 |\n");
@@ -700,13 +1252,13 @@ fn render_summary(report: &BakeoffReport<'_>) -> String {
     }
     text.push_str("\n### Deployment costs\n\n");
     text.push_str(
-        "| Candidate | New engine | Model bytes | Runtime bytes | Load ms | Peak RSS | Query p95 ms | Passages/s |\n",
+        "| Candidate | New engine | Model bytes | Runtime bytes | Load ms | Peak RSS | Query p95 ms | Passages/s | Budget-eligible |\n",
     );
-    text.push_str("|---|---|---:|---:|---:|---:|---:|---:|\n");
+    text.push_str("|---|---|---:|---:|---:|---:|---:|---:|---|\n");
     for candidate in &report.candidates {
         let cost = &candidate.cost;
         text.push_str(&format!(
-            "| {} | {} | {} | {} | {} | {} | {} | {} |\n",
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
             candidate.id,
             cost.new_engine,
             cost.model_bytes
@@ -718,6 +1270,16 @@ fn render_summary(report: &BakeoffReport<'_>) -> String {
                 .map_or_else(|| "—".to_string(), |value| value.to_string()),
             format_option(cost.query_p95_ms, 2),
             format_option(cost.passages_per_second, 2),
+            candidate
+                .measured
+                .as_ref()
+                .map_or("not applicable", |measured| {
+                    if measured.qualifies_for_budget {
+                        "yes"
+                    } else {
+                        "no"
+                    }
+                }),
         ));
     }
     text.push_str("\n### Pareto view\n\n");
@@ -744,6 +1306,13 @@ fn render_summary(report: &BakeoffReport<'_>) -> String {
             first = false;
             text.push_str(&format!("{gate} {}", check.status));
         }
+        if !candidate
+            .measured
+            .as_ref()
+            .is_none_or(|measured| measured.qualifies_for_budget)
+        {
+            text.push_str(" (not budget-eligible: fewer than 1,000 query samples)");
+        }
         text.push('\n');
     }
     text.push_str("\n### New-engine margins (methodology section 8.6)\n\n");
@@ -761,10 +1330,19 @@ fn render_summary(report: &BakeoffReport<'_>) -> String {
         }
     }
     text.push_str("\n## 4. Decision and follow-ups\n\n");
-    text.push_str(
-        "Stage A only. Run Stage B (`--stage deploy`) on T1 and Stage C (`--stage confirm`) \
-         after the WP-2.1 engine integration; the test split requires a confirmation manifest.\n\n",
-    );
+    text.push_str(match report.stage {
+        "screen" => {
+            "Stage A only. Run Stage B (`--stage deploy`) on T1 and Stage C (`--stage confirm`) \
+             with a confirmation manifest.\n\n"
+        }
+        "deploy" => {
+            "Stage B evidence. A measured difference inside the confidence interval is a tie; \
+             Stage C confirms the finalists on the test split.\n\n"
+        }
+        _ => {
+            "Stage C confirmation. The exposure ledger records every system that saw test data.\n\n"
+        }
+    });
     text.push_str("## 5. Reproduction\n\n");
     text.push_str(
         "- Raw runs and candidate outputs stay outside the repository and are referenced by hash.\n",
