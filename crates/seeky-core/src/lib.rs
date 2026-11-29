@@ -6,6 +6,7 @@
 
 mod evaluation;
 mod extraction;
+mod indexing;
 mod infer;
 mod storage;
 pub use evaluation::{
@@ -20,6 +21,14 @@ pub use extraction::{
     ExtractionService, ExtractionStats, Extractor, FileClass, HeadingRef, LanguageGuess,
     LanguageIdentifier, OcrPageRecord, OcrProvenance, ParseStage, PartialInfo,
     SUPPORTED_EXTENSIONS, TextSpan, classify_extension, supported_formats,
+};
+pub use indexing::{
+    BAND_BULK, BAND_RECENT, BAND_RECONCILE, BAND_USER_OPEN, BAND_WATCHER, BatteryBehavior,
+    CacheCounters, ChannelCoverage, GovernorCeilings, GovernorMode, GovernorStatus, IndexJob,
+    IndexStatus, IndexerEvent, IndexerEventReceiver, JobCounts, JobErrorKind, JobId, JobOutcome,
+    JobState, JobTrigger, Lane, LaneStatus, ModeChangeReason, NewJob, PauseReason, PowerSource,
+    ProviderIdentity, RECENT_FILE_MS, ReconcileState, ReindexScope, RelPath, SMALL_FILE_BYTES,
+    aged_priority, band_for_change,
 };
 pub use infer::{
     ActiveModelDescriptor, ArtifactFile, AssetKind, CancelToken, ChannelId, ColorSpace,
