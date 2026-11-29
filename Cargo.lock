@@ -4632,6 +4632,7 @@ dependencies = [
  "seeky-core",
  "seeky-extract",
  "seeky-infer",
+ "seeky-provision",
  "seeky-search",
  "seeky-store",
  "serde",

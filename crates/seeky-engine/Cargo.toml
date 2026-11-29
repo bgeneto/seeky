@@ -17,6 +17,7 @@ notify.workspace = true
 seeky-core = { path = "../seeky-core" }
 seeky-extract = { path = "../seeky-extract" }
 seeky-infer = { path = "../seeky-infer" }
+seeky-provision = { path = "../seeky-provision" }
 seeky-search = { path = "../seeky-search" }
 seeky-store = { path = "../seeky-store" }
 serde_json.workspace = true
