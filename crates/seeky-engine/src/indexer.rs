@@ -431,34 +431,41 @@ mod tests {
         ignore = "needs local gety-embed-v0, ONNX Runtime, and PDFium; run with --features hw-tests"
     )]
     fn index_and_search_roundtrip() {
-        let dir = std::env::temp_dir().join(format!("seeky-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        // A unique directory per run: nothing from an earlier run can leak in,
+        // and the store's `data/` is a sibling of the corpus, never inside it.
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("seeky-test-{}-{unique}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
+        let corpus = dir.join("corpus");
+        std::fs::create_dir_all(&corpus).unwrap();
         std::fs::write(
-            dir.join("renewal.txt"),
+            corpus.join("renewal.txt"),
             "The contract renewal term is twelve months. Either party may give written notice at least thirty days before the anniversary date.",
         )
         .unwrap();
         std::fs::write(
-            dir.join("budget.md"),
+            corpus.join("budget.md"),
             "# Budget\n\nThe finance team approved the annual budget for local search infrastructure.",
         )
         .unwrap();
         std::fs::write(
-            dir.join("atlas-notes.txt"),
+            corpus.join("atlas-notes.txt"),
             "Unrelated meeting minutes about coffee, parking, and the next team lunch.",
         )
         .unwrap();
         std::fs::copy(
             PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("../seeky-extract/tests/fixtures/renewal.pdf"),
-            dir.join("renewal.pdf"),
+            corpus.join("renewal.pdf"),
         )
         .unwrap();
         std::fs::copy(
             PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("../seeky-extract/tests/fixtures/sample.docx"),
-            dir.join("sample.docx"),
+            corpus.join("sample.docx"),
         )
         .unwrap();
 
@@ -486,13 +493,13 @@ mod tests {
         store
             .writer()
             .submit(WriteCommand::AddRoot {
-                path: dir.to_str().unwrap().to_string(),
+                path: corpus.to_str().unwrap().to_string(),
             })
             .expect("submit")
             .wait()
             .expect("root");
         let root = snapshot(&store)
-            .get_root_by_path(dir.to_str().unwrap())
+            .get_root_by_path(corpus.to_str().unwrap())
             .expect("read")
             .expect("root");
         let pdfium = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap())
@@ -525,7 +532,7 @@ mod tests {
 
         // Changed content is picked up by size/mtime and replaces the old document.
         std::fs::write(
-            dir.join("budget.md"),
+            corpus.join("budget.md"),
             "# Budget\n\nThe quarterly forecast was revised after the planning meeting.",
         )
         .unwrap();
@@ -551,9 +558,13 @@ mod tests {
         );
 
         // Rename: remove the old path and index the new one.
-        std::fs::rename(dir.join("atlas-notes.txt"), dir.join("atlas-renamed.txt")).unwrap();
+        std::fs::rename(
+            corpus.join("atlas-notes.txt"),
+            corpus.join("atlas-renamed.txt"),
+        )
+        .unwrap();
         let ids = snapshot(&store)
-            .file_ids_under_path(&root.id, &dir.join("atlas-notes.txt"))
+            .file_ids_under_path(&root.id, &corpus.join("atlas-notes.txt"))
             .expect("ids");
         for id in ids {
             store
@@ -574,7 +585,7 @@ mod tests {
         assert_eq!(counts(&store).documents, 5);
 
         // Delete: a full reindex prunes the missing document.
-        std::fs::remove_file(dir.join("atlas-renamed.txt")).unwrap();
+        std::fs::remove_file(corpus.join("atlas-renamed.txt")).unwrap();
         let summary5 = {
             let mut context = DirectContext {
                 store: &store,
@@ -585,6 +596,8 @@ mod tests {
         assert_eq!(summary5.removed, 1, "summary5={summary5:?}");
         assert_eq!(counts(&store).documents, 4);
 
-        let _ = std::fs::remove_dir_all(&dir);
+        // Join the writer before cleanup so the directory is not locked.
+        store.shutdown().expect("store shutdown");
+        std::fs::remove_dir_all(&dir).expect("remove the per-test directory");
     }
 }
