@@ -6,7 +6,7 @@
 | Hypothesis | Ranking the filename channel by *how well a file matches* instead of by *recency* lifts the partial-name and exact-file categories enough to repay an extra index; among scored indexes, a term dictionary (`fst`), an FTS5 field, and a trigram table differ enough in cost to separate them |
 | Gate(s) | S1 (≤ 30 ms p95); R3 (peak RSS ≤ 1.5 GB) reported for information; Q2 through the report's per-candidate quality. No I3: it counts passages per second, and a filename component indexes files |
 | Decision | **Baseline beaten, challengers inconclusive.** The as-built SQL matcher loses 0.46–0.50 nDCG@10 to every challenger and answers the `filename_partial` category at rank 17–29 where all three challengers answer it at rank 1–2. The three challengers are a tie within noise at n = 40. The default stays `sql-filename`; [ADR-0031](../../../adr/0031-filename-index.md) is **Proposed** and names the preconditions for a switch |
-| Commit | `0310e75` (challengers), driver and harness changes in this work package; measurement tree clean |
+| Commit | the five WP-2.8 commits on `wp/2.8-filename-bakeoff` (challengers, scoring fix, driver and harness, this report, ADR-0031); measurement tree clean |
 | Config hash | Not applicable at Stage A: the candidate manifest records each backend's identity and size (`candidates*.json`), and no engine `RankingConfig` is involved |
 | Hardware tier | **T2, not T1**: Intel Core Ultra 7 265KF (20 cores), 63.7 GB, Windows 11 Pro. Every latency, build, and memory figure is *latency-provisional* and never a Stage B number |
 
@@ -228,6 +228,28 @@ and 30× in latency. Read it with the tables above, not alone.
 | Hostile query text never panics | `hostile_input_is_typed_and_never_panics` |
 | The default backend did not move | `the_default_backend_is_still_the_sql_matcher`, `filename_channel_orders_by_whole_seconds_like_the_poc` |
 | Folding and the term split | `folding_is_case_and_diacritic_insensitive_for_pt_and_en`, `query_terms_follow_the_as_built_split_rule` |
+
+### Smoke-gate check
+
+The WP-1.8 gate's configuration (`tools/seeky-bench/configs/ci-smoke-lexical.json`,
+hardware-free lexical) was run on this branch and on `main` (`229c7a5`) with
+`seeky-bench index` + `eval`, then `compare --gate wp1.8`:
+
+- Across two worktrees the drop is **0.209 points**, inside the 1.0 ceiling.
+  The residual is the artifact decision log D-0006 records: the filename channel
+  matches the absolute path and orders by the file's mtime, and two worktrees
+  differ in both. Proven, not assumed: the two indexes' passages are identical
+  (`sha256` of every `passages` row, `7995a457…`) while the `files` rows differ
+  only in `path` (worktree root) and `modified` (checkout time).
+- With `SEEKY_BENCH_ROOT` pinned to one tree so both binaries read the same
+  absolute paths and mtimes, the branch and `main` produce **byte-identical
+  runs** (0 differing lines of 1,715; nDCG@10 `0.2698720349354011` on both) and
+  `compare` reports a drop of **0.000000**.
+
+WP-2.8 therefore changes no default retrieval behavior: the challengers are
+unreachable without the feature, and `golden_lexical`,
+`golden_hybrid_cpu`, and
+`filename_channel_orders_by_whole_seconds_like_the_poc` all pass unchanged.
 
 ### Failure cases and threats to validity
 
