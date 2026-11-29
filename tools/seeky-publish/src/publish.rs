@@ -357,14 +357,21 @@ pub struct Failure {
 }
 
 impl Failure {
-    fn usage(message: impl Into<String>) -> Self {
+    pub(crate) fn usage(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
             code: 2,
         }
     }
 
-    fn publish(message: impl Into<String>) -> Self {
+    pub(crate) fn publish(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            code: 1,
+        }
+    }
+
+    pub(crate) fn notices(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
             code: 1,

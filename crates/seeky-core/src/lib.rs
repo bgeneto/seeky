@@ -8,6 +8,7 @@ mod evaluation;
 mod extraction;
 mod indexing;
 mod infer;
+mod notice;
 mod provision;
 mod ranking;
 mod reconcile;
@@ -45,6 +46,9 @@ pub use infer::{
     ProviderPolicy, RerankOptions, ResizePolicy, SessionConfig, ShapeMode, SpaceRecipe,
     SparseEncoder, SparseVector, TaggedVector, TensorDtype, TensorRole, TensorSpec, TextEmbedder,
     TokenizerErrorKind, TokenizerSpec, VisionEmbedder, Workload,
+};
+pub use notice::{
+    DependencyLicense, NoticeEntry, NoticeKind, THIRD_PARTY_NOTICES_FORMAT, ThirdPartyNotices,
 };
 pub use provision::{
     ASSET_MANIFEST_SCHEMA_VERSION, AssetClass, AssetEntry, AssetFile, AssetId, AssetLicense,
