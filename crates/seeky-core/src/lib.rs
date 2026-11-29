@@ -56,10 +56,10 @@ pub use ranking::{
     ClassWeights, DateLocale, DedupeConfig, DedupeReport, DegradeReason, DiversityConfig,
     DocumentConfig, DocumentSignals, DocumentWeights, Emission, FilterFragment, FusionConfig,
     FusionKind, FusionWeights, LengthBucket, LengthConfig, MaxStage, QueryAnalysis, QueryClass,
-    QueryClassRules, QueryConfig, RANKING_CONFIG_VERSION, RankedHit, RankedOutcome,
+    QueryClassRules, QueryConfig, QueryRule, RANKING_CONFIG_VERSION, RankedHit, RankedOutcome,
     RankingCandidateDepths, RankingConfig, RankingConfigError, RankingDiagnostics, RankingEvent,
-    RankingStage, RerankConfig, RerankOutcome, RetrieverRank, SimilarityFallback, SkipReason,
-    SnippetConfig, StageBudget, StageEvent, StageSwitch,
+    RankingStage, RerankConfig, RerankOutcome, RetrieverEmphasis, RetrieverRank,
+    SimilarityFallback, SkipReason, SnippetConfig, StageBudget, StageEvent, StageSwitch,
 };
 pub use reconcile::{ReconcileFile, ReconcileReport};
 use serde::Serialize;

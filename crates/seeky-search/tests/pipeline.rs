@@ -15,7 +15,7 @@ use seeky_core::{
 };
 use seeky_search::{
     FirstStage, RankingError, RankingOutcome, SearchParameters, SearchResult, search_first_stage,
-    search_with_ranking,
+    search_with_ranking, search_with_ranking_in,
 };
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -415,6 +415,46 @@ fn run_ranking(
         },
         config,
         cancel,
+    )
+}
+
+/// Run the ranking pipeline with an explicit config and analyzer environment.
+fn run_ranking_in(
+    store: &FakeStore,
+    query: &str,
+    query_vector: Option<&[f32]>,
+    limit: usize,
+    config: &RankingConfig,
+    environment: &seeky_search::QueryEnvironment<'_>,
+) -> Result<RankingOutcome, RankingError> {
+    let lexical = FakeLexical { store };
+    let filename = FakeFilename { store };
+    let vector = FakeVector { store };
+    let first_stage = FirstStage {
+        lexical: Some(&lexical),
+        filename: Some(&filename),
+        vector: Some(&vector),
+    };
+    search_with_ranking_in(
+        &SearchParameters {
+            query,
+            query_vector,
+            limit,
+            candidate_depths: CandidateDepths {
+                filename: config.candidate.filename,
+                lexical: config.candidate.lexical,
+                dense: config.candidate.dense,
+            },
+            filter: None,
+            filter_support: FilterSupport::FULL,
+            allowed_files: None,
+            first_stage,
+            hydration: store,
+            telemetry: false,
+        },
+        config,
+        None,
+        environment,
     )
 }
 
@@ -1465,60 +1505,50 @@ fn every_ranking_knob_is_threaded_from_config() {
     // Threaded knobs are probed by fingerprinting the observable outcome; inert
     // knobs are the §4.2 values whose stage lands in a later work package.
     const INERT: &[&str] = &[
-        "candidate.visual",                                // SPEC-0016
-        "fusion.weights.visual",                           // SPEC-0016 (no visual ranking)
-        "fusion.class_weights.mixed.visual",               // SPEC-0016 (no visual ranking)
-        "document.topk_k",                                 // WP-4.4
-        "document.weights.p_max",                          // WP-4.4
-        "document.weights.p_topk",                         // WP-4.4
-        "document.weights.coverage",                       // WP-4.4
-        "document.weights.title",                          // WP-4.4
-        "document.weights.consensus",                      // WP-4.4
-        "document.weights.length",                         // WP-4.6
-        "dedupe.simhash_hamming_threshold",                // WP-4.5
-        "dedupe.max_size_ratio",                           // WP-4.5
-        "dedupe.passage_cosine_threshold",                 // WP-4.5
-        "dedupe.boilerplate_df_threshold",                 // WP-4.5
-        "dedupe.boilerplate_factor",                       // WP-4.5
-        "length.bm25_k1",                                  // WP-4.6
-        "length.bm25_b",                                   // WP-4.6
-        "length.dense_min_tokens",                         // WP-4.6
-        "length.buckets",                                  // WP-4.6
-        "length.reference_tokens",                         // WP-4.6
-        "length.prior_gamma",                              // WP-4.6
-        "rerank.documents",                                // WP-4.8
-        "rerank.passages_per_document",                    // WP-4.8
-        "rerank.token_budget",                             // WP-4.8
-        "rerank.max_pairs",                                // WP-4.8
-        "rerank.micro_batch",                              // WP-4.8
-        "rerank.skip_margin",                              // WP-4.8
-        "rerank.cache_capacity",                           // WP-4.8
-        "rerank.latency_budget_ms",                        // WP-4.8
-        "diversity.lambda",                                // WP-4.9
-        "diversity.min_rel_ratio",                         // WP-4.9
-        "diversity.passages_per_document",                 // WP-4.9
-        "diversity.fallback_similarity",                   // WP-4.9
-        "fusion.class_weights.navigational.filename",      // WP-4.2 (class absent)
-        "fusion.class_weights.navigational.lexical",       // WP-4.2 (class absent)
-        "fusion.class_weights.navigational.dense",         // WP-4.2 (class absent)
-        "fusion.class_weights.navigational.visual",        // WP-4.2 (class absent)
-        "fusion.class_weights.identifier.filename",        // WP-4.2 (class absent)
-        "fusion.class_weights.identifier.lexical",         // WP-4.2 (class absent)
-        "fusion.class_weights.identifier.dense",           // WP-4.2 (class absent)
-        "fusion.class_weights.identifier.visual",          // WP-4.2 (class absent)
-        "fusion.class_weights.conceptual.filename",        // WP-4.2 (class absent)
-        "fusion.class_weights.conceptual.lexical",         // WP-4.2 (class absent)
-        "fusion.class_weights.conceptual.dense",           // WP-4.2 (class absent)
-        "fusion.class_weights.conceptual.visual",          // WP-4.2 (class absent)
-        "query.filters_enabled",                           // WP-4.2
-        "query.date_locales",                              // WP-4.2
-        "query.class_rules.identifier_requires_no_phrase", // WP-4.2
-        "query.class_rules.navigational_max_phrase_terms", // WP-4.2
-        "query.class_rules.conceptual_min_terms",          // WP-4.2
+        "candidate.visual",                         // SPEC-0016
+        "fusion.weights.visual",                    // SPEC-0016 (no visual ranking)
+        "document.topk_k",                          // WP-4.4
+        "document.weights.p_max",                   // WP-4.4
+        "document.weights.p_topk",                  // WP-4.4
+        "document.weights.coverage",                // WP-4.4
+        "document.weights.title",                   // WP-4.4
+        "document.weights.consensus",               // WP-4.4
+        "document.weights.length",                  // WP-4.6
+        "dedupe.simhash_hamming_threshold",         // WP-4.5
+        "dedupe.max_size_ratio",                    // WP-4.5
+        "dedupe.passage_cosine_threshold",          // WP-4.5
+        "dedupe.boilerplate_df_threshold",          // WP-4.5
+        "dedupe.boilerplate_factor",                // WP-4.5
+        "length.bm25_k1",                           // WP-4.6
+        "length.bm25_b",                            // WP-4.6
+        "length.dense_min_tokens",                  // WP-4.6
+        "length.buckets",                           // WP-4.6
+        "length.reference_tokens",                  // WP-4.6
+        "length.prior_gamma",                       // WP-4.6
+        "rerank.documents",                         // WP-4.8
+        "rerank.passages_per_document",             // WP-4.8
+        "rerank.token_budget",                      // WP-4.8
+        "rerank.max_pairs",                         // WP-4.8
+        "rerank.micro_batch",                       // WP-4.8
+        "rerank.skip_margin",                       // WP-4.8
+        "rerank.cache_capacity",                    // WP-4.8
+        "rerank.latency_budget_ms",                 // WP-4.8
+        "diversity.lambda",                         // WP-4.9
+        "diversity.min_rel_ratio",                  // WP-4.9
+        "diversity.passages_per_document",          // WP-4.9
+        "diversity.fallback_similarity",            // WP-4.9
+        "fusion.class_weights.navigational.visual", // SPEC-0016 (no visual ranking)
+        "fusion.class_weights.identifier.visual",   // SPEC-0016 (no visual ranking)
+        "fusion.class_weights.conceptual.visual",   // SPEC-0016 (no visual ranking)
+        "fusion.class_weights.mixed.visual",        // SPEC-0016 (no visual ranking)
     ];
 
     fn fingerprint(outcome: &RankingOutcome) -> String {
-        let mut parts = vec![format!("version:{}", outcome.config_version)];
+        let mut parts = vec![
+            format!("version:{}", outcome.config_version),
+            format!("analysis:{:?}", outcome.analysis),
+            format!("diagnostics:{:?}", outcome.diagnostics()),
+        ];
         for hit in &outcome.hits {
             parts.push(format!(
                 "hit:{}:{}:{}:{}",
@@ -1558,66 +1588,197 @@ fn every_ranking_knob_is_threaded_from_config() {
 
     let base_config = RankingConfig::default();
     let vector = dense_vec(3);
-    let base = fingerprint(
-        &run_ranking(&small_store(), "any", Some(&vector), 10, &base_config, None).expect("base"),
-    );
+    let extensions = vec!["pdf".to_string()];
+    let environment = seeky_search::QueryEnvironment {
+        now_ns: Some(1_795_966_200_000_000_000),
+        extensions: &extensions,
+        roots: &[],
+    };
+    let observe = |query: &str, config: &RankingConfig| {
+        fingerprint(
+            &run_ranking_in(
+                &small_store(),
+                query,
+                Some(&vector),
+                10,
+                config,
+                &environment,
+            )
+            .expect("probe run"),
+        )
+    };
 
-    type Threaded = (&'static str, fn(&mut RankingConfig));
+    // (knob, probe query, mutation). The query exercises the knob: a class
+    // weight is only observable for a query of that class, and a filter knob
+    // only for a query that contains filter syntax.
+    type Threaded = (&'static str, &'static str, fn(&mut RankingConfig));
     let threaded: Vec<Threaded> = vec![
-        ("version", |config| config.version = 2),
-        ("candidate.filename", |config| config.candidate.filename = 1),
-        ("candidate.lexical", |config| config.candidate.lexical = 1),
-        ("candidate.dense", |config| config.candidate.dense = 1),
-        ("fusion.kind", |config| {
+        ("version", "any", |config| config.version = 2),
+        ("candidate.filename", "any", |config| {
+            config.candidate.filename = 1;
+        }),
+        ("candidate.lexical", "any", |config| {
+            config.candidate.lexical = 1;
+        }),
+        ("candidate.dense", "any", |config| {
+            config.candidate.dense = 1;
+        }),
+        ("fusion.kind", "any", |config| {
             config.fusion.kind = seeky_core::FusionKind::Convex;
         }),
-        ("fusion.k", |config| config.fusion.k = 1.0),
-        ("fusion.weights.filename", |config| {
+        ("fusion.k", "any", |config| config.fusion.k = 1.0),
+        ("fusion.weights.filename", "any", |config| {
             config.fusion.weights.filename = 3.0;
             config.fusion.kind = seeky_core::FusionKind::WeightedRrf;
         }),
-        ("fusion.weights.lexical", |config| {
+        ("fusion.weights.lexical", "any", |config| {
             config.fusion.weights.lexical = 3.0;
             config.fusion.kind = seeky_core::FusionKind::WeightedRrf;
         }),
-        ("fusion.weights.dense", |config| {
+        ("fusion.weights.dense", "any", |config| {
             config.fusion.weights.dense = 3.0;
             config.fusion.kind = seeky_core::FusionKind::WeightedRrf;
         }),
-        ("fusion.class_weights.mixed.filename", |config| {
+        ("fusion.class_weights.mixed.filename", "any", |config| {
             config.fusion.class_weights.mixed.filename = 3.0;
             config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
         }),
-        ("fusion.class_weights.mixed.lexical", |config| {
+        ("fusion.class_weights.mixed.lexical", "any", |config| {
             config.fusion.class_weights.mixed.lexical = 3.0;
             config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
         }),
-        ("fusion.class_weights.mixed.dense", |config| {
+        ("fusion.class_weights.mixed.dense", "any", |config| {
             config.fusion.class_weights.mixed.dense = 3.0;
             config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
         }),
-        ("document.enabled", |config| {
+        (
+            "fusion.class_weights.navigational.filename",
+            "annual_report.pdf",
+            |config| {
+                config.fusion.class_weights.navigational.filename = 3.0;
+                config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
+            },
+        ),
+        (
+            "fusion.class_weights.navigational.lexical",
+            "annual_report.pdf",
+            |config| {
+                config.fusion.class_weights.navigational.lexical = 3.0;
+                config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
+            },
+        ),
+        (
+            "fusion.class_weights.navigational.dense",
+            "annual_report.pdf",
+            |config| {
+                config.fusion.class_weights.navigational.dense = 3.0;
+                config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
+            },
+        ),
+        (
+            "fusion.class_weights.identifier.filename",
+            "123e4567-e89b-12d3-a456-426614174000",
+            |config| {
+                config.fusion.class_weights.identifier.filename = 3.0;
+                config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
+            },
+        ),
+        (
+            "fusion.class_weights.identifier.lexical",
+            "123e4567-e89b-12d3-a456-426614174000",
+            |config| {
+                config.fusion.class_weights.identifier.lexical = 3.0;
+                config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
+            },
+        ),
+        (
+            "fusion.class_weights.identifier.dense",
+            "123e4567-e89b-12d3-a456-426614174000",
+            |config| {
+                config.fusion.class_weights.identifier.dense = 3.0;
+                config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
+            },
+        ),
+        (
+            "fusion.class_weights.conceptual.filename",
+            "alpha beta gamma delta",
+            |config| {
+                config.fusion.class_weights.conceptual.filename = 3.0;
+                config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
+            },
+        ),
+        (
+            "fusion.class_weights.conceptual.lexical",
+            "alpha beta gamma delta",
+            |config| {
+                config.fusion.class_weights.conceptual.lexical = 3.0;
+                config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
+            },
+        ),
+        (
+            "fusion.class_weights.conceptual.dense",
+            "alpha beta gamma delta",
+            |config| {
+                config.fusion.class_weights.conceptual.dense = 3.0;
+                config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
+            },
+        ),
+        ("document.enabled", "any", |config| {
             config.document.enabled = false;
         }),
-        ("document.passages_per_document", |config| {
+        ("document.passages_per_document", "any", |config| {
             config.document.passages_per_document = 1;
         }),
-        ("dedupe.enabled", |config| config.dedupe.enabled = false),
-        ("rerank.enabled", |config| config.rerank.enabled = false),
-        ("diversity.enabled", |config| {
+        ("dedupe.enabled", "any", |config| {
+            config.dedupe.enabled = false;
+        }),
+        ("rerank.enabled", "any", |config| {
+            config.rerank.enabled = false;
+        }),
+        ("diversity.enabled", "any", |config| {
             config.diversity.enabled = false;
         }),
-        ("snippets.enabled", |config| config.snippets.enabled = false),
+        ("snippets.enabled", "any", |config| {
+            config.snippets.enabled = false;
+        }),
+        ("query.filters_enabled", "budget ext:pdf", |config| {
+            config.query.filters_enabled = false;
+        }),
+        ("query.date_locales", "today", |config| {
+            config.query.date_locales = vec![seeky_core::DateLocale::Pt];
+        }),
+        (
+            "query.class_rules.identifier_requires_no_phrase",
+            "\"annual report\" 123e4567-e89b-12d3-a456-426614174000",
+            |config| {
+                config.query.class_rules.identifier_requires_no_phrase = false;
+            },
+        ),
+        (
+            "query.class_rules.navigational_max_phrase_terms",
+            "\"alpha beta gamma\"",
+            |config| {
+                config.query.class_rules.navigational_max_phrase_terms = 1;
+            },
+        ),
+        (
+            "query.class_rules.conceptual_min_terms",
+            "alpha beta gamma delta",
+            |config| {
+                config.query.class_rules.conceptual_min_terms = 5;
+            },
+        ),
     ];
-    let threaded_names: Vec<&str> = threaded.iter().map(|(name, _)| *name).collect();
-    for (name, apply) in &threaded {
+    let threaded_names: Vec<&str> = threaded.iter().map(|(name, _, _)| *name).collect();
+    for (name, query, apply) in &threaded {
         let mut config = base_config.clone();
         apply(&mut config);
         config.validate().expect("probe config is valid");
-        let changed = fingerprint(
-            &run_ranking(&small_store(), "any", Some(&vector), 10, &config, None).expect("probe"),
+        assert_ne!(
+            observe(query, &config),
+            observe(query, &base_config),
+            "knob {name} is not observable"
         );
-        assert_ne!(changed, base, "knob {name} is not observable");
     }
     // Every inert knob is named, and no knob is both threaded and inert.
     for name in INERT {
@@ -1626,5 +1787,5 @@ fn every_ranking_knob_is_threaded_from_config() {
             "{name} is both threaded and inert"
         );
     }
-    assert_eq!(INERT.len(), 50, "the inert list is the §4.2 remainder");
+    assert_eq!(INERT.len(), 36, "the inert list is the §4.2 remainder");
 }
