@@ -575,7 +575,7 @@ Rules:
 | Phase 0 | In progress | WP-0.1 to WP-0.5 done (WP-0.4 after H4 approval on 2026-11-27); gate H3 (T1-emulated profile: CPUs 0–7, 12 GiB Job Object, High Performance) approved 2026-11-27; WP-0.6 K1–K4 gate report committed (K1 embedder/reranker and K3 fire, K4 does not; OCR passes on the isolated O2 reading chosen at H5); WP-0.6 done after H5 (2026-11-27): ADR-0019 stands for embedders and OCR, the reranker budget goes to ADR-0027 (Accepted 2026-11-27). Pre-flight fixes done outside any WP: fmt, clippy `-D warnings`, `hw-tests` feature, HTML fix, Auto is CPU-only until the NPU is validated ([conformance audit](../validation/poc-conformance-audit.md)). SPEC-0001 and SPEC-0002 v1 Implemented; manual Phase 0 app checks remain |
 | Phase 1 | In progress | WP-1.1 `seeky-eval` merged (SPEC-0003 R1–R14); WP-1.3 Done (R1–R14, full-scale `sdc-s` verified at 10,000 files and 109,689 passages); WP-1.5 Done (SPEC-0003 R23–R24, 11 public datasets pinned and verified offline); WP-1.2 `seeky-bench` implements R15–R22/R32 and SPEC-0002 v1.1, with the real smoke eval waiting on WP-1.4/H6; WP-1.6 Done (`seeky-bench perf`, SPEC-0003 R25–R28); WP-1.7 In progress (H3 approved, `perf --queries-file` + T1-emulated launcher merged; timed `sdc-s` run awaits quiet window after WP-0.6, quality half unblocked: `sdc-v1` published); WP-1.4 Done: `sdc-v1` H6-reviewed and published (720 queries, 360 dev / 360 test; depth-20 run pooling deferred to `sdc-v2`, SPEC-0004 0.8); WP-1.8 smoke-gate + PDFium/re-baseline prep merged, dormant until H6 (§15.3) |
 | Phase 7 | In progress | SPEC-0014 v1 complete: WP-7.1 (i18n) and WP-7.2 (themes) Done; WP-7.3–WP-7.9 wait for SPEC-0014 v2 and WP-4.3 |
-| Phase 2 | In progress | WP-2.1 Done (SPEC-0005 R1–R19); WP-2.2 Done (SPEC-0005 R24–R30); WP-2.4 Done (SPEC-0006 R1-R19 store v2, migration, writer/readers, crash and outbox tests); WP-2.5 Done (SPEC-0006 R20-R24 index traits and as-built adapters); WP-2.13 modality contracts in progress; WP-2.6 Stage 0/Stage A screening is running |
+| Phase 2 | In progress | WP-2.1 Done (SPEC-0005 R1–R19); WP-2.2 Done (SPEC-0005 R24–R30); WP-2.4 Done (SPEC-0006 R1-R19 store v2, migration, writer/readers, crash and outbox tests); WP-2.5 Done (SPEC-0006 R20-R24 index traits and as-built adapters); WP-2.13 Done (SPEC-0005 R20-R23, SPEC-0006 R25-R30 modality contracts); WP-2.6 Stage 0/Stage A screening is running; WP-2.7–WP-2.12 bake-offs follow |
 | Phases 3-6, 8-9 | Not started | - |
 | Phase 10 | Not started | Planned per ADR-0023, accepted 2026-11-27 (optional visual pack; off the 1.0 critical path) |
 
@@ -609,7 +609,7 @@ Rules:
 | 2.10 | Not started | — | — |
 | 2.11 | Not started | — | — |
 | 2.12 | Not started | — | — |
-| 2.13 | Not started | — | — |
+| 2.13 | Done | [SPEC-0005](../specs/SPEC-0005-model-manifest-and-ort-adapter.md) R20–R23 and [SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md) R25–R30; `seeky-core` modality/locator/tagged-ranking types and `VisionEmbedder`/`ImageInput`; `seeky-infer/src/vision.rs` (manifest-driven preprocessing, lazy vision sessions, raw-byte parity, `unload`) plus the `image` crate (MIT/Apache-2.0, png/jpeg/webp) and text-only residency checks; `seeky-store` channels, `visual_units`, per-modality vector instances, lazy instance opening, and the positive text-generation invariant (`text_generation_requires_lexical_and_filename`, `non_text_generation_rejects_lexical_component`); `seeky-search` rank-only fusion over a variable list of tagged rankings; tests `crates/seeky-store/tests/modality.rs`, `crates/seeky-infer/tests/vision_onnx.rs`, engine inspection; text goldens and the WP-1.8 smoke gate unchanged; [PR #40](https://github.com/bgeneto/seeky/pull/40); commits: `git log --grep "WP-2.13"` | No visual model, weights, or visual indexing lane is added; image input is capped at 16 MP/64 MiB and `token_budget` is carried but not applied until a visual model exists. The text query path never opens/stats a vision component. SPEC-0005 is now Implemented (all 30 requirements); SPEC-0006 is Accepted with 30/40 (R31–R40 are WP-3.7). No requirement is Verified (no benchmark report). Modality/preprocessing choices are in decision log D-0008. |
 | 3.1 | Not started | — | — |
 | 3.2 | Not started | — | — |
 | 3.3 | Not started | — | — |
@@ -752,11 +752,14 @@ maintainer are in the [decision log](decision-log.md).
    (index traits) is merged ([PR #39](https://github.com/bgeneto/seeky/pull/39)):
    SPEC-0006 R20–R24 Implemented, the `LexicalIndex`/`FilenameIndex`/
    `VectorIndex` adapters sit behind the traits, the PoC `SearchStore` is gone,
-   and `seeky-search` has no store/SQL dependency. WP-2.13 (modality
-   contracts) is in progress. WP-2.6's Stage 0
-   paper screen and Stage A quality screen are running in parallel (ten
-   candidates on the pinned `mldr-pt` and `beir-scifact` dev slices; Stage B/C
-   await T1/T1-emulated). The SDC dev Stage A export is the benchmark lane's input before
-   WP-2.6's SDC screen (decision log D-0003); accelerator provider metadata
-   follows WP-2.13/Phase 5. The orchestrator starts each lane when its
-   dependencies are merged.
+   and `seeky-search` has no store/SQL dependency. WP-2.13 is merged
+   ([PR #40](https://github.com/bgeneto/seeky/pull/40)): SPEC-0005 R20–R23 and
+   SPEC-0006 R25–R30 Implemented (vision contracts and lazy residency,
+   manifest-driven image preprocessing, channels/`visual_units`, per-modality
+   instances, rank-only N-ranking fusion), with the text path and goldens
+   unchanged. WP-2.6's Stage 0 paper screen and Stage A quality screen are
+   running (ten candidates on the pinned `mldr-pt` and `beir-scifact` dev
+   slices; Stage B/C await T1/T1-emulated). The SDC dev Stage A export is the
+   benchmark lane's input before WP-2.6's SDC screen (decision log D-0003);
+   accelerator provider metadata follows Phase 5. The orchestrator starts each
+   lane when its dependencies are merged.
