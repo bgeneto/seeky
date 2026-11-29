@@ -8,7 +8,11 @@
 //! bundle lanes, the capability value the engine exposes, and the provisioning
 //! record. WP-6.5 adds the ADR-0022 licence gate for assets and dependencies
 //! (SPEC-0013-R25) and the deterministic third-party notices document
-//! (R26).
+//! (R26). WP-9.1 adds the non-shipping release-trust helper in
+//! [`release_tool`] (SPEC-0015 §4.9): two additive `pub` items and a dev-only
+//! example that let the Python release tool reuse this crate's verifier and
+//! compile-time key set. The client never calls them, and they add no
+//! dependency (SPEC-0015-R17, R29).
 //!
 //! Responsibilities and allowed dependencies:
 //! `docs/specs/SPEC-0001-workspace-and-crate-boundaries.md` (sections 4.2 and
@@ -39,6 +43,12 @@ mod licensing;
 mod manifest;
 mod notices;
 mod provision;
+/// The non-shipping release-trust helper (SPEC-0015 §4.9). The module name and
+/// the file name are both fixed by the spec: §4.9 names the `release_tool`
+/// module, §4.7 names `src/trust_report.rs`, and `#[path]` keeps the two in
+/// step without a second copy or a doc correction.
+#[path = "trust_report.rs"]
+pub mod release_tool;
 mod selection;
 mod signature;
 mod transport;
