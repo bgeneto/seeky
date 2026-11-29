@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "channel": "stable",
+  "signature_policy": "declared",
+  "installer_budget_bytes": 25000000,
+  "rebuild_mode": "same_image",
+  "required_locales": ["en", "pt"],
+  "pdfium": {
+    "version": "chromium/8179",
+    "libraries": {
+      "windows": "pdfium.dll",
+      "macos": "libpdfium.dylib",
+      "linux": "libpdfium.so"
+    }
+  }
+}
