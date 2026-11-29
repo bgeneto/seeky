@@ -34,10 +34,10 @@ memory figure is provisional and no requirement is Verified.
    the file at rank 1 or 2. The cause is structural: a boolean OR of
    two-character substrings followed by a recency sort.
 2. **The default nevertheless stays `sql-filename` in this ADR.** No challenger
-   is selected, because three of the four conditions an adoption needs are
-   unmet (§3), and ADR-0029 requires the reversible, conservative choice. The
-   measured situation is "the baseline should be replaced", not "this candidate
-   should replace it".
+   is selected: none of the three evidence conditions an adoption needs (§3
+   a–c) is met, and §3(d) is an adoption step rather than evidence, so ADR-0029
+   requires the reversible, conservative choice. The measured situation is
+   "the baseline should be replaced", not "this candidate should replace it".
 3. **A later ADR may adopt a scored filename index only with all of:**
    - (a) Stage B on T1 (`seeky-bench bakeoff filename --stage deploy`, S1 plus
      RSS and interference) and the same screen at `sdc-s` scale, because the
@@ -52,17 +52,20 @@ memory figure is provisional and no requirement is Verified.
    - (d) a deliberate re-baseline of the WP-1.8 smoke gate's filename channel,
      because adoption changes which files are returned, not only their order.
      That re-capture is a maintainer-visible step, never a silent drift.
-   An adopted component is an external component and carries the
-   generation-marker, manifest-checksum, outbox-replay, and rebuild obligations
-   of SPEC-0006-R17.
+   An adopted component is an external component and carries the obligations
+   of SPEC-0006 §4.1/§4.5 and R19 (generation marker, `GENERATION.json`
+   checksums, rebuild on corruption, disk accounting) plus the idempotent
+   outbox replay of R17.
 4. **When those hold, the leading candidate is `trigram-filename`.**
    It measured best or tied-best on every quality figure (nDCG@10 0.5954, MRR@10
    0.6729, Recall@100 0.8931, Success@1 0.60), it has the lowest query latency
    by a wide margin (p95 0.10 ms against 0.20 for `fts5` and 2.97 for `fst`),
    the tightest distribution (p99 0.11 ms), no query-translation shim, and no
-   new dependency: the table is ours. `fts5-filename` is the fallback when disk
-   (77 KB against 118 KB) or the breadth of the returned candidate set (72
-   documents per query against 49 for the baseline) is the binding constraint.
+   new dependency: the table is ours. `fts5-filename` is the fallback when
+   disk (77 KB against 118 KB) or candidate breadth is the binding constraint:
+   `trigram` returns 72 documents per query against 49 for the baseline, which
+   feeds more candidates into RRF fusion, while `fts5` returns 39.2 — narrower
+   than the baseline — at the price of 10 of 40 dev queries returning nothing.
    `fst` is not preferred: its index is the smallest (38 KB) but its per-query
    Levenshtein and prefix enumeration cost 29× the trigram table's p95 at this
    corpus size, and the fuzzy matching it buys changed nothing on the screen.
@@ -75,12 +78,23 @@ memory figure is provisional and no requirement is Verified.
 - No change to shipped behavior, the goldens, or the whole-second filename
   ordering. `golden_lexical` and
   `filename_channel_orders_by_whole_seconds_like_the_poc` are unchanged.
-- `fst` 0.4.7 (Unlicense/MIT — both alternatives allowed by ADR-0022) is an
-  optional dependency compiled only with `filename-challenger`; the default
-  build, installer, and dependency graph are unchanged. It has no further
-  dependencies and its last release is 2021, so it is stable rather than
-  maintained; that is acceptable for an optional challenger and would be a
-  review item for a default.
+- The WP-1.8 smoke gate still passes. With `SEEKY_BENCH_ROOT` pinned to one
+  tree so both binaries read the same absolute paths and mtimes, the branch and
+  `main` produce byte-identical runs (0 differing lines of 1,715) and `compare`
+  reports a drop of 0.000; across two worktrees the measured drop is 0.209
+  points, inside the gate's 1.0 ceiling. The residual is the artifact decision
+  log D-0006 records — the filename channel matches the absolute path and
+  orders by the file's whole-second mtime, and two worktrees differ in both —
+  not a ranking change; the two indexes' passages are identical and the file
+  rows differ only in `path` and `modified`.
+- `fst` 0.4.7 (dual Unlicense/MIT) is an optional dependency compiled only with
+  `filename-challenger`; the default build, installer, and dependency graph are
+  unchanged. It is used under the **MIT** arm, because Unlicense is not on
+  ADR-0022's/`deny.toml`'s allowlist. It pulls one dependency, `utf8-ranges`
+  1.0.5 (also dual Unlicense/MIT, deprecated, used under MIT). Both are stable
+  rather than maintained — `fst`'s last release was 2021 and `utf8-ranges` is
+  deprecated upstream — which is acceptable for an optional challenger and
+  would be a review item for a default.
 - `nucleo` (MPL-2.0, file-level copyleft, allowed unmodified) was screened as
   the fuzzy-matcher candidate and **not adopted**: the subsequence behavior it
   provides is implemented in-house, so the licensed surface does not grow for a
@@ -93,6 +107,10 @@ memory figure is provisional and no requirement is Verified.
   default. If the reviewer keeps the SQL matcher, the closing record is a
   reasoned rejection here plus the report's decision section — and the 5–6×
   quality gap becomes a known limitation of the product's Instant stage.
-- Known gaps to close before any adoption: Stage B on T1, `sdc-s` scale, a
-  paired test path, `modified` in the change stream, the smoke-gate
-  re-baseline, and the external-component wiring.
+- Known gaps and their owners (plan
+  [§15.3](../plans/seeky-implementation-plan.md#153-work-packages) rows): Stage
+  B on T1, the `sdc-s` scale screen, and the paired test path stay with
+  **WP-2.8**; `modified` in `FileChange` needs a SPEC-0006 amendment; the
+  smoke-gate re-baseline is a maintainer-visible **WP-1.8** step;
+  external-component wiring belongs to the work package that adopts the
+  winner.

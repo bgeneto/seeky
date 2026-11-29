@@ -198,14 +198,14 @@ checked against that build, not against documentation alone.
 | SQLite FTS5 `unicode61 remove_diacritics 0` | Public domain | ablation | Diacritic-sensitive variant of the same tokenizer; separates `relatorio` from `relatório` in both directions (measured in `crates/seeky-store/tests/lexical_variants.rs`) |
 | SQLite FTS5 `porter` | Public domain | ablation | English Snowball stemming only. In SQLite 3.54.1 the tokenizer takes no `remove_diacritics` argument (`error in tokenizer constructor`), so it cannot serve a Portuguese corpus; there is no Portuguese FTS5 stemmer |
 | SQLite FTS5 `trigram` | Public domain | challenger | Substring and identifier matching, but every term needs ≥ 3 characters, the `*` prefix operator and `NEAR` are not accepted, `_` is a separator by default, and the index stores 3-grams (larger and slower to build). Adoption needs a query-translation shim in the adapter because the deployed lexical expression is quoted prefix terms |
-| Tantivy 0.27.0 ([crate](https://crates.io/crates/tantivy/0.27.0)) | MIT | challenger | Segment-based with mmap; separate index files, so crash consistency runs through the external-component and outbox machinery (SPEC-0006-R17). Tokenizer pipeline: simple tokenizer → lowercase → ASCII folding → optional stopwords → optional Snowball. `Stemmer` comes from `frostem` 2.20261016.4 (BSD-3-Clause) and covers Portuguese and English; `StopWordFilter` has per-language lists behind the `stopwords` feature. 0.27 has no standalone prefix query type: prefix matching goes through the query grammar or a regex query |
+| Tantivy 0.27.0 ([crate](https://crates.io/crates/tantivy/0.27.0)) | MIT | challenger | Segment-based with mmap; separate index files, so crash consistency runs through the external-component and outbox machinery (SPEC-0006-R17). Tokenizer pipeline: simple tokenizer → lowercase → ASCII folding → optional stopwords → optional Snowball. `Stemmer` comes from `frostem` 1.20260821.8 (BSD-3-Clause) and covers Portuguese and English; `StopWordFilter` has per-language lists behind the `stopwords` feature. 0.27 has no standalone prefix query type: prefix matching goes through the query grammar or a regex query |
 | Stemming / stopwords on vs off per language | — | ablation | The ablation is only partly expressible in FTS5: English stemming via `porter`, nothing for Portuguese, no stopword filter at all. Stopwords and Portuguese stemming can be measured only on the Tantivy side, which is itself evidence about the engine choice |
 
 Formats: FTS5 keeps the index inside the source-of-truth SQLite file, so a
 lexical rebuild is transactional with the metadata commit. Tantivy writes its
 own files per component; an adopted Tantivy component needs the generation
-marker, checksum manifest, and idempotent outbox replay of SPEC-0006-R17, plus
-the rebuild-cost and disk accounting the other external components carry.
+marker, `GENERATION.json` checksums, rebuild-on-corruption, and disk accounting
+of SPEC-0006 §4.1/§4.5 and R19, plus the idempotent outbox replay of R17.
 
 ## 8. Filename/path index
 
@@ -218,7 +218,7 @@ the baseline and the FTS5 field, and pure Rust for the other two.
 |---|---|---|---|
 | SQL `instr(lower(title), term) OR instr(lower(path), term)` | — | baseline | As built; transactional with the metadata commit and ranked by the PoC key alone (`modified` seconds DESC, title, id), so it answers "find this file by name" by recency. `lower()` inside SQLite folds ASCII only, so an unaccented query misses an accented name. Measured 0.0946 nDCG@10 on `sdc-smoke` dev |
 | FTS5 field (`title`, `rel_path`, `unicode61 remove_diacritics 2`) | Public domain ([SQLite](https://sqlite.org/copyright.html)) | challenger | The tokenizer, the diacritic folding, and the deployed `"term"*` shape that WP-2.7 screened; BM25 ranks. 77 KB and the smallest index here, but a 142 ms rebuild-per-commit and no substring or typo path: 10 of 40 dev queries return nothing. Backend name `fts5-filename` |
-| `fst` 0.4.7 ([crate](https://crates.io/crates/fst/0.4.7)) | Unlicense/MIT (both alternatives allowed by ADR-0022) | challenger | Term dictionary: exact token, prefix enumeration through `Map::range`, bounded edit distance through `fst::automaton::Levenshtein` (feature `levenshtein`). 38 KB, 2 ms to build, but 2.97 ms p95 at 180 documents because the automaton is rebuilt per query term. No further dependencies; last release 2021. Backend name `fst-filename` |
+| `fst` 0.4.7 ([crate](https://crates.io/crates/fst/0.4.7)) | dual Unlicense/MIT (used under the **MIT** arm; Unlicense is not on the ADR-0022/`deny.toml` allowlist) | challenger | Term dictionary: exact token, prefix enumeration through `Map::range`, bounded edit distance through `fst::automaton::Levenshtein` (feature `levenshtein`). 38 KB, 2 ms to build, but 2.97 ms p95 at 180 documents because the automaton is rebuilt per query term. One dependency, `utf8-ranges` 1.0.5 (dual Unlicense/MIT, deprecated, used under MIT); last release 2021. Backend name `fst-filename` |
 | Trigram/n-gram inverted index (ours, no crate) | ours | challenger | 3-gram postings over the folded text with substring verification, plus a subsequence fallback for a term the table cannot find at all (the fuzzy class `nucleo` provides). 118 KB, 4 ms to build, 0.10 ms p95. Backend name `trigram-filename` |
 | `nucleo-matcher` 0.3.1 ([crate](https://crates.io/crates/nucleo-matcher)) | MPL-2.0, file-level copyleft, allowed by ADR-0022 when unmodified | screened, not adopted | Verified eligible. Not taken: the subsequence behavior it provides is small enough to implement in-house, and the component this ADR does not select should not grow the licensed surface. Remains a candidate for a future fuzzy-filename feature |
 | `memista` | GPL-3.0 | excluded | Forbidden in shipped artifacts (ADR-0022); recorded in §9 |
@@ -227,9 +227,10 @@ Formats: the baseline keeps no index at all (the file table it scans is the
 source of truth). The FTS5 field is an external SQLite file with the content
 table plus FTS5 shadow tables; the `fst` and trigram components are their own
 files with a rows sidecar and an `applied_through` marker. All three external
-forms therefore carry SPEC-0006-R17 (generation marker, checksum manifest,
-idempotent outbox replay) and rebuild-cost accounting, which the in-SQLite
-baseline shares with the metadata commit it already performs.
+forms therefore carry the generation marker, `GENERATION.json` checksums,
+rebuild-on-corruption, and disk accounting of SPEC-0006 §4.1/§4.5 and R19,
+plus the idempotent outbox replay of R17; the in-SQLite baseline gets all of
+that from the metadata commit it already performs.
 
 Stage A outcome ([report](results/2026-11-29-filename-bakeoff/report.md)): the
 baseline is beaten by 0.46–0.50 nDCG@10; the three challengers are a tie at
