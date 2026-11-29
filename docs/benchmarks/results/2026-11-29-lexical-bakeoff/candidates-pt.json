@@ -1,0 +1,113 @@
+{
+  "schema_version": 1,
+  "area": "lexical",
+  "corpus": "sdc-smoke",
+  "split": "dev",
+  "limit": 100,
+  "candidates": [
+    {
+      "id": "fts5",
+      "revision": "sqlite-3.54.1",
+      "variant": "unicode61-remove_diacritics-2",
+      "new_engine": false,
+      "run_trec": "raw/slice-pt/fts5.trec",
+      "model_bytes": 0,
+      "runtime_bytes": 0,
+      "query_p95_ms": 0.792,
+      "passages_per_second": 12594.4,
+      "integration_cost": "as built; in-SQLite writer, no external files",
+      "coverage": "Windows x64 (T2 development host); T1 CPU-only not available for Stage B"
+    },
+    {
+      "id": "fts5-nofold",
+      "revision": "sqlite-3.54.1",
+      "variant": "unicode61-remove_diacritics-0",
+      "new_engine": false,
+      "run_trec": "raw/slice-pt/fts5-nofold.trec",
+      "model_bytes": 0,
+      "runtime_bytes": 0,
+      "query_p95_ms": 0.912,
+      "passages_per_second": 12773.5,
+      "integration_cost": "tokenizer variant only; same table and writer",
+      "coverage": "Windows x64 (T2 development host); T1 CPU-only not available for Stage B"
+    },
+    {
+      "id": "fts5-porter",
+      "revision": "sqlite-3.54.1",
+      "variant": "porter",
+      "new_engine": false,
+      "run_trec": "raw/slice-pt/fts5-porter.trec",
+      "model_bytes": 0,
+      "runtime_bytes": 0,
+      "query_p95_ms": 0.783,
+      "passages_per_second": 13052.3,
+      "integration_cost": "tokenizer variant only; English stemming, no diacritic folding, no Portuguese stemmer",
+      "coverage": "Windows x64 (T2 development host); T1 CPU-only not available for Stage B"
+    },
+    {
+      "id": "fts5-trigram",
+      "revision": "sqlite-3.54.1",
+      "variant": "trigram",
+      "new_engine": false,
+      "run_trec": "raw/slice-pt/fts5-trigram.trec",
+      "model_bytes": 0,
+      "runtime_bytes": 0,
+      "query_p95_ms": 1.769,
+      "passages_per_second": 10299.9,
+      "integration_cost": "query-translation shim (no prefix operator, terms >= 3 chars); index ~3.5x larger",
+      "coverage": "Windows x64 (T2 development host); T1 CPU-only not available for Stage B"
+    },
+    {
+      "id": "tantivy-plain",
+      "revision": "tantivy-0.27.0",
+      "variant": "ascii-folding-no-stemming",
+      "new_engine": false,
+      "run_trec": "raw/slice-pt/tantivy-plain.trec",
+      "model_bytes": 0,
+      "runtime_bytes": 0,
+      "query_p95_ms": 2.464,
+      "passages_per_second": 8547.3,
+      "integration_cost": "external component: generation marker, manifest, outbox replay, writer lock, own directory",
+      "coverage": "Windows x64 (T2 development host); T1 CPU-only not available for Stage B"
+    },
+    {
+      "id": "tantivy-pt-stem-stop",
+      "revision": "tantivy-0.27.0",
+      "variant": "pt-snowball-stopwords",
+      "new_engine": false,
+      "run_trec": "raw/slice-pt/tantivy-pt-stem-stop.trec",
+      "model_bytes": 0,
+      "runtime_bytes": 0,
+      "query_p95_ms": 2.676,
+      "passages_per_second": 5476.2,
+      "integration_cost": "external component plus per-language routing; correct only for Portuguese queries",
+      "coverage": "Windows x64 (T2 development host); T1 CPU-only not available for Stage B"
+    },
+    {
+      "id": "tantivy-en-stem-stop",
+      "revision": "tantivy-0.27.0",
+      "variant": "en-snowball-stopwords",
+      "new_engine": false,
+      "run_trec": "raw/slice-pt/tantivy-en-stem-stop.trec",
+      "model_bytes": 0,
+      "runtime_bytes": 0,
+      "query_p95_ms": 1.929,
+      "passages_per_second": 7589.0,
+      "integration_cost": "external component plus per-language routing; correct only for English queries",
+      "coverage": "Windows x64 (T2 development host); T1 CPU-only not available for Stage B"
+    },
+    {
+      "id": "tantivy-pt-plain",
+      "revision": "tantivy-0.27.0",
+      "variant": "pt-stopwords-no-stemming",
+      "new_engine": false,
+      "run_trec": "raw/slice-pt/tantivy-pt-plain.trec",
+      "model_bytes": 0,
+      "runtime_bytes": 0,
+      "query_p95_ms": 2.307,
+      "passages_per_second": 7561.8,
+      "integration_cost": "external component plus per-language routing; correct only for Portuguese queries",
+      "coverage": "Windows x64 (T2 development host); T1 CPU-only not available for Stage B"
+    }
+  ]
+}

@@ -1,0 +1,76 @@
+{
+  "area": "lexical",
+  "frontier": [
+    "tantivy-pt-plain",
+    "tantivy-pt-stem-stop"
+  ],
+  "objective": "maximise weighted nDCG@10 at the smallest total bytes",
+  "rows": [
+    {
+      "id": "fts5",
+      "pareto": false,
+      "quality": 0.0,
+      "query_p95_ms": 0.792,
+      "reason": null,
+      "total_bytes": 0
+    },
+    {
+      "id": "fts5-nofold",
+      "pareto": false,
+      "quality": 0.0,
+      "query_p95_ms": 0.912,
+      "reason": null,
+      "total_bytes": 0
+    },
+    {
+      "id": "fts5-porter",
+      "pareto": false,
+      "quality": 0.0,
+      "query_p95_ms": 0.783,
+      "reason": null,
+      "total_bytes": 0
+    },
+    {
+      "id": "fts5-trigram",
+      "pareto": false,
+      "quality": 0.006974490380266539,
+      "query_p95_ms": 1.769,
+      "reason": null,
+      "total_bytes": 0
+    },
+    {
+      "id": "tantivy-en-stem-stop",
+      "pareto": false,
+      "quality": 0.0,
+      "query_p95_ms": 1.929,
+      "reason": null,
+      "total_bytes": 0
+    },
+    {
+      "id": "tantivy-plain",
+      "pareto": false,
+      "quality": 0.012531645883547179,
+      "query_p95_ms": 2.464,
+      "reason": null,
+      "total_bytes": 0
+    },
+    {
+      "id": "tantivy-pt-plain",
+      "pareto": true,
+      "quality": 0.025,
+      "query_p95_ms": 2.307,
+      "reason": null,
+      "total_bytes": 0
+    },
+    {
+      "id": "tantivy-pt-stem-stop",
+      "pareto": true,
+      "quality": 0.025,
+      "query_p95_ms": 2.676,
+      "reason": null,
+      "total_bytes": 0
+    }
+  ],
+  "schema_version": 1,
+  "stage": "screen"
+}
