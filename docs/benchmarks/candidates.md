@@ -202,12 +202,34 @@ the rebuild-cost and disk accounting the other external components carry.
 
 ## 8. Filename/path index
 
-| Candidate | License | Role |
-|---|---|---|
-| Lexical-engine field (FTS5/Tantivy) | — | baseline |
-| `fst` (prefix + Levenshtein automata) | MIT/Unlicense | challenger |
-| Trigram/n-gram inverted index (in-memory) | ours | challenger |
-| Fuzzy matcher over an in-memory path table (nucleo class) | MPL-2.0 *(verify)* | challenger |
+Stage 0 screened on 2026-11-29 for WP-2.8 (plan §7): names, licenses, and the
+API each candidate needs, checked against the crate sources rather than
+documentation alone. The engine is the `rusqlite`-bundled SQLite (3.54.1) for
+the baseline and the FTS5 field, and pure Rust for the other two.
+
+| Candidate | License | Role | Stage 0 notes |
+|---|---|---|---|
+| SQL `instr(lower(title), term) OR instr(lower(path), term)` | — | baseline | As built; transactional with the metadata commit and ranked by the PoC key alone (`modified` seconds DESC, title, id), so it answers "find this file by name" by recency. `lower()` inside SQLite folds ASCII only, so an unaccented query misses an accented name. Measured 0.0946 nDCG@10 on `sdc-smoke` dev |
+| FTS5 field (`title`, `rel_path`, `unicode61 remove_diacritics 2`) | Public domain ([SQLite](https://sqlite.org/copyright.html)) | challenger | The tokenizer, the diacritic folding, and the deployed `"term"*` shape that WP-2.7 screened; BM25 ranks. 77 KB and the smallest index here, but a 142 ms rebuild-per-commit and no substring or typo path: 10 of 40 dev queries return nothing. Backend name `fts5-filename` |
+| `fst` 0.4.7 ([crate](https://crates.io/crates/fst/0.4.7)) | Unlicense/MIT (both alternatives allowed by ADR-0022) | challenger | Term dictionary: exact token, prefix enumeration through `Map::range`, bounded edit distance through `fst::automaton::Levenshtein` (feature `levenshtein`). 38 KB, 2 ms to build, but 2.97 ms p95 at 180 documents because the automaton is rebuilt per query term. No further dependencies; last release 2021. Backend name `fst-filename` |
+| Trigram/n-gram inverted index (ours, no crate) | ours | challenger | 3-gram postings over the folded text with substring verification, plus a subsequence fallback for a term the table cannot find at all (the fuzzy class `nucleo` provides). 118 KB, 4 ms to build, 0.10 ms p95. Backend name `trigram-filename` |
+| `nucleo-matcher` 0.3.1 ([crate](https://crates.io/crates/nucleo-matcher)) | MPL-2.0, file-level copyleft, allowed by ADR-0022 when unmodified | screened, not adopted | Verified eligible. Not taken: the subsequence behavior it provides is small enough to implement in-house, and the component this ADR does not select should not grow the licensed surface. Remains a candidate for a future fuzzy-filename feature |
+| `memista` | GPL-3.0 | excluded | Forbidden in shipped artifacts (ADR-0022); recorded in §9 |
+
+Formats: the baseline keeps no index at all (the file table it scans is the
+source of truth). The FTS5 field is an external SQLite file with the content
+table plus FTS5 shadow tables; the `fst` and trigram components are their own
+files with a rows sidecar and an `applied_through` marker. All three external
+forms therefore carry SPEC-0006-R17 (generation marker, checksum manifest,
+idempotent outbox replay) and rebuild-cost accounting, which the in-SQLite
+baseline shares with the metadata commit it already performs.
+
+Stage A outcome ([report](results/2026-11-29-filename-bakeoff/report.md)): the
+baseline is beaten by 0.46–0.50 nDCG@10; the three challengers are a tie at
+n = 40; [ADR-0031](../adr/0031-filename-index.md) is Proposed and names
+`trigram-filename` the leading candidate and `fts5-filename` the lower-disk
+fallback, with Stage B on T1, a paired test, `modified` in `FileChange`, and a
+smoke-gate re-baseline as the preconditions for adoption.
 
 ## 9. Vector stores and quantization
 
