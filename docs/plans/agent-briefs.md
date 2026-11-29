@@ -217,6 +217,7 @@ P3 WP-2.2 (Python stages) ──(after P1)──► WP-2.2 integration─┼─�
 | P17 | WP-3.1 scheduler, governor, job store | this workstation | SPEC-0007 accepted | `wp/3.1-indexing-scheduler` |
 | P18 | WP-3.4 structured extraction and chunking | this workstation | SPEC-0008 accepted | `wp/3.4-extraction` |
 | P19 | WP-3.6 startup reconcile and journal screen | this workstation | WP-3.1 merged | `wp/3.6-reconcile` |
+| P20 | WP-3.5 extraction hardening and fuzz targets | this workstation | WP-3.4 merged | `wp/3.5-hardening` |
 
 Shared files that need a single owner at a time:
 
@@ -2039,6 +2040,50 @@ STOP: a journal needs a crate or feature beyond the brief without an ADR-0022
 screen, or the default/goldens would change; report.
 Report: commits, PR link, requirement IDs, I4 evidence, the journal screen
 result, caveats, and proposed records.
+```
+
+### Lane P20: WP-3.5 extraction hardening and fuzz targets
+
+```text
+TASK: implement **WP-3.5** against the Accepted SPEC-0008 (R10-R12): wall-clock
+deadlines, memory caps, panic isolation, one cargo-fuzz target per format
+family with a committed seed corpus, and the malformed-file corpus. Read
+SPEC-0008 fully, especially R10-R12 and §5.9.
+RUNS ON: this workstation. BRANCH: wp/3.5-hardening (WP-3.4 merged).
+
+READ: SPEC-0008 R10-R12 and §5.9, SPEC-0007 (job outcomes and the extraction
+stage), SPEC-0001 §4.2/4.4, ADR-0015, ADR-0022, AGENTS.md §6; the merged
+`crates/seeky-extract` and `crates/seeky-engine` extraction wiring.
+
+OWNED PATHS: `crates/seeky-extract/fuzz/**` and `crates/seeky-extract/tests/**`
+(new hardening tests and the seed corpus), the extraction deadline/memory-cap
+wiring in `crates/seeky-engine/src/**`, and `docs/benchmarks/results/
+2026-11-29-extraction-hardening/`. Do NOT touch chunking files owned by the
+concurrent WP-2.10 worker, crates/seeky-store, crates/seeky-search, the UI,
+deny.toml, specs, ADRs, the plan, CHANGELOG, the audit, or `.github/`
+(the orchestrator adds the CI job after review). Propose records in the PR.
+
+MUST: every extraction runs under a deadline, a memory cap, and panic
+isolation; exceeding a limit keeps the previous document version and continues;
+the typed `Timeout`/`MemoryLimit`/`PanicContained` errors; one fuzz target per
+format family; a seed corpus with malformed and truncated variants; a
+documented, provisional 12 CPU-hour-per-family-per-month budget fixed by the
+report; the conformance suite passes for the in-process extractor and the fake
+worker transport (R11); no panic on any committed malformed fixture.
+
+TESTS FIRST, named per requirement (`// SPEC-0008-Rn`): fake clock, panic
+containment, fake allocator gauge, the fuzz-target/corpus inspection, and the
+transport conformance. The fuzz targets must build (`cargo fuzz build` if
+libfuzzer is available; otherwise document the exact build command and run a
+bounded smoke).
+
+Green: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
+(and with `--features hw-tests`), `cargo test --workspace`, `cargo deny check`.
+
+STOP: a fuzz dependency or nightly-only feature is not available and cannot be
+documented safely; report exactly what the orchestrator must add to CI.
+Report: commits, PR link, requirement IDs, the CPU-hour budget basis, the CI
+job text the orchestrator must add, and proposed records.
 ```
 
 ## 8. Where the unattended run ends
