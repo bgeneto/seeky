@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from seeky_model_export.deadline import Deadline
-from seeky_model_export.screen_run import ScreenError, load_screen_spec, run_screen
+from seeky_model_export.screen_run import ScreenError, load_dev_dataset, load_screen_spec, run_screen
 
 RANKER_MODULE = '''
 from pathlib import Path
@@ -196,3 +196,20 @@ def test_screen_rejects_test_split_candidates(tmp_path):
     path = _candidates(tmp_path, split="test")
     with pytest.raises(ScreenError):
         load_screen_spec(path)
+
+
+def test_screen_dataset_rows_survive_unicode_line_separators(tmp_path):
+    # MLDR texts carry U+2028/U+0085 inside a JSON string. Splitting the file
+    # with str.splitlines() breaks those rows mid-string; only U+000A ends a
+    # JSONL row.
+    directory = _dataset(tmp_path / "dataset")
+    rows = [
+        {"_id": "d0", "text": "before\u2028after"},
+        {"_id": "d1", "text": "nel\u0085inside"},
+    ]
+    (directory / "corpus.jsonl").write_text(
+        "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8"
+    )
+    dataset = load_dev_dataset(directory)
+    assert [row["id"] for row in dataset["documents"]] == ["d0", "d1"]
+    assert dataset["documents"][0]["text"] == "before\u2028after"

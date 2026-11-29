@@ -82,11 +82,15 @@ def load_screen_spec(path: str | Path) -> dict[str, Any]:
 
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeError) as error:
         raise ScreenError(f"dataset file {path.name} cannot be read") from error
+    # JSONL rows end at U+000A only. str.splitlines() also breaks on U+2028,
+    # U+2029, and U+0085, which occur inside document text and split a row
+    # mid-string.
     rows = []
-    for index, line in enumerate(lines, start=1):
+    for index, raw in enumerate(text.split("\n"), start=1):
+        line = raw.removesuffix("\r")
         if not line.strip():
             continue
         try:
