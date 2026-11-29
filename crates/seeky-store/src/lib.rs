@@ -22,6 +22,8 @@ mod report;
 mod schema;
 #[cfg(feature = "lexical-challenger")]
 mod tantivy_index;
+#[cfg(feature = "vector-challenger")]
+mod vector_challenger;
 mod writer;
 
 use rusqlite::Connection;
@@ -54,6 +56,12 @@ pub use seeky_core::{
 };
 #[cfg(feature = "lexical-challenger")]
 pub use tantivy_index::{TantivyLexicalBuilder, TantivyLexicalIndex};
+#[cfg(feature = "vector-challenger")]
+pub use vector_challenger::{
+    BINARY_HAMMING, FLAT_F32, FLAT_INT8, FlatConfig, FlatVectorIndex, FlatVectorWriter, Precision,
+    Rescore, VECTOR_CHALLENGER_VERSION, VectorRow, component_space, matryoshka_space,
+    matryoshka_truncate,
+};
 pub use writer::{Pending, WriteCommand, WriterHandle};
 
 /// Most recent schema version this build writes (SPEC-0006 section 4.2).
