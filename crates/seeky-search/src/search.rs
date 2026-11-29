@@ -19,6 +19,8 @@ pub struct SearchParameters<'a> {
     pub limit: usize,
     /// Candidate depth requested from each first-stage retriever.
     pub candidate_depths: CandidateDepths,
+    /// Active embedding dimension of the query vector's space.
+    pub query_dimension: usize,
     /// Validated metadata filter.
     pub filter: Option<&'a ResolvedFilter>,
     /// Which retrievers can apply predicates before their candidate cap.
@@ -60,6 +62,7 @@ pub fn search(
             query_vector,
             limit,
             candidate_depths,
+            query_dimension: query_vector.map_or(0, <[f32]>::len),
             filter: None,
             filter_support: FilterSupport::FULL,
             telemetry: false,
@@ -121,7 +124,13 @@ pub fn search_with_store(
                 ),
                 None => None,
             };
-            dense(store, vector, filter_depths.dense, allowed.as_ref())?
+            dense(
+                store,
+                vector,
+                params.query_dimension,
+                filter_depths.dense,
+                allowed.as_ref(),
+            )?
         }
         None => Vec::new(),
     };
@@ -401,10 +410,11 @@ fn fts_query(query: &str) -> Option<String> {
 fn dense(
     store: &dyn SearchStore,
     query: &[f32],
+    dimension: usize,
     limit: usize,
     allowed: Option<&HashSet<i64>>,
 ) -> Result<Vec<(i64, f32)>> {
-    if query.len() != seeky_infer::DIM {
+    if dimension == 0 || query.len() != dimension {
         return Ok(Vec::new());
     }
     let mut scored = Vec::new();
@@ -476,6 +486,9 @@ fn snippet(text: &str, query: &str) -> String {
 mod tests {
     use super::*;
     use seeky_core::FilterKind;
+
+    /// Embedding dimension of the synthetic test vectors.
+    const TEST_DIM: usize = 384;
 
     /// In-memory store with full metadata, used for pipeline property tests.
     struct FakeStore {
@@ -601,10 +614,10 @@ mod tests {
             // One rank-0 candidate per channel: all three fuse to 1/61.
             lexical: vec![(5, -1.0)],
             filename: vec![2],
-            embeddings: vec![(6, vec![1.0; seeky_infer::DIM])],
+            embeddings: vec![(6, vec![1.0; TEST_DIM])],
             supports_pushdown: true,
         };
-        let query_vector = vec![1.0_f32; seeky_infer::DIM];
+        let query_vector = vec![1.0_f32; TEST_DIM];
         let result = search_with_store(
             &store,
             &SearchParameters {
@@ -616,6 +629,7 @@ mod tests {
                     lexical: 80,
                     dense: 80,
                 },
+                query_dimension: TEST_DIM,
                 filter: None,
                 filter_support: FilterSupport::FULL,
                 telemetry: false,
@@ -667,6 +681,7 @@ mod tests {
                     lexical: 80,
                     dense: 0,
                 },
+                query_dimension: 0,
                 filter: Some(&filter),
                 filter_support: FilterSupport::NONE,
                 telemetry: false,
@@ -719,6 +734,7 @@ mod tests {
                     lexical: 4,
                     dense: 0,
                 },
+                query_dimension: 0,
                 filter: Some(&filter),
                 filter_support: FilterSupport::NONE,
                 telemetry: false,
@@ -759,6 +775,7 @@ mod tests {
                     lexical: 80,
                     dense: 0,
                 },
+                query_dimension: 0,
                 filter: Some(&filter),
                 filter_support: FilterSupport::FULL,
                 telemetry: false,
@@ -793,12 +810,12 @@ mod tests {
             .iter()
             .map(|id| context(*id, &format!("doc{id}"), 0, 10, "txt"))
             .collect();
-        let query_vector = vec![1.0_f32; seeky_infer::DIM];
+        let query_vector = vec![1.0_f32; TEST_DIM];
         let mut previous: Option<Vec<(i64, f64)>> = None;
         for reversed in [false, true] {
             let mut embeddings: Vec<(i64, Vec<f32>)> = ids
                 .iter()
-                .map(|id| (*id, vec![1.0_f32; seeky_infer::DIM]))
+                .map(|id| (*id, vec![1.0_f32; TEST_DIM]))
                 .collect();
             if reversed {
                 embeddings.reverse();
@@ -821,6 +838,7 @@ mod tests {
                         lexical: 80,
                         dense: 80,
                     },
+                    query_dimension: TEST_DIM,
                     filter: None,
                     filter_support: FilterSupport::FULL,
                     telemetry: false,
@@ -859,6 +877,7 @@ mod tests {
                     lexical: 80,
                     dense: 0,
                 },
+                query_dimension: 0,
                 filter: None,
                 filter_support: FilterSupport::FULL,
                 telemetry: true,

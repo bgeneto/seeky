@@ -1,6 +1,6 @@
 [package]
 name = "seeky-infer"
-description = "ONNX Runtime sessions, execution-provider selection, tokenizers, model discovery and registry, and embedder implementations"
+description = "ONNX Runtime sessions, execution-provider selection, tokenizers, model manifest loading, and embedding, reranking, sparse, and OCR components"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,13 +14,17 @@ hw-tests = []
 
 [dependencies]
 half.workspace = true
-openvino.workspace = true
-openvino-sys.workspace = true
 ort.workspace = true
 seeky-core = { path = "../seeky-core" }
+serde.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 tokenizers.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tracing-subscriber = { workspace = true, features = ["fmt"] }
 
 [lints]
 workspace = true

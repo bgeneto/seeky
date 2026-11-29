@@ -1,57 +1,137 @@
-//! Seeky inference: ONNX Runtime sessions, execution-provider selection,
-//! tokenizers, model discovery and registry, and embedder implementations.
+//! Seeky inference: Model Manifest v1 loading and validation, ONNX Runtime
+//! session pools, tokenizers, prompt formatting, pooling/truncation, reranker,
+//! sparse encoder, gated OCR transcriber, parity-on-load, and provider fallback.
 //!
 //! Responsibilities and allowed dependencies:
-//! `docs/specs/SPEC-0001-workspace-and-crate-boundaries.md` (sections 4.2 and 4.4).
+//! `docs/specs/SPEC-0001-workspace-and-crate-boundaries.md` (sections 4.2 and 4.4)
+//! and SPEC-0005. `ort` and `tokenizers` stay inside this crate; no runtime
+//! type appears in a public signature (SPEC-0005-R8, ADR-0019).
 
-use std::fmt::Display;
+mod embedder;
+mod manifest;
+mod ocr;
+mod reranker;
+mod runtime;
+mod session;
+mod sparse;
+mod tokens;
 
-#[derive(Debug, thiserror::Error)]
-pub enum Error {
-    #[error("{0}")]
-    Message(String),
-    #[error("I/O error: {0}")]
-    Io(#[from] std::io::Error),
-    #[error("ONNX Runtime error: {0}")]
-    Ort(#[from] ort::Error),
-    #[error("OpenVINO error: {0}")]
-    OpenVino(#[from] openvino::InferenceError),
-}
+#[cfg(test)]
+mod fake;
+#[cfg(test)]
+mod test_support;
 
-impl Error {
-    pub(crate) fn message(message: String) -> Self {
-        Self::Message(message)
-    }
-}
+pub use manifest::ValidatedManifest;
+pub use runtime::describe_model;
+pub use runtime::{ModelRegistry, OrtRuntimeConfig};
 
+/// Inference failure type; `seeky-core` owns the variants (SPEC-0005 §4.4).
+pub type Error = seeky_core::InferError;
+/// Inference result.
 pub type Result<T> = std::result::Result<T, Error>;
 
-pub(crate) trait Context<T> {
-    fn context<C: Display>(self, context: C) -> Result<T>;
-    fn with_context<C: Display, F: FnOnce() -> C>(self, context: F) -> Result<T>;
-}
-
-impl<T, E: Display> Context<T> for std::result::Result<T, E> {
-    fn context<C: Display>(self, context: C) -> Result<T> {
-        self.map_err(|error| Error::message(format!("{context}: {error}")))
-    }
-
-    fn with_context<C: Display, F: FnOnce() -> C>(self, context: F) -> Result<T> {
-        self.map_err(|error| Error::message(format!("{}: {error}", context())))
-    }
-}
-
-macro_rules! error {
-    ($($argument:tt)*) => {
-        $crate::Error::message(format!($($argument)*))
-    };
-}
-
-mod inference;
-
-pub use inference::{
-    ActiveModel, DIM, Embedder, Engine, MODEL_ID, MODEL_PREPROCESSING, MODEL_REVISION,
-    available_backends, describe_active_model, find_gety_model_root, gety_data_dir,
-    gety_openvino_dir, gety_ort_dll, prepare_cuda_paths, prepare_openvino_path, resolve_npu_dir,
+pub use seeky_core::{
+    ActiveModelDescriptor, CancelToken, InferError, InferEvent, InferEventSink, ProviderKind,
+    SessionConfig, TaggedVector, TextEmbedder, Workload,
 };
-pub use seeky_core::{Backend, EngineInfo, ModelIdentity};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake::{FakeFactory, FakeRunner};
+    use crate::test_support::TestDir;
+    use crate::tokens::{FakeTokenizer, TokenizerBackend};
+    use seeky_core::{ProviderKind, SessionConfig};
+    use std::io::Write;
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
+
+    struct FakeTokenizerFactory(Arc<FakeTokenizer>);
+
+    impl crate::tokens::TokenizerFactory for FakeTokenizerFactory {
+        fn create(
+            &self,
+            _spec: &seeky_core::TokenizerSpec,
+            _path: &Path,
+        ) -> Result<Arc<dyn TokenizerBackend>> {
+            Ok(self.0.clone())
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct Buffer(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Buffer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let mut buffer = self.0.lock().expect("buffer");
+            buffer.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    // SPEC-0005-R9
+    #[test]
+    fn infer_spans_contain_no_sentinels() {
+        let factory = FakeFactory::new(|spec| {
+            Ok(Box::new(FakeRunner::embedding(
+                ProviderKind::Cpu,
+                spec.workload,
+                8,
+            )))
+        });
+        let dir = TestDir::new("spans");
+        let model_dir = crate::test_support::write_fake_parity_model(&dir, "model");
+        let sink: Arc<dyn InferEventSink> = Arc::new(seeky_core::NoopEventSink);
+        let tokenizer = Arc::new(FakeTokenizer::new(512));
+        let registry = ModelRegistry::with_factory(
+            dir.path().join("cache"),
+            sink,
+            Arc::new(factory),
+            Arc::new(FakeTokenizerFactory(Arc::clone(&tokenizer))),
+        );
+        let manifest = registry
+            .inspect_manifest(&model_dir, false)
+            .expect("manifest");
+        let embedder = registry
+            .load_text_embedder(&manifest, &SessionConfig::default())
+            .expect("embedder");
+
+        let buffer = Buffer::default();
+        let writer = buffer.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .without_time()
+            .with_ansi(false)
+            .with_span_events(tracing_subscriber::fmt::format::FmtSpan::ENTER)
+            .with_writer(move || writer.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            embedder
+                .embed_query("private-document-token")
+                .expect("query");
+            embedder
+                .embed_passages(&["private-document-token passage"], &CancelToken::new())
+                .expect("passages");
+            let _ = embedder.descriptor();
+        });
+        let text = String::from_utf8(buffer.0.lock().expect("buffer").clone()).expect("utf8");
+        assert!(text.contains("infer.embed.query"), "span captured: {text}");
+        assert!(
+            text.contains("infer.embed.passages"),
+            "span captured: {text}"
+        );
+        let model_dir_text = model_dir.to_string_lossy().to_string();
+        for banned in [
+            "private-document-token",
+            "query:",
+            model_dir_text.as_str(),
+            "seeky-infer-spans",
+        ] {
+            assert!(!text.contains(banned), "span leaked {banned}: {text}");
+        }
+    }
+}

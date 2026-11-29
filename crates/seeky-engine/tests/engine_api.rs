@@ -127,18 +127,12 @@ fn shutdown_stops_watchers() -> common::TestResult {
     Ok(())
 }
 
-/// SPEC-0002-R16: path resolution retains the PoC's data and runtime locations.
+/// SPEC-0002-R16, SPEC-0005 §5.6: explicit paths, never PoC discovery.
 #[test]
-fn config_resolves_poc_locations() -> common::TestResult {
+fn config_resolves_explicit_locations() -> common::TestResult {
     let test_dir = TestDir::new("config")?;
     let resource_dir = test_dir.join("resources");
-    let npu_dir = resource_dir
-        .join("resources")
-        .join("models")
-        .join("gety-embed-v0")
-        .join("openvino");
-    std::fs::create_dir_all(&npu_dir)?;
-    std::fs::write(npu_dir.join("model.xml"), b"")?;
+    std::fs::create_dir_all(&resource_dir)?;
     let config = EngineConfig {
         data_dir: test_dir.join("app-data"),
         resource_dir: Some(resource_dir),
@@ -146,10 +140,18 @@ fn config_resolves_poc_locations() -> common::TestResult {
     let resolved = config.resolve()?;
     assert_eq!(resolved.db_path, config.data_dir.join("seeky.db"));
     assert_eq!(
-        resolved.model_root,
-        seeky_infer::find_gety_model_root().ok()
+        resolved.cache_dir,
+        config.data_dir.join("cache").join("ort")
     );
-    assert_eq!(resolved.npu_dir, npu_dir);
+    // Discovery never scans a Gety installation; only explicit overrides.
+    assert_eq!(
+        resolved.model_dir,
+        std::env::var_os("SEEKY_MODEL_DIR").map(PathBuf::from)
+    );
+    assert_eq!(
+        resolved.ort_lib,
+        std::env::var_os("SEEKY_ORT_LIB").map(PathBuf::from)
+    );
     let expected_pdfium = if let Some(path) = std::env::var_os("SEEKY_PDFIUM_DLL") {
         PathBuf::from(path)
     } else if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {

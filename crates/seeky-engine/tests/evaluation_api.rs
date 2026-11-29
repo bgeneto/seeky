@@ -7,12 +7,15 @@
 mod common;
 
 use common::{NoopEvents, TestDir, lexical_engine};
+use seeky_core::{
+    ActiveModelDescriptor, CancelToken, GovernorHint, InferError, Modality, ModelRole, Precision,
+    ProviderKind, TaggedVector, TextEmbedder,
+};
 use seeky_engine::{
     Backend, CandidateDepths, DeliveryStage, DepthReport, Engine, EngineConfig, EngineError,
     FilterKind, FilterMode, FolderFilter, MetadataFilter, ModelIdentity, QueryEmbeddingProbe,
     SearchMode, SearchOptions, SearchRequest, SearchStage,
 };
-use seeky_infer::{DIM, Embedder};
 use std::error::Error;
 use std::fs::FileTimes;
 use std::path::{Path, PathBuf};
@@ -74,12 +77,32 @@ fn hits_json(hits: &[seeky_engine::SearchHit]) -> String {
 
 struct FakeEmbedder {
     batches: Arc<Mutex<Vec<usize>>>,
+    descriptor: ActiveModelDescriptor,
 }
+
+/// Embedding dimension of the synthetic fake embedder.
+const TEST_DIM: usize = 384;
 
 impl FakeEmbedder {
     fn new() -> Self {
         Self {
             batches: Arc::new(Mutex::new(Vec::new())),
+            descriptor: ActiveModelDescriptor {
+                role: ModelRole::Embedding,
+                id: "fake-embedder".into(),
+                revision: "test".into(),
+                component: "text".into(),
+                modality: Modality::Text,
+                variant_id: "fake".into(),
+                precision: Precision::Fp32,
+                provider: ProviderKind::Cpu,
+                dimension: Some(TEST_DIM as u32),
+                space_id: Some("fake/test".into()),
+                parity_group: Some("pg-fake".into()),
+                tokenizer_revision: Some("fake-tokenizer".into()),
+                preprocessing: "fake".into(),
+                sha256: "0".repeat(64),
+            },
         }
     }
 
@@ -89,28 +112,45 @@ impl FakeEmbedder {
             id: "fake-embedder".into(),
             revision: "test".into(),
             variant: "fake".into(),
-            dimension: Some(DIM as u32),
+            dimension: Some(TEST_DIM as u32),
+        }
+    }
+
+    fn vector() -> TaggedVector {
+        TaggedVector {
+            space_id: "fake/test".into(),
+            parity_group: Some("pg-fake".into()),
+            modality: Modality::Text,
+            values: vec![0.25_f32; TEST_DIM],
         }
     }
 }
 
-impl Embedder for FakeEmbedder {
-    fn info(&self) -> seeky_engine::EngineInfo {
-        seeky_engine::EngineInfo {
-            backend: "CPU".into(),
-            model: "fake".into(),
-            device: "in-memory".into(),
-            detail: "fake".into(),
-        }
+impl TextEmbedder for FakeEmbedder {
+    fn descriptor(&self) -> &ActiveModelDescriptor {
+        &self.descriptor
     }
 
-    fn identity(&self) -> ModelIdentity {
-        Self::identity()
+    fn dimension(&self) -> u32 {
+        TEST_DIM as u32
     }
 
-    fn embed(&mut self, texts: &[String]) -> seeky_infer::Result<Vec<Vec<f32>>> {
-        self.batches.lock().unwrap().push(texts.len());
-        Ok(texts.iter().map(|_| vec![0.25_f32; DIM]).collect())
+    fn embed_query(&self, _text: &str) -> Result<TaggedVector, InferError> {
+        self.batches.lock().unwrap().push(1);
+        Ok(Self::vector())
+    }
+
+    fn embed_passages(
+        &self,
+        passages: &[&str],
+        _cancel: &CancelToken,
+    ) -> Result<Vec<TaggedVector>, InferError> {
+        self.batches.lock().unwrap().push(passages.len());
+        Ok(passages.iter().map(|_| Self::vector()).collect())
+    }
+
+    fn apply_governor_hint(&self, _hint: GovernorHint) -> Result<(), InferError> {
+        Ok(())
     }
 }
 
@@ -132,7 +172,7 @@ fn fake_engine(
             resource_dir: None,
         },
         Arc::new(NoopEvents),
-        Box::new(fake),
+        Arc::new(fake),
     )?;
     engine.index_path(&corpus)?;
     Ok((engine, batches, corpus))
@@ -992,20 +1032,17 @@ fn config_snapshot_requires_active_model_hash() -> TestResult {
 #[test]
 fn config_snapshot_hashes_active_model_bytes() -> TestResult {
     let test_dir = TestDir::new("snapshot-model-bytes")?;
-    let model_root = test_dir.join("model");
-    std::fs::create_dir_all(model_root.join("onnx"))?;
-    let model_file = model_root.join("onnx").join("model_uint8.onnx");
-    std::fs::write(&model_file, b"first-model-bytes")?;
+    let model_dir = common::write_manifest_fixture(&test_dir)?;
     let engine = Engine::open_with_model_root_for_test(
         EngineConfig {
             data_dir: test_dir.join("data"),
             resource_dir: None,
         },
         Arc::new(NoopEvents),
-        Some(model_root.clone()),
+        Some(model_dir.clone()),
     )?;
     let first = engine.config_snapshot()?;
-    std::fs::write(&model_file, b"second-model-bytes")?;
+    common::rewrite_manifest_weights(&model_dir, b"second-model-bytes")?;
     let second = engine.config_snapshot()?;
     assert_ne!(first.sha256(), second.sha256());
     assert!(first.canonical_json().contains("\"sha256\":\""));

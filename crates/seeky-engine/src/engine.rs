@@ -4,14 +4,13 @@ use crate::indexer::{self, IndexContext, PreparedFile};
 use notify::event::{ModifyKind, RenameMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use seeky_core::{
-    Backend, CandidateDepths, DeliveryStage, DocId, EngineInfo, EngineStatus, FileSignature,
-    FilterSupport, IndexHealth, IndexProgress, IndexSummary, MetadataFilter, QueryEmbeddingProbe,
-    QueryEmbeddingTiming, Root, RootId, SearchMode, SearchOptions, SearchOutcome, SearchRequest,
-    SearchResponse, SearchTelemetry,
+    Backend, CancelToken, CandidateDepths, DeliveryStage, DocId, EngineInfo, EngineStatus,
+    FileSignature, FilterSupport, IndexHealth, IndexProgress, IndexSummary, MetadataFilter,
+    ProviderPolicy, QueryEmbeddingProbe, QueryEmbeddingTiming, Root, RootId, SearchMode,
+    SearchOptions, SearchOutcome, SearchRequest, SearchResponse, SearchTelemetry, SessionConfig,
+    TextEmbedder,
 };
-use seeky_infer::{
-    Embedder, Engine as InferenceEngine, available_backends, find_gety_model_root, resolve_npu_dir,
-};
+use seeky_infer::{ModelRegistry, OrtRuntimeConfig};
 use seeky_store::{self as db, ChunkInput};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -77,8 +76,12 @@ pub struct EngineConfig {
 pub struct ResolvedEngineConfig {
     pub data_dir: PathBuf,
     pub db_path: PathBuf,
-    pub model_root: Option<PathBuf>,
-    pub npu_dir: PathBuf,
+    /// Explicit Model Manifest directory (`SEEKY_MODEL_DIR`); never discovered.
+    pub model_dir: Option<PathBuf>,
+    /// Explicit ONNX Runtime library path (`SEEKY_ORT_LIB`); never on `PATH`.
+    pub ort_lib: Option<PathBuf>,
+    /// Graph-optimization cache root (`<data-dir>/cache/ort/`).
+    pub cache_dir: PathBuf,
     pub pdfium_dll: PathBuf,
 }
 
@@ -86,8 +89,9 @@ impl EngineConfig {
     pub fn resolve(&self) -> Result<ResolvedEngineConfig> {
         Ok(ResolvedEngineConfig {
             db_path: self.data_dir.join("seeky.db"),
-            model_root: find_gety_model_root().ok(),
-            npu_dir: resolve_npu_dir(self.resource_dir.as_deref()),
+            model_dir: std::env::var_os("SEEKY_MODEL_DIR").map(PathBuf::from),
+            ort_lib: std::env::var_os("SEEKY_ORT_LIB").map(PathBuf::from),
+            cache_dir: self.data_dir.join("cache").join("ort"),
             pdfium_dll: get_pdfium_path(),
             data_dir: self.data_dir.clone(),
         })
@@ -106,14 +110,15 @@ pub struct Engine {
 
 struct Inner {
     db: Arc<Mutex<db::Connection>>,
-    engine: Arc<Mutex<Option<Box<dyn Embedder>>>>,
+    engine: Arc<Mutex<Option<Arc<dyn TextEmbedder>>>>,
     backend: Arc<Mutex<Backend>>,
     watcher: Arc<WatchManager>,
     health: Arc<Mutex<IndexHealth>>,
     index_lock: Arc<Mutex<()>>,
     cancel_index: Arc<AtomicBool>,
-    model_root: Option<PathBuf>,
-    npu_dir: PathBuf,
+    model_dir: Option<PathBuf>,
+    ort_lib: Option<PathBuf>,
+    cache_dir: PathBuf,
     pdfium_dll: PathBuf,
     db_path: PathBuf,
     events: Arc<dyn EngineEvents>,
@@ -238,15 +243,18 @@ impl IndexContext for AppIndexContext<'_> {
             return Ok(texts.iter().map(|_| Vec::new()).collect());
         }
         ensure_engine(self.state)?;
-        let mut engine = self
+        let embedder = self
             .state
             .engine
             .lock()
-            .map_err(|_| internal!("engine lock poisoned"))?;
-        Ok(engine
-            .as_mut()
-            .ok_or_else(|| internal!("engine not initialized"))?
-            .embed(texts)?)
+            .map_err(|_| internal!("engine lock poisoned"))?
+            .clone()
+            .ok_or_else(|| internal!("engine not initialized"))?;
+        // The lock is released before inference; the embedder's own pools guard
+        // the sessions (SPEC-0005-R11).
+        let passages: Vec<&str> = texts.iter().map(String::as_str).collect();
+        let vectors = embedder.embed_passages(&passages, &CancelToken::new())?;
+        Ok(vectors.into_iter().map(|vector| vector.values).collect())
     }
 
     fn store(
@@ -323,24 +331,59 @@ fn backend_from_state(state: &Inner) -> Result<Backend> {
         .map_err(|_| internal!("backend lock poisoned"))?)
 }
 
+fn provider_policy(backend: Backend) -> ProviderPolicy {
+    match backend {
+        // ADR-0016/ADR-0025: Auto resolves to CPU until SPEC-0012 validates an
+        // accelerator (WP-0.6 K3, audit A2).
+        Backend::Auto | Backend::Cpu => ProviderPolicy::Auto,
+        Backend::Cuda => ProviderPolicy::Explicit(seeky_core::ProviderKind::Cuda),
+        Backend::Npu => ProviderPolicy::Explicit(seeky_core::ProviderKind::OpenVino),
+    }
+}
+
+fn session_config(backend: Backend) -> SessionConfig {
+    SessionConfig {
+        provider_policy: provider_policy(backend),
+        ..SessionConfig::default()
+    }
+}
+
 fn ensure_engine(state: &Inner) -> Result<()> {
-    let mut engine = state
+    let mut slot = state
         .engine
         .lock()
         .map_err(|_| internal!("engine lock poisoned"))?;
-    if engine.is_some() {
+    if slot.is_some() {
         return Ok(());
     }
-    let model_root = state.model_root.as_ref().ok_or_else(|| {
-        EngineError::ModelUnavailable("gety-embed-v0 not found; set SEEKY_GETY_MODEL_DIR".into())
+    let model_dir = state.model_dir.as_ref().ok_or_else(|| {
+        EngineError::ModelUnavailable("no model manifest configured; set SEEKY_MODEL_DIR".into())
     })?;
+    let ort_lib = state.ort_lib.as_ref().ok_or_else(|| {
+        EngineError::ModelUnavailable("ONNX Runtime not configured; set SEEKY_ORT_LIB".into())
+    })?;
+    let registry = ModelRegistry::init(
+        OrtRuntimeConfig {
+            ort_library_path: ort_lib.clone(),
+            cache_dir: state.cache_dir.clone(),
+        },
+        Arc::new(seeky_core::NoopEventSink),
+    )?;
+    let manifest = registry.inspect_manifest(model_dir, false)?;
     let backend = backend_from_state(state)?;
-    *engine = Some(Box::new(InferenceEngine::create(
-        backend,
-        model_root,
-        &state.npu_dir,
-    )?));
+    let embedder = registry.load_text_embedder(&manifest, &session_config(backend))?;
+    *slot = Some(embedder);
     Ok(())
+}
+
+fn engine_info(embedder: &dyn TextEmbedder) -> EngineInfo {
+    let descriptor = embedder.descriptor();
+    EngineInfo {
+        backend: descriptor.provider.label().to_ascii_uppercase(),
+        model: format!("{} · {}", descriptor.id, descriptor.variant_id),
+        device: format!("ONNX Runtime · {}", descriptor.provider.label()),
+        detail: format!("{}-d", descriptor.dimension.unwrap_or(0)),
+    }
 }
 
 fn update_health(state: &Inner, update: impl FnOnce(&mut IndexHealth)) {
@@ -367,8 +410,8 @@ fn status_of(state: &Inner) -> Result<EngineStatus> {
         .lock()
         .map_err(|_| internal!("engine lock poisoned"))?
         .as_ref()
-        .map(|engine| engine.info());
-    let available = available_backends(state.model_root.as_deref(), &state.npu_dir);
+        .map(|engine| engine_info(engine.as_ref()));
+    let available = vec!["cpu".to_string()];
     let mut health = state
         .health
         .lock()
@@ -388,13 +431,13 @@ fn status_of(state: &Inner) -> Result<EngineStatus> {
         available_backends: available,
         engine,
         model_root: state
-            .model_root
+            .model_dir
             .as_ref()
             .map(|path| path.to_string_lossy().to_string()),
-        npu_model: state.npu_dir.to_string_lossy().to_string(),
+        npu_model: String::new(),
         pdfium: state.pdfium_dll.to_string_lossy().to_string(),
         db_path: state.db_path.to_string_lossy().to_string(),
-        model_ready: state.model_root.is_some(),
+        model_ready: state.model_dir.is_some(),
         health,
     })
 }
@@ -421,7 +464,8 @@ impl Engine {
     #[allow(clippy::needless_pass_by_value)] // mirrors `open`
     pub fn open_lexical(config: EngineConfig, events: Arc<dyn EngineEvents>) -> Result<Engine> {
         let mut resolved = config.resolve()?;
-        resolved.model_root = None;
+        resolved.model_dir = None;
+        resolved.ort_lib = None;
         resolved.pdfium_dll = resolved.data_dir.join("missing-pdfium.dll");
         Self::open_resolved(resolved, events, true)
     }
@@ -432,7 +476,7 @@ impl Engine {
     pub fn open_with_embedder_for_test(
         config: EngineConfig,
         events: Arc<dyn EngineEvents>,
-        embedder: Box<dyn Embedder>,
+        embedder: Arc<dyn TextEmbedder>,
     ) -> Result<Engine> {
         let engine = Self::open_resolved(config.resolve()?, events, false)?;
         *engine
@@ -443,16 +487,32 @@ impl Engine {
         Ok(engine)
     }
 
-    /// Override model discovery for tests that need a controlled model root.
+    /// Override the manifest directory for tests that need a controlled model.
     #[doc(hidden)]
     #[allow(clippy::needless_pass_by_value)] // mirrors `open`
     pub fn open_with_model_root_for_test(
         config: EngineConfig,
         events: Arc<dyn EngineEvents>,
-        model_root: Option<PathBuf>,
+        model_dir: Option<PathBuf>,
     ) -> Result<Engine> {
         let mut resolved = config.resolve()?;
-        resolved.model_root = model_root;
+        resolved.model_dir = model_dir;
+        Self::open_resolved(resolved, events, false)
+    }
+
+    /// Override manifest and ORT library paths without touching the process
+    /// environment (used by the SPEC-0005-R19 golden fixture).
+    #[doc(hidden)]
+    #[allow(clippy::needless_pass_by_value)] // mirrors `open`
+    pub fn open_with_paths_for_test(
+        config: EngineConfig,
+        events: Arc<dyn EngineEvents>,
+        model_dir: Option<PathBuf>,
+        ort_lib: Option<PathBuf>,
+    ) -> Result<Engine> {
+        let mut resolved = config.resolve()?;
+        resolved.model_dir = model_dir;
+        resolved.ort_lib = ort_lib;
         Self::open_resolved(resolved, events, false)
     }
 
@@ -484,8 +544,9 @@ impl Engine {
             health,
             index_lock: Arc::new(Mutex::new(())),
             cancel_index: Arc::new(AtomicBool::new(false)),
-            model_root: config.model_root,
-            npu_dir: config.npu_dir,
+            model_dir: config.model_dir,
+            ort_lib: config.ort_lib,
+            cache_dir: config.cache_dir,
             pdfium_dll: config.pdfium_dll,
             db_path: config.db_path,
             events,
@@ -670,7 +731,7 @@ impl Engine {
             .lock()
             .map_err(|_| internal!("engine lock poisoned"))?
             .as_ref()
-            .map(|engine| engine.info())
+            .map(|engine| engine_info(engine.as_ref()))
             .ok_or_else(|| internal!("engine not initialized"))
     }
 
@@ -809,17 +870,18 @@ impl Engine {
         let query_vector = if semantic_used {
             let embed_started = Instant::now();
             let embedded = {
-                let mut engine = self
+                let embedder = self
                     .inner
                     .engine
                     .lock()
-                    .map_err(|_| internal!("engine lock poisoned"))?;
-                match engine.as_mut() {
-                    Some(engine) => {
-                        let identity = engine.identity();
-                        engine
-                            .embed(std::slice::from_ref(&request.query))
-                            .map(|mut vectors| (vectors.pop(), Some(identity)))
+                    .map_err(|_| internal!("engine lock poisoned"))?
+                    .clone();
+                match embedder {
+                    Some(embedder) => {
+                        let identity = embedder.descriptor().model_identity();
+                        embedder
+                            .embed_query(&request.query)
+                            .map(|vector| (Some(vector.values), Some(identity)))
                     }
                     None => Ok((None, None)),
                 }
@@ -864,6 +926,13 @@ impl Engine {
             },
         };
 
+        let query_dimension = self
+            .inner
+            .engine
+            .lock()
+            .map_err(|_| internal!("engine lock poisoned"))?
+            .as_ref()
+            .map_or(0, |engine| engine.dimension() as usize);
         let result = {
             let conn = self
                 .inner
@@ -875,6 +944,7 @@ impl Engine {
                 &seeky_search::SearchParameters {
                     query: &request.query,
                     query_vector: query_vector.as_deref(),
+                    query_dimension,
                     limit,
                     candidate_depths,
                     filter: filter.as_ref(),
@@ -891,7 +961,7 @@ impl Engine {
             .lock()
             .map_err(|_| internal!("engine lock poisoned"))?
             .as_ref()
-            .map(|engine| engine.info().backend)
+            .map(|engine| engine.descriptor().provider.label().to_ascii_uppercase())
             .unwrap_or_else(|| "BM25".to_string());
         let response = SearchResponse {
             hits: result.hits,
@@ -956,10 +1026,10 @@ impl Engine {
         if self.inner.test_lexical {
             return Ok(QueryEmbeddingProbe::Unavailable);
         }
-        // A test embedder can be injected without a deployed model root. Only
-        // ask the real model loader when a root exists; otherwise the slot
+        // A test embedder can be injected without a deployed model. Only ask
+        // the real loader when a manifest directory exists; otherwise the slot
         // itself decides availability.
-        if self.inner.model_root.is_some() {
+        if self.inner.model_dir.is_some() {
             match ensure_engine(&self.inner) {
                 Ok(()) => {}
                 Err(EngineError::ModelUnavailable(_)) => {
@@ -969,18 +1039,19 @@ impl Engine {
             }
         }
         let started = Instant::now();
-        let mut engine = self
+        let embedder = self
             .inner
             .engine
             .lock()
-            .map_err(|_| internal!("engine lock poisoned"))?;
-        let Some(engine) = engine.as_mut() else {
+            .map_err(|_| internal!("engine lock poisoned"))?
+            .clone();
+        let Some(embedder) = embedder else {
             return Ok(QueryEmbeddingProbe::Unavailable);
         };
-        let identity = engine.identity();
-        let mut vectors = engine.embed(&[text.to_string()])?;
+        let identity = embedder.descriptor().model_identity();
+        let mut vector = embedder.embed_query(text)?;
         // The vector is intentionally dropped: only duration and identity leave.
-        vectors.clear();
+        vector.values.clear();
         Ok(QueryEmbeddingProbe::Available {
             model: identity,
             duration_ns: elapsed_ns(started),
@@ -993,10 +1064,14 @@ impl Engine {
         let model = if self.inner.test_lexical {
             None
         } else {
-            match &self.inner.model_root {
-                Some(model_root) => Some(
-                    seeky_infer::describe_active_model(backend, model_root, &self.inner.npu_dir)
-                        .map_err(|_| EngineError::MetadataUnavailable("model.sha256".into()))?,
+            match &self.inner.model_dir {
+                Some(model_dir) => Some(
+                    seeky_infer::describe_model(
+                        model_dir,
+                        provider_policy(backend),
+                        &session_config(backend),
+                    )
+                    .map_err(|_| EngineError::MetadataUnavailable("model.sha256".into()))?,
                 ),
                 None => None,
             }
@@ -1004,7 +1079,7 @@ impl Engine {
         let threads = std::thread::available_parallelism()
             .map(|value| u32::try_from(value.get()).unwrap_or(u32::MAX))
             .unwrap_or(1);
-        EngineConfigSnapshot::build(backend, model.as_ref(), threads)
+        EngineConfigSnapshot::build(&backend, model.as_ref(), threads)
     }
 
     pub fn document(&self, id: &DocId) -> Result<Option<seeky_core::DocumentView>> {

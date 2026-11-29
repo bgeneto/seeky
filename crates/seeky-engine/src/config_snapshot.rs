@@ -5,8 +5,7 @@
 //! logging destinations, and host/user identity are excluded.
 
 use crate::Result;
-use seeky_core::Backend;
-use seeky_infer::ActiveModel;
+use seeky_core::{ActiveModelDescriptor, Backend};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -32,8 +31,8 @@ impl EngineConfigSnapshot {
     }
 
     pub(crate) fn build(
-        backend: Backend,
-        model: Option<&ActiveModel>,
+        backend: &Backend,
+        model: Option<&ActiveModelDescriptor>,
         intra_op_threads: u32,
     ) -> Result<Self> {
         let provider = match backend {
@@ -43,13 +42,13 @@ impl EngineConfigSnapshot {
         };
         let models = match model {
             Some(model) => json!([{
-                "task": model.task,
+                "task": model.role.task(),
                 "id": model.id,
                 "revision": model.revision,
-                "variant": model.variant,
+                "variant": model.variant_id,
                 "dimension": model.dimension,
                 "sha256": model.sha256,
-                "provider": model.provider,
+                "provider": model.provider.label(),
                 "preprocessing": model.preprocessing,
             }]),
             None => json!([]),
@@ -95,7 +94,7 @@ mod tests {
 
     #[test]
     fn snapshot_json_is_compact_and_sorted() {
-        let snapshot = EngineConfigSnapshot::build(Backend::Cpu, None, 4).expect("snapshot");
+        let snapshot = EngineConfigSnapshot::build(&Backend::Cpu, None, 4).expect("snapshot");
         let json = snapshot.canonical_json();
         assert!(!json.contains('\n'));
         assert!(!json.contains(": "));
