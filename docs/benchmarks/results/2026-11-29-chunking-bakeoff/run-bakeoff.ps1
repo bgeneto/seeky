@@ -42,6 +42,7 @@ $variants = @(
 
 New-Item -ItemType Directory -Force -Path $Scratch | Out-Null
 $measurements = @()
+$copies = @()
 foreach ($corpus in $Corpora) {
     foreach ($variant in $variants) {
         $id = $variant.id
@@ -84,13 +85,26 @@ foreach ($corpus in $Corpora) {
             corpus_hash  = $index.corpus_hash
         }
 
-        $destination = Join-Path $results "raw/$corpus/$id"
-        New-Item -ItemType Directory -Force -Path $destination | Out-Null
-        Copy-Item (Join-Path $indexOut "index.json") $destination -Force
-        foreach ($file in "results.json", "run.trec", "summary.md", "config.snapshot.json", "environment.json") {
-            Copy-Item (Join-Path $evalOut $file) $destination -Force
+        # Artifacts are copied into the results tree only after every run, so
+        # `--require-clean` sees an untouched working tree while measuring.
+        $copies += [pscustomobject]@{
+            Destination = "$results/raw/$corpus/$id"
+            Source      = $indexOut
+            Files       = @("index.json")
+        }
+        $copies += [pscustomobject]@{
+            Destination = "$results/raw/$corpus/$id"
+            Source      = $evalOut
+            Files       = @("results.json", "run.trec", "summary.md", "config.snapshot.json", "environment.json")
         }
         Remove-Item -Recurse -Force $data, $indexOut, $evalOut
+    }
+}
+
+foreach ($copy in $copies) {
+    New-Item -ItemType Directory -Force -Path $copy.Destination | Out-Null
+    foreach ($file in $copy.Files) {
+        Copy-Item (Join-Path $copy.Source $file) $copy.Destination -Force
     }
 }
 
