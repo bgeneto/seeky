@@ -203,6 +203,7 @@ P3 WP-2.2 (Python stages) ──(after P1)──► WP-2.2 integration─┼─�
 | P3 | WP-2.2 offline export/quantization/parity/emit-manifest, then the bake-off integration | this workstation | SPEC-0005 v1.0; the Python stages may start before WP-2.1, the Rust integration after it | `wp/2.2-bakeoff-toolchain` |
 | P4 | WP-2.13 modality-aware contracts with no visual model | this workstation | WP-2.1 and WP-2.4 merged; after WP-2.5 for the shared store/search paths | `wp/2.13-modality-contracts` |
 | P5 | WP-2.5 index backend traits and as-built adapters | this workstation | WP-2.4 merged | `wp/2.5-index-traits` |
+| P6 | WP-2.6 embedding bake-off, Stage 0 + Stage A screening | this workstation | WP-2.1 and WP-2.2 merged; WP-2.3 not triggered | `wp/2.6-embedding-bakeoff` |
 
 Shared files that need a single owner at a time:
 
@@ -1394,6 +1395,69 @@ audit rows the change closes). Do not mark a requirement Verified.
 STOP: a backend cannot satisfy the trait without a new dependency, a golden
 mismatches, or the change would touch a path outside the list; report with the
 exact evidence.
+```
+
+### Lane P6: WP-2.6, embedding model bake-off (Stage 0 + Stage A)
+
+```text
+WORK PACKAGE: WP-2.6 per plan §7, SPEC-0005 R29/R30, methodology §7 and §8,
+and candidates §1. This lane delivers the Stage 0 paper screen and the Stage A
+quality screen; Stage B (ONNX deployment on T1/T1-emulated) and Stage C
+(confirmation on test) are a follow-up and are not claimed here.
+RUNS ON: this workstation. BRANCH: wp/2.6-embedding-bakeoff.
+READ: methodology §2, §3, §7, §8 (all), §11; candidates §1 and its sources;
+SPEC-0005 §4.1/§4.5; ADR-0019, ADR-0021, ADR-0022, ADR-0023; the WP-0.6 gate
+report; tools/model-export/README.md, its v2 tests, and the Stage A cache
+layout; docs/benchmarks/_report-template.md.
+
+OWNED PATHS: docs/benchmarks/results/<YYYY-MM-DD>-embedding-bakeoff/ (report,
+raw CSV/JSON, the candidate manifest, and any reproducible driver script);
+docs/benchmarks/candidates.md §1 rows (Stage 0 findings, links, dates);
+bench/datasets/ only if a pinned dev-screen manifest is genuinely missing;
+tools/model-export/ only for small fixes the screening needs (propose larger
+changes); SPEC-0005 remains untouched (R29/R30 are already Implemented).
+MUST NOT TOUCH: crates/, apps/, .github/, deny.toml, the plan or its indexes,
+CHANGELOG.md, the audit, or any other spec. Model weights, exports, caches,
+and the venv stay outside every Git worktree (for example under
+%LOCALAPPDATA%\seeky-dev\wp26). Never commit weights or personal paths.
+
+STAGE 0 (paper screen): refresh every candidates §1 row for license under
+ADR-0022, pt/en coverage, published ONNX export path, size, precision
+variants, maintenance, and quantization support. Exclude ineligible
+candidates with a reason; add links and the date. Commit.
+
+STAGE A (quality screen): choose a fixed `dev` screening set from the pinned
+public datasets (BEIR layout) or a small reproducible SDC dev export; never
+use the test split. Run every survivor in its reference runtime with
+`tools/model-export screen` and score the cached runs only through
+`seeky-bench bakeoff --stage screen` / `seeky-eval`. Cache by
+(candidate_id, revision, variant, input_sha256). Report the Pareto frontier
+(quality × total bytes), macro and per-language slices for pt/en plus the
+other pinned languages, the deployment-cost fields available without T1, and
+keep at most four finalists per tier. A candidate with an unclear license or
+no ONNX path is excluded, not guessed.
+
+TESTS/FIXTURES: reproducibility (same candidate, revision, variant, and
+inputs reproduce the same cache key and TREC run), manifest completeness and
+digest verification, no network after the fetch step, no test-split query,
+and no second metric implementation. Add tests beside any tool fix.
+
+GREEN: AGENTS §5 (the workspace is untouched except tools/seeky-bench if a
+small fix is needed), `pytest tools/model-export/tests` with the pinned
+Python 3.11 venv, and a second identical screen run that reproduces the
+artifacts. Report any pre-existing warning separately.
+
+DONE: a report from _report-template.md with Stage 0 and Stage A results,
+finalists, the Pareto table, per-language slices, environment capture, and an
+explicit "Stage B/C not run (T1/T1-emulated)" section; plan WP-2.6 stays In
+progress; PR with PROPOSED RECORDS. Select no default model and write no ADR
+until Stage C. If the T1-emulated H3 profile is available and time permits,
+Stage B may start and must be labelled provisional.
+
+STOP: a license is unclear (exclude it and report), a download would exceed
+the external workspace budget, a required dataset is unavailable, or a new
+dependency is needed; record the blocker, continue with the remaining
+candidates, and report.
 ```
 
 ## 8. Where the unattended run ends
