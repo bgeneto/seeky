@@ -213,6 +213,7 @@ P3 WP-2.2 (Python stages) ──(after P1)──► WP-2.2 integration─┼─�
 | P13 | SPEC-0012 and SPEC-0013 drafts (Phase 5/6 prerequisites) | anywhere | WP-2.1 contracts merged | `spec/0012-0013-phase56` |
 | P14 | SPEC-0009 OCR asset-pack draft | anywhere | WP-2.11 Stage A merged | `spec/0009-ocr-pack` |
 | P15 | SPEC-0010 and SPEC-0011 drafts (Phase 4 prerequisites) | anywhere | WP-2.5 contracts merged | `spec/0010-0011-phase4` |
+| P16 | SPEC-0015 release/packaging/signing draft | anywhere | none (uses SPEC-0013's contract) | `spec/0015-release` |
 
 Shared files that need a single owner at a time:
 
@@ -1860,6 +1861,44 @@ Requirements EARS tagged WP-4.10.
 CROSS-SPEC: never contradict SPEC-0002 v1/v2, ADR-0003/0019/0023/0027; a fusion
 default changes only through the WP-4.7 bake-off and an ADR. Mark both Draft.
 STOP on a conflict; record it in §7 and report.
+```
+
+### Lane P16: SPEC-0015 release, packaging, and signing draft
+
+```text
+TASK: write **Draft** SPEC-0015 (release, packaging, and signing) from
+docs/specs/_template.md. Do not create keys, certificates, accounts, or publish
+anything; those are maintainer-only actions the spec must name as such.
+Branch: spec/0015-release.
+READ: plan §15.3 WP-9.1/WP-9.2 and Phase 9; SPEC-0013 (asset manifest v2,
+Ed25519 client trust, the publish contract, repair/offline bundle), SPEC-0002 §2
+and §9 (frozen API, privacy), ADR-0008 (no sidecar/server), ADR-0011/0018
+(provisioning), ADR-0022 (licences/notices), ADR-0029 (delegated gates); the
+vision; architecture/distribution-and-provisioning.md; AGENTS.md §7; the WP-0.6
+and B-report evidence requirements; methodology gates (D1/D2, O3, S*, Q*).
+
+OWNED PATHS: docs/specs/SPEC-0015-release-packaging-and-signing.md only.
+Propose spec-index/plan records in the PR; touch nothing else.
+
+MUST COVER: the installer matrix (Windows MSI/NSIS, macOS DMG, Linux
+AppImage/deb), the artifact identity (SHA-256, version, build provenance), code
+signing as a maintainer/CI-secret action (no key or certificate in the repo),
+reproducible-build rules (deterministic archives, pinned toolchain, no
+timestamps), update/notice manifest publication that accompanies a release, and
+the release checklist (budgets, Q gates, reports, licences, CVEs, notes,
+manifest) executed together. Name the trust boundary with SPEC-0013 (client
+verifies Ed25519 asset signatures; the release installer signature is separate)
+and with SPEC-0016 (optional visual pack assets). Include privacy (no
+telemetry, no auto-update that phones home; update checks, if any, are
+manifest-only), offline install, uninstall/repair, and typed failure behaviour.
+Every requirement needs a named test, inspection, or gate; signing/publishing
+steps that only the maintainer can run are marked `[human]` and excluded from
+agent tests. Requirements EARS tagged WP-9.1/WP-9.2; WP-9.3 (docs) and WP-9.4
+(GA gate) stay out of scope except for references.
+
+Mark Draft. STOP and record in §7 if a required key/certificate/account action
+would otherwise be implied, or if the release contract conflicts with
+SPEC-0013; report.
 ```
 
 ## 8. Where the unattended run ends
