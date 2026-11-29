@@ -9,6 +9,7 @@ mod extraction;
 mod indexing;
 mod infer;
 mod provision;
+mod ranking;
 mod reconcile;
 mod storage;
 pub use evaluation::{
@@ -49,6 +50,15 @@ pub use provision::{
     ASSET_MANIFEST_SCHEMA_VERSION, AssetClass, AssetEntry, AssetFile, AssetId, AssetLicense,
     AssetManifest, CpuIsaLevel, FileRole, HardwareReq, PlatformArch, PlatformOs, PlatformReq,
     sha256_from_hex, sha256_hex,
+};
+pub use ranking::{
+    ClassWeights, DateLocale, DedupeConfig, DedupeReport, DegradeReason, DiversityConfig,
+    DocumentConfig, DocumentSignals, DocumentWeights, Emission, FilterFragment, FusionConfig,
+    FusionKind, FusionWeights, LengthBucket, LengthConfig, MaxStage, QueryAnalysis, QueryClass,
+    QueryClassRules, QueryConfig, RANKING_CONFIG_VERSION, RankedHit, RankedOutcome,
+    RankingCandidateDepths, RankingConfig, RankingConfigError, RankingDiagnostics, RankingEvent,
+    RankingStage, RerankConfig, RerankOutcome, RetrieverRank, SimilarityFallback, SkipReason,
+    SnippetConfig, StageBudget, StageEvent, StageSwitch,
 };
 pub use reconcile::{ReconcileFile, ReconcileReport};
 use serde::Serialize;
