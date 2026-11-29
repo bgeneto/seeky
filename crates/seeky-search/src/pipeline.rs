@@ -195,7 +195,7 @@ pub fn search_with_ranking_in(
 }
 
 /// The one ranking pass body: analyzer inputs plus the optional reranker wiring
-/// (WP-4.8).
+/// (WP-4.8) and snippet scorer wiring (WP-4.10).
 ///
 /// # Errors
 ///
@@ -206,6 +206,35 @@ pub fn search_with_ranking_reranked_in(
     cancel: Option<&CancelToken>,
     environment: &QueryEnvironment<'_>,
     wiring: &crate::rerank::RerankWiring<'_>,
+) -> std::result::Result<RankingOutcome, RankingError> {
+    search_with_ranking_layered_in(
+        params,
+        ranking,
+        cancel,
+        environment,
+        wiring,
+        &crate::snippet::SnippetWiring::none(),
+    )
+}
+
+/// Run one ranking pass with both optional model seams (SPEC-0011-R26, R30).
+///
+/// `wiring` is the WP-4.8 reranker wiring and `snippet_wiring` the WP-4.10
+/// scorer wiring; both default to their no-model forms. Without a snippet
+/// scorer the heuristic baseline still dresses every visible result (R23); a
+/// configured model engine without one degrades with `SnippetScorerAbsent`
+/// (R26).
+///
+/// # Errors
+///
+/// As [`search_with_ranking`].
+pub fn search_with_ranking_layered_in(
+    params: &SearchParameters<'_>,
+    ranking: &RankingConfig,
+    cancel: Option<&CancelToken>,
+    environment: &QueryEnvironment<'_>,
+    wiring: &crate::rerank::RerankWiring<'_>,
+    snippet_wiring: &crate::snippet::SnippetWiring<'_>,
 ) -> std::result::Result<RankingOutcome, RankingError> {
     ranking.validate()?;
     let limit = params.limit.max(1);
@@ -788,31 +817,39 @@ pub fn search_with_ranking_reranked_in(
     survivors.truncate(selected);
     retrieve::poll(cancel)?;
     let started = Instant::now();
-    let hits = if refine_allowed {
-        outcome::build_hits(
-            survivors,
-            &analysis.normalized,
-            &HitSources {
-                lexical: &retrieval.lexical,
-                dense: &retrieval.dense,
-                filename: &retrieval.filename,
-            },
-            ranking.snippets.enabled,
-        )?
-    } else {
-        // The Hybrid budget stops before snippets (R19); the hit list is the
-        // same shape with the snippet switch reported as skipped.
-        outcome::build_hits(
-            survivors,
-            &analysis.normalized,
-            &HitSources {
-                lexical: &retrieval.lexical,
-                dense: &retrieval.dense,
-                filename: &retrieval.filename,
-            },
-            false,
-        )?
-    };
+    // Snippets run last, in the Refined emission, over the results this
+    // emission will show (SPEC-0011-R30). The class budget may stop the pass at
+    // Hybrid; the stage still reports why.
+    let owned_clock = crate::snippet::SnippetPassClock::default();
+    let snippet_clock = snippet_wiring.clock.unwrap_or(&owned_clock);
+    let built = outcome::build_hits(
+        survivors,
+        &analysis.normalized,
+        &HitSources {
+            lexical: &retrieval.lexical,
+            dense: &retrieval.dense,
+            filename: &retrieval.filename,
+        },
+        &outcome::SnippetPass {
+            enabled: refine_allowed && ranking.snippets.enabled,
+            config: &ranking.snippets,
+            lexical_keys: &analysis.lexical_keys,
+            scorer: snippet_wiring.scorer,
+            clock: snippet_clock,
+            cancel,
+            headroom_ms: snippet_wiring.headroom_ms,
+        },
+    )?;
+    let hits = built.hits;
+    let snippet_report = built.report;
+    for reason in built.degraded {
+        // R26, §4.6: snippet degradation travels in SPEC-0010's event type.
+        events.push(RankingEvent::Degraded {
+            emission: Emission::Refined,
+            stage: RankingStage::Snippets,
+            reason,
+        });
+    }
     let snippets_ns = retrieve::elapsed_ns(started);
     if selected > 0 {
         let switch = if refine_allowed {
@@ -889,6 +926,7 @@ pub fn search_with_ranking_reranked_in(
         },
         duplicates,
         rerank,
+        snippets: snippet_report,
         shortfall: (shortfall > 0).then_some(shortfall),
         candidate_depths: depths,
         config_version: ranking.version,

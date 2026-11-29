@@ -3,10 +3,12 @@
 
 use crate::RankingError;
 use crate::document::{DocumentGroup, DocumentLayerReport, DuplicateCluster};
+use crate::snippet::{self, ExtractOptions, PassageInput, SnippetClock, SnippetReport};
 use seeky_core::{
-    ChunkContext, DedupeReport, DepthReport, DocId, DocumentSignals, FilterReport, PassageId,
-    QueryAnalysis, RankedHit, RankingCandidateDepths, RankingDiagnostics, RankingEvent,
-    RerankOutcome, RetrieverRank, SearchHit, StageTiming,
+    CancelToken, ChunkContext, DedupeReport, DegradeReason, DepthReport, DocId, DocumentSignals,
+    FilterReport, Locator, PassageId, PassageSpan, QueryAnalysis, RankedHit,
+    RankingCandidateDepths, RankingDiagnostics, RankingEvent, RerankOutcome, RetrieverRank,
+    SearchHit, SnippetConfig, SnippetError, SnippetScorer, StageTiming,
 };
 use std::collections::HashSet;
 
@@ -63,6 +65,8 @@ pub struct RankingOutcome {
     pub duplicates: Vec<DuplicateCluster>,
     /// Reranked emission outcome.
     pub rerank: RerankOutcome,
+    /// Counts of the snippet pass; `None` when no snippet was computed (WP-4.10).
+    pub snippets: Option<SnippetReport>,
     /// Ranked units in R8 order.
     pub ranked_hits: Vec<RankedHit>,
     /// Missing results versus the requested depth, when the list is short.
@@ -120,30 +124,110 @@ impl RankingOutcome {
     }
 }
 
+/// Snippet inputs of one hit list (SPEC-0011-R30).
+pub struct SnippetPass<'a> {
+    /// Whether snippets are computed at all (Refined emission and the switch).
+    pub enabled: bool,
+    /// Validated snippet configuration.
+    pub config: &'a SnippetConfig,
+    /// Folded query keys of the analysis, for highlighting (R9).
+    pub lexical_keys: &'a [String],
+    /// Provisioned scorer; `None` keeps the heuristic baseline (R23).
+    pub scorer: Option<&'a dyn SnippetScorer>,
+    /// Time source of the per-result budget (R26).
+    pub clock: &'a dyn SnippetClock,
+    /// Cancellation token polled between results (R17).
+    pub cancel: Option<&'a CancelToken>,
+    /// Remaining S3 headroom in milliseconds, if the caller tracks it (§5.4).
+    pub headroom_ms: Option<u64>,
+}
+
+/// Hits plus what the snippet pass did (WP-4.10).
+#[derive(Debug)]
+pub struct BuiltHits {
+    /// v1 hits in their frozen order; `snippet` is the bare slice (R5, R31).
+    pub hits: Vec<SearchHit>,
+    /// Counts of the pass; `None` when snippets were disabled.
+    pub report: Option<SnippetReport>,
+    /// Distinct scorer fallbacks, for the pipeline's `Degraded` events (R26).
+    pub degraded: Vec<DegradeReason>,
+}
+
 /// Build the v1 hit list from hydrated candidates.
+///
+/// The v1 `SearchHit.snippet` is exactly the snippet's `text` (R31) — the bare
+/// slice, with no injected ellipsis (R5). Hydration returns passages, not whole
+/// documents (SPEC-0011 §7 Q3), so the snippet engine sees the passage text as
+/// its canonical text and the passage span as the whole text; the hit's
+/// character offsets stay the passage's own (SPEC-0002 v1 is unchanged).
 ///
 /// # Errors
 ///
 /// [`RankingError::NonFiniteScore`] when a fused or normalized score is not
-/// finite; a non-finite score is a backend contract violation, never a silent
-/// reordering (R39, R56).
+/// finite (R39, R56), and [`RankingError::Cancelled`] when the snippet pass is
+/// cancelled (R17).
 pub fn build_hits(
     top: Vec<(ChunkContext, f64)>,
     query: &str,
     sources: &HitSources<'_>,
-    snippets_enabled: bool,
-) -> Result<Vec<SearchHit>, RankingError> {
+    snippets: &SnippetPass<'_>,
+) -> Result<BuiltHits, RankingError> {
     let lexical: HashSet<i64> = sources.lexical.iter().map(|id| id.0).collect();
     let dense: HashSet<i64> = sources.dense.iter().map(|id| id.0).collect();
     let filename: HashSet<i64> = sources.filename.iter().map(|id| id.0).collect();
-    let mut hits: Vec<SearchHit> = Vec::with_capacity(top.len());
     let _span = tracing::info_span!("search.snippets", results = top.len()).entered();
+
+    // Snippets first, in result order, so the later sort cannot mis-associate
+    // them (R15): one bounded batch per hit list.
+    let (texts, report, degraded) = if snippets.enabled {
+        let items: Vec<PassageInput<'_>> = top
+            .iter()
+            .enumerate()
+            .map(|(rank, (context, _))| PassageInput {
+                document_text: context.text.as_str(),
+                passage: PassageSpan {
+                    start_char: 0,
+                    end_char: char_count(&context.text),
+                    locator: passage_locator(context),
+                },
+                passage_rank: rank,
+            })
+            .collect();
+        let options = ExtractOptions {
+            config: snippets.config,
+            scorer: snippets.scorer,
+            clock: snippets.clock,
+            headroom_ms: snippets.headroom_ms,
+            cancel: snippets.cancel,
+        };
+        let batch =
+            snippet::extract_many(query, snippets.lexical_keys, &items, top.len(), &options)
+                .map_err(|error| match error {
+                    SnippetError::Cancelled => RankingError::Cancelled,
+                    other => RankingError::Snippet(other),
+                })?;
+        let texts: Vec<String> = batch
+            .snippets
+            .iter()
+            .map(|snippet| {
+                snippet
+                    .as_ref()
+                    .map(|snippet| snippet.text.clone())
+                    .unwrap_or_default()
+            })
+            .collect();
+        (texts, Some(batch.report), batch.degraded)
+    } else {
+        (vec![String::new(); top.len()], None, Vec::new())
+    };
+
     let max_score = top
         .iter()
         .map(|(_, score)| *score)
         .fold(f64::MIN, f64::max)
         .max(1e-12);
-    for (context, score) in top {
+    let mut hits: Vec<SearchHit> = Vec::with_capacity(top.len());
+    for (index, (context, score)) in top.into_iter().enumerate() {
         let mut matched = Vec::new();
         if lexical.contains(&context.chunk_id) {
             matched.push("bm25".to_string());
@@ -164,11 +248,7 @@ pub fn build_hits(
             title: context.title.clone(),
             path: context.path.clone(),
             ext: context.ext.clone(),
-            snippet: if snippets_enabled {
-                snippet(&context.text, query)
-            } else {
-                String::new()
-            },
+            snippet: texts.get(index).cloned().unwrap_or_default(),
             score,
             page: context.page,
             start: context.start,
@@ -182,7 +262,29 @@ pub fn build_hits(
             return Err(RankingError::NonFiniteScore { retriever: "fuse" });
         }
     }
-    Ok(hits)
+    Ok(BuiltHits {
+        hits,
+        report,
+        degraded,
+    })
+}
+
+/// Character count of one passage text, for the whole-passage span.
+fn char_count(text: &str) -> u32 {
+    u32::try_from(text.chars().count()).unwrap_or(u32::MAX)
+}
+
+/// The passage's locator, unchanged when the index recorded one (R21).
+///
+/// Hydration gives the SPEC-0006 locator and, for older rows, only the page
+/// number. A text passage with neither carries the neutral first-line locator;
+/// a locator is never derived from the passage's offsets (R21).
+fn passage_locator(context: &ChunkContext) -> Locator {
+    context.locator.unwrap_or_else(|| {
+        context
+            .page
+            .map_or(Locator::Line { line: 1 }, |page| Locator::Page { page })
+    })
 }
 
 /// Build the R8-ranked view of the returned hits.
@@ -226,33 +328,43 @@ fn rank_hits(left: &SearchHit, right: &SearchHit) -> std::cmp::Ordering {
         .then_with(|| left.chunk_id.cmp(&right.chunk_id))
 }
 
-/// v1 snippet text: the whitespace-collapsed passage, windowed around the first
-/// query term (SPEC-0011 owns the snippet engine).
-fn snippet(text: &str, query: &str) -> String {
-    let clean = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if clean.chars().count() <= 320 {
-        return clean;
-    }
-    let lower = clean.to_lowercase();
-    let needle = query
-        .split_whitespace()
-        .find(|term| term.len() >= 3)
-        .map(str::to_lowercase);
-    if let Some(needle) = needle
-        && let Some(byte_pos) = lower.find(&needle)
-    {
-        let char_pos = lower[..byte_pos].chars().count();
-        let start = char_pos.saturating_sub(80);
-        let snippet: String = clean.chars().skip(start).take(320).collect();
-        return format!("…{}…", snippet.trim());
-    }
-    format!("{}…", clean.chars().take(320).collect::<String>())
-}
-
+/// Unit tests of the v1 hit assembly and the snippet wiring.
 #[cfg(test)]
 mod tests {
     use super::*;
     use seeky_core::Modality;
+
+    /// Snippet inputs a test can own: config, keys, and a clock in one place.
+    struct Pass {
+        config: SnippetConfig,
+        keys: Vec<String>,
+        clock: crate::snippet::SnippetPassClock,
+    }
+
+    impl Pass {
+        fn new(enabled: bool, keys: &[&str]) -> Self {
+            Self {
+                config: SnippetConfig {
+                    enabled,
+                    ..SnippetConfig::default()
+                },
+                keys: keys.iter().map(|key| (*key).to_string()).collect(),
+                clock: crate::snippet::SnippetPassClock::default(),
+            }
+        }
+
+        fn pass(&self) -> SnippetPass<'_> {
+            SnippetPass {
+                enabled: self.config.enabled,
+                config: &self.config,
+                lexical_keys: &self.keys,
+                scorer: None,
+                clock: &self.clock,
+                cancel: None,
+                headroom_ms: None,
+            }
+        }
+    }
 
     fn context(chunk_id: i64, doc: &str, start: i64) -> ChunkContext {
         ChunkContext {
@@ -272,36 +384,104 @@ mod tests {
         }
     }
 
+    fn sources<'a>() -> HitSources<'a> {
+        HitSources {
+            lexical: &[],
+            dense: &[],
+            filename: &[],
+        }
+    }
+
     #[test]
     fn hit_order_keeps_the_frozen_spec0002_order() {
         // SPEC-0002-R18: score, document ID, start, end, chunk ID.
-        let hits = build_hits(
+        let pass = Pass::new(true, &["same"]);
+        let built = build_hits(
             vec![
                 (context(6, "c", 0), 0.5),
                 (context(5, "c", 5), 0.5),
                 (context(2, "a", 0), 0.5),
             ],
             "same",
-            &HitSources {
-                lexical: &[],
-                dense: &[],
-                filename: &[],
-            },
-            true,
+            &sources(),
+            &pass.pass(),
         )
         .expect("hits");
-        let order: Vec<(&str, i64)> = hits
+        let order: Vec<(&str, i64)> = built
+            .hits
             .iter()
             .map(|hit| (hit.doc_id.as_str(), hit.start))
             .collect();
         assert_eq!(order, vec![("a", 0), ("c", 0), ("c", 5)]);
-        assert_eq!(hits[0].score, 1.0);
+        assert_eq!(built.hits[0].score, 1.0);
+        assert_eq!(built.report.expect("report").computed, 3);
+    }
+
+    #[test]
+    fn search_hit_snippet_is_the_snippet_text() {
+        // SPEC-0011-R31: the v1 string is exactly the snippet's `text`; the
+        // structured fields stay out of v1.
+        let mut chunk = context(1, "a", 0);
+        chunk.text = "A renovação do orçamento anual foi aprovada.".to_string();
+        let pass = Pass::new(true, &["renovacao"]);
+        let built = build_hits(
+            vec![(chunk.clone(), 1.0)],
+            "renovação",
+            &sources(),
+            &pass.pass(),
+        )
+        .expect("hits");
+        let expected = crate::snippet::extract(
+            &seeky_core::SnippetRequest {
+                query: "renovação",
+                lexical_keys: &pass.keys,
+                document_text: &chunk.text,
+                passage: &PassageSpan {
+                    start_char: 0,
+                    end_char: chunk.text.chars().count() as u32,
+                    locator: Locator::Line { line: 1 },
+                },
+                passage_rank: 0,
+            },
+            &ExtractOptions {
+                config: &pass.config,
+                scorer: None,
+                clock: &pass.clock,
+                headroom_ms: None,
+                cancel: None,
+            },
+        )
+        .expect("snippet")
+        .snippet;
+        assert_eq!(built.hits[0].snippet, expected.text);
+        assert_eq!(built.hits[0].snippet, chunk.text);
+    }
+
+    #[test]
+    fn v1_snippet_string_is_the_bare_slice() {
+        // SPEC-0011-R5: no injected ellipsis, no marker, no collapsing.
+        let mut chunk = context(1, "a", 0);
+        chunk.text = format!("{}\n\ttail", "palavra ".repeat(60));
+        let pass = Pass::new(true, &["palavra"]);
+        let built = build_hits(
+            vec![(chunk.clone(), 1.0)],
+            "palavra",
+            &sources(),
+            &pass.pass(),
+        )
+        .expect("hits");
+        let snippet = &built.hits[0].snippet;
+        assert!(!snippet.contains('…'), "injected marker: {snippet:?}");
+        assert!(!snippet.starts_with('…'));
+        assert!(chunk.text.contains(snippet.as_str()), "not a slice");
+        assert!(!snippet.contains("\n\t"), "whitespace was reflowed");
     }
 
     #[test]
     fn disabled_snippets_produce_no_text() {
         // SPEC-0010-R2: the snippet switch is observable.
-        let hits = build_hits(
+        let pass = Pass::new(false, &["chunk"]);
+        let built = build_hits(
             vec![(context(1, "a", 0), 1.0)],
             "chunk",
             &HitSources {
@@ -309,25 +489,23 @@ mod tests {
                 dense: &[],
                 filename: &[],
             },
-            false,
+            &pass.pass(),
         )
         .expect("hits");
-        assert_eq!(hits[0].snippet, "");
-        assert_eq!(hits[0].matched, vec!["bm25".to_string()]);
+        assert_eq!(built.hits[0].snippet, "");
+        assert_eq!(built.hits[0].matched, vec!["bm25".to_string()]);
+        assert!(built.report.is_none());
     }
 
     #[test]
     fn non_finite_fused_score_is_a_typed_error() {
         // SPEC-0010-R56.
+        let pass = Pass::new(true, &["any"]);
         let error = build_hits(
             vec![(context(1, "a", 0), f64::NAN)],
             "any",
-            &HitSources {
-                lexical: &[],
-                dense: &[],
-                filename: &[],
-            },
-            true,
+            &sources(),
+            &pass.pass(),
         )
         .expect_err("NaN must not become a hit");
         assert!(matches!(
@@ -339,26 +517,37 @@ mod tests {
     #[test]
     fn ties_are_broken_by_stable_ids_in_the_ranked_view() {
         // SPEC-0010-R8: all scores equal, document then passage ascending.
-        let hits = build_hits(
+        let pass = Pass::new(true, &["same"]);
+        let built = build_hits(
             vec![
                 (context(6, "c", 0), 1.0),
                 (context(5, "c", 5), 1.0),
                 (context(2, "a", 0), 1.0),
             ],
             "same",
-            &HitSources {
-                lexical: &[],
-                dense: &[],
-                filename: &[],
-            },
-            true,
+            &sources(),
+            &pass.pass(),
         )
         .expect("hits");
-        let ranked = ranked_hits(&hits, &std::collections::HashMap::new());
+        let ranked = ranked_hits(&built.hits, &std::collections::HashMap::new());
         let order: Vec<(&str, i64)> = ranked
             .iter()
             .map(|hit| (hit.doc_id.as_str(), hit.passage_id.0))
             .collect();
         assert_eq!(order, vec![("a", 2), ("c", 5), ("c", 6)]);
+    }
+
+    #[test]
+    fn passage_locator_is_the_recorded_one() {
+        // SPEC-0011-R21: the hit's passage keeps its locator, page fallback
+        // included, and never derives one from the offsets.
+        let mut recorded = context(1, "a", 0);
+        recorded.locator = Some(Locator::Page { page: 7 });
+        assert_eq!(passage_locator(&recorded), Locator::Page { page: 7 });
+        let mut page_only = context(2, "b", 40);
+        page_only.page = Some(3);
+        assert_eq!(passage_locator(&page_only), Locator::Page { page: 3 });
+        let plain = context(3, "c", 80);
+        assert_eq!(passage_locator(&plain), Locator::Line { line: 1 });
     }
 }

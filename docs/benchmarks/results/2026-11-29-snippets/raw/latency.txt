@@ -1,0 +1,6 @@
+results	50
+repeats	200
+p50_ms	0.632500
+p95_ms	0.738800
+s3_ms	400.0
+p95_pct_of_s3	0.1847
