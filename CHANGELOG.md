@@ -12,6 +12,20 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Lexical engine and analyzer bake-off, Stage A (WP-2.7, ADR-0030
+  Proposed): the lexical analyzer is now part of the component
+  configuration (`{"tokenizer": ...}` selects FTS5 `unicode61` with or
+  without diacritic folding, `porter`, or `trigram`), so a variant is a
+  distinct build key and table and an unreadable configuration is a typed
+  error instead of a silent fallback; a Tantivy 0.27 challenger with
+  per-language Snowball stemming and stopwords sits behind the
+  off-by-default `lexical-challenger` feature and no default path selects
+  it; `seeky-bench bakeoff` gains a `lexical` area. The as-built FTS5
+  `unicode61 remove_diacritics 2` index remains the default: no challenger
+  beats it on the fixed `dev` screen, diacritic folding never changes the
+  top-10, `porter` costs 3.1 nDCG points, and trigram is a quality tie at
+  3.5x the index size. Report:
+  `docs/benchmarks/results/2026-11-29-lexical-bakeoff/report.md`.
 - `tools/model-export ocr-screen` (WP-2.11): the Stage 0 licence/name screen
   and Stage A CER/WER, hallucination, and retrieval-impact screening for the
   OCR candidates, with a deterministic cache, a committed Windows.Media.Ocr
