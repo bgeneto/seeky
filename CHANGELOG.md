@@ -12,6 +12,11 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Exact f32 vector scan fixed (WP-2.9 follow-up): the per-row page-read pattern is
+  replaced by a bounded streaming scan plus a memory-mapped read window, making
+  the same dot products 13.0–15.5× faster (256→16.5 ms p95 on `mldr-pt`,
+  207→16.1 ms on `beir-scifact`) with bit-identical scores and a memory bound
+  far below 1.5 GB at 1M vectors.
 - Ranking stage refactor (WP-4.1, SPEC-0010 R1-R10, R12): `RankingConfig` and
   the diagnostics/event types live in `seeky-core::ranking` with canonical JSON
   and an in-crate hash, and `seeky-search` now composes retrieval, fusion,
