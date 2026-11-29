@@ -101,6 +101,8 @@ impl Harness {
 
         let mut runtime = runtime;
         runtime.platform.isa_min = Some(CpuIsaLevel::Avx2);
+        // The shipped runtime asset's version mirrors its ID's last segment.
+        runtime.version = "1.22.0".to_owned();
 
         let manifest = AssetManifest {
             schema: ASSET_MANIFEST_SCHEMA_VERSION,
@@ -192,16 +194,12 @@ impl Harness {
             .clone()
     }
 
-    fn asset_id(&self, id: &str) -> AssetId {
-        AssetId(id.to_owned())
-    }
-
-    /// Replace the embedder with a new version whose content the transport
-    /// already serves.
+    /// Replace the embedder with a new version *and* the matching asset ID, the
+    /// way the publisher emits it (`<kind>/<name>/<version>`).
     fn bump_embedder(&mut self, version: &str) -> AssetEntry {
         let bytes = payload(6_100, 9);
         let (asset, contents) = content_asset(
-            "embed/example-multilingual/2026.12",
+            &format!("embed/example-multilingual/{version}"),
             AssetClass::EmbeddingModel,
             &format!("models/embedding/example/{version}"),
             &[
@@ -241,13 +239,23 @@ impl Harness {
             .iter()
             .find(|file| file.role == role)
             .expect("role present");
-        self.directory
-            .path()
-            .join("assets")
-            .join(asset.class.as_str())
-            .join(asset.id.as_str())
-            .join(&asset.version)
+        self.version_dir(asset)
             .join(crate::cache::relative_file_path(asset, file))
+    }
+
+    /// The cache layout this harness installs into.
+    fn paths(&self) -> crate::AssetPaths {
+        crate::AssetPaths::new(self.directory.path())
+    }
+
+    /// The version directory of one manifest asset.
+    fn version_dir(&self, asset: &AssetEntry) -> PathBuf {
+        self.version_dir_of(asset.class, &asset.id, &asset.version)
+    }
+
+    /// The version directory of one asset ID and version.
+    fn version_dir_of(&self, class: AssetClass, id: &AssetId, version: &str) -> PathBuf {
+        self.paths().asset_dir(class, id, version)
     }
 
     fn requests(&self) -> Vec<crate::fake::RecordedRequest> {
@@ -312,11 +320,22 @@ fn apply_installs_verified_assets() {
         fs::metadata(&library).expect("metadata").len(),
         runtime.files[0].bytes
     );
-    // The installed path is derived from the IDs, not from the manifest path.
+    // The installed path is derived from the IDs, not from the manifest path,
+    // and the version appears once as the last directory.
+    let version_dir = harness.version_dir(&runtime);
+    assert_eq!(library.parent(), Some(version_dir.as_path()));
+    assert_eq!(
+        version_dir.file_name().and_then(|name| name.to_str()),
+        Some("1.22.0")
+    );
     assert!(
-        library
-            .to_string_lossy()
-            .contains("runtime/onnxruntime/1.22.0")
+        !version_dir
+            .parent()
+            .and_then(|parent| parent.file_name())
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name == "1.22.0"),
+        "the version must not repeat: {}",
+        version_dir.display()
     );
     assert_eq!(
         provisioner
@@ -528,13 +547,7 @@ fn previous_set_is_reusable_after_failed_update() {
     // Nothing that `previous` would name is missing (SPEC-0013-R11).
     if let Some(previous) = &reusable.previous {
         for asset in &previous.assets {
-            let directory = harness
-                .directory
-                .path()
-                .join("assets")
-                .join(asset.class.as_str())
-                .join(asset.id.as_str())
-                .join(&asset.version);
+            let directory = harness.version_dir_of(asset.class, &asset.id, &asset.version);
             assert!(directory.is_dir());
         }
     }
@@ -555,14 +568,9 @@ fn previous_is_cleared_in_the_write_that_permits_removal() {
     let provisioner = harness.provisioner();
     install_everything(&harness, &provisioner);
     let old = harness.asset("embed/example-multilingual/2026.12");
-    let old_dir = harness
-        .directory
-        .path()
-        .join("assets/embedding-model")
-        .join(old.id.as_str())
-        .join(&old.version);
+    let old_dir = harness.version_dir(&old);
 
-    harness.bump_embedder("2027.01");
+    let first = harness.bump_embedder("2027.01");
     let plan = harness.plan(&provisioner).expect("plan");
     provisioner
         .apply(&plan, harness.sink.as_ref())
@@ -572,7 +580,8 @@ fn previous_is_cleared_in_the_write_that_permits_removal() {
     let metadata = crate::cache::read_metadata(provisioner.paths()).expect("metadata parses");
     assert!(metadata.previous.is_none());
     assert!(!old_dir.exists());
-    // A failed update never writes the clearing write, so the old version stays.
+    // A failed update never writes the clearing write, so the active version and
+    // its files stay.
     let new = harness.bump_embedder("2028.01");
     let onnx = new
         .files
@@ -587,14 +596,8 @@ fn previous_is_cleared_in_the_write_that_permits_removal() {
     assert!(provisioner.apply(&plan, harness.sink.as_ref()).is_err());
     let metadata = crate::cache::read_metadata(provisioner.paths()).expect("metadata parses");
     assert!(metadata.previous.is_none());
-    let failed_dir = harness
-        .directory
-        .path()
-        .join("assets/embedding-model")
-        .join(new.id.as_str())
-        .join("2027.01");
     assert!(
-        failed_dir.exists(),
+        harness.version_dir(&first).exists(),
         "the failed update removed nothing from the active set"
     );
 }
@@ -621,13 +624,7 @@ fn rollback_target_is_never_a_missing_set() {
     let metadata = crate::cache::read_metadata(provisioner.paths()).expect("metadata parses");
     if let Some(previous) = &metadata.previous {
         for asset in &previous.assets {
-            let directory = harness
-                .directory
-                .path()
-                .join("assets")
-                .join(asset.class.as_str())
-                .join(asset.id.as_str())
-                .join(&asset.version);
+            let directory = harness.version_dir_of(asset.class, &asset.id, &asset.version);
             assert!(directory.is_dir(), "a rollback target must still exist");
         }
     }
@@ -653,12 +650,7 @@ fn superseded_version_removed_only_after_verification() {
     let provisioner = harness.provisioner();
     install_everything(&harness, &provisioner);
     let old = harness.asset("embed/example-multilingual/2026.12");
-    let old_dir = harness
-        .directory
-        .path()
-        .join("assets/embedding-model")
-        .join(old.id.as_str())
-        .join(&old.version);
+    let old_dir = harness.version_dir(&old);
     assert!(old_dir.is_dir());
 
     let new_embedder = harness.bump_embedder("2027.01");
@@ -700,23 +692,17 @@ fn superseded_version_survives_while_a_generation_references_it() {
     let mut harness = Harness::new();
     let provisioner = harness.provisioner();
     install_everything(&harness, &provisioner);
-    let embedder_id = harness.asset_id("embed/example-multilingual/2026.12");
-    harness.bump_embedder("2027.01");
+    let live = harness.bump_embedder("2027.01");
 
     let held = harness
         .provisioner()
         .with_retention(Arc::new(LiveRetention {
-            asset: embedder_id.clone(),
+            asset: live.id.clone(),
             version: "2027.01".to_owned(),
         }));
     let plan = harness.plan(&held).expect("plan");
     held.apply(&plan, harness.sink.as_ref()).expect("apply");
-    let kept = harness
-        .directory
-        .path()
-        .join("assets/embedding-model")
-        .join(embedder_id.as_str())
-        .join("2027.01");
+    let kept = harness.version_dir(&live);
     assert!(kept.is_dir(), "a live generation keeps its version");
 
     // Now a newer version supersedes it, and no retention policy names it, so
@@ -796,12 +782,7 @@ fn repair_never_touches_other_versions() {
 
     // A version directory the active set does not name, as a live generation
     // might leave behind.
-    let other = harness
-        .directory
-        .path()
-        .join("assets/embedding-model")
-        .join(embedder.id.as_str())
-        .join("9.9.9");
+    let other = harness.version_dir_of(AssetClass::EmbeddingModel, &embedder.id, "9.9.9");
     fs::create_dir_all(&other).expect("create other version");
     fs::write(other.join("keep.bin"), b"untouched").expect("write marker");
 
@@ -983,12 +964,7 @@ fn bundle_removal_keeps_required_assets() {
             .is_file()
     );
     let embedder = harness.asset("embed/example-multilingual/2026.12");
-    let embedder_dir = harness
-        .directory
-        .path()
-        .join("assets/embedding-model")
-        .join(embedder.id.as_str())
-        .join(&embedder.version);
+    let embedder_dir = harness.version_dir(&embedder);
     assert!(
         !embedder_dir.exists(),
         "the unneeded bundle asset is removed"
@@ -1178,6 +1154,7 @@ fn failed_activation_rolls_back_to_previous_set() {
     let provisioner = harness.provisioner();
     install_everything(&harness, &provisioner);
     let before = provisioner.installed_set();
+    let old_embedder = harness.asset("embed/example-multilingual/2026.12");
 
     let new_embedder = harness.bump_embedder("2027.01");
     let target = harness.destination(&new_embedder, FileRole::Onnx);
@@ -1195,8 +1172,7 @@ fn failed_activation_rolls_back_to_previous_set() {
     assert!(matches!(error, ProvisionError::ChecksumMismatch { .. }));
     let after = provisioner.installed_set();
     assert_eq!(after.assets, before.assets, "the previous set is restored");
-    let old = harness.asset("embed/example-multilingual/2026.12");
-    assert!(harness.destination(&old, FileRole::Onnx).is_file());
+    assert!(harness.destination(&old_embedder, FileRole::Onnx).is_file());
 }
 
 /// A sink that corrupts one installed file as soon as its asset reports

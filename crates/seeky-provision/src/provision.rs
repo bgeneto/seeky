@@ -733,6 +733,21 @@ impl Provisioner {
         let installed = self.install_all(&ordered, sink, now)?;
 
         let mut assets = previous.assets.clone();
+        // The manifest is authoritative for the classes it selects: an asset of a
+        // planned class whose ID is no longer selected is superseded, even when
+        // its ID changed with its version (the publisher's `<id>/<version>` form).
+        let planned: Vec<(AssetClass, AssetId)> = plan
+            .already_valid
+            .iter()
+            .chain(plan.to_download.iter())
+            .map(|asset| (asset.class, asset.id.clone()))
+            .collect();
+        assets.retain(|existing| {
+            !planned
+                .iter()
+                .any(|(class, id)| *class == existing.class && *id != existing.id)
+        });
+
         let mut verified_sha256 = Vec::new();
         // Assets whose files were already on disk (an earlier run installed them
         // but never wrote the metadata) become part of the active set too.
@@ -1532,17 +1547,35 @@ impl Provisioner {
     }
 
     /// Remove versions of the previous set that the active set no longer names.
+    ///
+    /// A directory is never removed when it contains a directory the active set
+    /// still uses: an asset ID whose trailing segment is not its version gets
+    /// the version appended, so a malformed manifest could otherwise place one
+    /// asset's version directory inside another's and the removal would take
+    /// the live files with it.
     fn remove_superseded(
         &self,
         previous: &ProvisionedMetadata,
         active: &ProvisionedMetadata,
     ) -> Result<(), ProvisionError> {
+        let active_dirs: Vec<PathBuf> = active
+            .assets
+            .iter()
+            .map(|asset| self.paths.asset_dir(asset.class, &asset.id, &asset.version))
+            .collect();
         for asset in &previous.assets {
             let still_active = active
                 .assets
                 .iter()
                 .any(|candidate| candidate.id == asset.id && candidate.version == asset.version);
             if still_active || self.retention.is_live(&asset.id, &asset.version) {
+                continue;
+            }
+            let directory = self.paths.asset_dir(asset.class, &asset.id, &asset.version);
+            let shadows_a_live_asset = active_dirs
+                .iter()
+                .any(|live| *live != directory && live.starts_with(&directory));
+            if shadows_a_live_asset {
                 continue;
             }
             remove_asset_version(&self.paths, asset.class, &asset.id, &asset.version)?;
