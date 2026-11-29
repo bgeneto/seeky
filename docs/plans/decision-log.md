@@ -22,6 +22,38 @@ Entry format:
 
 ## Entries
 
+### D-0017 — Delegated acceptance of SPEC-0007 v0.4 and SPEC-0008 v0.3 (2026-11-29)
+- By: orchestrator, Phase 3 (acceptance reviewer: `llm:deepseek-flash@2026-11-29`,
+  an independent session that did not write or edit either spec)
+- Question: do the revised Phase 3 specs meet ADR-0029's acceptance criteria after
+  the third review?
+- Options: accept with the recorded merge corrections; revise again; send both to
+  the maintainer queue.
+- Chosen: **accept**, with the status line
+  `Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029)` on both specs.
+  The reviewer verified every requirement and each prior finding, and closed the
+  remaining blockers as follows: **Q3b** — the SPEC-0006 v0.3 §4.5 amendment
+  (`CommitFile`/`CommitEmbeddings` with `jobs_done`) is the only data-commit path
+  and its SPEC-0006 changelog row is present (D-0014); **Q12** — truncation is a
+  `seeky-infer` fact, so neither SPEC-0007 R19 nor SPEC-0008 `ChunkStats` counts
+  it (D-0016); **Q13** — golden snapshots are versioned baselines under the
+  SPEC-0002 v1.2 §5.5 amendment, with SPEC-0006-R23 read as "unchanged within a
+  baseline" (D-0015). Non-blocking merge corrections are applied in the
+  integration commit (SPEC-0007: in-place `done`→`pending` re-arm,
+  `FinishJob { Skipped { Vanished } }` for removals, R9 trigger/count wording,
+  R19 "cache-missing"; SPEC-0008: Q2/Q3/Q4 marked resolved,
+  `extract.max_failed_records`, the missing R4 test row, R21's estimate wording).
+  Implementation stays gated by the plan: no WP starts before their dependencies,
+  and no requirement is `Implemented` or `Verified` yet.
+- Revert: set both spec headers back to `Draft` and the [specs index](../specs/README.md)
+  rows accordingly, and re-open the review.
+- Links: [PR #43](https://github.com/bgeneto/seeky/pull/43),
+  [SPEC-0007 review approval](https://github.com/bgeneto/seeky/pull/43#issuecomment-7251630974),
+  [PR #44](https://github.com/bgeneto/seeky/pull/44),
+  [SPEC-0008 review approval](https://github.com/bgeneto/seeky/pull/44#issuecomment-7251630993),
+  [SPEC-0007](../specs/SPEC-0007-indexing-pipeline.md),
+  [SPEC-0008](../specs/SPEC-0008-document-extraction.md)
+
 ### D-0016 — Model-independent chunking and where truncation is counted (2026-11-29)
 - By: spec author (Lane P10 revision), WP-3.4/WP-3.5 under D-0011
 - Question: `indexing.md` §2.4 said chunks are budgeted "using the active
