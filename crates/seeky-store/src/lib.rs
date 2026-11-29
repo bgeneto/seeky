@@ -23,6 +23,8 @@ mod report;
 mod schema;
 #[cfg(feature = "lexical-challenger")]
 mod tantivy_index;
+#[cfg(feature = "vector-challenger-usearch")]
+mod usearch_challenger;
 #[cfg(feature = "vector-challenger")]
 mod vector_challenger;
 mod writer;
@@ -57,6 +59,12 @@ pub use seeky_core::{
 };
 #[cfg(feature = "lexical-challenger")]
 pub use tantivy_index::{TantivyLexicalBuilder, TantivyLexicalIndex};
+#[cfg(feature = "vector-challenger-usearch")]
+pub use usearch_challenger::{
+    DEFAULT_CONNECTIVITY, DEFAULT_EXPANSION_ADD, DEFAULT_EXPANSION_SEARCH, USEARCH_HNSW,
+    USEARCH_VERSION, UsearchConfig, UsearchScalar, UsearchVectorIndex, UsearchVectorWriter,
+    usearch_space,
+};
 #[cfg(feature = "vector-challenger")]
 pub use vector_challenger::{
     BINARY_HAMMING, FLAT_F32, FLAT_INT8, FlatConfig, FlatVectorIndex, FlatVectorWriter, Precision,
