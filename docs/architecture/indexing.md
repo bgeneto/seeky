@@ -113,7 +113,7 @@ self-contained context for an LLM.
   is reported. Per-format estimator constants and the chunker's recipe live in
   SPEC-0008 (R20, R21). *(Corrected 2026-11-29: the earlier text said "using the
   active embedding model's tokenizer", which contradicts lexical-first
-  chunking; decision log D-0014.)*
+  chunking; decision log D-0016.)*
 - **Stable boundaries**: chunk boundaries depend on local structure, not on
   global offsets, so an edit re-chunks only the affected region.
 - **Embedding input recipe** = optional in-document heading path + passage text.
