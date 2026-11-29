@@ -539,7 +539,7 @@ vector are written together. `CommitFile` and `CommitEmbeddings` are the **only*
 data commits — the same change deletes `UpsertFile`, `PutVectors`, and
 `PutCache` from every caller (engine, store tests, PoC-migration test), so no
 second path to a file or vector commit exists (SPEC-0007 §4.6, Q3b; decision log
-D-0012).
+D-0014).
 
 The store API is synchronous. The search pipeline takes its `ReadSnapshot`
 after the query embedding is computed and drops it before returning, so no
@@ -846,6 +846,6 @@ progressive activation (Q2).
 
 | Version | Date | Change |
 |---|---|---|
-| 0.3 | 2026-11-29 | §4.5 command-list amendment (decision log D-0012, authorized for the third Phase 3 pass): `CommitFile { file, passages, jobs_done }` replaces `UpsertFile`, and `CommitEmbeddings { generation, entries, jobs_done }` replaces `PutVectors` + `PutCache`, so each data commit is atomic with its job completions and has one canonical path; `EmbeddedUnit` folds `VectorRecord` + `CacheRecord`. No requirement changes — R8/R9/R10/R16/R17 hold unchanged. §5.1/§5.3 prose updated. |
+| 0.3 | 2026-11-29 | §4.5 command-list amendment (decision log D-0014, authorized for the third Phase 3 pass): `CommitFile { file, passages, jobs_done }` replaces `UpsertFile`, and `CommitEmbeddings { generation, entries, jobs_done }` replaces `PutVectors` + `PutCache`, so each data commit is atomic with its job completions and has one canonical path; `EmbeddedUnit` folds `VectorRecord` + `CacheRecord`. No requirement changes — R8/R9/R10/R16/R17 hold unchanged. §5.1/§5.3 prose updated. |
 | 0.2 | 2026-11-27 | Accepted at gate H7: Q1 drop PoC vectors; Q2 coverage ≥ active over the same `commit_seq` and only with a parity group (R35); Q3 shared, content-addressed component instances under `index/components/<build-key>/` (§4.1, §5.3, §5.5); Q4–Q14 defaults accepted; architecture docs corrected |
 | 0.1 | 2026-11-27 | Initial draft (Lane N): storage layout and schema v2, PoC migration, writer actor and WAL readers, typed errors and privacy, backend traits and as-built adapters, embedding channels and modality, index generations with promotion and GC |
