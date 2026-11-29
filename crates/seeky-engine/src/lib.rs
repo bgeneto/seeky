@@ -9,6 +9,7 @@ mod chunker;
 mod config_snapshot;
 mod engine;
 pub mod extraction;
+mod generations;
 mod indexer;
 pub mod indexing;
 

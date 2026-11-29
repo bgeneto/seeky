@@ -447,6 +447,9 @@ fn ensure_engine(state: &Inner) -> Result<()> {
     *slot = Some(embedder);
     drop(slot);
     ensure_semantic_generation(&state.store, &descriptor)?;
+    // A restart with a `building` generation resumes it rather than starting
+    // over, and fills only what is still missing (SPEC-0006-R38).
+    crate::generations::resume_build(&state.store)?;
     // Only now can a dense query be answered, so only now does the capability
     // flip to `Ready` (one event; SPEC-0013-R18).
     report_semantic_parity(state, backend, true);
@@ -673,6 +676,8 @@ impl Engine {
         // slot (which would defer it with `ModelUnavailable`).
         if let Some(embedder) = &injected_embedder {
             ensure_semantic_generation(&store, embedder.descriptor())?;
+            // A build that a previous run left behind resumes here (R38).
+            crate::generations::resume_build(&store)?;
         }
         let (backend, last_indexed, roots, start_paused, code_indexing) = {
             let snapshot = store.read()?;
@@ -857,6 +862,37 @@ impl Engine {
     #[doc(hidden)]
     pub fn submit_index_change_for_test(&self, change: FileChangeEvent) {
         self.inner.scheduler.submit(change);
+    }
+
+    /// Install a model and request its generation, as a model swap does
+    /// (SPEC-0006-R40). Hidden: the public model-selection API is SPEC-0002 v2.
+    ///
+    /// The request is a no-op when the active generation already records the
+    /// same space, which is why a provider or precision change inside one
+    /// parity group never starts a rebuild.
+    #[doc(hidden)]
+    pub fn install_embedder_for_test(&self, embedder: Arc<dyn TextEmbedder>) -> Result<()> {
+        let descriptor = embedder.descriptor().clone();
+        *self
+            .inner
+            .engine
+            .lock()
+            .map_err(|_| internal!("engine lock poisoned"))? = Some(embedder);
+        ensure_semantic_generation(&self.inner.store, &descriptor)?;
+        crate::generations::resume_build(&self.inner.store)?;
+        Ok(())
+    }
+
+    /// Per-channel generation status, for the WP-3.7 lifecycle tests.
+    #[doc(hidden)]
+    pub fn generation_status_for_test(&self) -> Result<Vec<seeky_store::GenerationStatus>> {
+        Ok(self.inner.store.generation_status()?)
+    }
+
+    /// Promote the building generation when its build is complete (R35).
+    #[doc(hidden)]
+    pub fn promote_generation_for_test(&self) -> Result<Option<seeky_core::GenerationId>> {
+        crate::generations::try_promote(&self.inner.store)
     }
 
     /// Attach the provisioning link the shell built (SPEC-0013-R17, R18).

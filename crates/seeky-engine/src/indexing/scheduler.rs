@@ -1118,6 +1118,12 @@ fn run_job(inner: &Arc<Inner>, lane: Lane, job: &seeky_core::IndexJob) {
     }) {
         let _ = pending.wait();
     }
+    // A completed semantic job may have been the last unit of a background
+    // build: promotion is requested here, on the lane thread, and never by a
+    // search (SPEC-0006-R35, R36).
+    if lane == Lane::Semantic && matches!(outcome, JobOutcome::Done { .. }) {
+        let _ = crate::generations::try_promote(&inner.store);
+    }
     if let Ok(mut ids) = inner.in_flight.lock() {
         ids.remove(&job.id);
     }

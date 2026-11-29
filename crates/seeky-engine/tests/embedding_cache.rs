@@ -480,16 +480,15 @@ fn generation_change_misses() -> common::TestResult {
                 second.space(),
             )))?
             .wait()?;
+        // The generation stays `building`: a generation with fewer vector units
+        // than the active one cannot be promoted (SPEC-0006-R35). The engine
+        // fills it and promotes it once every passage has a vector.
         let generation = store
             .generation_status()?
             .into_iter()
             .find(|status| status.channel == seeky_core::ChannelId::text())
             .and_then(|status| status.building)
             .expect("a building generation");
-        store
-            .writer()
-            .submit(WriteCommand::Promote(generation))?
-            .wait()?;
         let root = store
             .read()?
             .list_roots()?
