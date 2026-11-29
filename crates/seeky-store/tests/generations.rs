@@ -1,0 +1,1208 @@
+//! Index-generation lifecycle tests (SPEC-0006-R31-R40): recipes and keys, the
+//! background build that never disturbs the active generation, the promotion
+//! rules, the space-safety checks, garbage collection, its crash resume, and
+//! the disk gates.
+//!
+//! Every scenario is hardware-free: the corpus is synthetic, vectors are
+//! fabricated, and concurrency is driven by barriers and channels, never by
+//! sleeping (AGENTS.md §6 Tests).
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use common::*;
+use seeky_core::{
+    GenerationConflict, GenerationId, GenerationRecipe, IndexKind, Modality, PassageId,
+    StorageEvent, StoreError, UnitRef,
+};
+use seeky_store::{
+    BackendDefaults, LexicalAnalyzer, ReadSnapshot, Store, StoreConfig, WriteCommand,
+};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+/// A disk probe whose free space a test can change between commands.
+struct MutableDisk {
+    free: AtomicU64,
+}
+
+impl seeky_store::DiskSpace for MutableDisk {
+    fn free_bytes(&self) -> std::io::Result<u64> {
+        Ok(self.free.load(Ordering::SeqCst))
+    }
+}
+
+fn open_with_mutable(test_dir: &TestDir) -> (Store, Arc<MutableDisk>) {
+    let probe = Arc::new(MutableDisk {
+        free: AtomicU64::new(u64::MAX),
+    });
+    let store = open_with_probe(
+        test_dir,
+        Arc::clone(&probe) as Arc<dyn seeky_store::DiskSpace>,
+    )
+    .expect("store");
+    (store, probe)
+}
+
+fn active_of(store: &Store, channel: &str) -> GenerationId {
+    store
+        .generation_status()
+        .expect("status")
+        .into_iter()
+        .find(|status| status.channel.0 == channel)
+        .and_then(|status| status.active)
+        .expect("an active generation")
+}
+
+fn building_of(store: &Store, channel: &str) -> Option<GenerationId> {
+    store
+        .generation_status()
+        .expect("status")
+        .into_iter()
+        .find(|status| status.channel.0 == channel)
+        .and_then(|status| status.building)
+}
+
+fn begin(store: &Store, recipe: GenerationRecipe) -> GenerationId {
+    let channel = recipe.channel.clone();
+    store
+        .writer()
+        .submit(WriteCommand::BeginGeneration(recipe))
+        .expect("submit")
+        .wait()
+        .expect("begin");
+    building_of(store, &channel.0).expect("a building generation")
+}
+
+fn promote(store: &Store, generation: GenerationId) -> Result<(), StoreError> {
+    store
+        .writer()
+        .submit(WriteCommand::Promote(generation))?
+        .wait()
+        .map(|_| ())
+}
+
+fn collect(store: &Store) -> Result<(), StoreError> {
+    store
+        .writer()
+        .submit(WriteCommand::CollectGarbage)?
+        .wait()
+        .map(|_| ())
+}
+
+/// `semantic_recipe` in another embedding space.
+fn recipe_in_space(space_id: &str, dimension: u32) -> GenerationRecipe {
+    let mut recipe = semantic_recipe(dimension);
+    recipe.space.as_mut().expect("a space").space_id = space_id.to_string();
+    recipe
+}
+
+/// One committed file with one passage per non-empty line, plus each passage's
+/// embedding input (the text itself in these fixtures).
+fn passages_of(store: &Store, root_id: &str, path: &std::path::Path) -> Vec<(PassageId, String)> {
+    let snapshot = store.read().expect("snapshot");
+    let file = snapshot
+        .file_ids_under_path(root_id, path)
+        .expect("file ids")
+        .into_iter()
+        .next()
+        .expect("a file row");
+    snapshot
+        .passages_for_file(file)
+        .expect("passages")
+        .into_iter()
+        .map(|passage| (PassageId(passage.id), passage.text))
+        .collect()
+}
+
+/// A deterministic vector for one passage.
+fn vector_for(unit: PassageId, dimension: usize) -> Vec<f32> {
+    let mut values = vec![0.0_f32; dimension];
+    values[usize::try_from(unit.0.unsigned_abs()).unwrap_or(0) % dimension] = 1.0;
+    values
+}
+
+/// Commit one generation's vectors for every supplied passage.
+fn embed_all(
+    store: &Store,
+    generation: GenerationId,
+    units: &[(PassageId, String)],
+    dimension: usize,
+    parity_group: &str,
+) -> Result<(), StoreError> {
+    if units.is_empty() {
+        return Ok(());
+    }
+    let entries = units
+        .iter()
+        .map(|(unit, input)| seeky_store::EmbeddedUnit {
+            unit: UnitRef::Passage(*unit),
+            parity_group: parity_group.to_string(),
+            input: input.clone(),
+            values: vector_for(*unit, dimension),
+        })
+        .collect();
+    store
+        .writer()
+        .submit(WriteCommand::CommitEmbeddings {
+            generation,
+            entries,
+            jobs_done: Vec::new(),
+        })?
+        .wait()
+        .map(|_| ())
+}
+
+/// One seeded corpus: the store and every file's passages.
+struct Corpus {
+    store: Store,
+    #[allow(dead_code)]
+    root: String,
+    files: Vec<(PathBuf, Vec<(PassageId, String)>)>,
+}
+
+impl Corpus {
+    fn units(&self) -> Vec<(PassageId, String)> {
+        self.files
+            .iter()
+            .flat_map(|(_, units)| units.iter().cloned())
+            .collect()
+    }
+}
+
+fn seed(
+    test_dir: &TestDir,
+    files: &[(&str, &str)],
+    recipe: GenerationRecipe,
+) -> Result<Corpus, Box<dyn std::error::Error>> {
+    let store = open(test_dir)?;
+    let corpus_dir = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus_dir)?;
+    let root = add_root(&store, &corpus_dir)?;
+    let mut seeded = Vec::with_capacity(files.len());
+    for (name, content) in files {
+        let path = corpus_dir.join(name);
+        write_file(&store, &root, &path, name, content)?;
+        let units = passages_of(&store, &root, &path);
+        seeded.push((path, units));
+    }
+    store.ensure_text_generation(recipe)?;
+    Ok(Corpus {
+        store,
+        root,
+        files: seeded,
+    })
+}
+
+/// The component instance ids of one generation: `(kind, modality, instance)`.
+fn components(test_dir: &TestDir, generation: GenerationId) -> Vec<(String, Option<String>, i64)> {
+    let connection = raw(test_dir);
+    let mut statement = connection
+        .prepare(
+            "SELECT i.kind, i.modality, i.id FROM index_instances i
+             JOIN generation_components gc ON gc.instance_id = i.id
+             WHERE gc.generation_id = ?1 ORDER BY i.id",
+        )
+        .unwrap();
+    statement
+        .query_map([generation.0], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
+}
+
+fn generation_state(store: &Store, test_dir: &TestDir, generation: GenerationId) -> String {
+    let _ = store;
+    raw(test_dir)
+        .query_row(
+            "SELECT state FROM generations WHERE id = ?1",
+            [generation.0],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+/// A `building` vector instance of one generation, made stale on purpose.
+fn lag_one_building_instance(test_dir: &TestDir, generation: GenerationId) {
+    let connection = raw(test_dir);
+    connection
+        .execute(
+            "UPDATE index_instances SET applied_through = 0
+             WHERE id = (
+               SELECT MIN(gc.instance_id) FROM generation_components gc
+               JOIN index_instances i ON i.id = gc.instance_id
+               WHERE gc.generation_id = ?1 AND i.state = 'building')",
+            [generation.0],
+        )
+        .unwrap();
+}
+
+fn catch_up(test_dir: &TestDir, generation: GenerationId) {
+    let connection = raw(test_dir);
+    connection
+        .execute(
+            "UPDATE index_instances SET applied_through =
+               COALESCE((SELECT CAST(value AS INTEGER) FROM store_meta
+                         WHERE key = 'commit_seq'), 0)
+             WHERE id IN (
+               SELECT instance_id FROM generation_components WHERE generation_id = ?1)",
+            [generation.0],
+        )
+        .unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// R31: recipes, keys, and immutability
+// ---------------------------------------------------------------------------
+
+// SPEC-0006-R31
+#[test]
+fn recipe_change_creates_new_generation() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let first = store.ensure_text_generation(semantic_recipe(4))?;
+    // The same recipe again is the same generation: no rebuild without a change.
+    let again = store.ensure_text_generation(semantic_recipe(4))?;
+    assert_eq!(first, again, "an unchanged recipe reuses the generation");
+
+    let mut changed = semantic_recipe(4);
+    changed.space.as_mut().expect("space").revision = "r2".into();
+    let second = store.ensure_text_generation(changed)?;
+    assert_ne!(second, first, "a recipe element change is a new generation");
+    assert_eq!(active_of(&store, "text"), second);
+    assert_eq!(generation_state(&store, &test_dir, first), "retired");
+
+    // A lexical-only generation cannot cover the active one's vector component,
+    // so it starts building and the active generation stays in place.
+    let mut lexical_only = semantic_recipe(4);
+    lexical_only.space = None;
+    lexical_only.vectors.clear();
+    let returned = store.ensure_text_generation(lexical_only)?;
+    assert_eq!(returned, second, "an incomplete build never replaces it");
+    let started = building_of(&store, "text").expect("a background build");
+    assert_ne!(started, second);
+    assert_eq!(active_of(&store, "text"), second);
+    store.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0006-R31
+#[test]
+fn generation_recipe_is_immutable() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let first = {
+        let store = open(&test_dir)?;
+        let reference = semantic_recipe(4);
+        let first = store.ensure_text_generation(reference)?;
+        // Promote another generation on top and collect the first row.
+        let second = store.ensure_text_generation(recipe_in_space("test/space-b", 4))?;
+        assert_ne!(first, second);
+        store.shutdown()?;
+        first
+    };
+    let (recipe_before, key_before): (String, String) = {
+        let connection = raw(&test_dir);
+        connection
+            .query_row(
+                "SELECT recipe, recipe_key FROM generations WHERE id = ?1",
+                [first.0],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap()
+    };
+    // Reopen (which collects the retired row's data), rebuild on top, and check
+    // the recorded recipe of the live generation never changed.
+    let store = open(&test_dir)?;
+    store.ensure_text_generation(recipe_in_space("test/space-c", 4))?;
+    collect(&store)?;
+    let (recipe_after, key_after): (String, String) = {
+        let connection = raw(&test_dir);
+        connection
+            .query_row(
+                "SELECT recipe, recipe_key FROM generations WHERE id = ?1",
+                [first.0],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap()
+    };
+    assert_eq!(
+        recipe_before, recipe_after,
+        "a recipe row is never rewritten"
+    );
+    assert_eq!(key_before, key_after);
+    store.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0006-R31
+#[test]
+fn space_key_ignores_build_only_elements() {
+    // The space key is derived from the embedding-space elements only.
+    let base = semantic_recipe(4);
+    let space = base.space.clone().expect("a space");
+    let key = seeky_store::space_key(&space).expect("space key");
+
+    // Build-only elements: the lexical analyzer, the vector backend and its
+    // quantization, and the chunking key.
+    let mut analyzer = base.clone();
+    analyzer.lexical = Some(seeky_core::BackendChoice {
+        backend: "fts5".into(),
+        backend_version: 1,
+        config: LexicalAnalyzer::Fts5Porter.config_json(),
+    });
+    let mut backend = base.clone();
+    backend.vectors[0].backend.backend = "flat-int8".into();
+    backend.vectors[0].encoding = "int8".into();
+    let mut chunking = base.clone();
+    chunking.chunking_key = Some("chunking-v2".into());
+    for recipe in [analyzer, backend, chunking] {
+        assert_eq!(
+            seeky_store::space_key(recipe.space.as_ref().expect("space")).expect("key"),
+            key,
+            "a build-only element never changes the space key"
+        );
+    }
+
+    // Every space element does.
+    for mutate in [
+        |space: &mut seeky_core::SpaceRecipe| space.model_id = "other/model".into(),
+        |space: &mut seeky_core::SpaceRecipe| space.revision = "r9".into(),
+        |space: &mut seeky_core::SpaceRecipe| space.dimension = 8,
+        |space: &mut seeky_core::SpaceRecipe| space.tokenizer_revision = "t9".into(),
+        |space: &mut seeky_core::SpaceRecipe| space.input_recipe_version += 1,
+        |space: &mut seeky_core::SpaceRecipe| space.parity_group = "pg-other".into(),
+        |space: &mut seeky_core::SpaceRecipe| space.space_id = "other/space".into(),
+    ] {
+        let mut changed = space.clone();
+        mutate(&mut changed);
+        assert_ne!(
+            seeky_store::space_key(&changed).expect("key"),
+            key,
+            "a space element is part of the space key"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// R32: space and parity safety in the writer
+// ---------------------------------------------------------------------------
+
+// SPEC-0006-R32
+#[test]
+fn foreign_space_vector_is_rejected() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let corpus = seed(
+        &test_dir,
+        &[("alpha.txt", "alpha beta")],
+        recipe_in_space("test/space-a", 4),
+    )?;
+    let generation = active_of(&corpus.store, "text");
+    let units = corpus.units();
+    // A producer from another parity group never writes into this space.
+    let error = embed_all(&corpus.store, generation, &units, 4, "pg-foreign")
+        .expect_err("a foreign parity group is refused");
+    assert!(
+        matches!(
+            error,
+            StoreError::Index(seeky_core::IndexError::SpaceMismatch)
+        ),
+        "unexpected {error:?}"
+    );
+    let connection = raw(&test_dir);
+    let vectors: i64 = connection
+        .query_row("SELECT COUNT(*) FROM vector_entries", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(vectors, 0, "the refused vector changed nothing");
+    let cache: i64 = connection
+        .query_row("SELECT COUNT(*) FROM embedding_cache", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(cache, 0, "and never wrote a cache row either");
+    // The recorded parity group is accepted.
+    embed_all(&corpus.store, generation, &units, 4, "pg-test")?;
+    assert!(corpus.store.read()?.dense_available());
+    corpus.store.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0006-R32
+#[test]
+fn cache_lookup_is_scoped_by_space() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let corpus = seed(
+        &test_dir,
+        &[("alpha.txt", "alpha beta")],
+        recipe_in_space("test/space-a", 4),
+    )?;
+    let generation = active_of(&corpus.store, "text");
+    let units = corpus.units();
+    embed_all(&corpus.store, generation, &units, 4, "pg-test")?;
+    let space_a = corpus
+        .store
+        .read()?
+        .generation_space(generation)?
+        .expect("live")
+        .space_key
+        .expect("a space");
+    let mut other = semantic_recipe(4);
+    other.space.as_mut().expect("space").space_id = "test/space-b".into();
+    let space_b = seeky_store::space_key(other.space.as_ref().expect("space"))?;
+    assert_ne!(space_a, space_b);
+    let (unit, input) = units[0].clone();
+    let request = [seeky_store::EmbedRequest {
+        unit: UnitRef::Passage(unit),
+        input: input.clone(),
+    }];
+    let snapshot = corpus.store.read()?;
+    let hit = snapshot.lookup_embeddings(&space_a, &request)?;
+    let miss = snapshot.lookup_embeddings(&space_b, &request)?;
+    assert!(matches!(hit[0], seeky_store::CacheLookup::Hit(_)));
+    assert!(matches!(miss[0], seeky_store::CacheLookup::Miss));
+    drop(snapshot);
+    corpus.store.shutdown()?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// R33: a query in a foreign space is a typed error, never a silent skip
+// ---------------------------------------------------------------------------
+
+// SPEC-0006-R33
+#[test]
+fn query_in_foreign_space_is_typed_error() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let corpus = seed(
+        &test_dir,
+        &[("alpha.txt", "alpha beta")],
+        semantic_recipe(4),
+    )?;
+    let generation = active_of(&corpus.store, "text");
+    embed_all(&corpus.store, generation, &corpus.units(), 4, "pg-test")?;
+    let snapshot = corpus.store.read()?;
+    let index = snapshot.vector(Modality::Text)?.expect("a text instance");
+    let error = index
+        .search(
+            &seeky_core::QueryVector {
+                space_key: "not-the-recorded-space",
+                values: &[1.0, 0.0, 0.0, 0.0],
+            },
+            seeky_core::UnitFilter::All,
+            10,
+        )
+        .expect_err("a foreign query vector is refused");
+    assert!(matches!(error, seeky_core::IndexError::SpaceMismatch));
+    drop(snapshot);
+    corpus.store.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0006-R33
+#[test]
+fn lexical_results_survive_space_mismatch() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let corpus = seed(
+        &test_dir,
+        &[("alpha.txt", "alpha beta")],
+        semantic_recipe(4),
+    )?;
+    let generation = active_of(&corpus.store, "text");
+    embed_all(&corpus.store, generation, &corpus.units(), 4, "pg-test")?;
+    let snapshot = corpus.store.read()?;
+    let index = snapshot.vector(Modality::Text)?.expect("a text instance");
+    assert!(
+        index
+            .search(
+                &seeky_core::QueryVector {
+                    space_key: "other-space",
+                    values: &[1.0, 0.0, 0.0, 0.0],
+                },
+                seeky_core::UnitFilter::All,
+                10,
+            )
+            .is_err()
+    );
+    // The other retrievers keep serving.
+    assert_eq!(lexical_ids(&snapshot, "\"alpha\"*", 10)?.len(), 1);
+    assert_eq!(filename_passage_ids(&snapshot, "alpha", 10)?.len(), 1);
+    drop(snapshot);
+    corpus.store.shutdown()?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// R34: the active generation keeps serving while another builds
+// ---------------------------------------------------------------------------
+
+// SPEC-0006-R34
+#[test]
+fn active_serves_during_build() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let corpus = seed(
+        &test_dir,
+        &[("alpha.txt", "alpha beta")],
+        semantic_recipe(4),
+    )?;
+    let active = active_of(&corpus.store, "text");
+    embed_all(&corpus.store, active, &corpus.units(), 4, "pg-test")?;
+    let building = begin(&corpus.store, recipe_in_space("test/space-b", 4));
+    assert_ne!(building, active);
+    // The published snapshot still names the active generation, and every
+    // retriever answers.
+    let snapshot = corpus.store.read()?;
+    assert_eq!(snapshot.text().expect("text").generation, active);
+    assert_eq!(lexical_ids(&snapshot, "\"alpha\"*", 10)?.len(), 1);
+    assert_eq!(filename_passage_ids(&snapshot, "alpha", 10)?.len(), 1);
+    assert_eq!(vector_hits(&snapshot, &[1.0, 0.0, 0.0, 0.0], 10)?.len(), 1);
+    drop(snapshot);
+    corpus.store.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0006-R34
+#[test]
+fn changes_during_build_reach_both_generations() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let corpus_dir = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus_dir)?;
+    let root = add_root(&store, &corpus_dir)?;
+    let before = corpus_dir.join("before.txt");
+    write_file(&store, &root, &before, "before", "before passage")?;
+    // Two lexical generations with different analyzers: they own different FTS
+    // tables, so a change reaching both is observable.
+    store.ensure_text_generation(lexical_recipe(LexicalAnalyzer::DEFAULT))?;
+    let active = active_of(&store, "text");
+    let building = begin(&store, lexical_recipe(LexicalAnalyzer::Fts5Porter));
+
+    let during = corpus_dir.join("during.txt");
+    write_file(&store, &root, &during, "during", "during passage")?;
+
+    let active_lexical = components(&test_dir, active)
+        .into_iter()
+        .find(|(kind, _, _)| kind == "lexical")
+        .expect("active lexical")
+        .2;
+    let building_lexical = components(&test_dir, building)
+        .into_iter()
+        .find(|(kind, _, _)| kind == "lexical")
+        .expect("building lexical")
+        .2;
+    assert_ne!(
+        active_lexical, building_lexical,
+        "different analyzers are different components"
+    );
+    let connection = raw(&test_dir);
+    let count = |instance: i64| -> i64 {
+        connection
+            .query_row(
+                &format!("SELECT COUNT(*) FROM lexical_fts_{instance}"),
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(count(active_lexical), 2, "the active table sees both files");
+    assert_eq!(
+        count(building_lexical),
+        2,
+        "the building table receives the change committed during its build"
+    );
+    // The change is really in the building table, not only counted.
+    let hits = |instance: i64| -> i64 {
+        connection
+            .query_row(
+                &format!(
+                    "SELECT COUNT(*) FROM lexical_fts_{instance}
+                     WHERE lexical_fts_{instance} MATCH '\"during\"*'"
+                ),
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(hits(building_lexical), 1);
+    // Search never waits for the build.
+    let snapshot = store.read()?;
+    assert_eq!(snapshot.text().expect("text").generation, active);
+    assert_eq!(lexical_ids(&snapshot, "\"during\"*", 10)?.len(), 1);
+    drop(snapshot);
+    store.shutdown()?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// R35: promotion rules and atomic publication
+// ---------------------------------------------------------------------------
+
+// SPEC-0006-R35
+#[test]
+fn promotion_refused_until_caught_up() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let corpus = seed(
+        &test_dir,
+        &[("alpha.txt", "alpha beta")],
+        semantic_recipe(4),
+    )?;
+    let active = active_of(&corpus.store, "text");
+    embed_all(&corpus.store, active, &corpus.units(), 4, "pg-test")?;
+    let building = begin(&corpus.store, recipe_in_space("test/space-b", 4));
+    embed_all(&corpus.store, building, &corpus.units(), 4, "pg-test")?;
+    // A stale component (as a crash between SQLite and an external apply would
+    // leave it) blocks promotion.
+    lag_one_building_instance(&test_dir, building);
+    let error = promote(&corpus.store, building).expect_err("not caught up");
+    assert!(
+        matches!(
+            error,
+            StoreError::GenerationConflict(GenerationConflict::NotCaughtUp(id)) if id == building
+        ),
+        "unexpected {error:?}"
+    );
+    assert_eq!(active_of(&corpus.store, "text"), active);
+    catch_up(&test_dir, building);
+    promote(&corpus.store, building)?;
+    assert_eq!(active_of(&corpus.store, "text"), building);
+    corpus.store.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0006-R35
+#[test]
+fn promotion_refused_below_active_coverage() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let corpus = seed(
+        &test_dir,
+        &[("alpha.txt", "alpha beta"), ("beta.txt", "beta gamma")],
+        semantic_recipe(4),
+    )?;
+    let active = active_of(&corpus.store, "text");
+    let units = corpus.units();
+    assert_eq!(units.len(), 2);
+    embed_all(&corpus.store, active, &units, 4, "pg-test")?;
+
+    let building = begin(&corpus.store, recipe_in_space("test/space-b", 4));
+    // Only one of two units is covered.
+    embed_all(&corpus.store, building, &units[..1], 4, "pg-test")?;
+    let error = promote(&corpus.store, building).expect_err("below coverage");
+    assert!(
+        matches!(
+            error,
+            StoreError::GenerationConflict(GenerationConflict::BelowCoverage(id)) if id == building
+        ),
+        "unexpected {error:?}"
+    );
+    assert_eq!(active_of(&corpus.store, "text"), active);
+    // The active generation's retrievers are untouched.
+    let snapshot = corpus.store.read()?;
+    assert_eq!(vector_hits(&snapshot, &[1.0, 0.0, 0.0, 0.0], 10)?.len(), 2);
+    drop(snapshot);
+
+    embed_all(&corpus.store, building, &units[1..], 4, "pg-test")?;
+    promote(&corpus.store, building)?;
+    assert_eq!(active_of(&corpus.store, "text"), building);
+    corpus.store.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0006-R35
+#[test]
+fn readers_never_observe_mixed_generations() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let corpus = seed(
+        &test_dir,
+        &[("alpha.txt", "alpha beta")],
+        semantic_recipe(4),
+    )?;
+    let first = active_of(&corpus.store, "text");
+    let units = corpus.units();
+    embed_all(&corpus.store, first, &units, 4, "pg-test")?;
+
+    // The promoter records each new generation's components *before* promoting
+    // it, so a reader that sees the generation published always finds the row.
+    let expected: Arc<std::sync::Mutex<std::collections::HashMap<GenerationId, (i64, i64)>>> =
+        Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+    let record = |generation: GenerationId| {
+        let components = components(&test_dir, generation);
+        let lexical = components
+            .iter()
+            .find(|(kind, _, _)| kind == "lexical")
+            .expect("lexical")
+            .2;
+        let vector = components
+            .iter()
+            .find(|(kind, _, _)| kind == "vector")
+            .expect("vector")
+            .2;
+        expected
+            .lock()
+            .expect("map")
+            .insert(generation, (lexical, vector));
+    };
+    record(first);
+
+    let threads = 4;
+    let barrier = Arc::new(std::sync::Barrier::new(threads + 1));
+    let observations = Arc::new(AtomicUsize::new(0));
+    let store = corpus.store.clone();
+    let barrier_ref = barrier.clone();
+    let observations_ref = observations.clone();
+    let expected_ref = expected.clone();
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            let store = store.clone();
+            let barrier = barrier_ref.clone();
+            let observations = observations_ref.clone();
+            let expected = expected_ref.clone();
+            scope.spawn(move || {
+                barrier.wait();
+                for _ in 0..400 {
+                    let snapshot: ReadSnapshot = store.read().expect("snapshot");
+                    let text = snapshot.text().expect("text");
+                    let row = expected
+                        .lock()
+                        .expect("map")
+                        .get(&text.generation)
+                        .copied()
+                        .expect("a recorded generation");
+                    let lexical = text.lexical.instance().expect("ready lexical").instance_id;
+                    let vector = text
+                        .vector(Modality::Text)
+                        .expect("vector")
+                        .instance()
+                        .expect("ready vector")
+                        .instance_id;
+                    assert_eq!(
+                        (lexical, vector),
+                        row,
+                        "generation {} was published with other components",
+                        text.generation.0
+                    );
+                    observations.fetch_add(1, Ordering::SeqCst);
+                }
+            });
+        }
+        barrier.wait();
+        for round in 0..20 {
+            // A blue/green cycle: a new generation, completed, then promoted.
+            // Promotion is the only way a generation becomes active, so this is
+            // the real sequence readers race against.
+            let recipe = recipe_in_space(&format!("test/space-{round}"), 4);
+            let next = begin(&store, recipe);
+            embed_all(&store, next, &units, 4, "pg-test").expect("fill");
+            record(next);
+            promote(&store, next).expect("promotion");
+        }
+    });
+    assert!(observations.load(Ordering::SeqCst) > 0);
+    corpus.store.shutdown()?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// R37: garbage collection
+// ---------------------------------------------------------------------------
+
+// SPEC-0006-R37
+#[test]
+fn gc_waits_for_snapshot_release() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let corpus = seed(
+        &test_dir,
+        &[("alpha.txt", "alpha beta")],
+        semantic_recipe(4),
+    )?;
+    let first = active_of(&corpus.store, "text");
+    embed_all(&corpus.store, first, &corpus.units(), 4, "pg-test")?;
+    // A search pinned on the current generation.
+    let held = corpus.store.read()?;
+    assert_eq!(held.text().expect("text").generation, first);
+
+    let second = begin(&corpus.store, recipe_in_space("test/space-b", 4));
+    embed_all(&corpus.store, second, &corpus.units(), 4, "pg-test")?;
+    promote(&corpus.store, second)?;
+    assert_eq!(generation_state(&corpus.store, &test_dir, first), "retired");
+
+    // The retired generation's data stays while the snapshot holds it.
+    collect(&corpus.store)?;
+    assert_eq!(
+        generation_state(&corpus.store, &test_dir, first),
+        "retired",
+        "a pinned generation is not collected"
+    );
+    assert!(
+        test_dir
+            .data_dir()
+            .join("index")
+            .join(format!("gen-{}", first.0))
+            .exists()
+    );
+    let first_vector = components(&test_dir, first)
+        .into_iter()
+        .find(|(kind, _, _)| kind == "vector")
+        .expect("a vector component")
+        .2;
+    let instance_rows: i64 = raw(&test_dir)
+        .query_row(
+            "SELECT COUNT(*) FROM index_instances WHERE id = ?1",
+            [first_vector],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(instance_rows, 1, "its exclusive instance survives");
+
+    // Releasing the snapshot makes it collectible.
+    drop(held);
+    collect(&corpus.store)?;
+    assert_eq!(
+        generation_state(&corpus.store, &test_dir, first),
+        "collected"
+    );
+    assert!(
+        !test_dir
+            .data_dir()
+            .join("index")
+            .join(format!("gen-{}", first.0))
+            .exists()
+    );
+    let instance_rows: i64 = raw(&test_dir)
+        .query_row(
+            "SELECT COUNT(*) FROM index_instances WHERE id = ?1",
+            [first_vector],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(instance_rows, 0, "the exclusive instance is removed");
+    // The embedding cache of the retired space is gone; the live space stays.
+    let connection = raw(&test_dir);
+    let retired_space: String = connection
+        .query_row(
+            "SELECT space_key FROM generations WHERE id = ?1",
+            [first.0],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let retired_cache: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM embedding_cache WHERE space_key = ?1",
+            [retired_space],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(retired_cache, 0, "a collected space's cache is deleted");
+    let live_cache: i64 = connection
+        .query_row("SELECT COUNT(*) FROM embedding_cache", [], |row| row.get(0))
+        .unwrap();
+    assert!(live_cache > 0, "the live generation's cache remains");
+    corpus.store.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0006-R37
+#[test]
+fn gc_keeps_shared_and_retained_components() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let corpus = seed(
+        &test_dir,
+        &[("alpha.txt", "alpha beta")],
+        semantic_recipe(4),
+    )?;
+    let first = active_of(&corpus.store, "text");
+    let units = corpus.units();
+    embed_all(&corpus.store, first, &units, 4, "pg-test")?;
+    // The same space: every component is shared by build key.
+    let shared = begin(&corpus.store, semantic_recipe(4));
+    embed_all(&corpus.store, shared, &units, 4, "pg-test")?;
+    promote(&corpus.store, shared)?;
+    assert_eq!(generation_state(&corpus.store, &test_dir, first), "retired");
+    let before = components(&test_dir, shared);
+    collect(&corpus.store)?;
+    assert_eq!(
+        generation_state(&corpus.store, &test_dir, first),
+        "collected"
+    );
+    assert_eq!(
+        components(&test_dir, shared),
+        before,
+        "a shared instance is never deleted with the retired generation"
+    );
+    let cache: i64 = raw(&test_dir)
+        .query_row("SELECT COUNT(*) FROM embedding_cache", [], |row| row.get(0))
+        .unwrap();
+    assert!(cache > 0, "the shared space's cache stays");
+
+    // A retained generation is never collected, even when nothing serves it.
+    let retained = begin(&corpus.store, recipe_in_space("test/space-c", 4));
+    embed_all(&corpus.store, retained, &units, 4, "pg-test")?;
+    promote(&corpus.store, retained)?;
+    assert_eq!(
+        generation_state(&corpus.store, &test_dir, shared),
+        "retired"
+    );
+    raw(&test_dir)
+        .execute(
+            "UPDATE generations SET retained = 1 WHERE id = ?1",
+            [shared.0],
+        )
+        .unwrap();
+    collect(&corpus.store)?;
+    assert_eq!(
+        generation_state(&corpus.store, &test_dir, shared),
+        "retired",
+        "a retained generation is never collected"
+    );
+    assert!(
+        test_dir
+            .data_dir()
+            .join("index")
+            .join(format!("gen-{}", shared.0))
+            .exists(),
+        "its generation directory stays"
+    );
+    corpus.store.shutdown()?;
+    Ok(())
+}
+
+/// The child half of `gc_resumes_after_kill`: reopen (which finishes the
+/// interrupted collection) with the abort fail point armed.
+fn gc_crash_child() -> ! {
+    let data_dir = std::env::var("SEEKY_GC_DIR").expect("SEEKY_GC_DIR");
+    let _ = Store::open(
+        StoreConfig::new(&data_dir),
+        Arc::new(FixedDisk { free: u64::MAX }),
+    );
+    std::process::exit(3)
+}
+
+// SPEC-0006-R37
+#[test]
+fn gc_resumes_after_kill() -> TestResult {
+    if std::env::var("SEEKY_GC_DIR").is_ok() {
+        gc_crash_child();
+    }
+    let test_dir = TestDir::new()?;
+    let corpus = seed(
+        &test_dir,
+        &[("alpha.txt", "alpha beta")],
+        semantic_recipe(4),
+    )?;
+    let first = active_of(&corpus.store, "text");
+    embed_all(&corpus.store, first, &corpus.units(), 4, "pg-test")?;
+    let second = begin(&corpus.store, recipe_in_space("test/space-b", 4));
+    embed_all(&corpus.store, second, &corpus.units(), 4, "pg-test")?;
+    promote(&corpus.store, second)?;
+    corpus.store.shutdown()?;
+    // The retired generation and its directory exist; the child aborts after
+    // deleting the directory and before collecting the rows.
+    assert_eq!(generation_state_session(&test_dir, first), "retired");
+    let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .arg("--exact")
+        .arg("gc_resumes_after_kill")
+        .arg("--nocapture")
+        .env("SEEKY_GC_DIR", test_dir.data_dir())
+        .env("SEEKY_STORE_FAIL_POINT", "during_gc")
+        .output()
+        .expect("child output");
+    assert!(
+        !output.status.success(),
+        "the child must abort mid-collection: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !test_dir
+            .data_dir()
+            .join("index")
+            .join(format!("gen-{}", first.0))
+            .exists(),
+        "the child removed the directory before dying"
+    );
+    // Reopening finishes the interrupted collection idempotently.
+    let store = open(&test_dir)?;
+    assert_eq!(generation_state(&store, &test_dir, first), "collected");
+    assert!(store.read()?.text().is_some());
+    collect(&store)?;
+    assert_eq!(generation_state(&store, &test_dir, first), "collected");
+    store.shutdown()?;
+    Ok(())
+}
+
+fn generation_state_session(test_dir: &TestDir, generation: GenerationId) -> String {
+    raw(test_dir)
+        .query_row(
+            "SELECT state FROM generations WHERE id = ?1",
+            [generation.0],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+// ---------------------------------------------------------------------------
+// R38/R39/R40: build resume, disk gates, and status privacy
+// ---------------------------------------------------------------------------
+
+// SPEC-0006-R38
+#[test]
+fn new_request_abandons_building_generation() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let corpus = seed(
+        &test_dir,
+        &[("alpha.txt", "alpha beta")],
+        semantic_recipe(4),
+    )?;
+    let abandoned = begin(&corpus.store, recipe_in_space("test/space-b", 4));
+    let replacement = begin(&corpus.store, recipe_in_space("test/space-c", 4));
+    assert_ne!(abandoned, replacement);
+    assert_eq!(
+        generation_state(&corpus.store, &test_dir, abandoned),
+        "abandoned"
+    );
+    assert_eq!(building_of(&corpus.store, "text"), Some(replacement));
+    // The superseded build is collectible once nothing references it.
+    collect(&corpus.store)?;
+    assert_eq!(
+        generation_state(&corpus.store, &test_dir, abandoned),
+        "collected"
+    );
+    corpus.store.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0006-R39
+#[test]
+fn build_refused_when_disk_insufficient() -> TestResult {
+    let test_dir = TestDir::new()?;
+    // A store whose volume has less free space than the configured floor.
+    let store = open_with_free(&test_dir, 1_000_000)?;
+    let corpus_dir = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus_dir)?;
+    let root = add_root(&store, &corpus_dir)?;
+    let path = corpus_dir.join("alpha.txt");
+    write_file(&store, &root, &path, "alpha", "alpha beta")?;
+    let error = store
+        .writer()
+        .submit(WriteCommand::BeginGeneration(recipe_in_space(
+            "test/space-b",
+            4,
+        )))?
+        .wait()
+        .expect_err("the build cannot fit");
+    assert!(
+        matches!(error, StoreError::InsufficientDisk { .. }),
+        "unexpected {error:?}"
+    );
+    assert!(building_of(&store, "text").is_none(), "nothing was started");
+    // The active generation still serves every query.
+    assert_eq!(active_of(&store, "text"), GenerationId(1));
+    let snapshot = store.read()?;
+    assert_eq!(lexical_ids(&snapshot, "\"alpha\"*", 10)?.len(), 1);
+    drop(snapshot);
+    store.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0006-R39
+#[test]
+fn build_pauses_on_low_disk() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let (store, probe) = open_with_mutable(&test_dir);
+    let corpus_dir = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus_dir)?;
+    let root = add_root(&store, &corpus_dir)?;
+    let path = corpus_dir.join("alpha.txt");
+    write_file(&store, &root, &path, "alpha", "alpha beta")?;
+    store.ensure_text_generation(semantic_recipe(4))?;
+    let active = active_of(&store, "text");
+    let units = passages_of(&store, &root, &path);
+    let building = begin(&store, recipe_in_space("test/space-b", 4));
+    let events = store.subscribe();
+    // The volume drops below the floor while the build is running.
+    probe.free.store(0, Ordering::SeqCst);
+    let error = embed_all(&store, building, &units, 4, "pg-test")
+        .expect_err("the build pauses below the floor");
+    assert!(
+        matches!(error, StoreError::InsufficientDisk { .. }),
+        "unexpected {error:?}"
+    );
+    let event = events
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("a LowDisk event");
+    assert!(matches!(event, StorageEvent::LowDisk { available: 0 }));
+    // Search is not paused, and the build resumes once space returns.
+    let snapshot = store.read()?;
+    assert_eq!(snapshot.text().expect("text").generation, active);
+    assert_eq!(lexical_ids(&snapshot, "\"alpha\"*", 10)?.len(), 1);
+    drop(snapshot);
+    probe.free.store(u64::MAX, Ordering::SeqCst);
+    embed_all(&store, building, &units, 4, "pg-test")?;
+    promote(&store, building)?;
+    assert_eq!(active_of(&store, "text"), building);
+    store.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0006-R40
+#[test]
+fn generation_status_has_no_paths() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let corpus = seed(
+        &test_dir,
+        &[("alpha.txt", "alpha beta")],
+        semantic_recipe(4),
+    )?;
+    let building = begin(&corpus.store, recipe_in_space("test/space-b", 4));
+    let status = corpus.store.generation_status()?;
+    let json = serde_json::to_string(&status)?;
+    let data_dir = test_dir.data_dir().to_string_lossy().to_string();
+    assert!(
+        !json.contains(&data_dir),
+        "status leaked the data dir: {json}"
+    );
+    assert!(!json.contains("alpha.txt"), "status leaked a file name");
+    assert!(!json.contains("\\\\"), "status leaked a path separator");
+    assert!(!json.contains("cache"), "status leaked a directory name");
+    let text = status
+        .iter()
+        .find(|status| status.channel.0 == "text")
+        .expect("text channel");
+    assert!(text.active.is_some());
+    assert_eq!(text.building, Some(building));
+    assert!(
+        text.active_recipe_key
+            .as_deref()
+            .is_some_and(|key| key.len() == 64),
+        "a recipe key is a hash, not a recipe"
+    );
+    assert!(
+        text.building_recipe_key
+            .as_deref()
+            .is_some_and(|key| key.len() == 64)
+    );
+    assert!(
+        text.components
+            .iter()
+            .all(|component| component.build_key.len() == 64)
+    );
+    corpus.store.shutdown()?;
+    Ok(())
+}
+
+/// The build key of the as-built defaults is what the text generation shares;
+/// this keeps the helper type-checked against `BackendDefaults`.
+#[test]
+fn backend_defaults_match_the_helper_recipes() {
+    let defaults = BackendDefaults::default();
+    let recipe = lexical_recipe(LexicalAnalyzer::DEFAULT);
+    assert_eq!(recipe.lexical.as_ref(), Some(&defaults.lexical));
+    assert_eq!(recipe.filename.as_ref(), Some(&defaults.filename));
+    assert_eq!(
+        semantic_recipe(4).vectors[0].backend,
+        defaults.vector,
+        "the semantic helper uses the as-built vector backend"
+    );
+    let _ = IndexKind::Vector;
+}

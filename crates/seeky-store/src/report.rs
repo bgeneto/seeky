@@ -6,7 +6,7 @@
 use crate::error::sqlite_to_store_error;
 use crate::generations;
 use crate::{Result, StoreError};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use seeky_core::{ChannelId, GenerationId, IndexKind, Modality};
 use serde::Serialize;
 use std::path::Path;
@@ -52,6 +52,11 @@ pub struct GenerationStatus {
     pub active: Option<GenerationId>,
     /// Building generation.
     pub building: Option<GenerationId>,
+    /// Recipe key of the active generation (a hash; no recipe element, path,
+    /// or content is disclosed).
+    pub active_recipe_key: Option<String>,
+    /// Recipe key of the building generation.
+    pub building_recipe_key: Option<String>,
     /// Components of the active and building generations.
     pub components: Vec<ComponentStatus>,
 }
@@ -238,8 +243,24 @@ pub(crate) fn generation_status_of(conn: &Connection) -> Result<Vec<GenerationSt
             channel: channel.channel,
             active: channel.active,
             building: channel.building,
+            active_recipe_key: recipe_key_of(conn, channel.active)?,
+            building_recipe_key: recipe_key_of(conn, channel.building)?,
             components,
         });
     }
     Ok(result)
+}
+
+/// The recorded recipe key of one generation; `None` when there is none.
+fn recipe_key_of(conn: &Connection, generation: Option<GenerationId>) -> Result<Option<String>> {
+    let Some(generation) = generation else {
+        return Ok(None);
+    };
+    conn.query_row(
+        "SELECT recipe_key FROM generations WHERE id = ?1",
+        rusqlite::params![generation.0],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(sqlite_to_store_error)
 }

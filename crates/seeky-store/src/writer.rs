@@ -11,12 +11,12 @@
 use crate::db::{self, EmbeddedUnit, FileRecord, PassageRecord, UnitKind};
 use crate::error::sqlite_to_store_error;
 use crate::generations;
-use crate::{FailPoint, Result, StoreError, StoreInner, StoreMessage, jobs};
+use crate::{FailPoint, Result, StorageEvent, StoreError, StoreInner, StoreMessage, jobs};
 use rusqlite::{Connection, OptionalExtension, params};
 use seeky_core::{
     ChangeSeq, ChannelId, EntityKind, FileId, GenerationConflict, GenerationId, GenerationRecipe,
-    IndexError, IndexKind, JobErrorKind, JobId, JobOutcome, Modality, NewJob, RootId,
-    StoreComponent,
+    GenerationState, IndexError, IndexKind, JobErrorKind, JobId, JobOutcome, Modality, NewJob,
+    RootId, StoreComponent,
 };
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -325,6 +325,7 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
     let mut touched: BTreeSet<i64> = BTreeSet::new();
     let mut touched_vectors: BTreeSet<i64> = BTreeSet::new();
     let mut outbox: Vec<(i64, UnitKind, i64, &'static str)> = Vec::new();
+    let mut events: Vec<StorageEvent> = Vec::new();
     let mut resolved: Vec<(InFlight, Result<()>)> = Vec::with_capacity(batch.len());
 
     for flight in batch {
@@ -345,6 +346,7 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
             &mut touched,
             &mut touched_vectors,
             &mut outbox,
+            &mut events,
         );
         match outcome {
             Ok(()) => {
@@ -367,6 +369,10 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
             // Publish before resolving: after a submission resolves, every new
             // read snapshot must observe the write (SPEC-0006-R8).
             crate::publish(inner, &state.conn, state.commit_seq);
+            // A lifecycle event is only true once its transaction committed.
+            for event in events {
+                inner.emit(&event);
+            }
             for (flight, outcome) in resolved {
                 let _ = flight.reply.send(outcome.map(|()| new_seq));
             }
@@ -459,6 +465,7 @@ fn apply_external(inner: &Arc<StoreInner>, state: &mut WriterState) {
 }
 
 /// Apply one command inside its savepoint.
+#[allow(clippy::too_many_arguments)]
 fn apply_one(
     conn: &Connection,
     inner: &StoreInner,
@@ -466,6 +473,7 @@ fn apply_one(
     touched: &mut BTreeSet<i64>,
     touched_vectors: &mut BTreeSet<i64>,
     outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
+    events: &mut Vec<StorageEvent>,
 ) -> Result<()> {
     match command {
         WriteCommand::CommitFile {
@@ -506,14 +514,26 @@ fn apply_one(
             generation,
             entries,
             jobs_done,
-        } => commit_embeddings(
-            conn,
-            *generation,
-            entries,
-            jobs_done,
-            touched_vectors,
-            outbox,
-        ),
+        } => {
+            // R39: a build pauses (its jobs defer) while the volume is below
+            // the floor; search is never paused, so the active generation keeps
+            // answering.
+            if let Some(free) = building_generation_low_disk(conn, inner, *generation)? {
+                events.push(StorageEvent::LowDisk { available: free });
+                return Err(StoreError::InsufficientDisk {
+                    needed: inner.config.min_free_bytes,
+                    available: free,
+                });
+            }
+            commit_embeddings(
+                conn,
+                *generation,
+                entries,
+                jobs_done,
+                touched_vectors,
+                outbox,
+            )
+        }
         WriteCommand::EnqueueJobs(jobs) => jobs::enqueue(conn, jobs).map(|_| ()),
         WriteCommand::FinishJob { id, outcome } => jobs::finish(conn, *id, outcome),
         WriteCommand::DeferJob {
@@ -524,11 +544,36 @@ fn apply_one(
         } => jobs::defer(conn, *id, *attempts, *not_before_ms, *reason),
         WriteCommand::PruneJobs { root_id } => jobs::prune(conn, root_id).map(|_| ()),
         WriteCommand::BeginGeneration(recipe) => {
-            generations::begin_generation(conn, &inner.index_dir, recipe)
+            let lifecycle = generations::begin_generation(
+                conn,
+                &inner.index_dir,
+                inner.disk.as_ref(),
+                inner.config.min_free_bytes,
+                recipe,
+            )?;
+            events.extend(lifecycle);
+            Ok(())
         }
-        WriteCommand::Promote(id) => generations::promote(conn, *id),
-        WriteCommand::Abandon(id) => generations::abandon(conn, *id),
-        WriteCommand::CollectGarbage => generations::collect_garbage(conn, &inner.index_dir),
+        WriteCommand::Promote(id) => {
+            let lifecycle = generations::promote(conn, &inner.index_dir, *id)?;
+            events.extend(lifecycle);
+            Ok(())
+        }
+        WriteCommand::Abandon(id) => {
+            let lifecycle = generations::abandon(conn, *id)?;
+            events.extend(lifecycle);
+            Ok(())
+        }
+        WriteCommand::CollectGarbage => {
+            let lifecycle = generations::collect_garbage(
+                conn,
+                &inner.index_dir,
+                &|generation| inner.snapshot_referenced(generation),
+                inner.hooks.fail_point == Some(FailPoint::DuringGarbageCollection),
+            )?;
+            events.extend(lifecycle);
+            Ok(())
+        }
         WriteCommand::ReplayOutbox => match inner.external.as_ref() {
             Some(applier) => {
                 generations::apply_outbox(conn, 0, applier.as_ref())?;
@@ -552,6 +597,31 @@ fn apply_one(
             prune_missing(conn, root_id, keep, touched, touched_vectors, outbox)
         }
     }
+}
+
+/// Free bytes when `generation` is a `building` one and the volume is below
+/// `store.disk.min_free_bytes` (SPEC-0006-R39); `None` when the build may
+/// continue or the probe is unavailable.
+fn building_generation_low_disk(
+    conn: &Connection,
+    inner: &StoreInner,
+    generation: GenerationId,
+) -> Result<Option<u64>> {
+    let state: Option<String> = conn
+        .query_row(
+            "SELECT state FROM generations WHERE id = ?1",
+            params![generation.0],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sqlite_to_store_error)?;
+    if state.as_deref() != Some(GenerationState::Building.as_str()) {
+        return Ok(None);
+    }
+    let Ok(free) = inner.disk.free_bytes() else {
+        return Ok(None);
+    };
+    Ok((free < inner.config.min_free_bytes).then_some(free))
 }
 
 fn active_text_chunking(conn: &Connection) -> Result<i64> {
@@ -915,6 +985,7 @@ fn prune_missing(
 struct VectorInstanceRow {
     id: i64,
     space_key: Option<String>,
+    parity_group: Option<String>,
     dimension: Option<i64>,
     modality: Option<String>,
     location: String,
@@ -933,7 +1004,7 @@ fn commit_embeddings(
     let components: Vec<VectorInstanceRow> = {
         let mut statement = conn
             .prepare(
-                "SELECT i.id, i.space_key, i.dimension, i.modality, i.location
+                "SELECT i.id, i.space_key, i.parity_group, i.dimension, i.modality, i.location
                  FROM index_instances i
                  JOIN generation_components gc ON gc.instance_id = i.id
                  WHERE gc.generation_id = ?1 AND i.kind = 'vector'",
@@ -944,9 +1015,10 @@ fn commit_embeddings(
                 Ok(VectorInstanceRow {
                     id: row.get(0)?,
                     space_key: row.get(1)?,
-                    dimension: row.get(2)?,
-                    modality: row.get(3)?,
-                    location: row.get(4)?,
+                    parity_group: row.get(2)?,
+                    dimension: row.get(3)?,
+                    modality: row.get(4)?,
+                    location: row.get(5)?,
                 })
             })
             .map_err(sqlite_to_store_error)?
@@ -966,6 +1038,15 @@ fn commit_embeddings(
             let space_key = instance.space_key.clone().ok_or(StoreError::Corrupt {
                 component: StoreComponent::Index,
             })?;
+            // R32: a vector produced outside the instance's parity group never
+            // enters it. An empty group means the producer did not declare one
+            // (the as-built lane writes the generation's recorded space); a
+            // declared group that differs is a real foreign vector.
+            if !entry.parity_group.is_empty()
+                && instance.parity_group.as_deref() != Some(entry.parity_group.as_str())
+            {
+                return Err(IndexError::SpaceMismatch.into());
+            }
             let dimension = instance
                 .dimension
                 .and_then(|value| u32::try_from(value).ok());

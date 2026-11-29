@@ -59,6 +59,19 @@ pub fn open(test_dir: &TestDir) -> Result<Store, StoreError> {
     Store::open(config(test_dir), disk())
 }
 
+/// Open with an explicit free-space value (SPEC-0006-R39 tests).
+pub fn open_with_free(test_dir: &TestDir, free: u64) -> Result<Store, StoreError> {
+    Store::open(config(test_dir), Arc::new(FixedDisk { free }))
+}
+
+/// Open with an explicit disk probe, so a test can change free space mid-run.
+pub fn open_with_probe(
+    test_dir: &TestDir,
+    probe: Arc<dyn seeky_store::DiskSpace>,
+) -> Result<Store, StoreError> {
+    Store::open(config(test_dir), probe)
+}
+
 pub fn open_with(test_dir: &TestDir, hooks: TestHooks) -> Result<Store, StoreError> {
     Store::open_with(config(test_dir), disk(), hooks)
 }

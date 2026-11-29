@@ -141,10 +141,12 @@ impl VolumeDiskSpace {
 
 impl DiskSpace for VolumeDiskSpace {
     fn free_bytes(&self) -> std::io::Result<u64> {
-        // A platform free-space query arrives with WP-3.7 (R39). Reporting an
-        // unknown limit keeps pre-flight checks from refusing every build.
-        let _ = &self.path;
-        Ok(u64::MAX)
+        // `fs4` is already a workspace dependency (the provisioner probes with
+        // it), so no new crate enters the product and no unsafe block is needed
+        // (SPEC-0006 §5.6, R39). A volume that cannot be queried reports its
+        // error; the caller then treats free space as unknown instead of
+        // refusing every build.
+        fs4::available_space(&self.path)
     }
 }
 
@@ -226,7 +228,7 @@ impl StoreConfig {
 }
 
 /// Test-only fail points; selected by an environment variable in child
-/// processes (SPEC-0006-R16, R3, R15).
+/// processes (SPEC-0006-R16, R3, R15, R37).
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FailPoint {
@@ -238,6 +240,9 @@ pub enum FailPoint {
     SqliteFull,
     /// Fail inside the migration step.
     MigrationStep,
+    /// Abort after one collected generation directory was removed and before
+    /// its rows were: the crash-recovery half of SPEC-0006-R37.
+    DuringGarbageCollection,
 }
 
 /// One outbox entry handed to an external index applier.
@@ -300,6 +305,60 @@ impl PublishedSnapshots {
             .find(|(channel, _)| channel == id)
             .map(|(_, snapshot)| snapshot.as_ref())
     }
+
+    /// The generation of every channel, in channel order.
+    pub(crate) fn generations(&self) -> Vec<seeky_core::GenerationId> {
+        self.channels
+            .iter()
+            .map(|(_, snapshot)| snapshot.generation)
+            .collect()
+    }
+}
+
+/// How many open read snapshots pin each generation (SPEC-0006-R37).
+///
+/// A retired generation is collected only once no snapshot names it, so a
+/// search that started before a promotion finishes on the generation it began
+/// with. The counter is updated under the published-snapshot lock, which is the
+/// same lock a promotion takes to swap the pointer, so a pin can never miss the
+/// generation it just cloned.
+#[derive(Default)]
+pub(crate) struct GenerationReaders {
+    counts: Mutex<std::collections::HashMap<seeky_core::GenerationId, usize>>,
+}
+
+impl GenerationReaders {
+    pub(crate) fn pin(&self, snapshots: &PublishedSnapshots) -> Vec<seeky_core::GenerationId> {
+        let generations = snapshots.generations();
+        if let Ok(mut counts) = self.counts.lock() {
+            for generation in &generations {
+                *counts.entry(*generation).or_insert(0) += 1;
+            }
+        }
+        generations
+    }
+
+    pub(crate) fn release(&self, generations: &[seeky_core::GenerationId]) {
+        if let Ok(mut counts) = self.counts.lock() {
+            for generation in generations {
+                if let Some(count) = counts.get_mut(generation) {
+                    *count = count.saturating_sub(1);
+                    if *count == 0 {
+                        counts.remove(generation);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether an open snapshot still names this generation. A poisoned map
+    /// reports `true`, which defers collection instead of losing a reader's data.
+    pub(crate) fn referenced(&self, generation: seeky_core::GenerationId) -> bool {
+        self.counts
+            .lock()
+            .map(|counts| counts.get(&generation).is_some_and(|count| *count > 0))
+            .unwrap_or(true)
+    }
 }
 
 /// Shared store state.
@@ -307,10 +366,11 @@ pub(crate) struct StoreInner {
     pub(crate) config: StoreConfig,
     pub(crate) data_dir: PathBuf,
     pub(crate) index_dir: PathBuf,
-    #[allow(dead_code)]
     pub(crate) disk: Arc<dyn DiskSpace>,
     pub(crate) readers: Arc<reader::ReaderPool>,
     pub(crate) published: RwLock<Arc<PublishedSnapshots>>,
+    /// Open read snapshots per generation (SPEC-0006-R37).
+    pub(crate) generation_readers: Arc<GenerationReaders>,
     pub(crate) commit_seq: AtomicU64,
     pub(crate) subscribers: Mutex<Vec<std::sync::mpsc::Sender<StorageEvent>>>,
     pub(crate) paused: Arc<AtomicBool>,
@@ -325,6 +385,11 @@ impl StoreInner {
             return;
         };
         subscribers.retain(|sender| sender.send(event.clone()).is_ok());
+    }
+
+    /// Whether a read snapshot still names this generation.
+    pub(crate) fn snapshot_referenced(&self, generation: seeky_core::GenerationId) -> bool {
+        self.generation_readers.referenced(generation)
     }
 }
 
@@ -429,8 +494,10 @@ impl Store {
         }
         // Recovery finishes any interrupted collection; a bad stored location
         // is reported by the explicit `CollectGarbage` command instead of
-        // making the store unopenable (SPEC-0006 section 5.5).
-        let _ = generations::collect_garbage(&connection, &index_dir);
+        // making the store unopenable (SPEC-0006 section 5.5). A fresh process
+        // holds no snapshot, so every retired or abandoned generation qualifies
+        // here.
+        let _ = generations::collect_garbage(&connection, &index_dir, &|_| false, false);
         for generation in schema::generations_in_states(
             &connection,
             &[GenerationState::Active, GenerationState::Building],
@@ -454,6 +521,7 @@ impl Store {
             disk,
             config,
             published: RwLock::new(Arc::new(published)),
+            generation_readers: Arc::new(GenerationReaders::default()),
             commit_seq: AtomicU64::new(commit_seq),
             subscribers: Mutex::new(Vec::new()),
             paused: paused.clone(),
@@ -493,18 +561,26 @@ impl Store {
         connection
             .execute_batch("BEGIN DEFERRED")
             .map_err(error::sqlite_to_store_error)?;
-        let generations = self
-            .inner
-            .published
-            .read()
-            .map_err(|_| seeky_core::StoreError::Corrupt {
-                component: seeky_core::StoreComponent::Database,
-            })?
-            .clone();
+        // Pin the generations under the same lock a promotion takes to swap the
+        // pointer, so a generation is never collected between the clone and the
+        // pin (SPEC-0006-R37).
+        let (generations, pinned) = {
+            let published =
+                self.inner
+                    .published
+                    .read()
+                    .map_err(|_| seeky_core::StoreError::Corrupt {
+                        component: seeky_core::StoreComponent::Database,
+                    })?;
+            let pinned = self.inner.generation_readers.pin(&published);
+            (published.clone(), pinned)
+        };
         Ok(ReadSnapshot::new(
             connection,
             self.inner.readers.clone(),
             generations,
+            pinned,
+            self.inner.generation_readers.clone(),
             self.inner.backend_counts.clone(),
         ))
     }
@@ -572,27 +648,56 @@ impl Store {
         receiver
     }
 
-    /// Start (and immediately promote) a generation for `recipe` unless the
-    /// active text generation already records the same embedding space.
+    /// Ensure the text channel serves `recipe`, starting a background build when
+    /// the recipe differs from the active generation (SPEC-0006 §5.3, R38, R40).
     ///
-    /// The full promotion rules are WP-3.7 (R35); this is the lexical-only to
-    /// first-model transition of SPEC-0006 section 5.3.
+    /// - The active generation already recording this recipe is returned and
+    ///   nothing is started. A provider or precision change inside one parity
+    ///   group leaves `space_key` unchanged, so it lands here (R40).
+    /// - A `building` generation recording this recipe is a resumed build: it is
+    ///   promoted if it already passes R35, and otherwise the active generation
+    ///   keeps serving while the build continues (the caller drives it).
+    /// - Any other recipe starts a new generation, abandoning an existing
+    ///   `building` one (R38) and refusing a build that cannot fit the volume
+    ///   (R39); a first model after a lexical-only start is promoted at once
+    ///   because every component it shares already covers the active one.
     ///
     /// # Errors
     ///
-    /// Typed writer or generation conflicts.
+    /// Typed writer or generation conflicts; a refused promotion that is not
+    /// `BelowCoverage`/`NotCaughtUp` is returned, not hidden.
     pub fn ensure_text_generation(&self, recipe: GenerationRecipe) -> Result<GenerationId> {
-        let space = recipe
-            .space
-            .as_ref()
-            .map(generations::space_key)
-            .transpose()?;
-        if space.is_some() {
-            let snapshot = self.read()?;
-            if let Some(generation) = snapshot.text()
-                && generation.space_key == space
-            {
-                return Ok(generation.generation);
+        let requested = generations::recipe_key(&recipe)?;
+        let status = self.generation_status()?;
+        let text = status
+            .iter()
+            .find(|status| status.channel == ChannelId::text());
+        let active = text.and_then(|status| status.active);
+        let building = text.and_then(|status| status.building);
+        let active_recipe = text.and_then(|status| status.active_recipe_key.as_deref());
+        let building_recipe = text.and_then(|status| status.building_recipe_key.as_deref());
+
+        if let Some(active) = active
+            && active_recipe == Some(requested.as_str())
+        {
+            return Ok(active);
+        }
+        if let Some(building) = building
+            && building_recipe == Some(requested.as_str())
+        {
+            // Resume: a build that already covers the active generation can be
+            // switched now; one that does not keeps the active generation in
+            // place until the manager reports the last unit.
+            match self.writer.submit(WriteCommand::Promote(building))?.wait() {
+                Ok(_) => return Ok(building),
+                Err(StoreError::GenerationConflict(
+                    GenerationConflict::BelowCoverage(_) | GenerationConflict::NotCaughtUp(_),
+                )) => {
+                    return active.ok_or(StoreError::GenerationConflict(
+                        GenerationConflict::NoActive(ChannelId::text()),
+                    ));
+                }
+                Err(error) => return Err(error),
             }
         }
         self.writer
@@ -603,18 +708,25 @@ impl Store {
             .iter()
             .find(|status| status.channel == ChannelId::text())
             .and_then(|status| status.building);
-        if let Some(generation) = building {
-            self.writer
-                .submit(WriteCommand::Promote(generation))?
-                .wait()?;
-            return Ok(generation);
+        if let Some(building) = building {
+            match self.writer.submit(WriteCommand::Promote(building))?.wait() {
+                Ok(_) => return Ok(building),
+                // A build that is not complete yet stays in the background; the
+                // active generation keeps answering every query meanwhile.
+                Err(StoreError::GenerationConflict(
+                    GenerationConflict::BelowCoverage(_) | GenerationConflict::NotCaughtUp(_),
+                )) => {}
+                Err(error) => return Err(error),
+            }
         }
-        let snapshot = self.read()?;
-        snapshot
+        if let Some(active) = active {
+            return Ok(active);
+        }
+        self.read()?
             .text()
             .map(|generation| generation.generation)
-            .ok_or(seeky_core::StoreError::GenerationConflict(
-                seeky_core::GenerationConflict::NoActive(ChannelId::text()),
+            .ok_or(StoreError::GenerationConflict(
+                GenerationConflict::NoActive(ChannelId::text()),
             ))
     }
 
@@ -715,6 +827,7 @@ fn hooks_with_environment(mut hooks: TestHooks) -> TestHooks {
         "after_sqlite_commit" => Some(FailPoint::AfterSqliteCommit),
         "sqlite_full" => Some(FailPoint::SqliteFull),
         "migration_step" => Some(FailPoint::MigrationStep),
+        "during_gc" => Some(FailPoint::DuringGarbageCollection),
         _ => hooks.fail_point,
     };
     hooks
@@ -776,6 +889,10 @@ pub(crate) fn now_secs() -> i64 {
 }
 
 /// Rebuild and publish the generation snapshots after a commit.
+///
+/// The pointer is replaced once, so every reader sees either the whole old
+/// generation set or the whole new one (SPEC-0006-R35). Collection is gated by
+/// the per-generation reader pins, not by this pointer (R37).
 pub(crate) fn publish(inner: &StoreInner, connection: &Connection, commit_seq: u64) {
     let Ok(mut snapshots) = reader::build_snapshots(connection) else {
         return;

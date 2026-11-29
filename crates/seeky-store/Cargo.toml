@@ -29,6 +29,7 @@ vector-challenger-usearch = ["vector-challenger", "dep:usearch"]
 
 [dependencies]
 blake3.workspace = true
+fs4.workspace = true
 fst = { workspace = true, optional = true }
 rusqlite.workspace = true
 seeky-core = { path = "../seeky-core" }
