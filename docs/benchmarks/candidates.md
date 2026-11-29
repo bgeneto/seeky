@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Living document — refreshed at the start of every bake-off |
-| Last refresh | 2026-11-27 |
+| Last refresh | 2026-11-28 (WP-2.6 Stage 0) |
 | Related | [methodology](methodology.md), [ADR-0022](../adr/0022-permissive-license-gate.md), [inference-and-models](../architecture/inference-and-models.md) |
 
 This registry seeds the bake-offs. It is **not** a ranking. Facts marked
@@ -27,28 +27,35 @@ cannot is priced under the ADR-0019 runtime-cost rule.
 
 ## 1. Embedding models
 
-| Candidate | Size | Dims | License | Role | Notes |
+Refreshed 2026-11-28 for the WP-2.6 Stage 0 paper screen. Each row was verified
+against the model repository at the pinned revision (Hugging Face API and model
+card, 2026-11-28); "maintained" is the repository's last modification date.
+The screen, the exclusions, and the Stage A result are in
+[`results/2026-11-28-embedding-bakeoff/summary.md`](results/2026-11-28-embedding-bakeoff/summary.md).
+
+| Candidate | Size / dims | License | ONNX and precision variants | Maintained | Role (Stage A) |
 |---|---|---|---|---|---|
-| `gety-embed-v0` | 118M (e5-small finetune) | 384 | MIT | baseline | PoC model; CPU/NPU artifacts exist |
-| `intfloat/multilingual-e5-small` | 118M (471 MB fp32) | 384 | MIT | baseline; **WP-0.6 proxy** | Prefix-sensitive (`query:`/`passage:`); official ONNX fp32/O4/int8 files verified at revision `614241f` on 2026-11-27 |
-| `ibm-granite/granite-embedding-97m-multilingual-r2` | 97M (195 MB BF16) | 384 | Apache-2.0 | challenger; **WP-0.6 ModernBERT proxy** | ModernBERT, 32k context, released 2026-04; official ONNX fp32/int8 and OpenVINO exports verified at revision `835ad14` on 2026-11-27; pt explicitly supported |
-| `hotchpotch/bekko-embedding-v1-a25m` | ~25M active | 384 (MRL 256/128/64) | MIT | challenger | 2026; ultra-compact; architecture and ONNX export *(verify)* |
-| `hotchpotch/bekko-embedding-v1-a8m` | ~8M active | 384 (MRL) | MIT | challenger | T0-tier candidate; language coverage for pt *(verify)* |
-| `Snowflake/snowflake-arctic-embed-m-v2.0` | 305M | 768 (MRL 256) | Apache-2.0 | challenger | Strong multilingual retrieval; heavier on CPU |
-| `Alibaba-NLP/gte-multilingual-base` | 305M | 768 (elastic) | Apache-2.0 | challenger | Custom architecture; export path *(verify)* |
-| `ibm-granite/granite-embedding-278m-multilingual` | 278M | 768 | Apache-2.0 | challenger | r1 family; check for r2 siblings *(verify)* |
-| `intfloat/multilingual-e5-base` | 278M | 768 | MIT | challenger | Classic quality/CPU trade-off |
-| `google/embeddinggemma-300m` | 308M | 768 (MRL 512/256/128) | Gemma Terms | challenger | **License review** (use policy pass-through) |
-| `google/embeddinggemma-2` (text component) | 270M (130M backbone + 140M embedder) | 768 (MRL 512/256/128) | Apache-2.0 + Gemma Prohibited Use Policy | challenger | Released 2026-10-06. Text component of a multimodal model: competes on text merit, image capability only as the ADR-0023 tie-breaker (methodology §7). ONNX text graph 314 MB (q8) / 175 MB (q4) vs D2 *(vendor)*; model card warns against fp16 inference; **license review** (use policy pass-through). See §14 |
-| `nomic-ai/nomic-embed-text-v2-moe` | 475M total / 305M active | 768 (MRL 256) | Apache-2.0 | challenger | MoE export/runtime cost *(verify)* |
-| `minishlab/potion-multilingual-128M` | static | 256 | MIT | challenger | Static (lookup) embedder; native Rust; T0 tier or instant-semantic experiments |
-| `BAAI/bge-m3` | 568M | 1024 (+ sparse, multi-vector) | MIT | ceiling | Offline quality reference |
-| `Qwen/Qwen3-Embedding-0.6B` | 0.6B | 1024 (MRL) | Apache-2.0 | ceiling | Decoder; far beyond CPU indexing budget. Large decoders are ceilings, not shipped defaults ([ADR-0016](../adr/0016-cpu-first-npu-ready-execution.md)); a GPU opt-in tier would need its own ADR. As-deployed ONNX export below |
-| `n24q02m/Qwen3-Embedding-0.6B-ONNX` | 0.6B | 1024 (MRL) | Apache-2.0 | ceiling (as-deployed variant of the row above) | Third-party ONNX export, opset 21, rev `dc873d6`: int8 dynamic (`quantize_dynamic` QInt8) 572 MB; q4f16 (`MatMulNBits` int4, block 128, symmetric, fp16 activations) 517 MB. Query instruction prefix required. Parity vs upstream fp32 not yet checked; q4f16 is GPU-oriented (fp16 activations) |
-| `Snowflake/snowflake-arctic-embed-l-v2.0` | 568M | 1024 | Apache-2.0 | ceiling | Offline reference |
-| `jinaai/jina-embeddings-v3` / `v4` / `v5-text-*` | — | — | CC-BY-NC (and variants) | excluded | Non-commercial license |
-| `jinaai/jina-embeddings-v5-text-nano` (and `-retrieval`) | 239M (EuroBERT-210M) | 768 (MRL down to 32) | CC-BY-NC-4.0 → ineligible | excluded | Checked 2026-11-27. Technically attractive: 32k context, distilled from Qwen3-Embedding-4B, vendor-reported MMTEB 65.5, robust to binary quantization, official ONNX in the `-retrieval` repo (fp32, fp16, int8, q4, q4f16). Excluded regardless of quality under [ADR-0022](../adr/0022-permissive-license-gate.md); commercial terms are only available from Jina on request |
-| `Qwen3-Embedding-4B` / `8B` | 4B / 8B | — | Apache-2.0 | excluded | GPU-class; violates CPU-first |
+| `gety-embed-v0` | 118M / 384 | MIT (e5-small lineage) | PoC artifacts only; no public repository | — | excluded: no public weights; Gety artifacts are never copied (clean room) |
+| [`intfloat/multilingual-e5-small`](https://huggingface.co/intfloat/multilingual-e5-small/tree/614241f622f53c4eeff9890bdc4f31cfecc418b3) | 118M / 384 | MIT | official `onnx/model.onnx` 470 MB, `_O4` 235 MB, `qint8_avx512_vnni` 118 MB | 2026-04-02 | baseline; screened. Prefix-sensitive (`query:`/`passage:`) |
+| [`ibm-granite/granite-embedding-97m-multilingual-r2`](https://huggingface.co/ibm-granite/granite-embedding-97m-multilingual-r2/tree/835ad14087e140460703cf0fae09f97d469d65c2) | 97M / 384, 32k ctx | Apache-2.0 | official `onnx/model.onnx` 390 MB, `quint8_avx2` 98 MB | 2026-05-18 | challenger; screened. ModernBERT, CLS pooling, no prompts, pt listed |
+| [`ibm-granite/granite-embedding-311m-multilingual-r2`](https://huggingface.co/ibm-granite/granite-embedding-311m-multilingual-r2/tree/44399559930365213510b1ee2eb15ded83374f0e) | 311M / 768, 32k ctx | Apache-2.0 | official `onnx/model.onnx` 1.25 GB, `quint8_avx2` 313 MB | 2026 | challenger added by this refresh (r2 sibling); screened |
+| [`hotchpotch/bekko-embedding-v1-a25m`](https://huggingface.co/hotchpotch/bekko-embedding-v1-a25m/tree/44f0b8af0f487acd0ccf1a7cb7ae7a29a6dfc09c) | 25M active / 384 (MRL 256/128/64), 8k ctx | MIT | official `onnx/model.onnx` 199 MB, `fp16` 297 MB, `fp32` 493 MB, `qint8_avx512`/`arm64` 124 MB | 2026-08-05 | challenger; screened. Mean pooling, no prompts |
+| [`hotchpotch/bekko-embedding-v1-a8m`](https://huggingface.co/hotchpotch/bekko-embedding-v1-a8m/tree/c721113d59a1d91b447450324f51c4b3332c924a) | 8M active / 384 (MRL), 8k ctx | MIT | official `onnx/model.onnx` 130 MB, `fp16` 227 MB, `fp32` 424 MB, `qint8_avx512`/`arm64` 106 MB | 2026-08-05 | T0 challenger; screened |
+| [`Snowflake/snowflake-arctic-embed-m-v2.0`](https://huggingface.co/Snowflake/snowflake-arctic-embed-m-v2.0/tree/95c2741480856aa9666782eb4afe11959938017f) | 305M / 768 (MRL 256), 8k ctx | Apache-2.0 | official ONNX `fp32` 1.23 GB, `fp16` 613 MB, `int8` 311 MB, `q4` 844 MB, `q4f16` 450 MB | 2025-04-24 | challenger; screened. CLS pooling, `query: ` prompt |
+| [`Alibaba-NLP/gte-multilingual-base`](https://huggingface.co/Alibaba-NLP/gte-multilingual-base/tree/6dde5e2ebcac02a5459a3cf310346901fa1dc8ff) | 305M / 768 (elastic), 8k ctx | Apache-2.0 | no published ONNX; exportable via transformers `GteModel` (opset 17) | 2026-11-21 | challenger; screened, export risk for Stage B. CLS pooling, no prompts |
+| [`ibm-granite/granite-embedding-278m-multilingual`](https://huggingface.co/ibm-granite/granite-embedding-278m-multilingual/tree/a9cb5338491faf32b73dd17b714a31821c021bbf) | 278M / 768 | Apache-2.0 | official `model.onnx` 1.11 GB, fp32 only (no quantized variant) | 2025-08-19 | challenger; screened (r1, XLMRoberta, 512 positions) |
+| [`intfloat/multilingual-e5-base`](https://huggingface.co/intfloat/multilingual-e5-base/tree/d128750597153bb5987e10b1c3493a34e5a4502a) | 278M / 768 | MIT | official `onnx/model.onnx` 1.11 GB, `_O4` 555 MB, `qint8_avx512_vnni` 279 MB | 2026-04-02 | challenger; screened |
+| [`minishlab/potion-multilingual-128M`](https://huggingface.co/minishlab/potion-multilingual-128M/tree/73908c3438cf03b6a01bcb9611d62b23d0726f08) | static 128M / 256, unlimited context | MIT | official `onnx/model.onnx` 512 MB, fp32; quantization needs its own export | 2026-04-07 | T0 challenger; screened (mean of static token vectors) |
+| [`BAAI/bge-m3`](https://huggingface.co/BAAI/bge-m3/tree/5617a9f61b028005a4858fdac845db406aefb181) | 568M / 1024 | MIT | official `onnx/model.onnx` + 2.27 GB external data, fp32 only | 2024-07-03 | ceiling; screened (offline quality bound) |
+| [`Qwen/Qwen3-Embedding-0.6B`](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B/tree/97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3) | 0.6B / 1024 (MRL) | Apache-2.0 | no official ONNX; third-party `int8` 600 MB, `q4f16` 542 MB (below) | 2026-04-20 | ceiling; screened as the upstream fp32 reference. Instruction prefix, last-token pooling |
+| [`n24q02m/Qwen3-Embedding-0.6B-ONNX`](https://huggingface.co/n24q02m/Qwen3-Embedding-0.6B-ONNX/tree/dc873d64d6143f27ad68dadbd1f0d9a4371b994e) | 0.6B / 1024 (MRL) | Apache-2.0 | third-party `int8` dynamic 600 MB, `q4f16` (MatMulNBits int4, fp16 activations) 542 MB, opset 21 | 2026-02-18 | as-deployed variant of the row above; Stage B only, not a separate Stage A candidate |
+| `nomic-ai/nomic-embed-text-v2-moe` | 475M total / 305M active / 768 (MRL 256) | Apache-2.0 | no published ONNX; `auto_map` requires remote custom code (`nomic-bert-2048`) | 2025-04-01 | excluded: no ONNX path, MoE export unproven — not guessed |
+| `google/embeddinggemma-300m` | 308M / 768 (MRL 512/256/128) | Gemma Terms (`license: gemma`, gated `manual`) | no ONNX | 2025-09-25 | excluded: use-policy license, manual gate (ADR-0022 review) |
+| [`google/embeddinggemma-2`](https://huggingface.co/google/embeddinggemma-2/tree/f9972ac22e696a105c482202646979e33e4b5a1e) (text component) | 270M / 768 (MRL 128-768) | `license: apache-2.0` tag, no LICENSE file, Gemma-family use policy | no ONNX; card describes text graph exports only | 2026-10-28 | excluded: license review required (ADR-0022), not guessed; revisit at Stage B |
+| `Snowflake/snowflake-arctic-embed-l-v2.0` | 568M / 1024 | Apache-2.0 | official ONNX `fp32` 2.27 GB, `fp16` 1.13 GB, `int8` 570 MB, `q4` 1.25 GB, `q4f16` 700 MB | 2025-07-28 | ceiling; not run at Stage A (`bge-m3` carries the ceiling) |
+| `jinaai/jina-embeddings-v3` / `v4` / `v5-text-*` | — | CC-BY-NC (and variants) | — | — | excluded: non-commercial license |
+| `jinaai/jina-embeddings-v5-text-nano` (and `-retrieval`) | 239M (EuroBERT-210M) / 768 (MRL to 32) | CC-BY-NC-4.0 | official ONNX fp32/fp16/int8/q4/q4f16 | 2026-04-15 | excluded: non-commercial license (re-verified 2026-11-28) |
+| `Qwen3-Embedding-4B` / `8B` | 4B / 8B | Apache-2.0 | — | — | excluded: GPU-class; violates CPU-first (P1) |
 
 ## 2. Rerankers (cross-encoders)
 
