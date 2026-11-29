@@ -1,0 +1,2349 @@
+{
+  "area": "embedder",
+  "methodology": "section 8.5",
+  "rows": [
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 1167680.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 254397.45
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.2022
+        }
+      },
+      "coverage": "768 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "rust/binary-sign-hamming-first-pass",
+      "engine": "rust",
+      "id": "arctic-m-v2-mldr-pt-binary",
+      "integration_cost": "external component: 0.125 byte/dim, needs a wider probe for the same recall",
+      "load_ms": 25.822,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 254397.45,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.2022,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 1167680,
+      "variant": "binary-sign-hamming-first-pass"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 21347647.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 179140.21
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.3376
+        }
+      },
+      "coverage": "768 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "rust/binary-sign-plus-f32-rescore",
+      "engine": "rust",
+      "id": "arctic-m-v2-mldr-pt-binary-rescore",
+      "integration_cost": "external component: 4.125 bytes/dim",
+      "load_ms": 36.67,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 179140.21,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.3376,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 21347647,
+      "variant": "binary-sign-plus-f32-rescore"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 41584488.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 443.41
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "fail",
+          "value": 628.4674
+        }
+      },
+      "coverage": "768 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "sqlite-3.54.1/sqlite-exact-f32-scan",
+      "engine": "sqlite-3.54.1",
+      "id": "arctic-m-v2-mldr-pt-exact-f32",
+      "integration_cost": "as built: vectors in the store file, every query materializes every vector through the embedding-cache join",
+      "load_ms": 14814.837,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 443.41,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 628.4674,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 41584488,
+      "variant": "sqlite-exact-f32-scan"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 20717015.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 151658.92
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 3.3019
+        }
+      },
+      "coverage": "768 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "rust/contiguous-exact-f32",
+      "engine": "rust",
+      "id": "arctic-m-v2-mldr-pt-flat-f32",
+      "integration_cost": "control: same answers as the baseline over one buffer, so the difference is the store round trip",
+      "load_ms": 43.314,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 151658.92,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 3.3019,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 20717015,
+      "variant": "contiguous-exact-f32"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 5582050.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 318520.13
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 1.4458
+        }
+      },
+      "coverage": "768 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "rust/scalar-int8-first-pass",
+      "engine": "rust",
+      "id": "arctic-m-v2-mldr-pt-int8",
+      "integration_cost": "external component: 1 byte/dim, one symmetric step per instance, row tombstones",
+      "load_ms": 20.624,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 318520.13,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 1.4458,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 5582050,
+      "variant": "scalar-int8-first-pass"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 25762017.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 191929.55
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 1.2871
+        }
+      },
+      "coverage": "768 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "rust/scalar-int8-plus-f32-rescore",
+      "engine": "rust",
+      "id": "arctic-m-v2-mldr-pt-int8-rescore",
+      "integration_cost": "external component: 5 bytes/dim (codes plus the f32 copy rescoring needs)",
+      "load_ms": 34.226,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 191929.55,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 1.2871,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 25762017,
+      "variant": "scalar-int8-plus-f32-rescore"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 21155936.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 3519.0
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.8265
+        }
+      },
+      "coverage": "768 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "usearch/hnsw-m16-f32",
+      "engine": "usearch",
+      "id": "arctic-m-v2-mldr-pt-usearch-f32",
+      "integration_cost": "new crate: Apache-2.0, C++ core behind cxx; graph must be reserved before insertion; mmap view",
+      "load_ms": 1866.721,
+      "model_bytes": null,
+      "new_engine": true,
+      "passages_per_second": 3519.0,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.8265,
+      "revision": "usearch-2.26.6",
+      "runtime_bytes": 21155936,
+      "variant": "hnsw-m16-f32"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 6020960.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 13127.13
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.3239
+        }
+      },
+      "coverage": "768 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "usearch/hnsw-m16-i8",
+      "engine": "usearch",
+      "id": "arctic-m-v2-mldr-pt-usearch-i8",
+      "integration_cost": "new crate: Apache-2.0, C++ core behind cxx; i8 codes plus one scale",
+      "load_ms": 500.414,
+      "model_bytes": null,
+      "new_engine": true,
+      "passages_per_second": 13127.13,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.3239,
+      "revision": "usearch-2.26.6",
+      "runtime_bytes": 6020960,
+      "variant": "hnsw-m16-i8"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 849126.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 526594.25
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.1549
+        }
+      },
+      "coverage": "384 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "rust/binary-sign-hamming-first-pass",
+      "engine": "rust",
+      "id": "bekko-a25m-mldr-pt-binary",
+      "integration_cost": "external component: 0.125 byte/dim, needs a wider probe for the same recall",
+      "load_ms": 12.474,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 526594.25,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.1549,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 849126,
+      "variant": "binary-sign-hamming-first-pass"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 636876.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 1676791.91
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.1262
+        }
+      },
+      "coverage": "Matryoshka 128 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "rust/binary-sign-hamming-first-pass-matryoshka-128",
+      "engine": "rust",
+      "id": "bekko-a25m-mldr-pt-binary-mrl128",
+      "integration_cost": "external component: 0.125 byte/dim, needs a wider probe for the same recall",
+      "load_ms": 3.918,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 1676791.91,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.1262,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 636876,
+      "variant": "binary-sign-hamming-first-pass-matryoshka-128"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 745455.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 826164.6
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.1429
+        }
+      },
+      "coverage": "Matryoshka 256 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "rust/binary-sign-hamming-first-pass-matryoshka-256",
+      "engine": "rust",
+      "id": "bekko-a25m-mldr-pt-binary-mrl256",
+      "integration_cost": "external component: 0.125 byte/dim, needs a wider probe for the same recall",
+      "load_ms": 7.951,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 826164.6,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.1429,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 745455,
+      "variant": "binary-sign-hamming-first-pass-matryoshka-256"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 10939109.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 371264.19
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.2214
+        }
+      },
+      "coverage": "384 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "rust/binary-sign-plus-f32-rescore",
+      "engine": "rust",
+      "id": "bekko-a25m-mldr-pt-binary-rescore",
+      "integration_cost": "external component: 4.125 bytes/dim",
+      "load_ms": 17.694,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 371264.19,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.2214,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 10939109,
+      "variant": "binary-sign-plus-f32-rescore"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 41600968.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 454.88
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "fail",
+          "value": 577.2652
+        }
+      },
+      "coverage": "384 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "sqlite-3.54.1/sqlite-exact-f32-scan",
+      "engine": "sqlite-3.54.1",
+      "id": "bekko-a25m-mldr-pt-exact-f32",
+      "integration_cost": "as built: vectors in the store file, every query materializes every vector through the embedding-cache join",
+      "load_ms": 14441.035,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 454.88,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 577.2652,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 41600968,
+      "variant": "sqlite-exact-f32-scan"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 10623789.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 538288.2
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 1.0142
+        }
+      },
+      "coverage": "384 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "rust/contiguous-exact-f32",
+      "engine": "rust",
+      "id": "bekko-a25m-mldr-pt-flat-f32",
+      "integration_cost": "control: same answers as the baseline over one buffer, so the difference is the store round trip",
+      "load_ms": 12.204,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 538288.2,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 1.0142,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 10623789,
+      "variant": "contiguous-exact-f32"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 3056312.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 645031.42
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.5949
+        }
+      },
+      "coverage": "384 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "rust/scalar-int8-first-pass",
+      "engine": "rust",
+      "id": "bekko-a25m-mldr-pt-int8",
+      "integration_cost": "external component: 1 byte/dim, one symmetric step per instance, row tombstones",
+      "load_ms": 10.184,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 645031.42,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.5949,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 3056312,
+      "variant": "scalar-int8-first-pass"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 1372606.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 1968239.7
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.247
+        }
+      },
+      "coverage": "Matryoshka 128 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "rust/scalar-int8-first-pass-matryoshka-128",
+      "engine": "rust",
+      "id": "bekko-a25m-mldr-pt-int8-mrl128",
+      "integration_cost": "external component: 1 byte/dim, one symmetric step per instance, row tombstones",
+      "load_ms": 3.338,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 1968239.7,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.247,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 1372606,
+      "variant": "scalar-int8-first-pass-matryoshka-128"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 2216913.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 1063013.79
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.41
+        }
+      },
+      "coverage": "Matryoshka 256 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "rust/scalar-int8-first-pass-matryoshka-256",
+      "engine": "rust",
+      "id": "bekko-a25m-mldr-pt-int8-mrl256",
+      "integration_cost": "external component: 1 byte/dim, one symmetric step per instance, row tombstones",
+      "load_ms": 6.18,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 1063013.79,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.41,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 2216913,
+      "variant": "scalar-int8-first-pass-matryoshka-256"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 13146295.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 422389.4
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.6584
+        }
+      },
+      "coverage": "384 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "rust/scalar-int8-plus-f32-rescore",
+      "engine": "rust",
+      "id": "bekko-a25m-mldr-pt-int8-rescore",
+      "integration_cost": "external component: 5 bytes/dim (codes plus the f32 copy rescoring needs)",
+      "load_ms": 15.552,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 422389.4,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.6584,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 13146295,
+      "variant": "scalar-int8-plus-f32-rescore"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 11065952.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 6391.37
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.3832
+        }
+      },
+      "coverage": "384 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "usearch/hnsw-m16-f32",
+      "engine": "usearch",
+      "id": "bekko-a25m-mldr-pt-usearch-f32",
+      "integration_cost": "new crate: Apache-2.0, C++ core behind cxx; graph must be reserved before insertion; mmap view",
+      "load_ms": 1027.791,
+      "model_bytes": null,
+      "new_engine": true,
+      "passages_per_second": 6391.37,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.3832,
+      "revision": "usearch-2.26.6",
+      "runtime_bytes": 11065952,
+      "variant": "hnsw-m16-f32"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 3498464.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 15729.62
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.1671
+        }
+      },
+      "coverage": "384 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "usearch/hnsw-m16-i8",
+      "engine": "usearch",
+      "id": "bekko-a25m-mldr-pt-usearch-i8",
+      "integration_cost": "new crate: Apache-2.0, C++ core behind cxx; i8 codes plus one scale",
+      "load_ms": 417.62,
+      "model_bytes": null,
+      "new_engine": true,
+      "passages_per_second": 15729.62,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.1671,
+      "revision": "usearch-2.26.6",
+      "runtime_bytes": 3498464,
+      "variant": "hnsw-m16-i8"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 1816800.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 18251.01
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.1445
+        }
+      },
+      "coverage": "Matryoshka 128 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "usearch/hnsw-m16-i8-matryoshka-128",
+      "engine": "usearch",
+      "id": "bekko-a25m-mldr-pt-usearch-i8-mrl128",
+      "integration_cost": "new crate: Apache-2.0, C++ core behind cxx; i8 codes plus one scale",
+      "load_ms": 359.925,
+      "model_bytes": null,
+      "new_engine": true,
+      "passages_per_second": 18251.01,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.1445,
+      "revision": "usearch-2.26.6",
+      "runtime_bytes": 1816800,
+      "variant": "hnsw-m16-i8-matryoshka-128"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 2657632.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 16786.12
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.1587
+        }
+      },
+      "coverage": "Matryoshka 256 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "usearch/hnsw-m16-i8-matryoshka-256",
+      "engine": "usearch",
+      "id": "bekko-a25m-mldr-pt-usearch-i8-mrl256",
+      "integration_cost": "new crate: Apache-2.0, C++ core behind cxx; i8 codes plus one scale",
+      "load_ms": 391.335,
+      "model_bytes": null,
+      "new_engine": true,
+      "passages_per_second": 16786.12,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.1587,
+      "revision": "usearch-2.26.6",
+      "runtime_bytes": 2657632,
+      "variant": "hnsw-m16-i8-matryoshka-256"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 849027.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 524140.46
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.1553
+        }
+      },
+      "coverage": "384 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "rust/binary-sign-hamming-first-pass",
+      "engine": "rust",
+      "id": "bekko-a8m-mldr-pt-binary",
+      "integration_cost": "external component: 0.125 byte/dim, needs a wider probe for the same recall",
+      "load_ms": 12.533,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 524140.46,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.1553,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 849027,
+      "variant": "binary-sign-hamming-first-pass"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 636961.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 1652204.53
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.1257
+        }
+      },
+      "coverage": "Matryoshka 128 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "rust/binary-sign-hamming-first-pass-matryoshka-128",
+      "engine": "rust",
+      "id": "bekko-a8m-mldr-pt-binary-mrl128",
+      "integration_cost": "external component: 0.125 byte/dim, needs a wider probe for the same recall",
+      "load_ms": 3.976,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 1652204.53,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.1257,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 636961,
+      "variant": "binary-sign-hamming-first-pass-matryoshka-128"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 745589.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 818444.59
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.1438
+        }
+      },
+      "coverage": "Matryoshka 256 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "rust/binary-sign-hamming-first-pass-matryoshka-256",
+      "engine": "rust",
+      "id": "bekko-a8m-mldr-pt-binary-mrl256",
+      "integration_cost": "external component: 0.125 byte/dim, needs a wider probe for the same recall",
+      "load_ms": 8.026,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 818444.59,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.1438,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 745589,
+      "variant": "binary-sign-hamming-first-pass-matryoshka-256"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 10939010.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 378328.88
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.2254
+        }
+      },
+      "coverage": "384 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "rust/binary-sign-plus-f32-rescore",
+      "engine": "rust",
+      "id": "bekko-a8m-mldr-pt-binary-rescore",
+      "integration_cost": "external component: 4.125 bytes/dim",
+      "load_ms": 17.363,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 378328.88,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.2254,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 10939010,
+      "variant": "binary-sign-plus-f32-rescore"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 41613136.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 455.15
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "fail",
+          "value": 587.2498
+        }
+      },
+      "coverage": "384 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "sqlite-3.54.1/sqlite-exact-f32-scan",
+      "engine": "sqlite-3.54.1",
+      "id": "bekko-a8m-mldr-pt-exact-f32",
+      "integration_cost": "as built: vectors in the store file, every query materializes every vector through the embedding-cache join",
+      "load_ms": 14432.455,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 455.15,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 587.2498,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 41613136,
+      "variant": "sqlite-exact-f32-scan"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 10623690.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 525982.86
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.9878
+        }
+      },
+      "coverage": "384 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "rust/contiguous-exact-f32",
+      "engine": "rust",
+      "id": "bekko-a8m-mldr-pt-flat-f32",
+      "integration_cost": "control: same answers as the baseline over one buffer, so the difference is the store round trip",
+      "load_ms": 12.489,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 525982.86,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.9878,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 10623690,
+      "variant": "contiguous-exact-f32"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 3056212.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 650989.02
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.5911
+        }
+      },
+      "coverage": "384 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "rust/scalar-int8-first-pass",
+      "engine": "rust",
+      "id": "bekko-a8m-mldr-pt-int8",
+      "integration_cost": "external component: 1 byte/dim, one symmetric step per instance, row tombstones",
+      "load_ms": 10.091,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 650989.02,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.5911,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 3056212,
+      "variant": "scalar-int8-first-pass"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 1372691.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 2169132.22
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.2495
+        }
+      },
+      "coverage": "Matryoshka 128 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "rust/scalar-int8-first-pass-matryoshka-128",
+      "engine": "rust",
+      "id": "bekko-a8m-mldr-pt-int8-mrl128",
+      "integration_cost": "external component: 1 byte/dim, one symmetric step per instance, row tombstones",
+      "load_ms": 3.028,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 2169132.22,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.2495,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 1372691,
+      "variant": "scalar-int8-first-pass-matryoshka-128"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 2217047.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 1027610.48
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.4056
+        }
+      },
+      "coverage": "Matryoshka 256 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "rust/scalar-int8-first-pass-matryoshka-256",
+      "engine": "rust",
+      "id": "bekko-a8m-mldr-pt-int8-mrl256",
+      "integration_cost": "external component: 1 byte/dim, one symmetric step per instance, row tombstones",
+      "load_ms": 6.392,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 1027610.48,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.4056,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 2217047,
+      "variant": "scalar-int8-first-pass-matryoshka-256"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 13146195.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 425632.55
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.6569
+        }
+      },
+      "coverage": "384 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "rust/scalar-int8-plus-f32-rescore",
+      "engine": "rust",
+      "id": "bekko-a8m-mldr-pt-int8-rescore",
+      "integration_cost": "external component: 5 bytes/dim (codes plus the f32 copy rescoring needs)",
+      "load_ms": 15.433,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 425632.55,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.6569,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 13146195,
+      "variant": "scalar-int8-plus-f32-rescore"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 11065952.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 6306.37
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.3861
+        }
+      },
+      "coverage": "384 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "usearch/hnsw-m16-f32",
+      "engine": "usearch",
+      "id": "bekko-a8m-mldr-pt-usearch-f32",
+      "integration_cost": "new crate: Apache-2.0, C++ core behind cxx; graph must be reserved before insertion; mmap view",
+      "load_ms": 1041.646,
+      "model_bytes": null,
+      "new_engine": true,
+      "passages_per_second": 6306.37,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.3861,
+      "revision": "usearch-2.26.6",
+      "runtime_bytes": 11065952,
+      "variant": "hnsw-m16-f32"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 3498464.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 15833.22
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.1634
+        }
+      },
+      "coverage": "384 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "usearch/hnsw-m16-i8",
+      "engine": "usearch",
+      "id": "bekko-a8m-mldr-pt-usearch-i8",
+      "integration_cost": "new crate: Apache-2.0, C++ core behind cxx; i8 codes plus one scale",
+      "load_ms": 414.887,
+      "model_bytes": null,
+      "new_engine": true,
+      "passages_per_second": 15833.22,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.1634,
+      "revision": "usearch-2.26.6",
+      "runtime_bytes": 3498464,
+      "variant": "hnsw-m16-i8"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 1816800.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 17857.62
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.1618
+        }
+      },
+      "coverage": "Matryoshka 128 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "usearch/hnsw-m16-i8-matryoshka-128",
+      "engine": "usearch",
+      "id": "bekko-a8m-mldr-pt-usearch-i8-mrl128",
+      "integration_cost": "new crate: Apache-2.0, C++ core behind cxx; i8 codes plus one scale",
+      "load_ms": 367.854,
+      "model_bytes": null,
+      "new_engine": true,
+      "passages_per_second": 17857.62,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.1618,
+      "revision": "usearch-2.26.6",
+      "runtime_bytes": 1816800,
+      "variant": "hnsw-m16-i8-matryoshka-128"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 2657632.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 16591.73
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.1567
+        }
+      },
+      "coverage": "Matryoshka 256 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "usearch/hnsw-m16-i8-matryoshka-256",
+      "engine": "usearch",
+      "id": "bekko-a8m-mldr-pt-usearch-i8-mrl256",
+      "integration_cost": "new crate: Apache-2.0, C++ core behind cxx; i8 codes plus one scale",
+      "load_ms": 395.92,
+      "model_bytes": null,
+      "new_engine": true,
+      "passages_per_second": 16591.73,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.1567,
+      "revision": "usearch-2.26.6",
+      "runtime_bytes": 2657632,
+      "variant": "hnsw-m16-i8-matryoshka-256"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 1167172.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 233967.08
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.3025
+        }
+      },
+      "coverage": "768 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "rust/binary-sign-hamming-first-pass",
+      "engine": "rust",
+      "id": "granite-311m-r2-mldr-pt-binary",
+      "integration_cost": "external component: 0.125 byte/dim, needs a wider probe for the same recall",
+      "load_ms": 28.077,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 233967.08,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.3025,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 1167172,
+      "variant": "binary-sign-hamming-first-pass"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 21347139.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 181672.86
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.5338
+        }
+      },
+      "coverage": "768 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "rust/binary-sign-plus-f32-rescore",
+      "engine": "rust",
+      "id": "granite-311m-r2-mldr-pt-binary-rescore",
+      "integration_cost": "external component: 4.125 bytes/dim",
+      "load_ms": 36.158,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 181672.86,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.5338,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 21347139,
+      "variant": "binary-sign-plus-f32-rescore"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 41564032.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 442.66
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "fail",
+          "value": 607.7705
+        }
+      },
+      "coverage": "768 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "sqlite-3.54.1/sqlite-exact-f32-scan",
+      "engine": "sqlite-3.54.1",
+      "id": "granite-311m-r2-mldr-pt-exact-f32",
+      "integration_cost": "as built: vectors in the store file, every query materializes every vector through the embedding-cache join",
+      "load_ms": 14839.845,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 442.66,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 607.7705,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 41564032,
+      "variant": "sqlite-exact-f32-scan"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 20716507.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 254273.37
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 3.097
+        }
+      },
+      "coverage": "768 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "rust/contiguous-exact-f32",
+      "engine": "rust",
+      "id": "granite-311m-r2-mldr-pt-flat-f32",
+      "integration_cost": "control: same answers as the baseline over one buffer, so the difference is the store round trip",
+      "load_ms": 25.834,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 254273.37,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 3.097,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 20716507,
+      "variant": "contiguous-exact-f32"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 5581542.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 272919.14
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 1.4952
+        }
+      },
+      "coverage": "768 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "rust/scalar-int8-first-pass",
+      "engine": "rust",
+      "id": "granite-311m-r2-mldr-pt-int8",
+      "integration_cost": "external component: 1 byte/dim, one symmetric step per instance, row tombstones",
+      "load_ms": 24.069,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 272919.14,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 1.4952,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 5581542,
+      "variant": "scalar-int8-first-pass"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 25761509.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 183205.04
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 1.8531
+        }
+      },
+      "coverage": "768 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "rust/scalar-int8-plus-f32-rescore",
+      "engine": "rust",
+      "id": "granite-311m-r2-mldr-pt-int8-rescore",
+      "integration_cost": "external component: 5 bytes/dim (codes plus the f32 copy rescoring needs)",
+      "load_ms": 35.856,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 183205.04,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 1.8531,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 25761509,
+      "variant": "scalar-int8-plus-f32-rescore"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 21155936.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 3415.06
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.9142
+        }
+      },
+      "coverage": "768 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "usearch/hnsw-m16-f32",
+      "engine": "usearch",
+      "id": "granite-311m-r2-mldr-pt-usearch-f32",
+      "integration_cost": "new crate: Apache-2.0, C++ core behind cxx; graph must be reserved before insertion; mmap view",
+      "load_ms": 1923.536,
+      "model_bytes": null,
+      "new_engine": true,
+      "passages_per_second": 3415.06,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.9142,
+      "revision": "usearch-2.26.6",
+      "runtime_bytes": 21155936,
+      "variant": "hnsw-m16-f32"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 6020960.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 12736.28
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.2597
+        }
+      },
+      "coverage": "768 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "usearch/hnsw-m16-i8",
+      "engine": "usearch",
+      "id": "granite-311m-r2-mldr-pt-usearch-i8",
+      "integration_cost": "new crate: Apache-2.0, C++ core behind cxx; i8 codes plus one scale",
+      "load_ms": 515.771,
+      "model_bytes": null,
+      "new_engine": true,
+      "passages_per_second": 12736.28,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.2597,
+      "revision": "usearch-2.26.6",
+      "runtime_bytes": 6020960,
+      "variant": "hnsw-m16-i8"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 843499.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 504032.1
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.1545
+        }
+      },
+      "coverage": "384 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "rust/binary-sign-hamming-first-pass",
+      "engine": "rust",
+      "id": "granite-97m-r2-mldr-pt-binary",
+      "integration_cost": "external component: 0.125 byte/dim, needs a wider probe for the same recall",
+      "load_ms": 13.033,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 504032.1,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.1545,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 843499,
+      "variant": "binary-sign-hamming-first-pass"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 10933482.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 360866.65
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.2298
+        }
+      },
+      "coverage": "384 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "rust/binary-sign-plus-f32-rescore",
+      "engine": "rust",
+      "id": "granite-97m-r2-mldr-pt-binary-rescore",
+      "integration_cost": "external component: 4.125 bytes/dim",
+      "load_ms": 18.203,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 360866.65,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.2298,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 10933482,
+      "variant": "binary-sign-plus-f32-rescore"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 41584536.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 455.5
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "fail",
+          "value": 592.3315
+        }
+      },
+      "coverage": "384 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "sqlite-3.54.1/sqlite-exact-f32-scan",
+      "engine": "sqlite-3.54.1",
+      "id": "granite-97m-r2-mldr-pt-exact-f32",
+      "integration_cost": "as built: vectors in the store file, every query materializes every vector through the embedding-cache join",
+      "load_ms": 14421.395,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 455.5,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 592.3315,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 41584536,
+      "variant": "sqlite-exact-f32-scan"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 10618162.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 517692.49
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.9989
+        }
+      },
+      "coverage": "384 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "rust/contiguous-exact-f32",
+      "engine": "rust",
+      "id": "granite-97m-r2-mldr-pt-flat-f32",
+      "integration_cost": "control: same answers as the baseline over one buffer, so the difference is the store round trip",
+      "load_ms": 12.689,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 517692.49,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.9989,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 10618162,
+      "variant": "contiguous-exact-f32"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 3050685.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 482085.98
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.5733
+        }
+      },
+      "coverage": "384 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "rust/scalar-int8-first-pass",
+      "engine": "rust",
+      "id": "granite-97m-r2-mldr-pt-int8",
+      "integration_cost": "external component: 1 byte/dim, one symmetric step per instance, row tombstones",
+      "load_ms": 13.626,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 482085.98,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.5733,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 3050685,
+      "variant": "scalar-int8-first-pass"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 13140668.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 349842.89
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.6475
+        }
+      },
+      "coverage": "384 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "rust/scalar-int8-plus-f32-rescore",
+      "engine": "rust",
+      "id": "granite-97m-r2-mldr-pt-int8-rescore",
+      "integration_cost": "external component: 5 bytes/dim (codes plus the f32 copy rescoring needs)",
+      "load_ms": 18.777,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 349842.89,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.6475,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 13140668,
+      "variant": "scalar-int8-plus-f32-rescore"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 11065952.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 6647.34
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.3781
+        }
+      },
+      "coverage": "384 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "usearch/hnsw-m16-f32",
+      "engine": "usearch",
+      "id": "granite-97m-r2-mldr-pt-usearch-f32",
+      "integration_cost": "new crate: Apache-2.0, C++ core behind cxx; graph must be reserved before insertion; mmap view",
+      "load_ms": 988.214,
+      "model_bytes": null,
+      "new_engine": true,
+      "passages_per_second": 6647.34,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.3781,
+      "revision": "usearch-2.26.6",
+      "runtime_bytes": 11065952,
+      "variant": "hnsw-m16-f32"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 3498464.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 16267.55
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.156
+        }
+      },
+      "coverage": "384 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "usearch/hnsw-m16-i8",
+      "engine": "usearch",
+      "id": "granite-97m-r2-mldr-pt-usearch-i8",
+      "integration_cost": "new crate: Apache-2.0, C++ core behind cxx; i8 codes plus one scale",
+      "load_ms": 403.81,
+      "model_bytes": null,
+      "new_engine": true,
+      "passages_per_second": 16267.55,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.156,
+      "revision": "usearch-2.26.6",
+      "runtime_bytes": 3498464,
+      "variant": "hnsw-m16-i8"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 1167249.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 255498.73
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.2343
+        }
+      },
+      "coverage": "768 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "rust/binary-sign-hamming-first-pass",
+      "engine": "rust",
+      "id": "gte-multilingual-base-mldr-pt-binary",
+      "integration_cost": "external component: 0.125 byte/dim, needs a wider probe for the same recall",
+      "load_ms": 25.71,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 255498.73,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.2343,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 1167249,
+      "variant": "binary-sign-hamming-first-pass"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 21347216.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 177287.07
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.405
+        }
+      },
+      "coverage": "768 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "rust/binary-sign-plus-f32-rescore",
+      "engine": "rust",
+      "id": "gte-multilingual-base-mldr-pt-binary-rescore",
+      "integration_cost": "external component: 4.125 bytes/dim",
+      "load_ms": 37.053,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 177287.07,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.405,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 21347216,
+      "variant": "binary-sign-plus-f32-rescore"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 41523024.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 454.54
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "fail",
+          "value": 628.1167
+        }
+      },
+      "coverage": "768 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "sqlite-3.54.1/sqlite-exact-f32-scan",
+      "engine": "sqlite-3.54.1",
+      "id": "gte-multilingual-base-mldr-pt-exact-f32",
+      "integration_cost": "as built: vectors in the store file, every query materializes every vector through the embedding-cache join",
+      "load_ms": 14452.009,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 454.54,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 628.1167,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 41523024,
+      "variant": "sqlite-exact-f32-scan"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 20716584.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 254399.42
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 2.6738
+        }
+      },
+      "coverage": "768 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "rust/contiguous-exact-f32",
+      "engine": "rust",
+      "id": "gte-multilingual-base-mldr-pt-flat-f32",
+      "integration_cost": "control: same answers as the baseline over one buffer, so the difference is the store round trip",
+      "load_ms": 25.822,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 254399.42,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 2.6738,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 20716584,
+      "variant": "contiguous-exact-f32"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 5581619.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 299036.75
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 1.1583
+        }
+      },
+      "coverage": "768 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "rust/scalar-int8-first-pass",
+      "engine": "rust",
+      "id": "gte-multilingual-base-mldr-pt-int8",
+      "integration_cost": "external component: 1 byte/dim, one symmetric step per instance, row tombstones",
+      "load_ms": 21.967,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 299036.75,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 1.1583,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 5581619,
+      "variant": "scalar-int8-first-pass"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 25761586.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 203577.56
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 1.3545
+        }
+      },
+      "coverage": "768 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "rust/scalar-int8-plus-f32-rescore",
+      "engine": "rust",
+      "id": "gte-multilingual-base-mldr-pt-int8-rescore",
+      "integration_cost": "external component: 5 bytes/dim (codes plus the f32 copy rescoring needs)",
+      "load_ms": 32.268,
+      "model_bytes": null,
+      "new_engine": false,
+      "passages_per_second": 203577.56,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 1.3545,
+      "revision": "seeky-0.1.0",
+      "runtime_bytes": 25761586,
+      "variant": "scalar-int8-plus-f32-rescore"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 21155936.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 3230.37
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.9157
+        }
+      },
+      "coverage": "768 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "usearch/hnsw-m16-f32",
+      "engine": "usearch",
+      "id": "gte-multilingual-base-mldr-pt-usearch-f32",
+      "integration_cost": "new crate: Apache-2.0, C++ core behind cxx; graph must be reserved before insertion; mmap view",
+      "load_ms": 2033.514,
+      "model_bytes": null,
+      "new_engine": true,
+      "passages_per_second": 3230.37,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.9157,
+      "revision": "usearch-2.26.6",
+      "runtime_bytes": 21155936,
+      "variant": "hnsw-m16-f32"
+    },
+    {
+      "checks": {
+        "D2": {
+          "limit": 262144000.0,
+          "status": "pass",
+          "value": 6020960.0
+        },
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 12327.03
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S2": {
+          "limit": 120.0,
+          "status": "pass",
+          "value": 0.2441
+        }
+      },
+      "coverage": "768 dims; 6569 documents; Windows x64 T2 host",
+      "deployment_variant": "usearch/hnsw-m16-i8",
+      "engine": "usearch",
+      "id": "gte-multilingual-base-mldr-pt-usearch-i8",
+      "integration_cost": "new crate: Apache-2.0, C++ core behind cxx; i8 codes plus one scale",
+      "load_ms": 532.894,
+      "model_bytes": null,
+      "new_engine": true,
+      "passages_per_second": 12327.03,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.2441,
+      "revision": "usearch-2.26.6",
+      "runtime_bytes": 6020960,
+      "variant": "hnsw-m16-i8"
+    }
+  ],
+  "schema_version": 1,
+  "stage": "screen",
+  "tier": null
+}

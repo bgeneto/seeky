@@ -1,0 +1,32 @@
+{
+  "backend": "exact-f32",
+  "component_ms": 12.5562,
+  "depth": 100,
+  "derived_index_bytes": 10372309,
+  "dimension": 384,
+  "documents": 5183,
+  "encoding_bytes_per_dimension": 5.0,
+  "measured_bytes_per_million_passages": 2001217248.6976655,
+  "model": "bekko-a8m",
+  "passes": 3,
+  "precision": "int8",
+  "probe_multiplier": 4,
+  "queries": 809,
+  "query_p50_ms": 0.48700000000000004,
+  "query_p95_ms": 0.539,
+  "query_p99_ms": 0.6181,
+  "rescore": "f32",
+  "run": "bekko-a8m-beir-scifact-int8-rescore.trec",
+  "samples": 2427,
+  "schema_version": 1,
+  "slice": "beir-scifact",
+  "split": "dev",
+  "store_ms": 0.0,
+  "updates": {
+    "deletes": 1000,
+    "per_change_us": 3.1031,
+    "total_ms": 6.2062,
+    "upserts": 1000
+  },
+  "variant": "int8-rescore"
+}

@@ -1,0 +1,576 @@
+{
+  "depth": 100,
+  "models": {
+    "arctic-m-v2": {
+      "reference": "arctic-m-v2-beir-scifact-exact-f32.trec",
+      "variants": {
+        "binary": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.593832,
+          "queries": 809,
+          "recall_at_k": 0.593832,
+          "reference": "arctic-m-v2-beir-scifact-exact-f32.trec",
+          "run": "arctic-m-v2-beir-scifact-binary.trec",
+          "variant": "binary"
+        },
+        "binary-rescore": {
+          "identical_rankings": 21,
+          "identical_share": 0.025958,
+          "precision_at_k": 0.924944,
+          "queries": 809,
+          "recall_at_k": 0.924944,
+          "reference": "arctic-m-v2-beir-scifact-exact-f32.trec",
+          "run": "arctic-m-v2-beir-scifact-binary-rescore.trec",
+          "variant": "binary-rescore"
+        },
+        "flat-f32": {
+          "identical_rankings": 809,
+          "identical_share": 1.0,
+          "precision_at_k": 1.0,
+          "queries": 809,
+          "recall_at_k": 1.0,
+          "reference": "arctic-m-v2-beir-scifact-exact-f32.trec",
+          "run": "arctic-m-v2-beir-scifact-flat-f32.trec",
+          "variant": "flat-f32"
+        },
+        "int8": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.992744,
+          "queries": 809,
+          "recall_at_k": 0.992744,
+          "reference": "arctic-m-v2-beir-scifact-exact-f32.trec",
+          "run": "arctic-m-v2-beir-scifact-int8.trec",
+          "variant": "int8"
+        },
+        "int8-rescore": {
+          "identical_rankings": 809,
+          "identical_share": 1.0,
+          "precision_at_k": 1.0,
+          "queries": 809,
+          "recall_at_k": 1.0,
+          "reference": "arctic-m-v2-beir-scifact-exact-f32.trec",
+          "run": "arctic-m-v2-beir-scifact-int8-rescore.trec",
+          "variant": "int8-rescore"
+        },
+        "usearch-f32": {
+          "identical_rankings": 528,
+          "identical_share": 0.652658,
+          "precision_at_k": 0.99471,
+          "queries": 809,
+          "recall_at_k": 0.99471,
+          "reference": "arctic-m-v2-beir-scifact-exact-f32.trec",
+          "run": "arctic-m-v2-beir-scifact-usearch-f32.trec",
+          "variant": "usearch-f32"
+        },
+        "usearch-i8": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.989135,
+          "queries": 809,
+          "recall_at_k": 0.989135,
+          "reference": "arctic-m-v2-beir-scifact-exact-f32.trec",
+          "run": "arctic-m-v2-beir-scifact-usearch-i8.trec",
+          "variant": "usearch-i8"
+        }
+      }
+    },
+    "bekko-a25m": {
+      "reference": "bekko-a25m-beir-scifact-exact-f32.trec",
+      "variants": {
+        "binary": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.490148,
+          "queries": 809,
+          "recall_at_k": 0.490148,
+          "reference": "bekko-a25m-beir-scifact-exact-f32.trec",
+          "run": "bekko-a25m-beir-scifact-binary.trec",
+          "variant": "binary"
+        },
+        "binary-mrl128": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.372237,
+          "queries": 809,
+          "recall_at_k": 0.372237,
+          "reference": "bekko-a25m-beir-scifact-flat-f32-mrl128.trec",
+          "run": "bekko-a25m-beir-scifact-binary-mrl128.trec",
+          "variant": "binary"
+        },
+        "binary-mrl256": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.438133,
+          "queries": 809,
+          "recall_at_k": 0.438133,
+          "reference": "bekko-a25m-beir-scifact-flat-f32-mrl256.trec",
+          "run": "bekko-a25m-beir-scifact-binary-mrl256.trec",
+          "variant": "binary"
+        },
+        "binary-rescore": {
+          "identical_rankings": 3,
+          "identical_share": 0.003708,
+          "precision_at_k": 0.83089,
+          "queries": 809,
+          "recall_at_k": 0.83089,
+          "reference": "bekko-a25m-beir-scifact-exact-f32.trec",
+          "run": "bekko-a25m-beir-scifact-binary-rescore.trec",
+          "variant": "binary-rescore"
+        },
+        "flat-f32": {
+          "identical_rankings": 809,
+          "identical_share": 1.0,
+          "precision_at_k": 1.0,
+          "queries": 809,
+          "recall_at_k": 1.0,
+          "reference": "bekko-a25m-beir-scifact-exact-f32.trec",
+          "run": "bekko-a25m-beir-scifact-flat-f32.trec",
+          "variant": "flat-f32"
+        },
+        "int8": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.991323,
+          "queries": 809,
+          "recall_at_k": 0.991323,
+          "reference": "bekko-a25m-beir-scifact-exact-f32.trec",
+          "run": "bekko-a25m-beir-scifact-int8.trec",
+          "variant": "int8"
+        },
+        "int8-mrl128": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.989666,
+          "queries": 809,
+          "recall_at_k": 0.989666,
+          "reference": "bekko-a25m-beir-scifact-flat-f32-mrl128.trec",
+          "run": "bekko-a25m-beir-scifact-int8-mrl128.trec",
+          "variant": "int8"
+        },
+        "int8-mrl256": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.991125,
+          "queries": 809,
+          "recall_at_k": 0.991125,
+          "reference": "bekko-a25m-beir-scifact-flat-f32-mrl256.trec",
+          "run": "bekko-a25m-beir-scifact-int8-mrl256.trec",
+          "variant": "int8"
+        },
+        "int8-rescore": {
+          "identical_rankings": 809,
+          "identical_share": 1.0,
+          "precision_at_k": 1.0,
+          "queries": 809,
+          "recall_at_k": 1.0,
+          "reference": "bekko-a25m-beir-scifact-exact-f32.trec",
+          "run": "bekko-a25m-beir-scifact-int8-rescore.trec",
+          "variant": "int8-rescore"
+        },
+        "usearch-f32": {
+          "identical_rankings": 591,
+          "identical_share": 0.730532,
+          "precision_at_k": 0.996119,
+          "queries": 809,
+          "recall_at_k": 0.996119,
+          "reference": "bekko-a25m-beir-scifact-exact-f32.trec",
+          "run": "bekko-a25m-beir-scifact-usearch-f32.trec",
+          "variant": "usearch-f32"
+        },
+        "usearch-i8": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.988764,
+          "queries": 809,
+          "recall_at_k": 0.988764,
+          "reference": "bekko-a25m-beir-scifact-exact-f32.trec",
+          "run": "bekko-a25m-beir-scifact-usearch-i8.trec",
+          "variant": "usearch-i8"
+        },
+        "usearch-i8-mrl128": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.987231,
+          "queries": 809,
+          "recall_at_k": 0.987231,
+          "reference": "bekko-a25m-beir-scifact-flat-f32-mrl128.trec",
+          "run": "bekko-a25m-beir-scifact-usearch-i8-mrl128.trec",
+          "variant": "usearch-i8"
+        },
+        "usearch-i8-mrl256": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.988381,
+          "queries": 809,
+          "recall_at_k": 0.988381,
+          "reference": "bekko-a25m-beir-scifact-flat-f32-mrl256.trec",
+          "run": "bekko-a25m-beir-scifact-usearch-i8-mrl256.trec",
+          "variant": "usearch-i8"
+        }
+      }
+    },
+    "bekko-a8m": {
+      "reference": "bekko-a8m-beir-scifact-exact-f32.trec",
+      "variants": {
+        "binary": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.486613,
+          "queries": 809,
+          "recall_at_k": 0.486613,
+          "reference": "bekko-a8m-beir-scifact-exact-f32.trec",
+          "run": "bekko-a8m-beir-scifact-binary.trec",
+          "variant": "binary"
+        },
+        "binary-mrl128": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.368331,
+          "queries": 809,
+          "recall_at_k": 0.368331,
+          "reference": "bekko-a8m-beir-scifact-flat-f32-mrl128.trec",
+          "run": "bekko-a8m-beir-scifact-binary-mrl128.trec",
+          "variant": "binary"
+        },
+        "binary-mrl256": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.44487,
+          "queries": 809,
+          "recall_at_k": 0.44487,
+          "reference": "bekko-a8m-beir-scifact-flat-f32-mrl256.trec",
+          "run": "bekko-a8m-beir-scifact-binary-mrl256.trec",
+          "variant": "binary"
+        },
+        "binary-rescore": {
+          "identical_rankings": 3,
+          "identical_share": 0.003708,
+          "precision_at_k": 0.828245,
+          "queries": 809,
+          "recall_at_k": 0.828245,
+          "reference": "bekko-a8m-beir-scifact-exact-f32.trec",
+          "run": "bekko-a8m-beir-scifact-binary-rescore.trec",
+          "variant": "binary-rescore"
+        },
+        "flat-f32": {
+          "identical_rankings": 809,
+          "identical_share": 1.0,
+          "precision_at_k": 1.0,
+          "queries": 809,
+          "recall_at_k": 1.0,
+          "reference": "bekko-a8m-beir-scifact-exact-f32.trec",
+          "run": "bekko-a8m-beir-scifact-flat-f32.trec",
+          "variant": "flat-f32"
+        },
+        "int8": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.991248,
+          "queries": 809,
+          "recall_at_k": 0.991248,
+          "reference": "bekko-a8m-beir-scifact-exact-f32.trec",
+          "run": "bekko-a8m-beir-scifact-int8.trec",
+          "variant": "int8"
+        },
+        "int8-mrl128": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.989357,
+          "queries": 809,
+          "recall_at_k": 0.989357,
+          "reference": "bekko-a8m-beir-scifact-flat-f32-mrl128.trec",
+          "run": "bekko-a8m-beir-scifact-int8-mrl128.trec",
+          "variant": "int8"
+        },
+        "int8-mrl256": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.990025,
+          "queries": 809,
+          "recall_at_k": 0.990025,
+          "reference": "bekko-a8m-beir-scifact-flat-f32-mrl256.trec",
+          "run": "bekko-a8m-beir-scifact-int8-mrl256.trec",
+          "variant": "int8"
+        },
+        "int8-rescore": {
+          "identical_rankings": 809,
+          "identical_share": 1.0,
+          "precision_at_k": 1.0,
+          "queries": 809,
+          "recall_at_k": 1.0,
+          "reference": "bekko-a8m-beir-scifact-exact-f32.trec",
+          "run": "bekko-a8m-beir-scifact-int8-rescore.trec",
+          "variant": "int8-rescore"
+        },
+        "usearch-f32": {
+          "identical_rankings": 588,
+          "identical_share": 0.726823,
+          "precision_at_k": 0.995921,
+          "queries": 809,
+          "recall_at_k": 0.995921,
+          "reference": "bekko-a8m-beir-scifact-exact-f32.trec",
+          "run": "bekko-a8m-beir-scifact-usearch-f32.trec",
+          "variant": "usearch-f32"
+        },
+        "usearch-i8": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.988677,
+          "queries": 809,
+          "recall_at_k": 0.988677,
+          "reference": "bekko-a8m-beir-scifact-exact-f32.trec",
+          "run": "bekko-a8m-beir-scifact-usearch-i8.trec",
+          "variant": "usearch-i8"
+        },
+        "usearch-i8-mrl128": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.986848,
+          "queries": 809,
+          "recall_at_k": 0.986848,
+          "reference": "bekko-a8m-beir-scifact-flat-f32-mrl128.trec",
+          "run": "bekko-a8m-beir-scifact-usearch-i8-mrl128.trec",
+          "variant": "usearch-i8"
+        },
+        "usearch-i8-mrl256": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.987553,
+          "queries": 809,
+          "recall_at_k": 0.987553,
+          "reference": "bekko-a8m-beir-scifact-flat-f32-mrl256.trec",
+          "run": "bekko-a8m-beir-scifact-usearch-i8-mrl256.trec",
+          "variant": "usearch-i8"
+        }
+      }
+    },
+    "granite-311m-r2": {
+      "reference": "granite-311m-r2-beir-scifact-exact-f32.trec",
+      "variants": {
+        "binary": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.631174,
+          "queries": 809,
+          "recall_at_k": 0.631174,
+          "reference": "granite-311m-r2-beir-scifact-exact-f32.trec",
+          "run": "granite-311m-r2-beir-scifact-binary.trec",
+          "variant": "binary"
+        },
+        "binary-rescore": {
+          "identical_rankings": 88,
+          "identical_share": 0.108776,
+          "precision_at_k": 0.948492,
+          "queries": 809,
+          "recall_at_k": 0.948492,
+          "reference": "granite-311m-r2-beir-scifact-exact-f32.trec",
+          "run": "granite-311m-r2-beir-scifact-binary-rescore.trec",
+          "variant": "binary-rescore"
+        },
+        "flat-f32": {
+          "identical_rankings": 809,
+          "identical_share": 1.0,
+          "precision_at_k": 1.0,
+          "queries": 809,
+          "recall_at_k": 1.0,
+          "reference": "granite-311m-r2-beir-scifact-exact-f32.trec",
+          "run": "granite-311m-r2-beir-scifact-flat-f32.trec",
+          "variant": "flat-f32"
+        },
+        "int8": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.973733,
+          "queries": 809,
+          "recall_at_k": 0.973733,
+          "reference": "granite-311m-r2-beir-scifact-exact-f32.trec",
+          "run": "granite-311m-r2-beir-scifact-int8.trec",
+          "variant": "int8"
+        },
+        "int8-rescore": {
+          "identical_rankings": 809,
+          "identical_share": 1.0,
+          "precision_at_k": 1.0,
+          "queries": 809,
+          "recall_at_k": 1.0,
+          "reference": "granite-311m-r2-beir-scifact-exact-f32.trec",
+          "run": "granite-311m-r2-beir-scifact-int8-rescore.trec",
+          "variant": "int8-rescore"
+        },
+        "usearch-f32": {
+          "identical_rankings": 679,
+          "identical_share": 0.839308,
+          "precision_at_k": 0.99864,
+          "queries": 809,
+          "recall_at_k": 0.99864,
+          "reference": "granite-311m-r2-beir-scifact-exact-f32.trec",
+          "run": "granite-311m-r2-beir-scifact-usearch-f32.trec",
+          "variant": "usearch-f32"
+        },
+        "usearch-i8": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.973078,
+          "queries": 809,
+          "recall_at_k": 0.973078,
+          "reference": "granite-311m-r2-beir-scifact-exact-f32.trec",
+          "run": "granite-311m-r2-beir-scifact-usearch-i8.trec",
+          "variant": "usearch-i8"
+        }
+      }
+    },
+    "granite-97m-r2": {
+      "reference": "granite-97m-r2-beir-scifact-exact-f32.trec",
+      "variants": {
+        "binary": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.538974,
+          "queries": 809,
+          "recall_at_k": 0.538974,
+          "reference": "granite-97m-r2-beir-scifact-exact-f32.trec",
+          "run": "granite-97m-r2-beir-scifact-binary.trec",
+          "variant": "binary"
+        },
+        "binary-rescore": {
+          "identical_rankings": 7,
+          "identical_share": 0.008653,
+          "precision_at_k": 0.885797,
+          "queries": 809,
+          "recall_at_k": 0.885797,
+          "reference": "granite-97m-r2-beir-scifact-exact-f32.trec",
+          "run": "granite-97m-r2-beir-scifact-binary-rescore.trec",
+          "variant": "binary-rescore"
+        },
+        "flat-f32": {
+          "identical_rankings": 809,
+          "identical_share": 1.0,
+          "precision_at_k": 1.0,
+          "queries": 809,
+          "recall_at_k": 1.0,
+          "reference": "granite-97m-r2-beir-scifact-exact-f32.trec",
+          "run": "granite-97m-r2-beir-scifact-flat-f32.trec",
+          "variant": "flat-f32"
+        },
+        "int8": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.953041,
+          "queries": 809,
+          "recall_at_k": 0.953041,
+          "reference": "granite-97m-r2-beir-scifact-exact-f32.trec",
+          "run": "granite-97m-r2-beir-scifact-int8.trec",
+          "variant": "int8"
+        },
+        "int8-rescore": {
+          "identical_rankings": 809,
+          "identical_share": 1.0,
+          "precision_at_k": 1.0,
+          "queries": 809,
+          "recall_at_k": 1.0,
+          "reference": "granite-97m-r2-beir-scifact-exact-f32.trec",
+          "run": "granite-97m-r2-beir-scifact-int8-rescore.trec",
+          "variant": "int8-rescore"
+        },
+        "usearch-f32": {
+          "identical_rankings": 696,
+          "identical_share": 0.860321,
+          "precision_at_k": 0.998443,
+          "queries": 809,
+          "recall_at_k": 0.998443,
+          "reference": "granite-97m-r2-beir-scifact-exact-f32.trec",
+          "run": "granite-97m-r2-beir-scifact-usearch-f32.trec",
+          "variant": "usearch-f32"
+        },
+        "usearch-i8": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.952336,
+          "queries": 809,
+          "recall_at_k": 0.952336,
+          "reference": "granite-97m-r2-beir-scifact-exact-f32.trec",
+          "run": "granite-97m-r2-beir-scifact-usearch-i8.trec",
+          "variant": "usearch-i8"
+        }
+      }
+    },
+    "gte-multilingual-base": {
+      "reference": "gte-multilingual-base-beir-scifact-exact-f32.trec",
+      "variants": {
+        "binary": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.553263,
+          "queries": 809,
+          "recall_at_k": 0.553263,
+          "reference": "gte-multilingual-base-beir-scifact-exact-f32.trec",
+          "run": "gte-multilingual-base-beir-scifact-binary.trec",
+          "variant": "binary"
+        },
+        "binary-rescore": {
+          "identical_rankings": 18,
+          "identical_share": 0.02225,
+          "precision_at_k": 0.883832,
+          "queries": 809,
+          "recall_at_k": 0.883832,
+          "reference": "gte-multilingual-base-beir-scifact-exact-f32.trec",
+          "run": "gte-multilingual-base-beir-scifact-binary-rescore.trec",
+          "variant": "binary-rescore"
+        },
+        "flat-f32": {
+          "identical_rankings": 809,
+          "identical_share": 1.0,
+          "precision_at_k": 1.0,
+          "queries": 809,
+          "recall_at_k": 1.0,
+          "reference": "gte-multilingual-base-beir-scifact-exact-f32.trec",
+          "run": "gte-multilingual-base-beir-scifact-flat-f32.trec",
+          "variant": "flat-f32"
+        },
+        "int8": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.989753,
+          "queries": 809,
+          "recall_at_k": 0.989753,
+          "reference": "gte-multilingual-base-beir-scifact-exact-f32.trec",
+          "run": "gte-multilingual-base-beir-scifact-int8.trec",
+          "variant": "int8"
+        },
+        "int8-rescore": {
+          "identical_rankings": 809,
+          "identical_share": 1.0,
+          "precision_at_k": 1.0,
+          "queries": 809,
+          "recall_at_k": 1.0,
+          "reference": "gte-multilingual-base-beir-scifact-exact-f32.trec",
+          "run": "gte-multilingual-base-beir-scifact-int8-rescore.trec",
+          "variant": "int8-rescore"
+        },
+        "usearch-f32": {
+          "identical_rankings": 650,
+          "identical_share": 0.803461,
+          "precision_at_k": 0.997478,
+          "queries": 809,
+          "recall_at_k": 0.997478,
+          "reference": "gte-multilingual-base-beir-scifact-exact-f32.trec",
+          "run": "gte-multilingual-base-beir-scifact-usearch-f32.trec",
+          "variant": "usearch-f32"
+        },
+        "usearch-i8": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.988443,
+          "queries": 809,
+          "recall_at_k": 0.988443,
+          "reference": "gte-multilingual-base-beir-scifact-exact-f32.trec",
+          "run": "gte-multilingual-base-beir-scifact-usearch-i8.trec",
+          "variant": "usearch-i8"
+        }
+      }
+    }
+  },
+  "slice": "beir-scifact"
+}

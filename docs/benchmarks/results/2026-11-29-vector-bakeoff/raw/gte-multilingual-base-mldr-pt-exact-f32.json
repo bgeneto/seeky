@@ -1,0 +1,32 @@
+{
+  "backend": "exact-f32",
+  "component_ms": 14452.009,
+  "depth": 100,
+  "derived_index_bytes": 41523024,
+  "dimension": 768,
+  "documents": 6569,
+  "encoding_bytes_per_dimension": 4.0,
+  "measured_bytes_per_million_passages": 6321057086.3145075,
+  "model": "gte-multilingual-base",
+  "passes": 1,
+  "precision": "f32",
+  "probe_multiplier": 4,
+  "queries": 200,
+  "query_p50_ms": 581.3538,
+  "query_p95_ms": 628.1166999999999,
+  "query_p99_ms": 638.1348999999999,
+  "rescore": "none",
+  "run": "gte-multilingual-base-mldr-pt-exact-f32.trec",
+  "samples": 200,
+  "schema_version": 1,
+  "slice": "mldr-pt",
+  "split": "dev",
+  "store_ms": 14452.009,
+  "updates": {
+    "deletes": 0,
+    "per_change_us": 67.4769,
+    "total_ms": 67.4769,
+    "upserts": 1000
+  },
+  "variant": "exact-f32"
+}

@@ -1,0 +1,32 @@
+{
+  "backend": "exact-f32",
+  "component_ms": 1427.4746,
+  "depth": 100,
+  "derived_index_bytes": 16691216,
+  "dimension": 768,
+  "documents": 5183,
+  "encoding_bytes_per_dimension": 4.0,
+  "measured_bytes_per_million_passages": 3220377387.6133513,
+  "model": "arctic-m-v2",
+  "passes": 3,
+  "precision": "f32",
+  "probe_multiplier": 4,
+  "queries": 809,
+  "query_p50_ms": 0.49739999999999995,
+  "query_p95_ms": 0.6884,
+  "query_p99_ms": 1.0004,
+  "rescore": "none",
+  "run": "arctic-m-v2-beir-scifact-usearch-f32.trec",
+  "samples": 2427,
+  "schema_version": 1,
+  "slice": "beir-scifact",
+  "split": "dev",
+  "store_ms": 0.0,
+  "updates": {
+    "deletes": 1000,
+    "per_change_us": 289.0927,
+    "total_ms": 578.1854,
+    "upserts": 1000
+  },
+  "variant": "usearch-f32"
+}

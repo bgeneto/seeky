@@ -15,20 +15,23 @@ param(
     [string]$Out = "docs/benchmarks/results/2026-11-29-vector-bakeoff/stage-b",
     [int]$Positions = 100000,
     [int]$Queries = 50,
-    [int]$Passes = 2,
+    [int]$Passes = 1,
     [int]$Cpus = 8,
     [string[]]$Models = @("bekko-a25m", "granite-311m-r2"),
     [string]$Slice = "mldr-pt",
     [string[]]$Variants = @(
         "exact-f32", "flat-f32", "int8", "int8-rescore",
         "binary", "binary-rescore", "usearch-f32", "usearch-i8"
-    )
+    ),
+    # A private copy of the driver: the shared Cargo target serves several
+    # worktrees, and a concurrent build replaces `release/examples/*.exe`.
+    [string]$Exe = ""
 )
 
 $ErrorActionPreference = "Stop"
 $repo = Resolve-Path (Join-Path $PSScriptRoot "../../../..")
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $repo "target" }
-$exe = Join-Path $target "release/examples/vector-screen.exe"
+$exe = if ([string]::IsNullOrEmpty($Exe)) { Join-Path $target "release/examples/vector-screen.exe" } else { $Exe }
 if (-not (Test-Path $exe)) { throw "build the driver first (release, both vector features)" }
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 New-Item -ItemType Directory -Force -Path $Scratch | Out-Null
@@ -54,6 +57,11 @@ foreach ($model in $Models) {
             "--component-dir", (Join-Path $Scratch "stage-b/component/$name"),
             "--data-dir", (Join-Path $Scratch "stage-b/store/$name"),
             "--depth", "100",
+            # Stage B prices cost, not quality: the query set is a fixed sample
+            # (the first $Queries dev queries, $Passes passes) because one pass
+            # of the as-built scan costs seconds per query at this scale. The
+            # TREC files are latency artefacts and are never scored — the report
+            # says so; quality comes from Stage A, which answers every query.
             "--repeat", $Passes,
             "--queries", $Queries,
             "--scale-docs", $Positions

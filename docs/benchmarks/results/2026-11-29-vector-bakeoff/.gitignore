@@ -1,0 +1,8 @@
+# The TREC runs are reproducible, not archived.
+#
+# 120 runs over 809 and 200 queries at depth 100 are ~243 MB, so they stay
+# outside the repository, as the WP-2.6 model bake-off kept its runs out:
+# `run-stage-a.ps1` regenerates every one of them from the pinned vector
+# matrices (`vectors.json`) and the driver, and the scored output
+# (`stage-a-*/`, `raw/*.json`, `raw/diagnostics-*.json`) is committed.
+raw/*.trec

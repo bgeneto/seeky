@@ -1,0 +1,32 @@
+{
+  "backend": "exact-f32",
+  "component_ms": 328.8062,
+  "depth": 100,
+  "derived_index_bytes": 2759312,
+  "dimension": 384,
+  "documents": 5183,
+  "encoding_bytes_per_dimension": 4.0,
+  "measured_bytes_per_million_passages": 532377387.6133513,
+  "model": "granite-97m-r2",
+  "passes": 3,
+  "precision": "f32",
+  "probe_multiplier": 4,
+  "queries": 809,
+  "query_p50_ms": 0.1262,
+  "query_p95_ms": 0.1963,
+  "query_p99_ms": 0.28650000000000003,
+  "rescore": "none",
+  "run": "granite-97m-r2-beir-scifact-usearch-i8.trec",
+  "samples": 2427,
+  "schema_version": 1,
+  "slice": "beir-scifact",
+  "split": "dev",
+  "store_ms": 0.0,
+  "updates": {
+    "deletes": 1000,
+    "per_change_us": 37.51135,
+    "total_ms": 75.0227,
+    "upserts": 1000
+  },
+  "variant": "usearch-i8"
+}

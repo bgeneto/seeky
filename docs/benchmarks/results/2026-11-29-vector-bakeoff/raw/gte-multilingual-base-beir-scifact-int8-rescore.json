@@ -1,0 +1,32 @@
+{
+  "backend": "exact-f32",
+  "component_ms": 26.1741,
+  "depth": 100,
+  "derived_index_bytes": 20325562,
+  "dimension": 768,
+  "documents": 5183,
+  "encoding_bytes_per_dimension": 5.0,
+  "measured_bytes_per_million_passages": 3921582481.188501,
+  "model": "gte-multilingual-base",
+  "passes": 3,
+  "precision": "int8",
+  "probe_multiplier": 4,
+  "queries": 809,
+  "query_p50_ms": 0.9178,
+  "query_p95_ms": 1.2572,
+  "query_p99_ms": 1.7437,
+  "rescore": "f32",
+  "run": "gte-multilingual-base-beir-scifact-int8-rescore.trec",
+  "samples": 2427,
+  "schema_version": 1,
+  "slice": "beir-scifact",
+  "split": "dev",
+  "store_ms": 0.0,
+  "updates": {
+    "deletes": 1000,
+    "per_change_us": 4.31825,
+    "total_ms": 8.6365,
+    "upserts": 1000
+  },
+  "variant": "int8-rescore"
+}

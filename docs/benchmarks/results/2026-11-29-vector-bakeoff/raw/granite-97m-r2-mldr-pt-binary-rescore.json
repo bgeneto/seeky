@@ -1,0 +1,32 @@
+{
+  "backend": "exact-f32",
+  "component_ms": 18.203400000000002,
+  "depth": 100,
+  "derived_index_bytes": 10933482,
+  "dimension": 384,
+  "documents": 6569,
+  "encoding_bytes_per_dimension": 4.125,
+  "measured_bytes_per_million_passages": 1664405845.6386056,
+  "model": "granite-97m-r2",
+  "passes": 5,
+  "precision": "b1",
+  "probe_multiplier": 4,
+  "queries": 200,
+  "query_p50_ms": 0.20479999999999998,
+  "query_p95_ms": 0.2298,
+  "query_p99_ms": 0.2902,
+  "rescore": "f32",
+  "run": "granite-97m-r2-mldr-pt-binary-rescore.trec",
+  "samples": 1000,
+  "schema_version": 1,
+  "slice": "mldr-pt",
+  "split": "dev",
+  "store_ms": 0.0,
+  "updates": {
+    "deletes": 1000,
+    "per_change_us": 3.7654,
+    "total_ms": 7.5308,
+    "upserts": 1000
+  },
+  "variant": "binary-rescore"
+}

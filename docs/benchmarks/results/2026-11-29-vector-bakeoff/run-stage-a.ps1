@@ -23,12 +23,13 @@ param(
     # Matryoshka dimensions, only for the models whose cards declare them
     # (WP-2.6 summary section 2.3: MRL 256/128/64 on the bekko pair).
     [hashtable]$Matryoshka = @{ "bekko-a8m" = @(256, 128); "bekko-a25m" = @(256, 128) },
-    # The as-built scan costs ~270 ms per query at 5k passages, so its own
-    # sample is bounded: the first 100 dev queries at 3 passes (300
-    # executions). Every challenger is measured on the full set. The report
-    # states the difference; the comparison is two orders of magnitude.
-    [int]$ExactQueries = 100,
-    [int]$ExactPasses = 3,
+    # The as-built scan costs 0.27–0.49 ms per passage per query, so its own
+    # sample is one pass over the whole fixed query set (200 pt / 809 en
+    # executions) — below methodology section 6's 1,000, and stated as such in
+    # the report. Capping the *queries* is never an option: a run missing half
+    # the query set is diluted by half when `seeky-eval` macro-averages it.
+    [int]$ExactQueries = 0,
+    [int]$ExactPasses = 1,
     # A private copy of the driver: the shared Cargo target is used by other
     # worktrees, and a concurrent build replaces `release/examples/*.exe` under
     # a running sweep.
@@ -86,7 +87,8 @@ foreach ($model in $Models) {
                 "--depth", "100"
             )
             if ($run.Variant -eq "exact-f32") {
-                $arguments += @("--repeat", $ExactPasses, "--queries", $ExactQueries)
+                $arguments += @("--repeat", $ExactPasses)
+                if ($ExactQueries -gt 0) { $arguments += @("--queries", $ExactQueries) }
             } else {
                 $arguments += @("--repeat", $passes)
             }

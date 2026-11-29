@@ -105,10 +105,22 @@ def main() -> int:
             path = raw / f"{model}-{args.slice}-{name}.trec"
             if not path.exists():
                 continue
+            # A truncated space is its own reference: truncation changes the
+            # metric, so a Matryoshka row is compared with the exact scan *of
+            # its own dimension*, never with the untruncated one.
+            if "-mrl" in name:
+                mrl_reference_path = raw / f"{model}-{args.slice}-flat-f32-mrl{name.split('-mrl')[1]}.trec"
+                if not mrl_reference_path.exists():
+                    continue
+                reference_for_row = read_run(mrl_reference_path, args.depth)
+            else:
+                mrl_reference_path = None
+                reference_for_row = reference
             entries[name] = {
                 "variant": variant,
                 "run": path.name,
-                **overlap(reference, read_run(path, args.depth), args.depth),
+                "reference": (mrl_reference_path or reference_path).name,
+                **overlap(reference_for_row, read_run(path, args.depth), args.depth),
             }
         report["models"][model] = {"reference": reference_path.name, "variants": entries}
 
