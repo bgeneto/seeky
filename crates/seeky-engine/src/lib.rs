@@ -7,6 +7,7 @@
 mod config_snapshot;
 mod engine;
 mod indexer;
+pub mod indexing;
 
 pub use config_snapshot::EngineConfigSnapshot;
 pub use engine::{Engine, EngineConfig, EngineError, EngineEvents, ResolvedEngineConfig};

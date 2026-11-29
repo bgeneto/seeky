@@ -1,19 +1,24 @@
 use crate::Result;
 use crate::config_snapshot::EngineConfigSnapshot;
-use crate::indexer::{self, IndexContext, PreparedFile};
+use crate::indexer;
+use crate::indexing::{
+    ChangeKind as IndexChangeKind, Control, EmbedderSource, EventBus, FileChangeEvent,
+    FileLaneExecutor, Governor, IndexControl, IndexerError, InstanceLock, InstanceLockError,
+    Scheduler, SchedulerConfig,
+};
 use notify::event::{ModifyKind, RenameMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use seeky_core::{
-    Backend, CancelToken, CandidateDepths, DeliveryStage, DocId, EngineInfo, EngineStatus,
-    FileSignature, FilterSupport, IndexHealth, IndexProgress, IndexSummary, MetadataFilter,
-    ProviderPolicy, QueryEmbeddingProbe, QueryEmbeddingTiming, Root, RootId, SearchMode,
+    Backend, CandidateDepths, DeliveryStage, DocId, EngineInfo, EngineStatus, FilterSupport,
+    GovernorCeilings, IndexHealth, IndexProgress, IndexSummary, MetadataFilter, ProviderPolicy,
+    QueryEmbeddingProbe, QueryEmbeddingTiming, ReindexScope, Root, RootId, SearchMode,
     SearchOptions, SearchOutcome, SearchRequest, SearchResponse, SearchTelemetry, SessionConfig,
     TextEmbedder,
 };
 use seeky_infer::{ModelRegistry, OrtRuntimeConfig};
 use seeky_store::{
-    BackendDefaults, ChunkInput, FileRecord, GenerationRecipe, PassageRecord, Store, StoreConfig,
-    VectorChoice, VolumeDiskSpace, WriteCommand,
+    BackendDefaults, GenerationRecipe, Store, StoreConfig, VectorChoice, VolumeDiskSpace,
+    WriteCommand,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -110,6 +115,10 @@ pub trait EngineEvents: Send + Sync + 'static {
 #[derive(Clone)]
 pub struct Engine {
     inner: Arc<Inner>,
+    /// The instance lock, released when the last engine handle drops or on
+    /// `shutdown` (SPEC-0007-R13). It is kept beside `Inner` because the
+    /// scheduler threads keep `Inner` alive.
+    lock: Arc<Mutex<Option<InstanceLock>>>,
 }
 
 struct Inner {
@@ -128,6 +137,12 @@ struct Inner {
     events: Arc<dyn EngineEvents>,
     watch_worker: Mutex<Option<std::thread::JoinHandle<()>>>,
     test_lexical: bool,
+
+    scheduler: Arc<Scheduler>,
+    control: IndexControl,
+    /// True while a v1 `index_path` session holds the single-flight gate; the v1
+    /// health payload projects it.
+    indexing: Arc<AtomicBool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -221,109 +236,6 @@ impl WatchManager {
             .lock()
             .map(|watchers| watchers.len())
             .unwrap_or(0)
-    }
-
-    fn pending(&self) -> usize {
-        self.pending.load(Ordering::Relaxed)
-    }
-}
-
-struct AppIndexContext<'a> {
-    state: &'a Inner,
-}
-
-impl IndexContext for AppIndexContext<'_> {
-    fn signature(&mut self, _root_id: &str, path: &Path) -> Result<Option<FileSignature>> {
-        let snapshot = self.state.store.read()?;
-        Ok(snapshot.document_signature(path)?)
-    }
-
-    fn embed(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
-        if self.state.test_lexical {
-            return Ok(texts.iter().map(|_| Vec::new()).collect());
-        }
-        ensure_engine(self.state)?;
-        let embedder = self
-            .state
-            .engine
-            .lock()
-            .map_err(|_| internal!("engine lock poisoned"))?
-            .clone()
-            .ok_or_else(|| internal!("engine not initialized"))?;
-        // The lock is released before inference; the embedder's own pools guard
-        // the sessions (SPEC-0005-R11).
-        let passages: Vec<&str> = texts.iter().map(String::as_str).collect();
-        let vectors = embedder.embed_passages(&passages, &CancelToken::new())?;
-        Ok(vectors.into_iter().map(|vector| vector.values).collect())
-    }
-
-    fn store(
-        &mut self,
-        root_id: &str,
-        prepared: &PreparedFile,
-        chunks: &[ChunkInput],
-    ) -> Result<usize> {
-        let file = FileRecord {
-            root_id: root_id.to_string(),
-            path: prepared.path.clone(),
-            title: prepared.title.clone(),
-            ext: prepared.ext.clone(),
-            size: prepared.size,
-            modified: prepared.modified,
-            modified_ns: prepared.modified_ns,
-            content: prepared.content.clone(),
-        };
-        let passages: Vec<PassageRecord> = chunks
-            .iter()
-            .enumerate()
-            .map(|(ordinal, chunk)| PassageRecord {
-                ordinal: ordinal as i64,
-                text: chunk.text.clone(),
-                page: chunk.page,
-                start: chunk.start,
-                end: chunk.end,
-                embedding: if self.state.test_lexical {
-                    None
-                } else {
-                    chunk.embedding.clone()
-                },
-            })
-            .collect();
-        let count = passages.len();
-        self.state
-            .store
-            .writer()
-            .submit(WriteCommand::UpsertFile(file, passages))?
-            .wait()?;
-        Ok(count)
-    }
-
-    fn prune_missing(&mut self, root_id: &str, keep: &[PathBuf]) -> Result<usize> {
-        let before = {
-            let snapshot = self.state.store.read()?;
-            snapshot.file_paths_under_root(root_id)?
-        };
-        let keep_set: std::collections::HashSet<String> = keep
-            .iter()
-            .map(|path| path.to_string_lossy().to_string())
-            .collect();
-        let removed = before
-            .iter()
-            .filter(|path| !keep_set.contains(*path))
-            .count();
-        self.state
-            .store
-            .writer()
-            .submit(WriteCommand::PruneMissing {
-                root_id: root_id.to_string(),
-                keep: keep.to_vec(),
-            })?
-            .wait()?;
-        Ok(removed)
-    }
-
-    fn cancelled(&self) -> bool {
-        self.state.cancel_index.load(Ordering::Relaxed)
     }
 }
 
@@ -452,7 +364,15 @@ fn update_health(state: &Inner, update: impl FnOnce(&mut IndexHealth)) {
         return;
     };
     update(&mut health);
-    health.pending = state.watcher.pending();
+    // R14 projection: the health counters come from the scheduler status, never
+    // from a second bookkeeping path.
+    let status = state.control.status();
+    health.pending = status
+        .lanes
+        .iter()
+        .map(|lane| usize::try_from(lane.pending).unwrap_or(usize::MAX))
+        .fold(0usize, usize::saturating_add);
+    health.indexing = state.indexing.load(Ordering::SeqCst);
     health.watched_roots = state.watcher.count();
     health.watching = health.watched_roots > 0;
     let payload = health.clone();
@@ -478,7 +398,13 @@ fn status_of(state: &Inner) -> Result<EngineStatus> {
         .lock()
         .map_err(|_| internal!("health lock poisoned"))?
         .clone();
-    health.pending = state.watcher.pending();
+    let status = state.control.status();
+    health.pending = status
+        .lanes
+        .iter()
+        .map(|lane| usize::try_from(lane.pending).unwrap_or(usize::MAX))
+        .fold(0usize, usize::saturating_add);
+    health.indexing = state.indexing.load(Ordering::SeqCst);
     health.watched_roots = state.watcher.count();
     health.watching = health.watched_roots > 0;
     Ok(EngineStatus {
@@ -585,11 +511,16 @@ impl Engine {
         test_lexical: bool,
     ) -> Result<Engine> {
         std::fs::create_dir_all(&config.data_dir).ok();
+        // R13: the instance lock is taken before the store is opened, so a
+        // refused open creates nothing but the lock file.
+        std::fs::create_dir_all(&config.data_dir).ok();
+        let instance_lock =
+            InstanceLock::acquire(&config.data_dir).map_err(|error| map_lock_error(&error))?;
         let store = Store::open(
             StoreConfig::new(config.data_dir.clone()),
             Arc::new(VolumeDiskSpace::new(config.data_dir.clone())),
         )?;
-        let (backend, last_indexed, roots) = {
+        let (backend, last_indexed, roots, start_paused, code_indexing) = {
             let snapshot = store.read()?;
             let backend = snapshot
                 .get_setting("backend")?
@@ -597,7 +528,16 @@ impl Engine {
                 .unwrap_or(Backend::Auto);
             let last_indexed = snapshot.last_indexed_at().unwrap_or(None);
             let roots = snapshot.list_roots().unwrap_or_default();
-            (backend, last_indexed, roots)
+            // `index.paused` is a boolean user setting, never a mode string
+            // (SPEC-0007-R1, §4.7).
+            let start_paused = snapshot
+                .get_setting("index.paused")?
+                .is_some_and(|value| value == "1" || value == "true");
+            // ADR-0024: source code is indexed only when the user opts in.
+            let code_indexing = snapshot
+                .get_setting("index.code_indexing")?
+                .is_some_and(|value| value == "1" || value == "true");
+            (backend, last_indexed, roots, start_paused, code_indexing)
         };
         let (watch_tx, watch_rx) = mpsc::channel();
         let watcher = Arc::new(WatchManager::new(watch_tx));
@@ -605,9 +545,46 @@ impl Engine {
             last_indexed_at: last_indexed,
             ..IndexHealth::default()
         }));
+        let engine_slot: Arc<Mutex<Option<Arc<dyn TextEmbedder>>>> = Arc::new(Mutex::new(None));
+        let events_bus = Arc::new(EventBus::default());
+        let control_channel = Control::new();
+        let governor = Governor::new(
+            GovernorCeilings::default(),
+            Arc::new(crate::indexing::SystemPower),
+            Arc::new(crate::indexing::CpuOnlyProvider),
+            events_bus.clone(),
+            control_channel.clone(),
+            Arc::new(crate::indexing::SystemClock),
+            start_paused,
+        );
+        let embedder_source: EmbedderSource = {
+            let slot = engine_slot.clone();
+            Arc::new(move || slot.lock().ok().and_then(|slot| slot.clone()))
+        };
+        let metrics = Arc::new(crate::indexing::IndexMetrics::default());
+        let scheduler = Arc::new(Scheduler::start(
+            store.clone(),
+            governor.clone(),
+            Arc::new(FileLaneExecutor::new(
+                store.clone(),
+                embedder_source,
+                governor.clone(),
+                metrics.clone(),
+                config.pdfium_dll.clone(),
+                test_lexical,
+            )),
+            events_bus.clone(),
+            control_channel,
+            Arc::new(crate::indexing::SystemClock),
+            SchedulerConfig::default(),
+            code_indexing,
+            metrics,
+            Arc::new(crate::indexing::UnknownMemory),
+        ));
+        let control = IndexControl::new(scheduler.clone(), governor, store.clone());
         let inner = Arc::new(Inner {
             store,
-            engine: Arc::new(Mutex::new(None)),
+            engine: engine_slot,
             backend: Arc::new(Mutex::new(backend)),
             watcher,
             health,
@@ -621,8 +598,14 @@ impl Engine {
             events,
             watch_worker: Mutex::new(None),
             test_lexical,
+            scheduler,
+            control,
+            indexing: Arc::new(AtomicBool::new(false)),
         });
-        let engine = Engine { inner };
+        let engine = Engine {
+            inner,
+            lock: Arc::new(Mutex::new(Some(instance_lock))),
+        };
         let worker = spawn_watch_worker(engine.inner.clone(), watch_rx)?;
         *engine
             .inner
@@ -655,6 +638,25 @@ impl Engine {
 
     pub fn status(&self) -> Result<EngineStatus> {
         status_of(&self.inner)
+    }
+
+    /// The indexing control surface (SPEC-0007 §4.5).
+    ///
+    /// Phase 3 adds no public `Engine` method and no `EngineError` variant: the
+    /// surface lives on `IndexControl` inside `seeky-engine` (F4 option b). This
+    /// hidden accessor exists so workspace tests can assert the status snapshot
+    /// and the mode matrix without publishing the surface on `Engine`.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn index_control(&self) -> IndexControl {
+        self.inner.control.clone()
+    }
+
+    /// Submit one change as the watcher would, for tests that need a
+    /// deterministic removal or change without waiting for a filesystem event.
+    #[doc(hidden)]
+    pub fn submit_index_change_for_test(&self, change: FileChangeEvent) {
+        self.inner.scheduler.submit(change);
     }
 
     pub fn add_root(&self, path: &Path) -> Result<Root> {
@@ -793,6 +795,7 @@ impl Engine {
     }
 
     pub fn index_path(&self, path: &Path) -> Result<IndexSummary> {
+        // SPEC-0007-R41: the v1 method is a façade over the scheduler.
         let _span = tracing::info_span!("index.path").entered();
         self.inner.cancel_index.store(false, Ordering::SeqCst);
         if !self.inner.test_lexical {
@@ -815,6 +818,7 @@ impl Engine {
                 .get_root_by_path(path)?
                 .ok_or_else(|| EngineError::NotFound("folder not found".into()))?
         };
+        // R41: start watching when the root's setting is enabled.
         if root.watch_enabled
             && let Err(err) = self.inner.watcher.start(&root)
         {
@@ -823,33 +827,39 @@ impl Engine {
             });
         }
 
+        // Single flight: a second call waits; it never starts a second pipeline.
         let _index_guard = self
             .inner
             .index_lock
             .lock()
             .map_err(|_| internal!("index lock poisoned"))?;
+        self.inner.indexing.store(true, Ordering::SeqCst);
         update_health(&self.inner, |health| {
             health.indexing = true;
             health.current_file = None;
             health.last_error = None;
-            health.last_message = Some(format!("Scanning {}", root.path));
+            health.last_message = Some("Queued the root reindex".into());
         });
-
-        let mut progress = |payload: IndexProgress| {
-            set_current_file(
-                &self.inner,
-                if payload.file.is_empty() {
-                    None
-                } else {
-                    Some(payload.file.clone())
-                },
-            );
-            self.inner.events.index_progress(&payload);
+        let result = match self
+            .inner
+            .control
+            .reindex(ReindexScope::Root(root.id.clone()))
+        {
+            Ok(handle) => {
+                // Emitted after the scope exists, so a cancel triggered from a
+                // progress sink resolves this scope (SPEC-0002-R10, R41).
+                self.inner.events.index_progress(&IndexProgress {
+                    phase: "queued".into(),
+                    current: 0,
+                    total: 0,
+                    file: String::new(),
+                    message: "Queued the root reindex".into(),
+                });
+                Ok(handle.wait())
+            }
+            Err(error) => Err(EngineError::Internal(indexer_error_label(&error))),
         };
-        let result = {
-            let mut context = AppIndexContext { state: &self.inner };
-            indexer::index_root(&mut context, &root, &self.inner.pdfium_dll, &mut progress)
-        };
+        self.inner.indexing.store(false, Ordering::SeqCst);
 
         match &result {
             Ok(summary) => {
@@ -875,6 +885,17 @@ impl Engine {
                         health.last_error = summary.details.first().cloned();
                     }
                 });
+                self.inner.events.index_progress(&IndexProgress {
+                    phase: "done".into(),
+                    current: summary.files,
+                    total: summary.scanned,
+                    file: String::new(),
+                    message: if summary.cancelled {
+                        "Index cancelled".into()
+                    } else {
+                        "Index finished".into()
+                    },
+                });
             }
             Err(err) => {
                 update_health(&self.inner, |health| {
@@ -889,7 +910,10 @@ impl Engine {
     }
 
     pub fn cancel_indexing(&self) {
+        // R41: cancelling `All` unblocks a waiting `index_path` with
+        // `cancelled` set; unfinished jobs stay pending.
         self.inner.cancel_index.store(true, Ordering::SeqCst);
+        self.inner.control.cancel(&ReindexScope::All);
     }
 
     pub fn search(&self, request: &SearchRequest) -> Result<SearchResponse> {
@@ -1150,6 +1174,15 @@ impl Engine {
     }
 
     pub fn shutdown(self) -> Result<()> {
+        // SPEC-0007-R38: cancel the lanes within the budget, then drain the
+        // writer; unfinished jobs stay pending and replay next session.
+        let budget = Duration::from_millis(SchedulerConfig::default().shutdown_budget_ms);
+        let _ = self.inner.control.shutdown(budget);
+        // Release the instance lock now rather than when the last clone of this
+        // engine drops, so the same process can reopen the directory.
+        if let Ok(mut slot) = self.lock.lock() {
+            let _ = slot.take();
+        }
         self.inner.watcher.stop_all();
         let store = self.inner.store.clone();
         let _ = store.shutdown();
@@ -1254,38 +1287,11 @@ fn collect_watch_changes(messages: Vec<WatchMessage>) -> (Vec<WatchChange>, Vec<
     (changes, errors)
 }
 
-fn index_watched_file(state: &Inner, root: &Root, path: &Path, summary: &mut IndexSummary) {
-    let mut context = AppIndexContext { state };
-    match indexer::index_file(&mut context, root, path, &state.pdfium_dll) {
-        Ok(indexer::FileOutcome::Updated { chunks }) => {
-            summary.files += 1;
-            summary.chunks += chunks;
-        }
-        Ok(indexer::FileOutcome::Unchanged) => summary.unchanged += 1,
-        Ok(indexer::FileOutcome::Skipped { reason }) => {
-            summary.skipped += 1;
-            if summary.details.len() < 12 {
-                summary
-                    .details
-                    .push(format!("{}: {reason}", path.display()));
-            }
-        }
-        Ok(indexer::FileOutcome::Missing) => {}
-        Err(err) => {
-            summary.errors += 1;
-            if summary.details.len() < 12 {
-                summary.details.push(format!("{}: {err}", path.display()));
-            }
-        }
-    }
-}
-
-fn set_current_file(state: &Inner, file: Option<String>) {
-    if let Ok(mut health) = state.health.lock() {
-        health.current_file = file;
-    }
-}
-
+/// Hand the watcher's batch to the scheduler (SPEC-0007 §4.2, R27, R42).
+///
+/// The watcher owns debounce and path dedupe (ADR-0005); the scheduler owns the
+/// job rows. A removed path bypasses the ingress gate (R42) because the
+/// scheduler treats `Removed` as a deletion, never as a job.
 fn process_watch_batch(state: &Inner, messages: Vec<WatchMessage>) -> Result<()> {
     let _span = tracing::info_span!(
         "watch.batch",
@@ -1296,40 +1302,22 @@ fn process_watch_batch(state: &Inner, messages: Vec<WatchMessage>) -> Result<()>
     let pending = state.watcher.pending.swap(0, Ordering::Relaxed);
     let (changes, watch_errors) = collect_watch_changes(messages);
     tracing::Span::current().record("changes", changes.len());
+    if !watch_errors.is_empty() {
+        update_health(state, |health| {
+            health.last_error = watch_errors.first().cloned();
+            health.errors += watch_errors.len();
+            health.details.extend(watch_errors.iter().take(6).cloned());
+            health.details.truncate(12);
+        });
+    }
     if changes.is_empty() {
-        if !watch_errors.is_empty() {
-            update_health(state, |health| {
-                health.last_error = watch_errors.first().cloned();
-                health.errors += watch_errors.len();
-                health.details.extend(watch_errors.iter().take(6).cloned());
-                health.details.truncate(12);
-            });
-        }
         return Ok(());
     }
 
-    state.cancel_index.store(false, Ordering::SeqCst);
-    if !state.test_lexical {
-        ensure_engine(state)?;
-    }
-    let _index_guard = state
-        .index_lock
-        .lock()
-        .map_err(|_| internal!("index lock poisoned"))?;
-    update_health(state, |health| {
-        health.indexing = true;
-        health.current_file = None;
-        health.last_message = Some(format!("Applying {} watched changes", changes.len()));
-        health.pending = pending;
-    });
-
+    let now = crate::indexing::now_ms();
+    let mut events = Vec::with_capacity(changes.len());
     let mut roots: HashMap<String, Option<Root>> = HashMap::new();
-    let mut summary = IndexSummary::default();
     for change in changes {
-        if state.cancel_index.load(Ordering::Relaxed) {
-            summary.cancelled = true;
-            break;
-        }
         let root = match roots.entry(change.root_id.clone()) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
@@ -1345,63 +1333,67 @@ fn process_watch_batch(state: &Inner, messages: Vec<WatchMessage>) -> Result<()>
             continue;
         }
         match change.kind {
-            ChangeKind::Remove => {
-                let snapshot = state.store.read()?;
-                let ids = snapshot.file_ids_under_path(&root.id, &change.path)?;
-                drop(snapshot);
-                for id in ids {
-                    state
-                        .store
-                        .writer()
-                        .submit(WriteCommand::DeleteFile(id))?
-                        .wait()?;
-                    summary.removed += 1;
+            ChangeKind::Remove => events.push(FileChangeEvent {
+                root_id: change.root_id.clone(),
+                rel_path: indexer::relative_rel_path(root_path, &change.path),
+                kind: IndexChangeKind::Removed,
+                observed_at_ms: now,
+                file_key: None,
+            }),
+            ChangeKind::Upsert if change.path.is_dir() => {
+                for file in indexer::scan_root(&change.path) {
+                    events.push(FileChangeEvent {
+                        root_id: change.root_id.clone(),
+                        rel_path: indexer::relative_rel_path(root_path, &file),
+                        kind: IndexChangeKind::Modified,
+                        observed_at_ms: now,
+                        file_key: None,
+                    });
                 }
             }
             ChangeKind::Upsert => {
-                if change.path.is_dir() {
-                    for file in indexer::scan_root(&change.path) {
-                        set_current_file(state, Some(file.to_string_lossy().to_string()));
-                        index_watched_file(state, root, &file, &mut summary);
-                    }
-                } else if indexer::is_supported_file(&change.path) {
-                    set_current_file(state, Some(change.path.to_string_lossy().to_string()));
-                    index_watched_file(state, root, &change.path, &mut summary);
+                if indexer::is_supported_file(&change.path) {
+                    events.push(FileChangeEvent {
+                        root_id: change.root_id.clone(),
+                        rel_path: indexer::relative_rel_path(root_path, &change.path),
+                        kind: IndexChangeKind::Modified,
+                        observed_at_ms: now,
+                        file_key: None,
+                    });
                 }
             }
         }
     }
-
-    if !watch_errors.is_empty() {
-        summary.errors += watch_errors.len();
-        summary.details.extend(watch_errors.iter().take(6).cloned());
-    }
+    state.scheduler.submit_batch(&events);
     update_health(state, |health| {
-        health.indexing = false;
-        health.current_file = None;
-        health.pending = state.watcher.pending();
-        health.last_message = Some(if summary.cancelled {
-            "Watcher batch cancelled".into()
-        } else {
-            format!(
-                "Watched: {} updated / {} unchanged / {} removed",
-                summary.files, summary.unchanged, summary.removed
-            )
-        });
-        if summary.files > 0 || summary.removed > 0 {
-            health.last_indexed_at = Some(seeky_core::now_secs());
-        }
-        health.skipped = summary.skipped;
-        health.errors = summary.errors;
-        health.details = summary.details.clone();
-        if summary.errors > 0 {
-            health.last_error = summary.details.first().cloned();
-        } else {
-            health.last_error = None;
-        }
-        health.current_file = None;
+        health.last_message = Some(format!("Queued {} watched changes", events.len()));
+        health.pending = pending;
     });
     Ok(())
+}
+
+/// A typed label for the v1 summary; never user text (SPEC-0007-R39).
+fn indexer_error_label(error: &IndexerError) -> String {
+    match error {
+        IndexerError::InstanceBusy => "instance busy".to_string(),
+        IndexerError::ModeRejected => "mode rejected".to_string(),
+        IndexerError::InvalidScope => "invalid scope".to_string(),
+        IndexerError::Store(_) => "store error".to_string(),
+        IndexerError::Inference(_) => "inference error".to_string(),
+        IndexerError::Extraction(_) => "extraction error".to_string(),
+        IndexerError::Io(kind) => format!("io error: {kind:?}"),
+    }
+}
+
+/// F5/Q6: a busy data directory surfaces through the existing v1 error surface,
+/// so no exhaustive match breaks (SPEC-0007 §4.5).
+fn map_lock_error(error: &InstanceLockError) -> EngineError {
+    match error {
+        InstanceLockError::Held => {
+            EngineError::Io(std::io::Error::from(std::io::ErrorKind::WouldBlock))
+        }
+        InstanceLockError::Io(kind) => EngineError::Io(std::io::Error::from(*kind)),
+    }
 }
 
 fn spawn_watch_worker(

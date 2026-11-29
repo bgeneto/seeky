@@ -33,8 +33,8 @@ use std::sync::{Arc, Mutex, RwLock};
 
 pub use analyzer::{AnalyzerError, AnalyzerLanguage, DEFAULT_ANALYZER_CONFIG, LexicalAnalyzer};
 pub use db::{
-    CacheLookup, ChunkInput, EmbedRequest, EmbeddedUnit, FileRecord, FileView, PassageRecord,
-    PassageView, UnitKind,
+    CacheLookup, ChunkInput, EmbedRequest, EmbeddedUnit, FilePassage, FileRecord, FileView,
+    PassageRecord, PassageView, UnitKind,
 };
 #[cfg(feature = "filename-challenger")]
 pub use filename_challenger::{

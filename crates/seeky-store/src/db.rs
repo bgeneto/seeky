@@ -873,3 +873,115 @@ pub(crate) fn apply_units(
     }
     Ok(())
 }
+
+/// One passage of a file as the semantic lane needs it: the identifier, the
+/// cache preimage inputs, and nothing a log may print (SPEC-0007 section 5.4).
+#[derive(Clone, Debug)]
+pub struct FilePassage {
+    /// Passage identifier.
+    pub id: i64,
+    /// Passage text.
+    pub text: String,
+    /// In-document heading path, when the chunker recorded one.
+    pub heading_path: Option<String>,
+}
+
+/// The passages of one file in ordinal order.
+pub(crate) fn passages_for_file(conn: &Connection, file_id: i64) -> Result<Vec<FilePassage>> {
+    let mut statement = conn
+        .prepare(
+            "SELECT id, text, heading_path FROM passages
+             WHERE file_id = ?1 ORDER BY ordinal",
+        )
+        .map_err(sqlite_to_store_error)?;
+    let rows = statement
+        .query_map(params![file_id], |row| {
+            Ok(FilePassage {
+                id: row.get(0)?,
+                text: row.get(1)?,
+                heading_path: row.get(2)?,
+            })
+        })
+        .map_err(sqlite_to_store_error)?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)
+}
+
+/// Coverage of every live generation, active first (SPEC-0007-R14, R17).
+///
+/// Coverage counts only passages present in this committed state, so a deleted
+/// file never counts.
+pub(crate) fn coverage(conn: &Connection) -> Result<Vec<seeky_core::ChannelCoverage>> {
+    let generations: Vec<(i64, String, String, Option<i64>)> = {
+        let mut statement = conn
+            .prepare(
+                "SELECT id, channel_id, state, chunking_id FROM generations
+                 WHERE state IN ('active', 'building')
+                 ORDER BY (state = 'active') DESC, id",
+            )
+            .map_err(sqlite_to_store_error)?;
+        statement
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .map_err(sqlite_to_store_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sqlite_to_store_error)?
+    };
+    let mut coverage = Vec::with_capacity(generations.len());
+    for (generation, channel, state, chunking) in generations {
+        let mut entry = seeky_core::ChannelCoverage {
+            channel: seeky_core::ChannelId(channel),
+            generation: seeky_core::GenerationId(generation),
+            active: state == "active",
+            files_total: 0,
+            files_complete: 0,
+            files_partial: 0,
+            passages_total: 0,
+            passages_embedded: 0,
+        };
+        if let Some(chunking) = chunking {
+            let files: Vec<(i64, i64)> = {
+                let mut statement = conn
+                    .prepare(
+                        "SELECT p.file_id, COUNT(ve.unit_kind)
+                         FROM passages p
+                         LEFT JOIN vector_entries ve
+                           ON ve.unit_kind = 'passage' AND ve.unit_id = p.id
+                          AND ve.instance_id IN (
+                            SELECT instance_id FROM generation_components
+                            WHERE generation_id = ?1)
+                         WHERE p.chunking_id = ?2
+                         GROUP BY p.file_id",
+                    )
+                    .map_err(sqlite_to_store_error)?;
+                statement
+                    .query_map(params![generation, chunking], |row| {
+                        Ok((row.get(0)?, row.get(1)?))
+                    })
+                    .map_err(sqlite_to_store_error)?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(sqlite_to_store_error)?
+            };
+            for (_file, embedded) in files {
+                let total: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM passages WHERE file_id = ?1 AND chunking_id = ?2",
+                        params![_file, chunking],
+                        |row| row.get(0),
+                    )
+                    .map_err(sqlite_to_store_error)?;
+                entry.files_total += 1;
+                entry.passages_total += u64::try_from(total).unwrap_or(0);
+                entry.passages_embedded += u64::try_from(embedded).unwrap_or(0);
+                if embedded == total && total > 0 {
+                    entry.files_complete += 1;
+                } else {
+                    entry.files_partial += 1;
+                }
+            }
+        }
+        coverage.push(entry);
+    }
+    Ok(coverage)
+}

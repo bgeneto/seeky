@@ -558,6 +558,38 @@ impl ReadSnapshot {
             Ok(results)
         })
     }
+
+    /// The job rows of one path, for the live-removal path (SPEC-0007-R42).
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn job_ids_for_path(
+        &self,
+        root_id: &str,
+        rel_path: &str,
+    ) -> Result<Vec<seeky_core::JobId>> {
+        self.with(|connection| crate::jobs::ids_for_path(connection, root_id, rel_path))
+    }
+
+    /// One file's passages in ordinal order, for the semantic lane
+    /// (SPEC-0007 §5.4).
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn passages_for_file(&self, file: FileId) -> Result<Vec<crate::db::FilePassage>> {
+        self.with(|connection| crate::db::passages_for_file(connection, file.0))
+    }
+
+    /// Coverage of every live generation, active first (SPEC-0007-R14, R17).
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn coverage(&self) -> Result<Vec<seeky_core::ChannelCoverage>> {
+        self.with(crate::db::coverage)
+    }
 }
 
 /// Decode little-endian `f32` bytes; a length that is not a multiple of four is

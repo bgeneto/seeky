@@ -1,0 +1,1098 @@
+//! The durable scheduler: ingress, priorities and aging, lanes, cancellation,
+//! replay, shutdown, and the status snapshot (SPEC-0007 §4.2, §5.2, §5.7, R9-R14,
+//! R31-R34, R38-R42).
+//!
+//! One scheduler per data directory, guaranteed by the instance lock. Ingress is
+//! `submit`/`reindex`; nothing writes a job row directly. Jobs are read from the
+//! store, kept in flight in memory, and finished by the lane that ran them, so a
+//! replay is harmless by construction (§5.2 "Idempotency without a transactional
+//! claim").
+
+use super::{
+    ChangeKind, Clock, Control, EventBus, FileChangeEvent, IndexMetrics, IndexerError, LaneExecutor,
+};
+use crate::indexing::governor::Governor;
+use seeky_core::{
+    FileSignature, GenerationId, IndexStatus, IndexSummary, IndexerEvent, JobErrorKind, JobId,
+    JobOutcome, JobTrigger, Lane, LaneStatus, NewJob, ReconcileState, ReindexScope, RelPath,
+    band_for_change,
+};
+use seeky_store::{Store, WriteCommand};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, SyncSender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// Scheduler knobs (SPEC-0007 §4.7). Every value has an owner; the defaults are
+/// WP-3.1's.
+#[derive(Clone, Copy, Debug)]
+pub struct SchedulerConfig {
+    /// `indexing.jobs.max_attempts`.
+    pub max_attempts: u32,
+    /// `indexing.jobs.backoff_base_ms`.
+    pub backoff_base_ms: i64,
+    /// `indexing.jobs.backoff_cap_ms`.
+    pub backoff_cap_ms: i64,
+    /// `indexing.jobs.aging_ms`.
+    pub aging_ms: i64,
+    /// Idle wait between durable-queue reads; a production cadence, never a test
+    /// synchronization point.
+    pub poll_ms: u64,
+    /// Ready rows fetched per claim, so aging can be applied.
+    pub ready_window: usize,
+    /// `indexing.shutdown_budget_ms`.
+    pub shutdown_budget_ms: u64,
+}
+
+impl Default for SchedulerConfig {
+    fn default() -> Self {
+        Self {
+            max_attempts: 5,
+            backoff_base_ms: 500,
+            backoff_cap_ms: 60_000,
+            aging_ms: 60_000,
+            poll_ms: 50,
+            ready_window: 64,
+            shutdown_budget_ms: 2_000,
+        }
+    }
+}
+
+/// What a shutdown managed to do (SPEC-0007-R38).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ShutdownReport {
+    /// True when every lane thread stopped inside the budget.
+    pub completed: bool,
+    /// Jobs the lanes abandoned; they stay pending and replay next session.
+    pub abandoned: u64,
+}
+
+/// The persisted job identity.
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub struct JobKey {
+    /// Owning root.
+    pub root_id: String,
+    /// Root-relative path.
+    pub rel_path: RelPath,
+    /// Lane.
+    pub lane: Lane,
+    /// Generation; `0` for lanes that need none.
+    pub generation: i64,
+}
+
+impl JobKey {
+    fn new(root_id: &str, rel_path: &RelPath, lane: Lane, generation: GenerationId) -> Self {
+        Self {
+            root_id: root_id.to_string(),
+            rel_path: rel_path.clone(),
+            lane,
+            generation: generation.0,
+        }
+    }
+}
+
+struct TrackerState {
+    keys: HashSet<JobKey>,
+    outstanding: usize,
+    summary: IndexSummary,
+    resolved: bool,
+    /// Set when the scope's walk finished enqueuing; only then can the scope
+    /// resolve with zero outstanding jobs.
+    walk_finished: bool,
+}
+
+/// One reindex scope's progress.
+pub(crate) struct ScopeTracker {
+    scope: ReindexScope,
+    state: Mutex<TrackerState>,
+    cancelled: AtomicBool,
+    sender: Mutex<Option<Sender<IndexSummary>>>,
+}
+
+impl ScopeTracker {
+    fn new(scope: ReindexScope) -> (Arc<Self>, Receiver<IndexSummary>) {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        (
+            Arc::new(Self {
+                scope,
+                state: Mutex::new(TrackerState {
+                    keys: HashSet::new(),
+                    outstanding: 0,
+                    summary: IndexSummary::default(),
+                    resolved: false,
+                    walk_finished: false,
+                }),
+                cancelled: AtomicBool::new(false),
+                sender: Mutex::new(Some(sender)),
+            }),
+            receiver,
+        )
+    }
+
+    /// Register the keys a batch will enqueue, **before** the enqueue, so a lane
+    /// that finishes a job immediately still finds it (SPEC-0007 §5.2).
+    fn add(&self, keys: impl IntoIterator<Item = JobKey>) {
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        for key in keys {
+            if state.keys.insert(key) {
+                state.outstanding += 1;
+            }
+        }
+    }
+
+    /// Note the files the walk visited.
+    fn scanned(&self, count: usize) {
+        if let Ok(mut state) = self.state.lock() {
+            state.summary.scanned += count;
+        }
+    }
+
+    /// The walk enqueued everything; resolve now if nothing is outstanding.
+    fn finish_walk(&self) {
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        state.walk_finished = true;
+        Self::resolve_locked(&mut state, &self.sender, false);
+    }
+
+    fn on_job(&self, key: &JobKey, outcome: &JobOutcome) {
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        if state.resolved || !state.keys.remove(key) {
+            return;
+        }
+        match outcome {
+            JobOutcome::Done { passages, .. } => {
+                state.summary.files += 1;
+                state.summary.chunks += usize::try_from(*passages).unwrap_or(0);
+            }
+            JobOutcome::Skipped { .. } => state.summary.skipped += 1,
+            JobOutcome::Failed { .. } => state.summary.errors += 1,
+        }
+        state.outstanding = state.outstanding.saturating_sub(1);
+        Self::resolve_locked(&mut state, &self.sender, false);
+    }
+    fn removed(&self, count: usize) {
+        if let Ok(mut state) = self.state.lock()
+            && !state.resolved
+        {
+            state.summary.removed += count;
+        }
+    }
+
+    fn unchanged(&self) {
+        if let Ok(mut state) = self.state.lock()
+            && !state.resolved
+        {
+            state.summary.unchanged += 1;
+        }
+    }
+
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        if let Ok(mut state) = self.state.lock() {
+            Self::resolve_locked(&mut state, &self.sender, true);
+        }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    fn resolve_locked(
+        state: &mut TrackerState,
+        sender: &Mutex<Option<Sender<IndexSummary>>>,
+        cancelled: bool,
+    ) {
+        if state.resolved {
+            return;
+        }
+        if cancelled {
+            state.summary.cancelled = true;
+        } else if state.outstanding > 0 || !state.walk_finished {
+            return;
+        }
+        state.resolved = true;
+        if let Ok(mut sender) = sender.lock()
+            && let Some(sender) = sender.take()
+        {
+            let _ = sender.send(state.summary.clone());
+        }
+    }
+}
+
+/// What the ingest thread receives.
+enum Intake {
+    Change(FileChangeEvent),
+    Stop,
+}
+
+struct Inner {
+    store: Store,
+    governor: Arc<Governor>,
+    executor: Arc<dyn LaneExecutor>,
+    events: Arc<EventBus>,
+    control: Control,
+    clock: Arc<dyn Clock>,
+    config: SchedulerConfig,
+    metrics: Arc<IndexMetrics>,
+    memory: Arc<dyn crate::indexing::MemoryGauge>,
+    intake: SyncSender<Intake>,
+    trackers: Mutex<Vec<Arc<ScopeTracker>>>,
+    in_flight: Mutex<HashSet<JobId>>,
+    throughput: Mutex<[f32; 3]>,
+    drained: Mutex<[bool; 3]>,
+    code_indexing: bool,
+    threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
+}
+
+/// The scheduler handle; cheap to clone through `Arc` at the call sites.
+pub struct Scheduler {
+    inner: Arc<Inner>,
+}
+
+impl Scheduler {
+    /// Start the ingest and lane threads.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn start(
+        store: Store,
+        governor: Arc<Governor>,
+        executor: Arc<dyn LaneExecutor>,
+        events: Arc<EventBus>,
+        control: Control,
+        clock: Arc<dyn Clock>,
+        config: SchedulerConfig,
+        code_indexing: bool,
+        metrics: Arc<IndexMetrics>,
+        memory: Arc<dyn crate::indexing::MemoryGauge>,
+    ) -> Scheduler {
+        let (intake, receiver) = std::sync::mpsc::sync_channel(1024);
+        let inner = Arc::new(Inner {
+            store,
+            governor,
+            executor,
+            events,
+            control,
+            clock,
+            config,
+            metrics,
+            memory,
+            intake,
+            trackers: Mutex::new(Vec::new()),
+            in_flight: Mutex::new(HashSet::new()),
+            throughput: Mutex::new([0.0; 3]),
+            drained: Mutex::new([false; 3]),
+            code_indexing,
+            threads: Mutex::new(Vec::new()),
+        });
+        let mut threads = Vec::new();
+        let ingest_inner = inner.clone();
+        if let Ok(handle) = std::thread::Builder::new()
+            .name("seeky-index-ingest".to_string())
+            .spawn(move || ingest_loop(&ingest_inner, &receiver))
+        {
+            threads.push(handle);
+        }
+        for lane in [Lane::Fast, Lane::Semantic] {
+            let lane_inner = inner.clone();
+            if let Ok(handle) = std::thread::Builder::new()
+                .name(format!("seeky-index-{}", lane.as_str()))
+                .spawn(move || lane_loop(&lane_inner, lane))
+            {
+                threads.push(handle);
+            }
+        }
+        // Disk pressure pauses both lanes and resumes them on a backoff
+        // (SPEC-0007-R33): a paused pipeline never retries in a tight loop.
+        let disk_inner = inner.clone();
+        if let Ok(handle) = std::thread::Builder::new()
+            .name("seeky-index-disk".to_string())
+            .spawn(move || disk_loop(&disk_inner))
+        {
+            threads.push(handle);
+        }
+        if let Ok(mut slot) = inner.threads.lock() {
+            *slot = threads;
+        }
+        Scheduler { inner }
+    }
+
+    /// Subscribe to typed indexer events (SPEC-0007-R35).
+    pub(crate) fn subscribe(&self) -> Receiver<IndexerEvent> {
+        self.inner.events.subscribe()
+    }
+
+    /// Submit one change; the watcher's only call (SPEC-0007 §4.2).
+    ///
+    /// It performs the pure ingress classification and hands the event to the
+    /// ingest thread, so a full queue is the only thing it blocks on (R20).
+    pub fn submit(&self, change: FileChangeEvent) {
+        self.inner.control.wake();
+        let _ = self.inner.intake.send(Intake::Change(change));
+    }
+
+    /// Submit a batch of changes.
+    pub fn submit_batch(&self, changes: &[FileChangeEvent]) {
+        for change in changes {
+            self.submit(change.clone());
+        }
+    }
+
+    /// Cancel a scope cooperatively (SPEC-0007-R12).
+    pub fn cancel(&self, scope: &ReindexScope) {
+        if let Ok(trackers) = self.inner.trackers.lock() {
+            for tracker in trackers.iter() {
+                if scope_covers(scope, &tracker.scope) {
+                    tracker.cancel();
+                }
+            }
+        }
+        self.inner.control.wake();
+    }
+
+    /// Enqueue a scope and return its completion handle (SPEC-0007 §4.5).
+    ///
+    /// # Errors
+    ///
+    /// `InvalidScope` when the scope names no known root, and typed store errors.
+    pub fn reindex(&self, scope: ReindexScope) -> Result<super::JobHandle, IndexerError> {
+        let (tracker, receiver) = ScopeTracker::new(scope.clone());
+        // Register before walking so a lane that finishes a job immediately
+        // still finds the scope (the tracker's keys are added per batch).
+        if let Ok(mut trackers) = self.inner.trackers.lock() {
+            trackers.push(tracker.clone());
+        }
+        let walked = {
+            let snapshot = self.inner.store.read()?;
+            match &scope {
+                ReindexScope::All => {
+                    let roots = snapshot.list_roots()?;
+                    if roots.is_empty() {
+                        return Err(IndexerError::InvalidScope);
+                    }
+                    for root in roots {
+                        walk_root(&self.inner, &snapshot, &tracker, &root)?;
+                    }
+                    true
+                }
+                ReindexScope::Root(root_id) => {
+                    let root = snapshot
+                        .get_root(root_id)?
+                        .ok_or(IndexerError::InvalidScope)?;
+                    walk_root(&self.inner, &snapshot, &tracker, &root)?;
+                    true
+                }
+                ReindexScope::Path { root, rel_path } => {
+                    let root = snapshot.get_root(root)?.ok_or(IndexerError::InvalidScope)?;
+                    enqueue_path(&self.inner, &snapshot, &tracker, &root, rel_path)?;
+                    true
+                }
+                // The reconcile owns this scope (SPEC-0007 §5.6, WP-3.6).
+                ReindexScope::MissingOnly => false,
+            }
+        };
+        let _ = walked;
+        tracker.finish_walk();
+        self.inner.control.wake();
+        Ok(super::JobHandle::new(scope, receiver))
+    }
+
+    /// A cheap status snapshot (SPEC-0007-R14).
+    ///
+    /// It reads the committed job rows and counters only: no user file, no
+    /// extractor, and no index backend.
+    pub fn status(&self) -> IndexStatus {
+        let (counts, queued_since, coverage) = match self.inner.store.read() {
+            Ok(snapshot) => (
+                snapshot.job_counts().unwrap_or_default(),
+                snapshot.queued_since_ms().unwrap_or(None),
+                snapshot.coverage().unwrap_or_default(),
+            ),
+            Err(_) => ([seeky_core::JobCounts::default(); 3], None, Vec::new()),
+        };
+        let in_flight = self
+            .inner
+            .in_flight
+            .lock()
+            .map(|ids| ids.len())
+            .unwrap_or(0);
+        let throughput = self
+            .inner
+            .throughput
+            .lock()
+            .map(|values| *values)
+            .unwrap_or([0.0; 3]);
+        let mut lanes = [
+            LaneStatus::idle(Lane::Fast),
+            LaneStatus::idle(Lane::Semantic),
+            LaneStatus::idle(Lane::Visual),
+        ];
+        for (index, lane) in Lane::ALL.into_iter().enumerate() {
+            lanes[index] = LaneStatus {
+                lane,
+                pending: counts[index].pending,
+                in_flight: if lane == Lane::Fast || lane == Lane::Semantic {
+                    u64::try_from(in_flight).unwrap_or(0)
+                } else {
+                    0
+                },
+                failed: counts[index].failed,
+                throughput_per_s: throughput[index],
+                paused: None,
+            };
+            lanes[index] = self.inner.governor.lane_status(lane, lanes[index]);
+        }
+        IndexStatus {
+            governor: self.inner.governor.status(),
+            lanes,
+            coverage,
+            cache: self.inner.metrics.counters(),
+            reconcile: ReconcileState::Idle,
+            queued_since_ms: queued_since,
+        }
+    }
+
+    /// Stop the lanes within `budget` (SPEC-0007-R38, §5.7).
+    pub fn shutdown(&self, budget: Duration) -> ShutdownReport {
+        let _ = self.inner.intake.send(Intake::Stop);
+        self.inner.control.stop();
+        let abandoned = u64::try_from(
+            self.inner
+                .in_flight
+                .lock()
+                .map(|ids| ids.len())
+                .unwrap_or(0),
+        )
+        .unwrap_or(0);
+        let deadline = Instant::now() + budget;
+        let mut completed = true;
+        let threads = self
+            .inner
+            .threads
+            .lock()
+            .map(|mut threads| std::mem::take(&mut *threads))
+            .unwrap_or_default();
+        for thread in threads {
+            while !thread.is_finished() {
+                if Instant::now() >= deadline {
+                    completed = false;
+                    break;
+                }
+                self.inner.control.wait_for_work(Duration::from_millis(5));
+            }
+            if thread.is_finished() {
+                let _ = thread.join();
+            }
+        }
+        ShutdownReport {
+            completed,
+            abandoned,
+        }
+    }
+}
+
+/// Whether cancelling `requested` also cancels `scope`.
+fn scope_covers(requested: &ReindexScope, scope: &ReindexScope) -> bool {
+    match requested {
+        ReindexScope::All => true,
+        ReindexScope::Root(root) => match scope {
+            ReindexScope::All => false,
+            ReindexScope::Root(other) => other == root,
+            ReindexScope::Path {
+                root: path_root, ..
+            } => path_root == root,
+            ReindexScope::MissingOnly => false,
+        },
+        ReindexScope::Path { root, rel_path } => {
+            matches!(scope, ReindexScope::Path { root: other_root, rel_path: other } if other_root == root && other == rel_path)
+        }
+        ReindexScope::MissingOnly => matches!(scope, ReindexScope::MissingOnly),
+    }
+}
+
+fn ingest_loop(inner: &Arc<Inner>, receiver: &Receiver<Intake>) {
+    while let Ok(message) = receiver.recv() {
+        match message {
+            Intake::Stop => break,
+            Intake::Change(change) => {
+                if inner.control.is_stopping() {
+                    break;
+                }
+                if let Err(error) = ingest_change(inner, change) {
+                    let _ = error;
+                    inner.events.emit(IndexerEvent::Progress {
+                        lane: Lane::Fast,
+                        done: 0,
+                        total: 0,
+                    });
+                }
+                inner.control.wake();
+            }
+        }
+    }
+}
+
+/// Apply the ingress gate and the signature guard, then enqueue (§5.2).
+fn ingest_change(inner: &Arc<Inner>, change: FileChangeEvent) -> Result<(), IndexerError> {
+    let snapshot = inner.store.read()?;
+    let Some(root) = snapshot.get_root(&change.root_id)? else {
+        return Ok(());
+    };
+    match change.kind {
+        ChangeKind::Removed => {
+            remove_path(inner, &snapshot, &root, &change.rel_path)?;
+            Ok(())
+        }
+        ChangeKind::Renamed { from } => {
+            // The old entry leaves the index first; the new path is a create.
+            remove_path(inner, &snapshot, &root, &from)?;
+            accept_path(
+                inner,
+                &snapshot,
+                &root,
+                &change.rel_path,
+                JobTrigger::Watcher,
+                change.observed_at_ms,
+                None,
+            )
+        }
+        ChangeKind::Created | ChangeKind::Modified => accept_path(
+            inner,
+            &snapshot,
+            &root,
+            &change.rel_path,
+            JobTrigger::Watcher,
+            change.observed_at_ms,
+            None,
+        ),
+    }
+}
+
+/// One accepted change: stat, compare the committed signature, enqueue.
+fn accept_path(
+    inner: &Arc<Inner>,
+    snapshot: &seeky_store::ReadSnapshot,
+    root: &seeky_core::Root,
+    rel_path: &RelPath,
+    trigger: JobTrigger,
+    observed_at_ms: i64,
+    tracker: Option<&Arc<ScopeTracker>>,
+) -> Result<(), IndexerError> {
+    let Some(class) = super::ingress::class_of_rel_path(rel_path.as_str()) else {
+        // Not accepted (SPEC-0007-R40): no job, no file row, no filename entry.
+        return Ok(());
+    };
+    if class == super::ingress::FileClass::Code && !inner.code_indexing {
+        return Ok(());
+    }
+    let path = absolute_path(&root.path, rel_path.as_str());
+    let metadata = match std::fs::metadata(&path) {
+        Ok(metadata) if metadata.is_file() => metadata,
+        Ok(_) => {
+            remove_path(inner, snapshot, root, rel_path)?;
+            return Ok(());
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            remove_path(inner, snapshot, root, rel_path)?;
+            return Ok(());
+        }
+        Err(_) => return Ok(()),
+    };
+    let observed = FileSignature::from_metadata(&metadata);
+    // A `done` row re-arms only when the observed signature differs (§5.2).
+    if snapshot.document_signature(&path)? == Some(observed) {
+        return Ok(());
+    }
+    let band = band_for_change(
+        trigger,
+        observed_at_ms,
+        Some(observed.modified_ns / 1_000_000),
+        Some(observed.size),
+    );
+    let jobs = new_jobs(inner, snapshot, &root.id, rel_path, trigger, band)?;
+    if jobs.is_empty() {
+        return Ok(());
+    }
+    if let Some(tracker) = tracker {
+        // Registered before the enqueue: a lane may finish a job before the
+        // enqueue returns (SPEC-0007 §5.2).
+        tracker.add(
+            jobs.iter()
+                .map(|job| JobKey::new(&root.id, &job.rel_path, job.lane, job.generation)),
+        );
+    }
+    inner
+        .store
+        .writer()
+        .submit(WriteCommand::EnqueueJobs(jobs))?
+        .wait()?;
+    Ok(())
+}
+
+/// The jobs one accepted path needs: the fast lane and, when the active text
+/// generation has a space recipe, that generation's semantic lane.
+fn new_jobs(
+    inner: &Arc<Inner>,
+    snapshot: &seeky_store::ReadSnapshot,
+    root_id: &str,
+    rel_path: &RelPath,
+    trigger: JobTrigger,
+    band: i32,
+) -> Result<Vec<NewJob>, IndexerError> {
+    let now = inner.clock.now_ms();
+    let mut jobs = vec![NewJob {
+        root_id: root_id.to_string(),
+        rel_path: rel_path.clone(),
+        lane: Lane::Fast,
+        trigger,
+        priority: band,
+        generation: GenerationId(0),
+        enqueued_at_ms: now,
+    }];
+    if let Some(text) = snapshot.text()
+        && text.space_key.is_some()
+    {
+        jobs.push(NewJob {
+            root_id: root_id.to_string(),
+            rel_path: rel_path.clone(),
+            lane: Lane::Semantic,
+            trigger,
+            priority: band,
+            generation: text.generation,
+            enqueued_at_ms: now,
+        });
+    }
+    Ok(jobs)
+}
+
+/// R42: drop every index entry of one path, bypassing the ingress gate.
+fn remove_path(
+    inner: &Arc<Inner>,
+    snapshot: &seeky_store::ReadSnapshot,
+    root: &seeky_core::Root,
+    rel_path: &RelPath,
+) -> Result<(), IndexerError> {
+    let path = absolute_path(&root.path, rel_path.as_str());
+    let files = snapshot.file_ids_under_path(&root.id, &path)?;
+    let jobs = snapshot.job_ids_for_path(&root.id, rel_path.as_str())?;
+    for job in jobs {
+        inner
+            .store
+            .writer()
+            .submit(WriteCommand::FinishJob {
+                id: job,
+                outcome: JobOutcome::Skipped {
+                    reason: JobErrorKind::Vanished,
+                },
+            })?
+            .wait()?;
+    }
+    for file in &files {
+        inner
+            .store
+            .writer()
+            .submit(WriteCommand::DeleteFile(*file))?
+            .wait()?;
+    }
+    if !files.is_empty()
+        && let Ok(trackers) = inner.trackers.lock()
+    {
+        for tracker in trackers.iter() {
+            tracker.removed(files.len());
+        }
+    }
+    Ok(())
+}
+
+fn absolute_path(root: &str, rel_path: &str) -> PathBuf {
+    let mut path = PathBuf::from(root);
+    for component in rel_path.split('/') {
+        if !component.is_empty() {
+            path.push(component);
+        }
+    }
+    path
+}
+
+fn rel_path_of(root: &Path, path: &Path) -> RelPath {
+    let relative = path.strip_prefix(root).unwrap_or(path);
+    RelPath(
+        relative
+            .components()
+            .map(|component| component.as_os_str().to_string_lossy().to_string())
+            .collect::<Vec<_>>()
+            .join("/"),
+    )
+}
+
+/// Walk one root and enqueue only the differences (SPEC-0007-R27 shape; the
+/// reconcile lands in WP-3.6).
+fn walk_root(
+    inner: &Arc<Inner>,
+    snapshot: &seeky_store::ReadSnapshot,
+    tracker: &Arc<ScopeTracker>,
+    root: &seeky_core::Root,
+) -> Result<(), IndexerError> {
+    let root_path = PathBuf::from(&root.path);
+    let files = crate::indexer::scan_root(&root_path);
+    tracker.scanned(files.len());
+    for path in &files {
+        let rel_path = rel_path_of(&root_path, path);
+        let Some(class) = super::ingress::class_of_rel_path(rel_path.as_str()) else {
+            continue;
+        };
+        if class == super::ingress::FileClass::Code && !inner.code_indexing {
+            continue;
+        }
+        let Ok(metadata) = std::fs::metadata(path) else {
+            continue;
+        };
+        let observed = FileSignature::from_metadata(&metadata);
+        if snapshot.document_signature(path)? == Some(observed) {
+            tracker.unchanged();
+            continue;
+        }
+        let band = band_for_change(
+            JobTrigger::BulkScan,
+            inner.clock.now_ms(),
+            Some(observed.modified_ns / 1_000_000),
+            Some(observed.size),
+        );
+        let jobs = new_jobs(
+            inner,
+            snapshot,
+            &root.id,
+            &rel_path,
+            JobTrigger::BulkScan,
+            band,
+        )?;
+        if jobs.is_empty() {
+            continue;
+        }
+        // The keys are registered before the enqueue: a lane may finish a job
+        // before `walk_root` returns (SPEC-0007 §5.2).
+        tracker.add(
+            jobs.iter()
+                .map(|job| JobKey::new(&root.id, &job.rel_path, job.lane, job.generation)),
+        );
+        inner
+            .store
+            .writer()
+            .submit(WriteCommand::EnqueueJobs(jobs))?
+            .wait()?;
+    }
+    // Files whose rows are gone from the walk leave the index (v1 behavior).
+    let keep: Vec<PathBuf> = files.clone();
+    let removed_before = snapshot.file_paths_under_root(&root.id)?.len();
+    inner
+        .store
+        .writer()
+        .submit(WriteCommand::PruneMissing {
+            root_id: root.id.clone(),
+            keep,
+        })?
+        .wait()?;
+    let removed_after = inner.store.read()?.file_paths_under_root(&root.id)?.len();
+    if removed_before > removed_after {
+        tracker.removed(removed_before - removed_after);
+    }
+    Ok(())
+}
+
+fn enqueue_path(
+    inner: &Arc<Inner>,
+    snapshot: &seeky_store::ReadSnapshot,
+    tracker: &Arc<ScopeTracker>,
+    root: &seeky_core::Root,
+    rel_path: &RelPath,
+) -> Result<(), IndexerError> {
+    tracker.scanned(1);
+    accept_path(
+        inner,
+        snapshot,
+        root,
+        rel_path,
+        JobTrigger::UserReindex,
+        inner.clock.now_ms(),
+        Some(tracker),
+    )
+}
+
+fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
+    let span = tracing::info_span!("index.lane", lane = lane.as_str());
+    let _entered = span.enter();
+    loop {
+        if inner.control.is_stopping() {
+            break;
+        }
+        // The memory ceiling is two-sided: the gauge pauses the semantic and
+        // visual lanes above it and resumes them below the recovery threshold
+        // (SPEC-0007-R31). Search holds no governor token, so it never waits.
+        if lane != Lane::Fast {
+            inner.governor.observe_memory(inner.memory.used_bytes());
+        }
+        let status = inner.governor.status();
+        let pauses = inner.governor.lane_pauses();
+        let index = lane_slot(lane);
+        if status.mode == seeky_core::GovernorMode::Paused || pauses[index].is_some() {
+            inner
+                .control
+                .wait_for_work(Duration::from_millis(inner.config.poll_ms));
+            continue;
+        }
+        let Some(job) = claim(inner, lane) else {
+            mark_drained(inner, lane);
+            inner
+                .control
+                .wait_for_work(Duration::from_millis(inner.config.poll_ms));
+            continue;
+        };
+        clear_drained(inner, lane);
+        run_job(inner, lane, &job);
+    }
+}
+
+fn lane_slot(lane: Lane) -> usize {
+    match lane {
+        Lane::Fast => 0,
+        Lane::Semantic => 1,
+        Lane::Visual => 2,
+    }
+}
+
+/// The first disk-pressure backoff, and its ceiling (SPEC-0007-R33).
+const DISK_BACKOFF_START_MS: u64 = 500;
+const DISK_BACKOFF_MAX_MS: u64 = 2_000;
+
+/// Double the disk backoff, capped so shutdown stays bounded.
+fn next_disk_backoff(current_ms: u64) -> u64 {
+    current_ms.saturating_mul(2).min(DISK_BACKOFF_MAX_MS)
+}
+
+/// Pause on disk pressure and retry writes on a backoff (SPEC-0007-R33).
+///
+/// A successful `resume_writes` clears the pause; if the volume is still full
+/// the next commit fails again and the pause returns, so a paused pipeline never
+/// retries in a tight loop.
+fn disk_loop(inner: &Arc<Inner>) {
+    let receiver = inner.store.subscribe();
+    let mut backoff = Duration::from_millis(DISK_BACKOFF_START_MS);
+    let mut paused = false;
+    loop {
+        if inner.control.is_stopping() {
+            return;
+        }
+        match receiver.recv_timeout(backoff) {
+            Ok(seeky_core::StorageEvent::DiskFull | seeky_core::StorageEvent::LowDisk { .. }) => {
+                for lane in [Lane::Fast, Lane::Semantic] {
+                    inner
+                        .governor
+                        .set_lane_pause_and_emit(lane, Some(seeky_core::PauseReason::DiskFull));
+                }
+                paused = true;
+                backoff = Duration::from_millis(next_disk_backoff(
+                    u64::try_from(backoff.as_millis()).unwrap_or(DISK_BACKOFF_MAX_MS),
+                ));
+            }
+            Ok(_) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if paused {
+                    // Retry writes: `resume_writes` only clears the flag, so a
+                    // still-full volume re-pauses on the next failure.
+                    let _ = inner.store.resume_writes();
+                    for lane in [Lane::Fast, Lane::Semantic] {
+                        inner.governor.set_lane_pause_and_emit(lane, None);
+                    }
+                    paused = false;
+                    backoff = Duration::from_millis(DISK_BACKOFF_START_MS);
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}
+
+/// The next ready job, active generation first, aging applied (R11, R21).
+fn claim(inner: &Arc<Inner>, lane: Lane) -> Option<seeky_core::IndexJob> {
+    let snapshot = inner.store.read().ok()?;
+    let window = inner.config.ready_window.max(1);
+    let mut candidates = snapshot.ready_jobs(lane, None, window).ok()?;
+    if lane == Lane::Semantic {
+        // The active generation's backlog strictly first; a building
+        // generation's fills idle capacity (SPEC-0007-R21).
+        let building: Vec<i64> = snapshot
+            .coverage()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|coverage| !coverage.active)
+            .map(|coverage| coverage.generation.0)
+            .collect();
+        if let Some(text) = snapshot.text() {
+            candidates.extend(
+                snapshot
+                    .ready_jobs(lane, Some(text.generation), window)
+                    .ok()?,
+            );
+        }
+        for generation in building {
+            candidates.extend(
+                snapshot
+                    .ready_jobs(lane, Some(GenerationId(generation)), window)
+                    .ok()?,
+            );
+        }
+    }
+    let now = inner.clock.now_ms();
+    let in_flight = inner.in_flight.lock().ok()?;
+    candidates.retain(|job| !in_flight.contains(&job.id));
+    drop(in_flight);
+    let trackers = inner.trackers.lock().ok()?;
+    candidates.retain(|job| {
+        let key = JobKey::new(&job.root_id, &job.rel_path, job.lane, job.generation);
+        !trackers.iter().any(|tracker| {
+            tracker.is_cancelled()
+                && tracker
+                    .state
+                    .lock()
+                    .map(|state| state.keys.contains(&key))
+                    .unwrap_or(false)
+        })
+    });
+    drop(trackers);
+    let aging_ms = inner.config.aging_ms;
+    let cursor = candidates
+        .iter()
+        .enumerate()
+        .min_by_key(|(index, job)| (job.sort_key(now, aging_ms), *index))
+        .map(|(_, job)| job.clone())?;
+    if let Ok(mut ids) = inner.in_flight.lock() {
+        ids.insert(cursor.id);
+    }
+    Some(cursor)
+}
+
+/// Run one job, record its outcome, and notify the scopes it belongs to.
+fn run_job(inner: &Arc<Inner>, lane: Lane, job: &seeky_core::IndexJob) {
+    let started = Instant::now();
+    let execution = inner.executor.execute(job);
+    let passages = match execution.outcome {
+        JobOutcome::Done { passages, .. } => u64::from(passages),
+        _ => 0,
+    };
+    let outcome = if let JobOutcome::Failed { reason, .. } = execution.outcome
+        && reason.is_transient()
+        && job.attempts + 1 < inner.config.max_attempts
+    {
+        // A transient failure backs off instead of ending (SPEC-0007-R10).
+        let attempts = job.attempts + 1;
+        let not_before = inner.clock.now_ms() + backoff_ms(inner.config, job, attempts);
+        let deferred = inner.store.writer().submit(WriteCommand::DeferJob {
+            id: job.id,
+            attempts,
+            not_before_ms: not_before,
+            reason,
+        });
+        if let Ok(pending) = deferred {
+            let _ = pending.wait();
+        }
+        JobOutcome::Failed { reason, attempts }
+    } else {
+        execution.outcome
+    };
+    if execution.completion_committed {
+        // The data transaction carried the completion (§4.6, R37).
+    } else if matches!(outcome, JobOutcome::Failed { .. })
+        && job.attempts + 1 < inner.config.max_attempts
+    {
+        // Already deferred above.
+    } else if let Ok(pending) = inner.store.writer().submit(WriteCommand::FinishJob {
+        id: job.id,
+        outcome,
+    }) {
+        let _ = pending.wait();
+    }
+    if let Ok(mut ids) = inner.in_flight.lock() {
+        ids.remove(&job.id);
+    }
+    let seconds = started.elapsed().as_secs_f32().max(0.001);
+    if let Ok(mut throughput) = inner.throughput.lock() {
+        let slot = &mut throughput[lane_slot(lane)];
+        let sample = (1.0 + passages as f32) / seconds;
+        *slot = if *slot == 0.0 {
+            sample
+        } else {
+            0.8 * *slot + 0.2 * sample
+        };
+    }
+    let key = JobKey::new(&job.root_id, &job.rel_path, job.lane, job.generation);
+    if let Ok(trackers) = inner.trackers.lock() {
+        for tracker in trackers.iter() {
+            tracker.on_job(&key, &outcome);
+        }
+    }
+    inner
+        .events
+        .emit(IndexerEvent::JobFinished { lane, outcome });
+}
+
+/// `min(base * 4^(n-1), cap)` with a deterministic ±20 % jitter per job.
+fn backoff_ms(config: SchedulerConfig, job: &seeky_core::IndexJob, attempts: u32) -> i64 {
+    let exponent = i64::from(attempts.saturating_sub(1)).min(20);
+    let base = config
+        .backoff_base_ms
+        .saturating_mul(4_i64.saturating_pow(exponent as u32));
+    let capped = base.min(config.backoff_cap_ms);
+    // A fixed seed keeps the backoff deterministic under the fake clock.
+    let seed = job
+        .id
+        .0
+        .wrapping_mul(31)
+        .wrapping_add(i64::from(attempts) * 17);
+    let percent = seed.rem_euclid(41) - 20;
+    (capped + capped * percent / 100).max(0)
+}
+
+fn mark_drained(inner: &Arc<Inner>, lane: Lane) {
+    let counts = inner
+        .store
+        .read()
+        .ok()
+        .and_then(|snapshot| snapshot.job_counts().ok());
+    let idle = counts.is_none_or(|counts| {
+        let slot = &counts[lane_slot(lane)];
+        slot.pending == 0 && slot.in_backoff == 0
+    }) && inner
+        .in_flight
+        .lock()
+        .map(|ids| ids.is_empty())
+        .unwrap_or(false);
+    if !idle {
+        return;
+    }
+    let Ok(mut drained) = inner.drained.lock() else {
+        return;
+    };
+    let index = lane_slot(lane);
+    if drained[index] {
+        return;
+    }
+    drained[index] = true;
+    let both = drained[0] && drained[1];
+    drop(drained);
+    inner.events.emit(IndexerEvent::BacklogDrained { lane });
+    if both {
+        inner.governor.on_backlogs_drained();
+    }
+}
+
+fn clear_drained(inner: &Arc<Inner>, lane: Lane) {
+    if let Ok(mut drained) = inner.drained.lock() {
+        drained[lane_slot(lane)] = false;
+    }
+}
