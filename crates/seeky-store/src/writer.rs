@@ -21,8 +21,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender};
-use std::time::Duration;
+use std::sync::mpsc::{Receiver, Sender, SyncSender, TryRecvError};
 
 /// One submitted write command (SPEC-0006 section 4.5).
 #[derive(Clone, Debug)]
@@ -211,9 +210,14 @@ fn system_clock() -> u64 {
         .unwrap_or(0)
 }
 
-/// Take commands until a unit or time bound is reached.
+/// Take the commands already queued until a unit or time bound is reached.
 ///
-/// The clock is a parameter so the bound is tested without sleeping
+/// A lone submission must become durable immediately: a synchronous producer
+/// (the indexing pipeline) waits for the reply before submitting the next
+/// file, so blocking for the whole `max_batch_ms` window would add that delay
+/// to every file. The window bounds the accumulation of a burst that is
+/// already queued; it never waits for work that has not been submitted. The
+/// clock is a parameter so the bound is tested without sleeping
 /// (SPEC-0006-R8).
 pub(crate) fn next_batch(
     receiver: &Receiver<StoreMessage>,
@@ -234,8 +238,7 @@ pub(crate) fn next_batch(
         if elapsed >= max_ms {
             break;
         }
-        let timeout = Duration::from_millis(max_ms.saturating_sub(elapsed).max(1));
-        match receiver.recv_timeout(timeout) {
+        match receiver.try_recv() {
             Ok(StoreMessage::Command(command, reply)) => {
                 units = units.saturating_add(command.units());
                 batch.push(InFlight {
@@ -244,7 +247,7 @@ pub(crate) fn next_batch(
                 });
             }
             Ok(StoreMessage::Shutdown) => return (batch, true),
-            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break,
+            Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
         }
     }
     (batch, false)

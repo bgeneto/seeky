@@ -284,3 +284,48 @@ fn writer_api_takes_prepared_data_only() {
         embedding: None,
     };
 }
+
+#[test]
+fn filename_channel_orders_by_whole_seconds_like_the_poc() -> TestResult {
+    // SPEC-0006-R23: the as-built filename channel keeps the PoC ordering
+    // (`modified` seconds DESC, then title, then id). Files written inside one
+    // second therefore keep their title order even when their nanosecond
+    // timestamps differ; otherwise RRF ranks move and the smoke gate drifts.
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let root_id = add_root(&store, &corpus)?;
+    let newer = std::path::Path::new("alpha-zeta.txt");
+    let older = std::path::Path::new("alpha-beta.txt");
+    let mut first = file_record(&root_id, &corpus.join(newer), "alpha-zeta", "shared needle");
+    first.modified = 1_700_000_000;
+    first.modified_ns = 1_700_000_000_900_000_000;
+    let mut second = file_record(&root_id, &corpus.join(older), "alpha-beta", "shared needle");
+    second.modified = 1_700_000_000;
+    second.modified_ns = 1_700_000_000_100_000_000;
+    for (file, content) in [(first, "shared needle one"), (second, "shared needle two")] {
+        store
+            .writer()
+            .submit(WriteCommand::UpsertFile(file, passages(content, None)))?
+            .wait()?;
+    }
+    let snapshot = store.read()?;
+    let hits = snapshot.filename_chunks_filtered("alpha", 10, None)?;
+    let titles: Vec<String> = hits
+        .iter()
+        .map(|id| {
+            let connection = raw(&test_dir);
+            connection
+                .query_row(
+                    "SELECT f.title FROM passages p JOIN files f ON f.id = p.file_id WHERE p.id = ?1",
+                    [id],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        })
+        .collect();
+    // Same whole second: title ascending, not the newer nanosecond first.
+    assert_eq!(titles, vec!["alpha-beta", "alpha-zeta"]);
+    Ok(())
+}
