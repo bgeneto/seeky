@@ -1084,14 +1084,17 @@ fn run_job(inner: &Arc<Inner>, lane: Lane, job: &seeky_core::IndexJob) {
         };
     }
     let key = JobKey::new(&job.root_id, &job.rel_path, job.lane, job.generation);
+    // The event is published before the scope tracker resolves, so a caller
+    // that waits on the scope (v1 `index_path`) can drain the typed event
+    // without racing the lane thread.
+    inner
+        .events
+        .emit(IndexerEvent::JobFinished { lane, outcome });
     if let Ok(trackers) = inner.trackers.lock() {
         for tracker in trackers.iter() {
             tracker.on_job(&key, &outcome);
         }
     }
-    inner
-        .events
-        .emit(IndexerEvent::JobFinished { lane, outcome });
 }
 
 /// `min(base * 4^(n-1), cap)` with a deterministic ±20 % jitter per job.
