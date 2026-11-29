@@ -362,7 +362,7 @@ fn ensure_engine(state: &Inner) -> Result<()> {
     let descriptor = embedder.descriptor().clone();
     *slot = Some(embedder);
     drop(slot);
-    ensure_semantic_generation(state, &descriptor)
+    ensure_semantic_generation(&state.store, &descriptor)
 }
 
 /// Start the text channel's semantic generation for this model space.
@@ -370,7 +370,7 @@ fn ensure_engine(state: &Inner) -> Result<()> {
 /// This is the lexical-only to first-model transition of SPEC-0006 section
 /// 5.3; the full promotion rules are WP-3.7.
 fn ensure_semantic_generation(
-    state: &Inner,
+    store: &Store,
     descriptor: &seeky_core::ActiveModelDescriptor,
 ) -> Result<()> {
     let Some(space) = descriptor.space_recipe(seeky_store::TEXT_INPUT_RECIPE_VERSION) else {
@@ -391,7 +391,7 @@ fn ensure_semantic_generation(
             metric: seeky_core::Metric::Dot,
         }],
     };
-    state.store.ensure_text_generation(recipe)?;
+    store.ensure_text_generation(recipe)?;
     Ok(())
 }
 
@@ -494,7 +494,7 @@ fn status_of(state: &Inner) -> Result<EngineStatus> {
 impl Engine {
     #[allow(clippy::needless_pass_by_value)] // SPEC-0002 section 4.2 takes the config by value
     pub fn open(config: EngineConfig, events: Arc<dyn EngineEvents>) -> Result<Engine> {
-        Self::open_resolved(config.resolve()?, events, false)
+        Self::open_resolved(config.resolve()?, events, false, None)
     }
 
     #[doc(hidden)]
@@ -516,10 +516,15 @@ impl Engine {
         resolved.model_dir = None;
         resolved.ort_lib = None;
         resolved.pdfium_dll = None;
-        Self::open_resolved(resolved, events, true)
+        Self::open_resolved(resolved, events, true, None)
     }
 
     /// Inject a deterministic embedder for hardware-free tests.
+    ///
+    /// The embedder and its semantic generation are installed **before** the
+    /// scheduler starts, so a pending semantic job can never be claimed while
+    /// the slot is still empty (which would defer it with `ModelUnavailable`
+    /// and reorder it behind later work).
     #[doc(hidden)]
     #[allow(clippy::needless_pass_by_value)] // mirrors `open`
     pub fn open_with_embedder_for_test(
@@ -527,15 +532,7 @@ impl Engine {
         events: Arc<dyn EngineEvents>,
         embedder: Arc<dyn TextEmbedder>,
     ) -> Result<Engine> {
-        let engine = Self::open_resolved(config.resolve()?, events, false)?;
-        let descriptor = embedder.descriptor().clone();
-        *engine
-            .inner
-            .engine
-            .lock()
-            .map_err(|_| internal!("engine lock poisoned"))? = Some(embedder);
-        ensure_semantic_generation(&engine.inner, &descriptor)?;
-        Ok(engine)
+        Self::open_resolved(config.resolve()?, events, false, Some(embedder))
     }
 
     /// Override the manifest directory for tests that need a controlled model.
@@ -548,7 +545,7 @@ impl Engine {
     ) -> Result<Engine> {
         let mut resolved = config.resolve()?;
         resolved.model_dir = model_dir;
-        Self::open_resolved(resolved, events, false)
+        Self::open_resolved(resolved, events, false, None)
     }
 
     /// Override manifest and ORT library paths without touching the process
@@ -564,13 +561,14 @@ impl Engine {
         let mut resolved = config.resolve()?;
         resolved.model_dir = model_dir;
         resolved.ort_lib = ort_lib;
-        Self::open_resolved(resolved, events, false)
+        Self::open_resolved(resolved, events, false, None)
     }
 
     fn open_resolved(
         config: ResolvedEngineConfig,
         events: Arc<dyn EngineEvents>,
         test_lexical: bool,
+        injected_embedder: Option<Arc<dyn TextEmbedder>>,
     ) -> Result<Engine> {
         std::fs::create_dir_all(&config.data_dir).ok();
         // R13: the instance lock is taken before the store is opened, so a
@@ -582,6 +580,12 @@ impl Engine {
             StoreConfig::new(config.data_dir.clone()),
             Arc::new(VolumeDiskSpace::new(config.data_dir.clone())),
         )?;
+        // A test-injected embedder and its semantic generation are in place
+        // before the lanes start, so no pending job is claimed against an empty
+        // slot (which would defer it with `ModelUnavailable`).
+        if let Some(embedder) = &injected_embedder {
+            ensure_semantic_generation(&store, embedder.descriptor())?;
+        }
         let (backend, last_indexed, roots, start_paused, code_indexing) = {
             let snapshot = store.read()?;
             let backend = snapshot
@@ -607,7 +611,8 @@ impl Engine {
             last_indexed_at: last_indexed,
             ..IndexHealth::default()
         }));
-        let engine_slot: Arc<Mutex<Option<Arc<dyn TextEmbedder>>>> = Arc::new(Mutex::new(None));
+        let engine_slot: Arc<Mutex<Option<Arc<dyn TextEmbedder>>>> =
+            Arc::new(Mutex::new(injected_embedder));
         let events_bus = Arc::new(EventBus::default());
         let control_channel = Control::new();
         // The benchmark chunking profile is read once, before any file work, so
