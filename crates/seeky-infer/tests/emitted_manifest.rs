@@ -59,6 +59,7 @@ fn emitted_manifest_loads_and_describes_without_editing() {
 // SPEC-0005-R28 (real ORT CPU session; parity-on-load)
 #[cfg(feature = "hw-tests")]
 #[test]
+#[allow(clippy::print_stderr)] // a skipped hardware test must say why
 fn emitted_manifest_loads_in_seeky_infer() {
     use seeky_core::NoopEventSink;
     use seeky_infer::{ModelRegistry, OrtRuntimeConfig};
