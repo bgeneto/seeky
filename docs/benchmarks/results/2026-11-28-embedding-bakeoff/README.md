@@ -16,13 +16,17 @@ part of this run.
 | `candidates-mldr-pt.json` / `candidates-beir-scifact.json` | Stage A inputs, one per dev slice |
 | `reference_embedder.py` | the reference-runtime bundles (pooling, prompts, truncation) |
 | `smoke_bundle.py` | fails fast on a broken bundle before a multi-hour run |
+| `speed_probe.py` | the docs/second probe behind the ceiling timebox decision (D-0009) |
 | `screen.ps1` | the exact screen and repeat commands |
 | `results-<slice>.json` | `seeky-bench bakeoff --stage screen` output (`seeky-eval` metrics) |
 | `pareto-<slice>.json`, `deployment-costs-<slice>.json` | the same run's Pareto and cost tables |
 | `screen-<slice>.json` | cache keys, input digests, reuse counters |
 | `assemble_matrix.py`, `stage-a-matrix.{csv,md}` | the cross-slice matrix and the quality × bytes frontier |
+| `stage-a-cache-keys.json` | sanitized Stage A cache keys (candidate, revision, variant, input digest), no local paths |
+| `verify_artifacts.py` | manifest completeness, model digests, cache-digest cross-check |
 | `repro_check.py` | repeat-reuse and fresh-recompute determinism checks |
 
-Raw TREC runs, weights, caches, and the Python environment stay outside every
-Git worktree (`%LOCALAPPDATA%\seeky-dev\wp26`). They are regenerated with the
-commands in `summary.md` §5.
+Raw TREC runs, weights, caches, the screen's own summaries (they carry absolute
+cache paths), and the Python environment stay outside every Git worktree
+(`%LOCALAPPDATA%\seeky-dev\wp26`). They are regenerated with the commands in
+`summary.md` §5.

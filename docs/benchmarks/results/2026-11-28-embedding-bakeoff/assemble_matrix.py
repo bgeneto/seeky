@@ -10,6 +10,7 @@ Usage: python assemble_matrix.py
 
 from __future__ import annotations
 
+import argparse
 import csv
 import json
 from pathlib import Path
@@ -23,6 +24,10 @@ def load(path: Path) -> dict:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--workspace", default=None,
+                        help="external Stage A workspace, to read the repeat-run counters")
+    args = parser.parse_args()
     metadata = {}
     with (HERE / "stage-a-candidates.csv").open(encoding="utf-8") as handle:
         for row in csv.DictReader(handle):
@@ -97,7 +102,7 @@ def main() -> int:
             writer.writerow({field: entry.get(field, "") for field in fields})
 
     lines = [
-        "| Candidate | Tier | License | Dims | Deployed MB | Ref MB | nDCG@10 pt | nDCG@10 en | Macro nDCG@10 | MRR@10 | Recall@100 | Pareto |",
+        "| Candidate | Tier | License | Dims | Deployed MB | Ref MB | nDCG@10 pt | nDCG@10 en | Macro nDCG@10 | MRR@10 (mean) | Recall@100 (mean) | Pareto |",
         "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|:--:|",
     ]
     for entry in ordered:
@@ -111,6 +116,35 @@ def main() -> int:
     (HERE / "stage-a-matrix.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines))
     print(f"\nPareto frontier: {', '.join(frontier)}")
+
+    # Sanitized cache-key evidence. The screen's own summary holds absolute
+    # cache paths, which never enter the repository; the digests and the
+    # repeat counters are the reproducible part.
+    keys = []
+    for _language, corpus in CORPORA:
+        summary = load(HERE / f"screen-{corpus}.json")
+        for row in summary["candidates"]:
+            keys.append({
+                "slice": corpus,
+                "candidate": row["candidate"],
+                "revision": row["revision"],
+                "variant": row["variant"],
+                "input_sha256": row["input_sha256"],
+                "run_trec": "<cache>/stage-a/<candidate>/<revision>/<variant>/<input_sha256>/run.trec",
+            })
+    repeat = {}
+    for _language, corpus in CORPORA:
+        repro = Path(args.workspace) / "out" / f"{corpus}-repro" / "screen.json" if args.workspace else None
+        if repro and repro.is_file():
+            summary = load(repro)
+            repeat[corpus] = {"computed": summary["computed"], "reused": summary["reused"]}
+        else:
+            repeat[corpus] = {"computed": None, "reused": None}
+    (HERE / "stage-a-cache-keys.json").write_text(
+        json.dumps({"schema_version": 1, "objective": "reproducible Stage A cache keys",
+                    "keys": keys, "repeat": repeat}, indent=2) + "\n",
+        encoding="utf-8",
+    )
     return 0
 
 

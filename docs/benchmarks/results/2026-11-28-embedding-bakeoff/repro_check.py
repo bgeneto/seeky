@@ -21,6 +21,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 CORPORA = ["mldr-pt", "beir-scifact"]
+CORPORA_MAP = {"mldr-pt": "mldr-pt", "beir-scifact": "beir-scifact"}
 FRESH_CANDIDATE = "e5-small"
 
 
@@ -90,22 +91,30 @@ def main() -> int:
             problems.append(f"{slug}: repeat reused {repeat_screen['reused']} of {len(first['candidates'])}")
         problems.extend(f"{slug}: {item}" for item in compare_runs(first, repeat))
 
-    document = load(HERE / "candidates-mldr-pt.json")
-    one = dict(document)
-    one["candidates"] = [row for row in document["candidates"] if row["id"] == FRESH_CANDIDATE]
     single = workspace / "repro-candidates.json"
-    single.write_text(json.dumps(one, indent=2) + "\n", encoding="utf-8")
     fresh_cache = workspace / "cache-fresh"
-    screen(workspace, repo, args.python, args.bench, single,
-           repo / "bench" / "datasets" / "mldr-pt" / "data", fresh_cache, workspace / "out" / "fresh")
-    fresh_runs = list((fresh_cache / "stage-a").glob(f"{FRESH_CANDIDATE}/*/*/*/run.trec"))
-    cached_runs = list((workspace / "cache" / "stage-a").glob(f"{FRESH_CANDIDATE}/*/*/*/run.trec"))
-    if len(fresh_runs) != 1 or len(cached_runs) != 1:
-        problems.append(f"fresh-cache check found {len(fresh_runs)} fresh and {len(cached_runs)} cached runs")
-    elif fresh_runs[0].read_bytes() != cached_runs[0].read_bytes():
-        problems.append("fresh recompute of e5-small produced a different TREC run")
-    else:
-        print(f"fresh recompute matches: {fresh_runs[0].parent.name}")
+    for slug, corpus in CORPORA_MAP.items():
+        document = load(HERE / f"candidates-{slug}.json")
+        one = dict(document)
+        one["candidates"] = [
+            {**row, "module": str(HERE / row["module"])}
+            for row in document["candidates"]
+            if row["id"] == FRESH_CANDIDATE
+        ]
+        single.write_text(json.dumps(one, indent=2) + "\n", encoding="utf-8")
+        screen(workspace, repo, args.python, args.bench, single,
+               repo / "bench" / "datasets" / corpus / "data", fresh_cache, workspace / "out" / f"fresh-{slug}")
+        digest = load(workspace / "out" / f"fresh-{slug}" / "screen.json")["candidates"][0]["input_sha256"]
+        fresh_runs = list((fresh_cache / "stage-a").glob(f"{FRESH_CANDIDATE}/*/*/{digest}/run.trec"))
+        cached_runs = list((workspace / "cache" / "stage-a").glob(f"{FRESH_CANDIDATE}/*/*/{digest}/run.trec"))
+        if len(fresh_runs) != 1 or len(cached_runs) != 1:
+            problems.append(
+                f"{slug}: fresh-cache check found {len(fresh_runs)} fresh and {len(cached_runs)} cached runs"
+            )
+        elif fresh_runs[0].read_bytes() != cached_runs[0].read_bytes():
+            problems.append(f"{slug}: fresh recompute of {FRESH_CANDIDATE} produced a different TREC run")
+        else:
+            print(f"{slug}: fresh recompute matches ({digest[:12]})")
 
     if problems:
         print("FAIL")

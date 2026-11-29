@@ -1,0 +1,89 @@
+{
+  "area": "embedder",
+  "frontier": [],
+  "objective": "maximise weighted nDCG@10 at the smallest total bytes",
+  "rows": [
+    {
+      "id": "arctic-m-v2",
+      "pareto": null,
+      "quality": 0.6058894725719594,
+      "query_p95_ms": null,
+      "reason": "quality or cost is not measured",
+      "total_bytes": null
+    },
+    {
+      "id": "bekko-a25m",
+      "pareto": null,
+      "quality": 0.6204243909133743,
+      "query_p95_ms": null,
+      "reason": "quality or cost is not measured",
+      "total_bytes": null
+    },
+    {
+      "id": "bekko-a8m",
+      "pareto": null,
+      "quality": 0.6152270748580492,
+      "query_p95_ms": null,
+      "reason": "quality or cost is not measured",
+      "total_bytes": null
+    },
+    {
+      "id": "e5-base",
+      "pareto": null,
+      "quality": 0.5572345490151284,
+      "query_p95_ms": null,
+      "reason": "quality or cost is not measured",
+      "total_bytes": null
+    },
+    {
+      "id": "e5-small",
+      "pareto": null,
+      "quality": 0.5108521747949789,
+      "query_p95_ms": null,
+      "reason": "quality or cost is not measured",
+      "total_bytes": null
+    },
+    {
+      "id": "granite-278m",
+      "pareto": null,
+      "quality": 0.5862358903225724,
+      "query_p95_ms": null,
+      "reason": "quality or cost is not measured",
+      "total_bytes": null
+    },
+    {
+      "id": "granite-311m-r2",
+      "pareto": null,
+      "quality": 0.5934624661176712,
+      "query_p95_ms": null,
+      "reason": "quality or cost is not measured",
+      "total_bytes": null
+    },
+    {
+      "id": "granite-97m-r2",
+      "pareto": null,
+      "quality": 0.5726741513469837,
+      "query_p95_ms": null,
+      "reason": "quality or cost is not measured",
+      "total_bytes": null
+    },
+    {
+      "id": "gte-multilingual-base",
+      "pareto": null,
+      "quality": 0.6263984731659848,
+      "query_p95_ms": null,
+      "reason": "quality or cost is not measured",
+      "total_bytes": null
+    },
+    {
+      "id": "potion-128m",
+      "pareto": null,
+      "quality": 0.25879112465620774,
+      "query_p95_ms": null,
+      "reason": "quality or cost is not measured",
+      "total_bytes": null
+    }
+  ],
+  "schema_version": 1,
+  "stage": "screen"
+}

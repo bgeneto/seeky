@@ -78,7 +78,9 @@ def main() -> int:
 
     for slug, corpus in SLICES.items():
         results_path = HERE / f"results-{slug}.json"
-        screen_path = HERE / f"screen-{slug}.json"
+        screen_path = root / "out" / slug / "screen.json"
+        if not screen_path.is_file():
+            screen_path = HERE / f"screen-{slug}.json"
         if not results_path.is_file() or not screen_path.is_file():
             problems.append(f"{slug}: results or screen summary is missing")
             continue
