@@ -8,14 +8,15 @@
 //! and resolves every submission with the `ChangeSeq` at which it became
 //! durable.
 
-use crate::db::{self, CacheRecord, FileRecord, PassageRecord, UnitKind, VectorRecord};
+use crate::db::{self, EmbeddedUnit, FileRecord, PassageRecord, UnitKind};
 use crate::error::sqlite_to_store_error;
 use crate::generations;
-use crate::{FailPoint, Result, StoreError, StoreInner, StoreMessage};
+use crate::{FailPoint, Result, StoreError, StoreInner, StoreMessage, jobs};
 use rusqlite::{Connection, OptionalExtension, params};
 use seeky_core::{
     ChangeSeq, ChannelId, EntityKind, FileId, GenerationConflict, GenerationId, GenerationRecipe,
-    IndexError, IndexKind, Modality, StoreComponent,
+    IndexError, IndexKind, JobErrorKind, JobId, JobOutcome, Modality, NewJob, RootId,
+    StoreComponent,
 };
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -23,11 +24,31 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, TryRecvError};
 
-/// One submitted write command (SPEC-0006 section 4.5).
+/// One submitted write command (SPEC-0006 §4.5 as amended by SPEC-0007 §4.6).
 #[derive(Clone, Debug)]
 pub enum WriteCommand {
-    /// Insert or replace one file with its prepared passages.
-    UpsertFile(FileRecord, Vec<PassageRecord>),
+    /// The fast-lane commit: the file row with its passages for every live text
+    /// chunking, its lexical and filename entries, and the job completions, in
+    /// one transaction (SPEC-0007-R16). Replaces `UpsertFile`.
+    CommitFile {
+        /// The file row.
+        file: FileRecord,
+        /// The file's passages under the active chunking.
+        passages: Vec<PassageRecord>,
+        /// Jobs whose data this transaction completes.
+        jobs_done: Vec<JobId>,
+    },
+    /// The semantic-lane commit: cache entries, vector entries, and the job
+    /// completions, in one transaction (SPEC-0007-R22). Replaces `PutVectors`
+    /// and `PutCache`.
+    CommitEmbeddings {
+        /// Target generation.
+        generation: GenerationId,
+        /// One unit per retrieval unit.
+        entries: Vec<EmbeddedUnit>,
+        /// Jobs whose data this transaction completes.
+        jobs_done: Vec<JobId>,
+    },
     /// Delete one file and every derived unit.
     DeleteFile(FileId),
     /// Rename one file, keeping its identity.
@@ -39,15 +60,33 @@ pub enum WriteCommand {
         /// New absolute path.
         path: String,
     },
-    /// Write prepared vectors into one generation.
-    PutVectors {
-        /// Target generation.
-        generation: GenerationId,
-        /// One record per retrieval unit.
-        entries: Vec<VectorRecord>,
+    /// Enqueue durable jobs, coalescing onto the `(root, path, lane,
+    /// generation)` key (SPEC-0007-R9).
+    EnqueueJobs(Vec<NewJob>),
+    /// Record one job's terminal outcome (SPEC-0007-R10).
+    FinishJob {
+        /// Job to finish.
+        id: JobId,
+        /// What happened.
+        outcome: JobOutcome,
     },
-    /// Insert embeddings into the cache.
-    PutCache(Vec<CacheRecord>),
+    /// Park a job for a transient failure with its attempt count and backoff
+    /// instant persisted (SPEC-0007-R10).
+    DeferJob {
+        /// Job to defer.
+        id: JobId,
+        /// Attempts made so far.
+        attempts: u32,
+        /// Earliest instant the job is ready again.
+        not_before_ms: i64,
+        /// The transient failure class.
+        reason: JobErrorKind,
+    },
+    /// Delete every job row of one root (root-scoped, SPEC-0007 §4.6).
+    PruneJobs {
+        /// Root whose jobs are dropped.
+        root_id: RootId,
+    },
     /// Start a building generation for its recipe's channel.
     BeginGeneration(GenerationRecipe),
     /// Promote a building generation.
@@ -90,9 +129,9 @@ impl WriteCommand {
     /// How many units this command contributes to a batch bound.
     fn units(&self) -> usize {
         match self {
-            Self::UpsertFile(_, passages) => 1 + passages.len(),
-            Self::PutVectors { entries, .. } => 1 + entries.len(),
-            Self::PutCache(records) => 1 + records.len(),
+            Self::CommitFile { passages, .. } => 1 + passages.len(),
+            Self::CommitEmbeddings { entries, .. } => 1 + entries.len(),
+            Self::EnqueueJobs(jobs) => 1 + jobs.len(),
             Self::Settings(pairs) => 1 + pairs.len(),
             Self::PruneMissing { keep, .. } => 1 + keep.len(),
             _ => 1,
@@ -429,9 +468,19 @@ fn apply_one(
     outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
 ) -> Result<()> {
     match command {
-        WriteCommand::UpsertFile(file, passages) => {
-            upsert_file(conn, file, passages, touched, touched_vectors, outbox)
-        }
+        WriteCommand::CommitFile {
+            file,
+            passages,
+            jobs_done,
+        } => commit_file(
+            conn,
+            file,
+            passages,
+            jobs_done,
+            touched,
+            touched_vectors,
+            outbox,
+        ),
         WriteCommand::DeleteFile(id) => delete_file(conn, id.0, touched, touched_vectors, outbox),
         WriteCommand::RenameFile { id, rel_path, path } => {
             conn.execute(
@@ -442,11 +491,27 @@ fn apply_one(
             touched.insert(id.0);
             Ok(())
         }
-        WriteCommand::PutVectors {
+        WriteCommand::CommitEmbeddings {
             generation,
             entries,
-        } => put_vectors(conn, *generation, entries, touched_vectors),
-        WriteCommand::PutCache(records) => put_cache(conn, records),
+            jobs_done,
+        } => commit_embeddings(
+            conn,
+            *generation,
+            entries,
+            jobs_done,
+            touched_vectors,
+            outbox,
+        ),
+        WriteCommand::EnqueueJobs(jobs) => jobs::enqueue(conn, jobs).map(|_| ()),
+        WriteCommand::FinishJob { id, outcome } => jobs::finish(conn, *id, outcome),
+        WriteCommand::DeferJob {
+            id,
+            attempts,
+            not_before_ms,
+            reason,
+        } => jobs::defer(conn, *id, *attempts, *not_before_ms, *reason),
+        WriteCommand::PruneJobs { root_id } => jobs::prune(conn, root_id).map(|_| ()),
         WriteCommand::BeginGeneration(recipe) => {
             generations::begin_generation(conn, &inner.index_dir, recipe)
         }
@@ -494,14 +559,11 @@ fn active_text_chunking(conn: &Connection) -> Result<i64> {
     ))
 }
 
-/// Live (active or building) instances with their vector space.
+/// Live (active or building) instances: what a file commit has to maintain.
 pub(crate) struct LiveInstance {
     pub(crate) id: i64,
     pub(crate) kind: IndexKind,
-    pub(crate) modality: Option<Modality>,
     pub(crate) location: String,
-    pub(crate) space_key: Option<String>,
-    pub(crate) dimension: Option<u32>,
     pub(crate) invalid: bool,
 }
 
@@ -509,7 +571,7 @@ pub(crate) fn live_instances(conn: &Connection) -> Result<Vec<LiveInstance>> {
     let rows = {
         let mut statement = conn
             .prepare(
-                "SELECT i.id, i.kind, i.modality, i.location, i.space_key, i.dimension, i.state
+                "SELECT i.id, i.kind, i.location, i.state
                  FROM index_instances i
                  JOIN generation_components gc ON gc.instance_id = i.id
                  JOIN generations g ON g.id = gc.generation_id
@@ -522,11 +584,8 @@ pub(crate) fn live_instances(conn: &Connection) -> Result<Vec<LiveInstance>> {
                 Ok((
                     row.get::<_, i64>(0)?,
                     row.get::<_, String>(1)?,
-                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?,
-                    row.get::<_, Option<String>>(4)?,
-                    row.get::<_, Option<i64>>(5)?,
-                    row.get::<_, String>(6)?,
                 ))
             })
             .map_err(sqlite_to_store_error)?
@@ -534,7 +593,7 @@ pub(crate) fn live_instances(conn: &Connection) -> Result<Vec<LiveInstance>> {
             .map_err(sqlite_to_store_error)?
     };
     let mut live = Vec::with_capacity(rows.len());
-    for (id, kind, modality, location, space_key, dimension, state) in rows {
+    for (id, kind, location, state) in rows {
         let kind = match kind.as_str() {
             "lexical" => IndexKind::Lexical,
             "filename" => IndexKind::Filename,
@@ -548,24 +607,18 @@ pub(crate) fn live_instances(conn: &Connection) -> Result<Vec<LiveInstance>> {
         live.push(LiveInstance {
             id,
             kind,
-            modality: match modality.as_deref() {
-                Some("text") => Some(Modality::Text),
-                Some("image") => Some(Modality::Image),
-                _ => None,
-            },
             location,
-            space_key,
-            dimension: dimension.and_then(|value| u32::try_from(value).ok()),
             invalid: state == "invalid",
         });
     }
     Ok(live)
 }
 
-fn upsert_file(
+fn commit_file(
     conn: &Connection,
     file: &FileRecord,
     passages: &[PassageRecord],
+    jobs_done: &[JobId],
     touched: &mut BTreeSet<i64>,
     touched_vectors: &mut BTreeSet<i64>,
     outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
@@ -593,24 +646,6 @@ fn upsert_file(
         .filter(|instance| instance.kind == IndexKind::Lexical && instance.location == "sqlite")
         .map(|instance| instance.id)
         .collect();
-    let vector_instances: Vec<&LiveInstance> = live
-        .iter()
-        .filter(|instance| {
-            instance.kind == IndexKind::Vector
-                && instance.modality == Some(Modality::Text)
-                && !instance.invalid
-        })
-        .collect();
-
-    // A passage with an embedding must fit the active vector space; validate
-    // before writing anything of this file.
-    if let Some(instance) = vector_instances.first()
-        && let Some(record) = passages
-            .iter()
-            .find_map(|passage| passage.embedding.as_ref())
-    {
-        validate_vector(record, instance.dimension)?;
-    }
 
     conn.execute(
         "INSERT INTO files(
@@ -640,6 +675,8 @@ fn upsert_file(
     .map_err(sqlite_to_store_error)?;
 
     for passage in passages {
+        // The passage hash is the content key later generations reuse
+        // (SPEC-0007 §5.5); the text itself is never in the cache key.
         let text_hash = blake3::hash(passage.text.as_bytes());
         conn.execute(
             "INSERT INTO passages(
@@ -668,25 +705,17 @@ fn upsert_file(
             .map_err(sqlite_to_store_error)?;
             touched_vectors.insert(*instance);
         }
-        if let Some(values) = passage.embedding.as_ref() {
-            let embed_key = *text_hash.as_bytes();
-            for instance in &vector_instances {
-                let space_key = instance.space_key.clone().ok_or(StoreError::Corrupt {
-                    component: StoreComponent::Index,
-                })?;
-                write_cache(conn, &space_key, &embed_key, values)?;
-                conn.execute(
-                    "INSERT OR REPLACE INTO vector_entries(instance_id, unit_kind, unit_id, embed_key)
-                     VALUES (?1, 'passage', ?2, ?3)",
-                    params![instance.id, passage_id, embed_key.as_slice()],
-                )
-                .map_err(sqlite_to_store_error)?;
-                touched_vectors.insert(instance.id);
-                if instance.location != "sqlite" {
-                    outbox.push((instance.id, UnitKind::Passage, passage_id, "upsert"));
-                }
-            }
-        }
+    }
+    for id in jobs_done {
+        jobs::finish(
+            conn,
+            *id,
+            &JobOutcome::Done {
+                passages: u32::try_from(passages.len()).unwrap_or(u32::MAX),
+                embedded: 0,
+                cached: 0,
+            },
+        )?;
     }
     Ok(())
 }
@@ -830,18 +859,23 @@ struct VectorInstanceRow {
     space_key: Option<String>,
     dimension: Option<i64>,
     modality: Option<String>,
+    location: String,
 }
 
-fn put_vectors(
+/// The semantic-lane commit (SPEC-0007-R22): cache rows and vector entries for
+/// one generation, plus the job completions, in the caller's transaction.
+fn commit_embeddings(
     conn: &Connection,
     generation: GenerationId,
-    entries: &[VectorRecord],
+    entries: &[EmbeddedUnit],
+    jobs_done: &[JobId],
     touched_vectors: &mut BTreeSet<i64>,
+    outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
 ) -> Result<()> {
     let components: Vec<VectorInstanceRow> = {
         let mut statement = conn
             .prepare(
-                "SELECT i.id, i.space_key, i.dimension, i.modality
+                "SELECT i.id, i.space_key, i.dimension, i.modality, i.location
                  FROM index_instances i
                  JOIN generation_components gc ON gc.instance_id = i.id
                  WHERE gc.generation_id = ?1 AND i.kind = 'vector'",
@@ -854,6 +888,7 @@ fn put_vectors(
                     space_key: row.get(1)?,
                     dimension: row.get(2)?,
                     modality: row.get(3)?,
+                    location: row.get(4)?,
                 })
             })
             .map_err(sqlite_to_store_error)?
@@ -862,39 +897,67 @@ fn put_vectors(
     };
     for entry in entries {
         // R27: vectors are partitioned by modality; a passage vector goes to
-        // the text instance and a visual vector to the image instance.
-        let modality = match entry.unit_kind {
-            UnitKind::Passage => Modality::Text,
-            UnitKind::Visual => Modality::Image,
-        };
-        let instance = components
-            .iter()
-            .find(|candidate| {
-                candidate.modality.as_deref().and_then(modality_from_str) == Some(modality)
-            })
-            .ok_or(StoreError::NotFound(EntityKind::Instance))?;
-        let space_key = instance.space_key.clone().ok_or(StoreError::Corrupt {
-            component: StoreComponent::Index,
-        })?;
-        let dimension = instance
-            .dimension
-            .and_then(|value| u32::try_from(value).ok());
-        validate_vector(&entry.values, dimension)?;
-        let encoded = encode_f32(&entry.values);
-        let embed_key = *blake3::hash(&encoded).as_bytes();
-        write_cache(conn, &space_key, &embed_key, &entry.values)?;
-        conn.execute(
-            "INSERT OR REPLACE INTO vector_entries(instance_id, unit_kind, unit_id, embed_key)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![
-                instance.id,
-                entry.unit_kind.as_str(),
-                entry.unit_id,
-                embed_key.as_slice()
-            ],
-        )
-        .map_err(sqlite_to_store_error)?;
-        touched_vectors.insert(instance.id);
+        // every text instance of the generation and a visual vector to every
+        // image instance.
+        let modality = entry.unit.modality();
+        let mut matched = 0usize;
+        for instance in components.iter().filter(|candidate| {
+            candidate.modality.as_deref().and_then(modality_from_str) == Some(modality)
+        }) {
+            matched += 1;
+            let space_key = instance.space_key.clone().ok_or(StoreError::Corrupt {
+                component: StoreComponent::Index,
+            })?;
+            let dimension = instance
+                .dimension
+                .and_then(|value| u32::try_from(value).ok());
+            validate_vector(&entry.values, dimension)?;
+            // The cache key is the preimage exactly as embedded; the file name
+            // and path are never part of it, which is what makes a rename free
+            // (SPEC-0007 §5.5, R24).
+            let embed_key = *blake3::hash(entry.input.as_bytes()).as_bytes();
+            write_cache(conn, &space_key, &embed_key, &entry.values)?;
+            conn.execute(
+                "INSERT OR REPLACE INTO vector_entries(instance_id, unit_kind, unit_id, embed_key)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    instance.id,
+                    match entry.unit {
+                        seeky_core::UnitRef::Passage(_) => UnitKind::Passage.as_str(),
+                        seeky_core::UnitRef::Visual(_) => UnitKind::Visual.as_str(),
+                    },
+                    entry.unit.id(),
+                    embed_key.as_slice()
+                ],
+            )
+            .map_err(sqlite_to_store_error)?;
+            touched_vectors.insert(instance.id);
+            if instance.location != "sqlite" {
+                outbox.push((
+                    instance.id,
+                    match entry.unit {
+                        seeky_core::UnitRef::Passage(_) => UnitKind::Passage,
+                        seeky_core::UnitRef::Visual(_) => UnitKind::Visual,
+                    },
+                    entry.unit.id(),
+                    "upsert",
+                ));
+            }
+        }
+        if matched == 0 {
+            return Err(StoreError::NotFound(EntityKind::Instance));
+        }
+    }
+    for id in jobs_done {
+        jobs::finish(
+            conn,
+            *id,
+            &JobOutcome::Done {
+                passages: u32::try_from(entries.len()).unwrap_or(u32::MAX),
+                embedded: u32::try_from(entries.len()).unwrap_or(u32::MAX),
+                cached: 0,
+            },
+        )?;
     }
     Ok(())
 }
@@ -905,27 +968,6 @@ fn modality_from_str(value: &str) -> Option<Modality> {
         "image" => Some(Modality::Image),
         _ => None,
     }
-}
-
-fn put_cache(conn: &Connection, records: &[CacheRecord]) -> Result<()> {
-    let space: Option<String> = conn
-        .query_row(
-            "SELECT space_key FROM index_instances
-             WHERE kind = 'vector' AND space_key IS NOT NULL
-             ORDER BY id LIMIT 1",
-            [],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(sqlite_to_store_error)?;
-    let Some(space) = space else {
-        return Err(StoreError::NotFound(EntityKind::Instance));
-    };
-    for record in records {
-        validate_vector(&record.values, Some(record.dimension))?;
-        write_cache(conn, &space, &record.embed_key, &record.values)?;
-    }
-    Ok(())
 }
 
 /// Create the writer's initial state from an opened connection.
@@ -963,11 +1005,10 @@ mod tests {
                 page: None,
                 start: 0,
                 end: 1,
-                embedding: None,
             })
             .collect();
-        WriteCommand::UpsertFile(
-            FileRecord {
+        WriteCommand::CommitFile {
+            file: FileRecord {
                 root_id: "root".into(),
                 path: PathBuf::from("file.txt"),
                 title: "file".into(),
@@ -977,8 +1018,9 @@ mod tests {
                 modified_ns: 0,
                 content: String::new(),
             },
-            records,
-        )
+            passages: records,
+            jobs_done: Vec::new(),
+        }
     }
 
     #[test]

@@ -167,10 +167,11 @@ fn search_completes_while_writer_txn_is_open() -> TestResult {
     let root = root_id.clone();
     let handle = std::thread::spawn(move || {
         writer
-            .submit(WriteCommand::UpsertFile(
-                file_record(&root, &path, "b", "gamma delta"),
-                passages("gamma delta", None),
-            ))
+            .submit(WriteCommand::CommitFile {
+                file: file_record(&root, &path, "b", "gamma delta"),
+                passages: passages("gamma delta"),
+                jobs_done: Vec::new(),
+            })
             .expect("submit")
             .wait()
     });
@@ -208,8 +209,8 @@ fn writer_api_takes_prepared_data_only() {
     assert_send_static::<WriteCommand>();
     assert_send_static::<seeky_store::FileRecord>();
     assert_send_static::<seeky_store::PassageRecord>();
-    assert_send_static::<seeky_store::VectorRecord>();
-    assert_send_static::<seeky_store::CacheRecord>();
+    assert_send_static::<seeky_store::EmbeddedUnit>();
+    assert_send_static::<seeky_store::EmbedRequest>();
 
     // The submit signature is exactly `(handle, command) -> Pending<ChangeSeq>`:
     // adding any callback parameter makes this coercion fail to compile.
@@ -222,21 +223,46 @@ fn writer_api_takes_prepared_data_only() {
     // Every command variant is constructible from owned values, and matching
     // exhaustively keeps this test in step with new variants.
     let commands = vec![
-        WriteCommand::UpsertFile(
-            file_record("root", std::path::Path::new("a.txt"), "a", "alpha beta"),
-            passages("alpha beta", None),
-        ),
+        WriteCommand::CommitFile {
+            file: file_record("root", std::path::Path::new("a.txt"), "a", "alpha beta"),
+            passages: passages("alpha beta"),
+            jobs_done: vec![seeky_core::JobId(1)],
+        },
+        WriteCommand::CommitEmbeddings {
+            generation: GenerationId(1),
+            entries: vec![vector(1, vec![1.0, 0.0, 0.0, 0.0])],
+            jobs_done: vec![seeky_core::JobId(1)],
+        },
         WriteCommand::DeleteFile(FileId(1)),
         WriteCommand::RenameFile {
             id: FileId(1),
             rel_path: "b.txt".into(),
             path: "b.txt".into(),
         },
-        WriteCommand::PutVectors {
-            generation: GenerationId(1),
-            entries: vec![vector(1, vec![1.0, 0.0, 0.0, 0.0])],
+        WriteCommand::EnqueueJobs(vec![seeky_core::NewJob {
+            root_id: "root".into(),
+            rel_path: seeky_core::RelPath("a.txt".into()),
+            lane: seeky_core::Lane::Fast,
+            trigger: seeky_core::JobTrigger::Watcher,
+            priority: seeky_core::BAND_WATCHER,
+            generation: GenerationId(0),
+            enqueued_at_ms: 1,
+        }]),
+        WriteCommand::FinishJob {
+            id: seeky_core::JobId(1),
+            outcome: seeky_core::JobOutcome::Skipped {
+                reason: seeky_core::JobErrorKind::Encrypted,
+            },
         },
-        WriteCommand::PutCache(vec![cache([0_u8; 32], vec![1.0, 0.0, 0.0, 0.0])]),
+        WriteCommand::DeferJob {
+            id: seeky_core::JobId(1),
+            attempts: 1,
+            not_before_ms: 2,
+            reason: seeky_core::JobErrorKind::Busy,
+        },
+        WriteCommand::PruneJobs {
+            root_id: "root".into(),
+        },
         WriteCommand::BeginGeneration(semantic_recipe(4)),
         WriteCommand::Promote(GenerationId(1)),
         WriteCommand::Abandon(GenerationId(1)),
@@ -262,7 +288,7 @@ fn writer_api_takes_prepared_data_only() {
         let _ = format!("{command:?}");
         variants += 1;
     }
-    assert_eq!(variants, 15, "every WriteCommand variant is covered");
+    assert_eq!(variants, 18, "every WriteCommand variant is covered");
 
     // The record constructors name every field, so a new field (or a closure
     // field) would break the test rather than slip past it.
@@ -282,7 +308,6 @@ fn writer_api_takes_prepared_data_only() {
         page: None,
         start: 0,
         end: 5,
-        embedding: None,
     };
 }
 
@@ -308,7 +333,11 @@ fn filename_channel_orders_by_whole_seconds_like_the_poc() -> TestResult {
     for (file, content) in [(first, "shared needle one"), (second, "shared needle two")] {
         store
             .writer()
-            .submit(WriteCommand::UpsertFile(file, passages(content, None)))?
+            .submit(WriteCommand::CommitFile {
+                file,
+                passages: passages(content),
+                jobs_done: Vec::new(),
+            })?
             .wait()?;
     }
     let snapshot = store.read()?;

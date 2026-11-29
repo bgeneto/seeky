@@ -43,12 +43,14 @@ fn crash_child() -> ! {
         .id
         .clone();
     let path = PathBuf::from(corpus).join("b.txt");
+    // SPEC-0007 §4.6 splits the data commits, so an aborted commit that carries
+    // an outbox row is a vector commit: the parent has already committed the
+    // file row and this child commits only its embedding.
     let outcome = if std::env::var("SEEKY_CRASH_EXTERNAL").is_ok() {
-        write_file_with_vector(
+        write_first_passage_vector(
             &store,
             &root_id,
             &path,
-            "beta",
             "beta gamma",
             vec![0.0, 1.0, 0.0, 0.0],
         )
@@ -232,6 +234,15 @@ fn outbox_replay_after_kill_converges() -> TestResult {
             "alpha",
             "alpha beta",
             vec![1.0, 0.0, 0.0, 0.0],
+        )?;
+        // The child aborts on its only commit, which must carry an outbox row
+        // (SPEC-0007 §4.6), so b.txt's file row is committed here.
+        write_file(
+            &store,
+            &root_id,
+            &corpus.join("b.txt"),
+            "beta",
+            "beta gamma",
         )?;
     }
     let keys_before = read_keys(&external_path);

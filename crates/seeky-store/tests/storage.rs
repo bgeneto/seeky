@@ -307,9 +307,10 @@ fn store_errors_contain_no_sentinels() -> TestResult {
     write_file(&store, &root_id, &path, SENTINEL, SENTINEL)?;
     let mismatch = store
         .writer()
-        .submit(WriteCommand::PutVectors {
+        .submit(WriteCommand::CommitEmbeddings {
             generation: GenerationId(2),
             entries: vec![vector(1, vec![1.0, 2.0])],
+            jobs_done: Vec::new(),
         })?
         .wait()
         .expect_err("dimension mismatch");

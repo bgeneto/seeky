@@ -478,12 +478,11 @@ fn index_store(
                     page: None,
                     start: 0,
                     end: text.len() as i64,
-                    embedding: None,
                 })
                 .collect();
             indexed += records.len();
-            let command = WriteCommand::UpsertFile(
-                FileRecord {
+            let command = WriteCommand::CommitFile {
+                file: FileRecord {
                     root_id: root.clone(),
                     path: root_path.join(&document.rel_path),
                     title: document.title.clone(),
@@ -497,8 +496,9 @@ fn index_store(
                     modified_ns: 1_700_000_000_000_000_000 + position as i64,
                     content: String::new(),
                 },
-                records,
-            );
+                passages: records,
+                jobs_done: Vec::new(),
+            };
             store.writer().submit(command)?.wait()?;
         }
     }

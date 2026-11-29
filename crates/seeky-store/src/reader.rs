@@ -11,7 +11,7 @@ use crate::db::{self, FileView, PassageView};
 use crate::error::sqlite_to_store_error;
 use crate::index::{BackendOpenCounts, GenerationIndexes, SharedConnection};
 use crate::{PublishedSnapshots, Result, StoreError};
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use seeky_core::{
     ChangeSeq, ChannelId, ChunkContext, FileId, FileSet, FilenameIndex, GenerationId, Hydration,
     IndexKind, LexicalIndex, MetadataFilter, Metric, Modality, PassageId, ResolvedFilter, Root,
@@ -481,6 +481,96 @@ impl ReadSnapshot {
             Ok(u64::try_from(pages).unwrap_or(0))
         })
     }
+
+    /// Ready jobs of one lane, oldest-priority first (SPEC-0007 §4.6, R21).
+    ///
+    /// `generation` selects one generation's semantic backlog; `None` returns
+    /// the rows that carry no generation (the "bind on claim" semantic rows).
+    /// The caller applies aging and may fetch a window larger than its batch.
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn ready_jobs(
+        &self,
+        lane: seeky_core::Lane,
+        generation: Option<GenerationId>,
+        limit: usize,
+    ) -> Result<Vec<seeky_core::IndexJob>> {
+        let now = crate::schema::now_ms();
+        self.with(|connection| crate::jobs::ready(connection, lane, generation, now, limit))
+    }
+
+    /// Per-lane job counts (SPEC-0007-R14).
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn job_counts(&self) -> Result<[seeky_core::JobCounts; 3]> {
+        self.with(crate::jobs::counts)
+    }
+
+    /// The oldest pending enqueue instant, when any job waits.
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn queued_since_ms(&self) -> Result<Option<i64>> {
+        self.with(crate::jobs::queued_since)
+    }
+
+    /// Cache lookups keyed by the active space and the exact embedding input
+    /// (SPEC-0007 §4.6, R22).
+    ///
+    /// The engine never computes or inspects cache keys: `blake3(preimage)` and
+    /// the `(space_key, embed_key)` scoping stay inside the store
+    /// (SPEC-0006 §4.3, R32).
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn lookup_embeddings(
+        &self,
+        space_key: &str,
+        requests: &[crate::db::EmbedRequest],
+    ) -> Result<Vec<crate::db::CacheLookup>> {
+        self.with(|connection| {
+            let mut statement = connection
+                .prepare(
+                    "SELECT vector FROM embedding_cache WHERE space_key = ?1 AND embed_key = ?2",
+                )
+                .map_err(sqlite_to_store_error)?;
+            let mut results = Vec::with_capacity(requests.len());
+            for request in requests {
+                let key = blake3::hash(request.input.as_bytes());
+                let embed_key: &[u8] = key.as_bytes();
+                let row: Option<Vec<u8>> = statement
+                    .query_row(params![space_key, embed_key], |row| row.get(0))
+                    .optional()
+                    .map_err(sqlite_to_store_error)?;
+                results.push(match row {
+                    Some(bytes) => {
+                        crate::db::CacheLookup::Hit(decode_f32(&bytes).unwrap_or_default().into())
+                    }
+                    None => crate::db::CacheLookup::Miss,
+                });
+            }
+            Ok(results)
+        })
+    }
+}
+
+/// Decode little-endian `f32` bytes; a length that is not a multiple of four is
+/// none, never a panic (SPEC-0007-R36).
+fn decode_f32(bytes: &[u8]) -> Option<Vec<f32>> {
+    if !bytes.len().is_multiple_of(4) {
+        return None;
+    }
+    let mut values = Vec::with_capacity(bytes.len() / 4);
+    for chunk in bytes.as_chunks::<4>().0 {
+        values.push(f32::from_le_bytes(*chunk));
+    }
+    Some(values)
 }
 
 impl Drop for ReadSnapshot {

@@ -17,6 +17,7 @@ mod error;
 mod filename_challenger;
 mod generations;
 mod index;
+pub mod jobs;
 mod reader;
 mod report;
 mod schema;
@@ -32,8 +33,8 @@ use std::sync::{Arc, Mutex, RwLock};
 
 pub use analyzer::{AnalyzerError, AnalyzerLanguage, DEFAULT_ANALYZER_CONFIG, LexicalAnalyzer};
 pub use db::{
-    CacheRecord, ChunkInput, FileRecord, FileView, PassageRecord, PassageView, UnitKind,
-    VectorRecord,
+    CacheLookup, ChunkInput, EmbedRequest, EmbeddedUnit, FileRecord, FileView, PassageRecord,
+    PassageView, UnitKind,
 };
 #[cfg(feature = "filename-challenger")]
 pub use filename_challenger::{

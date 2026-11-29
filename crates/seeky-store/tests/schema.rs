@@ -145,7 +145,8 @@ fn failed_migration_leaves_db_at_previous_version() -> TestResult {
 #[test]
 fn each_migration_step_is_one_transaction() -> TestResult {
     // SPEC-0006-R3: the failed step left neither the v2 tables nor
-    // user_version, and a clean reopen applies exactly one 1 -> 2 step.
+    // user_version, and a clean reopen applies each forward step in its own
+    // transaction (1 -> 2, then 2 -> 3).
     let test_dir = TestDir::new()?;
     seed_poc(&test_dir);
     let hooks = TestHooks {
@@ -158,7 +159,7 @@ fn each_migration_step_is_one_transaction() -> TestResult {
 
     let store = open(&test_dir)?;
     drop(store);
-    assert_eq!(user_version(&test_dir), 2);
+    assert_eq!(user_version(&test_dir), seeky_store::LATEST_SCHEMA_VERSION);
     let connection = raw(&test_dir);
     let documents: i64 = connection
         .query_row("SELECT COUNT(*) FROM files", [], |row| row.get(0))
@@ -174,7 +175,7 @@ fn a_poc_fingerprint_is_recognized_without_a_version() -> TestResult {
     seed_poc(&test_dir);
     let store = open(&test_dir)?;
     drop(store);
-    assert_eq!(user_version(&test_dir), 2);
+    assert_eq!(user_version(&test_dir), seeky_store::LATEST_SCHEMA_VERSION);
     let connection = raw(&test_dir);
     let settings: String = connection
         .query_row(

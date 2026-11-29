@@ -8,7 +8,7 @@ use seeky_core::{
     BackendChoice, ChannelId, GenerationConflict, GenerationId, GenerationRecipe, Metric, Modality,
     SpaceRecipe, StoreError, UnitRef, VectorChoice,
 };
-use seeky_store::{BackendOpenCounts, Store, TestHooks, UnitKind, VectorRecord, WriteCommand};
+use seeky_store::{BackendOpenCounts, Store, TestHooks, WriteCommand};
 
 /// Achannel-scoped recipe with only image vectors (R26).
 fn visual_recipe(dimension: u32) -> GenerationRecipe {
@@ -380,20 +380,21 @@ fn vector_hits_never_mix_modalities() -> TestResult {
     let generation = store.ensure_text_generation(unified_recipe(4))?;
     store
         .writer()
-        .submit(WriteCommand::PutVectors {
+        .submit(WriteCommand::CommitEmbeddings {
             generation,
             entries: vec![
-                VectorRecord {
-                    unit_kind: UnitKind::Passage,
-                    unit_id: 1,
-                    values: vec![1.0, 0.0, 0.0, 0.0],
-                },
-                VectorRecord {
-                    unit_kind: UnitKind::Visual,
-                    unit_id: 900,
-                    values: vec![0.0, 1.0, 0.0, 0.0],
-                },
+                common::embedded(
+                    seeky_core::UnitRef::Passage(seeky_core::PassageId(1)),
+                    "alpha beta",
+                    vec![1.0, 0.0, 0.0, 0.0],
+                ),
+                common::embedded(
+                    seeky_core::UnitRef::Visual(seeky_core::VisualUnitId(900)),
+                    "visual-unit-900",
+                    vec![0.0, 1.0, 0.0, 0.0],
+                ),
             ],
+            jobs_done: Vec::new(),
         })?
         .wait()?;
     let snapshot = store.read()?;

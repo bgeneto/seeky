@@ -57,6 +57,10 @@ pub struct FileRecord {
 }
 
 /// One passage submitted with a file.
+///
+/// A passage carries no vector: the fast-lane commit never embeds, and a
+/// generation's vectors arrive through
+/// [`crate::WriteCommand::CommitEmbeddings`] (SPEC-0007 §4.6, F8).
 #[derive(Clone, Debug)]
 pub struct PassageRecord {
     /// Zero-based ordinal inside the file.
@@ -69,8 +73,6 @@ pub struct PassageRecord {
     pub start: i64,
     /// End character offset.
     pub end: i64,
-    /// Embedding in the active generation's space, when a model is loaded.
-    pub embedding: Option<Vec<f32>>,
 }
 
 /// Retrieval-unit kind of a vector entry.
@@ -92,26 +94,40 @@ impl UnitKind {
     }
 }
 
-/// One vector to write into a generation's instance.
+/// One vector to cache and to map into one generation's instance.
+///
+/// Folds the pre-v0.3 `VectorRecord` and `CacheRecord` into one value so the
+/// cache entry and the vector entry are written by the same transaction
+/// (SPEC-0007 §4.6, Q2, Q3b).
 #[derive(Clone, Debug)]
-pub struct VectorRecord {
-    /// Retrieval-unit kind.
-    pub unit_kind: UnitKind,
-    /// Retrieval-unit identifier.
-    pub unit_id: i64,
+pub struct EmbeddedUnit {
+    /// Retrieval unit the vector belongs to.
+    pub unit: seeky_core::UnitRef,
+    /// Parity group the vector was produced under; shared variants reuse it.
+    pub parity_group: String,
+    /// The cache preimage (the embedding input exactly as embedded). Never
+    /// logged, never persisted: only its hash is.
+    pub input: String,
     /// Vector values.
     pub values: Vec<f32>,
 }
 
-/// One embedding to cache for a space.
+/// One cache lookup request: the unit and its cache preimage (SPEC-0007 §4.6).
 #[derive(Clone, Debug)]
-pub struct CacheRecord {
-    /// Content key: blake3 of the embedding input.
-    pub embed_key: [u8; 32],
-    /// Embedding dimension.
-    pub dimension: u32,
-    /// Vector values.
-    pub values: Vec<f32>,
+pub struct EmbedRequest {
+    /// Retrieval unit the lookup is for.
+    pub unit: seeky_core::UnitRef,
+    /// Cache preimage.
+    pub input: String,
+}
+
+/// One cache lookup result (SPEC-0007 §4.6).
+#[derive(Clone, Debug)]
+pub enum CacheLookup {
+    /// The vector is cached for this space and preimage.
+    Hit(std::sync::Arc<[f32]>),
+    /// The passage must be embedded.
+    Miss,
 }
 
 /// FTS5 table name of one lexical instance.
