@@ -9,6 +9,7 @@ mod extraction;
 mod indexing;
 mod infer;
 mod notice;
+mod provider;
 mod provision;
 mod ranking;
 mod reconcile;
@@ -49,6 +50,14 @@ pub use infer::{
 };
 pub use notice::{
     DependencyLicense, NoticeEntry, NoticeKind, THIRD_PARTY_NOTICES_FORMAT, ThirdPartyNotices,
+};
+pub use provider::{
+    Arch, CpuInfo, EnergySample, GpuInfo, GpuVendor, HardwareProfile, MEASUREMENT_SCHEMA_VERSION,
+    MeasurementTable, NoopProviderEventSink, NpuInfo, NpuVendor, Os,
+    PROVIDER_DIAGNOSTICS_SCHEMA_VERSION, PowerState, ProbeCompleteness, ProbeField,
+    ProviderAvailability, ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderRefusal,
+    ProviderState, Selection, SelectionInputs, WorkloadMeasurement, WorkloadMetric,
+    select_provider, select_with,
 };
 pub use provision::{
     ASSET_MANIFEST_SCHEMA_VERSION, AssetClass, AssetEntry, AssetFile, AssetId, AssetLicense,
