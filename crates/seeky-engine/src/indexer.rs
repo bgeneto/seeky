@@ -329,12 +329,14 @@ pub fn is_ignored_under(root: &Path, path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use seeky_infer::{Backend, Engine, find_gety_model_root, resolve_npu_dir};
+    use seeky_core::{CancelToken, SessionConfig, TextEmbedder};
+    use seeky_infer::{ModelRegistry, OrtRuntimeConfig};
     use seeky_store::{self as db, Connection};
+    use std::sync::Arc;
 
     struct DirectContext<'a> {
         conn: &'a mut Connection,
-        engine: &'a mut Engine,
+        embedder: &'a Arc<dyn TextEmbedder>,
     }
 
     impl IndexContext for DirectContext<'_> {
@@ -343,7 +345,13 @@ mod tests {
         }
 
         fn embed(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
-            Ok(self.engine.embed(texts)?)
+            let passages: Vec<&str> = texts.iter().map(String::as_str).collect();
+            Ok(self
+                .embedder
+                .embed_passages(&passages, &CancelToken::new())?
+                .into_iter()
+                .map(|vector| vector.values)
+                .collect())
         }
 
         fn store(
@@ -408,9 +416,22 @@ mod tests {
         )
         .unwrap();
 
-        let model_root = find_gety_model_root().expect("model");
-        let npu_dir = resolve_npu_dir(None);
-        let mut engine = Engine::create(Backend::Cpu, &model_root, &npu_dir).expect("engine");
+        let manifest_dir = crate::test_model::manifest_dir().expect("manifest");
+        let ort_lib = crate::test_model::ort_library().expect("ort");
+        let registry = ModelRegistry::init(
+            OrtRuntimeConfig {
+                ort_library_path: ort_lib,
+                cache_dir: dir.join("cache"),
+            },
+            Arc::new(seeky_core::NoopEventSink),
+        )
+        .expect("registry");
+        let manifest = registry
+            .inspect_manifest(&manifest_dir, false)
+            .expect("manifest");
+        let embedder = registry
+            .load_text_embedder(&manifest, &SessionConfig::default())
+            .expect("embedder");
         let db_path = dir.join("seeky.db");
         let mut conn = db::open(&db_path).expect("db");
         let root = db::add_root(&conn, dir.to_str().unwrap()).expect("root");
@@ -423,7 +444,7 @@ mod tests {
         let summary = {
             let mut context = DirectContext {
                 conn: &mut conn,
-                engine: &mut engine,
+                embedder: &embedder,
             };
             index_root(&mut context, &root, &pdfium, &mut progress).expect("index")
         };
@@ -435,7 +456,7 @@ mod tests {
         let summary2 = {
             let mut context = DirectContext {
                 conn: &mut conn,
-                engine: &mut engine,
+                embedder: &embedder,
             };
             index_root(&mut context, &root, &pdfium, &mut progress).expect("reindex")
         };
@@ -451,7 +472,7 @@ mod tests {
         let summary3 = {
             let mut context = DirectContext {
                 conn: &mut conn,
-                engine: &mut engine,
+                embedder: &embedder,
             };
             index_root(&mut context, &root, &pdfium, &mut progress).expect("reindex after edit")
         };
@@ -459,11 +480,7 @@ mod tests {
         assert!(summary3.unchanged >= 4, "summary3={summary3:?}");
 
         // Filename/path matching is part of hybrid retrieval.
-        let query_vector = engine
-            .embed(&["atlas".to_string()])
-            .expect("embed query")
-            .pop()
-            .expect("vector");
+        let query_vector = embedder.embed_query("atlas").expect("embed query").values;
         let hits = seeky_search::search(&conn, "atlas", Some(&query_vector), 10).expect("search");
         assert!(
             hits.iter().any(
@@ -478,7 +495,7 @@ mod tests {
         let summary4 = {
             let mut context = DirectContext {
                 conn: &mut conn,
-                engine: &mut engine,
+                embedder: &embedder,
             };
             index_root(&mut context, &root, &pdfium, &mut progress).expect("reindex after rename")
         };
@@ -490,7 +507,7 @@ mod tests {
         let summary5 = {
             let mut context = DirectContext {
                 conn: &mut conn,
-                engine: &mut engine,
+                embedder: &embedder,
             };
             index_root(&mut context, &root, &pdfium, &mut progress).expect("reindex after delete")
         };

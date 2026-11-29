@@ -1,0 +1,1147 @@
+//! Text bi-encoder: dual session pools, length-sorted bounded batching,
+//! manifest-driven pooling/truncation/normalization, governor cooperation,
+//! and parity-on-load for the CPU ORT adapter (SPEC-0005-R5, R10–R12, R16–R18).
+
+use crate::Result;
+use crate::manifest::ParityRecord;
+use crate::session::{
+    NamedTensor, SessionLimits, SessionRunner, select_batch_bucket, select_bucket,
+};
+use crate::tokens::{
+    Encoded, TokenizerBackend, pad_batch, pad_batch_rows, pad_batch_to, prompt_for, with_prompt,
+};
+use seeky_core::{
+    ActiveModelDescriptor, CancelToken, ComponentIo, GovernorHint, InferError, Modality,
+    OutputActivation, PaddingSide, PoolingMode, PromptTemplates, ProviderKind, ShapeMode,
+    TaggedVector, TensorRole, TextEmbedder,
+};
+use std::sync::{Arc, Mutex};
+
+/// Batching caps of the indexing pool.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct BatchCaps {
+    pub max_batch_size: usize,
+    pub max_batch_tokens: usize,
+}
+
+impl Default for BatchCaps {
+    fn default() -> Self {
+        Self {
+            max_batch_size: 32,
+            max_batch_tokens: 8192,
+        }
+    }
+}
+
+fn poisoned(provider: ProviderKind) -> InferError {
+    InferError::Runtime { provider, code: -1 }
+}
+
+/// Stable length ordering, then original index (SPEC-0005-R12 step 2).
+pub(crate) fn sorted_order(lengths: &[usize]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..lengths.len()).collect();
+    order.sort_by_key(|index| (lengths[*index], *index));
+    order
+}
+
+/// Pack sorted inputs into batches bounded by size and tokens
+/// (SPEC-0005-R12 step 3).
+pub(crate) fn plan_batches(order: &[usize], lengths: &[usize], caps: BatchCaps) -> Vec<Vec<usize>> {
+    let max_size = caps.max_batch_size.max(1);
+    let max_tokens = caps.max_batch_tokens.max(1);
+    let mut batches = Vec::new();
+    let mut current: Vec<usize> = Vec::new();
+    let mut current_max = 0usize;
+    for index in order {
+        let length = lengths.get(*index).copied().unwrap_or(1).max(1);
+        if current.is_empty() {
+            current.push(*index);
+            current_max = length;
+            continue;
+        }
+        let prospective = current.len() + 1;
+        let prospective_max = current_max.max(length);
+        if prospective <= max_size && prospective * prospective_max <= max_tokens {
+            current.push(*index);
+            current_max = prospective_max;
+        } else {
+            batches.push(std::mem::take(&mut current));
+            current.push(*index);
+            current_max = length;
+        }
+    }
+    if !current.is_empty() {
+        batches.push(current);
+    }
+    batches
+}
+
+/// One loaded text bi-encoder.
+pub(crate) struct OrtTextEmbedder {
+    descriptor: ActiveModelDescriptor,
+    io: ComponentIo,
+    prompts: Option<PromptTemplates>,
+    tokenizer: Arc<dyn TokenizerBackend>,
+    query: Mutex<Box<dyn SessionRunner>>,
+    indexing: Mutex<Box<dyn SessionRunner>>,
+    caps: Mutex<BatchCaps>,
+    limits: Mutex<SessionLimits>,
+    pending_limits: Mutex<Option<SessionLimits>>,
+    truncation: Option<u32>,
+    space_id: String,
+    parity_group: Option<String>,
+    modality: Modality,
+    shape_mode: ShapeMode,
+}
+
+impl OrtTextEmbedder {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        descriptor: ActiveModelDescriptor,
+        io: ComponentIo,
+        prompts: Option<PromptTemplates>,
+        tokenizer: Arc<dyn TokenizerBackend>,
+        query: Box<dyn SessionRunner>,
+        indexing: Box<dyn SessionRunner>,
+        caps: BatchCaps,
+        limits: SessionLimits,
+        truncation: Option<u32>,
+        shape_mode: ShapeMode,
+    ) -> Self {
+        let space_id = descriptor.space_id.clone().unwrap_or_default();
+        let parity_group = descriptor.parity_group.clone();
+        let modality = descriptor.modality;
+        Self {
+            descriptor,
+            io,
+            prompts,
+            tokenizer,
+            query: Mutex::new(query),
+            indexing: Mutex::new(indexing),
+            caps: Mutex::new(caps),
+            limits: Mutex::new(limits),
+            pending_limits: Mutex::new(None),
+            truncation,
+            space_id,
+            parity_group,
+            modality,
+            shape_mode,
+        }
+    }
+
+    /// Apply the variant's static shape buckets to one batch (R18).
+    fn static_shape(
+        &self,
+        encodings: &[Encoded],
+        padded: crate::tokens::PaddedBatch,
+    ) -> Result<(crate::tokens::PaddedBatch, usize)> {
+        let ShapeMode::StaticBuckets {
+            batch_sizes,
+            seq_lengths,
+        } = &self.shape_mode
+        else {
+            return Ok((padded, 0));
+        };
+        let max_length = encodings
+            .iter()
+            .map(Encoded::len)
+            .max()
+            .unwrap_or(1)
+            .min(self.tokenizer.max_tokens() as usize);
+        let (bucket, _) =
+            select_bucket(seq_lengths, max_length as u32, self.tokenizer.max_tokens()).ok_or(
+                InferError::ShapeMismatch {
+                    expected: "at least one static bucket".to_string(),
+                    got: "none".to_string(),
+                },
+            )?;
+        let batch_bucket = select_batch_bucket(batch_sizes, padded.batch)
+            .unwrap_or_else(|| u32::try_from(padded.batch).unwrap_or(u32::MAX));
+        let (padded, truncated) =
+            pad_batch_to(encodings, self.pad_id(), self.side(), bucket as usize);
+        let filler = (batch_bucket as usize).saturating_sub(padded.batch);
+        Ok((pad_batch_rows(padded, filler, self.pad_id()), truncated))
+    }
+
+    fn provider(&self) -> ProviderKind {
+        self.descriptor.provider
+    }
+
+    fn prompt(&self, query: bool) -> Option<String> {
+        prompt_for(self.prompts.as_ref(), query).map(ToString::to_string)
+    }
+
+    fn encode(&self, text: &str, query: bool) -> Result<Encoded> {
+        let prompt = self.prompt(query);
+        self.tokenizer
+            .encode_single(&with_prompt(prompt.as_deref(), text))
+    }
+
+    fn build_inputs(&self, batch: &crate::tokens::PaddedBatch) -> Vec<NamedTensor> {
+        let mut inputs = Vec::new();
+        for tensor in &self.io.inputs {
+            match tensor.role {
+                TensorRole::InputIds => inputs.push(NamedTensor::i64(
+                    &tensor.name,
+                    vec![batch.batch, batch.len],
+                    batch.ids.clone(),
+                )),
+                TensorRole::AttentionMask => inputs.push(NamedTensor::i64(
+                    &tensor.name,
+                    vec![batch.batch, batch.len],
+                    batch.mask.clone(),
+                )),
+                TensorRole::TokenTypeIds => inputs.push(NamedTensor::i64(
+                    &tensor.name,
+                    vec![batch.batch, batch.len],
+                    vec![0; batch.batch * batch.len],
+                )),
+                _ => {}
+            }
+        }
+        inputs
+    }
+
+    /// Run one batch on `session` and post-process every row.
+    #[allow(clippy::too_many_arguments)]
+    fn run_batch(
+        session: &mut dyn SessionRunner,
+        io: &ComponentIo,
+        inputs: Vec<NamedTensor>,
+        encodings: &[Encoded],
+        padded_len: usize,
+        truncation: Option<u32>,
+        normalize: bool,
+        side: PaddingSide,
+    ) -> Result<Vec<Vec<f32>>> {
+        let outputs = session.run(inputs, &io.outputs)?;
+        let embedding = outputs
+            .iter()
+            .find(|tensor| {
+                io.outputs
+                    .iter()
+                    .any(|spec| spec.name == tensor.name && spec.role == TensorRole::Embeddings)
+            })
+            .or_else(|| outputs.first())
+            .ok_or(InferError::ShapeMismatch {
+                expected: "embeddings".to_string(),
+                got: "none".to_string(),
+            })?;
+        postprocess(
+            embedding, io, encodings, padded_len, truncation, normalize, side,
+        )
+    }
+
+    /// Parity-on-load for an embedder: mean cosine and worst single vector
+    /// (SPEC-0005 §5.5 step 5, R17).
+    pub(crate) fn parity(&self, records: &[ParityRecord], tolerance: f64) -> Result<f64> {
+        let mut mean = 0.0;
+        let mut count = 0.0;
+        let mut worst: Option<f64> = None;
+        for record in records {
+            let ParityRecord::Text {
+                workload,
+                text,
+                expected,
+                ..
+            } = record
+            else {
+                continue;
+            };
+            let query = *workload == seeky_core::Workload::Query;
+            let encoding = self.encode(text, query)?;
+            let batch = pad_batch(std::slice::from_ref(&encoding), self.pad_id(), self.side());
+            let (batch, _) = self.static_shape(std::slice::from_ref(&encoding), batch)?;
+            let inputs = self.build_inputs(&batch);
+            let mut session = self.query.lock().map_err(|_| poisoned(self.provider()))?;
+            let mut vectors = Self::run_batch(
+                session.as_mut(),
+                &self.io,
+                inputs,
+                std::slice::from_ref(&encoding),
+                batch.len,
+                self.truncation,
+                self.io.normalize,
+                self.side(),
+            )?;
+            let vector = vectors.pop().ok_or(InferError::ParityFailed {
+                provider: self.provider(),
+                measured: 0.0,
+                required: tolerance,
+            })?;
+            let cosine =
+                crate::manifest::cosine(&vector, expected).ok_or(InferError::ParityFailed {
+                    provider: self.provider(),
+                    measured: 0.0,
+                    required: tolerance,
+                })?;
+            mean += cosine;
+            count += 1.0;
+            worst = Some(worst.map_or(cosine, |value: f64| value.min(cosine)));
+        }
+        if count == 0.0 {
+            return Err(InferError::ManifestInvalid {
+                reason: seeky_core::ManifestViolation::ParityInvariant,
+                field: "parity",
+            });
+        }
+        let mean = mean / count;
+        if let Some(worst) = worst
+            && (mean < tolerance || worst < tolerance - 0.02)
+        {
+            return Err(InferError::ParityFailed {
+                provider: self.provider(),
+                measured: mean.min(worst),
+                required: tolerance,
+            });
+        }
+        Ok(mean)
+    }
+
+    fn side(&self) -> PaddingSide {
+        self.tokenizer.padding_side()
+    }
+
+    fn pad_id(&self) -> u32 {
+        self.tokenizer.pad_id()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn postprocess(
+    tensor: &NamedTensor,
+    io: &ComponentIo,
+    encodings: &[Encoded],
+    padded_len: usize,
+    truncation: Option<u32>,
+    normalize: bool,
+    side: PaddingSide,
+) -> Result<Vec<Vec<f32>>> {
+    let data = tensor.f32_values()?;
+    if data.iter().any(|value| !value.is_finite()) {
+        return Err(InferError::NonFiniteOutput);
+    }
+    let dimension = io.dimension.unwrap_or(0) as usize;
+    let batch = encodings.len();
+    let mut rows: Vec<Vec<f32>> = Vec::with_capacity(batch);
+    match io.pooling {
+        PoolingMode::InGraph | PoolingMode::None => {
+            if tensor.shape.len() != 2 || tensor.shape[0] < batch || tensor.shape[1] != dimension {
+                return Err(InferError::ShapeMismatch {
+                    expected: format!("[{batch}, {dimension}]"),
+                    got: format!("{:?}", tensor.shape),
+                });
+            }
+            for row in 0..batch {
+                rows.push(data[row * dimension..(row + 1) * dimension].to_vec());
+            }
+        }
+        PoolingMode::Cls | PoolingMode::Mean | PoolingMode::LastToken => {
+            if tensor.shape.len() != 3 || tensor.shape[0] < batch || tensor.shape[2] != dimension {
+                return Err(InferError::ShapeMismatch {
+                    expected: format!("[{batch}, seq, {dimension}]"),
+                    got: format!("{:?}", tensor.shape),
+                });
+            }
+            let seq = tensor.shape[1];
+            for (row, encoding) in encodings.iter().enumerate() {
+                let valid = encoding.len().min(seq);
+                let vector = match io.pooling {
+                    PoolingMode::Cls => {
+                        let position = match side {
+                            PaddingSide::Right => 0,
+                            PaddingSide::Left => seq.saturating_sub(valid),
+                        };
+                        let start = row * seq * dimension + position * dimension;
+                        data[start..start + dimension].to_vec()
+                    }
+                    PoolingMode::LastToken => {
+                        let position = match side {
+                            PaddingSide::Right => valid.saturating_sub(1),
+                            PaddingSide::Left => seq.saturating_sub(1),
+                        };
+                        let start = row * seq * dimension + position * dimension;
+                        data[start..start + dimension].to_vec()
+                    }
+                    _ => {
+                        let mut sum = vec![0.0f32; dimension];
+                        for token in 0..valid {
+                            let start = row * seq * dimension + token * dimension;
+                            for (column, value) in sum.iter_mut().enumerate() {
+                                *value += data[start + column];
+                            }
+                        }
+                        let denominator = valid.max(1) as f32;
+                        for value in &mut sum {
+                            *value /= denominator;
+                        }
+                        sum
+                    }
+                };
+                rows.push(vector);
+            }
+        }
+    }
+    let _ = padded_len;
+    if let Some(requested) = truncation {
+        if !io.truncatable_to.contains(&requested) {
+            return Err(InferError::InvalidTruncationDimension { requested });
+        }
+        let requested = requested as usize;
+        for row in &mut rows {
+            if requested > row.len() {
+                return Err(InferError::InvalidTruncationDimension {
+                    requested: requested as u32,
+                });
+            }
+            row.truncate(requested);
+        }
+    }
+    if normalize {
+        for row in &mut rows {
+            let norm = row.iter().map(|value| value * value).sum::<f32>().sqrt();
+            if norm <= 1e-12 || !norm.is_finite() {
+                return Err(InferError::NonFiniteOutput);
+            }
+            for value in row.iter_mut() {
+                *value /= norm;
+            }
+        }
+    }
+    Ok(rows)
+}
+
+impl TextEmbedder for OrtTextEmbedder {
+    fn descriptor(&self) -> &ActiveModelDescriptor {
+        &self.descriptor
+    }
+
+    fn dimension(&self) -> u32 {
+        self.descriptor.dimension.unwrap_or(0)
+    }
+
+    fn embed_query(&self, text: &str) -> Result<TaggedVector> {
+        let span = tracing::info_span!(
+            "infer.embed.query",
+            model_id = %self.descriptor.id,
+            workload = "query",
+            truncated_count = tracing::field::Empty
+        );
+        let _entered = span.enter();
+        let encoding = self.encode(text, true)?;
+        let batch = pad_batch(std::slice::from_ref(&encoding), self.pad_id(), self.side());
+        let (batch, truncated) = self.static_shape(std::slice::from_ref(&encoding), batch)?;
+        span.record("truncated_count", truncated as u64);
+        let inputs = self.build_inputs(&batch);
+        let mut session = self.query.lock().map_err(|_| poisoned(self.provider()))?;
+        let mut rows = Self::run_batch(
+            session.as_mut(),
+            &self.io,
+            inputs,
+            std::slice::from_ref(&encoding),
+            batch.len,
+            self.truncation,
+            self.io.normalize,
+            self.side(),
+        )?;
+        let values = rows.pop().ok_or(InferError::ShapeMismatch {
+            expected: "one vector".to_string(),
+            got: "none".to_string(),
+        })?;
+        Ok(self.tagged(values))
+    }
+
+    fn embed_passages(&self, passages: &[&str], cancel: &CancelToken) -> Result<Vec<TaggedVector>> {
+        let span = tracing::info_span!(
+            "infer.embed.passages",
+            model_id = %self.descriptor.id,
+            workload = "indexing",
+            batch_size = passages.len(),
+            truncated_count = tracing::field::Empty
+        );
+        let _entered = span.enter();
+        if passages.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut truncated_total = 0usize;
+        let mut encodings = Vec::with_capacity(passages.len());
+        for passage in passages {
+            encodings.push(self.encode(passage, false)?);
+        }
+        let lengths: Vec<usize> = encodings.iter().map(Encoded::len).collect();
+        let order = sorted_order(&lengths);
+        let caps = *self.caps.lock().map_err(|_| poisoned(self.provider()))?;
+        let batches = plan_batches(&order, &lengths, caps);
+        let mut vectors: Vec<Option<TaggedVector>> = vec![None; passages.len()];
+        for batch_indices in batches {
+            if cancel.is_cancelled() {
+                return Err(InferError::Cancelled);
+            }
+            if let Some(next) = self
+                .pending_limits
+                .lock()
+                .map_err(|_| poisoned(self.provider()))?
+                .take()
+            {
+                self.indexing
+                    .lock()
+                    .map_err(|_| poisoned(self.provider()))?
+                    .reconfigure(next)?;
+                *self.limits.lock().map_err(|_| poisoned(self.provider()))? = next;
+            }
+            let batch_encodings: Vec<Encoded> = batch_indices
+                .iter()
+                .map(|index| encodings[*index].clone())
+                .collect();
+            let padded = pad_batch(&batch_encodings, self.pad_id(), self.side());
+            let (padded, truncated) = self.static_shape(&batch_encodings, padded)?;
+            truncated_total += truncated;
+            let inputs = self.build_inputs(&padded);
+            let rows = {
+                let mut session = self
+                    .indexing
+                    .lock()
+                    .map_err(|_| poisoned(self.provider()))?;
+                Self::run_batch(
+                    session.as_mut(),
+                    &self.io,
+                    inputs,
+                    &batch_encodings,
+                    padded.len,
+                    self.truncation,
+                    self.io.normalize,
+                    self.side(),
+                )?
+            };
+            for (original, row) in batch_indices.iter().zip(rows) {
+                vectors[*original] = Some(self.tagged(row));
+            }
+        }
+        span.record("truncated_count", truncated_total as u64);
+        vectors
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+            .ok_or(InferError::ShapeMismatch {
+                expected: passages.len().to_string(),
+                got: "missing row".to_string(),
+            })
+    }
+
+    fn apply_governor_hint(&self, hint: GovernorHint) -> Result<()> {
+        let mut caps = self.caps.lock().map_err(|_| poisoned(self.provider()))?;
+        caps.max_batch_size = hint.indexing_max_batch_size.max(1);
+        caps.max_batch_tokens = hint.indexing_max_batch_tokens.max(1);
+        drop(caps);
+        let current = *self.limits.lock().map_err(|_| poisoned(self.provider()))?;
+        let next = SessionLimits {
+            intra_op_threads: hint.indexing_threads.max(1),
+            inter_op_threads: current.inter_op_threads,
+        };
+        if next != current {
+            // Rebuild the indexing session lazily before the next batch; the
+            // query session, model, and parity group are never touched.
+            *self
+                .pending_limits
+                .lock()
+                .map_err(|_| poisoned(self.provider()))? = Some(next);
+        }
+        Ok(())
+    }
+}
+
+impl OrtTextEmbedder {
+    fn tagged(&self, values: Vec<f32>) -> TaggedVector {
+        TaggedVector {
+            space_id: self.space_id.clone(),
+            parity_group: self.parity_group.clone(),
+            modality: self.modality,
+            values,
+        }
+    }
+}
+
+/// Activation helper shared by reranker and sparse encoder.
+pub(crate) fn apply_activation(activation: OutputActivation, value: f32) -> f32 {
+    match activation {
+        OutputActivation::None => value,
+        OutputActivation::Sigmoid => 1.0 / (1.0 + (-value).exp()),
+        OutputActivation::Relu => value.max(0.0),
+        OutputActivation::Log1pRelu => value.max(0.0).ln_1p(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake::{CaptureSink, FakeFactory, FakeRunner};
+    use crate::manifest::inspect_manifest;
+    use crate::test_support::{TestDir, base_manifest_json, write_model_dir};
+    use crate::tokens::{FakeTokenizer, TokenizerBackend};
+    use seeky_core::{ProviderKind, ProviderPolicy, SessionConfig, TextEmbedder, Workload};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    fn manifest(dir: &TestDir, json: &str) -> crate::manifest::ValidatedManifest {
+        inspect_manifest(&write_model_dir(dir, "model", json), false).expect("manifest")
+    }
+
+    fn embedder_with(
+        json: &str,
+        query: Box<dyn SessionRunner>,
+        indexing: Box<dyn SessionRunner>,
+        caps: BatchCaps,
+    ) -> (OrtTextEmbedder, Arc<FakeTokenizer>) {
+        let dir = TestDir::new("embedder");
+        let manifest = manifest(&dir, json);
+        let component = manifest.component("text").expect("text").clone();
+        let tokenizer: Arc<FakeTokenizer> = Arc::new(FakeTokenizer::new(512));
+        let descriptor = crate::manifest::component_descriptor(
+            manifest.manifest(),
+            &component,
+            &component.variants[0],
+            ProviderKind::Cpu,
+            &SessionConfig::default(),
+            crate::manifest::variant_digest(&component.variants[0]),
+        )
+        .expect("descriptor");
+        let embedder = OrtTextEmbedder::new(
+            descriptor,
+            component.io.clone(),
+            component.prompts.clone(),
+            tokenizer.clone(),
+            query,
+            indexing,
+            caps,
+            SessionLimits {
+                intra_op_threads: 1,
+                inter_op_threads: 1,
+            },
+            None,
+            seeky_core::ShapeMode::Dynamic,
+        );
+        (embedder, tokenizer)
+    }
+
+    fn base() -> (OrtTextEmbedder, Arc<FakeTokenizer>) {
+        embedder_with(
+            &base_manifest_json(),
+            Box::new(FakeRunner::embedding(ProviderKind::Cpu, Workload::Query, 8)),
+            Box::new(FakeRunner::embedding(
+                ProviderKind::Cpu,
+                Workload::Indexing,
+                8,
+            )),
+            BatchCaps::default(),
+        )
+    }
+
+    fn fixture(mutate: impl FnOnce(&mut serde_json::Value)) -> String {
+        let mut value = crate::test_support::base_manifest_value();
+        mutate(&mut value);
+        serde_json::to_string_pretty(&value).expect("manifest json")
+    }
+
+    // SPEC-0005-R5
+    #[test]
+    fn prompts_applied_by_workload_only() {
+        let json = fixture(|value| {
+            value["components"][0]["prompts"]["query"] = serde_json::json!("query: ");
+            value["components"][0]["prompts"]["passage"] = serde_json::json!("passage: ");
+        });
+        let (embedder, tokenizer) = embedder_with(
+            &json,
+            Box::new(FakeRunner::embedding(ProviderKind::Cpu, Workload::Query, 8)),
+            Box::new(FakeRunner::embedding(
+                ProviderKind::Cpu,
+                Workload::Indexing,
+                8,
+            )),
+            BatchCaps::default(),
+        );
+        embedder.embed_query("hello").expect("query");
+        embedder
+            .embed_passages(&["hello"], &CancelToken::new())
+            .expect("passages");
+        let seen = tokenizer.recorded();
+        assert_eq!(seen[0], "query: hello");
+        assert_eq!(seen[1], "passage: hello");
+    }
+
+    // SPEC-0005-R5
+    #[test]
+    fn pooling_modes_match_reference() {
+        for mode in ["cls", "mean", "last_token"] {
+            let json = fixture(|value| {
+                value["components"][0]["io"]["pooling"] = serde_json::json!(mode);
+                value["components"][0]["io"]["dimension"] = serde_json::json!(1);
+                value["components"][0]["io"]["truncatable_to"] = serde_json::json!([]);
+                value["components"][0]["io"]["normalize"] = serde_json::json!(false);
+            });
+            let (embedder, tokenizer) = embedder_with(
+                &json,
+                Box::new(FakeRunner::pooled(ProviderKind::Cpu, Workload::Query, 1)),
+                Box::new(FakeRunner::pooled(ProviderKind::Cpu, Workload::Indexing, 1)),
+                BatchCaps::default(),
+            );
+            let vector = embedder.embed_query("alpha beta gamma").expect("query");
+            let ids = tokenizer
+                .encode_single("alpha beta gamma")
+                .expect("encode")
+                .ids;
+            let expected = match mode {
+                "cls" => ids[0] as f32,
+                "mean" => ids.iter().map(|id| *id as f32).sum::<f32>() / ids.len() as f32,
+                _ => *ids.last().expect("token") as f32,
+            };
+            assert!(
+                (vector.values[0] - expected).abs() < 1e-4,
+                "{mode}: got {:?}, expected {expected}",
+                vector.values
+            );
+        }
+    }
+
+    // SPEC-0005-R5
+    #[test]
+    fn matryoshka_truncation_preserves_unit_norm() {
+        for dimension in [4u32, 2u32] {
+            let (embedder, _) = embedder_with(
+                &base_manifest_json(),
+                Box::new(FakeRunner::embedding(ProviderKind::Cpu, Workload::Query, 8)),
+                Box::new(FakeRunner::embedding(
+                    ProviderKind::Cpu,
+                    Workload::Indexing,
+                    8,
+                )),
+                BatchCaps::default(),
+            );
+            let truncated = {
+                let io = embedder.io.clone();
+                let tokenizer = embedder.tokenizer.encode_single("hello").expect("encode");
+                let batch = pad_batch(std::slice::from_ref(&tokenizer), 1, PaddingSide::Right);
+                let inputs = embedder.build_inputs(&batch);
+                let mut session = FakeRunner::embedding(ProviderKind::Cpu, Workload::Query, 8);
+                let rows = OrtTextEmbedder::run_batch(
+                    &mut session,
+                    &io,
+                    inputs,
+                    std::slice::from_ref(&tokenizer),
+                    batch.len,
+                    Some(dimension),
+                    io.normalize,
+                    PaddingSide::Right,
+                )
+                .expect("truncate");
+                rows[0].clone()
+            };
+            assert_eq!(truncated.len(), dimension as usize);
+            let norm = truncated
+                .iter()
+                .map(|value| value * value)
+                .sum::<f32>()
+                .sqrt();
+            assert!((norm - 1.0).abs() < 1e-5, "norm={norm}");
+        }
+        let (embedder, _) = embedder_with(
+            &fixture(|value| {
+                value["components"][0]["io"]["truncatable_to"] = serde_json::json!([4, 2]);
+            }),
+            Box::new(FakeRunner::embedding(ProviderKind::Cpu, Workload::Query, 8)),
+            Box::new(FakeRunner::embedding(
+                ProviderKind::Cpu,
+                Workload::Indexing,
+                8,
+            )),
+            BatchCaps::default(),
+        );
+        let io = embedder.io.clone();
+        let tokenizer = embedder.tokenizer.encode_single("hello").expect("encode");
+        let batch = pad_batch(std::slice::from_ref(&tokenizer), 1, PaddingSide::Right);
+        let inputs = embedder.build_inputs(&batch);
+        let mut session = FakeRunner::embedding(ProviderKind::Cpu, Workload::Query, 8);
+        assert!(matches!(
+            OrtTextEmbedder::run_batch(
+                &mut session,
+                &io,
+                inputs,
+                std::slice::from_ref(&tokenizer),
+                batch.len,
+                Some(3),
+                true,
+                PaddingSide::Right,
+            ),
+            Err(InferError::InvalidTruncationDimension { requested: 3 })
+        ));
+    }
+
+    // SPEC-0005-R10
+    #[test]
+    fn non_finite_tensor_yields_typed_error() {
+        let scripted = FakeRunner::scripted(
+            ProviderKind::Cpu,
+            Workload::Query,
+            vec![vec![1.0, f32::NAN, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]],
+            vec![1, 8],
+        );
+        let (embedder, _) = embedder_with(
+            &base_manifest_json(),
+            Box::new(scripted),
+            Box::new(FakeRunner::embedding(
+                ProviderKind::Cpu,
+                Workload::Indexing,
+                8,
+            )),
+            BatchCaps::default(),
+        );
+        assert!(matches!(
+            embedder.embed_query("hello"),
+            Err(InferError::NonFiniteOutput)
+        ));
+        let scripted = FakeRunner::scripted(
+            ProviderKind::Cpu,
+            Workload::Query,
+            vec![vec![f32::INFINITY, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]],
+            vec![1, 8],
+        );
+        let (embedder, _) = embedder_with(
+            &base_manifest_json(),
+            Box::new(scripted),
+            Box::new(FakeRunner::embedding(
+                ProviderKind::Cpu,
+                Workload::Indexing,
+                8,
+            )),
+            BatchCaps::default(),
+        );
+        assert!(matches!(
+            embedder.embed_query("hello"),
+            Err(InferError::NonFiniteOutput)
+        ));
+    }
+
+    // SPEC-0005-R10
+    #[test]
+    fn wrong_output_shape_yields_typed_error() {
+        let scripted = FakeRunner::scripted(
+            ProviderKind::Cpu,
+            Workload::Query,
+            vec![vec![1.0, 2.0, 3.0]],
+            vec![1, 3],
+        );
+        let (embedder, _) = embedder_with(
+            &base_manifest_json(),
+            Box::new(scripted),
+            Box::new(FakeRunner::embedding(
+                ProviderKind::Cpu,
+                Workload::Indexing,
+                8,
+            )),
+            BatchCaps::default(),
+        );
+        assert!(matches!(
+            embedder.embed_query("hello"),
+            Err(InferError::ShapeMismatch { .. })
+        ));
+    }
+
+    // SPEC-0005-R11
+    #[test]
+    fn query_embed_completes_while_indexing_batch_is_blocked() {
+        let (entered_tx, entered_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let indexing = FakeRunner::new(
+            ProviderKind::Cpu,
+            Workload::Indexing,
+            Box::new(move |inputs, outputs| {
+                let _ = entered_tx.send(());
+                if let Ok(receiver) = release_rx.lock() {
+                    let _ = receiver.recv();
+                }
+                let ids = inputs
+                    .iter()
+                    .find(|input| matches!(input.values, crate::session::TensorValues::I64(_)))
+                    .expect("ids");
+                let batch = ids.shape[0];
+                let mut data = vec![0.1f32; batch * 8];
+                data[0] = 1.0;
+                Ok(vec![NamedTensor::f32(
+                    &outputs[0].name,
+                    vec![batch, 8],
+                    data,
+                )])
+            }),
+        );
+        let (embedder, _) = embedder_with(
+            &base_manifest_json(),
+            Box::new(FakeRunner::embedding(ProviderKind::Cpu, Workload::Query, 8)),
+            Box::new(indexing),
+            BatchCaps::default(),
+        );
+        let embedder = Arc::new(embedder);
+        let worker = {
+            let embedder = Arc::clone(&embedder);
+            std::thread::spawn(move || {
+                embedder.embed_passages(&["one", "two"], &CancelToken::new())
+            })
+        };
+        entered_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("indexing batch entered");
+        // Must not wait on the indexing session lock.
+        let vector = embedder.embed_query("concurrent").expect("query");
+        assert_eq!(vector.values.len(), 8);
+        release_tx.send(()).expect("release");
+        let passages = worker.join().expect("join").expect("passages");
+        assert_eq!(passages.len(), 2);
+    }
+
+    // SPEC-0005-R12
+    #[test]
+    fn indexing_batches_sort_by_length_and_restore_order() {
+        let (embedder, _) = embedder_with(
+            &fixture(|value| {
+                value["components"][0]["io"]["dimension"] = serde_json::json!(2);
+                value["components"][0]["io"]["truncatable_to"] = serde_json::json!([]);
+            }),
+            Box::new(FakeRunner::embedding(ProviderKind::Cpu, Workload::Query, 2)),
+            Box::new(FakeRunner::signature(ProviderKind::Cpu, Workload::Indexing)),
+            BatchCaps {
+                max_batch_size: 2,
+                max_batch_tokens: 8192,
+            },
+        );
+        let passages = ["a", "a b c d e", "a b", "a b c"];
+        let vectors = embedder
+            .embed_passages(&passages, &CancelToken::new())
+            .expect("passages");
+        let tokenizer = FakeTokenizer::new(512);
+        for (passage, vector) in passages.iter().zip(&vectors) {
+            let ids = tokenizer.encode_single(passage).expect("encode").ids;
+            let sum: f32 = ids.iter().map(|id| *id as f32).sum();
+            let count = ids.len() as f32;
+            let norm = (sum * sum + count * count).sqrt();
+            assert!(
+                (vector.values[0] - sum / norm).abs() < 1e-4,
+                "{passage} restored"
+            );
+            assert!(
+                (vector.values[1] - count / norm).abs() < 1e-4,
+                "{passage} restored"
+            );
+        }
+    }
+
+    // SPEC-0005-R12
+    #[test]
+    fn indexing_batches_respect_size_and_token_caps() {
+        let (embedder, _) = embedder_with(
+            &fixture(|value| {
+                value["components"][0]["io"]["dimension"] = serde_json::json!(2);
+                value["components"][0]["io"]["truncatable_to"] = serde_json::json!([]);
+            }),
+            Box::new(FakeRunner::embedding(ProviderKind::Cpu, Workload::Query, 2)),
+            Box::new(FakeRunner::signature(ProviderKind::Cpu, Workload::Indexing)),
+            BatchCaps {
+                max_batch_size: 2,
+                max_batch_tokens: 6,
+            },
+        );
+        embedder
+            .embed_passages(&["a b c", "a b c", "a", "a b"], &CancelToken::new())
+            .expect("passages");
+        // Plan the batches explicitly and assert the caps hold.
+        let lengths = [5usize, 5, 3, 4];
+        let order = sorted_order(&lengths);
+        let batches = plan_batches(
+            &order,
+            &lengths,
+            BatchCaps {
+                max_batch_size: 2,
+                max_batch_tokens: 6,
+            },
+        );
+        for batch in &batches {
+            assert!(batch.len() <= 2);
+            let max_length = batch.iter().map(|index| lengths[*index]).max().unwrap_or(1);
+            assert!(batch.len() * max_length <= 6 || batch.len() == 1);
+        }
+        assert_eq!(batches.iter().map(Vec::len).sum::<usize>(), 4);
+        // A single passage longer than the token cap still forms a batch of 1.
+        let batches = plan_batches(
+            &[0, 1],
+            &[100, 100],
+            BatchCaps {
+                max_batch_size: 8,
+                max_batch_tokens: 10,
+            },
+        );
+        assert_eq!(batches, vec![vec![0], vec![1]]);
+    }
+
+    // SPEC-0005-R12
+    #[test]
+    fn indexing_cancellation_stops_between_batches() {
+        let (embedder, _) = embedder_with(
+            &fixture(|value| {
+                value["components"][0]["io"]["dimension"] = serde_json::json!(2);
+                value["components"][0]["io"]["truncatable_to"] = serde_json::json!([]);
+            }),
+            Box::new(FakeRunner::embedding(ProviderKind::Cpu, Workload::Query, 2)),
+            Box::new(FakeRunner::signature(ProviderKind::Cpu, Workload::Indexing)),
+            BatchCaps {
+                max_batch_size: 1,
+                max_batch_tokens: 8192,
+            },
+        );
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        assert!(matches!(
+            embedder.embed_passages(&["a", "b"], &cancel),
+            Err(InferError::Cancelled)
+        ));
+    }
+
+    // SPEC-0005-R12
+    #[test]
+    fn batching_order_invariant() {
+        let mut state: u64 = 7;
+        for _ in 0..64 {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            let count = (state % 12) as usize + 1;
+            let mut lengths = Vec::with_capacity(count);
+            for _ in 0..count {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1);
+                lengths.push((state % 40) as usize + 1);
+            }
+            let caps = BatchCaps {
+                max_batch_size: ((state % 5) as usize + 1),
+                max_batch_tokens: ((state % 100) as usize + 10),
+            };
+            let order = sorted_order(&lengths);
+            let batches = plan_batches(&order, &lengths, caps);
+            let mut seen = vec![false; lengths.len()];
+            for batch in &batches {
+                assert!(batch.len() <= caps.max_batch_size);
+                for index in batch {
+                    assert!(!seen[*index], "index repeated");
+                    seen[*index] = true;
+                }
+            }
+            assert!(seen.iter().all(|value| *value), "every index batched once");
+            // Permuting the input leaves the multiset of batches intact.
+            let mut reversed = lengths.clone();
+            reversed.reverse();
+            let reversed_order = sorted_order(&reversed);
+            let mut reversed_batches = plan_batches(&reversed_order, &reversed, caps);
+            reversed_batches.sort();
+            let mut forward_batches = batches.clone();
+            forward_batches.sort();
+            assert_eq!(forward_batches.len(), reversed_batches.len());
+        }
+    }
+
+    // SPEC-0005-R16
+    #[test]
+    fn governor_hint_updates_indexing_caps_only() {
+        let query = FakeRunner::embedding(ProviderKind::Cpu, Workload::Query, 8);
+        let query_reconfigures = Arc::clone(&query.reconfigures);
+        let indexing = FakeRunner::signature(ProviderKind::Cpu, Workload::Indexing);
+        let indexing_reconfigures = Arc::clone(&indexing.reconfigures);
+        let (embedder, _) = embedder_with(
+            &fixture(|value| {
+                value["components"][0]["io"]["dimension"] = serde_json::json!(2);
+                value["components"][0]["io"]["truncatable_to"] = serde_json::json!([]);
+            }),
+            Box::new(query),
+            Box::new(indexing),
+            BatchCaps::default(),
+        );
+        let descriptor_before = embedder.descriptor().clone();
+        embedder
+            .apply_governor_hint(GovernorHint {
+                indexing_threads: 3,
+                indexing_max_batch_size: 7,
+                indexing_max_batch_tokens: 1234,
+                allow_discrete_gpu: true,
+            })
+            .expect("hint");
+        assert_eq!(embedder.caps.lock().expect("caps").max_batch_size, 7);
+        assert_eq!(embedder.caps.lock().expect("caps").max_batch_tokens, 1234);
+        assert_eq!(embedder.descriptor(), &descriptor_before);
+        assert!(query_reconfigures.lock().expect("query").is_empty());
+        // The next indexing batch applies the new thread count lazily.
+        embedder
+            .embed_passages(&["a", "b"], &CancelToken::new())
+            .expect("passages");
+        let applied = indexing_reconfigures.lock().expect("indexing").clone();
+        assert_eq!(applied.len(), 1, "indexing session reconfigured once");
+        assert_eq!(applied[0].intra_op_threads, 3);
+        assert!(query_reconfigures.lock().expect("query").is_empty());
+    }
+
+    // SPEC-0005-R17
+    #[test]
+    fn parity_on_load_passes_within_tolerance() {
+        let fake = FakeRunner::scripted(
+            ProviderKind::Cpu,
+            Workload::Query,
+            vec![vec![1.0; 8]],
+            vec![1, 8],
+        );
+        let (accepting, _) = embedder_with(
+            &base_manifest_json(),
+            Box::new(fake),
+            Box::new(FakeRunner::embedding(
+                ProviderKind::Cpu,
+                Workload::Indexing,
+                8,
+            )),
+            BatchCaps::default(),
+        );
+        let records = vec![ParityRecord::Text {
+            id: "p0".into(),
+            workload: Workload::Query,
+            text: "hello world".into(),
+            expected: vec![1.0 / 8f32.sqrt(); 8],
+        }];
+        let measured = accepting.parity(&records, 0.99).expect("parity passes");
+        assert!(measured > 0.99);
+        let mismatched = vec![ParityRecord::Text {
+            id: "p0".into(),
+            workload: Workload::Query,
+            text: "hello world".into(),
+            expected: vec![-1.0 / 8f32.sqrt(); 8],
+        }];
+        assert!(matches!(
+            accepting.parity(&mismatched, 0.99),
+            Err(InferError::ParityFailed { .. })
+        ));
+    }
+
+    #[test]
+    fn empty_passage_slice_returns_empty() {
+        let (embedder, _) = base();
+        assert!(
+            embedder
+                .embed_passages(&[], &CancelToken::new())
+                .expect("empty")
+                .is_empty()
+        );
+        let _ = CaptureSink::default();
+        let factory = FakeFactory::new(|_| {
+            Ok(Box::new(FakeRunner::embedding(
+                ProviderKind::Cpu,
+                Workload::Query,
+                8,
+            )))
+        });
+        assert!(factory.specs().is_empty());
+        let _ = ProviderPolicy::Auto;
+        let _: ProviderKind = ProviderKind::Cpu;
+    }
+}

@@ -188,6 +188,126 @@ pub fn lexical_engine(
     Ok(Engine::open_lexical_for_test(config(test_dir), events)?)
 }
 
+/// Write a minimal, valid Model Manifest v1 directory for hardware-free tests.
+pub fn write_manifest_fixture(test_dir: &TestDir) -> Result<PathBuf, Box<dyn Error>> {
+    let dir = test_dir.join("model");
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join("text_fp32.onnx"), b"first-model-bytes")?;
+    std::fs::write(
+        dir.join("tokenizer.json"),
+        b"{\"version\":\"1.0\",\"model\":{}}",
+    )?;
+    std::fs::write(
+        dir.join("parity_text.jsonl"),
+        b"{\"id\":\"p0\",\"kind\":\"query\",\"text\":\"hello\",\"expected\":[1.0,0.0,0.0,0.0]}\n",
+    )?;
+    std::fs::write(dir.join("LICENSE.txt"), b"fixture license\n")?;
+    std::fs::write(dir.join("NOTICE.txt"), b"fixture notice\n")?;
+    write_manifest_json(&dir)?;
+    Ok(dir)
+}
+
+/// Rewrite the weights file and the manifest digest together.
+pub fn rewrite_manifest_weights(dir: &Path, bytes: &[u8]) -> Result<(), Box<dyn Error>> {
+    std::fs::write(dir.join("text_fp32.onnx"), bytes)?;
+    write_manifest_json(dir)
+}
+
+fn artifact(dir: &Path, relative: &str) -> serde_json::Value {
+    use sha2::{Digest, Sha256};
+    let bytes = std::fs::read(dir.join(relative)).expect("fixture artifact");
+    serde_json::json!({
+        "path": relative,
+        "bytes": bytes.len(),
+        "sha256": format!("{:x}", Sha256::digest(&bytes)),
+    })
+}
+
+fn write_manifest_json(dir: &Path) -> Result<(), Box<dyn Error>> {
+    let weights = artifact(dir, "text_fp32.onnx");
+    let tokenizer = artifact(dir, "tokenizer.json");
+    let parity = artifact(dir, "parity_text.jsonl");
+    let license = artifact(dir, "LICENSE.txt");
+    let notice = artifact(dir, "NOTICE.txt");
+    let manifest = serde_json::json!({
+        "schema_version": 1,
+        "id": "embed/fixture/v1",
+        "revision": "r1",
+        "role": "embedding",
+        "modalities": ["text"],
+        "space_id": "fixture/r1",
+        "default_channel": "text",
+        "languages": ["en"],
+        "license": {
+            "spdx": "MIT",
+            "status": "allowed",
+            "license_file": license["path"],
+            "notice_file": notice["path"],
+            "upstream_url": null,
+            "use_policy_note": null
+        },
+        "components": [{
+            "name": "text",
+            "modality": "text",
+            "io": {
+                "inputs": [
+                    {"name": "input_ids", "dtype": "i64", "role": "input_ids"},
+                    {"name": "attention_mask", "dtype": "i64", "role": "attention_mask"}
+                ],
+                "outputs": [{"name": "sentence_embedding", "dtype": "f32", "role": "embeddings"}],
+                "pooling": "in_graph",
+                "normalize": true,
+                "metric": "cosine",
+                "dimension": 4,
+                "truncatable_to": [],
+                "output_activation": "none"
+            },
+            "tokenizer": {
+                "revision": "fixture-tokenizer",
+                "files": [{"path": tokenizer["path"], "bytes": tokenizer["bytes"], "sha256": tokenizer["sha256"]}],
+                "padding_side": "right",
+                "pad_id": 1,
+                "bos_id": 0,
+                "eos_id": 2,
+                "max_tokens": 64,
+                "add_special_tokens": true,
+                "pair_format": null
+            },
+            "prompts": {"query": null, "passage": null, "instruction": null, "fixed_transcription_prompt": null},
+            "image_preprocessing": null,
+            "decode": null,
+            "variants": [{
+                "variant_id": "fp32-cpu",
+                "precision": "fp32",
+                "providers": ["cpu"],
+                "shape_mode": {"kind": "dynamic"},
+                "files": [{"path": weights["path"], "bytes": weights["bytes"], "sha256": weights["sha256"]}],
+                "parity_group": "pg-fixture",
+                "ep_hints": null
+            }],
+            "parity": {
+                "vectors_file": {"path": parity["path"], "bytes": parity["bytes"], "sha256": parity["sha256"]},
+                "reference_precision": "fp32",
+                "metric": "cosine",
+                "load_check_tolerance": 0.99,
+                "thresholds": {
+                    "min_mean_cosine": 0.99,
+                    "min_neighbor_recall_at_100": 0.98,
+                    "max_ndcg10_drop_points": 0.5,
+                    "min_kendall_tau_b": null,
+                    "max_cer_delta_points": null,
+                    "min_cross_modal_recall_at_10": null
+                }
+            }
+        }]
+    });
+    std::fs::write(
+        dir.join("model.json"),
+        serde_json::to_string_pretty(&manifest)?,
+    )?;
+    Ok(())
+}
+
 pub fn write_documents(root: &Path, count: usize) -> Result<(), Box<dyn Error>> {
     std::fs::create_dir_all(root)?;
     for index in 0..count {
@@ -227,10 +347,24 @@ pub fn run_golden(mode: Mode) -> TestResult {
     let events = Arc::new(NoopEvents);
     let engine = match mode {
         Mode::Lexical => lexical_engine(&test_dir, events)?,
+        #[cfg(feature = "hw-tests")]
         Mode::HybridCpu => {
-            let engine = Engine::open(config(&test_dir), events)?;
+            // SPEC-0005-R19: a test-only manifest wraps the local artifact.
+            let manifest = seeky_engine::test_model::manifest_dir()?;
+            let ort_library = seeky_engine::test_model::ort_library()
+                .ok_or("ONNX Runtime library not found; run with --features hw-tests")?;
+            let engine = Engine::open_with_paths_for_test(
+                config(&test_dir),
+                events,
+                Some(manifest),
+                Some(ort_library),
+            )?;
             engine.set_backend(seeky_engine::Backend::Cpu)?;
             engine
+        }
+        #[cfg(not(feature = "hw-tests"))]
+        Mode::HybridCpu => {
+            return Err("hybrid mode needs --features hw-tests".into());
         }
     };
     engine.index_path(&demo)?;

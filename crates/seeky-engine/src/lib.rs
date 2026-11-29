@@ -18,7 +18,10 @@ pub use seeky_core::{
     SearchOptions, SearchOutcome, SearchRequest, SearchResponse, SearchStage, SearchTelemetry,
     StageTiming,
 };
-pub use seeky_infer::{find_gety_model_root, resolve_npu_dir};
 
 pub type Error = EngineError;
 pub type Result<T> = std::result::Result<T, EngineError>;
+
+#[cfg(any(test, feature = "hw-tests"))]
+#[doc(hidden)]
+pub mod test_model;

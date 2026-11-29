@@ -345,13 +345,18 @@ impl Precision {
 
 /// Execution provider. `Cuda` is opt-in only; `Auto` never selects it (v1).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub enum ProviderKind {
+    #[serde(rename = "cpu")]
     Cpu,
+    #[serde(rename = "openvino")]
     OpenVino,
+    #[serde(rename = "qnn")]
     Qnn,
+    #[serde(rename = "vitisai")]
     VitisAi,
+    #[serde(rename = "coreml")]
     CoreMl,
+    #[serde(rename = "cuda")]
     Cuda,
 }
 
@@ -533,11 +538,11 @@ impl Default for GovernorHint {
 }
 
 fn physical_cores() -> usize {
-    std::thread::available_parallelism().map_or(1, |value| value.get())
+    std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
 }
 
 fn default_query_threads() -> usize {
-    physical_cores().min(8).max(1)
+    physical_cores().clamp(1, 8)
 }
 
 fn default_indexing_threads() -> usize {

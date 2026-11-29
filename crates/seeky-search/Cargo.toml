@@ -10,14 +10,14 @@ authors.workspace = true
 publish = false
 
 [features]
-hw-tests = ["seeky-infer/hw-tests"]
+hw-tests = []
 
 [dependencies]
 seeky-core = { path = "../seeky-core" }
-seeky-infer = { path = "../seeky-infer" }
 seeky-store = { path = "../seeky-store" }
 thiserror.workspace = true
 tracing.workspace = true
 
 [lints]
 workspace = true
+
