@@ -11,6 +11,9 @@ publish = false
 
 [features]
 hw-tests = []
+# WP-2.7 lexical bake-off challenger: an external Tantivy backend behind
+# `LexicalIndex`. Off by default; no default path depends on it.
+lexical-challenger = ["dep:tantivy"]
 
 [dependencies]
 blake3.workspace = true
@@ -18,6 +21,7 @@ rusqlite.workspace = true
 seeky-core = { path = "../seeky-core" }
 serde.workspace = true
 serde_json.workspace = true
+tantivy = { workspace = true, optional = true }
 thiserror.workspace = true
 tracing.workspace = true
 
