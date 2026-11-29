@@ -15,7 +15,8 @@ param(
     [string]$Repo = (Resolve-Path "$PSScriptRoot\..\..\..\..").Path,
     [string]$Bench = "$env:CARGO_TARGET_DIR\release\seeky-bench.exe",
     [string]$Scratch = "$env:TEMP\seeky-wp210",
-    [string[]]$Corpora = @("mldr-pt", "sdc-smoke")
+    [string[]]$Corpora = @("mldr-pt", "sdc-smoke"),
+    [string[]]$VariantIds = @()
 )
 
 $ErrorActionPreference = "Stop"
@@ -41,6 +42,10 @@ $variants = @(
 )
 
 New-Item -ItemType Directory -Force -Path $Scratch | Out-Null
+if ($VariantIds.Count -gt 0) {
+    $variants = $variants | Where-Object { $VariantIds -contains $_.id }
+    if ($variants.Count -eq 0) { throw "no variant matches $VariantIds" }
+}
 $measurements = @()
 $copies = @()
 foreach ($corpus in $Corpora) {
