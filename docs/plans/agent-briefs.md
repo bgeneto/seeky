@@ -1470,8 +1470,9 @@ reach:
 - **Phase 2 wave 2 (done):** WP-2.4 merged (SPEC-0006 R1-R19; PR #37) and the
   WP-2.2 Rust integration merged (R28 cross-language test and R30
   deploy/confirm; PR #36).
-- **Phase 2 wave 3 (next):** WP-2.5 index traits, then WP-2.13; WP-2.6's
-  Stage 0/Stage A screening runs in parallel.
+- **Phase 2 wave 3 (running):** WP-2.5 index traits (SPEC-0006 R20-R24) is
+  in `wp/2.5-index-traits`, then WP-2.13; WP-2.6's Stage 0/Stage A screening
+  runs in parallel.
 - **Bake-offs:** WP-2.6 Stage 0/Stage A is running (report
   `docs/benchmarks/results/2026-11-28-embedding-bakeoff/`; Stage B/C await
   T1/T1-emulated). WP-2.7 to WP-2.12 start only after their dependencies in
