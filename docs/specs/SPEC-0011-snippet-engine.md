@@ -2,14 +2,14 @@
 
 | Field | Value |
 |---|---|
-| Status | Draft |
+| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
 | Version | 0.2 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 4 — WP-4.10 (snippet engine and the snippet-scorer bake-off) |
 | Crates touched | `seeky-search` (`snippet/`: offset conversion, segmentation, windowing, highlighting, heuristic scorer; the engine-side call site); `seeky-core` (`SnippetScorer` trait slot and snippet types); `seeky-engine` (wiring and config projection); `seeky-infer` (model-backed scorers only, after the bake-off); `seeky-eval`/`tools/seeky-bench` (the two §6.2 metrics, report only) |
 | Governing docs | [vision](../product/vision.md) P3, P4, P5, P6, P8 and §4; [ADR-0018](../adr/0018-lexical-first-availability.md); [ADR-0019](../adr/0019-single-inference-engine.md); [ADR-0021](../adr/0021-no-generative-models-in-product.md); [ADR-0023](../adr/0023-multimodal-ready-engine.md); [ADR-0027](../adr/0027-progressive-reranking-budget.md); [ADR-0030](../adr/0030-lexical-engine-and-analyzer.md); [architecture/retrieval-engine.md](../architecture/retrieval-engine.md) §7–§8; [methodology](../benchmarks/methodology.md) §3.1, §5.1, §6, §8 |
 | Benchmark gates | S3 (Refined p95 with snippets), S4 (cancellation); snippet evidence-hit rate and span F1 are defined in §6.2 and reported, not a new budget |
-| References, does not redefine | [SPEC-0002](SPEC-0002-engine-api.md) §4.1 (`SearchHit.snippet`), §9.4.2 (`SearchOutcome`), §9.4.5 (telemetry stages); [SPEC-0005](SPEC-0005-model-manifest-and-ort-adapter.md) §4.2 (`TextEmbedder`, `TaggedVector`, `CrossEncoderReranker`, `RerankOptions`, `CancelToken`); [SPEC-0006](SPEC-0006-storage-index-backends-and-generations.md) §4.2 (passage columns), §4.4–§4.5 (units, `ReadSnapshot`); SPEC-0008 (Draft, not yet on `main`: §4.1 `TextSpan` in **characters**, locators); [SPEC-0010](SPEC-0010-ranking-pipeline.md) §4.4 (`RankingStage::Snippets`, `SnippetScorer*` reasons), §5.1 (Refined emission) |
+| References, does not redefine | [SPEC-0002](SPEC-0002-engine-api.md) §4.1 (`SearchHit.snippet`), §9.4.2 (`SearchOutcome`), §9.4.5 (telemetry stages); [SPEC-0005](SPEC-0005-model-manifest-and-ort-adapter.md) §4.2 (`TextEmbedder`, `TaggedVector`, `CrossEncoderReranker`, `RerankOptions`, `CancelToken`); [SPEC-0006](SPEC-0006-storage-index-backends-and-generations.md) §4.2 (passage columns), §4.4–§4.5 (units, `ReadSnapshot`); [SPEC-0008](SPEC-0008-document-extraction.md) (§4.1 `TextSpan` in **characters**, locators); [SPEC-0010](SPEC-0010-ranking-pipeline.md) §4.4 (`RankingStage::Snippets`, `SnippetScorer*` reasons), §5.1 (Refined emission) |
 
 ## 1. Problem and goal
 
@@ -577,3 +577,4 @@ needed, and §7 Q5 records the user-visible snippet-string change.
 |---|---|---|
 | 0.1 | 2026-11-29 | Initial Draft for WP-4.10 |
 | 0.2 | 2026-11-29 | First-review revision: added the character-span → byte-range rule and its tests (R33, §4.3); defined the two snippet metrics in §6.2 so the adoption gate is measurable (R28); `RankingStage::Snippets` and the `SnippetScorer*` degrade reasons now name a real event (R26, R30); named the query-priority batch method and its cap (R25, §7 Q2); determinism qualified to a fixed scorer outcome (R15); plus the review's non-blocking corrections (bare-slice v1 string, char-based window bounds, evaluation depth cap, tokenizer budgets, S3-headroom precedence, engine enum values, analyzer-version folding tables, golden exclusion note) |
+| 0.2 | 2026-11-29 | Delegated acceptance (ADR-0029) after the re-review of v0.2: status set to `Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029)`; the SPEC-0008 reference now links the accepted document (rebase onto `0eea3fa`); no requirement text changed. Decision log D-0029, D-0031, D-0033. |
