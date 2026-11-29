@@ -1,0 +1,12 @@
+{"phase":"index","mode":"model","files":208,"chunks":238,"ms":9934}
+{"phase":"I1","trial":0,"visible":true,"ms":14}
+{"phase":"I2","trial":0,"complete":true,"ms":15}
+{"phase":"I1","trial":1,"visible":true,"ms":9}
+{"phase":"I2","trial":1,"complete":true,"ms":15}
+{"phase":"I1","trial":2,"visible":true,"ms":14}
+{"phase":"I2","trial":2,"complete":true,"ms":15}
+{"phase":"I1","trial":3,"visible":true,"ms":7}
+{"phase":"I2","trial":3,"complete":true,"ms":8}
+{"phase":"I1","trial":4,"visible":true,"ms":7}
+{"phase":"I2","trial":4,"complete":true,"ms":8}
+{"phase":"S5","mode":"model","idle_p95_ms":16.123,"indexing_p95_ms":14.395,"ratio":0.893,"index_completed":true}

@@ -1,0 +1,12 @@
+{"phase":"index","mode":"lexical","files":93,"chunks":98,"ms":3348}
+{"phase":"I1","trial":0,"visible":true,"ms":1}
+{"phase":"I1","trial":1,"visible":true,"ms":1}
+{"phase":"I1","trial":2,"visible":true,"ms":2}
+{"phase":"I1","trial":3,"visible":true,"ms":1}
+{"phase":"I1","trial":4,"visible":true,"ms":1}
+{"phase":"I1","trial":5,"visible":true,"ms":1}
+{"phase":"I1","trial":6,"visible":true,"ms":1}
+{"phase":"I1","trial":7,"visible":true,"ms":1}
+{"phase":"I1","trial":8,"visible":true,"ms":1}
+{"phase":"I1","trial":9,"visible":true,"ms":1}
+{"phase":"S5","mode":"lexical","idle_p95_ms":1.917,"indexing_p95_ms":1.599,"ratio":0.834,"index_completed":true}
