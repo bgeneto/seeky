@@ -59,13 +59,13 @@ fn emitted_manifest_loads_and_describes_without_editing() {
 // SPEC-0005-R28 (real ORT CPU session; parity-on-load)
 #[cfg(feature = "hw-tests")]
 #[test]
-fn emitted_manifest_passes_parity_on_load_in_seeky_infer() {
+fn emitted_manifest_loads_in_seeky_infer() {
     use seeky_core::NoopEventSink;
     use seeky_infer::{ModelRegistry, OrtRuntimeConfig};
     use std::sync::Arc;
 
     let Some(library) = ort_library() else {
-        eprintln!("skipping emitted_manifest_passes_parity_on_load: no ONNX Runtime library");
+        eprintln!("skipping emitted_manifest_loads_in_seeky_infer: no ONNX Runtime library");
         return;
     };
     let cache = std::env::temp_dir().join(format!("seeky-r28-cache-{}", std::process::id()));
