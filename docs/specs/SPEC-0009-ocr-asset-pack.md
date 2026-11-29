@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Draft |
+| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
 | Version | 0.3 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 2, 3 — WP-2.11 (screening handoff), WP-3.8 (bake-off, engine, pack) |
@@ -685,6 +685,7 @@ for an accepted spec, a decision-log entry.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.3 | 2026-11-29 | **Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029)** after the third delegated review ([PR #48](https://github.com/bgeneto/seeky/pull/48), [approval](https://github.com/bgeneto/seeky/pull/48#issuecomment-7252288693)); no requirement text changed at acceptance, version stays 0.3, 29/29 §6.1 coverage. |
 | 0.3 | 2026-11-29 | Revision after the second delegated review (B10–B14, §7.3): `OcrEngine` gains a required `identity()` and narrows `descriptor()` to `Option` with a `None` default, so the OS component reports `OsComponent { api, revision }` and no fabricated model facts (R7, R19, §4.1, A-1); A-4 chooses the resolver/config capability identity and rules out the asset-variant alternative; A-3 targets SPEC-0007 v0.5 with the exact `JobFinished { lane, outcome, ocr }` field, the `JobTrigger::CapabilityReady` re-enqueue path, and the `IndexJob.priority` sub-priority option; R15 states the empty-language-set rule and the "stays `Unknown`" decision; A-5 is now that single 1.0 decision; and every SPEC-0006/0007/0008 status reference is updated to Accepted v0.3/v0.4/v0.3. Still **Draft**. |
 | 0.2 | 2026-11-29 | Revision after the first delegated review (PR #48, B1–B9 and the non-blocking corrections, §7.3): R10 distinguishes forbidden generative output from the ADR-0021-gated transcriber; R1/R2 model the OS component as a non-downloadable capability identity and scope the one-family rule to model-backed tiers and per tier; R21 drops the rollback-openability claim under SPEC-0006-R6; R28/§4.4 ride `EngineEvents`/`IndexerEvent` with no second event enum and no "queued" event; R22 keeps only the concurrency cap (lane priority is SPEC-0007's, Q9); R6 states metadata and defers refusal to SPEC-0013-R25; §4.3 keeps only the data contract and A-2 moves the DDL/migration to SPEC-0006 v0.4 (schema step 3); §4.1/A-1 list the `OcrEngine` additions with defaults and the SPEC-0005 v1.1 changelog. R14 adds that a recoverable `Unavailable` never skips the index job and that a capability transition to `Ready` re-enqueues the candidates. Adds §7.1 (A-1–A-5) and R-f. Rebased on the accepted SPEC-0006/SPEC-0007 v0.3. Still **Draft**. |
 | 0.1 | 2026-11-29 | Initial draft (Lane P14): two OCR tiers and their licence/identity gate (R1–R6); the `OcrEngine` slot completed with per-page detail and no prompt (R7–R10); candidate selection, typed outcomes, `ImageOnly`, and unsupported languages (R11–R15); candidate-only PDF rasterization and bounded image decoding (R16–R18); per-page provenance with raster/text hashes and the selective re-OCR rule (R19–R20); an additive persistence rule (R21); OCR concurrency, governor, cancellation, unload, failure isolation, reporting, and privacy (R22–R29). Grounded in the merged WP-2.11 Stage A report, SPEC-0008 R23/R24, and SPEC-0007's governor modes; no default selected (Q1–Q3). Status: **Draft**. |
