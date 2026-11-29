@@ -5,8 +5,9 @@ use super::measurement::Sample;
 use super::*;
 use crate::test_support::TestDir;
 use seeky_core::{
-    CpuInfo, EnergySample, EpSupplier, GpuVendor, HardwareProfile, MEASUREMENT_SCHEMA_VERSION,
-    MeasurementTable, PowerState, ProbeCompleteness, ProviderRefusal, Workload, WorkloadMetric,
+    CpuInfo, EnergySample, EpSupplier, GovernorHint, GpuVendor, HardwareProfile,
+    MEASUREMENT_SCHEMA_VERSION, MeasurementTable, PowerState, ProbeCompleteness, ProviderPolicy,
+    ProviderRefusal, SelectionInputs, Workload, WorkloadMetric,
 };
 use std::sync::atomic::AtomicUsize;
 use std::sync::mpsc;
@@ -465,6 +466,47 @@ fn discrete_gpu_profile() -> HardwareProfile {
             device_index: 1,
         }],
     )
+}
+
+// SPEC-0012-R9, §5.3
+#[test]
+fn no_indexing_selection_when_indexing_is_paused() {
+    let dir = TestDir::new("selection-paused");
+    let layer = open_layer(&dir);
+    let profile = hardware_profile(PowerState::Battery, Vec::new());
+    let providers = layer.availability(&profile, &[]);
+    let table = layer.measurements();
+    let indexing = SelectionInputs {
+        model_revision: "2026.11.r1",
+        variant_id: "int8-openvino",
+        workload: Workload::Indexing,
+        providers: &providers,
+        measurements: &table,
+        power: PowerState::Battery,
+        governor: GovernorHint::default(),
+        policy: ProviderPolicy::Auto,
+        min_improvement: 0.10,
+    };
+    assert!(
+        layer.select(&indexing, false).is_none(),
+        "a paused governor does not select for indexing"
+    );
+    // Not selecting has no side effect: no event, no record.
+    assert_eq!(layer.diagnostics().events.len(), 0);
+    assert!(layer.measurements().records.is_empty());
+    // Query selection never depends on the indexing state.
+    let query = SelectionInputs {
+        workload: Workload::Query,
+        ..indexing
+    };
+    assert_eq!(
+        layer
+            .select(&query, false)
+            .map(|selection| selection.chosen),
+        Some(ProviderId::cpu())
+    );
+    // Indexing selects when it is actually about to run.
+    assert!(layer.select(&indexing, true).is_some());
 }
 
 // SPEC-0012-R10

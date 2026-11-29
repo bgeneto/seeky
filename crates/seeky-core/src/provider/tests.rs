@@ -638,6 +638,59 @@ fn default_mode_never_selects_discrete_gpu_for_indexing() {
 
 // SPEC-0012-R9
 #[test]
+fn full_speed_may_select_discrete_gpu_for_indexing_on_battery() {
+    let gpu = ProviderAvailability {
+        id: ProviderId {
+            kind: ProviderKind::OpenVino,
+            supplier: EpSupplier::Native,
+            device_index: 1,
+        },
+        state: ProviderState::Eligible,
+        driver_version: None,
+        library_bytes: 4096,
+    };
+    let mut table = MeasurementTable::empty();
+    table.records.push(measurement(
+        ProviderKind::Cpu,
+        0,
+        Workload::Indexing,
+        indexing_throughput(100.0),
+        EnergySample::measured(900),
+    ));
+    table.records.push(measurement(
+        ProviderKind::OpenVino,
+        1,
+        Workload::Indexing,
+        indexing_throughput(500.0),
+        EnergySample::measured(800),
+    ));
+    let providers = vec![
+        provider(ProviderKind::Cpu, 0, ProviderState::Measured),
+        gpu.clone(),
+    ];
+    let inputs = SelectionInputs {
+        model_revision: REVISION,
+        variant_id: VARIANT,
+        workload: Workload::Indexing,
+        providers: &providers,
+        measurements: &table,
+        power: PowerState::Battery,
+        governor: GovernorHint {
+            allow_discrete_gpu: true,
+            ..GovernorHint::default()
+        },
+        policy: ProviderPolicy::Auto,
+        min_improvement: 0.10,
+    };
+    let selection = select_with(&inputs, |id| id.device_index == 1);
+    assert_eq!(
+        selection.chosen, gpu.id,
+        "full-speed indexing may use a prepared discrete GPU, even on battery"
+    );
+}
+
+// SPEC-0012-R9
+#[test]
 fn battery_prefers_lower_energy_provider_for_indexing() {
     let fixture = Fixture::new()
         .with(provider(ProviderKind::OpenVino, 0, ProviderState::Eligible))
