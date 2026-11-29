@@ -53,3 +53,4 @@ Template: [`_template.md`](_template.md).
 | [0028](0028-hosted-drafting-for-synthetic-corpora.md) | Hosted-model drafting of evaluation data for synthetic corpora (amends 0021, 0026) | Accepted |
 | [0029](0029-autonomous-agent-operation.md) | Autonomous agent operation: delegated maintainer gates (amends 0017) | Accepted |
 | [0030](0030-lexical-engine-and-analyzer.md) | Lexical engine and analyzer default | Proposed |
+| [0031](0031-filename-index.md) | Filename/path match index default | Proposed |
