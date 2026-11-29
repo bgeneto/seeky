@@ -180,6 +180,25 @@ jobs:
           (cd baseline && cargo build --locked --release -p seeky-bench)
           (cd candidate && cargo build --locked --release -p seeky-bench)
 
+      # A checkout does not preserve mtimes, so the indexed `files.modified`
+      # signature would be the checkout clock. The filename channel orders by
+      # whole `modified` seconds (SPEC-0006-R23) and matches the absolute path,
+      # whose `baseline`/`candidate` segment is itself matched by common query
+      # terms ("and" in "candidate", "in" in "baseline"); the same code then
+      # ranks differently on every runner, moving nDCG by several points
+      # (the D-0006 artifact amplified by unpinned mtimes). Pin both corpora to
+      # one instant so the baseline and the candidate index identical
+      # signatures and the comparison measures code, not checkout timing.
+      - name: Pin corpus mtimes (baseline and candidate)
+        if: steps.state.outputs.published == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for repo in baseline candidate; do
+            find "$GITHUB_WORKSPACE/$repo/bench/corpora" -type f \
+              -exec touch -h -d "2020-01-01T00:00:00Z" {} +
+          done
+
       - name: Evaluate the baseline at main
         if: steps.state.outputs.published == 'true'
         shell: bash
