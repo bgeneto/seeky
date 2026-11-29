@@ -133,9 +133,9 @@ candidate, five timing passes, cold component directory: **provisional**.
 ### Pareto view
 
 `stage-a*/pareto.json` and the summary's frontier. The frontier is degenerate
-for a component with no download: quality × bytes × p95 puts the baseline at
-zero bytes and lowest quality, and the three challengers differ by 2× in bytes
-and 30× in latency. Read it with the tables above, not alone.
+for a component with no download: quality x bytes x p95 puts the baseline at
+zero bytes and lowest quality, and the three challengers differ by 1.5-3x in
+bytes and up to 30x in latency. Read it with the tables above, not alone.
 
 ## 3. Analysis
 
