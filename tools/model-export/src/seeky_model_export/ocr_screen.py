@@ -46,6 +46,7 @@ QUERIES_PER_PAGE = 2
 BM25_K1 = 1.2
 BM25_B = 0.75
 DEFAULT_THREADS = 4
+FLORENCE_COMPONENTS = ("vision_encoder", "embed_tokens", "encoder_model", "decoder_model_merged")
 _WORD = re.compile(r"\w+", re.UNICODE)
 _SLUG = re.compile(r"[^A-Za-z0-9._-]+")
 WINRT_LANGUAGES = {"en": "en-US", "pt": "pt-BR"}
@@ -76,6 +77,8 @@ class ScreenCandidate:
     prompt: str | None = None
     max_new_tokens: int = 1024
     probe_pages: tuple[str, ...] = ()
+    onnx_repository: str | None = None
+    onnx_revision: str | None = None
 
     def as_manifest_row(self) -> dict[str, Any]:
         """Sanitized registry row committed in the report."""
@@ -97,6 +100,11 @@ class ScreenCandidate:
             "max_new_tokens": self.max_new_tokens,
             "probe_pages": list(self.probe_pages),
             "graphs": graphs,
+            "onnx_snapshot": (
+                {"repository": self.onnx_repository, "revision": self.onnx_revision}
+                if self.onnx_repository is not None
+                else None
+            ),
         }
 
 
@@ -136,7 +144,7 @@ CANDIDATES: tuple[ScreenCandidate, ...] = (
         label="Windows.Media.Ocr (en-US, pt-BR packs)",
         tier="cpu-default",
         adapter="winrt",
-        revision="os-10.0.26100",
+        revision="winrt-api-1",
         license="OS component (no redistribution)",
         repository="Windows.Media.Ocr",
         notes="0 MB download, no engine to ship; Windows-only challenger",
@@ -145,25 +153,31 @@ CANDIDATES: tuple[ScreenCandidate, ...] = (
         id="florence2-base",
         label="Florence-2 base",
         tier="cpu-default",
-        adapter="transformers",
+        adapter="florence-onnx",
         revision="5ca5edf5bd017b9919c05d08aebef5e4c7ac3bac",
         license="MIT",
         repository="microsoft/Florence-2-base",
         prompt="<OCR>",
+        onnx_repository="onnx-community/Florence-2-base",
+        onnx_revision="d59e079711c57174f29265539fb4cc9f0f335916",
         notes=(
-            "0.232B encoder-decoder; the card does not declare pt, so the pt CER "
-            "on the full set is its eligibility evidence"
+            "0.232B encoder-decoder; fp32 split graphs because the pinned "
+            "transformers 5 stack cannot load the remote code; the card does not "
+            "declare pt, so the pt CER is its eligibility evidence"
         ),
     ),
     ScreenCandidate(
         id="florence2-large",
         label="Florence-2 large",
         tier="gpu-opt-in",
-        adapter="transformers",
+        adapter="florence-onnx",
         revision="21a599d414c4d928c9032694c424fb94458e3594",
         license="MIT",
         repository="microsoft/Florence-2-large",
         prompt="<OCR>",
+        onnx_repository="onnx-community/Florence-2-large",
+        onnx_revision="b7751295927207b2a8c2f354af8baadea5b0404b",
+        probe_pages=("en-00", "pt-00", "blank-00"),
         notes="0.777B; WP-0.6 measured it out of the CPU tier",
     ),
     ScreenCandidate(
@@ -557,19 +571,33 @@ def phrase_queries(
     width: int = QUERY_WIDTH,
     per_page: int = QUERIES_PER_PAGE,
 ) -> list[dict[str, str]]:
-    """Deterministic known-item queries: a phrase unique to exactly one page."""
+    """Deterministic known-item queries anchored on a page-unique token.
+
+    A window qualifies when its phrase occurs in exactly one page and at least one
+    of its tokens occurs in no other page. The anchor keeps the ground-truth
+    ceiling at 1.0, so a candidate's retrieval drop comes from its OCR text and
+    not from a common-word competitor outscoring the target page.
+    """
     pages = sorted(page_id for page_id, text in truth.items() if text)
     tokens = {page_id: tokenize(truth[page_id]) for page_id in pages}
     joined = {page_id: " ".join(tokens[page_id]) for page_id in pages}
+    document_frequency: dict[str, int] = {}
+    for page_id in pages:
+        for token in set(tokens[page_id]):
+            document_frequency[token] = document_frequency.get(token, 0) + 1
     queries: list[dict[str, str]] = []
     for page_id in pages:
         page_tokens = tokens[page_id]
         taken = 0
         start = 0
         while taken < per_page and start + width <= len(page_tokens):
-            phrase = " ".join(page_tokens[start : start + width])
+            window = page_tokens[start : start + width]
+            phrase = " ".join(window)
             owners = sum(1 for other in pages if phrase in joined[other])
-            if owners == 1:
+            anchored = any(
+                document_frequency[token] == 1 for token in window
+            )
+            if owners == 1 and anchored:
                 queries.append(
                     {
                         "id": f"q-{page_id}-{taken:02d}",
@@ -739,6 +767,8 @@ def build_transcriber(
         return winrt_transcriber()
     if candidate.adapter == "transformers":
         return transformers_transcriber(candidate, workspace, threads=threads)
+    if candidate.adapter == "florence-onnx":
+        return florence_onnx_transcriber(candidate, workspace, threads=threads)
     raise OcrScreenError(f"unknown adapter: {candidate.adapter}")
 
 
@@ -852,6 +882,60 @@ def winrt_transcriber(*, python: str | None = None, adapter: str | None = None) 
     return transcribe
 
 
+def florence_onnx_transcriber(
+    candidate: ScreenCandidate, workspace: Path, *, threads: int = DEFAULT_THREADS
+) -> Transcriber:
+    """Florence-2 through its published fp32 split graphs (reference precision).
+
+    The pinned transformers 5 stack cannot load the model's remote code, so the
+    reference runtime is the official ONNX conversion, driven by the same graph
+    loop WP-0.6 preregistered. ``_decode`` is greedy with the frozen prompt.
+    """
+    from dataclasses import replace
+
+    from .florence_run import _Bundle, _ProcessorShim, _decode, _image_batch
+    from .system import RunningProfile
+
+    source_dir = ensure_source(candidate, workspace)
+    onnx_dir = ensure_onnx_snapshot(candidate, workspace) / "onnx"
+    profile = replace(RunningProfile.t1_emulated(), ort_threads=max(1, threads))
+    processor = _ProcessorShim(source_dir)
+    bundle = _Bundle(onnx_dir, profile, "")
+
+    def transcribe(image: Path, _record: dict[str, Any]) -> str:
+        _tokens, text = _decode(bundle, processor, _image_batch(processor, image))
+        return text
+
+    return transcribe
+
+
+def ensure_onnx_snapshot(candidate: ScreenCandidate, workspace: Path) -> Path:
+    """Fetch the pinned fp32 split graphs once; the measured run stays offline."""
+    from huggingface_hub import hf_hub_download
+
+    if candidate.onnx_repository is None or candidate.onnx_revision is None:
+        raise OcrScreenError(f"{candidate.id} declares no ONNX snapshot")
+    target = workspace / "models" / _slug(candidate.id) / "onnx-snapshot"
+    marker = target / ".complete"
+    if marker.is_file():
+        return target
+    for component in FLORENCE_COMPONENTS:
+        try:
+            hf_hub_download(
+                repo_id=candidate.onnx_repository,
+                filename=f"onnx/{component}.onnx",
+                revision=candidate.onnx_revision,
+                local_dir=target,
+                cache_dir=workspace / "cache" / "huggingface",
+            )
+        except Exception as error:  # noqa: BLE001 - surfaced as a typed error
+            raise OcrScreenError(
+                f"{candidate.id} {component} split graph could not be downloaded"
+            ) from error
+    marker.write_text(candidate.onnx_revision + "\n", encoding="utf-8")
+    return target
+
+
 def transformers_transcriber(
     candidate: ScreenCandidate, workspace: Path, *, threads: int = DEFAULT_THREADS
 ) -> Transcriber:
@@ -901,21 +985,31 @@ def load_vlm(
 ) -> tuple[Any, Any, Callable[[Any, Any, Any], str]]:
     """Load the reference runtime and return a page-to-text generator."""
     import torch
-    from transformers import AutoModelForCausalLM, AutoProcessor
+    from transformers import AutoModelForCausalLM, AutoModelForImageTextToText, AutoProcessor
 
     max_new_tokens = candidate.max_new_tokens
     try:
         processor = AutoProcessor.from_pretrained(
             model_dir, trust_remote_code=True, local_files_only=True
         )
-        model = AutoModelForCausalLM.from_pretrained(
-            model_dir,
-            trust_remote_code=True,
-            local_files_only=True,
-            dtype=torch.float32,
-            low_cpu_mem_usage=True,
-        )
+        model = None
+        for factory in (AutoModelForImageTextToText, AutoModelForCausalLM):
+            try:
+                model = factory.from_pretrained(
+                    model_dir,
+                    trust_remote_code=True,
+                    local_files_only=True,
+                    dtype=torch.float32,
+                    low_cpu_mem_usage=True,
+                )
+                break
+            except (ValueError, OSError):
+                continue
+        if model is None:
+            raise OcrScreenError(f"{candidate.id} has no loadable reference class")
         model.eval()
+    except OcrScreenError:
+        raise
     except Exception as error:  # noqa: BLE001 - a load failure is a result
         raise OcrScreenError(f"{candidate.id} reference runtime cannot be loaded") from error
 

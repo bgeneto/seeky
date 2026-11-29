@@ -207,7 +207,24 @@ def test_phrase_queries_are_unique_to_one_page_and_deterministic():
     assert queries == phrase_queries(truth)
     assert {query["target"] for query in queries} == {"en-00", "pt-00"}
     assert all(query["id"].startswith("q-") for query in queries)
-    assert len(queries) == 4
+    for query in queries:
+        tokens = query["text"].split()
+        assert len(tokens) == 4
+        assert any(
+            token in truth[query["target"]].lower()
+            and sum(token in text.lower() for text in truth.values()) == 1
+            for token in tokens
+        )
+
+
+def test_phrase_queries_keep_the_ground_truth_ceiling_at_one():
+    truth = {
+        "en-00": EN_TEXT + " and the weather held for another long grey afternoon",
+        "pt-00": PT_TEXT,
+        "en-01": "the the the the and and and the weather was always grey again",
+    }
+    baseline = reference_retrieval_baseline(truth)
+    assert baseline["ndcg_at_10"] == pytest.approx(1.0)
 
 
 def test_phrase_queries_need_distinct_pages():
@@ -241,7 +258,7 @@ def test_registry_rows_name_a_licence_a_revision_and_a_tier():
     for candidate in CANDIDATES:
         assert candidate.id
         assert candidate.tier in {"cpu-default", "gpu-opt-in"}
-        assert candidate.adapter in {"rapidocr", "winrt", "transformers"}
+        assert candidate.adapter in {"rapidocr", "winrt", "transformers", "florence-onnx"}
         assert candidate.revision
         assert candidate.license
         assert candidate.repository
