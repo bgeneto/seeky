@@ -47,6 +47,8 @@ BM25_K1 = 1.2
 BM25_B = 0.75
 DEFAULT_THREADS = 4
 FLORENCE_COMPONENTS = ("vision_encoder", "embed_tokens", "encoder_model", "decoder_model_merged")
+_MODULE_DIR = Path(__file__).resolve().parent
+DEFAULT_WINRT_ADAPTER = _MODULE_DIR.parent.parent / "tools" / "winrt_ocr_adapter.py"
 _WORD = re.compile(r"\w+", re.UNICODE)
 _SLUG = re.compile(r"[^A-Za-z0-9._-]+")
 WINRT_LANGUAGES = {"en": "en-US", "pt": "pt-BR"}
@@ -850,16 +852,21 @@ def ppocr_assets(candidate: ScreenCandidate, workspace: Path):
 
 
 def winrt_transcriber(*, python: str | None = None, adapter: str | None = None) -> Transcriber:
-    """Windows.Media.Ocr through the ``winsdk`` projection in a helper process."""
+    """Windows.Media.Ocr through the ``winsdk`` projection in a helper process.
+
+    The adapter script is committed (``tools/winrt_ocr_adapter.py``); only the
+    interpreter has to be supplied, because that environment carries ``winsdk``
+    (``requirements-winrt.txt``) and the bake-off environment does not.
+    """
     interpreter = python or os.environ.get("SEEKY_OCR_WINRT_PYTHON")
-    script = adapter or os.environ.get("SEEKY_OCR_WINRT_ADAPTER")
-    if not interpreter or not script:
+    helper = Path(adapter or os.environ.get("SEEKY_OCR_WINRT_ADAPTER") or DEFAULT_WINRT_ADAPTER)
+    if not interpreter:
         raise OcrScreenError(
-            "Windows.Media.Ocr needs SEEKY_OCR_WINRT_PYTHON and SEEKY_OCR_WINRT_ADAPTER"
+            "Windows.Media.Ocr needs SEEKY_OCR_WINRT_PYTHON set to an interpreter with "
+            "tools/model-export/requirements-winrt.txt installed"
         )
-    helper = Path(script)
     if not helper.is_file():
-        raise OcrScreenError("the Windows.Media.Ocr adapter script is missing")
+        raise OcrScreenError(f"the Windows.Media.Ocr adapter script is missing: {helper.name}")
 
     def transcribe(image: Path, record: dict[str, Any]) -> str:
         language = record.get("language")

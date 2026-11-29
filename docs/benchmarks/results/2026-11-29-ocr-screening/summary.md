@@ -60,10 +60,13 @@ $workspace = "$env:LOCALAPPDATA\seeky-dev\wp211\wp211"   # outside every Git wor
 $env:PYTHONPATH = "tools/model-export/src"
 
 # Windows.Media.Ocr needs the Windows Runtime projection, which the shared
-# bake-off environment does not carry; a separate MIT-licensed winsdk venv
-# drives the adapter.
+# bake-off environment does not carry: install the pinned MIT helper
+# environment and point the driver at it. The adapter script itself is committed
+# at tools/model-export/tools/winrt_ocr_adapter.py and is the default.
+py -3.11 -m venv "$env:LOCALAPPDATA\seeky-dev\wp211\venv-winocr"
+& "$env:LOCALAPPDATA\seeky-dev\wp211\venv-winocr\Scripts\python.exe" `
+    -m pip install -r tools/model-export/requirements-winrt.txt
 $env:SEEKY_OCR_WINRT_PYTHON = "$env:LOCALAPPDATA\seeky-dev\wp211\venv-winocr\Scripts\python.exe"
-$env:SEEKY_OCR_WINRT_ADAPTER = "$env:LOCALAPPDATA\seeky-dev\wp211\win_ocr_adapter.py"
 
 # 1. CPU tier: PP-OCRv6 det+rec (RapidOCR/ORT) and Windows.Media.Ocr.
 & $python -m seeky_model_export.cli --workspace $workspace ocr-screen `
@@ -239,10 +242,12 @@ claim. O1 is a Stage B measurement on T1.
 3. **Florence-2 runs on its fp32 ONNX graphs**, not PyTorch, because the pinned
    transformers 5 stack cannot load the model's remote code. fp32 is the
    reference precision, and the decode loop is the one WP-0.6 preregistered.
-4. **`Windows.Media.Ocr` needs a helper process.** The Python binding
-   (`winsdk`, MIT) lives in its own virtual environment because the shared
-   bake-off environment does not carry a Windows Runtime projection. The OS
-   build was 10.0.26200.
+4. **`Windows.Media.Ocr` needs a helper environment.** The adapter script is
+   committed (`tools/model-export/tools/winrt_ocr_adapter.py`) and the pinned
+   MIT `winsdk==1.0.0b10` requirement is `tools/model-export/requirements-winrt.txt`;
+   only `SEEKY_OCR_WINRT_PYTHON` has to point at that environment, because the
+   shared bake-off environment does not carry a Windows Runtime projection. The
+   OS build was 10.0.26200.
 5. **No Tesseract and no `ocrs` run.** Neither engine is installed; both
    licences are allowed, so they are priced under the ADR-0019 runtime-cost rule
    instead (§4, "screened out").

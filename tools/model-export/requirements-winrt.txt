@@ -1,0 +1,17 @@
+# Windows.Media.Ocr screening helper environment (WP-2.11).
+#
+# Separate from the bake-off environment on purpose: the Windows Runtime
+# projection has no place in the CPU/OpenVINO wheels, and no product code
+# imports it. Install into its own Python 3.11 environment and point
+# SEEKY_OCR_WINRT_PYTHON at that interpreter; the driver defaults the adapter
+# script to tools/model-export/tools/winrt_ocr_adapter.py.
+#
+#   py -3.11 -m venv "%LOCALAPPDATA%\seeky-dev\wp211\venv-winocr"
+#   & "%LOCALAPPDATA%\seeky-dev\wp211\venv-winocr\Scripts\python.exe" -m pip install -r tools/model-export/requirements-winrt.txt
+#
+# Licence: winsdk is MIT (PyWinRT, Microsoft Corporation). Tooling only; it is
+# not a shipped artifact and adds nothing to the product runtime.
+
+--index-url https://pypi.org/simple
+
+winsdk==1.0.0b10
