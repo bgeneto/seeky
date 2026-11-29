@@ -137,11 +137,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         plans.push((spec.clone(), plan));
     }
 
-    // One extraction pass feeds every plan.
+    // One extraction pass feeds every plan. Failures are counted per extension
+    // because a plan comparison is only valid over the documents every plan
+    // could read.
     let mut documents = Vec::new();
+    let mut failures: BTreeMap<String, u64> = BTreeMap::new();
+    let mut reasons: BTreeMap<String, String> = BTreeMap::new();
+    let mut too_short = 0u64;
     for path in &sample {
-        if let Some(document) = extract(&service, path) {
-            documents.push(document);
+        match extract(&service, path) {
+            Some(document) if document.text.trim().chars().count() >= 20 => {
+                documents.push(document);
+            }
+            Some(_) => too_short += 1,
+            None => {
+                let extension = extension_of(path);
+                *failures.entry(extension.clone()).or_default() += 1;
+                let reason = extract_error(&service, path);
+                reasons.entry(extension).or_insert_with(|| reason);
+            }
         }
     }
 
@@ -161,6 +175,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "corpus": args.label,
         "documents_total": total,
         "documents_sampled": documents.len(),
+        "documents_too_short": too_short,
+        "extraction_failures": failures,
+        "extraction_failure_reasons": reasons,
         "sample_stride": stride,
         "tokenizer_max": args.tokenizer_max,
         "tokenizers": tokenizers
@@ -172,6 +189,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::write(&args.out, serde_json::to_string_pretty(&report)?)?;
     println!("wrote {}", args.out.display());
     Ok(())
+}
+
+fn extension_of(path: &Path) -> String {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
+/// The first error message for an extension, so a coverage gap is diagnosable.
+fn extract_error(service: &InProcessExtraction, path: &Path) -> String {
+    let extension = extension_of(path);
+    let Some((format, class)) = classify_extension(&extension) else {
+        return "unsupported".to_string();
+    };
+    let limits = ExtractLimits::for_format(format);
+    let input = ExtractInput {
+        path,
+        format,
+        class,
+    };
+    match service.extract(&input, &limits, &CancelToken::new()) {
+        Ok(_) => "read on retry".to_string(),
+        Err(error) => format!("{error}"),
+    }
 }
 
 fn collect(directory: &Path, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
