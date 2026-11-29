@@ -5,7 +5,7 @@ mod common;
 
 use common::*;
 use seeky_core::UnavailableReason;
-use seeky_store::{SearchStore, StoreError};
+use seeky_store::StoreError;
 
 fn instance_state(test_dir: &TestDir, kind: &str) -> (String, i64) {
     let connection = raw(test_dir);
@@ -96,9 +96,9 @@ fn instance_ahead_of_db_is_invalid() -> TestResult {
         snapshot.text().expect("text").lexical,
         seeky_store::Retriever::Unavailable(UnavailableReason::Corrupt)
     ));
-    let error = snapshot
-        .bm25_filtered("\"alpha\"*", 10, None)
-        .expect_err("an invalid lexical instance is unavailable");
+    let Err(error) = snapshot.lexical() else {
+        panic!("an invalid lexical instance is unavailable");
+    };
     assert!(
         matches!(error, StoreError::Index(_)),
         "unexpected {error:?}"
@@ -201,10 +201,7 @@ fn lexical_serves_while_vector_instance_rebuilds() -> TestResult {
         !snapshot.dense_available(),
         "the vector instance is invalid"
     );
-    assert_eq!(snapshot.bm25_filtered("\"alpha\"*", 10, None)?.len(), 1);
-    assert_eq!(
-        snapshot.filename_chunks_filtered("alpha", 10, None)?.len(),
-        1
-    );
+    assert_eq!(lexical_ids(&snapshot, "\"alpha\"*", 10)?.len(), 1);
+    assert_eq!(filename_passage_ids(&snapshot, "alpha", 10)?.len(), 1);
     Ok(())
 }

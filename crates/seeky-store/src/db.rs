@@ -417,25 +417,6 @@ pub(crate) fn ordinal_zero_passages(conn: &Connection, files: &[i64]) -> Result<
     Ok(files.iter().map(|file| rows.get(file).copied()).collect())
 }
 
-/// Passage IDs whose file satisfies every SQL-expressible predicate.
-pub(crate) fn chunk_ids_matching(conn: &Connection, filter: &ResolvedFilter) -> Result<Vec<i64>> {
-    let mut sql = String::from(
-        "SELECT p.id
-         FROM passages p
-         JOIN files f ON f.id = p.file_id
-         WHERE 1 = 1",
-    );
-    let mut values = Vec::new();
-    push_filter_predicates(filter, &mut sql, &mut values);
-    sql.push_str(" ORDER BY p.id");
-    let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
-    let rows = statement
-        .query_map(rusqlite::params_from_iter(values.iter()), |row| row.get(0))
-        .map_err(sqlite_to_store_error)?;
-    rows.collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(sqlite_to_store_error)
-}
-
 /// First metadata field required by an active predicate but absent from the
 /// index. Fails closed (SPEC-0002-R23).
 pub(crate) fn missing_filter_metadata(
@@ -826,33 +807,4 @@ pub(crate) fn apply_units(
         .map_err(sqlite_to_store_error)?;
     }
     Ok(())
-}
-
-/// The storage operations used by retrieval, without exposing SQLite to the
-/// search crate.
-///
-/// SPEC-0006-R20 (WP-2.5) removes this trait in favor of the index traits.
-pub trait SearchStore {
-    /// Every stored vector of the text channel's active vector instance.
-    fn all_embeddings(&self) -> Result<Vec<(i64, Vec<f32>)>>;
-    /// Lexical candidates with pushed-down predicates applied before `limit`.
-    fn bm25_filtered(
-        &self,
-        query: &str,
-        limit: usize,
-        filter: Option<&ResolvedFilter>,
-    ) -> Result<Vec<(i64, f64)>>;
-    /// Filename candidates with pushed-down predicates applied before `limit`.
-    fn filename_chunks_filtered(
-        &self,
-        query: &str,
-        limit: usize,
-        filter: Option<&ResolvedFilter>,
-    ) -> Result<Vec<i64>>;
-    /// Passage context for hydrated IDs, in input order.
-    fn chunk_contexts(&self, ids: &[i64]) -> Result<Vec<ChunkContext>>;
-    /// Passage IDs whose file satisfies every predicate.
-    fn chunk_ids_matching(&self, filter: &ResolvedFilter) -> Result<Vec<i64>>;
-    /// First required metadata field that is absent from the index.
-    fn missing_filter_metadata(&self, filter: &ResolvedFilter) -> Result<Option<&'static str>>;
 }

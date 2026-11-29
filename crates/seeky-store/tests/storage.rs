@@ -8,9 +8,7 @@ use common::*;
 use seeky_core::{
     GenerationId, GenerationState, IndexKind, PassageId, StorageEvent, StoreComponent,
 };
-use seeky_store::{
-    FailPoint, SearchStore, StorageReport, Store, StoreError, TestHooks, WriteCommand,
-};
+use seeky_store::{FailPoint, StorageReport, Store, StoreError, TestHooks, WriteCommand};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -289,7 +287,7 @@ fn corrupt_index_bytes_never_panic() -> TestResult {
                 .unwrap();
         }
         let snapshot = store.read()?;
-        let result = snapshot.all_embeddings();
+        let result = vector_hits(&snapshot, &[0.0_f32; 4], 10);
         assert!(result.is_err(), "corrupt bytes must be typed: {pattern:?}");
     }
     Ok(())
@@ -376,10 +374,9 @@ fn store_spans_contain_no_sentinels() -> TestResult {
     let path = corpus.join(format!("{SENTINEL}.txt"));
     write_file(&store, &root_id, &path, SENTINEL, SENTINEL)?;
     let snapshot = store.read()?;
-    let ids: Vec<PassageId> = snapshot
-        .bm25_filtered(&format!("\"{SENTINEL}\"*"), 10, None)?
+    let ids: Vec<PassageId> = lexical_ids(&snapshot, &format!("\"{SENTINEL}\"*"), 10)?
         .into_iter()
-        .map(|(id, _)| PassageId(id))
+        .map(PassageId)
         .collect();
     let hydrated = snapshot.hydrate_passages(&ids)?;
     assert_eq!(hydrated.units.len(), 1);
@@ -494,8 +491,8 @@ fn search_works_while_writer_paused() -> TestResult {
     .expect_err("paused after the full-disk fault");
     let snapshot = store.read()?;
     assert_eq!(snapshot.counts()?.documents, 1);
-    assert_eq!(snapshot.bm25_filtered("\"alpha\"*", 10, None)?.len(), 1);
-    assert!(snapshot.filename_chunks_filtered("alpha", 10, None)?.len() == 1);
+    assert_eq!(lexical_ids(&snapshot, "\"alpha\"*", 10)?.len(), 1);
+    assert!(filename_passage_ids(&snapshot, "alpha", 10)?.len() == 1);
     Ok(())
 }
 

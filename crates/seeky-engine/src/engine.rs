@@ -35,6 +35,7 @@ fn elapsed_ns(started: Instant) -> u64 {
 fn map_search_error(error: seeky_search::Error) -> EngineError {
     match error {
         seeky_search::Error::Storage(error) => EngineError::Storage(error),
+        seeky_search::Error::Index(error) => EngineError::Storage(error.into()),
         seeky_search::Error::Internal(message) => EngineError::Internal(message),
     }
 }
@@ -994,28 +995,31 @@ impl Engine {
             },
         };
 
-        let query_dimension = self
-            .inner
-            .engine
-            .lock()
-            .map_err(|_| internal!("engine lock poisoned"))?
-            .as_ref()
-            .map_or(0, |engine| engine.dimension() as usize);
         let result = {
             let snapshot = self.inner.store.read()?;
-            seeky_search::search_with_store(
-                &snapshot,
-                &seeky_search::SearchParameters {
-                    query: &request.query,
-                    query_vector: query_vector.as_deref(),
-                    query_dimension,
-                    limit,
-                    candidate_depths,
-                    filter: filter.as_ref(),
-                    filter_support: FilterSupport::FULL,
-                    telemetry: options.telemetry,
+            let allowed = filter
+                .as_ref()
+                .map(|filter| snapshot.filter_file_set(filter))
+                .transpose()?;
+            let lexical = snapshot.lexical()?;
+            let filename = snapshot.filename()?;
+            let vector = snapshot.vector(seeky_core::Modality::Text)?;
+            seeky_search::search_first_stage(&seeky_search::SearchParameters {
+                query: &request.query,
+                query_vector: query_vector.as_deref(),
+                limit,
+                candidate_depths,
+                filter: filter.as_ref(),
+                filter_support: FilterSupport::FULL,
+                allowed_files: allowed.as_ref(),
+                first_stage: seeky_search::FirstStage {
+                    lexical,
+                    filename,
+                    vector,
                 },
-            )
+                hydration: &snapshot,
+                telemetry: options.telemetry,
+            })
             .map_err(map_search_error)?
         };
 

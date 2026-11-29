@@ -565,3 +565,104 @@ pub fn write_manifest(
 pub fn blake3_hex(bytes: &[u8]) -> String {
     seeky_store::blake3_hex(bytes)
 }
+
+/// Lexical hits through the trait with the PoC's `bm25()` sign, so the
+/// migration parity check keeps comparing the same numbers (SPEC-0006-R23).
+pub fn lexical_bm25(
+    snapshot: &seeky_store::ReadSnapshot,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<(i64, f64)>, StoreError> {
+    let Some(index) = snapshot.lexical()? else {
+        return Ok(Vec::new());
+    };
+    let hits = index
+        .search(
+            &seeky_core::LexicalQuery {
+                text: query.to_string(),
+            },
+            seeky_core::UnitFilter::All,
+            limit,
+        )
+        .map_err(StoreError::Index)?;
+    Ok(hits
+        .into_iter()
+        .map(|hit| (hit.unit.0, -(hit.score as f64)))
+        .collect())
+}
+
+/// Lexical passage IDs through the trait.
+pub fn lexical_ids(
+    snapshot: &seeky_store::ReadSnapshot,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<i64>, StoreError> {
+    Ok(lexical_bm25(snapshot, query, limit)?
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect())
+}
+
+/// Filename hits as file IDs through the trait, in the backend's order.
+pub fn filename_file_ids(
+    snapshot: &seeky_store::ReadSnapshot,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<i64>, StoreError> {
+    let Some(index) = snapshot.filename()? else {
+        return Ok(Vec::new());
+    };
+    let hits = index
+        .search(
+            &seeky_core::FilenameQuery {
+                text: query.to_string(),
+            },
+            seeky_core::UnitFilter::All,
+            limit,
+        )
+        .map_err(StoreError::Index)?;
+    Ok(hits.into_iter().map(|hit| hit.unit.0).collect())
+}
+
+/// Filename hits mapped to ordinal-0 passages, as the search pipeline does.
+pub fn filename_passage_ids(
+    snapshot: &seeky_store::ReadSnapshot,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<i64>, StoreError> {
+    let files: Vec<seeky_core::FileId> = filename_file_ids(snapshot, query, limit)?
+        .into_iter()
+        .map(seeky_core::FileId)
+        .collect();
+    let passages = seeky_core::Hydration::ordinal_zero_passages(snapshot, &files)?;
+    Ok(passages
+        .into_iter()
+        .flatten()
+        .map(|passage| passage.0)
+        .collect())
+}
+
+/// Dense hits of the text instance through the trait.
+pub fn vector_hits(
+    snapshot: &seeky_store::ReadSnapshot,
+    values: &[f32],
+    limit: usize,
+) -> Result<Vec<(i64, f32)>, StoreError> {
+    let Some(index) = snapshot.vector(seeky_core::Modality::Text)? else {
+        return Ok(Vec::new());
+    };
+    let query = seeky_core::QueryVector {
+        space_key: index.space().space_key.as_str(),
+        values,
+    };
+    let hits = index
+        .search(&query, seeky_core::UnitFilter::All, limit)
+        .map_err(StoreError::Index)?;
+    Ok(hits
+        .into_iter()
+        .map(|hit| match hit.unit {
+            seeky_core::UnitRef::Passage(id) => (id.0, hit.score),
+            seeky_core::UnitRef::Visual(id) => (id.0, hit.score),
+        })
+        .collect())
+}

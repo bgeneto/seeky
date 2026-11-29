@@ -5,7 +5,7 @@ mod common;
 
 use common::*;
 use seeky_store::{
-    ChangeSeq, FileId, GenerationId, PassageId, SearchStore, StoreError, TestHooks, WriteCommand,
+    ChangeSeq, FileId, GenerationId, PassageId, StoreError, TestHooks, WriteCommand,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Barrier};
@@ -104,10 +104,9 @@ fn hydration_drops_units_deleted_after_index_read() -> TestResult {
     write_file(&store, &root_id, &corpus.join("b.txt"), "b", "needle beta")?;
     let ids: Vec<PassageId> = {
         let snapshot = store.read()?;
-        snapshot
-            .bm25_filtered("\"needle\"*", 20, None)?
+        lexical_ids(&snapshot, "\"needle\"*", 20)?
             .into_iter()
-            .map(|(id, _)| PassageId(id))
+            .map(PassageId)
             .collect()
     };
     assert_eq!(ids.len(), 2);
@@ -183,12 +182,14 @@ fn search_completes_while_writer_txn_is_open() -> TestResult {
         1,
         "the open write is invisible"
     );
-    let lexical = snapshot.bm25_filtered("\"alpha\"*", 10, None)?;
-    let filename = snapshot.filename_chunks_filtered("alpha", 10, None)?;
-    let dense = snapshot.all_embeddings()?;
+    let lexical = lexical_ids(&snapshot, "\"alpha\"*", 10)?;
+    let filename = filename_passage_ids(&snapshot, "alpha", 10)?;
     assert_eq!(lexical.len(), 1);
     assert_eq!(filename.len(), 1);
-    assert!(dense.is_empty());
+    assert!(
+        snapshot.vector(seeky_core::Modality::Text)?.is_none(),
+        "no semantic generation: the vector component is absent"
+    );
     drop(snapshot);
     release.wait();
     let seq = handle.join().expect("writer thread")?;
@@ -311,7 +312,7 @@ fn filename_channel_orders_by_whole_seconds_like_the_poc() -> TestResult {
             .wait()?;
     }
     let snapshot = store.read()?;
-    let hits = snapshot.filename_chunks_filtered("alpha", 10, None)?;
+    let hits = filename_passage_ids(&snapshot, "alpha", 10)?;
     let titles: Vec<String> = hits
         .iter()
         .map(|id| {
