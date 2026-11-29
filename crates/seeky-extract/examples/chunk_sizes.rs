@@ -133,7 +133,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut plans = Vec::new();
     for spec in &args.plans {
-        let plan = ChunkPlan::parse(spec).map_err(|error| format!("{spec:?}: {error}"))?;
+        // "legacy" is not a plan: it runs the deployed chunker, which has no
+        // recipe to parse. The placeholder is never used.
+        let plan = if spec == "legacy" {
+            ChunkPlan::CHARS_BASELINE
+        } else {
+            ChunkPlan::parse(spec).map_err(|error| format!("{spec:?}: {error}"))?
+        };
         plans.push((spec.clone(), plan));
     }
 
