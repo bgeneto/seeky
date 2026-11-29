@@ -1,0 +1,90 @@
+[package]
+name = "seeky-extract-fuzz"
+description = "cargo-fuzz targets for the extraction parsers (SPEC-0008-R12)"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+repository = "https://github.com/bgeneto/seeky"
+authors = ["Seeky contributors"]
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Its own workspace, deliberately: libFuzzer needs the nightly toolchain and the
+# sanitizer flags, and `cargo test --workspace` must never build this crate
+# (AGENTS.md §5, plan §9). Run it with `cargo +nightly fuzz ...` from here.
+[workspace]
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+libfuzzer-sys = "0.4"
+seeky-core = { path = "../../seeky-core" }
+seeky-extract = { path = ".." }
+
+# One binary per parser family (SPEC-0008-R12). `cargo fuzz list` reads these.
+[[bin]]
+name = "text"
+path = "fuzz_targets/text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "markdown"
+path = "fuzz_targets/markdown.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "html"
+path = "fuzz_targets/html.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "office"
+path = "fuzz_targets/office.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sheets"
+path = "fuzz_targets/sheets.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rtf"
+path = "fuzz_targets/rtf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "epub"
+path = "fuzz_targets/epub.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mail"
+path = "fuzz_targets/mail.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pdf"
+path = "fuzz_targets/pdf.rs"
+test = false
+doc = false
+bench = false
