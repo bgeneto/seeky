@@ -66,6 +66,13 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["r
 # allowed). One HNSW graph with f32/f16/i8 scalar variants, predicate filtering,
 # and a memory-mapped view of a saved index. No default path depends on it.
 usearch = "2.26.6"
+# The provisioning client's real transport (SPEC-0013 §4.3, Q3), enabled only
+# through seeky-provision's off-by-default `http` feature. MIT OR Apache-2.0
+# (ADR-0022 allowed) with the OS trust store only (SChannel / Security
+# Framework / OpenSSL): `native-tls-no-default` deliberately omits ureq's
+# `native-tls`, whose extra feature bundles `webpki-root-certs`
+# (CDLA-Permissive-2.0, not allowed by ADR-0022).
+ureq = { version = "3.5.2", default-features = false, features = ["native-tls-no-default"] }
 walkdir = "2.5.1"
 zip = "9.8.2"
 

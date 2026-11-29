@@ -3,12 +3,10 @@
 //!
 //! Everything that touches the network or the wall clock goes through a trait,
 //! so every test in this crate is hermetic: a scripted transport, a fake clock,
-//! a recording sleeper, and a fixed jitter. The shipping transport is the
-//! shell's; the crate and the contract stay library-internal so no third-party
-//! HTTP type crosses `seeky-provision` (SPEC-0001 §4.4). WP-6.2 ships the
-//! contract and the fake only because every candidate real client pulls
-//! `webpki-roots` (CDLA-Permissive-2.0), which needs a maintainer licence
-//! decision first (SPEC-0013 §4.3, Q3).
+//! a recording sleeper, and a fixed jitter. The shipping transport is
+//! [`ureq_transport::UreqTransport`] behind the off-by-default `http` feature,
+//! and it is the only code that can open a socket; the rest of the crate never
+//! sees a third-party HTTP type (SPEC-0001 §4.4).
 //!
 //! Requests carry a manifest-derived relative path, an optional inclusive byte
 //! range, an optional `If-None-Match`, and no other field (R15). There is no
@@ -254,6 +252,13 @@ impl Jitter for SystemJitter {
         }
     }
 }
+
+/// The production transport: `ureq` over the operating system's trust store.
+///
+/// Compiled only with the `http` feature; see the module docs for why the
+/// `native-tls-no-default` feature set is the one that passes ADR-0022.
+#[cfg(feature = "http")]
+pub mod ureq_transport;
 
 /// The retry budget and backoff shape for one file (SPEC-0013 §4.8, R8).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
