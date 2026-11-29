@@ -23,6 +23,9 @@ filename-challenger = ["dep:fst"]
 # behind `VectorIndex`. Off by default; the exact f32 SQLite scan stays the
 # registered default and no new dependency is needed.
 vector-challenger = []
+# WP-2.9 vector bake-off challenger: the USearch HNSW graph behind
+# `VectorIndex`, with f32, f16, and i8 scalar variants. Off by default.
+vector-challenger-usearch = ["vector-challenger", "dep:usearch"]
 
 [dependencies]
 blake3.workspace = true
@@ -34,6 +37,7 @@ serde_json.workspace = true
 tantivy = { workspace = true, optional = true }
 thiserror.workspace = true
 tracing.workspace = true
+usearch = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

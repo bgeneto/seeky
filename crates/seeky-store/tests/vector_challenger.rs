@@ -467,3 +467,211 @@ impl UnitFile for Scored<UnitRef> {
         }
     }
 }
+
+/// The same contract over the USearch HNSW graph (WP-2.9). The graph is
+/// approximate, so the push-down test asserts what a filtered search promises
+/// (only allowed units, up to the limit) rather than an exact global order.
+#[cfg(feature = "vector-challenger-usearch")]
+mod usearch_conformance {
+    use super::*;
+    use seeky_store::{UsearchConfig, UsearchScalar, UsearchVectorIndex, UsearchVectorWriter};
+
+    fn space(dimension: u32, scalar: UsearchScalar) -> VectorSpace {
+        VectorSpace {
+            space_key: "space-vector-bakeoff".to_string(),
+            parity_group: "pg-vector-bakeoff".to_string(),
+            modality: Modality::Text,
+            dimension,
+            encoding: scalar.encoding().to_string(),
+            metric: Metric::Dot,
+        }
+    }
+
+    fn build(scalar: UsearchScalar, count: i64, dimension: u32) -> UsearchVectorIndex {
+        UsearchVectorIndex::build(
+            space(dimension, scalar),
+            &unit_rows(count, dimension),
+            match scalar {
+                UsearchScalar::F32 => UsearchConfig::f32(),
+                UsearchScalar::I8 => UsearchConfig::i8(),
+            },
+        )
+        .expect("build")
+    }
+
+    #[test]
+    fn every_scalar_obeys_r21() {
+        // SPEC-0006-R21 for the f32 and i8 graph.
+        let query_values = vec![0.25_f32; 16];
+        for scalar in [UsearchScalar::F32, UsearchScalar::I8] {
+            let index = build(scalar, 40, 16);
+            let label = format!("{scalar:?}");
+            assert_eq!(index.units(), 40, "{label}");
+            let hits = index
+                .search(&query(index.space(), &query_values), UnitFilter::All, 5)
+                .expect("search");
+            assert_contract(&hits, 5);
+            assert_eq!(hits.len(), 5, "{label}");
+            assert_eq!(
+                hits,
+                index
+                    .search(&query(index.space(), &query_values), UnitFilter::All, 5)
+                    .expect("search"),
+                "{label} is deterministic"
+            );
+            assert!(
+                index
+                    .search(&query(index.space(), &query_values), UnitFilter::All, 0)
+                    .expect("search")
+                    .is_empty(),
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_scalar_pushes_the_file_filter_down() {
+        // SPEC-0006-R22 as a predicate on the traversal: only allowed units.
+        let query_values = vec![0.2_f32; 16];
+        for scalar in [UsearchScalar::F32, UsearchScalar::I8] {
+            let index = build(scalar, 40, 16);
+            let allowed = FileSet::new(vec![FileId(3), FileId(7)]);
+            let hits = index
+                .search(
+                    &query(index.space(), &query_values),
+                    UnitFilter::Files(&allowed),
+                    5,
+                )
+                .expect("search");
+            assert!(!hits.is_empty(), "{scalar:?} found an allowed unit");
+            assert!(
+                hits.iter().all(|hit| {
+                    hit.unit == UnitRef::Passage(PassageId(3))
+                        || hit.unit == UnitRef::Passage(PassageId(7))
+                }),
+                "{scalar:?}: {hits:?}"
+            );
+            assert!(
+                index
+                    .search(
+                        &query(index.space(), &query_values),
+                        UnitFilter::Files(&FileSet::new(Vec::new())),
+                        5
+                    )
+                    .expect("search")
+                    .is_empty(),
+                "{scalar:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_scalar_rejects_a_bad_query() {
+        // SPEC-0006-R24 for every scalar variant.
+        for scalar in [UsearchScalar::F32, UsearchScalar::I8] {
+            let index = build(scalar, 8, 12);
+            let short = [1.0_f32; 11];
+            assert!(matches!(
+                index
+                    .search(&query(index.space(), &short), UnitFilter::All, 2)
+                    .expect_err("reject"),
+                IndexError::DimensionMismatch {
+                    expected: 12,
+                    got: 11
+                }
+            ));
+            let mut values = [0.5_f32; 12];
+            values[0] = f32::NAN;
+            assert!(matches!(
+                index
+                    .search(&query(index.space(), &values), UnitFilter::All, 2)
+                    .expect_err("reject"),
+                IndexError::NonFiniteVector
+            ));
+            let values = [0.5_f32; 12];
+            assert!(matches!(
+                index
+                    .search(
+                        &QueryVector {
+                            space_key: "another-space",
+                            values: &values
+                        },
+                        UnitFilter::All,
+                        2
+                    )
+                    .expect_err("reject"),
+                IndexError::SpaceMismatch
+            ));
+        }
+    }
+
+    #[test]
+    fn the_saved_graph_reopens_as_a_view() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let index = build(UsearchScalar::I8, 24, 16);
+        let bytes = index.save(directory.path()).expect("save");
+        assert!(bytes > 0);
+        let reopened = UsearchVectorIndex::open_view(
+            index.space().clone(),
+            directory.path(),
+            UsearchConfig::i8(),
+            index.file_map(),
+            index.unit_map(),
+            index.scale(),
+        )
+        .expect("view");
+        assert_eq!(reopened.units(), 24);
+        assert_eq!(reopened.descriptor().backend, "usearch-hnsw-i8");
+        let query_values = vec![0.3_f32; 16];
+        assert_eq!(
+            index
+                .search(&query(index.space(), &query_values), UnitFilter::All, 4)
+                .expect("search"),
+            reopened
+                .search(&query(reopened.space(), &query_values), UnitFilter::All, 4)
+                .expect("search")
+        );
+    }
+
+    #[test]
+    fn the_writer_updates_the_graph_in_place() {
+        let mut writer =
+            UsearchVectorWriter::new(space(8, UsearchScalar::F32), UsearchConfig::f32(), None)
+                .expect("writer");
+        let values = [0.5_f32; 8];
+        VectorIndexWriter::apply(
+            &mut writer,
+            &[VectorChange::Upsert {
+                unit: UnitRef::Passage(PassageId(41)),
+                space_key: "space-vector-bakeoff",
+                parity_group: "pg-vector-bakeoff",
+                values: &values,
+            }],
+        )
+        .expect("apply");
+        VectorIndexWriter::commit(&mut writer, ChangeSeq(3)).expect("commit");
+        assert_eq!(writer.applied_through(), ChangeSeq(3));
+        assert_eq!(writer.index().units(), 1);
+        assert_eq!(
+            writer
+                .index()
+                .search(
+                    &query(&space(8, UsearchScalar::F32), &values),
+                    UnitFilter::All,
+                    3
+                )
+                .expect("search")
+                .len(),
+            1
+        );
+        VectorIndexWriter::apply(
+            &mut writer,
+            &[VectorChange::Delete {
+                unit: UnitRef::Passage(PassageId(41)),
+            }],
+        )
+        .expect("apply");
+        VectorIndexWriter::commit(&mut writer, ChangeSeq(4)).expect("commit");
+        assert_eq!(writer.index().units(), 0);
+    }
+}
