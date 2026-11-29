@@ -22,6 +22,24 @@ Entry format:
 
 ## Entries
 
+### D-0018 — WP-1.2 real smoke evidence and the lexical PDF gap (2026-11-29)
+- By: orchestrator, Phase 1
+- Question: WP-1.2's last item was a real `eval --corpus sdc-smoke` report; the
+  lexical CI config disables PDFium, so the run indexes 93 of 180 documents
+  and cannot score the 17 PDFs or the formats outside the allowlist.
+- Options: hold WP-1.2 until a lexical-with-extraction mode exists; commit the
+  lexical-only report as the WP-1.2 evidence and track the coverage gap.
+- Chosen: commit the report (`docs/benchmarks/results/2026-11-29-smoke-eval/`,
+  macro nDCG@10 0.267780, byte-identical repeat) and mark WP-1.2 Done. The
+  report states the lower bound, and the coverage gap is a gate-design decision
+  for WP-1.8/Phase 3, not a reason to delay the harness evidence. No threshold,
+  config, or engine behavior changed.
+- Revert: keep WP-1.2 In progress and reopen the report if the gate must
+  include PDFs before the harness is accepted.
+- Links: [report](../benchmarks/results/2026-11-29-smoke-eval/report.md),
+  [PR #52](https://github.com/bgeneto/seeky/pull/52),
+  [SPEC-0003](../specs/SPEC-0003-evaluation-harness.md)
+
 ### D-0017 — Delegated acceptance of SPEC-0007 v0.4 and SPEC-0008 v0.3 (2026-11-29)
 - By: orchestrator, Phase 3 (acceptance reviewer: `llm:deepseek-flash@2026-11-29`,
   an independent session that did not write or edit either spec)

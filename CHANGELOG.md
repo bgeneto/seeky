@@ -12,6 +12,14 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Real `sdc-smoke` dev smoke evaluation (WP-1.2): the hardware-free lexical
+  CI config (`semantic = false`, CPU, no model) is run on the published
+  `sdc-smoke-v1` judgments at commit `b1a61b4`, with unmodified raw artifacts
+  and a byte-identical repeat run. Macro nDCG@10 is 0.267780 over 40 dev
+  queries. The lexical mode disables PDFium and four formats are outside the
+  extractor allowlist, so only 93 of 180 documents and 71 of 164 relevant
+  judgments are retrievable; the figures are a lower bound. Report:
+  `docs/benchmarks/results/2026-11-29-smoke-eval/report.md`.
 - Indexing pipeline spec accepted (SPEC-0007 v0.4, delegated under
   ADR-0029): durable jobs keyed by root, path, lane, and generation; the
   migration v3 mapping; two-speed lanes; the governor modes and battery
