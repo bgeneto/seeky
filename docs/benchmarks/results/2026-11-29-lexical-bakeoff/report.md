@@ -247,8 +247,9 @@ Decision per methodology §7: **no candidate qualifies as a winner.** FTS5
 `unicode61 remove_diacritics 2` stays the default; the challenger code stays
 behind the off-by-default `lexical-challenger` feature and nothing switches
 automatically. [ADR-0030](../../../adr/0030-lexical-engine-and-analyzer.md) is
-written **Proposed** (awaiting the delegated review); WP-2.7 stays **In
-progress** until an accepted ADR names the default.
+**Accepted (delegated)** and keeps the as-built FTS5 default; WP-2.7 is Done,
+with Stage B, the paired path, and document-level depth owned by WP-2.7's
+remaining items.
 
 Follow-ups this report justifies:
 

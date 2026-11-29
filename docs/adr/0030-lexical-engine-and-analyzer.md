@@ -1,6 +1,6 @@
 # ADR-0030 — Lexical engine and analyzer default
 
-- **Status:** Proposed (draft for the acceptance reviewer; ADR-0029)
+- **Status:** Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029)
 - **Date:** 2026-11-29
 - **Relates to:** ADR-0020 (pluggable index backends), ADR-0018 (lexical-first
   availability), ADR-0022 (license gate)

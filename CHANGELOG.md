@@ -12,6 +12,14 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Lexical and filename defaults accepted (ADR-0030 and ADR-0031, delegated
+  under ADR-0029): the FTS5 `unicode61 remove_diacritics 2` lexical default and
+  the SQL filename default stay, with Tantivy and the scored filename indexes
+  off by default behind their challenger features. The Stage A reports are the
+  evidence; Stage B, the paired tests, a SPEC-0006 `modified` amendment, the
+  smoke-gate re-baseline, per-language wiring, and external-component wiring are
+  the named adoption gates. A 5–6× filename quality gap remains a known
+  Instant-stage limitation until then.
 - Release builds now unwind (ADR-0032, SPEC-0001 v0.3): the release profile
   uses `panic = "unwind"` instead of `abort`, so a malformed file cannot abort
   the app and extraction's `PanicContained` guard is real in shipped builds.

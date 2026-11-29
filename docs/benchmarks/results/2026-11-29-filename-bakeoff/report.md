@@ -287,10 +287,11 @@ Decision per methodology §7:
    candidate has a Stage B number on T1, and none has a paired test. Per
    ADR-0029's "prefer the reversible and conservative option", the default
    stays `sql-filename` and `trigram-filename` is named the leading candidate
-   in [ADR-0031](../../../adr/0031-filename-index.md) (Proposed), with
-   `fts5-filename` as the lower-disk alternative.
-3. **WP-2.8 stays In progress** until the ADR is accepted and the winner is the
-   default.
+   in [ADR-0031](../../../adr/0031-filename-index.md) (Accepted, delegated),
+   with `fts5-filename` as the lower-disk alternative.
+3. **WP-2.8 is Done** for the Stage A evidence; the default switch stays gated
+   on the named preconditions (Stage B, paired test, `modified` in
+   `FileChange`, smoke-gate re-baseline, external wiring).
 
 Follow-ups this report justifies:
 

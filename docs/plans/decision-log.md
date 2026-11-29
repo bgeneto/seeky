@@ -22,6 +22,40 @@ Entry format:
 
 ## Entries
 
+### D-0056 — Filename matching keeps the SQL default; trigram is the candidate (2026-11-29)
+- By: orchestrator, WP-2.8; accepted by the delegated reviewer under ADR-0029
+- Question: adopt a scored filename index after the Stage A gap?
+- Options: keep `sql-filename`, adopt `trigram-filename`, adopt `fts5-filename`, or wait.
+- Chosen: keep the default. The Stage A screen shows the SQL matcher loses
+  ~5–6× nDCG@10 and ranks `filename_partial` at 17–29 where challengers rank
+  1–2, but the three challengers tie at n=40; [ADR-0031](../adr/0031-filename-index.md)
+  is accepted and names `trigram-filename` the leading candidate with
+  `fts5-filename` as the lower-disk fallback. Adoption is gated on Stage B, a
+  paired test, `modified` in `FileChange` (SPEC-0006 amendment), the
+  smoke-gate re-baseline (WP-1.8/maintainer), and external-component wiring.
+  The 5–6× gap stays a known Instant-stage limitation until then.
+- Revert: re-open the ADR if Stage B fails the gates, or reverse the acceptance
+  if the evidence changes.
+- Links: [ADR-0031](../adr/0031-filename-index.md),
+  [report](../benchmarks/results/2026-11-29-filename-bakeoff/report.md),
+  [PR #47](https://github.com/bgeneto/seeky/pull/47)
+
+### D-0055 — Lexical default stays FTS5; Tantivy remains a challenger (2026-11-29)
+- By: orchestrator, WP-2.7; accepted by the delegated reviewer under ADR-0029
+- Question: switch the lexical engine or analyzer after the Stage A screen?
+- Options: adopt Tantivy or a different analyzer, or keep the as-built FTS5
+  `unicode61 remove_diacritics 2` default.
+- Chosen: keep the default; no challenger beats it on the fixed dev screen, and
+  [ADR-0030](../adr/0030-lexical-engine-and-analyzer.md) is accepted with
+  Tantivy behind the off-by-default `lexical-challenger` feature. Stage B, the
+  paired path, and document-level depth stay with WP-2.7; per-language routing
+  with WP-3.9; external wiring with the adopting WP. `fst`/`utf8-ranges` are
+  used under the MIT arm (Unlicense is not on the allowlist).
+- Revert: re-open the ADR if Stage B shows a significant win.
+- Links: [ADR-0030](../adr/0030-lexical-engine-and-analyzer.md),
+  [report](../benchmarks/results/2026-11-29-lexical-bakeoff/report.md),
+  [PR #41](https://github.com/bgeneto/seeky/pull/41)
+
 ### D-0054 — Release builds unwind so extraction panics stay contained (2026-11-29)
 - By: orchestrator, WP-3.5; accepted by the delegated reviewer under ADR-0029
 - Question: SPEC-0001-R8 pinned `panic = "abort"` while SPEC-0008-R10 needs
