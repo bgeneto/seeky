@@ -1,0 +1,34 @@
+[package]
+name = "seeky-publish"
+description = "Internal CI-only asset publisher for the Seeky asset bucket (never shipped)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[lib]
+name = "seeky_publish"
+path = "src/lib.rs"
+
+[[bin]]
+name = "seeky-publish"
+path = "src/main.rs"
+
+[dependencies]
+# ADR-0022: BSD-3-Clause (the signing half of the same crate the client uses to
+# verify). No object-storage client, no credential, and no internal crate:
+# SPEC-0013-R4 keeps the provisioner graph free of a publisher.
+ed25519-dalek.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

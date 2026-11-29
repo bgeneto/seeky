@@ -8,6 +8,7 @@ mod evaluation;
 mod extraction;
 mod indexing;
 mod infer;
+mod provision;
 mod reconcile;
 mod storage;
 pub use evaluation::{
@@ -43,6 +44,11 @@ pub use infer::{
     RerankOptions, ResizePolicy, SessionConfig, ShapeMode, SpaceRecipe, SparseEncoder,
     SparseVector, TaggedVector, TensorDtype, TensorRole, TensorSpec, TextEmbedder,
     TokenizerErrorKind, TokenizerSpec, VisionEmbedder, Workload,
+};
+pub use provision::{
+    ASSET_MANIFEST_SCHEMA_VERSION, AssetClass, AssetEntry, AssetFile, AssetId, AssetLicense,
+    AssetManifest, CpuIsaLevel, FileRole, HardwareReq, PlatformArch, PlatformOs, PlatformReq,
+    sha256_from_hex, sha256_hex,
 };
 pub use reconcile::{ReconcileFile, ReconcileReport};
 use serde::Serialize;
