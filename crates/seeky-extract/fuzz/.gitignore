@@ -1,0 +1,4 @@
+# cargo-fuzz output: builds, corpus expansions, and crash artifacts.
+target/
+corpus/**/coverage/
+artifacts/
