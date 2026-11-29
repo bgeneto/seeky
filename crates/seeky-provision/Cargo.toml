@@ -24,6 +24,12 @@ tracing.workspace = true
 # Ed25519 verification (BSD-3-Clause, ADR-0022 allowed). The asymmetric half
 # of signing lives only in tools/seeky-publish; the client ships verification.
 ed25519-dalek.workspace = true
+# Available bytes for the free-space precheck (SPEC-0013-R14). MIT OR
+# Apache-2.0 (ADR-0022 allowed), no libc, no unsafe in this crate.
+fs4 = { workspace = true }
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

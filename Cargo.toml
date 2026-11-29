@@ -27,6 +27,11 @@ ed25519-dalek = { version = "3.0.0", default-features = false, features = ["fast
 # dependency-free; prefix enumeration and the Levenshtein automaton are what
 # the in-memory alternatives would otherwise have to reimplement.
 fst = { version = "0.4.7", features = ["levenshtein"] }
+# Available bytes for the provisioning free-space precheck (SPEC-0013-R14).
+# MIT OR Apache-2.0 (ADR-0022 allowed); pure Rust, no libc, no unsafe needed in
+# seeky-provision. Cross-platform statvfs/GetDiskFreeSpaceEx. Pinned to the
+# version the rest of the tree already carries, so no duplicate enters the lock.
+fs4 = { version = "0.13.1", default-features = false, features = ["sync"] }
 half = "2.7.1"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 notify = "9"

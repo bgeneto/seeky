@@ -4549,10 +4549,12 @@ name = "seeky-provision"
 version = "0.1.0"
 dependencies = [
  "ed25519-dalek",
+ "fs4",
  "seeky-core",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "thiserror 2.0.21",
  "tracing",
 ]
