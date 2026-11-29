@@ -350,7 +350,19 @@ fn indexer_events_are_typed_and_carry_lane_and_reason() -> common::TestResult {
     engine.index_path(&corpus)?;
     let mut saw_job = false;
     let mut saw_drain = false;
-    while let Ok(event) = events.try_recv() {
+    // `index_path` returns when the scope tracker resolves, and `run_job`
+    // resolves it right after publishing `JobFinished`. A lane publishes
+    // `BacklogDrained` from its next idle pass, which is after that, so drain
+    // the receiver until both events arrive instead of once on return.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !(saw_job && saw_drain) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let Ok(event) = events.recv_timeout(remaining) else {
+            break;
+        };
         match event {
             IndexerEvent::JobFinished { lane, outcome } => {
                 assert_eq!(lane, Lane::Fast);
