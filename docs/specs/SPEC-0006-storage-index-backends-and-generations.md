@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (2026-11-27, gate H7; §4.5 amended in v0.3) |
-| Version | 0.3 |
+| Status | Accepted (2026-11-27, gate H7; §4.5 amended in v0.3; schema step 4 added in v0.4) |
+| Version | 0.4 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 2 — WP-2.4, WP-2.5, WP-2.13 (storage side; SPEC-0005 owns the manifest and `Embedder` side); Phase 3 — WP-3.7 |
 | Crates touched | `seeky-core` (IDs, index traits, generation and channel types, `IndexError`), `seeky-store` (schema, migrations, writer actor, reader pool, as-built backends, generations, embedding-cache table), `seeky-search` (retrieval through the traits; fusion over N rankings), `seeky-engine` (generation manager, wiring) |
@@ -172,6 +172,11 @@ dependency limit (SPEC-0001-R14): only `serde` and `thiserror`.
 - As-built backends store everything inside `seeky.db` (location `sqlite`);
   such a generation still gets a `GENERATION.json` (with no component
   directories) so that layout and recovery have one code path.
+- The OCR provenance tables (`ocr_files`, `ocr_pages`, §4.2 step 4) live inside
+  `seeky.db` like the other as-built data: no component instance, no
+  `index/components/<build-key>/` directory, no `cache/` entry, and no
+  `GENERATION.json` reference, so writing OCR provenance never touches a
+  generation directory and needs no outbox row (v0.4).
 - **Shared components (content-addressed).** A component instance is stored
   under `index/components/<build-key>/`, never inside a generation directory.
   Two generations whose components have equal build keys reference the same
@@ -192,8 +197,10 @@ dependency limit (SPEC-0001-R14): only `serde` and `thiserror`.
 
 `PRAGMA journal_mode=WAL; synchronous=NORMAL; foreign_keys=ON; busy_timeout`
 as built. `user_version`: 0 = empty or PoC (distinguished by fingerprint),
-1 = PoC schema (logical), 2 = this schema. Later specs add columns and tables
-only through numbered migrations (R3).
+1 = PoC schema (logical), 2 = this schema, 3 = the job-key migration
+(SPEC-0007 v0.4 §4.6), 4 = the OCR provenance tables (v0.4, below). Later specs
+add columns and tables only through numbered migrations (R3). A fresh database
+is created directly at the latest version; an older one walks the forward steps.
 
 ```sql
 CREATE TABLE store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
@@ -342,6 +349,71 @@ CREATE TABLE models (                      -- skeleton; semantics in SPEC-0005
 
 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 ```
+
+#### Schema step 4 — OCR provenance tables (v3 → v4)
+
+Added by this revision for [SPEC-0009](SPEC-0009-ocr-asset-pack.md) v0.3 §4.3
+(§7.1 A-2), which owns the **data contract**; this spec owns the DDL, the
+`user_version` bump, and the migration. A fresh database is created at v4 with
+these tables; a v2 or v3 database applies one forward step that **creates these
+two tables only**.
+
+```sql
+-- OCR provenance. No column is added to files or any other table, and no
+-- generation, channel, vector, or index instance is created (SPEC-0009-R21).
+-- The transcribed text itself is passages with source = 'ocr' (§4.2); these
+-- rows hold no text and no pixel bytes, only identity, counts, and hashes.
+CREATE TABLE ocr_files (                   -- one row per file with OCR provenance
+  file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+  engine_id TEXT NOT NULL,                 -- OcrCapabilityIdentity::engine_id()
+  engine_revision TEXT NOT NULL,           -- OcrCapabilityIdentity::engine_revision()
+  preprocessing_version INTEGER NOT NULL,  -- ocr.preprocessing_version
+  outcome TEXT NOT NULL,                   -- 'text_only' | 'ocred' | 'partial_ocred'
+                                           -- | 'image_only' | 'unavailable' | 'failed':
+                                           -- 1:1 with SPEC-0009's OcrFileOutcome, no free text
+  pages_total INTEGER NOT NULL,            -- candidate pages, not the PDF page count
+  pages_ocred INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE ocr_pages (                   -- unique per (file, page), so a re-OCR replaces
+  file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+  page INTEGER NOT NULL,                   -- 1-based; an image file is page 1
+  engine_id TEXT NOT NULL,
+  engine_revision TEXT NOT NULL,
+  preprocessing_version INTEGER NOT NULL,
+  mean_confidence REAL,                    -- NULL when the engine scores nothing
+  raster_sha256 BLOB NOT NULL,             -- SHA-256 of the rendered page
+  text_sha256 BLOB NOT NULL,               -- SHA-256 of the transcribed text
+  characters INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (file_id, page)
+) WITHOUT ROWID;
+```
+
+Migration rules (R3):
+
+- Forward-only and additive: one step from 3 to 4 inside its own `IMMEDIATE`
+  transaction that also sets `user_version = 4`, `CREATE TABLE` only, no
+  `ALTER TABLE`, no data rewrite, no backfill. Existing `files`, `passages`,
+  `index_instances`, `generations`, and `generation_components` rows are
+  unchanged, so no reindex is needed and nothing is rebuilt (SPEC-0009-R21).
+- R4's PoC migration is unchanged: it still lands the PoC content at v2, and the
+  same open continues through steps 3 and 4, so a PoC database also ends at v4.
+- Because the version rises, a binary that supports at most v3 refuses a v4
+  store with R6's `StoreError::SchemaTooNew { found: 4, supported: 3 }` without
+  writing to it; in-place downgrade is not supported and the documented
+  backup/restore path applies (SPEC-0009-R21). The added tables are
+  content-harmless to a newer binary.
+- The step is idempotent under crash recovery: a step that fails rolls back with
+  its `user_version` (R3), so a half-created pair of tables is impossible.
+
+> **Numbering note (recorded, not silent).** SPEC-0009 §7.1 A-2, written before
+> WP-3.1 merged, calls this "schema step 3" with `user_version` 3. Migration v3
+> is already SPEC-0007 v0.4 §4.6's job-key change and is implemented
+> (`LATEST_SCHEMA = 3`), so the OCR tables are step 4 and a v3 binary is the one
+> that must refuse a v4 store. Everything else in A-2 is applied as written; the
+> decision is reported in the PR for the orchestrator to confirm or renumber.
 
 PoC → v2 mapping (R4, R5): `roots` → `roots`; `documents` → `files`
 (`doc_id` = old `id`, `rel_path` computed from the root path, `file_class`
@@ -775,6 +847,7 @@ tests in `crates/seeky-store/tests/` and say so in their doc comment.
 | `build_resumes_after_restart_without_reembedding`, `new_request_abandons_building_generation` | integration / unit | R38 |
 | `build_refused_when_disk_insufficient`, `build_pauses_on_low_disk` | unit | R39 |
 | `generation_status_has_no_paths`, `provider_change_in_parity_group_keeps_generation` | unit | R40 |
+| `ocr_step_adds_tables_and_leaves_existing_rows_unchanged` (v3 fixture → v4, row counts and file hashes of untouched tables compared), `v3_binary_refuses_a_v4_store` (R6 `SchemaTooNew { found: 4, supported: 3 }`, database file hash unchanged) | integration / unit | R2, R3, R6 (v0.4 step 4) |
 
 Concurrency tests synchronize with barriers and channels, never sleeps
 (AGENTS.md §6 Tests). Unit tests never assert ranking quality.
@@ -846,6 +919,7 @@ progressive activation (Q2).
 
 | Version | Date | Change |
 |---|---|---|
+| 0.4 | 2026-11-29 | Schema step 4 for [SPEC-0009](SPEC-0009-ocr-asset-pack.md) v0.3 §4.3 (§7.1 A-2, decision log D-0041): the `ocr_files` and `ocr_pages` tables, `user_version` 4, and one forward-only step that creates the two tables and nothing else — no `files` column, no generation, channel, or vector, no backfill, no reindex; a binary that supports at most v3 refuses a v4 store with R6's `SchemaTooNew`, and §6.1 gets `ocr_step_adds_tables_and_leaves_existing_rows_unchanged` and `v3_binary_refuses_a_v4_store`. No requirement ID or requirement text changed. SPEC-0009 A-2 calls this step 3 with `user_version` 3; WP-3.1's job-key migration already owns v3 (SPEC-0007 v0.4 §4.6, `LATEST_SCHEMA = 3`), so the number shifts to 4 and the note in §4.2 records it. |
 | 0.3 | 2026-11-29 | §4.5 command-list amendment (decision log D-0014, authorized for the third Phase 3 pass): `CommitFile { file, passages, jobs_done }` replaces `UpsertFile`, and `CommitEmbeddings { generation, entries, jobs_done }` replaces `PutVectors` + `PutCache`, so each data commit is atomic with its job completions and has one canonical path; `EmbeddedUnit` folds `VectorRecord` + `CacheRecord`. No requirement changes — R8/R9/R10/R16/R17 hold unchanged. §5.1/§5.3 prose updated. |
 | 0.2 | 2026-11-27 | Accepted at gate H7: Q1 drop PoC vectors; Q2 coverage ≥ active over the same `commit_seq` and only with a parity group (R35); Q3 shared, content-addressed component instances under `index/components/<build-key>/` (§4.1, §5.3, §5.5); Q4–Q14 defaults accepted; architecture docs corrected |
 | 0.1 | 2026-11-27 | Initial draft (Lane N): storage layout and schema v2, PoC migration, writer actor and WAL readers, typed errors and privacy, backend traits and as-built adapters, embedding channels and modality, index generations with promotion and GC |
