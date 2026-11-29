@@ -3,19 +3,19 @@
 | Field | Value |
 |---|---|
 | Status | Draft |
-| Version | 0.2 |
+| Version | 0.3 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 2, 3 — WP-2.11 (screening handoff), WP-3.8 (bake-off, engine, pack) |
 | Crates touched | `seeky-core` (OCR types, the `OcrEngine` slot, config), `seeky-infer` (ORT engine and the OS-native adapter), `seeky-extract` (candidate-page rasterization through PDFium, image decoding, the `OcrTranscriber` hand-off), `seeky-store` (the OCR provenance tables; schema owned by SPEC-0006 v3, §7.1 A-2), `seeky-engine` (OCR scheduling, outcome recording). **Not** `seeky-provision`: download, verification, install, and rollback are [SPEC-0013](SPEC-0013-provisioning-and-distribution.md)'s. |
 | Governing docs | [vision](../product/vision.md) P1, P2, P3, P4, P5, P6, P7, P8; [ADR-0019](../adr/0019-single-inference-engine.md); [ADR-0021](../adr/0021-no-generative-models-in-product.md); [ADR-0022](../adr/0022-permissive-license-gate.md); [ADR-0025](../adr/0025-automatic-provider-opt-in-gpu-tier-full-speed.md); [architecture/indexing](../architecture/indexing.md) §2.3; [architecture/inference-and-models](../architecture/inference-and-models.md) §1–§4; [SPEC-0005](SPEC-0005-model-manifest-and-ort-adapter.md) §4.2; [SPEC-0006](SPEC-0006-storage-index-backends-and-generations.md) §4; [SPEC-0007](SPEC-0007-indexing-pipeline.md) §4–§5; [SPEC-0008](SPEC-0008-document-extraction.md) R23/R24 and §5.4 |
 | Benchmark gates | O1–O4 ([methodology](../benchmarks/methodology.md) §5.4), S2 and S5 while OCR runs (§5.1), I1/I3 no regression (§5.2), the §8.6 new-engine margin for the GPU pack, and §8.8 determinism |
 
-> **Acceptance and implementation dependency.** SPEC-0008 is **Draft (v0.3)** and
-> is the normative source for the candidate threshold, the `OcrProvenance` value,
-> and the `ImageOnly` outcome this spec builds on. WP-3.8 may therefore not start
-> before SPEC-0008 is Accepted, and this spec's R13, R14, R19, and R21 inherit
-> that dependency. The cross-spec amendments in §7.1 land before WP-3.8's first
-> commit, not before this Draft can be reviewed.
+> **Acceptance and implementation dependency.** SPEC-0008 is **Accepted v0.3**
+> and is the normative source for the candidate threshold, the `OcrProvenance`
+> value, and the `ImageOnly` outcome this spec builds on, so that dependency is
+> satisfied. The remaining gate before implementation is the five cross-spec
+> amendments in §7.1 (A-1–A-5), which land before WP-3.8's first commit and not
+> before this Draft can be reviewed.
 
 ## 1. Problem and goal
 
@@ -72,7 +72,7 @@ never fails extraction, and never receives generated text.
   greedy decode loop (SPEC-0005, extended additively by §4.1 and §7.1 A-1);
   download, signature, resume, install, repair, capability state, and the
   licence refusal (SPEC-0013); extraction, normalization, chunking, language
-  identification, and the provenance *value* (SPEC-0008, Draft v0.3);
+  identification, and the provenance *value* (SPEC-0008, Accepted v0.3);
   `user_version`, migrations, the `ocr_files`/`ocr_pages` DDL, job queue, lanes,
   lane priority, cache, reconcile, memory ceiling, and governor modes (SPEC-0006
   v0.4 / SPEC-0007); stores, index generations, and channels (SPEC-0006);
@@ -100,20 +100,20 @@ WP-2.11 Stage A.
 | SPEC-0009-R3 | 2.11 | Where a GPU pack is installed, the engine shall use it only for OCR, shall never make it a dependency of the default path, shall never download or activate it without an explicit user action, and its absence or removal shall change no text-path result, no index generation, and no CPU-tier behaviour. | integration with a fake pack `gpu_pack_absence_changes_nothing`; unit `gpu_pack_is_never_selected_for_text_workloads` (fake providers); inspection: no GPU provider reaches the query or embedding path | Open |
 | SPEC-0009-R4 | 2.11 | Before a GPU pack may ship, its bake-off report shall clear the [methodology](../benchmarks/methodology.md) §8.6 OCR margin over the CPU default tier on the reference GPU and pass O4a/O4b on the scanned-document slices, and every provider variant of the pack that the engine may load on CPU fallback shall transcribe the parity page set identically to the pack's reference variant (the parity-on-load rule of SPEC-0005-R17 and ADR-0019 decision 7); until all hold, the GPU pack shall not be published, offered, or installed. | benchmark gate (GPU margin, pending a GPU host); parity test `gpu_pack_variants_transcribe_parity_pages_identically` (`hw-tests`); report review | Open |
 | SPEC-0009-R5 | 2.11 | This spec shall select no default: the CPU default model, the default on/off state of OCR, and the existence of a GPU pack are decided by WP-3.8's bake-off report and its ADR, and the engine shall read all three from configuration and the manifest rather than from a compiled-in constant. | inspection: no model id, size, or language list is hardcoded in `seeky-infer`/`seeky-engine` OCR code (audit A10 rule); unit `ocr_selection_comes_from_config_and_manifest` | Open |
-| SPEC-0009-R6 | 2.11 | Every **redistributed** OCR asset entry (the CPU model pack and any GPU pack) shall carry in its manifest entry the SPDX identifier, the ADR-0022 status, a licence file, a notice file, the upstream URL, and the pinned revision, so that SPEC-0013-R25/R26 can refuse an entry that is missing metadata or not allowed; this spec shall add no second provisioner gate, a **review-required** asset shall be installable only through SPEC-0013's explicit review flag, and the excluded candidates (OCRia, OXR-1.0, `gety-ocr-v0`, and dots.ocr while its supplemental terms stay uncleared) shall appear in no published OCR manifest. | unit `ocr_asset_entry_carries_licence_and_notice_metadata` (fake manifest); inspection `no_excluded_candidate_appears_in_a_published_ocr_manifest`; SPEC-0013-R25/R26 own the refusal | Open |
-| SPEC-0009-R7 | 3.8 | `OcrEngine` shall be the only entry point through which the engine obtains transcribed text; every implementation — detection + recognition on ONNX Runtime, the gated transcription decoder, and the OS-native component — shall satisfy it; and no implementation shall add a second inference engine, because an OS OCR API is a local platform API, not a neural runtime: the default path keeps exactly one OCR engine, and an OS component that may be the CPU default therefore adds no ORT session, no parity vectors, and no redistributed model. | compile-time `Send + Sync` and trait-object assertions; inspection `cargo tree`/`deny.toml` (ORT direct in `seeky-infer`, OS binding behind `cfg(windows)`, no second runtime); unit `os_adapter_implements_ocr_engine_without_ort`; inspection `os_default_still_has_exactly_one_ocr_engine` | Open |
+| SPEC-0009-R6 | 2.11 | Every **redistributed** OCR asset entry (the CPU model pack and any GPU pack) shall carry in its manifest entry the SPDX identifier, the ADR-0022 status, a licence file, a notice file, the upstream URL, and the pinned revision, so that SPEC-0013-R25/R26 can refuse an entry that is missing metadata or not allowed; this spec shall add no second provisioner gate, a **review-required** asset shall be installable only through SPEC-0013's explicit review flag (so a cleared entry — dots.ocr if and when its terms are cleared — may appear that way), and an excluded candidate that is **forbidden** (OCRia, OXR-1.0, `gety-ocr-v0`) or still uncleared (dots.ocr today) shall appear in no published OCR manifest. | unit `ocr_asset_entry_carries_licence_and_notice_metadata` (fake manifest); inspection `no_forbidden_or_uncleared_candidate_appears_in_a_published_ocr_manifest`; SPEC-0013-R25/R26 own the refusal | Open |
+| SPEC-0009-R7 | 3.8 | `OcrEngine` shall be the only entry point through which the engine obtains transcribed text; every implementation — detection + recognition on ONNX Runtime, the gated transcription decoder, and the OS-native component — shall satisfy it and shall report an `OcrCapabilityIdentity` for provenance (a model-backed engine names its asset and additionally returns `Some(ActiveModelDescriptor)`; the OS component returns `OsComponent { api, revision }` and `None`, because it has no model id, variant, tokenizer, space, or parity vectors to report); and no implementation shall add a second inference engine, because an OS OCR API is a local platform API, not a neural runtime: the default path keeps exactly one OCR engine, and an OS component that may be the CPU default therefore adds no ORT session, no parity vectors, and no redistributed model. | compile-time `Send + Sync` and trait-object assertions; inspection `cargo tree`/`deny.toml` (ORT direct in `seeky-infer`, OS binding behind `cfg(windows)`, no second runtime); unit `os_adapter_implements_ocr_engine_without_ort`; inspection `os_default_still_has_exactly_one_ocr_engine` | Open |
 | SPEC-0009-R8 | 3.8 | `OcrEngine::recognize_page_detailed` shall return the page text, its lines, and the mean confidence when the engine provides scores (`None` otherwise), shall accept no prompt, temperature, or sampling parameter, and `recognize_page` shall be a **provided** method returning `recognize_page_detailed(..).text`, so the two forms cannot diverge by type and no caller can inject a transcription instruction. | compile/inspection of the provided method; unit `ocr_engine_detailed_api_is_prompt_free`; unit `recognize_page_delegates_to_detailed` (fake engine) | Open |
 | SPEC-0009-R9 | 3.8 | For the same page pixels, engine, and preprocessing version, two transcriptions shall produce identical text and identical line order, on every platform and run, including the transcription decoder's greedy decode loop. | `hw-tests` `ocr_transcription_is_byte_identical_across_runs`; determinism row of the WP-3.8 report (§8.8) | Open |
 | SPEC-0009-R10 | 3.8 | OCR output shall enter the index only as the **verbatim transcribed text** of a page, and the engine shall produce no caption, summary, description, answer, translation, annotation, or query text from a page or about a document; a transcription-architecture model may be used only through ADR-0021 decision 2's gate — the fixed manifest prompt, greedy decoding, a bounded output length, and the O4 hallucination gate — and only as that transcriber (`ModelRole::OcrTranscribe`), never for any other purpose and never with a caller-supplied prompt. | inspection (the only generative-architecture role in the manifest is `OcrTranscribe`; no caption/summary/answer/translation API; no prompt parameter); unit `ocr_passages_are_page_text_verbatim`; unit `ocr_never_produces_a_caption_or_summary` | Open |
 | SPEC-0009-R11 | 3.8 | When a page's extractable text is below `extract.ocr.text_threshold_chars_per_page`, the engine shall treat it as an OCR candidate; while a page's extractable text is at or above that threshold, the engine shall never transcribe it, even with the pack installed, so a page never carries both a text-layer passage and an OCR duplicate of itself. | unit `page_above_threshold_is_never_ocrd`; integration `text_layer_page_gets_no_ocr_passages` | Open |
 | SPEC-0009-R12 | 3.8 | The engine shall own the key `extract.ocr.text_threshold_chars_per_page` (provisional default 40 characters per page) and its benchmark owner, and changing it shall not create a generation, re-embed any passage, or rewrite any stored text, because the candidate mark is derived at extraction time; it may only make files re-OCR candidates on their next pass. | unit `threshold_change_creates_no_generation_and_no_reembedding`; unit `threshold_change_marks_candidates_on_the_next_pass` | Open |
 | SPEC-0009-R13 | 3.8 | Every OCR attempt shall resolve to a typed per-page outcome — `TextLayer`, `Transcribed { chars }`, `NoText`, `UnsupportedLanguage { language }`, `ImageOnly`, or `Failed { reason }` — and a typed per-file outcome — `TextOnly`, `Ocred { pages }`, `PartialOcred { pages, pages_skipped }`, `ImageOnly`, `Unavailable { reason }`, or `Failed { reason }` — with no free-text or catch-all variant, and a page with no recognised text shall never be recorded as a failure. | unit `page_and_file_outcomes_are_typed_and_exhaustive`; unit `blank_page_is_no_text_not_a_failure` | Open |
-| SPEC-0009-R14 | 3.8 | Where the OCR pack is absent, unavailable, or disabled, a candidate page shall produce no passages, its page outcome shall be `ImageOnly`, and the file shall record `ImageOnly` when the pack is absent or disabled — the SPEC-0008-R24 permanent skip — or `Unavailable { reason }` when the state is recoverable (provisioning, a missing OS language pack, an OS API absent on this build, an unsupported platform); `Unavailable` shall not skip or fail the file's extraction/index job, and a capability transition to `Ready` shall re-enqueue the candidate files without re-extracting them; in every case the file's row and filename entry shall be kept, no job shall be reported as an error, no page shall receive generated text, and no retry loop shall run. | integration `scanned_page_without_the_pack_is_image_only_and_not_retried`; unit `image_only_is_a_permanent_skip_and_unavailable_is_not`; integration `capability_becoming_ready_reenqueues_candidates_without_reextraction` | Open |
-| SPEC-0009-R15 | 3.8 | When a document's identified language is known and not in the active engine's declared language set, the engine shall record `UnsupportedLanguage` for its candidate pages, produce no passages from them, count them in health, and stop retrying until the engine or the document changes; when the language is unknown, the engine shall attempt the page and record the document language as still unknown rather than guessing from a page, and it shall run no language identifier of its own — re-identifying a document once OCR text exists is SPEC-0008's pass (§7.1 A-5), not a second identifier here. | unit `unsupported_language_is_skipped_not_transcribed`; unit `unknown_language_is_attempted_and_left_unknown_without_a_second_identifier`; inspection: one language identifier in the workspace | Open |
+| SPEC-0009-R14 | 3.8 | Where the OCR pack is absent, unavailable, or disabled, a candidate page shall produce no passages, its page outcome shall be `ImageOnly`, and the file shall record `ImageOnly` when the pack is absent or disabled — the SPEC-0008-R24 permanent skip — or `Unavailable { reason }` when the state is recoverable (provisioning, a missing OS language pack, an OS API absent on this build, an unsupported platform); `Unavailable` shall not skip or fail the file's extraction/index job, and a capability transition to `Ready` shall re-enqueue the candidate files without re-extracting them, using SPEC-0007's existing enqueue path with the additive `JobTrigger::CapabilityReady` (§7.1 A-3) rather than a new scheduler rule; in every case the file's row and filename entry shall be kept, no job shall be reported as an error, no page shall receive generated text, and no retry loop shall run. | integration `scanned_page_without_the_pack_is_image_only_and_not_retried`; unit `image_only_is_a_permanent_skip_and_unavailable_is_not`; integration `capability_becoming_ready_reenqueues_candidates_without_reextraction` | Open |
+| SPEC-0009-R15 | 3.8 | When a document's identified language is known and not in the active engine's declared language set, the engine shall record `UnsupportedLanguage` for its candidate pages, produce no passages from them, count them in health, and stop retrying until the engine or the document changes; an empty declared set means "not declared" (the `supported_languages()` default), so the page is attempted and O4 judges quality rather than every language being marked unsupported; when the language is unknown, the engine shall attempt the page and record the document language as still unknown rather than guessing from a page, and it shall run no language identifier of its own — an OCR'd document keeps `Unknown` until it is re-extracted, and a re-identification pass is deferred (SPEC-0008 v0.4, §7.1 A-5), not a second identifier here. | unit `unsupported_language_is_skipped_not_transcribed`; unit `undeclared_languages_means_attempt_not_unsupported`; unit `unknown_language_is_attempted_and_left_unknown_without_a_second_identifier`; inspection: one language identifier in the workspace | Open |
 | SPEC-0009-R16 | 3.8 | The engine shall rasterize only candidate pages of a PDF, on demand, one page per render call through the PDFium path that `seeky-extract` already owns, using the configured DPI (provisional 300) and the manifest's declared preprocessing recipe, and shall never render the pages that are not candidates, nor hold more page images in memory than `ocr.concurrency` allows. | integration `only_candidate_pages_are_rendered` (counting renderer); unit `non_candidate_pages_never_rasterised`; unit `page_images_in_flight_never_exceed_concurrency` | Open |
 | SPEC-0009-R17 | 3.8 | An image file shall be treated as a single-page document whose page number is 1, and decoding shall accept PNG, JPEG, and WebP within the configured pixel and byte caps, returning the typed `UnsupportedImage`, `ImageTooLarge`, or `DecodeFailed` failures and never panicking on malformed input. | unit `image_file_is_page_one`; unit `oversized_image_is_refused_by_pixel_cap`; unit `unsupported_image_format_is_typed`; fuzz target `ocr_image_decode_never_panics` | Open |
 | SPEC-0009-R18 | 3.8 | Rasterization and decoding shall run under the extraction deadline and memory cap of SPEC-0008-R10 and share the extraction panic isolation; an exceeded limit shall end that file's OCR as a permanent typed failure with the previous file version kept, never as a partial document and never as a retry loop, and the page-to-file mapping shall be explicit: a `Failed` page beside at least one `Transcribed` page yields `PartialOcred`, a file whose candidate pages all fail yields `Failed`, and a `NoText` page is not a failure and never makes a file partial on its own. | unit with fake clock `ocr_deadline_is_permanent_and_keeps_the_previous_version`; unit with fake allocator gauge `ocr_memory_cap_stops_the_page`; unit `partial_page_failures_yield_partial_ocred_and_all_page_failures_fail_the_file` | Open |
-| SPEC-0009-R19 | 3.8 | Per file the engine shall persist the provenance SPEC-0008-R23 defines — engine id, engine revision, preprocessing version, and a per-page record with page number and mean confidence when provided — and shall additionally persist, per page, the raster's SHA-256 and the transcribed text's SHA-256 (this spec's addition to that value, so a changed page is identifiable); a stored record that is missing, malformed, or of an unknown shape shall be treated as absent (a re-OCR candidate) and shall never panic or abort a job. The persisted shape and its migration are SPEC-0006 v0.4's schema step 3 (§4.3, §7.1 A-2). | unit `ocr_provenance_records_page_granularity`; unit `malformed_provenance_is_treated_as_absent`; unit `provenance_hashes_are_this_specs_addition_and_path_independent` | Open |
+| SPEC-0009-R19 | 3.8 | Per file the engine shall persist the provenance SPEC-0008-R23 defines — engine id, engine revision, preprocessing version, and a per-page record with page number and mean confidence when provided — taking the engine id and revision from `OcrEngine::identity()` (`Asset` → model id and upstream revision; `OsComponent` → API name and OS API revision) so no fabricated model identity is stored, and shall additionally persist, per page, the raster's SHA-256 and the transcribed text's SHA-256 (this spec's addition to that value, so a changed page is identifiable); a stored record that is missing, malformed, or of an unknown shape shall be treated as absent (a re-OCR candidate) and shall never panic or abort a job. The persisted shape and its migration are SPEC-0006 v0.4's schema step 3 (§4.3, §7.1 A-2). | unit `ocr_provenance_records_page_granularity`; unit `malformed_provenance_is_treated_as_absent`; unit `provenance_hashes_are_this_specs_addition_and_path_independent`; unit `provenance_identity_comes_from_the_engine_identity` | Open |
 | SPEC-0009-R20 | 3.8 | A file shall be re-OCR'd when its recorded engine id, engine revision, or preprocessing version differs from the active engine's (SPEC-0008-R23), or when a candidate page's current raster hash differs from the recorded one; the engine shall re-transcribe only the pages that changed, reuse the stored text of unchanged pages, and replace a changed page's prior OCR passages in one transaction with the new ones. | integration `engine_change_reocrs_only_affected_files`; integration `changed_page_is_reocred_alone_and_its_old_passages_replaced`; integration `unchanged_pages_reuse_stored_text_without_engine_calls` (counting fake engine) | Open |
 | SPEC-0009-R21 | 3.8 | Storing OCR provenance and text shall leave every existing file, passage, index-instance, and generation row unchanged, shall create no generation, channel, or vector, and shall place OCR text in the text channel as passages with `source = 'ocr'`; because the schema version rises, a previous binary refuses the store with SPEC-0006-R6's `SchemaTooNew` rather than opening it, so a downgrade uses the documented backup/restore path and in-place rollback is not claimed, while the added tables are content-harmless and require no reindex on the newer binary. | integration `ocr_persistence_leaves_existing_rows_unchanged`; inspection `ocr_never_creates_a_generation_or_channel`; SPEC-0006 v0.4's migration test owns `SchemaTooNew` (§7.1 A-2) | Open |
 | SPEC-0009-R22 | 3.8 | OCR shall keep at most `ocr.concurrency` pages in flight (provisional default 1, maximum 2 on the 4-thread CPU budget) and shall be scheduled as the semantic lane's work under SPEC-0007's lane model and governor modes: `paused` starts no new page, and `full_speed` may raise concurrency to the maximum but shall never change the tier, enable a discrete GPU for the CPU tier, or relax O1/O2. Where an OCR page's priority relative to text embedding needs its own sub-priority, SPEC-0007 defines it (§7 Q9); this spec adds no lane or priority rule. | integration with fake governor `paused_governor_starts_no_ocr_page`; integration `full_speed_raises_concurrency_but_not_the_tier`; unit `ocr_never_exceeds_the_configured_concurrency` | Open |
@@ -122,7 +122,7 @@ WP-2.11 Stage A.
 | SPEC-0009-R25 | 3.8 | When OCR is cancelled — governor pause, shutdown, user reindex, or a stale job — the engine shall stop before the next page and inside the decoder at the manifest's `cancel_check_interval`, commit no OCR passage and no provenance for the cancelled file, and, on resume, re-transcribe only the pages that have no committed text. | integration `cancelled_ocr_leaves_no_partial_file` (fake clock, no sleeps); integration `resume_reocrs_only_uncommitted_pages` | Open |
 | SPEC-0009-R26 | 3.8 | The engine shall release OCR sessions after `ocr.session_idle_seconds` (provisional 120) of idleness and on a memory-pressure signal, shall report the cold load of the next job, and shall stay inside O2 in both states — with sessions loaded and after the idle unload. | unit with fake clock and allocator gauge `ocr_sessions_unload_on_idle_and_pressure`; integration `next_ocr_job_reloads_after_unload_and_reports_cold_load` | Open |
 | SPEC-0009-R27 | 3.8 | If the OCR engine fails to load, fails parity-on-load, or fails at runtime, then the capability shall move to SPEC-0013-R17's `Failed { reason }`, candidate pages shall resolve to `ImageOnly` with no passages, search and indexing shall continue, the failure shall be reported once through a typed event, and the engine shall not retry the load in a loop. | integration `engine_load_failure_degrades_to_image_only`; integration `runtime_failure_is_reported_once_and_not_retried` | Open |
-| SPEC-0009-R28 | 3.8 | OCR shall report through no separate event stream: a file's OCR work is part of its semantic-lane index job, so its progress and outcome ride SPEC-0007's `IndexerEvent` — `Progress`, `JobFinished`, and `JobOutcome::{Skipped, Failed}` with `JobErrorKind::ImageOnly` — through the `EngineEvents` sink of SPEC-0002 §4.1 (`index_progress`, `index_health`), and capability state through SPEC-0013-R17; an additive optional `OcrJobSummary` on the finished-job payload shall carry the pages OCR'd, the pages skipped, and the typed file outcome, and no payload shall carry text, a file name, or a path. | unit `ocr_outcomes_ride_indexer_events_without_a_second_stream`; unit `ocr_job_summary_carries_no_text_name_or_path`; inspection: no second event enum | Open |
+| SPEC-0009-R28 | 3.8 | OCR shall report through no separate event stream: a file's OCR work is part of its semantic-lane index job, so its progress and outcome ride SPEC-0007's `IndexerEvent` — `Progress`, `JobFinished`, and `JobOutcome::{Skipped, Failed}` with `JobErrorKind::ImageOnly` — through the `EngineEvents` sink of SPEC-0002 §4.1 (`index_progress`, `index_health`), and capability state through SPEC-0013-R17; an additive optional field on the existing variant, `IndexerEvent::JobFinished { lane, outcome, ocr: Option<OcrJobSummary> }` (§7.1 A-3), shall carry the candidate-page count, the pages OCR'd, the pages skipped, and the typed file outcome, shall be `None` for every job that ran no OCR step, and `JobOutcome` itself shall not change; no payload shall carry text, a file name, or a path. | unit `ocr_outcomes_ride_indexer_events_without_a_second_stream`; unit `ocr_job_summary_carries_no_text_name_or_path`; inspection: no second event enum | Open |
 | SPEC-0009-R29 | 3.8 | No page pixel, transcribed text, file name, or path shall leave the machine, be written to a log, span, statistic, or event, or be sent to any service; the OS-native component shall be used only through its documented local API, and no OCR path shall open a network connection. | unit `ocr_spans_and_errors_contain_no_page_content` (sentinel fixtures); inspection: no network client in the OCR path; offline run with the network refused | Open |
 
 Status: `Open` → `Implemented` (code and its test merged; the WP is named, for
@@ -139,13 +139,16 @@ Signatures are normative in shape; crate placement is normative. Types live in
 
 SPEC-0005 §4.2 defines the slot with `descriptor` and
 `recognize_page -> Result<String>`. The per-page confidence SPEC-0008-R23 must
-persist, the tier and language questions, and the memory-pressure release cannot
-be expressed through that shape, so this spec **extends** the trait additively.
-All four additions, three of them with defaults, are listed here and in §7.1 A-1,
-which the SPEC-0005 owner applies as version 1.1:
+persist, the tier and language questions, the memory-pressure release, and the
+fact that the OS component has no model manifest at all cannot be expressed
+through that shape, so this spec **extends** the trait additively. The full
+change is listed here and in §7.1 A-1, which the SPEC-0005 owner applies as
+version 1.1: four new members (`identity`, `tier`, `supported_languages`,
+`unload`), `descriptor` narrowed to `Option`, `recognize_page_detailed` added as
+required, and `recognize_page` turned into a provided method.
 
 ```rust
-// seeky-core::infer — additive to SPEC-0005 §4.2 (four additions, three defaults).
+// seeky-core::infer — additive to SPEC-0005 §4.2 (A-1).
 pub struct OcrLine { pub text: String, pub confidence: Option<f32> }
 
 pub struct OcrPageText {
@@ -157,16 +160,27 @@ pub struct OcrPageText {
 pub enum OcrTier { CpuDefault, GpuPack }
 
 pub trait OcrEngine: Send + Sync {
-    fn descriptor(&self) -> &ActiveModelDescriptor;
+    /// New member 1 (required): the identity used for provenance and reporting.
+    /// Every engine has one, including the OS component, which has no manifest.
+    /// `engine_id()`/`engine_revision()` on the enum feed SPEC-0008's provenance:
+    /// `Asset` -> the model id and upstream revision; `OsComponent` -> the API
+    /// name and the OS API revision (R19).
+    fn identity(&self) -> &OcrCapabilityIdentity;
 
-    /// Addition 1 (default: CpuDefault).
+    /// SPEC-0005 v1.0's `descriptor` narrowed (provided, default `None`):
+    /// model facts exist only for a redistributed model-backed engine. The OS
+    /// component returns `None` instead of fabricating id/variant/precision/
+    /// tokenizer/space/parity fields it does not have (R7).
+    fn descriptor(&self) -> Option<&ActiveModelDescriptor> { None }
+
+    /// New member 2 (default: CpuDefault).
     fn tier(&self) -> OcrTier { OcrTier::CpuDefault }
 
-    /// Addition 2 (default: empty = not declared; the caller then assumes every
-    /// language the document declares is supported and lets O4 judge quality).
+    /// New member 3 (default: empty = not declared; R15 then attempts the page and
+    /// lets O4 judge rather than marking every language unsupported).
     fn supported_languages(&self) -> &[String] { &[] }
 
-    /// Addition 3 (required): detailed form. No prompt, temperature, or sampling
+    /// v1.0 gains this required detailed form. No prompt, temperature, or sampling
     /// parameter exists on this method or anywhere in the trait.
     fn recognize_page_detailed(
         &self,
@@ -184,7 +198,7 @@ pub trait OcrEngine: Send + Sync {
         self.recognize_page_detailed(image, cancel).map(|page| page.text)
     }
 
-    /// Addition 4 (default: no-op): release ORT/OS sessions under memory pressure.
+    /// New member 4 (default: no-op): release ORT/OS sessions under memory pressure.
     fn unload(&self) {}
 }
 ```
@@ -193,7 +207,9 @@ pub trait OcrEngine: Send + Sync {
 the `seeky-core` boundary. A transcription-model engine wraps the existing
 `OcrTranscriber` (SPEC-0005-R15) and returns its `OcrTranscription.text` with
 `mean_confidence: None`. The OS-native engine implements the same trait over its
-platform API and returns `mean_confidence: None` (that API scores no lines).
+platform API, returns `OcrCapabilityIdentity::OsComponent { api, revision }`
+from `identity()`, `None` from `descriptor()`, and `mean_confidence: None` (that
+API scores no lines).
 
 ### 4.2 Page, file, and failure outcomes
 
@@ -223,10 +239,19 @@ pub enum OcrUnavailableReason {
     PackAbsent, Disabled, LanguagePackMissing, OsApiAbsent, UnsupportedPlatform,
 }
 
-/// How the active OCR engine is identified. The OS component is not an asset.
+/// How the active OCR engine is identified. The OS component is not an asset:
+/// it has no manifest, so its id/revision come from the capability probe.
 pub enum OcrCapabilityIdentity {
     Asset { asset_id: String, revision: String },          // redistributed, SPEC-0013
     OsComponent { api: String, revision: String },         // non-downloadable, no files[]
+}
+
+impl OcrCapabilityIdentity {
+    /// SPEC-0008's provenance `engine_id`: the model id, or the OS API name.
+    pub fn engine_id(&self) -> &str { /* Asset => asset_id, OsComponent => api */ }
+    /// SPEC-0008's provenance `engine_revision`: the upstream revision, or the
+    /// OS API/build revision the probe reported.
+    pub fn engine_revision(&self) -> &str { /* either revision field */ }
 }
 
 pub struct OcrConfig {
@@ -264,12 +289,15 @@ only storage addition is the provenance pair below.
 | Page-level provenance | file id, page (1-based; an image file is page 1), engine id, engine revision, preprocessing version, mean confidence (nullable), raster SHA-256, text SHA-256, characters, updated-at | `(file_id, page)` unique, so a re-OCR replaces; the hashes are this spec's addition to SPEC-0008-R23's value (R19) |
 
 OCR text itself is not stored in these rows: it is the passages with
-`source = 'ocr'` in the text channel (R21).
+`source = 'ocr'` in the text channel (R21). The `engine_id`/`engine_revision`
+values are `OcrEngine::identity().engine_id()` and `.engine_revision()`, so the
+OS component stores the API name and OS API revision rather than a model id
+(R19).
 
 ### 4.4 Reporting through the existing indexing events
 
 There is **no** `OcrEvent` stream and no second event enum (R28). OCR work is
-part of the file's semantic-lane index job: SPEC-0007 (Accepted, v0.3) has
+part of the file's semantic-lane index job: SPEC-0007 (Accepted, v0.4) has
 exactly the lanes `Fast`, `Semantic`, and `Visual`, and a semantic job already
 carries the generation it fills, so an OCR pass is that job's work for the file's
 current generation and not a fourth lane. Consequently:
@@ -277,19 +305,34 @@ current generation and not a fourth lane. Consequently:
 - progress and outcomes use SPEC-0007's `IndexerEvent` (`Progress`,
   `JobFinished`, `JobOutcome::{Skipped, Failed}`), including
   `JobErrorKind::ImageOnly` for the permanent skip;
-- the per-file OCR detail rides an **additive optional field** on the
-  finished-job payload (§7.1 A-3):
+- the per-file OCR detail is one **additive optional field on the existing
+  variant** (SPEC-0007 v0.5, §7.1 A-3). `JobOutcome` is unchanged; the field is
+  `None` for a fast-lane or visual-lane job and for any job that ran no OCR step:
 
 ```rust
-// seeky-core (additive to SPEC-0007's job outcome).
+// seeky-core (new type, carried by SPEC-0007's JobFinished).
 pub struct OcrJobSummary {
-    pub pages_total: u32,
+    pub pages_total: u32,          // candidate pages for this file, not the PDF page count
     pub pages_ocrd: u32,
     pub pages_skipped: u32,
     pub outcome: OcrFileOutcome,   // no text, no name, no path
 }
+
+// SPEC-0007 v0.5, the only shape change:
+// pub enum IndexerEvent {
+//     JobFinished { lane: Lane, outcome: JobOutcome, ocr: Option<OcrJobSummary> },
+//     ...
+// }
 ```
 
+A `Done` job may carry `OcrJobSummary { outcome: Unavailable { .. } }`: the text
+layer was indexed, the OCR step was deferred, and the file is not a skip
+(§5.2). A `Skipped { reason: ImageOnly }` job (no pack at all) carries no summary,
+because there was no OCR attempt to summarise;
+
+- the `Ready` re-enqueue of R14 uses SPEC-0007's existing enqueue path with the
+  additive `JobTrigger::CapabilityReady` (A-3): no new scheduling rule, no new
+  lane, no new priority field;
 - capability state is SPEC-0013-R17's (`Unavailable`/`Provisioning`/`Ready`/
   `Failed`), surfaced through health, so a capability change needs no OCR event;
 - the events reach the shell through `EngineEvents` (SPEC-0002 §4.1,
@@ -350,7 +393,7 @@ provenance commit together or neither does (R25, SPEC-0006's single writer).
   confuses "cannot" with "not yet". `Unavailable` never turns the file's
   extraction/index job into a skip or a failure: the text layer is indexed as
   usual, the OCR step is deferred, and a capability transition to `Ready`
-  re-enqueues the candidates (R14).
+  re-enqueues the candidates through `JobTrigger::CapabilityReady` (R14, A-3).
 
 ### 5.3 The re-OCR rule
 
@@ -449,8 +492,9 @@ Tests that belong to an amendment in §7.1 are named there and not repeated here
 | `gpu_pack_variants_transcribe_parity_pages_identically` | R4 | `hw-tests` |
 | `ocr_selection_comes_from_config_and_manifest` | R5 | unit |
 | `ocr_asset_entry_carries_licence_and_notice_metadata` | R6 | unit (fake manifest) |
-| `no_excluded_candidate_appears_in_a_published_ocr_manifest` | R6 | inspection |
+| `no_forbidden_or_uncleared_candidate_appears_in_a_published_ocr_manifest` | R6 | inspection |
 | `os_adapter_implements_ocr_engine_without_ort` | R7 | unit + inspection |
+| `os_engine_identity_is_os_component_and_descriptor_is_none` | R7 | unit |
 | `os_default_still_has_exactly_one_ocr_engine` | R7 | inspection |
 | `ocr_engine_detailed_api_is_prompt_free` | R8 | compile/inspection |
 | `recognize_page_delegates_to_detailed` | R8 | unit |
@@ -467,6 +511,7 @@ Tests that belong to an amendment in §7.1 are named there and not repeated here
 | `image_only_is_a_permanent_skip_and_unavailable_is_not` | R14 | unit |
 | `capability_becoming_ready_reenqueues_candidates_without_reextraction` | R14 | integration (fake capability probe) |
 | `unsupported_language_is_skipped_not_transcribed` | R15 | unit |
+| `undeclared_languages_means_attempt_not_unsupported` | R15 | unit |
 | `unknown_language_is_attempted_and_left_unknown_without_a_second_identifier` | R15 | unit |
 | `only_candidate_pages_are_rendered` | R16 | integration (counting renderer) |
 | `non_candidate_pages_never_rasterised` | R16 | unit |
@@ -481,6 +526,7 @@ Tests that belong to an amendment in §7.1 are named there and not repeated here
 | `ocr_provenance_records_page_granularity` | R19 | unit |
 | `malformed_provenance_is_treated_as_absent` | R19 | unit |
 | `provenance_hashes_are_this_specs_addition_and_path_independent` | R19 | unit |
+| `provenance_identity_comes_from_the_engine_identity` | R19 | unit |
 | `engine_change_reocrs_only_affected_files` | R20 | integration (counting fake engine) |
 | `changed_page_is_reocred_alone_and_its_old_passages_replaced` | R20 | integration |
 | `unchanged_pages_reuse_stored_text_without_engine_calls` | R20 | integration (counting fake engine) |
@@ -504,7 +550,7 @@ Tests that belong to an amendment in §7.1 are named there and not repeated here
 Gates are not unit tests: R4 and R24 are proved by a committed report under
 `docs/benchmarks/results/`, per BmDD. The schema and event-payload tests owned by
 the §7.1 amendments (`SchemaTooNew`, the additive `OcrJobSummary` field) live in
-SPEC-0006 v0.4 and SPEC-0007 respectively.
+SPEC-0006 v0.4 and SPEC-0007 v0.5 respectively.
 
 ### 6.2 Benchmark gates
 
@@ -538,6 +584,9 @@ are screening context; only the Stage B rows above count as gates.
 - `ort` remains a direct dependency of `seeky-infer` only; the OS-native adapter
   opens no ORT session, adds no runtime, and is compiled only for its platform,
   so the default path keeps exactly one OCR engine (ADR-0019, SPEC-0001-R13, R7).
+- Every `OcrEngine` reports an `OcrCapabilityIdentity`, and only a model-backed
+  engine returns `Some(ActiveModelDescriptor)`; the OS adapter returns
+  `OsComponent { .. }` and `None`, so no manifest field is fabricated (R7, R19).
 - No OCR code path contains a model id, dimension, DPI, or language list as a
   constant (P8, audit A10).
 - No network client is reachable from the OCR path and no page content appears
@@ -557,35 +606,36 @@ Q5–Q9 are the cross-spec decisions, each with a named amendment in §7.1.
 | Q2 | **OCR default on/off.** | Default `false` until the ADR (`ocr.enabled`, §4.5), so the first-run download (D2) and idle RSS (methodology R1/R2) are unaffected by this spec. | WP-3.8 + maintainer | No |
 | Q3 | **GPU pack yes/no, and its family.** Unmeasured quality on this host; the three finalists need the reference GPU and PaddleOCR-VL's layout pipeline. All three are **different families** from the CPU default. | Ship only if the §8.6 OCR margin holds **and** the pack's CPU-fallback parity holds (R4). A pack of a different family is allowed because R2's one-family rule is **per tier**; if the pack does not clear the margin, it is dropped and this spec's GPU rows go unused. | WP-3.8 on a GPU host + maintainer | No (hardware) |
 | Q4 | **The OS-native component as the CPU default, its binding, and its dependency.** Stage A used a Python `winsdk==1.0.0b10` harness; a Rust binding is a new dependency (licence, `deny.toml`, binary size), the component cannot be redistributed, and Stage A measured it on the same footing as the models. | The OS component **may** be the CPU default (R7: it is a platform API, not a second inference engine) but only if the ADR selects it and it clears O1–O4; its identity is a capability (`OcrCapabilityIdentity::OsComponent`), not an asset (R1, §7.1 A-4), so no manifest entry, no `files[]`, and no licence/notice record is fabricated for it. WP-3.8's PR adds the binding behind `cfg(windows)` with its licence recorded and `deny.toml` updated by the orchestrator. | WP-3.8 + orchestrator (ADR-0022 check) | No (not selected) |
-| Q5 | **`OcrEngine` amendment.** SPEC-0005 §4.2 is Implemented (v1.0) with `descriptor` and `recognize_page -> String`; confidence, tier, language, and session release need more. | Four additive members with three defaults (§4.1, §7.1 A-1): `tier()` → `CpuDefault`, `supported_languages()` → `&[]` ("not declared"), `unload()` → no-op, and `recognize_page_detailed()` required; `recognize_page` keeps v1.0's signature as a delegating **provided** method. SPEC-0005 goes to v1.1 with that changelog row; no existing implementation exists to break, and no sampling or prompt API is added. | SPEC-0005 owner applies A-1; WP-3.8 implements | No (recorded) |
+| Q5 | **`OcrEngine` amendment.** SPEC-0005 §4.2 is Implemented (v1.0) with `descriptor -> &ActiveModelDescriptor` and `recognize_page -> String`; confidence, tier, language, session release, and an identity the OS component can actually supply need more. | §4.1/§7.1 A-1 list every member with its default: `identity()` required (the provenance source), `descriptor()` narrowed to `Option` with default `None`, `tier()` → `CpuDefault`, `supported_languages()` → `&[]`, `unload()` → no-op, `recognize_page_detailed()` required, and `recognize_page` as a delegating **provided** method. SPEC-0005 goes to v1.1 with that changelog row; no existing implementation exists to break, and no sampling or prompt API is added. | SPEC-0005 owner applies A-1; WP-3.8 implements | No (recorded) |
 | Q6 | **Schema ownership.** SPEC-0008 delegates the provenance storage to SPEC-0009, but SPEC-0006 owns the schema, `user_version`, and the `files` table. | This spec keeps only the **data contract** (§4.3); the DDL, `user_version` 3, the migration, and the `SchemaTooNew` test are a SPEC-0006 v0.4 amendment (§7.1 A-2). Two new tables, no `files` column, no generation/channel/vector; a v2 binary cannot open a v3 store (R21), so no in-place rollback is claimed. | SPEC-0006 owner applies A-2; WP-3.8 implements | No (recorded) |
 | Q7 | **Page cap and image-file scope.** A 2,000-page scan would spend hours behind a background lane; a cap trades recall for predictability. | `ocr.max_pages_per_file` = 500 provisional, counted in `PartialOcred` and visible in health, never silent. WP-3.8's report owns the value. Image files are page 1 (R17). | WP-3.8 report | No |
 | Q8 | **Render/decode failures are permanent per page.** A single corrupt page permanently removes that page's text. | Permanent per page, not per file: a failed page beside a success yields `PartialOcred`, the rest of the document is searchable, and a user reindex forces a retry (R18). Recorded so it is reviewable; revisit with WP-3.5 fuzz data. | WP-3.8 / WP-3.5 | No |
-| Q9 | **OCR sub-priority inside the semantic lane.** This spec fixes only the concurrency cap; SPEC-0007's semantic lane processes files in scheduler order and defines no "below text work" tier. | SPEC-0007 owns lane order and priority; if OCR needs a sub-priority, it is added there (an A-3 amendment), not here. This spec only consumes the governor modes. | SPEC-0007 owner (WP-3.1/WP-3.2) | No |
+| Q9 | **OCR sub-priority inside the semantic lane.** This spec fixes only the concurrency cap; SPEC-0007's semantic lane processes files in scheduler order and defines no "below text work" tier. | SPEC-0007 owns lane order and priority; if OCR needs a sub-priority, it is an `IndexJob.priority` value the scheduler computes for the OCR-carrying semantic job — the existing `priority: i32` field, no new field and no lane change — and A-3 records that option. This spec adds no lane or priority rule. | SPEC-0007 owner (WP-3.1/WP-3.2) | No |
 | R-a | **O1 may not hold for medium.** Stage A's contended per-page times were 1.34 s (tiny), 13.7 s (medium), 0.46 s (OS) on 4 threads; those are 2–4× a quiet host per the report, which still leaves medium plausibly above 2.0 s. | O1 is measured in Stage B and reported honestly. A medium-size default that misses O1 cannot be the CPU default, which is an argument for tiny first (Q1). | WP-3.8 | No |
 | R-b | **O4's no-text slice is too small.** Four blank pages cannot resolve a 1 % threshold (the smallest non-zero share is 25 %). | WP-3.8 expands the no-text and degraded-scan slice (methodology §8.8) before O4b is marked Verified; Stage A's 0/4 is screening evidence only. | WP-3.8 | No |
 | R-c | **Retrieval impact is a proxy.** Stage A's nDCG is an anchored-phrase BM25 proxy, saturated at 1.0 for every CPU finalist; it ranks nothing. | WP-3.8 recomputes retrieval impact with `seeky-eval` on the judged scanned-document slice once WP-3.4 creates it; no retrieval claim in this spec rests on the proxy. | WP-3.8 + WP-3.4 | No |
 | R-d | **Hallucination on real scans.** The Stage A slice is clean rendered prose; partial pages, photos, and bleed-through stress O4 far more, and Florence-2 base already failed the blank-page criterion. | The selected engine must pass O4a and O4b on the expanded slices before the ADR, and the transcription rule's repetition guard (SPEC-0005-R15) stays mandatory. The engine never "repairs" a page. | WP-3.8 | No |
 | R-e | **The OS component's privacy is an OS contract.** `Windows.Media.Ocr` is local by design, but Seeky cannot prove the OS does not phone home. | Use only the documented local API, record the OS build in the report, and state the dependency in the third-party notices; if the maintainer is not satisfied, the ORT family is the default and the OS component is dropped (Q4). | WP-3.8 + maintainer | No |
-| R-f | **SPEC-0008 is Draft.** R13, R14, R19, and R21 build on its candidate threshold, provenance value, and `ImageOnly` row. | WP-3.8 does not start before SPEC-0008 is Accepted (it already depends on WP-3.4); if SPEC-0008 changes those rows, this spec's matching rows are revised in the same change. | Orchestrator / SPEC-0008 owner | No (sequenced) |
+| R-f | **SPEC-0008 acceptance.** R13, R14, R19, and R21 build on its candidate threshold, provenance value, and `ImageOnly` row; SPEC-0008 is **Accepted v0.3**, so that dependency holds. | If a later SPEC-0008 revision changes those rows, this spec's matching rows are revised in the same change. The remaining implementation gate is A-1–A-5, not a spec acceptance. | Orchestrator / SPEC-0008 owner | No (satisfied) |
 
 ### 7.1 Required cross-spec amendments (before WP-3.8's first commit)
 
 Each amendment is owned by the named spec; this Draft fixes only the contract
 it needs and does not edit the other document. An amendment that contradicts a
 requirement there blocks WP-3.8, never this review. State of the targets today:
-SPEC-0005 is Implemented v1.0 (A-1 is a v1.1 revision), SPEC-0006 and SPEC-0007
-are **Accepted v0.3** (A-2/A-3 are v0.4 revisions with a changelog row and a
-decision-log entry), SPEC-0013 and SPEC-0008 are Drafts on their own lanes
-(A-4/A-5).
+SPEC-0005 is Implemented v1.0 (A-1 is a v1.1 revision); SPEC-0006 is
+**Accepted v0.3** (A-2 is v0.4, schema step 3); SPEC-0007 is **Accepted v0.4**
+(A-3 is v0.5); SPEC-0008 is **Accepted v0.3** (A-5 is v0.4); SPEC-0013 is a
+Draft on its own lane (A-4). Each revision carries its own changelog row and,
+for an accepted spec, a decision-log entry.
 
 | # | Target | Amendment |
 |---|---|---|
-| A-1 | SPEC-0005 v1.1 | `OcrEngine` gains the four members of §4.1: `tier()` → `CpuDefault` (default), `supported_languages()` → `&[]` meaning "not declared" (default), `unload()` → no-op (default), and `recognize_page_detailed()` → `OcrPageText` (required, no prompt parameter); v1.0's `recognize_page` keeps its signature and becomes a **provided** method returning `recognize_page_detailed(..).text`, so the two forms cannot diverge. New core types: `OcrLine`, `OcrPageText`, `OcrTier`. Changelog row: "v1.1 — `OcrEngine` extended additively for SPEC-0009-R8 (tier, supported languages, detailed page result, session release); `recognize_page` becomes a delegating provided method; no sampling or user-prompt API; no existing implementation breaks." |
+| A-1 | SPEC-0005 v1.1 | `OcrEngine` changes: `identity()` → `&OcrCapabilityIdentity` (**required**, and the source of the provenance engine id/revision, R19); `descriptor()` narrowed to `Option<&ActiveModelDescriptor>` (**provided**, default `None`, so the OS component reports no fabricated model identity); `tier()` → `CpuDefault` (default); `supported_languages()` → `&[]` meaning "not declared" (default); `unload()` → no-op (default); `recognize_page_detailed()` → `OcrPageText` (required, no prompt parameter); v1.0's `recognize_page` keeps its signature and becomes a **provided** method returning `recognize_page_detailed(..).text`. New core types: `OcrLine`, `OcrPageText`, `OcrTier`, `OcrCapabilityIdentity`. Changelog row: "v1.1 — `OcrEngine` extended additively for SPEC-0009 (identity, optional model descriptor, tier, supported languages, detailed page result, session release); `recognize_page` becomes a delegating provided method; the OS component reports an identifier and no model descriptor; no sampling or user-prompt API; no existing implementation breaks." |
 | A-2 | SPEC-0006 v0.4 (schema step 3) | Add the `ocr_files` and `ocr_pages` tables per §4.3, `user_version` 3, a forward-only migration that adds tables only, no `files` column, no generation/channel/vector; its own test asserts the R6 `SchemaTooNew` refusal on a v2 binary and that existing rows are unchanged. §4.1 records the new tables. |
-| A-3 | SPEC-0007 v0.4 (Accepted-spec amendment) | Add the optional `ocr: Option<OcrJobSummary>` field (§4.4) to the finished-job payload, note that `JobErrorKind::ImageOnly` carries the permanent skip, and — only if needed — define the OCR sub-priority inside the semantic lane (Q9). No new event enum. |
-| A-4 | SPEC-0013 | Represent the OS component as a **non-downloadable capability identity** (no `files[]`, no licence/notice/upstream fields, no signature) beside the redistributed OCR assets, or add an explicit OS/non-redistributed asset variant; state that R25's licence refusal applies to redistributed assets only, and that a review-required asset needs its review flag (R6). |
-| A-5 | SPEC-0008 | Decide language re-identification now that OCR text exists: either a documented second pass over OCR'd text (and its requirement), or an explicit statement that an OCR'd document stays `Unknown` until it is re-extracted. R15 runs no second identifier in the meantime. |
+| A-3 | SPEC-0007 **v0.5** (Accepted-spec amendment) | One field on the existing variant, not a new enum: `IndexerEvent::JobFinished { lane: Lane, outcome: JobOutcome, ocr: Option<OcrJobSummary> }`, with `ocr: None` for every job that ran no OCR step and for the fast/visual lanes, and `JobOutcome` unchanged; `OcrJobSummary` lives in `seeky-core` (§4.4) and its `pages_total` is the candidate count. A `Done` job may carry `Unavailable`. Also add the additive `JobTrigger::CapabilityReady`, used by R14's re-enqueue through the existing enqueue path; and, only if the bake-off shows a need, an OCR sub-priority expressed as the existing `IndexJob.priority` value (no new field, no lane change). Changelog row + decision-log entry. |
+| A-4 | SPEC-0013 | Represent the OS component **only** as a non-downloadable capability identity in the resolver/config: `OcrCapabilityIdentity::OsComponent { api, revision }`, resolved from a capability probe. Do **not** add an OS/non-redistributed asset variant: SPEC-0013's `AssetClass` and `files[]` stay untouched, the asset manifest lists redistributed assets only (R1), and R25's licence refusal applies to those only; a review-required asset needs its review flag (R6). |
+| A-5 | SPEC-0008 **v0.4** (Accepted-spec amendment) | State the 1.0 decision: an OCR'd document keeps the language recorded for it — `Unknown` when extraction could not identify it — and there is **no** second identification pass over OCR text in 1.0; a re-identification pass is deferred to a later revision. Add the changelog row. R15 implements the "attempt and stay `Unknown`" behaviour meanwhile. |
 
 ### 7.2 Conflicts recorded while drafting (ADR-0029)
 
@@ -604,10 +654,13 @@ decision-log entry), SPEC-0013 and SPEC-0008 are Drafts on their own lanes
    on it.
 4. **OS component vs the asset manifest (R1, A-4).** SPEC-0013's manifest is
    built for redistributed assets (`files[]`, licence, notice, signature); the
-   OS component has none of those and must not be given fabricated ones. The
-   capability identity is this spec's proposal, and A-4 makes SPEC-0013 own it.
+   OS component has none of those and must not be given fabricated ones. A-4
+   therefore chooses **one** representation — a resolver/config capability
+   identity, with `AssetClass` and `files[]` untouched — and rules out the
+   asset-variant alternative, so no future implementer can read the two
+   documents as permitting both.
 
-### 7.3 First review findings and where v0.2 fixes them
+### 7.3 Review findings and where v0.2/v0.3 fix them
 
 | Finding | Correction |
 |---|---|
@@ -615,18 +668,24 @@ decision-log entry), SPEC-0013 and SPEC-0008 are Drafts on their own lanes
 | B2 zero-file OS component vs SPEC-0013-R1/R6 | R1 now separates a redistributed asset from a non-downloadable **capability identity** (`OcrCapabilityIdentity::OsComponent`), and A-4 gives SPEC-0013 the representation; the zero-file test is replaced |
 | B3 R2 assumed a model family for every tier | R2 is scoped to model-backed tiers and states that the OS default loads no graph and opens no session; one family per **tier**, so a GPU pack may be another family (Q3) |
 | B4 R21 claimed rollback openability | R21 now says the previous binary refuses the store with SPEC-0006-R6's `SchemaTooNew`, that in-place rollback is not claimed, and that the tables are content-harmless; the `..._reopenable` test is replaced |
-| B5 R28/§4.4 cited a nonexistent SPEC-0002 §9 sink and duplicated SPEC-0007 | §4.4 and R28 use `EngineEvents` (SPEC-0002 §4.1) and SPEC-0007's `IndexerEvent`/`JobErrorKind::ImageOnly`; the only addition is an optional `OcrJobSummary` field (A-3), and the `OcrEvent` enum — including the unlisted "queued" event — is removed |
+| B5 R28/§4.4 cited a nonexistent SPEC-0002 §9 sink and duplicated SPEC-0007 | §4.4 and R28 use `EngineEvents` (SPEC-0002 §4.1) and SPEC-0007's `IndexerEvent`/`JobErrorKind::ImageOnly`; the only addition is an optional `ocr: Option<OcrJobSummary>` on `JobFinished` (A-3), and the `OcrEvent` enum — including the unlisted "queued" event — is removed |
 | B6 R22 defined lane priority | R22 keeps only the OCR concurrency cap and the governor modes it consumes; lane order and any sub-priority are SPEC-0007's (Q9, A-3) |
 | B7 R6 duplicated the provisioner licence gate | R6 now requires the OCR **metadata** and lets SPEC-0013-R25/R26 refuse; the test is a fake-manifest metadata check plus an inspection, and review-required vs forbidden is stated |
 | B8 R19/R21 owned the DDL and migration | §4.3 is a data contract; the DDL, `user_version`, migration, and `SchemaTooNew` test are SPEC-0006 v0.4 (A-2), and R19/R21 reference it; this spec's tests are persistence and re-OCR behaviour |
-| B9 the SPEC-0005 amendment was incomplete | §4.1 lists all four members with three defaults, `recognize_page` becomes a delegating **provided** method so divergence is type-enforced (R8), and A-1 carries the v1.1 changelog row |
+| B9 the SPEC-0005 amendment was incomplete | §4.1/A-1 now list every member with its default (and B10 added `identity()` plus the `descriptor()` narrowing), `recognize_page` becomes a delegating **provided** method so divergence is type-enforced (R8), and A-1 carries the v1.1 changelog row |
 | R7/ADR-0019, R1 wording, Q3 family, R4 citation, R6 dots.ocr, R15 identifier, R18 mapping, R19 provenance split, R24 budget wording, R25/R26 window | All corrected: R7 states that the OS component may be the default and why an OS API is not a second engine; R1 says "two tiers under one `OcrPack` class"; Q3 allows a different family per tier; R4 cites SPEC-0005-R17/ADR-0019 decision 7; R6 distinguishes review-required from forbidden; R15 runs no second identifier (A-5); R18 names the page→file mapping; R19 attributes the hashes to this spec; §1 and §6.2 stop reading as budget claims; O2's measurement window is stated |
-| SPEC-0006/0007 accepted during the review | The draft now cites the accepted v0.3 texts: OCR is `Lane::Semantic` work on the file's current generation (no fourth lane), `IndexerEvent` and `JobErrorKind::ImageOnly` are the reporting surface, `passages.source = 'ocr'` already exists so only the provenance pair is new, and a recoverable `Unavailable` leaves the index job `Done` while a `Ready` transition re-enqueues the candidates (R14) |
+| SPEC-0006/0007 accepted during the review | The draft cites the accepted texts (§4.4 v0.4, §4.3 v0.3): OCR is `Lane::Semantic` work on the file's current generation (no fourth lane), `IndexerEvent` and `JobErrorKind::ImageOnly` are the reporting surface, `passages.source = 'ocr'` already exists so only the provenance pair is new, and a recoverable `Unavailable` leaves the index job `Done` while a `Ready` transition re-enqueues the candidates (R14) |
+| **B10** `descriptor()` had no OS value | `identity()` is now the required member and the provenance source (`Asset { .. }` / `OsComponent { api, revision }`), `descriptor()` is narrowed to `Option` with a `None` default, the OS adapter returns `None`, and A-1/changelog list both; tests `os_engine_identity_is_os_component_and_descriptor_is_none`, `provenance_identity_comes_from_the_engine_identity` |
+| **B11** A-4 offered an option R1 forbids | A-4 now chooses **one** representation — the resolver/config capability identity — and says explicitly that `AssetClass`, `files[]`, and the manifest stay untouched; the asset-variant alternative is ruled out, and R1's "appears in no asset manifest" stands unqualified |
+| **B12** A-3 imprecise and one version behind | A-3 targets SPEC-0007 **v0.5** and names the exact change: `IndexerEvent::JobFinished { lane, outcome, ocr: Option<OcrJobSummary> }`, `None` for non-OCR jobs, `JobOutcome` unchanged, `pages_total` = candidate count, `Done` may carry `Unavailable`, plus `JobTrigger::CapabilityReady` and the `IndexJob.priority` option; §4.4 mirrors it |
+| **B13** stale SPEC-0007/0008 status | Header note, §2, §4.4, R-f, §7.1 and A-5 now say SPEC-0008 **Accepted v0.3**, SPEC-0007 **Accepted v0.4** (A-3 → v0.5), SPEC-0006 **Accepted v0.3** (A-2 → v0.4), and the SPEC-0008 acceptance is recorded as satisfied |
+| **B14** A-5 was an either/or | A-5 is a single 1.0 decision: an OCR'd document keeps its recorded language (`Unknown` when unidentifiable), there is no second identification pass in 1.0, and one is deferred; R15 implements exactly that |
 
 ## 8. Changelog
 
 | Version | Date | Change |
 |---|---|---|
-| 0.2 | 2026-11-29 | Revision after the first delegated review (PR #48, B1–B9 and the non-blocking corrections, §7.3): R10 distinguishes forbidden generative output from the ADR-0021-gated transcriber; R1/R2 model the OS component as a non-downloadable capability identity and scope the one-family rule to model-backed tiers and per tier; R21 drops the rollback-openability claim under SPEC-0006-R6; R28/§4.4 ride `EngineEvents`/`IndexerEvent` with no second event enum and no "queued" event; R22 keeps only the concurrency cap (lane priority is SPEC-0007's, Q9); R6 states metadata and defers refusal to SPEC-0013-R25; §4.3 keeps only the data contract and A-2 moves the DDL/migration to SPEC-0006 v0.4 (schema step 3); §4.1/A-1 list all four `OcrEngine` additions with three defaults and the SPEC-0005 v1.1 changelog. R14 adds that a recoverable `Unavailable` never skips the index job and that a capability transition to `Ready` re-enqueues the candidates. Adds §7.1 (A-1–A-5) and R-f (SPEC-0008 is Draft; WP-3.8 waits for its acceptance). Rebased on the accepted SPEC-0006/SPEC-0007 v0.3, so A-2/A-3 are revisions of Accepted specs. Still **Draft**. |
+| 0.3 | 2026-11-29 | Revision after the second delegated review (B10–B14, §7.3): `OcrEngine` gains a required `identity()` and narrows `descriptor()` to `Option` with a `None` default, so the OS component reports `OsComponent { api, revision }` and no fabricated model facts (R7, R19, §4.1, A-1); A-4 chooses the resolver/config capability identity and rules out the asset-variant alternative; A-3 targets SPEC-0007 v0.5 with the exact `JobFinished { lane, outcome, ocr }` field, the `JobTrigger::CapabilityReady` re-enqueue path, and the `IndexJob.priority` sub-priority option; R15 states the empty-language-set rule and the "stays `Unknown`" decision; A-5 is now that single 1.0 decision; and every SPEC-0006/0007/0008 status reference is updated to Accepted v0.3/v0.4/v0.3. Still **Draft**. |
+| 0.2 | 2026-11-29 | Revision after the first delegated review (PR #48, B1–B9 and the non-blocking corrections, §7.3): R10 distinguishes forbidden generative output from the ADR-0021-gated transcriber; R1/R2 model the OS component as a non-downloadable capability identity and scope the one-family rule to model-backed tiers and per tier; R21 drops the rollback-openability claim under SPEC-0006-R6; R28/§4.4 ride `EngineEvents`/`IndexerEvent` with no second event enum and no "queued" event; R22 keeps only the concurrency cap (lane priority is SPEC-0007's, Q9); R6 states metadata and defers refusal to SPEC-0013-R25; §4.3 keeps only the data contract and A-2 moves the DDL/migration to SPEC-0006 v0.4 (schema step 3); §4.1/A-1 list the `OcrEngine` additions with defaults and the SPEC-0005 v1.1 changelog. R14 adds that a recoverable `Unavailable` never skips the index job and that a capability transition to `Ready` re-enqueues the candidates. Adds §7.1 (A-1–A-5) and R-f. Rebased on the accepted SPEC-0006/SPEC-0007 v0.3. Still **Draft**. |
 | 0.1 | 2026-11-29 | Initial draft (Lane P14): two OCR tiers and their licence/identity gate (R1–R6); the `OcrEngine` slot completed with per-page detail and no prompt (R7–R10); candidate selection, typed outcomes, `ImageOnly`, and unsupported languages (R11–R15); candidate-only PDF rasterization and bounded image decoding (R16–R18); per-page provenance with raster/text hashes and the selective re-OCR rule (R19–R20); an additive persistence rule (R21); OCR concurrency, governor, cancellation, unload, failure isolation, reporting, and privacy (R22–R29). Grounded in the merged WP-2.11 Stage A report, SPEC-0008 R23/R24, and SPEC-0007's governor modes; no default selected (Q1–Q3). Status: **Draft**. |
 
