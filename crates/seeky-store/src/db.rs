@@ -1,147 +1,147 @@
-use crate::{Context, Result};
-use rusqlite::{Connection, OptionalExtension, params};
-use seeky_core::{Counts, DocumentView, FileSignature, ResolvedFilter, Root};
-use std::path::{Path, PathBuf};
+//! As-built SQLite queries over schema v2.
+//!
+//! These are the FTS5 lexical, filename, and exact-f32 functions the PoC
+//! exposed, re-pointed at `files`/`passages` behind generation instances.
+//! SPEC-0006-R20 (WP-2.5) moves them behind the index traits; until then the
+//! store keeps them and consumes them through [`crate::ReadSnapshot`].
+//!
+//! Every function takes the instance it belongs to: one lexical instance is one
+//! `lexical_fts_<id>` table, so two generations never share analyzer state.
 
+use crate::error::sqlite_to_store_error;
+use crate::{Result, StoreError};
+use rusqlite::{Connection, OptionalExtension, params};
+use seeky_core::{
+    EntityKind, FileId, IndexError, IndexKind, PassageId, ResolvedFilter, Root, StoreComponent,
+};
+
+/// One chunk as the indexing pipeline prepared it.
 #[derive(Clone, Debug)]
 pub struct ChunkInput {
+    /// Passage text.
     pub text: String,
+    /// Page number when the extractor reports one.
     pub page: Option<i64>,
+    /// Start character offset in the document view.
     pub start: i64,
+    /// End character offset in the document view.
     pub end: i64,
+    /// Embedding of the passage, in the active generation's space.
     pub embedding: Option<Vec<f32>>,
 }
 
+/// One hydrated passage plus its file metadata.
 #[derive(Clone, Debug)]
 pub struct ChunkContext {
+    /// Passage identifier.
     pub chunk_id: i64,
+    /// Public opaque document identifier.
     pub doc_id: String,
+    /// File title.
     pub title: String,
+    /// Absolute indexed path.
     pub path: String,
+    /// Lowercase extension without a dot.
     pub ext: String,
+    /// Passage text.
     pub text: String,
+    /// Page number when known.
     pub page: Option<i64>,
+    /// Start character offset.
     pub start: i64,
+    /// End character offset.
     pub end: i64,
+    /// Indexed size in bytes.
     pub size: i64,
+    /// Indexed modified time in UTC nanoseconds.
     pub modified_ns: i64,
 }
 
-pub fn open(path: &Path) -> Result<Connection> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).ok();
-    }
-    let conn = Connection::open(path)
-        .with_context(|| format!("open sqlite database {}", path.display()))?;
-    conn.execute_batch(
-        "
-        PRAGMA journal_mode=WAL;
-        PRAGMA synchronous=NORMAL;
-        PRAGMA foreign_keys=ON;
-        PRAGMA busy_timeout=5000;
-        ",
-    )?;
-    init_schema(&conn)?;
-    Ok(conn)
+/// One file record submitted by the indexing pipeline.
+#[derive(Clone, Debug)]
+pub struct FileRecord {
+    /// Owning root.
+    pub root_id: String,
+    /// Absolute indexed path in OS form.
+    pub path: std::path::PathBuf,
+    /// Display title.
+    pub title: String,
+    /// Lowercase extension without a dot.
+    pub ext: String,
+    /// Size in bytes.
+    pub size: i64,
+    /// Modified time in whole seconds.
+    pub modified: i64,
+    /// Modified time in UTC nanoseconds.
+    pub modified_ns: i64,
+    /// Document text (the `file_contents` view).
+    pub content: String,
 }
 
-fn init_schema(conn: &Connection) -> Result<()> {
-    conn.execute_batch(
-        "
-        CREATE TABLE IF NOT EXISTS roots (
-          id TEXT PRIMARY KEY,
-          path TEXT NOT NULL UNIQUE,
-          created_at INTEGER NOT NULL,
-          watch_enabled INTEGER NOT NULL DEFAULT 1
-        );
-
-        CREATE TABLE IF NOT EXISTS documents (
-          id TEXT PRIMARY KEY,
-          root_id TEXT NOT NULL REFERENCES roots(id) ON DELETE CASCADE,
-          path TEXT NOT NULL UNIQUE,
-          title TEXT NOT NULL,
-          ext TEXT NOT NULL,
-          size INTEGER NOT NULL,
-          modified INTEGER NOT NULL,
-          modified_ns INTEGER NOT NULL DEFAULT 0,
-          content TEXT NOT NULL,
-          indexed_at INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_documents_root ON documents(root_id);
-
-        CREATE TABLE IF NOT EXISTS chunks (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-          ord INTEGER NOT NULL,
-          text TEXT NOT NULL,
-          page INTEGER,
-          start_offset INTEGER NOT NULL,
-          end_offset INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_chunks_doc ON chunks(doc_id);
-
-        CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
-          text,
-          content='chunks',
-          content_rowid='id',
-          tokenize='unicode61 remove_diacritics 2'
-        );
-
-        CREATE TRIGGER IF NOT EXISTS chunks_ai AFTER INSERT ON chunks BEGIN
-          INSERT INTO chunks_fts(rowid, text) VALUES (new.id, new.text);
-        END;
-        CREATE TRIGGER IF NOT EXISTS chunks_ad AFTER DELETE ON chunks BEGIN
-          INSERT INTO chunks_fts(chunks_fts, rowid, text) VALUES ('delete', old.id, old.text);
-        END;
-        CREATE TRIGGER IF NOT EXISTS chunks_au AFTER UPDATE OF text ON chunks BEGIN
-          INSERT INTO chunks_fts(chunks_fts, rowid, text) VALUES ('delete', old.id, old.text);
-          INSERT INTO chunks_fts(rowid, text) VALUES (new.id, new.text);
-        END;
-
-        CREATE TABLE IF NOT EXISTS embeddings (
-          chunk_id INTEGER PRIMARY KEY REFERENCES chunks(id) ON DELETE CASCADE,
-          dim INTEGER NOT NULL,
-          vector BLOB NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS settings (
-          key TEXT PRIMARY KEY,
-          value TEXT NOT NULL
-        );
-        ",
-    )
-    .context("create seeky schema")?;
-
-    // Migrations for databases created by the first PoC build.
-    ensure_column(
-        conn,
-        "documents",
-        "modified_ns",
-        "modified_ns INTEGER NOT NULL DEFAULT 0",
-    )?;
-    ensure_column(
-        conn,
-        "roots",
-        "watch_enabled",
-        "watch_enabled INTEGER NOT NULL DEFAULT 1",
-    )?;
-    Ok(())
+/// One passage submitted with a file.
+#[derive(Clone, Debug)]
+pub struct PassageRecord {
+    /// Zero-based ordinal inside the file.
+    pub ordinal: i64,
+    /// Passage text.
+    pub text: String,
+    /// Page number when known.
+    pub page: Option<i64>,
+    /// Start character offset.
+    pub start: i64,
+    /// End character offset.
+    pub end: i64,
+    /// Embedding in the active generation's space, when a model is loaded.
+    pub embedding: Option<Vec<f32>>,
 }
 
-fn ensure_column(conn: &Connection, table: &str, column: &str, declaration: &str) -> Result<()> {
-    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
-    let mut rows = stmt.query([])?;
-    while let Some(row) = rows.next()? {
-        let name: String = row.get(1)?;
-        if name.eq_ignore_ascii_case(column) {
-            return Ok(());
+/// Retrieval-unit kind of a vector entry.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UnitKind {
+    /// A passage of the text channel.
+    Passage,
+    /// A visual unit of an image-modality channel.
+    Visual,
+}
+
+impl UnitKind {
+    /// Store representation.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Passage => "passage",
+            Self::Visual => "visual",
         }
     }
-    conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {declaration}"), [])?;
-    Ok(())
 }
 
-pub fn now_secs() -> i64 {
+/// One vector to write into a generation's instance.
+#[derive(Clone, Debug)]
+pub struct VectorRecord {
+    /// Retrieval-unit kind.
+    pub unit_kind: UnitKind,
+    /// Retrieval-unit identifier.
+    pub unit_id: i64,
+    /// Vector values.
+    pub values: Vec<f32>,
+}
+
+/// One embedding to cache for a space.
+#[derive(Clone, Debug)]
+pub struct CacheRecord {
+    /// Content key: blake3 of the embedding input.
+    pub embed_key: [u8; 32],
+    /// Embedding dimension.
+    pub dimension: u32,
+    /// Vector values.
+    pub values: Vec<f32>,
+}
+
+/// FTS5 table name of one lexical instance.
+pub(crate) fn lexical_table_name(instance_id: i64) -> String {
+    format!("lexical_fts_{instance_id}")
+}
+
+pub(crate) fn now_secs() -> i64 {
     seeky_core::now_secs()
 }
 
@@ -154,266 +154,196 @@ fn root_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Root> {
     })
 }
 
-pub fn add_root(conn: &Connection, path: &str) -> Result<Root> {
-    let canonical =
-        std::fs::canonicalize(path).with_context(|| format!("path does not exist: {path}"))?;
-    let path_str = canonical.to_string_lossy().to_string();
-    let id = blake3::hash(path_str.as_bytes()).to_hex().to_string();
-    conn.execute(
-        "INSERT INTO roots(id, path, created_at) VALUES (?1, ?2, ?3)
-         ON CONFLICT(path) DO NOTHING",
-        params![id, path_str, now_secs()],
-    )?;
-    get_root_by_path(conn, &path_str)?.ok_or_else(|| error!("root not found after insert"))
+const ROOT_SELECT: &str = "SELECT r.id, r.path,
+            (SELECT COUNT(*) FROM files f WHERE f.root_id = r.id),
+            r.watch_enabled
+     FROM roots r";
+
+pub(crate) fn root_path(conn: &Connection, id: &str) -> Result<String> {
+    conn.query_row("SELECT path FROM roots WHERE id = ?1", params![id], |row| {
+        row.get::<_, String>(0)
+    })
+    .optional()
+    .map_err(sqlite_to_store_error)?
+    .ok_or(StoreError::NotFound(EntityKind::Root))
 }
 
-pub fn get_root(conn: &Connection, id: &str) -> Result<Option<Root>> {
+pub(crate) fn get_root(conn: &Connection, id: &str) -> Result<Option<Root>> {
     conn.query_row(
-        "SELECT r.id, r.path,
-                (SELECT COUNT(*) FROM documents d WHERE d.root_id = r.id),
-                r.watch_enabled
-         FROM roots r WHERE r.id = ?1",
+        &format!("{ROOT_SELECT} WHERE r.id = ?1"),
         params![id],
         root_from_row,
     )
     .optional()
-    .map_err(Into::into)
+    .map_err(sqlite_to_store_error)
 }
 
-fn get_root_by_path(conn: &Connection, path: &str) -> Result<Option<Root>> {
+pub(crate) fn get_root_by_path(conn: &Connection, path: &str) -> Result<Option<Root>> {
     conn.query_row(
-        "SELECT r.id, r.path,
-                (SELECT COUNT(*) FROM documents d WHERE d.root_id = r.id),
-                r.watch_enabled
-         FROM roots r WHERE r.path = ?1",
+        &format!("{ROOT_SELECT} WHERE r.path = ?1"),
         params![path],
         root_from_row,
     )
     .optional()
-    .map_err(Into::into)
+    .map_err(sqlite_to_store_error)
 }
 
-pub fn list_roots(conn: &Connection) -> Result<Vec<Root>> {
-    let mut stmt = conn.prepare(
-        "SELECT r.id, r.path,
-                (SELECT COUNT(*) FROM documents d WHERE d.root_id = r.id),
-                r.watch_enabled
-         FROM roots r ORDER BY r.path",
-    )?;
-    let rows = stmt.query_map([], root_from_row)?;
-    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+pub(crate) fn list_roots(conn: &Connection) -> Result<Vec<Root>> {
+    let mut statement = conn
+        .prepare(&format!("{ROOT_SELECT} ORDER BY r.path"))
+        .map_err(sqlite_to_store_error)?;
+    let rows = statement
+        .query_map([], root_from_row)
+        .map_err(sqlite_to_store_error)?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)
 }
 
-pub fn set_root_watching(conn: &Connection, id: &str, enabled: bool) -> Result<()> {
+pub(crate) fn insert_root(conn: &Connection, path: &str) -> Result<Root> {
+    let id = crate::hash_key(path.as_bytes());
     conn.execute(
-        "UPDATE roots SET watch_enabled = ?1 WHERE id = ?2",
-        params![enabled as i64, id],
-    )?;
+        "INSERT INTO roots(id, path, created_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(path) DO NOTHING",
+        params![id, path, now_secs()],
+    )
+    .map_err(sqlite_to_store_error)?;
+    get_root_by_path(conn, path)?.ok_or(StoreError::NotFound(EntityKind::Root))
+}
+
+pub(crate) fn set_root_watching(conn: &Connection, id: &str, enabled: bool) -> Result<()> {
+    let changed = conn
+        .execute(
+            "UPDATE roots SET watch_enabled = ?1 WHERE id = ?2",
+            params![enabled as i64, id],
+        )
+        .map_err(sqlite_to_store_error)?;
+    if changed == 0 {
+        return Err(StoreError::NotFound(EntityKind::Root));
+    }
     Ok(())
 }
 
-pub fn remove_root(conn: &Connection, id: &str) -> Result<()> {
-    conn.execute("DELETE FROM roots WHERE id = ?1", params![id])?;
+pub(crate) fn remove_root(conn: &Connection, id: &str) -> Result<()> {
+    let changed = conn
+        .execute("DELETE FROM roots WHERE id = ?1", params![id])
+        .map_err(sqlite_to_store_error)?;
+    if changed == 0 {
+        return Err(StoreError::NotFound(EntityKind::Root));
+    }
     Ok(())
 }
 
-pub fn document_signature(conn: &Connection, path: &Path) -> Result<Option<FileSignature>> {
+pub(crate) fn counts(conn: &Connection) -> Result<seeky_core::Counts> {
+    let one = |sql: &str| -> Result<i64> {
+        conn.query_row(sql, [], |row| row.get(0))
+            .map_err(sqlite_to_store_error)
+    };
+    Ok(seeky_core::Counts {
+        documents: one("SELECT COUNT(*) FROM files")?,
+        chunks: one("SELECT COUNT(*) FROM passages")?,
+        roots: one("SELECT COUNT(*) FROM roots")?,
+        embeddings: one("SELECT COUNT(*) FROM vector_entries")?,
+    })
+}
+
+pub(crate) fn document_signature(
+    conn: &Connection,
+    path: &std::path::Path,
+) -> Result<Option<seeky_core::FileSignature>> {
     let path = path.to_string_lossy().to_string();
     conn.query_row(
-        "SELECT size, modified_ns FROM documents WHERE path = ?1",
+        "SELECT size, modified_ns FROM files WHERE path = ?1",
         params![path],
         |row| {
-            Ok(FileSignature {
+            Ok(seeky_core::FileSignature {
                 size: row.get(0)?,
                 modified_ns: row.get(1)?,
             })
         },
     )
     .optional()
-    .map_err(Into::into)
+    .map_err(sqlite_to_store_error)
 }
 
-pub fn delete_document_by_path(conn: &Connection, path: &Path) -> Result<usize> {
-    let path = path.to_string_lossy().to_string();
-    Ok(conn.execute("DELETE FROM documents WHERE path = ?1", params![path])?)
-}
-
-pub fn delete_documents_under(conn: &Connection, root_id: &str, path: &Path) -> Result<usize> {
-    let mut prefix = path
-        .to_string_lossy()
-        .trim_end_matches(['\\', '/'])
-        .to_string();
-    if prefix.is_empty() {
-        return Ok(0);
-    }
-    prefix.push(std::path::MAIN_SEPARATOR);
-    Ok(conn.execute(
-        "DELETE FROM documents
-         WHERE root_id = ?1
-           AND (path = ?2 OR substr(path, 1, length(?3)) = ?3)",
-        params![root_id, path.to_string_lossy(), prefix],
-    )?)
-}
-
-pub fn prune_missing(conn: &Connection, root_id: &str, keep: &[PathBuf]) -> Result<usize> {
-    let mut stmt = conn.prepare("SELECT path FROM documents WHERE root_id = ?1")?;
-    let paths = stmt
-        .query_map(params![root_id], |row| row.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    drop(stmt);
-    let keep: std::collections::HashSet<String> = keep
-        .iter()
-        .map(|path| path.to_string_lossy().to_string())
-        .collect();
-    let mut removed = 0;
-    for path in paths {
-        if !keep.contains(&path) {
-            removed += conn.execute("DELETE FROM documents WHERE path = ?1", params![path])?;
-        }
-    }
-    Ok(removed)
-}
-
-pub fn counts(conn: &Connection) -> Result<Counts> {
-    let documents = conn.query_row("SELECT COUNT(*) FROM documents", [], |row| row.get(0))?;
-    let chunks = conn.query_row("SELECT COUNT(*) FROM chunks", [], |row| row.get(0))?;
-    let roots = conn.query_row("SELECT COUNT(*) FROM roots", [], |row| row.get(0))?;
-    let embeddings = conn.query_row("SELECT COUNT(*) FROM embeddings", [], |row| row.get(0))?;
-    Ok(Counts {
-        documents,
-        chunks,
-        roots,
-        embeddings,
-    })
-}
-
-pub fn last_indexed_at(conn: &Connection) -> Result<Option<i64>> {
-    conn.query_row("SELECT MAX(indexed_at) FROM documents", [], |row| {
-        row.get(0)
-    })
+pub(crate) fn document_path(conn: &Connection, doc_id: &str) -> Result<Option<std::path::PathBuf>> {
+    conn.query_row(
+        "SELECT path FROM files WHERE doc_id = ?1",
+        params![doc_id],
+        |row| row.get::<_, String>(0).map(std::path::PathBuf::from),
+    )
     .optional()
-    .map(std::option::Option::flatten)
-    .map_err(Into::into)
+    .map_err(sqlite_to_store_error)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn upsert_document(
-    conn: &mut Connection,
-    root_id: &str,
-    path: &Path,
-    title: &str,
-    ext: &str,
-    size: i64,
-    modified: i64,
-    modified_ns: i64,
-    content: &str,
-    chunks: &[ChunkInput],
-) -> Result<usize> {
-    let path_str = path.to_string_lossy().to_string();
-    let doc_id = blake3::hash(path_str.as_bytes()).to_hex().to_string();
-    let tx = conn.transaction()?;
-    tx.execute("DELETE FROM documents WHERE path = ?1", params![path_str])?;
-    tx.execute(
-        "INSERT INTO documents(
-            id, root_id, path, title, ext, size, modified, modified_ns, content, indexed_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-        params![
-            doc_id,
-            root_id,
-            path_str,
-            title,
-            ext,
-            size,
-            modified,
-            modified_ns,
-            content,
-            now_secs()
-        ],
-    )?;
-    for (index, chunk) in chunks.iter().enumerate() {
-        tx.execute(
-            "INSERT INTO chunks(doc_id, ord, text, page, start_offset, end_offset)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                doc_id,
-                index as i64,
-                chunk.text,
-                chunk.page,
-                chunk.start,
-                chunk.end
-            ],
-        )?;
-        let chunk_id = tx.last_insert_rowid();
-        if let Some(vector) = &chunk.embedding {
-            let bytes: Vec<u8> = vector
-                .iter()
-                .flat_map(|value| value.to_le_bytes())
-                .collect();
-            tx.execute(
-                "INSERT INTO embeddings(chunk_id, dim, vector) VALUES (?1, ?2, ?3)",
-                params![chunk_id, vector.len() as i64, bytes],
-            )?;
-        }
-    }
-    tx.commit()?;
-    Ok(chunks.len())
+pub(crate) fn last_indexed_at(conn: &Connection) -> Result<Option<i64>> {
+    conn.query_row("SELECT MAX(indexed_at) FROM files", [], |row| row.get(0))
+        .optional()
+        .map(std::option::Option::flatten)
+        .map_err(sqlite_to_store_error)
 }
 
-pub fn all_embeddings(conn: &Connection) -> Result<Vec<(i64, Vec<f32>)>> {
-    let mut stmt = conn.prepare("SELECT chunk_id, dim, vector FROM embeddings")?;
-    let rows = stmt.query_map([], |row| {
-        let id: i64 = row.get(0)?;
-        let dim: usize = row.get::<_, i64>(1)? as usize;
-        let bytes: Vec<u8> = row.get(2)?;
-        let mut vector = Vec::with_capacity(dim);
-        for chunk in bytes.as_chunks::<4>().0 {
-            vector.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
-        }
-        Ok((id, vector))
-    })?;
-    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
-}
-
-pub fn bm25(conn: &Connection, query: &str, limit: usize) -> Result<Vec<(i64, f64)>> {
-    bm25_filtered(conn, query, limit, None)
-}
-
-/// Lexical BM25 candidates, optionally restricted by pushed-down predicates.
-///
-/// The predicate is applied in the same SQL statement, before `LIMIT`, so the
-/// cap acts on the already-filtered stream (SPEC-0002 R22).
-pub fn bm25_filtered(
+pub(crate) fn get_document(
     conn: &Connection,
+    doc_id: &str,
+) -> Result<Option<seeky_core::DocumentView>> {
+    conn.query_row(
+        "SELECT f.doc_id, f.title, f.path, f.ext, f.size, f.modified, c.text
+         FROM files f LEFT JOIN file_contents c ON c.file_id = f.id
+         WHERE f.doc_id = ?1",
+        params![doc_id],
+        |row| {
+            Ok(seeky_core::DocumentView {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                path: row.get(2)?,
+                ext: row.get(3)?,
+                size: row.get(4)?,
+                modified: row.get(5)?,
+                content: row.get::<_, Option<String>>(6)?.unwrap_or_default(),
+            })
+        },
+    )
+    .optional()
+    .map_err(sqlite_to_store_error)
+}
+
+/// Lexical BM25 candidates of one instance, optionally filtered before `limit`.
+pub(crate) fn bm25_filtered(
+    conn: &Connection,
+    instance_id: i64,
     query: &str,
     limit: usize,
     filter: Option<&ResolvedFilter>,
 ) -> Result<Vec<(i64, f64)>> {
-    let mut sql = String::from(
-        "SELECT c.id, bm25(chunks_fts)
-         FROM chunks_fts
-         JOIN chunks c ON c.id = chunks_fts.rowid
-         JOIN documents d ON d.id = c.doc_id
-         WHERE chunks_fts MATCH ?",
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let table = lexical_table_name(instance_id);
+    let mut sql = format!(
+        "SELECT p.id, bm25({table})
+         FROM {table}
+         JOIN passages p ON p.id = {table}.rowid
+         JOIN files f ON f.id = p.file_id
+         WHERE {table} MATCH ?"
     );
     let mut values = vec![rusqlite::types::Value::Text(query.to_string())];
     if let Some(filter) = filter {
         push_filter_predicates(filter, &mut sql, &mut values);
     }
-    sql.push_str(" ORDER BY bm25(chunks_fts), c.id LIMIT ?");
+    sql.push_str(&format!(" ORDER BY bm25({table}), p.id LIMIT ?"));
     values.push(rusqlite::types::Value::Integer(limit as i64));
-    let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(rusqlite::params_from_iter(values.iter()), |row| {
-        Ok((row.get(0)?, row.get(1)?))
-    })?;
-    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
+    let rows = statement
+        .query_map(rusqlite::params_from_iter(values.iter()), |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .map_err(sqlite_to_store_error)?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)
 }
 
-pub fn filename_chunks(conn: &Connection, query: &str, limit: usize) -> Result<Vec<i64>> {
-    filename_chunks_filtered(conn, query, limit, None)
-}
-
-/// Filename/path candidates, optionally restricted by pushed-down predicates.
-pub fn filename_chunks_filtered(
+/// Filename/path candidates (ordinal-0 passages), optionally filtered.
+pub(crate) fn filename_filtered(
     conn: &Connection,
     query: &str,
     limit: usize,
@@ -429,19 +359,18 @@ pub fn filename_chunks_filtered(
     if terms.is_empty() {
         return Ok(Vec::new());
     }
-
     let mut sql = String::from(
-        "SELECT c.id
-         FROM chunks c
-         JOIN documents d ON d.id = c.doc_id
-         WHERE c.ord = 0 AND (",
+        "SELECT p.id
+         FROM passages p
+         JOIN files f ON f.id = p.file_id
+         WHERE p.ordinal = 0 AND (",
     );
     let mut values = Vec::with_capacity(terms.len() * 2);
     for (index, _) in terms.iter().enumerate() {
         if index > 0 {
             sql.push_str(" OR ");
         }
-        sql.push_str("(instr(lower(d.title), ?) > 0 OR instr(lower(d.path), ?) > 0)");
+        sql.push_str("(instr(lower(f.title), ?) > 0 OR instr(lower(f.path), ?) > 0)");
     }
     sql.push(')');
     for term in &terms {
@@ -451,64 +380,71 @@ pub fn filename_chunks_filtered(
     if let Some(filter) = filter {
         push_filter_predicates(filter, &mut sql, &mut values);
     }
-    sql.push_str(" ORDER BY d.modified DESC, d.title, c.id LIMIT ?");
+    sql.push_str(" ORDER BY f.modified_ns DESC, f.title, p.id LIMIT ?");
     values.push(rusqlite::types::Value::Integer(limit.clamp(1, 200) as i64));
-
-    let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(rusqlite::params_from_iter(values.iter()), |row| row.get(0))?;
-    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
+    let rows = statement
+        .query_map(rusqlite::params_from_iter(values.iter()), |row| row.get(0))
+        .map_err(sqlite_to_store_error)?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)
 }
 
-/// Chunk IDs whose document satisfies every SQL-expressible predicate.
-///
-/// Used by the dense retriever to apply filters before its candidate cap.
-pub fn chunk_ids_matching(conn: &Connection, filter: &ResolvedFilter) -> Result<Vec<i64>> {
+/// Passage IDs whose file satisfies every SQL-expressible predicate.
+pub(crate) fn chunk_ids_matching(conn: &Connection, filter: &ResolvedFilter) -> Result<Vec<i64>> {
     let mut sql = String::from(
-        "SELECT c.id
-         FROM chunks c
-         JOIN documents d ON d.id = c.doc_id
+        "SELECT p.id
+         FROM passages p
+         JOIN files f ON f.id = p.file_id
          WHERE 1 = 1",
     );
     let mut values = Vec::new();
     push_filter_predicates(filter, &mut sql, &mut values);
-    sql.push_str(" ORDER BY c.id");
-    let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(rusqlite::params_from_iter(values.iter()), |row| row.get(0))?;
-    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    sql.push_str(" ORDER BY p.id");
+    let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
+    let rows = statement
+        .query_map(rusqlite::params_from_iter(values.iter()), |row| row.get(0))
+        .map_err(sqlite_to_store_error)?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)
 }
 
 /// First metadata field required by an active predicate but absent from the
-/// index. Fails closed (SPEC-0002 R23).
-pub fn missing_filter_metadata(
+/// index. Fails closed (SPEC-0002-R23).
+pub(crate) fn missing_filter_metadata(
     conn: &Connection,
     filter: &ResolvedFilter,
 ) -> Result<Option<&'static str>> {
     let exists = |sql: &str| -> Result<bool> {
-        Ok(conn.query_row(sql, [], |_row| Ok(())).optional()?.is_some())
+        Ok(conn
+            .query_row(sql, [], |_row| Ok(()))
+            .optional()
+            .map_err(sqlite_to_store_error)?
+            .is_some())
     };
-    if !filter.extensions.is_empty() && exists("SELECT 1 FROM documents WHERE ext = '' LIMIT 1")? {
+    if !filter.extensions.is_empty() && exists("SELECT 1 FROM files WHERE ext = '' LIMIT 1")? {
         return Ok(Some("extension"));
     }
     if (filter.modified_after_ns.is_some() || filter.modified_before_ns.is_some())
-        && exists("SELECT 1 FROM documents WHERE modified_ns <= 0 LIMIT 1")?
+        && exists("SELECT 1 FROM files WHERE modified_ns <= 0 LIMIT 1")?
     {
         return Ok(Some("modified"));
     }
     if (filter.min_bytes.is_some() || filter.max_bytes.is_some())
-        && exists("SELECT 1 FROM documents WHERE size < 0 LIMIT 1")?
+        && exists("SELECT 1 FROM files WHERE size < 0 LIMIT 1")?
     {
         return Ok(Some("size"));
     }
     Ok(None)
 }
 
-fn push_filter_predicates(
+pub(crate) fn push_filter_predicates(
     filter: &ResolvedFilter,
     sql: &mut String,
     values: &mut Vec<rusqlite::types::Value>,
 ) {
     if !filter.extensions.is_empty() {
-        sql.push_str(" AND d.ext IN (");
+        sql.push_str(" AND f.ext IN (");
         for (index, extension) in filter.extensions.iter().enumerate() {
             if index > 0 {
                 sql.push(',');
@@ -519,61 +455,65 @@ fn push_filter_predicates(
         sql.push(')');
     }
     if let Some(after) = filter.modified_after_ns {
-        sql.push_str(" AND d.modified_ns >= ?");
+        sql.push_str(" AND f.modified_ns >= ?");
         values.push(rusqlite::types::Value::Integer(after));
     }
     if let Some(before) = filter.modified_before_ns {
-        sql.push_str(" AND d.modified_ns < ?");
+        sql.push_str(" AND f.modified_ns < ?");
         values.push(rusqlite::types::Value::Integer(before));
     }
     if let Some(prefix) = &filter.folder_absolute_prefix {
-        sql.push_str(" AND substr(replace(d.path, '\\', '/'), 1, ?) = ?");
+        sql.push_str(" AND substr(replace(f.path, '\\', '/'), 1, ?) = ?");
         values.push(rusqlite::types::Value::Integer(
             prefix.chars().count() as i64
         ));
         values.push(rusqlite::types::Value::Text(prefix.clone()));
     }
     if let Some(minimum) = filter.min_bytes {
-        sql.push_str(" AND d.size >= ?");
+        sql.push_str(" AND f.size >= ?");
         values.push(rusqlite::types::Value::Integer(minimum as i64));
     }
     if let Some(maximum) = filter.max_bytes {
-        sql.push_str(" AND d.size <= ?");
+        sql.push_str(" AND f.size <= ?");
         values.push(rusqlite::types::Value::Integer(maximum as i64));
     }
 }
 
-pub fn chunk_contexts(conn: &Connection, ids: &[i64]) -> Result<Vec<ChunkContext>> {
+/// Hydrate passages, preserving the caller's order.
+pub(crate) fn chunk_contexts(conn: &Connection, ids: &[i64]) -> Result<Vec<ChunkContext>> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }
     let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
     let sql = format!(
-        "SELECT c.id, c.doc_id, d.title, d.path, d.ext, c.text, c.page,
-                c.start_offset, c.end_offset, d.size, d.modified_ns
-         FROM chunks c JOIN documents d ON d.id = c.doc_id
-         WHERE c.id IN ({placeholders})"
+        "SELECT p.id, f.doc_id, f.title, f.path, f.ext, p.text, p.page,
+                p.start_offset, p.end_offset, f.size, f.modified_ns
+         FROM passages p JOIN files f ON f.id = p.file_id
+         WHERE p.id IN ({placeholders})"
     );
-    let mut stmt = conn.prepare(&sql)?;
-    let params: Vec<&dyn rusqlite::ToSql> =
+    let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
+    let parameters: Vec<&dyn rusqlite::ToSql> =
         ids.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
-    let rows = stmt.query_map(params.as_slice(), |row| {
-        Ok(ChunkContext {
-            chunk_id: row.get(0)?,
-            doc_id: row.get(1)?,
-            title: row.get(2)?,
-            path: row.get(3)?,
-            ext: row.get(4)?,
-            text: row.get(5)?,
-            page: row.get(6)?,
-            start: row.get(7)?,
-            end: row.get(8)?,
-            size: row.get(9)?,
-            modified_ns: row.get(10)?,
+    let rows = statement
+        .query_map(parameters.as_slice(), |row| {
+            Ok(ChunkContext {
+                chunk_id: row.get(0)?,
+                doc_id: row.get(1)?,
+                title: row.get(2)?,
+                path: row.get(3)?,
+                ext: row.get(4)?,
+                text: row.get(5)?,
+                page: row.get(6)?,
+                start: row.get(7)?,
+                end: row.get(8)?,
+                size: row.get(9)?,
+                modified_ns: row.get(10)?,
+            })
         })
-    })?;
-    let mut result = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-    // Preserve input order for deterministic fusion.
+        .map_err(sqlite_to_store_error)?;
+    let mut result = rows
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)?;
     result.sort_by_key(|context| {
         ids.iter()
             .position(|id| *id == context.chunk_id)
@@ -582,70 +522,272 @@ pub fn chunk_contexts(conn: &Connection, ids: &[i64]) -> Result<Vec<ChunkContext
     Ok(result)
 }
 
-pub fn document_path(conn: &Connection, id: &str) -> Result<Option<PathBuf>> {
-    conn.query_row(
-        "SELECT path FROM documents WHERE id = ?1",
-        params![id],
-        |row| row.get::<_, String>(0).map(PathBuf::from),
-    )
-    .optional()
-    .map_err(Into::into)
+/// Vector space recorded on an instance, as needed by the exact-f32 scan.
+#[derive(Clone, Debug)]
+pub(crate) struct InstanceSpace {
+    pub(crate) space_key: String,
+    pub(crate) dimension: u32,
+    pub(crate) encoding: String,
 }
 
-pub fn get_document(conn: &Connection, id: &str) -> Result<Option<DocumentView>> {
-    conn.query_row(
-        "SELECT id, title, path, ext, size, modified, content FROM documents WHERE id = ?1",
-        params![id],
-        |row| {
-            Ok(DocumentView {
-                id: row.get(0)?,
-                title: row.get(1)?,
-                path: row.get(2)?,
-                ext: row.get(3)?,
-                size: row.get(4)?,
-                modified: row.get(5)?,
-                content: row.get(6)?,
-            })
-        },
-    )
-    .optional()
-    .map_err(Into::into)
+pub(crate) fn instance_space(conn: &Connection, instance_id: i64) -> Result<InstanceSpace> {
+    let row = conn
+        .query_row(
+            "SELECT space_key, parity_group, dimension, encoding
+             FROM index_instances WHERE id = ?1 AND kind = 'vector' AND location = 'sqlite'",
+            params![instance_id],
+            |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(sqlite_to_store_error)?;
+    let Some((space_key, parity_group, dimension, encoding)) = row else {
+        return Err(StoreError::NotFound(EntityKind::Instance));
+    };
+    let space_key = space_key.ok_or(StoreError::Corrupt {
+        component: StoreComponent::Index,
+    })?;
+    let dimension = dimension.ok_or(StoreError::Corrupt {
+        component: StoreComponent::Index,
+    })?;
+    let dimension = u32::try_from(dimension).map_err(|_| IndexError::DimensionMismatch {
+        expected: 0,
+        got: 0,
+    })?;
+    let _ = parity_group;
+    Ok(InstanceSpace {
+        space_key,
+        dimension,
+        encoding: encoding.unwrap_or_else(|| "f32le".to_string()),
+    })
 }
 
-pub fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<()> {
-    conn.execute(
-        "INSERT INTO settings(key, value) VALUES (?1, ?2)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        params![key, value],
-    )?;
-    Ok(())
+/// Decode one stored vector, rejecting a length that does not match the space.
+pub(crate) fn decode_f32(space: &InstanceSpace, bytes: &[u8]) -> Result<Vec<f32>> {
+    if !space.encoding.eq_ignore_ascii_case("f32le") {
+        return Err(IndexError::Unavailable {
+            kind: IndexKind::Vector,
+        }
+        .into());
+    }
+    let expected = usize::try_from(space.dimension).unwrap_or(0);
+    if bytes.len() != expected.saturating_mul(4) {
+        return Err(IndexError::DimensionMismatch {
+            expected: space.dimension,
+            got: u32::try_from(bytes.len() / 4).unwrap_or(u32::MAX),
+        }
+        .into());
+    }
+    let mut values = Vec::with_capacity(expected);
+    for chunk in bytes.as_chunks::<4>().0 {
+        values.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+    }
+    if values.iter().any(|value| !value.is_finite()) {
+        return Err(IndexError::NonFiniteVector.into());
+    }
+    Ok(values)
 }
 
-pub fn get_setting(conn: &Connection, key: &str) -> Result<Option<String>> {
+/// Every stored vector of one instance, with its unit id.
+pub(crate) fn all_embeddings(conn: &Connection, instance_id: i64) -> Result<Vec<(i64, Vec<f32>)>> {
+    let space = instance_space(conn, instance_id)?;
+    let mut statement = conn
+        .prepare(
+            "SELECT ve.unit_id, c.vector
+             FROM vector_entries ve
+             JOIN embedding_cache c
+               ON c.space_key = ?1 AND c.embed_key = ve.embed_key
+             WHERE ve.instance_id = ?2 AND ve.unit_kind = 'passage'
+             ORDER BY ve.unit_id",
+        )
+        .map_err(sqlite_to_store_error)?;
+    let rows = statement
+        .query_map(params![space.space_key, instance_id], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
+        })
+        .map_err(sqlite_to_store_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)?;
+    let mut result = Vec::with_capacity(rows.len());
+    for (unit_id, bytes) in rows {
+        result.push((unit_id, decode_f32(&space, &bytes)?));
+    }
+    Ok(result)
+}
+
+pub(crate) fn get_setting(conn: &Connection, key: &str) -> Result<Option<String>> {
     conn.query_row(
         "SELECT value FROM settings WHERE key = ?1",
         params![key],
         |row| row.get(0),
     )
     .optional()
-    .map_err(Into::into)
+    .map_err(sqlite_to_store_error)
 }
 
-#[allow(dead_code)]
-pub fn db_path_for_display(path: &Path) -> String {
-    path.canonicalize()
-        .unwrap_or_else(|_| PathBuf::from(path))
-        .to_string_lossy()
-        .to_string()
+pub(crate) fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO settings(key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )
+    .map_err(sqlite_to_store_error)?;
+    Ok(())
+}
+
+/// Public view of one file row (used by hydration tests and the shell).
+#[derive(Clone, Debug)]
+pub struct FileView {
+    /// Internal file identifier.
+    pub id: FileId,
+    /// Public opaque document identifier.
+    pub doc_id: String,
+    /// Root-relative path with `/` separators.
+    pub rel_path: String,
+    /// Absolute indexed path.
+    pub path: String,
+    /// Display title.
+    pub title: String,
+    /// Lowercase extension.
+    pub ext: String,
+    /// Size in bytes.
+    pub size: i64,
+    /// Modified time in UTC nanoseconds.
+    pub modified_ns: i64,
+}
+
+/// Public view of one passage row.
+#[derive(Clone, Debug)]
+pub struct PassageView {
+    /// Passage identifier.
+    pub id: PassageId,
+    /// Owning file.
+    pub file_id: FileId,
+    /// Zero-based ordinal inside the file.
+    pub ordinal: i64,
+    /// Passage text.
+    pub text: String,
+    /// Page number when known.
+    pub page: Option<i64>,
+}
+
+pub(crate) fn hydrate_passages(conn: &Connection, ids: &[i64]) -> Result<Vec<PassageView>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+    let sql = format!(
+        "SELECT id, file_id, ordinal, text, page FROM passages WHERE id IN ({placeholders})"
+    );
+    let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
+    let parameters: Vec<&dyn rusqlite::ToSql> =
+        ids.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
+    let rows = statement
+        .query_map(parameters.as_slice(), |row| {
+            Ok(PassageView {
+                id: PassageId(row.get(0)?),
+                file_id: FileId(row.get(1)?),
+                ordinal: row.get(2)?,
+                text: row.get(3)?,
+                page: row.get(4)?,
+            })
+        })
+        .map_err(sqlite_to_store_error)?;
+    let mut result = rows
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)?;
+    result.sort_by_key(|view| {
+        ids.iter()
+            .position(|id| *id == view.id.0)
+            .unwrap_or(usize::MAX)
+    });
+    Ok(result)
+}
+
+pub(crate) fn hydrate_files(conn: &Connection, ids: &[i64]) -> Result<Vec<FileView>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+    let sql = format!(
+        "SELECT id, doc_id, rel_path, path, title, ext, size, modified_ns
+         FROM files WHERE id IN ({placeholders})"
+    );
+    let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
+    let parameters: Vec<&dyn rusqlite::ToSql> =
+        ids.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
+    let rows = statement
+        .query_map(parameters.as_slice(), |row| {
+            Ok(FileView {
+                id: FileId(row.get(0)?),
+                doc_id: row.get(1)?,
+                rel_path: row.get(2)?,
+                path: row.get(3)?,
+                title: row.get(4)?,
+                ext: row.get(5)?,
+                size: row.get(6)?,
+                modified_ns: row.get(7)?,
+            })
+        })
+        .map_err(sqlite_to_store_error)?;
+    let mut result = rows
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)?;
+    result.sort_by_key(|view| {
+        ids.iter()
+            .position(|id| *id == view.id.0)
+            .unwrap_or(usize::MAX)
+    });
+    Ok(result)
+}
+
+/// Refresh the recorded unit counts of the instances a batch touched.
+pub(crate) fn apply_units(
+    conn: &Connection,
+    touched_files: &std::collections::BTreeSet<i64>,
+    touched_vectors: &std::collections::BTreeSet<i64>,
+) -> Result<()> {
+    if touched_files.is_empty() && touched_vectors.is_empty() {
+        return Ok(());
+    }
+    let files: i64 = conn
+        .query_row("SELECT COUNT(*) FROM files", [], |row| row.get(0))
+        .map_err(sqlite_to_store_error)?;
+    let passages: i64 = conn
+        .query_row("SELECT COUNT(*) FROM passages", [], |row| row.get(0))
+        .map_err(sqlite_to_store_error)?;
+    conn.execute(
+        "UPDATE index_instances SET units = ?1 WHERE kind = 'filename'",
+        params![files],
+    )
+    .map_err(sqlite_to_store_error)?;
+    for instance in touched_vectors {
+        conn.execute(
+            "UPDATE index_instances SET units = CASE kind
+               WHEN 'lexical' THEN ?1
+               WHEN 'vector' THEN (SELECT COUNT(*) FROM vector_entries WHERE instance_id = ?2)
+               ELSE units END
+             WHERE id = ?2",
+            params![passages, instance],
+        )
+        .map_err(sqlite_to_store_error)?;
+    }
+    Ok(())
 }
 
 /// The storage operations used by retrieval, without exposing SQLite to the
 /// search crate.
+///
+/// SPEC-0006-R20 (WP-2.5) removes this trait in favor of the index traits.
 pub trait SearchStore {
+    /// Every stored vector of the text channel's active vector instance.
     fn all_embeddings(&self) -> Result<Vec<(i64, Vec<f32>)>>;
-    fn bm25(&self, query: &str, limit: usize) -> Result<Vec<(i64, f64)>>;
-    fn filename_chunks(&self, query: &str, limit: usize) -> Result<Vec<i64>>;
-    fn chunk_contexts(&self, ids: &[i64]) -> Result<Vec<ChunkContext>>;
     /// Lexical candidates with pushed-down predicates applied before `limit`.
     fn bm25_filtered(
         &self,
@@ -660,52 +802,10 @@ pub trait SearchStore {
         limit: usize,
         filter: Option<&ResolvedFilter>,
     ) -> Result<Vec<i64>>;
-    /// Chunk IDs whose document satisfies every predicate.
+    /// Passage context for hydrated IDs, in input order.
+    fn chunk_contexts(&self, ids: &[i64]) -> Result<Vec<ChunkContext>>;
+    /// Passage IDs whose file satisfies every predicate.
     fn chunk_ids_matching(&self, filter: &ResolvedFilter) -> Result<Vec<i64>>;
     /// First required metadata field that is absent from the index.
     fn missing_filter_metadata(&self, filter: &ResolvedFilter) -> Result<Option<&'static str>>;
-}
-
-impl SearchStore for Connection {
-    fn all_embeddings(&self) -> Result<Vec<(i64, Vec<f32>)>> {
-        all_embeddings(self)
-    }
-
-    fn bm25(&self, query: &str, limit: usize) -> Result<Vec<(i64, f64)>> {
-        bm25(self, query, limit)
-    }
-
-    fn filename_chunks(&self, query: &str, limit: usize) -> Result<Vec<i64>> {
-        filename_chunks(self, query, limit)
-    }
-
-    fn chunk_contexts(&self, ids: &[i64]) -> Result<Vec<ChunkContext>> {
-        chunk_contexts(self, ids)
-    }
-
-    fn bm25_filtered(
-        &self,
-        query: &str,
-        limit: usize,
-        filter: Option<&ResolvedFilter>,
-    ) -> Result<Vec<(i64, f64)>> {
-        bm25_filtered(self, query, limit, filter)
-    }
-
-    fn filename_chunks_filtered(
-        &self,
-        query: &str,
-        limit: usize,
-        filter: Option<&ResolvedFilter>,
-    ) -> Result<Vec<i64>> {
-        filename_chunks_filtered(self, query, limit, filter)
-    }
-
-    fn chunk_ids_matching(&self, filter: &ResolvedFilter) -> Result<Vec<i64>> {
-        chunk_ids_matching(self, filter)
-    }
-
-    fn missing_filter_metadata(&self, filter: &ResolvedFilter) -> Result<Option<&'static str>> {
-        missing_filter_metadata(self, filter)
-    }
 }

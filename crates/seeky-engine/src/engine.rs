@@ -11,7 +11,10 @@ use seeky_core::{
     TextEmbedder,
 };
 use seeky_infer::{ModelRegistry, OrtRuntimeConfig};
-use seeky_store::{self as db, ChunkInput};
+use seeky_store::{
+    BackendDefaults, ChunkInput, FileRecord, GenerationRecipe, PassageRecord, Store, StoreConfig,
+    VectorChoice, VolumeDiskSpace, WriteCommand,
+};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -109,7 +112,7 @@ pub struct Engine {
 }
 
 struct Inner {
-    db: Arc<Mutex<db::Connection>>,
+    store: Store,
     engine: Arc<Mutex<Option<Arc<dyn TextEmbedder>>>>,
     backend: Arc<Mutex<Backend>>,
     watcher: Arc<WatchManager>,
@@ -230,12 +233,8 @@ struct AppIndexContext<'a> {
 
 impl IndexContext for AppIndexContext<'_> {
     fn signature(&mut self, _root_id: &str, path: &Path) -> Result<Option<FileSignature>> {
-        let conn = self
-            .state
-            .db
-            .lock()
-            .map_err(|_| internal!("db lock poisoned"))?;
-        Ok(db::document_signature(&conn, path)?)
+        let snapshot = self.state.store.read()?;
+        Ok(snapshot.document_signature(path)?)
     }
 
     fn embed(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
@@ -263,46 +262,63 @@ impl IndexContext for AppIndexContext<'_> {
         prepared: &PreparedFile,
         chunks: &[ChunkInput],
     ) -> Result<usize> {
-        let mut conn = self
-            .state
-            .db
-            .lock()
-            .map_err(|_| internal!("db lock poisoned"))?;
-        let lexical_chunks;
-        let chunks = if self.state.test_lexical {
-            lexical_chunks = chunks
-                .iter()
-                .cloned()
-                .map(|chunk| ChunkInput {
-                    embedding: None,
-                    ..chunk
-                })
-                .collect::<Vec<_>>();
-            &lexical_chunks
-        } else {
-            chunks
+        let file = FileRecord {
+            root_id: root_id.to_string(),
+            path: prepared.path.clone(),
+            title: prepared.title.clone(),
+            ext: prepared.ext.clone(),
+            size: prepared.size,
+            modified: prepared.modified,
+            modified_ns: prepared.modified_ns,
+            content: prepared.content.clone(),
         };
-        Ok(db::upsert_document(
-            &mut conn,
-            root_id,
-            &prepared.path,
-            &prepared.title,
-            &prepared.ext,
-            prepared.size,
-            prepared.modified,
-            prepared.modified_ns,
-            &prepared.content,
-            chunks,
-        )?)
+        let passages: Vec<PassageRecord> = chunks
+            .iter()
+            .enumerate()
+            .map(|(ordinal, chunk)| PassageRecord {
+                ordinal: ordinal as i64,
+                text: chunk.text.clone(),
+                page: chunk.page,
+                start: chunk.start,
+                end: chunk.end,
+                embedding: if self.state.test_lexical {
+                    None
+                } else {
+                    chunk.embedding.clone()
+                },
+            })
+            .collect();
+        let count = passages.len();
+        self.state
+            .store
+            .writer()
+            .submit(WriteCommand::UpsertFile(file, passages))?
+            .wait()?;
+        Ok(count)
     }
 
     fn prune_missing(&mut self, root_id: &str, keep: &[PathBuf]) -> Result<usize> {
-        let conn = self
-            .state
-            .db
-            .lock()
-            .map_err(|_| internal!("db lock poisoned"))?;
-        Ok(db::prune_missing(&conn, root_id, keep)?)
+        let before = {
+            let snapshot = self.state.store.read()?;
+            snapshot.file_paths_under_root(root_id)?
+        };
+        let keep_set: std::collections::HashSet<String> = keep
+            .iter()
+            .map(|path| path.to_string_lossy().to_string())
+            .collect();
+        let removed = before
+            .iter()
+            .filter(|path| !keep_set.contains(*path))
+            .count();
+        self.state
+            .store
+            .writer()
+            .submit(WriteCommand::PruneMissing {
+                root_id: root_id.to_string(),
+                keep: keep.to_vec(),
+            })?
+            .wait()?;
+        Ok(removed)
     }
 
     fn cancelled(&self) -> bool {
@@ -372,7 +388,39 @@ fn ensure_engine(state: &Inner) -> Result<()> {
     let manifest = registry.inspect_manifest(model_dir, false)?;
     let backend = backend_from_state(state)?;
     let embedder = registry.load_text_embedder(&manifest, &session_config(backend))?;
+    let descriptor = embedder.descriptor().clone();
     *slot = Some(embedder);
+    drop(slot);
+    ensure_semantic_generation(state, &descriptor)
+}
+
+/// Start the text channel's semantic generation for this model space.
+///
+/// This is the lexical-only to first-model transition of SPEC-0006 section
+/// 5.3; the full promotion rules are WP-3.7.
+fn ensure_semantic_generation(
+    state: &Inner,
+    descriptor: &seeky_core::ActiveModelDescriptor,
+) -> Result<()> {
+    let Some(space) = descriptor.space_recipe(seeky_store::TEXT_INPUT_RECIPE_VERSION) else {
+        return Ok(());
+    };
+    let defaults = BackendDefaults::default();
+    let recipe = GenerationRecipe {
+        format: GenerationRecipe::FORMAT,
+        channel: seeky_core::ChannelId::text(),
+        space: Some(space),
+        chunking_key: Some(seeky_store::TEXT_CHUNKING_KEY.to_string()),
+        lexical: Some(defaults.lexical),
+        filename: Some(defaults.filename),
+        vectors: vec![VectorChoice {
+            modality: seeky_core::Modality::Text,
+            backend: defaults.vector,
+            encoding: "f32le".to_string(),
+            metric: seeky_core::Metric::Dot,
+        }],
+    };
+    state.store.ensure_text_generation(recipe)?;
     Ok(())
 }
 
@@ -384,6 +432,18 @@ fn engine_info(embedder: &dyn TextEmbedder) -> EngineInfo {
         device: format!("ONNX Runtime · {}", descriptor.provider.label()),
         detail: format!("{}-d", descriptor.dimension.unwrap_or(0)),
     }
+}
+
+fn disable_watching(state: &Inner, root_id: &str) -> Result<()> {
+    state
+        .store
+        .writer()
+        .submit(WriteCommand::SetRootWatching {
+            id: root_id.to_string(),
+            enabled: false,
+        })?
+        .wait()?;
+    Ok(())
 }
 
 fn update_health(state: &Inner, update: impl FnOnce(&mut IndexHealth)) {
@@ -400,10 +460,10 @@ fn update_health(state: &Inner, update: impl FnOnce(&mut IndexHealth)) {
 }
 
 fn status_of(state: &Inner) -> Result<EngineStatus> {
-    let conn = state.db.lock().map_err(|_| internal!("db lock poisoned"))?;
-    let roots = db::list_roots(&conn)?;
-    let counts = db::counts(&conn)?;
-    drop(conn);
+    let snapshot = state.store.read()?;
+    let roots = snapshot.list_roots()?;
+    let counts = snapshot.counts()?;
+    drop(snapshot);
     let backend = backend_from_state(state)?;
     let engine = state
         .engine
@@ -479,11 +539,13 @@ impl Engine {
         embedder: Arc<dyn TextEmbedder>,
     ) -> Result<Engine> {
         let engine = Self::open_resolved(config.resolve()?, events, false)?;
+        let descriptor = embedder.descriptor().clone();
         *engine
             .inner
             .engine
             .lock()
             .map_err(|_| internal!("engine lock poisoned"))? = Some(embedder);
+        ensure_semantic_generation(&engine.inner, &descriptor)?;
         Ok(engine)
     }
 
@@ -522,14 +584,20 @@ impl Engine {
         test_lexical: bool,
     ) -> Result<Engine> {
         std::fs::create_dir_all(&config.data_dir).ok();
-        let conn = db::open(&config.db_path)?;
-        let backend = db::get_setting(&conn, "backend")
-            .ok()
-            .flatten()
-            .and_then(|value| Backend::parse(&value).ok())
-            .unwrap_or(Backend::Auto);
-        let last_indexed = db::last_indexed_at(&conn).ok().flatten();
-        let roots = db::list_roots(&conn).unwrap_or_default();
+        let store = Store::open(
+            StoreConfig::new(config.data_dir.clone()),
+            Arc::new(VolumeDiskSpace::new(config.data_dir.clone())),
+        )?;
+        let (backend, last_indexed, roots) = {
+            let snapshot = store.read()?;
+            let backend = snapshot
+                .get_setting("backend")?
+                .and_then(|value| Backend::parse(&value).ok())
+                .unwrap_or(Backend::Auto);
+            let last_indexed = snapshot.last_indexed_at().unwrap_or(None);
+            let roots = snapshot.list_roots().unwrap_or_default();
+            (backend, last_indexed, roots)
+        };
         let (watch_tx, watch_rx) = mpsc::channel();
         let watcher = Arc::new(WatchManager::new(watch_tx));
         let health = Arc::new(Mutex::new(IndexHealth {
@@ -537,7 +605,7 @@ impl Engine {
             ..IndexHealth::default()
         }));
         let inner = Arc::new(Inner {
-            db: Arc::new(Mutex::new(conn)),
+            store,
             engine: Arc::new(Mutex::new(None)),
             backend: Arc::new(Mutex::new(backend)),
             watcher,
@@ -567,9 +635,7 @@ impl Engine {
                 && let Err(err) = engine.inner.watcher.start(&root)
             {
                 watcher_errors.push(format!("{}: {err}", root.path));
-                if let Ok(conn) = engine.inner.db.lock() {
-                    let _ = db::set_root_watching(&conn, &root.id, false);
-                }
+                let _ = disable_watching(&engine.inner, &root.id);
             }
         }
         update_health(&engine.inner, |health| {
@@ -591,24 +657,28 @@ impl Engine {
     }
 
     pub fn add_root(&self, path: &Path) -> Result<Root> {
-        let path = path
+        let canonical = std::fs::canonicalize(path)?;
+        let path = canonical
             .to_str()
             .ok_or_else(|| EngineError::InvalidInput("root path is not UTF-8".into()))?;
+        self.inner
+            .store
+            .writer()
+            .submit(WriteCommand::AddRoot {
+                path: path.to_string(),
+            })?
+            .wait()?;
         let mut root = {
-            let conn = self
-                .inner
-                .db
-                .lock()
-                .map_err(|_| internal!("db lock poisoned"))?;
-            db::add_root(&conn, path)?
+            let snapshot = self.inner.store.read()?;
+            snapshot
+                .get_root_by_path(path)?
+                .ok_or_else(|| EngineError::NotFound("folder not found".into()))?
         };
 
         if root.watch_enabled
             && let Err(err) = self.inner.watcher.start(&root)
         {
-            if let Ok(conn) = self.inner.db.lock() {
-                let _ = db::set_root_watching(&conn, &root.id, false);
-            }
+            let _ = disable_watching(&self.inner, &root.id);
             root.watch_enabled = false;
             update_health(&self.inner, |health| {
                 health.last_error = Some(format!("watching {}: {err}", root.path));
@@ -620,51 +690,39 @@ impl Engine {
 
     pub fn remove_root(&self, id: &RootId) -> Result<()> {
         self.inner.watcher.stop(id);
-        {
-            let conn = self
-                .inner
-                .db
-                .lock()
-                .map_err(|_| internal!("db lock poisoned"))?;
-            db::remove_root(&conn, id)?;
-        }
+        self.inner
+            .store
+            .writer()
+            .submit(WriteCommand::RemoveRoot { id: id.clone() })?
+            .wait()?;
         update_health(&self.inner, |_| {});
         Ok(())
     }
 
     pub fn list_roots(&self) -> Result<Vec<Root>> {
-        let conn = self
-            .inner
-            .db
-            .lock()
-            .map_err(|_| internal!("db lock poisoned"))?;
-        Ok(db::list_roots(&conn)?)
+        let snapshot = self.inner.store.read()?;
+        Ok(snapshot.list_roots()?)
     }
 
     pub fn set_root_watching(&self, id: &RootId, enabled: bool) -> Result<Root> {
-        {
-            let conn = self
-                .inner
-                .db
-                .lock()
-                .map_err(|_| internal!("db lock poisoned"))?;
-            db::set_root_watching(&conn, id, enabled)?;
-        }
+        self.inner
+            .store
+            .writer()
+            .submit(WriteCommand::SetRootWatching {
+                id: id.clone(),
+                enabled,
+            })?
+            .wait()?;
         let root = {
-            let conn = self
-                .inner
-                .db
-                .lock()
-                .map_err(|_| internal!("db lock poisoned"))?;
-            db::get_root(&conn, id)?
+            let snapshot = self.inner.store.read()?;
+            snapshot
+                .get_root(id)?
                 .ok_or_else(|| EngineError::NotFound("folder not found".into()))?
         };
 
         if enabled {
             if let Err(err) = self.inner.watcher.start(&root) {
-                if let Ok(conn) = self.inner.db.lock() {
-                    let _ = db::set_root_watching(&conn, id, false);
-                }
+                let _ = disable_watching(&self.inner, id);
                 update_health(&self.inner, |health| {
                     health.last_error = Some(format!("watching {}: {err}", root.path));
                 });
@@ -674,12 +732,10 @@ impl Engine {
             self.inner.watcher.stop(id);
         }
         update_health(&self.inner, |_| {});
-        let conn = self
-            .inner
-            .db
-            .lock()
-            .map_err(|_| internal!("db lock poisoned"))?;
-        db::get_root(&conn, id)?.ok_or_else(|| EngineError::NotFound("folder not found".into()))
+        let snapshot = self.inner.store.read()?;
+        snapshot
+            .get_root(id)?
+            .ok_or_else(|| EngineError::NotFound("folder not found".into()))
     }
 
     pub fn set_backend(&self, backend: Backend) -> Result<EngineStatus> {
@@ -702,14 +758,14 @@ impl Engine {
             .engine
             .lock()
             .map_err(|_| internal!("engine lock poisoned"))? = None;
-        {
-            let conn = self
-                .inner
-                .db
-                .lock()
-                .map_err(|_| internal!("db lock poisoned"))?;
-            db::set_setting(&conn, "backend", setting)?;
-        }
+        self.inner
+            .store
+            .writer()
+            .submit(WriteCommand::Settings(vec![(
+                "backend".to_string(),
+                setting.to_string(),
+            )]))?
+            .wait()?;
         self.status()
     }
 
@@ -741,16 +797,22 @@ impl Engine {
         if !self.inner.test_lexical {
             ensure_engine(&self.inner)?;
         }
-        let path = path
+        let canonical = std::fs::canonicalize(path)?;
+        let path = canonical
             .to_str()
             .ok_or_else(|| EngineError::InvalidInput("root path is not UTF-8".into()))?;
+        self.inner
+            .store
+            .writer()
+            .submit(WriteCommand::AddRoot {
+                path: path.to_string(),
+            })?
+            .wait()?;
         let root = {
-            let conn = self
-                .inner
-                .db
-                .lock()
-                .map_err(|_| internal!("db lock poisoned"))?;
-            db::add_root(&conn, path)?
+            let snapshot = self.inner.store.read()?;
+            snapshot
+                .get_root_by_path(path)?
+                .ok_or_else(|| EngineError::NotFound("folder not found".into()))?
         };
         if root.watch_enabled
             && let Err(err) = self.inner.watcher.start(&root)
@@ -793,7 +855,7 @@ impl Engine {
                 update_health(&self.inner, |health| {
                     health.indexing = false;
                     health.current_file = None;
-                    health.last_indexed_at = Some(db::now_secs());
+                    health.last_indexed_at = Some(seeky_core::now_secs());
                     health.last_message = Some(if summary.cancelled {
                         format!(
                             "Index cancelled after {} files / {} chunks",
@@ -865,7 +927,13 @@ impl Engine {
         let started = Instant::now();
         let _span = tracing::info_span!("search", limit).entered();
 
-        let semantic_used = ensure_engine(&self.inner).is_ok();
+        let semantic_used = ensure_engine(&self.inner).is_ok()
+            && self
+                .inner
+                .store
+                .read()
+                .map(|snapshot| snapshot.dense_available())
+                .unwrap_or(false);
         let mut query_embedding = None;
         let query_vector = if semantic_used {
             let embed_started = Instant::now();
@@ -934,13 +1002,9 @@ impl Engine {
             .as_ref()
             .map_or(0, |engine| engine.dimension() as usize);
         let result = {
-            let conn = self
-                .inner
-                .db
-                .lock()
-                .map_err(|_| internal!("db lock poisoned"))?;
+            let snapshot = self.inner.store.read()?;
             seeky_search::search_with_store(
-                &*conn,
+                &snapshot,
                 &seeky_search::SearchParameters {
                     query: &request.query,
                     query_vector: query_vector.as_deref(),
@@ -991,14 +1055,10 @@ impl Engine {
     }
 
     fn resolve_filter(&self, filter: &MetadataFilter) -> Result<seeky_core::ResolvedFilter> {
+        let snapshot = self.inner.store.read()?;
         let folder_root = match &filter.folder {
             Some(folder) => {
-                let conn = self
-                    .inner
-                    .db
-                    .lock()
-                    .map_err(|_| internal!("db lock poisoned"))?;
-                let root = db::get_root(&conn, &folder.root_id)?.ok_or_else(|| {
+                let root = snapshot.get_root(&folder.root_id)?.ok_or_else(|| {
                     EngineError::NotFound(format!("filter root: {}", folder.root_id))
                 })?;
                 Some(root.path)
@@ -1008,15 +1068,8 @@ impl Engine {
         let resolved = filter
             .resolve(folder_root.as_deref())
             .map_err(|error| EngineError::InvalidInput(error.to_string()))?;
-        {
-            let conn = self
-                .inner
-                .db
-                .lock()
-                .map_err(|_| internal!("db lock poisoned"))?;
-            if let Some(field) = seeky_store::missing_filter_metadata(&conn, &resolved)? {
-                return Err(EngineError::MetadataUnavailable(field.to_string()));
-            }
+        if let Some(field) = snapshot.missing_filter_metadata(&resolved)? {
+            return Err(EngineError::MetadataUnavailable(field.to_string()));
         }
         Ok(resolved)
     }
@@ -1083,25 +1136,19 @@ impl Engine {
     }
 
     pub fn document(&self, id: &DocId) -> Result<Option<seeky_core::DocumentView>> {
-        let conn = self
-            .inner
-            .db
-            .lock()
-            .map_err(|_| internal!("db lock poisoned"))?;
-        Ok(db::get_document(&conn, id)?)
+        let snapshot = self.inner.store.read()?;
+        Ok(snapshot.document(id)?)
     }
 
     pub fn document_path(&self, id: &DocId) -> Result<Option<PathBuf>> {
-        let conn = self
-            .inner
-            .db
-            .lock()
-            .map_err(|_| internal!("db lock poisoned"))?;
-        Ok(db::document_path(&conn, id)?)
+        let snapshot = self.inner.store.read()?;
+        Ok(snapshot.document_path(id)?)
     }
 
     pub fn shutdown(self) -> Result<()> {
         self.inner.watcher.stop_all();
+        let store = self.inner.store.clone();
+        let _ = store.shutdown();
         let _ = self.inner.watcher.tx.send(WatchMessage::Shutdown);
         let worker = self
             .inner
@@ -1282,8 +1329,8 @@ fn process_watch_batch(state: &Inner, messages: Vec<WatchMessage>) -> Result<()>
         let root = match roots.entry(change.root_id.clone()) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
-                let conn = state.db.lock().map_err(|_| internal!("db lock poisoned"))?;
-                entry.insert(db::get_root(&conn, &change.root_id)?)
+                let snapshot = state.store.read()?;
+                entry.insert(snapshot.get_root(&change.root_id)?)
             }
         };
         let Some(root) = root else {
@@ -1295,9 +1342,17 @@ fn process_watch_batch(state: &Inner, messages: Vec<WatchMessage>) -> Result<()>
         }
         match change.kind {
             ChangeKind::Remove => {
-                let conn = state.db.lock().map_err(|_| internal!("db lock poisoned"))?;
-                summary.removed += db::delete_document_by_path(&conn, &change.path)?;
-                summary.removed += db::delete_documents_under(&conn, &root.id, &change.path)?;
+                let snapshot = state.store.read()?;
+                let ids = snapshot.file_ids_under_path(&root.id, &change.path)?;
+                drop(snapshot);
+                for id in ids {
+                    state
+                        .store
+                        .writer()
+                        .submit(WriteCommand::DeleteFile(id))?
+                        .wait()?;
+                    summary.removed += 1;
+                }
             }
             ChangeKind::Upsert => {
                 if change.path.is_dir() {
@@ -1330,7 +1385,7 @@ fn process_watch_batch(state: &Inner, messages: Vec<WatchMessage>) -> Result<()>
             )
         });
         if summary.files > 0 || summary.removed > 0 {
-            health.last_indexed_at = Some(db::now_secs());
+            health.last_indexed_at = Some(seeky_core::now_secs());
         }
         health.skipped = summary.skipped;
         health.errors = summary.errors;

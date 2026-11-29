@@ -13,10 +13,17 @@ pub enum Error {
 }
 
 impl Error {
+    /// The storage failure behind this error.
+    ///
+    /// An internal search failure has no storage analogue (SPEC-0006-R12
+    /// forbids a free-text store error), so it reports a corrupt database
+    /// component rather than inventing a message.
     pub fn into_storage(self) -> seeky_store::Error {
         match self {
             Self::Storage(error) => error,
-            Self::Internal(message) => seeky_store::Error::Message(message),
+            Self::Internal(_) => seeky_store::Error::Corrupt {
+                component: seeky_core::StoreComponent::Database,
+            },
         }
     }
 }

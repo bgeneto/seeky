@@ -331,17 +331,20 @@ mod tests {
     use super::*;
     use seeky_core::{CancelToken, SessionConfig, TextEmbedder};
     use seeky_infer::{ModelRegistry, OrtRuntimeConfig};
-    use seeky_store::{self as db, Connection};
+    use seeky_store::{
+        FileRecord, PassageRecord, ReadSnapshot, Store, StoreConfig, VolumeDiskSpace, WriteCommand,
+    };
     use std::sync::Arc;
 
     struct DirectContext<'a> {
-        conn: &'a mut Connection,
+        store: &'a Store,
         embedder: &'a Arc<dyn TextEmbedder>,
     }
 
     impl IndexContext for DirectContext<'_> {
         fn signature(&mut self, _root_id: &str, path: &Path) -> Result<Option<FileSignature>> {
-            Ok(db::document_signature(self.conn, path)?)
+            let snapshot = self.store.read()?;
+            Ok(snapshot.document_signature(path)?)
         }
 
         fn embed(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
@@ -360,23 +363,66 @@ mod tests {
             prepared: &PreparedFile,
             chunks: &[ChunkInput],
         ) -> Result<usize> {
-            Ok(db::upsert_document(
-                self.conn,
-                root_id,
-                &prepared.path,
-                &prepared.title,
-                &prepared.ext,
-                prepared.size,
-                prepared.modified,
-                prepared.modified_ns,
-                &prepared.content,
-                chunks,
-            )?)
+            let file = FileRecord {
+                root_id: root_id.to_string(),
+                path: prepared.path.clone(),
+                title: prepared.title.clone(),
+                ext: prepared.ext.clone(),
+                size: prepared.size,
+                modified: prepared.modified,
+                modified_ns: prepared.modified_ns,
+                content: prepared.content.clone(),
+            };
+            let passages: Vec<PassageRecord> = chunks
+                .iter()
+                .enumerate()
+                .map(|(ordinal, chunk)| PassageRecord {
+                    ordinal: ordinal as i64,
+                    text: chunk.text.clone(),
+                    page: chunk.page,
+                    start: chunk.start,
+                    end: chunk.end,
+                    embedding: chunk.embedding.clone(),
+                })
+                .collect();
+            let count = passages.len();
+            self.store
+                .writer()
+                .submit(WriteCommand::UpsertFile(file, passages))?
+                .wait()?;
+            Ok(count)
         }
 
         fn prune_missing(&mut self, root_id: &str, keep: &[PathBuf]) -> Result<usize> {
-            Ok(db::prune_missing(self.conn, root_id, keep)?)
+            let before = {
+                let snapshot = self.store.read()?;
+                snapshot.file_paths_under_root(root_id)?
+            };
+            let keep_set: std::collections::HashSet<String> = keep
+                .iter()
+                .map(|path| path.to_string_lossy().to_string())
+                .collect();
+            let removed = before
+                .iter()
+                .filter(|path| !keep_set.contains(*path))
+                .count();
+            self.store
+                .writer()
+                .submit(WriteCommand::PruneMissing {
+                    root_id: root_id.to_string(),
+                    keep: keep.to_vec(),
+                })?
+                .wait()?;
+            Ok(removed)
         }
+    }
+
+    fn counts(store: &Store) -> seeky_core::Counts {
+        store.read().expect("snapshot").counts().expect("counts")
+    }
+
+    fn snapshot(store: &Store) -> ReadSnapshot {
+        store.read().expect("snapshot")
     }
 
     #[test]
@@ -432,9 +478,23 @@ mod tests {
         let embedder = registry
             .load_text_embedder(&manifest, &SessionConfig::default())
             .expect("embedder");
-        let db_path = dir.join("seeky.db");
-        let mut conn = db::open(&db_path).expect("db");
-        let root = db::add_root(&conn, dir.to_str().unwrap()).expect("root");
+        let store = Store::open(
+            StoreConfig::new(dir.join("data")),
+            Arc::new(VolumeDiskSpace::new(dir.join("data"))),
+        )
+        .expect("store");
+        store
+            .writer()
+            .submit(WriteCommand::AddRoot {
+                path: dir.to_str().unwrap().to_string(),
+            })
+            .expect("submit")
+            .wait()
+            .expect("root");
+        let root = snapshot(&store)
+            .get_root_by_path(dir.to_str().unwrap())
+            .expect("read")
+            .expect("root");
         let pdfium = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap())
             .join("Gety")
             .join("lib")
@@ -443,19 +503,19 @@ mod tests {
 
         let summary = {
             let mut context = DirectContext {
-                conn: &mut conn,
+                store: &store,
                 embedder: &embedder,
             };
             index_root(&mut context, &root, &pdfium, &mut progress).expect("index")
         };
         assert_eq!(summary.files, 5, "summary={summary:?}");
         assert!(summary.chunks >= 5, "summary={summary:?}");
-        assert_eq!(db::counts(&conn).unwrap().documents, 5);
+        assert_eq!(counts(&store).documents, 5);
 
         // A second scan skips every unchanged file.
         let summary2 = {
             let mut context = DirectContext {
-                conn: &mut conn,
+                store: &store,
                 embedder: &embedder,
             };
             index_root(&mut context, &root, &pdfium, &mut progress).expect("reindex")
@@ -471,7 +531,7 @@ mod tests {
         .unwrap();
         let summary3 = {
             let mut context = DirectContext {
-                conn: &mut conn,
+                store: &store,
                 embedder: &embedder,
             };
             index_root(&mut context, &root, &pdfium, &mut progress).expect("reindex after edit")
@@ -481,7 +541,8 @@ mod tests {
 
         // Filename/path matching is part of hybrid retrieval.
         let query_vector = embedder.embed_query("atlas").expect("embed query").values;
-        let hits = seeky_search::search(&conn, "atlas", Some(&query_vector), 10).expect("search");
+        let hits = seeky_search::search(&snapshot(&store), "atlas", Some(&query_vector), 10)
+            .expect("search");
         assert!(
             hits.iter().any(
                 |hit| hit.title == "atlas-notes" && hit.matched.iter().any(|m| m == "filename")
@@ -491,28 +552,38 @@ mod tests {
 
         // Rename: remove the old path and index the new one.
         std::fs::rename(dir.join("atlas-notes.txt"), dir.join("atlas-renamed.txt")).unwrap();
-        db::delete_document_by_path(&conn, &dir.join("atlas-notes.txt")).unwrap();
+        let ids = snapshot(&store)
+            .file_ids_under_path(&root.id, &dir.join("atlas-notes.txt"))
+            .expect("ids");
+        for id in ids {
+            store
+                .writer()
+                .submit(WriteCommand::DeleteFile(id))
+                .expect("submit")
+                .wait()
+                .expect("delete");
+        }
         let summary4 = {
             let mut context = DirectContext {
-                conn: &mut conn,
+                store: &store,
                 embedder: &embedder,
             };
             index_root(&mut context, &root, &pdfium, &mut progress).expect("reindex after rename")
         };
         assert_eq!(summary4.files, 1, "summary4={summary4:?}");
-        assert_eq!(db::counts(&conn).unwrap().documents, 5);
+        assert_eq!(counts(&store).documents, 5);
 
         // Delete: a full reindex prunes the missing document.
         std::fs::remove_file(dir.join("atlas-renamed.txt")).unwrap();
         let summary5 = {
             let mut context = DirectContext {
-                conn: &mut conn,
+                store: &store,
                 embedder: &embedder,
             };
             index_root(&mut context, &root, &pdfium, &mut progress).expect("reindex after delete")
         };
         assert_eq!(summary5.removed, 1, "summary5={summary5:?}");
-        assert_eq!(db::counts(&conn).unwrap().documents, 4);
+        assert_eq!(counts(&store).documents, 4);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

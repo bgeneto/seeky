@@ -1,0 +1,567 @@
+//! Shared helpers for the `seeky-store` integration tests (SPEC-0006 section
+//! 6.1). Every test gets its own temporary directory; no network, no user
+//! paths, no sleeps.
+#![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
+
+use seeky_core::ChangeSeq;
+use seeky_store::{
+    CacheRecord, ExternalIndexApplier, FileRecord, OutboxEntry, PassageRecord, Store, StoreConfig,
+    StoreError, TestHooks, UnitKind, VectorRecord, WriteCommand,
+};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+pub type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// One per-test temporary directory.
+pub struct TestDir(pub tempfile::TempDir);
+
+impl TestDir {
+    pub fn new() -> Result<Self, Box<dyn std::error::Error>> {
+        Ok(Self(
+            tempfile::Builder::new().prefix("seeky-store-").tempdir()?,
+        ))
+    }
+
+    pub fn path(&self) -> &Path {
+        self.0.path()
+    }
+
+    pub fn join(&self, relative: &str) -> PathBuf {
+        self.0.path().join(relative)
+    }
+
+    pub fn data_dir(&self) -> PathBuf {
+        self.0.path().join("data")
+    }
+}
+
+/// Fixed free space so disk tests never depend on the machine.
+pub struct FixedDisk {
+    pub free: u64,
+}
+
+impl seeky_store::DiskSpace for FixedDisk {
+    fn free_bytes(&self) -> std::io::Result<u64> {
+        Ok(self.free)
+    }
+}
+
+pub fn disk() -> Arc<dyn seeky_store::DiskSpace> {
+    Arc::new(FixedDisk { free: u64::MAX })
+}
+
+pub fn config(test_dir: &TestDir) -> StoreConfig {
+    StoreConfig::new(test_dir.data_dir())
+}
+
+pub fn open(test_dir: &TestDir) -> Result<Store, StoreError> {
+    Store::open(config(test_dir), disk())
+}
+
+pub fn open_with(test_dir: &TestDir, hooks: TestHooks) -> Result<Store, StoreError> {
+    Store::open_with(config(test_dir), disk(), hooks)
+}
+
+/// One synthetic file record.
+pub fn file_record(root_id: &str, path: &Path, title: &str, content: &str) -> FileRecord {
+    FileRecord {
+        root_id: root_id.to_string(),
+        path: path.to_path_buf(),
+        title: title.to_string(),
+        ext: path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or("txt")
+            .to_ascii_lowercase(),
+        size: content.len() as i64,
+        modified: 1_700_000_000,
+        modified_ns: 1_700_000_000_000_000_000,
+        content: content.to_string(),
+    }
+}
+
+/// One passage per non-empty line of `content`; the embedding goes to the
+/// first passage.
+pub fn passages(content: &str, embedding: Option<Vec<f32>>) -> Vec<PassageRecord> {
+    let mut records: Vec<PassageRecord> = content
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .enumerate()
+        .map(|(ordinal, line)| PassageRecord {
+            ordinal: ordinal as i64,
+            text: line.trim().to_string(),
+            page: None,
+            start: 0,
+            end: line.len() as i64,
+            embedding: None,
+        })
+        .collect();
+    if let Some(embedding) = embedding
+        && let Some(first) = records.first_mut()
+    {
+        first.embedding = Some(embedding);
+    }
+    records
+}
+
+pub fn add_root(store: &Store, path: &Path) -> Result<String, StoreError> {
+    store
+        .writer()
+        .submit(WriteCommand::AddRoot {
+            path: path.to_string_lossy().to_string(),
+        })?
+        .wait()?;
+    let snapshot = store.read()?;
+    let root = snapshot
+        .get_root_by_path(&path.to_string_lossy())?
+        .ok_or(StoreError::NotFound(seeky_core::EntityKind::Root))?;
+    Ok(root.id)
+}
+
+pub fn write_file(
+    store: &Store,
+    root_id: &str,
+    path: &Path,
+    title: &str,
+    content: &str,
+) -> Result<ChangeSeq, StoreError> {
+    store
+        .writer()
+        .submit(WriteCommand::UpsertFile(
+            file_record(root_id, path, title, content),
+            passages(content, None),
+        ))?
+        .wait()
+}
+
+pub fn write_file_with_vector(
+    store: &Store,
+    root_id: &str,
+    path: &Path,
+    title: &str,
+    content: &str,
+    embedding: Vec<f32>,
+) -> Result<ChangeSeq, StoreError> {
+    store
+        .writer()
+        .submit(WriteCommand::UpsertFile(
+            file_record(root_id, path, title, content),
+            passages(content, Some(embedding)),
+        ))?
+        .wait()
+}
+
+/// A fake external backend persisted to a file so a killed child process
+/// leaves state the parent can inspect (SPEC-0006-R16, R17).
+pub struct FakeExternal {
+    path: PathBuf,
+    applies: Mutex<usize>,
+    /// Opens the database read-only at apply time to prove SQLite committed.
+    db_path: PathBuf,
+    observed_committed: Mutex<bool>,
+}
+
+impl FakeExternal {
+    pub fn new(path: impl Into<PathBuf>, db_path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            applies: Mutex::new(0),
+            db_path: db_path.into(),
+            observed_committed: Mutex::new(false),
+        }
+    }
+
+    pub fn applied_keys(&self) -> Vec<String> {
+        read_keys(&self.path)
+    }
+
+    pub fn apply_count(&self) -> usize {
+        self.applies.lock().map(|count| *count).unwrap_or(0)
+    }
+
+    pub fn observed_committed(&self) -> bool {
+        self.observed_committed
+            .lock()
+            .map(|value| *value)
+            .unwrap_or(false)
+    }
+
+    /// Idempotent set of applied keys on disk.
+    fn persist(&self, entries: &[OutboxEntry]) -> Result<(), seeky_core::IndexError> {
+        let mut keys = read_keys(&self.path);
+        for entry in entries {
+            keys.push(format!(
+                "{}:{}/{}",
+                unit_kind_name(entry.unit_kind),
+                entry.unit_id,
+                if entry.upsert { "upsert" } else { "delete" }
+            ));
+        }
+        keys.sort();
+        keys.dedup();
+        std::fs::write(&self.path, keys.join("\n"))
+            .map_err(|_| seeky_core::IndexError::Io(std::io::ErrorKind::Other))
+    }
+}
+
+impl ExternalIndexApplier for FakeExternal {
+    fn apply(
+        &self,
+        _instance_id: i64,
+        entries: &[OutboxEntry],
+    ) -> Result<(), seeky_core::IndexError> {
+        if let Ok(mut count) = self.applies.lock() {
+            *count += 1;
+        }
+        // A file row committed by the same batch must already be visible.
+        let visible: i64 = rusqlite::Connection::open_with_flags(
+            &self.db_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .and_then(|connection| {
+            connection.query_row("SELECT COUNT(*) FROM files", [], |row| row.get(0))
+        })
+        .map_err(|_| seeky_core::IndexError::Io(std::io::ErrorKind::Other))?;
+        if visible > 0
+            && let Ok(mut observed) = self.observed_committed.lock()
+        {
+            *observed = true;
+        }
+        self.persist(entries)
+    }
+}
+
+fn unit_kind_name(kind: UnitKind) -> &'static str {
+    match kind {
+        UnitKind::Passage => "passage",
+        UnitKind::Visual => "visual",
+    }
+}
+
+pub fn read_keys(path: &Path) -> Vec<String> {
+    std::fs::read_to_string(path)
+        .map(|text| {
+            text.lines()
+                .filter(|line| !line.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Raw connection to the store database for fault injection.
+pub fn raw(test_dir: &TestDir) -> rusqlite::Connection {
+    rusqlite::Connection::open(test_dir.data_dir().join("seeky.db")).expect("raw sqlite")
+}
+
+/// The text channel recipe with an embedding space of `dimension`.
+pub fn semantic_recipe(dimension: u32) -> seeky_core::GenerationRecipe {
+    use seeky_core::{
+        BackendChoice, ChannelId, GenerationRecipe, Metric, Modality, SpaceRecipe, VectorChoice,
+    };
+    let defaults = seeky_store::BackendDefaults::default();
+    GenerationRecipe {
+        format: GenerationRecipe::FORMAT,
+        channel: ChannelId::text(),
+        space: Some(SpaceRecipe {
+            space_id: "test/space".into(),
+            model_id: "test/model".into(),
+            revision: "r1".into(),
+            dimension,
+            tokenizer_revision: "t1".into(),
+            input_recipe_version: seeky_store::TEXT_INPUT_RECIPE_VERSION,
+            parity_group: "pg-test".into(),
+            image_preprocessing: None,
+        }),
+        chunking_key: Some(seeky_store::TEXT_CHUNKING_KEY.to_string()),
+        lexical: Some(defaults.lexical),
+        filename: Some(defaults.filename),
+        vectors: vec![VectorChoice {
+            modality: Modality::Text,
+            backend: BackendChoice {
+                backend: "exact-f32".into(),
+                backend_version: 1,
+                config: "{}".into(),
+            },
+            encoding: "f32le".into(),
+            metric: Metric::Dot,
+        }],
+    }
+}
+
+/// A vector record for one passage id.
+pub fn vector(unit_id: i64, values: Vec<f32>) -> VectorRecord {
+    VectorRecord {
+        unit_kind: UnitKind::Passage,
+        unit_id,
+        values,
+    }
+}
+
+/// A cache record keyed by content.
+pub fn cache(embed_key: [u8; 32], values: Vec<f32>) -> CacheRecord {
+    CacheRecord {
+        embed_key,
+        dimension: values.len() as u32,
+        values,
+    }
+}
+
+/// Bytes of the first line of a hash for a stable external component name.
+pub fn component_location(build_key: &str) -> String {
+    format!("components/{build_key}")
+}
+
+/// A PoC-shaped database (frozen DDL) with a root, four documents, one chunk
+/// each, PoC embedding vectors, and a setting.
+pub fn seed_poc(test_dir: &TestDir) -> PathBuf {
+    std::fs::create_dir_all(test_dir.data_dir()).unwrap();
+    let db_path = test_dir.data_dir().join("seeky.db");
+    let ddl = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/poc-v1.sql"
+    ))
+    .unwrap();
+    let connection = rusqlite::Connection::open(&db_path).unwrap();
+    connection.execute_batch(&ddl).unwrap();
+    connection
+        .execute(
+            "INSERT INTO roots(id, path, created_at, watch_enabled) VALUES ('root-1', ?1, 1, 1)",
+            [test_dir.join("corpus").to_string_lossy().to_string()],
+        )
+        .unwrap();
+    for (index, (name, title, text)) in [
+        (
+            "renewal.txt",
+            "renewal",
+            "The contract renewal term is twelve months.",
+        ),
+        (
+            "budget.md",
+            "budget",
+            "The annual budget covers local search.",
+        ),
+        (
+            "atlas.txt",
+            "atlas-notes",
+            "Atlas meeting minutes about coffee.",
+        ),
+        (
+            "notice.txt",
+            "notice",
+            "Either party may give written notice.",
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let path = test_dir
+            .join("corpus")
+            .join(name)
+            .to_string_lossy()
+            .to_string();
+        let extension = name.rsplit('.').next().unwrap();
+        connection
+            .execute(
+                "INSERT INTO documents(
+                   id, root_id, path, title, ext, size, modified, modified_ns, content, indexed_at
+                 ) VALUES (?1, 'root-1', ?2, ?3, ?4, ?5, 1700000000, 1700000000000000000, ?6, 1700000000)",
+                rusqlite::params![
+                    format!("doc-{index}"),
+                    path,
+                    title,
+                    extension,
+                    text.len() as i64,
+                    text
+                ],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO chunks(doc_id, ord, text, page, start_offset, end_offset)
+                 VALUES (?1, 0, ?2, NULL, 0, ?3)",
+                rusqlite::params![format!("doc-{index}"), text, text.len() as i64],
+            )
+            .unwrap();
+    }
+    connection
+        .execute(
+            "INSERT INTO embeddings(chunk_id, dim, vector)
+             SELECT id, 2, x'0000803f00000040' FROM chunks",
+            [],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO settings(key, value) VALUES ('backend', 'cpu')",
+            [],
+        )
+        .unwrap();
+    db_path
+}
+
+/// The PoC lexical query (BM25 over `chunks_fts`).
+pub fn poc_bm25(db_path: &Path, query: &str, limit: usize) -> Vec<(i64, f64)> {
+    let connection = rusqlite::Connection::open(db_path).unwrap();
+    let mut statement = connection
+        .prepare(
+            "SELECT c.id, bm25(chunks_fts) FROM chunks_fts
+             JOIN chunks c ON c.id = chunks_fts.rowid
+             WHERE chunks_fts MATCH ? ORDER BY bm25(chunks_fts), c.id LIMIT ?",
+        )
+        .unwrap();
+    statement
+        .query_map(rusqlite::params![query, limit as i64], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
+}
+
+/// The PoC filename/path query.
+pub fn poc_filename(db_path: &Path, query: &str, limit: usize) -> Vec<i64> {
+    let mut terms: Vec<String> = Vec::new();
+    for token in query.split(|character: char| !character.is_alphanumeric()) {
+        let term = token.trim().to_lowercase();
+        if term.chars().count() >= 2 && !terms.contains(&term) {
+            terms.push(term);
+        }
+    }
+    if terms.is_empty() {
+        return Vec::new();
+    }
+    let connection = rusqlite::Connection::open(db_path).unwrap();
+    let mut sql = String::from(
+        "SELECT c.id FROM chunks c JOIN documents d ON d.id = c.doc_id
+         WHERE c.ord = 0 AND (",
+    );
+    for (index, _) in terms.iter().enumerate() {
+        if index > 0 {
+            sql.push_str(" OR ");
+        }
+        sql.push_str("(instr(lower(d.title), ?) > 0 OR instr(lower(d.path), ?) > 0)");
+    }
+    sql.push_str(") ORDER BY d.modified DESC, d.title, c.id LIMIT ?");
+    let mut values: Vec<String> = Vec::new();
+    for term in &terms {
+        values.push(term.clone());
+        values.push(term.clone());
+    }
+    let mut statement = connection.prepare(&sql).unwrap();
+    let mut parameters: Vec<&dyn rusqlite::ToSql> = values
+        .iter()
+        .map(|value| value as &dyn rusqlite::ToSql)
+        .collect();
+    let limit = limit as i64;
+    parameters.push(&limit);
+    statement
+        .query_map(parameters.as_slice(), |row| row.get::<_, i64>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
+}
+
+/// Add an external vector instance to the active text generation, with its
+/// component directory and a refreshed manifest. Returns the instance id.
+pub fn install_external_vector_instance(
+    test_dir: &TestDir,
+    store: &Store,
+) -> Result<i64, Box<dyn std::error::Error>> {
+    let build_key = "a".repeat(64);
+    let (generation, space_key) = {
+        let connection = raw(test_dir);
+        let generation: i64 = connection.query_row(
+            "SELECT id FROM generations WHERE channel_id = 'text' AND state = 'active'",
+            [],
+            |row| row.get(0),
+        )?;
+        let space_key: String = connection.query_row(
+            "SELECT space_key FROM index_instances WHERE kind = 'vector' LIMIT 1",
+            [],
+            |row| row.get(0),
+        )?;
+        (generation, space_key)
+    };
+    let location = component_location(&build_key);
+    std::fs::create_dir_all(test_dir.data_dir().join("index").join(&location))?;
+    let instance = {
+        let connection = raw(test_dir);
+        connection.execute(
+            "INSERT INTO index_instances(
+               kind, modality, backend, backend_version, build_key, space_key, parity_group,
+               dimension, encoding, metric, location, state, applied_through, units
+             ) VALUES ('vector', 'text', 'fake-external', 1, ?1, ?2, 'pg-test', 4, 'f32le',
+                       'dot', ?3, 'ready', 0, 0)",
+            rusqlite::params![build_key, space_key, location],
+        )?;
+        let id = connection.last_insert_rowid();
+        connection.execute(
+            "INSERT INTO generation_components(generation_id, instance_id) VALUES (?1, ?2)",
+            rusqlite::params![generation, id],
+        )?;
+        id
+    };
+    // The component file the manifest will checksum.
+    std::fs::write(
+        test_dir
+            .data_dir()
+            .join("index")
+            .join(&location)
+            .join("data.bin"),
+        b"external-bytes",
+    )?;
+    store.refresh_manifests()?;
+    Ok(instance)
+}
+
+/// Rewrite the manifest file of one generation with an explicit component list.
+pub fn write_manifest(
+    test_dir: &TestDir,
+    generation: i64,
+    sections: &[(String, Vec<u8>)],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let directory = test_dir
+        .data_dir()
+        .join("index")
+        .join(format!("gen-{generation}"));
+    std::fs::create_dir_all(&directory)?;
+    let components: Vec<serde_json::Value> = sections
+        .iter()
+        .map(|(build_key, bytes)| {
+            serde_json::json!({
+                "kind": "vector",
+                "modality": "text",
+                "backend": "fake-external",
+                "backend_version": 1,
+                "build_key": build_key,
+                "location": format!("components/{build_key}"),
+                "applied_through": 0,
+                "files": [{
+                    "name": "data.bin",
+                    "bytes": bytes.len(),
+                    "blake3": blake3_hex(bytes),
+                }]
+            })
+        })
+        .collect();
+    let manifest = serde_json::json!({
+        "format": 1,
+        "generation_id": generation,
+        "channel": "text",
+        "recipe_key": "rk",
+        "space_key": null,
+        "components": components,
+    });
+    std::fs::write(
+        directory.join("GENERATION.json"),
+        serde_json::to_vec_pretty(&manifest)?,
+    )?;
+    Ok(())
+}
+
+/// Lowercase hex blake3 of `bytes`, exactly as the store computes it.
+pub fn blake3_hex(bytes: &[u8]) -> String {
+    seeky_store::blake3_hex(bytes)
+}

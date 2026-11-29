@@ -6,6 +6,7 @@
 
 mod evaluation;
 mod infer;
+mod storage;
 pub use evaluation::{
     CandidateDepths, DeliveryStage, DepthReport, DocumentMetadata, FilterApplication, FilterKind,
     FilterMode, FilterReport, FilterSupport, FilterValidationError, FolderFilter, MetadataFilter,
@@ -24,6 +25,11 @@ pub use infer::{
     RerankOptions, ResizePolicy, SessionConfig, ShapeMode, SpaceRecipe, SparseEncoder,
     SparseVector, TaggedVector, TensorDtype, TensorRole, TensorSpec, TextEmbedder,
     TokenizerErrorKind, TokenizerSpec, VisionEmbedder, Workload,
+};
+pub use storage::{
+    BackendChoice, ChangeSeq, EntityKind, FileId, GenerationConflict, GenerationId,
+    GenerationRecipe, GenerationState, IndexError, IndexKind, PassageId, StorageEvent,
+    StoreComponent, StoreError, UnavailableReason, VectorChoice, VisualUnitId,
 };
 
 use serde::Serialize;
