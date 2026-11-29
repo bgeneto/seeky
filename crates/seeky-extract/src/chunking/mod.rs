@@ -13,6 +13,10 @@ use seeky_core::{
 };
 use std::borrow::Cow;
 
+mod strategy;
+
+pub use strategy::{ChunkPlan, ChunkStrategy, chunk_with_plan};
+
 /// Characters per token for Latin script (a deliberate over-estimate).
 const LATIN_CHARS_PER_TOKEN: f32 = 3.2;
 /// Characters per token for CJK script.
@@ -36,17 +40,21 @@ struct Unit {
 /// Versioned token estimate of a slice of text (§5.7 step 7).
 #[must_use]
 pub fn estimate_tokens(text: &str) -> u32 {
-    let mut latin = 0f32;
-    let mut cjk = 0f32;
-    for character in text.chars() {
-        if is_cjk(character) {
-            cjk += 1.0;
-        } else {
-            latin += 1.0;
-        }
+    let units: f32 = text.chars().map(token_units).sum();
+    units.ceil() as u32
+}
+
+/// The additive weight of one character, in tokens.
+///
+/// [`estimate_tokens`] is the ceiling of the sum, so a scan can accumulate the
+/// weights incrementally and stay linear (the window strategies in
+/// [`self::strategy`] rely on it).
+pub(crate) fn token_units(character: char) -> f32 {
+    if is_cjk(character) {
+        1.0 / CJK_CHARS_PER_TOKEN
+    } else {
+        1.0 / LATIN_CHARS_PER_TOKEN
     }
-    let tokens = latin / LATIN_CHARS_PER_TOKEN + cjk / CJK_CHARS_PER_TOKEN;
-    tokens.ceil() as u32
 }
 
 fn is_cjk(character: char) -> bool {
@@ -113,33 +121,12 @@ pub fn chunk(
         index = cursor;
     }
 
-    let headings: Vec<(u32, u8, String)> = doc
-        .blocks
-        .iter()
-        .filter_map(|block| {
-            let level = heading_level(block)?;
-            Some((
-                block.span.start,
-                level,
-                slice(&characters, block.span.start, block.span.end),
-            ))
-        })
-        .collect();
-    let mut stack: Vec<HeadingRef> = Vec::new();
-    let mut heading_cursor = 0usize;
+    let mut board = HeadingBoard::new(doc, &characters);
     let mut chunks: Vec<Chunk> = Vec::with_capacity(ranges.len());
     for (ordinal, (first, last)) in ranges.iter().copied().enumerate() {
         let start = units[first].start;
         let end = units[last - 1].end;
-        while heading_cursor < headings.len() && headings[heading_cursor].0 < start {
-            push_heading(&mut stack, &headings[heading_cursor]);
-            heading_cursor += 1;
-        }
-        let heading_path = stack.clone();
-        while heading_cursor < headings.len() && headings[heading_cursor].0 == start {
-            push_heading(&mut stack, &headings[heading_cursor]);
-            heading_cursor += 1;
-        }
+        let heading_path = board.path_at(start);
         // Overlap repeats the previous chunk's tail, never crossing a hard
         // boundary and never more than half of that chunk.
         let mut chunk_start = start;
@@ -216,6 +203,65 @@ fn push_heading(stack: &mut Vec<HeadingRef>, heading: &(u32, u8, String)) {
         level: heading.1,
         text: heading.2.clone(),
     });
+}
+
+/// The in-document heading stack walked in chunk-start order (SPEC-0008 §5.7
+/// step 4), shared by every chunking strategy so the heading path of a chunk
+/// depends on its position, never on the boundary policy that produced it.
+pub(crate) struct HeadingBoard {
+    headings: Vec<(u32, u8, String)>,
+    cursor: usize,
+    stack: Vec<HeadingRef>,
+}
+
+impl HeadingBoard {
+    pub(crate) fn new(doc: &ExtractedDocument, characters: &[char]) -> Self {
+        let headings = doc
+            .blocks
+            .iter()
+            .filter_map(|block| {
+                let level = heading_level(block)?;
+                Some((
+                    block.span.start,
+                    level,
+                    slice(characters, block.span.start, block.span.end),
+                ))
+            })
+            .collect();
+        Self {
+            headings,
+            cursor: 0,
+            stack: Vec::new(),
+        }
+    }
+
+    /// The heading path in scope at `start`.
+    ///
+    /// Headings that begin exactly at `start` enter the stack after the path is
+    /// taken, so a chunk that starts at a heading does not repeat it (§5.7
+    /// step 4). `start` values must be non-decreasing across calls.
+    pub(crate) fn path_at(&mut self, start: u32) -> Vec<HeadingRef> {
+        while self
+            .headings
+            .get(self.cursor)
+            .is_some_and(|heading| heading.0 < start)
+        {
+            let heading = &self.headings[self.cursor];
+            push_heading(&mut self.stack, heading);
+            self.cursor += 1;
+        }
+        let path = self.stack.clone();
+        while self
+            .headings
+            .get(self.cursor)
+            .is_some_and(|heading| heading.0 == start)
+        {
+            let heading = &self.headings[self.cursor];
+            push_heading(&mut self.stack, heading);
+            self.cursor += 1;
+        }
+        path
+    }
 }
 
 fn tokens_of(characters: &[char], unit: &Unit) -> u32 {

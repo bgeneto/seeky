@@ -71,7 +71,8 @@ mod extract;
 
 pub use chunk::chunk_text;
 pub use chunking::{
-    chunk as chunk_document, chunk_text as chunk_text_of, embedding_input, estimate_tokens,
+    ChunkPlan, ChunkStrategy, chunk as chunk_document, chunk_text as chunk_text_of,
+    chunk_with_plan, embedding_input, estimate_tokens,
 };
 pub use detect::detect as detect_format;
 pub use extract::{extract, supported_ext};
