@@ -12,6 +12,18 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Structure chunker kept inside its token budget (WP-3.4 fix, ADR-0033): an
+  oversized sentence splits at the last whitespace before the budget (character
+  boundary when none), the heading header is charged to the budget, and anchor
+  reach is bounded. Overshoot over 512 real tokens drops from 3.12 % to 0.00 %
+  at 256/32 and from 27.18 % to 0.01-0.05 % at 384/48; the deployed default is
+  untouched.
+- Provisioning client and publisher (WP-6.1, SPEC-0013 R1-R3, R5-R7): manifest
+  v2 with hash-pinned `model_json`, Ed25519 `verify_strict` over exact bytes
+  with compile-time keys, deterministic per-role/per-class selection with
+  D1/D2/O3 verdicts, and a fake-store `tools/seeky-publish` that never ships.
+  `ed25519-dalek` is the only new shipped dependency; no key, bucket, or
+  credential exists in the repo.
 - Dense-vector Stage A (WP-2.9, ADR-0034 Proposed): exact f32, flat f32,
   int8, int8+rescore, binary, binary+rescore, and USearch f32/i8 are measured
   on the two fixed dev slices. The default stays exact f32; `int8-rescore` is

@@ -67,11 +67,13 @@ What it found:
    revisited after the fix, and `structure-384-48` was in fact the best point
    estimate (+0.17 nDCG points, not significant), so the target may move up
    once the truncation share is measured again.
-3. **The budget-conformance fix is a prerequisite and its own change:**
-   split an oversized sentence at the last whitespace before the budget and
-   never let a unit carry a chunk past the ceiling, per SPEC-0008 §5.7 step 2,
-   with a test that no chunk exceeds `2 × target` on a long unpunctuated
-   paragraph. Until it lands and is re-measured, no recipe is promoted.
+3. **The budget-conformance fix has landed** (PR #64): an oversized sentence
+   splits at the last whitespace before the budget, no unit carries a chunk
+   past the ceiling, and anchor reach is bounded to boundaries the fill
+   reached, per SPEC-0008 §5.7 step 2. Post-fix measurement with the same
+   tooling: 0.00 % of chunks over 512 real tokens at 256/32 and 0.01–0.05 % at
+   384/48 (was 3.12 % and 27.18 %); 512/64 keeps a residual from its overlap.
+   Recipes may now be re-measured, and the default still waits for acceptance.
 4. **Token windows are rejected as the default** even though they are
    size-safe and the cheapest index: they are neither anchored nor
    structure-aware, which is the property a re-indexing desktop engine needs,
@@ -90,8 +92,8 @@ What it found:
 - No user-visible behaviour changes now; the default chunker is untouched and
   the new strategies are reachable only through the benchmark override.
 - The engine keeps a chunker that can move every downstream boundary on an
-  edit, until items 2 and 3 land. This is the cost the ADR accepts in
-  exchange for not shipping an unvalidated 27 % truncation rate.
+  edit, until item 2 lands (item 3's budget fix is done). This is the cost the
+  ADR accepts in exchange for not shipping an unvalidated truncation rate.
 - Re-chunking on adoption changes every chunking key and forces one re-embed of
   the corpus (SPEC-0007 generation rules); the ADR records that as a one-time
   cost, not a regression.

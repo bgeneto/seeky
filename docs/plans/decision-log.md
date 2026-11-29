@@ -22,6 +22,40 @@ Entry format:
 
 ## Entries
 
+### D-0061 — WP-6.1 uses `ed25519-dalek` and a dependency-free publisher (2026-11-29)
+- By: orchestrator, WP-6.1
+- Question: which Ed25519 implementation ships, and should `tools/seeky-publish`
+  share the client's crates?
+- Options: `ed25519-dalek` (BSD-3, audited, `verify_strict`, pulls a second
+  `sha2` line), `ed25519-compact` (Apache-2.0/MIT, dependency-free), or a
+  hand-rolled verifier (rejected); publisher reuses client types or stays
+  independent.
+- Chosen: `ed25519-dalek` 3.0 for `verify_strict` on untrusted bytes and its
+  audit standing; `ed25519-compact` stays the documented fallback if D1
+  pressure appears. The publisher has no internal crate dependency on purpose,
+  so `deny.toml` needs no wrapper entry; it is `publish = false` and never
+  ships. No key, bucket, or credential was created.
+- Revert: swap the verifier behind the `Verifier` seam if `ed25519-compact`
+  clears the same vectors.
+- Links: [PR #63](https://github.com/bgeneto/seeky/pull/63),
+  [SPEC-0013](../specs/SPEC-0013-provisioning-and-distribution.md)
+
+### D-0060 — The chunker budget fix lands; 384/48 becomes viable (2026-11-29)
+- By: orchestrator, WP-3.4/WP-2.10
+- Question: the structure chunker overshot its token budget (27.18 % over 512
+  real tokens at 384/48); is the recipe family unusable?
+- Options: abandon structure-aware chunking, keep it with an unbounded
+  overshoot, or fix the fill/anchor rules and re-measure.
+- Chosen: fix the fill (split oversized sentences at the last whitespace,
+  charge the heading header, bound anchor reach), measured at 0.00 % over 512
+  at 256/32 and 0.01-0.05 % at 384/48; chunk counts rise 1.5-1.7×. ADR-0033 now
+  treats the fix as done and keeps 256/32 as the target recipe, with 384/48
+  viable after re-measure; the default still waits for ADR acceptance.
+- Revert: none needed; the fix removes a conformance defect and keeps the
+  deployed default untouched.
+- Links: [PR #64](https://github.com/bgeneto/seeky/pull/64),
+  [ADR-0033](../adr/0033-chunking-recipe-and-context-header.md)
+
 ### D-0059 — Dense vectors stay exact-f32; the access path is the defect (2026-11-29)
 - By: orchestrator, WP-2.9
 - Question: replace the exact f32 vector backend or a quantization after Stage A?
