@@ -37,5 +37,7 @@ impl Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 mod search;
-pub use search::{FirstStage, SearchParameters, SearchResult, search, search_first_stage};
+pub use search::{
+    FirstStage, SearchParameters, SearchResult, fuse_tagged_rankings, search, search_first_stage,
+};
 pub use seeky_core::SearchHit;
