@@ -345,7 +345,7 @@ fn walk(query: &str, input: &FilterInput<'_>, strict: bool) -> Result<ParsedFilt
                                         kind: FilterKind::Folder,
                                     });
                                 }
-                                kept.push(segment.text().to_string());
+                                keep_literal(&mut kept, &segments, index, consumed);
                             } else {
                                 builder.folder = Some(folder);
                                 parsed.fragments.push(FilterFragment {
@@ -357,7 +357,7 @@ fn walk(query: &str, input: &FilterInput<'_>, strict: bool) -> Result<ParsedFilt
                         }
                         None if input.roots.is_empty() => {
                             // No registry: `in:` cannot resolve and stays text.
-                            kept.push(segment.text().to_string());
+                            keep_literal(&mut kept, &segments, index, consumed);
                         }
                         None => {
                             if strict {
@@ -365,7 +365,7 @@ fn walk(query: &str, input: &FilterInput<'_>, strict: bool) -> Result<ParsedFilt
                                     kind: FilterKind::Folder,
                                 });
                             }
-                            kept.push(segment.text().to_string());
+                            keep_literal(&mut kept, &segments, index, consumed);
                         }
                     }
                     index += consumed;
@@ -430,6 +430,19 @@ fn walk(query: &str, input: &FilterInput<'_>, strict: bool) -> Result<ParsedFilt
 
 fn starts_with_ci(text: &str, prefix: &str) -> bool {
     strip_prefix_ci(text, prefix).is_some()
+}
+
+/// Keep an unresolvable `in:` fragment as literal text, including the value
+/// segment it consumed, so no part of the query is silently dropped.
+fn keep_literal(kept: &mut Vec<String>, segments: &[Segment<'_>], index: usize, consumed: usize) {
+    if let Some(segment) = segments.get(index) {
+        kept.push(segment.text().to_string());
+    }
+    if consumed == 2
+        && let Some(segment) = segments.get(index + 1)
+    {
+        kept.push(segment.text().to_string());
+    }
 }
 
 fn strip_prefix_ci<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
@@ -1002,6 +1015,11 @@ mod tests {
         let parsed = parse("in:Reports budget", &input(None)).expect("parse");
         assert_eq!(parsed.text, "in:Reports budget");
         assert!(parsed.filter.is_none());
+        // A quoted folder value is kept too, not silently dropped.
+        let quoted = parse("in:\"annual reports\" budget", &input(None)).expect("parse");
+        assert_eq!(quoted.text, "in: annual reports budget");
+        assert!(quoted.phrases.is_empty());
+        assert!(quoted.filter.is_none());
     }
 
     #[test]
