@@ -686,7 +686,7 @@ maintainer are in the [decision log](decision-log.md).
 | Item | Options | Recommendation | Unlocks |
 |---|---|---|---|
 | Let the orchestrator run `gh pr merge` without a prompt (Claude Code permission settings) | allow; keep prompting | allow | Unattended merges |
-| WP-1.8: create the `smoke-rebaseline` label and make `Smoke gate (WP-1.8)` a required check (repository settings) | do it; leave optional | do it | WP-1.8 Done |
+| WP-1.8: make `Smoke gate (WP-1.8)` a required check (repository settings; the `smoke-rebaseline` label now exists) | do it; leave optional | do it | WP-1.8 Done |
 | WP-1.7: a quiet window on this workstation for the timed `sdc-s` perf series | schedule; use the CI runner | schedule | B0 perf numbers, budget lock |
 | Phase 0 manual checks: the app opens an existing index; a PDF result opens and a `.py` result is revealed in Explorer | run them | run them | Phase 0 exit evidence |
 | WP-5.2–5.4 (NPU hardware) and WP-6.6 (clean VMs) | provide hardware; defer | defer until Phase 5/6 | Those WPs only |
@@ -722,14 +722,16 @@ maintainer are in the [decision log](decision-log.md).
 5. WP-1.8: runner PDFium (`chromium/8179`, Apache-2.0, SHA-256), OCR-absent
    policy until WP-3.8, and the ADR-gated `--allow-config-change` re-baseline
    path are merged ([PR #23](https://github.com/bgeneto/seeky/pull/23),
-   `docs/benchmarks/smoke-gate-activation.md`). `sdc-smoke-v1` is published:
-   confirm the first active `Smoke gate (WP-1.8)` run on a PR, create the
-   `smoke-rebaseline` label, and make it a required check (WP-1.8 → Done).
-   The first active run exposed a checkout-name artifact: the filename channel
-   matches the absolute path, so `baseline` vs `candidate` adds ~0.04 points
-   of noise on Portuguese queries (decision log D-0006). Make the filename
-   match root-relative in WP-2.8 or normalize the gate's checkout names; do
-   not widen the threshold.
+   `docs/benchmarks/smoke-gate-activation.md`). `sdc-smoke-v1` is published and
+   the gate has run green on real PRs (#43, #44, #47); the `smoke-rebaseline`
+   label exists. Only the required-check step remains, and it is a repository
+   policy change (branch protection) left to the maintainer (decision log
+   D-0013). The first active run exposed a checkout-name artifact: the filename
+   channel matches the absolute path, so `baseline` vs `candidate` adds ~0.04
+   points of noise on Portuguese queries (decision log D-0006). The default
+   matcher still scans the absolute path after WP-2.8; make it root-relative in
+   a WP-2.8 follow-up or normalize the gate's checkout names; do not widen the
+   threshold.
 6. UX track: SPEC-0014 v1 is complete (WP-7.1 and WP-7.2 Done). WP-7.3 and
    later need SPEC-0014 v2 and WP-4.3 (progressive search).
 7. Phase 2: gate H7 is complete. SPEC-0006 v0.2 and

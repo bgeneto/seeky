@@ -22,6 +22,20 @@ Entry format:
 
 ## Entries
 
+### D-0013 — WP-1.8 required check deferred to repository policy (2026-11-29)
+- By: orchestrator, Phase 1
+- Question: make `Smoke gate (WP-1.8)` a required PR check, which needs branch
+  protection on `main`. The label exists and the gate has run green on real PRs.
+- Options: enable branch protection with the gate required (and a bypass for the
+  direct-to-main orchestrator flow); leave the gate optional for now.
+- Chosen: leave it optional and keep the item in the maintainer queue. Enabling
+  protection changes how every contributor (and this unattended flow) lands
+  commits, which is a repository policy decision, not a code change; the gate
+  has been green on #43/#44/#47 anyway.
+- Revert: enable the required check when the maintainer decides the bypass rule.
+- Links: [smoke-gate runbook](../benchmarks/smoke-gate-activation.md),
+  [SPEC-0003](../specs/SPEC-0003-evaluation-harness.md)
+
 ### D-0012 — Third pass for the Phase 5/6 specs (2026-11-29)
 - By: orchestrator, Phase 5/6
 - Question: the second delegated review withholds SPEC-0012/0013 on two small
