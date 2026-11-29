@@ -250,6 +250,12 @@ roadmap (§6), with the date.
   code.
 
 ### Fixed
+- The store's filename channel orders by whole-second modified time, then
+  title and id, as the PoC did; nanosecond ordering reordered files written in
+  the same second and moved RRF ranks, dropping the WP-1.8 smoke gate by 1.95
+  nDCG points. A regression test pins same-second files to title order. A lone
+  writer command now commits immediately instead of waiting the full 500 ms
+  batch window (`sdc-smoke` indexing: 50 s -> 143 ms); bursts still batch.
 - `seeky-bench eval` on SDC: the loader reads the frozen query digest by
   split name, and the passage run is skipped (document metrics only) when
   retrieved files are rendered and their chunk offsets cannot address the
