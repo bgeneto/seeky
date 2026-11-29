@@ -1686,6 +1686,12 @@ recall, latency, RSS, disk, and update cost; draft the ADR. The exact f32
 default stays until the ADR is accepted.
 RUNS ON: this workstation. BRANCH: wp/2.9-vector-bakeoff. STARTS AFTER:
 WP-2.5 merged and the WP-2.6 finalists/embeddings are available.
+FINALISTS (WP-2.6 Stage A, 2026-11-29 report
+`docs/benchmarks/results/2026-11-28-embedding-bakeoff/summary.md`): compact
+`bekko-a8m`, `bekko-a25m`, `granite-97m-r2`; mid
+`gte-multilingual-base`, `arctic-m-v2`, `granite-311m-r2`. Prefer the cached
+Stage A vectors when their dimension/space matches the candidate; otherwise
+generate and pin them under the report directory (never in the repo).
 READ: candidates §9/§12; methodology §7, §8.2-§8.5; SPEC-0006 R20-R24,
 §4.4, §5.4; WP-2.5 `VectorIndex`/`VectorSpace`; ADR-0019/0020/0022/0023.
 
@@ -1720,7 +1726,8 @@ filename) using the WP-2.6 finalist tokenizer(s). Record quality, indexing
 throughput, disk, and retrieval impact; draft the ADR. The as-built chunking
 stays until the ADR is accepted.
 RUNS ON: this workstation. BRANCH: wp/2.10-chunking-bakeoff. STARTS AFTER:
-the WP-2.6 finalists/embeddings and tokenizers are available.
+the WP-2.6 finalists/embeddings and tokenizers are available **and WP-3.4 is
+merged** (both change `crates/seeky-extract` chunking).
 READ: candidates §11; methodology §2.5, §7, §8.2-§8.5; SPEC-0006 §4.3;
 SPEC-0008 when Accepted; ADR-0022/0023; docs/architecture/indexing.md.
 
