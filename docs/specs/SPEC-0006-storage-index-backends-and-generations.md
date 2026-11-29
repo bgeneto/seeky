@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (2026-11-27, gate H7) |
-| Version | 0.2 |
+| Status | Accepted (2026-11-27, gate H7; §4.5 amended in v0.3) |
+| Version | 0.3 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 2 — WP-2.4, WP-2.5, WP-2.13 (storage side; SPEC-0005 owns the manifest and `Embedder` side); Phase 3 — WP-3.7 |
 | Crates touched | `seeky-core` (IDs, index traits, generation and channel types, `IndexError`), `seeky-store` (schema, migrations, writer actor, reader pool, as-built backends, generations, embedding-cache table), `seeky-search` (retrieval through the traits; fusion over N rankings), `seeky-engine` (generation manager, wiring) |
@@ -501,10 +501,16 @@ impl WriterHandle {
     pub fn submit(&self, cmd: WriteCommand) -> Result<Pending<ChangeSeq>, StoreError>; // blocks only on a full queue
 }
 pub enum WriteCommand {
-    UpsertFile(FileRecord, Vec<PassageRecord>),   // fast-lane commit, all live chunkings
+    /// Fast-lane commit: the file row, its passages for every live text
+    /// chunking, and the job completions, in one transaction (SPEC-0007 R16,
+    /// R37). Replaces the pre-v0.3 `UpsertFile`; `jobs_done` is empty on the
+    /// PoC-migration and reindex paths.
+    CommitFile { file: FileRecord, passages: Vec<PassageRecord>, jobs_done: Vec<JobId> },
     DeleteFile(FileId), RenameFile { id: FileId, rel_path: String, path: String },
-    PutVectors { generation: GenerationId, entries: Vec<VectorRecord> }, // semantic lane
-    PutCache(Vec<CacheRecord>),
+    /// Semantic-lane commit: embedding-cache entries, vector entries, and the
+    /// job completions, in one transaction (SPEC-0007 R22, R37). Replaces the
+    /// pre-v0.3 `PutVectors` + `PutCache`.
+    CommitEmbeddings { generation: GenerationId, entries: Vec<EmbeddedUnit>, jobs_done: Vec<JobId> },
     BeginGeneration(GenerationRecipe), Promote(GenerationId), Abandon(GenerationId),
     CollectGarbage, Settings(Vec<(String, String)>), /* roots, jobs, models: per SPEC-0007/0005 */
 }
@@ -525,6 +531,15 @@ pub struct GenerationSnapshot {
 pub enum Retriever<T> { Ready(T), Unavailable(UnavailableReason), Absent }
 pub trait DiskSpace: Send + Sync { fn free_bytes(&self) -> std::io::Result<u64>; } // real + fake (tests)
 ```
+
+`JobId` is `seeky_core::indexing::JobId`, and `EmbeddedUnit` is SPEC-0007 §4.6's
+`(unit, parity_group, input, values)` record: it folds the pre-v0.3
+`VectorRecord` + `CacheRecord` pair into one value so the cache entry and the
+vector are written together. `CommitFile` and `CommitEmbeddings` are the **only**
+data commits — the same change deletes `UpsertFile`, `PutVectors`, and
+`PutCache` from every caller (engine, store tests, PoC-migration test), so no
+second path to a file or vector commit exists (SPEC-0007 §4.6, Q3b; decision log
+D-0012).
 
 The store API is synchronous. The search pipeline takes its `ReadSnapshot`
 after the query embedding is computed and drops it before returning, so no
@@ -585,11 +600,11 @@ the conditions that produced a PoC error still produce an error.
   `COMMIT`, then apply to external instances and commit them, then resolve
   each `Pending` with the `commit_seq`. A command that fails validation (for
   example `DimensionMismatch`) fails alone: the batch is retried without it.
-- `UpsertFile` writes the file row and passages for every chunking referenced
-  by a live (`active` or `building`) text generation (R34); the chunker output
-  for each chunking is prepared by the caller. Before deleting or replacing a
-  passage the writer removes it from each in-SQLite FTS5 instance (external
-  content tables need the old text).
+- `CommitFile` writes the file row, passages for every chunking referenced by a
+  live (`active` or `building`) text generation (R34), and its `jobs_done`, in one
+  transaction; the chunker output for each chunking is prepared by the caller.
+  Before deleting or replacing a passage the writer removes it from each
+  in-SQLite FTS5 instance (external content tables need the old text).
 - Shutdown drains the queue, commits, and joins the thread (SPEC-0002-R14).
 
 ### 5.2 Readers and snapshots
@@ -621,7 +636,7 @@ the conditions that produced a PoC error still produce an error.
 - The engine's generation manager (`seeky-engine`) drives the build: it reads
   passages and the embedding cache through read snapshots, embeds misses with
   the indexing-pool embedder (no store lock held, R10), and submits
-  `PutVectors`/`PutCache`. Priority relative to the active generation's
+  `CommitEmbeddings`. Priority relative to the active generation's
   semantic backlog is SPEC-0007's; this spec requires only that the active
   generation keeps serving (R34, R36).
 - **Promotion rule** (R35): caught up (`applied_through = commit_seq` for every
@@ -831,5 +846,6 @@ progressive activation (Q2).
 
 | Version | Date | Change |
 |---|---|---|
+| 0.3 | 2026-11-29 | §4.5 command-list amendment (decision log D-0012, authorized for the third Phase 3 pass): `CommitFile { file, passages, jobs_done }` replaces `UpsertFile`, and `CommitEmbeddings { generation, entries, jobs_done }` replaces `PutVectors` + `PutCache`, so each data commit is atomic with its job completions and has one canonical path; `EmbeddedUnit` folds `VectorRecord` + `CacheRecord`. No requirement changes — R8/R9/R10/R16/R17 hold unchanged. §5.1/§5.3 prose updated. |
 | 0.2 | 2026-11-27 | Accepted at gate H7: Q1 drop PoC vectors; Q2 coverage ≥ active over the same `commit_seq` and only with a parity group (R35); Q3 shared, content-addressed component instances under `index/components/<build-key>/` (§4.1, §5.3, §5.5); Q4–Q14 defaults accepted; architecture docs corrected |
 | 0.1 | 2026-11-27 | Initial draft (Lane N): storage layout and schema v2, PoC migration, writer actor and WAL readers, typed errors and privacy, backend traits and as-built adapters, embedding channels and modality, index generations with promotion and GC |

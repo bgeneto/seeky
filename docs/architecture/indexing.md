@@ -104,8 +104,16 @@ self-contained context for an LLM.
 
 - Structure-aware: never split inside a sentence when avoidable; respect
   headings, pages, slides, sheets, and code blocks.
-- Token-budgeted using the active embedding model's tokenizer (target size and
-  overlap chosen by benchmark; candidate grid in the methodology).
+- Token-budgeted with a **model-independent** estimator (a documented, versioned
+  script-aware chars-per-token upper bound; target size and overlap chosen by
+  benchmark, candidate grid in the methodology), so chunking works before any
+  model exists (ADR-0018) and a model swap re-embeds without re-chunking. The
+  active model's tokenizer validates at generation build time; a passage above
+  the model maximum is truncated by the manifest rule and the truncated fraction
+  is reported. Per-format estimator constants and the chunker's recipe live in
+  SPEC-0008 (R20, R21). *(Corrected 2026-11-29: the earlier text said "using the
+  active embedding model's tokenizer", which contradicts lexical-first
+  chunking; decision log D-0014.)*
 - **Stable boundaries**: chunk boundaries depend on local structure, not on
   global offsets, so an edit re-chunks only the affected region.
 - **Embedding input recipe** = optional in-document heading path + passage text.
