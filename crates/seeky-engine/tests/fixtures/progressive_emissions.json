@@ -1,0 +1,206 @@
+{
+  "emissions": [
+    {
+      "events": "stage:analyze:Enabled:None:None,stage:retrieve:Enabled:None:Some(4),stage:document:DisabledByConfig:Some(4):Some(3)",
+      "hits": [
+        {
+          "end": 91,
+          "ext": "txt",
+          "file": "alpha.txt",
+          "matched": [
+            "bm25",
+            "filename"
+          ],
+          "page": null,
+          "score": 1.0,
+          "snippet": "",
+          "start": 0
+        },
+        {
+          "end": 90,
+          "ext": "txt",
+          "file": "beta.txt",
+          "matched": [
+            "bm25"
+          ],
+          "page": null,
+          "score": 0.5,
+          "snippet": "",
+          "start": 0
+        },
+        {
+          "end": 91,
+          "ext": "txt",
+          "file": "gamma.txt",
+          "matched": [
+            "bm25"
+          ],
+          "page": null,
+          "score": 0.333,
+          "snippet": "",
+          "start": 0
+        }
+      ],
+      "is_final": false,
+      "sequence": 0,
+      "snippets": [],
+      "stage": "instant"
+    },
+    {
+      "events": "stage:retrieve:DisabledByConfig:None:Some(0),stage:fuse:Enabled:Some(4):Some(3),stage:document:DisabledByConfig:Some(3):Some(3),stage:dedupe:DisabledByConfig:Some(3):Some(3),stage:length:DisabledByConfig:Some(3):Some(3)",
+      "hits": [
+        {
+          "end": 91,
+          "ext": "txt",
+          "file": "alpha.txt",
+          "matched": [
+            "bm25",
+            "filename"
+          ],
+          "page": null,
+          "score": 1.0,
+          "snippet": "",
+          "start": 0
+        },
+        {
+          "end": 90,
+          "ext": "txt",
+          "file": "beta.txt",
+          "matched": [
+            "bm25"
+          ],
+          "page": null,
+          "score": 0.492,
+          "snippet": "",
+          "start": 0
+        },
+        {
+          "end": 91,
+          "ext": "txt",
+          "file": "gamma.txt",
+          "matched": [
+            "bm25"
+          ],
+          "page": null,
+          "score": 0.484,
+          "snippet": "",
+          "start": 0
+        }
+      ],
+      "is_final": false,
+      "sequence": 1,
+      "snippets": [],
+      "stage": "hybrid"
+    },
+    {
+      "events": "stage:diversify:DisabledByConfig:Some(3):Some(3),stage:snippets:DisabledByConfig:None:None",
+      "hits": [
+        {
+          "end": 91,
+          "ext": "txt",
+          "file": "alpha.txt",
+          "matched": [
+            "bm25",
+            "filename"
+          ],
+          "page": null,
+          "score": 1.0,
+          "snippet": "The needle appears in this benchmark document so lexical retrieval can find it.  alpha body",
+          "start": 0
+        },
+        {
+          "end": 90,
+          "ext": "txt",
+          "file": "beta.txt",
+          "matched": [
+            "bm25"
+          ],
+          "page": null,
+          "score": 0.492,
+          "snippet": "The needle appears in this benchmark document so lexical retrieval can find it.  beta body",
+          "start": 0
+        },
+        {
+          "end": 91,
+          "ext": "txt",
+          "file": "gamma.txt",
+          "matched": [
+            "bm25"
+          ],
+          "page": null,
+          "score": 0.484,
+          "snippet": "The needle appears in this benchmark document so lexical retrieval can find it.  gamma body",
+          "start": 0
+        }
+      ],
+      "is_final": true,
+      "sequence": 2,
+      "snippets": [
+        {
+          "end_utf8": 91,
+          "highlights": [
+            {
+              "end_utf8": 10,
+              "kind": "exact",
+              "start_utf8": 4
+            },
+            {
+              "end_utf8": 86,
+              "kind": "exact",
+              "start_utf8": 81
+            }
+          ],
+          "hit_index": 0,
+          "leading_truncated": false,
+          "locator": {
+            "kind": "line",
+            "line": 1
+          },
+          "start_utf8": 0,
+          "strategy": "heuristic",
+          "trailing_truncated": false
+        },
+        {
+          "end_utf8": 90,
+          "highlights": [
+            {
+              "end_utf8": 10,
+              "kind": "exact",
+              "start_utf8": 4
+            }
+          ],
+          "hit_index": 1,
+          "leading_truncated": false,
+          "locator": {
+            "kind": "line",
+            "line": 1
+          },
+          "start_utf8": 0,
+          "strategy": "heuristic",
+          "trailing_truncated": false
+        },
+        {
+          "end_utf8": 91,
+          "highlights": [
+            {
+              "end_utf8": 10,
+              "kind": "exact",
+              "start_utf8": 4
+            }
+          ],
+          "hit_index": 2,
+          "leading_truncated": false,
+          "locator": {
+            "kind": "line",
+            "line": 1
+          },
+          "start_utf8": 0,
+          "strategy": "heuristic",
+          "trailing_truncated": false
+        }
+      ],
+      "stage": "refined"
+    }
+  ],
+  "schema_version": 1
+}

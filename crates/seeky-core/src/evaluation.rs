@@ -425,15 +425,45 @@ fn validate_folder_prefix(prefix: &str) -> Result<(), ()> {
     Ok(())
 }
 
-/// Delivery stage of a v1.1 search; only `Single` is emitted.
+/// Delivery stage of a search (SPEC-0002 §10.4.4).
+///
+/// `Single` is the blocking `search_with` delivery; the four emissions are the
+/// progressive session's updates.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DeliveryStage {
     /// One blocking result list.
     Single,
+    /// Analysis, filename and lexical retrieval, grouping.
+    Instant,
+    /// Dense retrieval, fusion, document layer.
+    Hybrid,
+    /// Diversity and snippets.
+    Refined,
+    /// Rerank, reaggregate, diversify.
+    Reranked,
 }
 
-/// Executed pipeline stages, in canonical order.
+impl DeliveryStage {
+    /// The emission this stage names, if any.
+    #[must_use]
+    pub const fn emission(self) -> Option<crate::Emission> {
+        match self {
+            Self::Single => None,
+            Self::Instant => Some(crate::Emission::Instant),
+            Self::Hybrid => Some(crate::Emission::Hybrid),
+            Self::Refined => Some(crate::Emission::Refined),
+            Self::Reranked => Some(crate::Emission::Reranked),
+        }
+    }
+}
+
+/// Executed pipeline stages, in canonical order (SPEC-0002 §10.4.4).
+///
+/// The five v1.1 values keep their names; the document-layer and later-stage
+/// slots follow `Fuse` so the canonical order and the enum order agree.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SearchStage {
     /// Filename and path matching.
     Filename,
@@ -443,6 +473,18 @@ pub enum SearchStage {
     Dense,
     /// Reciprocal rank fusion.
     Fuse,
+    /// Document grouping and aggregation.
+    Document,
+    /// Passage and document near-duplicate collapsing.
+    Dedupe,
+    /// Length-bias correction.
+    Length,
+    /// Cross-encoder reranking.
+    Rerank,
+    /// Document re-aggregation over reranked evidence.
+    Reaggregate,
+    /// MMR diversity.
+    Diversify,
     /// Snippet construction.
     Snippets,
 }
@@ -507,7 +549,11 @@ pub struct SearchTelemetry {
 
 impl SearchTelemetry {
     /// Current telemetry schema version.
-    pub const SCHEMA_VERSION: u16 = 1;
+    ///
+    /// Schema 2 is the declared v1.1 diagnostic bump of SPEC-0002-R41: the
+    /// extended `SearchStage`/`DeliveryStage` vocabulary. No hit, score, order,
+    /// filter, or error changes with it.
+    pub const SCHEMA_VERSION: u16 = 2;
 }
 
 /// Result of the uncached batch-1 query-embedding probe.

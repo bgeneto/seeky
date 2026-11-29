@@ -19,6 +19,7 @@ use crate::document::{
 };
 use crate::fuse;
 use crate::outcome::{self, HitSources, RankingOutcome, SearchResult};
+use crate::progressive::{EmissionPayload, StageLog};
 use crate::query;
 use crate::rerank;
 use crate::retrieve::{self, FirstStage, RetrievalRequest};
@@ -26,10 +27,10 @@ use crate::{Error, RankingError, Result};
 use seeky_core::{
     BackendDescriptor, CancelToken, CandidateDepths, ChunkContext, DedupeHydration, DedupeReport,
     DepthReport, DocId, DocumentMetadata, Emission, FilterApplication, FilterMode, FilterReport,
-    FilterSupport, Hydration, MaxStage, PassageId, QueryAnalysis, RankingCandidateDepths,
-    RankingConfig, RankingEvent, RankingStage, ResolvedFilter, RetrieverKind, RetrieverRank,
-    SearchHit, SearchStage, StageEvent, StageSwitch, StageTiming, UnitFilter, UnitRef,
-    document_matches,
+    FilterSupport, Hydration, MaxStage, PassageId, QueryAnalysis, QueryEmbeddingTiming,
+    RankingCandidateDepths, RankingConfig, RankingEvent, RankingStage, ResolvedFilter,
+    RetrieverKind, RetrieverRank, SearchHit, SearchStage, StageEvent, StageSwitch, UnitFilter,
+    UnitRef, document_matches,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;
@@ -237,22 +238,81 @@ pub fn search_with_ranking_layered_in(
     wiring: &crate::rerank::RerankWiring<'_>,
     snippet_wiring: &crate::snippet::SnippetWiring<'_>,
 ) -> std::result::Result<RankingOutcome, RankingError> {
+    run_layered(
+        params,
+        ranking,
+        cancel,
+        environment,
+        wiring,
+        snippet_wiring,
+        None,
+    )
+}
+
+/// Run one pass and hand each emission to a progressive observer
+/// (SPEC-0002 §10.2; the seam is crate-internal and its signature is not
+/// normative).
+///
+/// The pass is the same body as the blocking one, so the final emission equals
+/// the blocking result (SPEC-0002-R37). Emissions are delivered in the order of
+/// SPEC-0010 §5.1, each stage is executed at most once per emission, and only
+/// `Retrieve`, `Document`, and `Diversify` may repeat across emissions
+/// (SPEC-0002-R30).
+///
+/// # Errors
+///
+/// As [`search_with_ranking`], plus [`RankingError::Cancelled`] when the
+/// observer asked to stop.
+pub fn search_with_ranking_progressive_in(
+    params: &SearchParameters<'_>,
+    ranking: &RankingConfig,
+    cancel: Option<&CancelToken>,
+    environment: &QueryEnvironment<'_>,
+    wiring: &crate::rerank::RerankWiring<'_>,
+    snippet_wiring: &crate::snippet::SnippetWiring<'_>,
+    options: &mut crate::progressive::ProgressiveOptions<'_>,
+) -> std::result::Result<RankingOutcome, RankingError> {
+    run_layered(
+        params,
+        ranking,
+        cancel,
+        environment,
+        wiring,
+        snippet_wiring,
+        Some(options),
+    )
+}
+
+#[allow(clippy::too_many_lines)]
+fn run_layered(
+    params: &SearchParameters<'_>,
+    ranking: &RankingConfig,
+    cancel: Option<&CancelToken>,
+    environment: &QueryEnvironment<'_>,
+    wiring: &crate::rerank::RerankWiring<'_>,
+    snippet_wiring: &crate::snippet::SnippetWiring<'_>,
+    mut progress: Option<&mut crate::progressive::ProgressiveOptions<'_>>,
+) -> std::result::Result<RankingOutcome, RankingError> {
     ranking.validate()?;
+    let progressive = progress.is_some();
     let limit = params.limit.max(1);
     let pass_clock = crate::rerank::PassClock::default();
     let mut depths = ranking.candidate;
-    if params.query_vector.is_none() {
+    if params.query_vector.is_none() && !progressive {
         depths.dense = 0;
     }
 
-    let mut stages: Vec<StageTiming> = Vec::with_capacity(5);
+    let mut stage_log = StageLog::new(params.telemetry, progressive);
     let mut events: Vec<RankingEvent> = Vec::new();
 
     // Analyze (§5.1: Instant). The budget the class allows shortens the pass.
     retrieve::poll(cancel)?;
     let started = Instant::now();
     let analysis = query::analyze(params.query, &ranking.query, environment);
-    let budget = analysis.stage_budget;
+    let mut budget = analysis.stage_budget;
+    if let Some(options) = progress.as_ref() {
+        budget = crate::progressive::effective_budget(budget, options.stop_after);
+    }
     let refine_allowed = budget.max_stage >= MaxStage::Refined;
     if budget.max_stage < MaxStage::Hybrid {
         // The Instant emission has no dense retrieval (§5.1).
@@ -269,16 +329,24 @@ pub fn search_with_ranking_layered_in(
     );
 
     // Retrieve (§5.1: filename ∥ lexical in Instant, dense in Hybrid).
-    let pushdown = pushdown_filter(params, &depths);
+    let mut query_vector: Option<Vec<f32>> = params.query_vector.map(<[f32]>::to_vec);
+    let pushdown = pushdown_filter(params, &depths, query_vector.as_deref());
     let unit_filter = match (pushdown, params.allowed_files) {
         (Some(_), Some(files)) => UnitFilter::Files(files),
         _ => UnitFilter::All,
     };
-    let retrieval = retrieve::retrieve(
+    // Instant runs filename and lexical retrieval only: the dense channel is
+    // the Hybrid emission's own Retrieve stage (§5.1).
+    let instant_depths = if progressive {
+        RankingCandidateDepths { dense: 0, ..depths }
+    } else {
+        depths
+    };
+    let mut retrieval = retrieve::retrieve(
         &RetrievalRequest {
             analysis: &analysis,
-            query_vector: params.query_vector,
-            depths,
+            query_vector: query_vector.as_deref(),
+            depths: instant_depths,
             first_stage: params.first_stage,
             hydration: params.hydration,
             length: &ranking.length,
@@ -296,43 +364,157 @@ pub fn search_with_ranking_layered_in(
         Some(instant_units),
         retrieval.timings.lexical_ns + retrieval.timings.filename_ns,
     );
-    let dense_executed = params.query_vector.is_some() && depths.dense > 0;
-    if dense_executed {
-        record_event(
-            &mut events,
-            Emission::Hybrid,
-            RankingStage::Retrieve,
-            StageSwitch::Enabled,
-            None,
-            Some(retrieval.dense.len()),
-            retrieval.timings.dense_ns.unwrap_or(0),
-        );
-    }
-    record_stage(
-        params.telemetry,
-        &mut stages,
+    stage_log.record(
+        Emission::Instant,
         SearchStage::Lexical,
         retrieval.timings.lexical_ns,
         None,
         retrieval.lexical.len(),
     );
-    if dense_executed {
-        record_stage(
-            params.telemetry,
-            &mut stages,
+    stage_log.record(
+        Emission::Instant,
+        SearchStage::Filename,
+        retrieval.timings.filename_ns,
+        None,
+        retrieval.filename.len(),
+    );
+
+    // The Instant emission: analysis, the two Instant retrievers, and grouping.
+    // It never waits for the model, so S1 measures lexical work only.
+    let mut semantic_used = false;
+    let mut query_embedding: Option<QueryEmbeddingTiming> = None;
+    if let Some(options) = progress.as_mut() {
+        let options = &mut **options;
+        let started = Instant::now();
+        let instant = instant_emission(
+            params,
+            &analysis,
+            &retrieval,
+            &depths,
+            pushdown,
+            limit,
+            cancel,
+            &ranking.document,
+            ranking,
+        )?;
+        stage_log.record(
+            Emission::Instant,
+            SearchStage::Document,
+            retrieve::elapsed_ns(started),
+            Some(instant_units),
+            instant.hits.len(),
+        );
+        record_event(
+            &mut events,
+            Emission::Instant,
+            RankingStage::Document,
+            switch_for(ranking.document.enabled),
+            Some(instant_units),
+            Some(instant.hits.len()),
+            retrieve::elapsed_ns(started),
+        );
+        let is_final = budget.max_stage < MaxStage::Hybrid;
+        emit_payload(
+            options,
+            &events,
+            &mut stage_log,
+            EmissionPayload {
+                emission: Emission::Instant,
+                is_final,
+                hits: instant.hits.clone(),
+                snippets: instant.snippets,
+                depth: instant.depth,
+                filter: instant.filter.clone(),
+                events: Vec::new(),
+                stages: Vec::new(),
+                semantic_used: false,
+                query_embedding: None,
+            },
+        )?;
+        if is_final {
+            return Ok(partial_outcome(
+                instant.hits,
+                None,
+                instant.depth,
+                instant.filter,
+                events,
+                stage_log,
+                analysis,
+                depths,
+                ranking,
+                limit,
+            ));
+        }
+    }
+
+    // Hybrid's own Retrieve stage: the dense channel, embedded lazily so the
+    // Instant emission is never delayed by the model (SPEC-0002-R28).
+    if let Some(options) = progress.as_mut()
+        && depths.dense > 0
+        && let Some(query) = options.dense.dense_query()
+    {
+        let started = Instant::now();
+        let dense = retrieve::dense::retrieve(
+            params.first_stage.vector,
+            Some(&query.vector),
+            depths.dense,
+            unit_filter,
+            params.hydration,
+            &ranking.length,
+        )?;
+        let dense_ns = retrieve::elapsed_ns(started);
+        retrieval.dense = dense
+            .iter()
+            .filter_map(|hit| match hit.unit {
+                UnitRef::Passage(id) => Some(id),
+                UnitRef::Visual(_) => None,
+            })
+            .collect();
+        retrieval.rankings[2] = retrieve::FusionRanking {
+            tag: seeky_core::RankingTag {
+                retriever: RetrieverKind::Dense,
+                channel: seeky_core::ChannelId::text(),
+                modality: seeky_core::Modality::Text,
+            },
+            units: dense.iter().map(|hit| hit.unit).collect(),
+            scores: dense.iter().map(|hit| hit.score).collect(),
+        };
+        retrieval.candidate_cap_reached |= retrieval.dense.len() == depths.dense;
+        retrieval.timings.dense_ns = Some(dense_ns);
+        semantic_used = true;
+        query_vector = Some(query.vector);
+        query_embedding = query.timing;
+        stage_log.record(
+            Emission::Hybrid,
+            SearchStage::Dense,
+            dense_ns,
+            None,
+            retrieval.dense.len(),
+        );
+    }
+    let dense_executed = query_vector.is_some() && depths.dense > 0;
+    if !progressive && dense_executed {
+        stage_log.record(
+            Emission::Hybrid,
             SearchStage::Dense,
             retrieval.timings.dense_ns.unwrap_or(0),
             None,
             retrieval.dense.len(),
         );
     }
-    record_stage(
-        params.telemetry,
-        &mut stages,
-        SearchStage::Filename,
-        retrieval.timings.filename_ns,
+    // A stage the emission names still reports why it did not run (§10.5.2).
+    record_event(
+        &mut events,
+        Emission::Hybrid,
+        RankingStage::Retrieve,
+        if dense_executed {
+            StageSwitch::Enabled
+        } else {
+            StageSwitch::DisabledByConfig
+        },
         None,
-        retrieval.filename.len(),
+        Some(retrieval.dense.len()),
+        retrieval.timings.dense_ns.unwrap_or(0),
     );
 
     // Fuse, then hydrate and post-filter the fused pool (§5.1: Hybrid).
@@ -484,6 +666,7 @@ pub fn search_with_ranking_layered_in(
     retrieve::poll(cancel)?;
     let started = Instant::now();
     let mut grouping = group(candidates, &ranking.document);
+    let document_group_ns = retrieve::elapsed_ns(started);
     record_event(
         &mut events,
         Emission::Hybrid,
@@ -491,7 +674,7 @@ pub fn search_with_ranking_layered_in(
         switch_for(ranking.document.enabled),
         Some(candidates_in_group),
         Some(grouping.documents.len()),
-        retrieve::elapsed_ns(started),
+        document_group_ns,
     );
 
     retrieve::poll(cancel)?;
@@ -549,6 +732,7 @@ pub fn search_with_ranking_layered_in(
         boilerplate_down_weighted,
         ..DedupeReport::default()
     };
+    let dedupe_ns = retrieve::elapsed_ns(started);
     record_event(
         &mut events,
         Emission::Hybrid,
@@ -556,8 +740,17 @@ pub fn search_with_ranking_layered_in(
         switch_for(ranking.dedupe.enabled),
         Some(grouped_candidates.len()),
         Some(dedupe.candidates.len()),
-        retrieve::elapsed_ns(started),
+        dedupe_ns,
     );
+    if progressive && ranking.dedupe.enabled {
+        stage_log.record(
+            Emission::Hybrid,
+            SearchStage::Dedupe,
+            dedupe_ns,
+            Some(grouped_candidates.len()),
+            dedupe.candidates.len(),
+        );
+    }
 
     // Aggregation (§5.4): the signals read the capped, deduped candidates'
     // hydrated text and the rankings that surfaced them. It is the Document
@@ -589,6 +782,22 @@ pub fn search_with_ranking_layered_in(
         Some(grouping.documents.len()),
         0,
     );
+    if progressive {
+        stage_log.record(
+            Emission::Hybrid,
+            SearchStage::Document,
+            document_group_ns,
+            Some(candidates_in_group),
+            grouping.documents.len(),
+        );
+        stage_log.record(
+            Emission::Hybrid,
+            SearchStage::Length,
+            0,
+            Some(grouping.documents.len()),
+            grouping.documents.len(),
+        );
+    }
 
     // R14: a quoted-phrase match is a constraint the ranking keeps. The dedupe
     // collapse and the diversity stage both read these sets, so they are built
@@ -648,6 +857,74 @@ pub fn search_with_ranking_layered_in(
     } else {
         Vec::new()
     };
+
+    // The Hybrid emission: dense retrieval, fusion, and the full document layer.
+    if let Some(options) = progress.as_mut() {
+        let options = &mut **options;
+        let is_final = budget.max_stage < MaxStage::Refined;
+        if is_final && !budget.rerank_allowed {
+            // The class forbids the reranked emission; the last update reports
+            // that decision (SPEC-0002 §10.5.2, R40).
+            record_event(
+                &mut events,
+                Emission::Reranked,
+                RankingStage::Rerank,
+                StageSwitch::SkippedByQueryClass,
+                Some(survivors.len()),
+                Some(survivors.len()),
+                0,
+            );
+        }
+        let built = hybrid_hits(&analysis, &survivors, &retrieval, limit, ranking)?;
+        let depth = depth_of(
+            &built.hits,
+            limit,
+            &depths,
+            retrieval.candidate_cap_reached
+                || grouping
+                    .documents
+                    .iter()
+                    .any(|document| document.dropped > 0),
+        );
+        let is_final = budget.max_stage < MaxStage::Refined;
+        let semantic = semantic_used;
+        let timing = if params.telemetry {
+            query_embedding.clone()
+        } else {
+            None
+        };
+        emit_payload(
+            options,
+            &events,
+            &mut stage_log,
+            EmissionPayload {
+                emission: Emission::Hybrid,
+                is_final,
+                hits: built.hits.clone(),
+                snippets: built.snippets,
+                depth,
+                filter: filter_report.clone(),
+                events: Vec::new(),
+                stages: Vec::new(),
+                semantic_used: semantic,
+                query_embedding: timing,
+            },
+        )?;
+        if is_final {
+            return Ok(partial_outcome(
+                built.hits,
+                built.report,
+                depth,
+                filter_report,
+                events,
+                stage_log,
+                analysis,
+                depths,
+                ranking,
+                limit,
+            ));
+        }
+    }
 
     // Refined: diversity, then snippets over the returned candidates. The class
     // budget may stop the pass at Hybrid (R19); the stages still report why.
@@ -716,6 +993,96 @@ pub fn search_with_ranking_layered_in(
         Some(diverse.len()),
         retrieve::elapsed_ns(started),
     );
+    if progressive && refine_allowed && ranking.diversity.enabled {
+        stage_log.record(
+            Emission::Refined,
+            SearchStage::Diversify,
+            retrieve::elapsed_ns(started),
+            Some(diversity_in),
+            diverse.len(),
+        );
+    }
+
+    // The Refined emission: diversity and snippets over the current ordering.
+    // A reranked pass never delays it: when one will run, this emission is
+    // delivered first and `is_final` is false (ADR-0027 decision 1,
+    // SPEC-0002-R28).
+    let selected = survivors.len().min(limit);
+    if let Some(options) = progress.as_mut() {
+        let options = &mut **options;
+        let mut refined_top = survivors.clone();
+        if refine_allowed && ranking.diversity.enabled {
+            refined_top = apply_diversity_selection(refined_top, &diverse);
+        }
+        if !phrases.is_empty() {
+            refined_top.sort_by_key(|(context, _)| !query::phrase_matches(&context.text, &phrases));
+        }
+        refined_top.truncate(selected);
+        let refined = build_hit_list(
+            &analysis,
+            refined_top,
+            &retrieval,
+            refine_allowed && ranking.snippets.enabled,
+            ranking,
+            snippet_wiring,
+            cancel,
+        )?;
+        let depth = depth_of(
+            &refined.hits,
+            limit,
+            &depths,
+            retrieval.candidate_cap_reached
+                || document
+                    .as_ref()
+                    .is_some_and(|report| report.dropped_by_cap > 0),
+        );
+        let will_rerank = rerank_possible
+            && rerank_would_run(
+                &analysis,
+                &ranking.rerank,
+                pre_diversity.as_ref().unwrap_or(&diverse),
+                &survivors,
+                wiring,
+                u64::try_from(options.started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            );
+        let semantic = query_vector.is_some();
+        let timing = if params.telemetry {
+            query_embedding.clone()
+        } else {
+            None
+        };
+        emit_payload(
+            options,
+            &events,
+            &mut stage_log,
+            EmissionPayload {
+                emission: Emission::Refined,
+                is_final: !will_rerank,
+                hits: refined.hits.clone(),
+                snippets: refined.snippets,
+                depth,
+                filter: filter_report.clone(),
+                events: Vec::new(),
+                stages: Vec::new(),
+                semantic_used: semantic,
+                query_embedding: timing,
+            },
+        )?;
+        if !will_rerank {
+            return Ok(partial_outcome(
+                refined.hits,
+                refined.report,
+                depth,
+                filter_report,
+                events,
+                stage_log,
+                analysis,
+                depths,
+                ranking,
+                limit,
+            ));
+        }
+    }
 
     // Reranked emission (WP-4.8; R44-R50; ADR-0027). It starts from the final
     // Refined ordering, so a skip or a failure keeps it untouched (R48).
@@ -931,6 +1298,7 @@ pub fn search_with_ranking_layered_in(
         },
     )?;
     let hits = built.hits;
+    let built_snippets = built.snippets;
     let snippet_report = built.report;
     for reason in built.degraded {
         // R26, §4.6: snippet degradation travels in SPEC-0010's event type.
@@ -957,9 +1325,8 @@ pub fn search_with_ranking_layered_in(
             snippets_ns,
         );
         if refine_allowed {
-            record_stage(
-                params.telemetry,
-                &mut stages,
+            stage_log.record(
+                Emission::Refined,
                 SearchStage::Snippets,
                 snippets_ns,
                 Some(selected),
@@ -967,9 +1334,8 @@ pub fn search_with_ranking_layered_in(
             );
         }
     }
-    record_stage(
-        params.telemetry,
-        &mut stages,
+    stage_log.record(
+        Emission::Hybrid,
         SearchStage::Fuse,
         fused_ns,
         Some(candidates_in),
@@ -996,18 +1362,45 @@ pub fn search_with_ranking_layered_in(
                 .as_ref()
                 .is_some_and(|report| report.dropped_by_cap > 0),
     };
-    if params.telemetry {
-        stages.sort_by_key(|timing| timing.stage as u8);
-    }
     let shortfall = limit.saturating_sub(hits.len());
     let ranked_hits = outcome::ranked_hits(&hits, &ranks_by_passage);
     let length_report = document.as_ref().map(|report| report.length.clone());
+    // The Reranked emission closes a progressive pass whose Refined update was
+    // already delivered (and marked non-final). A rerank that failed open keeps
+    // the Refined ordering and reports why; it is never fabricated without a
+    // model (SPEC-0002-R35, R40).
+    if let Some(options) = progress.as_mut() {
+        let options = &mut **options;
+        let semantic = query_vector.is_some();
+        let timing = if params.telemetry {
+            query_embedding.clone()
+        } else {
+            None
+        };
+        emit_payload(
+            options,
+            &events,
+            &mut stage_log,
+            EmissionPayload {
+                emission: Emission::Reranked,
+                is_final: true,
+                hits: hits.clone(),
+                snippets: built_snippets,
+                depth,
+                filter: filter_report.clone(),
+                events: Vec::new(),
+                stages: Vec::new(),
+                semantic_used: semantic,
+                query_embedding: timing,
+            },
+        )?;
+    }
     Ok(RankingOutcome {
         hits,
         ranked_hits,
         depth,
         filter: filter_report,
-        stages,
+        stages: stage_log.finish(),
         events,
         analysis,
         documents: diverse,
@@ -1033,6 +1426,401 @@ fn switch_for(enabled: bool) -> StageSwitch {
         StageSwitch::Enabled
     } else {
         StageSwitch::DisabledByConfig
+    }
+}
+
+/// Hand one emission to the observer after attaching its own events and
+/// telemetry (SPEC-0002 §10.5.2).
+fn emit_payload(
+    options: &mut crate::progressive::ProgressiveOptions<'_>,
+    events: &[RankingEvent],
+    stage_log: &mut StageLog,
+    mut payload: crate::progressive::EmissionPayload,
+) -> std::result::Result<(), RankingError> {
+    payload.events = emission_events(events, payload.emission);
+    if payload.is_final {
+        // An optional emission that did not follow is explained by the last
+        // update, not silently missing (SPEC-0002 §10.5.2, R40). The signal is
+        // retagged to the update that carries it, so every event still belongs
+        // to the emission of its list (§10.5.2).
+        for event in events {
+            if let RankingEvent::Stage(stage_event) = event
+                && stage_event.emission == Emission::Reranked
+                && stage_event.stage == RankingStage::Rerank
+            {
+                let mut explained = *stage_event;
+                explained.emission = payload.emission;
+                payload.events.push(RankingEvent::Stage(explained));
+                break;
+            }
+        }
+    }
+    payload.stages = stage_log.take(payload.emission);
+    let span: tracing::Span = match payload.emission {
+        Emission::Instant => tracing::info_span!("search.instant"),
+        Emission::Hybrid => tracing::info_span!("search.hybrid"),
+        Emission::Refined => tracing::info_span!("search.refined"),
+        Emission::Reranked => tracing::info_span!("search.reranked"),
+    };
+    let _entered = span.enter();
+    if !options.observer.emit(payload) {
+        // The engine already made the session terminal; no later update may
+        // reach the consumer (SPEC-0002-R32).
+        return Err(RankingError::Cancelled);
+    }
+    Ok(())
+}
+
+/// The event list of one emission: the stages §5.1 assigns to it, in canonical
+/// order, at most once each, plus the degraded signals of that emission
+/// (SPEC-0002-R30).
+fn emission_events(events: &[RankingEvent], emission: Emission) -> Vec<RankingEvent> {
+    let mut emitted = Vec::new();
+    for stage in emission.stages() {
+        let found = events.iter().find(|event| {
+            matches!(
+                event,
+                RankingEvent::Stage(stage_event)
+                    if stage_event.emission == emission && stage_event.stage == *stage
+            )
+        });
+        if let Some(event) = found {
+            emitted.push(*event);
+        } else {
+            // A stage §5.1 assigns here but that did not run still says why.
+            emitted.push(RankingEvent::Stage(StageEvent {
+                emission,
+                stage: *stage,
+                switch: if emission == Emission::Reranked {
+                    StageSwitch::SkippedByQueryClass
+                } else {
+                    StageSwitch::DisabledByConfig
+                },
+                items_in: None,
+                items_out: None,
+                duration_ns: 0,
+            }));
+        }
+    }
+    for event in events {
+        if let RankingEvent::Degraded {
+            emission: owner, ..
+        } = event
+            && *owner == emission
+        {
+            emitted.push(*event);
+        }
+    }
+    emitted
+}
+
+/// Depth diagnostics of one emitted list.
+fn depth_of(
+    hits: &[SearchHit],
+    limit: usize,
+    depths: &RankingCandidateDepths,
+    candidate_cap_reached: bool,
+) -> DepthReport {
+    let distinct: HashSet<&str> = hits.iter().map(|hit| hit.doc_id.as_str()).collect();
+    DepthReport {
+        requested_hits: limit,
+        returned_hits: hits.len(),
+        distinct_documents: distinct.len(),
+        candidate_depths: CandidateDepths {
+            filename: depths.filename,
+            lexical: depths.lexical,
+            dense: depths.dense,
+        },
+        candidate_cap_reached,
+    }
+}
+
+/// Build the v1 hit list of one emission from hydrated candidates.
+#[allow(clippy::too_many_arguments)]
+fn build_hit_list(
+    analysis: &seeky_core::QueryAnalysis,
+    top: Vec<(ChunkContext, f64)>,
+    retrieval: &retrieve::Retrieval,
+    snippets_enabled: bool,
+    ranking: &RankingConfig,
+    snippet_wiring: &crate::snippet::SnippetWiring<'_>,
+    cancel: Option<&CancelToken>,
+) -> std::result::Result<outcome::BuiltHits, RankingError> {
+    let clock = crate::snippet::SnippetPassClock::default();
+    outcome::build_hits(
+        top,
+        &analysis.normalized,
+        &outcome::HitSources {
+            lexical: &retrieval.lexical,
+            dense: &retrieval.dense,
+            filename: &retrieval.filename,
+        },
+        &outcome::SnippetPass {
+            enabled: snippets_enabled,
+            config: &ranking.snippets,
+            lexical_keys: &analysis.lexical_keys,
+            scorer: snippet_wiring.scorer,
+            clock: &clock,
+            cancel,
+            headroom_ms: snippet_wiring.headroom_ms,
+        },
+    )
+}
+
+/// One emission's list and diagnostics, before the observer wraps them.
+pub(crate) struct EmissionOutcome {
+    hits: Vec<SearchHit>,
+    snippets: Vec<Option<seeky_core::Snippet>>,
+    depth: DepthReport,
+    filter: Option<FilterReport>,
+}
+
+/// The Instant emission's list: the two Instant retrievers, deduplicated in
+/// their own rank order, grouped by document.
+///
+/// §5.1 gives Instant analysis, filename/lexical retrieval, and grouping only:
+/// it applies no fusion and no document scoring. The score is the position's
+/// reciprocal, normalized by [`outcome::build_hits`] over this list only, so
+/// the caller reads it as an order, exactly like any other emission's scale.
+#[allow(clippy::too_many_arguments)]
+fn instant_emission(
+    params: &SearchParameters<'_>,
+    analysis: &seeky_core::QueryAnalysis,
+    retrieval: &retrieve::Retrieval,
+    depths: &RankingCandidateDepths,
+    pushdown: Option<&ResolvedFilter>,
+    limit: usize,
+    cancel: Option<&CancelToken>,
+    document_config: &seeky_core::DocumentConfig,
+    ranking: &RankingConfig,
+) -> std::result::Result<EmissionOutcome, RankingError> {
+    let mut ids: Vec<PassageId> =
+        Vec::with_capacity(retrieval.filename.len() + retrieval.lexical.len());
+    let mut seen: HashSet<i64> = HashSet::new();
+    for id in retrieval.filename.iter().chain(retrieval.lexical.iter()) {
+        if seen.insert(id.0) {
+            ids.push(*id);
+        }
+    }
+    let hydrated = params
+        .hydration
+        .hydrate(&ids)
+        .map_err(RankingError::Store)?;
+    let by_id: HashMap<i64, ChunkContext> = hydrated
+        .into_iter()
+        .map(|context| (context.chunk_id, context))
+        .collect();
+    let mut candidates: Vec<(ChunkContext, f64)> = Vec::with_capacity(ids.len());
+    for (position, id) in ids.iter().enumerate() {
+        if let Some(context) = by_id.get(&id.0) {
+            candidates.push((context.clone(), 1.0 / (position as f64 + 1.0)));
+        }
+    }
+    let examined = candidates.len();
+    if let Some(filter) = params.filter
+        && pushdown.is_none()
+    {
+        candidates.retain(|(context, _)| context_matches(filter, context));
+    }
+    let matched = candidates.len();
+    let by_chunk: HashMap<i64, (ChunkContext, f64)> = candidates
+        .iter()
+        .map(|(context, score)| (context.chunk_id, (context.clone(), *score)))
+        .collect();
+    let grouping = group(
+        candidates
+            .into_iter()
+            .map(|(context, score)| Candidate {
+                passage: PassageId(context.chunk_id),
+                doc_id: context.doc_id.clone(),
+                score,
+                ranks: Vec::new(),
+                content_hash: None,
+            })
+            .collect(),
+        document_config,
+    );
+    let mut top: Vec<(ChunkContext, f64)> = Vec::new();
+    for document in &grouping.documents {
+        for candidate in &document.candidates {
+            if let Some(entry) = by_chunk.get(&candidate.passage.0) {
+                top.push(entry.clone());
+            }
+        }
+    }
+    top.truncate(limit);
+    let built = build_hit_list(
+        analysis,
+        top,
+        retrieval,
+        false,
+        ranking,
+        &crate::snippet::SnippetWiring::none(),
+        cancel,
+    )?;
+    let instant_depths = RankingCandidateDepths {
+        dense: 0,
+        ..*depths
+    };
+    let depth = depth_of(
+        &built.hits,
+        limit,
+        &instant_depths,
+        retrieval.candidate_cap_reached,
+    );
+    let filter_report = instant_filter_report(
+        params,
+        pushdown,
+        examined,
+        matched,
+        built.hits.len(),
+        retrieval.candidate_cap_reached,
+        limit,
+    );
+    Ok(EmissionOutcome {
+        hits: built.hits,
+        snippets: built.snippets,
+        depth,
+        filter: filter_report,
+    })
+}
+
+/// The FilterReport of an emission that ran no post-filtering of its own.
+fn instant_filter_report(
+    params: &SearchParameters<'_>,
+    pushdown: Option<&ResolvedFilter>,
+    examined: usize,
+    matched: usize,
+    returned: usize,
+    candidate_cap_reached: bool,
+    limit: usize,
+) -> Option<FilterReport> {
+    let filter = params.filter?;
+    let mode = if pushdown.is_some() {
+        FilterMode::Pushdown
+    } else {
+        FilterMode::Post
+    };
+    let applications = filter
+        .active_kinds()
+        .into_iter()
+        .map(|kind| FilterApplication { kind, mode })
+        .collect();
+    Some(FilterReport {
+        mode,
+        applications,
+        examined,
+        matched,
+        returned,
+        possibly_incomplete: candidate_cap_reached && matched < limit,
+    })
+}
+
+/// Build the Hybrid emission's list from the post-document-layer survivors.
+fn hybrid_hits(
+    analysis: &seeky_core::QueryAnalysis,
+    survivors: &[(ChunkContext, f64)],
+    retrieval: &retrieve::Retrieval,
+    limit: usize,
+    ranking: &RankingConfig,
+) -> std::result::Result<outcome::BuiltHits, RankingError> {
+    let mut top = survivors.to_vec();
+    top.truncate(limit);
+    build_hit_list(
+        analysis,
+        top,
+        retrieval,
+        false,
+        ranking,
+        &crate::snippet::SnippetWiring::none(),
+        None,
+    )
+}
+
+/// Whether the reranked emission will actually run.
+///
+/// The Refined update must be delivered before the rerank pass, yet its
+/// `is_final` flag has to be exact. This gate therefore evaluates every
+/// decision that keeps the Refined ordering final — the class, the config, the
+/// model, the pair floor, the confident-filename skip, and the remaining S6
+/// budget — before Refined is emitted. A model *error* afterwards is the one
+/// remaining case; it fails open and reports a `Reranked` emission whose list is
+/// unchanged (SPEC-0002-R35), never a session failure.
+fn rerank_would_run(
+    analysis: &seeky_core::QueryAnalysis,
+    config: &seeky_core::RerankConfig,
+    documents: &[crate::document::DocumentGroup],
+    survivors: &[(ChunkContext, f64)],
+    wiring: &crate::rerank::RerankWiring<'_>,
+    elapsed_ms: u64,
+) -> bool {
+    if !config.enabled || wiring.reranker.is_none() {
+        return false;
+    }
+    if crate::rerank::confident_filename_skip(analysis.class, config, documents).is_some() {
+        return false;
+    }
+    let pairs = crate::rerank::select_pairs(documents, config);
+    if pairs.is_empty() {
+        return false;
+    }
+    let available: HashSet<i64> = survivors
+        .iter()
+        .map(|(context, _)| context.chunk_id)
+        .collect();
+    if !pairs.iter().all(|pair| available.contains(&pair.passage.0)) {
+        return false;
+    }
+    let budget_ms = config
+        .latency_budget_ms
+        .unwrap_or_else(|| seeky_core::S6_RERANK_BUDGET_MS.saturating_sub(elapsed_ms));
+    if budget_ms == 0 {
+        return false;
+    }
+    let floor = pairs.len().min(seeky_core::RERANK_PAIR_FLOOR);
+    if let Some(per_pair) = wiring.per_pair_ms
+        && per_pair.max(0.0) * floor as f64 > budget_ms as f64
+    {
+        return false;
+    }
+    true
+}
+
+/// The outcome of a pass that stopped at Instant, Hybrid, or Refined.
+#[allow(clippy::too_many_arguments)]
+fn partial_outcome(
+    hits: Vec<SearchHit>,
+    snippet_report: Option<crate::snippet::SnippetReport>,
+    depth: DepthReport,
+    filter: Option<FilterReport>,
+    events: Vec<RankingEvent>,
+    stage_log: StageLog,
+    analysis: seeky_core::QueryAnalysis,
+    depths: RankingCandidateDepths,
+    ranking: &RankingConfig,
+    limit: usize,
+) -> RankingOutcome {
+    let shortfall = limit.saturating_sub(hits.len());
+    let ranked_hits = Vec::new();
+    RankingOutcome {
+        hits,
+        ranked_hits,
+        depth,
+        filter,
+        stages: stage_log.finish(),
+        events,
+        analysis,
+        documents: Vec::new(),
+        document: None,
+        dedupe: None,
+        duplicates: Vec::new(),
+        length: None,
+        rerank: seeky_core::RerankOutcome::Disabled,
+        snippets: snippet_report,
+        shortfall: (shortfall > 0).then_some(shortfall),
+        candidate_depths: depths,
+        config_version: ranking.version,
+        config_hash: ranking.config_hash(),
     }
 }
 
@@ -1234,25 +2022,6 @@ fn record_event(
     }));
 }
 
-fn record_stage(
-    telemetry: bool,
-    stages: &mut Vec<StageTiming>,
-    stage: SearchStage,
-    duration_ns: u64,
-    items_in: Option<usize>,
-    items_out: usize,
-) {
-    if !telemetry {
-        return;
-    }
-    stages.push(StageTiming {
-        stage,
-        duration_ns,
-        items_in: items_in.map(|value| value as u64),
-        items_out: Some(items_out as u64),
-    });
-}
-
 /// The filter to push down, if every enabled backend applies it itself.
 ///
 /// SPEC-0002-R22: a backend that does not declare `supports_pushdown` makes the
@@ -1260,6 +2029,7 @@ fn record_stage(
 fn pushdown_filter<'a>(
     params: &SearchParameters<'a>,
     depths: &RankingCandidateDepths,
+    query_vector: Option<&[f32]>,
 ) -> Option<&'a ResolvedFilter> {
     let filter = params.filter.filter(|filter| !filter.is_empty())?;
     params.allowed_files?;
@@ -1275,7 +2045,7 @@ fn pushdown_filter<'a>(
     let vector = params
         .first_stage
         .vector
-        .filter(|_| depths.dense > 0 && params.query_vector.is_some());
+        .filter(|_| depths.dense > 0 && query_vector.is_some());
     let declared = |descriptor: &BackendDescriptor| descriptor.supports_pushdown;
     if lexical.is_some_and(|index| !declared(index.descriptor())) {
         return None;

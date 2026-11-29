@@ -896,6 +896,15 @@ impl RankingConfig {
     pub fn config_hash(&self) -> String {
         sha256::hex(self.canonical_json().as_bytes())
     }
+
+    /// Lowercase SHA-256 of the canonical document.
+    ///
+    /// The SPEC-0002 §10.4.6 name for the same digest [`Self::config_hash`]
+    /// returns; `config_hash` stays because the v1.1 outcome already carries it.
+    #[must_use]
+    pub fn sha256(&self) -> String {
+        self.config_hash()
+    }
 }
 
 /// Lowercase SHA-256 of arbitrary bytes.
