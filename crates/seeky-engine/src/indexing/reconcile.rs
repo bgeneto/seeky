@@ -651,18 +651,18 @@ impl ReconcileCoordinator {
                 still_created.push(file);
                 continue;
             };
-            let Some(position) = candidates
-                .iter()
-                .position(|candidate| !paired.contains(&candidate.file_id))
-            else {
+            let Some(position) = candidates.iter().position(|candidate| {
+                !paired.contains(&candidate.file_id) && signature_matches(candidate, file)
+            }) else {
                 still_created.push(file);
                 continue;
             };
             let old = candidates.remove(position);
             paired.insert(old.file_id);
-            // Every rename re-arms the path's jobs: the fast lane's signature
-            // guard makes it a no-op, and the semantic lane reuses the cache, so
-            // a rename costs no extraction and no embedding (SPEC-0007-R23).
+            // A rename recognized by `(size, mtime, key)` re-arms the path's
+            // jobs: the fast lane's signature guard makes it a no-op, and the
+            // semantic lane reuses the cache, so a rename costs no extraction
+            // and no embedding (SPEC-0007-R23, §5.6 step 3).
             changed.push(file);
             self.store
                 .writer()
