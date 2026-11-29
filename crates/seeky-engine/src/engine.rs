@@ -7,15 +7,20 @@ use crate::indexing::{
     FileLaneExecutor, Governor, IndexControl, IndexerError, InstanceLock, InstanceLockError,
     Scheduler, SchedulerConfig,
 };
+use crate::provider::{
+    ProviderEvents, ProviderRuntime, ProviderSettings, SessionDecision, backend_policy,
+    cpu_only_availability, parse_policy_or_error, policy_setting, session_decision,
+};
 use notify::event::{ModifyKind, RenameMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use seeky_core::{
     Backend, CandidateDepths, CapabilityFailure, CapabilityKind, CapabilityState, DeliveryStage,
     DocId, EngineInfo, EngineStatus, EpSupplier, ExtractionService, FilterSupport,
-    GovernorCeilings, IndexHealth, IndexProgress, IndexSummary, MetadataFilter, ProviderId,
-    ProviderKind, ProviderPolicy, ProvisionCapabilities, QueryEmbeddingProbe, QueryEmbeddingTiming,
-    ReindexScope, Root, RootCoverage, RootId, SearchMode, SearchOptions, SearchOutcome,
-    SearchRequest, SearchResponse, SearchTelemetry, SessionConfig, TextEmbedder,
+    GovernorCeilings, HardwareProfile, IndexHealth, IndexProgress, IndexSummary, MeasurementTable,
+    MetadataFilter, ProviderAvailability, ProviderDiagnostics, ProviderEvent, ProviderEventSink,
+    ProviderId, ProviderKind, ProviderPolicy, ProvisionCapabilities, QueryEmbeddingProbe,
+    QueryEmbeddingTiming, ReindexScope, Root, RootCoverage, RootId, SearchMode, SearchOptions,
+    SearchOutcome, SearchRequest, SearchResponse, SearchTelemetry, SessionConfig, TextEmbedder,
 };
 use seeky_infer::{ModelRegistry, OrtRuntimeConfig};
 use seeky_provision::SemanticParity;
@@ -222,6 +227,20 @@ struct Inner {
     /// True while a v1 `index_path` session holds the single-flight gate; the v1
     /// health payload projects it.
     indexing: Arc<AtomicBool>,
+
+    /// `providers.*` settings (SPEC-0012 §4.5), read at open and updated by
+    /// [`Engine::set_provider_policy`].
+    provider_settings: RwLock<ProviderSettings>,
+    /// The engine's provider event log and the shell's diagnostics sink
+    /// (SPEC-0012 §4.3). Installed on the registry as its sink.
+    provider_events: Arc<ProviderEvents>,
+    /// The process-scoped provider registry (SPEC-0012-R6, R7): refused
+    /// providers and reported fallbacks must survive a policy change, so the
+    /// engine creates it once instead of once per model load.
+    provider_registry: Mutex<Option<Arc<ModelRegistry>>>,
+    /// The detected hardware profile, refreshed by
+    /// [`Engine::detect_hardware`] (SPEC-0012-R3, §5.2).
+    provider_profile: RwLock<Option<HardwareProfile>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -325,19 +344,18 @@ fn backend_from_state(state: &Inner) -> Result<Backend> {
         .map_err(|_| internal!("backend lock poisoned"))?)
 }
 
-fn provider_policy(backend: Backend) -> ProviderPolicy {
-    match backend {
-        // ADR-0016/ADR-0025: Auto resolves to CPU until SPEC-0012 validates an
-        // accelerator (WP-0.6 K3, audit A2).
-        Backend::Auto | Backend::Cpu => ProviderPolicy::Auto,
-        Backend::Cuda => ProviderPolicy::Explicit(seeky_core::ProviderKind::Cuda),
-        Backend::Npu => ProviderPolicy::Explicit(seeky_core::ProviderKind::OpenVino),
-    }
+/// The configured provider policy: the `providers.policy` setting when the
+/// shell wrote one, otherwise the v1 backend selector (SPEC-0012 §4.5, R12).
+fn effective_policy(state: &Inner, backend: Backend) -> ProviderPolicy {
+    state.provider_settings.read().map_or_else(
+        |_| backend_policy(backend),
+        |settings| settings.policy_for(backend),
+    )
 }
 
-fn session_config(backend: Backend) -> SessionConfig {
+fn session_config_for(policy: ProviderPolicy) -> SessionConfig {
     SessionConfig {
-        provider_policy: provider_policy(backend),
+        provider_policy: policy,
         ..SessionConfig::default()
     }
 }
@@ -410,6 +428,129 @@ fn report_semantic_parity(state: &Inner, backend: Backend, passed: bool) {
     }));
 }
 
+/// The process-scoped provider registry (SPEC-0012 §4.3, R6, R7).
+///
+/// The registry is created once because its refused-provider and
+/// reported-fallback sets are process state: recreating it on every model load
+/// would re-report events and retry a provider the process already refused.
+/// The engine's [`ProviderEvents`] is installed as its sink before detection
+/// runs, so the shell sees every event from the first probe on.
+fn provider_registry(state: &Inner) -> Result<Arc<ModelRegistry>> {
+    if let Ok(slot) = state.provider_registry.lock()
+        && let Some(registry) = slot.as_ref()
+    {
+        return Ok(Arc::clone(registry));
+    }
+    let ort_lib = state.ort_lib.as_ref().ok_or_else(|| {
+        EngineError::ModelUnavailable("ONNX Runtime not configured; set SEEKY_ORT_LIB".into())
+    })?;
+    let registry = Arc::new(ModelRegistry::init(
+        OrtRuntimeConfig {
+            ort_library_path: ort_lib.clone(),
+            cache_dir: state.cache_dir.clone(),
+        },
+        Arc::new(seeky_core::NoopEventSink),
+    )?);
+    registry
+        .set_provider_event_sink(Arc::clone(&state.provider_events) as Arc<dyn ProviderEventSink>);
+    // SPEC-0012-R3, §5.2: probe once when the provider layer comes up. A failed
+    // or timed-out field is `Unknown`; it never aborts the load.
+    let profile = registry.detect_hardware();
+    if let Ok(mut slot) = state.provider_profile.write() {
+        *slot = Some(profile);
+    }
+    let mut slot = state
+        .provider_registry
+        .lock()
+        .map_err(|_| internal!("provider registry lock poisoned"))?;
+    if let Some(existing) = slot.as_ref() {
+        return Ok(Arc::clone(existing));
+    }
+    *slot = Some(Arc::clone(&registry));
+    Ok(registry)
+}
+
+/// The cached hardware profile, if detection has run (SPEC-0012-R3).
+fn provider_profile(state: &Inner) -> Option<HardwareProfile> {
+    state
+        .provider_profile
+        .read()
+        .ok()
+        .and_then(|slot| slot.clone())
+}
+
+/// One provider view for a selection call: profile, availability, measurements.
+struct ProviderSnapshot {
+    profile: Option<HardwareProfile>,
+    availability: Vec<ProviderAvailability>,
+    measurements: MeasurementTable,
+}
+
+/// Build the provider view for one decision.
+///
+/// Without a provider registry the honest answer is the CPU-only install-time
+/// truth: no measured accelerator exists, so `Auto` stays on CPU
+/// (SPEC-0012-R4).
+fn provider_snapshot(state: &Inner, registry: Option<&Arc<ModelRegistry>>) -> ProviderSnapshot {
+    let Some(registry) = registry else {
+        return ProviderSnapshot {
+            profile: provider_profile(state),
+            availability: cpu_only_availability(),
+            measurements: MeasurementTable::empty(),
+        };
+    };
+    let profile = provider_profile(state).unwrap_or_else(|| {
+        let profile = registry.detect_hardware();
+        if let Ok(mut slot) = state.provider_profile.write() {
+            *slot = Some(profile.clone());
+        }
+        profile
+    });
+    ProviderSnapshot {
+        profile: Some(profile),
+        availability: registry.provider_availability(),
+        measurements: registry.provider_measurements(),
+    }
+}
+
+/// Resolve the provider policy for a component about to be loaded
+/// (SPEC-0012-R4, R8, R9, R12).
+fn session_decision_for(
+    state: &Inner,
+    registry: &Arc<ModelRegistry>,
+    settings: &ProviderSettings,
+    backend: Backend,
+    model_revision: &str,
+    variant_id: &str,
+) -> SessionDecision {
+    let snapshot = provider_snapshot(state, Some(registry));
+    let governor_status = state.control.mode();
+    let runtime = ProviderRuntime {
+        profile: snapshot.profile.as_ref(),
+        availability: &snapshot.availability,
+        measurements: &snapshot.measurements,
+        governor: governor_status.hint(),
+    };
+    // A paused governor does not run indexing, so it does not select for it
+    // (SPEC-0012-R9, §5.3).
+    let indexing_running = governor_status.mode != seeky_core::GovernorMode::Paused;
+    session_decision(
+        &runtime,
+        settings,
+        settings.policy_for(backend),
+        model_revision,
+        variant_id,
+        indexing_running,
+    )
+}
+
+/// Report the engine-side refusals that kept a component on CPU (SPEC-0012-R11).
+fn report_provider_refusals(state: &Inner, decision: &SessionDecision) {
+    for (provider, reason) in &decision.refusals {
+        state.provider_events.emit_refusal_once(*provider, *reason);
+    }
+}
+
 fn ensure_engine(state: &Inner) -> Result<()> {
     let mut slot = state
         .engine
@@ -421,28 +562,34 @@ fn ensure_engine(state: &Inner) -> Result<()> {
     let model_dir = state.model_dir.as_ref().ok_or_else(|| {
         EngineError::ModelUnavailable("no model manifest configured; set SEEKY_MODEL_DIR".into())
     })?;
-    let ort_lib = state.ort_lib.as_ref().ok_or_else(|| {
-        EngineError::ModelUnavailable("ONNX Runtime not configured; set SEEKY_ORT_LIB".into())
-    })?;
-    let registry = ModelRegistry::init(
-        OrtRuntimeConfig {
-            ort_library_path: ort_lib.clone(),
-            cache_dir: state.cache_dir.clone(),
-        },
-        Arc::new(seeky_core::NoopEventSink),
-    )?;
+    let registry = provider_registry(state)?;
     let manifest = registry.inspect_manifest(model_dir, false)?;
     let backend = backend_from_state(state)?;
-    let embedder = match registry.load_text_embedder(&manifest, &session_config(backend)) {
-        Ok(embedder) => embedder,
-        Err(error) => {
-            // Parity-on-load rejected the installed assets (SPEC-0005-R17):
-            // the semantic capability becomes `Failed` and keeps lexical search
-            // (SPEC-0013-R17, R21).
-            report_semantic_parity(state, backend, false);
-            return Err(error.into());
-        }
-    };
+    let settings = state
+        .provider_settings
+        .read()
+        .map(|settings| settings.clone())
+        .unwrap_or_default();
+    let revision = manifest.manifest().revision.clone();
+    let variant_id = manifest
+        .text_component()
+        .and_then(|component| component.variants.first())
+        .map(|variant| variant.variant_id.clone())
+        .unwrap_or_default();
+    let decision =
+        session_decision_for(state, &registry, &settings, backend, &revision, &variant_id);
+    report_provider_refusals(state, &decision);
+    let embedder =
+        match registry.load_text_embedder(&manifest, &session_config_for(decision.policy)) {
+            Ok(embedder) => embedder,
+            Err(error) => {
+                // Parity-on-load rejected the installed assets (SPEC-0005-R17):
+                // the semantic capability becomes `Failed` and keeps lexical search
+                // (SPEC-0013-R17, R21).
+                report_semantic_parity(state, backend, false);
+                return Err(error.into());
+            }
+        };
     let descriptor = embedder.descriptor().clone();
     *slot = Some(embedder);
     drop(slot);
@@ -679,12 +826,14 @@ impl Engine {
             // A build that a previous run left behind resumes here (R38).
             crate::generations::resume_build(&store)?;
         }
-        let (backend, last_indexed, roots, start_paused, code_indexing) = {
+        let (backend, provider_settings, last_indexed, roots, start_paused, code_indexing) = {
             let snapshot = store.read()?;
             let backend = snapshot
                 .get_setting("backend")?
                 .and_then(|value| Backend::parse(&value).ok())
                 .unwrap_or(Backend::Auto);
+            let provider_settings =
+                ProviderSettings::from_lookup(|key| snapshot.get_setting(key).ok().flatten());
             let last_indexed = snapshot.last_indexed_at().unwrap_or(None);
             let roots = snapshot.list_roots().unwrap_or_default();
             // `index.paused` is a boolean user setting, never a mode string
@@ -696,7 +845,14 @@ impl Engine {
             let code_indexing = snapshot
                 .get_setting("index.code_indexing")?
                 .is_some_and(|value| value == "1" || value == "true");
-            (backend, last_indexed, roots, start_paused, code_indexing)
+            (
+                backend,
+                provider_settings,
+                last_indexed,
+                roots,
+                start_paused,
+                code_indexing,
+            )
         };
         let (watch_tx, watch_rx) = mpsc::channel();
         let watcher = Arc::new(WatchManager::new(watch_tx));
@@ -795,6 +951,10 @@ impl Engine {
             control,
             provisioning: RwLock::new(None),
             indexing: Arc::new(AtomicBool::new(false)),
+            provider_settings: RwLock::new(provider_settings),
+            provider_events: Arc::new(ProviderEvents::default()),
+            provider_registry: Mutex::new(None),
+            provider_profile: RwLock::new(None),
         });
         let engine = Engine {
             inner,
@@ -921,6 +1081,133 @@ impl Engine {
         capabilities_of(&self.inner)
     }
 
+    /// Install the shell's provider diagnostics sink (SPEC-0012 §4.3).
+    ///
+    /// Additive internal surface: it is not a v1 Tauri event and changes no
+    /// `EngineEvents` method. The sink receives every `ProviderEvent` the
+    /// provider layer emits; a caller that cannot subscribe polls
+    /// [`Engine::provider_diagnostics`].
+    #[doc(hidden)]
+    pub fn set_provider_event_sink(&self, sink: Arc<dyn ProviderEventSink>) {
+        self.inner.provider_events.install(sink);
+        if let Some(registry) = self
+            .inner
+            .provider_registry
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
+        {
+            registry.set_provider_event_sink(
+                Arc::clone(&self.inner.provider_events) as Arc<dyn ProviderEventSink>
+            );
+        }
+    }
+
+    /// The versioned provider diagnostics (SPEC-0012 §4.3, R11).
+    ///
+    /// Bounded to [`crate::MAX_RETAINED_PROVIDER_EVENTS`] newest events.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn provider_diagnostics(&self) -> ProviderDiagnostics {
+        self.inner.provider_events.diagnostics()
+    }
+
+    /// Probe the hardware profile in-process and refresh the cached one
+    /// (SPEC-0012-R3, §5.2).
+    ///
+    /// Detection reads device APIs only: no user file, no network, no asset
+    /// download, and no index build.
+    ///
+    /// # Errors
+    ///
+    /// `ModelUnavailable` when no ONNX Runtime is configured, because the
+    /// provider layer owns the probe.
+    #[doc(hidden)]
+    pub fn detect_hardware(&self) -> Result<HardwareProfile> {
+        let registry = provider_registry(&self.inner)?;
+        let profile = registry.detect_hardware();
+        if let Ok(mut slot) = self.inner.provider_profile.write() {
+            *slot = Some(profile.clone());
+        }
+        Ok(profile)
+    }
+
+    /// Providers this process can currently offer (SPEC-0012 §4.2).
+    ///
+    /// Without a configured runtime this is the CPU baseline, which is also
+    /// what `Auto` uses while nothing has been measured (R4).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn provider_availability(&self) -> Vec<ProviderAvailability> {
+        match provider_registry(&self.inner) {
+            Ok(registry) => registry.provider_availability(),
+            Err(_) => cpu_only_availability(),
+        }
+    }
+
+    /// The persisted measurement table (SPEC-0012-R5).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn provider_measurements(&self) -> MeasurementTable {
+        match provider_registry(&self.inner) {
+            Ok(registry) => registry.provider_measurements(),
+            Err(_) => MeasurementTable::empty(),
+        }
+    }
+
+    /// The effective `providers.*` configuration (SPEC-0012 §4.5).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn provider_settings(&self) -> ProviderSettings {
+        self.inner
+            .provider_settings
+            .read()
+            .map(|settings| settings.clone())
+            .unwrap_or_default()
+    }
+
+    /// Change the provider policy; it applies to sessions created afterwards
+    /// without a restart (SPEC-0012-R12).
+    ///
+    /// Additive internal surface for the SPEC-0014 / WP-7.6 provider control.
+    #[doc(hidden)]
+    pub fn set_provider_policy(&self, policy: ProviderPolicy) -> Result<EngineStatus> {
+        self.inner
+            .store
+            .writer()
+            .submit(WriteCommand::Settings(vec![(
+                crate::provider::KEY_POLICY.to_string(),
+                policy_setting(policy).to_string(),
+            )]))?
+            .wait()?;
+        if let Ok(mut settings) = self.inner.provider_settings.write() {
+            settings.policy = Some(policy);
+        }
+        *self
+            .inner
+            .engine
+            .lock()
+            .map_err(|_| internal!("engine lock poisoned"))? = None;
+        self.status()
+    }
+
+    /// Change the provider policy from its setting string
+    /// (`auto`, `cpu`, or a provider name).
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a name this build does not know.
+    #[doc(hidden)]
+    pub fn set_provider_policy_from_str(&self, policy: &str) -> Result<EngineStatus> {
+        self.set_provider_policy(parse_policy_or_error(policy)?)
+    }
+
+    /// Feed one event through the engine's forwarding surface (tests only).
+    #[doc(hidden)]
+    pub fn emit_provider_event_for_test(&self, event: &ProviderEvent) {
+        self.inner.provider_events.emit(event.clone());
+    }
+
     /// Semantic coverage per root of the active generation (SPEC-0013-R19).
     ///
     /// Exact counts from the store; `1.0` for a root with nothing to embed,
@@ -1040,13 +1327,23 @@ impl Engine {
             .engine
             .lock()
             .map_err(|_| internal!("engine lock poisoned"))? = None;
+        // SPEC-0012 §4.5: one provider-policy value stays authoritative, so the
+        // v1 selector writes `providers.policy` too; a later
+        // `set_provider_policy` simply overwrites it.
+        let policy = backend_policy(backend);
+        if let Ok(mut settings) = self.inner.provider_settings.write() {
+            settings.policy = Some(policy);
+        }
         self.inner
             .store
             .writer()
-            .submit(WriteCommand::Settings(vec![(
-                "backend".to_string(),
-                setting.to_string(),
-            )]))?
+            .submit(WriteCommand::Settings(vec![
+                ("backend".to_string(), setting.to_string()),
+                (
+                    crate::provider::KEY_POLICY.to_string(),
+                    policy_setting(policy).to_string(),
+                ),
+            ]))?
             .wait()?;
         self.status()
     }
@@ -1429,17 +1726,14 @@ impl Engine {
     /// Canonical, privacy-safe semantic configuration for hashing.
     pub fn config_snapshot(&self) -> Result<EngineConfigSnapshot> {
         let backend = backend_from_state(&self.inner)?;
+        let policy = effective_policy(&self.inner, backend);
         let model = if self.inner.test_lexical {
             None
         } else {
             match &self.inner.model_dir {
                 Some(model_dir) => Some(
-                    seeky_infer::describe_model(
-                        model_dir,
-                        provider_policy(backend),
-                        &session_config(backend),
-                    )
-                    .map_err(|_| EngineError::MetadataUnavailable("model.sha256".into()))?,
+                    seeky_infer::describe_model(model_dir, policy, &session_config_for(policy))
+                        .map_err(|_| EngineError::MetadataUnavailable("model.sha256".into()))?,
                 ),
                 None => None,
             }
