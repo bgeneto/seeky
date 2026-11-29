@@ -12,6 +12,17 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Two-speed indexing (WP-3.2, SPEC-0007 R6, R15-R21, R37): the fast lane
+  commits metadata/signature/hashes/language/passages and lexical/filename
+  entries per file with no inference, and the semantic lane embeds cache-missing
+  passages in token-bounded windows, re-materializing cached vectors for new
+  passage ids and completing only when every passage is committed. Per-lane
+  status, query yielding, and crash boundaries are tested; I1 14 ms / I2 15 ms /
+  S5 0.89-1.08 on the fixture model.
+- Document layer (WP-4.4, SPEC-0010 R23-R27): passage-cap grouping with drop
+  counters, the weighted p_max/p_topk/coverage/title/consensus/length-prior
+  aggregation with §5.4 normalization, independently disableable signals, and a
+  leave-one-out ablation report; the default and config hash are unchanged.
 - Execution-provider abstraction (WP-5.1, SPEC-0012 R1-R14): pure, total
   provider selection with per-workload measurements; asset-cache-only ORT/EP
   loading that never mutates `PATH`; bounded hardware detection; parity reuse

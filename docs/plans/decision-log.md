@@ -22,6 +22,38 @@ Entry format:
 
 ## Entries
 
+### D-0069 — The document layer caps passages, not documents (2026-11-29)
+- By: orchestrator, WP-4.4
+- Question: the brief's "8-document cap" does not match SPEC-0010, which caps
+  passages per document; where should the disabled-signal mask live?
+- Options: add a document-count cap not in the spec, or use §4.2's
+  `document.passages_per_document = 8`; add a diagnostics field, or carry the
+  mask on `RankingOutcome` until R58 lands.
+- Chosen: the spec's passage cap with drop counters; the mask stays on
+  `RankingOutcome` because §4.3's `RankingDiagnostics` field list is fixed until
+  `search_ranked` (R58). The ablation is fixture-only until the engine can pass
+  a config; that limitation is reported.
+- Revert: move the mask into diagnostics when R58 lands.
+- Links: [PR #74](https://github.com/bgeneto/seeky/pull/74),
+  [SPEC-0010](../specs/SPEC-0010-ranking-pipeline.md)
+
+### D-0068 — The smoke gate pins corpus mtimes instead of widening its threshold (2026-11-29)
+- By: orchestrator, WP-3.2
+- Question: the WP-1.8 gate failed with a 1.0038-point drop that came from
+  checkout mtimes, not ranking: the filename channel orders by whole `modified`
+  seconds and matches the absolute checkout path, so `candidate`/`baseline`
+  appear in ordinary queries and file order depends on checkout time.
+- Options: widen the 1.0 threshold, re-baseline, or normalize the inputs.
+- Chosen: pin both checkouts' corpus mtimes to one instant in
+  `smoke-gate.yml` before indexing. The drop becomes -0.637 (WITHIN_THRESHOLD),
+  matching main's green runs; the residual is the documented D-0006 path
+  artifact. No threshold, gate logic, config hash, or engine behavior changed,
+  and `--require-clean` is unaffected.
+- Revert: only with a gate redesign that removes the absolute-path filename
+  match (D-0006), not by widening the threshold.
+- Links: [PR #68](https://github.com/bgeneto/seeky/pull/68),
+  [smoke runbook](../benchmarks/smoke-gate-activation.md)
+
 ### D-0067 — Provider probing reports unknown capability and keeps Auto on CPU (2026-11-29)
 - By: orchestrator, WP-5.1
 - Question: should WP-5.1 query the OS for NPU/GPU/power and enable provider
