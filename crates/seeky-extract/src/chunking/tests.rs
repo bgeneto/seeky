@@ -106,13 +106,15 @@ fn chunk_never_crosses_a_page_or_slide_boundary() {
     }
 }
 
-// SPEC-0008-R17: chunks end on sentence boundaries.
+// SPEC-0008-R17: chunks end on sentence boundaries when the next sentence fits.
+// The budget must hold one sentence; an oversized sentence is split at a word
+// boundary instead (§5.7 step 2, proved by the oversized-sentence tests).
 #[test]
 fn chunk_prefers_sentence_boundaries() {
     let text = "First sentence here. Second sentence follows it. Third closes the block.";
     let document = document(&[block(BlockKind::Paragraph, text, None)]);
     let recipe = ChunkRecipe {
-        target_tokens: 6,
+        target_tokens: 10,
         overlap_tokens: 0,
         min_tokens: 0,
         ..ChunkRecipe::DEFAULT
@@ -133,22 +135,30 @@ fn chunk_prefers_sentence_boundaries() {
     }
 }
 
-// SPEC-0008-R17: the chunks cover the text, with overlap but no gap.
+// SPEC-0008-R17: the chunks cover the text, with overlap but no loss of
+// non-whitespace text. A gap may only hold whitespace (the newline between two
+// blocks); no content is ever left out.
 #[test]
 fn chunks_cover_the_text_without_gaps_beyond_overlap() {
     let document = long_paragraphs(12);
     let recipe = small_recipe();
+    let characters: Vec<char> = document.text.chars().collect();
     let (chunks, _) = chunk(&document, &recipe, &CancelToken::new());
     assert!(chunks.len() > 2);
     assert_eq!(chunks[0].span.start, 0, "first chunk must start at 0");
     let mut previous = chunks[0].span;
     for chunk in &chunks[1..] {
-        assert!(
-            chunk.span.start <= previous.end,
-            "gap between {} and {}",
-            previous.end,
-            chunk.span.start
-        );
+        if chunk.span.start > previous.end {
+            let gap_start = usize::try_from(previous.end).unwrap();
+            let gap_end = usize::try_from(chunk.span.start).unwrap();
+            for (offset, character) in characters[gap_start..gap_end].iter().enumerate() {
+                assert!(
+                    character.is_whitespace(),
+                    "gap at {} drops {character:?}",
+                    gap_start + offset
+                );
+            }
+        }
         assert!(chunk.span.start >= previous.start);
         assert!(chunk.span.end >= previous.end);
         previous = chunk.span;
@@ -243,18 +253,28 @@ fn appending_preserves_every_chunk_before_the_final_one() {
 // SPEC-0008-R18: the embedding input is the heading path then the text.
 #[test]
 fn embedding_input_is_heading_path_then_text() {
+    // The page break makes the paragraph its own chunk, so the chunk carries
+    // both headings in its path instead of opening at the last one.
     let blocks = vec![
-        block(BlockKind::Heading { level: 1 }, "Contract", None),
-        block(BlockKind::Heading { level: 2 }, "Term", None),
+        block(
+            BlockKind::Heading { level: 1 },
+            "Contract",
+            Some(Locator::Page { page: 1 }),
+        ),
+        block(
+            BlockKind::Heading { level: 2 },
+            "Term",
+            Some(Locator::Page { page: 1 }),
+        ),
         block(
             BlockKind::Paragraph,
             "The term is twelve months and renews automatically.",
-            None,
+            Some(Locator::Page { page: 2 }),
         ),
     ];
     let document = document(&blocks);
     let recipe = ChunkRecipe {
-        target_tokens: 1,
+        target_tokens: 40,
         overlap_tokens: 0,
         min_tokens: 0,
         ..ChunkRecipe::DEFAULT
@@ -534,4 +554,324 @@ fn language_metadata_does_not_change_chunking_or_the_embedding_input() {
         .map(|chunk| embedding_input(&document, chunk, 1).into_owned())
         .collect();
     assert_eq!(inputs, again);
+}
+
+/// A document of one or more blocks with no sentence punctuation, so the whole
+/// block is one chunking unit.
+fn block_document(kind: BlockKind, text: String) -> ExtractedDocument {
+    document(&[(kind, text, None)])
+}
+
+/// Target, overlap and minimum for the budget tests. `min_tokens = 0` keeps the
+/// merge out of the size assertions.
+fn budget_recipe(target_tokens: u32) -> ChunkRecipe {
+    ChunkRecipe {
+        target_tokens,
+        overlap_tokens: 0,
+        min_tokens: 0,
+        ..ChunkRecipe::DEFAULT
+    }
+}
+
+/// The ceiling SPEC-0008 permits: a merge may push a chunk to twice the target,
+/// never more (ADR-0033 decision 3).
+fn ceiling(target_tokens: u32) -> u32 {
+    target_tokens * 2
+}
+
+/// A split in a document whose words are shorter than the budget never lands
+/// inside a word: the character after a chunk end is whitespace, the document's
+/// end, or sentence punctuation.
+fn assert_word_boundaries(document: &ExtractedDocument, chunks: &[Chunk]) {
+    let characters: Vec<char> = document.text.chars().collect();
+    for chunk in chunks {
+        let end = usize::try_from(chunk.span.end).unwrap();
+        if end == 0 || end >= characters.len() {
+            continue;
+        }
+        let previous = characters[end - 1];
+        let next = characters[end];
+        assert!(
+            next.is_whitespace() || matches!(previous, '.' | '!' | '?' | '…' | ';' | '\n' | '。'),
+            "chunk ended inside a word at {end}: {previous:?}|{next:?}"
+        );
+    }
+}
+
+/// Every chunk stays inside the ceiling and reports the text's own estimate.
+fn assert_budget(document: &ExtractedDocument, recipe: &ChunkRecipe, chunks: &[Chunk]) {
+    for chunk in chunks {
+        assert!(
+            chunk.token_estimate <= ceiling(recipe.target_tokens),
+            "chunk estimate {} exceeds the ceiling {}",
+            chunk.token_estimate,
+            ceiling(recipe.target_tokens)
+        );
+        assert_eq!(
+            estimate_tokens(&chunk_text(document, chunk)),
+            chunk.token_estimate,
+            "the reported estimate is not the chunk text's estimate"
+        );
+    }
+}
+
+// SPEC-0008-R17, §5.7 step 2: a long unpunctuated paragraph — one block and one
+// sentence unit — is split at word boundaries instead of becoming one giant
+// chunk. Regression for the WP-2.10 finding (27.2 % of chunks over a 512-token
+// model maximum at 384/48).
+#[test]
+fn long_unpunctuated_paragraph_is_split_within_the_budget() {
+    let mut text = String::new();
+    for index in 0..300 {
+        text.push_str(&format!("term{index} "));
+    }
+    let document = block_document(BlockKind::Paragraph, text);
+    let recipe = budget_recipe(40);
+    let (chunks, _) = chunk(&document, &recipe, &CancelToken::new());
+    assert!(chunks.len() > 3, "chunks={}", chunks.len());
+    assert_budget(&document, &recipe, &chunks);
+    assert_word_boundaries(&document, &chunks);
+    for chunk in &chunks {
+        assert!(
+            chunk.token_estimate <= recipe.target_tokens,
+            "chunk estimate {} exceeds the target {} for a split paragraph",
+            chunk.token_estimate,
+            recipe.target_tokens
+        );
+    }
+}
+
+// SPEC-0008-R17, §5.7 step 2: a single sentence larger than the budget is split
+// at the last whitespace before the budget, never in the middle of a word and
+// never above the ceiling.
+#[test]
+fn oversized_sentence_splits_at_the_last_whitespace_before_the_budget() {
+    let mut sentence = String::from("The renewal term");
+    for index in 0..400 {
+        sentence.push_str(&format!(" clause{index}"));
+    }
+    sentence.push('.');
+    let document = block_document(BlockKind::Paragraph, sentence);
+    let recipe = budget_recipe(32);
+    let (chunks, _) = chunk(&document, &recipe, &CancelToken::new());
+    assert!(chunks.len() > 3, "chunks={}", chunks.len());
+    assert_budget(&document, &recipe, &chunks);
+    assert_word_boundaries(&document, &chunks);
+    for chunk in &chunks {
+        assert!(
+            chunk.token_estimate <= recipe.target_tokens,
+            "an oversized sentence produced a chunk of {} tokens for target {}",
+            chunk.token_estimate,
+            recipe.target_tokens
+        );
+    }
+    // The last chunk keeps the sentence's final period.
+    let last = chunks.last().unwrap();
+    assert!(chunk_text(&document, last).ends_with('.'));
+}
+
+// SPEC-0008-R17, §5.7 step 2: text without whitespace (CJK) has no word
+// boundary to split at, so the fallback is a safe character boundary — never a
+// panic and never a chunk above the ceiling.
+#[test]
+fn cjk_text_without_whitespace_splits_at_a_character_boundary() {
+    let cjk = "日本語のテキストは検索エンジンの評価に使われる長い文章です";
+    let document = block_document(BlockKind::Paragraph, cjk.repeat(40));
+    let recipe = budget_recipe(24);
+    let (chunks, _) = chunk(&document, &recipe, &CancelToken::new());
+    assert!(chunks.len() > 3, "chunks={}", chunks.len());
+    assert_budget(&document, &recipe, &chunks);
+    for chunk in &chunks {
+        assert!(
+            chunk.token_estimate <= recipe.target_tokens,
+            "a CJK chunk of {} tokens exceeds the target {}",
+            chunk.token_estimate,
+            recipe.target_tokens
+        );
+    }
+}
+
+// SPEC-0008-R17, §5.7 step 2: oversized table rows and code blocks — the two
+// structures a fixed window splits blindly and the fill loop used to swallow
+// whole — are split inside the budget.
+#[test]
+fn oversized_table_row_and_code_block_stay_within_the_budget() {
+    for kind in [BlockKind::SheetRow, BlockKind::Code] {
+        let mut text = String::new();
+        for index in 0..250 {
+            text.push_str(&format!("cell{index} "));
+        }
+        let document = block_document(kind, text);
+        let recipe = budget_recipe(48);
+        let (chunks, _) = chunk(&document, &recipe, &CancelToken::new());
+        assert!(
+            chunks.len() > 3,
+            "{kind:?} produced {} chunk(s)",
+            chunks.len()
+        );
+        assert_budget(&document, &recipe, &chunks);
+        assert_word_boundaries(&document, &chunks);
+        for chunk in &chunks {
+            assert!(
+                chunk.token_estimate <= recipe.target_tokens,
+                "{kind:?} chunk of {} tokens exceeds the target {}",
+                chunk.token_estimate,
+                recipe.target_tokens
+            );
+        }
+    }
+}
+
+// SPEC-0008-R18, §5.7 step 2: with `heading_path_format = 1` the heading header
+// is part of the embedding input, so it counts toward the budget. The input of
+// every chunk — header, blank line, and text — stays inside the target.
+#[test]
+fn heading_header_counts_toward_the_token_budget() {
+    let mut blocks = vec![
+        block(
+            BlockKind::Heading { level: 1 },
+            "Master services agreement",
+            None,
+        ),
+        block(
+            BlockKind::Heading { level: 2 },
+            "Renewal, notice, and termination for convenience",
+            None,
+        ),
+        block(
+            BlockKind::Heading { level: 3 },
+            "Automatic renewal and the notice period",
+            None,
+        ),
+    ];
+    let mut body = String::new();
+    for index in 0..400 {
+        body.push_str(&format!("clause{index} "));
+    }
+    paragraph(&mut blocks, &body);
+    let document = document(&blocks);
+    let recipe = ChunkRecipe {
+        overlap_tokens: 0,
+        min_tokens: 0,
+        ..budget_recipe(80)
+    };
+    let (chunks, _) = chunk(&document, &recipe, &CancelToken::new());
+    assert!(chunks.len() > 2, "chunks={}", chunks.len());
+    let mut with_header = 0usize;
+    for chunk in &chunks {
+        assert!(chunk.token_estimate <= recipe.target_tokens);
+        let input = embedding_input(&document, chunk, 1).into_owned();
+        if !chunk.heading_path.is_empty() {
+            with_header += 1;
+            assert!(
+                estimate_tokens(&input) <= recipe.target_tokens,
+                "embedding input of {} tokens exceeds the target {}",
+                estimate_tokens(&input),
+                recipe.target_tokens
+            );
+        }
+    }
+    assert!(with_header > 0, "the fixture produced no headed chunk");
+    assert_budget(&document, &recipe, &chunks);
+}
+
+/// A deterministic pseudo-random document mixing scripts, structure kinds, and
+/// page breaks. The generator is seeded, so the property is reproducible.
+fn generated_document(seed: u64) -> ExtractedDocument {
+    let mut state = seed | 1;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let words = [
+        "renewal",
+        "contract",
+        "prazo",
+        "renovação",
+        "the",
+        "of",
+        "and",
+        "não",
+        "assinado",
+        "検索",
+        "エンジン",
+        "日本語",
+        "x",
+    ];
+    let mut blocks = Vec::new();
+    for index in 0..40u64 {
+        let kind = match next() % 7 {
+            0 => BlockKind::Heading {
+                level: u8::try_from(next() % 3 + 1).unwrap(),
+            },
+            1 => BlockKind::Code,
+            2 => BlockKind::SheetRow,
+            3 => BlockKind::ListItem,
+            _ => BlockKind::Paragraph,
+        };
+        let page = match next() % 5 {
+            0 => Some(Locator::Page {
+                page: i64::try_from(index / 3).unwrap(),
+            }),
+            _ => None,
+        };
+        let mut text = String::new();
+        let words_in_block = if matches!(kind, BlockKind::Heading { .. }) {
+            next() % 3 + 1
+        } else {
+            next() % 60 + 1
+        };
+        for _ in 0..words_in_block {
+            let word = words[usize::try_from(next() % 13).unwrap()];
+            text.push_str(word);
+            match next() % 6 {
+                0 => text.push('.'),
+                1 => text.push('。'),
+                _ => text.push(' '),
+            }
+        }
+        text.push_str(&format!("tail{index}"));
+        blocks.push((kind, text, page));
+    }
+    document(&blocks)
+}
+
+// SPEC-0008-R21 property: no generated chunk carries more than the ceiling the
+// spec permits, on a document that mixes sentences, CJK, code, sheet rows, and
+// headings. This is the regression the WP-2.10 bake-off asked for.
+#[test]
+fn generated_chunk_estimates_never_exceed_the_ceiling() {
+    for seed in [1u64, 7, 23, 101, 4_099] {
+        let document = generated_document(seed);
+        for target in [24u32, 40, 96, 384] {
+            let recipe = ChunkRecipe {
+                target_tokens: target,
+                overlap_tokens: target / 8,
+                min_tokens: 4,
+                ..ChunkRecipe::DEFAULT
+            };
+            let (chunks, stats) = chunk(&document, &recipe, &CancelToken::new());
+            assert!(!chunks.is_empty(), "seed {seed} target {target}");
+            assert_budget(&document, &recipe, &chunks);
+            for chunk in &chunks {
+                let header =
+                    super::heading_header_tokens(&chunk.heading_path, recipe.heading_path_format);
+                if header <= target {
+                    let input = estimate_tokens(&embedding_input(&document, chunk, 1));
+                    assert!(
+                        input <= ceiling(target),
+                        "seed {seed} target {target}: embedding input of {input} tokens \
+                         exceeds the ceiling {}",
+                        ceiling(target)
+                    );
+                }
+            }
+            // Determinism rides along: the same document and recipe repeat.
+            let (again, again_stats) = chunk(&document, &recipe, &CancelToken::new());
+            assert_eq!(chunks, again);
+            assert_eq!(stats, again_stats);
+        }
+    }
 }

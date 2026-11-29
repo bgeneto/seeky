@@ -205,6 +205,52 @@ fn structure_plan_matches_the_spec_chunker() {
     assert_eq!(with_plan.1, direct.1);
 }
 
+// WP-2.10, SPEC-0008-R18: the plan's `header` switch is the recipe's
+// `heading_path_format`, so the header is charged to the budget only when the
+// plan emits it. A long heading path with the header on leaves less room for
+// text than the same plan with it off.
+#[test]
+fn structure_plan_charges_the_header_only_when_it_emits_one() {
+    let doc = document(&[
+        (
+            BlockKind::Heading { level: 1 },
+            "Master services agreement".to_string(),
+            None,
+        ),
+        (
+            BlockKind::Heading { level: 2 },
+            "Renewal, notice, and termination for convenience".to_string(),
+            None,
+        ),
+        (
+            BlockKind::Paragraph,
+            "The term is twelve months and renews automatically. ".repeat(20),
+            None,
+        ),
+    ]);
+    let recipe = ChunkRecipe {
+        target_tokens: 40,
+        overlap_tokens: 0,
+        min_tokens: 0,
+        ..ChunkRecipe::DEFAULT
+    };
+    let with_header = ChunkPlan {
+        strategy: ChunkStrategy::Structure(recipe),
+        heading_header: true,
+        max_chunks_per_file: recipe.max_chunks_per_file,
+    };
+    let mut without_header = with_header;
+    without_header.heading_header = false;
+    let headed = chunk_with_plan(&doc, &with_header, &CancelToken::new()).0;
+    let plain = chunk_with_plan(&doc, &without_header, &CancelToken::new()).0;
+    assert!(
+        headed.len() > plain.len(),
+        "the header did not shrink the text budget ({} vs {})",
+        headed.len(),
+        plain.len()
+    );
+}
+
 // WP-2.10: fixed token windows are structure-blind; the SPEC-0008 chunker is
 // not. This is the difference the bake-off measures, stated as a test.
 #[test]
