@@ -1,0 +1,9 @@
+corpus=sdc-smoke
+corpus_hash=365511dd074fea2c577f75cf160fc933c398954b8b3949a8c67d0a5c80118234
+judgment_set=sdc-smoke-v1
+judgment_hash=524300c7b5378ae2e8d96bdf9e06b131da99a285a00952a993327049c0e74c10
+split=dev
+queries=40
+documents=176
+lexical_run=docs/benchmarks/results/2026-11-29-lexical-bakeoff/raw/fts5.trec rows=1989
+filename_run=docs/benchmarks/results/2026-11-29-filename-bakeoff/raw/sql.trec rows=2187

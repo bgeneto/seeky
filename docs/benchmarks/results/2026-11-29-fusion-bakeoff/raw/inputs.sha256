@@ -1,0 +1,5 @@
+095ff4312d3624e42efc2fde2ceabb8d3bd7e83d4cb5611275d16ab237b04fca  bench/corpora/sdc/sdc-smoke/manifest.json
+914bc86ad09d58ab306c31911b01990e73eea4f55d720576ee5514e96b3ebc38  bench/qrels/sdc/sdc-smoke-v1/queries.dev.jsonl
+a3e3289c4cf12f04059a61fcd514ec85849afc3d818b8c602dd25b8ca4e514c9  bench/qrels/sdc/sdc-smoke-v1/qrels.dev.documents.jsonl
+ba4d7788350567cb318f1499ed90df18e0ece985a72533da8a15f8947d9ba515  docs/benchmarks/results/2026-11-29-lexical-bakeoff/raw/fts5.trec
+51926c55d315179a93da4cc289335fb3929f3a9b150aafe1c4433cb6dc814b8b  docs/benchmarks/results/2026-11-29-filename-bakeoff/raw/sql.trec

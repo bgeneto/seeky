@@ -1,0 +1,32 @@
+| system | nDCG@10 | MRR@10 | Recall@10 | Recall@100 | Success@1 |
+|---|---:|---:|---:|---:|---:|
+| rrf-k60 | 0.3381 | 0.3382 | 0.5005 | 0.9103 | 0.2250 |
+| rrf-k10 | 0.3773 | 0.3865 | 0.5105 | 0.9103 | 0.2750 |
+| rrf-k30 | 0.3540 | 0.3485 | 0.5245 | 0.9103 | 0.2250 |
+| rrf-k100 | 0.3337 | 0.3399 | 0.4922 | 0.9103 | 0.2250 |
+| wr-fname-low | 0.4775 | 0.5224 | 0.5564 | 0.9103 | 0.4750 |
+| wr-fname-010 | 0.4970 | 0.5151 | 0.5575 | 0.9103 | 0.4750 |
+| wr-fname-050 | 0.3923 | 0.3945 | 0.5307 | 0.9103 | 0.2500 |
+| wr-fname-high | 0.2861 | 0.3110 | 0.4091 | 0.8937 | 0.2250 |
+| convex-equal | 0.4178 | 0.4186 | 0.5321 | 0.9103 | 0.3000 |
+| convex-fname-low | 0.5039 | 0.5107 | 0.5884 | 0.9053 | 0.4750 |
+| convex-fname-010 | 0.5026 | 0.5107 | 0.5863 | 0.9103 | 0.4750 |
+| convex-fname-050 | 0.4961 | 0.5074 | 0.5654 | 0.9103 | 0.4750 |
+| qcw | 0.3998 | 0.4300 | 0.4672 | 0.8353 | 0.4000 |
+| lexical-only (reference) | 0.5003 | 0.5110 | 0.5738 | 0.8408 | 0.4750 |
+| filename-only (reference) | 0.0946 | 0.1546 | 0.1223 | 0.5656 | 0.1000 |
+
+labels:
+convex-equal: convex, per-ranking min-max, equal weights
+convex-fname-010: sensitivity: convex, filename 0.1 / lexical 1.0
+convex-fname-050: sensitivity: convex, filename 0.5 / lexical 1.0
+convex-fname-low: convex, filename 0.25 / lexical 1.0
+qcw: query-class weighted RRF (nav/ident filename 3.0, conceptual lexical 3.0)
+rrf-k10: RRF k=10, equal weights
+rrf-k100: RRF k=100, equal weights
+rrf-k30: RRF k=30, equal weights
+rrf-k60: RRF k=60, equal weights (ADR-0003 baseline)
+wr-fname-010: sensitivity: weighted RRF, filename 0.1 / lexical 1.0
+wr-fname-050: sensitivity: weighted RRF, filename 0.5 / lexical 1.0
+wr-fname-high: weighted RRF, filename 2.0 / lexical 1.0
+wr-fname-low: weighted RRF, filename 0.25 / lexical 1.0
