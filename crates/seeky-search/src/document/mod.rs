@@ -15,6 +15,7 @@
 pub mod aggregate;
 pub mod dedupe;
 pub mod group;
+pub mod length;
 
 pub use aggregate::{
     AggregateInput, DocumentLayerReport, DocumentSignal, PassageEvidence, RankingEvidence,
@@ -25,3 +26,4 @@ pub use dedupe::{
     ScoredDocument, collapse_documents, dedupe_passages, down_weight_boilerplate,
 };
 pub use group::{Candidate, DocumentGroup, Grouping, group};
+pub use length::{LengthBiasReport, LengthBucketRow};

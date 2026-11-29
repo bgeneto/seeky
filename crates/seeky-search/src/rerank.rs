@@ -20,10 +20,12 @@
 
 use crate::RankingError;
 use crate::document::DocumentGroup;
+use crate::document::length;
 use seeky_core::{
     ActiveModelDescriptor, CancelToken, CrossEncoderReranker, DegradeReason, Emission, InferError,
-    PassageId, QueryClass, RERANK_PAIR_FLOOR, RankingEvent, RankingStage, RerankConfig,
-    RerankOptions, RerankOutcome, RetrieverKind, S6_RERANK_BUDGET_MS, SkipReason, sha256_hex_bytes,
+    LengthConfig, PassageId, QueryClass, RERANK_PAIR_FLOOR, RankingEvent, RankingStage,
+    RerankConfig, RerankOptions, RerankOutcome, RetrieverKind, S6_RERANK_BUDGET_MS, SkipReason,
+    sha256_hex_bytes,
 };
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -263,6 +265,8 @@ pub struct RerankRequest<'a> {
     pub documents: &'a [DocumentGroup],
     /// Hydrated text of the pass's passages, by passage ID.
     pub texts: &'a BTreeMap<i64, &'a str>,
+    /// Length configuration: the cross-encoder bucket calibration (R36).
+    pub length: &'a LengthConfig,
     /// Rolling per-pair cost estimate in milliseconds; `None` until measured.
     pub per_pair_ms: Option<f64>,
     /// A skip the caller decided (for example a class that forbids reranking).
@@ -461,7 +465,7 @@ pub fn run(
         };
         match cache.get(&key) {
             Some(score) => {
-                scores.insert(passage.0, score);
+                scores.insert(passage.0, calibrated_score(score, text, request.length)?);
                 cache_hits += 1;
             }
             None => uncached.push((*passage, passage_digest, text)),
@@ -543,14 +547,16 @@ pub fn run(
             ));
         }
         measured_per_pair = Some(cost as f64 / batch.len() as f64);
-        for ((passage, passage_digest, _), value) in batch.iter().zip(values) {
-            scores.insert(passage.0, value);
+        for ((passage, passage_digest, text), value) in batch.iter().zip(values) {
+            scores.insert(passage.0, calibrated_score(value, text, request.length)?);
             cache.insert(
                 CacheKey {
                     query: query_digest.clone(),
                     passage: passage_digest.clone(),
                     variant: variant.clone(),
                 },
+                // The cache keeps the model's raw score: a bucket-table change
+                // must not reuse a score calibrated under the old table (R36).
                 value,
             );
         }
@@ -574,6 +580,22 @@ pub fn run(
         applied: true,
         duration_ns,
     })
+}
+
+/// Cross-encoder length calibration of one model score (R36, R39).
+///
+/// The bucket factor of the passage's token count multiplies the raw model
+/// score before it reaches re-aggregation, so a non-neutral bucket table changes
+/// the document evidence while the cache keeps the uncalibrated score.
+fn calibrated_score(raw: f32, text: &str, length: &LengthConfig) -> Result<f32, RankingError> {
+    let calibrated = length::rerank_calibrate(f64::from(raw), length::tokens(text), length)?;
+    let calibrated = calibrated as f32;
+    if !calibrated.is_finite() {
+        return Err(RankingError::NonFiniteScore {
+            retriever: "rerank",
+        });
+    }
+    Ok(calibrated)
 }
 
 /// Stable variant identity of the cache key (R47).
@@ -809,9 +831,15 @@ mod tests {
             class: QueryClass::Conceptual,
             documents,
             texts,
+            length: default_length(),
             per_pair_ms: None,
             skip: None,
         }
+    }
+
+    /// A neutral length table: `RerankRequest` borrows it for the test's life.
+    fn default_length() -> &'static LengthConfig {
+        Box::leak(Box::new(LengthConfig::default()))
     }
 
     // ------------------------------------------------------------------
@@ -1001,6 +1029,79 @@ mod tests {
                 reason: DegradeReason::RerankerBudget,
             })
         );
+    }
+
+    // ------------------------------------------------------------------
+    // R36 - cross-encoder length calibration
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn rerank_scores_are_calibrated_per_length_bucket() {
+        // SPEC-0010-R36: the bucket factor of a passage's token count is applied
+        // before re-aggregation, and the cache keeps the raw model score so a
+        // bucket-table change is never served from a stale calibrated value.
+        let (documents, _) = corpus(6, 2);
+        let short: &'static str = "alpha beta";
+        let long: &'static str = Box::leak("word ".repeat(40).into_boxed_str());
+        let mut texts: BTreeMap<i64, &str> = BTreeMap::new();
+        for document in &documents {
+            for candidate in &document.candidates {
+                let text = if candidate.passage.0 % 2 == 0 {
+                    long
+                } else {
+                    short
+                };
+                texts.insert(candidate.passage.0, text);
+            }
+        }
+        let config = RerankConfig::default();
+        let reranker = FakeReranker::new(Behaviour::Scores);
+        let cache = RerankCache::new(64);
+        let clock = FakeClock::new(1);
+        let neutral = LengthConfig::default();
+        let mut neutral_request = request(&config, &documents, &texts);
+        neutral_request.length = &neutral;
+        let raw =
+            run(&neutral_request, Some(&reranker), None, &cache, &clock).expect("not cancelled");
+        assert!(raw.applied);
+
+        // Short passages are boosted, everything above 16 tokens is halved.
+        let calibrated_table = LengthConfig {
+            buckets: vec![
+                seeky_core::LengthBucket {
+                    tokens: 16,
+                    factor: 2.0,
+                },
+                seeky_core::LengthBucket {
+                    tokens: 1_000,
+                    factor: 0.5,
+                },
+            ],
+            ..LengthConfig::default()
+        };
+        let mut calibrated_request = request(&config, &documents, &texts);
+        calibrated_request.length = &calibrated_table;
+        let calibrated = run(&calibrated_request, Some(&reranker), None, &cache, &clock)
+            .expect("a cache hit still calibrates");
+        assert!(calibrated.applied);
+        assert_eq!(calibrated.cache_hits, calibrated.selected, "all cached");
+        for (passage, raw_score) in &raw.scores {
+            let text = texts.get(passage).expect("passage text");
+            let tokens = crate::document::length::tokens(text);
+            let factor = if tokens <= 16 { 2.0 } else { 0.5 };
+            let expected = f64::from(*raw_score) * factor;
+            let observed = f64::from(calibrated.scores[passage]);
+            assert!(
+                (observed - expected).abs() < 1e-4,
+                "{passage} ({tokens} tokens): {observed} != {expected}"
+            );
+        }
+        // The raw cache entry is unchanged by the calibration.
+        let mut neutral_again = request(&config, &documents, &texts);
+        neutral_again.length = &neutral;
+        let replayed =
+            run(&neutral_again, Some(&reranker), None, &cache, &clock).expect("not cancelled");
+        assert_eq!(replayed.scores, raw.scores);
     }
 
     // ------------------------------------------------------------------

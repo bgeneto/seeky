@@ -98,10 +98,11 @@ mod retrieve;
 mod snippet;
 
 pub use document::Candidate as PassageCandidate;
+pub use document::length as length_bias;
 pub use document::{
     Candidate, CollapseOutcome, CollapseReason, CollapseReport, DedupeOutcome, DocumentGroup,
-    DocumentLayerReport, DocumentSignal, DuplicateCluster, ScoredDocument, SignalMask,
-    collapse_documents, dedupe_passages, down_weight_boilerplate,
+    DocumentLayerReport, DocumentSignal, DuplicateCluster, LengthBiasReport, LengthBucketRow,
+    ScoredDocument, SignalMask, collapse_documents, dedupe_passages, down_weight_boilerplate,
 };
 pub use fuse::{FusedUnit, fuse, fuse_tagged_rankings};
 pub use outcome::{HitSources, RankingOutcome, SearchResult};

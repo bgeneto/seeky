@@ -11,6 +11,7 @@
 
 use crate::config;
 use crate::diversity;
+use crate::document::length as length_rule;
 use crate::document::{
     AggregateInput, Candidate, DocumentLayerReport, PassageEvidence, RankingEvidence,
     ScoredDocument, aggregate, collapse_documents, dedupe_passages, down_weight_boilerplate, group,
@@ -280,6 +281,7 @@ pub fn search_with_ranking_layered_in(
             depths,
             first_stage: params.first_stage,
             hydration: params.hydration,
+            length: &ranking.length,
             unit_filter,
         },
         cancel,
@@ -558,8 +560,9 @@ pub fn search_with_ranking_layered_in(
     );
 
     // Aggregation (§5.4): the signals read the capped, deduped candidates'
-    // hydrated text and the rankings that surfaced them. This is the Document
-    // stage's second half — there is no separate stage event (R5).
+    // hydrated text and the rankings that surfaced them. It is the Document
+    // stage's second half; the Length boundary below reports the corrections it
+    // applies (R5, WP-4.6).
     let document = aggregate_documents(
         &mut grouping,
         &ranking.document,
@@ -568,6 +571,23 @@ pub fn search_with_ranking_layered_in(
         &retrieval.rankings,
         &survivors,
         &depths,
+    );
+    // Length (§5.1, WP-4.6): the dense bucket calibration ran inside the dense
+    // retriever, the cross-encoder calibration runs in the reranked emission,
+    // and the document prior is part of the aggregation above; this boundary
+    // reports whether any correction was enabled for the pass and does no work
+    // of its own (hence the zero duration).
+    record_event(
+        &mut events,
+        Emission::Hybrid,
+        RankingStage::Length,
+        switch_for(length_rule::corrections_enabled(
+            &ranking.length,
+            &ranking.document.weights,
+        )),
+        Some(grouping.documents.len()),
+        Some(grouping.documents.len()),
+        0,
     );
 
     // Exact then near collapse over the score-ordered documents (R28–R33). The
@@ -689,6 +709,7 @@ pub fn search_with_ranking_layered_in(
                 class: analysis.class,
                 documents: &diverse,
                 texts: &texts,
+                length: &ranking.length,
                 per_pair_ms: wiring.per_pair_ms,
                 skip: None,
             },
@@ -814,6 +835,8 @@ pub fn search_with_ranking_layered_in(
         // and the final hit order is still score-first inside `build_hits`.
         survivors.sort_by_key(|(context, _)| !query::phrase_matches(&context.text, &phrases));
     }
+    // R38: the per-bucket length profile is computed by the aggregation over the
+    // ordered document list (see `DocumentLayerReport::length`).
     survivors.truncate(selected);
     retrieve::poll(cancel)?;
     let started = Instant::now();
@@ -902,13 +925,16 @@ pub fn search_with_ranking_layered_in(
         // R27: a truncation by the per-document cap is reported through the
         // SPEC-0002 §9.4.1 flag, not a new one.
         candidate_cap_reached: retrieval.candidate_cap_reached
-            || document.is_some_and(|report| report.dropped_by_cap > 0),
+            || document
+                .as_ref()
+                .is_some_and(|report| report.dropped_by_cap > 0),
     };
     if params.telemetry {
         stages.sort_by_key(|timing| timing.stage as u8);
     }
     let shortfall = limit.saturating_sub(hits.len());
     let ranked_hits = outcome::ranked_hits(&hits, &ranks_by_passage);
+    let length_report = document.as_ref().map(|report| report.length.clone());
     Ok(RankingOutcome {
         hits,
         ranked_hits,
@@ -925,6 +951,7 @@ pub fn search_with_ranking_layered_in(
             None
         },
         duplicates,
+        length: length_report,
         rerank,
         snippets: snippet_report,
         shortfall: (shortfall > 0).then_some(shortfall),

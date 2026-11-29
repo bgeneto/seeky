@@ -512,6 +512,46 @@ fn small_store() -> FakeStore {
     )
 }
 
+/// A four-passage corpus with two short and two long passages (WP-4.6).
+///
+/// A bucket factor can only be observed on a corpus whose passages differ in
+/// length: the short passages fall in the first configured bucket and the long
+/// ones in the 512-token bucket, so scaling one bucket changes the relative
+/// dense order and every stage downstream of it.
+fn length_probe_store() -> FakeStore {
+    let long = "word ".repeat(300);
+    let chunks = vec![
+        ChunkContext {
+            text: "chunk 1 text".into(),
+            ..context(1, "a", 0, 10, "txt")
+        },
+        ChunkContext {
+            text: long.clone(),
+            ..context(2, "b", 0, 10, "txt")
+        },
+        ChunkContext {
+            text: "chunk 3 text".into(),
+            ..context(3, "c", 0, 10, "txt")
+        },
+        ChunkContext {
+            text: long,
+            ..context(4, "d", 0, 10, "txt")
+        },
+    ];
+    FakeStore::new(
+        chunks,
+        Vec::new(),
+        Vec::new(),
+        vec![
+            (1, dense_vec(4)),
+            (2, dense_vec(2)),
+            (3, dense_vec(3)),
+            (4, dense_vec(1)),
+        ],
+        true,
+    )
+}
+
 // ---------------------------------------------------------------------------
 // The v1 behavior must not change behind the refactor (SPEC-0010-R1)
 // ---------------------------------------------------------------------------
@@ -941,6 +981,7 @@ fn stages_run_in_canonical_order_once_per_emission() {
             (Emission::Hybrid, RankingStage::Fuse),
             (Emission::Hybrid, RankingStage::Document),
             (Emission::Hybrid, RankingStage::Dedupe),
+            (Emission::Hybrid, RankingStage::Length),
             (Emission::Refined, RankingStage::Diversify),
             (Emission::Refined, RankingStage::Snippets),
         ]
@@ -1540,28 +1581,26 @@ fn every_ranking_knob_is_threaded_from_config() {
         "dedupe.passage_cosine_threshold",          // WP-4.5
         "dedupe.boilerplate_df_threshold",          // WP-4.5
         "dedupe.boilerplate_factor",                // WP-4.5
-        "length.bm25_k1",                           // WP-4.6
-        "length.bm25_b",                            // WP-4.6
-        "length.dense_min_tokens",                  // WP-4.6
-        "length.buckets",                           // WP-4.6
-        "length.reference_tokens",                  // inert below the document length weight
-        "length.prior_gamma",                       // inert below the document length weight
-        "rerank.documents",                         // WP-4.8
-        "rerank.passages_per_document",             // WP-4.8
-        "rerank.token_budget",                      // WP-4.8
-        "rerank.max_pairs",                         // WP-4.8
-        "rerank.micro_batch",                       // WP-4.8
-        "rerank.skip_margin",                       // WP-4.8
-        "rerank.cache_capacity",                    // WP-4.8
-        "rerank.latency_budget_ms",                 // WP-4.8
-        "diversity.lambda",                         // WP-4.9
-        "diversity.min_rel_ratio",                  // WP-4.9
-        "diversity.passages_per_document",          // WP-4.9
-        "diversity.fallback_similarity",            // WP-4.9
+        "length.bm25_k1", // deferred: LexicalQuery (SPEC-0006) carries no BM25 parameters yet
+        "length.bm25_b",  // deferred: LexicalQuery (SPEC-0006) carries no BM25 parameters yet
+        "length.reference_tokens", // inert below the document length weight
+        "length.prior_gamma", // inert below the document length weight
+        "rerank.documents", // WP-4.8
+        "rerank.passages_per_document", // WP-4.8
+        "rerank.token_budget", // WP-4.8
+        "rerank.max_pairs", // WP-4.8
+        "rerank.micro_batch", // WP-4.8
+        "rerank.skip_margin", // WP-4.8
+        "rerank.cache_capacity", // WP-4.8
+        "rerank.latency_budget_ms", // WP-4.8
+        "diversity.lambda", // WP-4.9
+        "diversity.min_rel_ratio", // WP-4.9
+        "diversity.passages_per_document", // WP-4.9
+        "diversity.fallback_similarity", // WP-4.9
         "fusion.class_weights.navigational.visual", // SPEC-0016 (no visual ranking)
-        "fusion.class_weights.identifier.visual",   // SPEC-0016 (no visual ranking)
-        "fusion.class_weights.conceptual.visual",   // SPEC-0016 (no visual ranking)
-        "fusion.class_weights.mixed.visual",        // SPEC-0016 (no visual ranking)
+        "fusion.class_weights.identifier.visual", // SPEC-0016 (no visual ranking)
+        "fusion.class_weights.conceptual.visual", // SPEC-0016 (no visual ranking)
+        "fusion.class_weights.mixed.visual", // SPEC-0016 (no visual ranking)
     ];
 
     fn fingerprint(outcome: &RankingOutcome) -> String {
@@ -1615,18 +1654,20 @@ fn every_ranking_knob_is_threaded_from_config() {
         extensions: &extensions,
         roots: &[],
     };
-    let observe = |query: &str, config: &RankingConfig| {
+    let observe = |store: &FakeStore, query: &str, config: &RankingConfig| {
         fingerprint(
-            &run_ranking_in(
-                &small_store(),
-                query,
-                Some(&vector),
-                10,
-                config,
-                &environment,
-            )
-            .expect("probe run"),
+            &run_ranking_in(store, query, Some(&vector), 10, config, &environment)
+                .expect("probe run"),
         )
+    };
+    // A length knob is only observable on a corpus whose passages differ in
+    // length; every other probe uses the standard small store (WP-4.6).
+    let probe_store = |name: &str| {
+        if name.starts_with("length.") {
+            length_probe_store()
+        } else {
+            small_store()
+        }
     };
 
     // (knob, probe query, mutation). The query exercises the knob: a class
@@ -1810,15 +1851,28 @@ fn every_ranking_knob_is_threaded_from_config() {
                 config.query.class_rules.conceptual_min_terms = 5;
             },
         ),
+        // WP-4.6: the dense calibration is observable only through the gate and
+        // the bucket table it enables, so each probe sets both (a neutral table
+        // with the gate on, or the gate on with a non-neutral bucket, is the
+        // identity by construction, R38).
+        ("length.dense_min_tokens", "chunk text", |config| {
+            config.length.dense_min_tokens = Some(1);
+            config.length.buckets[0].factor = 0.5;
+        }),
+        ("length.buckets", "chunk text", |config| {
+            config.length.dense_min_tokens = Some(1);
+            config.length.buckets[0].factor = 0.25;
+        }),
     ];
     let threaded_names: Vec<&str> = threaded.iter().map(|(name, _, _)| *name).collect();
     for (name, query, apply) in &threaded {
         let mut config = base_config.clone();
         apply(&mut config);
         config.validate().expect("probe config is valid");
+        let store = probe_store(name);
         assert_ne!(
-            observe(query, &config),
-            observe(query, &base_config),
+            observe(&store, query, &config),
+            observe(&store, query, &base_config),
             "knob {name} is not observable"
         );
     }
@@ -1829,7 +1883,7 @@ fn every_ranking_knob_is_threaded_from_config() {
             "{name} is both threaded and inert"
         );
     }
-    assert_eq!(INERT.len(), 29, "the inert list is the §4.2 remainder");
+    assert_eq!(INERT.len(), 27, "the inert list is the §4.2 remainder");
 }
 
 // ---------------------------------------------------------------------------
