@@ -1,0 +1,19 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.11s
+     Running tests\document_layer.rs (target\debug\deps\document_layer-66cfeeb6e7a84a84.exe)
+
+running 1 test
+| setting | mean nDCG@10 | mean MRR | q1 | q2 | q3 |
+|---|---:|---:|---|---|---|
+| document layer off | 0.8629 | 0.6667 | d1,d3,d2,d4,d5 0.921/1.000 | d1,d2,d3,d5 0.828/0.500 | d1,d4,d6,d3,d5 0.839/0.500 |
+| all signals | 0.9166 | 0.8333 | d1,d3,d4,d2,d5 0.921/1.000 | d1,d2,d3,d5 0.828/0.500 | d4,d6,d1,d3,d5 1.000/1.000 |
+| without p_max | 0.9166 | 0.8333 | d1,d4,d3,d2,d5 0.921/1.000 | d1,d2,d3,d5 0.828/0.500 | d4,d6,d1,d3,d5 1.000/1.000 |
+| without p_topk | 0.8629 | 0.6667 | d1,d3,d2,d4,d5 0.921/1.000 | d1,d2,d3,d5 0.828/0.500 | d1,d4,d6,d3,d5 0.839/0.500 |
+| without coverage | 0.9166 | 0.8333 | d1,d4,d3,d2,d5 0.921/1.000 | d1,d2,d3,d5 0.828/0.500 | d4,d6,d1,d3,d5 1.000/1.000 |
+| without title | 0.9166 | 0.8333 | d1,d3,d4,d2,d5 0.921/1.000 | d1,d2,d3,d5 0.828/0.500 | d4,d6,d1,d3,d5 1.000/1.000 |
+| without consensus | 0.9166 | 0.8333 | d1,d3,d4,d2,d5 0.921/1.000 | d1,d2,d3,d5 0.828/0.500 | d4,d6,d1,d3,d5 1.000/1.000 |
+| without length_prior | 0.9166 | 0.8333 | d1,d3,d4,d2,d5 0.921/1.000 | d1,d2,d3,d5 0.828/0.500 | d4,d6,d1,d3,d5 1.000/1.000 |
+| no signals | 0.8367 | 0.6111 | d1,d2,d3,d4,d5 0.921/1.000 | d1,d2,d3,d5 0.828/0.500 | d1,d3,d4,d5,d6 0.760/0.333 |
+test document_layer_ablation_report ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.01s
+
