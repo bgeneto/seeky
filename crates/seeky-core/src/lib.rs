@@ -79,13 +79,14 @@ pub use reconcile::{ReconcileFile, ReconcileReport};
 use serde::Serialize;
 use std::time::{SystemTime, UNIX_EPOCH};
 pub use storage::{
-    BackendChoice, BackendDescriptor, ChangeSeq, ChunkContext, EntityKind, FileChange, FileId,
-    FileSet, FilenameIndex, FilenameIndexWriter, FilenameQuery, GenerationConflict, GenerationId,
-    GenerationRecipe, GenerationState, Hydration, IndexError, IndexKind, LexicalIndex,
-    LexicalIndexWriter, LexicalQuery, Locator, PassageChange, PassageId, QueryVector, RankingTag,
-    RetrieverKind, Scored, StorageEvent, StoreComponent, StoreError, TaggedRanking,
-    UnavailableReason, UnitFilter, UnitRef, VectorChange, VectorChoice, VectorIndex,
-    VectorIndexWriter, VectorSpace, VisualUnit, VisualUnitId, VisualUnitKind,
+    BackendChoice, BackendDescriptor, ChangeSeq, ChunkContext, DedupeHydration, DocumentDigest,
+    EntityKind, FileChange, FileId, FileSet, FilenameIndex, FilenameIndexWriter, FilenameQuery,
+    GenerationConflict, GenerationId, GenerationRecipe, GenerationState, Hydration, IndexError,
+    IndexKind, LexicalIndex, LexicalIndexWriter, LexicalQuery, Locator, PassageChange,
+    PassageDigest, PassageId, QueryVector, RankingTag, RetrieverKind, Scored, StorageEvent,
+    StoreComponent, StoreError, TaggedRanking, UnavailableReason, UnitFilter, UnitRef,
+    VectorChange, VectorChoice, VectorIndex, VectorIndexWriter, VectorSpace, VisualUnit,
+    VisualUnitId, VisualUnitKind,
 };
 
 pub type RootId = String;

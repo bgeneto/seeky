@@ -13,8 +13,8 @@ use crate::index::push_file_predicate;
 use crate::{Result, StoreError};
 use rusqlite::{Connection, OptionalExtension, params};
 use seeky_core::{
-    EntityKind, FileId, FileSet, IndexError, IndexKind, Locator, Modality, PassageId,
-    ResolvedFilter, Root, StoreComponent, VectorSpace,
+    DocumentDigest, EntityKind, FileId, FileSet, IndexError, IndexKind, Locator, Modality,
+    PassageDigest, PassageId, ResolvedFilter, Root, StoreComponent, VectorSpace,
 };
 
 /// One chunk as the indexing pipeline prepared it.
@@ -747,6 +747,132 @@ pub(crate) fn scan_embeddings(
     Ok(())
 }
 
+/// Recorded passage digests for the dedupe stage (SPEC-0010 R31).
+///
+/// Returns one entry per requested passage that the snapshot contains, in
+/// input order; a row's `text_hash` is `None` when the index records none.
+pub(crate) fn passage_digests(conn: &Connection, ids: &[i64]) -> Result<Vec<PassageDigest>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+    let sql = format!("SELECT id, text_hash FROM passages WHERE id IN ({placeholders})");
+    let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
+    let parameters: Vec<&dyn rusqlite::ToSql> =
+        ids.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
+    let rows = statement
+        .query_map(parameters.as_slice(), |row| {
+            Ok(PassageDigest {
+                passage: PassageId(row.get(0)?),
+                text_hash: row
+                    .get::<_, Option<Vec<u8>>>(1)?
+                    .map(|bytes| digest(&bytes))
+                    .transpose()?,
+            })
+        })
+        .map_err(sqlite_to_store_error)?;
+    let mut digests = rows
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)?;
+    order_by_input(&mut digests, ids, |digest| digest.passage.0);
+    Ok(digests)
+}
+
+/// Recorded document identities for near-duplicate collapse (SPEC-0010
+/// R28–R30), in input order.
+pub(crate) fn document_digests(conn: &Connection, docs: &[String]) -> Result<Vec<DocumentDigest>> {
+    if docs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders = docs.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+    let sql = format!(
+        "SELECT doc_id, content_hash, simhash, ext, size, modified_ns, rel_path
+         FROM files WHERE doc_id IN ({placeholders})"
+    );
+    let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
+    let parameters: Vec<&dyn rusqlite::ToSql> =
+        docs.iter().map(|doc| doc as &dyn rusqlite::ToSql).collect();
+    let rows = statement
+        .query_map(parameters.as_slice(), |row| {
+            Ok(DocumentDigest {
+                doc_id: row.get(0)?,
+                content_hash: row
+                    .get::<_, Option<Vec<u8>>>(1)?
+                    .map(|bytes| digest(&bytes))
+                    .transpose()?,
+                simhash: row.get::<_, Option<i64>>(2)?.map(|value| value as u64),
+                ext: row.get(3)?,
+                size: row.get(4)?,
+                modified_ns: row.get(5)?,
+                rel_path: row.get(6)?,
+                // The store records no version-group or duplicate-cluster
+                // labels; an evaluation corpus supplies them to the harness
+                // (SPEC-0010 §7 Q2).
+                version_group: None,
+                duplicate_cluster: None,
+            })
+        })
+        .map_err(sqlite_to_store_error)?;
+    let mut digests = rows
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)?;
+    let ids: Vec<String> = docs.to_vec();
+    order_by_input(&mut digests, &ids, |digest| digest.doc_id.clone());
+    Ok(digests)
+}
+
+/// Distinct-document frequencies of recorded passage hashes (R32).
+pub(crate) fn passage_document_frequencies(
+    conn: &Connection,
+    hashes: &[[u8; 32]],
+) -> Result<Vec<([u8; 32], u32)>> {
+    if hashes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders = hashes.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+    let sql = format!(
+        "SELECT text_hash, COUNT(DISTINCT file_id) FROM passages
+         WHERE text_hash IN ({placeholders}) GROUP BY text_hash"
+    );
+    let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
+    let parameters: Vec<&dyn rusqlite::ToSql> = hashes
+        .iter()
+        .map(|hash| hash as &dyn rusqlite::ToSql)
+        .collect();
+    let rows = statement
+        .query_map(parameters.as_slice(), |row| {
+            let bytes: Vec<u8> = row.get(0)?;
+            let hash = digest(&bytes)?;
+            let frequency: i64 = row.get(1)?;
+            Ok((hash, u32::try_from(frequency).unwrap_or(u32::MAX)))
+        })
+        .map_err(sqlite_to_store_error)?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)
+}
+
+/// Convert a recorded digest blob to its fixed-width form.
+///
+/// A hash of another width is corruption, never a silent truncation: guessing
+/// would collapse two documents on a partial key (SPEC-0010 R30).
+fn digest(bytes: &[u8]) -> std::result::Result<[u8; 32], rusqlite::Error> {
+    let digest: [u8; 32] = bytes.try_into().map_err(|_| {
+        rusqlite::Error::InvalidColumnType(0, "digest".to_owned(), rusqlite::types::Type::Blob)
+    })?;
+    Ok(digest)
+}
+
+/// Restore the caller's order, dropping nothing: the query returns rows in the
+/// database's order.
+fn order_by_input<T, K: PartialEq>(items: &mut [T], requested: &[K], key: impl Fn(&T) -> K) {
+    items.sort_by_key(|item| {
+        requested
+            .iter()
+            .position(|wanted| *wanted == key(item))
+            .unwrap_or(usize::MAX)
+    });
+}
+
 pub(crate) fn get_setting(conn: &Connection, key: &str) -> Result<Option<String>> {
     conn.query_row(
         "SELECT value FROM settings WHERE key = ?1",
@@ -786,6 +912,11 @@ pub struct FileView {
     pub size: i64,
     /// Modified time in UTC nanoseconds.
     pub modified_ns: i64,
+    /// Recorded `blake3` content hash (SPEC-0007 R16); `None` for an index
+    /// built before WP-3.2 (SPEC-0010 R30).
+    pub content_hash: Option<Vec<u8>>,
+    /// Recorded 64-bit SimHash (SPEC-0007 R16); `None` when none is recorded.
+    pub simhash: Option<i64>,
 }
 
 /// Public view of one passage row.
@@ -801,6 +932,9 @@ pub struct PassageView {
     pub text: String,
     /// Page number when known.
     pub page: Option<i64>,
+    /// Recorded `blake3` passage text hash (SPEC-0007 R16); `None` when the
+    /// index records none (SPEC-0010 R30).
+    pub text_hash: Option<Vec<u8>>,
 }
 
 pub(crate) fn hydrate_passages(conn: &Connection, ids: &[i64]) -> Result<Vec<PassageView>> {
@@ -809,7 +943,7 @@ pub(crate) fn hydrate_passages(conn: &Connection, ids: &[i64]) -> Result<Vec<Pas
     }
     let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
     let sql = format!(
-        "SELECT id, file_id, ordinal, text, page FROM passages WHERE id IN ({placeholders})"
+        "SELECT id, file_id, ordinal, text, page, text_hash FROM passages WHERE id IN ({placeholders})"
     );
     let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
     let parameters: Vec<&dyn rusqlite::ToSql> =
@@ -822,6 +956,7 @@ pub(crate) fn hydrate_passages(conn: &Connection, ids: &[i64]) -> Result<Vec<Pas
                 ordinal: row.get(2)?,
                 text: row.get(3)?,
                 page: row.get(4)?,
+                text_hash: row.get(5)?,
             })
         })
         .map_err(sqlite_to_store_error)?;
@@ -842,7 +977,7 @@ pub(crate) fn hydrate_files(conn: &Connection, ids: &[i64]) -> Result<Vec<FileVi
     }
     let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
     let sql = format!(
-        "SELECT id, doc_id, rel_path, path, title, ext, size, modified_ns
+        "SELECT id, doc_id, rel_path, path, title, ext, size, modified_ns, content_hash, simhash
          FROM files WHERE id IN ({placeholders})"
     );
     let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
@@ -859,6 +994,8 @@ pub(crate) fn hydrate_files(conn: &Connection, ids: &[i64]) -> Result<Vec<FileVi
                 ext: row.get(5)?,
                 size: row.get(6)?,
                 modified_ns: row.get(7)?,
+                content_hash: row.get(8)?,
+                simhash: row.get(9)?,
             })
         })
         .map_err(sqlite_to_store_error)?;

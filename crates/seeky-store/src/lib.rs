@@ -74,7 +74,7 @@ pub use vector_challenger::{
     Rescore, VECTOR_CHALLENGER_VERSION, VectorRow, component_space, matryoshka_space,
     matryoshka_truncate,
 };
-pub use writer::{Pending, WriteCommand, WriterHandle};
+pub use writer::{Pending, WriteCommand, WriterHandle, document_simhash};
 
 /// Most recent schema version this build writes (SPEC-0006 section 4.2).
 pub const LATEST_SCHEMA_VERSION: u32 = schema::LATEST_SCHEMA;

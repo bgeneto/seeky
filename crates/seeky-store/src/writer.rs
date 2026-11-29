@@ -675,7 +675,7 @@ fn commit_file(
             file.modified_ns,
             file.file_key,
             blake3::hash(file.content.as_bytes()).as_bytes().as_slice(),
-            simhash64(&file.content),
+            document_simhash(&file.content) as i64,
             file.language,
             db::now_secs()
         ],
@@ -740,8 +740,16 @@ fn commit_file(
 ///
 /// The value is a near-duplicate key: documents that differ in a few tokens
 /// keep a small Hamming distance. It never leaves the store as content and is
-/// not part of the embedding input (SPEC-0007-R16, §5.5).
-fn simhash64(text: &str) -> i64 {
+/// not part of the embedding input (SPEC-0007-R16, §5.5). Index time records it
+/// through this function; SPEC-0010 R29 compares two recorded values with a
+/// Hamming threshold, so the algorithm is part of the stored contract and must
+/// not change without a generation bump.
+///
+/// Tokens are maximal runs of alphanumeric characters, case-folded before
+/// hashing. An empty document hashes to `0`, which the caller records as "no
+/// near-duplicate key" (SPEC-0010 R30).
+#[must_use]
+pub fn document_simhash(text: &str) -> u64 {
     let mut weights = [0_i64; 64];
     let mut tokens = 0_u32;
     for token in text.split(|character: char| !character.is_alphanumeric()) {
@@ -767,7 +775,7 @@ fn simhash64(text: &str) -> i64 {
             value |= 1_u64 << bit;
         }
     }
-    value as i64
+    value
 }
 
 fn validate_vector(values: &[f32], dimension: Option<u32>) -> Result<()> {
@@ -1143,5 +1151,23 @@ mod tests {
         assert_eq!(file_with(3).units(), 4);
         assert_eq!(WriteCommand::DeleteFile(FileId(1)).units(), 1);
         assert_eq!(WriteCommand::CollectGarbage.units(), 1);
+    }
+
+    #[test]
+    fn document_simhash_is_deterministic_and_stable_under_edits() {
+        // SPEC-0010-R29: the index-time key is deterministic, and a document
+        // that differs in a few tokens keeps a small Hamming distance.
+        let base = "annual maintenance contract for the lisbon office floor three";
+        let edited = "annual maintenance contract for the lisbon office floor four";
+        let first = document_simhash(base);
+        assert_eq!(first, document_simhash(base));
+        let distance = (first ^ document_simhash(edited)).count_ones();
+        assert!(distance <= 24, "one token moved {distance} bits");
+        let other = document_simhash("quarterly marketing budget for the porto office");
+        assert!(
+            (first ^ other).count_ones() > distance,
+            "an unrelated document is farther than a one-token edit"
+        );
+        assert_eq!(document_simhash(""), 0, "no tokens is the missing key");
     }
 }
