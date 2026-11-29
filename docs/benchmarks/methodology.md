@@ -263,7 +263,7 @@ starts. Conditions: A4 page at 300 dpi, T1 CPU-only, background priority.
 | Q1 | The default pipeline beats BM25-only, the PoC baseline (B0), and the best single retriever on SDC-test weighted nDCG@10, statistically significant |
 | Q2 | No language slice or query category regresses by more than 2.0 nDCG@10 points versus the current default; code search is compared only between `code_enabled` configurations |
 | Q3 | Candidate generation document Recall@100 ≥ 0.95 on known-item, identifier, and needle slices |
-| Q4 | Duplicate rate@10 ≤ 5 % on the duplicate-heavy slice, with Recall@10 not lower |
+| Q4 | Collapsible duplicate rate@10 ≤ 5 % on the duplicate-heavy slice, with family Recall@10 not lower than the same system with dedupe off ([ADR-0036](../adr/0036-q4-gate-counts-collapsible-duplicates.md); metrics in SPEC-0003-R33). The all-kinds duplicate rate and literal Recall@10 are still reported, but do not decide the gate |
 | Q5 | Vector quantization/ANN: Recall@100 ≥ 0.99 versus exact f32 after rescoring |
 | Q6 | Reranker on by default on CPU only if it adds ≥ 3.0 nDCG@10 (significant) within S6; otherwise NPU-only or off |
 | Q7 | Diversity costs ≤ 1.0 nDCG@10 while improving distinct relevant@10 |

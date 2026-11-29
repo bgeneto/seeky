@@ -22,6 +22,24 @@ Entry format:
 
 ## Entries
 
+### D-0077 — Q4 gate definition versus SPEC-0010-R29 (2026-11-29)
+- By: maintainer, WP-4.5 escalation (recorded by `llm:claude-opus-5-5@claude-opus-5-5`)
+- Question: Q4 (duplicate rate@10 ≤ 5 % over all cluster kinds, literal
+  Recall@10 not lower) cannot pass under R29, which forbids collapsing across
+  extensions and inside labeled version groups; on `sdc-smoke` dev the residual
+  15.4 % is entirely such kinds and literal recall falls only because the
+  qrels grade both copies of a pair.
+- Options: A. redefine Q4 on collapsible duplicates and family recall;
+  B. relax R29; C. keep Q4 and record a miss; D. re-judge the qrels per family.
+- Chosen: **A** — keeps the gate's intent (no useless copies, no lost content)
+  and R29's product guarantee; recorded in ADR-0036, methodology §5.5,
+  SPEC-0010 §6, and the new SPEC-0003-R33 (Open, `seeky-eval`). Threshold,
+  split, tier, and baseline are unchanged.
+- Revert: supersede ADR-0036 and restore the methodology Q4 row.
+- Links: [ADR-0036](../adr/0036-q4-gate-counts-collapsible-duplicates.md),
+  [PR #81](https://github.com/bgeneto/seeky/pull/81),
+  [SPEC-0003](../specs/SPEC-0003-evaluation-harness.md) R33
+
 ### D-0076 — Stage B recommends `bekko-a8m`; no default yet (2026-11-29)
 - By: orchestrator, WP-2.6
 - Question: which compact embedder should be the deployment candidate after

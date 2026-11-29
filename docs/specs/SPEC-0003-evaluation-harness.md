@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Accepted (maintainer pre-approval in /goal) |
-| Version | 0.3 (Phase 1 quality, statistics, reporting, performance, CI smoke) |
+| Version | 0.4 (Phase 1 quality, statistics, reporting, performance, CI smoke; Q4 metrics per ADR-0036) |
 | Owner | Maintainer |
 | Phase / work packages | Phase 1 — WP-1.1, WP-1.2, WP-1.5, WP-1.6, WP-1.8 |
 | Crates touched | `seeky-eval` (new implementation); `tools/seeky-bench` (new workspace tool); `bench/datasets/` and `bench/exposures/` data contracts |
@@ -93,6 +93,7 @@ All requirements are open. The WP column names the implementation owner.
 | SPEC-0003-R30 | WP-1.8 | The WP-1.8 gate shall fail unless every `sdc-smoke-v1` query and judgment is verified or adjudicated (by a human or model reviewer, ADR-0026), the judgment set is frozen with `test_exposure` not applicable, no source-code document or `code_search` query is present, and the baseline commit matches the supplied current-`main` SHA. | `wp18_rejects_unverified_or_draft_smoke_data`; `wp18_rejects_code_results`; `wp18_rejects_non_main_baseline` | Implemented |
 | SPEC-0003-R31 | WP-1.8 | Before passing WP-1.8, `compare` shall validate ranking invariants and rerun determinism: unique targets, contiguous ranks, finite nonincreasing scores, complete expected query coverage, only default documents, and identical target order in a second clean run of the same candidate. | `wp18_ranking_invariants_reject_bad_runs`; `wp18_requires_identical_repeat_order`; boundary tests for every invariant | Implemented |
 | SPEC-0003-R32 | WP-1.2 | Where a query declares structured filters, `seeky-bench` shall apply the supported extension/date/folder/size predicates exactly to corpus metadata, report whether filtering was pushed into retrieval or applied to returned hits, and fail with a typed error when required metadata is unavailable rather than ignoring a filter. | `filters_are_applied_exactly_and_reported`; `unsupported_filter_metadata_is_an_error`; `post_filtering_does_not_hide_truncated_depth` | Implemented (WP-1.2) |
+| SPEC-0003-R33 | WP-4.12 | Where duplicate-cluster labels exist, the evaluator shall also compute `CollapsibleDuplicateRate@k` and family `Recall@k` on the duplicate-heavy slice exactly as §4.4 defines for gate Q4 (ADR-0036), judge collapsibility pairwise from cluster kind, recorded extension, and shared version clusters without union-find transitivity, keep `DuplicateRate@k` and literal `Recall@k` reported beside them, and report both new metrics unavailable when the dataset has no cluster labels. | `collapsible_duplicate_rate_matches_reference_value`; `collapsible_pairs_never_cross_extension_version_or_scan`; `family_recall_matches_reference_value`; `missing_clusters_report_metric_unavailable` | Open |
 
 Status: `Open` → `Implemented` (code and tests merged, tagged with the WP) →
 `Verified` (applicable benchmark gate passed with a linked report). The
@@ -585,6 +586,16 @@ Duplicate rate uses union-find families from all SPEC-0004 cluster kinds. The
 duplicate-heavy slice is the set of queries with at least one positive judged
 document in a nontrivial family; its query IDs and count are recorded. If no
 clusters exist, duplicate metrics are `unavailable`, not 0.
+
+Gate Q4 uses two further metrics on the same slice (ADR-0036, R33):
+
+| Metric | Definition |
+|---|---|
+| `CollapsibleDuplicateRate@k` | Over the first `k` unique document IDs, `redundant / returned`, where a document is redundant when any earlier document in that list forms a collapsible pair with it. Two documents form a collapsible pair when they share at least one SPEC-0004 cluster of kind `exact_byte`, `exact_text`, or `near_duplicate`, their recorded file extensions (lowercase, without the dot) are equal, and they share no `version` cluster. `scanned_variant` and `version` clusters never make a pair collapsible. Pairs are judged directly, never through union-find transitivity. If `returned = 0`, value is 0. |
+| Family `Recall@k` | Targets are the union-find families of all cluster kinds (as for `DuplicateRate@k`) plus each document outside any family; a target's grade is its members' best grade. Number of positive targets with at least one member among the first `k` unique documents, divided by the number of positive targets; 0 if the denominator is 0. |
+
+The collapsible rate deliberately omits the engine's SimHash and size-ratio
+thresholds (SPEC-0010-R29): those are the mechanism under test.
 
 Diversity metrics are meaningful only for `exploratory` queries whose verified
 judgments have positive subtopic labels. `seeky-eval` returns
@@ -1351,6 +1362,18 @@ For query `qdup`, rank `[a,b,c,d,e]`; duplicate families are `{a,b,c}` and
 duplicate-heavy macro is `0.3`. A document in several cluster kinds belongs to
 the union-find component, never double-counted.
 
+Collapsible duplicates and family recall (R33). Query `qcol` ranks
+`[a.md, b.md, c.pdf, d.md, e.md, f.md]` with `k = 6`. Clusters:
+`exact_byte {a,b}`, `scanned_variant {a,c}`, `version {d,e}`,
+`near_duplicate {d,e}`, `exact_text {b,f}` where `f` is `.rtf`. Collapsible
+pairs: only `(a,b)` (`(a,c)` is a scan, `(d,e)` share a version cluster,
+`(b,f)` differ in extension), so `CollapsibleDuplicateRate@6 = 1/6`, while
+`DuplicateRate@6` over the union-find families `{a,b,c,f}` and `{d,e}` is
+`4/6`. Qrels: `a=2`, `b=2`, `d=3`, `e=1`, `g=1` (unretrieved, no family).
+Positive targets are family `{a,b,c,f}` (grade 2), family `{d,e}` (grade 3),
+and `g`: family `Recall@6 = 2/3`. Removing `b` from the run leaves the family
+recall at `2/3` and lowers the literal `Recall@6` from `4/5` to `3/5`.
+
 #### C. Diversity (`diversity-v1.json`)
 
 For `qexp`, qrels are:
@@ -1436,7 +1459,10 @@ directories, fixed seeds, and no network.
 | `unmapped_chunks_are_counted` | R7 |
 | `duplicate_rate_matches_reference_value` | R8 |
 | `duplicate_slice_is_derived_from_judged_clusters` | R8 |
-| `missing_clusters_report_metric_unavailable` | R8, R14 |
+| `missing_clusters_report_metric_unavailable` | R8, R14, R33 |
+| `collapsible_duplicate_rate_matches_reference_value` | R33 |
+| `collapsible_pairs_never_cross_extension_version_or_scan` | R33 |
+| `family_recall_matches_reference_value` | R33 |
 | `alpha_ndcg_matches_reference_value` | R9 |
 | `distinct_and_subtopic_recall_match_reference_values` | R9 |
 | `missing_subtopic_labels_are_typed_errors` | R9, R14 |
@@ -1579,6 +1605,7 @@ an error, never a quality result.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.4 | 2026-11-29 | Maintainer decision (ADR-0036, D-0077): added R33 and the §4.4 `CollapsibleDuplicateRate@k` and family `Recall@k` definitions with a §5.8 B reference example, so gate Q4 measures only duplicates SPEC-0010-R29 permits collapsing and content-level recall; R8 and the existing metrics are unchanged |
 | 0.3 | 2026-11-27 | WP-1.5 completed R23–R24: pinned `beir-trec-covid`, `mldr-en`, `mmarco-pt`, `mmarco-pt-en`, `mmarco-en-pt`, `miracl-es`, and `quati-pt` with `files_root: null` Stage A manifests, deterministic 50/50 carve-outs for single-split sources, and offline verification across all 11 datasets |
 | 0.3 | 2026-11-27 | ADR-0026: R30 and §5.6 accept records verified or adjudicated by a human or model reviewer; wording only, the gate logic already counted any recorded verifier |
 | 0.3 | 2026-11-27 | WP-1.8 implemented R29-R31: `compare --gate wp1.8` applies the §5.6 rules in order and emits one typed gate row (reason code in `details` and `observed.reason`) in a `smoke_gate` report; R31 run invariants read each `run.trec`; R30 reads provenance from the committed set; `.github/workflows/smoke-gate.yml` is dormant until `sdc-smoke-v1` is published (H6) |

@@ -782,3 +782,8 @@ maintainer are in the [decision log](decision-log.md).
    and WP-2.12.
    Decide whether the lexical smoke gate should extract PDFs or be documented
    as PDF-free before WP-2.12 (D-0018).
+9. Gate Q4 is redefined by [ADR-0036](../adr/0036-q4-gate-counts-collapsible-duplicates.md)
+   (maintainer decision, D-0077): collapsible duplicate rate@10 ≤ 5 % with
+   family Recall@10 not lower. Implement SPEC-0003-R33 in `seeky-eval` (the
+   two metrics and their reference tests) before WP-4.12 measures Q4; record
+   WP-4.5 when [PR #81](https://github.com/bgeneto/seeky/pull/81) merges.

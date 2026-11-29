@@ -611,6 +611,11 @@ roadmap (§6), with the date.
 
 ### Product decisions
 
+- Gate Q4 is redefined (ADR-0036): it counts only duplicates the engine may
+  collapse under SPEC-0010-R29 (same extension, not a scan, not a labeled
+  version) and checks family Recall@10 instead of literal Recall@10. The 5 %
+  threshold is unchanged; the new metrics are SPEC-0003-R33, still to be
+  implemented in `seeky-eval`.
 - SPEC-0005 v1.0 is Accepted (gate H7, 2026-11-28): the model manifest is
   canonical JSON `model.json`; WP-2.1 removes the PoC CUDA path and
   `prepend_path`, moves native OpenVINO behind the off-by-default
