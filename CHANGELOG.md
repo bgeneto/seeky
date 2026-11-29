@@ -12,6 +12,12 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Release, packaging, and signing spec accepted (SPEC-0015 v0.4, delegated
+  under ADR-0029): the installer matrix, artifact digests and provenance,
+  reproducible-build rules, the OS-vs-asset signature trust boundary, a
+  fail-closed release checklist (budgets including D2, licences, CVEs, notes),
+  and the maintainer-only signing/publish steps now bind WP-9.1 and WP-9.2.
+  There is no in-app updater and no telemetry.
 - Ranking pipeline and snippet engine specs accepted (SPEC-0010 v0.2 and
   SPEC-0011 v0.2, delegated under ADR-0029): the stage modules and
   `RankingConfig` in `seeky-core`, routing and fusion on ADR-0003's RRF
