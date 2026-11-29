@@ -209,7 +209,7 @@ fn print_usage() {
            seeky-bench eval    --corpus <id> --split <dev|test> --config <path> --data-dir <dir> --output <dir> [--judgment-set <id>] [--system-id <id>] [--limit <1..=1000>] [--code-enabled] [--purpose <screen|deploy|confirm>] [--confirmation <path>] [--baseline <results.json>] [--require-clean] [--seed <seed>]\n\
            seeky-bench perf    --corpus <id> --config <path> --data-dir <dir> --output <dir> [--suite <s>] [--stage <s>] [--repetitions <n>] [--queries <n>] [--tier <T0|T1|T1-emulated|T2>] [--cpus <list>] [--memory-limit <bytes>] [--code-enabled]\n\
            seeky-bench compare --baseline <results.json> --candidate <results.json> [--candidate <results.json> ...] [--repeat-candidate <results.json>] [--gate <wp1.8>] [--baseline-commit <sha>] --output <dir> [--seed <seed>]\n\
-           seeky-bench bakeoff <area> --stage <screen|deploy|confirm> --candidates <file> --corpus <id> --output <dir> [--split <dev|test>] [--confirmation <manifest.json>]\n\
+           seeky-bench bakeoff <area> --stage <screen|deploy|confirm> --candidates <file> --corpus <id> --output <dir> [--split <dev|test>] [--tier <T0|T1|T1-emulated|T2>] [--config <path>] [--data-dir <dir>] [--confirmation <manifest.json>] [--cpus <list>] [--memory-limit <bytes>]\n\
            seeky-bench report  --results <results.json> --output <summary.md> [--overwrite]\n\n\
          All commands emit exit code 0 only on success."
     );

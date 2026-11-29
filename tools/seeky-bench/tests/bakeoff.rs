@@ -386,9 +386,9 @@ fn bakeoff_confirm_enforces_test_guard() {
             output,
         ],
     )
-    .expect_err("stage B/C await WP-2.1");
+    .expect_err("confirm without an engine config");
     assert_eq!(failure.code, 2);
-    assert!(failure.message.contains("WP-2.1"), "{}", failure.message);
+    assert!(failure.message.contains("--config"), "{}", failure.message);
 
     let failure = bakeoff(
         &fixture,
@@ -403,9 +403,339 @@ fn bakeoff_confirm_enforces_test_guard() {
             output,
         ],
     )
-    .expect_err("stage B awaits WP-2.1");
+    .expect_err("deploy without a tier");
     assert_eq!(failure.code, 2);
-    assert!(failure.message.contains("WP-2.1"), "{}", failure.message);
+    assert!(failure.message.contains("--tier"), "{}", failure.message);
+
+    let failure = bakeoff(
+        &fixture,
+        &[
+            "--stage",
+            "deploy",
+            "--candidates",
+            candidates,
+            "--corpus",
+            "tiny",
+            "--tier",
+            "T2",
+            "--output",
+            output,
+        ],
+    )
+    .expect_err("deploy candidate without an engine config");
+    assert_eq!(failure.code, 3);
+    assert!(failure.message.contains("config"), "{}", failure.message);
 
     assert!(!Path::new(output).exists());
+}
+
+fn deploy_document(config: &Path, data: &Path) -> Value {
+    json!({
+        "schema_version": 1,
+        "area": "embedder",
+        "corpus": "tiny",
+        "split": "dev",
+        "limit": 100,
+        "candidates": [{
+            "id": "deployed",
+            "revision": "r1",
+            "variant": "fp32",
+            "engine": "seeky-engine",
+            "model_bytes": 104857600_u64,
+            "runtime_bytes": 0_u64,
+            "config": config.to_str().unwrap(),
+            "data_dir": data.to_str().unwrap(),
+            "peak_rss_bytes": 536870912_u64,
+        }]
+    })
+}
+
+/// SPEC-0005-R30 Stage B: deployed variants run through the engine and the
+/// deployment-cost table records the measured latency with the budget checks.
+#[test]
+fn bakeoff_deploy_writes_cost_table() {
+    let fixture = support::build();
+    let data = fixture.data_dir("deploy");
+    let index_output = fixture.output("deploy-index");
+    let paths = BenchPaths::at(fixture.root.clone());
+    run_with_paths(
+        &paths,
+        args(&[
+            "index",
+            "--corpus",
+            "tiny",
+            "--data-dir",
+            data.to_str().unwrap(),
+            "--config",
+            fixture.config("default.json").to_str().unwrap(),
+            "--output",
+            index_output.to_str().unwrap(),
+        ]),
+    )
+    .expect("index");
+
+    let directory = fixture.work.join("deploy");
+    std::fs::create_dir_all(&directory).unwrap();
+    let candidates = directory.join("candidates.json");
+    std::fs::write(
+        &candidates,
+        serde_json::to_string_pretty(&deploy_document(&fixture.config("default.json"), &data))
+            .unwrap(),
+    )
+    .unwrap();
+    let output = fixture.work.join("deploy/out");
+
+    bakeoff(
+        &fixture,
+        &[
+            "--stage",
+            "deploy",
+            "--candidates",
+            candidates.to_str().unwrap(),
+            "--corpus",
+            "tiny",
+            "--tier",
+            "T2",
+            "--output",
+            output.to_str().unwrap(),
+        ],
+    )
+    .expect("bakeoff deploy");
+
+    for name in [
+        "results.json",
+        "summary.md",
+        "pareto.json",
+        "deployment-costs.json",
+        "checksums.sha256",
+    ] {
+        assert!(output.join(name).is_file(), "missing {name}");
+    }
+    let report = read_json(&output.join("results.json"));
+    assert_eq!(report["stage"], "deploy");
+    assert_eq!(report["tier"], "T2");
+    assert_eq!(report["split"], "dev");
+    let candidate = &report["candidates"][0];
+    assert_eq!(candidate["id"], "deployed");
+    assert_eq!(candidate["measured"]["queries"], 4);
+    assert!(
+        candidate["measured"]["query_p95_ms"].as_f64().unwrap() >= 0.0,
+        "{candidate}"
+    );
+    assert!(
+        !candidate["measured"]["qualifies_for_budget"]
+            .as_bool()
+            .unwrap()
+    );
+    assert!(candidate["cost"]["load_ms"].as_f64().unwrap() >= 0.0);
+    assert_eq!(candidate["budget_checks"]["D2"]["status"], "pass");
+    assert_eq!(candidate["budget_checks"]["S2"]["status"], "pass");
+    assert_eq!(candidate["budget_checks"]["I3"]["status"], "not_measured");
+    assert_eq!(candidate["budget_checks"]["R3"]["status"], "pass");
+
+    let costs = read_json(&output.join("deployment-costs.json"));
+    assert_eq!(costs["stage"], "deploy");
+    assert_eq!(costs["tier"], "T2");
+    let row = &costs["rows"][0];
+    assert_eq!(row["qualifies_for_budget"], false);
+    assert!(!row["query_p95_ms"].is_null());
+    assert!(!row["load_ms"].is_null());
+
+    let summary = std::fs::read_to_string(output.join("summary.md")).unwrap();
+    assert!(summary.contains("### Deployment costs"));
+    assert!(summary.contains("Budget-eligible"));
+    assert!(summary.contains("| Tier | T2 |"));
+    assert!(!summary.contains(fixture.root.to_str().unwrap()));
+}
+
+/// SPEC-0003-R21 / SPEC-0005-R30 Stage C: the guarded test-split confirmation
+/// writes results and the exposure ledger, and a completed confirmation reruns
+/// never.
+#[test]
+fn bakeoff_confirm_writes_guarded_test_results() {
+    use seeky_bench::corpus;
+    use seeky_bench::engine::EngineAdapter;
+    use seeky_bench::environment::{self, EvaluationSettings};
+    use seeky_eval::{EvaluationConfiguration, Split};
+
+    let fixture = support::build();
+    let data = fixture.data_dir("confirm");
+    let paths = BenchPaths::at(fixture.root.clone());
+    run_with_paths(
+        &paths,
+        args(&[
+            "index",
+            "--corpus",
+            "tiny",
+            "--data-dir",
+            data.to_str().unwrap(),
+            "--config",
+            fixture.config("default.json").to_str().unwrap(),
+            "--output",
+            fixture.output("confirm-index").to_str().unwrap(),
+        ]),
+    )
+    .expect("index");
+
+    let settings = EvaluationSettings {
+        split: Split::Test,
+        configuration: EvaluationConfiguration::Default,
+        limit: 100,
+        metrics: seeky_bench::DEFAULT_METRICS
+            .iter()
+            .map(|id| (*id).to_string())
+            .collect(),
+        seed: seeky_bench::DEFAULT_SEED.to_string(),
+    };
+    let corpus = corpus::resolve(&paths, "tiny", false).unwrap();
+    let dataset =
+        corpus::load_dataset(&corpus, Split::Test, EvaluationConfiguration::Default, None).unwrap();
+    let config = environment::load_run_config(&fixture.config("default.json")).unwrap();
+    let adapter = EngineAdapter::open(&data, &config).expect("open");
+    let snapshot = adapter.engine().config_snapshot().unwrap().canonical_json();
+    adapter.shutdown().unwrap();
+    let config_hash = environment::combined_config(&snapshot, &config, &settings)
+        .unwrap()
+        .sha256();
+
+    let directory = fixture.work.join("confirm");
+    std::fs::create_dir_all(&directory).unwrap();
+    let confirmation = directory.join("confirmation.json");
+    support::write(
+        &confirmation,
+        &format!(
+            "{}\n",
+            serde_json::to_string_pretty(&json!({
+                "schema_version": 1,
+                "confirmation_id": "confirmation-1",
+                "created_at": "2026-11-27T12:00:00Z",
+                "selected_on": "dev",
+                "dev_comparison_sha256": "a".repeat(64),
+                "dataset": {
+                    "id": dataset.id,
+                    "corpus_hash": dataset.corpus_hash,
+                    "judgment_set_id": dataset.judgment_set_id,
+                    "judgment_set_hash": dataset.judgment_set_hash,
+                },
+                "split": "test",
+                "systems": [{
+                    "system_id": "baseline",
+                    "config_path": "bench/configs/default.json",
+                    "config_hash": config_hash,
+                    "role": "baseline",
+                }],
+                "gates": ["Q1", "Q2"],
+                "evaluation": {
+                    "limit": 100,
+                    "metrics": seeky_bench::DEFAULT_METRICS,
+                    "seed": seeky_bench::DEFAULT_SEED,
+                },
+            }))
+            .unwrap()
+        ),
+    );
+    let candidates = directory.join("candidates.json");
+    std::fs::write(
+        &candidates,
+        serde_json::to_string_pretty(&deploy_document(&fixture.config("default.json"), &data))
+            .unwrap(),
+    )
+    .unwrap();
+    let output = fixture.work.join("confirm/out");
+
+    let failure = bakeoff(
+        &fixture,
+        &[
+            "--stage",
+            "confirm",
+            "--candidates",
+            candidates.to_str().unwrap(),
+            "--corpus",
+            "tiny",
+            "--split",
+            "test",
+            "--confirmation",
+            confirmation.to_str().unwrap(),
+            "--config",
+            fixture.config("other.json").to_str().unwrap(),
+            "--data-dir",
+            data.to_str().unwrap(),
+            "--output",
+            output.to_str().unwrap(),
+        ],
+    )
+    .expect_err("a config absent from the confirmation");
+    assert_eq!(failure.code, 3);
+    assert!(
+        failure.message.contains("not declared"),
+        "{}",
+        failure.message
+    );
+
+    bakeoff(
+        &fixture,
+        &[
+            "--stage",
+            "confirm",
+            "--candidates",
+            candidates.to_str().unwrap(),
+            "--corpus",
+            "tiny",
+            "--split",
+            "test",
+            "--confirmation",
+            confirmation.to_str().unwrap(),
+            "--config",
+            fixture.config("default.json").to_str().unwrap(),
+            "--data-dir",
+            data.to_str().unwrap(),
+            "--output",
+            output.to_str().unwrap(),
+        ],
+    )
+    .expect("bakeoff confirm");
+
+    let report = read_json(&output.join("results.json"));
+    assert_eq!(report["stage"], "confirm");
+    assert_eq!(report["split"], "test");
+    assert_eq!(report["confirmation"]["confirmation_id"], "confirmation-1");
+    assert_eq!(report["candidates"][0]["id"], "deployed");
+    let exposure = read_json(&output.join("exposure.json"));
+    assert_eq!(exposure["state"], "completed");
+    let ledger = std::fs::read_to_string(fixture.root.join("bench/exposures/tiny.jsonl")).unwrap();
+    assert_eq!(ledger.lines().count(), 2, "{ledger}");
+    let summary = std::fs::read_to_string(output.join("summary.md")).unwrap();
+    assert!(summary.contains("| Stage | confirm |"));
+    assert!(summary.contains("Confirmation"));
+
+    // The operator commits the exposure ledger; a completed confirmation is final.
+    support::commit_all(&fixture, "exposure");
+    let failure = bakeoff(
+        &fixture,
+        &[
+            "--stage",
+            "confirm",
+            "--candidates",
+            candidates.to_str().unwrap(),
+            "--corpus",
+            "tiny",
+            "--split",
+            "test",
+            "--confirmation",
+            confirmation.to_str().unwrap(),
+            "--config",
+            fixture.config("default.json").to_str().unwrap(),
+            "--data-dir",
+            data.to_str().unwrap(),
+            "--output",
+            fixture.work.join("confirm/rerun").to_str().unwrap(),
+        ],
+    )
+    .expect_err("completed confirmation rerun");
+    assert_eq!(failure.code, 3);
+    assert!(
+        failure.message.contains("completed confirmation"),
+        "{}",
+        failure.message
+    );
 }
