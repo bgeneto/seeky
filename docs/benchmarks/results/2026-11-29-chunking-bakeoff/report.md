@@ -73,11 +73,14 @@ scripts compute no metric.
 Real token counts come from the WP-2.6 Stage A finalist tokenizers, read from
 `%LOCALAPPDATA%\seeky-dev\wp26\stage-a\models` (never copied into the tree):
 `e5-small` (XLM-R/SentencePiece), `granite-97m-r2` (ModernBERT), `bekko-a8m`.
-`chunk_sizes` runs one deterministic stride sample per corpus
-(598 of 6,569 `mldr-pt` documents; 138 of 174 `sdc-smoke` files that the
-extraction service reads), counts tokens without special tokens, and compares
-each chunk against a 512-token model maximum — the smallest maximum among the
-WP-2.6 finalists, so the reported overflow is the worst case.
+`chunk_sizes` writes a chunk dump over one deterministic stride sample per
+corpus (598 of 6,569 `mldr-pt` documents; 138 of 174 `sdc-smoke` files that the
+extraction service reads), and `measure-tokens.py` counts tokens for those
+chunks against a 512-token model maximum — the smallest maximum among the
+WP-2.6 finalists, so the reported overflow is the worst case. The tokenizer is a
+measurement instrument only; it never places a boundary (SPEC-0008-R20), and the
+`tokenizers` crate is allowed only behind `seeky-infer` in `deny.toml`, which is
+why this step runs in Python rather than inside the Rust example.
 
 ## 2. Results
 
@@ -154,9 +157,10 @@ SQLite + FTS5, measured after each run):
 
 ### Chunk size and real-token overflow
 
-From [`sizes/mldr-pt.json`](sizes/mldr-pt.json) (598-document stride sample).
-"Over" counts chunks whose real tokenizer count exceeds 512; percentages are
-over all chunks of that row.
+From [`sizes/mldr-pt-tokens.json`](sizes/mldr-pt-tokens.json) (598-document
+stride sample; the same chunks as `sizes/mldr-pt.json`). "Over" counts chunks
+whose real tokenizer count exceeds 512; percentages are over all chunks of that
+row.
 
 | Plan | Chunks | chars p95 | estimated p95 | e5 p95 | e5 over (share) | granite over | bekko over |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -315,13 +319,15 @@ report; the scripts only drive runs and assemble tables.
 | Path | What it is |
 |---|---|
 | `run-bakeoff.ps1` | index + eval every variant per corpus, fresh data directory, `--require-clean` |
-| `measure-sizes.ps1` | `chunk_sizes` over both corpora for the plans and the three tokenizers |
+| `measure-sizes.ps1` | `chunk_sizes` over both corpora plus `measure-tokens.py` |
+| `measure-tokens.py` | real-token statistics from the chunk dump and the WP-2.6 finalist tokenizers |
 | `assemble-matrix.ps1` | joins `results.json` with the measured cost into `stage-a-matrix.{csv,md}` |
 | `raw/measurements.csv` | per-variant documents, chunks, index ms, chunks/s, data bytes, hashes |
 | `raw/<corpus>/<variant>/` | `index.json`, `results.json`, `run.trec`, `summary.md`, `config.snapshot.json`, `environment.json` |
 | `raw/compare-<corpus>/` | `seeky-bench compare` output: paired deltas, CIs, p-values |
-| `sizes/<corpus>.json` | chunk-size and real-token distributions, uncovered characters, extraction failures |
-| `sizes/README.md` | what each size field means and how the sample is drawn |
+| `sizes/<corpus>.json` | chunk-size distributions, uncovered characters, extraction failures |
+| `sizes/<corpus>-tokens.json` | real-token distributions and overflow per tokenizer |
+| `sizes/README.md` | what each field means, and how the sample is drawn |
 
 Steps, from the repository root at `acc74b4` with a clean tree:
 
@@ -333,8 +339,11 @@ Steps, from the repository root at `acc74b4` with a clean tree:
 3. Run `run-bakeoff.ps1` with a scratch directory outside the worktree (it
    stages harness output there and copies it in only after the last run, so
    `--require-clean` sees an untouched tree).
-4. Run `measure-sizes.ps1` (tokenizer files come from
-   `%LOCALAPPDATA%\seeky-dev\wp26\stage-a\models`).
+4. Run `measure-sizes.ps1`, which runs `chunk_sizes` and then
+   `measure-tokens.py` with the development Python environment
+   (`%LOCALAPPDATA%\seeky-dev\wp06\venv`); tokenizer files come from
+   `%LOCALAPPDATA%\seeky-dev\wp26\stage-a\models`, and the chunk dump stays in
+   the scratch directory.
 5. Run `seeky-bench compare` per corpus into `raw/compare-<corpus>`, then
    `assemble-matrix.ps1`.
 6. `test` split: not run, by rule (tuning on `test` is forbidden, and this

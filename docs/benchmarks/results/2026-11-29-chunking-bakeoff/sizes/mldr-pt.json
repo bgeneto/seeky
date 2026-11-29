@@ -27,36 +27,6 @@
         "p99": 375
       },
       "plan": "chars,chars=1200,overlap=200",
-      "real_tokens": {
-        "bekko-a8m": {
-          "max": 628,
-          "mean": 292.9572841486234,
-          "over_max": 3,
-          "p50": 293,
-          "p95": 342,
-          "p99": 377,
-          "share_over_max": 0.00016038492381716118
-        },
-        "e5-small": {
-          "max": 597,
-          "mean": 291.3294306335205,
-          "over_max": 3,
-          "p50": 293,
-          "p95": 331,
-          "p99": 353,
-          "share_over_max": 0.00016038492381716118
-        },
-        "granite-97m-r2": {
-          "max": 584,
-          "mean": 284.55124298315957,
-          "over_max": 2,
-          "p50": 286,
-          "p95": 327,
-          "p99": 353,
-          "share_over_max": 0.00010692328254477412
-        }
-      },
-      "real_tokens_input": {},
       "uncovered_non_whitespace_chars": 0,
       "uncovered_share": 0.0
     },
@@ -81,36 +51,6 @@
         "p99": 128
       },
       "plan": "token,target=128,overlap=0",
-      "real_tokens": {
-        "bekko-a8m": {
-          "max": 290,
-          "mean": 100.14513351498637,
-          "over_max": 0,
-          "p50": 99,
-          "p95": 121,
-          "p99": 138,
-          "share_over_max": 0.0
-        },
-        "e5-small": {
-          "max": 239,
-          "mean": 99.60952588555858,
-          "over_max": 0,
-          "p50": 99,
-          "p95": 116,
-          "p99": 127,
-          "share_over_max": 0.0
-        },
-        "granite-97m-r2": {
-          "max": 275,
-          "mean": 97.70731335149864,
-          "over_max": 0,
-          "p50": 97,
-          "p95": 115,
-          "p99": 128,
-          "share_over_max": 0.0
-        }
-      },
-      "real_tokens_input": {},
       "uncovered_non_whitespace_chars": 0,
       "uncovered_share": 0.0
     },
@@ -135,36 +75,6 @@
         "p99": 128
       },
       "plan": "token,target=128,overlap=32",
-      "real_tokens": {
-        "bekko-a8m": {
-          "max": 353,
-          "mean": 100.56053440920665,
-          "over_max": 0,
-          "p50": 99,
-          "p95": 121,
-          "p99": 137,
-          "share_over_max": 0.0
-        },
-        "e5-small": {
-          "max": 239,
-          "mean": 99.9883428684811,
-          "over_max": 0,
-          "p50": 100,
-          "p95": 116,
-          "p99": 127,
-          "share_over_max": 0.0
-        },
-        "granite-97m-r2": {
-          "max": 284,
-          "mean": 97.89885578226793,
-          "over_max": 0,
-          "p50": 97,
-          "p95": 115,
-          "p99": 128,
-          "share_over_max": 0.0
-        }
-      },
-      "real_tokens_input": {},
       "uncovered_non_whitespace_chars": 0,
       "uncovered_share": 0.0
     },
@@ -189,36 +99,6 @@
         "p99": 256
       },
       "plan": "token,target=256,overlap=0",
-      "real_tokens": {
-        "bekko-a8m": {
-          "max": 493,
-          "mean": 199.71680069550098,
-          "over_max": 0,
-          "p50": 200,
-          "p95": 236,
-          "p99": 263,
-          "share_over_max": 0.0
-        },
-        "e5-small": {
-          "max": 449,
-          "mean": 198.63360139100195,
-          "over_max": 0,
-          "p50": 200,
-          "p95": 228,
-          "p99": 245,
-          "share_over_max": 0.0
-        },
-        "granite-97m-r2": {
-          "max": 509,
-          "mean": 194.30654205607476,
-          "over_max": 0,
-          "p50": 195,
-          "p95": 226,
-          "p99": 247,
-          "share_over_max": 0.0
-        }
-      },
-      "real_tokens_input": {},
       "uncovered_non_whitespace_chars": 0,
       "uncovered_share": 0.0
     },
@@ -243,36 +123,6 @@
         "p99": 256
       },
       "plan": "token,target=256,overlap=32",
-      "real_tokens": {
-        "bekko-a8m": {
-          "max": 489,
-          "mean": 200.46212557051356,
-          "over_max": 0,
-          "p50": 200,
-          "p95": 236,
-          "p99": 263,
-          "share_over_max": 0.0
-        },
-        "e5-small": {
-          "max": 452,
-          "mean": 199.3527787366241,
-          "over_max": 0,
-          "p50": 200,
-          "p95": 228,
-          "p99": 245,
-          "share_over_max": 0.0
-        },
-        "granite-97m-r2": {
-          "max": 514,
-          "mean": 194.8225367238139,
-          "over_max": 1,
-          "p50": 195,
-          "p95": 226,
-          "p99": 246,
-          "share_over_max": 0.00003835385264449814
-        }
-      },
-      "real_tokens_input": {},
       "uncovered_non_whitespace_chars": 0,
       "uncovered_share": 0.0
     },
@@ -297,36 +147,6 @@
         "p99": 384
       },
       "plan": "token,target=384,overlap=0",
-      "real_tokens": {
-        "bekko-a8m": {
-          "max": 615,
-          "mean": 297.695801477258,
-          "over_max": 3,
-          "p50": 300,
-          "p95": 350,
-          "p99": 386,
-          "share_over_max": 0.0001943760528702864
-        },
-        "e5-small": {
-          "max": 609,
-          "mean": 296.0710768433329,
-          "over_max": 3,
-          "p50": 300,
-          "p95": 338,
-          "p99": 362,
-          "share_over_max": 0.0001943760528702864
-        },
-        "granite-97m-r2": {
-          "max": 621,
-          "mean": 289.3578463133342,
-          "over_max": 3,
-          "p50": 293,
-          "p95": 334,
-          "p99": 363,
-          "share_over_max": 0.0001943760528702864
-        }
-      },
-      "real_tokens_input": {},
       "uncovered_non_whitespace_chars": 0,
       "uncovered_share": 0.0
     },
@@ -351,64 +171,6 @@
         "p99": 384
       },
       "plan": "token,target=384,overlap=0,header=1",
-      "real_tokens": {
-        "bekko-a8m": {
-          "max": 615,
-          "mean": 297.695801477258,
-          "over_max": 3,
-          "p50": 300,
-          "p95": 350,
-          "p99": 386,
-          "share_over_max": 0.0001943760528702864
-        },
-        "e5-small": {
-          "max": 609,
-          "mean": 296.0710768433329,
-          "over_max": 3,
-          "p50": 300,
-          "p95": 338,
-          "p99": 362,
-          "share_over_max": 0.0001943760528702864
-        },
-        "granite-97m-r2": {
-          "max": 621,
-          "mean": 289.3578463133342,
-          "over_max": 3,
-          "p50": 293,
-          "p95": 334,
-          "p99": 363,
-          "share_over_max": 0.0001943760528702864
-        }
-      },
-      "real_tokens_input": {
-        "bekko-a8m": {
-          "max": 615,
-          "mean": 297.7169884670209,
-          "over_max": 3,
-          "p50": 300,
-          "p95": 350,
-          "p99": 386,
-          "share_over_max": 0.0001943760528702864
-        },
-        "e5-small": {
-          "max": 609,
-          "mean": 296.0907736166904,
-          "over_max": 3,
-          "p50": 300,
-          "p95": 338,
-          "p99": 362,
-          "share_over_max": 0.0001943760528702864
-        },
-        "granite-97m-r2": {
-          "max": 621,
-          "mean": 289.3813010237139,
-          "over_max": 3,
-          "p50": 293,
-          "p95": 335,
-          "p99": 363,
-          "share_over_max": 0.0001943760528702864
-        }
-      },
       "uncovered_non_whitespace_chars": 0,
       "uncovered_share": 0.0
     },
@@ -433,36 +195,6 @@
         "p99": 384
       },
       "plan": "token,target=384,overlap=64",
-      "real_tokens": {
-        "bekko-a8m": {
-          "max": 623,
-          "mean": 299.6526661197703,
-          "over_max": 4,
-          "p50": 300,
-          "p95": 349,
-          "p99": 385,
-          "share_over_max": 0.00021875854525567405
-        },
-        "e5-small": {
-          "max": 616,
-          "mean": 298.0176100628931,
-          "over_max": 3,
-          "p50": 300,
-          "p95": 338,
-          "p99": 362,
-          "share_over_max": 0.00016406890894175554
-        },
-        "granite-97m-r2": {
-          "max": 591,
-          "mean": 291.05173639595296,
-          "over_max": 2,
-          "p50": 293,
-          "p95": 334,
-          "p99": 362,
-          "share_over_max": 0.00010937927262783702
-        }
-      },
-      "real_tokens_input": {},
       "uncovered_non_whitespace_chars": 0,
       "uncovered_share": 0.0
     },
@@ -487,64 +219,6 @@
         "p99": 453
       },
       "plan": "structure,target=128,overlap=32,min=24",
-      "real_tokens": {
-        "bekko-a8m": {
-          "max": 565,
-          "mean": 225.3604209071009,
-          "over_max": 4,
-          "p50": 226,
-          "p95": 317,
-          "p99": 361,
-          "share_over_max": 0.0001536157302507777
-        },
-        "e5-small": {
-          "max": 622,
-          "mean": 224.65444141480089,
-          "over_max": 3,
-          "p50": 226,
-          "p95": 315,
-          "p99": 360,
-          "share_over_max": 0.00011521179768808326
-        },
-        "granite-97m-r2": {
-          "max": 562,
-          "mean": 219.02922539268022,
-          "over_max": 3,
-          "p50": 220,
-          "p95": 307,
-          "p99": 350,
-          "share_over_max": 0.00011521179768808326
-        }
-      },
-      "real_tokens_input": {
-        "bekko-a8m": {
-          "max": 565,
-          "mean": 225.38684281270403,
-          "over_max": 4,
-          "p50": 226,
-          "p95": 317,
-          "p99": 361,
-          "share_over_max": 0.0001536157302507777
-        },
-        "e5-small": {
-          "max": 622,
-          "mean": 224.67825185298975,
-          "over_max": 3,
-          "p50": 226,
-          "p95": 315,
-          "p99": 360,
-          "share_over_max": 0.00011521179768808326
-        },
-        "granite-97m-r2": {
-          "max": 562,
-          "mean": 219.0566073965974,
-          "over_max": 3,
-          "p50": 220,
-          "p95": 307,
-          "p99": 350,
-          "share_over_max": 0.00011521179768808326
-        }
-      },
       "uncovered_non_whitespace_chars": 0,
       "uncovered_share": 0.0
     },
@@ -569,64 +243,6 @@
         "p99": 678
       },
       "plan": "structure,target=256,overlap=32,min=24",
-      "real_tokens": {
-        "bekko-a8m": {
-          "max": 779,
-          "mean": 345.22657768562914,
-          "over_max": 549,
-          "p50": 331,
-          "p95": 499,
-          "p99": 558,
-          "share_over_max": 0.035570817675262406
-        },
-        "e5-small": {
-          "max": 756,
-          "mean": 343.83264221847867,
-          "over_max": 482,
-          "p50": 329,
-          "p95": 497,
-          "p99": 549,
-          "share_over_max": 0.03122975249449268
-        },
-        "granite-97m-r2": {
-          "max": 763,
-          "mean": 335.31735130231954,
-          "over_max": 360,
-          "p50": 321,
-          "p95": 484,
-          "p99": 538,
-          "share_over_max": 0.023325126344434365
-        }
-      },
-      "real_tokens_input": {
-        "bekko-a8m": {
-          "max": 779,
-          "mean": 345.25845535829984,
-          "over_max": 549,
-          "p50": 331,
-          "p95": 499,
-          "p99": 558,
-          "share_over_max": 0.035570817675262406
-        },
-        "e5-small": {
-          "max": 756,
-          "mean": 343.86050278605677,
-          "over_max": 482,
-          "p50": 329,
-          "p95": 497,
-          "p99": 549,
-          "share_over_max": 0.03122975249449268
-        },
-        "granite-97m-r2": {
-          "max": 763,
-          "mean": 335.3483866787612,
-          "over_max": 362,
-          "p50": 321,
-          "p95": 484,
-          "p99": 538,
-          "share_over_max": 0.023454710379681224
-        }
-      },
       "uncovered_non_whitespace_chars": 0,
       "uncovered_share": 0.0
     },
@@ -651,64 +267,6 @@
         "p99": 911
       },
       "plan": "structure,target=384,overlap=48,min=24",
-      "real_tokens": {
-        "bekko-a8m": {
-          "max": 902,
-          "mean": 462.0389793224813,
-          "over_max": 3199,
-          "p50": 441,
-          "p95": 678,
-          "p99": 750,
-          "share_over_max": 0.2814782226132864
-        },
-        "e5-small": {
-          "max": 878,
-          "mean": 459.99956005279364,
-          "over_max": 3089,
-          "p50": 439,
-          "p95": 677,
-          "p99": 738,
-          "share_over_max": 0.27179938407391113
-        },
-        "granite-97m-r2": {
-          "max": 864,
-          "mean": 448.63185217773866,
-          "over_max": 2780,
-          "p50": 429,
-          "p95": 660,
-          "p99": 725,
-          "share_over_max": 0.2446106467223933
-        }
-      },
-      "real_tokens_input": {
-        "bekko-a8m": {
-          "max": 902,
-          "mean": 462.0764628244611,
-          "over_max": 3201,
-          "p50": 442,
-          "p95": 678,
-          "p99": 750,
-          "share_over_max": 0.2816542014958205
-        },
-        "e5-small": {
-          "max": 878,
-          "mean": 460.0317641882974,
-          "over_max": 3090,
-          "p50": 439,
-          "p95": 677,
-          "p99": 738,
-          "share_over_max": 0.27188737351517817
-        },
-        "granite-97m-r2": {
-          "max": 864,
-          "mean": 448.6667839859217,
-          "over_max": 2780,
-          "p50": 429,
-          "p95": 660,
-          "p99": 725,
-          "share_over_max": 0.2446106467223933
-        }
-      },
       "uncovered_non_whitespace_chars": 0,
       "uncovered_share": 0.0
     },
@@ -733,36 +291,6 @@
         "p99": 911
       },
       "plan": "structure,target=384,overlap=48,min=24,header=0",
-      "real_tokens": {
-        "bekko-a8m": {
-          "max": 902,
-          "mean": 462.0389793224813,
-          "over_max": 3199,
-          "p50": 441,
-          "p95": 678,
-          "p99": 750,
-          "share_over_max": 0.2814782226132864
-        },
-        "e5-small": {
-          "max": 878,
-          "mean": 459.99956005279364,
-          "over_max": 3089,
-          "p50": 439,
-          "p95": 677,
-          "p99": 738,
-          "share_over_max": 0.27179938407391113
-        },
-        "granite-97m-r2": {
-          "max": 864,
-          "mean": 448.63185217773866,
-          "over_max": 2780,
-          "p50": 429,
-          "p95": 660,
-          "p99": 725,
-          "share_over_max": 0.2446106467223933
-        }
-      },
-      "real_tokens_input": {},
       "uncovered_non_whitespace_chars": 0,
       "uncovered_share": 0.0
     },
@@ -787,74 +315,10 @@
         "p99": 1161
       },
       "plan": "structure,target=512,overlap=64,min=24",
-      "real_tokens": {
-        "bekko-a8m": {
-          "max": 1086,
-          "mean": 572.329061233432,
-          "over_max": 6122,
-          "p50": 554,
-          "p95": 828,
-          "p99": 933,
-          "share_over_max": 0.6706101434987403
-        },
-        "e5-small": {
-          "max": 1099,
-          "mean": 569.6799211304634,
-          "over_max": 6082,
-          "p50": 551,
-          "p95": 826,
-          "p99": 927,
-          "share_over_max": 0.6662285025742141
-        },
-        "granite-97m-r2": {
-          "max": 1100,
-          "mean": 555.6207689779823,
-          "over_max": 5551,
-          "p50": 537,
-          "p95": 803,
-          "p99": 905,
-          "share_over_max": 0.6080622193011282
-        }
-      },
-      "real_tokens_input": {
-        "bekko-a8m": {
-          "max": 1086,
-          "mean": 572.3733158067696,
-          "over_max": 6122,
-          "p50": 554,
-          "p95": 828,
-          "p99": 933,
-          "share_over_max": 0.6706101434987403
-        },
-        "e5-small": {
-          "max": 1099,
-          "mean": 569.7178223244605,
-          "over_max": 6082,
-          "p50": 551,
-          "p95": 826,
-          "p99": 927,
-          "share_over_max": 0.6662285025742141
-        },
-        "granite-97m-r2": {
-          "max": 1100,
-          "mean": 555.661189615511,
-          "over_max": 5552,
-          "p50": 537,
-          "p95": 804,
-          "p99": 905,
-          "share_over_max": 0.6081717603242415
-        }
-      },
       "uncovered_non_whitespace_chars": 0,
       "uncovered_share": 0.0
     }
   ],
   "sample_stride": 11,
-  "schema_version": 1,
-  "tokenizer_max": 512,
-  "tokenizers": [
-    "e5-small",
-    "granite-97m-r2",
-    "bekko-a8m"
-  ]
+  "schema_version": 2
 }

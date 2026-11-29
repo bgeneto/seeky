@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "corpus": "mldr-pt-legacy",
+  "tokenizer_max": 512,
+  "tokenizers": [
+    "e5-small",
+    "granite-97m-r2",
+    "bekko-a8m"
+  ],
+  "plans": [
+    {
+      "dump": "legacy.jsonl",
+      "real_tokens": {
+        "e5-small": {
+          "chunks": 18790,
+          "mean": 291.45,
+          "p50": 294,
+          "p95": 331,
+          "p99": 353,
+          "max": 597,
+          "over_max": 3,
+          "share_over_max": 0.00016
+        },
+        "granite-97m-r2": {
+          "chunks": 18790,
+          "mean": 284.33,
+          "p50": 286,
+          "p95": 327,
+          "p99": 353,
+          "max": 617,
+          "over_max": 2,
+          "share_over_max": 0.000106
+        },
+        "bekko-a8m": {
+          "chunks": 18790,
+          "mean": 293.02,
+          "p50": 294,
+          "p95": 343,
+          "p99": 377,
+          "max": 630,
+          "over_max": 3,
+          "share_over_max": 0.00016
+        }
+      },
+      "real_tokens_input": {},
+      "chunks_with_header": 0
+    }
+  ]
+}

@@ -117,7 +117,8 @@ What it found:
 - [`report.md`](report.md) — setup, tables, analysis, threats to validity.
 - [`raw/`](raw/) — harness artifacts (`results.json`, `run.trec`,
   `measurements.csv`, `compare-*/`), unedited.
-- [`sizes/`](sizes/) — real-token distributions per plan and tokenizer.
+- [`sizes/`](sizes/) — chunk-size statistics and real-token distributions per
+  plan and tokenizer, with the measurement instructions.
 - [`stage-a-matrix.md`](stage-a-matrix.md) — quality × cost per row.
 - `crates/seeky-extract/src/chunking/` — the strategies, `ChunkPlan`, and the
   R17–R22 tests the ADR relies on.

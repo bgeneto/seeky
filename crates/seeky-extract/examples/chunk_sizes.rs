@@ -1,4 +1,4 @@
-//! Chunk-size and real-token statistics for the WP-2.10 chunking bake-off.
+//! Chunk-size statistics for the WP-2.10 chunking bake-off.
 //!
 //! This is internal measurement tooling, never part of the product. It runs the
 //! same extraction service and the same chunking plans as the engine, then
@@ -7,42 +7,39 @@
 //! - chunk count and character/token size distribution;
 //! - characters of the document that no chunk covers (the as-built chunker
 //!   silently drops windows shorter than 40 characters);
-//! - how many chunks exceed a candidate tokenizer's maximum input, i.e. how
-//!   many would be truncated by the model manifest (SPEC-0008-R21).
+//! - documents that produced no chunk at all;
+//! - how many chunks carry an in-document heading path.
 //!
-//! Tokenizers are the WP-2.6 finalists, read from an external path; no model
-//! file is copied into the repository.
+//! Real-token overflow against a candidate tokenizer's maximum is measured by
+//! [`measure-tokens.py`] in the results directory, from the chunk dump this
+//! tool writes with `--dump`. The chunker itself stays model-independent: the
+//! tokenizer is a measurement instrument here, not an input to a boundary
+//! (SPEC-0008-R20).
 //!
 //! ```text
 //! cargo run -p seeky-extract --release --example chunk_sizes -- \
-//!   --corpus <dir> --plan "chars,chars=1200,overlap=200" \
-//!   --tokenizer e5-small=<tokenizer.json> --limit 600 --out <file.json>
+//!   --corpus <dir> --plan "chars,chars=1200,overlap=200" --limit 600 \
+//!   --dump <scratch>/dump --out <dir>/sizes/<corpus>.json
 //! ```
+//!
+//! The dump is scratch data (hundreds of MB on a large corpus) and is never
+//! committed; the JSON report and the token summary are.
 
-#![allow(clippy::print_stdout)]
+#![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use seeky_core::{CancelToken, ExtractInput, ExtractLimits, ExtractionService, classify_extension};
 use seeky_extract::{ChunkPlan, InProcessExtraction, chunk_text, chunk_text_of, chunk_with_plan};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-
-/// Everything one plan produced for one document.
-struct Pass {
-    spans: Vec<(u32, u32)>,
-    heading_paths: usize,
-    texts: Vec<String>,
-    sizes: Vec<u64>,
-    inputs: Vec<String>,
-}
 
 struct Args {
     corpus: PathBuf,
     label: String,
     plans: Vec<String>,
-    tokenizers: Vec<(String, PathBuf)>,
     limit: usize,
-    tokenizer_max: usize,
+    dump: Option<PathBuf>,
     out: PathBuf,
 }
 
@@ -50,37 +47,26 @@ fn parse_args() -> Result<Args, String> {
     let mut corpus = None;
     let mut label = None;
     let mut plans = Vec::new();
-    let mut tokenizers = Vec::new();
     let mut limit = 600usize;
-    let mut tokenizer_max = 512usize;
+    let mut dump = None;
     let mut out = None;
-    let mut args = std::env::args().skip(1);
-    while let Some(argument) = args.next() {
+    let mut arguments = std::env::args().skip(1);
+    while let Some(argument) = arguments.next() {
         let mut value = || {
-            args.next()
+            arguments
+                .next()
                 .ok_or_else(|| format!("{argument} requires a value"))
         };
         match argument.as_str() {
             "--corpus" => corpus = Some(PathBuf::from(value()?)),
             "--label" => label = Some(value()?),
             "--plan" => plans.push(value()?),
-            "--tokenizer" => {
-                let spec = value()?;
-                let (name, path) = spec
-                    .split_once('=')
-                    .ok_or_else(|| format!("--tokenizer expects name=path, got {spec:?}"))?;
-                tokenizers.push((name.to_string(), PathBuf::from(path)));
-            }
             "--limit" => {
                 limit = value()?
                     .parse()
                     .map_err(|_| "--limit must be an integer".to_string())?;
             }
-            "--tokenizer-max" => {
-                tokenizer_max = value()?
-                    .parse()
-                    .map_err(|_| "--tokenizer-max must be an integer".to_string())?;
-            }
+            "--dump" => dump = Some(PathBuf::from(value()?)),
             "--out" => out = Some(PathBuf::from(value()?)),
             other => return Err(format!("unknown argument {other}")),
         }
@@ -101,9 +87,8 @@ fn parse_args() -> Result<Args, String> {
         } else {
             plans
         },
-        tokenizers,
         limit,
-        tokenizer_max,
+        dump,
         out: out.ok_or("--out is required")?,
     })
 }
@@ -123,13 +108,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .take(args.limit)
         .cloned()
         .collect();
-
-    let mut tokenizers = Vec::new();
-    for (name, path) in &args.tokenizers {
-        let tokenizer = tokenizers::Tokenizer::from_file(path)
-            .map_err(|error| format!("{}: {error}", path.display()))?;
-        tokenizers.push((name.clone(), tokenizer));
-    }
 
     let mut plans = Vec::new();
     for spec in &args.plans {
@@ -165,19 +143,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    if let Some(directory) = &args.dump {
+        std::fs::create_dir_all(directory)?;
+    }
     let mut results = Vec::new();
     for (spec, plan) in &plans {
-        results.push(measure(
-            spec,
-            plan,
-            &documents,
-            &tokenizers,
-            args.tokenizer_max,
-        ));
+        let dump = args
+            .dump
+            .as_ref()
+            .map(|directory| directory.join(format!("{}.jsonl", slug(spec))));
+        results.push(measure(spec, plan, &documents, dump.as_deref()));
     }
 
     let report = json!({
-        "schema_version": 1,
+        "schema_version": 2,
         "corpus": args.label,
         "documents_total": total,
         "documents_sampled": documents.len(),
@@ -185,11 +164,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "extraction_failures": failures,
         "extraction_failure_reasons": reasons,
         "sample_stride": stride,
-        "tokenizer_max": args.tokenizer_max,
-        "tokenizers": tokenizers
-            .iter()
-            .map(|(name, _)| name.clone())
-            .collect::<Vec<_>>(),
         "plans": results,
     });
     std::fs::write(&args.out, serde_json::to_string_pretty(&report)?)?;
@@ -197,29 +171,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// A file-name-safe form of a plan spec, used for the dump files.
+fn slug(spec: &str) -> String {
+    spec.chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '-' || character == '_' {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
 fn extension_of(path: &Path) -> String {
     path.extension()
         .and_then(|extension| extension.to_str())
         .unwrap_or("")
         .to_ascii_lowercase()
-}
-
-/// The first error message for an extension, so a coverage gap is diagnosable.
-fn extract_error(service: &InProcessExtraction, path: &Path) -> String {
-    let extension = extension_of(path);
-    let Some((format, class)) = classify_extension(&extension) else {
-        return "unsupported".to_string();
-    };
-    let limits = ExtractLimits::for_format(format);
-    let input = ExtractInput {
-        path,
-        format,
-        class,
-    };
-    match service.extract(&input, &limits, &CancelToken::new()) {
-        Ok(_) => "read on retry".to_string(),
-        Err(error) => format!("{error}"),
-    }
 }
 
 fn collect(directory: &Path, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
@@ -256,107 +225,105 @@ fn extract(service: &InProcessExtraction, path: &Path) -> Option<seeky_core::Ext
     service.extract(&input, &limits, &CancelToken::new()).ok()
 }
 
-/// Chunks per document plus what the plan left out.
-#[allow(dead_code)]
-struct DocOutcome {
-    chunks: Vec<(u32, u32)>,
+/// The first error message for an extension, so a coverage gap is diagnosable.
+fn extract_error(service: &InProcessExtraction, path: &Path) -> String {
+    let extension = extension_of(path);
+    let Some((format, class)) = classify_extension(&extension) else {
+        return "unsupported".to_string();
+    };
+    let limits = ExtractLimits::for_format(format);
+    let input = ExtractInput {
+        path,
+        format,
+        class,
+    };
+    match service.extract(&input, &limits, &CancelToken::new()) {
+        Ok(_) => "read on retry".to_string(),
+        Err(error) => format!("{error}"),
+    }
+}
+
+/// Everything one plan produced for one document.
+struct Pass {
+    spans: Vec<(u32, u32)>,
     heading_paths: usize,
-    uncovered_chars: u64,
-    dropped_whole: bool,
-    doc_chars: u64,
+    texts: Vec<String>,
+    inputs: Vec<String>,
+    sizes: Vec<u64>,
 }
 
 fn measure(
     spec: &str,
     plan: &ChunkPlan,
     documents: &[seeky_core::ExtractedDocument],
-    tokenizers: &[(String, tokenizers::Tokenizer)],
-    tokenizer_max: usize,
+    dump: Option<&Path>,
 ) -> Value {
     let is_deployed = spec == "legacy";
     let mut chars: Vec<u64> = Vec::new();
     let mut estimates: Vec<u64> = Vec::new();
-    let mut real: BTreeMap<String, Vec<u64>> = BTreeMap::new();
-    let mut real_input: BTreeMap<String, Vec<u64>> = BTreeMap::new();
     let mut documents_with_heading_path = 0usize;
     let mut chunk_count: u64 = 0;
     let mut uncovered: u64 = 0;
     let mut dropped_whole = 0usize;
     let mut doc_chars: u64 = 0;
+    let mut writer = dump.and_then(|path| std::fs::File::create(path).ok());
 
     for document in documents {
         let characters: Vec<char> = document.text.chars().collect();
         doc_chars += characters.len() as u64;
-        // One pass per document: spans, heading paths, and the text of every
-        // chunk, whatever the plan.
         let pass = if is_deployed {
             let chunks = chunk_text(&document.text);
-            let spans = chunks
-                .iter()
-                .map(|(_, start, end)| {
-                    (
-                        u32::try_from(*start).unwrap_or(0),
-                        u32::try_from(*end).unwrap_or(0),
-                    )
-                })
-                .collect();
-            let texts = chunks.into_iter().map(|(text, _, _)| text).collect();
             Pass {
-                spans,
+                spans: chunks
+                    .iter()
+                    .map(|(_, start, end)| {
+                        (
+                            u32::try_from(*start).unwrap_or(0),
+                            u32::try_from(*end).unwrap_or(0),
+                        )
+                    })
+                    .collect(),
                 heading_paths: 0,
-                texts,
-                sizes: Vec::new(),
+                texts: chunks.into_iter().map(|(text, _, _)| text).collect(),
                 inputs: Vec::new(),
+                sizes: Vec::new(),
             }
         } else {
             let (chunks, _) = chunk_with_plan(document, plan, &CancelToken::new());
-            let spans = chunks
-                .iter()
-                .map(|chunk| (chunk.span.start, chunk.span.end))
-                .collect();
-            let heading_paths = chunks
-                .iter()
-                .filter(|chunk| !chunk.heading_path.is_empty())
-                .count();
-            let texts = chunks
-                .iter()
-                .map(|chunk| chunk_text_of(document, chunk))
-                .collect();
-            let sizes = chunks
-                .iter()
-                .map(|chunk| u64::from(chunk.token_estimate))
-                .collect();
-            // The embedding input of a plan with the heading header; measured
-            // so the header's token cost is a number, not an assumption.
-            let inputs = if plan.heading_header {
-                chunks
-                    .iter()
-                    .map(|chunk| seeky_extract::embedding_input(document, chunk, 1).into_owned())
-                    .collect()
-            } else {
-                Vec::new()
-            };
             Pass {
-                spans,
-                heading_paths,
-                texts,
-                sizes,
-                inputs,
+                spans: chunks
+                    .iter()
+                    .map(|chunk| (chunk.span.start, chunk.span.end))
+                    .collect(),
+                heading_paths: chunks
+                    .iter()
+                    .filter(|chunk| !chunk.heading_path.is_empty())
+                    .count(),
+                texts: chunks
+                    .iter()
+                    .map(|chunk| chunk_text_of(document, chunk))
+                    .collect(),
+                inputs: if plan.heading_header {
+                    chunks
+                        .iter()
+                        .map(|chunk| {
+                            seeky_extract::embedding_input(document, chunk, 1).into_owned()
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                },
+                sizes: chunks
+                    .iter()
+                    .map(|chunk| u64::from(chunk.token_estimate))
+                    .collect(),
             }
         };
-        let Pass {
-            spans,
-            heading_paths: paths,
-            texts,
-            sizes,
-            inputs,
-        } = pass;
-
-        if paths > 0 {
+        if pass.heading_paths > 0 {
             documents_with_heading_path += 1;
         }
         let mut covered = vec![false; characters.len()];
-        for (start, end) in &spans {
+        for (start, end) in &pass.spans {
             let from = usize::try_from(*start).unwrap_or(0).min(covered.len());
             let to = usize::try_from(*end).unwrap_or(0).min(covered.len());
             for slot in &mut covered[from..to] {
@@ -371,51 +338,32 @@ fn measure(
         if characters
             .iter()
             .any(|character| !character.is_whitespace())
-            && spans.is_empty()
+            && pass.spans.is_empty()
         {
             dropped_whole += 1;
         }
-        chunk_count += spans.len() as u64;
-        for (index, (start, end)) in spans.iter().enumerate() {
+        chunk_count += pass.spans.len() as u64;
+        for (index, (start, end)) in pass.spans.iter().enumerate() {
             chars.push(u64::from(end.saturating_sub(*start)));
             estimates.push(if is_deployed {
                 estimate_from(&characters, *start, *end)
             } else {
-                sizes.get(index).copied().unwrap_or(0)
+                pass.sizes.get(index).copied().unwrap_or(0)
             });
         }
-        for (name, tokenizer) in tokenizers {
-            let counts = real.entry(name.clone()).or_default();
-            for text in &texts {
-                // Without special tokens; a manifest adds two, so this is a
-                // floor for the real input length.
-                let length = tokenizer
-                    .encode(text.as_str(), false)
-                    .map(|encoding| encoding.get_ids().len())
-                    .unwrap_or(0);
-                counts.push(length as u64);
-            }
-            if !inputs.is_empty() {
-                let with_header = real_input.entry(name.clone()).or_default();
-                for input in &inputs {
-                    let length = tokenizer
-                        .encode(input.as_str(), false)
-                        .map(|encoding| encoding.get_ids().len())
-                        .unwrap_or(0);
-                    with_header.push(length as u64);
+        if let Some(file) = writer.as_mut() {
+            for (index, text) in pass.texts.iter().enumerate() {
+                let input = pass.inputs.get(index).map_or("", String::as_str);
+                let line = json!({ "text": text, "input": input });
+                if let Err(error) = writeln!(file, "{line}") {
+                    eprintln!("chunk dump stopped: {error}");
+                    writer = None;
+                    break;
                 }
             }
         }
     }
 
-    let mut real_tokens = serde_json::Map::new();
-    for (name, counts) in &real {
-        real_tokens.insert(name.clone(), token_table(counts, tokenizer_max));
-    }
-    let mut real_tokens_input = serde_json::Map::new();
-    for (name, counts) in &real_input {
-        real_tokens_input.insert(name.clone(), token_table(counts, tokenizer_max));
-    }
     json!({
         "plan": spec,
         "documents": documents.len(),
@@ -424,27 +372,9 @@ fn measure(
         "documents_with_heading_path": documents_with_heading_path,
         "chars": size_table(&chars),
         "estimate_tokens": size_table(&estimates),
-        "real_tokens": real_tokens,
-        "real_tokens_input": real_tokens_input,
         "uncovered_non_whitespace_chars": uncovered,
         "uncovered_share": if doc_chars == 0 { 0.0 } else { uncovered as f64 / doc_chars as f64 },
         "documents_dropped_whole": dropped_whole,
-    })
-}
-
-fn token_table(counts: &[u64], tokenizer_max: usize) -> Value {
-    let over = counts
-        .iter()
-        .filter(|count| **count as usize > tokenizer_max)
-        .count();
-    json!({
-        "mean": mean(counts),
-        "p50": percentile(counts, 50),
-        "p95": percentile(counts, 95),
-        "p99": percentile(counts, 99),
-        "max": counts.iter().copied().max().unwrap_or(0),
-        "over_max": over,
-        "share_over_max": if counts.is_empty() { 0.0 } else { over as f64 / counts.len() as f64 },
     })
 }
 
@@ -456,6 +386,16 @@ fn estimate_from(characters: &[char], start: u32, end: u32) -> u64 {
         .map(|slice| slice.iter().collect())
         .unwrap_or_default();
     u64::from(seeky_extract::estimate_tokens(&text))
+}
+
+fn size_table(values: &[u64]) -> Value {
+    json!({
+        "mean": mean(values),
+        "p50": percentile(values, 50),
+        "p95": percentile(values, 95),
+        "p99": percentile(values, 99),
+        "max": values.iter().copied().max().unwrap_or(0),
+    })
 }
 
 fn mean(values: &[u64]) -> f64 {
@@ -473,14 +413,4 @@ fn percentile(values: &[u64], percentile: usize) -> u64 {
     sorted.sort_unstable();
     let index = (sorted.len() - 1) * percentile / 100;
     sorted[index]
-}
-
-fn size_table(values: &[u64]) -> Value {
-    json!({
-        "mean": mean(values),
-        "p50": percentile(values, 50),
-        "p95": percentile(values, 95),
-        "p99": percentile(values, 99),
-        "max": values.iter().copied().max().unwrap_or(0),
-    })
 }

@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "corpus": "sdc-smoke-legacy",
+  "tokenizer_max": 512,
+  "tokenizers": [
+    "e5-small",
+    "granite-97m-r2",
+    "bekko-a8m"
+  ],
+  "plans": [
+    {
+      "dump": "legacy.jsonl",
+      "real_tokens": {
+        "e5-small": {
+          "chunks": 143,
+          "mean": 143.15,
+          "p50": 139,
+          "p95": 235,
+          "p99": 247,
+          "max": 267,
+          "over_max": 0,
+          "share_over_max": 0.0
+        },
+        "granite-97m-r2": {
+          "chunks": 143,
+          "mean": 136.87,
+          "p50": 133,
+          "p95": 199,
+          "p99": 221,
+          "max": 245,
+          "over_max": 0,
+          "share_over_max": 0.0
+        },
+        "bekko-a8m": {
+          "chunks": 143,
+          "mean": 156.94,
+          "p50": 152,
+          "p95": 246,
+          "p99": 267,
+          "max": 286,
+          "over_max": 0,
+          "share_over_max": 0.0
+        }
+      },
+      "real_tokens_input": {},
+      "chunks_with_header": 0
+    }
+  ]
+}

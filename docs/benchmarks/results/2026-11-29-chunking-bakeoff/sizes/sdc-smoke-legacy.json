@@ -37,46 +37,10 @@
         "p99": 374
       },
       "plan": "legacy",
-      "real_tokens": {
-        "bekko-a8m": {
-          "max": 286,
-          "mean": 156.94405594405595,
-          "over_max": 0,
-          "p50": 152,
-          "p95": 246,
-          "p99": 267,
-          "share_over_max": 0.0
-        },
-        "e5-small": {
-          "max": 267,
-          "mean": 143.14685314685315,
-          "over_max": 0,
-          "p50": 139,
-          "p95": 235,
-          "p99": 247,
-          "share_over_max": 0.0
-        },
-        "granite-97m-r2": {
-          "max": 245,
-          "mean": 136.86713286713288,
-          "over_max": 0,
-          "p50": 133,
-          "p95": 199,
-          "p99": 221,
-          "share_over_max": 0.0
-        }
-      },
-      "real_tokens_input": {},
       "uncovered_non_whitespace_chars": 0,
       "uncovered_share": 0.0
     }
   ],
   "sample_stride": 1,
-  "schema_version": 1,
-  "tokenizer_max": 512,
-  "tokenizers": [
-    "e5-small",
-    "granite-97m-r2",
-    "bekko-a8m"
-  ]
+  "schema_version": 2
 }
