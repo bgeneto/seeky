@@ -269,6 +269,11 @@ roadmap (§6), with the date.
   HTML file because of an unsupported regular-expression backreference.
 
 ### Changed
+- First-stage retrieval now goes exclusively through the `LexicalIndex`,
+  `FilenameIndex`, and `VectorIndex` traits in `seeky-core` (WP-2.5,
+  SPEC-0006 R20–R24); the as-built FTS5, SQL-filename, and exact-f32 adapters
+  sit behind them, and `seeky-search` no longer depends on `seeky-store` or
+  contains SQL. Ranking, fusion, and payloads are unchanged.
 
 - The PoC's hardcoded model (`DIM = 384`, tensor names, prompts, pad id),
   Gety installation discovery, native OpenVINO, and CUDA paths are removed

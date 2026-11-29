@@ -86,7 +86,7 @@ deny = [
     ] },
     { crate = "seeky-extract", wrappers = ["seeky-engine"] },
     { crate = "seeky-infer", wrappers = ["seeky-search", "seeky-engine"] },
-    { crate = "seeky-store", wrappers = ["seeky-search", "seeky-engine"] },
+    { crate = "seeky-store", wrappers = ["seeky-engine"] },
     { crate = "seeky-search", wrappers = ["seeky-engine"] },
     { crate = "seeky-provision", wrappers = ["seeky-engine"] },
     { crate = "seeky-engine", wrappers = ["seeky-desktop", "seeky-bench"] },
