@@ -18,6 +18,11 @@ lexical-challenger = ["dep:tantivy"]
 # term dictionary, and an in-memory trigram table behind `FilenameIndex`.
 # Off by default; the as-built SQL matcher stays the registered default.
 filename-challenger = ["dep:fst"]
+# WP-2.9 vector bake-off challengers: a flat exact f32 control, flat int8 with
+# optional f32 rescoring, and binary Hamming with optional f32 rescoring, all
+# behind `VectorIndex`. Off by default; the exact f32 SQLite scan stays the
+# registered default and no new dependency is needed.
+vector-challenger = []
 
 [dependencies]
 blake3.workspace = true
