@@ -22,6 +22,23 @@ Entry format:
 
 ## Entries
 
+### D-0012 — Third pass for the Phase 5/6 specs (2026-11-29)
+- By: orchestrator, Phase 5/6
+- Question: the second delegated review withholds SPEC-0012/0013 on two small
+  blockers each (the battery energy rule and the R25 input; capability flags
+  on results and the CI-publish carve-out). ADR-0029 normally sends a
+  twice-rejected item to the maintainer queue.
+- Options: park both specs; or, under the user's explicit autonomous mandate
+  for this run, authorize the narrow corrections and a third review.
+- Chosen: authorize the narrow corrections (R9/§5.3 energy rule, R5
+  `peak_rss_bytes`, R20 capability-flag removal, R32 CI-publish carve-out)
+  and run a third acceptance review. This is not a blanket acceptance.
+- Revert: leave both specs Draft and add them to the maintainer queue.
+- Links: [PR #45 re-review](https://github.com/bgeneto/seeky/pull/45#issuecomment-7251488886),
+  [PR #46 re-review](https://github.com/bgeneto/seeky/pull/46#issuecomment-7251489509),
+  [SPEC-0012](../specs/SPEC-0012-execution-providers-and-npu.md),
+  [SPEC-0013](../specs/SPEC-0013-provisioning-and-distribution.md)
+
 ### D-0011 — Third Phase 3 spec pass with delegated cross-spec amendments (2026-11-29)
 - By: orchestrator, Phase 3
 - Question: the second delegated review still withholds SPEC-0007/0008 on
