@@ -52,17 +52,21 @@ filename/path + dense retrieval with RRF; live watcher with incremental
 reindexing; `gety-embed-v0` embeddings on CPU (ONNX Runtime) and Intel NPU
 (OpenVINO). Evidence: [`docs/validation/seeky-poc-validation.md`](docs/validation/seeky-poc-validation.md).
 
-The PoC still reads model/runtime files from a local Gety installation and
-bundles a temporary OpenVINO model; both are removed by the provisioning phase.
+The PoC originally read model/runtime files from a local Gety installation and
+bundled a temporary OpenVINO model. Both are now removed: the repository holds no
+model weights and no OpenVINO IR, runtime and model assets are provisioned only,
+and PDFium ships in the installer for lexical-first search.
 The road from PoC to 1.0 is in the
 [implementation plan](docs/plans/seeky-implementation-plan.md).
 
 ## Quick start (PoC)
 
 Prerequisites: Windows 10/11 x64, Node.js 20+, Rust stable (MSVC) with Visual
-Studio Build Tools, WebView2, Git LFS, and — for the PoC only — a local Gety
-installation providing the model, ONNX Runtime, OpenVINO, and PDFium files
-(paths and overrides in [`apps/desktop/README.md`](apps/desktop/README.md)).
+Studio Build Tools, WebView2, and Git LFS (only for small extraction fuzz-corpus
+fixtures). No other application's installation is needed: PDFium ships in the
+installer, and a developer build may point at a local copy or model artifact
+with the documented overrides in
+[`apps/desktop/README.md`](apps/desktop/README.md).
 
 ```powershell
 git lfs install

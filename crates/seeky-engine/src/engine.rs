@@ -85,26 +85,98 @@ pub struct EngineConfig {
 pub struct ResolvedEngineConfig {
     pub data_dir: PathBuf,
     pub db_path: PathBuf,
-    /// Explicit Model Manifest directory (`SEEKY_MODEL_DIR`); never discovered.
+    /// Model Manifest directory; a debug build may name it with
+    /// `SEEKY_MODEL_DIR`, a release build never does (SPEC-0013-R22). Nothing
+    /// is discovered from another installation.
     pub model_dir: Option<PathBuf>,
-    /// Explicit ONNX Runtime library path (`SEEKY_ORT_LIB`); never on `PATH`.
+    /// ONNX Runtime library; a debug build may name it with `SEEKY_ORT_LIB`, a
+    /// release build never does (SPEC-0013-R22). Never loaded from `PATH`.
     pub ort_lib: Option<PathBuf>,
     /// Graph-optimization cache root (`<data-dir>/cache/ort/`).
     pub cache_dir: PathBuf,
-    pub pdfium_dll: PathBuf,
+    /// PDFium bundled with the installer, resolved from the application
+    /// directory (SPEC-0013-R24); `None` when no copy exists, in which case PDF
+    /// extraction reports a typed `Unsupported` error and lexical search keeps
+    /// working.
+    pub pdfium_dll: Option<PathBuf>,
 }
+
+/// Development path overrides are compiled into debug builds only
+/// (SPEC-0013-R22): a release build resolves assets from its own directories.
+const DEV_PATH_OVERRIDES: bool = cfg!(debug_assertions);
 
 impl EngineConfig {
     pub fn resolve(&self) -> Result<ResolvedEngineConfig> {
         Ok(ResolvedEngineConfig {
             db_path: self.data_dir.join("seeky.db"),
-            model_dir: std::env::var_os("SEEKY_MODEL_DIR").map(PathBuf::from),
-            ort_lib: std::env::var_os("SEEKY_ORT_LIB").map(PathBuf::from),
+            model_dir: dev_path_override(std::env::var_os("SEEKY_MODEL_DIR"), DEV_PATH_OVERRIDES),
+            ort_lib: dev_path_override(std::env::var_os("SEEKY_ORT_LIB"), DEV_PATH_OVERRIDES),
             cache_dir: self.data_dir.join("cache").join("ort"),
-            pdfium_dll: get_pdfium_path(),
+            pdfium_dll: resolve_pdfium(
+                self.resource_dir.as_deref(),
+                DEV_PATH_OVERRIDES,
+                std::env::var_os("SEEKY_PDFIUM_DLL"),
+            ),
             data_dir: self.data_dir.clone(),
         })
     }
+}
+
+/// A documented development override, honoured only where `allow` is true.
+///
+/// The value is the resolved environment value, passed in rather than read here,
+/// so the release-build rule is unit-testable without mutating the process
+/// environment (SPEC-0013-R22).
+fn dev_path_override(value: Option<std::ffi::OsString>, allow: bool) -> Option<PathBuf> {
+    if !allow {
+        return None;
+    }
+    value.map(PathBuf::from)
+}
+
+/// PDFium's shared-library file name on this platform (SPEC-0013-R24).
+///
+/// Public so packaging and the installer can name the file they ship.
+#[must_use]
+pub fn pdfium_library_name() -> &'static str {
+    if cfg!(windows) {
+        "pdfium.dll"
+    } else if cfg!(target_os = "macos") {
+        "libpdfium.dylib"
+    } else {
+        "libpdfium.so"
+    }
+}
+
+/// Resolve the PDFium library next to the application binary (SPEC-0013-R24).
+///
+/// The installer ships PDFium as a Tier-0 extraction dependency, so the library
+/// is looked up under the shell-provided resource directory, never on `PATH`,
+/// in the current directory, or in another application's installation. A debug
+/// build may point at a copy with `SEEKY_PDFIUM_DLL`; a release build ignores
+/// that override (SPEC-0013-R22). With no copy at all the result is `None` and
+/// PDF extraction reports its typed error, so filename and lexical search still
+/// work on a machine with no provisioned asset (SPEC-0013-R24).
+fn resolve_pdfium(
+    resource_dir: Option<&Path>,
+    allow_overrides: bool,
+    override_value: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    let name = pdfium_library_name();
+    if let Some(directory) = resource_dir {
+        // Tauri keeps a listed bundle resource under `resources/` on Windows and
+        // Linux; macOS resolves the same relative path inside `Contents/Resources`.
+        for candidate in [
+            directory.join("resources").join("pdfium").join(name),
+            directory.join("pdfium").join(name),
+            directory.join(name),
+        ] {
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    dev_path_override(override_value, allow_overrides).filter(|path| path.is_file())
 }
 
 pub trait EngineEvents: Send + Sync + 'static {
@@ -132,7 +204,7 @@ struct Inner {
     model_dir: Option<PathBuf>,
     ort_lib: Option<PathBuf>,
     cache_dir: PathBuf,
-    pdfium_dll: PathBuf,
+    pdfium_dll: Option<PathBuf>,
     db_path: PathBuf,
     events: Arc<dyn EngineEvents>,
     watch_worker: Mutex<Option<std::thread::JoinHandle<()>>>,
@@ -237,20 +309,6 @@ impl WatchManager {
             .map(|watchers| watchers.len())
             .unwrap_or(0)
     }
-}
-
-fn get_pdfium_path() -> PathBuf {
-    if let Ok(path) = std::env::var("SEEKY_PDFIUM_DLL") {
-        return PathBuf::from(path);
-    }
-    std::env::var("LOCALAPPDATA")
-        .map(|path| {
-            PathBuf::from(path)
-                .join("Gety")
-                .join("lib")
-                .join("pdfium.dll")
-        })
-        .unwrap_or_else(|_| PathBuf::from("pdfium.dll"))
 }
 
 fn backend_from_state(state: &Inner) -> Result<Backend> {
@@ -422,7 +480,11 @@ fn status_of(state: &Inner) -> Result<EngineStatus> {
             .as_ref()
             .map(|path| path.to_string_lossy().to_string()),
         npu_model: String::new(),
-        pdfium: state.pdfium_dll.to_string_lossy().to_string(),
+        pdfium: state
+            .pdfium_dll
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default(),
         db_path: state.db_path.to_string_lossy().to_string(),
         model_ready: state.model_dir.is_some(),
         health,
@@ -453,7 +515,7 @@ impl Engine {
         let mut resolved = config.resolve()?;
         resolved.model_dir = None;
         resolved.ort_lib = None;
-        resolved.pdfium_dll = resolved.data_dir.join("missing-pdfium.dll");
+        resolved.pdfium_dll = None;
         Self::open_resolved(resolved, events, true)
     }
 
@@ -556,9 +618,10 @@ impl Engine {
             std::env::var(crate::chunker::PROFILE_ENV).ok().as_deref(),
         )?;
         let extraction: Arc<dyn ExtractionService> = if chunk_plan.is_some() {
-            Arc::new(seeky_extract::InProcessExtraction::with_pdfium(
-                config.pdfium_dll.clone(),
-            ))
+            Arc::new(match config.pdfium_dll.clone() {
+                Some(pdfium) => seeky_extract::InProcessExtraction::with_pdfium(pdfium),
+                None => seeky_extract::InProcessExtraction::new(),
+            })
         } else {
             Arc::new(crate::extraction::AsBuiltExtraction::new(
                 config.pdfium_dll.clone(),
@@ -1484,6 +1547,129 @@ fn spawn_watch_worker(
 mod tests {
     use super::*;
     use notify::event::{CreateKind, RemoveKind};
+
+    /// A per-test directory under the process temp directory; the caller removes
+    /// it. Extends `tag` so two tests in this module never share one.
+    fn scratch_dir(tag: &str) -> PathBuf {
+        let directory =
+            std::env::temp_dir().join(format!("seeky-engine-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).expect("scratch dir");
+        directory
+    }
+
+    // SPEC-0013-R22: a release build ignores a path override from the
+    // environment; a debug build honours the same documented value.
+    #[test]
+    fn release_build_ignores_path_env_overrides() {
+        let value = Some(std::ffi::OsString::from("C:/models/override"));
+        assert_eq!(dev_path_override(value.clone(), false), None);
+        assert_eq!(
+            dev_path_override(value, true),
+            Some(PathBuf::from("C:/models/override"))
+        );
+        // No value at all stays absent in either build.
+        assert_eq!(dev_path_override(None, true), None);
+    }
+
+    // SPEC-0013-R24: PDFium is resolved from the application directory, not
+    // from `PATH`, the current directory, or a path environment variable of a
+    // release build.
+    #[test]
+    fn pdfium_loads_from_app_dir_not_path() {
+        let root = scratch_dir("pdfium-app-dir");
+        let name = pdfium_library_name();
+        let bundled = root.join("resources").join("pdfium").join(name);
+        std::fs::create_dir_all(bundled.parent().expect("parent")).expect("pdfium dir");
+        std::fs::write(&bundled, b"not a real library").expect("write pdfium");
+        // A second copy under the resource root is only used when the installer
+        // directory does not hold one; the installer layout wins.
+        let flat = root.join(name);
+        std::fs::write(&flat, b"flat copy").expect("write flat copy");
+
+        let resolved = resolve_pdfium(
+            Some(root.as_path()),
+            true,
+            Some(std::ffi::OsString::from(
+                std::env::temp_dir().join("elsewhere-pdfium"),
+            )),
+        );
+        assert_eq!(resolved, Some(bundled.clone()));
+        std::fs::remove_file(&bundled).expect("remove bundled copy");
+        assert_eq!(
+            resolve_pdfium(Some(root.as_path()), true, None),
+            Some(flat.clone()),
+            "the resource root is the fallback the installer layout implies"
+        );
+
+        // Without a bundled copy the documented development override is used in
+        // a debug build, while a release build never reads it.
+        let override_path = root.join("dev").join(name);
+        std::fs::create_dir_all(override_path.parent().expect("parent")).expect("dev dir");
+        std::fs::write(&override_path, b"dev").expect("write dev pdfium");
+        let value = Some(override_path.clone().into_os_string());
+        assert_eq!(
+            resolve_pdfium(None, true, value.clone()),
+            Some(override_path.clone())
+        );
+        assert_eq!(resolve_pdfium(None, false, value), None);
+
+        // Nothing resolvable is `None`, never a fabricated path: the engine then
+        // refuses a PDF with the typed error instead of claiming a library.
+        assert_eq!(resolve_pdfium(None, true, None), None);
+        assert_eq!(
+            resolve_pdfium(
+                Some(root.as_path()),
+                true,
+                Some(std::ffi::OsString::from("C:/missing/pdfium"))
+            ),
+            Some(flat.clone()),
+            "the resource copy wins over a missing override"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // SPEC-0013-R24: with no PDFium the facade refuses a PDF with the typed
+    // `Unsupported` error, and a non-PDF still extracts.
+    #[test]
+    fn pdf_extraction_without_pdfium_is_typed_unsupported() {
+        let root = scratch_dir("pdfium-absent");
+        let path = root.join("sample.pdf");
+        std::fs::write(&path, b"%PDF-1.7\n%%EOF").expect("write pdf");
+        let service = crate::extraction::AsBuiltExtraction::new(None);
+        let limits = seeky_core::ExtractLimits::for_format(seeky_core::DocumentFormat::Pdf);
+        let input = seeky_core::ExtractInput {
+            path: &path,
+            format: seeky_core::DocumentFormat::Pdf,
+            class: seeky_core::FileClass::Document,
+        };
+        let error = service
+            .extract(&input, &limits, &seeky_core::CancelToken::new())
+            .expect_err("no PDFium");
+        assert_eq!(
+            error,
+            seeky_core::ExtractError::Unsupported {
+                format: seeky_core::DocumentFormat::Pdf
+            }
+        );
+
+        let text_path = root.join("notes.txt");
+        std::fs::write(&text_path, "Renewal terms").expect("write text");
+        let input = seeky_core::ExtractInput {
+            path: &text_path,
+            format: seeky_core::DocumentFormat::PlainText,
+            class: seeky_core::FileClass::Document,
+        };
+        let document = service
+            .extract(
+                &input,
+                &seeky_core::ExtractLimits::for_format(seeky_core::DocumentFormat::PlainText),
+                &seeky_core::CancelToken::new(),
+            )
+            .expect("text without PDFium");
+        assert!(document.text.contains("Renewal terms"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     fn message(kind: EventKind, paths: &[&str]) -> WatchMessage {
         let mut event = Event::new(kind);

@@ -1,9 +1,11 @@
-//! Test-only fixture that materializes the local `gety-embed-v0` artifact as a
-//! Model Manifest v1 directory (SPEC-0005-R19, ADR-0029).
+//! Test-only fixture that materializes a local embedding artifact as a Model
+//! Manifest v1 directory (SPEC-0005-R19, ADR-0029).
 //!
 //! Absolute paths and model weights never enter the repository: the directory
 //! is generated under the process temp directory, and every manifest path is
-//! relative. Gety discovery exists only here, in test-only code.
+//! relative. The local artifact is named explicitly by `SEEKY_DEV_MODEL_DIR`;
+//! nothing is discovered from another application's installation
+//! (SPEC-0013-R22).
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -18,44 +20,32 @@ const FIXTURE_VERSION: &str = "seeky-gety-fixture-v2";
 /// The fixture directory is materialized exactly once per process.
 static FIXTURE: OnceLock<Result<PathBuf, String>> = OnceLock::new();
 
-/// Local artifact root, honouring the same overrides as the PoC.
-pub fn gety_model_root() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("SEEKY_GETY_MODEL_DIR") {
-        let path = PathBuf::from(path);
-        return path.join("tokenizer.json").is_file().then_some(path);
-    }
-    let base = gety_data_dir()?
-        .join("models")
-        .join("gety-ai")
-        .join("gety-embed-v0");
-    let mut candidates: Vec<PathBuf> = std::fs::read_dir(base)
-        .ok()?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.join("tokenizer.json").is_file())
-        .collect();
-    candidates.sort();
-    candidates.pop()
+/// The external model artifact directory named by `SEEKY_DEV_MODEL_DIR`.
+///
+/// This is the documented development override of SPEC-0013-R23: a developer
+/// build (including the `hw-tests` run) may name a local artifact directory, and
+/// a release build never reads it. The directory holds `tokenizer.json` and
+/// either `onnx/model_uint8.onnx` or `model_uint8.onnx`.
+pub fn dev_model_root() -> Option<PathBuf> {
+    let path = PathBuf::from(std::env::var_os("SEEKY_DEV_MODEL_DIR")?);
+    (path.join("tokenizer.json").is_file() && weights_file(&path).is_some()).then_some(path)
 }
 
-/// Local ONNX Runtime shared library.
+/// The weights file inside a local artifact directory.
+fn weights_file(root: &Path) -> Option<PathBuf> {
+    [
+        root.join("onnx").join("model_uint8.onnx"),
+        root.join("model_uint8.onnx"),
+    ]
+    .into_iter()
+    .find(|path| path.is_file())
+}
+
+/// Local ONNX Runtime shared library, named by `SEEKY_ORT_LIB`.
 pub fn ort_library() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("SEEKY_ORT_DLL") {
-        return Some(PathBuf::from(path));
-    }
-    let name = if cfg!(windows) {
-        "onnxruntime.dll"
-    } else if cfg!(target_os = "macos") {
-        "libonnxruntime.dylib"
-    } else {
-        "libonnxruntime.so"
-    };
-    let path = gety_data_dir()?.join("ep").join(name);
-    path.is_file().then_some(path)
-}
-
-fn gety_data_dir() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|path| PathBuf::from(path).join("ai.gety").join("data"))
+    std::env::var_os("SEEKY_ORT_LIB")
+        .map(PathBuf::from)
+        .filter(|path| path.is_file())
 }
 
 /// Materialize the manifest fixture once per process, under a directory that is
@@ -72,10 +62,12 @@ pub fn manifest_dir() -> Result<PathBuf, String> {
 }
 
 fn materialize() -> Result<PathBuf, String> {
-    let source =
-        gety_model_root().ok_or("gety-embed-v0 not found; run with --features hw-tests")?;
-    let weights_bytes = std::fs::read(source.join("onnx").join("model_uint8.onnx"))
-        .map_err(|error| error.to_string())?;
+    let source = dev_model_root().ok_or(
+        "no local model artifact; set SEEKY_DEV_MODEL_DIR and run with --features hw-tests",
+    )?;
+    let weights_path =
+        weights_file(&source).ok_or("SEEKY_DEV_MODEL_DIR has no model_uint8.onnx weights")?;
+    let weights_bytes = std::fs::read(&weights_path).map_err(|error| error.to_string())?;
     let tokenizer_bytes =
         std::fs::read(source.join("tokenizer.json")).map_err(|error| error.to_string())?;
     let marker = format!(

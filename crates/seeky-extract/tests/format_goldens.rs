@@ -422,9 +422,11 @@ fn pdf_golden() {
     }
 }
 
+/// The PDFium library for a PDF golden: the documented development override
+/// `SEEKY_PDFIUM_DLL` (SPEC-0013-R22, R24).
 fn pdfium_library() -> PathBuf {
-    PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default())
-        .join("Gety")
-        .join("lib")
-        .join("pdfium.dll")
+    PathBuf::from(
+        std::env::var_os("SEEKY_PDFIUM_DLL")
+            .expect("SEEKY_PDFIUM_DLL must name the PDFium library for hw-tests"),
+    )
 }

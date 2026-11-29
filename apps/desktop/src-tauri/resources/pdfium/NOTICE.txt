@@ -1,0 +1,29 @@
+PDFium — bundled Tier-0 extraction dependency
+==============================================
+
+Seeky ships PDFium inside the installer so that filename and lexical search
+work on a machine with no network and no provisioned asset
+(SPEC-0013-R24, SPEC-0015-R2).
+
+The shared library is placed in this directory at packaging time (WP-9.1 /
+SPEC-0015) and is NOT committed to the repository (SPEC-0013-R23):
+
+    Windows      pdfium.dll
+    macOS        libpdfium.dylib
+    Linux        libpdfium.so
+
+At runtime the engine resolves it from the application directory only —
+`<resource-dir>/resources/pdfium/<library>`, then `<resource-dir>/pdfium/`,
+then `<resource-dir>/<library>` — never from `PATH`, the current directory, or
+another application's installation. A debug build may point at a local copy
+with the documented override `SEEKY_PDFIUM_DLL`; a release build ignores it
+(SPEC-0013-R22). When no copy is present, a PDF is refused with the typed
+`Unsupported` extraction error and the other formats keep working.
+
+Upstream: <https://pdfium.googlesource.com/pdfium/>
+Binary source: <https://github.com/bblanchon/pdfium-binaries>
+
+Licence: PDFium is developed by the Chromium project and distributed under its
+BSD 3-Clause licence; the `pdfium-binaries` build scripts are Apache-2.0. Both
+pass the permissive-licence gate (ADR-0022). The release review required by
+SPEC-0015-R26 records the pinned version, review date, and open advisories.

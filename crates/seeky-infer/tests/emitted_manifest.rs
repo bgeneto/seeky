@@ -111,23 +111,8 @@ fn emitted_manifest_loads_in_seeky_infer() {
 
 #[cfg(feature = "hw-tests")]
 fn ort_library() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("SEEKY_ORT_DLL") {
-        return Some(PathBuf::from(path));
-    }
-    let name = if cfg!(windows) {
-        "onnxruntime.dll"
-    } else if cfg!(target_os = "macos") {
-        "libonnxruntime.dylib"
-    } else {
-        "libonnxruntime.so"
-    };
-    std::env::var_os("APPDATA")
-        .map(|base| {
-            PathBuf::from(base)
-                .join("ai.gety")
-                .join("data")
-                .join("ep")
-                .join(name)
-        })
+    // SPEC-0013-R22: the local runtime is named explicitly, never discovered.
+    std::env::var_os("SEEKY_ORT_LIB")
+        .map(PathBuf::from)
         .filter(|path| path.is_file())
 }

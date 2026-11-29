@@ -13,7 +13,9 @@ pub mod indexing;
 
 pub use chunker::{PROFILE_ENV, resolve_plan};
 pub use config_snapshot::EngineConfigSnapshot;
-pub use engine::{Engine, EngineConfig, EngineError, EngineEvents, ResolvedEngineConfig};
+pub use engine::{
+    Engine, EngineConfig, EngineError, EngineEvents, ResolvedEngineConfig, pdfium_library_name,
+};
 pub use seeky_core::{
     Backend, CandidateDepths, Counts, DeliveryStage, DepthReport, DocId, DocumentView, EngineInfo,
     EngineStatus, FileSignature, FilterApplication, FilterKind, FilterMode, FilterReport,

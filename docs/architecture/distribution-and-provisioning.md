@@ -146,6 +146,9 @@ import**.
 - The last known-good set is retained until a new set is fully verified; a
   failed update never deletes the working set.
 - **Repair assets** re-verifies and re-downloads missing/corrupt files.
+- PDFium is not in this cache: it ships in the installer at
+  `<resource-dir>/resources/pdfium/` because lexical search needs it before any
+  provisioned asset exists (§1, SPEC-0013-R24).
 
 ## 8. Security
 
@@ -190,18 +193,31 @@ import**.
 
 ## 12. Migration from the PoC
 
-Today the PoC reads CPU/CUDA models, ORT, OpenVINO, and PDFium from a local Gety
-installation and bundles an OpenVINO IR via Git LFS. Migration (provisioning
+The PoC read CPU/CUDA models, ORT, OpenVINO, and PDFium from a local Gety
+installation and bundled an OpenVINO IR via Git LFS. Migration (provisioning
 phase of the plan):
 
-1. Define the manifest schema and signing flow (spec).
+1. Define the manifest schema and signing flow (spec). **Done** (WP-6.1).
 2. Export, benchmark, and publish the selected models and runtimes.
 3. Replace Gety path discovery with the asset resolver; remove env-var paths
-   except development overrides.
-4. Remove the bundled OpenVINO IR and its LFS rule.
+   except development overrides. **Path discovery and the release-build
+   override are removed** (WP-6.4); the asset-by-asset resolver and capability
+   model land in WP-6.3.
+4. Remove the bundled OpenVINO IR and its LFS rule. **Done** (WP-6.4): the
+   repository holds no model weights and no IR, and
+   `apps/desktop/src-tauri/resources/pdfium/` replaces the old `resources/models/`
+   payload.
 5. Implement the non-blocking provisioning UI, repair, and offline import.
 6. Validate on clean VMs: Windows x64 CPU-only, Windows x64 with Intel NPU,
    Windows ARM64 with Qualcomm NPU; macOS/Linux before GA.
+
+PDFium follows the shape the installer contract fixes rather than the asset
+cache: it is a Tier-0 library copied into the application directory
+(`<resource-dir>/resources/pdfium/<library>`), resolved there by absolute path
+and never from `PATH`, the current directory, or a path environment variable of
+a release build (SPEC-0013-R22, R24). A debug build may point at a local copy
+with `SEEKY_PDFIUM_DLL`; a model is available to a debug build only through the
+asset resolver or `SEEKY_DEV_MODEL_DIR`.
 
 ## 13. Acceptance criteria
 
