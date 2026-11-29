@@ -379,14 +379,14 @@ def validate_manifest(manifest: dict[str, Any], directory: Path) -> None:
         raise ManifestError("manifest components must not be empty")
     names = set()
     for component in components:
-        validating_component(component, directory)
+        _validate_component(component, directory)
         name = component["name"]
         if name in names:
             raise ManifestError("manifest component names must be unique")
         names.add(name)
 
 
-def validating_component(component: Any, directory: Path) -> None:
+def _validate_component(component: Any, directory: Path) -> None:
     if not isinstance(component, dict):
         raise ManifestError("manifest component must be an object")
     name = component.get("name")
