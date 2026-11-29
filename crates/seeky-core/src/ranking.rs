@@ -307,11 +307,21 @@ impl Default for DedupeConfig {
 /// the buckets are neutral, and the document `length` weight is zero (R38).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LengthConfig {
-    /// BM25 `k1`, passed to the lexical backend.
+    /// BM25 `k1` of the generation's analyzer family.
+    ///
+    /// R34 requires it to reach the lexical backend with the query; the
+    /// SPEC-0006 `LexicalQuery` carries text only, so the hand-off is the
+    /// follow-up named in the WP-4.6 report and the value is inert today.
     pub bm25_k1: f64,
-    /// BM25 `b`, passed to the lexical backend.
+    /// BM25 `b` of the generation's analyzer family; see [`Self::bm25_k1`].
     pub bm25_b: f64,
-    /// Token count below which dense calibration applies; `None` is off.
+    /// Enables the dense length calibration; `None` keeps it off (R35, R38).
+    ///
+    /// R35 applies the bucket factor to *each* dense candidate once this gate is
+    /// set, so the field is the switch, not a per-candidate threshold: with a
+    /// value set, every candidate's raw dense score is multiplied by the factor
+    /// of its token bucket before the dense ranking is formed. `None` is the
+    /// shipped state and the identity.
     pub dense_min_tokens: Option<usize>,
     /// Length buckets with their score factor.
     pub buckets: Vec<LengthBucket>,

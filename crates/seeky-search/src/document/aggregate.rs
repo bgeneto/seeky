@@ -16,6 +16,7 @@
 //! unless that weight is set.
 
 use super::group::DocumentGroup;
+use super::length::{self, LengthBiasReport};
 use crate::query::normalize;
 use seeky_core::{
     DocumentConfig, DocumentSignals, DocumentWeights, LengthConfig, PassageId, RankingTag,
@@ -175,8 +176,8 @@ pub struct AggregateInput<'a> {
     pub evidence: &'a BTreeMap<i64, PassageEvidence<'a>>,
 }
 
-/// What the document layer did in one pass (WP-4.4).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// What the document layer did in one pass (WP-4.4, WP-4.6).
+#[derive(Clone, Debug, PartialEq)]
 pub struct DocumentLayerReport {
     /// Signals the configuration enables; the rest are disabled (R26).
     pub enabled_signals: SignalMask,
@@ -184,6 +185,9 @@ pub struct DocumentLayerReport {
     pub documents: usize,
     /// Passages dropped by the per-document cap over the whole set (R23).
     pub dropped_by_cap: usize,
+    /// Per-bucket length-bias profile of the ordered document list the
+    /// aggregation produced, before exact/near-duplicate collapse (R38).
+    pub length: LengthBiasReport,
 }
 
 /// Min-max normalize one signal over the candidate documents (§5.4).
@@ -302,7 +306,33 @@ pub fn aggregate(
             .iter()
             .map(|document| document.dropped)
             .sum::<usize>(),
+        length: length_bias(documents, input),
     }
+}
+
+/// Per-bucket length profile of the ordered document list (R38).
+///
+/// A document's token count is the sum over its capped candidates, the same
+/// `tokens(d)` the length prior uses (§5.4); its rank ratio is its position in
+/// the ordered list, so a positive bucket bias means that bucket ranks worse
+/// than the pool average.
+fn length_bias(documents: &[DocumentGroup], input: &AggregateInput<'_>) -> LengthBiasReport {
+    let count = documents.len();
+    let samples = documents.iter().enumerate().map(|(index, document)| {
+        let tokens: usize = document
+            .candidates
+            .iter()
+            .filter_map(|candidate| input.evidence.get(&candidate.passage.0))
+            .map(|evidence| length::tokens(evidence.text))
+            .sum();
+        let rank_ratio = if count > 1 {
+            index as f64 / (count - 1) as f64
+        } else {
+            0.0
+        };
+        (tokens, rank_ratio)
+    });
+    length::bias_report(samples, input.length)
 }
 
 /// Order the document list by score descending, then document ID (R8).
@@ -491,12 +521,9 @@ fn length_prior(document: &DocumentGroup, input: &AggregateInput<'_>) -> f64 {
         .candidates
         .iter()
         .filter_map(|candidate| input.evidence.get(&candidate.passage.0))
-        .map(|evidence| evidence.text.split_whitespace().count())
+        .map(|evidence| length::tokens(evidence.text))
         .sum();
-    let reference = input.length.reference_tokens as f64;
-    let ratio = (1.0 + tokens as f64).ln() / (1.0 + reference).ln();
-    let prior = 1.0 - input.length.prior_gamma * (ratio - 1.0).max(0.0);
-    prior.clamp(0.0, 1.0)
+    length::length_prior(tokens, input.length)
 }
 
 /// Min-max normalized `title` values; documents without a filename hit stay 0.

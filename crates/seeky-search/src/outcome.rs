@@ -2,7 +2,7 @@
 //! evaluation diagnostics projection (SPEC-0010 §4.3).
 
 use crate::RankingError;
-use crate::document::{DocumentGroup, DocumentLayerReport, DuplicateCluster};
+use crate::document::{DocumentGroup, DocumentLayerReport, DuplicateCluster, LengthBiasReport};
 use crate::snippet::{self, ExtractOptions, PassageInput, SnippetClock, SnippetReport};
 use seeky_core::{
     CancelToken, ChunkContext, DedupeReport, DegradeReason, DepthReport, DocId, DocumentSignals,
@@ -63,6 +63,9 @@ pub struct RankingOutcome {
     /// Canonical results with the alternates they hide (R33); empty when the
     /// document layer or dedupe is disabled.
     pub duplicates: Vec<DuplicateCluster>,
+    /// Per-bucket length-bias profile of the ordered document list (R38;
+    /// WP-4.6); `None` when the document layer is disabled.
+    pub length: Option<LengthBiasReport>,
     /// Reranked emission outcome.
     pub rerank: RerankOutcome,
     /// Counts of the snippet pass; `None` when no snippet was computed (WP-4.10).
