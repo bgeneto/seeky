@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Draft |
-| Version | 0.3 |
+| Version | 0.4 |
 | Owner | Maintainer (draft written by an agent under [ADR-0029](../adr/0029-autonomous-agent-operation.md)) |
 | Phase / work packages | Phase 5 — WP-5.1, WP-5.2, WP-5.3, WP-5.4, WP-5.5, WP-5.6, WP-5.7 |
 | Crates touched | `seeky-core` (public types), `seeky-infer` (provider layer), `seeky-engine` (event forwarding only); `tools/model-export` and `tools/seeky-bench` report the numbers, never ship |
@@ -93,7 +93,7 @@ linked). No requirement of this spec is implemented by an earlier work package.
 | SPEC-0012-R6 | When the provider layer loads a `(model_id, revision, variant_id, provider, ort_version, device_fingerprint)` tuple for the first time, it shall execute SPEC-0005-R17 unchanged: run the component's `parity.jsonl` through that session, cache the verified result against that same tuple, disable only that provider for that model on failure, and fall back to `Cpu`; it shall report through the existing `InferEvent::ParityVerified { passed: false }` and `InferEvent::ProviderFallback { reason: ParityFailed }`, may *additionally* record a per-driver-scoped refusal, and shall not replace, broaden, or restate SPEC-0005-R17's tuple or result as a provider-layer type of its own. | unit `parity_on_load_reuses_spec0005_tuple`; unit `parity_failure_disables_only_that_provider_for_that_model`; unit `parity_vectors_are_read_from_the_verified_manifest`; unit `parity_result_is_reported_through_infer_events_only`; `hw-tests` `npu_parity_gate_on_real_device` | Open |
 | SPEC-0012-R7 | If a provider fails to load, fails parity, or fails at runtime, then the engine shall serve the affected workload on CPU within the same call, deliver all-or-nothing results for that call (a failed micro-batch is redone on CPU, never partially returned), emit exactly one `ProviderFallback` per (component, provider, reason) per process, and never propagate the accelerator failure to the caller as a search error. | unit `load_failure_falls_back_to_cpu`; unit `runtime_failure_mid_batch_is_all_or_nothing`; unit `fallback_event_is_emitted_once_per_tuple`; integration `search_succeeds_when_every_accelerator_fails` | Open |
 | SPEC-0012-R8 | When `ProviderPolicy::Explicit(kind)` is set, the engine shall use that provider for every workload, fall back to CPU with a `ProviderFallback` event when it is unavailable or fails, and, for `Explicit(Cpu)`, use no accelerator at all; the shipped default shall remain `Auto`. | unit `explicit_provider_is_honoured`; unit `explicit_unavailable_provider_falls_back_to_cpu`; unit `explicit_cpu_disables_every_accelerator`; unit `default_policy_is_auto` | Open |
-| SPEC-0012-R9 | Provider selection shall read the implemented `GovernorHint` (SPEC-0005 §4.2) and shall never pick a discrete GPU for `Indexing` while `allow_discrete_gpu` is false (the default mode, on any power source); while `allow_discrete_gpu` is false and the machine is on battery, it shall prefer the most energy-efficient eligible provider for `Indexing` (NPU before CPU, ranked by the measured `EnergySample` rather than by speed); while the hint is true (full-speed indexing, ADR-0025 items 3–4) a provisioned discrete GPU may serve `Indexing` including on battery, with the battery state surfaced for the UI to show; `Query` selection shall ignore the power policy in every mode and always take the fastest eligible provider; and the selection function shall be called for `Indexing` only when indexing is actually about to run, so a paused governor simply does not select. | unit `default_mode_never_selects_discrete_gpu_for_indexing`; unit `battery_prefers_lower_energy_provider_for_indexing`; unit `full_speed_may_select_discrete_gpu_for_indexing_on_battery`; unit `query_selection_ignores_power_state`; unit `no_indexing_selection_when_indexing_is_paused` | Open |
+| SPEC-0012-R9 | Provider selection shall read the implemented `GovernorHint` (SPEC-0005 §4.2) and shall never pick a discrete GPU for `Indexing` while `allow_discrete_gpu` is false (the default mode, on any power source); while `allow_discrete_gpu` is false and the machine is on battery, it shall rank `Indexing` candidates by measured `EnergySample` (an equal or unmeasured sample falls through to the workload metric, then CPU — the same order as §5.3, so CPU may beat an NPU whose energy is unmeasured); while the hint is true (full-speed indexing, ADR-0025 items 3–4) a provisioned discrete GPU may serve `Indexing` including on battery, with the battery state surfaced for the UI to show; `Query` selection shall ignore the power policy in every mode and always take the fastest eligible provider; and the selection function shall be called for `Indexing` only when indexing is actually about to run, so a paused governor simply does not select. | unit `default_mode_never_selects_discrete_gpu_for_indexing`; unit `battery_prefers_lower_energy_provider_for_indexing`; unit `full_speed_may_select_discrete_gpu_for_indexing_on_battery`; unit `query_selection_ignores_power_state`; unit `no_indexing_selection_when_indexing_is_paused` | Open |
 | SPEC-0012-R10 | Detecting accelerator hardware shall never download an asset, change the active model or variant, start an index build, or change ranked output; where a capable discrete GPU is present, the engine shall emit exactly one `ProviderEvent::GpuTierOffered` and persist that the offer was raised, so no further offer is raised until the user resets it; the dismissible control and its copy are SPEC-0014 / WP-7.6's, not this spec's. | unit `hardware_detection_triggers_no_download_or_reindex`; unit `gpu_tier_offer_is_emitted_at_most_once`; unit `gpu_tier_offer_state_is_persisted_and_resettable`; integration `ranked_output_is_unchanged_by_hardware_presence` | Open |
 | SPEC-0012-R11 | Provider observability shall be the union of the new `ProviderEvent` (§4.3) and the existing `InferEvent::ProviderFallback` / `InferEvent::ParityVerified` (SPEC-0005 §4.4, unchanged); every `ProviderEvent` shall carry public identifiers only (model ID, revision, component, variant ID, provider, reason) and never a file path, user name, document content, query text, or score; the diagnostic surface shall be a `ProviderDiagnostics` envelope carrying `PROVIDER_DIAGNOSTICS_SCHEMA_VERSION`, whose JSON round-trip is golden-tested, and a new event variant shall bump that constant; the provider layer shall contain no network client and no telemetry sink. | unit `provider_events_serialize_without_paths_or_content`; unit `provider_diagnostics_roundtrips_every_variant`; unit `diagnostics_schema_version_covers_every_variant`; inspection `seeky_infer_has_no_network_dependency` | Open |
 | SPEC-0012-R12 | When the provider policy changes, the engine shall apply it to sessions created afterwards without a restart, and shall not change the active model, variant, `parity_group`, `space_key`, index generation, or the ranked output beyond the manifest parity tolerance. | integration `policy_change_applies_to_new_sessions`; integration `provider_change_does_not_change_space_recipe`; integration `provider_change_keeps_ranked_output_within_parity_tolerance` | Open |
@@ -276,9 +276,9 @@ pub fn select_provider(inputs: &SelectionInputs<'_>) -> Selection;
 
 ### 4.3 Provider events (in `seeky-core`)
 
-`InferEvent` (SPEC-0005 §4.4) is unchanged and gains no variant. Provider-layer
-observability is a separate type; `seeky-engine` forwards both to the shell
-event channel.
+`InferEvent` (SPEC-0005 §4.4) is unchanged and gains no variant.
+`ProviderEvent` is provider diagnostics delivered below; it is not a v1 Tauri
+event.
 
 ```rust
 pub const PROVIDER_DIAGNOSTICS_SCHEMA_VERSION: u16 = 1;
@@ -299,16 +299,35 @@ pub enum ProviderEvent {
     CompiledCacheHit { provider: ProviderId, variant_id: String },
     CompiledCacheMiss{ provider: ProviderId, variant_id: String },
 }
+
+/// Push surface for the provider diagnostics. Additive to SPEC-0005's
+/// `InferEventSink` (its `init` signature is unchanged); the shell installs one
+/// implementation, and a caller that cannot subscribe polls
+/// `ModelRegistry::provider_diagnostics()`.
+pub trait ProviderEventSink: Send + Sync {
+    fn on_provider_event(&self, event: &ProviderEvent);
+}
+
+impl ModelRegistry {   // SPEC-0005 §4.3; additive, `init` unchanged
+    pub fn set_provider_event_sink(&self, sink: Arc<dyn ProviderEventSink>);
+    pub fn provider_diagnostics(&self) -> ProviderDiagnostics;
+}
 ```
 
 A parity result is **not** a `ProviderEvent`: it stays
 `InferEvent::ParityVerified` / `ProviderFallback` (SPEC-0005 §4.4, R6). Adding a
 variant to `ProviderEvent` bumps `PROVIDER_DIAGNOSTICS_SCHEMA_VERSION` (R11).
 
-**Forwarding surface.** `ProviderEvent` is diagnostics, not a v1 Tauri event:
-`seeky-engine` hands it to the local diagnostics sink, and only once API v2
-exists (SPEC-0002 §9 / WP-4.3) to the v2 event surface. `EngineEvents`
-(SPEC-0002 §4.1) gains no variant and no v1 payload changes in this spec.
+**Forwarding surface.** `seeky-infer` retains the events in
+`ProviderDiagnostics` and delivers them to an optional `ProviderEventSink`
+installed with `ModelRegistry::set_provider_event_sink` (additive; SPEC-0005's
+`init` is untouched). `seeky-engine` forwards them to the shell's
+`apps/desktop/src-tauri` implementation for the settings/diagnostics screen
+(SPEC-0014 / WP-7.6). This is not a v1 Tauri event: `EngineEvents`
+(SPEC-0002 §4.1) gains no variant and no v1 payload changes in this spec; if a
+later change wants provider events on that channel, it belongs to SPEC-0002 v2
+(WP-4.3, not yet written) — SPEC-0002 §9 is the v1.1 evaluation extension and
+carries no provider events.
 
 ### 4.4 Provider runtime surface (inside `seeky-infer`)
 
@@ -702,7 +721,7 @@ Reports live in `docs/benchmarks/results/<date>-npu-<vendor>/`; a gate result is
 | Q7 | Energy counters are not uniformly available (Windows per-process energy, Linux RAPL, macOS). R28 permits `Unavailable`; ADR-0025's battery preference degrades to CPU when nothing is measured. | WP-5.2 | No |
 | Q8 | Mutating a driver while the app runs can invalidate an in-memory session. This spec re-evaluates on start and on explicit refresh; live hot-swap is out of scope. | WP-5.1 | No |
 | Q9 | **Vendor EP redistribution terms are not established** (Qualcomm's QNN SDK in particular). R30 gates it: unclear terms stop the WP and go to the maintainer queue; nothing ships on an assumption. The gate report must record the licence and status per EP. | maintainer (hard stop, AGENTS §4) + WP-5.2–5.5 | No, but WP-5.3/5.4 cannot complete without it |
-| Q10 | Plan §16 maintainer-queue items **proposed** with this revision (the orchestrator adds them on merge): (a) K3 re-test and the Phase 5 exit decision if no stack passes; (b) no locked budget covers hardware-conditional EP libraries. | orchestrator, on merge | No |
+| Q10 | Plan §16 maintainer-queue items **proposed**, not applied: (a) K3 re-test and the Phase 5 exit decision if no stack passes; (b) no locked budget covers hardware-conditional EP libraries. The orchestrator adds them together with the acceptance records. | orchestrator, with the acceptance records | No |
 | Q11 | **Proposed SPEC-0005 v1.1 row**, needed before WP-5.2: R16 rejects a `StaticBuckets` variant whose largest `seq_lengths` is below `tokenizer.max_tokens`, which narrows the set SPEC-0005-R1 accepts. The tightening belongs in SPEC-0005's manifest validity, recorded here so it is not an undeclared amendment. | WP-5.2 author + SPEC-0005 owner | No (must land before the rule ships) |
 
 Non-blocking questions must still be closed (answered, or moved to a decision
@@ -712,6 +731,7 @@ log entry) before this spec is marked `Implemented`.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.4 | 2026-11-29 | Third-review corrections: §4.3 keeps exactly one forwarding rule (ProviderEvent is provider diagnostics, delivered to an optional ProviderEventSink and retained in ProviderDiagnostics; it is not a v1 Tauri event and EngineEvents gains no variant), names the sink and the ModelRegistry accessors, and cites SPEC-0002 v2 (WP-4.3) instead of the v1.1 §9; R9's battery rule now uses §5.3's measured-energy order with the metric and CPU as fall-through, so CPU may beat an NPU whose energy is unmeasured. |
 | 0.3 | 2026-11-29 | Second-review corrections: R9 and §5.3 gain ADR-0025's battery rule for background indexing (energy first, NPU then CPU) with the test renamed to `..._for_indexing`, while query selection stays fastest; R5's record carries `peak_rss_bytes` and R25 refuses a device only on a recorded value (a missing counter reports the gap, never a pass or a refusal); `ProviderRefusal::LicenceRefused` replaces the `NotProvisioned` code and a `review_required` EP is deliberately refused even with the model licence flag; §5.1 states the state key as a roll-up for the variant in use; §4.3 names the forwarding surface and keeps `EngineEvents` unchanged; R16's manifest tightening is recorded as proposed SPEC-0005 v1.1 work (Q11); the UI bullet is out of WP-5.1's definition of done. |
 | 0.2 | 2026-11-29 | First-review corrections: R2 scoped to release builds with the SPEC-0005 §5.6 dev overrides and no new `InferError`; R6/R15/R16 now implement/extend SPEC-0005-R17/R18 (accepted tuple and cache path) instead of restating them; R9 uses the implemented `GovernorHint` and ADR-0025's full-speed/battery rule; R10 splits engine eligibility from the SPEC-0014 control; R11 defines the versioned diagnostics surface and the event union; R5's record carries `schema_version`; the inverted Auto gate is fixed; R25–R27 have explicit verification rows; R30 adds the ADR-0022 gate for vendor EP binaries; A11 cited. |
 | 0.1 | 2026-11-29 | Initial draft (Lane P13): WP-5.1–WP-5.7, 29 requirements |
