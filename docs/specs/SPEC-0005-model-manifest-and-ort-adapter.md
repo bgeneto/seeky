@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (maintainer, gate H7, 2026-11-28) |
+| Status | Implemented (WP-2.1, WP-2.2, WP-2.13; benchmark gates not yet Verified) |
 | Version | 1.0 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 2 — WP-2.1, WP-2.2, WP-2.13 (manifest and inference side; [SPEC-0006](SPEC-0006-storage-index-backends-and-generations.md) owns the storage and retrieval side) |
