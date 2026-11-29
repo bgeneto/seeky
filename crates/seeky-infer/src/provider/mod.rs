@@ -195,6 +195,20 @@ struct GpuTierState {
     provider: Option<ProviderId>,
 }
 
+impl GpuTierState {
+    /// Whether a live offer is recorded.
+    ///
+    /// An offer naming a frozen provider is stale state from before the CUDA
+    /// freeze; it is ignored so it can never resurrect an unusable tier
+    /// (SPEC-0012-R23).
+    fn is_offered(&self) -> bool {
+        self.offered
+            && self
+                .provider
+                .is_none_or(|id| id.kind.frozen_refusal().is_none())
+    }
+}
+
 /// Version of the GPU-tier offer state file.
 const GPU_TIER_SCHEMA_VERSION: u16 = 1;
 
@@ -393,10 +407,10 @@ impl ProviderLayer {
     pub(crate) fn offer_gpu_tier(&self) -> Option<ProviderId> {
         let profile = self.profile()?;
         let gpu = profile.discrete_gpu()?;
-        let provider = gpu_provider(gpu);
+        let provider = gpu_provider(gpu)?;
         let _guard = self.state.lock().ok()?;
         let path = self.cache.gpu_tier_path();
-        if load_gpu_tier(&path).offered {
+        if load_gpu_tier(&path).is_offered() {
             return None;
         }
         let state = GpuTierState {
@@ -411,7 +425,7 @@ impl ProviderLayer {
 
     /// Whether the offer was already raised and persisted.
     pub(crate) fn gpu_tier_offered(&self) -> bool {
-        load_gpu_tier(&self.cache.gpu_tier_path()).offered
+        load_gpu_tier(&self.cache.gpu_tier_path()).is_offered()
     }
 
     /// Clear the persisted offer so the next detection may raise it again.
@@ -422,6 +436,11 @@ impl ProviderLayer {
 
     /// Resolve an EP library under the configured policy (R2).
     pub(crate) fn resolve_library(&self, id: ProviderId) -> Result<PathBuf, ProviderError> {
+        // A frozen provider never resolves or loads a runtime, even when a stale
+        // library or a development override names one (SPEC-0012-R23).
+        if id.kind.frozen_refusal().is_some() {
+            return Err(ProviderError::Library);
+        }
         self.cache.resolve_library(
             id,
             self.config.ep_library_override.as_deref(),
@@ -435,6 +454,11 @@ impl ProviderLayer {
         loader: &dyn EpLoader,
         profile: &HardwareProfile,
     ) -> Result<ProviderState, ProviderError> {
+        // The freeze is reported before licence, library, or probe state: a
+        // frozen provider is never a candidate (SPEC-0012-R23).
+        if loader.id().kind.frozen_refusal().is_some() {
+            return Err(ProviderError::Library);
+        }
         ep_licence_gate(loader.licence(), false)?;
         let library = self.resolve_library(loader.id())?;
         if !library.is_file() {
@@ -455,6 +479,17 @@ impl ProviderLayer {
         let mut availability = Vec::with_capacity(loaders.len() + 1);
         for loader in loaders {
             let id = loader.id();
+            if let Some(reason) = id.kind.frozen_refusal() {
+                // Registered but frozen: reported refused, never probed or
+                // measured, and it never contributes library bytes (R23).
+                availability.push(ProviderAvailability {
+                    id,
+                    state: ProviderState::Refused(reason),
+                    driver_version: None,
+                    library_bytes: 0,
+                });
+                continue;
+            }
             let library_bytes = self.resolve_library(id).map_or(0, |path| {
                 std::fs::metadata(&path).map_or(0, |metadata| metadata.len())
             });
@@ -480,20 +515,24 @@ impl ProviderLayer {
 }
 
 /// The provider a capable discrete GPU belongs to, for the tier offer (R10).
-fn gpu_provider(gpu: &GpuInfo) -> ProviderId {
+///
+/// `None` when no provider may serve that GPU in this build: an NVIDIA GPU would
+/// mean the frozen CUDA provider, and 1.0 offers no CUDA tier (SPEC-0012-R23,
+/// ADR-0038 item 5).
+fn gpu_provider(gpu: &GpuInfo) -> Option<ProviderId> {
     let kind = match gpu.vendor {
-        GpuVendor::Nvidia => ProviderKind::Cuda,
+        GpuVendor::Nvidia => return None,
         GpuVendor::Intel => ProviderKind::OpenVino,
         GpuVendor::Amd => ProviderKind::VitisAi,
         GpuVendor::Apple => ProviderKind::CoreMl,
         GpuVendor::Qualcomm => ProviderKind::Qnn,
         GpuVendor::Other => ProviderKind::OpenVino,
     };
-    ProviderId {
+    Some(ProviderId {
         kind,
         supplier: seeky_core::EpSupplier::Native,
         device_index: gpu.device_index,
-    }
+    })
 }
 
 fn load_gpu_tier(path: &Path) -> GpuTierState {

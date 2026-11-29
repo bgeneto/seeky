@@ -222,7 +222,8 @@ pub enum ProviderRefusal {
     DriverUnsupported,
     /// SPEC-0005-R17 parity failed for this model.
     ParityFailed,
-    /// `ProviderKind::Cuda` is frozen (SPEC-0012-R23).
+    /// A frozen provider (currently `ProviderKind::Cuda`) was requested
+    /// (SPEC-0012-R23).
     CudaFrozen,
     /// A recorded budget was exceeded (R3 peak RSS, R6 warm start).
     BudgetExceeded,
@@ -234,6 +235,23 @@ pub enum ProviderRefusal {
     LoadFailed,
     /// The EP binary's ADR-0022 status is not `allowed` (R30).
     LicenceRefused,
+}
+
+impl crate::infer::ProviderKind {
+    /// The refusal reason when this provider kind is frozen, or `None` when it
+    /// may be offered to the selection policy.
+    ///
+    /// Frozen providers stay parseable manifest values so old manifests load,
+    /// but they are never selected, offered in a provider choice, provisioned,
+    /// or loaded (SPEC-0012-R23). Only `Cuda` is frozen in v1; the provider
+    /// abstraction and the NPU kinds stay available (ADR-0038 item 2).
+    #[must_use]
+    pub const fn frozen_refusal(self) -> Option<ProviderRefusal> {
+        match self {
+            Self::Cuda => Some(ProviderRefusal::CudaFrozen),
+            Self::Cpu | Self::OpenVino | Self::Qnn | Self::VitisAi | Self::CoreMl => None,
+        }
+    }
 }
 
 /// What the installed asset set and the process can currently offer (§4.2).
@@ -471,8 +489,8 @@ fn power_refused(
     // A discrete GPU under the default governor mode is never chosen for
     // indexing, on any power source (R9, ADR-0025 item 3). WP-5.1 has no GPU
     // provider kind, so the rule is driven by the availability list carrying a
-    // device index and the caller marking it discrete; `Cuda` is refused
-    // earlier in every case.
+    // device index and the caller marking it discrete; a frozen provider is
+    // refused earlier in every case (R23).
     inputs.workload == Workload::Indexing
         && !inputs.governor.allow_discrete_gpu
         && profile_gpu_discrete(provider.id)
@@ -518,14 +536,14 @@ pub fn select_with(
             // `Explicit(Cpu)` uses no accelerator at all (R8).
         }
         ProviderPolicy::Explicit(kind) => {
-            if kind == ProviderKind::Cuda {
+            if let Some(reason) = kind.frozen_refusal() {
                 refused.push((
                     ProviderId {
                         kind,
                         supplier: crate::infer::EpSupplier::Native,
                         device_index: 0,
                     },
-                    ProviderRefusal::CudaFrozen,
+                    reason,
                 ));
             } else {
                 let mut candidates: Vec<&ProviderAvailability> = inputs
@@ -562,8 +580,8 @@ pub fn select_with(
                 if provider.id.kind == ProviderKind::Cpu {
                     continue;
                 }
-                if provider.id.kind == ProviderKind::Cuda {
-                    refused.push((provider.id, ProviderRefusal::CudaFrozen));
+                if let Some(reason) = provider.id.kind.frozen_refusal() {
+                    refused.push((provider.id, reason));
                     continue;
                 }
                 if let ProviderState::Refused(reason) = provider.state {

@@ -316,12 +316,40 @@ fn extract_tensor(
 }
 
 /// Candidate provider order for a policy (SPEC-0005 §5.5 step 1).
+///
+/// The default build never names the frozen CUDA provider as a candidate under
+/// any policy (SPEC-0012-R23): a policy that requests it yields the CPU
+/// baseline, so the provider loop never registers, probes, or loads it. The PoC
+/// candidate order exists only with the non-default `cuda-poc` developer
+/// feature (R24).
 #[must_use]
 pub(crate) fn provider_candidates(policy: ProviderPolicy) -> Vec<ProviderKind> {
     match policy {
-        ProviderPolicy::Auto => vec![ProviderKind::Cpu],
-        ProviderPolicy::Explicit(ProviderKind::Cpu) => vec![ProviderKind::Cpu],
-        ProviderPolicy::Explicit(other) => vec![other, ProviderKind::Cpu],
+        ProviderPolicy::Auto | ProviderPolicy::Explicit(ProviderKind::Cpu) => {
+            vec![ProviderKind::Cpu]
+        }
+        ProviderPolicy::Explicit(kind) => {
+            if kind.frozen_refusal().is_some() {
+                frozen_candidates()
+            } else {
+                vec![kind, ProviderKind::Cpu]
+            }
+        }
+    }
+}
+
+/// Candidate order for a policy that names a frozen provider.
+///
+/// CPU only in every default and release build; the PoC order is restored only
+/// by the debug-only `cuda-poc` feature (SPEC-0012-R24).
+fn frozen_candidates() -> Vec<ProviderKind> {
+    #[cfg(feature = "cuda-poc")]
+    {
+        crate::cuda_poc::candidates()
+    }
+    #[cfg(not(feature = "cuda-poc"))]
+    {
+        vec![ProviderKind::Cpu]
     }
 }
 
@@ -400,7 +428,7 @@ pub(crate) fn select_batch_bucket(batch_sizes: &[u32], batch_size: usize) -> Opt
 mod tests {
     use super::*;
 
-    // SPEC-0005-R16
+    // SPEC-0005-R16, SPEC-0012-R23
     #[test]
     fn auto_provider_resolves_to_cpu_in_v1() {
         assert_eq!(
@@ -415,10 +443,17 @@ mod tests {
             provider_candidates(ProviderPolicy::Explicit(ProviderKind::OpenVino)),
             vec![ProviderKind::OpenVino, ProviderKind::Cpu]
         );
+        // CUDA is frozen: it is never a candidate in a default build.
+        let cuda = provider_candidates(ProviderPolicy::Explicit(ProviderKind::Cuda));
+        assert_eq!(cuda.last(), Some(&ProviderKind::Cpu));
+        #[cfg(not(feature = "cuda-poc"))]
         assert_eq!(
-            provider_candidates(ProviderPolicy::Explicit(ProviderKind::Cuda)),
-            vec![ProviderKind::Cuda, ProviderKind::Cpu]
+            cuda,
+            vec![ProviderKind::Cpu],
+            "the default build never registers or probes CUDA"
         );
+        #[cfg(feature = "cuda-poc")]
+        assert_eq!(cuda, vec![ProviderKind::Cuda, ProviderKind::Cpu]);
     }
 
     // SPEC-0005-R18

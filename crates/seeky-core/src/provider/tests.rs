@@ -469,6 +469,8 @@ fn selection_never_panics_on_arbitrary_tables() {
                             | ProviderKind::CoreMl
                             | ProviderKind::Cuda
                     ));
+                    // R23: the frozen provider is never the chosen one.
+                    assert_ne!(selection.chosen.kind, ProviderKind::Cuda);
                 }
             }
         }
@@ -930,6 +932,116 @@ fn auto_never_selects_cuda() {
             .contains(&(cuda.id, ProviderRefusal::CudaFrozen)),
         "CUDA is frozen, not silently skipped"
     );
+}
+
+// SPEC-0012-R23, R24
+#[test]
+fn frozen_refusal_marks_only_cuda() {
+    for kind in [
+        ProviderKind::Cpu,
+        ProviderKind::OpenVino,
+        ProviderKind::Qnn,
+        ProviderKind::VitisAi,
+        ProviderKind::CoreMl,
+    ] {
+        assert_eq!(
+            kind.frozen_refusal(),
+            None,
+            "{kind:?} stays available to the provider layer"
+        );
+    }
+    assert_eq!(
+        ProviderKind::Cuda.frozen_refusal(),
+        Some(ProviderRefusal::CudaFrozen)
+    );
+}
+
+// SPEC-0012-R23
+#[test]
+fn cuda_is_never_chosen_under_any_policy_workload_power_or_governor() {
+    let cuda = provider(ProviderKind::Cuda, 0, ProviderState::Eligible);
+    // Every workload is measured and CUDA is 100x faster than CPU, so only the
+    // freeze can keep it out of the ranking.
+    let fixture = Fixture::new()
+        .with(cuda.clone())
+        .measured(measurement(
+            ProviderKind::Cpu,
+            0,
+            Workload::Query,
+            query_latency(10_000),
+            EnergySample::unavailable(),
+        ))
+        .measured(measurement(
+            ProviderKind::Cpu,
+            0,
+            Workload::Indexing,
+            indexing_throughput(10.0),
+            EnergySample::unavailable(),
+        ))
+        .measured(measurement(
+            ProviderKind::Cuda,
+            0,
+            Workload::Query,
+            query_latency(100),
+            EnergySample::measured(1),
+        ))
+        .measured(measurement(
+            ProviderKind::Cuda,
+            0,
+            Workload::Indexing,
+            indexing_throughput(1_000.0),
+            EnergySample::measured(1),
+        ));
+    let full_speed = GovernorHint {
+        allow_discrete_gpu: true,
+        ..GovernorHint::default()
+    };
+    let policies = [
+        ProviderPolicy::Auto,
+        ProviderPolicy::Explicit(ProviderKind::Cpu),
+        ProviderPolicy::Explicit(ProviderKind::OpenVino),
+        ProviderPolicy::Explicit(ProviderKind::Qnn),
+        ProviderPolicy::Explicit(ProviderKind::VitisAi),
+        ProviderPolicy::Explicit(ProviderKind::CoreMl),
+        ProviderPolicy::Explicit(ProviderKind::Cuda),
+    ];
+    for policy in policies {
+        for workload in [Workload::Query, Workload::Indexing] {
+            for power in [PowerState::Ac, PowerState::Battery, PowerState::Unknown] {
+                for governor in [GovernorHint::default(), full_speed] {
+                    let selection = select_with(
+                        &SelectionInputs {
+                            model_revision: REVISION,
+                            variant_id: VARIANT,
+                            workload,
+                            providers: &fixture.providers,
+                            measurements: &fixture.table,
+                            power,
+                            governor,
+                            policy,
+                            min_improvement: 0.10,
+                        },
+                        |id| id.kind == ProviderKind::Cuda,
+                    );
+                    assert_eq!(
+                        selection.chosen,
+                        ProviderId::cpu(),
+                        "{policy:?} {workload:?} {power:?} governor={governor:?}"
+                    );
+                    if matches!(policy, ProviderPolicy::Auto)
+                        || policy == ProviderPolicy::Explicit(ProviderKind::Cuda)
+                    {
+                        assert!(
+                            selection
+                                .refused
+                                .contains(&(cuda.id, ProviderRefusal::CudaFrozen)),
+                            "CUDA is reported frozen, never silently skipped: {policy:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn every_event() -> Vec<ProviderEvent> {
