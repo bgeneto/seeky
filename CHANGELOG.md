@@ -12,6 +12,13 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Release builds now unwind (ADR-0032, SPEC-0001 v0.3): the release profile
+  uses `panic = "unwind"` instead of `abort`, so a malformed file cannot abort
+  the app and extraction's `PanicContained` guard is real in shipped builds.
+  The other profile values are unchanged; the proving gate is defined as a
+  non-test release binary and lands with WP-3.5, and the size/latency cost is a
+  WP-9.4 GA-gate deliverable.
+  The same-binary worker transport remains the fallback.
 - Extraction hardening (WP-3.5, SPEC-0008 R10/R11): every extraction runs under
   a deadline, a memory cap, and panic isolation returning typed
   `Timeout`/`MemoryLimit`/`PanicContained` while keeping the previous document

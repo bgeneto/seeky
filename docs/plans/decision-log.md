@@ -22,6 +22,23 @@ Entry format:
 
 ## Entries
 
+### D-0054 — Release builds unwind so extraction panics stay contained (2026-11-29)
+- By: orchestrator, WP-3.5; accepted by the delegated reviewer under ADR-0029
+- Question: SPEC-0001-R8 pinned `panic = "abort"` while SPEC-0008-R10 needs
+  in-process panic isolation; the two Accepted requirements conflicted.
+- Options: keep abort and make every parser total, change the release profile to
+  unwind, or adopt the same-binary worker transport now.
+- Chosen: [ADR-0032](../adr/0032-release-builds-unwind-for-extraction-isolation.md)
+  changes the release profile to `panic = "unwind"` (other values unchanged),
+  SPEC-0001-R8 moves to v0.3 and §7 question 1 closes, and a non-test release
+  binary proves `PanicContained`; the size/latency report is a WP-9.4 GA-gate
+  deliverable, and the worker transport stays the fallback if the cost fails.
+- Revert: restore `panic = "abort"` only with a worker transport in a
+  superseding ADR.
+- Links: [ADR-0032](../adr/0032-release-builds-unwind-for-extraction-isolation.md),
+  [SPEC-0001 v0.3](../specs/SPEC-0001-workspace-and-crate-boundaries.md),
+  [WP-3.5 report](../benchmarks/results/2026-11-29-extraction-hardening/report.md)
+
 ### D-0053 — Extraction's memory gauge is an approximation backed by retired bytes (2026-11-29)
 - By: orchestrator, WP-3.5
 - Question: SPEC-0008-R10 needs a per-extraction memory cap, but the allocator

@@ -86,7 +86,7 @@ unnested_or_patterns = "warn"
 codegen-units = 1
 lto = true
 opt-level = 3
-panic = "abort"
+panic = "unwind"
 strip = true
 
 # Release code with line tables for profilers and seeky-bench perf runs.

@@ -54,4 +54,4 @@ Template: [`_template.md`](_template.md).
 | [0029](0029-autonomous-agent-operation.md) | Autonomous agent operation: delegated maintainer gates (amends 0017) | Accepted |
 | [0030](0030-lexical-engine-and-analyzer.md) | Lexical engine and analyzer default | Proposed |
 | [0031](0031-filename-index.md) | Filename/path match index default | Proposed |
-| [0032](0032-release-builds-unwind-for-extraction-isolation.md) | Release builds unwind so extraction panics stay contained | Proposed |
+| [0032](0032-release-builds-unwind-for-extraction-isolation.md) | Release builds unwind so extraction panics stay contained | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |

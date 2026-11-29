@@ -1,6 +1,6 @@
 # ADR-0032 - Release builds unwind so extraction panics stay contained
 
-- **Status:** Proposed
+- **Status:** Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029)
 - **Date:** 2026-11-29
 - **Related:** [SPEC-0001](../specs/SPEC-0001-workspace-and-crate-boundaries.md)
   R8, [SPEC-0008](../specs/SPEC-0008-document-extraction.md) R10-R12,

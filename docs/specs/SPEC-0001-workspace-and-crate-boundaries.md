@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Implemented |
-| Version | 0.2 |
+| Version | 0.3 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 0 — WP-0.1 (boundaries also bind WP-0.2 and WP-0.3) |
 | Crates touched | new: `seeky-core`, `seeky-extract`, `seeky-infer`, `seeky-store`, `seeky-search`, `seeky-engine`, `seeky-provision`, `seeky-eval`; renamed: `apps/seeky` → `apps/desktop` |
@@ -55,7 +55,7 @@ relying on review.
 | SPEC-0001-R5 | Every member shall set `[lints] workspace = true`, and `cargo clippy --workspace --all-targets -- -D warnings` shall pass with the lint set in §4.3. | command | Implemented (WP-0.1) |
 | SPEC-0001-R6 | If code needs `unsafe`, then it shall carry an item-level `#[allow(unsafe_code)]`, a `// SAFETY:` comment, and an entry in §5.3; no other `unsafe` shall exist. | `grep -rn "allow(unsafe_code)"` matches §5.3 exactly | Implemented (WP-0.1) |
 | SPEC-0001-R7 | The repository shall pin the Rust toolchain in `rust-toolchain.toml` (channel `1.99.1`, components `rustfmt` and `clippy`), and CI shall use that file rather than a floating `stable`. | inspection of the file and `.github/workflows/ci.yml` | Implemented (WP-0.1) |
-| SPEC-0001-R8 | The root `Cargo.toml` shall define the `release` profile with the PoC values (`codegen-units = 1`, `lto = true`, `opt-level = 3`, `panic = "abort"`, `strip = true`) and a `profiling` profile that inherits `release` with `debug = "line-tables-only"` and `strip = false`. | inspection; `cargo build --profile profiling -p seeky-desktop` | Implemented (WP-0.1) |
+| SPEC-0001-R8 | The root `Cargo.toml` shall define the `release` profile with the PoC values (`codegen-units = 1`, `lto = true`, `opt-level = 3`, `panic = "unwind"`, `strip = true`) and a `profiling` profile that inherits `release` with `debug = "line-tables-only"` and `strip = false`. | inspection; `cargo build --profile profiling -p seeky-desktop`; non-test `cargo run --release` gate that installs a deliberately panicking extractor and asserts typed `PanicContained`, plus the release profile inspection (ADR-0032) | Implemented (WP-0.1; R8 amended in v0.3) |
 | SPEC-0001-R9 | The app shall move from `apps/seeky` to `apps/desktop` with `git mv`, so that `git log --follow` on a moved file shows its pre-rename history. | `git log --follow apps/desktop/src-tauri/src/lib.rs` | Implemented (WP-0.1) |
 | SPEC-0001-R10 | When the app is renamed, the product name (`Seeky`), the bundle identifier (`ai.seeky.desktop`), the version, the release executable name (`seeky`), and the app-data directory (and therefore the existing `seeky.db`) shall stay unchanged. | inspection of `tauri.conf.json` and `Cargo.toml`; manual run: an index built before the rename is listed after it | Implemented (WP-0.1) |
 | SPEC-0001-R11 | The workspace shall follow the internal dependency matrix in §4.4, enforced by `cargo-deny` `bans` entries with `wrappers` in `deny.toml`. | `cargo deny check bans` passes; a scratch commit that adds `seeky-store` to `seeky-extract` fails it | Implemented (WP-0.1) |
@@ -254,7 +254,7 @@ measured in Phase 0 beyond the golden test.
 
 | # | Item | Decides | When | Blocking |
 |---|---|---|---|---|
-| 1 | `panic = "abort"` prevents in-process panic isolation of extractors (WP-3.5 needs `catch_unwind`, which requires `panic = "unwind"`, or a worker process). Kept for now to avoid a behavior change | Maintainer, with WP-3.5 | Phase 3 | No |
+| 1 | `panic = "abort"` prevents in-process panic isolation of extractors (WP-3.5 needs `catch_unwind`, which requires `panic = "unwind"`, or a worker process). **Resolved by [ADR-0032](../adr/0032-release-builds-unwind-for-extraction-isolation.md): the release profile moves to `panic = "unwind"` (SPEC-0001 v0.3); the worker transport remains the fallback** | Maintainer, with WP-3.5 | Phase 3 | Yes |
 | 2 | Toolchain bump policy: proposal is a deliberate PR per stable minor release, with all checks green | Maintainer | Before WP-0.4 | No |
 | 3 | The pedantic lint subset may surface many findings in PoC code; WP-0.1 fixes them only where the fix is mechanical, otherwise a lint moves to a follow-up with a changelog entry here | Implementer | WP-0.1 | No |
 | 4 | Tauri build tooling and the root `target/`: `tauri dev/build` must resolve the workspace target directory; verified by R17 | Implementer | WP-0.1 | No |
@@ -268,3 +268,4 @@ measured in Phase 0 beyond the golden test.
 | 0.1 | 2026-11-27 | WP-0.1 implemented R1–R12 and R14–R17. §4.4: `walkdir` ownership is checked in review instead of `cargo-deny` (Tauri build crates depend on it). R13 stays open until the shell drops the PoC's heavy dependencies |
 | 0.1 | 2026-11-27 | WP-0.2 implemented R13 and R18; §5.3 names `crates/seeky-infer/src/inference.rs` as the audited unsafe location. All requirements are implemented |
 | 0.2 | 2026-11-27 | §5.3 adds the `tools/seeky-bench/src/perf/platform.rs` windows-sys exemption (WP-1.6, maintainer-approved) |
+| 0.3 | 2026-11-29 | R8: release `panic` moves from `abort` to `unwind` per [ADR-0032](../adr/0032-release-builds-unwind-for-extraction-isolation.md); the other profile values are unchanged, the Verification cell names the non-test release gate, and §7 open question 1 is resolved |

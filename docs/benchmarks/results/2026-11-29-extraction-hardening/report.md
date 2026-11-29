@@ -268,7 +268,7 @@ users run. Both are exactly what WP-3.5 was for.
 |---|---|
 | Keep in-process extraction behind the hardened seam; no worker transport yet | Confirms SPEC-0008 §7 Q2 / D-0017 on this evidence; a worker stays an option with its own ADR |
 | Fix F1 in the RTF parser | **Done** in `fdef3a3`: `char_boundary` before every slice, the unit test with the exact ten bytes, and the seed `corpus/rtf/malformed-utf8-control.bin`; two 20 s windows per family are clean |
-| Decide `panic = "abort"` vs the worker transport for release builds (F2) | **Proposed ADR** by the orchestrator: relaxing SPEC-0001-R8's release profile is a locked-profile change; the worker transport is the alternative. No profile change in this branch |
+| Decide `panic = "abort"` vs the worker transport for release builds (F2) | **Resolved by accepted [ADR-0032](../../../adr/0032-release-builds-unwind-for-extraction-isolation.md): release builds use `panic = "unwind"`, SPEC-0001-R8 is v0.3, and the worker transport remains the fallback. The release-binary gate and the size/latency report are WP-3.5/WP-9.4 follow-ups.** |
 | Adopt 12 CPU-hours per format family per month as the provisional budget | This report; provisional per methodology §5 |
 | Measure the memory cap per extraction rather than per process | Follow-up when WP-3.4's engine wiring lands `InProcessExtraction`; needs an allocator hook or an audited OS call |
 
