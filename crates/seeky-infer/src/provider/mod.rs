@@ -11,7 +11,7 @@
 #![allow(dead_code)] // WP-5.2 wires measurement/compile into session creation.
 
 mod library;
-mod measurement;
+pub(crate) mod measurement;
 mod probe;
 mod router;
 
@@ -19,7 +19,8 @@ pub(crate) use library::{AssetCache, LibraryPolicy};
 pub(crate) use measurement::{
     MeasurementKey, MeasurementStore, MetricSampler, measure_bounded, measurement_record,
 };
-pub(crate) use probe::{HardwareProbe, ProbeBudget, detect_hardware};
+pub(crate) use probe::{HardwareProbe, PlatformProbe, ProbeBudget, detect_hardware};
+pub(crate) use router::ResilientRunner;
 
 use seeky_core::{
     GpuInfo, GpuVendor, HardwareProfile, MeasurementTable, ProviderAvailability,
