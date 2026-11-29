@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "area": "filename",
+  "corpus": "sdc-smoke",
+  "split": "dev",
+  "limit": 100,
+  "candidates": [
+    {
+      "id": "sql",
+      "revision": "sqlite-3.54.1",
+      "variant": "instr-lower-title-path",
+      "new_engine": false,
+      "run_trec": "raw/slice-exact_identifier/sql.trec",
+      "model_bytes": 0,
+      "runtime_bytes": 0,
+      "query_p95_ms": 0.2577,
+      "integration_cost": "as built; in-SQLite rows, no external files",
+      "coverage": "Windows x64 (T2 development host); T1 CPU-only not available for Stage B"
+    },
+    {
+      "id": "fts5",
+      "revision": "sqlite-3.54.1",
+      "variant": "fts5-field-unicode61-remove_diacritics-2",
+      "new_engine": false,
+      "run_trec": "raw/slice-exact_identifier/fts5.trec",
+      "model_bytes": 0,
+      "runtime_bytes": 77827,
+      "query_p95_ms": 0.1648,
+      "integration_cost": "external component: own SQLite file, rebuild per commit; query-translation shim (quoted prefix terms)",
+      "coverage": "Windows x64 (T2 development host); T1 CPU-only not available for Stage B"
+    },
+    {
+      "id": "fst",
+      "revision": "fst-0.4.7",
+      "variant": "prefix-levenshtein-distance-1",
+      "new_engine": false,
+      "run_trec": "raw/slice-exact_identifier/fst.trec",
+      "model_bytes": 0,
+      "runtime_bytes": 38145,
+      "query_p95_ms": 0.7176,
+      "integration_cost": "external component: fst dictionary plus postings and a rows sidecar; rebuild per commit",
+      "coverage": "Windows x64 (T2 development host); T1 CPU-only not available for Stage B"
+    },
+    {
+      "id": "trigram",
+      "revision": "seeky-0.1.0",
+      "variant": "trigram-and-subsequence",
+      "new_engine": false,
+      "run_trec": "raw/slice-exact_identifier/trigram.trec",
+      "model_bytes": 0,
+      "runtime_bytes": 118302,
+      "query_p95_ms": 0.024,
+      "integration_cost": "external component: in-memory trigram table, a sidecar per commit, resident in RSS",
+      "coverage": "Windows x64 (T2 development host); T1 CPU-only not available for Stage B"
+    }
+  ]
+}

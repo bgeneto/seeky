@@ -1,0 +1,20 @@
+{
+  "backend": "sql-filename",
+  "component_ms": 4.3368,
+  "corpus": "sdc-smoke",
+  "derived_index_bytes": 118302,
+  "documents": 180,
+  "max_distance": 0,
+  "passes": 5,
+  "queries": 40,
+  "query_p50_ms": 0.0404,
+  "query_p95_ms": 0.10160000000000001,
+  "query_p99_ms": 0.1075,
+  "run": "trigram.trec",
+  "samples": 200,
+  "schema_version": 1,
+  "slice": "all",
+  "split": "dev",
+  "store_ms": 92.6732,
+  "variant": "trigram"
+}
