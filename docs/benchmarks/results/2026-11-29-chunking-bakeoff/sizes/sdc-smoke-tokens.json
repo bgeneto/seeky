@@ -1,0 +1,648 @@
+{
+  "schema_version": 1,
+  "corpus": "sdc-smoke",
+  "tokenizer_max": 512,
+  "tokenizers": [
+    "e5-small",
+    "granite-97m-r2",
+    "bekko-a8m"
+  ],
+  "plans": [
+    {
+      "dump": "chars_chars_1200_overlap_200.jsonl",
+      "real_tokens": {
+        "e5-small": {
+          "chunks": 143,
+          "mean": 143.12,
+          "p50": 139,
+          "p95": 235,
+          "p99": 246,
+          "max": 267,
+          "over_max": 0,
+          "share_over_max": 0.0
+        },
+        "granite-97m-r2": {
+          "chunks": 143,
+          "mean": 136.86,
+          "p50": 133,
+          "p95": 199,
+          "p99": 221,
+          "max": 245,
+          "over_max": 0,
+          "share_over_max": 0.0
+        },
+        "bekko-a8m": {
+          "chunks": 143,
+          "mean": 156.92,
+          "p50": 152,
+          "p95": 246,
+          "p99": 267,
+          "max": 286,
+          "over_max": 0,
+          "share_over_max": 0.0
+        }
+      },
+      "real_tokens_input": {},
+      "chunks_with_header": 0
+    },
+    {
+      "dump": "structure_target_128_overlap_32_min_24.jsonl",
+      "real_tokens": {
+        "e5-small": {
+          "chunks": 266,
+          "mean": 89.83,
+          "p50": 86,
+          "p95": 161,
+          "p99": 207,
+          "max": 232,
+          "over_max": 0,
+          "share_over_max": 0.0
+        },
+        "granite-97m-r2": {
+          "chunks": 266,
+          "mean": 85.63,
+          "p50": 82,
+          "p95": 162,
+          "p99": 187,
+          "max": 200,
+          "over_max": 0,
+          "share_over_max": 0.0
+        },
+        "bekko-a8m": {
+          "chunks": 266,
+          "mean": 97.29,
+          "p50": 91,
+          "p95": 185,
+          "p99": 234,
+          "max": 267,
+          "over_max": 0,
+          "share_over_max": 0.0
+        }
+      },
+      "real_tokens_input": {
+        "e5-small": {
+          "chunks": 266,
+          "mean": 91.18,
+          "p50": 86,
+          "p95": 161,
+          "p99": 207,
+          "max": 232,
+          "over_max": 0,
+          "share_over_max": 0.0
+        },
+        "granite-97m-r2": {
+          "chunks": 266,
+          "mean": 87.07,
+          "p50": 83,
+          "p95": 162,
+          "p99": 187,
+          "max": 200,
+          "over_max": 0,
+          "share_over_max": 0.0
+        },
+        "bekko-a8m": {
+          "chunks": 266,
+          "mean": 98.69,
+          "p50": 94,
+          "p95": 185,
+          "p99": 234,
+          "max": 267,
+          "over_max": 0,
+          "share_over_max": 0.0
+        }
+      },
+      "chunks_with_header": 798
+    },
+    {
+      "dump": "structure_target_256_overlap_32_min_24.jsonl",
+      "real_tokens": {
+        "e5-small": {
+          "chunks": 240,
+          "mean": 96.68,
+          "p50": 87,
+          "p95": 209,
+          "p99": 250,
+          "max": 288,
+          "over_max": 0,
+          "share_over_max": 0.0
+        },
+        "granite-97m-r2": {
+          "chunks": 240,
+          "mean": 92.29,
+          "p50": 85,
+          "p95": 195,
+          "p99": 212,
+          "max": 245,
+          "over_max": 0,
+          "share_over_max": 0.0
+        },
+        "bekko-a8m": {
+          "chunks": 240,
+          "mean": 105.03,
+          "p50": 94,
+          "p95": 223,
+          "p99": 267,
+          "max": 286,
+          "over_max": 0,
+          "share_over_max": 0.0
+        }
+      },
+      "real_tokens_input": {
+        "e5-small": {
+          "chunks": 240,
+          "mean": 98.15,
+          "p50": 89,
+          "p95": 209,
+          "p99": 250,
+          "max": 288,
+          "over_max": 0,
+          "share_over_max": 0.0
+        },
+        "granite-97m-r2": {
+          "chunks": 240,
+          "mean": 93.85,
+          "p50": 87,
+          "p95": 195,
+          "p99": 212,
+          "max": 245,
+          "over_max": 0,
+          "share_over_max": 0.0
+        },
+        "bekko-a8m": {
+          "chunks": 240,
+          "mean": 106.56,
+          "p50": 97,
+          "p95": 223,
+          "p99": 267,
+          "max": 286,
+          "over_max": 0,
+          "share_over_max": 0.0
+        }
+      },
+      "chunks_with_header": 720
+    },
+    {
+      "dump": "structure_target_384_overlap_48_min_24.jsonl",
+      "real_tokens": {
+        "e5-small": {
+          "chunks": 236,
+          "mean": 99.13,
+          "p50": 88,
+          "p95": 204,
+          "p99": 267,
+          "max": 401,
+          "over_max": 0,
+          "share_over_max": 0.0
+        },
+        "granite-97m-r2": {
+          "chunks": 236,
+          "mean": 94.69,
+          "p50": 85,
+          "p95": 195,
+          "p99": 237,
+          "max": 323,
+          "over_max": 0,
+          "share_over_max": 0.0
+        },
+        "bekko-a8m": {
+          "chunks": 236,
+          "mean": 107.78,
+          "p50": 95,
+          "p95": 234,
+          "p99": 267,
+          "max": 344,
+          "over_max": 0,
+          "share_over_max": 0.0
+        }
+      },
+      "real_tokens_input": {
+        "e5-small": {
+          "chunks": 236,
+          "mean": 100.63,
+          "p50": 90,
+          "p95": 204,
+          "p99": 267,
+          "max": 401,
+          "over_max": 0,
+          "share_over_max": 0.0
+        },
+        "granite-97m-r2": {
+          "chunks": 236,
+          "mean": 96.28,
+          "p50": 88,
+          "p95": 195,
+          "p99": 237,
+          "max": 323,
+          "over_max": 0,
+          "share_over_max": 0.0
+        },
+        "bekko-a8m": {
+          "chunks": 236,
+          "mean": 109.33,
+          "p50": 98,
+          "p95": 234,
+          "p99": 267,
+          "max": 344,
+          "over_max": 0,
+          "share_over_max": 0.0
+        }
+      },
+      "chunks_with_header": 708
+    },
+    {
+      "dump": "structure_target_384_overlap_48_min_24_header_0.jsonl",
+      "real_tokens": {
+        "e5-small": {
+          "chunks": 236,
+          "mean": 99.13,
+          "p50": 88,
+          "p95": 204,
+          "p99": 267,
+          "max": 401,
+          "over_max": 0,
+          "share_over_max": 0.0
+        },
+        "granite-97m-r2": {
+          "chunks": 236,
+          "mean": 94.69,
+          "p50": 85,
+          "p95": 195,
+          "p99": 237,
+          "max": 323,
+          "over_max": 0,
+          "share_over_max": 0.0
+        },
+        "bekko-a8m": {
+          "chunks": 236,
+          "mean": 107.78,
+          "p50": 95,
+          "p95": 234,
+          "p99": 267,
+          "max": 344,
+          "over_max": 0,
+          "share_over_max": 0.0
+        }
+      },
+      "real_tokens_input": {},
+      "chunks_with_header": 0
+    },
+    {
+      "dump": "structure_target_512_overlap_64_min_24.jsonl",
+      "real_tokens": {
+        "e5-small": {
+          "chunks": 236,
+          "mean": 99.37,
+          "p50": 88,
+          "p95": 204,
+          "p99": 267,
+          "max": 404,
+          "over_max": 0,
+          "share_over_max": 0.0
+        },
+        "granite-97m-r2": {
+          "chunks": 236,
+          "mean": 94.87,
+          "p50": 86,
+          "p95": 195,
+          "p99": 245,
+          "max": 321,
+          "over_max": 0,
+          "share_over_max": 0.0
+        },
+        "bekko-a8m": {
+          "chunks": 236,
+          "mean": 107.98,
+          "p50": 96,
+          "p95": 234,
+          "p99": 286,
+          "max": 338,
+          "over_max": 0,
+          "share_over_max": 0.0
+        }
+      },
+      "real_tokens_input": {
+        "e5-small": {
+          "chunks": 236,
+          "mean": 100.87,
+          "p50": 90,
+          "p95": 204,
+          "p99": 267,
+          "max": 404,
+          "over_max": 0,
+          "share_over_max": 0.0
+        },
+        "granite-97m-r2": {
+          "chunks": 236,
+          "mean": 96.46,
+          "p50": 88,
+          "p95": 195,
+          "p99": 245,
+          "max": 321,
+          "over_max": 0,
+          "share_over_max": 0.0
+        },
+        "bekko-a8m": {
+          "chunks": 236,
+          "mean": 109.54,
+          "p50": 98,
+          "p95": 234,
+          "p99": 286,
+          "max": 338,
+          "over_max": 0,
+          "share_over_max": 0.0
+        }
+      },
+      "chunks_with_header": 708
+    },
+    {
+      "dump": "token_target_128_overlap_0.jsonl",
+      "real_tokens": {
+        "e5-small": {
+          "chunks": 285,
+          "mean": 71.09,
+          "p50": 80,
+          "p95": 113,
+          "p99": 139,
+          "max": 143,
+          "over_max": 0,
+          "share_over_max": 0.0
+        },
+        "granite-97m-r2": {
+          "chunks": 285,
+          "mean": 68.33,
+          "p50": 73,
+          "p95": 108,
+          "p99": 158,
+          "max": 168,
+          "over_max": 0,
+          "share_over_max": 0.0
+        },
+        "bekko-a8m": {
+          "chunks": 285,
+          "mean": 78.1,
+          "p50": 81,
+          "p95": 132,
+          "p99": 207,
+          "max": 241,
+          "over_max": 0,
+          "share_over_max": 0.0
+        }
+      },
+      "real_tokens_input": {},
+      "chunks_with_header": 0
+    },
+    {
+      "dump": "token_target_128_overlap_32.jsonl",
+      "real_tokens": {
+        "e5-small": {
+          "chunks": 311,
+          "mean": 77.23,
+          "p50": 82,
+          "p95": 113,
+          "p99": 138,
+          "max": 143,
+          "over_max": 0,
+          "share_over_max": 0.0
+        },
+        "granite-97m-r2": {
+          "chunks": 311,
+          "mean": 74.06,
+          "p50": 74,
+          "p95": 108,
+          "p99": 144,
+          "max": 168,
+          "over_max": 0,
+          "share_over_max": 0.0
+        },
+        "bekko-a8m": {
+          "chunks": 311,
+          "mean": 84.39,
+          "p50": 83,
+          "p95": 131,
+          "p99": 207,
+          "max": 241,
+          "over_max": 0,
+          "share_over_max": 0.0
+        }
+      },
+      "real_tokens_input": {},
+      "chunks_with_header": 0
+    },
+    {
+      "dump": "token_target_256_overlap_0.jsonl",
+      "real_tokens": {
+        "e5-small": {
+          "chunks": 161,
+          "mean": 125.84,
+          "p50": 136,
+          "p95": 193,
+          "p99": 207,
+          "max": 214,
+          "over_max": 0,
+          "share_over_max": 0.0
+        },
+        "granite-97m-r2": {
+          "chunks": 161,
+          "mean": 120.6,
+          "p50": 127,
+          "p95": 189,
+          "p99": 195,
+          "max": 201,
+          "over_max": 0,
+          "share_over_max": 0.0
+        },
+        "bekko-a8m": {
+          "chunks": 161,
+          "mean": 138.3,
+          "p50": 139,
+          "p95": 223,
+          "p99": 252,
+          "max": 267,
+          "over_max": 0,
+          "share_over_max": 0.0
+        }
+      },
+      "real_tokens_input": {},
+      "chunks_with_header": 0
+    },
+    {
+      "dump": "token_target_256_overlap_32.jsonl",
+      "real_tokens": {
+        "e5-small": {
+          "chunks": 162,
+          "mean": 128.22,
+          "p50": 136,
+          "p95": 193,
+          "p99": 207,
+          "max": 214,
+          "over_max": 0,
+          "share_over_max": 0.0
+        },
+        "granite-97m-r2": {
+          "chunks": 162,
+          "mean": 122.55,
+          "p50": 128,
+          "p95": 187,
+          "p99": 195,
+          "max": 201,
+          "over_max": 0,
+          "share_over_max": 0.0
+        },
+        "bekko-a8m": {
+          "chunks": 162,
+          "mean": 140.4,
+          "p50": 139,
+          "p95": 221,
+          "p99": 252,
+          "max": 267,
+          "over_max": 0,
+          "share_over_max": 0.0
+        }
+      },
+      "real_tokens_input": {},
+      "chunks_with_header": 0
+    },
+    {
+      "dump": "token_target_384_overlap_0.jsonl",
+      "real_tokens": {
+        "e5-small": {
+          "chunks": 142,
+          "mean": 142.68,
+          "p50": 139,
+          "p95": 228,
+          "p99": 247,
+          "max": 267,
+          "over_max": 0,
+          "share_over_max": 0.0
+        },
+        "granite-97m-r2": {
+          "chunks": 142,
+          "mean": 136.68,
+          "p50": 133,
+          "p95": 200,
+          "p99": 221,
+          "max": 245,
+          "over_max": 0,
+          "share_over_max": 0.0
+        },
+        "bekko-a8m": {
+          "chunks": 142,
+          "mean": 156.82,
+          "p50": 150,
+          "p95": 246,
+          "p99": 267,
+          "max": 286,
+          "over_max": 0,
+          "share_over_max": 0.0
+        }
+      },
+      "real_tokens_input": {},
+      "chunks_with_header": 0
+    },
+    {
+      "dump": "token_target_384_overlap_0_header_1.jsonl",
+      "real_tokens": {
+        "e5-small": {
+          "chunks": 142,
+          "mean": 142.68,
+          "p50": 139,
+          "p95": 228,
+          "p99": 247,
+          "max": 267,
+          "over_max": 0,
+          "share_over_max": 0.0
+        },
+        "granite-97m-r2": {
+          "chunks": 142,
+          "mean": 136.68,
+          "p50": 133,
+          "p95": 200,
+          "p99": 221,
+          "max": 245,
+          "over_max": 0,
+          "share_over_max": 0.0
+        },
+        "bekko-a8m": {
+          "chunks": 142,
+          "mean": 156.82,
+          "p50": 150,
+          "p95": 246,
+          "p99": 267,
+          "max": 286,
+          "over_max": 0,
+          "share_over_max": 0.0
+        }
+      },
+      "real_tokens_input": {
+        "e5-small": {
+          "chunks": 142,
+          "mean": 142.68,
+          "p50": 139,
+          "p95": 228,
+          "p99": 247,
+          "max": 267,
+          "over_max": 0,
+          "share_over_max": 0.0
+        },
+        "granite-97m-r2": {
+          "chunks": 142,
+          "mean": 136.68,
+          "p50": 133,
+          "p95": 200,
+          "p99": 221,
+          "max": 245,
+          "over_max": 0,
+          "share_over_max": 0.0
+        },
+        "bekko-a8m": {
+          "chunks": 142,
+          "mean": 156.82,
+          "p50": 150,
+          "p95": 246,
+          "p99": 267,
+          "max": 286,
+          "over_max": 0,
+          "share_over_max": 0.0
+        }
+      },
+      "chunks_with_header": 426
+    },
+    {
+      "dump": "token_target_384_overlap_64.jsonl",
+      "real_tokens": {
+        "e5-small": {
+          "chunks": 143,
+          "mean": 143.2,
+          "p50": 139,
+          "p95": 235,
+          "p99": 250,
+          "max": 267,
+          "over_max": 0,
+          "share_over_max": 0.0
+        },
+        "granite-97m-r2": {
+          "chunks": 143,
+          "mean": 136.87,
+          "p50": 133,
+          "p95": 200,
+          "p99": 221,
+          "max": 245,
+          "over_max": 0,
+          "share_over_max": 0.0
+        },
+        "bekko-a8m": {
+          "chunks": 143,
+          "mean": 156.97,
+          "p50": 152,
+          "p95": 246,
+          "p99": 267,
+          "max": 286,
+          "over_max": 0,
+          "share_over_max": 0.0
+        }
+      },
+      "real_tokens_input": {},
+      "chunks_with_header": 0
+    }
+  ]
+}
