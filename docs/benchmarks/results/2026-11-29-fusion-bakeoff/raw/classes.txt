@@ -1,0 +1,47 @@
+| system | query class | n | nDCG@10 | MRR@10 | Recall@10 |
+|---|---|---:|---:|---:|---:|
+| rrf-k60 | conceptual | 25 | 0.3888 | 0.4358 | 0.5008 |
+| rrf-k60 | identifier | 5 | 0.5269 | 0.3841 | 1.0000 |
+| rrf-k60 | navigational | 10 | 0.1170 | 0.0711 | 0.2500 |
+| rrf-k10 | conceptual | 25 | 0.4560 | 0.5017 | 0.5768 |
+| rrf-k10 | identifier | 5 | 0.6123 | 0.4833 | 1.0000 |
+| rrf-k10 | navigational | 10 | 0.0631 | 0.0500 | 0.1000 |
+| rrf-k30 | conceptual | 25 | 0.4191 | 0.4541 | 0.5592 |
+| rrf-k30 | identifier | 5 | 0.5379 | 0.3952 | 1.0000 |
+| rrf-k30 | navigational | 10 | 0.0993 | 0.0611 | 0.2000 |
+| rrf-k100 | conceptual | 25 | 0.3859 | 0.4432 | 0.4875 |
+| rrf-k100 | identifier | 5 | 0.5065 | 0.3611 | 1.0000 |
+| rrf-k100 | navigational | 10 | 0.1170 | 0.0711 | 0.2500 |
+| wr-fname-low | conceptual | 25 | 0.5436 | 0.6374 | 0.6102 |
+| wr-fname-low | identifier | 5 | 0.8262 | 0.7667 | 1.0000 |
+| wr-fname-low | navigational | 10 | 0.1378 | 0.1125 | 0.2000 |
+| wr-fname-010 | conceptual | 25 | 0.5631 | 0.6063 | 0.6119 |
+| wr-fname-010 | identifier | 5 | 1.0000 | 1.0000 | 1.0000 |
+| wr-fname-010 | navigational | 10 | 0.0801 | 0.0444 | 0.2000 |
+| wr-fname-050 | conceptual | 25 | 0.4466 | 0.4848 | 0.5692 |
+| wr-fname-050 | identifier | 5 | 0.7036 | 0.6067 | 1.0000 |
+| wr-fname-050 | navigational | 10 | 0.1009 | 0.0625 | 0.2000 |
+| wr-fname-high | conceptual | 25 | 0.3415 | 0.4148 | 0.4345 |
+| wr-fname-high | identifier | 5 | 0.3440 | 0.2686 | 0.6000 |
+| wr-fname-high | navigational | 10 | 0.1186 | 0.0725 | 0.2500 |
+| convex-equal | conceptual | 25 | 0.5039 | 0.5413 | 0.5714 |
+| convex-equal | identifier | 5 | 0.7047 | 0.6000 | 1.0000 |
+| convex-equal | navigational | 10 | 0.0590 | 0.0211 | 0.2000 |
+| convex-fname-low | conceptual | 25 | 0.5683 | 0.6020 | 0.6215 |
+| convex-fname-low | identifier | 5 | 1.0000 | 1.0000 | 1.0000 |
+| convex-fname-low | navigational | 10 | 0.0950 | 0.0379 | 0.3000 |
+| convex-fname-010 | conceptual | 25 | 0.5662 | 0.6020 | 0.6182 |
+| convex-fname-010 | identifier | 5 | 1.0000 | 1.0000 | 1.0000 |
+| convex-fname-010 | navigational | 10 | 0.0950 | 0.0379 | 0.3000 |
+| convex-fname-050 | conceptual | 25 | 0.5571 | 0.5980 | 0.5847 |
+| convex-fname-050 | identifier | 5 | 1.0000 | 1.0000 | 1.0000 |
+| convex-fname-050 | navigational | 10 | 0.0918 | 0.0347 | 0.3000 |
+| qcw | conceptual | 25 | 0.5687 | 0.6320 | 0.6275 |
+| qcw | identifier | 5 | 0.2774 | 0.2400 | 0.4000 |
+| qcw | navigational | 10 | 0.0387 | 0.0200 | 0.1000 |
+| lexical-only (reference) | conceptual | 25 | 0.5625 | 0.6024 | 0.5982 |
+| lexical-only (reference) | identifier | 5 | 1.0000 | 1.0000 | 1.0000 |
+| lexical-only (reference) | navigational | 10 | 0.0950 | 0.0379 | 0.3000 |
+| filename-only (reference) | conceptual | 25 | 0.1371 | 0.2407 | 0.1557 |
+| filename-only (reference) | identifier | 5 | 0.0712 | 0.0333 | 0.2000 |
+| filename-only (reference) | navigational | 10 | 0.0000 | 0.0000 | 0.0000 |
