@@ -2,14 +2,14 @@
 
 | Field | Value |
 |---|---|
-| Status | Draft |
+| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
 | Version | 0.2 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 4 — WP-4.1, WP-4.2, WP-4.4, WP-4.5, WP-4.6, WP-4.7, WP-4.8, WP-4.9 |
 | Crates touched | `seeky-core` (`RankingConfig` and its sub-configs, ranking-diagnostics types, `RankingStage`, `RankingConfigError` — data only, `std`/`serde`/`thiserror`); `seeky-search` (stage modules, `RankingError`, fusion, document layer, dedupe, rerank orchestration, diversity, `RankingOutcome`); `seeky-engine` (wiring, `search_ranked`, outcome assembly); no schema change (SPEC-0006 owns storage) |
 | Governing docs | [vision](../product/vision.md) P1, P3, P4, P5, P7, P8 and §4; [ADR-0003](../adr/0003-hybrid-retrieval-rrf.md); [ADR-0013](../adr/0013-hierarchical-multilingual-retrieval.md); [ADR-0018](../adr/0018-lexical-first-availability.md); [ADR-0019](../adr/0019-single-inference-engine.md); [ADR-0023](../adr/0023-multimodal-ready-engine.md); [ADR-0024](../adr/0024-source-code-indexing-opt-in.md); [ADR-0027](../adr/0027-progressive-reranking-budget.md); [architecture/retrieval-engine.md](../architecture/retrieval-engine.md) §2–§11; [methodology](../benchmarks/methodology.md) §3.1, §5.1, §5.5, §6–§7 |
 | Benchmark gates | S1, S2, S3, S4, S5, S6, R3, Q1, Q2, Q4, Q6, Q7; report B3 (WP-4.12) |
-| References, does not redefine | [SPEC-0002](SPEC-0002-engine-api.md) §4, §9.4 (request, outcome, telemetry, filter report, config snapshot); SPEC-0002 v2 (WP-4.3: progressive sessions, stage emission, cancellation transport — **not yet written**); [SPEC-0005](SPEC-0005-model-manifest-and-ort-adapter.md) §4.2 (`TextEmbedder`, `CrossEncoderReranker`, `RerankOptions`, `CancelToken`); [SPEC-0006](SPEC-0006-storage-index-backends-and-generations.md) §4.4 (index traits, tagged rankings), §4.5 (`ReadSnapshot`); [SPEC-0007](SPEC-0007-indexing-pipeline.md) (index-time digests); SPEC-0008 (Draft, not yet on `main`: passage character spans, locators, boilerplate blocks); [SPEC-0011](SPEC-0011-snippet-engine.md) (snippet extraction) |
+| References, does not redefine | [SPEC-0002](SPEC-0002-engine-api.md) §4, §9.4 (request, outcome, telemetry, filter report, config snapshot); SPEC-0002 v2 (WP-4.3: progressive sessions, stage emission, cancellation transport — **not yet written**); [SPEC-0005](SPEC-0005-model-manifest-and-ort-adapter.md) §4.2 (`TextEmbedder`, `CrossEncoderReranker`, `RerankOptions`, `CancelToken`); [SPEC-0006](SPEC-0006-storage-index-backends-and-generations.md) §4.4 (index traits, tagged rankings), §4.5 (`ReadSnapshot`); [SPEC-0007](SPEC-0007-indexing-pipeline.md) (index-time digests); [SPEC-0008](SPEC-0008-document-extraction.md) (passage character spans, locators, boilerplate blocks); [SPEC-0011](SPEC-0011-snippet-engine.md) (snippet extraction) |
 
 ## 1. Problem and goal
 
@@ -868,3 +868,4 @@ Cross-spec positions this draft takes, stated so a reviewer can check them:
 |---|---|---|
 | 0.1 | 2026-11-29 | Initial Draft for WP-4.1, WP-4.2, WP-4.4–WP-4.9 |
 | 0.2 | 2026-11-29 | First-review revision: `RankingConfig` moved to `seeky-core` (no reverse re-export); frozen v1 `EngineConfigSnapshot` kept and the ranking version/hash moved to the run record; added the evaluation-only `search_ranked`/`RankingDiagnostics` data path for `seeky-bench` (R58); per-emission stage order with `Reaggregate` and `Snippets`; determinism qualified to fixed component outcomes (R7); exact document-signal normalization formulas (R24/§5.4); `RankingCandidateDepths` with `0 = disabled` and `visual` (R3); dense calibration moved inside the dense retriever before ranking (R35); length corrections off by default (R38); quoted-phrase guarantee scoped to the filtered candidate set (R14); plus the review's non-blocking corrections (error type, version bump on shape change, telemetry stage mapping, config observability, path/ratio rules, vector-hydration skip, S6-over-floor precedence, fallback-similarity key) |
+| 0.2 | 2026-11-29 | Delegated acceptance (ADR-0029) after the re-review of v0.2: status set to `Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029)`; the SPEC-0008 reference now links the accepted document (rebase onto `f760a91`); no requirement text changed. Decision log D-0029–D-0033. |

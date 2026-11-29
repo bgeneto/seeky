@@ -22,7 +22,106 @@ Entry format:
 
 ## Entries
 
-### D-0028 — SPEC-0012 lane decisions: supplier, latent GPU path, licence gate, follow-ups (2026-11-29)
+### D-0033 — SPEC-0006 read-side fields and the SPEC-0011 `snippets.*` shape bump are follow-up revisions (2026-11-29)
+- By: `llm:deepseek-flash` (Lane P15 spec author), WP-4.5, WP-4.10; recorded at the delegated acceptance
+- Options: amend SPEC-0006 and SPEC-0011 silently in the acceptance commits, or record
+  the additions as named follow-up revisions with their own reviewers.
+- Chosen: record them as follow-ups, because each changes a document another
+  lane owns: SPEC-0006 (next version) must expose `content_hash`, `simhash`,
+  `text_hash`, `start_offset`, `end_offset`, `locator`, and an optional passage
+  vector in `FileView`/`PassageView` before WP-4.5 can read them (today's views
+  expose none, verified against `crates/seeky-store/src/db.rs`), and SPEC-0011
+  v0.2's remaining `snippets.*` fields are a `RankingConfig` shape change that
+  bumps `version` to 2 at WP-4.10 (not a value-only change). Until SPEC-0006
+  lands, SPEC-0010 R30/R31 make the absence a counted no-op.
+- Revert: fold the fields into the owning documents now and withdraw the
+  follow-up notes from SPEC-0010 §7 Q2 and SPEC-0011 §4.2/§7 Q3.
+- Links: [SPEC-0010](../specs/SPEC-0010-ranking-pipeline.md) §4.2, §7 Q2, R30/R31;
+  [SPEC-0011](../specs/SPEC-0011-snippet-engine.md) §4.2, §7 Q3;
+  [SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md);
+  [PR #49](https://github.com/bgeneto/seeky/pull/49)
+
+### D-0032 — S6 takes precedence over the 10-pair floor; dense calibration runs in the retriever; length correction ships off (2026-11-29)
+- By: `llm:deepseek-flash` (Lane P15 spec author), WP-4.6, WP-4.8; recorded at the delegated acceptance
+- Options: keep the 10-pair rerank floor by overrunning S6 on a slow query, or skip
+  reranking for that query; calibrate dense scores after the ranking (a no-op under
+  rank-only RRF) or before it; enable the length corrections by default or off
+  until the WP-4.6 ablation.
+- Chosen: S6 wins (ADR-0027 is a budget; the floor bounds the configured depth, so
+  the pipeline records `RerankOutcome::Skipped { reason: SkipReason::Budget }` and
+  keeps the Refined ordering); the dense bucket factor is applied inside the dense
+  retriever before ranking and depth truncation, so it can change the dense rank
+  order without breaking rank-only fusion (R35); length corrections ship off
+  (`document.weights.length = 0`, `dense_min_tokens` unset, bucket factors 1.0)
+  until the WP-4.6 report (R38); MMR `min_rel_ratio`, aggregation weights, depth,
+  and the `length_prior` curve stay provisional and report-owned.
+- Revert: restore the previous §4.2/§5.5 text; the WP-4.8 report must then confirm
+  the precedence before any implementation relies on it, and enabling a length
+  correction needs its report and a Q2 check.
+- Links: [SPEC-0010](../specs/SPEC-0010-ranking-pipeline.md) R35, R38, R44, §5.5,
+  §7 Q13; [ADR-0027](../adr/0027-progressive-reranking-budget.md);
+  [PR #49](https://github.com/bgeneto/seeky/pull/49)
+
+### D-0031 — Exact-slice snippets use character spans with one char-to-byte conversion; the §6.2 metrics are the adoption gate (2026-11-29)
+- By: `llm:deepseek-flash` (Lane P15 spec author), WP-4.10; recorded at the delegated acceptance
+- Options: store and pass byte spans (changing SPEC-0008 and the as-built
+  `SearchHit.start/end`), or keep the index's character spans and convert once at
+  the snippet boundary; adopt an undefined "snippet evidence-hit rate"/"span F1"
+  or define both precisely.
+- Chosen: keep character spans (`PassageSpan.start_char/end_char`, SPEC-0008
+  `TextSpan`) and convert once with `char_indices`, returning byte offsets into
+  the canonical text (R33); define evidence-hit rate and byte-level span F1 with
+  units, miss handling, micro/macro, 95 % CIs, and a paired test (§6.2), which
+  become the WP-4.10 adoption gate (R28) and are proposed to SPEC-0003 §4.4.
+- Revert: move the conversion into the extractor/store and change every offset
+  consumer; withdrawing the metrics would leave the scorer bake-off unmeasurable.
+- Links: [SPEC-0011](../specs/SPEC-0011-snippet-engine.md) R33, §6.2, §7 Q1;
+  [SPEC-0008](../specs/SPEC-0008-document-extraction.md);
+  [PR #50](https://github.com/bgeneto/seeky/pull/50)
+
+### D-0030 — RankingConfig lives in seeky-core; the v1 config snapshot stays frozen; search_ranked is the ablation path (2026-11-29)
+- By: `llm:deepseek-flash` (Lane P15 spec author), WP-4.1; recorded at the delegated acceptance
+- Options: keep `RankingConfig` in `seeky-search` and project it from
+  `seeky-engine`, or move the data-only type to `seeky-core`; extend the frozen v1
+  `EngineConfigSnapshot` now, or record the ranking hash separately and defer the
+  snapshot keys to SPEC-0002 v2; expose ablation signals through an engine-only
+  method or leave `seeky-bench` without a data path.
+- Chosen: `RankingConfig` and its sub-types live in `seeky-core` as data (no
+  `seeky-search` dependency and no reverse re-export); the v1
+  `EngineConfigSnapshot` stays byte-identical, and `ranking_config_version` /
+  `ranking_config_hash` are a **separate** run-record field alongside the harness
+  `config_hash` until SPEC-0002 v2 adds the keys and bumps `schema_version` (so
+  no existing baseline is invalidated without the bump); `Engine::search_ranked`
+  → `RankedOutcome { SearchOutcome, RankingDiagnostics }` is the evaluation-only
+  ablation path under an additive SPEC-0002 v1.2 row, never a shell command; the
+  v2 snapshot and finer telemetry keys are deferred.
+- Revert: move the types back to `seeky-search`, fold the ranking hash into the v1
+  snapshot, and withdraw R58 and the v1.2 request; `seeky-bench` loses the
+  ablation data path.
+- Links: [SPEC-0010](../specs/SPEC-0010-ranking-pipeline.md) §4.2, §4.5, R1, R4,
+  R58, §7 Q3; [PR #49](https://github.com/bgeneto/seeky/pull/49)
+
+### D-0029 — Delegated acceptance of SPEC-0010 v0.2 and SPEC-0011 v0.2 (2026-11-29)
+- By: `llm:deepseek-flash@2026-11-29` (acceptance reviewer, ADR-0029); records written by the Lane P15 author
+- Options: accept both approved drafts, send either back for another revision, or
+  leave them Draft.
+- Chosen: accept both, because the reviewer approved them at the reviewed heads
+  after the v0.2 revision, in a separate session that did not write or edit
+  either document (ADR-0029): SPEC-0010 v0.2 at `1ea0fb1` (58/58 requirement IDs
+  mapped in §6.1) and SPEC-0011 v0.2 at `9bb9ae1` (33/33). The status line is
+  exactly `Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029)`;
+  SPEC-0010's header and index row are set in this commit, and SPEC-0011's are
+  set on its rebased branch (`spec/0010-0011-phase4`) in the same acceptance
+  cycle once #49 merges, so the tree never claims a status it does not contain.
+  The version stays 0.2 and no requirement text changed.
+- Revert: restore `Draft` in both headers and the specs index, and add a
+  superseding entry that names this one.
+- Links: [PR #49](https://github.com/bgeneto/seeky/pull/49),
+  [SPEC-0010 approval](https://github.com/bgeneto/seeky/pull/49#issuecomment-7252033146),
+  [PR #50](https://github.com/bgeneto/seeky/pull/50),
+  [SPEC-0011 approval](https://github.com/bgeneto/seeky/pull/50#issuecomment-7252034582)
+
+### D-0028 - SPEC-0012 lane decisions: supplier, latent GPU path, licence gate, follow-ups (2026-11-29)
 - By: `llm:deepseek-flash` (spec author, Lane P13), WP-5.1; accepted under the ADR-0029 delegation
 - Options: model Windows ML as a new manifest `ProviderKind` value, or as an EP
   supplier over an existing kind; ship a GPU provider for `full_speed`, or leave
