@@ -22,7 +22,65 @@ Entry format:
 
 ## Entries
 
-### D-0042 — The OCR language rule and the amendment gate before WP-3.8 (2026-11-29)
+### D-0046 — WP-3.4 ships no new crate and vendors the Unicode tables as data (2026-11-29)
+- By: orchestrator, WP-3.4
+- Question: SPEC-0008 needs NFC, a per-block language identifier, and XML/RTF/
+  MIME handling; the permissive-license lane did not authorize new crates or
+  edits to `candidates.md`/`deny.toml`.
+- Options: add `unicode-normalization` and parser crates (each needing the
+  ADR-0022 screen and root `Cargo.toml`), or implement the small subset in
+  `seeky-extract` from generated Unicode data.
+- Chosen: the in-crate implementation, with `unicode/tables.rs` generated from
+  UCD 17.0.0 under the Unicode License v3 (already `Unicode-3.0` in
+  `deny.toml`), attributed in `NOTICE.md`; hand-written XML/RTF/MIME subsets
+  behind the same typed errors. No new dependency, no root manifest change.
+- Revert: swap in `unicode-normalization` and the chosen parser crates after
+  an ADR-0022 screen and a `candidates.md` row at a later WP.
+- Links: [PR #55](https://github.com/bgeneto/seeky/pull/55),
+  [SPEC-0008](../specs/SPEC-0008-document-extraction.md), [NOTICE](../NOTICE.md)
+
+### D-0045 — The R40 ingress table stands in until SPEC-0008 Appendix A is wired (2026-11-29)
+- By: orchestrator, WP-3.1
+- Question: SPEC-0007-R40 needs a class/extension gate before the extraction
+  crate is wired into the engine; SPEC-0008 Appendix A now owns the list.
+- Options: block WP-3.1 on the engine wiring, or use an explicit ingress table
+  behind `index.code_indexing` (off by default) and replace it when the
+  extractor registry lands in the engine.
+- Chosen: the explicit table, with source code not indexed by default; the v1
+  summary carries typed reasons rather than paths. The table is the single
+  place to swap for Appendix A in the wiring commit.
+- Revert: delete the table and read Appendix A from `seeky-extract`'s registry
+  when the engine wiring lands.
+- Links: [PR #56](https://github.com/bgeneto/seeky/pull/56),
+  [SPEC-0007](../specs/SPEC-0007-indexing-pipeline.md)
+
+### D-0044 — WP-3.1 adds three read-snapshot accessors (2026-11-29)
+- By: orchestrator, WP-3.1
+- Question: the scheduler and status need `coverage`, `job_ids_for_path`, and
+  `passages_for_file`; the frozen read surface had no equivalent.
+- Options: add them to `ReadSnapshot`, or reach into the store from the engine
+  (forbidden by ADR-0015).
+- Chosen: three additive `ReadSnapshot` reads, keeping one reader path and the
+  engine free of SQL. No command shape changed.
+- Revert: fold them back into an existing read if the scheduler stops needing
+  the path-scoped and per-file views.
+- Links: [PR #56](https://github.com/bgeneto/seeky/pull/56),
+  [SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md)
+
+### D-0043 — WP-3.1 adds a non-terminal `DeferJob` write for backoff (2026-11-29)
+- By: orchestrator, WP-3.1
+- Question: R10's persisted backoff needs to reschedule a job without making it
+  terminal, but the write set had only terminal outcomes.
+- Options: reuse a terminal command and re-enqueue (loses attempts), or add a
+  non-terminal write.
+- Chosen: `WriteCommand::DeferJob`, which persists the attempt count and
+  `not_before`, so a crash keeps the backoff. It is one command, not a second
+  writer path.
+- Revert: remove `DeferJob` when R10's backoff moves into the job row update.
+- Links: [PR #56](https://github.com/bgeneto/seeky/pull/56),
+  [SPEC-0007](../specs/SPEC-0007-indexing-pipeline.md)
+
+### D-0042 - The OCR language rule and the amendment gate before WP-3.8 (2026-11-29)
 - By: orchestrator, WP-2.11 / WP-3.8; recorded at the delegated acceptance of SPEC-0009
 - Options: (A) add a second language-identification pass over OCR text in 1.0;
   (B) keep the language recorded at extraction and defer a re-identification

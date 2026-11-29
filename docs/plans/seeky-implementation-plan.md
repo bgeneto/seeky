@@ -774,9 +774,11 @@ maintainer are in the [decision log](decision-log.md).
    accelerator provider metadata follows Phase 5. The orchestrator starts each
    lane when its dependencies are merged.
 8. Phase 3: SPEC-0007 v0.4 and SPEC-0008 v0.3 are Accepted under ADR-0029
-   (D-0017); WP-3.1 (jobs, scheduler, governor) is running and WP-3.4
-   (extraction, language ID, chunking) follows. SPEC-0010 to SPEC-0013 are
-   Accepted; SPEC-0009 and SPEC-0015 are in final review. Phase 2 still owes
-   WP-2.6 Stage B/C, WP-2.9 (running), WP-2.10 (after WP-3.4), and WP-2.12.
+   (D-0017); WP-3.1 (jobs, scheduler, governor) and WP-3.4 (extraction,
+   language ID, chunking) are merged and In progress, on the paths and
+   remaining items in their §15.3 rows. All written specs (SPEC-0007 to
+   SPEC-0015) are Accepted; WP-3.8 waits on the five SPEC-0009 amendments.
+   Phase 2 still owes WP-2.6 Stage B/C, WP-2.9 (running), WP-2.10 (running),
+   and WP-2.12.
    Decide whether the lexical smoke gate should extract PDFs or be documented
    as PDF-free before WP-2.12 (D-0018).

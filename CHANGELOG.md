@@ -12,6 +12,12 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- OCR asset-pack spec accepted (SPEC-0009 v0.3, delegated under ADR-0029): the
+  CPU default tier and optional GPU pack as two asset classes, per-page
+  provenance with selective re-OCR, the `ImageOnly`/`Unavailable` outcomes, the
+  O1-O4/S2/S5 evidence rules, and the five cross-spec amendments (SPEC-0005
+  v1.1, SPEC-0006 v0.4, SPEC-0007 v0.5, SPEC-0008 v0.4, SPEC-0013 v0.4) that
+  gate WP-3.8's first commit.
 - Durable indexing scheduler and governor (WP-3.1, SPEC-0007 R1, R2, R4, R5,
   R7-R9, R11-R14, R31, R32, R35, R36, R39-R42): the job model and two-speed
   lanes, the store's migration v3 and atomic `CommitFile`/`CommitEmbeddings`,
