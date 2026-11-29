@@ -232,6 +232,20 @@ fn write(path: &Path, text: &str) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// The signature a direct `CommitFile` must record so a later reconcile sees
+/// the file as unchanged (size and mtime, SPEC-0007 §5.6): a seeded row with a
+/// synthetic mtime would make the reopened engine re-commit the file and race
+/// the job a crash test is measuring.
+fn on_disk_signature(path: &Path) -> Result<(i64, i64, i64), Box<dyn std::error::Error>> {
+    let metadata = std::fs::metadata(path)?;
+    let duration = metadata.modified()?.duration_since(std::time::UNIX_EPOCH)?;
+    Ok((
+        metadata.len() as i64,
+        duration.as_secs() as i64,
+        duration.as_nanos().min(i64::MAX as u128) as i64,
+    ))
+}
+
 fn fake_engine(
     test_dir: &TestDir,
     embedder: Arc<FakeEmbedder>,
@@ -295,6 +309,32 @@ fn open_store(test_dir: &TestDir) -> Result<Store, Box<dyn std::error::Error>> {
         StoreConfig::new(dir.clone()),
         Arc::new(VolumeDiskSpace::new(dir)),
     )?)
+}
+
+/// Add a root with watching **off**, so no debounced watcher event can inject a
+/// job while a crash or ordering test measures the seeded durable rows.
+fn add_root_unwatched(store: &Store, corpus: &Path) -> Result<String, Box<dyn std::error::Error>> {
+    store
+        .writer()
+        .submit(WriteCommand::AddRoot {
+            path: corpus.to_string_lossy().to_string(),
+        })?
+        .wait()?;
+    let root = store
+        .read()?
+        .list_roots()?
+        .first()
+        .expect("root")
+        .id
+        .clone();
+    store
+        .writer()
+        .submit(WriteCommand::SetRootWatching {
+            id: root.clone(),
+            enabled: false,
+        })?
+        .wait()?;
+    Ok(root)
 }
 
 fn all_inputs(store: &Store, root_id: &str, corpus: &Path) -> HashMap<String, (String, i64)> {
@@ -982,22 +1022,11 @@ fn seed_two_generations(
     embedder: &FakeEmbedder,
 ) -> Result<(i64, i64), Box<dyn std::error::Error>> {
     let store = open_store(test_dir)?;
-    store
-        .writer()
-        .submit(WriteCommand::AddRoot {
-            path: corpus.to_string_lossy().to_string(),
-        })?
-        .wait()?;
-    let root = store
-        .read()?
-        .list_roots()?
-        .first()
-        .expect("root")
-        .id
-        .clone();
+    let root = add_root_unwatched(&store, corpus)?;
     for name in ["alpha.txt", "beta.txt"] {
         let path = corpus.join(name);
         let content = std::fs::read_to_string(&path)?;
+        let (size, modified, modified_ns) = on_disk_signature(&path)?;
         let passages: Vec<seeky_store::PassageRecord> = seeky_extract::chunk_text(&content)
             .into_iter()
             .enumerate()
@@ -1018,9 +1047,9 @@ fn seed_two_generations(
                     path,
                     title: name.trim_end_matches(".txt").to_string(),
                     ext: "txt".into(),
-                    size: content.len() as i64,
-                    modified: 1_700_000_000,
-                    modified_ns: 1_700_000_000_000_000_000,
+                    size,
+                    modified,
+                    modified_ns,
                     file_key: None,
                     language: Some("pt".into()),
                     content,
@@ -1101,16 +1130,24 @@ fn active_generation_backlog_outranks_building_generation() -> common::TestResul
     let (active, building) = seed_two_generations(&test_dir, &corpus, &probe)?;
 
     let engine = store_engine(&test_dir, Arc::new(FakeEmbedder::new(recorder.clone())))?;
+    // Settle the startup walk before observing the claim order: watching is off
+    // and the signatures match, so it enqueues nothing, but waiting removes the
+    // one nondeterministic actor.
+    let _ = engine
+        .index_control()
+        .wait_for_reconcile(Duration::from_secs(30));
     assert!(wait_until(|| {
         let status = engine.index_control().status();
         status.lanes[1].pending == 0
     }));
     let calls = recorder.calls.lock().unwrap().clone();
-    assert!(calls.len() >= 2, "{calls:?}");
+    assert!(calls.len() >= 2, "{} calls", calls.len());
     let first = &calls[0];
     assert!(
         first.iter().all(|text| text.contains("Parágrafo")),
-        "the active generation's file goes first: {first:?}"
+        "the active generation's file goes first (seeded active={active} \
+         building={building}, {} calls)",
+        calls.len()
     );
     // Both jobs settled, and the building job survived the active completion.
     let status = engine.index_control().status();
@@ -1141,6 +1178,9 @@ fn building_generation_job_survives_active_job_completion() -> common::TestResul
     let probe = FakeEmbedder::new(recorder.clone());
     let (active, building) = seed_two_generations(&test_dir, &corpus, &probe)?;
     let engine = store_engine(&test_dir, Arc::new(FakeEmbedder::new(recorder.clone())))?;
+    let _ = engine
+        .index_control()
+        .wait_for_reconcile(Duration::from_secs(30));
     assert!(wait_until(|| {
         let status = engine.index_control().status();
         status.lanes[1].pending == 0
@@ -1240,6 +1280,59 @@ fn cancel_stops_semantic_between_windows_and_resumes_without_rework() -> common:
 }
 
 // ---------------------------------------------------------------------------
+// R22/R24: a cache hit still materializes the vector for a new passage id
+// ---------------------------------------------------------------------------
+
+// SPEC-0007-R17/R22/R24: when a file is re-committed with the same text, the
+// chunks keep their cache entries but get new passage ids; the semantic lane
+// must write the cached vectors again, or those passages are never searchable.
+#[test]
+fn cache_hit_rewrites_the_vector_for_a_new_passage_id() -> common::TestResult {
+    let test_dir = TestDir::new("two-speed-cache-new-id")?;
+    let corpus = test_dir.join("corpus");
+    let path = corpus.join("renewal.txt");
+    write(
+        &path,
+        "The renewal of the annual contract requires thirty days of written notice. \
+         The budget must be approved before the notice period begins.",
+    )?;
+    let first = fake_engine(
+        &test_dir,
+        Arc::new(FakeEmbedder::new(Arc::new(Recorder::default()))),
+    )?;
+    first.index_path(&corpus)?;
+    assert!(wait_until(|| coverage_complete(&first, 1)));
+    first.shutdown()?;
+
+    // Re-commit the identical text under a new signature: the file row is
+    // replaced, so every passage gets a fresh id while its preimage stays the
+    // same. The cache must not leave the new ids without vectors.
+    let recorder = Arc::new(Recorder::default());
+    let engine = fake_engine(&test_dir, Arc::new(FakeEmbedder::new(recorder.clone())))?;
+    let modified = std::fs::metadata(&path)?.modified()?;
+    let file = std::fs::OpenOptions::new().write(true).open(&path)?;
+    file.set_times(std::fs::FileTimes::new().set_modified(modified + Duration::from_secs(2)))?;
+    engine.index_path(&corpus)?;
+    assert!(
+        wait_until(|| coverage_complete(&engine, 1)),
+        "the re-committed file is fully covered: {:?}",
+        engine.index_control().status()
+    );
+    assert_eq!(
+        recorder.passages.load(Ordering::SeqCst),
+        0,
+        "a cache hit performs no inference"
+    );
+    let status = engine.index_control().status();
+    assert!(
+        status.cache.hits > 0,
+        "the cache served the passages: {status:?}"
+    );
+    engine.shutdown()?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // R37: kill boundaries
 // ---------------------------------------------------------------------------
 
@@ -1258,19 +1351,7 @@ fn seed_root_and_job(
     lane: Lane,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let store = open_store(test_dir)?;
-    store
-        .writer()
-        .submit(WriteCommand::AddRoot {
-            path: corpus.to_string_lossy().to_string(),
-        })?
-        .wait()?;
-    let root = store
-        .read()?
-        .list_roots()?
-        .first()
-        .expect("root")
-        .id
-        .clone();
+    let root = add_root_unwatched(&store, corpus)?;
     let generation = if lane == Lane::Fast {
         seeky_core::GenerationId(0)
     } else {
@@ -1340,13 +1421,20 @@ fn kill_during_fast_commit_replays_job() -> common::TestResult {
     );
 
     let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
+    // The startup reconcile may enqueue (and re-arm) this path from the state
+    // its walk read before the replay committed; wait for it, then for the
+    // lanes, so the row state observed below is the settled one.
+    let _ = engine
+        .index_control()
+        .wait_for_reconcile(Duration::from_secs(30));
     assert!(wait_until(|| {
-        engine
-            .index_control()
-            .status()
-            .coverage
-            .iter()
-            .any(|coverage| coverage.files_total == 1)
+        let status = engine.index_control().status();
+        status.lanes[0].pending == 0
+            && status.lanes[0].in_flight == 0
+            && status
+                .coverage
+                .iter()
+                .any(|coverage| coverage.files_total == 1)
     }));
     let response = engine.search(&SearchRequest {
         query: "renewal".into(),
@@ -1404,19 +1492,7 @@ fn kill_during_semantic_batch_keeps_vectors_and_replays() -> common::TestResult 
     // Seed the durable state directly: one committed fast file, one active
     // semantic generation, and its pending job. No lane runs in the parent.
     let store = open_store(&test_dir)?;
-    store
-        .writer()
-        .submit(WriteCommand::AddRoot {
-            path: corpus.to_string_lossy().to_string(),
-        })?
-        .wait()?;
-    let root = store
-        .read()?
-        .list_roots()?
-        .first()
-        .expect("root")
-        .id
-        .clone();
+    let root = add_root_unwatched(&store, &corpus)?;
     let passages: Vec<seeky_store::PassageRecord> = seeky_extract::chunk_text(&content)
         .into_iter()
         .enumerate()
@@ -1431,6 +1507,7 @@ fn kill_during_semantic_batch_keeps_vectors_and_replays() -> common::TestResult 
         .collect();
     let total = passages.len() as u64;
     assert!(total > 0);
+    let (size, modified, modified_ns) = on_disk_signature(&path)?;
     store
         .writer()
         .submit(WriteCommand::CommitFile {
@@ -1439,9 +1516,9 @@ fn kill_during_semantic_batch_keeps_vectors_and_replays() -> common::TestResult 
                 path: path.clone(),
                 title: "long".into(),
                 ext: "txt".into(),
-                size: content.len() as i64,
-                modified: 1_700_000_000,
-                modified_ns: 1_700_000_000_000_000_000,
+                size,
+                modified,
+                modified_ns,
                 file_key: None,
                 language: Some("pt".into()),
                 content: content.clone(),
@@ -1499,7 +1576,14 @@ fn kill_during_semantic_batch_keeps_vectors_and_replays() -> common::TestResult 
     // The committed window survived; the replay fills only the rest.
     let recorder = Arc::new(Recorder::default());
     let engine = fake_engine(&test_dir, Arc::new(FakeEmbedder::new(recorder.clone())))?;
-    assert!(wait_until(|| coverage_complete(&engine, 1)));
+    let _ = engine
+        .index_control()
+        .wait_for_reconcile(Duration::from_secs(30));
+    assert!(
+        wait_until(|| coverage_complete(&engine, 1)),
+        "the replay completes the file: {:?}",
+        engine.index_control().status()
+    );
     let coverage = engine.index_control().status().coverage[0].clone();
     assert_eq!(coverage.passages_embedded, coverage.passages_total);
     assert_eq!(coverage.passages_total, total);
