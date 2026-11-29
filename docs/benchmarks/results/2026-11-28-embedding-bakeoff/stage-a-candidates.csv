@@ -1,0 +1,11 @@
+id,revision,tier,license,dimension,pooling,prompts,max_tokens,deployed_bytes,fp32_bytes,onnx
+e5-small,614241f6,T1,MIT,384,mean,query: / passage:,512,118346824,470268510,official ONNX int8/O4/fp32
+granite-97m-r2,835ad140,T1,Apache-2.0,384,cls,none,512,98247878,390004608,official ONNX fp32/quint8; 32k context
+bekko-a25m,44f0b8af,T0/T1,MIT,384,mean,none,512,123979898,493187635,official ONNX int8/arm64/avx512; 8k context
+bekko-a8m,c721113d,T0,MIT,384,mean,none,512,106218852,423986463,official ONNX int8/arm64/avx512; 8k context
+e5-base,d1287505,T1,MIT,768,mean,query: / passage:,512,278686411,1110059084,official ONNX int8/O4/fp32
+granite-278m,a9cb5338,T1,Apache-2.0,768,cls,none,512,1112413925,1112413925,official ONNX fp32 only (no quantized variant)
+granite-311m-r2,44399559,T1,Apache-2.0,768,cls,none,512,313421909,1247170481,official ONNX fp32/quint8; 32k context
+arctic-m-v2,95c27414,T1,Apache-2.0,768,cls,query: ,512,310916060,1226099913,official ONNX int8/fp16/q4; 8k context
+gte-multilingual-base,6dde5e2e,T1,Apache-2.0,768,cls,none,512,610753338,610753338,no published ONNX; exportable via transformers GteModel
+potion-128m,73908c34,T0,MIT,256,static-mean,none,512,512365657,512365657,static model2vec; official ONNX fp32
