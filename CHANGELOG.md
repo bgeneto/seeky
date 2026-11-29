@@ -12,6 +12,14 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Near-duplicate collapsing (WP-4.5, SPEC-0010 R28-R33): exact-hash and 64-bit
+  SimHash collapse with extension/size/version-group guards, a canonical choice
+  that never removes the top result, idempotent passage dedupe, boilerplate
+  down-weighting that never deletes, and counted missing digests. The all-kinds
+  top-10 duplicate rate falls from 27.08 % to 15.42 % with family-aware quality
+  unchanged; Q4 was redefined by ADR-0036 to count only R29-collapsible
+  duplicates, whose metric (SPEC-0003-R33) is the remaining verification. The
+  default keeps dedupe off.
 - Embedding Stage B (WP-2.6): the three compact finalists are exported and
   measured with parity-on-load (cos 0.9999–1.0000, R@100 0.9885–0.9988);
   `gte-multilingual-base` fp16 fails parity-on-load and is refused, so the mid
