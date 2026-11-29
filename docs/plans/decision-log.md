@@ -22,6 +22,25 @@ Entry format:
 
 ## Entries
 
+### D-0090 — Provider settings are exposed; application waits on the infer API (2026-11-29)
+- By: orchestrator, WP-5.1
+- Question: how much of the engine-side provider surface should 1.0 apply when
+  no provider is measured and WP-5.2-5.6 are deferred?
+- Options: wire every numeric setting into inference now, or expose/persist the
+  surface and keep `Auto` conservatively on CPU.
+- Chosen: expose `providers.*`, diagnostics/events, detection, availability,
+  measurements, and policy persistence; `Auto` stays CPU-only, `Backend::Cpu`
+  is explicit, detection runs at registry start (not in `Engine::open`), and
+  unparseable persisted settings keep defaults while explicit setters return
+  `InvalidInput`. A divergent per-workload choice resolves to CPU because one
+  `SessionConfig` per component exists; applying numeric settings and
+  per-workload sessions needs a `seeky-infer` API change (WP-5.2+).
+- Revert: apply the numeric settings with the infer API change when a provider
+  is measured.
+- Links: [PR #94](https://github.com/bgeneto/seeky/pull/94),
+  [SPEC-0012](../specs/SPEC-0012-execution-providers-and-npu.md),
+  [ADR-0038](../adr/0038-release-1-0-cpu-only-npu-deferred.md)
+
 ### D-0089 — The architecture overview now names four emissions (2026-11-29)
 - By: orchestrator, SPEC-0002 v2 review
 - Question: `architecture/overview.md` §3 listed three progressive updates

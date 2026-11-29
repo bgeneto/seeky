@@ -12,6 +12,12 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Engine provider surface (WP-5.1, SPEC-0012): `providers.*` settings,
+  hardware/availability/measurement and diagnostics accessors, provider-event
+  forwarding to the shell sink, policy persistence, and per-workload selection
+  wired into the engine. `Auto` stays CPU-only until a provider is measured;
+  `Backend::Cpu` is an explicit CPU choice; numeric settings are exposed but not
+  yet applied to inference (WP-5.2+).
 - MMR diversity and per-document limits (WP-4.9, SPEC-0010 R51-R54): real MMR
   over hydrated vectors with a Jaccard/none fallback, lambda and relevance floor
   in config, deterministic tie-break, at most three passages per document with
