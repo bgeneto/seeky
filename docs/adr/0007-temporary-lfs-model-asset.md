@@ -1,6 +1,6 @@
 # ADR-0007 — Temporary Git LFS model asset during the PoC
 
-- **Status:** Accepted (transitional; ends when ADR-0011 provisioning ships)
+- **Status:** Deprecated (WP-6.4 removed the bundled IR, the model LFS rule, and the Gety paths; provisioning is the only asset source)
 - **Date:** 2026-11-26
 
 ## Decision

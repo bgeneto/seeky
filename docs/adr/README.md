@@ -29,7 +29,7 @@ Template: [`_template.md`](_template.md).
 | [0004](0004-gety-artifact-backend-mapping.md) | CPU/CUDA/NPU mapping on Gety model artifacts | Superseded by 0016, 0019 |
 | [0005](0005-incremental-watcher.md) | Incremental watcher with per-file indexing | Accepted |
 | [0006](0006-narrow-webview-capabilities.md) | Narrow webview capabilities, Rust-side file opening | Accepted |
-| [0007](0007-temporary-lfs-model-asset.md) | Temporary Git LFS model asset during the PoC | Accepted (transitional) |
+| [0007](0007-temporary-lfs-model-asset.md) | Temporary Git LFS model asset during the PoC | Deprecated (WP-6.4) |
 | [0008](0008-no-sidecar-no-http-api.md) | No sidecar service or HTTP API | Accepted |
 | [0009](0009-mit-license.md) | MIT license for Seeky source | Accepted |
 | [0010](0010-no-account-no-license-key.md) | No account, activation, or license key | Accepted |

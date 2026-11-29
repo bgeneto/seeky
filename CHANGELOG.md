@@ -12,6 +12,13 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Distribution cleanup (WP-6.4, SPEC-0013 R23/R24): the Gety install discovery
+  is gone, PDFium resolves from the application resources (typed error when
+  absent), path overrides are debug-only, and the bundled OpenVINO IR
+  (119.3 MB) plus the model LFS rule are removed. ADR-0007 is deprecated; a
+  repository-hygiene test rejects Gety paths and committed weights. Real
+  Windows bundles measure MSI 7.25 MB / NSIS 5.07 MB without PDFium, which the
+  installer will ship.
 - Provisioning download and install (WP-6.2, SPEC-0013 R8-R16, R29, R30):
   resumable range downloads with bounded retries, SHA-256 before use, atomic
   versioned installs with repair and signed offline bundles, free-space

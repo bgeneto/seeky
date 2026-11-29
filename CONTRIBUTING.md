@@ -29,8 +29,10 @@ or a plan row, but still get a `CHANGELOG.md` entry when someone would notice.
 ## Setup (PoC)
 
 Install Node.js 20+, Rust stable with the MSVC toolchain, Visual Studio Build
-Tools, WebView2, and Git LFS. The PoC also needs a local Gety installation for
-model/runtime files until the provisioning phase lands.
+Tools, WebView2, and Git LFS. A local Gety installation is no longer needed:
+model/runtime assets come from provisioning, and PDFium is resolved from the
+application resources (a debug-only `SEEKY_PDFIUM_DLL` override exists for
+local runs).
 
 ```powershell
 git lfs install

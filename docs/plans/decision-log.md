@@ -22,6 +22,22 @@ Entry format:
 
 ## Entries
 
+### D-0064 — The PoC model asset and Gety paths are removed, not kept behind a flag (2026-11-29)
+- By: orchestrator, WP-6.4
+- Question: keep the bundled OpenVINO IR and the Gety install discovery as a
+  fallback, or remove them now that provisioning exists?
+- Options: keep both behind a debug flag, or delete the 119.3 MB IR, the model
+  LFS rule, and the Gety discovery, resolving PDFium from the app resources.
+- Chosen: remove them; ADR-0007 is Deprecated. A release build ignores the
+  path overrides, PDFium absence is a typed `Unsupported` for PDFs only, and a
+  repository-hygiene test rejects Gety paths or committed weights. The measured
+  bundles are 7.25 MB MSI / 5.07 MB NSIS without PDFium, which WP-9.1 ships.
+- Revert: re-introduce a bundled asset only with a new ADR and a licence/
+  size decision; the removed IR is not needed by any code path.
+- Links: [PR #69](https://github.com/bgeneto/seeky/pull/69),
+  [ADR-0007](../adr/0007-temporary-lfs-model-asset.md),
+  [distribution report](../benchmarks/results/2026-11-29-distribution/summary.md)
+
 ### D-0063 — Provisioning ships an OS-trust transport, not a bundled root store (2026-11-29)
 - By: orchestrator, WP-6.2
 - Question: the real HTTP transport needs TLS roots; `ureq`+rustls and
