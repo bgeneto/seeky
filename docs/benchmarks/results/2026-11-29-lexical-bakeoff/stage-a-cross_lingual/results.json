@@ -1,0 +1,437 @@
+{
+  "schema_version": 1,
+  "kind": "bakeoff",
+  "stage": "screen",
+  "area": "lexical",
+  "corpus": "sdc-smoke",
+  "split": "dev",
+  "limit": 100,
+  "tier": null,
+  "confirmation": null,
+  "generated_at": "2026-11-29T04:38:54Z",
+  "command": [
+    "seeky-bench",
+    "lexical",
+    "--stage",
+    "screen",
+    "--candidates",
+    "docs/benchmarks/results/2026-11-29-lexical-bakeoff/candidates-cross_lingual.json",
+    "--corpus",
+    "sdc-smoke",
+    "--split",
+    "dev",
+    "--output",
+    "docs/benchmarks/results/2026-11-29-lexical-bakeoff/stage-a-cross_lingual"
+  ],
+  "dataset": {
+    "id": "sdc-smoke",
+    "split": "dev",
+    "configuration": "default",
+    "corpus_hash": "365511dd074fea2c577f75cf160fc933c398954b8b3949a8c67d0a5c80118234",
+    "fingerprint": "7f6cd6369ef49a6251a65fcce1ee542c0993792f94350438f36a1ba763bb4821",
+    "judgment_set_id": "sdc-smoke-v1",
+    "judgment_set_hash": "524300c7b5378ae2e8d96bdf9e06b131da99a285a00952a993327049c0e74c10",
+    "query_count": 40,
+    "query_set_sha256": "7fdbaa702fb1da39b65d17f52f46047d6f17785d3816c88af100d3005543eba3",
+    "visibility": "public"
+  },
+  "candidates": [
+    {
+      "id": "fts5",
+      "revision": "sqlite-3.54.1",
+      "variant": "unicode61-remove_diacritics-2",
+      "engine": "reference",
+      "run_trec_sha256": "d3ee1e5699e3ce95f49163529b84e4b426b816decb53dc67ad233aba546caf6d",
+      "quality": {
+        "weighted_primary": null,
+        "ndcg_10": 0.0,
+        "mrr_10": 0.0,
+        "recall_100": 0.03993055555555556,
+        "success_1": 0.0,
+        "queries_without_positive": 0,
+        "unavailable_metrics": []
+      },
+      "cost": {
+        "new_engine": false,
+        "model_bytes": 0,
+        "runtime_bytes": 0,
+        "total_bytes": 0,
+        "load_ms": null,
+        "peak_rss_bytes": null,
+        "query_p95_ms": 0.792,
+        "passages_per_second": 12594.4,
+        "integration_cost": "as built; in-SQLite writer, no external files",
+        "coverage": "Windows x64 (T2 development host); T1 CPU-only not available for Stage B"
+      },
+      "measured": null,
+      "pareto": false,
+      "pareto_reason": null,
+      "budget_checks": {
+        "I3": {
+          "limit": 56.0,
+          "value": 12594.4,
+          "status": "pass"
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "S1": {
+          "limit": 30.0,
+          "value": 0.792,
+          "status": "pass"
+        }
+      },
+      "new_engine_margin": null
+    },
+    {
+      "id": "fts5-nofold",
+      "revision": "sqlite-3.54.1",
+      "variant": "unicode61-remove_diacritics-0",
+      "engine": "reference",
+      "run_trec_sha256": "f833515badf7d1eefe79ae24fc3d69225432a608149b6a04c789db5bb539cd97",
+      "quality": {
+        "weighted_primary": null,
+        "ndcg_10": 0.0,
+        "mrr_10": 0.0,
+        "recall_100": 0.03993055555555556,
+        "success_1": 0.0,
+        "queries_without_positive": 0,
+        "unavailable_metrics": []
+      },
+      "cost": {
+        "new_engine": false,
+        "model_bytes": 0,
+        "runtime_bytes": 0,
+        "total_bytes": 0,
+        "load_ms": null,
+        "peak_rss_bytes": null,
+        "query_p95_ms": 0.912,
+        "passages_per_second": 12773.5,
+        "integration_cost": "tokenizer variant only; same table and writer",
+        "coverage": "Windows x64 (T2 development host); T1 CPU-only not available for Stage B"
+      },
+      "measured": null,
+      "pareto": false,
+      "pareto_reason": null,
+      "budget_checks": {
+        "I3": {
+          "limit": 56.0,
+          "value": 12773.5,
+          "status": "pass"
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "S1": {
+          "limit": 30.0,
+          "value": 0.912,
+          "status": "pass"
+        }
+      },
+      "new_engine_margin": null
+    },
+    {
+      "id": "fts5-porter",
+      "revision": "sqlite-3.54.1",
+      "variant": "porter",
+      "engine": "reference",
+      "run_trec_sha256": "cd3f0e279bed707ab800cbe1616b8299a2a5075421b5a1c9a1b2e8beb9f52c5e",
+      "quality": {
+        "weighted_primary": null,
+        "ndcg_10": 0.0,
+        "mrr_10": 0.0,
+        "recall_100": 0.03993055555555556,
+        "success_1": 0.0,
+        "queries_without_positive": 0,
+        "unavailable_metrics": []
+      },
+      "cost": {
+        "new_engine": false,
+        "model_bytes": 0,
+        "runtime_bytes": 0,
+        "total_bytes": 0,
+        "load_ms": null,
+        "peak_rss_bytes": null,
+        "query_p95_ms": 0.783,
+        "passages_per_second": 13052.3,
+        "integration_cost": "tokenizer variant only; English stemming, no diacritic folding, no Portuguese stemmer",
+        "coverage": "Windows x64 (T2 development host); T1 CPU-only not available for Stage B"
+      },
+      "measured": null,
+      "pareto": false,
+      "pareto_reason": null,
+      "budget_checks": {
+        "I3": {
+          "limit": 56.0,
+          "value": 13052.3,
+          "status": "pass"
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "S1": {
+          "limit": 30.0,
+          "value": 0.783,
+          "status": "pass"
+        }
+      },
+      "new_engine_margin": null
+    },
+    {
+      "id": "fts5-trigram",
+      "revision": "sqlite-3.54.1",
+      "variant": "trigram",
+      "engine": "reference",
+      "run_trec_sha256": "b813d530c77c9fc7c757fd4cf323b390aaa9cae8d2033d5e69256a94e3d848b2",
+      "quality": {
+        "weighted_primary": null,
+        "ndcg_10": 0.006974490380266539,
+        "mrr_10": 0.0125,
+        "recall_100": 0.03993055555555556,
+        "success_1": 0.0,
+        "queries_without_positive": 0,
+        "unavailable_metrics": []
+      },
+      "cost": {
+        "new_engine": false,
+        "model_bytes": 0,
+        "runtime_bytes": 0,
+        "total_bytes": 0,
+        "load_ms": null,
+        "peak_rss_bytes": null,
+        "query_p95_ms": 1.769,
+        "passages_per_second": 10299.9,
+        "integration_cost": "query-translation shim (no prefix operator, terms >= 3 chars); index ~3.5x larger",
+        "coverage": "Windows x64 (T2 development host); T1 CPU-only not available for Stage B"
+      },
+      "measured": null,
+      "pareto": false,
+      "pareto_reason": null,
+      "budget_checks": {
+        "I3": {
+          "limit": 56.0,
+          "value": 10299.9,
+          "status": "pass"
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "S1": {
+          "limit": 30.0,
+          "value": 1.769,
+          "status": "pass"
+        }
+      },
+      "new_engine_margin": null
+    },
+    {
+      "id": "tantivy-en-stem-stop",
+      "revision": "tantivy-0.27.0",
+      "variant": "en-snowball-stopwords",
+      "engine": "reference",
+      "run_trec_sha256": "3c3a912aa2ef8449caa7bdf51adbc9355297d6e1d1ca6dea58c1af9fe7419d11",
+      "quality": {
+        "weighted_primary": null,
+        "ndcg_10": 0.0,
+        "mrr_10": 0.0,
+        "recall_100": 0.025,
+        "success_1": 0.0,
+        "queries_without_positive": 0,
+        "unavailable_metrics": []
+      },
+      "cost": {
+        "new_engine": false,
+        "model_bytes": 0,
+        "runtime_bytes": 0,
+        "total_bytes": 0,
+        "load_ms": null,
+        "peak_rss_bytes": null,
+        "query_p95_ms": 1.929,
+        "passages_per_second": 7589.0,
+        "integration_cost": "external component plus per-language routing; correct only for English queries",
+        "coverage": "Windows x64 (T2 development host); T1 CPU-only not available for Stage B"
+      },
+      "measured": null,
+      "pareto": false,
+      "pareto_reason": null,
+      "budget_checks": {
+        "I3": {
+          "limit": 56.0,
+          "value": 7589.0,
+          "status": "pass"
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "S1": {
+          "limit": 30.0,
+          "value": 1.929,
+          "status": "pass"
+        }
+      },
+      "new_engine_margin": null
+    },
+    {
+      "id": "tantivy-plain",
+      "revision": "tantivy-0.27.0",
+      "variant": "ascii-folding-no-stemming",
+      "engine": "reference",
+      "run_trec_sha256": "f5e34f3bc194803cafddf3182b3f1762e23d03b104fdb5d636349e76f2e9064f",
+      "quality": {
+        "weighted_primary": null,
+        "ndcg_10": 0.012531645883547179,
+        "mrr_10": 0.00625,
+        "recall_100": 0.025,
+        "success_1": 0.0,
+        "queries_without_positive": 0,
+        "unavailable_metrics": []
+      },
+      "cost": {
+        "new_engine": false,
+        "model_bytes": 0,
+        "runtime_bytes": 0,
+        "total_bytes": 0,
+        "load_ms": null,
+        "peak_rss_bytes": null,
+        "query_p95_ms": 2.464,
+        "passages_per_second": 8547.3,
+        "integration_cost": "external component: generation marker, manifest, outbox replay, writer lock, own directory",
+        "coverage": "Windows x64 (T2 development host); T1 CPU-only not available for Stage B"
+      },
+      "measured": null,
+      "pareto": false,
+      "pareto_reason": null,
+      "budget_checks": {
+        "I3": {
+          "limit": 56.0,
+          "value": 8547.3,
+          "status": "pass"
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "S1": {
+          "limit": 30.0,
+          "value": 2.464,
+          "status": "pass"
+        }
+      },
+      "new_engine_margin": null
+    },
+    {
+      "id": "tantivy-pt-plain",
+      "revision": "tantivy-0.27.0",
+      "variant": "pt-stopwords-no-stemming",
+      "engine": "reference",
+      "run_trec_sha256": "99ae7a7299fe94d823774b65fa455c1b9a4a353ecaf787911ec2f98f1460868c",
+      "quality": {
+        "weighted_primary": null,
+        "ndcg_10": 0.025,
+        "mrr_10": 0.025,
+        "recall_100": 0.06722222222222222,
+        "success_1": 0.025,
+        "queries_without_positive": 0,
+        "unavailable_metrics": []
+      },
+      "cost": {
+        "new_engine": false,
+        "model_bytes": 0,
+        "runtime_bytes": 0,
+        "total_bytes": 0,
+        "load_ms": null,
+        "peak_rss_bytes": null,
+        "query_p95_ms": 2.307,
+        "passages_per_second": 7561.8,
+        "integration_cost": "external component plus per-language routing; correct only for Portuguese queries",
+        "coverage": "Windows x64 (T2 development host); T1 CPU-only not available for Stage B"
+      },
+      "measured": null,
+      "pareto": true,
+      "pareto_reason": null,
+      "budget_checks": {
+        "I3": {
+          "limit": 56.0,
+          "value": 7561.8,
+          "status": "pass"
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "S1": {
+          "limit": 30.0,
+          "value": 2.307,
+          "status": "pass"
+        }
+      },
+      "new_engine_margin": null
+    },
+    {
+      "id": "tantivy-pt-stem-stop",
+      "revision": "tantivy-0.27.0",
+      "variant": "pt-snowball-stopwords",
+      "engine": "reference",
+      "run_trec_sha256": "d77235e4fc1f57b3c29b86e64e8b1dbe6a3764ff52f44c83fc827a30ad93a7df",
+      "quality": {
+        "weighted_primary": null,
+        "ndcg_10": 0.025,
+        "mrr_10": 0.025,
+        "recall_100": 0.04777777777777778,
+        "success_1": 0.025,
+        "queries_without_positive": 0,
+        "unavailable_metrics": []
+      },
+      "cost": {
+        "new_engine": false,
+        "model_bytes": 0,
+        "runtime_bytes": 0,
+        "total_bytes": 0,
+        "load_ms": null,
+        "peak_rss_bytes": null,
+        "query_p95_ms": 2.676,
+        "passages_per_second": 5476.2,
+        "integration_cost": "external component plus per-language routing; correct only for Portuguese queries",
+        "coverage": "Windows x64 (T2 development host); T1 CPU-only not available for Stage B"
+      },
+      "measured": null,
+      "pareto": true,
+      "pareto_reason": null,
+      "budget_checks": {
+        "I3": {
+          "limit": 56.0,
+          "value": 5476.2,
+          "status": "pass"
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "value": null,
+          "status": "not_measured"
+        },
+        "S1": {
+          "limit": 30.0,
+          "value": 2.676,
+          "status": "pass"
+        }
+      },
+      "new_engine_margin": null
+    }
+  ],
+  "pareto": [
+    "tantivy-pt-plain",
+    "tantivy-pt-stem-stop"
+  ],
+  "new_engine_margins": []
+}

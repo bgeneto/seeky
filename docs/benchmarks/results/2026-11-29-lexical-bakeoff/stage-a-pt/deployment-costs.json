@@ -1,0 +1,281 @@
+{
+  "area": "lexical",
+  "methodology": "section 8.5",
+  "rows": [
+    {
+      "checks": {
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 12594.4
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S1": {
+          "limit": 30.0,
+          "status": "pass",
+          "value": 0.792
+        }
+      },
+      "coverage": "Windows x64 (T2 development host); T1 CPU-only not available for Stage B",
+      "deployment_variant": "reference/unicode61-remove_diacritics-2",
+      "engine": "reference",
+      "id": "fts5",
+      "integration_cost": "as built; in-SQLite writer, no external files",
+      "load_ms": null,
+      "model_bytes": 0,
+      "new_engine": false,
+      "passages_per_second": 12594.4,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.792,
+      "revision": "sqlite-3.54.1",
+      "runtime_bytes": 0,
+      "variant": "unicode61-remove_diacritics-2"
+    },
+    {
+      "checks": {
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 12773.5
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S1": {
+          "limit": 30.0,
+          "status": "pass",
+          "value": 0.912
+        }
+      },
+      "coverage": "Windows x64 (T2 development host); T1 CPU-only not available for Stage B",
+      "deployment_variant": "reference/unicode61-remove_diacritics-0",
+      "engine": "reference",
+      "id": "fts5-nofold",
+      "integration_cost": "tokenizer variant only; same table and writer",
+      "load_ms": null,
+      "model_bytes": 0,
+      "new_engine": false,
+      "passages_per_second": 12773.5,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.912,
+      "revision": "sqlite-3.54.1",
+      "runtime_bytes": 0,
+      "variant": "unicode61-remove_diacritics-0"
+    },
+    {
+      "checks": {
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 13052.3
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S1": {
+          "limit": 30.0,
+          "status": "pass",
+          "value": 0.783
+        }
+      },
+      "coverage": "Windows x64 (T2 development host); T1 CPU-only not available for Stage B",
+      "deployment_variant": "reference/porter",
+      "engine": "reference",
+      "id": "fts5-porter",
+      "integration_cost": "tokenizer variant only; English stemming, no diacritic folding, no Portuguese stemmer",
+      "load_ms": null,
+      "model_bytes": 0,
+      "new_engine": false,
+      "passages_per_second": 13052.3,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.783,
+      "revision": "sqlite-3.54.1",
+      "runtime_bytes": 0,
+      "variant": "porter"
+    },
+    {
+      "checks": {
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 10299.9
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S1": {
+          "limit": 30.0,
+          "status": "pass",
+          "value": 1.769
+        }
+      },
+      "coverage": "Windows x64 (T2 development host); T1 CPU-only not available for Stage B",
+      "deployment_variant": "reference/trigram",
+      "engine": "reference",
+      "id": "fts5-trigram",
+      "integration_cost": "query-translation shim (no prefix operator, terms >= 3 chars); index ~3.5x larger",
+      "load_ms": null,
+      "model_bytes": 0,
+      "new_engine": false,
+      "passages_per_second": 10299.9,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 1.769,
+      "revision": "sqlite-3.54.1",
+      "runtime_bytes": 0,
+      "variant": "trigram"
+    },
+    {
+      "checks": {
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 7589.0
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S1": {
+          "limit": 30.0,
+          "status": "pass",
+          "value": 1.929
+        }
+      },
+      "coverage": "Windows x64 (T2 development host); T1 CPU-only not available for Stage B",
+      "deployment_variant": "reference/en-snowball-stopwords",
+      "engine": "reference",
+      "id": "tantivy-en-stem-stop",
+      "integration_cost": "external component plus per-language routing; correct only for English queries",
+      "load_ms": null,
+      "model_bytes": 0,
+      "new_engine": false,
+      "passages_per_second": 7589.0,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 1.929,
+      "revision": "tantivy-0.27.0",
+      "runtime_bytes": 0,
+      "variant": "en-snowball-stopwords"
+    },
+    {
+      "checks": {
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 8547.3
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S1": {
+          "limit": 30.0,
+          "status": "pass",
+          "value": 2.464
+        }
+      },
+      "coverage": "Windows x64 (T2 development host); T1 CPU-only not available for Stage B",
+      "deployment_variant": "reference/ascii-folding-no-stemming",
+      "engine": "reference",
+      "id": "tantivy-plain",
+      "integration_cost": "external component: generation marker, manifest, outbox replay, writer lock, own directory",
+      "load_ms": null,
+      "model_bytes": 0,
+      "new_engine": false,
+      "passages_per_second": 8547.3,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 2.464,
+      "revision": "tantivy-0.27.0",
+      "runtime_bytes": 0,
+      "variant": "ascii-folding-no-stemming"
+    },
+    {
+      "checks": {
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 7561.8
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S1": {
+          "limit": 30.0,
+          "status": "pass",
+          "value": 2.307
+        }
+      },
+      "coverage": "Windows x64 (T2 development host); T1 CPU-only not available for Stage B",
+      "deployment_variant": "reference/pt-stopwords-no-stemming",
+      "engine": "reference",
+      "id": "tantivy-pt-plain",
+      "integration_cost": "external component plus per-language routing; correct only for Portuguese queries",
+      "load_ms": null,
+      "model_bytes": 0,
+      "new_engine": false,
+      "passages_per_second": 7561.8,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 2.307,
+      "revision": "tantivy-0.27.0",
+      "runtime_bytes": 0,
+      "variant": "pt-stopwords-no-stemming"
+    },
+    {
+      "checks": {
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 5476.2
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S1": {
+          "limit": 30.0,
+          "status": "pass",
+          "value": 2.676
+        }
+      },
+      "coverage": "Windows x64 (T2 development host); T1 CPU-only not available for Stage B",
+      "deployment_variant": "reference/pt-snowball-stopwords",
+      "engine": "reference",
+      "id": "tantivy-pt-stem-stop",
+      "integration_cost": "external component plus per-language routing; correct only for Portuguese queries",
+      "load_ms": null,
+      "model_bytes": 0,
+      "new_engine": false,
+      "passages_per_second": 5476.2,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 2.676,
+      "revision": "tantivy-0.27.0",
+      "runtime_bytes": 0,
+      "variant": "pt-snowball-stopwords"
+    }
+  ],
+  "schema_version": 1,
+  "stage": "screen",
+  "tier": null
+}

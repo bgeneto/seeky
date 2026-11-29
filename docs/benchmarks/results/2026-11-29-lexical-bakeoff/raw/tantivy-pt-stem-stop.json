@@ -1,0 +1,21 @@
+{
+  "analyzer": "{\"language\":\"pt\",\"stemming\":true,\"stopwords\":true,\"tokenizer\":\"tantivy\"}",
+  "backend": "tantivy",
+  "commit_ms": 394.26910000000004,
+  "corpus": "sdc-smoke",
+  "derived_index_bytes": 132892,
+  "documents": 180,
+  "indexing_ms": 396.625,
+  "passages": 2172,
+  "passages_per_second": 5476.205483769303,
+  "queries": 40,
+  "query_p50_ms": 1.6482999999999999,
+  "query_p95_ms": 2.6762,
+  "query_p99_ms": 3.4521,
+  "run": "tantivy-pt-stem-stop.trec",
+  "schema_version": 1,
+  "slice": "all",
+  "split": "dev",
+  "store_bytes": 0,
+  "variant": "tantivy-pt-stem-stop"
+}

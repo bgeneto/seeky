@@ -1,0 +1,21 @@
+{
+  "analyzer": "{\"remove_diacritics\":0,\"tokenizer\":\"unicode61\"}",
+  "backend": "fts5",
+  "commit_ms": 0.0,
+  "corpus": "sdc-smoke",
+  "derived_index_bytes": 143360,
+  "documents": 180,
+  "indexing_ms": 170.03979999999999,
+  "passages": 2172,
+  "passages_per_second": 12773.480091131607,
+  "queries": 40,
+  "query_p50_ms": 0.4815,
+  "query_p95_ms": 0.9115,
+  "query_p99_ms": 1.6260000000000001,
+  "run": "fts5-nofold.trec",
+  "schema_version": 1,
+  "slice": "all",
+  "split": "dev",
+  "store_bytes": 4986288,
+  "variant": "fts5-nofold"
+}

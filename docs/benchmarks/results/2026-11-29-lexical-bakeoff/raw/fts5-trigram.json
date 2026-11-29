@@ -1,0 +1,21 @@
+{
+  "analyzer": "{\"case_sensitive\":false,\"remove_diacritics\":1,\"tokenizer\":\"trigram\"}",
+  "backend": "fts5-trigram",
+  "commit_ms": 0.0,
+  "corpus": "sdc-smoke",
+  "derived_index_bytes": 450560,
+  "documents": 180,
+  "indexing_ms": 210.8766,
+  "passages": 2172,
+  "passages_per_second": 10299.862573656821,
+  "queries": 40,
+  "query_p50_ms": 1.0838,
+  "query_p95_ms": 1.769,
+  "query_p99_ms": 2.0802,
+  "run": "fts5-trigram.trec",
+  "schema_version": 1,
+  "slice": "all",
+  "split": "dev",
+  "store_bytes": 5248368,
+  "variant": "fts5-trigram"
+}
