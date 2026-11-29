@@ -285,11 +285,14 @@ pub fn matryoshka_truncate(values: &[f32], dimensions: u32) -> Result<Vec<f32>, 
 ///
 /// "Better" is a higher score, then a lower unit id: the order SPEC-0006-R21
 /// requires, expressed so a `BinaryHeap` can keep the best `probe` and drop the
-/// worst.
+/// worst. The row index travels with the candidate so rescoring never has to
+/// search for it again — a per-candidate scan of the corpus would make a
+/// rescoring variant quadratic in the number of passages.
 #[derive(Clone, Copy, Debug)]
 struct Candidate {
     score: f32,
     unit: UnitRef,
+    row: u32,
 }
 
 impl Ord for Candidate {
@@ -706,6 +709,7 @@ impl FlatVectorIndex {
             let candidate = Candidate {
                 score: self.metric_score(score, row, query.values),
                 unit: row.unit,
+                row: row_index.min(u32::MAX as usize) as u32,
             };
             if heap.len() < probe {
                 heap.push(std::cmp::Reverse(candidate));
@@ -855,18 +859,7 @@ impl VectorIndex for FlatVectorIndex {
         if self.config.rescore == Rescore::F32 && self.config.precision != Precision::F32 {
             let dimension = self.space.dimension as usize;
             for candidate in &mut candidates {
-                // Find the live row of this unit: the rescoring set is small,
-                // and the scan above already visited it.
-                let Some(row_index) = self
-                    .rows
-                    .iter()
-                    .enumerate()
-                    .rev()
-                    .find(|(_, row)| row.unit == candidate.unit && !row.deleted)
-                    .map(|(row_index, _)| row_index)
-                else {
-                    continue;
-                };
+                let row_index = candidate.row as usize;
                 let start = row_index * dimension;
                 let exact = dot_f32(
                     self.values[start..start + dimension]
