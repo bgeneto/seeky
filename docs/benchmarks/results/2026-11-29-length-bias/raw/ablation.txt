@@ -1,0 +1,54 @@
+| setting | mean nDCG@10 | mean MRR | ╬önDCG [95% CI] | ╬öMRR [95% CI] |
+|---|---:|---:|---|---|
+| corrections off | 0.4511 | 0.1917 | +0.0000 [+0.0000, +0.0000] | +0.0000 [+0.0000, +0.0000] |
+| dense calibration on | 0.6440 | 0.4375 | +0.1928 [+0.1470, +0.2331] | +0.2458 [+0.1375, +0.3000] |
+| document length prior on | 0.8243 | 0.7083 | +0.3732 [+0.2627, +0.4836] | +0.5167 [+0.2333, +0.8000] |
+| rerank on, buckets neutral | 0.4419 | 0.1917 | -0.0093 [-0.0279, +0.0000] | +0.0000 [+0.0000, +0.0000] |
+| rerank calibration on | 0.6885 | 0.4583 | +0.2373 [+0.1998, +0.2726] | +0.2667 [+0.2000, +0.3000] |
+| all corrections on | 0.9402 | 0.8750 | +0.4890 [+0.4327, +0.5453] | +0.6833 [+0.4500, +0.8000] |
+
+Per-query document order:
+|---|---|---|---|---|
+| corrections off | d4,d3,d5,d6,d1,d2 | d4,d3,d5,d6,d1,d2 | d4,d3,d5,d6,d1,d2 | d4,d3,d5,d6,d1,d2 |
+| dense calibration on | d3,d1,d4,d5,d6,d2 | d3,d1,d4,d2,d5,d6 | d3,d1,d4,d2,d5,d6 | d3,d1,d4,d2,d5,d6 |
+| document length prior on | d1,d3,d2,d5,d4,d6 | d1,d3,d2,d5,d4,d6 | d3,d1,d2,d5,d4,d6 | d1,d3,d2,d5,d4,d6 |
+| rerank on, buckets neutral | d4,d6,d5,d3,d1,d2 | d4,d6,d5,d3,d1,d2 | d4,d6,d5,d3,d1,d2 | d4,d6,d5,d3,d1,d2 |
+| rerank calibration on | d3,d1,d2,d4,d6,d5 | d3,d1,d2,d4,d6,d5 | d3,d1,d2,d4,d6,d5 | d3,d1,d2,d4,d6,d5 |
+| all corrections on | d1,d3,d2,d5,d4,d6 | d1,d2,d3,d5,d4,d6 | d1,d2,d3,d5,d4,d6 | d1,d2,d3,d5,d4,d6 |
+
+Per-bucket length profile (documents / mean bias vs the row's own pool):
+| setting | bucket tokens | documents | bias |
+|---|---:|---:|---:|
+| corrections off | 32 | 2 | +0.4000 |
+| corrections off | 64 | 0 | +0.0000 |
+| corrections off | 128 | 1 | -0.3000 |
+| corrections off | 256 | 3 | -0.1667 |
+| corrections off | 512 | 0 | +0.0000 |
+| corrections off | 1024 | 0 | +0.0000 |
+| corrections off | 2048 | 0 | +0.0000 |
+| dense calibration on | 64 | 2 | -0.0500 |
+| dense calibration on | 256 | 4 | +0.0250 |
+| dense calibration on | 4096 | 0 | +0.0000 |
+| document length prior on | 32 | 2 | -0.2750 |
+| document length prior on | 64 | 0 | +0.0000 |
+| document length prior on | 128 | 1 | -0.3500 |
+| document length prior on | 256 | 3 | +0.3000 |
+| document length prior on | 512 | 0 | +0.0000 |
+| document length prior on | 1024 | 0 | +0.0000 |
+| document length prior on | 2048 | 0 | +0.0000 |
+| rerank on, buckets neutral | 32 | 2 | +0.4000 |
+| rerank on, buckets neutral | 64 | 0 | +0.0000 |
+| rerank on, buckets neutral | 128 | 1 | +0.1000 |
+| rerank on, buckets neutral | 256 | 3 | -0.3000 |
+| rerank on, buckets neutral | 512 | 0 | +0.0000 |
+| rerank on, buckets neutral | 1024 | 0 | +0.0000 |
+| rerank on, buckets neutral | 2048 | 0 | +0.0000 |
+| rerank calibration on | 64 | 2 | -0.2000 |
+| rerank calibration on | 256 | 4 | +0.1000 |
+| rerank calibration on | 4096 | 0 | +0.0000 |
+| all corrections on | 64 | 2 | -0.3750 |
+| all corrections on | 256 | 4 | +0.1875 |
+| all corrections on | 4096 | 0 | +0.0000 |
+test length_bias_ablation_report ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.02s
