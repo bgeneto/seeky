@@ -12,6 +12,13 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- `tools/model-export ocr-screen` (WP-2.11): the Stage 0 licence/name screen
+  and Stage A CER/WER, hallucination, and retrieval-impact screening for the
+  OCR candidates, with a deterministic cache, a committed Windows.Media.Ocr
+  adapter (`winsdk==1.0.0b10`), and the 2026-11-29 report. CPU finalists:
+  PP-OCRv6 tiny, PP-OCRv6 medium, and Windows.Media.Ocr; GPU finalists:
+  PaddleOCR-VL 1.5, DeepSeek-OCR, MiniCPM-OCR 1.0 (not yet measured). No
+  default OCR model is selected.
 - Modality-aware engine contracts (WP-2.13, SPEC-0005 R20–R23, SPEC-0006
   R25–R30): a manifest-validated `VisionEmbedder` with lazy, unloadable vision
   sessions; manifest-driven Rust image preprocessing with raw-byte parity and

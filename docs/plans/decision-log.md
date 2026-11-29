@@ -22,6 +22,23 @@ Entry format:
 
 ## Entries
 
+### D-0009 — OCR Stage A retrieval proxy and GPU-tier boundary (2026-11-29)
+- By: orchestrator, WP-2.11
+- Question: the judged scanned-document slice required for a true retrieval
+  delta does not exist yet, the GPU-tier VLMs need page/layout pipelines that
+  exceed the Stage A timebox, and the four blank pages cannot resolve a 1 %
+  no-text gate.
+- Chosen: report retrieval impact as a documented anchored-phrase BM25 proxy
+  scored by `seeky-eval`'s nDCG, explicitly not a parity claim; keep the
+  GPU-tier VLMs as unmeasured finalists and defer their Stage A to a GPU
+  host/WP-3.8; record the O4 blank-page granularity limitation rather than
+  claiming a pass; make Windows.Media.Ocr reproducible with the committed
+  adapter and `winsdk==1.0.0b10`. No default OCR model and no ADR.
+- Revert: recompute retrieval impact on a judged scanned slice in WP-3.8 and
+  replace the proxy; add a larger blank/no-text slice before any O4 claim.
+- Links: [PR #42](https://github.com/bgeneto/seeky/pull/42),
+  candidates §5, methodology §2.5/§8.8
+
 ### D-0008 — Modality contract, residency, and preprocessing semantics (2026-11-29)
 - By: orchestrator, WP-2.13
 - Question: SPEC-0005 R20–R23 and SPEC-0006 R25–R30 leave several details
