@@ -56,3 +56,4 @@ Template: [`_template.md`](_template.md).
 | [0031](0031-filename-index.md) | Filename/path match index default | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
 | [0032](0032-release-builds-unwind-for-extraction-isolation.md) | Release builds unwind so extraction panics stay contained | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
 | [0033](0033-chunking-recipe-and-context-header.md) | Chunking recipe and the context header | Proposed |
+| [0034](0034-dense-vector-index-and-quantization.md) | Dense-vector index backend and quantization | Proposed |

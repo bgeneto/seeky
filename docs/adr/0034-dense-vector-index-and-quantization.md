@@ -1,19 +1,16 @@
-# ADR-0034 — Dense-vector index backend and quantization (draft)
+# ADR-0034 - Dense-vector index backend and quantization
 
-- **Status:** Draft proposal, held in this report directory (ADR-0029). It is
-  **not** filed under `docs/adr/` yet — the WP-2.9 pull request is more than
-  this draft (challengers, driver, measurements, report), so the proposal waits
-  for the orchestrator to renumber-and-file it only if the maintainer or the
-  acceptance reviewer takes it forward. ADR-0032 and ADR-0033 are taken.
+- **Status:** Proposed
 - **Date:** 2026-11-29
-- **Relates to:** ADR-0020 (pluggable index backends), ADR-0019 (single
-  inference engine), ADR-0022 (license gate), ADR-0023 (one vector space per
-  generation)
-- **Evidence:** [WP-2.9 Stage A/B report](report.md)
+- **Related:** [ADR-0020](0020-pluggable-index-backends.md),
+  [ADR-0019](0019-single-inference-engine.md),
+  [ADR-0022](0022-permissive-license-gate.md),
+  [ADR-0023](0023-multimodal-ready-engine.md),
+  [WP-2.9 report](../benchmarks/results/2026-11-29-vector-bakeoff/report.md)
 
 ## Context
 
-[ADR-0020](../adr/0020-pluggable-index-backends.md) leaves every index backend
+[ADR-0020](0020-pluggable-index-backends.md) leaves every index backend
 to a bake-off behind the SPEC-0006 §4.4 traits. The dense channel's as-built
 implementation is an exact f32 scan: `ExactF32VectorIndex` asks SQLite for every
 vector of the instance through the embedding-cache join and computes every dot

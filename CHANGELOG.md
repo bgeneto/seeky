@@ -12,6 +12,13 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Dense-vector Stage A (WP-2.9, ADR-0034 Proposed): exact f32, flat f32,
+  int8, int8+rescore, binary, binary+rescore, and USearch f32/i8 are measured
+  on the two fixed dev slices. The default stays exact f32; `int8-rescore` is
+  the only compression exact on every space (Recall@100 1.0000) and fits the
+  R4 budget at 384 dims, while nothing clears Q5 and R4 at 768 dims. The
+  screen also found the as-built scan is 454–628 ms p95 at 5–6.6k passages
+  versus under 4 ms over one buffer; that access-path defect is being fixed.
 - Chunking Stage A (WP-2.10, ADR-0033 Proposed): the deployed 1,200/200
   character window is compared with seven token plans, four structure-aware
   plans, and the heading header on `mldr-pt` and `sdc-smoke` dev. Quality is a

@@ -5,7 +5,7 @@
 | Work package / spec | WP-2.9 / SPEC-0006 (R20–R24, §4.3, §5.4), SPEC-0003 (metrics) |
 | Hypothesis | The as-built exact f32 scan over SQLite cannot meet the search and disk budgets at product scale, and a quantized flat scan or an HNSW graph reclaims one or both without losing the exact-f32 ranking quality. |
 | Gate(s) | Q5 (quantized/ANN Recall@100 ≥ 0.99 versus exact f32 after rescoring); S2 (hybrid stage p95 ≤ 120 ms, reported indicatively at component level); R4 (≤ 2.5 GB of index per 1M passages, from measured bytes); I3 (indexing throughput); Q2 (no slice regresses beyond 2.0 nDCG@10 against the exact-f32 row). |
-| Decision | **No single challenge clears Q5 and R4 at every dimension, and the as-built backend clears neither at product scale.** The proposed default is `flat-int8` with f32 rescoring at ≤ 448 dimensions; `flat-int8` alone where the space is 384-dimensional and the reviewer accepts the measured Q5 margin; nothing else. [ADR-0034](adr-0034-draft.md) is a **draft in this directory**, not filed under `docs/adr/`, and the default is unchanged. |
+| Decision | **No single challenge clears Q5 and R4 at every dimension, and the as-built backend clears neither at product scale.** The proposed default is `flat-int8` with f32 rescoring at ≤ 448 dimensions; `flat-int8` alone where the space is 384-dimensional and the reviewer accepts the measured Q5 margin; nothing else. [ADR-0034](../../../adr/0034-dense-vector-index-and-quantization.md) is a **draft in this directory**, not filed under `docs/adr/`, and the default is unchanged. |
 | Commit | the WP-2.9 commits on `wp/2.9-vector-bakeoff`; the measurement tree is clean. |
 | Config hash | Not a ranking configuration: every candidate is a first-stage dense component behind `VectorIndex`. The candidate manifests (`candidates-*.json`) record each variant's identity, measured index bytes, and measured p95. |
 | Hardware tier | **T2 only**: Intel Core Ultra 7 265KF, 20 cores, 63.7 GB, Windows 11 Pro 10.0.26200, rustc 1.99.1. No physical T1 device was available and **Stage B (T1/T1-emulated) did not run**: it was designed, scripted, and stopped for this work package's timebox before its first row completed (§2.6). Every latency number is *latency-provisional*. |
@@ -401,8 +401,7 @@ Decision per methodology §7, on the Stage A evidence only:
 4. **No challenger is selected and the default stays `exact-f32`.** Three of the
    four conditions an adoption needs are unmet: Stage B never ran, there is no
    paired test path, and the Q5/R4 intersection is dimension-dependent.
-   [ADR-0034](adr-0034-draft.md) is a **draft held in this directory**, not filed
-   under `docs/adr/`, and it changes no default.
+   [ADR-0034](../../../adr/0034-dense-vector-index-and-quantization.md) is filed as **Proposed** and changes no default.
 5. **What a reviewer should take forward, in order:**
    - `int8-rescore` at 384–448 dimensions as the default candidate, with
      `int8`-only as the disk-cheap alternative where a 0.9896–0.9934 Q5 margin is
@@ -451,5 +450,5 @@ Follow-ups this report justifies, none of them done here:
   None of them computes a graded-relevance metric.
 - Not committed: the weight caches, the vector matrices (pinned in
   [`vectors.json`](vectors.json)), and the scratch data directories.
-- **[ADR-0034 draft](adr-0034-draft.md)** — a proposal held here, not filed
-  under `docs/adr/`.
+- **[ADR-0034](../../../adr/0034-dense-vector-index-and-quantization.md)** - filed as Proposed.
+

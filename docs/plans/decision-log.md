@@ -22,6 +22,25 @@ Entry format:
 
 ## Entries
 
+### D-0059 — Dense vectors stay exact-f32; the access path is the defect (2026-11-29)
+- By: orchestrator, WP-2.9
+- Question: replace the exact f32 vector backend or a quantization after Stage A?
+- Options: keep exact f32, adopt `int8`/`int8-rescore`, binary+rescore, or
+  USearch; and at which dimension.
+- Chosen: keep `exact-f32` for now. [ADR-0034](../adr/0034-dense-vector-index-and-quantization.md)
+  (Proposed) records that the as-built backend is 454-628 ms p95 at 5-6.6k
+  passages versus 0.79-3.82 ms for the same dot products over one buffer, so
+  the access path is being fixed first as a defect. `int8-rescore` is the only
+  compression exact on every space (Q5 1.0000) and fits R4 at 384 dims
+  (2.00 GB/1M); nothing clears both Q5 and R4 at 768 dims, so dimension is a
+  budget decision. Stage B (100k/T1-emulated) and Stage C on the `test` split
+  remain, and no default changes before the ADR is accepted.
+- Revert: re-open the ADR with Stage B/C evidence; a measured winner supersedes
+  this entry, it is not edited.
+- Links: [report](../benchmarks/results/2026-11-29-vector-bakeoff/report.md),
+  [ADR-0034](../adr/0034-dense-vector-index-and-quantization.md),
+  [PR #62](https://github.com/bgeneto/seeky/pull/62)
+
 ### D-0058 — Chunking Stage A is a quality tie; the budget defect gates adoption (2026-11-29)
 - By: orchestrator, WP-2.10
 - Question: adopt a chunking recipe after the Stage A screen?
