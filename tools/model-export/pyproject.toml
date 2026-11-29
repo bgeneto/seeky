@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "seeky-model-export"
-version = "0.1.0"
-description = "Offline ONNX export and WP-0.6 ORT gate tooling"
+version = "2.0.0"
+description = "Offline ONNX export, bake-off, and WP-0.6 ORT gate tooling"
 requires-python = "==3.11.*"
 dependencies = []
 

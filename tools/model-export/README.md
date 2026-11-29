@@ -1,10 +1,10 @@
-# model-export (WP-0.6 v0)
+# model-export (WP-0.6 gate and the WP-2.2 bake-off toolchain v2)
 
-Offline Python tooling for the preregistered ONNX Runtime validation gate. It is
-**not shipped** and is not part of the Seeky product runtime. Model weights,
-exports, datasets, reference outputs, package environments, and caches stay under
-`%LOCALAPPDATA%\seeky-dev\wp06` (or another caller-selected directory outside
-every repository worktree).
+Offline Python tooling for the preregistered ONNX Runtime validation gate and
+for the Phase 2 model bake-offs. It is **not shipped** and is not part of the
+Seeky product runtime. Model weights, exports, datasets, reference outputs,
+package environments, and caches stay under `%LOCALAPPDATA%\seeky-dev`
+(or another caller-selected directory outside every repository worktree).
 
 The gate definition is
 [`docs/benchmarks/results/2026-11-27-ort-gate/PREREGISTRATION.md`](../../docs/benchmarks/results/2026-11-27-ort-gate/PREREGISTRATION.md).
@@ -124,3 +124,111 @@ They refuse a workspace inside any Git worktree and refuse paths containing a
 user profile in machine-readable committed output. Outputs contain revisions,
 hashes, timings, and aggregate metrics only; source text and decoded OCR text
 stay in the external workspace.
+
+## Bake-off toolchain (v2, WP-2.2)
+
+The v2 subcommands implement the offline half of the SPEC-0005 bake-off
+protocol: export, quantization, parity, manifest emission, and Stage A
+screening. They keep the WP-0.6 safety rules: an external `--workspace`, the
+pinned interpreter and lockfiles, no committed artifacts, and a bounded
+`--timeout-seconds` per stage (expiry writes `results/<stage>-timeout.json`
+atomically and exits **124**).
+
+```powershell
+$python = "$env:LOCALAPPDATA\seeky-dev\wp06\venv\Scripts\python.exe"
+$workspace = "$env:LOCALAPPDATA\seeky-dev\wp06\wp22"
+
+& $python -m seeky_model_export.cli --workspace $workspace export --spec .\candidate.json
+& $python -m seeky_model_export.cli --workspace $workspace quantize --model-dir $workspace\models\example `
+    --matrix fp16,int8_dynamic,int8_static_qdq,int8_weight_only,int4_matmul_nbits `
+    --calibration-data .\calibration.dev.jsonl --calibration-method entropy
+& $python -m seeky_model_export.cli --workspace $workspace parity --model-dir $workspace\models\example `
+    --dataset .\parity.dev.json
+& $python -m seeky_model_export.cli --workspace $workspace emit-manifest --model-dir $workspace\models\example `
+    --parity-report $workspace\models\example\parity.json --license-dir .\license --out $workspace\models\example-manifest
+& $python -m seeky_model_export.cli --workspace $workspace screen --candidates .\candidates.json `
+    --dataset .\sdc-dev --cache $workspace\cache --seeky-bench <repo>\target\debug\seeky-bench.exe --out $workspace\stage-a
+```
+
+`export` writes the graph files, `candidate.json`, and
+`export-provenance.json` (exporter versions, opset, attention mode, static
+buckets, file hashes, and the operators an exporter named on failure). `quantize`
+derives the variants, verifies each with an ONNX Runtime session, and refuses
+`test`-split calibration rows. `parity` assigns a deterministic `parity_group`
+only when every methodology 8.4 tolerance passes, otherwise `null` with
+structured reasons; an NPU probe runs in an isolated child, so a native crash is
+recorded and CPU parity evidence survives. `emit-manifest` writes the canonical
+`model.json` plus `parity_<component>.jsonl`, tokenizer files, variants, and
+license files; two emissions over the same inputs are byte-identical.
+
+### Candidate specification
+
+Every stage reads one JSON document; `module` is a self-contained Python file
+next to the spec whose `factory` returns a bundle. A bundle exposes only the
+methods its stages need: `export(context)`, `tokenize(texts)`,
+`tokenize_pair(query, passages)`, `preprocess_image(bytes)`, `decode(outputs)`,
+and `rank(queries, documents)`.
+
+```json
+{
+  "schema_version": 1,
+  "id": "embed/example/v1",
+  "revision": "2026.11.r1",
+  "role": "embedding",
+  "modalities": ["text"],
+  "space_id": "example/2026.11.r1",
+  "languages": ["pt", "en"],
+  "module": "example_model.py",
+  "factory": "build",
+  "opset": 17,
+  "attention": "eager",
+  "static_buckets": [64, 128],
+  "components": [
+    {
+      "name": "text",
+      "modality": "text",
+      "graphs": ["text"],
+      "inputs": [{"name": "input_ids", "dtype": "i64", "role": "input_ids"}],
+      "outputs": [{"name": "sentence_embedding", "dtype": "f32", "role": "embeddings"}],
+      "pooling": "in_graph", "normalize": true, "metric": "cosine",
+      "dimension": 768, "truncatable_to": [512, 256],
+      "output_activation": "none",
+      "tokenizer": {"revision": "tok-v1", "files": ["tokenizer.json"],
+                    "padding_side": "right", "pad_id": 1, "bos_id": 0, "eos_id": 2,
+                    "max_tokens": 512, "add_special_tokens": true, "pair_format": null},
+      "prompts": {"query": "query: ", "passage": "passage: ", "instruction": null,
+                  "fixed_transcription_prompt": null},
+      "image_preprocessing": null, "decode": null,
+      "parity": {"reference_precision": "fp32", "metric": "cosine",
+                 "load_check_tolerance": 0.99,
+                 "thresholds": {"min_mean_cosine": 0.99, "min_neighbor_recall_at_100": 0.98,
+                                "max_ndcg10_drop_points": 0.5, "min_kendall_tau_b": null,
+                                "max_cer_delta_points": null, "min_cross_modal_recall_at_10": null}}
+    }
+  ]
+}
+```
+
+One component carries one ONNX graph. A split OCR transcription is therefore a
+`vision` component (`modality: "image"`, `image_preprocessing`) plus a `decoder`
+component (`decode`, `fixed_transcription_prompt`). Calibration rows are JSONL
+with `split: "dev"`, a `graph`, and `inputs`; parity datasets are JSON with
+`schema_version: 1`, `split: "dev"`, `items`, and optional `qrels` (items either
+carry fixed tensor `inputs` or text/image bytes for the bundle's tokenizer or
+preprocessor).
+
+### Stage A screening and metrics
+
+`screen` loads a BEIR-layout dev set (`corpus.jsonl` and `queries.dev.jsonl`),
+caches each candidate's ranked output under
+`<cache>/stage-a/<id>/<revision>/<variant>/<input-sha256>/` (`run.trec` plus
+`cache-meta.json`), and writes canonical SPEC-0003 six-column TREC runs. A
+repeat run with the same inputs and cache reuses the run without loading the
+candidate. It then invokes `seeky-bench bakeoff <area> --stage screen`, so every
+retrieval metric comes from `seeky-eval` — this package implements no metric.
+
+Stage B (`deploy`) and Stage C (`confirm`) run the deployed engine on T1 and land
+with the WP-2.1 integration; `seeky-bench bakeoff` already enforces the
+SPEC-0003-R21 test guard, so `screen`/`deploy` never open the `test` split. The
+Rust cross-language test that loads an emitted manifest in `seeky-infer` also
+lands after WP-2.1.
