@@ -193,6 +193,11 @@ impl FlatConfig {
             Precision::Int8 => 1.0,
             Precision::Binary => 0.125,
         };
+        // An exact f32 component has nothing to rescore: the scan already reads
+        // the full precision, so it never keeps a second copy.
+        if self.precision == Precision::F32 {
+            return codes;
+        }
         match self.rescore {
             Rescore::None => codes,
             Rescore::F32 => codes + 4.0,

@@ -257,11 +257,13 @@ variants:
                 Precision::Int8 => "int8",
                 Precision::Binary => "b1",
             },
-            "bytes_per_dimension": built.bytes_per_dimension(&config),
-            "bytes_per_million_passages": built.bytes_per_dimension(&config) * 1e6 * truncated_dimension as f64,
+            "encoding_bytes_per_dimension": built.bytes_per_dimension(&config),
             "store_ms": built.store_ms,
             "component_ms": built.component_ms,
             "derived_index_bytes": derived_bytes.max(built.component_bytes),
+            "measured_bytes_per_million_passages": (derived_bytes.max(built.component_bytes) as f64)
+                / (count.max(1) as f64)
+                * 1e6,
             "query_p50_ms": percentile(&latencies, 0.50),
             "query_p95_ms": percentile(&latencies, 0.95),
             "query_p99_ms": percentile(&latencies, 0.99),
