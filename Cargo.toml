@@ -19,6 +19,10 @@ authors = ["Seeky contributors"]
 anyhow = "1.0.105"
 blake3 = "1.8.8"
 calamine = "0.38.0"
+# Filename bake-off challenger (WP-2.8), off by default: Unlicense/MIT and
+# dependency-free; prefix enumeration and the Levenshtein automaton are what
+# the in-memory alternatives would otherwise have to reimplement.
+fst = { version = "0.4.7", features = ["levenshtein"] }
 half = "2.7.1"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 notify = "9"

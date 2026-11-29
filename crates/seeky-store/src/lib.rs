@@ -13,6 +13,8 @@
 mod analyzer;
 mod db;
 mod error;
+#[cfg(feature = "filename-challenger")]
+mod filename_challenger;
 mod generations;
 mod index;
 mod reader;
@@ -32,6 +34,12 @@ pub use analyzer::{AnalyzerError, AnalyzerLanguage, DEFAULT_ANALYZER_CONFIG, Lex
 pub use db::{
     CacheRecord, ChunkInput, FileRecord, FileView, PassageRecord, PassageView, UnitKind,
     VectorRecord,
+};
+#[cfg(feature = "filename-challenger")]
+pub use filename_challenger::{
+    DEFAULT_MAX_DISTANCE, FilenameDocument, FstFilenameBuilder, FstFilenameIndex,
+    Fts5FilenameBuilder, Fts5FilenameIndex, TrigramFilenameBuilder, TrigramFilenameIndex,
+    filename_query_terms, fold,
 };
 pub use index::{
     BackendOpenCounts, ExactF32VectorIndex, IndexBackends, SqlFilenameIndex, SqliteLexicalIndex,

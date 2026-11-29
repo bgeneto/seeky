@@ -14,9 +14,14 @@ hw-tests = []
 # WP-2.7 lexical bake-off challenger: an external Tantivy backend behind
 # `LexicalIndex`. Off by default; no default path depends on it.
 lexical-challenger = ["dep:tantivy"]
+# WP-2.8 filename bake-off challengers: an FTS5 field index, an `fst`
+# term dictionary, and an in-memory trigram table behind `FilenameIndex`.
+# Off by default; the as-built SQL matcher stays the registered default.
+filename-challenger = ["dep:fst"]
 
 [dependencies]
 blake3.workspace = true
+fst = { workspace = true, optional = true }
 rusqlite.workspace = true
 seeky-core = { path = "../seeky-core" }
 serde.workspace = true
