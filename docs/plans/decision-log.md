@@ -22,6 +22,26 @@ Entry format:
 
 ## Entries
 
+### D-0007 — Retrieval seam placement and filename scores in WP-2.5 (2026-11-29)
+- By: orchestrator, WP-2.5
+- Question: R20 requires `seeky-search` to retrieve only through core types and
+  to drop its `seeky-store` dependency. `FileSet`, `ChunkContext`, and
+  `Hydration` were store types; the filename channel was rank-only.
+- Options: (A) keep the types in `seeky-store` and let search depend on it;
+  (B) move the shared seam to `seeky-core`; (C) duplicate the types.
+- Chosen: (B). `FileSet`, `ChunkContext`, and `Hydration` are retrieval
+  vocabulary, not storage implementation; hydration happens after first-stage
+  retrieval and does not reintroduce a store dependency. The filename trait
+  emits strictly decreasing positional scores because the as-built channel
+  only contributes ranks and the trait requires finite higher-is-better
+  scores; lexical scores negate `bm25()`. Migration parity compares at f32,
+  the trait's score type, which is stricter than the old f64 tolerance.
+- Revert: move the seam back to `seeky-store` only with an R20 amendment, or
+  give the filename backend a calibrated score.
+- Links: [PR #39](https://github.com/bgeneto/seeky/pull/39),
+  [SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md)
+  R20/R21/R23
+
 ### D-0006 — Smoke-gate checkout-name artifact in filename matching (2026-11-28)
 - By: orchestrator, WP-2.4
 - Question: the WP-1.8 smoke gate's filename channel matches the absolute
