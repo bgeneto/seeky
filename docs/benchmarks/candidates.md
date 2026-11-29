@@ -123,6 +123,18 @@ available only in GGUF, priced under the runtime-cost rule.
 | olmOCR-7B-0825 | VLM | 8.292B checkpoint (product name 7B); 16.58 GB BF16 | Apache-2.0 (model card; responsible-use guidance linked) | ceiling | Qwen2.5-VL safetensors via olmOCR/sglang; no official ONNX found | Revision `f146341`, checked 2026-11-27; English card; GPU-class offline reference only |
 | `gety-ocr-v0` | — | — | proprietary, encrypted | excluded | — | Not usable or redistributable |
 
+WP-2.11 Stage 0 re-checked every row above at the source on 2026-11-29 and
+screened the eligible survivors: the Stage A report is
+[`results/2026-11-29-ocr-screening/summary.md`](results/2026-11-29-ocr-screening/summary.md).
+Official Paddle ONNX exports exist for all three PP-OCRv6 sizes (tiny, small,
+and medium detector plus recognizer, all Apache-2.0), so CPU detection +
+recognition no longer depends on a conversion step. The rows that are excluded
+from the portfolio, and why, are OCRia (custom licence), OXR-1.0 (restricted
+licence), `gety-ocr-v0` (proprietary), dots.ocr (supplemental agreement not
+cleared), olmOCR-7B (English-only, outside both tiers' size limit), and — for
+Stage A only — Tesseract 5 and `ocrs` (licence allowed, but each needs its own
+engine, so both are priced under the ADR-0019 runtime-cost rule instead of run).
+
 Stage 0 primary-source evidence, checked 2026-11-27 (sizes use decimal MB/GB;
 parameter counts and file bytes come from the linked repositories and Hugging
 Face `?blobs=true` metadata):
@@ -130,6 +142,13 @@ Face `?blobs=true` metadata):
 - PP-OCR: [official model list](https://github.com/PaddlePaddle/PaddleOCR/blob/main/docs/version3.x/model_list.md),
   [Paddle2ONNX deployment guide](https://github.com/PaddlePaddle/PaddleOCR/blob/main/deploy/paddle2onnx/readme.md),
   [Apache-2.0 LICENSE](https://github.com/PaddlePaddle/PaddleOCR/blob/main/LICENSE),
+  the official ONNX exports of the 2026-11-29 re-check —
+  [`PP-OCRv6_tiny_det_onnx`](https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_det_onnx) `2ba1506`,
+  [`PP-OCRv6_tiny_rec_onnx`](https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_rec_onnx) `2612ab3`,
+  [`PP-OCRv6_small_det_onnx`](https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det_onnx) `28fe589`,
+  [`PP-OCRv6_small_rec_onnx`](https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx) `b8f84f0`,
+  [`PP-OCRv6_medium_det_onnx`](https://huggingface.co/PaddlePaddle/PP-OCRv6_medium_det_onnx) `6132380`,
+  [`PP-OCRv6_medium_rec_onnx`](https://huggingface.co/PaddlePaddle/PP-OCRv6_medium_rec_onnx) `50c7eac` —
   and [`oar-ocr` supported families](https://docs.rs/crate/oar-ocr/latest).
 - OCRia: [OCRia-1 card and LICENSE](https://huggingface.co/llamaindex/OCRia-1),
   [OCRia-nano-1 card and LICENSE](https://huggingface.co/llamaindex/OCRia-nano-1),

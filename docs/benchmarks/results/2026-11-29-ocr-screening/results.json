@@ -1,0 +1,534 @@
+{
+  "candidates": [
+    {
+      "adapter": "rapidocr",
+      "cached": true,
+      "deterministic": {
+        "checked": 1,
+        "identical": true
+      },
+      "id": "ppocrv6-tiny",
+      "inputs_sha256": "a7962abe819b6b5948b66607545a15665d471d4c9ed9efc336481ba273b3ac6d",
+      "label": "PP-OCRv6 tiny det + rec",
+      "license": "Apache-2.0",
+      "measurement": "full screening set",
+      "pages": [
+        "en-00",
+        "en-01",
+        "en-02",
+        "en-03",
+        "en-04",
+        "en-05",
+        "en-06",
+        "en-07",
+        "pt-00",
+        "pt-01",
+        "pt-02",
+        "pt-03",
+        "pt-04",
+        "pt-05",
+        "pt-06",
+        "pt-07",
+        "blank-00",
+        "blank-01",
+        "blank-02",
+        "blank-03"
+      ],
+      "quality": {
+        "CER": 0.006980145533971336,
+        "CER_diacritic_insensitive": 0.006921963953383094,
+        "WER": 0.039199707927682986,
+        "WER_diacritic_insensitive": 0.03886549368357259,
+        "empty_text_pages": [],
+        "inserted_word_rate_clean": 0.0,
+        "no_text_output_share": 0.0,
+        "no_text_page_count": 4,
+        "no_text_pages_with_output": 0,
+        "output_reference_word_ratio": 0.994679005205321,
+        "over_generation_pages": [],
+        "page_CER_p50": 0.005157431663155617,
+        "page_CER_p95": 0.017753234675932122,
+        "page_count": 20,
+        "text_page_count": 16
+      },
+      "repository": "PaddlePaddle/PP-OCRv6_tiny_det_onnx + _rec_onnx",
+      "retrieval": {
+        "missed_queries": [],
+        "ndcg_at_10": 1.0,
+        "queries": 32,
+        "recall_at_10": 1.0
+      },
+      "retrieval_baseline": {
+        "missed_queries": [],
+        "ndcg_at_10": 1.0,
+        "queries": 32,
+        "recall_at_10": 1.0
+      },
+      "revision": "2ba1506c/2612ab37",
+      "seconds_per_page_p50": null,
+      "tier": "cpu-default",
+      "transcript_sha256": "a2ae4a6c3b385f042e4fd68fd21d05189bcbbbebf10cdda5fba99e91fc95ebad",
+      "variant": "fp32"
+    },
+    {
+      "adapter": "rapidocr",
+      "cached": true,
+      "deterministic": {
+        "checked": 1,
+        "identical": true
+      },
+      "id": "ppocrv6-medium",
+      "inputs_sha256": "a7962abe819b6b5948b66607545a15665d471d4c9ed9efc336481ba273b3ac6d",
+      "label": "PP-OCRv6 medium det + rec",
+      "license": "Apache-2.0",
+      "measurement": "full screening set",
+      "pages": [
+        "en-00",
+        "en-01",
+        "en-02",
+        "en-03",
+        "en-04",
+        "en-05",
+        "en-06",
+        "en-07",
+        "pt-00",
+        "pt-01",
+        "pt-02",
+        "pt-03",
+        "pt-04",
+        "pt-05",
+        "pt-06",
+        "pt-07",
+        "blank-00",
+        "blank-01",
+        "blank-02",
+        "blank-03"
+      ],
+      "quality": {
+        "CER": 0.00573222915096671,
+        "CER_diacritic_insensitive": 0.00573222915096671,
+        "WER": 0.03058535263072477,
+        "WER_diacritic_insensitive": 0.03058535263072477,
+        "empty_text_pages": [],
+        "inserted_word_rate_clean": 0.0,
+        "no_text_output_share": 0.0,
+        "no_text_page_count": 4,
+        "no_text_pages_with_output": 0,
+        "output_reference_word_ratio": 0.9986119144013881,
+        "over_generation_pages": [],
+        "page_CER_p50": 0.0037187653435971535,
+        "page_CER_p95": 0.01575575726284835,
+        "page_count": 20,
+        "text_page_count": 16
+      },
+      "repository": "PaddlePaddle/PP-OCRv6_medium_det_onnx + _rec_onnx",
+      "retrieval": {
+        "missed_queries": [],
+        "ndcg_at_10": 1.0,
+        "queries": 32,
+        "recall_at_10": 1.0
+      },
+      "retrieval_baseline": {
+        "missed_queries": [],
+        "ndcg_at_10": 1.0,
+        "queries": 32,
+        "recall_at_10": 1.0
+      },
+      "revision": "61323801/50c7eaca",
+      "seconds_per_page_p50": null,
+      "tier": "cpu-default",
+      "transcript_sha256": "0489848090b7603599e118e9345e028e8df41aca83f218911307ab67597fd818",
+      "variant": "fp32"
+    },
+    {
+      "adapter": "winrt",
+      "cached": true,
+      "deterministic": {
+        "checked": 1,
+        "identical": true
+      },
+      "id": "windows-media-ocr",
+      "inputs_sha256": "a7962abe819b6b5948b66607545a15665d471d4c9ed9efc336481ba273b3ac6d",
+      "label": "Windows.Media.Ocr (en-US, pt-BR packs)",
+      "license": "OS component (no redistribution)",
+      "measurement": "full screening set",
+      "pages": [
+        "en-00",
+        "en-01",
+        "en-02",
+        "en-03",
+        "en-04",
+        "en-05",
+        "en-06",
+        "en-07",
+        "pt-00",
+        "pt-01",
+        "pt-02",
+        "pt-03",
+        "pt-04",
+        "pt-05",
+        "pt-06",
+        "pt-07",
+        "blank-00",
+        "blank-01",
+        "blank-02",
+        "blank-03"
+      ],
+      "quality": {
+        "CER": 0.006462905479154407,
+        "CER_diacritic_insensitive": 0.006379695223492337,
+        "WER": 0.03319378030232282,
+        "WER_diacritic_insensitive": 0.032720042129440796,
+        "empty_text_pages": [],
+        "inserted_word_rate_clean": 0.0,
+        "no_text_output_share": 0.0,
+        "no_text_page_count": 4,
+        "no_text_pages_with_output": 0,
+        "output_reference_word_ratio": 1.0012724117987275,
+        "over_generation_pages": [],
+        "page_CER_p50": 0.004250239707882677,
+        "page_CER_p95": 0.01631774037939919,
+        "page_count": 20,
+        "text_page_count": 16
+      },
+      "repository": "Windows.Media.Ocr",
+      "retrieval": {
+        "missed_queries": [],
+        "ndcg_at_10": 1.0,
+        "queries": 32,
+        "recall_at_10": 1.0
+      },
+      "retrieval_baseline": {
+        "missed_queries": [],
+        "ndcg_at_10": 1.0,
+        "queries": 32,
+        "recall_at_10": 1.0
+      },
+      "revision": "winrt-api-1",
+      "seconds_per_page_p50": null,
+      "tier": "cpu-default",
+      "transcript_sha256": "8fb1a5f0c593e524901965c35e17b5ef3880ca2806e5ae315e73a88e62081469",
+      "variant": "fp32"
+    },
+    {
+      "adapter": "florence-onnx",
+      "cached": true,
+      "deterministic": {
+        "checked": 1,
+        "identical": true
+      },
+      "id": "florence2-base",
+      "inputs_sha256": "a7962abe819b6b5948b66607545a15665d471d4c9ed9efc336481ba273b3ac6d",
+      "label": "Florence-2 base",
+      "license": "MIT",
+      "measurement": "full screening set",
+      "pages": [
+        "en-00",
+        "en-01",
+        "en-02",
+        "en-03",
+        "en-04",
+        "en-05",
+        "en-06",
+        "en-07",
+        "pt-00",
+        "pt-01",
+        "pt-02",
+        "pt-03",
+        "pt-04",
+        "pt-05",
+        "pt-06",
+        "pt-07",
+        "blank-00",
+        "blank-01",
+        "blank-02",
+        "blank-03"
+      ],
+      "quality": {
+        "CER": 0.4381317871356064,
+        "CER_diacritic_insensitive": 0.43124655406832124,
+        "WER": 0.6695890141082139,
+        "WER_diacritic_insensitive": 0.6672841654518675,
+        "empty_text_pages": [],
+        "inserted_word_rate_clean": 0.0004626951995373048,
+        "no_text_output_share": 1.0,
+        "no_text_page_count": 4,
+        "no_text_pages_with_output": 4,
+        "output_reference_word_ratio": 0.7526894158473106,
+        "over_generation_pages": [],
+        "page_CER_p50": 0.38202248609244066,
+        "page_CER_p95": 0.6667464613403644,
+        "page_count": 20,
+        "text_page_count": 16
+      },
+      "repository": "microsoft/Florence-2-base",
+      "retrieval": {
+        "missed_queries": [],
+        "ndcg_at_10": 0.8966099722881862,
+        "queries": 32,
+        "recall_at_10": 1.0
+      },
+      "retrieval_baseline": {
+        "missed_queries": [],
+        "ndcg_at_10": 1.0,
+        "queries": 32,
+        "recall_at_10": 1.0
+      },
+      "revision": "5ca5edf5bd017b9919c05d08aebef5e4c7ac3bac",
+      "seconds_per_page_p50": null,
+      "tier": "cpu-default",
+      "transcript_sha256": "5825add807ddc9bbc0e05304f1644328c99dbffb492ab72bb394449b17258cf9",
+      "variant": "fp32"
+    },
+    {
+      "adapter": "florence-onnx",
+      "cached": true,
+      "deterministic": {
+        "checked": 1,
+        "identical": true
+      },
+      "id": "florence2-large",
+      "inputs_sha256": "84aadf1caee45f6fb6a874e1de88a69319d9e373bc8c329b5d2e1b6e14030af1",
+      "label": "Florence-2 large",
+      "license": "MIT",
+      "measurement": "bounded probe subset",
+      "pages": [
+        "en-00",
+        "pt-00",
+        "blank-00"
+      ],
+      "quality": {
+        "CER": 0.4693669369859652,
+        "CER_diacritic_insensitive": 0.4671828950523601,
+        "WER": 0.6498045004660811,
+        "WER_diacritic_insensitive": 0.6489725537106734,
+        "empty_text_pages": [],
+        "inserted_word_rate_clean": 0.0,
+        "no_text_output_share": 0.0,
+        "no_text_page_count": 1,
+        "no_text_pages_with_output": 0,
+        "output_reference_word_ratio": 0.4893238434163701,
+        "over_generation_pages": [],
+        "page_CER_p50": 0.4693669369859652,
+        "page_CER_p95": 0.6887829371464707,
+        "page_count": 3,
+        "text_page_count": 2
+      },
+      "repository": "microsoft/Florence-2-large",
+      "retrieval": {
+        "missed_queries": [],
+        "ndcg_at_10": 1.0,
+        "queries": 4,
+        "recall_at_10": 1.0
+      },
+      "retrieval_baseline": {
+        "missed_queries": [],
+        "ndcg_at_10": 1.0,
+        "queries": 4,
+        "recall_at_10": 1.0
+      },
+      "revision": "21a599d414c4d928c9032694c424fb94458e3594",
+      "seconds_per_page_p50": null,
+      "tier": "gpu-opt-in",
+      "transcript_sha256": "bc214772c8097e5f1058d0963becc69b4f4e99b620eb368803540dea6036f487",
+      "variant": "fp32"
+    }
+  ],
+  "excluded": [
+    {
+      "authority": "ADR-0022; candidates.md section 5",
+      "id": "ocria-1 / ocria-nano-1",
+      "license": "Custom OCRia Model and Code License",
+      "reason": "revenue/funding limits plus a competing-OCR/product restriction; not an ADR-0022-allowed license"
+    },
+    {
+      "authority": "ADR-0022; candidates.md section 5",
+      "id": "oxr-1.0",
+      "license": "OXR License (Apache-2.0 plus commercial/use restrictions)",
+      "reason": "revenue/funding limits plus a competing hosted-API restriction"
+    },
+    {
+      "authority": "ADR-0022",
+      "id": "gety-ocr-v0",
+      "license": "proprietary, encrypted",
+      "reason": "not usable or redistributable; no weights to run or port"
+    },
+    {
+      "authority": "approved seed list in the WP-2.11 brief; ADR-0022",
+      "id": "dots.ocr",
+      "license": "MIT plus supplemental use policy",
+      "reason": "review-only: the supplemental agreement is not cleared by the maintainer, so it stays out of the candidate portfolio"
+    },
+    {
+      "authority": "methodology section 8.2",
+      "id": "olmocr-7b-0825",
+      "license": "Apache-2.0",
+      "reason": "8.292B English-only ceiling probe: no Portuguese support and outside both tiers' size limit (Stage 0 kill rule)"
+    },
+    {
+      "authority": "ADR-0019 runtime-cost rule; methodology section 8.3",
+      "id": "tesseract-5",
+      "license": "Apache-2.0",
+      "reason": "licence allowed, but its own C/C++ engine is not installed on this screening host: priced under the runtime-cost rule, no Stage A run"
+    },
+    {
+      "authority": "ADR-0019 runtime-cost rule; methodology section 8.3",
+      "id": "ocrs",
+      "license": "MIT / Apache-2.0",
+      "reason": "pure-Rust RTen engine without a Python reference runtime: priced under the runtime-cost rule, no Stage A run"
+    }
+  ],
+  "failures": [],
+  "registry": [
+    {
+      "adapter": "rapidocr",
+      "graphs": {
+        "det": {
+          "repository": "PaddlePaddle/PP-OCRv6_tiny_det_onnx",
+          "revision": "2ba1506c0380b8f0b03dd142459aac66d4421f6c"
+        },
+        "rec": {
+          "repository": "PaddlePaddle/PP-OCRv6_tiny_rec_onnx",
+          "revision": "2612ab37152ae0a677521bae4e1e3d4fb4cf7c30"
+        }
+      },
+      "id": "ppocrv6-tiny",
+      "label": "PP-OCRv6 tiny det + rec",
+      "license": "Apache-2.0",
+      "max_new_tokens": 1024,
+      "notes": "WP-0.6 proxy; 6.2 MB; official Paddle ONNX graphs, RapidOCR reference engine",
+      "onnx_snapshot": null,
+      "probe_pages": [],
+      "prompt": null,
+      "repository": "PaddlePaddle/PP-OCRv6_tiny_det_onnx + _rec_onnx",
+      "revision": "2ba1506c/2612ab37",
+      "tier": "cpu-default"
+    },
+    {
+      "adapter": "rapidocr",
+      "graphs": {
+        "det": {
+          "repository": "PaddlePaddle/PP-OCRv6_medium_det_onnx",
+          "revision": "61323801669c338b7891481ec7bac61ce31b576a"
+        },
+        "rec": {
+          "repository": "PaddlePaddle/PP-OCRv6_medium_rec_onnx",
+          "revision": "50c7eacafc52fa7bcf4194e8cd08e46f8558504b"
+        }
+      },
+      "id": "ppocrv6-medium",
+      "label": "PP-OCRv6 medium det + rec",
+      "license": "Apache-2.0",
+      "max_new_tokens": 1024,
+      "notes": "quality ceiling of the PP-OCRv6 size family; 73.3 MB recognizer",
+      "onnx_snapshot": null,
+      "probe_pages": [],
+      "prompt": null,
+      "repository": "PaddlePaddle/PP-OCRv6_medium_det_onnx + _rec_onnx",
+      "revision": "61323801/50c7eaca",
+      "tier": "cpu-default"
+    },
+    {
+      "adapter": "winrt",
+      "graphs": {},
+      "id": "windows-media-ocr",
+      "label": "Windows.Media.Ocr (en-US, pt-BR packs)",
+      "license": "OS component (no redistribution)",
+      "max_new_tokens": 1024,
+      "notes": "0 MB download, no engine to ship; Windows-only challenger",
+      "onnx_snapshot": null,
+      "probe_pages": [],
+      "prompt": null,
+      "repository": "Windows.Media.Ocr",
+      "revision": "winrt-api-1",
+      "tier": "cpu-default"
+    },
+    {
+      "adapter": "florence-onnx",
+      "graphs": {},
+      "id": "florence2-base",
+      "label": "Florence-2 base",
+      "license": "MIT",
+      "max_new_tokens": 1024,
+      "notes": "0.232B encoder-decoder; fp32 split graphs because the pinned transformers 5 stack cannot load the remote code; the card does not declare pt, so the pt CER is its eligibility evidence",
+      "onnx_snapshot": {
+        "repository": "onnx-community/Florence-2-base",
+        "revision": "d59e079711c57174f29265539fb4cc9f0f335916"
+      },
+      "probe_pages": [],
+      "prompt": "<OCR>",
+      "repository": "microsoft/Florence-2-base",
+      "revision": "5ca5edf5bd017b9919c05d08aebef5e4c7ac3bac",
+      "tier": "cpu-default"
+    },
+    {
+      "adapter": "florence-onnx",
+      "graphs": {},
+      "id": "florence2-large",
+      "label": "Florence-2 large",
+      "license": "MIT",
+      "max_new_tokens": 1024,
+      "notes": "0.777B; WP-0.6 measured it out of the CPU tier",
+      "onnx_snapshot": {
+        "repository": "onnx-community/Florence-2-large",
+        "revision": "b7751295927207b2a8c2f354af8baadea5b0404b"
+      },
+      "probe_pages": [
+        "en-00",
+        "pt-00",
+        "blank-00"
+      ],
+      "prompt": "<OCR>",
+      "repository": "microsoft/Florence-2-large",
+      "revision": "21a599d414c4d928c9032694c424fb94458e3594",
+      "tier": "gpu-opt-in"
+    },
+    {
+      "adapter": "transformers",
+      "graphs": {},
+      "id": "paddleocr-vl-1.5",
+      "label": "PaddleOCR-VL 1.5",
+      "license": "Apache-2.0",
+      "max_new_tokens": 1024,
+      "notes": "0.959B; the 109-language claim includes pt; community split ONNX only",
+      "onnx_snapshot": null,
+      "probe_pages": [],
+      "prompt": "OCR:",
+      "repository": "PaddlePaddle/PaddleOCR-VL-1.5",
+      "revision": "1e5216083435c7851caad5d691ef55aab81b5949",
+      "tier": "gpu-opt-in"
+    },
+    {
+      "adapter": "transformers",
+      "graphs": {},
+      "id": "minicpm-ocr-1.0",
+      "label": "MiniCPM-OCR 1.0",
+      "license": "Apache-2.0",
+      "max_new_tokens": 1024,
+      "notes": "1.300B; the card declares en/zh, so pt coverage is measured here",
+      "onnx_snapshot": null,
+      "probe_pages": [],
+      "prompt": null,
+      "repository": "openbmb/MiniCPM-OCR-1.0",
+      "revision": "883ca368d17335b9ce5aa6fef4d000ef0684fcaa",
+      "tier": "gpu-opt-in"
+    },
+    {
+      "adapter": "transformers",
+      "graphs": {},
+      "id": "deepseek-ocr",
+      "label": "DeepSeek-OCR",
+      "license": "MIT",
+      "max_new_tokens": 1024,
+      "notes": "3.336B; GPU quality reference with a custom reference runtime",
+      "onnx_snapshot": null,
+      "probe_pages": [],
+      "prompt": "<image>\nFree OCR. ",
+      "repository": "deepseek-ai/DeepSeek-OCR",
+      "revision": "9f30c71f441d010e5429c532364a86705536c53a",
+      "tier": "gpu-opt-in"
+    }
+  ],
+  "schema": 1,
+  "variant": "fp32"
+}
