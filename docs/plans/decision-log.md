@@ -131,6 +131,16 @@ Entry format:
   `extract.max_failed_records`, the missing R4 test row, R21's estimate wording).
   Implementation stays gated by the plan: no WP starts before their dependencies,
   and no requirement is `Implemented` or `Verified` yet.
+  **Addendum for SPEC-0008 (same entry, landed with PR #44).** The reviewer also
+  confirmed its Q1–Q4: **Q1** model-independent chunking with the `indexing.md`
+  §2.4 correction (D-0016); **Q2** in-process extraction first behind
+  `ExtractionService`, a same-binary worker only with WP-3.5 fuzz evidence and an
+  ADR; **Q3** PDF page-level partials below `max_failed_page_ratio` and MBOX
+  record-level partials below `max_failed_records`, archive containers atomic;
+  **Q4** block and locator types in `seeky-core`, the taxonomy in SPEC-0008
+  Appendix B, no new `Locator` variant in v1, and the SPEC-0006 §4.2 comment
+  update as a follow-up. `extract.max_failed_records` is added to SPEC-0008 §4.5
+  by that integration commit.
 - Revert: set both spec headers back to `Draft` and the [specs index](../specs/README.md)
   rows accordingly, and re-open the review.
 - Links: [PR #43](https://github.com/bgeneto/seeky/pull/43),
