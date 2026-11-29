@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 use crate::LicenseStatus;
+use crate::infer::ProviderId;
 
 /// Current asset-manifest schema version (SPEC-0013-R1).
 pub const ASSET_MANIFEST_SCHEMA_VERSION: u16 = 2;
@@ -370,6 +371,261 @@ mod sha256_hex {
     }
 }
 
+/// What the engine can do right now (SPEC-0013 §4.4, R17).
+///
+/// `Filename` and `Lexical` are `Ready` at install with no provisioned asset
+/// ([ADR-0018](../../docs/adr/0018-lexical-first-availability.md)); every other
+/// capability depends on verified assets or on a hardware/OS probe.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CapabilityKind {
+    Filename,
+    Lexical,
+    Semantic,
+    Rerank,
+    Ocr,
+    Visual,
+    Npu,
+}
+
+impl CapabilityKind {
+    /// Every capability, in a stable order.
+    pub const ALL: [Self; 7] = [
+        Self::Filename,
+        Self::Lexical,
+        Self::Semantic,
+        Self::Rerank,
+        Self::Ocr,
+        Self::Visual,
+        Self::Npu,
+    ];
+
+    /// Stable label used by events, records, and the shell.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Filename => "filename",
+            Self::Lexical => "lexical",
+            Self::Semantic => "semantic",
+            Self::Rerank => "rerank",
+            Self::Ocr => "ocr",
+            Self::Visual => "visual",
+            Self::Npu => "npu",
+        }
+    }
+
+    /// Whether the capability is available with no provisioned asset at all.
+    #[must_use]
+    pub fn needs_no_asset(self) -> bool {
+        matches!(self, Self::Filename | Self::Lexical)
+    }
+}
+
+/// The state of one capability (SPEC-0013 §4.4, R17).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CapabilityState {
+    /// The assets or hardware it needs are absent.
+    Unavailable,
+    /// Its assets are being installed, verified, or parity-checked.
+    Provisioning,
+    /// It is usable now.
+    Ready,
+    /// It cannot become usable without a repair, an app update, or hardware.
+    Failed(CapabilityFailure),
+}
+
+impl CapabilityState {
+    /// Whether the capability is usable.
+    #[must_use]
+    pub fn is_ready(&self) -> bool {
+        matches!(self, Self::Ready)
+    }
+
+    /// Stable label used by events and records.
+    #[must_use]
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Unavailable => "unavailable",
+            Self::Provisioning => "provisioning",
+            Self::Ready => "ready",
+            Self::Failed(_) => "failed",
+        }
+    }
+}
+
+/// Why a capability failed (SPEC-0013 §4.4, R21).
+///
+/// Every variant names an asset ID, a provider, or nothing at all; none carries
+/// a filesystem path, document content, or an installation identifier.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CapabilityFailure {
+    /// A required asset is not installed.
+    AssetMissing(AssetId),
+    /// An installed asset failed its hash check.
+    AssetCorrupt(AssetId),
+    /// The manifest signature was refused.
+    SignatureRejected,
+    /// Parity-on-load rejected the provider (SPEC-0005-R17).
+    ParityRejected { provider: ProviderId },
+    /// No compatible asset exists for this platform.
+    UnsupportedPlatform,
+    /// A repair would restore the capability.
+    RepairRequired(AssetId),
+}
+
+impl CapabilityFailure {
+    /// Stable label of the failure kind, without its payload.
+    #[must_use]
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::AssetMissing(_) => "asset_missing",
+            Self::AssetCorrupt(_) => "asset_corrupt",
+            Self::SignatureRejected => "signature_rejected",
+            Self::ParityRejected { .. } => "parity_rejected",
+            Self::UnsupportedPlatform => "unsupported_platform",
+            Self::RepairRequired(_) => "repair_required",
+        }
+    }
+
+    /// The asset the failure refers to, when it refers to one.
+    #[must_use]
+    pub fn asset(&self) -> Option<&AssetId> {
+        match self {
+            Self::AssetMissing(id) | Self::AssetCorrupt(id) | Self::RepairRequired(id) => Some(id),
+            Self::SignatureRejected | Self::ParityRejected { .. } | Self::UnsupportedPlatform => {
+                None
+            }
+        }
+    }
+}
+
+/// The current capability states (SPEC-0013 §4.4, R18).
+///
+/// `states` always names every [`CapabilityKind`] exactly once, in
+/// [`CapabilityKind::ALL`] order.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ProvisionCapabilities {
+    pub states: Vec<(CapabilityKind, CapabilityState)>,
+}
+
+impl ProvisionCapabilities {
+    /// Build a set of states, filling anything unlisted with
+    /// [`CapabilityState::Unavailable`] and dropping duplicates (the first
+    /// entry wins), so the stored vector never contradicts itself.
+    #[must_use]
+    pub fn new(states: impl IntoIterator<Item = (CapabilityKind, CapabilityState)>) -> Self {
+        let mut collected = Vec::new();
+        for (kind, state) in states {
+            if collected.iter().any(|(seen, _)| *seen == kind) {
+                continue;
+            }
+            collected.push((kind, state));
+        }
+        for kind in CapabilityKind::ALL {
+            if !collected.iter().any(|(seen, _)| *seen == kind) {
+                collected.push((kind, CapabilityState::Unavailable));
+            }
+        }
+        collected.sort_by_key(|(kind, _)| *kind);
+        Self { states: collected }
+    }
+
+    /// The state of one capability.
+    #[must_use]
+    pub fn state(&self, kind: CapabilityKind) -> &CapabilityState {
+        self.states
+            .iter()
+            .find(|(seen, _)| *seen == kind)
+            .map_or(&CapabilityState::Unavailable, |(_, state)| state)
+    }
+
+    /// Whether one capability is usable.
+    #[must_use]
+    pub fn is_ready(&self, kind: CapabilityKind) -> bool {
+        self.state(kind).is_ready()
+    }
+
+    /// The capabilities that are usable right now.
+    #[must_use]
+    pub fn ready(&self) -> Vec<CapabilityKind> {
+        self.states
+            .iter()
+            .filter(|(_, state)| state.is_ready())
+            .map(|(kind, _)| *kind)
+            .collect()
+    }
+}
+
+/// Semantic coverage of one index root (SPEC-0013 §4.4, R19).
+///
+/// The counts are exact numbers read from the store, never estimates.
+/// `coverage` is `embedded / total`, `1.0` when `total == 0`, and `0.0` when no
+/// generation is active.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RootCoverage {
+    /// Opaque engine root ID; never a path.
+    pub root_id: String,
+    /// The active semantic generation, or `None` when the root has none.
+    pub generation_id: Option<i64>,
+    /// Passages in the root.
+    pub passages_total: u64,
+    /// Passages that carry a vector for the active generation.
+    pub passages_embedded: u64,
+    /// `embedded / total`, `1.0` for an empty root, `0.0` without a generation.
+    pub coverage: f64,
+}
+
+impl RootCoverage {
+    /// Build a coverage reading from exact counts (SPEC-0013-R19).
+    #[must_use]
+    pub fn new(
+        root_id: impl Into<String>,
+        generation_id: Option<i64>,
+        passages_total: u64,
+        passages_embedded: u64,
+    ) -> Self {
+        Self {
+            root_id: root_id.into(),
+            generation_id,
+            passages_total,
+            passages_embedded,
+            coverage: coverage_ratio(generation_id, passages_total, passages_embedded),
+        }
+    }
+
+    /// Whether this root is fully embedded for its active generation.
+    #[must_use]
+    pub fn is_complete(&self) -> bool {
+        self.coverage >= 1.0
+    }
+}
+
+/// The coverage fraction for a set of exact counts (SPEC-0013-R19).
+///
+/// A root with no semantic generation has nothing to embed, so its coverage is
+/// `0.0`; a root with no passages is fully covered; otherwise the fraction is
+/// clamped to `[0, 1]` so a transient count skew never reports more than
+/// complete.
+#[must_use]
+pub fn coverage_ratio(
+    generation_id: Option<i64>,
+    passages_total: u64,
+    passages_embedded: u64,
+) -> f64 {
+    if generation_id.is_none() {
+        return 0.0;
+    }
+    if passages_total == 0 {
+        return 1.0;
+    }
+    let ratio = passages_embedded as f64 / passages_total as f64;
+    ratio.clamp(0.0, 1.0)
+}
+
 /// Encode a SHA-256 digest as the 64 lowercase hex characters the manifest
 /// uses.
 #[must_use]
@@ -423,5 +679,121 @@ mod tests {
         assert!(!AssetClass::Runtime.is_model());
         assert!(!AssetClass::ExecutionProvider.is_model());
         assert!(!AssetClass::Notices.is_model());
+    }
+
+    // SPEC-0013-R19: coverage uses the exact counts it was given.
+    #[test]
+    fn coverage_uses_exact_counts() {
+        let coverage = RootCoverage::new("root-a", Some(7), 1_000, 250);
+        assert_eq!(coverage.passages_total, 1_000);
+        assert_eq!(coverage.passages_embedded, 250);
+        assert!((coverage.coverage - 0.25).abs() < f64::EPSILON);
+        assert!(!coverage.is_complete());
+
+        let skewed = RootCoverage::new("root-a", Some(7), 10, 11);
+        assert!((skewed.coverage - 1.0).abs() < f64::EPSILON);
+    }
+
+    // SPEC-0013-R19: an empty root is complete, not undefined.
+    #[test]
+    fn coverage_of_empty_root_is_complete() {
+        let coverage = RootCoverage::new("root-empty", Some(3), 0, 0);
+        assert!((coverage.coverage - 1.0).abs() < f64::EPSILON);
+        assert!(coverage.is_complete());
+        assert!((coverage_ratio(Some(3), 0, 0) - 1.0).abs() < f64::EPSILON);
+    }
+
+    // SPEC-0013-R19: no active generation is zero coverage, not an error.
+    #[test]
+    fn coverage_without_generation_is_zero() {
+        let coverage = RootCoverage::new("root-b", None, 500, 500);
+        assert_eq!(coverage.coverage, 0.0);
+        assert!(!coverage.is_complete());
+        // Even an empty root without a generation reports zero.
+        assert_eq!(RootCoverage::new("root-b", None, 0, 0).coverage, 0.0);
+    }
+
+    // SPEC-0013-R19: each root and generation is reported separately.
+    #[test]
+    fn coverage_is_per_root_and_generation() {
+        let first = RootCoverage::new("root-a", Some(1), 100, 40);
+        let second = RootCoverage::new("root-b", Some(2), 100, 90);
+        let third = RootCoverage::new("root-a", Some(3), 100, 100);
+        assert!((first.coverage - 0.4).abs() < f64::EPSILON);
+        assert!((second.coverage - 0.9).abs() < f64::EPSILON);
+        assert!((third.coverage - 1.0).abs() < f64::EPSILON);
+        assert_ne!(first.generation_id, third.generation_id);
+    }
+
+    // SPEC-0013-R17/R18: every capability is named exactly once, in order.
+    #[test]
+    fn capability_set_names_every_capability_once() {
+        let mut capabilities = ProvisionCapabilities::new([
+            (CapabilityKind::Semantic, CapabilityState::Provisioning),
+            (CapabilityKind::Lexical, CapabilityState::Ready),
+            (
+                CapabilityKind::Lexical,
+                CapabilityState::Failed(CapabilityFailure::UnsupportedPlatform),
+            ),
+            (CapabilityKind::Filename, CapabilityState::Ready),
+        ]);
+        assert_eq!(capabilities.states.len(), CapabilityKind::ALL.len());
+        assert_eq!(
+            capabilities
+                .states
+                .iter()
+                .map(|(kind, _)| *kind)
+                .collect::<Vec<_>>(),
+            CapabilityKind::ALL.to_vec()
+        );
+        // The first entry wins over a later duplicate.
+        assert!(capabilities.is_ready(CapabilityKind::Lexical));
+        assert!(capabilities.is_ready(CapabilityKind::Filename));
+        assert_eq!(
+            capabilities.state(CapabilityKind::Semantic),
+            &CapabilityState::Provisioning
+        );
+        assert_eq!(
+            capabilities.ready(),
+            vec![CapabilityKind::Filename, CapabilityKind::Lexical]
+        );
+
+        // A failure names an asset but never a path.
+        capabilities = ProvisionCapabilities::new([(
+            CapabilityKind::Semantic,
+            CapabilityState::Failed(CapabilityFailure::AssetCorrupt(AssetId(
+                "embed/example/2026.12".to_owned(),
+            ))),
+        )]);
+        let state = capabilities.state(CapabilityKind::Semantic);
+        assert_eq!(state.as_str(), "failed");
+        match state {
+            CapabilityState::Failed(failure) => {
+                assert_eq!(failure.as_str(), "asset_corrupt");
+                assert_eq!(
+                    failure.asset().map(AssetId::as_str),
+                    Some("embed/example/2026.12")
+                );
+            }
+            other => panic!("expected a failure, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn capability_states_carry_stable_labels() {
+        assert_eq!(CapabilityState::Ready.as_str(), "ready");
+        assert_eq!(CapabilityState::Provisioning.as_str(), "provisioning");
+        assert_eq!(CapabilityState::Unavailable.as_str(), "unavailable");
+        assert_eq!(CapabilityKind::Semantic.as_str(), "semantic");
+        assert!(CapabilityKind::Filename.needs_no_asset());
+        assert!(CapabilityKind::Lexical.needs_no_asset());
+        assert!(!CapabilityKind::Semantic.needs_no_asset());
+        assert_eq!(
+            CapabilityFailure::ParityRejected {
+                provider: crate::infer::ProviderId::cpu()
+            }
+            .as_str(),
+            "parity_rejected"
+        );
     }
 }
