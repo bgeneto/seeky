@@ -310,9 +310,25 @@ impl FileLaneExecutor {
         };
         let mut misses = Vec::new();
         let mut hits = 0u32;
+        // A cache hit means "no inference", not "no vector entry": a
+        // re-committed file has new passage ids whose vectors the old commit
+        // deleted with the old row, so the cached values are re-materialized
+        // for the current ids in one `CommitEmbeddings` (SPEC-0007-R17, R22,
+        // R24). Without this the file would stay partially covered forever.
+        let mut cached_entries = Vec::with_capacity(passages.len());
         for (index, lookup) in lookups.iter().enumerate() {
             match lookup {
-                seeky_store::CacheLookup::Hit(_) => hits += 1,
+                seeky_store::CacheLookup::Hit(values) => {
+                    hits += 1;
+                    cached_entries.push(EmbeddedUnit {
+                        unit: seeky_core::UnitRef::Passage(seeky_core::PassageId(
+                            passages[index].id,
+                        )),
+                        parity_group: String::new(),
+                        input: inputs[index].clone(),
+                        values: values.as_ref().to_vec(),
+                    });
+                }
                 seeky_store::CacheLookup::Miss => misses.push(index),
             }
         }
@@ -328,17 +344,19 @@ impl FileLaneExecutor {
                 .fetch_add(u64::from(hits), Ordering::Relaxed);
         }
         if misses.is_empty() {
-            // Every passage is cached: the commit is a cache no-op that carries
-            // the completion (SPEC-0007-R22).
+            // Every passage is cached: no inference, and one commit that writes
+            // the vectors for this file's ids and carries the completion
+            // (SPEC-0007-R22).
             return self.commit_vectors(
                 job,
                 generation,
-                Vec::new(),
+                cached_entries,
                 Some(JobOutcome::Done {
                     passages: u32::try_from(passages.len()).unwrap_or(u32::MAX),
                     embedded: 0,
                     cached: hits,
                 }),
+                false,
             );
         }
         let Some(embedder) = (self.embedder)() else {
@@ -347,6 +365,15 @@ impl FileLaneExecutor {
                 attempts: job.attempts,
             });
         };
+        // The cache hits' vectors are materialized for this file's ids first, in
+        // their own transaction, so a crash between it and the windows still
+        // leaves a consistent (if partial) generation (SPEC-0007-R17, R37).
+        if !cached_entries.is_empty() {
+            let execution = self.commit_vectors(job, generation, cached_entries, None, false);
+            if execution.interrupted || (!execution.partial && !execution.completion_committed) {
+                return execution;
+            }
+        }
         let hint = self.governor.hint();
         let mut embedded = 0u32;
         let mut cursor = 0_usize;
@@ -410,7 +437,7 @@ impl FileLaneExecutor {
                 embedded,
                 cached: hits,
             });
-            let execution = self.commit_vectors(job, generation, entries, outcome);
+            let execution = self.commit_vectors(job, generation, entries, outcome, true);
             if execution.partial {
                 // This window committed; the next one continues in passage
                 // order until every cache-missing passage has a vector
@@ -428,13 +455,15 @@ impl FileLaneExecutor {
 
     /// One `CommitEmbeddings` for one window. `outcome` is `Some` only for the
     /// window that completes the file, so a partial window never marks the job
-    /// done (SPEC-0007-R17, R37).
+    /// done (SPEC-0007-R17, R37). `abort_partial` arms the R37 fail point for a
+    /// partial *embedding* window (the cache-hit materialization does not).
     fn commit_vectors(
         &self,
         job: &IndexJob,
         generation: GenerationId,
         entries: Vec<EmbeddedUnit>,
         outcome: Option<JobOutcome>,
+        abort_partial: bool,
     ) -> JobExecution {
         let jobs_done = outcome.as_ref().map(|_| vec![job.id]).unwrap_or_default();
         match self
@@ -452,7 +481,9 @@ impl FileLaneExecutor {
                 None => {
                     // Test-only fail point (SPEC-0007-R37): a kill exactly after
                     // a partial window's commit.
-                    maybe_abort("semantic-window");
+                    if abort_partial {
+                        maybe_abort("semantic-window");
+                    }
                     JobExecution::progress()
                 }
             },
