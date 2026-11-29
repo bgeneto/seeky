@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Draft |
-| Version | 0.2 |
+| Version | 0.3 |
 | Owner | Maintainer (draft written by an agent under [ADR-0029](../adr/0029-autonomous-agent-operation.md)) |
 | Phase / work packages | Phase 5 — WP-5.1, WP-5.2, WP-5.3, WP-5.4, WP-5.5, WP-5.6, WP-5.7 |
 | Crates touched | `seeky-core` (public types), `seeky-infer` (provider layer), `seeky-engine` (event forwarding only); `tools/model-export` and `tools/seeky-bench` report the numbers, never ship |
@@ -89,11 +89,11 @@ linked). No requirement of this spec is implemented by an earlier work package.
 | SPEC-0012-R2 | In a release build, the engine shall load the ONNX Runtime core library and every EP library only from an absolute path inside the app-controlled asset cache, and shall never read, set, or mutate `PATH`, `ORT_DYLIB_PATH`, `LD_LIBRARY_PATH`, or `DYLD_LIBRARY_PATH` in any build; a release-build candidate outside that cache shall be refused through the crate-internal `ProviderError::Library`, which maps to the existing `InferError::ProviderUnavailable { provider }` and adds no `InferError` variant; debug builds and `seeky-bench` shall keep the explicit development overrides of SPEC-0005 §5.6 (`SEEKY_ORT_LIB` for the runtime library, `SEEKY_MODEL_DIR` for a model directory, and an equivalent EP-library override) that are read only when explicitly configured and never by scanning an installation. | unit `ep_library_loads_from_asset_cache_in_release`; unit `provider_init_never_mutates_process_environment`; unit `release_build_rejects_library_path_outside_asset_cache`; unit `dev_override_is_read_only_when_configured`; inspection `no_env_var_is_read_on_the_release_asset_path` | Open |
 | SPEC-0012-R3 | When the engine starts, it shall probe a `HardwareProfile` (OS, architecture, CPU feature flags, each NPU's vendor/device/driver version, each GPU's vendor, and AC-or-battery state) in-process, without reading a user file and without network I/O, bounding each probe field at `providers.probe_timeout_ms` (default `250` ms, owner WP-5.1) and the whole profile at twice that sum; a probe that fails or times out shall yield an `Unknown` field rather than abort startup, and the profile shall contain no user path, host name, serial number, or account identifier. | unit `hardware_probe_failure_is_isolated_per_field`; unit `hardware_probe_times_out_at_the_configured_bound`; unit `hardware_probe_has_no_file_or_network_access`; unit `hardware_profile_contains_no_identifiers`; property `hardware_profile_roundtrips` | Open |
 | SPEC-0012-R4 | While no measurement record exists for a (model revision, variant, provider, device, driver version) tuple, `ProviderPolicy::Auto` shall behave exactly as CPU-only; when records exist, `Auto` shall select, **per workload** (`Query`, `Indexing`), the eligible provider with the best measured workload metric, where eligible means provisioned, present, parity-validated (§3.1 R6), permitted by the power policy (§3.1 R9), and better than CPU by at least `providers.auto_min_improvement`; selection shall never use a fixed provider order. | unit `auto_is_cpu_only_without_measurements`; property `auto_never_selects_a_slower_provider_than_cpu`; unit `auto_selection_is_per_workload` | Open |
-| SPEC-0012-R5 | When a model component is first loaded for a workload, the engine shall measure each candidate provider for that workload, persist one record per tuple (provider identity, ORT version, device fingerprint, driver version, workload metric, energy sample or `Unavailable`, timestamp, and `MEASUREMENT_SCHEMA_VERSION`) in the asset cache, reuse the record on later loads, and invalidate it when any tuple element changes or the record's schema version differs; measuring shall be bounded per candidate (`providers.max_measurement_ms`) and shall never run on the query thread. | unit `measurement_record_is_keyed_by_tuple`; unit `measurement_runs_once_per_tuple`; unit `measurement_invalidated_by_driver_change`; unit `measurement_with_other_schema_version_is_remeasured`; unit `measurement_timeout_marks_candidate_unmeasured`; unit `measurement_never_blocks_query_thread` | Open |
+| SPEC-0012-R5 | When a model component is first loaded for a workload, the engine shall measure each candidate provider for that workload, persist one record per tuple (provider identity, ORT version, device fingerprint, driver version, workload metric, peak RSS for `Indexing` runs, energy sample or `Unavailable`, timestamp, and `MEASUREMENT_SCHEMA_VERSION`) in the asset cache, reuse the record on later loads, and invalidate it when any tuple element changes or the record's schema version differs; measuring shall be bounded per candidate (`providers.max_measurement_ms`) and shall never run on the query thread. | unit `measurement_record_is_keyed_by_tuple`; unit `measurement_runs_once_per_tuple`; unit `measurement_invalidated_by_driver_change`; unit `measurement_with_other_schema_version_is_remeasured`; unit `measurement_records_peak_rss_for_indexing`; unit `measurement_timeout_marks_candidate_unmeasured`; unit `measurement_never_blocks_query_thread` | Open |
 | SPEC-0012-R6 | When the provider layer loads a `(model_id, revision, variant_id, provider, ort_version, device_fingerprint)` tuple for the first time, it shall execute SPEC-0005-R17 unchanged: run the component's `parity.jsonl` through that session, cache the verified result against that same tuple, disable only that provider for that model on failure, and fall back to `Cpu`; it shall report through the existing `InferEvent::ParityVerified { passed: false }` and `InferEvent::ProviderFallback { reason: ParityFailed }`, may *additionally* record a per-driver-scoped refusal, and shall not replace, broaden, or restate SPEC-0005-R17's tuple or result as a provider-layer type of its own. | unit `parity_on_load_reuses_spec0005_tuple`; unit `parity_failure_disables_only_that_provider_for_that_model`; unit `parity_vectors_are_read_from_the_verified_manifest`; unit `parity_result_is_reported_through_infer_events_only`; `hw-tests` `npu_parity_gate_on_real_device` | Open |
 | SPEC-0012-R7 | If a provider fails to load, fails parity, or fails at runtime, then the engine shall serve the affected workload on CPU within the same call, deliver all-or-nothing results for that call (a failed micro-batch is redone on CPU, never partially returned), emit exactly one `ProviderFallback` per (component, provider, reason) per process, and never propagate the accelerator failure to the caller as a search error. | unit `load_failure_falls_back_to_cpu`; unit `runtime_failure_mid_batch_is_all_or_nothing`; unit `fallback_event_is_emitted_once_per_tuple`; integration `search_succeeds_when_every_accelerator_fails` | Open |
 | SPEC-0012-R8 | When `ProviderPolicy::Explicit(kind)` is set, the engine shall use that provider for every workload, fall back to CPU with a `ProviderFallback` event when it is unavailable or fails, and, for `Explicit(Cpu)`, use no accelerator at all; the shipped default shall remain `Auto`. | unit `explicit_provider_is_honoured`; unit `explicit_unavailable_provider_falls_back_to_cpu`; unit `explicit_cpu_disables_every_accelerator`; unit `default_policy_is_auto` | Open |
-| SPEC-0012-R9 | Provider selection shall read the implemented `GovernorHint` (SPEC-0005 §4.2) and shall never pick a discrete GPU for `Indexing` while `allow_discrete_gpu` is false (the default mode, on any power source); while it is true (full-speed indexing, ADR-0025 items 3–4) a provisioned discrete GPU may serve `Indexing` including on battery, with the battery state surfaced for the UI to show; `Query` selection shall ignore the power policy in every mode; and the selection function shall be called for `Indexing` only when indexing is actually about to run, so a paused governor simply does not select. | unit `default_mode_never_selects_discrete_gpu_for_indexing`; unit `full_speed_may_select_discrete_gpu_for_indexing_on_battery`; unit `battery_prefers_lower_energy_provider_for_query`; unit `query_selection_ignores_power_state`; unit `no_indexing_selection_when_indexing_is_paused` | Open |
+| SPEC-0012-R9 | Provider selection shall read the implemented `GovernorHint` (SPEC-0005 §4.2) and shall never pick a discrete GPU for `Indexing` while `allow_discrete_gpu` is false (the default mode, on any power source); while `allow_discrete_gpu` is false and the machine is on battery, it shall prefer the most energy-efficient eligible provider for `Indexing` (NPU before CPU, ranked by the measured `EnergySample` rather than by speed); while the hint is true (full-speed indexing, ADR-0025 items 3–4) a provisioned discrete GPU may serve `Indexing` including on battery, with the battery state surfaced for the UI to show; `Query` selection shall ignore the power policy in every mode and always take the fastest eligible provider; and the selection function shall be called for `Indexing` only when indexing is actually about to run, so a paused governor simply does not select. | unit `default_mode_never_selects_discrete_gpu_for_indexing`; unit `battery_prefers_lower_energy_provider_for_indexing`; unit `full_speed_may_select_discrete_gpu_for_indexing_on_battery`; unit `query_selection_ignores_power_state`; unit `no_indexing_selection_when_indexing_is_paused` | Open |
 | SPEC-0012-R10 | Detecting accelerator hardware shall never download an asset, change the active model or variant, start an index build, or change ranked output; where a capable discrete GPU is present, the engine shall emit exactly one `ProviderEvent::GpuTierOffered` and persist that the offer was raised, so no further offer is raised until the user resets it; the dismissible control and its copy are SPEC-0014 / WP-7.6's, not this spec's. | unit `hardware_detection_triggers_no_download_or_reindex`; unit `gpu_tier_offer_is_emitted_at_most_once`; unit `gpu_tier_offer_state_is_persisted_and_resettable`; integration `ranked_output_is_unchanged_by_hardware_presence` | Open |
 | SPEC-0012-R11 | Provider observability shall be the union of the new `ProviderEvent` (§4.3) and the existing `InferEvent::ProviderFallback` / `InferEvent::ParityVerified` (SPEC-0005 §4.4, unchanged); every `ProviderEvent` shall carry public identifiers only (model ID, revision, component, variant ID, provider, reason) and never a file path, user name, document content, query text, or score; the diagnostic surface shall be a `ProviderDiagnostics` envelope carrying `PROVIDER_DIAGNOSTICS_SCHEMA_VERSION`, whose JSON round-trip is golden-tested, and a new event variant shall bump that constant; the provider layer shall contain no network client and no telemetry sink. | unit `provider_events_serialize_without_paths_or_content`; unit `provider_diagnostics_roundtrips_every_variant`; unit `diagnostics_schema_version_covers_every_variant`; inspection `seeky_infer_has_no_network_dependency` | Open |
 | SPEC-0012-R12 | When the provider policy changes, the engine shall apply it to sessions created afterwards without a restart, and shall not change the active model, variant, `parity_group`, `space_key`, index generation, or the ranked output beyond the manifest parity tolerance. | integration `policy_change_applies_to_new_sessions`; integration `provider_change_does_not_change_space_recipe`; integration `provider_change_keeps_ranked_output_within_parity_tolerance` | Open |
@@ -138,12 +138,12 @@ hardware-gated parity test.
 
 | ID | Requirement | Verification | Status |
 |---|---|---|---|
-| SPEC-0012-R25 | While an accelerator is active for indexing, the engine shall keep peak RSS on `sdc-m` within R3 (≤ 1.5 GB); a device whose measured peak RSS exceeds R3 shall be refused for `Indexing` on that device only, with the refusal reported, and the report shall state peak RSS per provider and device. | gate R3 (§6.2); unit `gate_r3_peak_rss_with_accelerator`; unit `device_failing_r3_is_refused_for_indexing` | Open |
+| SPEC-0012-R25 | While an accelerator is active for indexing, the engine shall keep peak RSS on `sdc-m` within R3 (≤ 1.5 GB); it shall compare the `peak_rss_bytes` recorded by R5's `Indexing` measurement for that device against the R3 ceiling and refuse that device for `Indexing` on that device only when a recorded value exceeds it, reporting the refusal; a `None` value (no OS counter) shall neither pass nor refuse the device — it stays enabled and the gap is reported — and the benchmark report shall state peak RSS per provider and device. | gate R3 (§6.2); unit `gate_r3_peak_rss_with_accelerator`; unit `device_failing_r3_is_refused_for_indexing`; unit `device_without_peak_rss_stays_enabled_and_reports_gap` | Open |
 | SPEC-0012-R26 | Cold start to semantic-capable with a warm compiled-model cache shall stay within R6 (≤ 3 s) for every provider and device the engine enables; a device whose warm start exceeds R6 shall be refused for `Query` on that device only, with the refusal reported. | gate R6 (§6.2); unit `gate_r6_warm_start_with_compiled_cache`; unit `device_failing_r6_is_refused_for_query` | Open |
 | SPEC-0012-R27 | Enabling an accelerator, and running `full_speed`, shall not push the S5 interference ratio above 1.5; queries shall still preempt indexing (ADR-0025 item 4). | gate S5 (§6.2); unit `gate_s5_interference_with_accelerator` | Open |
 | SPEC-0012-R28 | The engine shall record an energy sample per workload and provider where the platform exposes a counter, record `Unavailable` where it does not (never an estimate), and every provider report shall state energy per 1 000 passages for indexing and per 1 000 queries for query embedding. | unit `energy_is_unavailable_without_a_counter`; unit `energy_sample_schema_is_versioned`; committed reports (WP-5.2–WP-5.6) | Open |
 | SPEC-0012-R29 | Every provider-layer output — events, diagnostics, measurement records, and compiled-cache keys — shall contain no document content, query text, user path, host name, or account identifier, and shall send nothing over the network. | unit `measurement_records_contain_no_user_data`; unit `compiled_cache_key_contains_only_public_identifiers`; inspection `provider_layer_has_no_network_or_telemetry`; traffic capture reviewed in WP-6.6 | Open |
-| SPEC-0012-R30 | Before a vendor execution-provider binary (OpenVINO, QNN, VitisAI, CoreML, or any Windows ML-supplied EP) is published as an asset or loaded, its redistribution terms and those of its required runtime pieces shall be recorded and pass ADR-0022, and the engine shall refuse a binary whose recorded status is not `allowed` with `ProviderRefused { NotProvisioned }`; where the terms are unclear, the work package shall stop and the item shall go to the maintainer queue rather than ship. | unit `ep_binary_licence_must_be_allowed_before_load`; inspection `every_ep_asset_has_an_adr0022_record`; WP-5.2–WP-5.6 reports record licence and status per EP; plan §16 item | Open |
+| SPEC-0012-R30 | Before a vendor execution-provider binary (OpenVINO, QNN, VitisAI, CoreML, or any Windows ML-supplied EP) is published as an asset or loaded, its redistribution terms and those of its required runtime pieces shall be recorded and pass ADR-0022, and the engine shall refuse a binary whose recorded status is not `allowed` with `ProviderRefused { LicenceRefused }`; a `review_required` EP binary is refused **even when** SPEC-0005's `allow_review_required_license` flag is set, because that flag governs model weights and this rule governs shipped vendor runtimes; where the terms are unclear, the work package shall stop and the item shall go to the maintainer queue rather than ship. | unit `ep_binary_licence_must_be_allowed_before_load`; unit `review_required_ep_is_refused_even_with_the_model_licence_flag`; inspection `every_ep_asset_has_an_adr0022_record`; WP-5.2–WP-5.6 reports record licence and status per EP; plan §16 item | Open |
 
 ## 4. Interfaces
 
@@ -220,6 +220,7 @@ pub struct ProviderAvailability {
 pub enum ProviderRefusal {
     NotProvisioned, NotPresent, DriverUnsupported, ParityFailed,
     CudaFrozen, BudgetExceeded, NotFasterThanCpu, PowerPolicy, LoadFailed,
+    LicenceRefused,   // ADR-0022 status not `allowed` (R30)
 }
 
 pub struct EnergySample { pub microjoules_per_item: Option<u64> } // None = Unavailable
@@ -239,6 +240,11 @@ pub struct WorkloadMeasurement {
     pub device_fingerprint: String,  // public identifiers only (R29)
     pub driver_version: Option<String>,
     pub metric: WorkloadMetric,      // Query: p50/p95 batch-1 µs; Indexing: items/s
+    /// Peak resident bytes observed over the timed `Indexing` window on this
+    /// device; `None` for `Query` records and when the OS cannot report it.
+    /// This is the value R25 compares with R3 — `Auto` never needs the
+    /// committed gate report at runtime.
+    pub peak_rss_bytes: Option<u64>,
     pub energy: EnergySample,
     pub measured_at_unix_s: u64,
 }
@@ -299,6 +305,11 @@ A parity result is **not** a `ProviderEvent`: it stays
 `InferEvent::ParityVerified` / `ProviderFallback` (SPEC-0005 §4.4, R6). Adding a
 variant to `ProviderEvent` bumps `PROVIDER_DIAGNOSTICS_SCHEMA_VERSION` (R11).
 
+**Forwarding surface.** `ProviderEvent` is diagnostics, not a v1 Tauri event:
+`seeky-engine` hands it to the local diagnostics sink, and only once API v2
+exists (SPEC-0002 §9 / WP-4.3) to the v2 event surface. `EngineEvents`
+(SPEC-0002 §4.1) gains no variant and no v1 payload changes in this spec.
+
 ### 4.4 Provider runtime surface (inside `seeky-infer`)
 
 ```rust
@@ -356,8 +367,11 @@ Detected ──library verified──► Provisioned ──load──► Loaded
                                                    Eligible ──► active for a workload
 ```
 
-State is per (provider, component, model revision, driver version). A refused
-state is cached for the process and re-evaluated on the next start or when the
+State is a roll-up **for the variant in use**: (provider, component, model
+revision, `variant_id`, ORT version, device fingerprint, driver version).
+`ParityChecked` is not a second parity cache — it mirrors SPEC-0005-R17's verdict
+for that exact tuple; the other transitions are this layer's own. A refused state
+is cached for the process and re-evaluated on the next start or when the
 hardware profile changes.
 
 ### 5.2 Detection
@@ -380,12 +394,20 @@ subprocess shell.
 3. Drop providers without a measurement for this tuple — **this is why `Auto`
    is CPU-only until something has been measured** (R4).
 4. Drop providers not better than CPU by `min_improvement`.
-5. Choose the minimum by the workload metric; tie → lower energy; tie → CPU.
+5. Order the survivors for this request:
+   - if `workload == Indexing`, `power == Battery` and
+     `GovernorHint::allow_discrete_gpu` is false (default mode), **energy first**:
+     ascending measured `EnergySample` (a provider with `Unavailable` energy
+     sorts after any measured one and is never preferred over CPU on that
+     basis), then the workload metric, then CPU (ADR-0025 item 3);
+   - otherwise the workload metric (ascending latency or descending
+     throughput), then lower energy, then CPU.
+6. Choose the first candidate in that order.
 
 `GovernorHint` is SPEC-0005 §4.2's implemented type; this spec adds no governor
 type and no dependency on SPEC-0007. A paused governor does not run indexing, so
 `select_provider` is simply not called for `Indexing`; `Query` selection never
-reads the hint's indexing fields.
+reads the hint's indexing fields and never applies the battery ordering.
 
 ### 5.4 Measurement protocol
 
@@ -396,6 +418,14 @@ never from user documents. Metrics: `Query` → batch-1 p50/p95 in microseconds;
 `max_measurement_ms`; timing out yields `Refused` only for that attempt and
 leaves the record absent (so CPU remains the choice). Energy is sampled around
 the timed window when the platform exposes a counter.
+
+For an `Indexing` measurement on a device not measured yet, the same timed window
+is wrapped in a peak-working-set observation recorded in `peak_rss_bytes`; a
+`Query` measurement leaves it `None`. Where the OS exposes no such counter the
+field is `None`, and R25 then reports the gap instead of inventing a pass or a
+refusal. Because the window uses synthetic inputs of the manifest's own shapes,
+the value is comparable across providers on one device and is the runtime input
+R25 refuses on.
 
 The table is written atomically (temp file + rename) into
 `<app-data>/assets/cache/providers/measurements.json` and contains public
@@ -450,7 +480,7 @@ consumes the same samples for the battery preference.
 | EP library absent, or outside the cache in a release build | `ProviderEvent::ProviderRefused { NotProvisioned }`; internal `ProviderError::Library` → `InferError::ProviderUnavailable { provider }` |
 | Library present, load fails | `InferEvent::ProviderFallback { LoadFailed }` |
 | Parity below tolerance | `InferEvent::ParityVerified { passed: false }` + `ProviderFallback { ParityFailed }` (SPEC-0005-R17) |
-| EP binary licence not allowed | `ProviderEvent::ProviderRefused { NotProvisioned }` (R30) |
+| EP binary licence not `allowed`, or `review_required` | `ProviderEvent::ProviderRefused { LicenceRefused }` (R30) |
 | Runtime failure mid-batch | `ProviderFallback { RuntimeFailed }`, CPU retry |
 | Variant/EP mismatch | `InferEvent::NoCompatibleVariant` (SPEC-0005) |
 | Input exceeds the representable buckets | `InferError::ShapeMismatch` (typed, no truncation) |
@@ -485,6 +515,13 @@ has no HTTP client: EP libraries are local files.
 
 If a future change needs a different tuple, cache path, or truncation rule, that
 is a SPEC-0005 change with its own version bump — not an edit here.
+
+R16's inspection rule also tightens the set of manifests SPEC-0005-R1 accepts: a
+`StaticBuckets` variant whose largest `seq_lengths` is below `tokenizer.max_tokens`
+is now rejected at inspection. That is deliberate, but the accepted-manifest set
+is SPEC-0005's, so it is recorded as a **proposed SPEC-0005 v1.1 row** (§7 Q11)
+and must land there before WP-5.2 ships the rule, so two binding documents never
+disagree.
 
 ### 5.13 Development overrides
 
@@ -526,6 +563,7 @@ Written before implementation; hardware-free unless marked `hw-tests`.
 | `measurement_runs_once_per_tuple` | unit | R5 |
 | `measurement_invalidated_by_driver_change` | unit | R5 |
 | `measurement_with_other_schema_version_is_remeasured` | unit | R5 |
+| `measurement_records_peak_rss_for_indexing` | unit | R5 |
 | `measurement_timeout_marks_candidate_unmeasured` | unit | R5 |
 | `measurement_never_blocks_query_thread` | unit | R5, R13 |
 | `hardware_probe_times_out_at_the_configured_bound` | unit (fake slow probe) | R3 |
@@ -542,8 +580,8 @@ Written before implementation; hardware-free unless marked `hw-tests`.
 | `explicit_cpu_disables_every_accelerator` | unit | R8 |
 | `default_policy_is_auto` | unit | R8 |
 | `default_mode_never_selects_discrete_gpu_for_indexing` | unit | R9 |
+| `battery_prefers_lower_energy_provider_for_indexing` | unit | R9 |
 | `full_speed_may_select_discrete_gpu_for_indexing_on_battery` | unit | R9 |
-| `battery_prefers_lower_energy_provider_for_query` | unit | R9 |
 | `query_selection_ignores_power_state` | unit | R9 |
 | `no_indexing_selection_when_indexing_is_paused` | unit | R9 |
 | `hardware_detection_triggers_no_download_or_reindex` | unit | R10 |
@@ -589,6 +627,7 @@ Written before implementation; hardware-free unless marked `hw-tests`.
 | `no_model_lfs_rule` | inspection | R18 |
 | `gate_r3_peak_rss_with_accelerator` | gate (R3, §6.2) | R25 |
 | `device_failing_r3_is_refused_for_indexing` | unit | R25 |
+| `device_without_peak_rss_stays_enabled_and_reports_gap` | unit | R25 |
 | `gate_r6_warm_start_with_compiled_cache` | gate (R6, §6.2) | R26 |
 | `device_failing_r6_is_refused_for_query` | unit | R26 |
 | `gate_s5_interference_with_accelerator` | gate (S5, §6.2) | R27 |
@@ -598,6 +637,7 @@ Written before implementation; hardware-free unless marked `hw-tests`.
 | `compiled_cache_key_contains_only_public_identifiers` | unit | R29 |
 | `provider_layer_has_no_network_or_telemetry` | inspection | R29 |
 | `ep_binary_licence_must_be_allowed_before_load` | unit | R30 |
+| `review_required_ep_is_refused_even_with_the_model_licence_flag` | unit | R30 |
 | `every_ep_asset_has_an_adr0022_record` | inspection | R30 |
 | `intel_npu_compiled_blob_survives_restart` | `hw-tests` | R15, R26 |
 | `intel_npu_embedder_parity_meets_manifest_tolerance` | `hw-tests` | R17 |
@@ -642,9 +682,10 @@ Reports live in `docs/benchmarks/results/<date>-npu-<vendor>/`; a gate result is
   and no model LFS rule (R18).
 - Every EP binary asset carries an ADR-0022 record with an `allowed` status, or
   the work package is stopped (R30).
-- The provider UI shows the active provider per workload and its refusal reason;
-  it states that an accelerator did not help when that is the measured outcome,
-  and it renders the GPU-tier offer (SPEC-0014, WP-7.6).
+- The provider UI shows the active provider per workload and its refusal reason,
+  states that an accelerator did not help when that is the measured outcome, and
+  renders the GPU-tier offer (SPEC-0014, WP-7.6); none of that is part of
+  WP-5.1's definition of done.
 - Audit **A11** (silent NPU truncation) can be closed by the WP-5.2 record once
   R16's inspection rule and WP-2.10's chunking limit both hold.
 
@@ -656,12 +697,13 @@ Reports live in `docs/benchmarks/results/<date>-npu-<vendor>/`; a gate result is
 | Q2 | **Document conflict, resolved by precedence.** ADR-0025 §4 lets `full_speed` use "a provisioned discrete GPU", but ADR-0016 §3 ships no GPU runtime by default and this spec freezes CUDA (R23). R9 follows ADR-0025 (full speed may use a GPU, including on battery); in 1.0 `GovernorHint::allow_discrete_gpu` exists but no eligible provider satisfies it, and a GPU provider can only arrive with the post-1.0 opt-in pack (ADR-0025 item 6). Recorded for the decision log. | ADR-0029 decision-log entry at WP-5.1 | No |
 | Q3 | **No locked budget covers hardware-conditional EP libraries.** D2 counts the CPU default download only; an NPU EP adds tens of megabytes on matching hardware. This spec requires per-platform reporting and no default download; a ceiling needs the budgets ADR. Added to plan §16 now. | maintainer / budgets ADR | No (report-only until then) |
 | Q4 | `providers.auto_min_improvement` = 10 % is a placeholder. Locking it changes what `Auto` does on marginal hardware. | WP-5.2 report + budgets ADR | No |
-| Q5 | **K3 currently fires**: the Intel NPU reaches the graph but fails embedder parity on OpenVINO 2025.1 / driver 32.0.100.3717 (`2026-11-27-ort-gate`). This spec keeps `Auto` CPU-only until a later run passes R17; the re-test trigger is a newer ORT OpenVINO EP or NPU driver. If no stack passes, Phase 5 exit evidence ("at least Intel NPU validated") is not met and the plan's Phase 5 exit needs a maintainer decision. Added to plan §16 now. | WP-5.2; maintainer if it persists | No (audit row) |
+| Q5 | **K3 currently fires**: the Intel NPU reaches the graph but fails embedder parity on OpenVINO 2025.1 / driver 32.0.100.3717 (`2026-11-27-ort-gate`). This spec keeps `Auto` CPU-only until a later run passes R17; the re-test trigger is a newer ORT OpenVINO EP or NPU driver. If no stack passes, Phase 5 exit evidence ("at least Intel NPU validated") is not met and the plan's Phase 5 exit needs a maintainer decision. Proposed for plan §16 (Q10). | WP-5.2; maintainer if it persists | No (audit row) |
 | Q6 | Minimum supported driver/EP versions per vendor are unknown until each WP-5.3–WP-5.5 report. Unvalidated versions are refused, so this is a coverage limit, not a correctness risk. | each hardware WP | No |
 | Q7 | Energy counters are not uniformly available (Windows per-process energy, Linux RAPL, macOS). R28 permits `Unavailable`; ADR-0025's battery preference degrades to CPU when nothing is measured. | WP-5.2 | No |
 | Q8 | Mutating a driver while the app runs can invalidate an in-memory session. This spec re-evaluates on start and on explicit refresh; live hot-swap is out of scope. | WP-5.1 | No |
 | Q9 | **Vendor EP redistribution terms are not established** (Qualcomm's QNN SDK in particular). R30 gates it: unclear terms stop the WP and go to the maintainer queue; nothing ships on an assumption. The gate report must record the licence and status per EP. | maintainer (hard stop, AGENTS §4) + WP-5.2–5.5 | No, but WP-5.3/5.4 cannot complete without it |
-| Q10 | Plan §16 maintainer-queue items added with this revision: (a) K3 re-test and the Phase 5 exit decision if no stack passes; (b) no locked budget covers hardware-conditional EP libraries. | orchestrator, on merge | No |
+| Q10 | Plan §16 maintainer-queue items **proposed** with this revision (the orchestrator adds them on merge): (a) K3 re-test and the Phase 5 exit decision if no stack passes; (b) no locked budget covers hardware-conditional EP libraries. | orchestrator, on merge | No |
+| Q11 | **Proposed SPEC-0005 v1.1 row**, needed before WP-5.2: R16 rejects a `StaticBuckets` variant whose largest `seq_lengths` is below `tokenizer.max_tokens`, which narrows the set SPEC-0005-R1 accepts. The tightening belongs in SPEC-0005's manifest validity, recorded here so it is not an undeclared amendment. | WP-5.2 author + SPEC-0005 owner | No (must land before the rule ships) |
 
 Non-blocking questions must still be closed (answered, or moved to a decision
 log entry) before this spec is marked `Implemented`.
@@ -670,5 +712,6 @@ log entry) before this spec is marked `Implemented`.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.3 | 2026-11-29 | Second-review corrections: R9 and §5.3 gain ADR-0025's battery rule for background indexing (energy first, NPU then CPU) with the test renamed to `..._for_indexing`, while query selection stays fastest; R5's record carries `peak_rss_bytes` and R25 refuses a device only on a recorded value (a missing counter reports the gap, never a pass or a refusal); `ProviderRefusal::LicenceRefused` replaces the `NotProvisioned` code and a `review_required` EP is deliberately refused even with the model licence flag; §5.1 states the state key as a roll-up for the variant in use; §4.3 names the forwarding surface and keeps `EngineEvents` unchanged; R16's manifest tightening is recorded as proposed SPEC-0005 v1.1 work (Q11); the UI bullet is out of WP-5.1's definition of done. |
 | 0.2 | 2026-11-29 | First-review corrections: R2 scoped to release builds with the SPEC-0005 §5.6 dev overrides and no new `InferError`; R6/R15/R16 now implement/extend SPEC-0005-R17/R18 (accepted tuple and cache path) instead of restating them; R9 uses the implemented `GovernorHint` and ADR-0025's full-speed/battery rule; R10 splits engine eligibility from the SPEC-0014 control; R11 defines the versioned diagnostics surface and the event union; R5's record carries `schema_version`; the inverted Auto gate is fixed; R25–R27 have explicit verification rows; R30 adds the ADR-0022 gate for vendor EP binaries; A11 cited. |
 | 0.1 | 2026-11-29 | Initial draft (Lane P13): WP-5.1–WP-5.7, 29 requirements |
