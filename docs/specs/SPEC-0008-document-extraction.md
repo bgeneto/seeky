@@ -3,12 +3,12 @@
 | Field | Value |
 |---|---|
 | Status | Draft |
-| Version | 0.1 |
+| Version | 0.2 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 3 — WP-3.4, WP-3.5, WP-3.9 |
-| Crates touched | `seeky-extract` (extractors, normalization, language ID, chunker, OCR adapter), `seeky-core` (block, locator, chunk and error types), `seeky-engine` (file classes, the code-indexing setting, pipeline integration), `seeky-infer` (OCR transcription only through the SPEC-0005 trait) |
-| Governing docs | [vision](../product/vision.md) P3, P5, P6, P8; [ADR-0018](../adr/0018-lexical-first-availability.md); [ADR-0019](../adr/0019-single-inference-engine.md); [ADR-0021](../adr/0021-no-generative-models-in-product.md); [ADR-0022](../adr/0022-permissive-license-gate.md); [ADR-0024](../adr/0024-source-code-indexing-opt-in.md); [architecture/overview](../architecture/overview.md) §1 (subsystem 2); [architecture/indexing](../architecture/indexing.md) §2.3, §2.4, §4; [methodology](../benchmarks/methodology.md) §2.5, §3.1 |
-| Benchmark gates | I1, I3, R3 (no regression with the new extractors); extraction text fidelity (report); fuzz-clean (CPU-hours); OCR gates only via SPEC-0009 |
+| Crates touched | `seeky-extract` (extractors, normalization, language ID, chunker, OCR adapter contract), `seeky-core` (block, locator, chunk and error types), `seeky-engine` (file classes, the code-indexing setting, pipeline integration). **Not** `seeky-infer`: OCR transcription is WP-3.8/SPEC-0009's, and this spec only defines the value that wiring records. |
+| Governing docs | [vision](../product/vision.md) P3, P5, P6, P8; [ADR-0018](../adr/0018-lexical-first-availability.md); [ADR-0019](../adr/0019-single-inference-engine.md); [ADR-0021](../adr/0021-no-generative-models-in-product.md); [ADR-0022](../adr/0022-permissive-license-gate.md); [ADR-0024](../adr/0024-source-code-indexing-opt-in.md); [ADR-0030](../adr/0030-lexical-engine-and-analyzer.md) (Proposed, lexical analyzer per component); [architecture/overview](../architecture/overview.md) §1 (subsystem 2); [architecture/indexing](../architecture/indexing.md) §2.3, §2.4, §4; [methodology](../benchmarks/methodology.md) §2.5, §3.1, §5.3 |
+| Benchmark gates | I1, I3, R3 (no regression with the new extractors); extraction text fidelity (report-owned threshold); fuzz-clean (CPU-hours); OCR gates only via SPEC-0009 |
 
 ## 1. Problem and goal
 
@@ -44,19 +44,23 @@ versioned chunking key.
 - **In:** format detection and routing; structured extraction for TXT/MD/HTML/
   PDF/DOCX/XLSX/XLS/PPTX/ODT/RTF/EPUB/EML/MBOX plus the data and markup formats
   classified as documents (Appendix A); normalization and offset mapping;
-  boilerplate marking; scanned-page detection and the OCR *contract* (provenance,
-  selection, precedence); language identification and its wiring to analyzers;
-  the chunker and the embedding-input recipe; the versioned chunking key; file
-  classes and the ADR-0024 source-code opt-in; deadlines, memory caps, panic
-  isolation, the extraction seam, fuzz targets; typed errors and privacy.
-- **Out and owned elsewhere:** the OCR engines, their bake-off, the OCR asset
-  pack, OCR budgets O1–O4, and OCR scheduling (SPEC-0009; this spec only carries
-  the provenance and selection contract); storage rows, the `passages` table and
-  `file_contents` (SPEC-0006, whose §4.2 comment delegates the `locator` and
-  `heading_path` payloads to this spec); job scheduling, lanes, cache, reconcile
-  (SPEC-0007); model sessions, tokenizers and parity (SPEC-0005); analyzer
-  bake-off outcomes (WP-2.7); ranking down-weighting of boilerplate (WP-4.5);
-  UI (SPEC-0014 v2).
+  boilerplate marking; scanned-page detection, the OCR *provenance value*, the
+  candidate threshold, and the re-OCR comparison rule; language identification
+  and the language metadata that evaluation and query analysis use; the chunker
+  and the embedding-input recipe; the versioned chunking key; file classes and
+  the ADR-0024 source-code opt-in; deadlines, memory caps, panic isolation, the
+  extraction seam, fuzz targets; typed errors and privacy.
+- **Out and owned elsewhere:** OCR engines, the OCR asset pack, OCR budgets
+  O1–O4, **writing OCR text into passages, and OCR scheduling** (SPEC-0009 /
+  WP-3.8 — this spec defines only the provenance value and the comparison that
+  decides a re-OCR, and R23/R24 say so); per-passage/per-language analyzer
+  *routing*, which would need more than one lexical component per text generation
+  and is therefore deferred (ADR-0030 item 3(b), §7 Q15); storage rows, the
+  `passages` table and `file_contents` (SPEC-0006, whose §4.2 comment delegates
+  the `locator` and `heading_path` payloads to this spec); job scheduling, lanes,
+  cache, reconcile (SPEC-0007); model sessions, tokenizers and parity
+  (SPEC-0005); analyzer bake-off outcomes (WP-2.7); ranking down-weighting of
+  boilerplate (WP-4.5); UI (SPEC-0014 v2).
 
 ## 3. Requirements (EARS)
 
@@ -68,10 +72,10 @@ their acceptance is a config change, never a spec edit.
 |---|---|---|---|
 | | **Structured extraction (WP-3.4)** | | |
 | SPEC-0008-R1 | When an extractor reads a supported document, it shall return an ordered list of blocks, each carrying a kind, its text span in the extracted text, and a locator where the format has one, such that the spans are non-overlapping, strictly increasing, and inside the extracted text, and every non-whitespace character of the extracted text belongs to at most one block. | golden `blocks_have_ordered_disjoint_spans`; property `block_spans_are_monotonic_and_in_bounds` | Open |
-| SPEC-0008-R2 | The extractor set shall produce blocks, locators and block kinds exactly as Appendix B specifies for TXT, MD, HTML, PDF, DOCX, XLSX/XLS, PPTX, ODT, RTF, EPUB, EML, MBOX, and the document-class data and markup formats of Appendix A. | golden `format_goldens` (one fixture per format, Appendix B assertions); property `every_supported_format_has_an_extractor` (Appendix A × registry) | Open |
+| SPEC-0008-R2 | The extractor set shall produce blocks, locators and block kinds exactly as Appendix B specifies for TXT, MD, HTML, PDF, DOCX, XLSX/XLS, PPTX, ODT, RTF, EPUB, EML, MBOX, and the document-class data and markup formats of Appendix A. | golden `format_goldens` (one fixture per format, Appendix B assertions; the PDF case runs under `hw-tests`); property `every_supported_format_has_an_extractor` (Appendix A × registry) | Open |
 | SPEC-0008-R3 | The engine shall determine a file's format from its extension and, when the container is ambiguous or contradicts the extension, from its content; a mislabeled file shall be extracted with the detected format or refused with a typed `Unsupported`/`Malformed` error, and shall never be handed to the wrong parser. | unit `mislabeled_container_is_detected_or_refused_with_typed_error`; unit `pdf_renamed_to_docx_is_not_parsed_as_docx` | Open |
-| SPEC-0008-R4 | If a document is malformed, encrypted, or truncated, then the extractor shall return either a typed error or, only for a paginated PDF, a partial result that lists the failed pages and keeps the readable ones; an archive-container format (DOCX, XLSX, PPTX, ODT, EPUB) shall fail atomically rather than yield a partial document, and no case shall panic. | unit `malformed_pdf_keeps_readable_pages_and_lists_failed_ones`; unit `broken_zip_container_is_a_hard_typed_error`; unit `encrypted_pdf_is_encrypted_not_empty`; fuzz corpus `malformed_*` | Open |
-| SPEC-0008-R5 | The normalizer shall apply Unicode NFC, collapse whitespace per the documented rules, rejoin words hyphenated across a PDF line break, and mark repeated page headers and footers as boilerplate, while exposing a raw-to-normalized offset mapping so that every block span and locator still points at the original position; it shall never drop text silently. | unit `normalization_preserves_the_raw_to_normalized_offset_map`; unit `pdf_line_break_hyphenation_is_rejoined_with_valid_offsets`; unit `repeated_page_header_is_marked_not_dropped`; property `normalized_text_keeps_every_non_whitespace_character` | Open |
+| SPEC-0008-R4 | If a document is malformed, encrypted, or truncated, then the extractor shall return either a typed error or a partial result, and a partial result shall be allowed only where Appendix B allows it: page-level for a paginated PDF (failed pages listed in `PartialInfo::failed_pages`, kept only below `max_failed_page_ratio`) and record-level for MBOX (a malformed message counted in `PartialInfo::failed_messages`, the remaining messages kept); an archive-container format (DOCX, XLSX, PPTX, ODT, EPUB) shall fail atomically rather than yield a partial document, and no case shall panic. | unit `malformed_pdf_keeps_readable_pages_and_lists_failed_ones`; unit `malformed_mbox_record_is_counted_and_the_file_continues`; unit `broken_zip_container_is_a_hard_typed_error`; unit `encrypted_pdf_is_encrypted_not_empty`; fuzz corpus `malformed_*` | Open |
+| SPEC-0008-R5 | The normalizer shall apply Unicode NFC, collapse whitespace per the documented rules, rejoin words hyphenated across a PDF line break, and mark repeated page headers and footers as boilerplate, while keeping each block span and locator pointing at the original position; it shall never drop text silently: every non-whitespace character is either present in the normalized text or recorded in the normalization's offset map as an explicit deletion, and the only allowed modifications of characters are NFC recomposition and the hyphen join of §5.3, both of which are recorded in the map. | unit `normalization_preserves_the_raw_to_normalized_offset_map`; unit `pdf_line_break_hyphenation_is_rejoined_with_valid_offsets`; unit `repeated_page_header_is_marked_not_dropped`; property `every_character_is_preserved_or_recorded_as_a_deletion` | Open |
 | SPEC-0008-R6 | The engine shall classify every supported file as a document or as source code using Appendix A as the single authoritative list; while the source-code setting is off (the default) it shall not extract, chunk, embed, or index a source file at all; turning the setting on shall enqueue the existing source files at background priority, and turning it off shall remove their entries. | integration `code_files_are_not_indexed_when_the_setting_is_off` (counting extractor: zero calls); integration `enabling_code_indexing_enqueues_background_jobs`; integration `disabling_code_indexing_removes_the_entries`; inspection: Appendix A is the only list | Open |
 | SPEC-0008-R7 | The extractor shall enforce a per-format input-size cap before reading past it, shall detect binary content before decoding it, and shall return `TooLarge` or `Binary` respectively; a text file with a small amount of invalid UTF-8 may be decoded lossily with the replacement count recorded, but a file that fails the binary test shall never become text. | unit `oversized_file_is_skipped_before_reading_past_the_cap`; unit `binary_content_is_rejected_not_lossily_decoded`; unit `mostly_text_with_few_bad_bytes_is_decoded_and_counted` | Open |
 | SPEC-0008-R8 | When a document yields no extractable text (empty file, image-only PDF, presentation of images), the engine shall record its file row and filename entry with a typed reason (`Empty` or `ImageOnly`) so the file stays findable by name and the reason is visible in health, rather than dropping it silently. | integration `image_only_pdf_keeps_its_filename_entry_with_a_typed_reason`; unit `empty_file_is_recorded_once` | Open |
@@ -79,22 +83,22 @@ their acceptance is a config change, never a spec edit.
 | | **Hardening (WP-3.5)** | | |
 | SPEC-0008-R10 | Every extraction shall run under a wall-clock deadline, a memory cap, and panic isolation; when a limit is exceeded or a panic occurs, the engine shall return the typed `Timeout`, `MemoryLimit`, or `PanicContained` error, keep the previous version of the document, and continue with the next job. | unit with fake clock `extractor_deadline_yields_timeout_and_keeps_the_previous_version`; unit `extractor_panic_is_contained_and_typed`; unit with fake allocator gauge `extractor_memory_cap_stops_extraction` | Open |
 | SPEC-0008-R11 | Extraction shall sit behind a transport-agnostic seam so that the in-process implementation and a same-binary worker-process implementation are interchangeable, and the extraction conformance suite shall pass against both a real in-process extractor and a fake worker transport. | unit `extractor_conformance_passes_for_in_process_and_fake_worker`; inspection: no `seeky-engine` type names the transport | Open |
-| SPEC-0008-R12 | The repository shall carry one `cargo-fuzz` target per format family, a committed seed corpus with malformed and truncated variants, a time-boxed CI run, and a recorded CPU-hour budget; a crash, abort, or untyped panic found by fuzzing shall block the release until fixed. | inspection `fuzz_targets_cover_every_format_family`; CI job report with the CPU-hour budget; corpus inspection | Open |
+| SPEC-0008-R12 | The repository shall carry one `cargo-fuzz` target per format family, a committed seed corpus with malformed and truncated variants, a time-boxed CI run, and a recorded CPU-hour budget with a provisional default of 12 CPU-hours per format family per month fixed by the WP-3.5 report; a crash, abort, or untyped panic found by fuzzing shall block the release until fixed. | inspection `fuzz_targets_cover_every_format_family`; CI job report with the CPU-hour budget; corpus inspection | Open |
 | SPEC-0008-R13 | Extraction shall be side-effect free with respect to the index: it returns a value and writes nothing, so a failed or cancelled extraction never leaves a partially indexed document. | unit `failed_extraction_leaves_no_partial_document`; inspection: no store handle in `seeky-extract` | Open |
 | | **Language identification and analyzers (WP-3.9)** | | |
 | SPEC-0008-R14 | The engine shall identify the language of a document and of each sufficiently long block with a native identifier (no neural runtime), returning a primary language tag with a confidence and `Unknown` below a documented threshold, deterministically, and shall never use the file name or path as evidence. | unit `language_id_detects_portuguese_and_english`; unit `short_block_is_unknown_not_guessed`; property `language_id_is_deterministic_and_path_independent` | Open |
-| SPEC-0008-R15 | The engine shall record the document language and each passage's language, and shall select each passage's lexical analyzer from that language, falling back to the language-agnostic default analyzer when the language is unknown or unsupported. | unit `file_and_block_languages_are_recorded`; unit `analyzer_follows_passage_language`; unit `unknown_language_uses_the_default_analyzer` | Open |
-| SPEC-0008-R16 | When the analyzer configuration for a language changes, the engine shall create a new text generation whose lexical build key differs while every vector is reused from the embedding cache, so an analyzer change never re-embeds a passage. | integration `analyzer_change_rebuilds_lexical_only` (counting `TextEmbedder`: zero passages); unit `analyzer_config_is_part_of_the_lexical_build_key` | Open |
+| SPEC-0008-R15 | The engine shall record the document language and the language of every sufficiently long block, and shall expose that metadata for evaluation slices and query analysis; the text generation shall keep exactly one lexical analyzer configuration (SPEC-0006 §4.3, ADR-0030 decision 1), so no requirement here selects a different analyzer per passage, and an unknown or unsupported language shall never prevent a passage from being indexed with the active analyzer. | unit `file_and_block_languages_are_recorded`; unit `unknown_language_still_indexes_with_the_active_analyzer`; unit `language_metadata_does_not_change_chunking_or_the_embedding_input` | Open |
+| SPEC-0008-R16 | When the lexical analyzer configuration of the text generation changes, the engine shall create a new text generation whose lexical build key differs while every vector is reused from the embedding cache, so an analyzer change never re-embeds a passage. | integration `analyzer_change_rebuilds_lexical_only` (counting `TextEmbedder`: zero passages); unit `analyzer_config_is_part_of_the_lexical_build_key` | Open |
 | | **Chunking (WP-3.4; parameters owned by WP-2.10)** | | |
 | SPEC-0008-R17 | The chunker shall split a document into chunks that respect hard structure boundaries (page, slide, sheet section, code block, message), prefer paragraph and sentence boundaries, never cross a hard boundary unless a single block exceeds the token budget, never emit an empty chunk, and cover the text without gaps other than the configured overlap. | unit `chunk_never_crosses_a_page_or_slide_boundary`; unit `chunk_prefers_sentence_boundaries`; property `chunks_cover_the_text_without_gaps_beyond_overlap`; property `no_empty_chunks` | Open |
 | SPEC-0008-R18 | Each chunk shall carry the in-document heading path of its position, and the embedding input shall be the heading path (when present) followed by the chunk text in the versioned format; the file name, folder path, extension, and any out-of-document metadata shall never appear in the embedding input. | unit `embedding_input_is_heading_path_then_text`; property `rename_and_move_never_change_the_embedding_input`; unit `document_without_headings_has_an_empty_heading_path` | Open |
-| SPEC-0008-R19 | Chunk boundaries shall be locally determined, so that an edit changing a bounded region re-chunks only the neighbourhood of the edit: every chunk more than one chunk away from the edited span shall keep its text hash, and appending to a document shall preserve every earlier chunk. | property `local_edit_changes_only_nearby_chunks` (random edits; hashes outside a one-chunk window unchanged); property `appending_preserves_earlier_chunks` | Open |
+| SPEC-0008-R19 | Chunk boundaries shall be anchored to the chunk's own start: a chunk's end shall be chosen only from candidate boundaries at or after that start, never from the previous chunk's length, so that (a) an edit changes at most the chunk containing it and the chunk after it, and (b) appending text at the end of a document changes at most the final chunk and adds new chunks after it; the end-of-document backward merge of R22 is the single documented exception, and it may rewrite only the final chunk. | property `local_edit_changes_only_the_chunk_and_its_neighbour` (random edits; every other chunk's hash unchanged); property `appending_changes_only_the_final_chunk`; property `appending_preserves_every_chunk_before_the_final_one` | Open |
 | SPEC-0008-R20 | The chunking key shall be derived from the chunk recipe alone and shall not include the embedding model, its revision, or its tokenizer revision, so a model swap re-embeds without re-chunking; the recipe shall include the estimator version, target, overlap and minimum size, the heading-path format version, the normalization version, and the per-file chunk cap. | unit `model_swap_does_not_change_the_chunking_key`; unit `chunking_key_changes_with_every_recipe_element`; unit `new_chunking_never_mutates_old_passages` | Open |
-| SPEC-0008-R21 | The chunker shall budget with a documented, versioned token estimator, and the active model's tokenizer shall validate at generation build time; a passage above the model's maximum shall be truncated only by the manifest rule, with the truncation counted and reported, and the truncated-passage fraction on the corpus shall stay under the threshold set by the WP-3.4 report. | unit `estimator_is_conservative_for_portuguese_and_english`; unit `over_budget_passage_is_truncated_and_counted`; report gate (truncation fraction) | Open |
-| SPEC-0008-R22 | The chunker shall merge blocks below the minimum size into a neighbouring chunk of the same section instead of emitting a fragment, shall cap a document at the configured maximum number of chunks with a deterministic and counted truncation, and shall be deterministic for a fixed document and recipe. | unit `tiny_blocks_merge_into_neighbouring_chunks`; unit `oversized_document_is_capped_with_a_counted_reason`; property `chunking_is_deterministic` | Open |
-| | **OCR contract and the scanned path (WP-3.4; pack and engines are SPEC-0009's)** | | |
-| SPEC-0008-R23 | The engine shall mark a page or document whose extractable text is below the configured threshold as an OCR candidate; when the OCR pack is installed it shall add the transcribed text as passages with source `ocr` and provenance — engine identifier, engine revision, preprocessing version, page/region locator, mean confidence when provided — and a change of engine or revision shall re-OCR only the files whose recorded provenance differs. | unit `scanned_page_is_marked_when_text_is_below_the_threshold`; unit `ocr_passages_carry_engine_revision_and_locator`; integration `ocr_engine_change_requeues_only_files_with_old_provenance` | Open |
-| SPEC-0008-R24 | Where the OCR pack is absent, a scanned page shall produce no passages and the typed `ImageOnly` reason, which the pipeline records as a permanent skip — never a failure, never a retry, and never generated text; OCR work shall run after text extraction in the scheduling priority of SPEC-0007's semantic lane, so text documents are never delayed behind OCR; nothing but the verbatim transcription shall ever be added to the index. | integration `scanned_page_without_the_pack_is_not_an_error_and_produces_no_text`; integration `ocr_jobs_run_below_text_semantic_priority`; inspection `no_generated_text_besides_ocr_transcription` (ADR-0021) | Open |
+| SPEC-0008-R21 | The chunker shall budget with a documented, versioned token estimator, and the active model's tokenizer shall validate at generation build time; a passage above the model's maximum shall be truncated only by the manifest rule, with each truncation counted in `ChunkStats::truncated_passages` and reported per file, and the truncated-passage fraction on the corpus shall stay under the threshold set by the WP-3.4 report. | unit `estimator_is_conservative_for_portuguese_and_english`; unit `over_budget_passage_is_truncated_and_counted`; report gate (truncation fraction) | Open |
+| SPEC-0008-R22 | The chunker shall merge blocks below the minimum size into a neighbouring chunk of the same section instead of emitting a fragment, shall cap a document at the configured maximum number of chunks with a deterministic truncation counted in `ChunkStats::capped` / `ChunkStats::dropped_chars`, and shall be deterministic for a fixed document and recipe. | unit `tiny_blocks_merge_into_neighbouring_chunks`; unit `oversized_document_is_capped_with_a_counted_reason`; property `chunking_is_deterministic` | Open |
+| | **OCR provenance and the scanned path (WP-3.4; engines, packs, writing, and scheduling are SPEC-0009's / WP-3.8)** | | |
+| SPEC-0008-R23 | The engine shall mark a page or document whose extractable text is below the configured threshold as an OCR candidate, and shall define the provenance value that WP-3.8 persists per file: engine identifier, engine revision, preprocessing version, and a per-page record with the page number and mean confidence when provided; a file whose recorded provenance differs from the active engine's in any of engine, revision, or preprocessing version shall be reported as requiring re-OCR. Writing the transcribed text into passages, running OCR, and scheduling it are WP-3.8/SPEC-0009's and are not required here. | unit `scanned_page_is_marked_when_text_is_below_the_threshold`; unit `provenance_change_requires_reocr_and_equal_provenance_does_not`; unit `ocr_provenance_records_page_granularity` | Open |
+| SPEC-0008-R24 | Where the OCR pack is absent, a scanned page shall produce no passages and the typed `ImageOnly` reason, which the pipeline records as a permanent skip — never a failure, never a retry, and never generated text; nothing but the verbatim transcription may ever be added to the index by the WP-3.8 wiring. | integration `scanned_page_without_the_pack_is_not_an_error_and_produces_no_text`; inspection `no_generated_text_besides_ocr_transcription` (ADR-0021) | Open |
 
 Status: `Open` → `Implemented` (code and its test merged; the WP is named, for
 example `Implemented (WP-3.4)`) → `Verified` (benchmark gate passed; report
@@ -103,24 +107,29 @@ the header status and the [specs index](README.md#index) follow (README rule 6).
 
 ## 4. Interfaces
 
-Signatures are normative in shape. New public types live in `seeky-core` unless
-stated; `seeky-core` keeps its dependency limit (`serde` + `thiserror`,
-SPEC-0001-R14), so parsing libraries stay in `seeky-extract`.
+Signatures are normative in shape; two independent implementers must produce
+compatible types. **Crate placement is normative:**
+
+- `seeky-core` (types and traits only, no parsers): `TextSpan`, `BlockKind`,
+  `Block`, `DocumentFormat`, `FileClass`, `LanguageGuess`, `LanguageIdentifier`,
+  `OcrProvenance`, `OcrPageRecord`, `PartialInfo`, `ExtractionStats`,
+  `ExtractedDocument`, `ChunkRecipe`, `EstimatorId`, `Chunk`, `ChunkSource`,
+  `HeadingRef`, `ChunkStats`, `ExtractError`, `ParseStage`, and the `Extractor`
+  and `ExtractionService` traits.
+- `seeky-extract`: `InProcessExtraction`, the extractor registry, every parser,
+  the normalizer, the language-identifier implementation, the chunker, and the
+  crate-internal `OffsetMap` that never leaves this crate.
+- `seeky-engine`: the file-class filter and the `index.code_indexing` setting
+  (SPEC-0007-R40), the pipeline wiring, and the OCR adapter that hands a
+  `seeky_core::OcrTranscriber` to the extractor (WP-3.8).
+
+`seeky-core` keeps its dependency limit (`serde` + `thiserror`, SPEC-0001-R14),
+so parsing libraries stay in `seeky-extract`.
 
 ### 4.1 Extracted document
 
 ```rust
-pub struct DocText {
-    /// The text the store persists (SPEC-0006 `file_contents.text`) and into
-    /// which every block span and chunk span points, in Unicode scalar values.
-    pub text: String,
-    /// Raw→normalized runs, used inside extraction to keep locators truthful.
-    /// Not persisted.
-    pub offset_map: Vec<OffsetRun>,
-}
-pub struct OffsetRun { pub raw_start: u32, pub raw_end: u32, pub norm_start: u32, pub norm_end: u32 }
-
-pub struct TextSpan { pub start: u32, pub end: u32 }   // chars into DocText.text
+pub struct TextSpan { pub start: u32, pub end: u32 }   // chars into ExtractedDocument.text
 
 pub enum BlockKind {
     Title, Heading { level: u8 }, Paragraph, ListItem, TableCell, Code,
@@ -139,17 +148,21 @@ pub enum DocumentFormat {
 }
 pub enum FileClass { Document, Code }        // persisted in SPEC-0006 `files.file_class`
 
+/// Per-file provenance; `pages` is per page so a changed page is identifiable.
+pub struct OcrPageRecord { pub page: u32, pub mean_confidence: Option<f32> }
 pub struct OcrProvenance {
     pub engine_id: String, pub engine_revision: String,
     pub preprocessing_version: u32,
-    pub pages: Vec<u32>, pub mean_confidence: Option<f32>,
-} // persisted per file by SPEC-0009's schema addition (WP-3.8); this spec owns
+    pub pages: Vec<OcrPageRecord>,
+} // WP-3.8 persists it per file (SPEC-0009's schema addition); this spec owns
   // its content and the comparison rule that decides a re-OCR
 pub struct PartialInfo { pub failed_pages: Vec<u32>, pub failed_messages: u32 }
 
 pub struct ExtractedDocument {
     pub format: DocumentFormat,
-    pub text: DocText,
+    /// The normalized text the store persists (SPEC-0006 `file_contents.text`);
+    /// every block and chunk span indexes it in characters.
+    pub text: String,
     pub blocks: Vec<Block>,
     pub language: Option<LanguageGuess>,
     pub partial: PartialInfo,
@@ -159,14 +172,18 @@ pub struct ExtractedDocument {
 pub struct ExtractionStats {
     pub bytes_read: u64, pub chars: u32, pub blocks: u32,
     pub pages: u32, pub failed_pages: u32,
-    pub lossy_replacements: u32, pub duration_us: u64,
+    pub lossy_replacements: u32,   // invalid sequences decoded lossily (R7)
+    pub joins: u32,                // hyphen joins and NFC rewrites recorded in the map
+    pub duration_us: u64,
 }
 ```
 
-`DocText.text` is authoritative: `passages.start_offset/end_offset`
+`ExtractedDocument.text` is authoritative: `passages.start_offset/end_offset`
 (SPEC-0006 §4.2) index it in **characters**, not bytes, and `Block.span` and
-`Chunk.span` use the same unit. `offset_map` exists only so that normalization
-cannot make a locator lie; it is dropped before the store sees the document.
+`Chunk.span` use the same unit. The raw→normalized `OffsetMap` is a
+`seeky-extract`-internal value used while normalizing so that a locator cannot
+lie; it is consumed inside the normalizer and never appears in a returned type,
+so there is no "strip step" for a caller to forget (review correction).
 
 ### 4.2 Extractors and the seam
 
@@ -182,6 +199,7 @@ pub struct ExtractLimits {
     pub max_chars: u32,
     pub max_memory_bytes: u64,
     pub max_failed_page_ratio: f32,    // PDF partial tolerance
+    pub max_failed_records: u32,       // MBOX record tolerance
 }
 
 pub trait Extractor: Send + Sync {
@@ -195,18 +213,17 @@ pub trait ExtractionService: Send + Sync {
     fn extract(&self, input: &ExtractInput<'_>, limits: &ExtractLimits,
                cancel: &CancelToken) -> Result<ExtractedDocument, ExtractError>;
 }
-pub struct InProcessExtraction { /* registry, limits, gauge, &dyn OcrTranscriber */ }
-pub struct WorkerExtraction { /* same trait, separate process; §7 Q2 */ }
-
-// The OCR engine arrives as `seeky_core::OcrTranscriber` (SPEC-0005): this crate
-// never depends on `seeky-infer` (SPEC-0001 §4.4), and OCR engines are SPEC-0009's.
+// InProcessExtraction lives in `seeky-extract` (registry, limits, gauge, and an
+// injected `&dyn seeky_core::OcrTranscriber` used only by the WP-3.8 wiring);
+// `WorkerExtraction` shares the trait (§7 Q2). This crate never depends on
+// `seeky-infer` (SPEC-0001 §4.4), and OCR engines are SPEC-0009's.
 
 pub enum ExtractError {
     Unsupported { format: DocumentFormat },
     Malformed { format: DocumentFormat, stage: ParseStage },
     Encrypted { format: DocumentFormat },
     TooLarge { limit_bytes: u64 },
-    TooManyChars { limit_chars: u32 },
+    TooManyChars { limit_chars: u32, observed_chars: u32 },
     Binary,
     Empty,
     ImageOnly,
@@ -226,18 +243,24 @@ pub enum ParseStage { Open, Decode, Parse, Normalize, Chunk }
 extractable text is recorded with its filename entry and a reason, and is never
 retried. `seeky-engine` maps every variant into `JobErrorKind` (SPEC-0007 §4.1):
 `Encrypted`, `TooLarge`, `Binary`, `Empty`, `ImageOnly`, `Corrupt`, `Timeout`,
-`MemoryLimit`, `Panic`, `Unsupported`, `Io`.
+`MemoryLimit`, `Panic`, `Unsupported`, `Io`. `Timeout` and `MemoryLimit` are
+deliberately permanent (a bounded retry would re-spend the whole deadline on the
+same hostile file); a user can force a retry through a reindex, and §7 Q14
+records the decision.
 
 ### 4.3 Language identification
 
 ```rust
-pub struct LanguageGuess { pub tag: String, pub confidence: f32, pub unknown: bool } // tag is a BCP-47 primary subtag
+pub struct LanguageGuess { pub tag: String, pub confidence: f32, pub unknown: bool } // BCP-47 primary subtag
 pub trait LanguageIdentifier: Send + Sync { fn identify(&self, text: &str) -> LanguageGuess; }
 ```
 
 `tag` is a primary language subtag (`pt`, `en`, `es`, …); a script is not a
 language. The identifier is a native library (no ONNX session) and its
-implementation is chosen at WP-3.9 (§7 Q7).
+implementation is chosen at WP-3.9 (§7 Q7). The guess is metadata only: it
+labels evaluation slices and drives query-side analysis; it never selects a
+different per-passage analyzer, because the text generation has one lexical
+configuration (SPEC-0006 §4.3, ADR-0030, R15).
 
 ### 4.4 Chunking
 
@@ -266,7 +289,18 @@ pub struct Chunk {
 pub struct HeadingRef { pub level: u8, pub text: String }
 pub enum ChunkSource { Extracted, Ocr }
 
-pub fn chunk(doc: &ExtractedDocument, recipe: &ChunkRecipe, cancel: &CancelToken) -> Vec<Chunk>;
+/// Counters for every "counted" reason (R21, R22): a caller never has to infer
+/// truncation from a shorter chunk list.
+pub struct ChunkStats {
+    pub chunks: u32,
+    pub merged_tiny: u32,
+    pub capped: bool,               // the per-file cap was reached
+    pub dropped_chars: u32,         // text after the cap, never indexed
+    pub truncated_passages: u32,    // over the model maximum (R21)
+}
+
+pub fn chunk(doc: &ExtractedDocument, recipe: &ChunkRecipe, cancel: &CancelToken)
+    -> (Vec<Chunk>, ChunkStats);
 pub fn embedding_input(chunk: &Chunk, input_recipe_version: u16) -> std::borrow::Cow<'_, str>;
 ```
 
@@ -311,8 +345,8 @@ Defaults are provisional; the owner column names the report that may change one.
 3. If the extension and the signature disagree, the signature wins when it
    identifies a supported container; otherwise the file is `Malformed` for the
    extension's parser and is not handed to another parser (R3).
-4. An extension that is not in Appendix A is never enqueued (SPEC-0007 only
-   schedules supported files); a file inside a watched root that changes to an
+4. An extension that is not in Appendix A is never enqueued (SPEC-0007-R40
+   filters ingress on this table); a file inside a watched root that changes to an
    unsupported extension is removed from the index like a deletion.
 
 ### 5.2 Per-format rules
@@ -384,14 +418,17 @@ The normalizer never deletes text (R5); every transformation is recorded in
   `ocr_candidate`; the mark is derived, not stored as a new column.
 - With the OCR pack absent: no text, reason `ImageOnly`, file row and filename
   entry kept (R8, R24).
-- With the pack present: OCR runs in the semantic lane below text work; the
-  transcribed text becomes passages with `source = 'ocr'`, the page/region
-  locator, and `OcrProvenance`. Provenance is stored per file by SPEC-0009's
-  schema addition (WP-3.8) and compared per file: equal
-  engine/revision/preprocessing → no re-OCR; different → the file is re-queued
-  and its OCR passages replaced.
+- **This spec stops at the provenance value.** WP-3.8/SPEC-0009 runs the
+  transcriber, writes the text as passages with `source = 'ocr'`, and schedules
+  OCR work below text work; this spec defines the `OcrProvenance` content, its
+  per-page granularity, and the comparison rule: a file is reported as needing
+  re-OCR when its recorded engine id, engine revision, or preprocessing version
+  differs from the active engine's, and a page's record lets WP-3.8 re-run only
+  the pages whose content changed. Nothing in `seeky-extract` embeds, stores, or
+  schedules.
 - OCR text is verbatim transcription; no caption, summary, or description is
-  ever produced (ADR-0021, R24). Engines, packs, and budgets are SPEC-0009's.
+  ever produced (ADR-0021, R24). Engines, packs, writing, and budgets are
+  SPEC-0009's.
 
 ### 5.5 File classes and the source-code setting
 
@@ -423,9 +460,14 @@ R7's and is not changed here.
   floor → `Unknown`.
 - Determinism: no sampling, no randomness; the same text yields the same guess
   on every platform and run.
-- The guess is metadata. It selects the analyzer (R15) and labels evaluation
-  slices (SPEC-0004); it never changes chunking, embedding input, or ranking
-  weights.
+- **The guess is metadata, not an analyzer selector.** The text generation keeps
+  one lexical analyzer configuration (SPEC-0006 §4.3, ADR-0030 decision 1), so
+  the language labels evaluation slices (SPEC-0004) and informs query-side
+  analysis; it never changes chunking, the embedding input, ranking weights, or
+  which FTS table a passage goes to. Per-passage analyzer routing would need more
+  than one lexical component per text generation and is deferred (§7 Q15).
+- An `Unknown` or unsupported language never blocks indexing: the passage is
+  indexed with the active analyzer.
 
 ### 5.7 Chunking algorithm
 
@@ -453,20 +495,26 @@ Inputs: `ExtractedDocument` (blocks, spans, locators, heading stack) and
    embedding input never repeats it. A heading of the same or a deeper level pops
    everything at or below it before it is pushed.
 5. **Minimum size.** A chunk below `min_tokens` merges forward into the next
-   chunk of the same section (or backward at end of document), unless that would
-   cross a hard boundary; a short page is still indexed.
-6. **Cap.** After `max_chunks_per_file`, the rest of the document is dropped with
-   a counted `ChunkCap` reason (never silently).
+   chunk of the same section, unless that would cross a hard boundary; at end of
+   document it merges backward, which is the one operation that can rewrite the
+   previously final chunk (R19, §7 F7). A short page is still indexed.
+6. **Cap.** After `max_chunks_per_file`, the rest of the document is dropped and
+   counted: `ChunkStats::capped`, `ChunkStats::dropped_chars` (never silently).
 7. **Estimation.** `EstimatorId { name: "chars-per-token", version: 1 }`: a
    script-aware upper bound (Latin ≈ 3.2 chars/token, CJK ≈ 1.6, mixed = the
    weighted maximum), chosen to over-estimate so that truncation is rare. The
    active model's tokenizer is *not* used to place boundaries (R20); it validates
    at build time and a passage over the model maximum is truncated by the
-   manifest rule and counted (R21).
-8. **Determinism and stability.** No randomness, no reliance on absolute
-   offsets or document length, stable ordering. Because step 2 only looks
-   forward from the chunk's own start, an edit can only move the chunk that
-   contains it and the next one (R19).
+   manifest rule and counted in `ChunkStats::truncated_passages` (R21).
+8. **Anchoring and determinism.** A chunk's end is chosen only from candidate
+   boundaries at or after that chunk's own start; the previous chunk's length is
+   never an input (the overlap of step 3 copies text but does not move the
+   boundary). No randomness, no absolute offsets, no document-length dependence,
+   stable ordering. Therefore an edit can only change the chunk that contains it
+   and the following one, and an append can only change the final chunk before
+   adding new ones (R19) — with the backward merge of step 5 as the single
+   documented exception. Every counted reason is reported in `ChunkStats`, so a
+   caller never infers truncation from a shorter list.
 
 **Embedding input (`heading_path_format = 1`).**
 
@@ -508,15 +556,19 @@ generation and a new cache key (SPEC-0007 R25).
 | container contradicts extension | `Malformed{Open}` or `Unsupported` | `skipped: Corrupt` or `skipped: Unsupported` |
 | encrypted PDF or archive | `Encrypted` | `skipped: Encrypted` |
 | over the size cap | `TooLarge` | `skipped: TooLarge` |
-| over the character cap | `TooManyChars` | `skipped: TooLarge` |
+| over the character cap | `TooManyChars { limit_chars, observed_chars }` | `skipped: TooLarge` |
 | binary content | `Binary` | `skipped: Binary` |
 | no text | `Empty` | `skipped: Empty`, file row + filename entry kept |
 | image-only, no pack | `ImageOnly` | `skipped: ImageOnly`, file row + filename entry kept |
-| deadline | `Timeout` | `skipped: Timeout` |
-| memory cap | `MemoryLimit` | `skipped: MemoryLimit` |
+| deadline | `Timeout` | `skipped: Timeout` (permanent by decision, §7 Q14) |
+| memory cap | `MemoryLimit` | `skipped: MemoryLimit` (permanent, §7 Q14) |
 | panic | `PanicContained` | `skipped: Panic` |
 | worker death | `WorkerExited` | `failed: Busy` then backoff (Q2) |
 | I/O | `Io` | transient (SPEC-0007 R10) |
+
+A partial result is not an error: it is a success with `PartialInfo` populated
+(PDF `failed_pages` below `max_failed_page_ratio`, MBOX `failed_messages` below
+`max_failed_records`) and the affected spans absent from the text.
 
 Spans: `extract.open`, `extract.decode`, `extract.parse` (format, pages, blocks),
 `extract.normalize` (chars, joins, boilerplate runs), `extract.lang` (tag,
@@ -540,10 +592,10 @@ hardware-free.
 | Test | Layer | Requirements |
 |---|---|---|
 | `blocks_have_ordered_disjoint_spans`, `block_spans_are_monotonic_and_in_bounds` | golden / property | R1 |
-| `format_goldens` (per Appendix B), `every_supported_format_has_an_extractor` | golden / property | R2 |
+| `format_goldens` (per Appendix B; the PDF case is `hw-tests`), `every_supported_format_has_an_extractor` | golden / property | R2 |
 | `mislabeled_container_is_detected_or_refused_with_typed_error`, `pdf_renamed_to_docx_is_not_parsed_as_docx` | unit | R3 |
-| `malformed_pdf_keeps_readable_pages_and_lists_failed_ones`, `broken_zip_container_is_a_hard_typed_error`, `encrypted_pdf_is_encrypted_not_empty`, fuzz corpus | unit / fuzz | R4 |
-| `normalization_preserves_the_raw_to_normalized_offset_map`, `pdf_line_break_hyphenation_is_rejoined_with_valid_offsets`, `repeated_page_header_is_marked_not_dropped`, `normalized_text_keeps_every_non_whitespace_character` | unit / property | R5 |
+| `malformed_pdf_keeps_readable_pages_and_lists_failed_ones`, `malformed_mbox_record_is_counted_and_the_file_continues`, `broken_zip_container_is_a_hard_typed_error`, `encrypted_pdf_is_encrypted_not_empty`, fuzz corpus | unit / fuzz | R4 |
+| `normalization_preserves_the_raw_to_normalized_offset_map`, `pdf_line_break_hyphenation_is_rejoined_with_valid_offsets`, `repeated_page_header_is_marked_not_dropped`, `every_character_is_preserved_or_recorded_as_a_deletion` | unit / property | R5 |
 | `code_files_are_not_indexed_when_the_setting_is_off`, `enabling_code_indexing_enqueues_background_jobs`, `disabling_code_indexing_removes_the_entries` + inspection | integration / inspection | R6 |
 | `oversized_file_is_skipped_before_reading_past_the_cap`, `binary_content_is_rejected_not_lossily_decoded`, `mostly_text_with_few_bad_bytes_is_decoded_and_counted` | unit | R7 |
 | `image_only_pdf_keeps_its_filename_entry_with_a_typed_reason`, `empty_file_is_recorded_once` | integration / unit | R8 |
@@ -553,16 +605,16 @@ hardware-free.
 | `fuzz_targets_cover_every_format_family` + CI report + corpus | inspection / CI | R12 |
 | `failed_extraction_leaves_no_partial_document` + inspection | unit | R13 |
 | `language_id_detects_portuguese_and_english`, `short_block_is_unknown_not_guessed`, `language_id_is_deterministic_and_path_independent` | unit / property | R14 |
-| `file_and_block_languages_are_recorded`, `analyzer_follows_passage_language`, `unknown_language_uses_the_default_analyzer` | unit | R15 |
+| `file_and_block_languages_are_recorded`, `unknown_language_still_indexes_with_the_active_analyzer`, `language_metadata_does_not_change_chunking_or_the_embedding_input` | unit | R15 |
 | `analyzer_change_rebuilds_lexical_only`, `analyzer_config_is_part_of_the_lexical_build_key` | integration / unit | R16 |
 | `chunk_never_crosses_a_page_or_slide_boundary`, `chunk_prefers_sentence_boundaries`, `chunks_cover_the_text_without_gaps_beyond_overlap`, `no_empty_chunks` | unit / property | R17 |
 | `embedding_input_is_heading_path_then_text`, `rename_and_move_never_change_the_embedding_input`, `document_without_headings_has_an_empty_heading_path` | unit / property | R18 |
-| `local_edit_changes_only_nearby_chunks`, `appending_preserves_earlier_chunks` | property | R19 |
+| `local_edit_changes_only_the_chunk_and_its_neighbour`, `appending_changes_only_the_final_chunk`, `appending_preserves_every_chunk_before_the_final_one` | property | R19 |
 | `model_swap_does_not_change_the_chunking_key`, `chunking_key_changes_with_every_recipe_element`, `new_chunking_never_mutates_old_passages` | unit | R20 |
-| `estimator_is_conservative_for_portuguese_and_english`, `over_budget_passage_is_truncated_and_counted`; truncation-fraction report | unit / report | R21 |
-| `tiny_blocks_merge_into_neighbouring_chunks`, `oversized_document_is_capped_with_a_counted_reason`, `chunking_is_deterministic` | unit / property | R22 |
-| `scanned_page_is_marked_when_text_is_below_the_threshold`, `ocr_passages_carry_engine_revision_and_locator`, `ocr_engine_change_requeues_only_files_with_old_provenance` | unit / integration | R23 |
-| `scanned_page_without_the_pack_is_not_an_error_and_produces_no_text`, `ocr_jobs_run_below_text_semantic_priority`, inspection `no_generated_text_besides_ocr_transcription` | integration / inspection | R24 |
+| `estimator_is_conservative_for_portuguese_and_english`, `over_budget_passage_is_truncated_and_counted` (asserts `ChunkStats::truncated_passages`); truncation-fraction report | unit / report | R21 |
+| `tiny_blocks_merge_into_neighbouring_chunks`, `oversized_document_is_capped_with_a_counted_reason` (asserts `ChunkStats::capped`/`dropped_chars`), `chunking_is_deterministic` | unit / property | R22 |
+| `scanned_page_is_marked_when_text_is_below_the_threshold`, `provenance_change_requires_reocr_and_equal_provenance_does_not`, `ocr_provenance_records_page_granularity` | unit | R23 |
+| `scanned_page_without_the_pack_is_not_an_error_and_produces_no_text`, inspection `no_generated_text_besides_ocr_transcription` | integration / inspection | R24 |
 
 Golden extraction fixtures store the expected block list (kind, span, locator),
 not a text snapshot only, so a structure regression fails the same way a text
@@ -571,27 +623,40 @@ Tests). No test asserts ranking quality; ranking is `seeky-bench`'s.
 
 ### 6.2 Benchmark gates
 
+Budgets are provisional under methodology §5 until the "Locked budgets v1" ADR;
+a gate means "meets the provisional target, or no regression outside the
+confidence interval versus the named baseline".
+
 | Gate | Dataset/split | Tier | Threshold | Baseline report |
 |---|---|---|---|---|
-| Extraction fidelity (normalized edit similarity per format) | SDC rendered slice, `dev` | T1 CPU-only | ≥ the as-built measured value per format; the exact floor is fixed by the WP-3.4 report and may only rise | WP-3.4 report |
-| I1 (changed file lexically searchable, ≤ 1 MB text) | `sdc-s` watcher workload, new extractors | T1 CPU-only | ≤ 2 s p95 after debounce | B0 |
+| Extraction fidelity (normalized edit similarity per format) | SDC rendered slice, `dev` | T1 CPU-only | post-change ≥ the as-built value measured **in the same WP-3.4 report**, within the CI; the floor for each format is fixed by that report and may only rise | WP-3.4 report (it measures both numbers) |
+| I1 (changed file lexically searchable, ≤ 1 MB text) | `sdc-s` watcher workload, new extractors | T1 CPU-only | ≤ 2 s p95 after the watcher's debounce | B0 |
 | I3 (initial semantic index of `sdc-s`) | `sdc-s` | T1 CPU-only | ≤ 30 min (stretch ≤ 10) | B2 |
-| R3 (peak RSS with a 200-page PDF and an XLSX corpus) | `sdc-s` | T1 CPU-only | ≤ 1.5 GB | B2 |
-| Fuzz-clean | per-format corpus | CI, time-boxed | 0 crashes, aborts, or untyped panics in the agreed CPU-hours | WP-3.5 report |
-| Truncation fraction (report) | `sdc-s` | T1 CPU-only | ≤ the threshold fixed by WP-2.10 + WP-3.4; a change above it is a chunking-key change | WP-3.4 report |
+| R3 (peak RSS with a 200-page PDF and an XLSX corpus) | **`sdc-m`** | T1 CPU-only | ≤ 1.5 GB | B2 |
+| Fuzz-clean | per-format corpus | CI, time-boxed | 0 crashes, aborts, or untyped panics in 12 CPU-hours per format family per month (R12; provisional, fixed by the WP-3.5 report) | WP-3.5 report |
+| Truncation fraction (report) | `sdc-s` | T1 CPU-only | ≤ the number the WP-3.4 report fixes; exceeding it is a chunking-key change plus a report | WP-3.4 report |
 | O1–O4 | scanned slice | — | defined and owned by SPEC-0009, never here | SPEC-0009 |
 
-The fidelity gate is a **report-owned threshold**: this spec sets the rule (never
-below the as-built value, never weaker after the change) and the WP-3.4 report
-sets the number. A threshold change is a config change with a report, not a spec
-edit; a change to *what* fidelity means (the metric) is a spec change.
+The fidelity and truncation thresholds are **report-owned**: this spec fixes the
+metric, the rule (never below the as-built value; the report measures baseline and
+result on the same fixtures), and the owner of the number (the WP-3.4 report,
+with WP-2.10 for chunking parameters). A threshold change is a config change with
+a report, not a spec edit; a change to *what* fidelity means is a spec change.
+R3 is at `sdc-m`, as methodology §5.3 defines it (review correction).
 
 ### 6.3 Inspection
 
 - Appendix A is the only file-class and extension list in the workspace; the
   as-built `supported_ext` list is removed, not duplicated (R6).
 - `seeky-extract` does not depend on `seeky-infer` or `seeky-store` (SPEC-0001
-  §4.4); OCR arrives as a `seeky_core::OcrTranscriber`.
+  §4.4); the OCR adapter receives a `seeky_core::OcrTranscriber` from the engine,
+  and that wiring is WP-3.8's.
+- Crate placement matches §4: types and traits in `seeky-core`, parsers,
+  normalizer, language identifier and chunker in `seeky-extract`, no parser code
+  in either of the other two.
+- No per-passage analyzer selection exists: the text generation has one
+  `BackendChoice` (SPEC-0006 §4.3), and no code chooses a tokenizer from a
+  passage language (R15).
 - No model ID, tensor name, dimension, or tokenizer revision appears in the
   extractor or chunker (P8); the token budget comes from `ChunkRecipe`.
 - No generative model, caption, summary, or description path exists (ADR-0021).
@@ -600,67 +665,107 @@ edit; a change to *what* fidelity means (the metric) is a spec change.
 - Every extractor is reachable through `Extractor`/`ExtractionService`, and the
   registry covers Appendix A exactly (a test builds the registry and compares).
 - No extension list, parser, or chunking constant in `seeky-engine` or
-  `seeky-store`.
+  `seeky-store`; the class/extension gate itself is SPEC-0007-R40's and is
+  implemented there.
 
 ## 7. Risks and open questions
 
-Blocking questions first; a spec cannot be accepted while one is open.
+Blocking questions first; a spec cannot be accepted while one is open. Q1–Q4 and
+Q13 are the acceptance decisions; the rest are recommendations.
 
 | # | Question or risk | Recommendation / proposed default | Owner, when | Blocking? |
 |---|---|---|---|---|
-| Q1 | **Chunking key vs the embedding tokenizer.** `indexing.md` §2.4 budgets chunks "using the active embedding model's tokenizer", but ADR-0018 requires chunking before any model exists (lexical-first), and SPEC-0006 §7 Q7 shows that a tokenizer-dependent key forces a full re-chunk plus lexical rebuild when the first model arrives. | **Model-independent chunking** (R20): a versioned script-aware estimator places boundaries; the model's tokenizer validates at build time and an over-budget passage is truncated by the manifest rule with a counted event (R21). This refines `indexing.md` §2.4 and resolves SPEC-0006 Q7; the doc gets a corrective sentence at acceptance. A tokenizer-dependent key remains possible later as a new chunker version with its own generation. | Acceptance reviewer; implemented WP-3.4 | **Yes** |
+| Q1 | **Chunking key vs the embedding tokenizer.** `indexing.md` §2.4 budgets chunks "using the active embedding model's tokenizer", but ADR-0018 requires chunking before any model exists (lexical-first), and SPEC-0006 §7 Q7 shows that a tokenizer-dependent key forces a full re-chunk plus lexical rebuild when the first model arrives. | **Model-independent chunking** (R20), confirmed by the first reviewer: a versioned script-aware estimator places boundaries; the model's tokenizer validates at build time and an over-budget passage is truncated by the manifest rule, counted in `ChunkStats` (R21). This refines `indexing.md` §2.4, and the corrective sentence must land **with** acceptance, not after. A tokenizer-dependent key remains possible later as a new chunker version with its own generation. | Acceptance reviewer; implemented WP-3.4 | **Yes** (the `indexing.md` correction is part of the acceptance record) |
 | Q2 | **In-process vs worker-process extraction.** Plan §13 defers this to "WP-3.5 fuzz evidence + ADR". A worker contains a native-library crash that `catch_unwind` cannot, at the cost of IPC, startup, memory, and a second process to supervise; `indexing.md` §2.3 permits a same-binary worker under a dedicated ADR, while ADR-0008 forbids a sidecar *service*. | Ship **in-process** for WP-3.4/WP-3.5 behind the `ExtractionService` seam (R11), with deadline, memory cap, panic containment and per-format fuzzing; adopt a same-binary worker only if the WP-3.5 fuzz evidence shows an uncontainable crash, decided by ADR. | WP-3.5 report + ADR | **Yes** |
-| Q3 | **Partial-extraction policy and its interaction with the index.** A partial PDF can index unreadable or half-scanned documents; an atomic policy can lose a 400-page report to one broken page. SPEC-0006 §4.2 delegates the `locator`/`heading_path` payloads to this spec. | Page-level partial **only** for PDF, only below `max_failed_page_ratio` (0.2), with the failed pages recorded in health; archive containers fail atomically (R4). Locator JSON keys are Appendix B's; `heading_path` is the JSON array of `{level, text}`. | Acceptance reviewer; implemented WP-3.4 | **Yes** |
-| Q4 | **Block and locator taxonomy ownership.** New types in `seeky-core` must not drift from SPEC-0006's storage comment, and a `Message` locator (for MBOX) would be an additive variant. | Types in `seeky-core`, taxonomy in Appendix B, additive changes are spec changes. v1 uses `Line` for non-paginated formats including EML/MBOX, so no `Locator` variant is added now; a `Message { index }` variant is a later, additive change with a SPEC-0006 §4.2 comment update (see R-d). | Acceptance reviewer; SPEC-0006 owner for the comment | **Yes** (ownership) |
-| Q5 | **Parser and crate choices for the new formats (ODT, RTF, EPUB, EML, MBOX) and for structured DOCX/PPTX/XLSX.** The as-built code uses regexes over XML and `zip`/`calamine`/`pdfium-render`. Structured parsing needs either hand-written subset parsers or new crates; every new dependency must pass ADR-0022 and is added through the root `Cargo.toml` owner, not by a worker. | Prefer the existing permissive crates (`zip`, `calamine`, `pdfium-render`) plus hand-written OOXML/ODF/RTF subset parsers for structure, and one permissive MIME parser for EML/MBOX if its license is confirmed; no GPL/AGPL/NC parser (mupdf etc.). The WP-3.4 brief lists the approved additions before work starts. | WP-3.4 brief / orchestrator (ADR-0022) | No |
+| Q3 | **Partial-extraction policy.** A partial PDF can index unreadable or half-scanned documents; an atomic policy can lose a 400-page report to one broken page. SPEC-0006 §4.2 delegates the `locator`/`heading_path` payloads to this spec. | Page-level partial for PDF below `max_failed_page_ratio` (0.2) **and record-level partial for MBOX** below `max_failed_records`, both via `PartialInfo` (R4; the MBOX case was missing in v0.1); archive containers fail atomically. Locator JSON keys are Appendix B's; `heading_path` is `[{level, text}]`. | Acceptance reviewer; implemented WP-3.4 | **Yes** |
+| Q4 | **Block and locator taxonomy ownership.** New types in `seeky-core` must not drift from SPEC-0006's storage comment, and a `Message` locator (for MBOX) would be an additive variant. | Types in `seeky-core`, taxonomy in Appendix B, additive changes are spec changes (R-d). v1 uses `Line` for non-paginated formats including EML/MBOX, so no `Locator` variant is added now. | Acceptance reviewer; SPEC-0006 owner for the comment | **Yes** (ownership) |
+| Q5 | **Parser and crate choices for the new formats (ODT, RTF, EPUB, EML, MBOX) and for structured DOCX/PPTX/XLSX.** The as-built code uses regexes over XML and `zip`/`calamine`/`pdfium-render`. | Prefer the existing permissive crates (`zip`, `calamine`, `pdfium-render`) plus hand-written OOXML/ODF/RTF subset parsers; no GPL/AGPL/NC parser. **The WP-3.4 brief must pin every added crate (MIME parser included) with its licence, a `deny.toml` review, and a `docs/benchmarks/candidates.md` entry before work starts** — "if its licence is confirmed" cannot survive into implementation (ADR-0022). | WP-3.4 brief / orchestrator (ADR-0022) | No (deferral is explicit) |
 | Q6 | **Chunking parameters** (target 384, overlap 48, min 24) and their interaction with NPU static buckets. | Provisional; the WP-2.10 bake-off owns the grid and the values; the estimator's conservatism keeps static-bucket truncation rare, which audit A11 requires to become visible and counted rather than silent. | WP-2.10 | No |
-| Q7 | **Language-identifier library.** Candidates differ in accuracy on short text, size, and license; a wrong language changes the analyzer, not the content. | A native, permissive library; choose at WP-3.9 with a small accuracy check on the SDC pt/en slices and a size review; `Unknown` whenever confidence is low (R14). | WP-3.9 | No |
+| Q7 | **Language-identifier library.** Candidates differ in accuracy on short text, size, and licence. | A native, permissive library chosen at WP-3.9 with a small accuracy check on the SDC pt/en slices, a size review, and the same licence/`candidates.md` pin the brief must record before work (Q5 rule). `Unknown` whenever confidence is low (R14). | WP-3.9 | No |
 | Q8 | **EML/MBOX semantics:** which headers, body preference, attachments. | `Subject`/`From`/`To`/`Date` as one `MessageHeader` block; `text/plain` preferred, `text/html` converted; attachments never opened and counted as skipped. | WP-3.4 | No |
 | Q9 | **EPUB order and navigation.** Spine order is reading order; the nav/NCX duplicates it. | Index the spine in order; exclude the nav document and NCX as navigation; headings extend the heading path per spine item. | WP-3.4 | No |
 | Q10 | **Boilerplate: mark or drop?** Dropping text breaks offsets and can remove real content; keeping it pollutes passages. | Mark only (R5); ranking down-weights boilerplate passages (WP-4.5) and the chunker may treat a boilerplate block as a soft boundary. | WP-3.4 / WP-4.5 | No |
 | Q11 | **Hidden sheets/slides and notes.** They are real content but invisible to a casual reader; indexing them can surprise. | Index hidden sheets and slides (marked in the heading path) and speaker notes; they are content the user created. Report the choice in the WP-3.4 report. | WP-3.4 | No |
 | Q12 | **RTF scope.** RTF is a large format with embedded objects; a full implementation is out of proportion. | Documented control-word subset (paragraphs, runs, `\outlinelevel` headings, tables, `\uN`, code pages); embedded objects and images ignored and counted. | WP-3.4 | No |
-| R-a | The as-built regex extractors lose reading order and runs; replacing them changes every passage boundary, so the SPEC-0002 §5.5 golden snapshot and the WP-1.8 `sdc-smoke` gate will move. | Re-capture the golden snapshot in the WP-3.4 commit that changes chunking, and re-baseline the smoke gate through the ADR-gated `--allow-config-change` path (SPEC-0003 R31, decision log D-0006); the plan §15.3 row names both. | WP-3.4 / orchestrator | No |
+| Q13 | **Golden-snapshot migration (was R-a).** New extraction and chunking necessarily change the passages the SPEC-0002 §5.5 / SPEC-0006-R23 golden snapshot contains, and both are **Accepted and Implemented**. Re-capturing it in a WP commit, or using SPEC-0003-R31 `--allow-config-change` (a smoke-gate mechanism), does not authorize changing a golden an Accepted spec requires. | **Two records at acceptance, not a WP note:** (a) a decision-log entry recording that the WP-3.4 extraction/chunking change supersedes the v1 golden baseline; (b) a versioned amendment to SPEC-0002 §5.5 and SPEC-0006-R23 stating that a spec-authorized extraction/chunking change re-captures the snapshot as a **new committed baseline** in the same commit, with the two snapshots (old and new) in the diff and a changelog row. The `sdc-smoke` gate then follows its own ADR-gated re-baseline, separately. | Maintainer / orchestrator with the spec owners, before WP-3.4 merges | **Yes** |
+| Q14 | **Deadline and memory-cap outcomes are permanent.** A 200-page PDF that times out once is never retried, although the timeout may have been a transient scheduling hiccup. | Keep them permanent (`skipped`, SPEC-0007 §5.2) because a retry risks re-spending the whole deadline; expose the reason in health and let a user reindex to force a retry. Recorded here so the choice is reviewable; revisit with WP-3.5 data. | WP-3.5 | No |
+| Q15 | **Per-passage/per-language analyzer routing.** R15 deliberately does not select an analyzer per passage: the text generation has one `BackendChoice` (SPEC-0006 §4.3), one FTS5 `tokenize=`. Real routing needs multiple lexical components per generation or a pre-analyzed terms column, and ADR-0030 item 3(b) makes it a prerequisite for Tantivy, not a 1.0 mechanism. | Defer to a later spec plus the SPEC-0006/ADR-0030 change; this spec records the language metadata that such a mechanism will need. Do not add a false requirement. | WP-2.7 owner / later spec | No |
 | R-b | SDC fixtures may not exercise tables, hidden slides, or multi-column PDFs, making the fidelity gate weak. | The WP-3.4 report lists the fixtures it used per format and adds synthetic ones for tables, lists, hidden sheets and two-column PDFs (SPEC-0004 corpus changes belong to WP-1.3's owner). | WP-3.4 / WP-1.3 | No |
 | R-c | PDF reading order for multi-column layouts is the library's, not the logical order; a heuristic can make it worse. | Report reading-order accuracy per format in the fidelity report; no heuristic in v1. A better extractor is a bake-off decision with a report. | WP-3.4 | No |
 | R-d | A `Message` locator and a richer block taxonomy are likely to be wanted after MBOX lands. | Additive `seeky-core` variants plus a SPEC-0006 §4.2 comment update; no migration (the column is TEXT JSON). | Maintainer, after WP-3.4 | No |
 | R-e | OCR lives behind an optional pack, so CI cannot exercise the real transcriber; a fake `OcrTranscriber` proves the contract, not the quality. | Contract tests use a fake; quality gates run in SPEC-0009's bake-off on hardware; the provenance test uses the fake's identity. | WP-3.5 / WP-3.8 | No |
 
+### Review findings and where v0.2 fixes them
+
+The first delegated review rejected v0.1; this table is the response so the
+re-reviewer can check each finding directly.
+
+| Finding | Correction in v0.2 |
+|---|---|
+| F1 R15/R16 per-language analyzers have no mechanism | R15 now records language metadata only and states the one-analyzer-per-generation constraint (SPEC-0006 §4.3, ADR-0030); R16 is "when the lexical analyzer configuration changes"; §5.6 and Q15 record the deferral; tests renamed to `unknown_language_still_indexes_with_the_active_analyzer` and `language_metadata_does_not_change_chunking_or_the_embedding_input` |
+| F2 R23/R24 OCR writing and scheduling belong to WP-3.8 | R23 defines only the candidate threshold, the `OcrProvenance` value with per-page granularity, and the re-OCR comparison; R24 keeps only the no-pack `ImageOnly` outcome and the ADR-0021 rule; §5.4 says where this spec stops; `seeky-infer` leaves "Crates touched"; the scheduling test is gone |
+| F3 R4 vs MBOX partials | R4 now allows page-level PDF **and** record-level MBOX partials with `failed_messages`; test `malformed_mbox_record_is_counted_and_the_file_continues` |
+| F4 R5's property was false | R5 and the property restated: every character is preserved or recorded as a deletion, with NFC and the hyphen join named and recorded; test renamed `every_character_is_preserved_or_recorded_as_a_deletion` |
+| F5 golden snapshot needs an amendment, not a flag | Q13 (blocking) with the two required records (decision-log entry + versioned SPEC-0002 §5.5 / SPEC-0006-R23 amendment) and the separation from the smoke-gate re-baseline |
+| F6 R3 row used `sdc-s` | §6.2 R3 row is `sdc-m`, as methodology §5.3 defines |
+| F7 R19's locality was not implied by the algorithm | R19 states the anchoring rule (a chunk's end comes only from boundaries at or after its own start), §5.7 step 8 implements it, and the end-merge exception is named; tests `local_edit_changes_only_the_chunk_and_its_neighbour`, `appending_changes_only_the_final_chunk`, `appending_preserves_every_chunk_before_the_final_one` |
+| PDF goldens not marked `hw-tests` | R2's row and §6.1 say the PDF case is `hw-tests` |
+| "agreed CPU-hours" had no number | R12 and §6.2: 12 CPU-hours per format family per month, provisional, fixed by the WP-3.5 report |
+| Fidelity/truncation thresholds unmeasurable | §6.2 states the report measures baseline and result on the same fixtures within the CI, and names the owner of the number |
+| Crate placement "unless stated" | §4 now lists exactly what lives in `seeky-core`, `seeky-extract`, and `seeky-engine` |
+| "Counted" reasons had no counter | `ChunkStats { chunks, merged_tiny, capped, dropped_chars, truncated_passages }`; `TooManyChars { limit_chars, observed_chars }`; `ExtractionStats::joins`; R21/R22 name the fields |
+| `Timeout`/`MemoryLimit` permanence unrecorded | §4.2, §5.9, and Q14 record the decision |
+| R6 vs SPEC-0007's gate | SPEC-0007-R40 now owns the class/extension gate; §5.1/§6.3 cross-reference it |
+| `DocText.offset_map` "not persisted" but public | the map is crate-internal; `ExtractedDocument.text` is a plain `String` |
+| Licence deferrals too vague | Q5/Q7 require the brief to pin crate, licence, `deny.toml` review, and `candidates.md` entry before work |
+| `OcrProvenance` granularity | `pages: Vec<OcrPageRecord>` (page + confidence), so a single changed page is identifiable |
+
 ### Document conflicts noted while drafting
 
-Per AGENTS.md §2 these are reported, not silently resolved:
+Per AGENTS.md §2 these are reported, not silently resolved. Items 1–3, 5, and 6
+were confirmed by the first reviewer (2026-11-29) and are kept for the record.
 
-1. **Chunking tokenizer (Q1).** `indexing.md` §2.4 says "token-budgeted using the
-   active embedding model's tokenizer"; ADR-0018 and SPEC-0006 Q7 require
-   chunking before a model exists. This spec refines the architecture sentence in
-   Q1; the architecture doc should carry the correction at acceptance.
+1. **Chunking tokenizer (Q1) — confirmed.** `indexing.md` §2.4 says
+   "token-budgeted using the active embedding model's tokenizer"; ADR-0018 and
+   SPEC-0006 Q7 require chunking before a model exists. This spec refines the
+   architecture sentence, and the correction lands with acceptance.
 2. **Source-code default.** The as-built `supported_ext` in
    `crates/seeky-extract/src/extract.rs` accepts source files and therefore
    indexes them by default, contradicting ADR-0024 decision 2 (audit A12).
    Appendix A is authoritative and the as-built list is replaced in WP-3.4; A12
    closes there.
-3. **ADR-0024's "authoritative list lives in SPEC-0008".** Appendix A reproduces
-   ADR-0024's code list verbatim and classifies the data/markup formats as
-   documents; it additionally treats `rst` and `log` as documents, which
-   ADR-0024 does not name but its principle ("markup and data formats are
-   documents") covers. Flagged for the reviewer; no ADR change requested.
+3. **ADR-0024's "authoritative list lives in SPEC-0008" — confirmed.** Appendix A
+   reproduces ADR-0024's code list verbatim and classifies the data/markup
+   formats as documents; it additionally treats `rst` and `log` as documents,
+   which ADR-0024 does not name but its principle ("markup and data formats are
+   documents") covers. A spec change, not an ADR change.
 4. **Locator/heading-path payloads.** SPEC-0006 §4.2 fixes the columns and their
    JSON *shape* in a comment and delegates the content to this spec; Appendix B
    defines the keys (`page`, `slide`, `sheet`/`row`/`col`, `line`, `region`) and
    `heading_path` as `[{level, text}]`. No SPEC-0006 requirement changes.
-5. **Golden snapshot and smoke gate (R-a).** SPEC-0002 §5.5 and SPEC-0006 R23
-   require the committed golden snapshot to stay unchanged; a spec-authorized
-   chunking/extraction change necessarily changes it. The resolution is an
-   explicit re-capture with the ADR-0017/SPEC-0003 re-baseline path, recorded in
-   the WP-3.4 commit — not a silent snapshot update.
-6. **Extraction fidelity has no lettered budget.** The methodology defines the
-   *metric* (normalized edit similarity, §3.1) but no gate ID; this spec makes it
-   a report-owned threshold (§6.2) and does not invent a locked budget.
+5. **Golden snapshot (Q13).** SPEC-0002 §5.5 and SPEC-0006-R23 are Accepted and
+   Implemented and require the committed snapshot unchanged; a spec-authorized
+   extraction/chunking change necessarily changes it. The resolution is a
+   decision-log entry plus a versioned amendment at acceptance — not a WP note and
+   not the smoke-gate flag.
+6. **Extraction fidelity has no lettered budget — confirmed.** The methodology
+   defines the *metric* (§3.1) but no gate ID; this spec makes it a report-owned
+   threshold under the methodology §5 provisional rule and does not invent a
+   locked budget.
+7. **Analyzer count (Q15).** `ADR-0030` decision 1 keeps one FTS5 `tokenize=`
+   per lexical component, and `indexing.md` §2.3/§2.4 speak of language-aware
+   analyzers per document. This spec resolves the tension by making language a
+   recorded label, not a per-passage analyzer selector, until a per-language
+   mechanism is accepted.
+8. **OCR ownership.** `indexing.md` §2.3 describes OCR adding text to the index;
+   the plan puts `OcrEngine` integration and provenance storage in WP-3.8. This
+   spec keeps only the value and the rule and defers the mechanism (R23/R24).
 
 ## 8. Changelog
 
 | Version | Date | Change |
 |---|---|---|
+| 0.2 | 2026-11-29 | Revision after the first delegated review (PR #44): R15/R16 no longer require per-passage analyzer routing and instead record language metadata under the single-analyzer-per-generation constraint (SPEC-0006 §4.3, ADR-0030); R23/R24 keep only the OCR candidate threshold, the per-page `OcrProvenance`, and the re-OCR comparison, with writing and scheduling deferred to SPEC-0009/WP-3.8 and `seeky-infer` removed from the crates; R4 allows the MBOX record-level partial it already described; R5's preservation property is restated with NFC and the hyphen join recorded as deletions; R19 states the boundary-anchoring rule and the end-merge exception; Q13 makes the golden-snapshot migration a decision-log entry plus a versioned SPEC-0002 §5.5/SPEC-0006-R23 amendment rather than a smoke-gate flag; §6.2 R3 moves to `sdc-m`; the PDF goldens are marked `hw-tests`; the fuzz budget gets a provisional number; `ChunkStats` and the missing counters are added; crate placement is explicit; the OCR provenance is per page; `Timeout`/`MemoryLimit` permanence and the per-language routing deferral are recorded (Q14, Q15). Still **Draft**. |
 | 0.1 | 2026-11-29 | Initial draft (Lane P10): structured blocks, locators and offsets for all supported formats (Appendix B); normalization with offset mapping; the OCR provenance and scanned-path contract; file classes and the ADR-0024 opt-in (Appendix A); language identification and analyzer wiring; the model-independent, structure-aware chunker with a stable key and heading-path embedding input; isolation, limits, fuzz targets; typed errors and privacy; R1–R24. Status: **Draft**. |
 
 ## Appendix A — File classes (normative)
@@ -700,7 +805,7 @@ Notes:
   misparsed.
 - `ods` and `odp` are out of v1 scope for the same reason (structure-aware ODF
   parsers are not selected yet). Adding them is an additive spec change.
-- A file with an extension outside this table is never enqueued (SPEC-0007);
+- A file with an extension outside this table is never enqueued (SPEC-0007-R40);
   deleting the entry is how a type is retired.
 
 ## Appendix B — Per-format blocks and locators (normative)
