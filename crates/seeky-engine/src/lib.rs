@@ -12,6 +12,7 @@ pub mod extraction;
 mod generations;
 mod indexer;
 pub mod indexing;
+mod provider;
 
 pub use capability::{ProvisionStatusSource, ProvisioningLink, lexical_first_capabilities};
 pub use chunker::{PROFILE_ENV, resolve_plan};
@@ -19,14 +20,17 @@ pub use config_snapshot::EngineConfigSnapshot;
 pub use engine::{
     Engine, EngineConfig, EngineError, EngineEvents, ResolvedEngineConfig, pdfium_library_name,
 };
+pub use provider::{MAX_RETAINED_PROVIDER_EVENTS, ProviderSettings};
 pub use seeky_core::{
     Backend, CandidateDepths, CapabilityFailure, CapabilityKind, CapabilityState, Counts,
     DeliveryStage, DepthReport, DocId, DocumentView, EngineInfo, EngineStatus, FileSignature,
     FilterApplication, FilterKind, FilterMode, FilterReport, FilterSupport, FolderFilter,
-    IndexHealth, IndexProgress, IndexSummary, MetadataFilter, ModelIdentity, ProvisionCapabilities,
-    QueryEmbeddingProbe, QueryEmbeddingTiming, Root, RootCoverage, RootId, SearchHit, SearchMode,
-    SearchOptions, SearchOutcome, SearchRequest, SearchResponse, SearchStage, SearchTelemetry,
-    StageTiming,
+    HardwareProfile, IndexHealth, IndexProgress, IndexSummary, MeasurementTable, MetadataFilter,
+    ModelIdentity, ProviderAvailability, ProviderDiagnostics, ProviderEvent, ProviderEventSink,
+    ProviderId, ProviderKind, ProviderPolicy, ProviderRefusal, ProviderState,
+    ProvisionCapabilities, QueryEmbeddingProbe, QueryEmbeddingTiming, Root, RootCoverage, RootId,
+    SearchHit, SearchMode, SearchOptions, SearchOutcome, SearchRequest, SearchResponse,
+    SearchStage, SearchTelemetry, StageTiming, Workload,
 };
 pub use seeky_provision::{ProvisionEvent, ProvisionEventSink, SemanticParity};
 

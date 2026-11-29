@@ -1,0 +1,600 @@
+//! Engine provider-surface tests (SPEC-0012 §6.1: R4, R8, R9, R11, §4.5).
+
+use super::*;
+use seeky_core::{
+    CpuInfo, EnergySample, EpSupplier, GpuInfo, GpuVendor, MEASUREMENT_SCHEMA_VERSION,
+    ProbeCompleteness, WorkloadMeasurement, WorkloadMetric,
+};
+use std::collections::HashMap;
+use std::sync::Mutex as StdMutex;
+
+fn settings_with(pairs: &[(&str, &str)]) -> ProviderSettings {
+    let map: HashMap<String, String> = pairs
+        .iter()
+        .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+        .collect();
+    ProviderSettings::from_lookup(|key| map.get(key).cloned())
+}
+
+fn npu() -> ProviderId {
+    ProviderId {
+        kind: ProviderKind::OpenVino,
+        supplier: EpSupplier::Native,
+        device_index: 0,
+    }
+}
+
+fn availability(provider: ProviderId, state: ProviderState) -> ProviderAvailability {
+    ProviderAvailability {
+        id: provider,
+        state,
+        driver_version: Some("32.0.100.3717".to_string()),
+        library_bytes: 1_024,
+    }
+}
+
+fn profile(gpus: Vec<GpuInfo>, power: PowerState) -> HardwareProfile {
+    HardwareProfile {
+        os: seeky_core::Os::Windows,
+        arch: seeky_core::Arch::X86_64,
+        cpu: CpuInfo {
+            isa: seeky_core::CpuIsaLevel::Avx2,
+            physical_cores: 8,
+            logical_cores: 16,
+        },
+        npus: Vec::new(),
+        gpus,
+        power,
+        probed: ProbeCompleteness::Complete,
+    }
+}
+
+fn cpu_profile() -> HardwareProfile {
+    profile(Vec::new(), PowerState::Ac)
+}
+
+fn discrete_intel() -> GpuInfo {
+    GpuInfo {
+        vendor: GpuVendor::Intel,
+        is_discrete: true,
+        device_index: 0,
+    }
+}
+
+fn record(
+    provider: ProviderId,
+    workload: Workload,
+    metric: WorkloadMetric,
+    energy: EnergySample,
+) -> WorkloadMeasurement {
+    WorkloadMeasurement {
+        schema_version: MEASUREMENT_SCHEMA_VERSION,
+        provider,
+        workload,
+        model_revision: "r1".to_string(),
+        variant_id: "fp32-cpu".to_string(),
+        ort_version: "ort-2.0.0-rc.10".to_string(),
+        device_fingerprint: "windows-x86_64".to_string(),
+        driver_version: Some("32.0.100.3717".to_string()),
+        metric,
+        peak_rss_bytes: None,
+        energy,
+        measured_at_unix_s: 1_800_000_000,
+    }
+}
+
+fn faster_table() -> MeasurementTable {
+    MeasurementTable {
+        schema_version: MEASUREMENT_SCHEMA_VERSION,
+        records: vec![
+            record(
+                ProviderId::cpu(),
+                Workload::Query,
+                WorkloadMetric::QueryLatency {
+                    p50_us: 10_000,
+                    p95_us: 15_000,
+                },
+                EnergySample::unavailable(),
+            ),
+            record(
+                npu(),
+                Workload::Query,
+                WorkloadMetric::QueryLatency {
+                    p50_us: 2_000,
+                    p95_us: 3_000,
+                },
+                EnergySample::measured(80),
+            ),
+            record(
+                ProviderId::cpu(),
+                Workload::Indexing,
+                WorkloadMetric::IndexingThroughput {
+                    items_per_second: 100.0,
+                },
+                EnergySample::unavailable(),
+            ),
+            record(
+                npu(),
+                Workload::Indexing,
+                WorkloadMetric::IndexingThroughput {
+                    items_per_second: 500.0,
+                },
+                EnergySample::measured(120),
+            ),
+        ],
+    }
+}
+
+fn decide(
+    settings: &ProviderSettings,
+    requested: ProviderPolicy,
+    profile: &HardwareProfile,
+    providers: &[ProviderAvailability],
+    measurements: &MeasurementTable,
+    governor: GovernorHint,
+    indexing_running: bool,
+) -> SessionDecision {
+    let runtime = ProviderRuntime {
+        profile: Some(profile),
+        availability: providers,
+        measurements,
+        governor,
+    };
+    session_decision(
+        &runtime,
+        settings,
+        requested,
+        "r1",
+        "fp32-cpu",
+        indexing_running,
+    )
+}
+
+fn measured_npu() -> Vec<ProviderAvailability> {
+    vec![
+        availability(npu(), ProviderState::Provisioned),
+        availability(ProviderId::cpu(), ProviderState::Loaded),
+    ]
+}
+
+// SPEC-0012 §4.5: the spec's defaults, with the compiled cache off until
+// WP-5.2 owns compilation (D-0067).
+#[test]
+fn provider_settings_defaults_follow_the_spec() {
+    let settings = ProviderSettings::default();
+    assert_eq!(settings.policy, None);
+    assert!((settings.auto_min_improvement - 0.10).abs() < f64::EPSILON);
+    assert_eq!(settings.max_measurement_ms, 2_000);
+    assert!(settings.measure_on_first_use);
+    assert_eq!(settings.probe_timeout_ms, 250);
+    assert_eq!(settings.compile_timeout_ms, 120_000);
+    assert!(!settings.compiled_cache_enabled);
+    assert!(settings.energy_reporting);
+}
+
+// SPEC-0012 §4.5: every key is read from the settings store.
+#[test]
+fn provider_settings_read_every_key() {
+    let settings = settings_with(&[
+        (KEY_POLICY, "openvino"),
+        (KEY_AUTO_MIN_IMPROVEMENT, "0.25"),
+        (KEY_MAX_MEASUREMENT_MS, "1500"),
+        (KEY_MEASURE_ON_FIRST_USE, "false"),
+        (KEY_PROBE_TIMEOUT_MS, "500"),
+        (KEY_COMPILE_TIMEOUT_MS, "90000"),
+        (KEY_COMPILED_CACHE_ENABLED, "true"),
+        (KEY_ENERGY_REPORTING, "0"),
+    ]);
+    assert_eq!(
+        settings.policy,
+        Some(ProviderPolicy::Explicit(ProviderKind::OpenVino))
+    );
+    assert!((settings.auto_min_improvement - 0.25).abs() < f64::EPSILON);
+    assert_eq!(settings.max_measurement_ms, 1_500);
+    assert!(!settings.measure_on_first_use);
+    assert_eq!(settings.probe_timeout_ms, 500);
+    assert_eq!(settings.compile_timeout_ms, 90_000);
+    assert!(settings.compiled_cache_enabled);
+    assert!(!settings.energy_reporting);
+}
+
+// SPEC-0012 §4.5: a persisted value this build cannot parse never bricks
+// startup; the default stays.
+#[test]
+fn invalid_provider_settings_keep_the_defaults() {
+    let settings = settings_with(&[
+        (KEY_POLICY, "definitely-not-a-provider"),
+        (KEY_AUTO_MIN_IMPROVEMENT, "-1"),
+        (KEY_MAX_MEASUREMENT_MS, "0"),
+        (KEY_MEASURE_ON_FIRST_USE, "maybe"),
+        (KEY_PROBE_TIMEOUT_MS, "NaN"),
+        (KEY_COMPILED_CACHE_ENABLED, ""),
+    ]);
+    assert_eq!(settings, ProviderSettings::default());
+}
+
+// SPEC-0012 §4.5: `auto`, `cpu`, and every provider name parse; `npu` is the
+// v1 alias for the OpenVINO EP.
+#[test]
+fn provider_policy_names_parse() {
+    assert_eq!(parse_policy("auto"), Some(ProviderPolicy::Auto));
+    assert_eq!(
+        parse_policy(" CPU "),
+        Some(ProviderPolicy::Explicit(ProviderKind::Cpu))
+    );
+    assert_eq!(
+        parse_policy("openvino"),
+        Some(ProviderPolicy::Explicit(ProviderKind::OpenVino))
+    );
+    assert_eq!(
+        parse_policy("npu"),
+        Some(ProviderPolicy::Explicit(ProviderKind::OpenVino))
+    );
+    assert_eq!(
+        parse_policy("qnn"),
+        Some(ProviderPolicy::Explicit(ProviderKind::Qnn))
+    );
+    assert_eq!(
+        parse_policy("vitisai"),
+        Some(ProviderPolicy::Explicit(ProviderKind::VitisAi))
+    );
+    assert_eq!(
+        parse_policy("coreml"),
+        Some(ProviderPolicy::Explicit(ProviderKind::CoreMl))
+    );
+    assert_eq!(
+        parse_policy("cuda"),
+        Some(ProviderPolicy::Explicit(ProviderKind::Cuda))
+    );
+    assert_eq!(parse_policy("bogus"), None);
+}
+
+// SPEC-0012 §4.5: the configured policy overrides the v1 backend selector.
+#[test]
+fn provider_policy_setting_overrides_the_backend_selector() {
+    let mut settings = ProviderSettings::default();
+    assert_eq!(
+        settings.policy_for(Backend::Npu),
+        backend_policy(Backend::Npu)
+    );
+    settings.policy = Some(ProviderPolicy::Explicit(ProviderKind::Cpu));
+    assert_eq!(
+        settings.policy_for(Backend::Npu),
+        ProviderPolicy::Explicit(ProviderKind::Cpu)
+    );
+}
+
+// SPEC-0012-R8: the v1 `Cpu` selector is an explicit CPU choice, so a
+// measurement can never move it onto an accelerator.
+#[test]
+fn cpu_backend_is_an_explicit_cpu_choice() {
+    assert_eq!(
+        backend_policy(Backend::Cpu),
+        ProviderPolicy::Explicit(ProviderKind::Cpu)
+    );
+    assert_eq!(backend_policy(Backend::Auto), ProviderPolicy::Auto);
+    let settings = ProviderSettings::default();
+    let decision = decide(
+        &settings,
+        backend_policy(Backend::Cpu),
+        &cpu_profile(),
+        &measured_npu(),
+        &faster_table(),
+        GovernorHint::default(),
+        true,
+    );
+    assert_eq!(decision.policy, ProviderPolicy::Explicit(ProviderKind::Cpu));
+}
+
+// SPEC-0012-R4: no measurement for the tuple keeps `Auto` exactly CPU-only.
+#[test]
+fn auto_is_cpu_only_without_measurements() {
+    let settings = ProviderSettings::default();
+    let decision = decide(
+        &settings,
+        ProviderPolicy::Auto,
+        &cpu_profile(),
+        &measured_npu(),
+        &MeasurementTable::empty(),
+        GovernorHint::default(),
+        true,
+    );
+    assert_eq!(decision.policy, ProviderPolicy::Explicit(ProviderKind::Cpu));
+    assert_eq!(decision.selections.len(), 2);
+    assert!(
+        decision
+            .refusals
+            .contains(&(npu(), ProviderRefusal::NotFasterThanCpu)),
+        "the unmeasured provider is reported: {:?}",
+        decision.refusals
+    );
+}
+
+// SPEC-0012-R4: a measured provider that is faster for both workloads is
+// selected by the pure policy, per workload.
+#[test]
+fn auto_selects_the_measured_provider_per_workload() {
+    let settings = ProviderSettings::default();
+    let decision = decide(
+        &settings,
+        ProviderPolicy::Auto,
+        &cpu_profile(),
+        &measured_npu(),
+        &faster_table(),
+        GovernorHint::default(),
+        true,
+    );
+    assert_eq!(
+        decision.policy,
+        ProviderPolicy::Explicit(ProviderKind::OpenVino)
+    );
+    let chosen: Vec<(Workload, ProviderId)> = decision
+        .selections
+        .iter()
+        .map(|(workload, selection)| (*workload, selection.chosen))
+        .collect();
+    assert_eq!(
+        chosen,
+        vec![(Workload::Query, npu()), (Workload::Indexing, npu())]
+    );
+}
+
+// SPEC-0012-R4: when the workloads disagree and one `SessionConfig` must serve
+// both, the conservative CPU answer wins.
+#[test]
+fn auto_divergent_workloads_stay_on_cpu() {
+    let mut table = faster_table();
+    // Make the NPU slower than CPU at indexing: Query still prefers it.
+    for record in &mut table.records {
+        if record.provider == npu() && record.workload == Workload::Indexing {
+            record.metric = WorkloadMetric::IndexingThroughput {
+                items_per_second: 100.0,
+            };
+        }
+    }
+    let settings = ProviderSettings::default();
+    let decision = decide(
+        &settings,
+        ProviderPolicy::Auto,
+        &cpu_profile(),
+        &measured_npu(),
+        &table,
+        GovernorHint::default(),
+        true,
+    );
+    assert_eq!(decision.policy, ProviderPolicy::Explicit(ProviderKind::Cpu));
+    assert_eq!(
+        decision.selections[0].1.chosen,
+        npu(),
+        "query still prefers the measured provider"
+    );
+    assert_eq!(
+        decision.selections[1].1.chosen,
+        ProviderId::cpu(),
+        "indexing keeps CPU"
+    );
+}
+
+// SPEC-0012-R4: `measure_on_first_use = false` behaves as no measurements.
+#[test]
+fn measurement_opt_out_keeps_auto_on_cpu() {
+    let settings = ProviderSettings {
+        measure_on_first_use: false,
+        ..ProviderSettings::default()
+    };
+    let decision = decide(
+        &settings,
+        ProviderPolicy::Auto,
+        &cpu_profile(),
+        &measured_npu(),
+        &faster_table(),
+        GovernorHint::default(),
+        true,
+    );
+    assert_eq!(decision.policy, ProviderPolicy::Explicit(ProviderKind::Cpu));
+}
+
+// SPEC-0012-R4: `providers.auto_min_improvement` gates the move off CPU.
+#[test]
+fn auto_min_improvement_is_applied() {
+    let settings = ProviderSettings {
+        auto_min_improvement: 0.99,
+        ..ProviderSettings::default()
+    };
+    let decision = decide(
+        &settings,
+        ProviderPolicy::Auto,
+        &cpu_profile(),
+        &measured_npu(),
+        &faster_table(),
+        GovernorHint::default(),
+        true,
+    );
+    assert_eq!(decision.policy, ProviderPolicy::Explicit(ProviderKind::Cpu));
+}
+
+// SPEC-0012-R8: an explicit policy is passed through unchanged; `seeky-infer`
+// owns the attempt, the fallback, and its events.
+#[test]
+fn explicit_policy_is_passed_through() {
+    let settings = ProviderSettings::default();
+    let decision = decide(
+        &settings,
+        ProviderPolicy::Explicit(ProviderKind::OpenVino),
+        &cpu_profile(),
+        &[],
+        &MeasurementTable::empty(),
+        GovernorHint::default(),
+        true,
+    );
+    assert_eq!(
+        decision.policy,
+        ProviderPolicy::Explicit(ProviderKind::OpenVino)
+    );
+    assert!(decision.refusals.is_empty());
+    assert!(decision.selections.is_empty());
+}
+
+// SPEC-0012-R9: the default governor mode never selects a discrete GPU for
+// indexing, so the two workloads diverge and the session stays on CPU.
+#[test]
+fn default_mode_never_selects_discrete_gpu_for_indexing() {
+    let settings = ProviderSettings::default();
+    let profile = profile(vec![discrete_intel()], PowerState::Ac);
+    let decision = decide(
+        &settings,
+        ProviderPolicy::Auto,
+        &profile,
+        &measured_npu(),
+        &faster_table(),
+        GovernorHint::default(),
+        true,
+    );
+    let indexing = decision
+        .selections
+        .iter()
+        .find(|(workload, _)| *workload == Workload::Indexing)
+        .map(|(_, selection)| selection)
+        .expect("indexing selection");
+    assert!(
+        indexing
+            .refused
+            .contains(&(npu(), ProviderRefusal::PowerPolicy)),
+        "the discrete GPU is refused for indexing: {:?}",
+        indexing.refused
+    );
+    assert_eq!(decision.policy, ProviderPolicy::Explicit(ProviderKind::Cpu));
+}
+
+// SPEC-0012-R9: full speed may select the discrete GPU for indexing.
+#[test]
+fn full_speed_may_select_discrete_gpu_for_indexing() {
+    let settings = ProviderSettings::default();
+    let profile = profile(vec![discrete_intel()], PowerState::Battery);
+    let governor = GovernorHint {
+        allow_discrete_gpu: true,
+        ..GovernorHint::default()
+    };
+    let decision = decide(
+        &settings,
+        ProviderPolicy::Auto,
+        &profile,
+        &measured_npu(),
+        &faster_table(),
+        governor,
+        true,
+    );
+    assert_eq!(
+        decision.policy,
+        ProviderPolicy::Explicit(ProviderKind::OpenVino)
+    );
+}
+
+// SPEC-0012-R9: a paused governor does not select for indexing; only the query
+// workload is evaluated.
+#[test]
+fn no_indexing_selection_when_indexing_is_paused() {
+    let settings = ProviderSettings::default();
+    let decision = decide(
+        &settings,
+        ProviderPolicy::Auto,
+        &cpu_profile(),
+        &measured_npu(),
+        &faster_table(),
+        GovernorHint::default(),
+        false,
+    );
+    assert_eq!(decision.selections.len(), 1);
+    assert_eq!(decision.selections[0].0, Workload::Query);
+    assert_eq!(
+        decision.policy,
+        ProviderPolicy::Explicit(ProviderKind::OpenVino)
+    );
+}
+
+struct CaptureProviderSink {
+    events: StdMutex<Vec<ProviderEvent>>,
+}
+
+impl ProviderEventSink for CaptureProviderSink {
+    fn on_provider_event(&self, event: &ProviderEvent) {
+        if let Ok(mut events) = self.events.lock() {
+            events.push(event.clone());
+        }
+    }
+}
+
+// SPEC-0012-R11: every forwarded event reaches the shell sink and the
+// diagnostics envelope carries the schema version.
+#[test]
+fn forwarded_events_reach_the_shell_sink() {
+    let log = ProviderEvents::default();
+    let sink = Arc::new(CaptureProviderSink {
+        events: StdMutex::new(Vec::new()),
+    });
+    log.install(Arc::clone(&sink) as Arc<dyn ProviderEventSink>);
+    log.emit_refusal_once(npu(), ProviderRefusal::NotProvisioned);
+    assert_eq!(
+        *sink.events.lock().expect("sink"),
+        vec![ProviderEvent::ProviderRefused {
+            provider: npu(),
+            reason: ProviderRefusal::NotProvisioned,
+        }]
+    );
+    let diagnostics = log.diagnostics();
+    assert_eq!(
+        diagnostics.schema_version,
+        PROVIDER_DIAGNOSTICS_SCHEMA_VERSION
+    );
+    assert_eq!(diagnostics.events.len(), 1);
+}
+
+// SPEC-0012-R11: a refusal puts one event on the wire per process, per tuple.
+#[test]
+fn refusal_is_emitted_once_per_process() {
+    let log = ProviderEvents::default();
+    log.emit_refusal_once(npu(), ProviderRefusal::NotProvisioned);
+    log.emit_refusal_once(npu(), ProviderRefusal::NotProvisioned);
+    log.emit_refusal_once(npu(), ProviderRefusal::ParityFailed);
+    assert_eq!(log.len(), 2);
+}
+
+// SPEC-0012-R11: diagnostics are bounded, newest kept, oldest dropped.
+#[test]
+fn provider_diagnostics_are_bounded() {
+    let log = ProviderEvents::default();
+    for index in 0..MAX_RETAINED_PROVIDER_EVENTS + 5 {
+        log.emit(ProviderEvent::CompiledCacheMiss {
+            provider: npu(),
+            variant_id: format!("variant-{index}"),
+        });
+    }
+    let diagnostics = log.diagnostics();
+    assert_eq!(diagnostics.events.len(), MAX_RETAINED_PROVIDER_EVENTS);
+    match &diagnostics.events[0] {
+        ProviderEvent::CompiledCacheMiss { variant_id, .. } => {
+            assert_eq!(variant_id, "variant-5", "the oldest events were dropped");
+        }
+        other => panic!("unexpected first event: {other:?}"),
+    }
+    match diagnostics.events.last() {
+        Some(ProviderEvent::CompiledCacheMiss { variant_id, .. }) => {
+            assert_eq!(variant_id, "variant-260");
+        }
+        other => panic!("unexpected last event: {other:?}"),
+    }
+}
+
+// SPEC-0012-R11, R29: engine-emitted events stay free of paths and content.
+#[test]
+fn engine_events_carry_no_paths_or_content() {
+    let log = ProviderEvents::default();
+    log.emit_refusal_once(npu(), ProviderRefusal::PowerPolicy);
+    let json = serde_json::to_string(&log.diagnostics()).expect("serialize diagnostics");
+    for banned in ["C:\\", "/home/", "\\\\?\\", "Documents", "Users"] {
+        assert!(
+            !json.contains(banned),
+            "diagnostics leaked {banned}: {json}"
+        );
+    }
+}
