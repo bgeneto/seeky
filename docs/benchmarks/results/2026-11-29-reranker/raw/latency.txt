@@ -1,0 +1,3 @@
+depth=50 pairs=50 documents=25 micro_batch=4 repeats=200 unit=us
+seam-fail-open p50=0 p95=0
+seam-zero-cost-scorer p50=244 p95=277 calls=2600

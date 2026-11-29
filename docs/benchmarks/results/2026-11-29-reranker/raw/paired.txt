@@ -1,0 +1,6 @@
+fail-open identity: rerank-absent (no model wired) vs rerank-disabled
+| rerank-disabled | ndcg_10 | +0.000000 | +0.000000 | +0.000000 | NotSignificant |
+| rerank-disabled | mrr_10 | +0.000000 | +0.000000 | +0.000000 | NotSignificant |
+| rerank-disabled | recall_10 | +0.000000 | +0.000000 | +0.000000 | NotSignificant |
+| rerank-disabled | recall_100 | +0.000000 | +0.000000 | +0.000000 | NotSignificant |
+| rerank-disabled | success_1 | +0.000000 | +0.000000 | +0.000000 | NotSignificant |
