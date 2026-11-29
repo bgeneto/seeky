@@ -12,6 +12,19 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Embedding-model bake-off, Stage 0 and Stage A (WP-2.6): ten candidates are
+  screened and the pinned `dev` slices (`mldr-pt`, `beir-scifact`) rank them at
+  512 tokens, with cached, repeat-verified artifacts and a documented
+  timebox/licence screen. Finalists are compact `bekko-a8m`, `bekko-a25m`,
+  `granite-97m-r2` and mid `gte-multilingual-base`, `arctic-m-v2`,
+  `granite-311m-r2`; the top five span 1.3 nDCG points, so no model is selected
+  and no ADR is proposed before Stage C. Report:
+  `docs/benchmarks/results/2026-11-28-embedding-bakeoff/summary.md`.
+- Document extraction and chunking spec accepted (SPEC-0008 v0.3, delegated
+  under ADR-0029): blocks with locators, the added formats, NFC/de-hyphenation
+  accounting, document and block language, model-independent chunking, the
+  partial-result and permanent-skip rules, and the golden-baseline amendment
+  now bind WP-3.4, WP-3.5, and WP-3.9.
 - Real `sdc-smoke` dev smoke evaluation (WP-1.2): the hardware-free lexical
   CI config (`semantic = false`, CPU, no model) is run on the published
   `sdc-smoke-v1` judgments at commit `b1a61b4`, with unmodified raw artifacts
