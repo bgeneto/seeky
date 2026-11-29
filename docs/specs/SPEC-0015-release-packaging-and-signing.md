@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Draft |
-| Version | 0.2 |
+| Version | 0.3 |
 | Owner | Maintainer (draft written by an agent under [ADR-0029](../adr/0029-autonomous-agent-operation.md)) |
 | Phase / work packages | Phase 9 — WP-9.1, WP-9.2 (WP-9.3 documentation and WP-9.4 GA gate are out of scope) |
 | Crates touched | `seeky-provision` gains two **additive, non-shipping** release-tooling items and a dev-only example (§4.9) — no existing shape, dependency, or client behavior changes. Packaging: `apps/desktop/src-tauri/tauri.conf.json` and its bundle metadata; new non-shipping tooling `tools/seeky-release/` (stdlib Python, never a workspace member, never imported by a crate); CI `.github/workflows/release.yml`; release records under `releases/` |
@@ -168,7 +168,7 @@ agent tests.
 | SPEC-0015-R28 | The checklist shall require that every artifact named in the record exists with its recorded bytes and digest, that provenance is complete (R10), and that a rebuild comparison exists (R11); a missing artifact, an incomplete provenance block, an undeclared unsigned artifact, or an undeclared rebuild difference shall fail the release. | unit `checklist_blocks_on_missing_artifact_or_provenance`; unit `checklist_blocks_on_undeclared_signature_or_rebuild_state` | Open |
 | SPEC-0015-R29 | The checklist shall verify the asset manifest supplied for the release offline by invoking the non-shipping `seeky-provision` release-trust helper (§4.9) with the manifest bytes, its detached signature, and the build's key set before reading any other manifest field; the Python release tool shall not implement Ed25519 and shall not carry a second copy of the verifier, and the checklist shall fail on a `rejected` verdict, an unknown `signing_key_id`, a channel mismatch, or a `minimum_app_version` above the release (R18). | unit `checklist_fails_on_a_manifest_the_helper_rejects`; unit `checklist_blocks_on_manifest_version_or_key_mismatch`; integration `checklist_verifies_manifest_through_the_release_trust_helper`; integration (Rust) `manifest_signature_is_verified_by_the_release_trust_helper`; inspection `python_release_tool_contains_no_signature_implementation` | Open |
 | SPEC-0015-R30 | The checklist shall scan the artifacts for secret patterns (private-key blocks, `.env` files, tokens, CI credential names), for an enabled development override, for any telemetry, analytics, crash-upload, or update endpoint, and for personal identifiers or host paths in the record and notes, and shall fail on any hit. | unit `secret_and_privacy_scan_blocks_release`; integration `built_artifact_has_no_telemetry_or_update_endpoint`; inspection `dev_overrides_absent_from_release` | Open |
-| SPEC-0015-R31 | The release shall commit `release.json`, `checklist.json`, `SHA256SUMS`, `notices.md`, and the two notes files under `releases/<version>/`, with the checklist, notices, and notes linked by digest from the record, and a published artifact shall be immutable: an artifact whose bytes differ from the record shall never be re-uploaded under an existing version, and a correction shall be a new version. | unit `release_record_and_checklist_are_linked_by_digest`; inspection `published_artifacts_are_never_overwritten` | Open |
+| SPEC-0015-R31 | The release shall commit `release.json`, `checklist.json`, `SHA256SUMS`, `trusted-keys.json`, `notices.md`, and the two notes files under `releases/<version>/`, with the checklist, trusted keys, notices, and notes linked by digest from the record, and a published artifact shall be immutable: an artifact whose bytes differ from the record shall never be re-uploaded under an existing version, and a correction shall be a new version. | unit `release_record_links_record_files_by_digest`; inspection `published_artifacts_are_never_overwritten` | Open |
 | SPEC-0015-R32 | The release tool shall express every failure as a typed code with a one-line actionable message, exit non-zero, never panic on malformed JSON, checksum, or archive input, and never print a host path, user name, or document content. | unit `release_errors_are_typed_and_path_free`; unit `release_tool_never_panics_on_malformed_input` | Open |
 | SPEC-0015-R33 | No automated pipeline step shall create a public release, upload a release artifact, or publish a release record; the tool shall stop at a verified record and digest list, publication shall be a maintainer action, and the post-publish re-download, re-hash, and signature check shall be recorded as a `[human]` step. | inspection `no_automated_public_release_step`; `[human]` §6.4 items 9–11 | Open |
 | SPEC-0015-R34 | A release shall require green CI at the release commit — formatting, clippy with and without `hw-tests`, hardware-free tests, `cargo deny`, the frontend build, locale parity, and the smoke gate (SPEC-0003-R29–R31) — and the pinned builder image label shall be recorded, so a release is never cut from a tree that a PR check rejected. | inspection `release_requires_green_ci_at_tag`; inspection `builder_images_are_pinned_and_recorded` | Open |
@@ -251,6 +251,7 @@ second installer doubles the untested surface.
     "manifest_id": "stable-2026.12.01",
     "signing_key_id": "k1",
     "trusted_keys": { "k1": "<base64 32-byte public key>" },
+    "trusted_keys_sha256": "<64 hex>",
     "minimum_app_version": "0.6.0"
   },
   "artifacts": [
@@ -307,8 +308,9 @@ Rules:
   (ONNX Runtime, execution providers) are reviewed from the SPEC-0013 manifest
   and are never listed here (R26).
 - `asset_trust.trusted_keys` is the build-emitted `trusted-keys.json` content
-  (§4.9), key ID to base64 public key; the record copies it verbatim and the
-  checklist fails on any difference (R17).
+  (§4.9), key ID to base64 public key, and `asset_trust.trusted_keys_sha256` is
+  that committed file's digest; the record copies the map verbatim, and the
+  checklist fails if the map, the digest, or the file disagree (R17, R31).
 - `notices` is the third-party notices document (R25), hashed like any other
   recorded file.
 - `reproducibility.status` ∈ `reproduced | declared_differences | not_run` and
@@ -525,7 +527,8 @@ cargo run -p seeky-provision --example release_trust --offline -- verify <manife
    helper's `verify` mode for the supplied manifest and signature, writes
    `checklist.json`, and exits non-zero on any failure (R22–R30).
 6. **Commit the record.** `releases/<version>/` is committed and pushed with the
-   tag; the record references the checklist, notices, and notes by digest (R31).
+   tag; the record references the checklist, trusted keys, notices, and notes by
+   digest (R31).
 7. **Publish ([human]).** The maintainer creates the release, uploads exactly
    the artifacts in the record, and re-downloads, re-hashes, and verifies the
    signature of each one (§6.4). Publication is never automated (R33).
@@ -788,7 +791,7 @@ or a physical machine.
 | `python_release_tool_contains_no_signature_implementation` | inspection | R29 |
 | `secret_and_privacy_scan_blocks_release` | unit | R30 |
 | `dev_overrides_absent_from_release` | inspection | R30 |
-| `release_record_and_checklist_are_linked_by_digest` | unit | R31 |
+| `release_record_links_record_files_by_digest` | unit | R31 |
 | `published_artifacts_are_never_overwritten` | inspection | R31 |
 | `release_errors_are_typed_and_path_free` | unit | R32 |
 | `release_tool_never_panics_on_malformed_input` | unit | R32 |
@@ -870,9 +873,9 @@ release checklist as `[human]` evidence (ADR-0029 decision 5).
    platform (Windows 10 1809, Windows 11 ARM64, macOS 12, Ubuntu 22.04), with an
    existing index, and confirm the data survives (R1, R4, R6).
 7. Install with the network disabled and capture the traffic: the installer makes
-   no request; a launch right after install makes no request either; a subsequent
-   launch makes only SPEC-0013 provisioning requests and nothing else (R3;
-   crosses SPEC-0013-R15).
+   no request; the first launch makes only SPEC-0013's provisioning requests (and
+   a later launch the same), with no registration or license check and nothing
+   else (R3; crosses SPEC-0013-R15).
 8. Confirm an upgrade keeps the index and the asset cache, and that repair by
    reinstall changes neither (R4, §5.6).
 9. Create the public release and upload exactly the recorded artifacts (R33).
@@ -910,5 +913,6 @@ release checklist as `[human]` evidence (ADR-0029 decision 5).
 
 | Version | Date | Change |
 |---|---|---|
+| 0.3 | 2026-11-29 | Second-review corrections: §6.4 item 7 now matches R3 — the installer makes no request; the first launch (and a later one) makes only SPEC-0013's provisioning requests, with no registration or license check; R31 adds `trusted-keys.json` to the committed release set and links it by digest, and the record gains `asset_trust.trusted_keys_sha256` (§4.2), with the digest test renamed to `release_record_links_record_files_by_digest`. |
 | 0.2 | 2026-11-29 | Review 1 corrections (B1–B5 and the non-blocking set): R3 separates the network-free installer from SPEC-0013's first-launch provisioning; R17/R29 and §4.9 name the build-emitted `trusted-keys.json` and the non-shipping `seeky-provision` release-trust helper, so the Python tool reuses the verifier and key set instead of duplicating Ed25519; R7/R10/R11/§4.2 replace the single `build` block with per-build `builds[]` provenance and define `config_hash` as the evaluation-snapshot digest; R23 adds D2 (owned by SPEC-0013) and `budget.D2`, and `manifest` is compatibility only; R26 says "bundled or advertised" native runtime; R5 cites `release.installer_budget_bytes`, R6 states the macOS/WKWebView case, R9 fixes the `SHA256SUMS` emitter, R16 owns the 60-day rule, R21 keeps O3, R25 admits `review_required` only through SPEC-0013's flag; §6.4 item 4 cross-references bucket provisioning and item 7 restates the first-launch rule; §7 adds Q11 and C3 is clarified. 96 named checks, all requirements covered. |
 | 0.1 | 2026-11-29 | Initial draft (Lane P16): WP-9.1 installer matrix, artifact identity and provenance, reproducibility, signing contract and secret separation, the explicit SPEC-0013/SPEC-0016 trust boundaries, no in-app updater, and the WP-9.2 fail-closed release checklist; 34 requirements, all Open. |
