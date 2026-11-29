@@ -12,6 +12,13 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Length-bias corrections (WP-4.6, SPEC-0010 R35-R39): dense scores are
+  calibrated per length bucket before ranking, rerank scores per bucket before
+  re-aggregation (raw model scores stay cached), the shared document length
+  prior is available through config, a `Length` stage event and profile are
+  emitted, non-finite corrections are typed errors, and everything stays off by
+  default with the v1 hash and goldens unchanged. R34 (BM25 k1/b) is blocked by
+  FTS5's compiled-in `bm25()` scorer and is recorded, not skipped.
 - Snippet engine (WP-4.10, SPEC-0011 R1-R24, R26, R30-R33): exact document
   slices with one char conversion, grapheme-safe 200-320 character windows,
   pt/en/CJK sentence segmentation, folded highlights, structured truncation

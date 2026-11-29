@@ -22,7 +22,25 @@ Entry format:
 
 ## Entries
 
-### D-0082 — EP library size: measure on T1, then a budget row by ADR (2026-11-29)
+### D-0083 — BM25 k1/b tuning is blocked by FTS5's compiled-in scorer (2026-11-29)
+- By: orchestrator, WP-4.6
+- Question: R34 needs tunable BM25 `k1`/`b`, but the default lexical backend is
+  SQLite FTS5 and `LexicalQuery` has no parameter carrier.
+- Options: add a custom SQL rank function and a generation build key, parameterize
+  the Tantivy challenger, or record the requirement as blocked.
+- Chosen: record it blocked and keep the defaults. FTS5's `bm25()` has
+  k1=1.2/b=0.75 compiled in and accepts only column weights; the Tantivy
+  challenger also uses its default similarity. Honoring R34 requires a storage
+  change (custom rank + build key) or a parameterized challenger, both outside
+  WP-4.6 and neither justified by the current tie. R34 stays Open; the other
+  length-bias corrections are implemented and off by default.
+- Revert: implement a parameterized scorer with the generation build key when
+  the lexical Stage B or Tantivy adoption justifies it.
+- Links: [PR #83](https://github.com/bgeneto/seeky/pull/83),
+  [report](../benchmarks/results/2026-11-29-length-bias/report.md),
+  [SPEC-0010](../specs/SPEC-0010-ranking-pipeline.md)
+
+### D-0082 - EP library size: measure on T1, then a budget row by ADR (2026-11-29)
 - By: maintainer (recorded by `llm:claude-opus-5-5@claude-opus-5-5`)
 - Question: hardware-conditional execution-provider libraries have no locked
   size budget (SPEC-0012 §7 Q3, SPEC-0013 §7 Q8).
