@@ -22,6 +22,24 @@ Entry format:
 
 ## Entries
 
+### D-0071 — Fusion stays equal-weight RRF after the WP-4.7 screen (2026-11-29)
+- By: orchestrator, WP-4.7
+- Question: adopt weighted RRF, a different k, or a convex combination after the
+  Stage A fusion bake-off?
+- Options: adopt the nDCG leader, adopt only if all Q2 slices hold, or keep the
+  baseline.
+- Chosen: keep `rrf` k=60 equal weights. `convex-fname-low` and `wr-fname-010`
+  beat the baseline on nDCG (Holm p 0.027/0.015) but lose Q2 on the
+  cross-lingual and filename categories, and no fusion row beats the best
+  single retriever (lexical-only); the leaders are tied with lexical-only. The
+  default and config hash are unchanged; [ADR-0035](../adr/0035-fusion-default.md)
+  is Proposed and records the tie. Re-measure with a dense channel and after
+  WP-4.3.
+- Revert: none; a later winning challenger supersedes this entry.
+- Links: [report](../benchmarks/results/2026-11-29-fusion-bakeoff/report.md),
+  [ADR-0035](../adr/0035-fusion-default.md),
+  [PR #78](https://github.com/bgeneto/seeky/pull/78)
+
 ### D-0070 — The release record stores signature state, never key material (2026-11-29)
 - By: orchestrator, WP-9.1
 - Question: SPEC-0015-R16 needs certificate identity/expiry and notarization

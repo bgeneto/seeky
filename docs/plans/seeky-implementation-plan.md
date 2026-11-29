@@ -625,7 +625,7 @@ Rules:
 | 4.4 | Done | SPEC-0010 R23-R27: document grouping with passage cap/counters, the weighted p_max/p_topk/coverage/title/consensus/length-prior aggregation with exact §5.4 normalization, independently disableable signals, deterministic order, cap reporting through `DepthReport`, and the leave-one-out ablation report in [`benchmarks/results/2026-11-29-document-layer/`](../benchmarks/results/2026-11-29-document-layer/report.md); 14 spec-named tests; [PR #74](https://github.com/bgeneto/seeky/pull/74) | The real-corpus ablation waits on `search_ranked`/R58 (engine cannot pass a `RankingConfig` yet); the fixture ablation reports only `p_topk` as independently significant, honestly. No default/hash change. |
 | 4.5 | Not started | — | — |
 | 4.6 | Not started | — | — |
-| 4.7 | Not started | — | — |
+| 4.7 | In progress | SPEC-0010 R40-R43: the fusion challenger set (RRF k 10/30/100, weighted RRF by retriever and query class, normalized convex combination) behind config, with rank-not-score invariants and determinism tests; the `sdc-smoke` dev bake-off in [`benchmarks/results/2026-11-29-fusion-bakeoff/`](../benchmarks/results/2026-11-29-fusion-bakeoff/report.md) and Proposed [ADR-0035](../adr/0035-fusion-default.md); [PR #78](https://github.com/bgeneto/seeky/pull/78) | Explicit tie, no adoption: `convex-fname-low` and `wr-fname-010` beat the baseline in nDCG but lose Q2 on cross-lingual and filename categories, and no fusion row beats the best single retriever; `rrf` k=60 equal weights stays, hash unchanged. Re-measure after ADR-0031/WP-4.3 with a dense channel. |
 | 4.8 | Not started | — | — |
 | 4.9 | Not started | — | — |
 | 4.10 | Not started | — | — |

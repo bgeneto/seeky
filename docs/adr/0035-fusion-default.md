@@ -1,23 +1,15 @@
-# ADR-0035 — Fusion default after the WP-4.7 bake-off (draft)
+# ADR-0035 - Fusion default after the WP-4.7 bake-off
 
-> **Draft for the orchestrator.** This file lives beside the evidence so the
-> WP-4.7 worker does not edit the ADR index. If accepted it becomes
-> `docs/adr/0035-fusion-default.md` and a row is added to
-> [`docs/adr/README.md`](../../../adr/README.md). ADR-0035 is reserved by the
-> orchestrator.
-
-- **Status:** Proposed (draft)
+- **Status:** Proposed
 - **Date:** 2026-11-29
-- **Relates to:** ADR-0003 (hybrid retrieval with RRF; the baseline this ADR
-  confirms), ADR-0017 (spec- and benchmark-driven development), ADR-0031
-  (filename/path index default — the channel this bake-off found to be the
-  binding constraint), ADR-0029 (autonomous operation)
-- **Evidence:** [WP-4.7 fusion bake-off report](report.md) and its committed
-  `raw/` runs
+- **Related:** [ADR-0003](0003-hybrid-retrieval-rrf.md),
+  [ADR-0017](0017-spec-and-benchmark-driven-development.md),
+  [ADR-0031](0031-filename-index.md), [ADR-0029](0029-autonomous-agent-operation.md),
+  [WP-4.7 report](../benchmarks/results/2026-11-29-fusion-bakeoff/report.md)
 
 ## Context
 
-[ADR-0003](../../../adr/0003-hybrid-retrieval-rrf.md) set reciprocal rank
+[ADR-0003](0003-hybrid-retrieval-rrf.md) set reciprocal rank
 fusion (`k = 60`, equal weights) as the baseline and said it stays the default
 "until a benchmarked alternative (weighted RRF, normalized convex combination,
 query-type-aware weights) wins on the evaluation protocol without a latency
