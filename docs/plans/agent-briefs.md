@@ -214,6 +214,8 @@ P3 WP-2.2 (Python stages) ──(after P1)──► WP-2.2 integration─┼─�
 | P14 | SPEC-0009 OCR asset-pack draft | anywhere | WP-2.11 Stage A merged | `spec/0009-ocr-pack` |
 | P15 | SPEC-0010 and SPEC-0011 drafts (Phase 4 prerequisites) | anywhere | WP-2.5 contracts merged | `spec/0010-0011-phase4` |
 | P16 | SPEC-0015 release/packaging/signing draft | anywhere | none (uses SPEC-0013's contract) | `spec/0015-release` |
+| P17 | WP-3.1 scheduler, governor, job store | this workstation | SPEC-0007 accepted | `wp/3.1-indexing-scheduler` |
+| P18 | WP-3.4 structured extraction and chunking | this workstation | SPEC-0008 accepted | `wp/3.4-extraction` |
 
 Shared files that need a single owner at a time:
 
@@ -1899,6 +1901,92 @@ agent tests. Requirements EARS tagged WP-9.1/WP-9.2; WP-9.3 (docs) and WP-9.4
 Mark Draft. STOP and record in §7 if a required key/certificate/account action
 would otherwise be implied, or if the release contract conflicts with
 SPEC-0013; report.
+```
+
+### Lane P17: WP-3.1 durable jobs, scheduler, and governor
+
+```text
+TASK: implement **WP-3.1** against the Accepted SPEC-0007 (job queue, scheduler,
+resource governor, status/control surface, v1 façade). Read SPEC-0007 fully and
+its R1-R42; implement only what WP-3.1 owns.
+RUNS ON: this workstation. BRANCH: wp/3.1-indexing-scheduler (PR #43 merged).
+
+READ: SPEC-0007 (all), SPEC-0002 v1 §4 (frozen API) and v1.1, SPEC-0006 §4.5
+command list (v0.3), ADR-0005, ADR-0015, ADR-0019, ADR-0025, AGENTS.md §6.
+
+OWNED PATHS: crates/seeky-core/src/indexing/** (new module and its exports in
+lib.rs), crates/seeky-engine/src/** (scheduler, governor, status, control, the
+v1 façade in `Engine::open`/`index_path`/`cancel_indexing`), the SPEC-0007 §4.6
+store additions in crates/seeky-store/** including migration v3, their tests,
+and `Cargo.toml` edits strictly required for those crates. Do NOT touch
+crates/seeky-extract, crates/seeky-search, crates/seeky-infer, the UI, CI,
+deny.toml, specs, ADRs, or the plan.
+
+MUST: the `(root_id, rel_path, lane, generation_id)` job key and migration v3
+with every listed value on preserved rows; the two-speed lanes with the
+priority/aging rule; bulk scan coalescing and the debounce owned by the watcher;
+the governor (background priority, CPU share, search preemption with no lock
+held across inference or user-file I/O, battery policy, memory ceiling; modes
+default/full-speed/paused per ADR-0025, discrete GPU never in default mode);
+single store writer; lock-file acquired in `Engine::open` before `Store::open`;
+cache-miss recompute path; crash recovery both sides of the embedding commit;
+live `Removed` deletion (R42); typed `IndexerEvent`/`IndexerError` with the v1
+`IndexProgress { file, message }` carve-out; status bounded and lock-free; the
+v1 façade mapping.
+
+TESTS FIRST, named per requirement (`// SPEC-0007-Rn`): the store migration
+tests, scheduler ordering/aging/preemption (fake timers, no sleeps), governor
+mode matrix, crash replay both sides, lock refusal leaves an empty dir
+untouched, live removal, and the v1 façade. Keep the smoke gate and goldens
+untouched: `ORDER BY f.modified DESC, f.title, p.id` must not change.
+
+STOP: a change needs another crate's files, a new dependency, an API v1
+change, or the frozen payload changes; report to the orchestrator. A failing
+check you did not cause is reported, never worked around.
+Report: commits, test evidence (hardware-free and hw-tests), requirement IDs
+covered, and the remaining WP items.
+```
+
+### Lane P18: WP-3.4 structured extraction, language ID, and chunking
+
+```text
+TASK: implement **WP-3.4** against the Accepted SPEC-0008. Read SPEC-0008 fully
+and its R1-R24; implement only WP-3.4.
+RUNS ON: this workstation. BRANCH: wp/3.4-extraction (PR #44 merged).
+
+READ: SPEC-0008 (all), SPEC-0006 §4.5, SPEC-0007 R40 (the code-class gate is
+the engine's, not this lane's), ADR-0012, ADR-0021, ADR-0022, ADR-0024,
+AGENTS.md §6; the as-built `crates/seeky-extract`.
+
+OWNED PATHS: crates/seeky-extract/** (parsers, registry, normalization,
+language ID, chunking, fixtures) and the new extraction/chunking types in
+crates/seeky-core (new module files plus their `lib.rs` re-exports). Do NOT
+touch crates/seeky-engine, crates/seeky-store, crates/seeky-search, the UI, CI,
+deny.toml, specs, ADRs, or the plan. Engine wiring and the SPEC-0008 gate are a
+separate integration commit by the orchestrator.
+
+MUST: blocks with byte/line locators and offsets over DOCX, PDF, ODT, RTF,
+EPUB, EML, MBOX, Markdown/plain text, and the existing v1 formats; ODT/RTF/
+EPUB/EML/MBOX added behind the same registry; NFC normalization with the exact
+recorded deletions; de-hyphenation that records the join; document and
+per-block language (document persisted, block metadata only); model-independent
+chunking with the manifest-independent `ChunkStats` (no truncation count) and
+the R19 locality/anchoring rules; type `TooManyChars`; partial results only per
+R4 with `max_failed_records`; permanent skip outcomes for timeout/memory/panic;
+`ExtractionStats` counters. New dependencies only if the spec's licence
+deferral is satisfied and `cargo deny` passes; otherwise use the as-built crates.
+
+TESTS FIRST, named per requirement (`// SPEC-0008-Rn`): per-format extraction
+with committed synthetic fixtures, malformed/truncated/zip-bomb inputs (typed
+errors, no panic), the `every_character_is_preserved_or_recorded_as_a_deletion`
+property, chunk-locality/appending properties, MBOX partial records, and
+language ID. PDF fixtures that need PDFium stay behind `hw-tests`; the logic
+also gets a hardware-free test where possible. Do not add fuzz targets (WP-3.5).
+
+STOP on a new dependency whose licence is unclear, a format the spec does not
+name, or a change outside the owned paths; record and report.
+Report: commits, test evidence, requirement IDs covered, deferred items, and
+the fidelity-report inputs the WP-3.5/WP-3.6 work will need.
 ```
 
 ## 8. Where the unattended run ends
