@@ -1,14 +1,14 @@
-# SPEC-0002 — Engine API (v1 headless; v1.1 evaluation extension)
+# SPEC-0002 — Engine API (v1 headless; v1.1 evaluation extension; v2 progressive search)
 
 | Field | Value |
 |---|---|
-| Status | Implemented (v1, v1.1 evaluation extension; §5.5 amended in v1.2) |
-| Version | 0.6 (API v1; v1.1 evaluation extension implemented by WP-1.2; §5.5 golden-baseline clause added 2026-11-29; API v2 adds progressive search in WP-4.3) |
+| Status | Implemented (v1, v1.1; §5.5 amended in v1.2); **v2 Draft (WP-4.3)** |
+| Version | 0.8 (API v1; v1.1 evaluation extension implemented by WP-1.2; §5.5 golden-baseline clause added 2026-11-29; API v2 progressive search drafted for WP-4.3; second-review correction 2026-11-29) |
 | Owner | Maintainer |
-| Phase / work packages | Phase 0 — WP-0.2, WP-0.3; Phase 1 — prerequisite for WP-1.2, WP-1.6, and B0 (SPEC-0003 H1) |
-| Crates touched | `seeky-core`, `seeky-extract`, `seeky-infer`, `seeky-store`, `seeky-search`, `seeky-engine`, `seeky-desktop`; v1.1 adds no crate and no shell change |
-| Governing docs | [ADR-0015](../adr/0015-engine-first-architecture.md); [ADR-0006](../adr/0006-narrow-webview-capabilities.md); [ADR-0019](../adr/0019-single-inference-engine.md); [ADR-0023](../adr/0023-multimodal-ready-engine.md); [ADR-0024](../adr/0024-source-code-indexing-opt-in.md); [ADR-0016](../adr/0016-cpu-first-npu-ready-execution.md); [architecture overview](../architecture/overview.md) §3, §6; [retrieval engine](../architecture/retrieval-engine.md) §3, §10; [methodology](../benchmarks/methodology.md) §3.2; [SPEC-0001](SPEC-0001-workspace-and-crate-boundaries.md); [SPEC-0003](SPEC-0003-evaluation-harness.md); [conformance audit](../validation/poc-conformance-audit.md) A7–A9 |
-| Benchmark gates | v1: None. Ranked output must be identical to the pre-extraction snapshot (R3, R4). v1.1: enables Q3 Recall@100 and the S1–S5 / query-embedding measurements for SPEC-0003 but defines and claims no budget |
+| Phase / work packages | Phase 0 — WP-0.2, WP-0.3; Phase 1 — prerequisite for WP-1.2, WP-1.6, and B0 (SPEC-0003 H1); Phase 4 — WP-4.3, and the API prerequisite for WP-7.3–WP-7.5, WP-7.7 |
+| Crates touched | `seeky-core`, `seeky-extract`, `seeky-infer`, `seeky-store`, `seeky-search`, `seeky-engine`, `seeky-desktop`; v1.1 adds no crate and no shell change; v2 adds session and update types to `seeky-core`, a progressive emission seam to `seeky-search`, session runner and config plumbing to `seeky-engine`, and three shell commands |
+| Governing docs | [ADR-0003](../adr/0003-hybrid-retrieval-rrf.md); [ADR-0006](../adr/0006-narrow-webview-capabilities.md); [ADR-0015](../adr/0015-engine-first-architecture.md); [ADR-0016](../adr/0016-cpu-first-npu-ready-execution.md); [ADR-0019](../adr/0019-single-inference-engine.md); [ADR-0023](../adr/0023-multimodal-ready-engine.md); [ADR-0024](../adr/0024-source-code-indexing-opt-in.md); [ADR-0027](../adr/0027-progressive-reranking-budget.md); [architecture overview](../architecture/overview.md) §3, §4, §6; [retrieval engine](../architecture/retrieval-engine.md) §3, §6, §8, §10; [methodology](../benchmarks/methodology.md) §3.2, §5.1; [SPEC-0001](SPEC-0001-workspace-and-crate-boundaries.md); [SPEC-0003](SPEC-0003-evaluation-harness.md); [SPEC-0007](SPEC-0007-indexing-pipeline.md) §4.5; [SPEC-0010](SPEC-0010-ranking-pipeline.md) §4.3–§5.1; [SPEC-0011](SPEC-0011-snippet-engine.md) §4; [SPEC-0013](SPEC-0013-provisioning-and-distribution.md) §4.4; [conformance audit](../validation/poc-conformance-audit.md) A7–A9 |
+| Benchmark gates | v1: None. Ranked output must be identical to the pre-extraction snapshot (R3, R4). v1.1: enables Q3 Recall@100 and the S1–S5 / query-embedding measurements for SPEC-0003 but defines and claims no budget. v2: claims S1, S2, S3, S4, and S6 for the progressive path and S5 for interference (§10.6.2); all provisional until the budgets ADR |
 
 ## 1. Problem and goal
 
@@ -65,6 +65,11 @@ PoC; and the shell has no SQLite, model, or filesystem access of its own.
 v1.1 adds SPEC-0002-R17–R25 in §9.3. Those rows are **Implemented (WP-1.2)**
 and do not change, supersede, or renumber R1–R16. The maintainer accepted the
 extension on 2026-11-27, and WP-1.2 implemented it.
+
+v2 adds SPEC-0002-R26–R49 in §10.3. Those rows are **Open (Draft)** until the
+document is accepted and do not change, supersede, or renumber R1–R25. §1–§9
+remain the binding v1/v1.1 contract; §10 is additive and is not implemented by
+WP-4.3 until it is Accepted.
 
 ## 4. Interfaces
 
@@ -170,7 +175,10 @@ Error message texts may differ from the PoC; error conditions may not.
 | `get_document(id)` | `document` | none |
 | `open_document(id)` | `document_path`, then open or reveal (§5.4) | replaces `open_local_file(path)` |
 
-Each command body is a call plus error mapping; no other logic.
+Each command body is a call plus error mapping; no other logic. v2 adds exactly
+one declared exception (§10.4.5): `start_search` also runs the forwarding loop
+that moves engine-produced updates onto a Tauri channel, and it contains no
+search, ranking, filter, or snippet logic.
 
 ## 5. Behavior details
 
@@ -303,6 +311,8 @@ behavior. Index and search timings must not be claimed better or worse.
 | 0.4 | 2026-11-27 | Maintainer accepted the v1.1 evaluation extension with the §9.7 proposals as written; R17–R25 move from Draft to Open. Unblocks WP-1.2 and WP-1.6; no v1 requirement changed |
 | 0.6 | 2026-11-29 | §5.5 amendment (v1.2, decision log D-0015): a snapshot is a versioned baseline (`golden_baseline_version` in the header), and an Accepted spec that authorizes an extraction/chunking/tokenizer/input-recipe change may re-capture it in the same commit with both snapshots in the diff, the authorizing spec's IDs, and a CHANGELOG entry. This reads SPEC-0006-R23's "committed snapshot unchanged" as "unchanged within a baseline" and is the mechanism SPEC-0008 Q13 uses; the `sdc-smoke` `--allow-config-change` path remains separate. No requirement ID changes |
 | 0.5 | 2026-11-27 | WP-1.2 implemented R17–R25: evaluation depth, deterministic order, telemetry, uncached query-embedding probe, structured filters with pushdown/post reporting, and the config snapshot. v1 search and payloads are unchanged |
+| 0.7 | 2026-11-29 | **Draft API v2 progressive search (§10, R26–R49, WP-4.3).** Adds `SearchSession` start/next/cancel with the Instant/Hybrid/Refined/Reranked emissions of SPEC-0010 §5.1, per-stage budgets S1–S4/S6, supersession, bounded delivery, fail-open and typed terminal outcomes, capabilities on every update, the structured snippet payload SPEC-0011-R31 asks for, interactive filters, a process-local query-embedding LRU, ranking-config plumbing, `IndexControl` publication (SPEC-0007 §4.5), and `EngineConfigSnapshot` schema 2 with the authoritative `RankingConfig`. No v1/v1.1 search-result, command, or golden change; the versioned diagnostics/snapshot bumps and the additive error variant are declared in v0.8 |
+| 0.8 | 2026-11-29 | Second-review correction (PR #93, still Draft): `Document` repeats in `Instant` and `Hybrid` as SPEC-0010 §5.1 says, so R30/§10.5.2 now name `Retrieve`, `Document`, and `Diversify` and the repeat tests cover all three; the declared v1.1 changes are explicit — `SearchTelemetry` schema 2 with the extended stage/delivery sets, `EngineConfigSnapshot` schema 2, `EngineError::SearchBusy`, the narrow R25 amendment, and the single §4.4 `start_search` transport exception — with the missing v1.1 telemetry/snapshot/error tests (R41, §10.5.9, Q11); R28/§10.5.1 say one terminal outcome exposed as `Finished` on every later poll; R48/§10.5.8 define SPEC-0007's 2,000 ms shutdown budget, the micro-batch retirement bound, and `SessionError::ShutdownTimeout` against v1 R14 |
 
 ## 9. API v1.1 evaluation extension (Implemented)
 
@@ -985,3 +995,912 @@ The maintainer accepted every proposal below as written on 2026-11-27.
 | 9 | Old indexes can have empty extensions or zero timestamps. | Fail closed with `MetadataUnavailable` when the predicate needs them; do not silently exclude or backfill. | Implementer | No |
 | 10 | Telemetry stage boundaries need refactoring the PoC search function. | Reuse the §5.3 span boundaries; if a boundary cannot be measured without changing behavior, omit that stage rather than inventing a value. | Implementer | No |
 | 11 | A SPEC-0004 `extensions` filter could mean the file suffix or the corpus `format`; they differ for `scanned-pdf` and `scanned-image`. | Filter the indexed file suffix (the user's `ext:` intent); the harness validates that every declared filter token is a real suffix in the corpus. Change the definition only if the maintainer reads `format` as normative. | Maintainer | No |
+
+## 10. API v2 progressive search (Draft)
+
+> **Status: Draft, written 2026-11-29 for WP-4.3.** §1–§9 are the binding
+> Implemented v1/v1.1 contract and are not changed, except for the narrow R25
+> amendment declared in §10.3 and the `start_search` transport exception in
+> §4.4. §10 is additive, is not implemented by WP-4.3 until it is Accepted,
+> keeps every v1/v1.1 search-result, command, and golden contract, and declares
+> the versioned v1.1 diagnostics/snapshot bumps and the additive
+> `EngineError::SearchBusy` variant of §10.5.9. The maintainer or a delegated
+> acceptance reviewer (ADR-0029) accepts it.
+
+### 10.1 Problem and goal
+
+v1 and v1.1 expose one blocking `search`/`search_with` call: the caller waits for
+the last stage and cannot see, cancel, or budget the intermediate work. The
+product promise is the opposite ([vision](../product/vision.md) §2, "Instant
+before perfect"; P4: latency is an architectural requirement):
+filename/lexical hits in tens of milliseconds, then the hybrid ranking, then the
+refined list, and — when a reranker is deployed — a reordered pass under S6
+([ADR-0027](../adr/0027-progressive-reranking-budget.md)). Phase 7 (WP-7.3)
+cannot start without a transport that delivers those lists, and the S1–S4/S6
+gates cannot be measured without per-stage emission.
+
+v2 therefore adds **progressive search sessions**: start, next, cancel. A
+session runs the SPEC-0010 pipeline once and delivers each emission as a
+complete, ordered result list with typed stage events, timings, capabilities,
+and filter/depth reports. A new query supersedes the old one; cancellation is
+immediate from the caller's viewpoint; a slow consumer paces only its own
+session; an optional stage that fails degrades instead of failing the query. The
+blocking methods stay exactly as they are, so `seeky-bench` artifacts and the
+existing shell keep working while WP-7.3 migrates the UI.
+
+The same amendment closes three cross-spec asks that v1 recorded as "API v2,
+WP-4.3": the provisioner capabilities on result-carrying updates
+(SPEC-0013-R31), the structured snippet payload (SPEC-0011-R31), and the
+`IndexControl` publication (SPEC-0007 §4.5). It also adds the ranking-config
+plumbing that WP-4.1/WP-4.4/WP-4.8 recorded as remaining, bumps the
+`EngineConfigSnapshot` schema to carry the authoritative `RankingConfig`, and
+defines the query-embedding LRU that WP-4.3 names.
+
+Done means: a caller can start a search, receive Instant → Hybrid → Refined (→
+Reranked) as ordered full lists, cancel within S4 without a stale update
+arriving afterwards, run two sessions with the same inputs and get byte-identical
+emissions, and see every S1–S3/S6 timing in the update itself; and none of that
+changes a v1 search result, command payload, or the committed golden snapshot.
+The declared v1.1 diagnostics/snapshot bumps, the additive error variant, and
+the §4.4 transport exception are the whole of §10.5.9's v1.1 impact.
+
+### 10.2 Scope
+
+- **In:**
+  - The session payload types in `seeky-core` (`SessionId`,
+    `SearchSessionOptions`, `Supersession`, `SearchUpdate`, `HitSnippet`,
+    `QueryCacheConfig`) and the handle/outcome/error types in `seeky-engine`
+    (`SearchSession`, `SearchPoll`, `SessionOutcome`, `SessionError`).
+  - `Engine::start_search`, `SearchSession::{next, next_timeout, cancel}`,
+    `Engine::{ranking_config, set_ranking_config, query_cache_config,
+    set_query_cache, clear_query_cache, capabilities, index_control}`.
+  - A progressive emission seam in `seeky-search` that the engine drives. Its
+    crate-internal signature is not normative; the emission order, the stage
+    sets of SPEC-0010 §5.1, and the final-emission equality of R37 are.
+  - Emission content: full v1-shaped `SearchResponse` lists, SPEC-0010
+    `RankingEvent`s, per-emission `DepthReport`/`FilterReport`, telemetry,
+    capabilities, timing, and the structured snippet projection of SPEC-0011.
+  - Cancellation and supersession tokens, bounded delivery, admission limits,
+    fail-open rules, typed terminal errors, privacy, and spans.
+  - `EngineConfigSnapshot` schema 2: the authoritative `RankingConfig` and the
+    effective delivery, limit, query-cache, filter, model, and execution keys.
+  - Three shell commands: `start_search`, `cancel_search`, `get_capabilities`.
+  - Publishing `IndexControl` on `Engine` verbatim, as SPEC-0007 §4.5 asks;
+    its behavior, scope, events, and errors stay SPEC-0007's.
+- **Out (and where it is handled instead):**
+  - The stage algorithms, stage order, and stage outputs themselves →
+    SPEC-0010 (§5.1 is quoted, not redefined).
+  - Snippet extraction, scoring, windows, and highlights → SPEC-0011; v2 only
+    projects the `Snippet` it produces.
+  - Storage generations, `ReadSnapshot`, and promotion → SPEC-0006.
+  - Provisioning state and `ProvisionCapabilities` → SPEC-0013; v2 forwards
+    them unchanged.
+  - Ranking values and their owners → SPEC-0010 §4.2; v2 adds no ranking knob
+    and changes no default.
+  - UI rendering, stable focus, keyboard navigation, and string catalogs →
+    SPEC-0014 v2 (WP-7.3–WP-7.7).
+  - A unified `Engine::subscribe` over index, provisioning, and capability
+    events. The two streams already exist (`IndexControl::subscribe`,
+    `ProvisionEventSink`), the shell composes them, and adding a third would
+    duplicate SPEC-0007/SPEC-0013 (§10.7 Q12).
+  - `Engine::search_ranked`/`RankedOutcome`/`RankingDiagnostics`
+    (SPEC-0010-R58). It is a separate additive v1.2 evaluation surface per
+    decision-log D-0030; v2 only supplies the `RankingConfig` plumbing (R43) it
+    needs, and does not absorb it.
+  - A second ranking implementation, a new inference engine, a network path, or
+    persisted search history.
+
+### 10.3 Requirements (EARS)
+
+Open until accepted; each row is implemented by WP-4.3 unless it names another
+owner. The status column reads `Open (Draft)` for every v2 row.
+
+| ID | Requirement | Verification | Status |
+|---|---|---|---|
+| SPEC-0002-R26 | When `Engine::start_search` is called with a valid request and options, the engine shall create exactly one session with a fresh, process-local, monotonic `SessionId` and return a `SearchSession` handle that is `Send + Sync`; the id shall not be derived from query text, index content, or user data, and dropping the handle shall cancel the session. | unit `session_is_send_sync`; unit `session_ids_are_opaque_and_monotonic`; unit `dropping_a_session_cancels_it` | Open (Draft) |
+| SPEC-0002-R27 | If the request or options are invalid, then `start_search` shall return the typed `EngineError` of §4.3/§9.4.8 without creating a session, starting a worker, or cancelling any active session; when `Supersession::CancelActiveInteractive` is set, the engine shall cancel the previous interactive session only after validation succeeds, and combining it with `SearchMode::Evaluation` shall fail with `InvalidInput`. | unit `invalid_start_creates_no_session`; unit `invalid_start_does_not_cancel_active_session`; unit `supersession_happens_only_after_validation`; unit `evaluation_session_rejects_supersession` | Open (Draft) |
+| SPEC-0002-R28 | The engine shall deliver `Instant` first, `Hybrid` when the effective stage budget (the query class's budget capped by `stop_after`) reaches Hybrid or Refined, `Refined` when it reaches Refined, and `Reranked` only when the budget allows reranking, the reranker is enabled and available, and the rerank pass is not skipped; it shall deliver each emission at most once, with strictly increasing `sequence`, `is_final = true` exactly on the last update, and exactly one terminal outcome, exposed as `Finished` on every poll after the last update. | integration `instant_is_always_the_first_emission`; integration `emissions_follow_the_stage_budget` (one case per budget); unit `stop_after_only_lowers_the_budget`; unit `no_reranked_emission_without_a_reranker`; unit `final_flag_marks_the_last_update`; unit `terminal_outcome_is_created_once_and_repeats` | Open (Draft) |
+| SPEC-0002-R29 | Every update shall carry the complete ordered result list of its emission as the unchanged v1 `SearchResponse`, never a diff; `chunk_id` and `doc_id` shall be stable for a hit across the session's emissions, so the shell can keep focus by identity, and the engine shall not renumber identities between emissions. | unit `each_update_carries_the_full_list`; unit `hit_identity_is_stable_across_emissions`; unit `update_response_is_the_v1_shape` | Open (Draft) |
+| SPEC-0002-R30 | Within one emission, each stage shall execute and be reported at most once, in the canonical order of SPEC-0010 §5.1; no stage shall be reported in an emission that §5.1 does not assign to it, and across emissions only the stages §5.1 names twice may execute again — `Retrieve` (filename/lexical in `Instant`, dense in `Hybrid`), `Document` (`Instant`, `Hybrid`), and `Diversify` (`Refined`, `Reranked`); no other stage shall repeat. | unit `stages_are_canonical_and_unique_per_emission` (instrumented hooks); unit `stage_repeats_only_where_spec_0010_names_them` (Retrieve, Document, Diversify); unit `retrieve_repeats_in_instant_and_hybrid_only`; unit `document_repeats_in_instant_and_hybrid_only`; unit `diversify_repeats_in_refined_and_reranked_only`; unit `event_emission_matches_the_update_stage`; integration `stage_events_match_spec_0010_order` | Open (Draft) |
+| SPEC-0002-R31 | The session shall hand updates to the consumer through a bounded buffer of at most two undelivered updates per session, and the consumer's `next`/`next_timeout` calls shall be the only pacing; the worker shall not hold a store read snapshot, the index lock, the single-writer lock, or the inference lock across an inference call or while an update is undelivered, and a stalled consumer shall stall only its own session — never indexing, another session, or a store write — with no unbounded update history or thread growth. | integration `stalled_consumer_does_not_block_the_writer`; integration `stalled_consumer_does_not_stall_another_session`; unit `handoff_buffer_is_bounded_to_two_updates`; unit `no_lock_is_held_across_delivery_or_inference` | Open (Draft) |
+| SPEC-0002-R32 | `SearchSession::cancel` shall be non-blocking and idempotent, shall discard undelivered updates, and shall guarantee that after it returns the session delivers no further `Update`; the next call to `next` shall return `Finished(SessionOutcome::Cancelled { .. })`; the worker shall observe its `CancelToken` at every stage boundary and before every reranker or snippet micro-batch, stop producing results, and release its slot; cancellation shall not mutate the index, the query cache beyond a completed embedding, or any other engine state, and shall never be reported as a failure. | unit `cancel_is_non_blocking_and_idempotent`; unit `no_update_after_cancel_returns`; unit `cancel_discards_queued_updates`; unit `cancel_is_polled_at_every_stage_boundary`; integration `cancel_does_not_change_index_or_cache`; gate S4 | Open (Draft) |
+| SPEC-0002-R33 | While an interactive session is active, a new interactive session started with `Supersession::CancelActiveInteractive` shall supersede it: the superseded session shall deliver no update after the new `start_search` returns, shall terminate `Superseded { by }`, and shall not execute its remaining stages; evaluation sessions shall never be superseded, and at most one interactive session shall be active per engine. | integration `new_interactive_query_supersedes_the_old_one`; unit `superseded_session_emits_nothing_after_the_new_start`; unit `supersession_does_not_affect_evaluation_sessions`; unit `at_most_one_interactive_session_is_active` | Open (Draft) |
+| SPEC-0002-R34 | The engine shall admit at most four visible sessions and keep at most eight live session workers (visible plus cancelled-but-retiring); when either limit is reached, `start_search` shall return `EngineError::SearchBusy` without creating a session; a visible slot shall be released on `Finished`, and a retiring worker shall stop holding its slot when it observes cancellation, so rapid typing cannot create unbounded threads. | unit `fifth_concurrent_session_is_search_busy`; unit `live_worker_count_is_capped_at_eight`; unit `slot_is_released_after_finish`; unit `cancelled_sessions_retire_their_workers` | Open (Draft) |
+| SPEC-0002-R35 | The session shall terminate exactly once as `Completed`, `Cancelled`, `Superseded`, or `Failed`; an absent, failing, over-budget, or skipped optional stage (dense, reranker, snippet scorer) shall degrade to the previous ordering, be reported in `events` or `capabilities`, and never fail the session; a required failure (store read, index contract violation, unavailable generation, malformed index data, stage panic) shall terminate `Failed` with the typed `SessionError` of §10.4.3, leave every earlier update valid, and leave the engine usable; an empty result list shall be a successful emission, never an error. | integration `optional_stage_failures_degrade_and_complete` (fake dense, reranker, scorer errors); integration `required_failure_is_typed_and_keeps_earlier_updates`; unit `empty_results_are_a_successful_emission`; unit `stage_panic_terminates_without_poisoning_the_engine` | Open (Draft) |
+| SPEC-0002-R36 | The session ids, stage events, telemetry, errors, outcomes, spans, and configuration hashes shall contain no query text or query hash, document or passage text, title, file name, root or file path, data-directory path, or user identity; a hit shall carry exactly the v1 `SearchHit` fields (which include title, path, extension, and snippet) and no additional user data; the session shall introduce no network call, no persistence of queries or results, and no telemetry collection. | unit `session_metadata_contains_no_query_or_path` (sentinel corpus and query); unit `session_spans_and_errors_contain_no_sentinels` (capturing subscriber); unit `hit_fields_are_exactly_the_v1_set`; inspection `no_network_or_persistence` | Open (Draft) |
+| SPEC-0002-R37 | For a fixed index generation, `RankingConfig`, query, filter, fixed component outcomes, and no `stop_after` cap, the final update's hits, scores, and order shall equal the blocking `seeky-search` ranking pass over the same inputs, including the total order of SPEC-0010-R8; a session shall not be a second ranking implementation. | integration `final_emission_equals_blocking_ranking_pass`; unit `final_emission_tie_order_is_total_and_stable`; integration `progressive_and_blocking_agree_with_a_fake_model` | Open (Draft) |
+| SPEC-0002-R38 | For a fixed index generation, configuration, query, filter, and fixed component outcomes, two sessions in one process shall deliver the same number of updates with identical hit lists, scores, orders, event lists, and stage names; a session replayed from the committed fixture shall produce the same bytes; only a decision taken from measured time may change the emitted ordering, and it shall be reported in `events`. | integration `two_sessions_are_identical`; integration `session_emissions_match_the_committed_fixture`; unit `timing_decisions_are_reported_not_implicit` (inherits SPEC-0010-R7) | Open (Draft) |
+| SPEC-0002-R39 | For every hit with a snippet in a `Refined` or `Reranked` emission, the update shall carry exactly one `HitSnippet` aligned to that hit, projecting SPEC-0011's `Snippet` (`start_utf8`, `end_utf8`, `highlights`, both truncation flags, `locator`, `strategy`) without duplicating the text, which shall remain exactly `SearchHit.snippet`; each highlight shall be a valid UTF-8 byte range into that string, and no markup, HTML, or generated text shall be added. | unit `snippet_details_align_one_to_one_with_hits`; unit `highlight_ranges_are_valid_into_the_hit_snippet`; unit `snippet_payload_adds_no_markup_or_duplicate_text` | Open (Draft) |
+| SPEC-0002-R40 | Every update shall carry the provisioner's `ProvisionCapabilities` unchanged (SPEC-0013-R31), and the engine shall publish `Engine::capabilities`; a stage that cannot run because a capability is not ready shall be reported as absent or degraded rather than as an error, and a `Reranked` emission shall never be fabricated when no reranker model is active. | integration `capability_flags_are_reported_on_every_stage`; unit `capabilities_equal_the_provisioner_value`; unit `no_fabricated_reranked_emission` | Open (Draft) |
+| SPEC-0002-R41 | No v1 or v1.1 search-result, command, or ranking behavior shall change: `Engine::search` and `Engine::search_with` keep their hits, scores, order, filter outcomes, and errors; `SearchRequest`, `SearchOptions` (no new field), `SearchResponse`, `SearchHit`, `EngineStatus`, `EngineConfig`, `EngineEvents`, and the §4.4 payloads (with the single §4.4 v2 transport exception) keep their v1 shapes; and `golden_lexical`/`golden_hybrid_cpu` pass with the committed snapshot unchanged. The versioned v1.1 diagnostics and the v1 error enum change once, only as §10.4.2/§10.4.4/§10.4.6 define: `SearchTelemetry.schema_version` 1→2 with the extended `SearchStage`/`DeliveryStage` sets, `EngineConfigSnapshot` schema 1→2 with the `ranking` object, and `EngineError::SearchBusy`; the v1.1 config baseline is invalidated by design, and this section amends R25 for exactly those diagnostics, snapshot, and enum surfaces. | existing `v1_search_results_and_payload_are_unchanged`, `golden_lexical`, `golden_hybrid_cpu` (`hw-tests`); unit `v1_1_search_with_signature_is_unchanged` (compile-time); unit `search_with_emits_telemetry_schema_2`; unit `search_with_telemetry_keeps_single_and_the_extended_stage_set`; unit `config_snapshot_reports_schema_2`; unit `config_snapshot_hash_is_stable_within_schema_2`; unit `search_busy_is_additive_and_only_from_start_search`; inspection `search_options_has_no_new_fields` | Open (Draft) |
+| SPEC-0002-R42 | `EngineConfigSnapshot` shall report `schema_version = 2` — the declared v1.1 bump of R41 — one authoritative `ranking` object (`version`, lowercase SHA-256, and the canonical `RankingConfig` document), and the effective delivery/session, limit, query-cache, filter, model, and execution keys of §10.4.6, without duplicating a ranking or snippet knob outside `ranking.config`; it shall keep the canonical-JSON, path-independence, and no-content rules of R24, and shall change when any effective ranking or snippet value or active model changes. | unit `config_snapshot_v2_shape_is_normative`; unit `config_snapshot_v2_is_path_independent_and_stable`; unit `config_snapshot_v2_changes_with_ranking_or_snippet`; unit `config_snapshot_v2_has_no_duplicate_ranking_keys`; unit `config_snapshot_reports_schema_2`; inspection `config_snapshot_v1_fixture_is_not_compared_across_the_bump` | Open (Draft) |
+| SPEC-0002-R43 | `Engine::ranking_config` shall return the effective configuration and `set_ranking_config` shall validate it with `RankingConfig::validate` before applying, apply atomically to sessions started afterwards, leave a running session on the configuration it started with, and record that session's `config_version` and `config_hash` in every update; an invalid configuration shall return `InvalidInput` naming only the field and shall change nothing. | unit `set_ranking_config_applies_to_new_sessions_only`; unit `invalid_ranking_config_names_the_field_and_changes_nothing`; unit `updates_carry_the_session_config_hash`; integration `bench_can_run_two_configs_without_restart` | Open (Draft) |
+| SPEC-0002-R44 | The engine shall keep a process-local query-embedding LRU bounded by `QueryCacheConfig.capacity`, keyed by the active vector-space identity and a digest of the query, retaining no plaintext query; it shall be cleared when the model, space, or cache configuration changes and on `clear_query_cache`; a hit shall not change hits, scores, order, filter outcome, or errors and shall report `cache_hit = true`; `probe_query_embedding` shall still bypass and not populate it; a disabled cache shall perform no lookup and no insert. | unit `query_cache_hit_does_not_change_results`; unit `query_cache_key_includes_the_space_identity`; unit `query_cache_retains_no_plaintext_query`; unit `query_cache_is_bounded_and_clearable`; unit `probe_still_bypasses_the_query_cache`; unit `disabled_cache_has_no_lookups` | Open (Draft) |
+| SPEC-0002-R45 | When a session is started with metadata filters, the engine shall apply them exactly as R21–R23 define (pushdown where supported, a `FilterReport` on every emission, fail-closed `MetadataUnavailable`) in interactive mode as well as evaluation mode, with the interactive depth kept at the 1..=50 clamp; `Engine::search_with` shall keep the v1.1 rule that rejects interactive filters. | integration `interactive_session_applies_filters`; unit `interactive_session_filter_metadata_failure_is_typed`; unit `search_with_still_rejects_interactive_filters` | Open (Draft) |
+| SPEC-0002-R46 | The shell shall expose `start_search(query, limit, filters, channel)`, `cancel_search(session_id)`, and `get_capabilities`; each command body shall be one engine call plus argument mapping and, for `start_search`, the §4.4-declared forwarding loop that sends every update in order on the channel and stops on `Finished`; the shell shall start each interactive search with `Supersession::CancelActiveInteractive` (so the engine, not the shell, supersedes the previous query), keep a registry of the active session, discard an update whose session id is not the active one, and contain no ranking, filtering, or snippet logic; the webview capability set shall not change. | inspection of `apps/desktop/src-tauri`; shell unit `forwarder_sends_every_update_in_order`; shell unit `forwarder_stops_on_finished`; shell unit `stale_session_updates_are_discarded` (component tests from WP-7.8; inspection until then) | Open (Draft) |
+| SPEC-0002-R47 | The engine shall emit one `tracing` span per session and per executed stage carrying only counts, durations, emission names, and ids, never content, query text, or a path; it shall install no subscriber and persist no span or update. | unit `session_spans_are_one_per_stage_and_privacy_safe` (capturing subscriber); inspection `engine_installs_no_subscriber` | Open (Draft) |
+| SPEC-0002-R48 | When `Engine::shutdown` is called, the engine shall cancel every active session, deliver no update after shutdown begins, and wait for the session workers for up to SPEC-0007's scheduler shutdown budget (`indexing.shutdown_budget_ms`, default 2,000 ms); it shall record a terminal outcome for every session before returning — `Cancelled` when the worker retires within the budget, or `Failed { error: SessionError::ShutdownTimeout }` when a worker is still inside a non-preemptible model call at the deadline. This qualifies R14's unconditional join for v2 sessions: the v1 watcher/worker join is unchanged, a timed-out session worker is abandoned with its typed outcome, and the process then exits. | integration `shutdown_cancels_active_sessions`; unit `no_update_after_shutdown_begins`; unit `shutdown_joins_session_workers_within_the_budget`; unit `shutdown_timeout_is_a_typed_failure` (fake blocking model); existing `shutdown_stops_watchers` | Open (Draft) |
+| SPEC-0002-R49 | The engine shall publish the `IndexControl` surface of SPEC-0007 §4.5 verbatim as `Engine::index_control`, without redefining its scope, events, errors, or behavior, and without exposing it as a v2 search payload; `reindex(scope)` and `subscribe` semantics stay SPEC-0007's. | unit `index_control_surface_is_published_verbatim` (compile-time); inspection of the §4.5 signatures; existing SPEC-0007 tests | Open (Draft) |
+
+Dependency map for the consuming specs and phases:
+
+| Consumer | v2 capability |
+|---|---|
+| SPEC-0013-R31 | R40, R46: `ProvisionCapabilities` on every update and `Engine::capabilities` |
+| SPEC-0011-R31 | R39: the structured snippet payload |
+| SPEC-0007 §4.5 | R49: `IndexControl` published on `Engine` |
+| WP-7.3 (SPEC-0014 v2) | R26–R35, R46: start/next/cancel, stable identity, stale-generation discard |
+| WP-7.5 | R45: interactive filters on the session path |
+| WP-7.7 | R39: highlights, flags, and locator without parsing text |
+| WP-4.1/WP-4.4/WP-4.8 | R43: a `RankingConfig` per run without a restart |
+| SPEC-0003 §3.2 | R28, R32, R38: per-emission timings, cancellation, determinism for S1–S4/S6 rows |
+
+> **Amendment to R25 (declared and narrow).** R25's "every v1/v1.1 JSON payload
+> shape" continues to freeze every search-result, status, and command payload.
+> `SearchTelemetry` (schema 2 with the extended stage/delivery sets) and
+> `EngineConfigSnapshot` (schema 2 with `ranking`) are the declared v2 forms of
+> those two **versioned diagnostics**, and `EngineError` gains `SearchBusy`;
+> §4.4 gains one declared transport exception. Nothing else in R25 changes. The
+> v1.1 tests named in R41 prove the two bumps, and the in-repo consumers are
+> updated in the same WP.
+
+### 10.4 Interfaces
+
+#### 10.4.1 Session types (in `seeky-core`, re-exported by `seeky-engine`)
+
+`SearchRequest`, `SearchOptions`, `SearchMode`, `MetadataFilter`, `DepthReport`,
+`FilterReport`, `SearchResponse`, `SearchHit`, `SearchTelemetry`,
+`QueryEmbeddingTiming`, `StageEvent`, `RankingEvent`, `Emission`, `Locator`,
+`Highlight`, `SnippetStrategy`, and `ProvisionCapabilities` are reused
+unchanged. The following are new.
+
+```rust
+/// Process-local, opaque, monotonic. Never derived from content or user data.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize)]
+#[serde(transparent)]
+pub struct SessionId(pub u64);
+
+/// Per-session options. `search` is the v1.1 request options, unchanged.
+#[derive(Clone, Debug, Default)]
+pub struct SearchSessionOptions {
+    pub search: SearchOptions,             // mode, filters, telemetry
+    pub supersession: Supersession,        // default None
+    /// Only lowers the configured stage budget; never raises it.
+    pub stop_after: Option<Emission>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Supersession {
+    #[default]
+    None,                    // sessions are independent (bench, tests)
+    CancelActiveInteractive, // the desktop's new-query behavior
+}
+
+/// One emission: the complete ordered list, its diagnostics, and its flags.
+#[derive(Clone, Debug, Serialize)]
+pub struct SearchUpdate {
+    pub session_id: SessionId,
+    pub stage: Emission,                   // Instant | Hybrid | Refined | Reranked
+    pub sequence: u32,                     // 0-based, strictly increasing
+    pub is_final: bool,                    // true exactly on the last update
+    pub response: SearchResponse,          // §4.1 shape, full list of this emission
+    pub snippets: Vec<HitSnippet>,         // one per hit with a snippet; empty before Refined
+    pub events: Vec<RankingEvent>,         // stages of this emission + degraded signals
+    pub depth: DepthReport,
+    pub filter: Option<FilterReport>,
+    pub telemetry: Option<SearchTelemetry>, // Some only when options.telemetry
+    pub capabilities: ProvisionCapabilities, // SPEC-0013 §4.4, unchanged
+    pub elapsed_ns: u64,                   // session start -> this update, monotonic
+    pub config_version: u32,               // RankingConfig.version the session used
+    pub config_hash: String,               // RankingConfig::sha256() for the session
+}
+
+/// The structured snippet of one hit; the text is `response.hits[i].snippet`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct HitSnippet {
+    pub hit_index: usize,        // index into SearchUpdate.response.hits
+    pub start_utf8: u32,         // SPEC-0011 Snippet.start_utf8
+    pub end_utf8: u32,           // SPEC-0011 Snippet.end_utf8
+    pub highlights: Vec<Highlight>, // byte ranges into the hit's snippet text
+    pub leading_truncated: bool,
+    pub trailing_truncated: bool,
+    pub locator: Locator,
+    pub strategy: SnippetStrategy,
+}
+
+/// Engine-level query-embedding cache settings; not a ranking knob.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct QueryCacheConfig {
+    pub enabled: bool,  // default true
+    pub capacity: usize, // default 256 entries; 1..=4096 when enabled
+}
+
+impl Default for QueryCacheConfig {
+    fn default() -> Self { Self { enabled: true, capacity: 256 } }
+}
+```
+
+`Emission` is SPEC-0010's type, so the four names have one definition.
+`SearchUpdate.stage` serializes as `instant`, `hybrid`, `refined`, or
+`reranked`. `response.took_ms` is the cumulative session elapsed time floored to
+milliseconds, matching the v1 field's meaning; `elapsed_ns` is the authoritative
+clock for the benchmark gates. `HitSnippet.start_utf8`/`end_utf8` are offsets
+into the canonical document text; `highlights` are offsets into the hit's
+snippet string (SPEC-0011-R32). `SearchUpdate` is the wire payload and lives in
+`seeky-core`; the handle and outcome types of §10.4.2 and the error of §10.4.3
+live in `seeky-engine` because they reference `seeky-search`'s `RankingError`.
+
+#### 10.4.2 Engine methods
+
+```rust
+impl Engine {
+    // v1 and v1.1 signatures and behavior, unchanged.
+    pub fn search(&self, request: &SearchRequest) -> Result<SearchResponse, EngineError>;
+    pub fn search_with(&self, request: &SearchRequest, options: &SearchOptions)
+        -> Result<SearchOutcome, EngineError>;
+    pub fn probe_query_embedding(&self, text: &str) -> Result<QueryEmbeddingProbe, EngineError>;
+    pub fn config_snapshot(&self) -> Result<EngineConfigSnapshot, EngineError>;
+
+    // v2 progressive surface.
+    pub fn start_search(&self, request: &SearchRequest, options: &SearchSessionOptions)
+        -> Result<SearchSession, EngineError>;
+
+    // v2 configuration and capability surface.
+    pub fn ranking_config(&self) -> RankingConfig;
+    pub fn set_ranking_config(&self, config: RankingConfig) -> Result<(), EngineError>;
+    pub fn query_cache_config(&self) -> QueryCacheConfig;
+    pub fn set_query_cache(&self, config: QueryCacheConfig) -> Result<(), EngineError>;
+    pub fn clear_query_cache(&self);
+    pub fn capabilities(&self) -> ProvisionCapabilities;
+    pub fn index_control(&self) -> IndexControl; // SPEC-0007 §4.5, verbatim
+}
+
+/// One handle per session. Not `Clone`; share it as `Arc<SearchSession>`.
+pub struct SearchSession { /* id + Arc<Inner> */ }
+
+impl SearchSession {
+    pub fn id(&self) -> SessionId;
+    /// Blocking receive; `Finished` repeats on every poll after the last update.
+    pub fn next(&self) -> SearchPoll;
+    /// Bounded receive; `Timeout` is not a state change.
+    pub fn next_timeout(&self, timeout: Duration) -> SearchPoll;
+    /// Non-blocking, idempotent; true when it transitioned to cancelled.
+    pub fn cancel(&self) -> bool;
+}
+
+impl Drop for SearchSession { /* cancels unless already terminal */ }
+
+/// Terminally, exactly once, after the last update.
+#[derive(Debug)]
+pub enum SessionOutcome {
+    Completed { last_stage: Emission, emissions: u32, total_ns: u64 },
+    Cancelled { last_stage: Option<Emission>, emissions: u32, total_ns: u64 },
+    Superseded { by: SessionId, last_stage: Option<Emission>, emissions: u32 },
+    Failed { last_stage: Option<Emission>, emissions: u32, error: SessionError },
+}
+
+#[derive(Debug)]
+pub enum SearchPoll {
+    Update(SearchUpdate),
+    Timeout,                          // only from next_timeout
+    Finished(Arc<SessionOutcome>),    // repeatable, never followed by Update
+}
+```
+
+The handle is deliberately **not** `Clone`: one session has one handle, shared as
+`Arc<SearchSession>` where a second owner is needed (the shell's forwarder and
+its cancel command). Dropping the last owner cancels the session, so a shell
+that loses its registry entry cannot leak a worker. `Arc<SearchSession>` is
+`Send + Sync` because the handle is. The outcome is not `Clone` either; the
+handle stores it once and returns the same `Arc<SessionOutcome>` on every later
+call, so `Finished` is repeatable without copying an error.
+
+`start_search` returns as soon as the session is admitted and validated; the
+pipeline runs on the session's worker. A caller that wants the v1 behavior calls
+`search`/`search_with`, which keep their v1/v1.1 semantics and never create a
+session. `start_search` validates a filter with R21–R23 in either mode and does
+**not** copy the v1.1 rule that rejects filters with `SearchMode::Interactive`;
+that rule stays specific to `search_with` (R45). `SearchOptions` gains no field:
+only its `filters` doc comment is reworded to say "valid only with Evaluation
+for `search_with`".
+
+`EngineError` gains exactly one additive variant, for admission only:
+
+```rust
+#[error("search busy")] SearchBusy,
+```
+
+No existing `EngineError` variant, condition, or message changes, and
+`SearchBusy` is returned only by `start_search`; `SessionError` is not an
+`EngineError`. `EngineError` is not `#[non_exhaustive]`, so a v1 consumer with
+an exhaustive match must add the variant; the in-repo consumers are updated in
+the same WP (a declared v1 change, R41 and §10.5.9).
+
+#### 10.4.3 Session error (in `seeky-engine`)
+
+```rust
+#[derive(Debug, thiserror::Error)]
+pub enum SessionError {
+    #[error("store error: {component:?}")] Store { component: StoreComponent },
+    #[error("generation unavailable")]     GenerationUnavailable,
+    #[error("shutdown timeout")]           ShutdownTimeout,
+    #[error("ranking error: {0}")]         Ranking(#[from] seeky_search::RankingError),
+    #[error("internal error: {0}")]        Internal(&'static str),
+}
+```
+
+`Cancelled` and `Superseded` are outcomes, not errors. `ShutdownTimeout` is the
+one terminal error that can arrive during shutdown (R48). Every variant is
+path-, content-, and query-free. A `RankingError::Cancelled` is mapped to the
+session's `Cancelled` outcome, never to `Failed`.
+
+#### 10.4.4 Telemetry vocabulary
+
+`DeliveryStage` (§9.4.5) gains the four emission variants; `Single` remains for
+`search_with`:
+
+```rust
+pub enum DeliveryStage { Single, Instant, Hybrid, Refined, Reranked }
+```
+
+`SearchTelemetry.schema_version` becomes `2`. `SearchStage` gains the finer
+slots SPEC-0010 §7 Q3 asks for, in this canonical order:
+
+```rust
+pub enum SearchStage {
+    Filename, Lexical, Dense, Fuse,       // v1.1 values and order
+    Document, Dedupe, Length,             // new: document layer slots
+    Rerank, Reaggregate, Diversify, Snippets,
+}
+```
+
+A v2 update's `telemetry` covers only the stages executed in that emission, at
+most once each, in that order; `total_ns` is cumulative from session start.
+Only `Document`, `Dedupe`, `Length`, `Rerank`, `Reaggregate`, and `Diversify`
+are new; the five v1.1 values stay. Both bumps are **declared v1.1 changes**
+(R41): `search_with` still reports `delivery_stage = single`, but its telemetry
+is `schema_version = 2` with the extended stage vocabulary, and every exhaustive
+match in an in-repo consumer is updated in WP-4.3. No hit, score, order, filter,
+or error changes.
+
+#### 10.4.5 Shell commands
+
+| Command | Engine call | Change from v1 |
+|---|---|---|
+| `start_search(query, limit, filters, channel)` | `start_search` with `Supersession::CancelActiveInteractive` and the optional `MetadataFilter`, then a forwarder loop over `next_timeout` on a blocking thread that sends each update on the channel | new |
+| `cancel_search(session_id)` | `SearchSession::cancel` from the shell's registry | new |
+| `get_capabilities` | `capabilities` | new |
+| `search_documents(query, limit)` | `search` | unchanged; kept until WP-7.3 migrates the UI |
+
+Each body is a call plus error mapping and, for `start_search`, the forwarding
+loop that is the single declared §4.4 v2 transport exception; it only moves
+updates and never inspects or ranks them. The channel is
+`tauri::ipc::Channel<SearchUpdate>` (architecture §6); the shell never touches
+the engine's worker or store.
+
+#### 10.4.6 Configuration snapshot v2
+
+`EngineConfigSnapshot` renders exactly this document (key order is canonical
+JSON, so alphabetical at the top level). Values are illustrative of the current
+build, not new defaults; `/* … */` marks content elided from this example and is
+not a schema element. Every other key, type, and order is normative.
+
+```json
+{
+  "execution": {"inter_op_threads": 1, "intra_op_threads": 1,
+                "provider": "cpu", "query_batch": 1},
+  "models": [],
+  "ranking": {
+    "config": { /* the complete RankingConfig canonical document, SPEC-0010 §4.2 */ },
+    "sha256": "<64 lowercase hex of ranking.config's canonical bytes>",
+    "version": 2
+  },
+  "schema_version": 2,
+  "search": {
+    "default_limit": 20,
+    "delivery": {"emissions": ["instant", "hybrid", "refined", "reranked"],
+                 "max_active_sessions": 4},
+    "evaluation_max_hits": 1000,
+    "filters": {"metadata_fields": ["extension", "modified", "folder", "size"],
+                "post_fallback": true,
+                "pushdown": ["extension", "modified", "folder", "size"]},
+    "interactive_max_hits": 50,
+    "query_cache": {"capacity": 256, "enabled": true}
+  }
+}
+```
+
+The `ranking.config` object is exactly `RankingConfig::canonical_json()` parsed
+back, so `ranking.sha256 == RankingConfig::sha256()`. The former illustrative
+`search.candidate_depths`, `search.fusion`, `search.document`,
+`search.rerank`, `search.diversity`, and `search.snippets` keys are removed:
+the ranking document is the single source. `snippets` and every other ranking
+or snippet knob appear only under `ranking.config`. An active model adds one
+entry per model exactly as §9.5.7 defines, including a reranker or snippet
+scorer. This is a **declared v1.1 snapshot change** (R41): `config_snapshot`
+returns schema 2, every v1.1 baseline `config_hash` changes once, and the
+`--allow-config-change`/new-baseline path of §10.5.7 covers the transition.
+
+### 10.5 Behavior details
+
+#### 10.5.1 Session state machine
+
+```text
+start_search(valid) ──> Running ──update*──> Completed
+      │                   │  │
+      │                   │  ├─cancel()────> Cancelled
+      │                   │  ├─supersede()─> Superseded
+      │                   │  └─error───────> Failed
+      └─invalid──────────> (no session, typed EngineError)
+```
+
+- `start_search` validates first (mode limits, filter validity and root
+  existence, `stop_after`), then admits and spawns the worker; the session is
+  `Running` when `start_search` returns, and the first `next` can yield any
+  update or the terminal outcome. A validation failure cancels nothing (R27).
+- The worker executes the SPEC-0010 §5.1 pipeline and pushes one update per
+  emission. It polls the token before each stage and before each micro-batch.
+- `cancel` is a single atomic store plus a queue drain; it never waits for the
+  worker, the store, or a model (R32).
+- The terminal outcome is created once and cached; every poll after the last
+  update returns `Finished` with the same outcome (R28).
+  Dropping the last handle cancels a session that has not yet finished.
+- A stage panic is caught at the worker boundary, mapped to
+  `Failed(Internal("stage panic"))`, and never unwinds across the session
+  (R35).
+
+#### 10.5.2 Emissions, budgets, and no duplicate stages
+
+- The emission set and each emission's stages are exactly SPEC-0010 §5.1:
+
+  ```text
+  Instant:   analyze → retrieve(filename ∥ lexical) → document(group)
+  Hybrid:    retrieve(dense) → fuse → document(group, passage-dedupe, aggregate,
+                                              exact+near collapse, length)
+  Refined:   diversify → snippets
+  Reranked:  rerank → reaggregate → diversify
+  ```
+
+- `Instant` is always delivered, even with zero hits: it tells the caller that
+  filename/lexical work is done and that later stages may still add results.
+- The stage budget of the query class (SPEC-0010-R19) and
+  `SearchSessionOptions.stop_after` both only cut the pass short; the lower of
+  the two wins, and a caller can never raise the budget. `stop_after = Instant`
+  is the "quick look" mode of the shell.
+- The `Reranked` emission exists only when the budget allows reranking, the
+  reranker is enabled, a model is active, the 10-pair floor is met, and the
+  pass was not skipped by class, margin, or time. The absence is reported in
+  `events` (a `Degraded` or a `Rerank` stage event with its switch), never
+  fabricated, and the caller must not assume it arrives.
+- The reranked pass never blocks or delays `Refined`: `Refined` is delivered
+  first, and the reranked ordering replaces it later as the next update, as
+  ADR-0027 decision 1 requires. Because R29 keeps document and passage ids
+  stable across emissions, the shell can reorder in place without moving the
+  item under the pointer or keyboard focus (WP-7.3 owns the rendering).
+- `is_final` marks the last update the session will deliver, whether it is
+  `Refined` or `Reranked`. `Finished` follows it.
+- A stage that is disabled by config still appears in `events` with
+  `StageSwitch::DisabledByConfig` when §5.1 assigns it to the emission; it is
+  not silently missing. Stages are never reported twice in one emission, and
+  across emissions only the stages §5.1 names twice may repeat — `Retrieve`
+  (filename/lexical in `Instant`, dense in `Hybrid`), `Document` (`Instant`,
+  `Hybrid`), and `Diversify` (`Refined`, `Reranked`); no other stage repeats
+  (R30). Every entry in `events` carries the update's own `emission`, so an
+  event can never describe another emission than the list it accompanies.
+
+#### 10.5.3 Delivery, backpressure, and locking
+
+- The hand-off is a bounded channel of capacity two per session; `next` and
+  `next_timeout` pace the worker. Updates are never coalesced and never dropped
+  except by cancellation; each carries the full list, so coalescing would be
+  safe but is not allowed, because the UI's stage-by-stage narrative depends on
+  every emission.
+- A full queue blocks the worker at the send point **after** it has dropped the
+  store read snapshot and every lock. The worker therefore stalls only itself:
+  indexing, the writer, other sessions, and the shell stay live (R31). A test
+  performs a store write while a consumer is stalled.
+- A session is one worker thread. Admission is at most four visible sessions and
+  at most eight live workers (visible plus cancelled-but-retiring); beyond
+  either, `start_search` returns `SearchBusy` (R34). A cancelled worker releases
+  its visible slot at once and its thread at the next boundary, or when an
+  in-flight model call returns; rapid typing therefore cannot create unbounded
+  threads, though a retiring call can still occupy the inference pool and delay
+  the next session's model stage (reported by S2).
+- No store read snapshot, index lock, writer lock, or inference lock is held
+  across an inference call or across a blocked delivery. A stage that needs
+  both hydration and a model hydrates first, releases the snapshot, then
+  infers; the session never re-opens a different generation mid-flight.
+- A session pins one index generation for its whole life: promotion of a new
+  generation does not change a running session, and a generation is not removed
+  while a session holds it (SPEC-0006 §5). The blocking path's behavior is
+  unchanged.
+- `next_timeout` never drives correctness; it exists so a shell forwarder can
+  poll cancellation and so tests can assert a bounded wait. `Timeout` is not a
+  state change and may be repeated.
+
+#### 10.5.4 Cancellation and supersession
+
+- `cancel` sets the token, drains the queue, and publishes
+  `Finished(SessionOutcome::Cancelled { .. })` itself. After it returns, no
+  `Update` is delivered (R32). The worker observes the token at every stage
+  boundary and before every reranker or snippet micro-batch; it discards partial
+  output and exits.
+- A single ONNX `run` is not preemptible. The observable session is terminal
+  immediately; the worker's retirement is bounded by the current model call,
+  not by S4. §10.6.2 reports retirement separately and §10.7 Q1 records the
+  definition; shutdown waits for it up to the SPEC-0007 budget and otherwise
+  records `ShutdownTimeout` (R48).
+- Supersession is opt-in (`Supersession::CancelActiveInteractive`) and applies
+  only to interactive sessions. "Active" means admitted, interactive, and not
+  yet terminal; a cancelled-but-retiring worker is not active. It is the
+  desktop's behavior: when a new query arrives, the previous session is
+  cancelled after validation, terminates `Superseded { by: new_id }`, and
+  executes no further stage. Evaluation sessions are never superseded, so a
+  bench run cannot be truncated by a concurrent query (R33).
+- Because updates are drained, a superseded session's queued lists never reach
+  the caller; the shell additionally compares `session_id` with its active id
+  before forwarding, so a racing update already in the channel is discarded
+  (R46).
+
+#### 10.5.5 Fail-open, typed failure, determinism
+
+- Optional stage failures are degradations, not session failures: a missing
+  semantic capability, a dense-embedding error, a reranker error, an overrun,
+  or a snippet-scorer error keeps the previous ordering, reports the cause in
+  `events` (and, when the cause is a missing capability, in `capabilities`), and
+  lets the session complete (R35). This is
+  v1's embedding-failure behavior, generalized to every optional stage and
+  aligned with SPEC-0010-R48/R12 and SPEC-0011-R26.
+- Required failures terminate `Failed`: a store read, an index contract
+  violation, an unavailable generation, non-finite scores, malformed index
+  data, or a stage panic. Earlier updates stay valid; the shell keeps the last
+  list. The engine remains usable and the store is not poisoned.
+- Empty results are a successful emission. A query with no matches at Instant
+  may still gain results at Hybrid; the caller must not treat an empty Instant
+  as "no results" (the `is_final` flag is the only terminal signal).
+- Scores are the frozen v1 score scale, normalized over the list of their own
+  emission (`build_hits`'s divide-by-max). A hit's score can therefore change
+  between emissions as the list and its maximum change; the *ordering* is what
+  the caller consumes, and only the final emission's scores are comparable with
+  the blocking pass (R37). The shell sorts by the server order, never by a score
+  it recomputes.
+- Determinism is per SPEC-0010-R7: for a fixed generation, config, query,
+  filter, and fixed component outcomes, the emission count and every hit list,
+  score, order, event list, and stage name are identical across runs and
+  processes. Timing-driven skips (`RerankOutcome::Skipped { Budget }`,
+  adaptive reduction) may change the ordering and are always reported.
+- The session never produces a second ranking implementation: it orchestrates
+  the same `seeky-search` stages as the blocking pass, and the final emission is
+  the blocking pass's output (R37). `search_with` is deliberately *not* that
+  comparator: it remains the frozen v1 first-stage path, and v1 goldens stay
+  green.
+
+#### 10.5.6 Query-embedding LRU
+
+- One cache per engine, process-local, in memory only; never persisted, logged,
+  or sent anywhere. Its capacity is `QueryCacheConfig.capacity`; it is an LRU.
+  `set_query_cache` accepts `capacity` in `1..=4096` when enabled (a disabled
+  cache ignores the capacity) and otherwise returns `InvalidInput`.
+- Key: the active vector-space identity (`ActiveModelDescriptor` space key plus
+  model content hash and deployed variant) and a SHA-256 digest of the exact
+  query bytes. The plaintext query is not retained by the cache; the vector is
+  the value.
+- A hit must not change any hit, score, order, filter outcome, or error; it
+  only replaces the embedding call. Telemetry reports `cache_hit = true`; a
+  miss and an unavailable model report `false`.
+- The cache is cleared on a model, space, or cache-configuration change and on
+  `clear_query_cache`. `probe_query_embedding` (R20) stays uncached and does
+  not populate it. A disabled cache does no lookup and no insert.
+- The cache is not part of `RankingConfig`: it changes latency and memory, not
+  ranking. Changing its configuration changes the snapshot, not the ranking
+  hash.
+- Memory bound: `capacity × dimension × 4` bytes plus keys; at the initial
+  256 × 384 it is under 0.5 MB. The WP-4.3 report records the measured RSS and
+  hit rate; the value is owned by this spec until a measurement replaces it.
+
+#### 10.5.7 Configuration snapshot and hash migration
+
+- `schema_version` is 2 for every engine built from this spec. The v1.1
+  snapshot shape is not emitted by the same build; this is the declared v1.1
+  diagnostics change of R41, not a v1 search change.
+- `ranking.config`, `ranking.version`, and `ranking.sha256` are the only place
+  ranking and snippet knobs appear; the duplicated illustrative keys of §9.5.7
+  are removed. `ranking.sha256` equals `RankingConfig::sha256()`.
+- The snapshot's own `sha256()` remains the lowercase SHA-256 of the canonical
+  bytes and remains a **component** of the harness `config_hash` (SPEC-0003
+  R16, §9.5.7); the ranking hash is a second component, not a replacement.
+- Every v2 snapshot hash differs from every v1 snapshot hash, because
+  `schema_version`, the `ranking` object, and the `search` shape changed. No
+  baseline is compared across the bump: a v2 run starts a new baseline, the
+  harness records the schema version, and `--allow-config-change` (or a new
+  baseline report) covers the transition. Within schema 2 the snapshot is
+  stable for equal effective configurations and path-independent.
+- The effective values come from the engine's current `RankingConfig`,
+  `QueryCacheConfig`, and the session limits, never from re-derived defaults or
+  the query. An invalid `RankingConfig` cannot be set, so it cannot reach the
+  snapshot (R43).
+- `search.delivery.emissions` lists the emissions this build can deliver, in
+  order; a build without a reranker model still lists `reranked` because the
+  capability is code-level, and the emission's absence at runtime is reported
+  in the update events (R28, R40). Consumers use it as a vocabulary, not as a
+  promise per query.
+
+#### 10.5.8 Privacy and observability
+
+- "Telemetry" remains in-process diagnostic data returned to the caller
+  (§9.4.5): nothing is collected, persisted, logged, or sent over a network
+  (P3, ADR-0010).
+- Session metadata — ids, `events`, `telemetry`, `SessionOutcome`,
+  `SessionError`, spans, trace fields, and the config hash — carries counts,
+  durations, stage and emission names, typed reasons, and hashes only. It never
+  carries query text or a query digest, document or passage text, titles, file
+  names, paths, or user identity (R36). The query digest exists only inside the
+  process-local cache as a key.
+- The result payload legitimately carries the v1 hit fields, including title,
+  path, extension, and snippet, because that is the v1 contract the shell
+  already renders; v2 adds no field to a hit and no content to an event.
+- Spans: one `search.session` span per session and one span per executed stage
+  (`search.instant`, `search.hybrid`, `search.refined`, `search.reranked`, and
+  the stage names of §5.3), with counts, durations, emission, and session id
+  only. The engine installs no subscriber.
+- Shutdown cancels every session and no update is delivered after it begins
+  (R48). The engine waits up to SPEC-0007's `indexing.shutdown_budget_ms`
+  (default 2,000 ms) for the session workers; a worker inside a single
+  non-preemptible model `run` may outlive that budget, in which case its
+  session is already terminal as `Failed { error: SessionError::ShutdownTimeout }`
+  and the process exits with the thread unwinding. The v1 watcher/worker join of
+  R14 is unchanged.
+
+#### 10.5.9 v1 compatibility and migration rules
+
+1. **No v1/v1.1 search-result or command change.** `Engine::search` and
+   `Engine::search_with` keep their hits, scores, order, filter outcomes, and
+   errors; `SearchRequest`, `SearchOptions` (no new field), `SearchResponse`,
+   `SearchHit`, `EngineStatus`, `EngineConfig`, `EngineEvents`, and the §4.4
+   payloads keep their v1 shapes, with the single §4.4 transport exception
+   below. The v1.1 search-result and command schemas are frozen.
+2. **Additive surface plus declared v1.1 bumps.** v2 adds the §10.4 types, the
+   §10.4.2 methods and handle, and three shell commands, and declares three
+   public v1.1 changes: `SearchTelemetry` schema 2 with the extended
+   `SearchStage`/`DeliveryStage` sets (§10.4.4), `EngineConfigSnapshot` schema 2
+   (§10.4.6), and `EngineError::SearchBusy` (§10.4.2). None of those enums is
+   `#[non_exhaustive]`, so an exhaustive v1.1 match must add the variant; the
+   in-repo consumers are updated in the same WP. The `start_search` forwarding
+   loop is the one declared §4.4 transport exception; no existing condition
+   changes.
+3. **Payload reuse, not replacement.** Every update embeds the v1
+   `SearchResponse`, so the UI's hit rendering and the bench's parsing keep
+   working; `SearchHit` is unchanged.
+4. **Blocking paths stay.** `search`/`search_with` keep their v1/v1.1 behavior,
+   including the interactive 1..=50 clamp, the evaluation rules, and the
+   rejection of interactive filters in `search_with` (R45). `seeky-bench` keeps
+   using them; `search_with` still reports `delivery_stage = single`, with
+   `schema_version = 2` and the extended stage vocabulary, which a consumer
+   must read as a versioned schema (proposed to SPEC-0003 as a run-record
+   field).
+5. **Golden snapshots unchanged.** `golden_lexical` and `golden_hybrid_cpu`
+   pass with the committed snapshot and no re-capture; §5.5's baseline rules
+   apply untouched. v2 changes no extraction, chunking, tokenizer, or
+   embedding input.
+6. **Config hashes change once, declared.** `EngineConfigSnapshot.schema_version`
+   1 → 2 invalidates every prior `config_hash` by design; this is the declared
+   v1.1 diagnostics change of R41, not a v1 search change. Baselines are not
+   compared across the bump (SPEC-0010-R4, SPEC-0003 R16/R31); within schema 2
+   the snapshot is stable. `RankingConfig.version` stays 2 because v2 adds no
+   ranking knob and changes no ranking default.
+7. **Shell migration is staged.** The v1 `search_documents` command stays until
+   WP-7.3 switches the search view to `start_search`; both may coexist in one
+   release. WP-7.4/WP-7.6 may add `get_capabilities` earlier without touching
+   search.
+8. **No search-result flag day.** A caller that never calls `start_search` sees
+   the same hits, scores, order, filters, errors, and command payloads. What
+   changes is declared and versioned: the telemetry and snapshot schemas bump
+   once, `EngineError` gains `SearchBusy`, and §4.4 gains the `start_search`
+   transport exception. A v1.1 consumer that reads those diagnostics must
+   accept the schema bump and start a new baseline.
+
+### 10.6 Acceptance
+
+#### 10.6.1 Tests to write first
+
+Write these before the implementation, hardware-free unless marked, with the
+requirement ID in the name or a doc comment. Use temporary directories, fixed
+fixtures, fake models for component failures, and no network.
+
+| Test | Requirement IDs |
+|---|---|
+| `session_is_send_sync` | R26 |
+| `session_ids_are_opaque_and_monotonic` | R26 |
+| `dropping_a_session_cancels_it` | R26 |
+| `invalid_start_creates_no_session` | R27 |
+| `invalid_start_does_not_cancel_active_session` | R27 |
+| `supersession_happens_only_after_validation` | R27, R33 |
+| `evaluation_session_rejects_supersession` | R27 |
+| `instant_is_always_the_first_emission` | R28 |
+| `emissions_follow_the_stage_budget` | R28 |
+| `stop_after_only_lowers_the_budget` | R28 |
+| `no_reranked_emission_without_a_reranker` | R28, R40 |
+| `final_flag_marks_the_last_update` | R28 |
+| `terminal_outcome_is_created_once_and_repeats` | R28 |
+| `each_update_carries_the_full_list` | R29 |
+| `hit_identity_is_stable_across_emissions` | R29 |
+| `update_response_is_the_v1_shape` | R29, R41 |
+| `stages_are_canonical_and_unique_per_emission` | R30 |
+| `stage_repeats_only_where_spec_0010_names_them` (Retrieve ×2, Document ×2, Diversify ×2, no other) | R30 |
+| `retrieve_repeats_in_instant_and_hybrid_only` | R30 |
+| `document_repeats_in_instant_and_hybrid_only` | R30 |
+| `diversify_repeats_in_refined_and_reranked_only` | R30 |
+| `event_emission_matches_the_update_stage` | R30 |
+| `stage_events_match_spec_0010_order` | R30 |
+| `stalled_consumer_does_not_block_the_writer` | R31 |
+| `stalled_consumer_does_not_stall_another_session` | R31 |
+| `handoff_buffer_is_bounded_to_two_updates` | R31 |
+| `no_lock_is_held_across_delivery_or_inference` | R31 |
+| `cancel_is_non_blocking_and_idempotent` | R32 |
+| `no_update_after_cancel_returns` | R32 |
+| `cancel_discards_queued_updates` | R32 |
+| `cancel_is_polled_at_every_stage_boundary` | R32 |
+| `cancel_does_not_change_index_or_cache` | R32 |
+| `new_interactive_query_supersedes_the_old_one` | R33 |
+| `superseded_session_emits_nothing_after_the_new_start` | R33 |
+| `supersession_does_not_affect_evaluation_sessions` | R33 |
+| `at_most_one_interactive_session_is_active` | R33 |
+| `fifth_concurrent_session_is_search_busy` | R34 |
+| `live_worker_count_is_capped_at_eight` | R34 |
+| `slot_is_released_after_finish` | R34 |
+| `cancelled_sessions_retire_their_workers` | R34 |
+| `optional_stage_failures_degrade_and_complete` | R35 |
+| `required_failure_is_typed_and_keeps_earlier_updates` | R35 |
+| `empty_results_are_a_successful_emission` | R35 |
+| `stage_panic_terminates_without_poisoning_the_engine` | R35 |
+| `session_metadata_contains_no_query_or_path` | R36 |
+| `session_spans_and_errors_contain_no_sentinels` | R36 |
+| `hit_fields_are_exactly_the_v1_set` | R36, R41 |
+| `final_emission_equals_blocking_ranking_pass` | R37 |
+| `final_emission_tie_order_is_total_and_stable` | R37 |
+| `progressive_and_blocking_agree_with_a_fake_model` | R37 |
+| `two_sessions_are_identical` | R38 |
+| `session_emissions_match_the_committed_fixture` | R38 |
+| `timing_decisions_are_reported_not_implicit` | R38 |
+| `snippet_details_align_one_to_one_with_hits` | R39 |
+| `highlight_ranges_are_valid_into_the_hit_snippet` | R39 |
+| `snippet_payload_adds_no_markup_or_duplicate_text` | R39 |
+| `capability_flags_are_reported_on_every_stage` | R40 |
+| `capabilities_equal_the_provisioner_value` | R40 |
+| `no_fabricated_reranked_emission` | R40 |
+| `v1_1_search_with_signature_is_unchanged` | R41 |
+| `search_with_emits_telemetry_schema_2` | R41 |
+| `search_with_telemetry_keeps_single_and_the_extended_stage_set` | R41 |
+| `config_snapshot_reports_schema_2` | R41 |
+| `config_snapshot_hash_is_stable_within_schema_2` | R41 |
+| `search_busy_is_additive_and_only_from_start_search` | R41 |
+| `search_options_has_no_new_fields` (inspection) | R41 |
+| `v1_search_results_and_payload_are_unchanged` | R41 |
+| Existing `golden_lexical`, `golden_hybrid_cpu` (`hw-tests`) | R41 |
+| `config_snapshot_v2_shape_is_normative` | R42 |
+| `config_snapshot_v2_is_path_independent_and_stable` | R42 |
+| `config_snapshot_v2_changes_with_ranking_or_snippet` | R42 |
+| `config_snapshot_v2_has_no_duplicate_ranking_keys` | R42 |
+| `config_snapshot_v1_fixture_is_not_compared_across_the_bump` (inspection) | R42 |
+| `set_ranking_config_applies_to_new_sessions_only` | R43 |
+| `invalid_ranking_config_names_the_field_and_changes_nothing` | R43 |
+| `updates_carry_the_session_config_hash` | R43 |
+| `bench_can_run_two_configs_without_restart` | R43 |
+| `query_cache_hit_does_not_change_results` | R44 |
+| `query_cache_key_includes_the_space_identity` | R44 |
+| `query_cache_retains_no_plaintext_query` | R44 |
+| `query_cache_is_bounded_and_clearable` | R44 |
+| `probe_still_bypasses_the_query_cache` | R44 |
+| `disabled_cache_has_no_lookups` | R44 |
+| `interactive_session_applies_filters` | R45 |
+| `interactive_session_filter_metadata_failure_is_typed` | R45 |
+| `search_with_still_rejects_interactive_filters` | R45, R41 |
+| `forwarder_sends_every_update_in_order` | R46 |
+| `forwarder_stops_on_finished` | R46 |
+| `stale_session_updates_are_discarded` | R46 |
+| `session_spans_are_one_per_stage_and_privacy_safe` | R47 |
+| `engine_installs_no_subscriber` (inspection) | R47 |
+| `shutdown_cancels_active_sessions` | R48 |
+| `shutdown_joins_session_workers_within_the_budget` | R48 |
+| `shutdown_timeout_is_a_typed_failure` | R48 |
+| `no_update_after_shutdown_begins` | R48 |
+| `index_control_surface_is_published_verbatim` | R49 |
+
+Property tests (besides the examples above):
+
+| Property | Requirement IDs |
+|---|---|
+| `emissions_never_regress_or_repeat` | R28, R30 |
+| `emitted_hits_never_invent_a_document` (every emitted `doc_id`/`chunk_id` exists in the pinned generation) | R29, R37 |
+| `cancel_at_any_boundary_terminates_within_s4` | R32 |
+| `no_session_panics_on_malformed_index_data` | R35 |
+| `session_metadata_is_content_free` (arbitrary sentinel queries and corpora) | R36 |
+
+#### 10.6.2 Benchmark gates
+
+| Gate | Measurement | Dataset/split | Tier | Threshold | Baseline report |
+|---|---|---|---|---|---|
+| S1 | `start_search` entry → `Instant` update, `elapsed_ns` p95 | `sdc-m`, dev | T1 CPU-only, warm | ≤ 30 ms | WP-4.3 report (pending) |
+| S2 | entry → `Hybrid` update, p95 | `sdc-m`, dev | T1 | ≤ 120 ms | WP-4.3 report (pending) |
+| S3 | entry → `Refined` update, p95 | `sdc-m`, dev | T1 | ≤ 400 ms | WP-4.3 report (pending) |
+| S4 | `cancel()` call → terminal observation (`Finished`), p95 | 1,000 cancellations across stages | T1 | ≤ 5 ms | WP-4.3 report (pending) |
+| S6 | entry → `Reranked` update, p95 | `sdc-m`, dev | T1 | ≤ 1.5 s | WP-4.8/ADR-0027; v2 wires it |
+| S5 | Hybrid p95 under indexing ÷ Hybrid p95 idle | `sdc-m`, dev | T1 | ≤ 1.5 | WP-4.3 report (pending) |
+
+- Budgets are **cumulative from session start**, because the architecture's
+  stages are inclusive ("Instant", "Hybrid +…"); a stage delta is reported but
+  never used to claim a budget.
+- A row is claimed only for a stage that actually emitted; an absent
+  `Reranked` report is `not applicable`, never zero.
+- **S4 secondary reading (reported, not a budget):** cancel → worker slot
+  release, p95 per stage. It is bounded by the current model micro-batch, not
+  by 5 ms; §10.7 Q1 records the definition to confirm.
+- The test path is `start_search` → `next` → timestamp, with the engine's
+  `elapsed_ns` as the authoritative clock; the harness never measures across
+  threads with its own clock.
+- Per-emission telemetry (`SearchTelemetry`, schema 2) supplies the stage rows
+  to `seeky-bench`; `search_with` keeps supplying `Single` rows with the
+  extended stage vocabulary.
+- The schema-2 telemetry and snapshot transitions are declared changes, not
+  budgets: a v2 run starts a new `config_hash` baseline, and no S1–S6 row is
+  compared across the bump.
+- No new quality gate: v2 changes no ranking, fusion, dedupe, rerank, diversity,
+  snippet, extraction, or embedding behavior. Q1–Q7 and R3–R6 remain the
+  ranking reports' (WP-4.12/B3). v2 must not regress them and has no quality
+  claim of its own.
+- Goldens: `golden_lexical` and `golden_hybrid_cpu` must pass unchanged (R41).
+
+#### 10.6.3 Inspection
+
+- `apps/desktop` calls only `start_search`, `cancel_search`,
+  `get_capabilities`, `search`, and the existing commands; the forwarder
+  contains no ranking, filtering, snippet, or path logic (R46).
+- `SearchResponse`, `SearchHit`, `EngineStatus`, `SearchOptions`, and the §4.4
+  payloads are unchanged, except the declared `start_search` transport
+  exception (R41, R46); `cargo tree` shows no new dependency.
+- The declared v1.1 bumps are the only v1.1 shape changes: `search_with` reports
+  telemetry schema 2 with the extended stage set, `config_snapshot` reports
+  schema 2, and `EngineError` has `SearchBusy`; the in-repo consumers compile
+  with the new variants (R41, §10.5.9).
+- The shutdown budget is SPEC-0007's `indexing.shutdown_budget_ms` (default
+  2,000 ms) and a session worker that exceeds it has a typed
+  `ShutdownTimeout` outcome (R48).
+- No engine crate depends on `tauri`; no session type is defined in the shell
+  crate (R41, SPEC-0001).
+- No store read snapshot or lock is held across inference or delivery (§5.2,
+  R31).
+- `IndexControl` is exposed exactly as SPEC-0007 §4.5 defines (R49).
+- Session metadata, spans, and errors contain no content, titles, query text,
+  or paths (R36, R47); the engine installs no subscriber.
+
+### 10.7 Risks and open questions
+
+None blocks acceptance. Each row names the decider and the moment.
+
+| # | Item | Proposal | Decides | Blocking |
+|---|---|---|---|---|
+| 1 | **S4's definition.** "Stale-query cancellation" can mean the caller stops seeing stale lists (observable terminal) or the worker stops computing (slot release). A single ONNX `run` is not preemptible, so the second reading cannot be ≤ 5 ms during query embedding (batch-1 p95 up to 20 ms per K1). | Gate S4 on the observable terminal, which is what the UI needs and what §10.5.4 guarantees; report worker retirement separately (§10.6.2). Record it in the decision log at acceptance. | Maintainer + acceptance reviewer | No |
+| 2 | **Pull vs push transport.** The architecture sketches `SearchSink`/a Tauri channel; §10 chose a pull handle (`next`) because it is transport-agnostic, lets the consumer pace and cancel, and keeps the engine free of Tauri types. | Keep one primitive; the shell's `start_search` forwarder realizes the push shape. Do not add a second sink API. | Acceptance reviewer | No |
+| 3 | **Session admission and limits.** Four visible sessions and one active interactive session are safety bounds, not measurements; the shell creates one at a time. | Keep the bounds; measure rapid-typing behavior in the WP-4.3 report and add a config key only if a measurement needs one. | WP-4.3 + orchestrator | No |
+| 4 | **Query-cache defaults.** `enabled = true, capacity = 256` is an initial value with no quality effect; it costs < 0.5 MB at 384 dimensions and can hide a cold-cache S2 regression if the gate is measured on repeats. | Keep the defaults; gate S2 on a cold cache (unique queries or `clear_query_cache`), report hit rate and RSS, and let a later measurement change the capacity. | WP-4.3 report | No |
+| 5 | **Snapshot size.** Embedding the full `RankingConfig` makes the snapshot a few kilobytes in every run record. | Keep the full document: a reproducible run needs the effective values, not only a hash, and the shape is path-free. Revisit only if run-record size becomes a problem. | Maintainer | No |
+| 6 | **Four emissions vs ADR-0027's "Refined, then reranked".** The UI must not assume `Reranked` arrives, and a build without a reranker ends at `Refined`. | Keep the four names; `is_final` is the only terminal signal, and `search.delivery.emissions` is a vocabulary, not a per-query promise (§10.5.7). | SPEC-0014 author (WP-7.3) | No |
+| 7 | **Snippet payload shape.** `HitSnippet` projects the `Snippet` without `text`; the text stays in `SearchHit.snippet`. | Keep the projection: it satisfies SPEC-0011-R31 and avoids sending every snippet twice; the shell indexes `hit_index` into the unchanged hit list. | SPEC-0011/SPEC-0014 authors | No |
+| 8 | **Interactive filters.** R45 permits filters on the session path while `search_with` keeps the v1.1 rejection; WP-7.5 needs this, but it is a deliberate relaxation of R21's scope. | Keep it, scoped to sessions; record it in the decision log at acceptance. | Maintainer + acceptance reviewer | No |
+| 9 | **Generation pinning.** A session pins one generation for its life; promotion must not change it and GC must not remove it. | Require the pin (§10.5.3); SPEC-0006's generation contract already keeps referenced generations alive. Confirm with the SPEC-0006 author. | SPEC-0006 author | No |
+| 10 | **Telemetry and snapshot schema bumps.** v2 artifacts are not comparable with v1.1 artifacts. | Bump both, record the versions in the run record, and start a new baseline; propose the run-record fields to SPEC-0003. | SPEC-0003 author | No |
+| 11 | **`SearchBusy` and the telemetry enums.** v2 adds one `EngineError` variant and new variants to the public `DeliveryStage` and `SearchStage` enums; none of the three is `#[non_exhaustive]`, so a v1.1 consumer with an exhaustive match must add them. The alternative — blocking admission — would break S4 under rapid typing. | Keep the additions and update the in-repo consumers in the same WP; declare the consumer impact in §10.5.9 item 2. | Acceptance reviewer | No |
+| 12 | **`IndexControl` publication scope.** SPEC-0007 §4.5 asks SPEC-0002 v2 to publish it verbatim; a unified `Engine::subscribe` is still absent. | Publish `index_control` and leave a unified subscribe out (§10.2); the shell composes the index and provisioning streams. | SPEC-0007/SPEC-0014 authors | No |
+
+**Cross-document conflict, for the record.** [architecture/overview.md](../architecture/overview.md)
+§3 lists `Hybrid` as delivered "when semantic capability is active" and
+`Refined` as including cross-encoder reranking. That sketch predates
+[ADR-0027](../adr/0027-progressive-reranking-budget.md) decision 1 and
+[SPEC-0010](SPEC-0010-ranking-pipeline.md) §5.1. v2 follows the higher-precedence
+documents: four emissions, reranking only in `Reranked`, and a `Hybrid` emission
+that still runs fusion and the document layer when the dense channel is disabled
+(its `Dense` stage reports `DisabledByConfig` and the capability is not ready).
+The architecture document is the lower-precedence document; the orchestrator
+should correct §3 and record the choice in the
+[decision log](../plans/decision-log.md). This spec's owned path cannot edit
+either.
