@@ -234,6 +234,23 @@ pub(crate) fn begin_generation(
         });
     }
     let channel = recipe.channel.clone();
+    let is_text = channel == ChannelId::text();
+    if !is_text {
+        let offending = if recipe.lexical.is_some() {
+            Some(IndexKind::Lexical)
+        } else if recipe.filename.is_some() {
+            Some(IndexKind::Filename)
+        } else if recipe.chunking_key.is_some() {
+            Some(IndexKind::Lexical)
+        } else {
+            None
+        };
+        if let Some(component) = offending {
+            return Err(StoreError::GenerationConflict(
+                GenerationConflict::ComponentNotAllowed { channel, component },
+            ));
+        }
+    }
     let modalities = if recipe
         .vectors
         .iter()

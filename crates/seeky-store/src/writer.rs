@@ -825,16 +825,23 @@ fn prune_missing(
     Ok(())
 }
 
+struct VectorInstanceRow {
+    id: i64,
+    space_key: Option<String>,
+    dimension: Option<i64>,
+    modality: Option<String>,
+}
+
 fn put_vectors(
     conn: &Connection,
     generation: GenerationId,
     entries: &[VectorRecord],
     touched_vectors: &mut BTreeSet<i64>,
 ) -> Result<()> {
-    let components: Vec<(i64, Option<String>, Option<i64>)> = {
+    let components: Vec<VectorInstanceRow> = {
         let mut statement = conn
             .prepare(
-                "SELECT i.id, i.space_key, i.dimension
+                "SELECT i.id, i.space_key, i.dimension, i.modality
                  FROM index_instances i
                  JOIN generation_components gc ON gc.instance_id = i.id
                  WHERE gc.generation_id = ?1 AND i.kind = 'vector'",
@@ -842,20 +849,36 @@ fn put_vectors(
             .map_err(sqlite_to_store_error)?;
         statement
             .query_map(params![generation.0], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                Ok(VectorInstanceRow {
+                    id: row.get(0)?,
+                    space_key: row.get(1)?,
+                    dimension: row.get(2)?,
+                    modality: row.get(3)?,
+                })
             })
             .map_err(sqlite_to_store_error)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(sqlite_to_store_error)?
     };
-    let (instance_id, space_key, dimension) = components.first().ok_or(
-        StoreError::GenerationConflict(GenerationConflict::NotActive(generation)),
-    )?;
-    let space_key = space_key.clone().ok_or(StoreError::Corrupt {
-        component: StoreComponent::Index,
-    })?;
-    let dimension = dimension.and_then(|value| u32::try_from(value).ok());
     for entry in entries {
+        // R27: vectors are partitioned by modality; a passage vector goes to
+        // the text instance and a visual vector to the image instance.
+        let modality = match entry.unit_kind {
+            UnitKind::Passage => Modality::Text,
+            UnitKind::Visual => Modality::Image,
+        };
+        let instance = components
+            .iter()
+            .find(|candidate| {
+                candidate.modality.as_deref().and_then(modality_from_str) == Some(modality)
+            })
+            .ok_or(StoreError::NotFound(EntityKind::Instance))?;
+        let space_key = instance.space_key.clone().ok_or(StoreError::Corrupt {
+            component: StoreComponent::Index,
+        })?;
+        let dimension = instance
+            .dimension
+            .and_then(|value| u32::try_from(value).ok());
         validate_vector(&entry.values, dimension)?;
         let encoded = encode_f32(&entry.values);
         let embed_key = *blake3::hash(&encoded).as_bytes();
@@ -864,16 +887,24 @@ fn put_vectors(
             "INSERT OR REPLACE INTO vector_entries(instance_id, unit_kind, unit_id, embed_key)
              VALUES (?1, ?2, ?3, ?4)",
             params![
-                instance_id,
+                instance.id,
                 entry.unit_kind.as_str(),
                 entry.unit_id,
                 embed_key.as_slice()
             ],
         )
         .map_err(sqlite_to_store_error)?;
-        touched_vectors.insert(*instance_id);
+        touched_vectors.insert(instance.id);
     }
     Ok(())
+}
+
+fn modality_from_str(value: &str) -> Option<Modality> {
+    match value {
+        "text" => Some(Modality::Text),
+        "image" => Some(Modality::Image),
+        _ => None,
+    }
 }
 
 fn put_cache(conn: &Connection, records: &[CacheRecord]) -> Result<()> {

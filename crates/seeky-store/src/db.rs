@@ -612,25 +612,33 @@ pub(crate) fn decode_f32(space: &VectorSpace, bytes: &[u8]) -> Result<Vec<f32>> 
 }
 
 /// Every stored vector of one instance, with its unit id.
+///
+/// The join table follows the instance's modality, so a text instance can
+/// never return a visual unit and vice versa (SPEC-0006-R27).
 pub(crate) fn all_embeddings(
     conn: &Connection,
     instance_id: i64,
+    modality: Modality,
     files: Option<&FileSet>,
 ) -> Result<Vec<(i64, Vec<f32>)>> {
     let space = instance_space(conn, instance_id)?;
-    let mut sql = String::from(
+    let (unit_table, alias, unit_kind, file_column) = match modality {
+        Modality::Text => ("passages", "p", "passage", "p.file_id"),
+        Modality::Image => ("visual_units", "v", "visual", "v.file_id"),
+    };
+    let mut sql = format!(
         "SELECT ve.unit_id, c.vector
          FROM vector_entries ve
          JOIN embedding_cache c
            ON c.space_key = ?1 AND c.embed_key = ve.embed_key
-         JOIN passages p ON p.id = ve.unit_id
-         WHERE ve.instance_id = ?2 AND ve.unit_kind = 'passage'",
+         JOIN {unit_table} {alias} ON {alias}.id = ve.unit_id
+         WHERE ve.instance_id = ?2 AND ve.unit_kind = '{unit_kind}'"
     );
     let mut values = vec![
         rusqlite::types::Value::Text(space.space_key.clone()),
         rusqlite::types::Value::Integer(instance_id),
     ];
-    if !push_file_predicate(files, "p.file_id", &mut sql, &mut values) {
+    if !push_file_predicate(files, file_column, &mut sql, &mut values) {
         return Ok(Vec::new());
     }
     sql.push_str(" ORDER BY ve.unit_id");
