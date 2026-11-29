@@ -216,6 +216,7 @@ P3 WP-2.2 (Python stages) ──(after P1)──► WP-2.2 integration─┼─�
 | P16 | SPEC-0015 release/packaging/signing draft | anywhere | none (uses SPEC-0013's contract) | `spec/0015-release` |
 | P17 | WP-3.1 scheduler, governor, job store | this workstation | SPEC-0007 accepted | `wp/3.1-indexing-scheduler` |
 | P18 | WP-3.4 structured extraction and chunking | this workstation | SPEC-0008 accepted | `wp/3.4-extraction` |
+| P19 | WP-3.6 startup reconcile and journal screen | this workstation | WP-3.1 merged | `wp/3.6-reconcile` |
 
 Shared files that need a single owner at a time:
 
@@ -1994,6 +1995,50 @@ STOP on a new dependency whose licence is unclear, a format the spec does not
 name, or a change outside the owned paths; record and report.
 Report: commits, test evidence, requirement IDs covered, deferred items, and
 the fidelity-report inputs the WP-3.5/WP-3.6 work will need.
+```
+
+### Lane P19: WP-3.6 startup reconcile and journal screen
+
+```text
+TASK: implement **WP-3.6** against the Accepted SPEC-0007 (startup reconcile:
+parallel stat walk; screen OS change journals as accelerators). Read SPEC-0007
+fully, especially R30-R34 and the reconcile requirements; implement only
+WP-3.6.
+RUNS ON: this workstation. BRANCH: wp/3.6-reconcile (WP-3.1 merged).
+
+READ: SPEC-0007 (all), SPEC-0006 §4.5, ADR-0005, ADR-0015, ADR-0022, ADR-0025,
+AGENTS.md §6; plan WP-3.6 and gate I4; methodology §5.
+
+OWNED PATHS: crates/seeky-engine/src/** (the reconcile walk and its wiring),
+crates/seeky-core/src/** (new reconcile/batch types only), the store reads it
+needs in crates/seeky-store/** (additive), their tests, and
+`docs/benchmarks/results/2026-11-29-reconcile/`. Do NOT touch
+crates/seeky-extract (another worker), crates/seeky-search, the UI, CI,
+deny.toml, specs, ADRs, the plan, CHANGELOG, the audit, or `candidates.md`
+without an ADR-0022 screen. Propose records in the PR.
+
+MUST: a parallel stat walk that is bounded, cancellable, and yields to search;
+size/mtime skip with the whole-second rule; the reconcile batch committed
+through the single writer; a first-start and a crash-interrupted start both
+converge; the I4 gate measured on `sdc-s` (files/s, p95 search latency during
+reconcile, and the no-lock-held-across-IO rule). For the OS journals: screen
+USN and FSEvents against the walk on this platform, and adopt one only if it
+wins under methodology §5 and an ADR is written; otherwise record the screen
+result and keep the walk.
+
+TESTS FIRST, named per requirement (`// SPEC-0007-Rn`): fake-clock walk
+ordering, crash-resume, cancellation, size/mtime skip, no duplicate enqueue,
+and the I4 measurement harness. No sleeps as synchronization; hermetic temp
+directories.
+
+Green: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
+(and with `--features hw-tests`), `cargo test --workspace`, `cargo deny check`.
+The WP-1.8 smoke gate and the whole-second filename ordering must not change.
+
+STOP: a journal needs a crate or feature beyond the brief without an ADR-0022
+screen, or the default/goldens would change; report.
+Report: commits, PR link, requirement IDs, I4 evidence, the journal screen
+result, caveats, and proposed records.
 ```
 
 ## 8. Where the unattended run ends
