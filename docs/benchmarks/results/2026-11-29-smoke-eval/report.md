@@ -103,7 +103,8 @@ cargo run -p seeky-bench --release -- eval --corpus sdc-smoke --split dev `
 
 Exit code 0. The recorded commit is `b1a61b4` with `dirty: false`. A second
 identical run (fresh output, same index) reproduced `run.trec` byte for byte
-(SHA-256 `27b1b037...`), so the ranking is deterministic.
+(SHA-256 `27b1b037...`), so the run is deterministic in that checkout; see
+the checkout sensitivity in section 3.
 
 ## 2. Results
 
@@ -173,28 +174,37 @@ Not generated; this report makes no quality/latency trade-off claim.
 - **Document metrics only.** Passage metrics would need the block-locator
   mapping (SPEC-0004) which the corpus does not expose to the harness yet;
   the run records `passage_run: null` and `unmapped_chunks: 0`.
-- **Determinism.** The second run reproduced the TREC run exactly. The small
-  difference from the CI artifact below is a function of the main SHA and the
-  runner's thread count, not of run-to-run variance.
+- **Determinism within a checkout; path sensitivity across checkouts.** The
+  second run in the same worktree reproduced the TREC run exactly. The
+  filename channel still matches the absolute path (decision log D-0006), so
+  changing the checkout directory name changes the en/`needle_in_haystack`
+  results: the CI run of this same engine (`eba1c04`, docs-only on top of
+  `b1a61b4`) reports macro nDCG@10 0.272380 and `needle_in_haystack` 0.469279,
+  while this checkout reports 0.267780 and 0.368917. Only comparisons inside
+  one checkout pair (the WP-1.8 gate) are like-for-like; the absolute numbers
+  here are specific to this environment.
 
-### CI corroboration
+### CI corroboration and checkout sensitivity
 
-The same command runs in `.github/workflows/smoke-gate.yml` on every PR (and
-via `workflow_dispatch`). Run
-[`46230764502`](https://github.com/bgeneto/seeky/actions/runs/46230764502)
-(PR #72, head `1d8b546`) evaluated `sdc-smoke` dev with the same config:
+The same command runs in `.github/workflows/smoke-gate.yml` on every PR. On
+this report's own PR ([#52](https://github.com/bgeneto/seeky/pull/52), head
+`eba1c04`, docs-only on top of `b1a61b4`) the gate passed `WITHIN_THRESHOLD`
+([run 46232164166](https://github.com/bgeneto/seeky/actions/runs/46232164166)):
+baseline `a4467d3` macro nDCG@10 **0.266008** vs candidate **0.272380**.
 
-- baseline `f4aafbb` macro nDCG@10 **0.267579**, Recall@100 0.379350;
-- candidate `1d8b546` macro nDCG@10 **0.274024** (within the 1.0-point gate),
-  with the same eight categories and the same `mixed_semantic_metadata = 0.0`;
-- gate result `WITHIN_THRESHOLD` (`raw` of the artifact not committed; the
-  gate summary is in the run's `smoke-gate` artifact).
+The candidate artifact is the same engine as this report, but it scores
+differently because the filename channel matches the absolute checkout path
+(decision log D-0006): the CI candidate has en 0.338226 (here 0.329025) and
+`needle_in_haystack` 0.469279 (here 0.368917), while `pt` (0.220418) and
+`cross_lingual` (0.164882) match exactly. An earlier run on PR #72
+([run 46230764502](https://github.com/bgeneto/seeky/actions/runs/46230764502),
+baseline `f4aafbb`, candidate `1d8b546`) likewise passed, 0.267579 vs
+0.274024. Only comparisons inside one checkout pair are like-for-like; the
+gate does exactly that.
 
-This report's `b1a61b4` macro (0.267780) is within 0.0002 nDCG@10 of the CI
-baseline, which is the same config on an older `main`. The harness config
-hashes differ (`f2680892` in CI vs `fe55cc53` here) because the canonical
-snapshot includes `intra_op_threads` (4 on the 4-vCPU runner, 20 here); the
-config **file** and the corpus/judgment inputs are identical.
+The harness config hashes differ (`f2680892` in CI vs `fe55cc53` here) because
+the canonical snapshot includes `intra_op_threads` (4 on the 4-vCPU runner, 20
+here); the config **file** and the corpus/judgment inputs are identical.
 
 ## 4. Decision and follow-ups
 
