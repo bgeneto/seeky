@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
-| Version | 0.3 |
+| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029). v0.4 records the OS-native OCR component as a capability identity, not an asset |
+| Version | 0.4 |
 | Owner | Maintainer (draft written by an agent under [ADR-0029](../adr/0029-autonomous-agent-operation.md)) |
 | Phase / work packages | Phase 6 — WP-6.1, WP-6.2, WP-6.3, WP-6.4, WP-6.5 (WP-6.6 is the maintainer's clean-VM validation and is out of scope) |
 | Crates touched | `seeky-provision` (manifest, download, verify, install, cache, repair, bundle), `seeky-core` (public types), `seeky-engine` (composition and event forwarding only), new `tools/seeky-publish` (non-shipping publisher, `publish = false`); `apps/desktop/src-tauri` supplies the data directory and the UI channel, and owns no provisioning logic |
@@ -233,6 +233,10 @@ Rules:
   parsed by SPEC-0005's schema. The manifest does not embed the model manifest.
 - `class` ∈ `runtime | execution-provider | embedding-model | reranker-model |
   ocr-pack | visual-pack | notices`.
+- `assets[]` lists **redistributed** assets only. The OS-native OCR component of
+  [SPEC-0009](SPEC-0009-ocr-asset-pack.md) §7.1 A-4 is a capability identity
+  (§4.4), never an asset entry: it has no `files[]`, no `license`/`notice`
+  record, no version pin, and no hash in this manifest (v0.4).
 
 ### 4.2 Client-side types (in `seeky-core`)
 
@@ -352,7 +356,38 @@ pub struct RootCoverage {
     pub passages_embedded: u64,
     pub coverage: f64,                    // embedded / total; 1.0 when total == 0; 0.0 when no generation
 }
+
+/// v0.4: where the OCR capability comes from. SPEC-0009 §4.2 owns this enum and
+/// `seeky-core` holds it; it is a resolver/config value, not a manifest entry.
+pub enum OcrCapabilityIdentity {
+    Asset { asset_id: String, revision: String },     // a provisioned `ocr-pack` asset
+    OsComponent { api: String, revision: String },    // the OS API: no manifest, no files[]
+}
 ```
+
+**The OS-native OCR component is a capability, not an asset (v0.4,
+[SPEC-0009](SPEC-0009-ocr-asset-pack.md) §7.1 A-4).** The resolver reports it as
+`OcrCapabilityIdentity::OsComponent { api, revision }`, resolved from the
+capability probe of R17 — `api` names the documented local API and
+`revision` is the OS API/build revision the probe reported, which is what
+SPEC-0008's provenance then stores (SPEC-0009-R19). Consequences:
+
+- `AssetClass` and `files[]` stay untouched: there is **no** non-redistributed
+  or OS-component asset variant, and nothing is fabricated so that the existing
+  manifest shape can carry one.
+- R25's licence refusal applies to the manifest's redistributed assets only. It
+  never asks the OS component for SPDX, licence, or notice metadata it cannot
+  have; a `review_required` **asset** still installs only through the explicit
+  review flag (R6, R25).
+- Nothing about the OS component is downloaded, hashed, signed, repaired, or
+  recorded in `provisioned.json` as a release artifact: `plan`, `apply`,
+  `repair`, `import_bundle`, and `remove_bundle` never see it, so it adds no
+  bytes to D2 and none to the installed set (R11, R28, R30).
+- The OCR capability can therefore be `Ready` while the installed set holds no
+  OCR asset — R17's model already allows a `Ready` capability with nothing
+  provisioned, as filename and lexical are at install — and when the OS API or a
+  language pack is missing its state is `Unavailable`/`Failed { reason }` with a
+  typed reason, not a manifest error (SPEC-0009-R14, R27).
 
 The engine-level `Capabilities` type (architecture
 [overview](../architecture/overview.md) §3) is API v2 and belongs to SPEC-0002's
@@ -704,6 +739,7 @@ the maintainer's validation and is **not** a CI gate.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.4 | 2026-11-29 | Records the OS-native OCR component as a non-downloadable capability identity ([SPEC-0009](SPEC-0009-ocr-asset-pack.md) §7.1 A-4, decision log D-0041): §4.4 adds `OcrCapabilityIdentity` with `OsComponent { api, revision }`, resolved from the capability probe and stored in the resolver/config; §4.1 states that `assets[]` lists redistributed assets only; `AssetClass` and `files[]` stay untouched (no OS or non-redistributed asset variant), R25's licence refusal applies to redistributed manifest assets only, and nothing about the OS component is downloaded, hashed, signed, repaired, or recorded as an installed asset. No requirement ID or requirement text changed. |
 | 0.3 | 2026-11-29 | Delegated acceptance (ADR-0029) after the second review of v0.3: status set to `Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029)`; no requirement text changed. Decision log D-0023–D-0027. |
 | 0.3 | 2026-11-29 | Second-review corrections: R20 drops result-carried capability flags and points at ProvisionEvent/ProvisionCapabilities, with the v1 search-response shape left unchanged and an inspection for it; R32 permits the maintainer-triggered CI publish job while still forbidding any agent-run or unattended write; R18 names the accessor (Provisioner::capabilities()) and the provisioner-owned ProvisionEventSink, and records the EngineEvents addition as a proposed additive SPEC-0002 v1.x row (Q11); R23 uses the ADR index's **Deprecated** status; Q10 is marked as a proposal for the orchestrator. |
 | 0.2 | 2026-11-29 | First-review corrections: R2 fixes the verification order (only `signing_key_id` is read first) and routes an unknown key to `SignatureRejected`; R8/R9/§4.8 agree on 3 attempts per file; R5 names `tools/seeky-publish` as the publisher and R32 states the maintainer-only hard stops; R18 no longer reaches the frozen v1 status surface and the conditional exposure moves to R31; R17 cites SPEC-0005-R17; R11 clears `previous` in the write that permits removal; R19 bounds the coverage read; D2 is escalated with the 305.6 MB measured pair; R26 and §2 agree that the notices view is SPEC-0014's; §4.1/§4.6/§6.3 record the architecture refinements and the ADR-0007 retirement. |

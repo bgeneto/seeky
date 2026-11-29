@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| Status | Implemented (WP-2.1, WP-2.2, WP-2.13; benchmark gates not yet Verified) |
-| Version | 1.0 |
+| Status | Implemented (WP-2.1, WP-2.2, WP-2.13; benchmark gates not yet Verified). v1.1 amends only `OcrEngine` for [SPEC-0009](SPEC-0009-ocr-asset-pack.md) §7.1 A-1; the first implementation lands with WP-3.8 |
+| Version | 1.1 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 2 — WP-2.1, WP-2.2, WP-2.13 (manifest and inference side; [SPEC-0006](SPEC-0006-storage-index-backends-and-generations.md) owns the storage and retrieval side) |
 | Crates touched | `seeky-core` (manifest types, inference traits, `ProviderKind`, `Workload`, `CancelToken`, `InferError`), `seeky-infer` (manifest loader/validator, ORT session pools, tokenizers, prompts/pooling/normalization, reranker, sparse encoder, OCR split-graph greedy decoder, parity verifier, image preprocessing), `seeky-search` and `seeky-engine` (consume `seeky-core` traits and `ActiveModelDescriptor`), `tools/model-export` (v2 export, quantization, parity, manifest emission, Stage A screening), `tools/seeky-bench` (`bakeoff` command) |
@@ -809,14 +809,107 @@ pub trait OcrTranscriber: Send + Sync {
     ) -> Result<OcrTranscription, InferError>;
 }
 
+// --- v1.1: the OCR slot types and trait (SPEC-0009 §4.1, §7.1 A-1) ---------
+
+/// One recognised line, in the engine's reading order (SPEC-0009 §4.1).
+#[derive(Clone, Debug, PartialEq)]
+pub struct OcrLine {
+    pub text: String,
+    pub confidence: Option<f32>,
+}
+
+/// One transcribed page (SPEC-0009 §4.1). Transient: it is never persisted as
+/// a whole; the passages carry the text and SPEC-0006's OCR tables carry the
+/// provenance.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OcrPageText {
+    pub text: String,                  // verbatim; NFC applied by the caller's normalizer
+    pub lines: Vec<OcrLine>,           // reading order as the engine produced it
+    pub mean_confidence: Option<f32>,  // None when the engine scores nothing
+}
+
+/// OCR tier (SPEC-0009 R2). The CPU tier is the default and the only one that
+/// may be required; a GPU pack is opt-in and never a dependency.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OcrTier {
+    CpuDefault,
+    GpuPack,
+}
+
+/// How the active OCR engine is identified. The OS component is not an asset:
+/// it has no manifest, so its id and revision come from the capability probe
+/// ([SPEC-0013](SPEC-0013-provisioning-and-distribution.md) v0.4, SPEC-0009 R1).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum OcrCapabilityIdentity {
+    Asset { asset_id: String, revision: String },      // redistributed pack, SPEC-0013
+    OsComponent { api: String, revision: String },     // non-downloadable, no files[]
+}
+
+impl OcrCapabilityIdentity {
+    /// SPEC-0008's provenance `engine_id`: the model id, or the OS API name.
+    pub fn engine_id(&self) -> &str;
+    /// SPEC-0008's provenance `engine_revision`: the upstream revision, or the
+    /// OS API/build revision the probe reported.
+    pub fn engine_revision(&self) -> &str;
+}
+
 /// High-level OCR trait slot implemented in SPEC-0009 (detection+recognition or transcriber).
+///
+/// **v1.1 ([SPEC-0009](SPEC-0009-ocr-asset-pack.md) §4.1, §7.1 A-1).** The
+/// members below extend v1.0 additively except for two deliberate narrowings,
+/// so this revision is **source-breaking** for anyone who implemented v1.0's
+/// two-member shape: `identity()` and `recognize_page_detailed()` are required,
+/// and `descriptor()` now returns `Option`. No implementation exists in the
+/// workspace today (WP-3.8 writes the first one), so nothing in code breaks;
+/// the four new core types are `OcrLine`, `OcrPageText`, `OcrTier`, and
+/// `OcrCapabilityIdentity`. The behavior is SPEC-0009's: R7 (only entry point,
+/// identity, one engine), R8 (prompt-free detailed form), R19 (provenance
+/// identity), and R26 (session release under memory pressure).
 pub trait OcrEngine: Send + Sync {
-    fn descriptor(&self) -> &ActiveModelDescriptor;
+    /// Required. The provenance and reporting identity; every engine has one,
+    /// including the OS component, which has no manifest (SPEC-0009 R7, R19).
+    /// `engine_id()`/`engine_revision()` feed SPEC-0008's provenance:
+    /// `Asset` → the model id and upstream revision; `OsComponent` → the OS API
+    /// name and the OS API revision the probe reported.
+    fn identity(&self) -> &OcrCapabilityIdentity;
+
+    /// Model facts exist only for a redistributed model-backed engine; the OS
+    /// component returns `None` instead of fabricating id, variant, precision,
+    /// tokenizer, space, or parity fields it does not have (SPEC-0009 R7).
+    /// Provided, default `None`; v1.0 declared this member required and
+    /// non-optional.
+    fn descriptor(&self) -> Option<&ActiveModelDescriptor> { None }
+
+    /// Provided, default `CpuDefault` (SPEC-0009 R2).
+    fn tier(&self) -> OcrTier { OcrTier::CpuDefault }
+
+    /// Provided, default `&[]` meaning "not declared": SPEC-0009-R15 then
+    /// attempts the page and lets O4 judge quality, rather than marking every
+    /// language unsupported.
+    fn supported_languages(&self) -> &[String] { &[] }
+
+    /// Required detailed form. No prompt, temperature, or sampling parameter
+    /// exists on this method or anywhere in the trait (ADR-0021, SPEC-0009 R8).
+    fn recognize_page_detailed(
+        &self,
+        image: ImageInput<'_>,
+        cancel: &CancelToken,
+    ) -> Result<OcrPageText, InferError>;
+
+    /// v1.0's shape, kept as a **provided** method delegating to the detailed
+    /// form, so the two cannot diverge by type (SPEC-0009 R8).
     fn recognize_page(
         &self,
         image: ImageInput<'_>,
         cancel: &CancelToken,
-    ) -> Result<String, InferError>;
+    ) -> Result<String, InferError> {
+        self.recognize_page_detailed(image, cancel)
+            .map(|page| page.text)
+    }
+
+    /// Provided, default: no-op. Release ORT or OS sessions under memory
+    /// pressure (SPEC-0009 R26).
+    fn unload(&self) {}
 }
 ```
 
@@ -1249,6 +1342,16 @@ offline with `pytest`.
 | `test_screen_cache_key_and_reuse`, `test_screen_emits_valid_spec0003_trec_run` | pytest | R29 |
 | `bakeoff_screen_writes_pareto_and_summary`, `bakeoff_deploy_writes_cost_table`, `bakeoff_confirm_enforces_test_guard` | integration (`seeky-bench`) | R30 |
 
+The v1.1 `OcrEngine` shape adds no requirement ID to §3: its behavior is
+[SPEC-0009](SPEC-0009-ocr-asset-pack.md)'s, so the behavioral tests are that
+spec's §6.1 rows — R7 (`os_adapter_implements_ocr_engine_without_ort`), R8
+(`ocr_engine_detailed_api_is_prompt_free`, `recognize_page_delegates_to_detailed`),
+R19 (`provenance_identity_comes_from_the_engine_identity`), and R26 (session
+release). This spec verifies the shape at compile time with the existing R8
+trait-object assertions, and by inspection: `identity()` and
+`recognize_page_detailed()` have no default body, `descriptor()`/`tier()`/
+`supported_languages()`/`unload()` do, and no member takes a prompt.
+
 ### 6.2 Benchmark gates
 
 Budgets are provisional until locked by the WP-1.7 budgets ADR. WP-2.1, WP-2.2,
@@ -1327,5 +1430,6 @@ Per `AGENTS.md` §2, conflicts are reported rather than silently resolved:
 
 | Version | Date | Change |
 |---|---|---|
+| 1.1 | 2026-11-29 | `OcrEngine` extended additively for [SPEC-0009](SPEC-0009-ocr-asset-pack.md) (that spec's §7.1 A-1, decision log D-0040): required `identity() -> &OcrCapabilityIdentity` as the provenance source, `descriptor()` narrowed to `Option<&ActiveModelDescriptor>` with a `None` default, `tier()` → `CpuDefault`, `supported_languages()` → `&[]` ("not declared"), `unload()` → no-op, and required `recognize_page_detailed() -> OcrPageText` with `recognize_page` kept as a delegating provided method; new core types `OcrLine`, `OcrPageText`, `OcrTier`, and `OcrCapabilityIdentity`, so the OS component reports an identifier and no model descriptor. **Source-breaking** for a v1.0 implementer; no implementation exists in the workspace and nothing else in the manifest, parity, or adapter contracts changes. No sampling or user-prompt API. No requirement ID added or changed; the §6.1 rows of SPEC-0009 verify the behavior. |
 | 1.0 | 2026-11-28 | Accepted at gate H7 (maintainer): Option A for Q1–Q5 (`model.json`; PoC CUDA and `prepend_path` removed, native OpenVINO behind `legacy-openvino`; CPU-only EP and no `PATH` mutation; `image` crate in WP-2.13; `TextEmbedder` replaces `Embedder` with `golden_hybrid_cpu` kept green); `model.toml` references in the architecture docs and plan updated |
 | 0.1 | 2026-11-28 | Initial draft (Lane N): Model Manifest v1 schema and validation, `seeky-core` inference traits and privacy-safe `InferError`, `seeky-infer` dual-session ORT adapter closing audit A5/A7/A9/A10, ADR-0027 progressive reranking and ADR-0021 OCR greedy decoder hooks, WP-2.13 multimodal/component contracts and lazy vision residency, and WP-2.2 offline `tools/model-export` v2 + `seeky-bench bakeoff` toolchain |

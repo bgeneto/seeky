@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
-| Version | 0.3 |
+| Version | 0.4 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 3 — WP-3.4, WP-3.5, WP-3.9 |
 | Crates touched | `seeky-extract` (extractors, normalization, language ID, chunker, OCR adapter contract), `seeky-core` (block, locator, chunk and error types), `seeky-engine` (file classes, the code-indexing setting, pipeline integration). **Not** `seeky-infer`: OCR transcription is WP-3.8/SPEC-0009's, and this spec only defines the value that wiring records. |
@@ -476,6 +476,16 @@ R7's and is not changed here.
   than one lexical component per text generation and is deferred (§7 Q15).
 - An `Unknown` or unsupported language never blocks indexing: the passage is
   indexed with the active analyzer.
+- **An OCR'd document keeps its recorded language (1.0 decision, v0.4;
+  [SPEC-0009](SPEC-0009-ocr-asset-pack.md) §7.1 A-5).** OCR adds passages, never
+  a language: the document's `files.language` stays whatever extraction recorded
+  for its text layer, which is `Unknown` when extraction could not identify it,
+  and there is **no** second identification pass over OCR text in 1.0. The OCR
+  path therefore runs no language identifier of its own (SPEC-0009-R15) and a
+  page is attempted rather than guessed from. Re-identifying a document from its
+  transcribed text is deferred to a later revision with its own requirement; it
+  needs no index migration to add, because language is metadata and no passage
+  or vector is keyed on it.
 
 ### 5.7 Chunking algorithm
 
@@ -632,6 +642,13 @@ Golden extraction fixtures store the expected block list (kind, span, locator),
 not a text snapshot only, so a structure regression fails the same way a text
 regression does. Property tests use `proptest` with fixed seeds (AGENTS.md §6
 Tests). No test asserts ranking quality; ranking is `seeky-bench`'s.
+
+The v0.4 language decision adds no requirement ID: R15 already fixes the
+language metadata the decision preserves, and the OCR path that must not add a
+second identifier is SPEC-0009's. It is therefore verified where that path
+lives — SPEC-0009-R15's
+`unknown_language_is_attempted_and_left_unknown_without_a_second_identifier`
+and its `inspection: one language identifier in the workspace`.
 
 ### 6.2 Benchmark gates
 
@@ -791,6 +808,7 @@ were confirmed by the first reviewer (2026-11-29) and are kept for the record.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.4 | 2026-11-29 | Records the 1.0 language decision of [SPEC-0009](SPEC-0009-ocr-asset-pack.md) §7.1 A-5 (decision log D-0042): §5.6 states that an OCR'd document keeps the language recorded at extraction — `Unknown` when extraction could not identify it — with **no** second identification pass over OCR text in 1.0, that the OCR path runs no identifier of its own (SPEC-0009-R15), and that a re-identification pass is deferred to a later revision needing no index migration. §6.1 records where the rule is verified. No requirement ID or requirement text changed. |
 | 0.3 | 2026-11-29 | **Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029).** Merge records and the reviewer's non-blocking corrections: decision-log references renumbered to D-0014 (SPEC-0006 §4.5), D-0015 (golden baselines), and D-0016 (model-independent chunking) after main took D-0012/D-0013, with the acceptance recorded in the shared D-0017; §7's Q2/Q3/Q4 rows are marked Resolved with the recorded decisions; `extract.max_failed_records` added to §4.5; R4's `mbox_partial_is_refused_above_max_failed_records` added to §6.1; R21 says only that the chunker reports `ChunkStats` counts (the estimate is per chunk on `Chunk.token_estimate`). |
 | 0.3 | 2026-11-29 | Third-pass revision (PR #44 second review): Q13 is closed by the SPEC-0002 v1.2 §5.5 golden-baseline amendment (D-0015), so no blocking question remains; `ChunkStats::truncated_passages` is removed and R21 leaves model-max truncation to `seeky-infer`'s telemetry plus the WP-3.4 report (D-0016); `Block.language` is added so R15's per-block claim is assertable, with the document language persisted and block language extraction-time metadata; R4 bounds the MBOX partial by `max_failed_records`; §5.3 records deletions instead of claiming none; §5.7's overlap caveat is explicit (an overlap may move the next start, never an end); R24's ADR-0021 rule is a cross-spec constraint on SPEC-0009; Q1's `indexing.md` §2.4 correction landed on the branch; the review-response table covers both passes. Still **Draft**. |
 | 0.2 | 2026-11-29 | Revision after the first delegated review (PR #44): R15/R16 no longer require per-passage analyzer routing and instead record language metadata under the single-analyzer-per-generation constraint (SPEC-0006 §4.3, ADR-0030); R23/R24 keep only the OCR candidate threshold, the per-page `OcrProvenance`, and the re-OCR comparison, with writing and scheduling deferred to SPEC-0009/WP-3.8 and `seeky-infer` removed from the crates; R4 allows the MBOX record-level partial it already described; R5's preservation property is restated with NFC and the hyphen join recorded as deletions; R19 states the boundary-anchoring rule and the end-merge exception; Q13 makes the golden-snapshot migration a decision-log entry plus a versioned SPEC-0002 §5.5/SPEC-0006-R23 amendment rather than a smoke-gate flag; §6.2 R3 moves to `sdc-m`; the PDF goldens are marked `hw-tests`; the fuzz budget gets a provisional number; `ChunkStats` and the missing counters are added; crate placement is explicit; the OCR provenance is per page; `Timeout`/`MemoryLimit` permanence and the per-language routing deferral are recorded (Q14, Q15). Still **Draft**. |

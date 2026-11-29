@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
-| Version | 0.4 |
+| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029). v0.5 is an additive amendment for [SPEC-0009](SPEC-0009-ocr-asset-pack.md) §7.1 A-3 (an optional `ocr` field on `JobFinished` and the `CapabilityReady` trigger); no requirement text changes |
+| Version | 0.5 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 3 — WP-3.1, WP-3.2, WP-3.3, WP-3.6 |
 | Crates touched | `seeky-engine` (scheduler, lanes, reconcile, governor, instance lock), `seeky-store` (job rows, cache protocol; storage stays SPEC-0006's), `seeky-core` (types, errors, events), `seeky-infer` (sessions, governor hints; intra-batch work is SPEC-0005's) |
@@ -134,7 +134,17 @@ pub struct RelPath(pub String);              // root-relative, '/' separators (S
 
 pub enum Lane { Fast, Semantic, Visual }
 pub enum JobState { Pending, Done, Skipped, Failed }
-pub enum JobTrigger { UserOpened, UserReindex, Watcher, Reconcile, BulkScan, GenerationBuild }
+pub enum JobTrigger {
+    UserOpened, UserReindex, Watcher, Reconcile, BulkScan, GenerationBuild,
+    /// v0.5 ([SPEC-0009](SPEC-0009-ocr-asset-pack.md) R14, §7.1 A-3): the OCR
+    /// capability became `Ready`, so the candidate files are re-enqueued
+    /// through the existing durable job path (`NewJob` →
+    /// `WriteCommand::EnqueueJobs`, §4.6) that reconcile and `reindex` already
+    /// use, without re-extracting them. It adds no lane, no new scheduling
+    /// rule, and no new priority field; re-enqueuing is idempotent per §5.2's
+    /// job identity, so a repeated transition cannot duplicate a row.
+    CapabilityReady,
+}
 
 pub struct IndexJob {
     pub id: JobId,
@@ -307,7 +317,18 @@ pub struct IndexStatus {
 pub enum IndexerEvent {
     ModeChanged { status: GovernorStatus, reason: ModeChangeReason },
     Progress { lane: Lane, done: u64, total: u64 },
-    JobFinished { lane: Lane, outcome: JobOutcome },
+    /// v0.5 (§7.1 A-3): `ocr` is the file's OCR detail when the job ran an OCR
+    /// step, and `None` otherwise — every fast-lane and visual-lane job, and a
+    /// semantic job that transcribed no page. `OcrJobSummary` is
+    /// [SPEC-0009](SPEC-0009-ocr-asset-pack.md) §4.4's `seeky-core` type
+    /// (`pages_total`, `pages_ocrd`, `pages_skipped`, typed file outcome); its
+    /// `pages_total` is the candidate-page count, not the file's page count.
+    /// `JobOutcome` is unchanged, so a `Done` job may carry a summary whose file
+    /// outcome is `Unavailable { .. }`: the text layer was indexed and only the
+    /// OCR step was deferred, which is not a skip. A `Skipped { reason:
+    /// ImageOnly }` job carries `None`, because no OCR step ran. No field of the
+    /// summary carries text, a file name, or a path (R39, SPEC-0009-R28).
+    JobFinished { lane: Lane, outcome: JobOutcome, ocr: Option<OcrJobSummary> },
     LanePaused { lane: Lane, reason: PauseReason },
     LaneResumed { lane: Lane },
     BacklogDrained { lane: Lane },
@@ -318,6 +339,13 @@ pub enum IndexerEvent {
 `PauseReason` has no variant for leaving `full_speed`: that is a mode change
 (`ModeChanged`), not a pause. Implementers must not add a free-text `detail`
 field (R39).
+
+**v0.5 event field (§7.1 A-3).** `JobFinished` gains one optional field and
+nothing else: no new enum, no new variant, no second event stream, and
+`JobOutcome` is untouched (SPEC-0009-R28). `OcrJobSummary` is not defined here:
+it lives in `seeky-core`, and SPEC-0009 §4.4 owns its fields. Because the field
+is `None` for every job that ran no OCR step, an emitter written before OCR
+existed keeps its observable behavior by passing `None`.
 
 ### 4.5 Control surface and the v1 façade
 
@@ -607,7 +635,7 @@ normally. Nothing older than the committed version is ever written.
 | 0 | user-opened document not yet indexed, user `reindex` of one path |
 | 1 | watcher change to a file modified in the last 5 minutes, or smaller than 1 MiB |
 | 2 | other watcher-observed changes |
-| 3 | startup/reconcile differences |
+| 3 | startup/reconcile differences, and the OCR capability-ready re-enqueue (`CapabilityReady`, v0.5) |
 | 4 | bulk initial scan and full `reindex` |
 
 Aging subtracts one band per `indexing.jobs.aging_ms` waited, floored at band 0
@@ -616,6 +644,14 @@ live user change; a continuous band-0 stream may therefore delay bulk work
 indefinitely, which is the intended behavior — the guarantee is that no job
 starves behind jobs of its own or a lower band (R11). Tie-break:
 `(effective_priority, enqueued_at_ms, id)`.
+
+The v0.5 `CapabilityReady` trigger takes band 3 because §7.1 A-3 adds no band,
+no lane, and no priority field: the re-enqueue is a system-observed
+re-derivation of a file that is already known — the reconcile-difference case —
+not a user action (band 0) or a bulk scan (band 4). That is a choice among the
+existing five bands, not a new mechanism. If WP-3.8's report shows the re-enqueue
+belongs elsewhere, only the `priority` value the enqueuing caller computes
+changes; no field and no new scheduler rule is added.
 
 **Backoff.** Attempt *n* waits `min(base * 4^(n-1), cap)` with ±20 % seeded jitter
 (the seed is fixed in tests and injected through the fake clock, so tests are
@@ -871,6 +907,15 @@ Concurrency tests synchronize with barriers and channels, never sleeps (AGENTS.m
 §6 Tests). Unit tests never assert ranking quality. `hw-tests` rows run only with
 `--features hw-tests -- --test-threads=1`.
 
+The v0.5 shape adds no requirement ID here: the `ocr` field and the
+`CapabilityReady` trigger are verified by SPEC-0009 §6.1's R14
+(`capability_becoming_ready_reenqueues_candidates_without_reextraction`) and R28
+(`ocr_outcomes_ride_indexer_events_without_a_second_stream`,
+`ocr_job_summary_carries_no_text_name_or_path`) rows, while R35's
+`indexer_events_are_typed_and_carry_lane_and_reason` keeps holding unchanged for
+the event's lane and reason. The re-enqueue itself submits `NewJob` rows through
+`WriteCommand::EnqueueJobs` (§4.6), so R9's idempotent-enqueue test covers it.
+
 ### 6.2 Benchmark gates
 
 Budgets are provisional until the "Locked budgets v1" ADR (WP-1.7); until then a
@@ -1011,6 +1056,7 @@ confirmed by the first reviewer (2026-11-29) and are kept for the record.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.5 | 2026-11-29 | Additive amendment for [SPEC-0009](SPEC-0009-ocr-asset-pack.md) v0.3 §7.1 A-3 (decision log D-0041): `IndexerEvent::JobFinished` gains `ocr: Option<OcrJobSummary>` — the only shape change, with `JobOutcome` unchanged, `None` for every job that ran no OCR step (all fast/visual jobs and non-OCR semantic jobs), `OcrJobSummary::pages_total` = the candidate count, and a `Done` job permitted to carry `Unavailable { .. }` because the text layer was indexed and only the OCR step deferred; `JobTrigger::CapabilityReady` is added for SPEC-0009-R14's re-enqueue through the existing `NewJob`/`EnqueueJobs` path (band 3, no new lane, rule, or priority field); §5.2 and §6.1 record both. No requirement ID or requirement text changed. |
 | 0.4 | 2026-11-29 | **Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029).** Merge records and the reviewer's non-blocking corrections: decision-log references renumbered to D-0014 (SPEC-0006 §4.5), D-0015 (golden baselines), and D-0016 (model-independent chunking) after main took D-0012/D-0013, and the acceptance recorded in D-0017; §5.2's `done`→`pending` rule updates the row in place (the unique key forbids two rows) with `done_job_rearms_on_a_signature_change`; R42 names `FinishJob { Skipped { Vanished } }` as the per-job mechanism; R9 says `trigger = 'BulkScan'` for every preserved row and defines the migration count as survivors plus merged rows; R19 says "every cache-missing passage in the window". |
 | 0.4 | 2026-11-29 | Third-pass revision (PR #43 second review): Q3b is closed by the SPEC-0006 v0.3 §4.5 amendment (`CommitFile`/`CommitEmbeddings` with `jobs_done`; D-0014); migration v3 now gives every new NOT NULL column an explicit value, maps `kind` to lane/trigger, sets `enqueued_at`/`updated_seq`, binds old semantic rows to the active generation (or documents bind-on-claim), replaces the impossible `enqueued_at` collision rule, and has two named migration tests in R9/§6.1; R19 no longer counts truncation (a `seeky-infer` fact; D-0016) and its seam tests use a recording fake; R42 adds the live `Removed` path with four tests and §5.2 states its effect on coalescing; `IndexerError` is placed in `seeky-engine`; R41 starts watching when enabled; R13 allows only the lock file; the review-response table covers both passes. Still **Draft**. |
 | 0.3 | 2026-11-29 | Revision after the first delegated review (PR #43): job identity is `(root, rel_path, lane, generation)` with the `0` sentinel, so active and building semantic jobs coexist (R9, R21, §4.6) and migration v3 says what happens to the old columns; R19 is reduced to one-file windowing and the truncation count, with intra-batch work left to SPEC-0005-R12 (§5.4); R35/R39 scope themselves to `IndexerEvent`/`IndexerError`/spans and name the frozen v1 `IndexProgress` out of scope; the control surface moves inside `seeky-engine` (no public `Engine`/`EngineError` change) with v1 `index_path`/`cancel_indexing` mapped onto the scheduler (R41, §4.5); the instance lock is taken before `Store::open` (R13); R22 states both crash sides and the test is repointed; `CommitEmbeddings` carries `jobs_done` (Q2, §5.7); the duplicated store commands are replaced explicitly with Q3b tracking the SPEC-0006 §4.5 amendment (§4.6); R2 is dropped from the gates (§6.2); R40 defines an accepted change and the extension-change removal; `ProviderIdentity`, per-generation `ChannelCoverage`, watcher-owned debounce, the revised starvation wording, and the provisional CPU share are fixed. Still **Draft**. |
