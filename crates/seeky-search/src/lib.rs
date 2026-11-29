@@ -93,6 +93,7 @@ mod query;
 mod rerank;
 mod retrieve;
 
+pub use document::{DocumentLayerReport, DocumentSignal, SignalMask};
 pub use fuse::{FusedUnit, fuse, fuse_tagged_rankings};
 pub use outcome::{HitSources, RankingOutcome, SearchResult};
 pub use pipeline::{

@@ -139,7 +139,7 @@ fn assemble(parsed: ParsedFilters, config: &QueryConfig, extensions: &[String]) 
         .map(|phrase| lexical_keys(phrase).len())
         .collect();
     let lexical_keys = lexical_keys(&text);
-    let content_terms = content_terms(&lexical_keys, &identifiers);
+    let content_terms = content_terms(&lexical_keys, &identifiers).len();
     let (class, class_rule) = classify::classify(
         &classify::ClassInput {
             identifiers: &identifier_rules,
@@ -221,13 +221,19 @@ pub fn phrase_matches(text: &str, phrases: &[String]) -> bool {
         .any(|phrase| haystack.contains(&normalize::fold(phrase)))
 }
 
-/// Folded content terms: the lexical keys minus identifier tokens.
-fn content_terms(keys: &[String], identifiers: &[String]) -> usize {
+/// The folded content terms the document layer's `coverage` signal counts.
+///
+/// The lexical keys minus the identifier tokens, in first-occurrence order
+/// (§5.4); the terms are folded for matching against the folded passage text.
+pub(crate) fn content_terms<'a>(keys: &'a [String], identifiers: &[String]) -> Vec<&'a str> {
     let folded: Vec<String> = identifiers
         .iter()
         .flat_map(|identifier| lexical_keys(identifier))
         .collect();
-    keys.iter().filter(|key| !folded.contains(key)).count()
+    keys.iter()
+        .map(String::as_str)
+        .filter(|key| !folded.iter().any(|term| term == key))
+        .collect()
 }
 
 #[cfg(test)]

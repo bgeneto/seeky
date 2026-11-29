@@ -1507,13 +1507,6 @@ fn every_ranking_knob_is_threaded_from_config() {
     const INERT: &[&str] = &[
         "candidate.visual",                         // SPEC-0016
         "fusion.weights.visual",                    // SPEC-0016 (no visual ranking)
-        "document.topk_k",                          // WP-4.4
-        "document.weights.p_max",                   // WP-4.4
-        "document.weights.p_topk",                  // WP-4.4
-        "document.weights.coverage",                // WP-4.4
-        "document.weights.title",                   // WP-4.4
-        "document.weights.consensus",               // WP-4.4
-        "document.weights.length",                  // WP-4.6
         "dedupe.simhash_hamming_threshold",         // WP-4.5
         "dedupe.max_size_ratio",                    // WP-4.5
         "dedupe.passage_cosine_threshold",          // WP-4.5
@@ -1523,8 +1516,8 @@ fn every_ranking_knob_is_threaded_from_config() {
         "length.bm25_b",                            // WP-4.6
         "length.dense_min_tokens",                  // WP-4.6
         "length.buckets",                           // WP-4.6
-        "length.reference_tokens",                  // WP-4.6
-        "length.prior_gamma",                       // WP-4.6
+        "length.reference_tokens",                  // inert below the document length weight
+        "length.prior_gamma",                       // inert below the document length weight
         "rerank.documents",                         // WP-4.8
         "rerank.passages_per_document",             // WP-4.8
         "rerank.token_budget",                      // WP-4.8
@@ -1729,6 +1722,27 @@ fn every_ranking_knob_is_threaded_from_config() {
         ("document.passages_per_document", "any", |config| {
             config.document.passages_per_document = 1;
         }),
+        ("document.topk_k", "chunk text", |config| {
+            config.document.topk_k = 1;
+        }),
+        ("document.weights.p_max", "chunk text", |config| {
+            config.document.weights.p_max = 0.0;
+        }),
+        ("document.weights.p_topk", "chunk text", |config| {
+            config.document.weights.p_topk = 0.0;
+        }),
+        ("document.weights.coverage", "chunk text", |config| {
+            config.document.weights.coverage = 0.0;
+        }),
+        ("document.weights.title", "chunk text", |config| {
+            config.document.weights.title = 0.0;
+        }),
+        ("document.weights.consensus", "chunk text", |config| {
+            config.document.weights.consensus = 0.0;
+        }),
+        ("document.weights.length", "chunk text", |config| {
+            config.document.weights.length = 1.0;
+        }),
         ("dedupe.enabled", "any", |config| {
             config.dedupe.enabled = false;
         }),
@@ -1787,5 +1801,5 @@ fn every_ranking_knob_is_threaded_from_config() {
             "{name} is both threaded and inert"
         );
     }
-    assert_eq!(INERT.len(), 36, "the inert list is the §4.2 remainder");
+    assert_eq!(INERT.len(), 29, "the inert list is the §4.2 remainder");
 }
