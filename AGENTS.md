@@ -74,7 +74,8 @@ docs/
 
 Target layout after Phase 0 (do not create ahead of its work package):
 `crates/seeky-{core,extract,infer,store,search,engine,provision,eval}`,
-`tools/{seeky-bench,model-export}`, `apps/desktop`, `bench/`. See
+`tools/{seeky-bench,model-export,seeky-publish,seeky-notices,sdc-generator}`,
+`apps/desktop`, `bench/`. See
 [`docs/architecture/overview.md`](docs/architecture/overview.md).
 
 ## 4. How to work: the SDD + BmDD loop

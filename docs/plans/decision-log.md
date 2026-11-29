@@ -22,6 +22,20 @@ Entry format:
 
 ## Entries
 
+### D-0065 — Asset licence review is opt-in, never silent (2026-11-29)
+- By: orchestrator, WP-6.5
+- Question: how should `review_required` assets (an ambiguous licence) flow
+  through selection and notices?
+- Options: treat them as allowed, refuse every build, or require an explicit
+  flag.
+- Chosen: refuse by default with a typed `LicenseRefused`, require the explicit
+  `allow_review_required_license` flag for a reviewed asset, and never treat an
+  unknown or forbidden SPDX as allowed; the notices document records `status` so
+  the release gate can fail closed. Generation is deterministic and path-free.
+- Revert: change only with an ADR-0022 amendment and a release-gate update.
+- Links: [PR #70](https://github.com/bgeneto/seeky/pull/70),
+  [SPEC-0013](../specs/SPEC-0013-provisioning-and-distribution.md)
+
 ### D-0064 — The PoC model asset and Gety paths are removed, not kept behind a flag (2026-11-29)
 - By: orchestrator, WP-6.4
 - Question: keep the bundled OpenVINO IR and the Gety install discovery as a

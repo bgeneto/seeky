@@ -12,6 +12,12 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Asset licence gate and third-party notices (WP-6.5, SPEC-0013 R25-R27): an
+  asset with a missing, forbidden, or `review_required` licence is refused
+  before any request unless the explicit review flag is set; the deterministic
+  notices document covers every installed asset and crate dependency with stable
+  ordering and no paths or timestamps, served by the provisioner and generated
+  by `tools/seeky-notices`.
 - Distribution cleanup (WP-6.4, SPEC-0013 R23/R24): the Gety install discovery
   is gone, PDFium resolves from the application resources (typed error when
   absent), path overrides are debug-only, and the bundled OpenVINO IR
