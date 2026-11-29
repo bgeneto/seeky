@@ -285,6 +285,7 @@ mod probe {
                         modified: 1_700_000_000,
                         modified_ns: 1_700_000_000_000_000_000,
                         file_key: None,
+                        language: None,
                         content: String::new(),
                     },
                     passages: vec![PassageRecord {
@@ -293,6 +294,7 @@ mod probe {
                         page: None,
                         start: 0,
                         end: 4,
+                        token_len: None,
                     }],
                     jobs_done: Vec::new(),
                 })?
