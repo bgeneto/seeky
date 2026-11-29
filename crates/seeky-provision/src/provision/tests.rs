@@ -547,6 +547,103 @@ fn previous_set_is_reusable_after_failed_update() {
     );
 }
 
+// SPEC-0013-R11: the write that clears `previous` is the write that permits
+// the removal, and nothing is removed before activation.
+#[test]
+fn previous_is_cleared_in_the_write_that_permits_removal() {
+    let mut harness = Harness::new();
+    let provisioner = harness.provisioner();
+    install_everything(&harness, &provisioner);
+    let old = harness.asset("embed/example-multilingual/2026.12");
+    let old_dir = harness
+        .directory
+        .path()
+        .join("assets/embedding-model")
+        .join(old.id.as_str())
+        .join(&old.version);
+
+    harness.bump_embedder("2027.01");
+    let plan = harness.plan(&provisioner).expect("plan");
+    provisioner
+        .apply(&plan, harness.sink.as_ref())
+        .expect("activate");
+
+    // After both writes: `previous` is null and the superseded version is gone.
+    let metadata = crate::cache::read_metadata(provisioner.paths()).expect("metadata parses");
+    assert!(metadata.previous.is_none());
+    assert!(!old_dir.exists());
+    // A failed update never writes the clearing write, so the old version stays.
+    let new = harness.bump_embedder("2028.01");
+    let onnx = new
+        .files
+        .iter()
+        .find(|file| file.role == FileRole::Onnx)
+        .expect("onnx");
+    harness.transport.insert(
+        crate::download::asset_url(BASE, &onnx.path),
+        &vec![0x11_u8; onnx.bytes as usize],
+    );
+    let plan = harness.plan(&provisioner).expect("plan");
+    assert!(provisioner.apply(&plan, harness.sink.as_ref()).is_err());
+    let metadata = crate::cache::read_metadata(provisioner.paths()).expect("metadata parses");
+    assert!(metadata.previous.is_none());
+    let failed_dir = harness
+        .directory
+        .path()
+        .join("assets/embedding-model")
+        .join(new.id.as_str())
+        .join("2027.01");
+    assert!(
+        failed_dir.exists(),
+        "the failed update removed nothing from the active set"
+    );
+}
+
+// SPEC-0013-R11: a rollback target is a complete installed set or null.
+#[test]
+fn rollback_target_is_never_a_missing_set() {
+    let mut harness = Harness::new();
+    let provisioner = harness.provisioner();
+    install_everything(&harness, &provisioner);
+    let new = harness.bump_embedder("2027.01");
+    let onnx = new
+        .files
+        .iter()
+        .find(|file| file.role == FileRole::Onnx)
+        .expect("onnx");
+    harness.transport.insert(
+        crate::download::asset_url(BASE, &onnx.path),
+        &vec![0x77_u8; onnx.bytes as usize],
+    );
+    let plan = harness.plan(&provisioner).expect("plan");
+    assert!(provisioner.apply(&plan, harness.sink.as_ref()).is_err());
+
+    let metadata = crate::cache::read_metadata(provisioner.paths()).expect("metadata parses");
+    if let Some(previous) = &metadata.previous {
+        for asset in &previous.assets {
+            let directory = harness
+                .directory
+                .path()
+                .join("assets")
+                .join(asset.class.as_str())
+                .join(asset.id.as_str())
+                .join(&asset.version);
+            assert!(directory.is_dir(), "a rollback target must still exist");
+        }
+    }
+    // The active set itself verifies, so the user still has a working install.
+    for asset in &metadata.assets {
+        for file in &asset.files {
+            let path = provisioner.paths().installed_file(asset, file);
+            assert!(
+                crate::cache::file_matches(&path, file.bytes, &file.sha256),
+                "{} must verify",
+                file.rel_path
+            );
+        }
+    }
+}
+
 // SPEC-0013-R11: a superseded version is removed only after the new set is
 // verified and activated, and `previous` is cleared by the write that permits
 // the removal.
