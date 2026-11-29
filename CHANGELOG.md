@@ -12,6 +12,13 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Provisioning download and install (WP-6.2, SPEC-0013 R8-R16, R29, R30):
+  resumable range downloads with bounded retries, SHA-256 before use, atomic
+  versioned installs with repair and signed offline bundles, free-space
+  prechecks, path-free requests/errors, capability and coverage values, and the
+  provisioning record. The real transport uses the OS trust store behind the
+  off-by-default `http` feature (no bundled roots, no CDLA licence); the fake
+  transport drives every test.
 - Exact f32 vector scan fixed (WP-2.9 follow-up): the per-row page-read pattern is
   replaced by a bounded streaming scan plus a memory-mapped read window, making
   the same dot products 13.0–15.5× faster (256→16.5 ms p95 on `mldr-pt`,

@@ -22,6 +22,24 @@ Entry format:
 
 ## Entries
 
+### D-0063 — Provisioning ships an OS-trust transport, not a bundled root store (2026-11-29)
+- By: orchestrator, WP-6.2
+- Question: the real HTTP transport needs TLS roots; `ureq`+rustls and
+  `ureq`+`native-tls` both pull `webpki-roots`/`webpki-root-certs`
+  (CDLA-Permissive-2.0), which ADR-0022 and `deny.toml` reject.
+- Options: add an ADR-0022 exception for CDLA, ship a bundled root store, or
+  use the OS trust store.
+- Chosen: `ureq` with `native-tls-no-default`, i.e. the OS trust store
+  (SChannel/Security Framework/OpenSSL) with the bundled roots left out;
+  `cargo deny` is clean and the graph has no `webpki-*`. The transport stays
+  behind the off-by-default `http` feature and keeps the fake for tests.
+  Also fixed the cache path so the version appears once and live versions
+  cannot be swept by a malformed manifest.
+- Revert: only with an ADR-0022 exception or a licence-safe root source; the
+  hard stop was not waived.
+- Links: [PR #67](https://github.com/bgeneto/seeky/pull/67),
+  [SPEC-0013](../specs/SPEC-0013-provisioning-and-distribution.md)
+
 ### D-0062 — WP-4.1 keeps config in core and the v1 pipeline byte-identical (2026-11-29)
 - By: orchestrator, WP-4.1
 - Question: where does `RankingConfig` live, and how do the new stage modules
