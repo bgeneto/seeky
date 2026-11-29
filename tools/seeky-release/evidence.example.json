@@ -1,0 +1,106 @@
+{
+  "schema": 1,
+  "version": "1.0.0",
+  "budgets": [
+    {
+      "gate": "D1",
+      "report": "docs/benchmarks/results/<date>-release/summary.md",
+      "config_hash": "<64 lowercase hex: the record's build config_hash>",
+      "tier": "T1",
+      "locked": true,
+      "measured_bytes": 21495808,
+      "threshold_bytes": 25000000
+    },
+    {
+      "gate": "D2",
+      "report": "docs/benchmarks/results/<date>-distribution/summary.md",
+      "config_hash": "<64 lowercase hex>",
+      "tier": "T1",
+      "locked": true,
+      "measured_bytes": 305558722,
+      "threshold_bytes": 350000000,
+      "source": "ADR-0037"
+    },
+    {
+      "gate": "S1",
+      "report": "docs/benchmarks/results/<date>-release/s1.md",
+      "config_hash": "<64 lowercase hex>",
+      "tier": "T1",
+      "locked": true,
+      "measured": "12 ms p95",
+      "threshold": "<= 30 ms",
+      "verdict": "pass"
+    }
+  ],
+  "quality": [
+    {
+      "gate": "Q1",
+      "report": "docs/benchmarks/results/<date>-ranking-bakeoff/report.md",
+      "config_hash": "<64 lowercase hex>",
+      "tier": "T1",
+      "decision": "adopt",
+      "adr": "docs/adr/0027-progressive-reranking-budget.md"
+    },
+    {
+      "gate": "Q2",
+      "report": "docs/benchmarks/results/<date>-ranking-bakeoff/report.md",
+      "config_hash": "<64 lowercase hex>",
+      "tier": "T1",
+      "decision": "adopt",
+      "adr": "docs/adr/0027-progressive-reranking-budget.md",
+      "max_regression_points": 1.0
+    }
+  ],
+  "licenses": {
+    "report": "docs/benchmarks/results/<date>-release/licenses.md",
+    "dependencies": [
+      { "name": "serde", "spdx": "MIT", "status": "allowed", "notice": true }
+    ],
+    "assets": [
+      { "name": "pdfium", "spdx": "BSD-3-Clause", "status": "allowed", "notice": true }
+    ],
+    "review_flag": false
+  },
+  "advisories": {
+    "report": "docs/benchmarks/results/<date>-release/advisories.md",
+    "unignored": [],
+    "ignores": [
+      {
+        "id": "RUSTSEC-0000-0000",
+        "reason": "recorded justification for the ignore",
+        "expires": "2027-01-01"
+      }
+    ],
+    "runtimes": [
+      {
+        "name": "pdfium",
+        "version": "chromium/8179",
+        "reviewed": "2026-11-29",
+        "advisories": []
+      }
+    ],
+    "provisioned": []
+  },
+  "deny": {
+    "report": "docs/benchmarks/results/<date>-release/deny.md",
+    "licenses": "pass",
+    "advisories": "pass",
+    "bans": "pass",
+    "sources": "pass"
+  },
+  "ci": {
+    "report": "docs/benchmarks/results/<date>-release/ci.md",
+    "commit": "<40 lowercase hex: the release commit>",
+    "green": true,
+    "checks": [
+      "fmt",
+      "clippy",
+      "clippy-hw",
+      "test",
+      "deny",
+      "frontend",
+      "locales",
+      "smoke"
+    ]
+  }
+}

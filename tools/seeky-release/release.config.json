@@ -5,6 +5,12 @@
   "installer_budget_bytes": 25000000,
   "rebuild_mode": "same_image",
   "required_locales": ["en", "pt"],
+  "evidence_tiers": ["T1", "T1-emulated"],
+  "gate_budgets": {
+    "D2": 350000000,
+    "O3": 150000000,
+    "V3": 250000000
+  },
   "pdfium": {
     "version": "chromium/8179",
     "libraries": {
