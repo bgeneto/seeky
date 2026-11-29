@@ -1,0 +1,739 @@
+//! Execution-provider identity, hardware profile, measurement records, the pure
+//! selection policy, and the provider diagnostics envelope
+//! (SPEC-0012 §4.1–§4.3, R1, R3, R4, R8, R9, R11, R14).
+//!
+//! This module holds only data and contracts plus one total function; it
+//! depends on `std`, `serde`, and `thiserror` like the rest of `seeky-core`
+//! (SPEC-0001-R14). Detection, measurement, library loading, parity, and
+//! fallback live in `seeky-infer`.
+//!
+//! Requirement IDs refer to
+//! `docs/specs/SPEC-0012-execution-providers-and-npu.md`.
+
+use serde::{Deserialize, Serialize};
+
+use crate::infer::{GovernorHint, ProviderId, ProviderKind, ProviderPolicy, Workload};
+
+/// Operating-system vocabulary of a probed profile.
+///
+/// Reuses SPEC-0013's `PlatformOs` so provisioning selection
+/// (`seeky-provision`) and the hardware profile never grow two OS vocabularies.
+pub type Os = crate::provision::PlatformOs;
+
+/// Architecture vocabulary of a probed profile.
+///
+/// Reuses SPEC-0013's `PlatformArch`, for the same reason as [`Os`].
+pub type Arch = crate::provision::PlatformArch;
+
+/// NPU vendor (SPEC-0012 §4.1).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NpuVendor {
+    Intel,
+    Qualcomm,
+    Amd,
+    Apple,
+    Other,
+}
+
+/// GPU vendor (SPEC-0012 §4.1).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpuVendor {
+    Intel,
+    Nvidia,
+    Amd,
+    Apple,
+    Qualcomm,
+    Other,
+}
+
+/// One independently probed field of the hardware profile.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProbeField {
+    Cpu,
+    Npu,
+    Gpu,
+    Power,
+}
+
+impl ProbeField {
+    /// Every probe field, in the order the profile probes them.
+    pub const ALL: [Self; 4] = [Self::Cpu, Self::Npu, Self::Gpu, Self::Power];
+}
+
+/// Whether every probe field answered (R3).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProbeCompleteness {
+    /// Every field answered within its bound.
+    Complete,
+    /// At least one field failed or timed out; the field itself is `Unknown`.
+    Partial {
+        /// Fields that did not answer.
+        missing: Vec<ProbeField>,
+    },
+}
+
+impl ProbeCompleteness {
+    /// Whether the profile is complete.
+    #[must_use]
+    pub fn is_complete(&self) -> bool {
+        matches!(self, Self::Complete)
+    }
+
+    /// Fields that did not answer, ordered as [`ProbeField::ALL`].
+    #[must_use]
+    pub fn missing(&self) -> &[ProbeField] {
+        match self {
+            Self::Complete => &[],
+            Self::Partial { missing } => missing,
+        }
+    }
+}
+
+/// CPU description of a hardware profile. Informational only.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CpuInfo {
+    /// Instruction-set level; never a selection input (SPEC-0012 §4.1).
+    pub isa: crate::provision::CpuIsaLevel,
+    /// Physical core count, or the logical count where the OS exposes none.
+    pub physical_cores: u16,
+    /// Logical core count.
+    pub logical_cores: u16,
+}
+
+/// One NPU found on the machine (public identifiers only).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NpuInfo {
+    /// Silicon vendor.
+    pub vendor: NpuVendor,
+    /// Public device name, for example `"Intel AI Boost"`.
+    pub device_name: String,
+    /// Driver version string where the platform reports one.
+    pub driver_version: Option<String>,
+    /// Index distinguishing several NPUs of one kind; `0` for the first.
+    pub device_index: u8,
+}
+
+/// One GPU found on the machine (public identifiers only).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GpuInfo {
+    /// Silicon vendor.
+    pub vendor: GpuVendor,
+    /// Whether the adapter is discrete (a separate card or chiplet).
+    pub is_discrete: bool,
+    /// Index distinguishing several GPUs of one kind; `0` for the first.
+    pub device_index: u8,
+}
+
+/// AC-or-battery state (ADR-0025 item 3, SPEC-0012-R9).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PowerState {
+    Ac,
+    Battery,
+    Unknown,
+}
+
+/// In-process hardware profile; carries no user path, host name, serial number,
+/// or account identifier (SPEC-0012-R3).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HardwareProfile {
+    /// Operating system.
+    pub os: Os,
+    /// Architecture.
+    pub arch: Arch,
+    /// CPU description.
+    pub cpu: CpuInfo,
+    /// NPUs present, ordered by `device_index`.
+    pub npus: Vec<NpuInfo>,
+    /// GPUs present, ordered by `device_index`.
+    pub gpus: Vec<GpuInfo>,
+    /// Power source, `Unknown` when the platform exposes no query.
+    pub power: PowerState,
+    /// Which probe fields answered.
+    pub probed: ProbeCompleteness,
+}
+
+impl HardwareProfile {
+    /// Whether a discrete GPU is present (eligible for the SPEC-0014 offer).
+    #[must_use]
+    pub fn has_discrete_gpu(&self) -> bool {
+        self.gpus.iter().any(|gpu| gpu.is_discrete)
+    }
+
+    /// The first discrete GPU, if any.
+    #[must_use]
+    pub fn discrete_gpu(&self) -> Option<&GpuInfo> {
+        self.gpus.iter().find(|gpu| gpu.is_discrete)
+    }
+}
+
+/// Roll-up state of one provider for the variant in use (SPEC-0012 §4.2, §5.1).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderState {
+    /// Hardware known, EP library absent.
+    Detected,
+    /// EP library present and hash-verified.
+    Provisioned,
+    /// The runtime accepted the library.
+    Loaded,
+    /// The manifest's parity vectors passed for this component (SPEC-0005-R17).
+    ParityChecked,
+    /// A workload metric and an energy sample were recorded.
+    Measured,
+    /// Every precondition for a workload is met.
+    Eligible,
+    /// Refused, with the reason a consumer shows.
+    Refused(ProviderRefusal),
+}
+
+impl ProviderState {
+    /// Whether the provider can serve a workload in this process.
+    #[must_use]
+    pub fn is_usable(&self) -> bool {
+        matches!(
+            self,
+            Self::Provisioned
+                | Self::Loaded
+                | Self::ParityChecked
+                | Self::Measured
+                | Self::Eligible
+        )
+    }
+}
+
+/// Why a provider is not used (SPEC-0012 §4.2, §5.9).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderRefusal {
+    /// The EP library is not in the asset cache.
+    NotProvisioned,
+    /// The hardware the provider needs is absent.
+    NotPresent,
+    /// The installed driver is below the provider's declared minimum.
+    DriverUnsupported,
+    /// SPEC-0005-R17 parity failed for this model.
+    ParityFailed,
+    /// `ProviderKind::Cuda` is frozen (SPEC-0012-R23).
+    CudaFrozen,
+    /// A recorded budget was exceeded (R3 peak RSS, R6 warm start).
+    BudgetExceeded,
+    /// No measurement shows it faster than CPU, or none exists (R4).
+    NotFasterThanCpu,
+    /// The power policy forbids it for this workload (R9).
+    PowerPolicy,
+    /// The library or the runtime refused to load it.
+    LoadFailed,
+    /// The EP binary's ADR-0022 status is not `allowed` (R30).
+    LicenceRefused,
+}
+
+/// What the installed asset set and the process can currently offer (§4.2).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderAvailability {
+    /// Identity of the provider.
+    pub id: ProviderId,
+    /// Roll-up state for the variant in use.
+    pub state: ProviderState,
+    /// Driver version where the platform reports one.
+    pub driver_version: Option<String>,
+    /// Size of the EP library in the asset cache; `0` when absent.
+    pub library_bytes: u64,
+}
+
+/// Energy per item; `None` means the platform exposes no counter (R28).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnergySample {
+    /// Microjoules per embedded item, measured, never estimated.
+    pub microjoules_per_item: Option<u64>,
+}
+
+impl EnergySample {
+    /// No counter on this platform: recorded as `Unavailable`, never estimated.
+    #[must_use]
+    pub const fn unavailable() -> Self {
+        Self {
+            microjoules_per_item: None,
+        }
+    }
+
+    /// A measured sample.
+    #[must_use]
+    pub const fn measured(microjoules_per_item: u64) -> Self {
+        Self {
+            microjoules_per_item: Some(microjoules_per_item),
+        }
+    }
+}
+
+/// One variant per workload; values are never compared across workloads (§4.2).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkloadMetric {
+    /// Batch-1 query embedding latency in microseconds.
+    QueryLatency {
+        /// Median latency.
+        p50_us: u64,
+        /// 95th percentile latency.
+        p95_us: u64,
+    },
+    /// Indexing throughput at the declared batch.
+    IndexingThroughput {
+        /// Items embedded per second.
+        items_per_second: f64,
+    },
+}
+
+impl WorkloadMetric {
+    /// The workload this metric describes.
+    #[must_use]
+    pub fn workload(&self) -> Workload {
+        match self {
+            Self::QueryLatency { .. } => Workload::Query,
+            Self::IndexingThroughput { .. } => Workload::Indexing,
+        }
+    }
+
+    /// Higher-is-better score used only to order candidates of one workload.
+    #[must_use]
+    fn score(&self) -> f64 {
+        match self {
+            Self::QueryLatency { p50_us, .. } => -(*p50_us as f64),
+            Self::IndexingThroughput { items_per_second } => *items_per_second,
+        }
+    }
+
+    /// Relative improvement of `self` over `cpu`, or `None` when incomparable.
+    #[must_use]
+    fn improvement_over(&self, cpu: &Self) -> Option<f64> {
+        match (self, cpu) {
+            (
+                Self::QueryLatency { p50_us, .. },
+                Self::QueryLatency {
+                    p50_us: cpu_p50, ..
+                },
+            ) => {
+                if *cpu_p50 == 0 {
+                    Some(if *p50_us == 0 { 0.0 } else { -1.0 })
+                } else {
+                    Some((*cpu_p50 as f64 - *p50_us as f64) / *cpu_p50 as f64)
+                }
+            }
+            (
+                Self::IndexingThroughput { items_per_second },
+                Self::IndexingThroughput {
+                    items_per_second: cpu_ips,
+                },
+            ) if *cpu_ips > 0.0 => Some((*items_per_second - *cpu_ips) / *cpu_ips),
+            _ => None,
+        }
+    }
+}
+
+/// Schema version of [`WorkloadMeasurement`]; bumped on any field change (R5).
+pub const MEASUREMENT_SCHEMA_VERSION: u16 = 1;
+
+/// One measured (model revision, variant, provider, device, driver) record (R5).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkloadMeasurement {
+    /// Equals [`MEASUREMENT_SCHEMA_VERSION`] when current.
+    pub schema_version: u16,
+    /// Provider and device the record belongs to.
+    pub provider: ProviderId,
+    /// Workload measured; one record per workload.
+    pub workload: Workload,
+    /// Model revision (part of the parity tuple).
+    pub model_revision: String,
+    /// Variant identifier.
+    pub variant_id: String,
+    /// ONNX Runtime version (part of SPEC-0005-R17's tuple).
+    pub ort_version: String,
+    /// Public device fingerprint, never a path or a host name (R29).
+    pub device_fingerprint: String,
+    /// Driver version where the platform reports one.
+    pub driver_version: Option<String>,
+    /// The measured metric for this workload.
+    pub metric: WorkloadMetric,
+    /// Peak resident bytes over the timed `Indexing` window; `None` for `Query`
+    /// records and when the OS exposes no counter (R5, R25).
+    pub peak_rss_bytes: Option<u64>,
+    /// Energy per item, or `Unavailable`.
+    pub energy: EnergySample,
+    /// Unix seconds of the measurement.
+    pub measured_at_unix_s: u64,
+}
+
+/// The persisted measurement table (§4.2, §5.4).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MeasurementTable {
+    /// Schema version of the table itself.
+    pub schema_version: u16,
+    /// One record per measured tuple and workload.
+    pub records: Vec<WorkloadMeasurement>,
+}
+
+impl MeasurementTable {
+    /// An empty table at the current schema version.
+    #[must_use]
+    pub fn empty() -> Self {
+        Self {
+            schema_version: MEASUREMENT_SCHEMA_VERSION,
+            records: Vec::new(),
+        }
+    }
+
+    /// The record for this tuple and workload, if present and current.
+    #[must_use]
+    pub fn record(
+        &self,
+        provider: ProviderId,
+        model_revision: &str,
+        variant_id: &str,
+        workload: Workload,
+    ) -> Option<&WorkloadMeasurement> {
+        self.records.iter().find(|record| {
+            record.schema_version == MEASUREMENT_SCHEMA_VERSION
+                && record.provider == provider
+                && record.workload == workload
+                && record.model_revision == model_revision
+                && record.variant_id == variant_id
+        })
+    }
+}
+
+/// Everything the selection function reads (SPEC-0012 §4.2, §5.3).
+#[derive(Clone, Copy, Debug)]
+pub struct SelectionInputs<'a> {
+    /// Model revision the component belongs to.
+    pub model_revision: &'a str,
+    /// Variant identifier the component would load.
+    pub variant_id: &'a str,
+    /// Workload about to run.
+    pub workload: Workload,
+    /// Providers the process can offer right now.
+    pub providers: &'a [ProviderAvailability],
+    /// Persisted measurements.
+    pub measurements: &'a MeasurementTable,
+    /// Current power source.
+    pub power: PowerState,
+    /// Governor hint (SPEC-0005 §4.2), consumed but never redefined.
+    pub governor: GovernorHint,
+    /// Configured policy.
+    pub policy: ProviderPolicy,
+    /// `providers.auto_min_improvement`, for example `0.10`.
+    pub min_improvement: f64,
+}
+
+/// The chosen provider and every refusal that led there; never empty (§4.2).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Selection {
+    /// The provider to use for this call.
+    pub chosen: ProviderId,
+    /// Providers considered and refused, with the reason.
+    pub refused: Vec<(ProviderId, ProviderRefusal)>,
+}
+
+/// One ranked candidate of the selection function.
+struct Ranked {
+    id: ProviderId,
+    metric: Option<f64>,
+    energy: Option<u64>,
+    is_cpu: bool,
+}
+
+/// A total order on `f64` where a NaN sorts below every number.
+fn total(value: Option<f64>) -> f64 {
+    match value {
+        Some(value) if value.is_nan() => f64::NEG_INFINITY,
+        Some(value) => value,
+        None => f64::NEG_INFINITY,
+    }
+}
+
+/// Whether `provider` may serve `workload` under the power policy (§5.3 step 2).
+fn power_refused(
+    provider: &ProviderAvailability,
+    inputs: &SelectionInputs<'_>,
+    profile_gpu_discrete: impl Fn(ProviderId) -> bool,
+) -> bool {
+    // A discrete GPU under the default governor mode is never chosen for
+    // indexing, on any power source (R9, ADR-0025 item 3). WP-5.1 has no GPU
+    // provider kind, so the rule is driven by the availability list carrying a
+    // device index and the caller marking it discrete; `Cuda` is refused
+    // earlier in every case.
+    inputs.workload == Workload::Indexing
+        && !inputs.governor.allow_discrete_gpu
+        && profile_gpu_discrete(provider.id)
+}
+
+/// Select the provider for one workload (SPEC-0012-R4, R8, R9, R14).
+///
+/// The function is pure, total, and deterministic for its inputs, and never
+/// returns an empty selection: `Cpu` is the baseline and the last resort.
+#[must_use]
+pub fn select_provider(inputs: &SelectionInputs<'_>) -> Selection {
+    select_with(inputs, |_| false)
+}
+
+/// The same policy with the discrete-GPU predicate supplied by the caller.
+///
+/// `seeky-infer` builds availability from a [`HardwareProfile`] and knows which
+/// provider indexes which GPU, so it passes the predicate; the public entry
+/// point stays total on its own.
+#[must_use]
+pub fn select_with(
+    inputs: &SelectionInputs<'_>,
+    is_discrete_gpu: impl Fn(ProviderId) -> bool,
+) -> Selection {
+    let cpu = ProviderId::cpu();
+    let mut refused = Vec::new();
+    let cpu_record = inputs.measurements.record(
+        cpu,
+        inputs.model_revision,
+        inputs.variant_id,
+        inputs.workload,
+    );
+
+    let mut ranked = vec![Ranked {
+        id: cpu,
+        metric: cpu_record.map(|record| record.metric.score()),
+        energy: cpu_record.and_then(|record| record.energy.microjoules_per_item),
+        is_cpu: true,
+    }];
+
+    match inputs.policy {
+        ProviderPolicy::Explicit(ProviderKind::Cpu) => {
+            // `Explicit(Cpu)` uses no accelerator at all (R8).
+        }
+        ProviderPolicy::Explicit(kind) => {
+            if kind == ProviderKind::Cuda {
+                refused.push((
+                    ProviderId {
+                        kind,
+                        supplier: crate::infer::EpSupplier::Native,
+                        device_index: 0,
+                    },
+                    ProviderRefusal::CudaFrozen,
+                ));
+            } else {
+                let mut candidates: Vec<&ProviderAvailability> = inputs
+                    .providers
+                    .iter()
+                    .filter(|provider| provider.id.kind == kind)
+                    .collect();
+                candidates.sort_by_key(|provider| (provider.id.supplier, provider.id.device_index));
+                for provider in candidates {
+                    if let ProviderState::Refused(reason) = provider.state {
+                        refused.push((provider.id, reason));
+                        continue;
+                    }
+                    if power_refused(provider, inputs, &is_discrete_gpu) {
+                        refused.push((provider.id, ProviderRefusal::PowerPolicy));
+                        continue;
+                    }
+                    if !provider.state.is_usable() {
+                        refused.push((provider.id, ProviderRefusal::NotProvisioned));
+                        continue;
+                    }
+                    // `Explicit(kind)` is honoured for every workload, measured
+                    // or not; only availability and the power policy can stop
+                    // it (R8).
+                    return Selection {
+                        chosen: provider.id,
+                        refused,
+                    };
+                }
+            }
+        }
+        ProviderPolicy::Auto => {
+            for provider in inputs.providers {
+                if provider.id.kind == ProviderKind::Cpu {
+                    continue;
+                }
+                if provider.id.kind == ProviderKind::Cuda {
+                    refused.push((provider.id, ProviderRefusal::CudaFrozen));
+                    continue;
+                }
+                if let ProviderState::Refused(reason) = provider.state {
+                    refused.push((provider.id, reason));
+                    continue;
+                }
+                if !provider.state.is_usable() {
+                    refused.push((provider.id, ProviderRefusal::NotProvisioned));
+                    continue;
+                }
+                if power_refused(provider, inputs, &is_discrete_gpu) {
+                    refused.push((provider.id, ProviderRefusal::PowerPolicy));
+                    continue;
+                }
+                let Some(record) = inputs.measurements.record(
+                    provider.id,
+                    inputs.model_revision,
+                    inputs.variant_id,
+                    inputs.workload,
+                ) else {
+                    // No measurement for this tuple: CPU-only until one exists
+                    // (R4, §5.3 step 3).
+                    refused.push((provider.id, ProviderRefusal::NotFasterThanCpu));
+                    continue;
+                };
+                let Some(cpu_record) = cpu_record else {
+                    // Without a CPU baseline nothing can be shown faster.
+                    refused.push((provider.id, ProviderRefusal::NotFasterThanCpu));
+                    continue;
+                };
+                let improvement = record.metric.improvement_over(&cpu_record.metric);
+                let improves = improvement.is_some_and(|improvement| {
+                    improvement.is_finite() && improvement >= inputs.min_improvement
+                });
+                if !improves {
+                    refused.push((provider.id, ProviderRefusal::NotFasterThanCpu));
+                    continue;
+                }
+                ranked.push(Ranked {
+                    id: provider.id,
+                    metric: Some(record.metric.score()),
+                    energy: record.energy.microjoules_per_item,
+                    is_cpu: false,
+                });
+            }
+        }
+    }
+
+    // §5.3 step 5–6: order the survivors for this request.
+    let energy_first = inputs.workload == Workload::Indexing
+        && inputs.power == PowerState::Battery
+        && !inputs.governor.allow_discrete_gpu;
+    ranked.sort_by(|a, b| {
+        let energy = |candidate: &Ranked| candidate.energy;
+        let by_energy = |a: &Ranked, b: &Ranked| match (energy(a), energy(b)) {
+            (Some(a), Some(b)) => a.cmp(&b),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
+        };
+        let by_metric = |a: &Ranked, b: &Ranked| total(b.metric).total_cmp(&total(a.metric));
+        // CPU wins a full tie (R14).
+        let by_cpu = |a: &Ranked, b: &Ranked| b.is_cpu.cmp(&a.is_cpu);
+        let by_id = |a: &Ranked, b: &Ranked| a.id.cmp(&b.id);
+        let primary = if energy_first {
+            by_energy(a, b).then_with(|| by_metric(a, b))
+        } else {
+            by_metric(a, b).then_with(|| by_energy(a, b))
+        };
+        primary.then_with(|| by_cpu(a, b)).then_with(|| by_id(a, b))
+    });
+    let chosen = ranked.first().map_or(cpu, |best| best.id);
+    Selection { chosen, refused }
+}
+
+/// Schema version of [`ProviderDiagnostics`]; a new event variant bumps it
+/// (SPEC-0012-R11).
+pub const PROVIDER_DIAGNOSTICS_SCHEMA_VERSION: u16 = 1;
+
+/// The versioned diagnostic surface: one value a consumer may persist or show.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderDiagnostics {
+    /// Equals [`PROVIDER_DIAGNOSTICS_SCHEMA_VERSION`] when current.
+    pub schema_version: u16,
+    /// Retained provider events, oldest first.
+    pub events: Vec<ProviderEvent>,
+}
+
+impl Default for ProviderDiagnostics {
+    fn default() -> Self {
+        Self {
+            schema_version: PROVIDER_DIAGNOSTICS_SCHEMA_VERSION,
+            events: Vec::new(),
+        }
+    }
+}
+
+/// Provider diagnostics (SPEC-0012 §4.3). Carries public identifiers only.
+///
+/// A parity verdict is deliberately absent: it stays
+/// `InferEvent::ParityVerified` / `InferEvent::ProviderFallback` (R6).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderEvent {
+    /// Detection ran; public profile fields only.
+    HardwareDetected {
+        /// The probed profile.
+        profile: HardwareProfile,
+    },
+    /// One measurement record was written.
+    ProviderMeasured {
+        /// The record.
+        measurement: WorkloadMeasurement,
+    },
+    /// A provider was chosen for a component and workload.
+    ProviderSelected {
+        /// Model identifier.
+        model_id: String,
+        /// Model revision.
+        revision: String,
+        /// Component name.
+        component: String,
+        /// Workload served.
+        workload: Workload,
+        /// Chosen provider.
+        provider: ProviderId,
+    },
+    /// A provider was refused, with the reason.
+    ProviderRefused {
+        /// Refused provider.
+        provider: ProviderId,
+        /// Why.
+        reason: ProviderRefusal,
+    },
+    /// A capable discrete GPU was offered once (R10).
+    GpuTierOffered {
+        /// Provider the offer is about.
+        provider: ProviderId,
+    },
+    /// A compiled EP-context blob was reused (WP-5.2).
+    CompiledCacheHit {
+        /// Provider whose compiled blob was read.
+        provider: ProviderId,
+        /// Variant the blob belongs to.
+        variant_id: String,
+    },
+    /// A compiled EP-context blob was absent or unusable (WP-5.2).
+    CompiledCacheMiss {
+        /// Provider that must compile.
+        provider: ProviderId,
+        /// Variant to compile.
+        variant_id: String,
+    },
+}
+
+/// Push surface for provider diagnostics, additive to `InferEventSink`
+/// (SPEC-0012 §4.3).
+pub trait ProviderEventSink: Send + Sync {
+    /// Receive one provider event.
+    fn on_provider_event(&self, event: &ProviderEvent);
+}
+
+/// Sink that drops every provider event.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoopProviderEventSink;
+
+impl ProviderEventSink for NoopProviderEventSink {
+    fn on_provider_event(&self, _event: &ProviderEvent) {}
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,996 @@
+//! Tests for the provider types, the selection policy, and the diagnostics
+//! envelope (SPEC-0012 §6.1).
+
+use super::*;
+use crate::infer::{EpSupplier, ProviderKind, ProviderPolicy, Workload};
+use std::collections::HashSet;
+
+const REVISION: &str = "2026.11.r1";
+const VARIANT: &str = "int8-openvino";
+
+fn provider(kind: ProviderKind, device_index: u8, state: ProviderState) -> ProviderAvailability {
+    ProviderAvailability {
+        id: ProviderId {
+            kind,
+            supplier: EpSupplier::Native,
+            device_index,
+        },
+        state,
+        driver_version: Some("32.0.100.3717".to_string()),
+        library_bytes: 4096,
+    }
+}
+
+fn measurement(
+    kind: ProviderKind,
+    device_index: u8,
+    workload: Workload,
+    metric: WorkloadMetric,
+    energy: EnergySample,
+) -> WorkloadMeasurement {
+    WorkloadMeasurement {
+        schema_version: MEASUREMENT_SCHEMA_VERSION,
+        provider: ProviderId {
+            kind,
+            supplier: EpSupplier::Native,
+            device_index,
+        },
+        workload,
+        model_revision: REVISION.to_string(),
+        variant_id: VARIANT.to_string(),
+        ort_version: "ort-2.0.0-rc.10".to_string(),
+        device_fingerprint: "windows-x86_64".to_string(),
+        driver_version: Some("32.0.100.3717".to_string()),
+        metric,
+        peak_rss_bytes: None,
+        energy,
+        measured_at_unix_s: 1_800_000_000,
+    }
+}
+
+fn query_latency(p50_us: u64) -> WorkloadMetric {
+    WorkloadMetric::QueryLatency {
+        p50_us,
+        p95_us: p50_us * 2,
+    }
+}
+
+fn indexing_throughput(items_per_second: f64) -> WorkloadMetric {
+    WorkloadMetric::IndexingThroughput { items_per_second }
+}
+
+struct Fixture {
+    providers: Vec<ProviderAvailability>,
+    table: MeasurementTable,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        Self {
+            providers: vec![provider(ProviderKind::Cpu, 0, ProviderState::Measured)],
+            table: MeasurementTable::empty(),
+        }
+    }
+
+    fn with(mut self, availability: ProviderAvailability) -> Self {
+        self.providers.push(availability);
+        self
+    }
+
+    fn measured(mut self, record: WorkloadMeasurement) -> Self {
+        self.table.records.push(record);
+        self
+    }
+
+    fn select(
+        &self,
+        workload: Workload,
+        policy: ProviderPolicy,
+        power: PowerState,
+        governor: GovernorHint,
+    ) -> Selection {
+        select_provider(&SelectionInputs {
+            model_revision: REVISION,
+            variant_id: VARIANT,
+            workload,
+            providers: &self.providers,
+            measurements: &self.table,
+            power,
+            governor,
+            policy,
+            min_improvement: 0.10,
+        })
+    }
+}
+
+fn npu() -> ProviderId {
+    ProviderId {
+        kind: ProviderKind::OpenVino,
+        supplier: EpSupplier::Native,
+        device_index: 0,
+    }
+}
+
+// SPEC-0012-R1
+#[test]
+fn provider_id_is_ordered_and_hashable() {
+    let mut set = HashSet::new();
+    let a = ProviderId {
+        kind: ProviderKind::OpenVino,
+        supplier: EpSupplier::Native,
+        device_index: 0,
+    };
+    let b = ProviderId {
+        kind: ProviderKind::OpenVino,
+        supplier: EpSupplier::WindowsMl,
+        device_index: 0,
+    };
+    let c = ProviderId {
+        kind: ProviderKind::OpenVino,
+        supplier: EpSupplier::Native,
+        device_index: 1,
+    };
+    assert!(set.insert(a));
+    assert!(!set.insert(a), "equal identities hash equally");
+    assert!(a < b, "ordering is stable for sorting");
+    assert!(c < b, "supplier orders before the device index");
+    assert_eq!(a.label(), "openvino/native/0");
+    assert_eq!(ProviderId::cpu().label(), "cpu/native/0");
+    assert_eq!(ProviderId::cpu().kind, ProviderKind::Cpu);
+}
+
+// SPEC-0012-R1
+#[test]
+fn provider_refusal_is_ordered_and_hashable() {
+    let mut set = HashSet::new();
+    for refusal in [
+        ProviderRefusal::NotProvisioned,
+        ProviderRefusal::NotPresent,
+        ProviderRefusal::DriverUnsupported,
+        ProviderRefusal::ParityFailed,
+        ProviderRefusal::CudaFrozen,
+        ProviderRefusal::BudgetExceeded,
+        ProviderRefusal::NotFasterThanCpu,
+        ProviderRefusal::PowerPolicy,
+        ProviderRefusal::LoadFailed,
+        ProviderRefusal::LicenceRefused,
+    ] {
+        assert!(set.insert(refusal), "{refusal:?} is distinct");
+    }
+    assert_eq!(set.len(), 10);
+}
+
+fn profile(power: PowerState, gpus: Vec<GpuInfo>, npus: Vec<NpuInfo>) -> HardwareProfile {
+    HardwareProfile {
+        os: Os::Windows,
+        arch: Arch::X86_64,
+        cpu: CpuInfo {
+            isa: crate::provision::CpuIsaLevel::Avx2,
+            physical_cores: 8,
+            logical_cores: 16,
+        },
+        npus,
+        gpus,
+        power,
+        probed: ProbeCompleteness::Complete,
+    }
+}
+
+// SPEC-0012-R3
+#[test]
+fn hardware_profile_reports_partial_probes() {
+    let partial = HardwareProfile {
+        probed: ProbeCompleteness::Partial {
+            missing: vec![ProbeField::Npu, ProbeField::Power],
+        },
+        power: PowerState::Unknown,
+        ..profile(PowerState::Unknown, Vec::new(), Vec::new())
+    };
+    assert!(!partial.probed.is_complete());
+    assert_eq!(
+        partial.probed.missing(),
+        &[ProbeField::Npu, ProbeField::Power]
+    );
+    assert!(partial.discrete_gpu().is_none());
+    assert!(!partial.has_discrete_gpu());
+
+    let complete = profile(
+        PowerState::Battery,
+        vec![GpuInfo {
+            vendor: GpuVendor::Nvidia,
+            is_discrete: true,
+            device_index: 1,
+        }],
+        vec![NpuInfo {
+            vendor: NpuVendor::Intel,
+            device_name: "Intel AI Boost".to_string(),
+            driver_version: Some("32.0.100.3717".to_string()),
+            device_index: 0,
+        }],
+    );
+    assert!(complete.probed.is_complete());
+    assert_eq!(complete.probed.missing(), &[] as &[ProbeField]);
+    assert!(complete.has_discrete_gpu());
+    assert_eq!(
+        complete.discrete_gpu().map(|gpu| gpu.vendor),
+        Some(GpuVendor::Nvidia)
+    );
+    assert_eq!(complete.npus.len(), 1);
+    assert_eq!(complete.power, PowerState::Battery);
+}
+
+// SPEC-0012-R4
+#[test]
+fn auto_is_cpu_only_without_measurements() {
+    let fixture = Fixture::new().with(provider(ProviderKind::OpenVino, 0, ProviderState::Eligible));
+    let selection = fixture.select(
+        Workload::Query,
+        ProviderPolicy::Auto,
+        PowerState::Ac,
+        GovernorHint::default(),
+    );
+    assert_eq!(selection.chosen, ProviderId::cpu());
+    assert!(
+        selection
+            .refused
+            .contains(&(npu(), ProviderRefusal::NotFasterThanCpu))
+    );
+}
+
+// SPEC-0012-R4
+#[test]
+fn auto_selection_is_per_workload() {
+    let fixture = Fixture::new()
+        .with(provider(ProviderKind::OpenVino, 0, ProviderState::Eligible))
+        .measured(measurement(
+            ProviderKind::Cpu,
+            0,
+            Workload::Query,
+            query_latency(10_000),
+            EnergySample::measured(500),
+        ))
+        .measured(measurement(
+            ProviderKind::Cpu,
+            0,
+            Workload::Indexing,
+            indexing_throughput(100.0),
+            EnergySample::measured(500),
+        ))
+        // The NPU wins on query latency but loses on indexing throughput.
+        .measured(measurement(
+            ProviderKind::OpenVino,
+            0,
+            Workload::Query,
+            query_latency(2_000),
+            EnergySample::measured(900),
+        ))
+        .measured(measurement(
+            ProviderKind::OpenVino,
+            0,
+            Workload::Indexing,
+            indexing_throughput(105.0),
+            EnergySample::measured(400),
+        ));
+    let query = fixture.select(
+        Workload::Query,
+        ProviderPolicy::Auto,
+        PowerState::Ac,
+        GovernorHint::default(),
+    );
+    assert_eq!(query.chosen, npu(), "query takes the faster provider");
+    let indexing = fixture.select(
+        Workload::Indexing,
+        ProviderPolicy::Auto,
+        PowerState::Ac,
+        GovernorHint::default(),
+    );
+    assert_eq!(
+        indexing.chosen,
+        ProviderId::cpu(),
+        "indexing takes CPU: +5% is below the 10% floor"
+    );
+}
+
+// SPEC-0012-R4, R14
+#[test]
+fn auto_never_selects_a_slower_provider_than_cpu() {
+    let mut state = 0x2545_f491_4f6c_dd1d_u64;
+    for _ in 0..64 {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let cpu_latency = 1_000 + state % 9_000;
+        let npu_latency = 1_000 + (state >> 17) % 9_000;
+        let fixture = Fixture::new()
+            .with(provider(ProviderKind::OpenVino, 0, ProviderState::Eligible))
+            .measured(measurement(
+                ProviderKind::Cpu,
+                0,
+                Workload::Query,
+                query_latency(cpu_latency),
+                EnergySample::unavailable(),
+            ))
+            .measured(measurement(
+                ProviderKind::OpenVino,
+                0,
+                Workload::Query,
+                query_latency(npu_latency),
+                EnergySample::unavailable(),
+            ));
+        let selection = fixture.select(
+            Workload::Query,
+            ProviderPolicy::Auto,
+            PowerState::Ac,
+            GovernorHint::default(),
+        );
+        // 10% of the CPU latency is the floor: below it, CPU stays.
+        let improvement = (cpu_latency as f64 - npu_latency as f64) / cpu_latency as f64;
+        let expected = if improvement >= 0.10 {
+            npu()
+        } else {
+            ProviderId::cpu()
+        };
+        assert_eq!(
+            selection.chosen, expected,
+            "cpu {cpu_latency}us vs {npu_latency}us"
+        );
+    }
+}
+
+// SPEC-0012-R14
+#[test]
+fn selection_is_total_and_deterministic() {
+    let fixture = Fixture::new()
+        .with(provider(ProviderKind::OpenVino, 0, ProviderState::Eligible))
+        .with(provider(ProviderKind::Qnn, 0, ProviderState::Measured))
+        .measured(measurement(
+            ProviderKind::Cpu,
+            0,
+            Workload::Query,
+            query_latency(10_000),
+            EnergySample::measured(500),
+        ))
+        .measured(measurement(
+            ProviderKind::OpenVino,
+            0,
+            Workload::Query,
+            query_latency(5_000),
+            EnergySample::measured(500),
+        ))
+        .measured(measurement(
+            ProviderKind::Qnn,
+            0,
+            Workload::Query,
+            query_latency(5_000),
+            EnergySample::measured(500),
+        ));
+    let first = fixture.select(
+        Workload::Query,
+        ProviderPolicy::Auto,
+        PowerState::Ac,
+        GovernorHint::default(),
+    );
+    for _ in 0..16 {
+        let again = fixture.select(
+            Workload::Query,
+            ProviderPolicy::Auto,
+            PowerState::Ac,
+            GovernorHint::default(),
+        );
+        assert_eq!(first, again, "repeated evaluation is identical");
+    }
+    // Equal metrics and equal energy: the lowest identity wins, never nothing.
+    assert_eq!(first.chosen.kind, ProviderKind::OpenVino);
+    assert_ne!(first.chosen, ProviderId::cpu());
+}
+
+// SPEC-0012-R14
+#[test]
+fn selection_never_panics_on_arbitrary_tables() {
+    let kinds = [
+        ProviderKind::Cpu,
+        ProviderKind::OpenVino,
+        ProviderKind::Qnn,
+        ProviderKind::VitisAi,
+        ProviderKind::CoreMl,
+        ProviderKind::Cuda,
+    ];
+    let states = [
+        ProviderState::Detected,
+        ProviderState::Provisioned,
+        ProviderState::Loaded,
+        ProviderState::ParityChecked,
+        ProviderState::Measured,
+        ProviderState::Eligible,
+        ProviderState::Refused(ProviderRefusal::PowerPolicy),
+    ];
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    for _ in 0..200 {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let mut fixture = Fixture::new();
+        let mut table = MeasurementTable::empty();
+        for index in 0..(seed % 4) {
+            let kind = kinds[(seed >> (index * 3)) as usize % kinds.len()];
+            let state = states[(seed >> (index * 5)) as usize % states.len()].clone();
+            fixture.providers.push(provider(kind, index as u8, state));
+            let workload = if seed & (1 << index) == 0 {
+                Workload::Query
+            } else {
+                Workload::Indexing
+            };
+            let metric = if workload == Workload::Query {
+                query_latency((seed >> index) % 5_000 + 1)
+            } else {
+                indexing_throughput(((seed >> index) % 500) as f64 + 0.5)
+            };
+            table.records.push(measurement(
+                kind,
+                index as u8,
+                workload,
+                metric,
+                EnergySample::unavailable(),
+            ));
+            table.records.push(measurement(
+                kind,
+                index as u8,
+                if workload == Workload::Query {
+                    Workload::Indexing
+                } else {
+                    Workload::Query
+                },
+                if workload == Workload::Query {
+                    indexing_throughput(1.0)
+                } else {
+                    query_latency(1)
+                },
+                EnergySample::unavailable(),
+            ));
+        }
+        fixture.table = table;
+        for policy in [
+            ProviderPolicy::Auto,
+            ProviderPolicy::Explicit(ProviderKind::Cpu),
+            ProviderPolicy::Explicit(ProviderKind::OpenVino),
+            ProviderPolicy::Explicit(ProviderKind::Cuda),
+        ] {
+            for power in [PowerState::Ac, PowerState::Battery, PowerState::Unknown] {
+                for workload in [Workload::Query, Workload::Indexing] {
+                    let selection =
+                        fixture.select(workload, policy, power, GovernorHint::default());
+                    // Total: a provider always comes back.
+                    assert!(matches!(
+                        selection.chosen.kind,
+                        ProviderKind::Cpu
+                            | ProviderKind::OpenVino
+                            | ProviderKind::Qnn
+                            | ProviderKind::VitisAi
+                            | ProviderKind::CoreMl
+                            | ProviderKind::Cuda
+                    ));
+                }
+            }
+        }
+    }
+}
+
+// SPEC-0012-R8
+#[test]
+fn default_policy_is_auto() {
+    assert_eq!(
+        crate::infer::SessionConfig::default().provider_policy,
+        ProviderPolicy::Auto
+    );
+}
+
+// SPEC-0012-R8
+#[test]
+fn explicit_provider_is_honoured() {
+    let fixture = Fixture::new().with(provider(
+        ProviderKind::OpenVino,
+        0,
+        ProviderState::Provisioned,
+    ));
+    let selection = fixture.select(
+        Workload::Query,
+        ProviderPolicy::Explicit(ProviderKind::OpenVino),
+        PowerState::Ac,
+        GovernorHint::default(),
+    );
+    assert_eq!(
+        selection.chosen,
+        npu(),
+        "explicit wins without a measurement"
+    );
+}
+
+// SPEC-0012-R8
+#[test]
+fn explicit_unavailable_provider_falls_back_to_cpu() {
+    let fixture = Fixture::new().with(provider(ProviderKind::OpenVino, 0, ProviderState::Detected));
+    let selection = fixture.select(
+        Workload::Query,
+        ProviderPolicy::Explicit(ProviderKind::OpenVino),
+        PowerState::Ac,
+        GovernorHint::default(),
+    );
+    assert_eq!(selection.chosen, ProviderId::cpu());
+    assert!(
+        selection
+            .refused
+            .contains(&(npu(), ProviderRefusal::NotProvisioned))
+    );
+
+    let absent = Fixture::new().select(
+        Workload::Query,
+        ProviderPolicy::Explicit(ProviderKind::Qnn),
+        PowerState::Ac,
+        GovernorHint::default(),
+    );
+    assert_eq!(absent.chosen, ProviderId::cpu());
+}
+
+// SPEC-0012-R8
+#[test]
+fn explicit_cpu_disables_every_accelerator() {
+    let fixture = Fixture::new()
+        .with(provider(ProviderKind::OpenVino, 0, ProviderState::Eligible))
+        .measured(measurement(
+            ProviderKind::Cpu,
+            0,
+            Workload::Query,
+            query_latency(10_000),
+            EnergySample::unavailable(),
+        ))
+        .measured(measurement(
+            ProviderKind::OpenVino,
+            0,
+            Workload::Query,
+            query_latency(1_000),
+            EnergySample::unavailable(),
+        ));
+    let selection = fixture.select(
+        Workload::Query,
+        ProviderPolicy::Explicit(ProviderKind::Cpu),
+        PowerState::Ac,
+        GovernorHint::default(),
+    );
+    assert_eq!(selection.chosen, ProviderId::cpu());
+    assert!(
+        selection.refused.is_empty(),
+        "explicit CPU considers no accelerator at all"
+    );
+}
+
+// SPEC-0012-R9
+#[test]
+fn default_mode_never_selects_discrete_gpu_for_indexing() {
+    let gpu = ProviderAvailability {
+        id: ProviderId {
+            kind: ProviderKind::OpenVino,
+            supplier: EpSupplier::Native,
+            device_index: 1,
+        },
+        state: ProviderState::Eligible,
+        driver_version: None,
+        library_bytes: 4096,
+    };
+    let fixture = Fixture {
+        providers: vec![
+            provider(ProviderKind::Cpu, 0, ProviderState::Measured),
+            gpu.clone(),
+        ],
+        table: {
+            let mut table = MeasurementTable::empty();
+            table.records.push(measurement(
+                ProviderKind::Cpu,
+                0,
+                Workload::Indexing,
+                indexing_throughput(100.0),
+                EnergySample::measured(100),
+            ));
+            table.records.push(measurement(
+                ProviderKind::OpenVino,
+                1,
+                Workload::Indexing,
+                indexing_throughput(900.0),
+                EnergySample::measured(10),
+            ));
+            table
+        },
+    };
+    let inputs = SelectionInputs {
+        model_revision: REVISION,
+        variant_id: VARIANT,
+        workload: Workload::Indexing,
+        providers: &fixture.providers,
+        measurements: &fixture.table,
+        power: PowerState::Ac,
+        governor: GovernorHint::default(),
+        policy: ProviderPolicy::Auto,
+        min_improvement: 0.10,
+    };
+    let selection = select_with(&inputs, |id| id.device_index == 1);
+    assert_eq!(
+        selection.chosen,
+        ProviderId::cpu(),
+        "a discrete GPU never indexes in the default mode"
+    );
+    assert!(
+        selection
+            .refused
+            .contains(&(gpu.id, ProviderRefusal::PowerPolicy))
+    );
+    // Full-speed indexing may use it, on any power source (ADR-0025 item 3).
+    let full_speed = select_with(
+        &SelectionInputs {
+            governor: GovernorHint {
+                allow_discrete_gpu: true,
+                ..GovernorHint::default()
+            },
+            ..inputs
+        },
+        |id| id.device_index == 1,
+    );
+    assert_eq!(full_speed.chosen, gpu.id);
+}
+
+// SPEC-0012-R9
+#[test]
+fn battery_prefers_lower_energy_provider_for_indexing() {
+    let fixture = Fixture::new()
+        .with(provider(ProviderKind::OpenVino, 0, ProviderState::Eligible))
+        .with(provider(ProviderKind::Qnn, 0, ProviderState::Eligible))
+        .measured(measurement(
+            ProviderKind::Cpu,
+            0,
+            Workload::Indexing,
+            indexing_throughput(100.0),
+            EnergySample::measured(900),
+        ))
+        .measured(measurement(
+            ProviderKind::OpenVino,
+            0,
+            Workload::Indexing,
+            indexing_throughput(400.0),
+            EnergySample::measured(300),
+        ))
+        .measured(measurement(
+            ProviderKind::Qnn,
+            0,
+            Workload::Indexing,
+            indexing_throughput(150.0),
+            EnergySample::measured(100),
+        ));
+    let battery = fixture.select(
+        Workload::Indexing,
+        ProviderPolicy::Auto,
+        PowerState::Battery,
+        GovernorHint::default(),
+    );
+    assert_eq!(
+        battery.chosen.kind,
+        ProviderKind::Qnn,
+        "on battery, the lowest measured energy wins over throughput"
+    );
+    let ac = fixture.select(
+        Workload::Indexing,
+        ProviderPolicy::Auto,
+        PowerState::Ac,
+        GovernorHint::default(),
+    );
+    assert_eq!(
+        ac.chosen.kind,
+        ProviderKind::OpenVino,
+        "on AC, the fastest provider wins"
+    );
+}
+
+// SPEC-0012-R9
+#[test]
+fn battery_prefers_cpu_over_an_unmeasured_energy_provider() {
+    let fixture = Fixture::new()
+        .with(provider(ProviderKind::OpenVino, 0, ProviderState::Eligible))
+        .measured(measurement(
+            ProviderKind::Cpu,
+            0,
+            Workload::Indexing,
+            indexing_throughput(100.0),
+            EnergySample::measured(900),
+        ))
+        .measured(measurement(
+            ProviderKind::OpenVino,
+            0,
+            Workload::Indexing,
+            indexing_throughput(400.0),
+            EnergySample::unavailable(),
+        ));
+    let battery = fixture.select(
+        Workload::Indexing,
+        ProviderPolicy::Auto,
+        PowerState::Battery,
+        GovernorHint::default(),
+    );
+    assert_eq!(
+        battery.chosen,
+        ProviderId::cpu(),
+        "an unavailable energy sample is never preferred over a measured one"
+    );
+}
+
+// SPEC-0012-R9
+#[test]
+fn query_selection_ignores_power_state() {
+    let fixture = Fixture::new()
+        .with(provider(ProviderKind::OpenVino, 0, ProviderState::Eligible))
+        .measured(measurement(
+            ProviderKind::Cpu,
+            0,
+            Workload::Query,
+            query_latency(10_000),
+            EnergySample::measured(10),
+        ))
+        .measured(measurement(
+            ProviderKind::OpenVino,
+            0,
+            Workload::Query,
+            query_latency(2_000),
+            EnergySample::measured(900),
+        ));
+    let ac = fixture.select(
+        Workload::Query,
+        ProviderPolicy::Auto,
+        PowerState::Ac,
+        GovernorHint::default(),
+    );
+    let battery = fixture.select(
+        Workload::Query,
+        ProviderPolicy::Auto,
+        PowerState::Battery,
+        GovernorHint::default(),
+    );
+    assert_eq!(ac, battery);
+    assert_eq!(ac.chosen, npu(), "query always takes the fastest provider");
+}
+
+// SPEC-0012-R14
+#[test]
+fn tie_prefers_lower_energy_then_cpu() {
+    let fixture = Fixture::new()
+        .with(provider(ProviderKind::OpenVino, 0, ProviderState::Eligible))
+        .with(provider(ProviderKind::Qnn, 0, ProviderState::Eligible))
+        .measured(measurement(
+            ProviderKind::Cpu,
+            0,
+            Workload::Query,
+            query_latency(10_000),
+            EnergySample::measured(100),
+        ))
+        .measured(measurement(
+            ProviderKind::OpenVino,
+            0,
+            Workload::Query,
+            query_latency(5_000),
+            EnergySample::measured(300),
+        ))
+        .measured(measurement(
+            ProviderKind::Qnn,
+            0,
+            Workload::Query,
+            query_latency(5_000),
+            EnergySample::measured(200),
+        ));
+    let selection = fixture.select(
+        Workload::Query,
+        ProviderPolicy::Auto,
+        PowerState::Ac,
+        GovernorHint::default(),
+    );
+    assert_eq!(
+        selection.chosen.kind,
+        ProviderKind::Qnn,
+        "equal metrics: lower energy wins"
+    );
+
+    // Equal metric and equal energy: CPU wins.
+    let fixture = Fixture::new()
+        .with(provider(ProviderKind::OpenVino, 0, ProviderState::Eligible))
+        .measured(measurement(
+            ProviderKind::Cpu,
+            0,
+            Workload::Query,
+            query_latency(10_000),
+            EnergySample::unavailable(),
+        ))
+        .measured(measurement(
+            ProviderKind::OpenVino,
+            0,
+            Workload::Query,
+            query_latency(10_000),
+            EnergySample::unavailable(),
+        ));
+    let selection = select_with(
+        &SelectionInputs {
+            model_revision: REVISION,
+            variant_id: VARIANT,
+            workload: Workload::Query,
+            providers: &fixture.providers,
+            measurements: &fixture.table,
+            power: PowerState::Ac,
+            governor: GovernorHint::default(),
+            policy: ProviderPolicy::Auto,
+            min_improvement: 0.0,
+        },
+        |_| false,
+    );
+    assert_eq!(selection.chosen, ProviderId::cpu());
+}
+
+// SPEC-0012-R23
+#[test]
+fn auto_never_selects_cuda() {
+    let cuda = ProviderAvailability {
+        id: ProviderId {
+            kind: ProviderKind::Cuda,
+            supplier: EpSupplier::Native,
+            device_index: 0,
+        },
+        state: ProviderState::Eligible,
+        driver_version: None,
+        library_bytes: 0,
+    };
+    let fixture = Fixture {
+        providers: vec![
+            provider(ProviderKind::Cpu, 0, ProviderState::Measured),
+            cuda.clone(),
+        ],
+        table: {
+            let mut table = MeasurementTable::empty();
+            table.records.push(measurement(
+                ProviderKind::Cpu,
+                0,
+                Workload::Query,
+                query_latency(10_000),
+                EnergySample::unavailable(),
+            ));
+            table.records.push(measurement(
+                ProviderKind::Cuda,
+                0,
+                Workload::Query,
+                query_latency(1_000),
+                EnergySample::unavailable(),
+            ));
+            table
+        },
+    };
+    let selection = fixture.select(
+        Workload::Query,
+        ProviderPolicy::Auto,
+        PowerState::Ac,
+        GovernorHint::default(),
+    );
+    assert_eq!(selection.chosen, ProviderId::cpu());
+    assert!(
+        selection
+            .refused
+            .contains(&(cuda.id, ProviderRefusal::CudaFrozen)),
+        "CUDA is frozen, not silently skipped"
+    );
+}
+
+fn every_event() -> Vec<ProviderEvent> {
+    let profile = profile(
+        PowerState::Ac,
+        vec![GpuInfo {
+            vendor: GpuVendor::Nvidia,
+            is_discrete: true,
+            device_index: 0,
+        }],
+        Vec::new(),
+    );
+    let record = measurement(
+        ProviderKind::OpenVino,
+        0,
+        Workload::Query,
+        query_latency(2_000),
+        EnergySample::unavailable(),
+    );
+    vec![
+        ProviderEvent::HardwareDetected { profile },
+        ProviderEvent::ProviderMeasured {
+            measurement: record,
+        },
+        ProviderEvent::ProviderSelected {
+            model_id: "embed/fixture-mini/v1".to_string(),
+            revision: REVISION.to_string(),
+            component: "text".to_string(),
+            workload: Workload::Query,
+            provider: npu(),
+        },
+        ProviderEvent::ProviderRefused {
+            provider: npu(),
+            reason: ProviderRefusal::ParityFailed,
+        },
+        ProviderEvent::GpuTierOffered {
+            provider: ProviderId {
+                kind: ProviderKind::Cuda,
+                supplier: EpSupplier::Native,
+                device_index: 0,
+            },
+        },
+        ProviderEvent::CompiledCacheHit {
+            provider: npu(),
+            variant_id: VARIANT.to_string(),
+        },
+        ProviderEvent::CompiledCacheMiss {
+            provider: npu(),
+            variant_id: VARIANT.to_string(),
+        },
+    ]
+}
+
+// SPEC-0012-R11
+#[test]
+fn diagnostics_schema_version_covers_every_variant() {
+    let events = every_event();
+    // One arm per variant: adding a variant without bumping the constant
+    // fails to compile here.
+    for event in &events {
+        match event {
+            ProviderEvent::HardwareDetected { .. }
+            | ProviderEvent::ProviderMeasured { .. }
+            | ProviderEvent::ProviderSelected { .. }
+            | ProviderEvent::ProviderRefused { .. }
+            | ProviderEvent::GpuTierOffered { .. }
+            | ProviderEvent::CompiledCacheHit { .. }
+            | ProviderEvent::CompiledCacheMiss { .. } => {}
+        }
+    }
+    assert_eq!(events.len(), 7, "every variant is covered");
+    assert_eq!(PROVIDER_DIAGNOSTICS_SCHEMA_VERSION, 1);
+    assert_eq!(
+        ProviderDiagnostics::default().schema_version,
+        PROVIDER_DIAGNOSTICS_SCHEMA_VERSION
+    );
+}
+
+// SPEC-0012-R5
+#[test]
+fn measurement_record_is_keyed_by_tuple() {
+    let mut table = MeasurementTable::empty();
+    let mut record = measurement(
+        ProviderKind::OpenVino,
+        0,
+        Workload::Query,
+        query_latency(2_000),
+        EnergySample::unavailable(),
+    );
+    table.records.push(record.clone());
+    assert!(
+        table
+            .record(npu(), REVISION, VARIANT, Workload::Query)
+            .is_some()
+    );
+    assert!(
+        table
+            .record(npu(), REVISION, "fp16-openvino", Workload::Query)
+            .is_none(),
+        "a variant change invalidates the record"
+    );
+    assert!(
+        table
+            .record(npu(), "2026.11.r2", VARIANT, Workload::Query)
+            .is_none(),
+        "a revision change invalidates the record"
+    );
+    record.schema_version = MEASUREMENT_SCHEMA_VERSION + 1;
+    let mut table = MeasurementTable::empty();
+    table.records.push(record);
+    assert!(
+        table
+            .record(npu(), REVISION, VARIANT, Workload::Query)
+            .is_none(),
+        "a schema change invalidates the record"
+    );
+}
