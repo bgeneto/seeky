@@ -210,6 +210,10 @@ pub struct ChunkContext {
     pub size: i64,
     /// Indexed modified time in UTC nanoseconds.
     pub modified_ns: i64,
+    /// Modality of the retrieval unit (SPEC-0006-R25).
+    pub modality: Modality,
+    /// Where the unit sits inside its file, when the extractor recorded it.
+    pub locator: Option<Locator>,
 }
 
 /// Monotonic store commit sequence.

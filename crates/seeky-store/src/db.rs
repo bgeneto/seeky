@@ -13,7 +13,7 @@ use crate::index::push_file_predicate;
 use crate::{Result, StoreError};
 use rusqlite::{Connection, OptionalExtension, params};
 use seeky_core::{
-    EntityKind, FileId, FileSet, IndexError, IndexKind, Metric, Modality, PassageId,
+    EntityKind, FileId, FileSet, IndexError, IndexKind, Locator, Metric, Modality, PassageId,
     ResolvedFilter, Root, StoreComponent, VectorSpace,
 };
 
@@ -487,6 +487,29 @@ pub(crate) fn push_filter_predicates(
     }
 }
 
+/// Parse a stored locator JSON value; a malformed one is a typed corruption.
+fn parse_locator(value: &str) -> Result<Locator> {
+    serde_json::from_str(value).map_err(|_| StoreError::Corrupt {
+        component: StoreComponent::Index,
+    })
+}
+
+/// One joined passage row while hydrating.
+struct PassageRow {
+    chunk_id: i64,
+    doc_id: String,
+    title: String,
+    path: String,
+    ext: String,
+    text: String,
+    page: Option<i64>,
+    start: i64,
+    end: i64,
+    size: i64,
+    modified_ns: i64,
+    locator: Option<String>,
+}
+
 /// Hydrate passages, preserving the caller's order.
 pub(crate) fn chunk_contexts(conn: &Connection, ids: &[i64]) -> Result<Vec<ChunkContext>> {
     if ids.is_empty() {
@@ -495,16 +518,16 @@ pub(crate) fn chunk_contexts(conn: &Connection, ids: &[i64]) -> Result<Vec<Chunk
     let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
     let sql = format!(
         "SELECT p.id, f.doc_id, f.title, f.path, f.ext, p.text, p.page,
-                p.start_offset, p.end_offset, f.size, f.modified_ns
+                p.start_offset, p.end_offset, f.size, f.modified_ns, p.locator
          FROM passages p JOIN files f ON f.id = p.file_id
          WHERE p.id IN ({placeholders})"
     );
     let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
     let parameters: Vec<&dyn rusqlite::ToSql> =
         ids.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
-    let rows = statement
+    let rows: Vec<PassageRow> = statement
         .query_map(parameters.as_slice(), |row| {
-            Ok(ChunkContext {
+            Ok(PassageRow {
                 chunk_id: row.get(0)?,
                 doc_id: row.get(1)?,
                 title: row.get(2)?,
@@ -516,12 +539,30 @@ pub(crate) fn chunk_contexts(conn: &Connection, ids: &[i64]) -> Result<Vec<Chunk
                 end: row.get(8)?,
                 size: row.get(9)?,
                 modified_ns: row.get(10)?,
+                locator: row.get(11)?,
             })
         })
-        .map_err(sqlite_to_store_error)?;
-    let mut result = rows
+        .map_err(sqlite_to_store_error)?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(sqlite_to_store_error)?;
+    let mut result = Vec::with_capacity(rows.len());
+    for row in rows {
+        result.push(ChunkContext {
+            chunk_id: row.chunk_id,
+            doc_id: row.doc_id,
+            title: row.title,
+            path: row.path,
+            ext: row.ext,
+            text: row.text,
+            page: row.page,
+            start: row.start,
+            end: row.end,
+            size: row.size,
+            modified_ns: row.modified_ns,
+            modality: Modality::Text,
+            locator: row.locator.as_deref().map(parse_locator).transpose()?,
+        });
+    }
     result.sort_by_key(|context| {
         ids.iter()
             .position(|id| *id == context.chunk_id)
