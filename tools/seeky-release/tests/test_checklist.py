@@ -674,6 +674,16 @@ class ChecklistTest(unittest.TestCase):
         self.assertNotIn(str(self.fixture.root), stderr)
         self.assertIn("release record", stderr)
 
+    def test_checklist_accepts_the_spec_report_flag(self) -> None:
+        """SPEC-0015 section 4.5 spells the output flag `--report`."""
+
+        arguments = support.checklist_arguments(self.fixture)
+        arguments[arguments.index("--out")] = "--report"
+        code, _stdout, stderr = self.run_cli(arguments)
+        self.assertEqual(code, M.EXIT_OK)
+        self.assertEqual(stderr, "")
+        self.assertTrue(self.paths["out"].is_file())
+
     def test_checklist_records_one_item_per_requirement(self) -> None:
         """R22: the record carries every stable item ID in the fixed order."""
 

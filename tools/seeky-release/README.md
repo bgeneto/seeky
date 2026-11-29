@@ -27,7 +27,8 @@ rebuild  --first DIR --second DIR --reference-run ID --version V
          --out FILE [--declarations FILE]
 checklist --version V --artifacts DIR [--record FILE] [--evidence FILE]
          [--manifest FILE --sig FILE] [--helper FILE | --helper-command CMD]
-         [--out FILE] [--generated-at UNIX_S] [--root DIR] [--config FILE]
+         [--out FILE | --report FILE] [--generated-at UNIX_S] [--root DIR]
+         [--config FILE]
 ```
 
 `record` refuses a dirty tree, a missing or misplaced tag, a version that does
