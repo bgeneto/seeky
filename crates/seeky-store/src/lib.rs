@@ -13,6 +13,7 @@
 mod db;
 mod error;
 mod generations;
+mod index;
 mod reader;
 mod report;
 mod schema;
@@ -28,6 +29,7 @@ pub use db::{
     CacheRecord, ChunkInput, FileRecord, FileView, PassageRecord, PassageView, SearchStore,
     UnitKind, VectorRecord,
 };
+pub use index::{ExactF32VectorIndex, IndexBackends, SqlFilenameIndex, SqliteLexicalIndex};
 pub use reader::{GenerationSnapshot, Hydrated, InstanceRef, ReadSnapshot, Retriever};
 pub use report::{ComponentStatus, GenerationStatus, InstanceStorage, StorageReport};
 pub use seeky_core::{

@@ -7,13 +7,15 @@
 //! never held across I/O. Hydration is authoritative: an index hit whose unit
 //! is absent from the snapshot's transaction is dropped and counted.
 
-use crate::db::{self, ChunkContext, FileView, PassageView, SearchStore};
+use crate::db::{self, FileView, PassageView, SearchStore};
 use crate::error::sqlite_to_store_error;
+use crate::index::{GenerationIndexes, SharedConnection};
 use crate::{PublishedSnapshots, Result, StoreError};
 use rusqlite::{Connection, OpenFlags, params};
 use seeky_core::{
-    ChangeSeq, ChannelId, FileId, FileSet, GenerationId, IndexError, IndexKind, MetadataFilter,
-    Metric, Modality, PassageId, Root, StoreComponent, UnavailableReason,
+    ChangeSeq, ChannelId, ChunkContext, FileId, FileSet, FilenameIndex, GenerationId, Hydration,
+    IndexError, IndexKind, LexicalIndex, MetadataFilter, Metric, Modality, PassageId,
+    ResolvedFilter, Root, StoreComponent, UnavailableReason, VectorIndex,
 };
 
 /// A pool of read-only connections.
@@ -73,6 +75,12 @@ pub struct InstanceRef {
     pub modality: Option<Modality>,
     /// Content-addressed build key.
     pub build_key: String,
+    /// Recorded backend name.
+    pub backend: String,
+    /// Recorded backend version.
+    pub backend_version: u32,
+    /// Recorded element encoding of a vector instance.
+    pub encoding: Option<String>,
     /// Embedding space of a vector instance.
     pub space_key: Option<String>,
     /// Parity group of a vector instance.
@@ -149,9 +157,10 @@ impl GenerationSnapshot {
 
 /// Read one committed state and the generation snapshots pinned with it.
 pub struct ReadSnapshot {
-    connection: Option<Connection>,
+    connection: SharedConnection,
     pool: std::sync::Arc<ReaderPool>,
     generations: std::sync::Arc<PublishedSnapshots>,
+    indexes: GenerationIndexes,
 }
 
 impl ReadSnapshot {
@@ -160,15 +169,46 @@ impl ReadSnapshot {
         pool: std::sync::Arc<ReaderPool>,
         generations: std::sync::Arc<PublishedSnapshots>,
     ) -> Self {
+        let connection = SharedConnection::new(connection);
+        let indexes = GenerationIndexes::open(&connection, generations.channel(&ChannelId::text()));
         Self {
-            connection: Some(connection),
+            connection,
             pool,
             generations,
+            indexes,
         }
     }
 
-    fn connection(&self) -> Result<&Connection> {
-        self.connection.as_ref().ok_or(StoreError::WriterClosed)
+    /// Run one query on this snapshot's transaction.
+    fn with<T>(&self, run: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        self.connection.with(run)
+    }
+
+    /// The lexical backend of the text channel's active generation (R20).
+    ///
+    /// # Errors
+    ///
+    /// `Unavailable` when the instance exists but cannot serve.
+    pub fn lexical(&self) -> Result<Option<&dyn LexicalIndex>> {
+        self.indexes.lexical()
+    }
+
+    /// The filename backend of the text channel's active generation (R20).
+    ///
+    /// # Errors
+    ///
+    /// `Unavailable` when the instance exists but cannot serve.
+    pub fn filename(&self) -> Result<Option<&dyn FilenameIndex>> {
+        self.indexes.filename()
+    }
+
+    /// The vector backend of one modality (R20, R24).
+    ///
+    /// # Errors
+    ///
+    /// `Unavailable` when the instance exists but cannot serve.
+    pub fn vector(&self, modality: Modality) -> Result<Option<&dyn VectorIndex>> {
+        self.indexes.vector(modality)
     }
 
     /// The published snapshot of one channel.
@@ -186,9 +226,7 @@ impl ReadSnapshot {
     /// Whether the text channel's dense retriever can serve a query.
     #[must_use]
     pub fn dense_available(&self) -> bool {
-        self.text()
-            .and_then(|generation| generation.vector(Modality::Text))
-            .is_some_and(Retriever::is_ready)
+        self.indexes.vector_available(Modality::Text)
     }
 
     /// Pinned commit sequence of the published snapshots.
@@ -226,9 +264,10 @@ impl ReadSnapshot {
     /// `NotFound(Root)` when the filter's root is unknown, `Corrupt` when the
     /// filter does not validate.
     pub fn filter_files(&self, filter: &MetadataFilter) -> Result<FileSet> {
-        let connection = self.connection()?;
         let folder_root = match &filter.folder {
-            Some(folder) => Some(db::root_path(connection, &folder.root_id)?),
+            Some(folder) => {
+                Some(self.with(|connection| db::root_path(connection, &folder.root_id))?)
+            }
             None => None,
         };
         let resolved = filter
@@ -236,26 +275,18 @@ impl ReadSnapshot {
             .map_err(|_| StoreError::Corrupt {
                 component: StoreComponent::Database,
             })?;
-        let mut ids = Vec::new();
-        {
-            // An empty filter matches every file (vacuous conjunction).
-            let mut sql = String::from("SELECT f.id FROM files f WHERE 1 = 1");
-            let mut values = Vec::new();
-            db::push_filter_predicates(&resolved, &mut sql, &mut values);
-            sql.push_str(" ORDER BY f.id");
-            let mut statement = connection.prepare(&sql).map_err(sqlite_to_store_error)?;
-            let rows = statement
-                .query_map(rusqlite::params_from_iter(values.iter()), |row| {
-                    row.get::<_, i64>(0)
-                })
-                .map_err(sqlite_to_store_error)?;
-            for row in rows {
-                ids.push(FileId(row.map_err(sqlite_to_store_error)?));
-            }
-        }
-        ids.sort();
-        ids.dedup();
-        Ok(FileSet::new(ids))
+        self.filter_file_set(&resolved)
+    }
+
+    /// Files matching a resolved filter, sorted and deduplicated (SPEC-0006
+    /// section 4.4: the store builds the push-down set).
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn filter_file_set(&self, filter: &ResolvedFilter) -> Result<FileSet> {
+        let ids = self.with(|connection| db::file_ids_matching(connection, filter))?;
+        Ok(FileSet::new(ids.into_iter().map(FileId).collect()))
     }
 
     /// Hydrate passages in input order, dropping units absent from this state.
@@ -267,7 +298,7 @@ impl ReadSnapshot {
         let span = tracing::info_span!("store.hydrate", units = ids.len());
         let _entered = span.enter();
         let raw: Vec<i64> = ids.iter().map(|id| id.0).collect();
-        let units = db::hydrate_passages(self.connection()?, &raw)?;
+        let units = self.with(|connection| db::hydrate_passages(connection, &raw))?;
         Ok(Hydrated {
             dropped: ids.len().saturating_sub(units.len()),
             units,
@@ -281,7 +312,7 @@ impl ReadSnapshot {
     /// Typed store errors only; malformed rows report `Corrupt`.
     pub fn hydrate_files(&self, ids: &[FileId]) -> Result<Hydrated<FileView>> {
         let raw: Vec<i64> = ids.iter().map(|id| id.0).collect();
-        let units = db::hydrate_files(self.connection()?, &raw)?;
+        let units = self.with(|connection| db::hydrate_files(connection, &raw))?;
         Ok(Hydrated {
             dropped: ids.len().saturating_sub(units.len()),
             units,
@@ -294,7 +325,7 @@ impl ReadSnapshot {
     ///
     /// Typed store errors only.
     pub fn list_roots(&self) -> Result<Vec<Root>> {
-        db::list_roots(self.connection()?)
+        self.with(db::list_roots)
     }
 
     /// One registered root.
@@ -303,7 +334,7 @@ impl ReadSnapshot {
     ///
     /// Typed store errors only.
     pub fn get_root(&self, id: &str) -> Result<Option<Root>> {
-        db::get_root(self.connection()?, id)
+        self.with(|connection| db::get_root(connection, id))
     }
 
     /// One registered root by its canonical path.
@@ -312,7 +343,7 @@ impl ReadSnapshot {
     ///
     /// Typed store errors only.
     pub fn get_root_by_path(&self, path: &str) -> Result<Option<Root>> {
-        db::get_root_by_path(self.connection()?, path)
+        self.with(|connection| db::get_root_by_path(connection, path))
     }
 
     /// Absolute paths of the files of one root.
@@ -321,15 +352,16 @@ impl ReadSnapshot {
     ///
     /// Typed store errors only.
     pub fn file_paths_under_root(&self, root_id: &str) -> Result<Vec<String>> {
-        let mut statement = self
-            .connection()?
-            .prepare("SELECT path FROM files WHERE root_id = ?1 ORDER BY path")
-            .map_err(sqlite_to_store_error)?;
-        let rows = statement
-            .query_map(params![root_id], |row| row.get::<_, String>(0))
-            .map_err(sqlite_to_store_error)?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(sqlite_to_store_error)
+        self.with(|connection| {
+            let mut statement = connection
+                .prepare("SELECT path FROM files WHERE root_id = ?1 ORDER BY path")
+                .map_err(sqlite_to_store_error)?;
+            let rows = statement
+                .query_map(params![root_id], |row| row.get::<_, String>(0))
+                .map_err(sqlite_to_store_error)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(sqlite_to_store_error)
+        })
     }
 
     /// Most recent indexing time over all files.
@@ -338,7 +370,7 @@ impl ReadSnapshot {
     ///
     /// Typed store errors only.
     pub fn last_indexed_at(&self) -> Result<Option<i64>> {
-        db::last_indexed_at(self.connection()?)
+        self.with(db::last_indexed_at)
     }
 
     /// Files of one root that are the path or live under it.
@@ -357,22 +389,23 @@ impl ReadSnapshot {
             return Ok(Vec::new());
         }
         prefix.push(std::path::MAIN_SEPARATOR);
-        let mut statement = self
-            .connection()?
-            .prepare(
-                "SELECT id FROM files
-                 WHERE root_id = ?1 AND (path = ?2 OR substr(path, 1, length(?3)) = ?3)
-                 ORDER BY id",
-            )
-            .map_err(sqlite_to_store_error)?;
-        let rows = statement
-            .query_map(params![root_id, path, prefix], |row| row.get::<_, i64>(0))
-            .map_err(sqlite_to_store_error)?;
-        let mut ids = Vec::new();
-        for row in rows {
-            ids.push(FileId(row.map_err(sqlite_to_store_error)?));
-        }
-        Ok(ids)
+        self.with(|connection| {
+            let mut statement = connection
+                .prepare(
+                    "SELECT id FROM files
+                     WHERE root_id = ?1 AND (path = ?2 OR substr(path, 1, length(?3)) = ?3)
+                     ORDER BY id",
+                )
+                .map_err(sqlite_to_store_error)?;
+            let rows = statement
+                .query_map(params![root_id, path, prefix], |row| row.get::<_, i64>(0))
+                .map_err(sqlite_to_store_error)?;
+            let mut ids = Vec::new();
+            for row in rows {
+                ids.push(FileId(row.map_err(sqlite_to_store_error)?));
+            }
+            Ok(ids)
+        })
     }
 
     /// Store counters.
@@ -381,7 +414,7 @@ impl ReadSnapshot {
     ///
     /// Typed store errors only.
     pub fn counts(&self) -> Result<seeky_core::Counts> {
-        db::counts(self.connection()?)
+        self.with(db::counts)
     }
 
     /// Indexed signature of one path.
@@ -393,7 +426,7 @@ impl ReadSnapshot {
         &self,
         path: &std::path::Path,
     ) -> Result<Option<seeky_core::FileSignature>> {
-        db::document_signature(self.connection()?, path)
+        self.with(|connection| db::document_signature(connection, path))
     }
 
     /// One document view by public ID.
@@ -402,7 +435,7 @@ impl ReadSnapshot {
     ///
     /// Typed store errors only.
     pub fn document(&self, doc_id: &str) -> Result<Option<seeky_core::DocumentView>> {
-        db::get_document(self.connection()?, doc_id)
+        self.with(|connection| db::get_document(connection, doc_id))
     }
 
     /// Absolute path of one public document ID.
@@ -411,7 +444,7 @@ impl ReadSnapshot {
     ///
     /// Typed store errors only.
     pub fn document_path(&self, doc_id: &str) -> Result<Option<std::path::PathBuf>> {
-        db::document_path(self.connection()?, doc_id)
+        self.with(|connection| db::document_path(connection, doc_id))
     }
 
     /// One setting value.
@@ -420,7 +453,7 @@ impl ReadSnapshot {
     ///
     /// Typed store errors only.
     pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
-        db::get_setting(self.connection()?, key)
+        self.with(|connection| db::get_setting(connection, key))
     }
 
     /// First metadata field required by a predicate but absent from the index.
@@ -432,7 +465,7 @@ impl ReadSnapshot {
         &self,
         filter: &seeky_core::ResolvedFilter,
     ) -> Result<Option<&'static str>> {
-        db::missing_filter_metadata(self.connection()?, filter)
+        self.with(|connection| db::missing_filter_metadata(connection, filter))
     }
 
     /// Attempt a write on this snapshot's reader connection.
@@ -441,10 +474,12 @@ impl ReadSnapshot {
     /// used by `reader_connections_reject_writes` (SPEC-0006-R7).
     #[doc(hidden)]
     pub fn attempt_write_for_test(&self) -> Result<()> {
-        self.connection()?
-            .execute("INSERT INTO settings(key, value) VALUES ('probe', '1')", [])
-            .map(|_| ())
-            .map_err(sqlite_to_store_error)
+        self.with(|connection| {
+            connection
+                .execute("INSERT INTO settings(key, value) VALUES ('probe', '1')", [])
+                .map(|_| ())
+                .map_err(sqlite_to_store_error)
+        })
     }
 
     /// Two-level page counts used by the storage report.
@@ -453,11 +488,12 @@ impl ReadSnapshot {
     ///
     /// Typed store errors only.
     pub fn page_count(&self) -> Result<u64> {
-        let pages: i64 = self
-            .connection()?
-            .query_row("PRAGMA page_count", [], |row| row.get(0))
-            .map_err(sqlite_to_store_error)?;
-        Ok(u64::try_from(pages).unwrap_or(0))
+        self.with(|connection| {
+            let pages: i64 = connection
+                .query_row("PRAGMA page_count", [], |row| row.get(0))
+                .map_err(sqlite_to_store_error)?;
+            Ok(u64::try_from(pages).unwrap_or(0))
+        })
     }
 }
 
@@ -479,9 +515,21 @@ pub struct Hydrated<T> {
     pub dropped: usize,
 }
 
+impl Hydration for ReadSnapshot {
+    fn hydrate(&self, ids: &[PassageId]) -> Result<Vec<ChunkContext>> {
+        let raw: Vec<i64> = ids.iter().map(|id| id.0).collect();
+        self.with(|connection| db::chunk_contexts(connection, &raw))
+    }
+
+    fn ordinal_zero_passages(&self, files: &[FileId]) -> Result<Vec<Option<PassageId>>> {
+        let raw: Vec<i64> = files.iter().map(|id| id.0).collect();
+        let passages = self.with(|connection| db::ordinal_zero_passages(connection, &raw))?;
+        Ok(passages.into_iter().map(|id| id.map(PassageId)).collect())
+    }
+}
+
 impl SearchStore for ReadSnapshot {
     fn all_embeddings(&self) -> Result<Vec<(i64, Vec<f32>)>> {
-        let connection = self.connection()?;
         let Some(instance) = self.instance(IndexKind::Vector)? else {
             return Ok(Vec::new());
         };
@@ -491,16 +539,15 @@ impl SearchStore for ReadSnapshot {
             }
             .into());
         }
-        db::all_embeddings(connection, instance.instance_id)
+        self.with(|connection| db::all_embeddings(connection, instance.instance_id, None))
     }
 
     fn bm25_filtered(
         &self,
         query: &str,
         limit: usize,
-        filter: Option<&seeky_core::ResolvedFilter>,
+        filter: Option<&ResolvedFilter>,
     ) -> Result<Vec<(i64, f64)>> {
-        let connection = self.connection()?;
         let Some(instance) = self.instance(IndexKind::Lexical)? else {
             return Ok(Vec::new());
         };
@@ -510,35 +557,49 @@ impl SearchStore for ReadSnapshot {
             }
             .into());
         }
-        db::bm25_filtered(connection, instance.instance_id, query, limit, filter)
+        let files = filter
+            .map(|filter| self.filter_file_set(filter))
+            .transpose()?;
+        self.with(|connection| {
+            db::bm25_filtered(
+                connection,
+                instance.instance_id,
+                query,
+                limit,
+                files.as_ref(),
+            )
+        })
     }
 
     fn filename_chunks_filtered(
         &self,
         query: &str,
         limit: usize,
-        filter: Option<&seeky_core::ResolvedFilter>,
+        filter: Option<&ResolvedFilter>,
     ) -> Result<Vec<i64>> {
-        let connection = self.connection()?;
         if self.instance(IndexKind::Filename)?.is_none() {
             return Ok(Vec::new());
         }
-        db::filename_filtered(connection, query, limit, filter)
+        let files = filter
+            .map(|filter| self.filter_file_set(filter))
+            .transpose()?;
+        self.with(|connection| {
+            let ids = db::filename_files(connection, query, limit, files.as_ref())?;
+            let passages = db::ordinal_zero_passages(connection, &ids)?;
+            Ok(passages.into_iter().flatten().collect())
+        })
     }
 
     fn chunk_contexts(&self, ids: &[i64]) -> Result<Vec<ChunkContext>> {
-        db::chunk_contexts(self.connection()?, ids)
+        self.with(|connection| db::chunk_contexts(connection, ids))
     }
 
-    fn chunk_ids_matching(&self, filter: &seeky_core::ResolvedFilter) -> Result<Vec<i64>> {
-        db::chunk_ids_matching(self.connection()?, filter)
+    fn chunk_ids_matching(&self, filter: &ResolvedFilter) -> Result<Vec<i64>> {
+        self.with(|connection| db::chunk_ids_matching(connection, filter))
     }
 
-    fn missing_filter_metadata(
-        &self,
-        filter: &seeky_core::ResolvedFilter,
-    ) -> Result<Option<&'static str>> {
-        db::missing_filter_metadata(self.connection()?, filter)
+    fn missing_filter_metadata(&self, filter: &ResolvedFilter) -> Result<Option<&'static str>> {
+        self.with(|connection| db::missing_filter_metadata(connection, filter))
     }
 }
 
@@ -562,10 +623,13 @@ struct InstanceRow {
     id: i64,
     kind: String,
     modality: Option<String>,
+    backend: String,
+    backend_version: i64,
     build_key: String,
     space_key: Option<String>,
     parity_group: Option<String>,
     dimension: Option<i64>,
+    encoding: Option<String>,
     metric: Option<String>,
     location: String,
     applied_through: i64,
@@ -589,8 +653,9 @@ fn build_generation_snapshot(
     let rows: Vec<InstanceRow> = {
         let mut statement = connection
             .prepare(
-                "SELECT i.id, i.kind, i.modality, i.build_key, i.space_key, i.parity_group,
-                        i.dimension, i.metric, i.location, i.applied_through, i.units, i.state
+                "SELECT i.id, i.kind, i.modality, i.backend, i.backend_version, i.build_key,
+                        i.space_key, i.parity_group, i.dimension, i.encoding, i.metric,
+                        i.location, i.applied_through, i.units, i.state
                  FROM index_instances i
                  JOIN generation_components gc ON gc.instance_id = i.id
                  WHERE gc.generation_id = ?1
@@ -603,15 +668,18 @@ fn build_generation_snapshot(
                     id: row.get(0)?,
                     kind: row.get(1)?,
                     modality: row.get(2)?,
-                    build_key: row.get(3)?,
-                    space_key: row.get(4)?,
-                    parity_group: row.get(5)?,
-                    dimension: row.get(6)?,
-                    metric: row.get(7)?,
-                    location: row.get(8)?,
-                    applied_through: row.get(9)?,
-                    units: row.get(10)?,
-                    state: row.get(11)?,
+                    backend: row.get(3)?,
+                    backend_version: row.get(4)?,
+                    build_key: row.get(5)?,
+                    space_key: row.get(6)?,
+                    parity_group: row.get(7)?,
+                    dimension: row.get(8)?,
+                    encoding: row.get(9)?,
+                    metric: row.get(10)?,
+                    location: row.get(11)?,
+                    applied_through: row.get(12)?,
+                    units: row.get(13)?,
+                    state: row.get(14)?,
                 })
             })
             .map_err(sqlite_to_store_error)?
@@ -639,6 +707,9 @@ fn build_generation_snapshot(
                 kind,
                 modality: row.modality.as_deref().and_then(modality_from_str),
                 build_key: row.build_key,
+                backend: row.backend,
+                backend_version: u32::try_from(row.backend_version).unwrap_or(0),
+                encoding: row.encoding,
                 space_key: row.space_key,
                 parity_group: row.parity_group,
                 dimension: row.dimension.and_then(|value| u32::try_from(value).ok()),

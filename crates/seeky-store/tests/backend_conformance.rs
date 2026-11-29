@@ -1,0 +1,393 @@
+//! Backend conformance suite (SPEC-0006-R21, R22, §6.1).
+//!
+//! `backend_conformance::*` runs the same contract over every as-built backend:
+//! at most `limit` hits, finite scores with higher better, descending score then
+//! ascending unit id, only units of the snapshot's committed state, identical
+//! output for identical snapshot and input, and — where the backend declares
+//! `supports_pushdown` — the top `limit` *among the allowed units* (R22).
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use common::TestDir;
+use seeky_core::{
+    FileId, FileSet, FilenameQuery, IndexKind, LexicalQuery, Modality, PassageId, QueryVector,
+    Scored, UnitFilter, UnitRef,
+};
+use seeky_store::{Store, WriteCommand};
+
+/// Synthetic corpus: six files in one whole-second batch.
+fn seeded() -> Result<(TestDir, Store), Box<dyn std::error::Error>> {
+    let test_dir = TestDir::new()?;
+    let store = common::open(&test_dir)?;
+    store.ensure_text_generation(common::semantic_recipe(4))?;
+    let root = common::add_root(&store, test_dir.path())?;
+    for index in 0..6 {
+        let path = test_dir.join(&format!("subjects/alpha-{index}.txt"));
+        let name = format!("subject {index} alpha");
+        let mut values = vec![0.0_f32; 4];
+        values[0] = 1.0 / (index as f32 + 1.0);
+        values[1] = 0.5;
+        common::write_file_with_vector(
+            &store,
+            &root,
+            &path,
+            &name,
+            "alpha body\nsecond line",
+            values,
+        )?;
+    }
+    Ok((test_dir, store))
+}
+
+/// R21 invariants for any backend.
+fn assert_contract<U: Ord + std::fmt::Debug>(hits: &[Scored<U>], limit: usize) {
+    assert!(hits.len() <= limit, "more than {limit} hits: {hits:?}");
+    for hit in hits {
+        assert!(hit.score.is_finite(), "non-finite score: {hits:?}");
+    }
+    for pair in hits.windows(2) {
+        let order = pair[1]
+            .score
+            .total_cmp(&pair[0].score)
+            .then_with(|| pair[0].unit.cmp(&pair[1].unit));
+        assert!(
+            order != std::cmp::Ordering::Greater,
+            "not sorted by score desc then unit asc: {hits:?}"
+        );
+    }
+}
+
+fn all_files(store: &Store) -> Vec<FileId> {
+    store
+        .read()
+        .expect("snapshot")
+        .filter_file_set(&seeky_core::ResolvedFilter::default())
+        .expect("files")
+        .ids()
+        .to_vec()
+}
+
+mod backend_conformance {
+    use super::*;
+
+    #[test]
+    fn lexical_backend_obeys_r21() -> Result<(), Box<dyn std::error::Error>> {
+        // SPEC-0006-R21
+        let (_dir, store) = seeded()?;
+        let snapshot = store.read()?;
+        let index = snapshot.lexical()?.expect("lexical backend");
+        assert_eq!(index.descriptor().kind, IndexKind::Lexical);
+        assert!(index.descriptor().supports_pushdown);
+        let query = LexicalQuery {
+            text: "\"alpha\"*".into(),
+        };
+        let first = index.search(&query, UnitFilter::All, 2)?;
+        assert_contract(&first, 2);
+        assert_eq!(first.len(), 2);
+        let second = index.search(&query, UnitFilter::All, 2)?;
+        assert_eq!(first, second, "identical snapshot and input must agree");
+        // Every returned passage is committed in this snapshot.
+        let hydrated = seeky_core::Hydration::hydrate(
+            &snapshot,
+            &first.iter().map(|hit| hit.unit).collect::<Vec<_>>(),
+        )?;
+        assert_eq!(hydrated.len(), first.len());
+        Ok(())
+    }
+
+    #[test]
+    fn lexical_backend_omits_units_deleted_after_its_snapshot()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // SPEC-0006-R21: only units committed at or before the snapshot.
+        let (_dir, store) = seeded()?;
+        let before = store.read()?;
+        let query = LexicalQuery {
+            text: "\"alpha\"*".into(),
+        };
+        let old_hits = before
+            .lexical()?
+            .expect("lexical")
+            .search(&query, UnitFilter::All, 20)?;
+        assert_eq!(old_hits.len(), 6);
+        let victim = all_files(&store)[0];
+        store
+            .writer()
+            .submit(WriteCommand::DeleteFile(victim))?
+            .wait()?;
+        let after = store.read()?;
+        let new_hits = after
+            .lexical()?
+            .expect("lexical")
+            .search(&query, UnitFilter::All, 20)?;
+        assert_eq!(new_hits.len(), 5);
+        // The pinned snapshot still serves the deleted unit.
+        let pinned = before
+            .lexical()?
+            .expect("lexical")
+            .search(&query, UnitFilter::All, 20)?;
+        assert_eq!(pinned, old_hits);
+        Ok(())
+    }
+
+    #[test]
+    fn filename_backend_obeys_r21_and_the_poc_order() -> Result<(), Box<dyn std::error::Error>> {
+        // SPEC-0006-R21, R23: whole-second modified, then title.
+        let (_dir, store) = seeded()?;
+        let snapshot = store.read()?;
+        let index = snapshot.filename()?.expect("filename backend");
+        assert_eq!(index.descriptor().kind, IndexKind::Filename);
+        let query = FilenameQuery {
+            text: "alpha".into(),
+        };
+        let hits = index.search(&query, UnitFilter::All, 20)?;
+        assert_contract(&hits, 20);
+        assert_eq!(hits.len(), 6);
+        let title_order: Vec<String> = hits
+            .iter()
+            .map(|hit| {
+                snapshot
+                    .hydrate_files(&[hit.unit])
+                    .expect("hydrate")
+                    .units
+                    .into_iter()
+                    .next()
+                    .expect("file")
+                    .title
+            })
+            .collect();
+        let mut expected = title_order.clone();
+        expected.sort();
+        assert_eq!(title_order, expected, "same second: title ascending");
+        let again = index.search(&query, UnitFilter::All, 20)?;
+        assert_eq!(hits, again);
+        Ok(())
+    }
+
+    #[test]
+    fn vector_backend_obeys_r21() -> Result<(), Box<dyn std::error::Error>> {
+        // SPEC-0006-R21
+        let (_dir, store) = seeded()?;
+        let snapshot = store.read()?;
+        let index = snapshot.vector(Modality::Text)?.expect("vector backend");
+        assert_eq!(index.descriptor().kind, IndexKind::Vector);
+        assert_eq!(index.space().dimension, 4);
+        assert_eq!(index.space().modality, Modality::Text);
+        let values = [1.0_f32, 0.0, 0.0, 0.0];
+        let query = QueryVector {
+            space_key: &index.space().space_key,
+            values: &values,
+        };
+        let hits = index.search(&query, UnitFilter::All, 3)?;
+        assert_contract(&hits, 3);
+        assert_eq!(hits.len(), 3);
+        assert!(matches!(hits[0].unit, UnitRef::Passage(_)));
+        let again = index.search(&query, UnitFilter::All, 3)?;
+        assert_eq!(hits, again);
+        Ok(())
+    }
+
+    /// R22: a push-down backend returns the top `limit` among allowed units,
+    /// not the top `limit` overall filtered afterwards.
+    #[test]
+    fn pushdown_returns_top_k_of_allowed_units() -> Result<(), Box<dyn std::error::Error>> {
+        let (_dir, store) = seeded()?;
+        let snapshot = store.read()?;
+        let files = all_files(&store);
+        // The lowest-scoring pair for the vector backend and the filename order.
+        let allowed = FileSet::new(vec![files[4], files[5]]);
+
+        let lexical = snapshot.lexical()?.expect("lexical");
+        let lexical_query = LexicalQuery {
+            text: "\"alpha\"*".into(),
+        };
+        let unfiltered = lexical.search(&lexical_query, UnitFilter::All, 20)?;
+        let pushed = lexical.search(&lexical_query, UnitFilter::Files(&allowed), 2)?;
+        assert_eq!(pushed.len(), 2);
+        let allowed_passages: Vec<PassageId> =
+            seeky_core::Hydration::ordinal_zero_passages(&snapshot, &[files[4], files[5]])?
+                .into_iter()
+                .flatten()
+                .collect();
+        assert!(
+            pushed
+                .iter()
+                .all(|hit| allowed_passages.contains(&hit.unit)),
+            "pushed hits must all be allowed: {pushed:?}"
+        );
+        assert_eq!(
+            pushed,
+            unfiltered
+                .iter()
+                .copied()
+                .filter(|hit| allowed_passages.contains(&hit.unit))
+                .take(2)
+                .collect::<Vec<_>>()
+        );
+
+        let filename = snapshot.filename()?.expect("filename");
+        let filename_query = FilenameQuery {
+            text: "alpha".into(),
+        };
+        let pushed = filename.search(&filename_query, UnitFilter::Files(&allowed), 2)?;
+        assert_eq!(pushed.len(), 2);
+        assert_eq!(pushed[0].unit, files[4], "poc order, no post-filter");
+        assert_eq!(pushed[1].unit, files[5]);
+
+        let vector = snapshot.vector(Modality::Text)?.expect("vector");
+        let values = [1.0_f32, 0.0, 0.0, 0.0];
+        let query = QueryVector {
+            space_key: &vector.space().space_key,
+            values: &values,
+        };
+        let all = vector.search(&query, UnitFilter::All, 20)?;
+        let pushed = vector.search(&query, UnitFilter::Files(&allowed), 2)?;
+        assert_eq!(pushed.len(), 2);
+        let allowed_units: Vec<UnitRef> =
+            seeky_core::Hydration::ordinal_zero_passages(&snapshot, &[files[4], files[5]])?
+                .into_iter()
+                .flatten()
+                .map(UnitRef::Passage)
+                .collect();
+        assert_eq!(
+            pushed,
+            all.iter()
+                .copied()
+                .filter(|hit| allowed_units.contains(&hit.unit))
+                .take(2)
+                .collect::<Vec<_>>()
+        );
+        Ok(())
+    }
+
+    /// Property (SPEC-0006-R21): for any limit and allowed set, every as-built
+    /// backend returns sorted, bounded, finite, deterministic hits.
+    ///
+    /// The "generator" is a fixed xorshift sequence, so the test is deterministic
+    /// and needs no extra dependency.
+    #[test]
+    fn results_sorted_bounded_finite_deterministic() -> Result<(), Box<dyn std::error::Error>> {
+        let (_dir, store) = seeded()?;
+        let snapshot = store.read()?;
+        let files = all_files(&store);
+        let lexical = snapshot.lexical()?.expect("lexical");
+        let filename = snapshot.filename()?.expect("filename");
+        let vector = snapshot.vector(Modality::Text)?.expect("vector");
+        let lexical_query = LexicalQuery {
+            text: "\"alpha\"*".into(),
+        };
+        let filename_query = FilenameQuery {
+            text: "alpha".into(),
+        };
+        let values = [1.0_f32, 0.25, 0.0, 0.0];
+        let vector_query = QueryVector {
+            space_key: &vector.space().space_key,
+            values: &values,
+        };
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        for _ in 0..32 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let limit = (state % 9) as usize;
+            let keep = (state >> 8) as usize % (files.len() + 1);
+            let allowed = FileSet::new(files.iter().copied().take(keep).collect());
+            let filter = UnitFilter::Files(&allowed);
+            let lexical_hits = lexical.search(&lexical_query, filter, limit)?;
+            assert_contract(&lexical_hits, limit);
+            assert_eq!(lexical_hits, lexical.search(&lexical_query, filter, limit)?);
+            let filename_hits = filename.search(&filename_query, filter, limit)?;
+            assert_contract(&filename_hits, limit);
+            assert_eq!(
+                filename_hits,
+                filename.search(&filename_query, filter, limit)?
+            );
+            let vector_hits = vector.search(&vector_query, filter, limit)?;
+            assert_contract(&vector_hits, limit);
+            assert_eq!(vector_hits, vector.search(&vector_query, filter, limit)?);
+            if limit == 0 {
+                assert!(
+                    lexical_hits.is_empty() && filename_hits.is_empty() && vector_hits.is_empty()
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+/// R22: a backend without push-down reports `Post` — proven in `seeky-search`
+/// (`non_pushdown_backend_reports_post`); this test keeps the descriptor honest.
+#[test]
+fn as_built_backends_declare_pushdown() -> Result<(), Box<dyn std::error::Error>> {
+    let (_dir, store) = seeded()?;
+    let snapshot = store.read()?;
+    assert!(
+        snapshot
+            .lexical()?
+            .expect("lexical")
+            .descriptor()
+            .supports_pushdown
+    );
+    assert!(
+        snapshot
+            .filename()?
+            .expect("filename")
+            .descriptor()
+            .supports_pushdown
+    );
+    assert!(
+        snapshot
+            .vector(Modality::Text)?
+            .expect("vector")
+            .descriptor()
+            .supports_pushdown
+    );
+    assert_eq!(
+        snapshot.lexical()?.expect("lexical").descriptor().backend,
+        "fts5"
+    );
+    Ok(())
+}
+
+/// The filename channel feeds the same unit space as the other channels only
+/// through the ordinal-0 mapping the caller owns (SPEC-0006-R23).
+#[test]
+fn filename_hits_map_to_ordinal_zero_passages() -> Result<(), Box<dyn std::error::Error>> {
+    let (_dir, store) = seeded()?;
+    let snapshot = store.read()?;
+    let files = all_files(&store);
+    let passages = seeky_core::Hydration::ordinal_zero_passages(&snapshot, &files)?;
+    assert_eq!(passages.len(), files.len());
+    for passage in passages {
+        let passage = passage.expect("ordinal-0 passage");
+        assert!(snapshot.hydrate_passages(&[passage])?.units[0].ordinal == 0);
+    }
+    Ok(())
+}
+
+/// A candidate depth of zero asks each backend for nothing (the empty-store
+/// path of the pipeline).
+#[test]
+fn zero_depth_returns_no_hits() -> Result<(), Box<dyn std::error::Error>> {
+    let (_dir, store) = seeded()?;
+    let snapshot = store.read()?;
+    let lexical = snapshot.lexical()?.expect("lexical");
+    let lexical_query = LexicalQuery {
+        text: "\"alpha\"*".into(),
+    };
+    assert!(
+        lexical
+            .search(&lexical_query, UnitFilter::All, 0)?
+            .is_empty()
+    );
+    let filename = snapshot.filename()?.expect("filename");
+    let filename_query = FilenameQuery {
+        text: "alpha".into(),
+    };
+    assert!(
+        filename
+            .search(&filename_query, UnitFilter::All, 0)?
+            .is_empty()
+    );
+    Ok(())
+}
