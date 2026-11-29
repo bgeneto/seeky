@@ -575,7 +575,8 @@ Rules:
 | Phase 0 | In progress | WP-0.1 to WP-0.5 done (WP-0.4 after H4 approval on 2026-11-27); gate H3 (T1-emulated profile: CPUs 0–7, 12 GiB Job Object, High Performance) approved 2026-11-27; WP-0.6 K1–K4 gate report committed (K1 embedder/reranker and K3 fire, K4 does not; OCR passes on the isolated O2 reading chosen at H5); WP-0.6 done after H5 (2026-11-27): ADR-0019 stands for embedders and OCR, the reranker budget goes to ADR-0027 (Accepted 2026-11-27). Pre-flight fixes done outside any WP: fmt, clippy `-D warnings`, `hw-tests` feature, HTML fix, Auto is CPU-only until the NPU is validated ([conformance audit](../validation/poc-conformance-audit.md)). SPEC-0001 and SPEC-0002 v1 Implemented; manual Phase 0 app checks remain |
 | Phase 1 | In progress | WP-1.1 `seeky-eval` merged (SPEC-0003 R1–R14); WP-1.3 Done (R1–R14, full-scale `sdc-s` verified at 10,000 files and 109,689 passages); WP-1.5 Done (SPEC-0003 R23–R24, 11 public datasets pinned and verified offline); WP-1.2 `seeky-bench` implements R15–R22/R32 and SPEC-0002 v1.1, with the real smoke eval waiting on WP-1.4/H6; WP-1.6 Done (`seeky-bench perf`, SPEC-0003 R25–R28); WP-1.7 In progress (H3 approved, `perf --queries-file` + T1-emulated launcher merged; timed `sdc-s` run awaits quiet window after WP-0.6, quality half unblocked: `sdc-v1` published); WP-1.4 Done: `sdc-v1` H6-reviewed and published (720 queries, 360 dev / 360 test; depth-20 run pooling deferred to `sdc-v2`, SPEC-0004 0.8); WP-1.8 smoke-gate + PDFium/re-baseline prep merged, dormant until H6 (§15.3) |
 | Phase 7 | In progress | SPEC-0014 v1 complete: WP-7.1 (i18n) and WP-7.2 (themes) Done; WP-7.3–WP-7.9 wait for SPEC-0014 v2 and WP-4.3 |
-| Phases 2-6, 8-9 | Not started | - |
+| Phase 2 | In progress | WP-2.2 offline toolchain merged (R24–R27, R29; R28's Rust cross-language test and R30 deploy/confirm follow WP-2.1); WP-2.1 in progress (manifest, `seeky-core` traits, CPU ORT adapter); WP-2.4 next |
+| Phases 3-6, 8-9 | Not started | - |
 | Phase 10 | Not started | Planned per ADR-0023, accepted 2026-11-27 (optional visual pack; off the 1.0 critical path) |
 
 ### 15.3 Work packages
@@ -597,7 +598,7 @@ Rules:
 | 1.7 | In progress | Gate H3 approved 2026-11-27 (`T1-emulated`: logical CPUs `0-7`, `12 GiB` Windows Job Object memory cap, AC / High Performance); `seeky-bench index` validates SDC manifests without frozen qrels and `seeky-bench perf --queries-file` loads strictly `split == "dev"` queries (`tools/seeky-bench/src/corpus.rs`, `perf.rs`, `tests/perf.rs`: `perf_queries_file_runs_sdc_without_frozen_qrels`, `perf_queries_file_rejects_test_only_or_test_named_files`); launcher `tools/seeky-bench/scripts/run-t1-emulated.ps1`, B0 configs `tools/seeky-bench/configs/b0-poc-{cpu,lexical}.json`, and runbook `docs/benchmarks/wp17-perf-runbook.md`; [PR #24](https://github.com/bgeneto/seeky/pull/24); commits: `git log --grep "WP-1.7"` | Remaining: run the T1-emulated `sdc-s` perf measurements in a quiet window once WP-0.6 completes, then run the B0 quality evaluations (PoC vs BM25-only, dense-only, filename-only, Gety 0.2/0.8) on the published `sdc-v1` (disclosing its unjudged top-20 rate; the depth-20 top-up becomes `sdc-v2`), commit the B0 report, and lock budgets by ADR |
 | 1.8 | In progress | [SPEC-0003](../specs/SPEC-0003-evaluation-harness.md) R29–R31 implemented: `tools/seeky-bench/src/smoke_gate.rs` (typed gate reasons, R30 provenance, R31 run invariants and repeat determinism, ADR-gated `--allow-config-change <ADR-NNNN>` re-baseline override), `compare --gate wp1.8` writes a `smoke_gate` report; tests `tools/seeky-bench/tests/wp18_gate.rs` (synthetic verified `sdc-smoke` fixture); dormant job `.github/workflows/smoke-gate.yml` (pinned Linux x64 PDFium `chromium/8179` with SHA-256 + cache, OCR absent until WP-3.8, `smoke-rebaseline` PR/dispatch path); runbook `docs/benchmarks/smoke-gate-activation.md`; [PR #22](https://github.com/bgeneto/seeky/pull/22), [PR #23](https://github.com/bgeneto/seeky/pull/23); commits: `git log --grep "WP-1.8"` | `sdc-smoke-v1` is published on `main` ([PR #26](https://github.com/bgeneto/seeky/pull/26)), so the job is active. Remaining activation: confirm the first active CI run on a PR, create the `smoke-rebaseline` label, and make the job a required check |
 | 2.1 | Not started | — | — |
-| 2.2 | Not started | — | — |
+| 2.2 | In progress | [SPEC-0005](../specs/SPEC-0005-model-manifest-and-ort-adapter.md) v1.0 R24–R30; `tools/model-export/` v2 (`export`, `quantize`, `parity`, `emit-manifest`, `screen`) with the external-workspace guard, offline stages, exit-124 timeout, static-bucket export, quantization matrix, dev-only calibration, parity groups, isolated NPU probes, deterministic `model.json`/`parity.jsonl`, and a hash-keyed Stage A cache writing canonical TREC runs; `tools/seeky-bench/src/bakeoff.rs` and `tests/bakeoff.rs` (Stage A screen, Pareto frontier, §8.5 deployment-cost table, budget checks, SPEC-0003-R21 guard); 137 Python tests; [PR #34](https://github.com/bgeneto/seeky/pull/34); commits: `git log --grep "WP-2.2"` | R24–R27 and R29 Implemented. Remaining: R28's Rust cross-language test `emitted_manifest_loads_in_seeky_infer` and R30's Stage B/C deploy/confirm after WP-2.1 merges; the SDC dev Stage A interchange is decided in the [decision log](decision-log.md) D-0003 (BEIR-layout dev set until the benchmark lane adds the SDC export before WP-2.6). |
 | 2.3 | Not started | — | Conditional: not triggered for embedders or OCR (H5, 2026-11-27); for the reranker, triggered only if no ORT candidate meets S6 at ≥ 10 pairs in WP-4.8 (ADR-0027) |
 | 2.4 | Not started | — | — |
 | 2.5 | Not started | — | — |
@@ -730,7 +731,11 @@ maintainer are in the [decision log](decision-log.md).
    [SPEC-0005](../specs/SPEC-0005-model-manifest-and-ort-adapter.md) v1.0
    are Accepted (2026-11-28; Option A for Q1–Q5, manifest `model.json`).
    The Phase 2 wave-1 briefs are committed in
-   [`agent-briefs.md`](agent-briefs.md) §7 (2026-11-28): WP-2.1 (manifest,
-   `seeky-core` traits, CPU ORT adapter) and the offline half of WP-2.2 are
-   running; WP-2.4 follows WP-2.1, and WP-2.13 follows WP-2.4. The
-   orchestrator starts each lane when its dependencies are merged.
+   [`agent-briefs.md`](agent-briefs.md) §7 (2026-11-28). WP-2.2's offline
+   toolchain is merged ([PR #34](https://github.com/bgeneto/seeky/pull/34)):
+   R24–R27 and R29 Implemented. Remaining for WP-2.2 after WP-2.1: the Rust
+   cross-language test `emitted_manifest_loads_in_seeky_infer` (R28) and
+   Stage B/C `bakeoff deploy|confirm` (R30); the SDC dev Stage A export is
+   the benchmark lane's input (decision log D-0003). WP-2.1 is in progress;
+   WP-2.4 starts after it, and WP-2.13 after both. The orchestrator starts
+   each lane when its dependencies are merged.
