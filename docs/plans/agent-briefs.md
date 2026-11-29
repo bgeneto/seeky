@@ -207,6 +207,7 @@ P3 WP-2.2 (Python stages) ──(after P1)──► WP-2.2 integration─┼─�
 | P7 | WP-2.7 lexical engine and analyzer bake-off | this workstation | WP-2.5 merged | `wp/2.7-lexical-bakeoff` |
 | P8 | WP-2.8 filename/path index bake-off | this workstation | WP-2.5 merged | `wp/2.8-filename-bakeoff` |
 | P9 | WP-2.11 OCR screening, Stage 0 + Stage A | this workstation | WP-1.1, WP-1.3, WP-2.2 done | `wp/2.11-ocr-screening` |
+| P10 | SPEC-0007 and SPEC-0008 drafts (Phase 3 prerequisites) | anywhere | WP-2.4/2.5/2.13 contracts merged | `spec/0007-0008-phase3` |
 
 Shared files that need a single owner at a time:
 
@@ -1613,6 +1614,57 @@ STOP: a licence is not clearly ADR-0022-allowed (exclude and report), a
 candidate's weights/runtime cannot be reproduced offline, downloads exceed
 the external workspace budget, or a new dependency is not licence-screened;
 report.
+```
+
+### Lane P10: SPEC-0007 and SPEC-0008 drafts (Phase 3 prerequisites)
+
+```text
+TASK: write **Draft** SPEC-0007 (indexing pipeline: durable jobs, scheduler
+and governor, two-speed lanes, embedding cache, startup reconcile) and
+SPEC-0008 (structured extraction, formats, language ID, chunking) from
+docs/specs/_template.md. Do not implement anything. Do not accept the specs;
+a separate acceptance reviewer does that under ADR-0029.
+RUNS ON: anywhere. BRANCH: spec/0007-0008-phase3 (two Draft PRs, so each can
+be accepted independently).
+READ: plan §3, §7 Phase 3, §9, §15; architecture/overview.md, indexing.md
+(all), inference-and-models.md, retrieval-engine.md where it constrains
+extraction; SPEC-0002 §9; SPEC-0006 §4.2-4.5 and §5.4; methodology §2.5,
+§5.2, §8.9; ADR-0018, ADR-0020, ADR-0024, ADR-0025; AGENTS.md.
+
+OWNED PATHS: docs/specs/SPEC-0007-indexing-pipeline.md and
+docs/specs/SPEC-0008-document-extraction.md only (SPEC-0007 exists as a
+partial Draft; replace its body with a complete, internally consistent
+Draft and bump its version). Nothing else. Propose spec-index/plan changes
+in the PR.
+
+SPEC-0007 MUST COVER: durable job semantics and idempotency; the two-speed
+fast/semantic lanes; dynamic batching and priorities; the governor's
+Default/FullSpeed/Paused modes and CPU/memory/battery ceilings (ADR-0025);
+search never waiting for indexing; the content-addressed embedding cache and
+rename/copy reuse (I5); startup reconcile and OS-journal accelerators (I4);
+crash recovery and shutdown; typed events/errors and privacy; the
+interfaces the engine and store expose. Requirements EARS with IDs tagged
+WP-3.1/WP-3.2/WP-3.3/WP-3.6, named tests in §6.1, and a §7 that lists
+blocking open questions first with recommendations.
+
+SPEC-0008 MUST COVER: structured extraction into blocks with locators and
+offsets for the supported document/code classes (TXT, MD, HTML, PDF, DOCX,
+XLSX, PPTX, ODT, RTF, EPUB, EML/MBOX), OCR provenance and the scanned path,
+language ID, token/structure-aware chunking and the in-document heading path
+(never the filename), the chunking key/version, ADR-0024 code indexing
+opt-in, timeout/memory/panic isolation and fuzz targets, typed errors, and
+privacy. Requirements EARS tagged WP-3.4/WP-3.5/WP-3.9, named tests, and a
+§7 with recommendations for extractor alternatives, chunking parameters,
+and worker-process isolation.
+
+CROSS-SPEC: keep SPEC-0006 as the owner of storage/generations and SPEC-0009
+as the owner of OCR packs; do not duplicate their requirements. Every
+requirement must be testable and match a named test or benchmark gate.
+
+DONE: two Draft PRs with the requirement-to-test matrix and proposed records
+(spec index rows Draft, plan §16). Never set Accepted. STOP if the
+architecture contradicts itself or the plan/specs conflict; record the
+conflict in §7 and report.
 ```
 
 ## 8. Where the unattended run ends
