@@ -15,6 +15,22 @@ use std::sync::Arc;
 /// Sidecar filename inside the data directory.
 pub const SIDECAR_NAME: &str = "index.metadata.json";
 
+/// A documented development path (`SEEKY_MODEL_DIR`, `SEEKY_ORT_LIB`), read by
+/// the harness and passed to the engine because a release build of the engine
+/// reads no path override (SPEC-0013-R22).
+fn dev_path(variable: &str) -> Option<PathBuf> {
+    std::env::var_os(variable).map(PathBuf::from)
+}
+
+/// The resource directory the engine resolves a bundled tier-0 library from
+/// (SPEC-0013-R24). The harness points it at the directory holding the PDFium
+/// library a runner provided, so a release build needs no path override.
+fn harness_resource_dir() -> Option<PathBuf> {
+    std::env::var_os("SEEKY_PDFIUM_DLL")
+        .map(PathBuf::from)
+        .and_then(|library| library.parent().map(Path::to_path_buf))
+}
+
 /// Sidecar path for a data directory.
 pub fn sidecar_path(data_dir: &Path) -> PathBuf {
     data_dir.join(SIDECAR_NAME)
@@ -87,10 +103,19 @@ impl EngineAdapter {
     ) -> Result<Self> {
         let engine_config = EngineConfig {
             data_dir: data_dir.to_path_buf(),
-            resource_dir: None,
+            resource_dir: harness_resource_dir(),
         };
         let engine = if config.semantic {
-            Engine::open(engine_config, events)
+            // The harness is non-shipping tooling (AGENTS section 3) and a
+            // release build of the engine ignores path overrides
+            // (SPEC-0013-R22), so the harness passes its documented development
+            // inputs explicitly instead of relying on the engine to read them.
+            Engine::open_with_paths_for_test(
+                engine_config,
+                events,
+                dev_path("SEEKY_MODEL_DIR"),
+                dev_path("SEEKY_ORT_LIB"),
+            )
         } else {
             Engine::open_lexical(engine_config, events)
         }

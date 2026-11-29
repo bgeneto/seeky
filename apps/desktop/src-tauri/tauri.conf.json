@@ -37,9 +37,6 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "resources": [
-      "resources/models/gety-embed-v0/openvino/model.xml",
-      "resources/models/gety-embed-v0/openvino/model.bin"
-    ]
+    "resources": ["resources/pdfium"]
   }
 }

@@ -23,10 +23,10 @@ _ENGINE_BIN = next(
     ),
     _HARNESS_DIR / "sdc-engine-roundtrip",
 )
-_PDFIUM = Path(
-    os.environ.get("SDC_PDFIUM_DLL", "")
-    or (Path(os.environ.get("LOCALAPPDATA", "")) / "Gety" / "lib" / "pdfium.dll")
-)
+# PDFium is a provisioned/bundled dependency, never discovered from another
+# application's installation (SPEC-0013-R22, R24). Point at a local copy with
+# SDC_PDFIUM_DLL (or the engine's documented SEEKY_PDFIUM_DLL).
+_PDFIUM = Path(os.environ.get("SDC_PDFIUM_DLL") or os.environ.get("SEEKY_PDFIUM_DLL", ""))
 
 
 def _passages_by_doc(root: Path) -> dict[str, list[dict]]:

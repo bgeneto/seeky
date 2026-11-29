@@ -209,16 +209,19 @@ pub fn job_error_kind(error: ExtractError) -> JobErrorKind {
 /// `seeky_extract::InProcessExtraction` (whose structured blocks also require the
 /// SPEC-0007/0002 golden re-capture of D-0015).
 pub struct AsBuiltExtraction {
-    pdfium: PathBuf,
+    pdfium: Option<PathBuf>,
 }
 
 impl AsBuiltExtraction {
-    /// The facade bound to one PDFium library.
+    /// The facade bound to one PDFium library, or to none.
+    ///
+    /// With no library a PDF request is refused with the typed
+    /// `ExtractError::Unsupported` (SPEC-0013-R24): the installer ships PDFium
+    /// from the application directory, and a build without it keeps filename
+    /// and lexical search working.
     #[must_use]
-    pub fn new(pdfium: impl Into<PathBuf>) -> Self {
-        Self {
-            pdfium: pdfium.into(),
-        }
+    pub fn new(pdfium: Option<PathBuf>) -> Self {
+        Self { pdfium }
     }
 }
 
@@ -244,7 +247,21 @@ impl ExtractionService for AsBuiltExtraction {
                 limit_bytes: limits.max_input_bytes,
             });
         }
-        let text = seeky_extract::extract(input.path, &self.pdfium).map_err(|error| {
+        let text = match self.pdfium.as_deref() {
+            Some(pdfium) => seeky_extract::extract(input.path, pdfium),
+            // The installer ships PDFium, but a build or profile without it must
+            // still refuse a PDF with the typed error the pipeline already
+            // records, never a panic and never a silent empty document.
+            None if input.format == DocumentFormat::Pdf => {
+                return Err(ExtractError::Unsupported {
+                    format: DocumentFormat::Pdf,
+                });
+            }
+            // The v1 facade only opens PDFium for a PDF, so an empty path is
+            // never used by another format's extractor.
+            None => seeky_extract::extract(input.path, Path::new("")),
+        }
+        .map_err(|error| {
             // The facade's only typed distinction is a message string; the
             // adapter keeps the binary case and folds every other parse or open
             // failure into `Malformed`. It never copies the message, so no path
@@ -705,7 +722,7 @@ mod tests {
     fn as_built_facade_is_capped_and_typed() {
         let scratch = Scratch::new("facade");
         let path = scratch.write("renewal.txt", "the renewal contract is unsigned\n");
-        let service = AsBuiltExtraction::new("pdfium");
+        let service = AsBuiltExtraction::new(Some(PathBuf::from("pdfium")));
         let tight = ExtractLimits {
             max_input_bytes: 4,
             ..ExtractLimits::for_format(DocumentFormat::PlainText)

@@ -24,8 +24,9 @@ name = "seeky"
 path = "src/main.rs"
 
 [features]
-# Runs tests that need local assets or hardware (Gety model files, PDFium,
-# CUDA, Intel NPU). Off by default so `cargo test` is hardware-free.
+# Runs tests that need local assets or hardware (a model artifact named by
+# SEEKY_DEV_MODEL_DIR, PDFium, CUDA, Intel NPU). Off by default so `cargo test`
+# is hardware-free.
 hw-tests = ["seeky-engine/hw-tests"]
 
 [build-dependencies]

@@ -25,7 +25,14 @@
 *.docx binary
 *.xlsx binary
 *.pptx binary
+*.bin binary
+*.onnx binary
 
-# Large model artifacts are stored with Git LFS.
-*.bin filter=lfs diff=lfs merge=lfs -text
-*.onnx filter=lfs diff=lfs merge=lfs -text
+# Model weights and OpenVINO IR are never committed: a model is a provisioned
+# asset, and a developer build names an external directory instead
+# (SPEC-0013-R23; ADR-0007 is deprecated). No rule here may track `*.bin`,
+# `*.onnx`, `*.safetensors`, or `*.gguf`.
+#
+# The extraction fuzz corpus was added while a blanket `*.bin` rule existed, so
+# those small blobs stay LFS-tracked to keep existing clones resolvable.
+crates/seeky-extract/fuzz/corpus/**/*.bin filter=lfs diff=lfs merge=lfs -text

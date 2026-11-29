@@ -20,8 +20,9 @@ from the Gety reverse-engineering research in `docs/research/`.
 ![Seeky home](../../docs/assets/screenshots/seeky/home.png)
 
 See [`docs/product/vision.md`](../../docs/product/vision.md)
-for the accepted product direction and [`AGENTS.md`](../../AGENTS.md) for how to work here. The current PoC still depends on a local Gety
-installation, ships a temporary OpenVINO IR, and has a dark, English-only UI.
+for the accepted product direction and [`AGENTS.md`](../../AGENTS.md) for how to work here. The PoC was built from the Gety reverse-engineering research; it no
+longer depends on a Gety installation, no longer ships a model, and still has a
+dark, English-only UI.
 
 ---
 
@@ -58,8 +59,8 @@ installation, ships a temporary OpenVINO IR, and has a dark, English-only UI.
 Validated on Windows 11 x64 with an RTX 3090 and Intel AI Boost NPU. The final
 release build selected NPU in Settings and searched from the app:
 `5 results · 26 ms`, `hybrid BM25 + embeddings · NPU`, status bar
-`NPU · 384-d`. Copying only `seeky.exe` + `resources\` to another folder still
-resolved the bundled OpenVINO IR and searched in 46 ms. See
+`NPU · 384-d`. That validation ran with a locally placed model artifact and
+PDFium copy; the repository now ships neither (see §4). See
 [`docs/validation/seeky-poc-validation.md`](../../docs/validation/seeky-poc-validation.md)
 for commands and observed output.
 
@@ -104,9 +105,10 @@ Rust backend
   ├─ inference.rs CPU (ORT) / CUDA (ORT) / NPU (OpenVINO)
   └─ search.rs    BM25 + filename/path + cosine + RRF → snippets
         │
-        ├─ Gety CPU model:  onnx/model_uint8.onnx
-        ├─ Gety CUDA model: onnx_cuda/model_fp16.onnx
-        └─ Gety OpenVINO IR: resources/.../openvino/model.xml|bin
+        ├─ model weights:   provisioned assets (no bundled model)
+        ├─ ONNX Runtime:    provisioned asset
+        ├─ OpenVINO (NPU):  provisioned asset
+        └─ PDFium:          bundled in the installer, resources/pdfium/
 ```
 
 ### Retrieval (current PoC)
@@ -135,37 +137,40 @@ and length-bias correction. See
 - Node.js 20+ and npm
 - Rust stable (MSVC toolchain) and Visual Studio Build Tools
 - WebView2 (installed with Windows 11)
-- **Gety installed** at `%LOCALAPPDATA%\Gety` for the current PoC's
-  CPU/CUDA model files, PDFium, and runtimes; or set the env vars below.
-- NVIDIA driver + CUDA/cuDNN DLLs for CUDA (Gety downloads them under
-  `%APPDATA%\ai.gety\data\third_party_libs\cuda`)
-- Intel NPU driver + Gety's OpenVINO runtime for NPU
+- Git LFS, only to fetch the small extraction fuzz-corpus `.bin` fixtures
+- NVIDIA driver + CUDA/cuDNN DLLs for the frozen CUDA path
+- Intel NPU driver + OpenVINO runtime for NPU
 
-**Target slim setup:** the installed application will not require Gety. Required
-runtimes, model weights, tokenizers, and native libraries will be downloaded on
-first run from the seeky Cloudflare R2 bucket, verified, and cached for offline
-use. See
+**No other application's installation is required.** Runtime, model, and
+tokenizer files are provisioned assets, verified and cached for offline use; the
+repository commits none of them. PDFium ships in the installer so filename and
+lexical search work before any download. See
 [`docs/architecture/distribution-and-provisioning.md`](../../docs/architecture/distribution-and-provisioning.md).
 
 Backend availability is determined by model and runtime files. Actual device
 support is confirmed when the engine loads; selecting NPU on a machine without
 an Intel NPU fails with a clear error instead of silently falling back.
 
-### Model resolution
+### Asset resolution
 
-| Purpose | Path | Override |
+| Purpose | Release build | Development override (debug builds only) |
 |---|---|---|
-| CPU/CUDA + tokenizer | `%APPDATA%\ai.gety\data\models\gety-ai\gety-embed-v0\<rev>` | `SEEKY_GETY_MODEL_DIR` |
-| ONNX Runtime | `%APPDATA%\ai.gety\data\ep\onnxruntime.dll` | `SEEKY_ORT_DLL` |
-| OpenVINO runtime | `%APPDATA%\ai.gety\data\third_party_libs\openvino` | `SEEKY_OPENVINO_DIR` |
-| PDFium | `%LOCALAPPDATA%\Gety\lib\pdfium.dll` | `SEEKY_PDFIUM_DLL` |
-| NPU IR | bundled in `src-tauri/resources/models/gety-embed-v0/openvino` | `SEEKY_NPU_DIR` |
+| PDFium (tier 0, bundled) | `<resource-dir>/resources/pdfium/<library>` | `SEEKY_PDFIUM_DLL` |
+| Model manifest directory | provisioned asset (WP-6.3) | `SEEKY_MODEL_DIR` |
+| ONNX Runtime | provisioned asset (WP-6.3) | `SEEKY_ORT_LIB` |
+| Local `hw-tests` model artifact | not applicable | `SEEKY_DEV_MODEL_DIR` |
 
-The 118.6 MB OpenVINO IR is temporarily included under
-`src-tauri/resources/models` so the current NPU path works without a download.
-CPU/CUDA model files are read from the local Gety installation. This is
-transitional; the target slim setup downloads verified assets from R2 and
-removes the bundled IR.
+PDFium is looked up under the application directory — `<resource-dir>/resources/pdfium/`,
+then `<resource-dir>/pdfium/`, then `<resource-dir>/` — and never on `PATH`, in
+the current directory, or in another application's installation. A release build
+ignores every `SEEKY_*_DIR`/`SEEKY_*_DLL` override; a debug build honours them.
+With no PDFium copy at all, a PDF is refused with the typed `Unsupported`
+extraction error and every other format keeps working.
+
+`SEEKY_DEV_MODEL_DIR` names a local model artifact directory laid out as
+`<dir>/tokenizer.json` plus `<dir>/onnx/model_uint8.onnx` (or
+`<dir>/model_uint8.onnx`) for the hardware tests; it is never read by the
+shipped application.
 
 ---
 
@@ -184,10 +189,11 @@ npm run tauri -- build --no-bundle
 # binary: <repo>\target\release\seeky.exe (workspace target directory)
 ```
 
-Run it from `<repo>\target\release`, or copy `seeky.exe` together with the
-`resources\` directory. The release build places the NPU IR under
-`target\release\resources\models\gety-embed-v0\openvino`. The validated release
-binary is 11.5 MB (plus the 118.6 MB bundled OpenVINO `model.bin`).
+Run it from `<repo>\target\release`. The bundle resource directory carries the
+shipped `resources/pdfium/` notice; the PDFium library itself is placed there by
+the installer build (WP-9.1 / SPEC-0015) and is not committed. The payload no
+longer contains a model: the 118.6 MB OpenVINO IR was removed by WP-6.4
+(SPEC-0013-R23), and the installer budget D1 is measured in WP-9.4.
 
 Debug build:
 
@@ -238,10 +244,13 @@ More captures: [NPU settings](../../docs/assets/screenshots/seeky/settings-npu.p
 cargo test --workspace   # from the repository root
 ```
 
-The default run is hardware-free. Tests that need local Gety model files,
+The default run is hardware-free. Tests that need a local model artifact,
 PDFium, CUDA, or an Intel NPU are ignored unless the `hw-tests` feature is on:
 
 ```powershell
+$env:SEEKY_DEV_MODEL_DIR = "<model-artifact-dir>"
+$env:SEEKY_ORT_LIB = "<path>\onnxruntime.dll"
+$env:SEEKY_PDFIUM_DLL = "<path>\pdfium.dll"
 cargo test --workspace --features hw-tests -- --test-threads=1 --nocapture
 ```
 
@@ -281,17 +290,18 @@ copy. See
   [`docs/architecture/inference-and-models.md`](../../docs/architecture/inference-and-models.md)
   and [`docs/benchmarks/candidates.md`](../../docs/benchmarks/candidates.md).
 
-### Gety materials and licenses
+### Third-party assets and licenses
 
 - Seeky source code is **MIT-licensed**; see [`LICENSE`](../../LICENSE).
 - No account, activation, or commercial license key is required.
 - `gety-embed-v0` model card declares **MIT**:
-  <https://huggingface.co/gety-ai/gety-embed-v0>
-- The Gety application itself is proprietary; Seeky reads the installed model
-  files locally and does not redistribute Gety binaries.
-- The temporary OpenVINO IR in `resources/` is the published
-  `gety-ai/gety-embed-v0` OpenVINO export. Verify the model license before
-  redistribution.
+  <https://huggingface.co/gety-ai/gety-embed-v0>. It is a compatibility baseline
+  only; its weights are neither committed nor redistributed — a model is a
+  provisioned asset.
+- PDFium ships in the installer (SPEC-0013-R24) with its own notice at
+  `src-tauri/resources/pdfium/`.
+- The repository contains no OpenVINO IR, no model weights, and no Git LFS rule
+  for one (SPEC-0013-R23); ADR-0007 is deprecated.
 - Gety's OCR weights are encrypted/private and are **not** used by Seeky.
 
 ---
@@ -320,7 +330,7 @@ apps/desktop/
       extract.rs       format extractors
       db.rs            SQLite schema/repository, signatures, filename index
       search.rs        BM25 + filename/path + dense + RRF
-    resources/models/  NPU OpenVINO IR
+    resources/pdfium/  bundled PDFium notice (library placed at packaging)
     tests/fixtures/    generated PDF/DOCX fixtures
 ```
 

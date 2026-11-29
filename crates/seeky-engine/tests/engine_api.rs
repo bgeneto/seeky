@@ -133,6 +133,14 @@ fn config_resolves_explicit_locations() -> common::TestResult {
     let test_dir = TestDir::new("config")?;
     let resource_dir = test_dir.join("resources");
     std::fs::create_dir_all(&resource_dir)?;
+    // SPEC-0013-R24: PDFium ships in the installer and is resolved from the
+    // application directory as an absolute path.
+    let bundled = resource_dir
+        .join("resources")
+        .join("pdfium")
+        .join(seeky_engine::pdfium_library_name());
+    std::fs::create_dir_all(bundled.parent().expect("pdfium parent"))?;
+    std::fs::write(&bundled, b"test copy")?;
     let config = EngineConfig {
         data_dir: test_dir.join("app-data"),
         resource_dir: Some(resource_dir),
@@ -143,7 +151,7 @@ fn config_resolves_explicit_locations() -> common::TestResult {
         resolved.cache_dir,
         config.data_dir.join("cache").join("ort")
     );
-    // Discovery never scans a Gety installation; only explicit overrides.
+    // Discovery never scans another installation; only explicit overrides.
     assert_eq!(
         resolved.model_dir,
         std::env::var_os("SEEKY_MODEL_DIR").map(PathBuf::from)
@@ -152,16 +160,8 @@ fn config_resolves_explicit_locations() -> common::TestResult {
         resolved.ort_lib,
         std::env::var_os("SEEKY_ORT_LIB").map(PathBuf::from)
     );
-    let expected_pdfium = if let Some(path) = std::env::var_os("SEEKY_PDFIUM_DLL") {
-        PathBuf::from(path)
-    } else if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
-        PathBuf::from(local_app_data)
-            .join("Gety")
-            .join("lib")
-            .join("pdfium.dll")
-    } else {
-        PathBuf::from("pdfium.dll")
-    };
-    assert_eq!(resolved.pdfium_dll, expected_pdfium);
+    // SPEC-0013-R22, R24: the bundled copy wins, and no PDFium path is read
+    // from `PATH` or the current directory.
+    assert_eq!(resolved.pdfium_dll, Some(bundled));
     Ok(())
 }

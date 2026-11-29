@@ -235,11 +235,14 @@ mod tests {
             .join(name)
     }
 
+    /// The PDFium library for a PDF test: the documented development override
+    /// `SEEKY_PDFIUM_DLL` (SPEC-0013-R22, R24), or a path that does not exist so
+    /// a non-PDF test never needs a library.
     fn pdfium() -> PathBuf {
-        PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default())
-            .join("Gety")
-            .join("lib")
-            .join("pdfium.dll")
+        std::env::var_os("SEEKY_PDFIUM_DLL").map_or_else(
+            || std::env::temp_dir().join("missing-pdfium"),
+            PathBuf::from,
+        )
     }
 
     #[test]
