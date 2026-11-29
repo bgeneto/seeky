@@ -161,12 +161,25 @@ Face `?blobs=true` metadata):
 
 ## 7. Lexical engines and analyzers
 
-| Candidate | License | Role | Notes |
+Stage 0 screened on 2026-11-29 for WP-2.7 (plan §7). The engine is the SQLite
+that `rusqlite` bundles — 3.54.1 through `libsqlite3-sys` 0.40.0 — so a
+tokenizer is available only if that build ships it; all figures below are
+checked against that build, not against documentation alone.
+
+| Candidate | License | Role | Stage 0 notes |
 |---|---|---|---|
-| SQLite FTS5 `unicode61 remove_diacritics 2` | Public domain | baseline | As built; transactional with metadata |
-| SQLite FTS5 trigram tokenizer | Public domain | challenger | Substring/identifier matching |
-| Tantivy with per-language analyzers (Snowball pt/en, ASCII folding) | MIT | challenger | Segment-based, mmap, fast; separate index files |
-| Stemming / stopwords on vs off per language | — | ablation | Portuguese morphology likely benefits *(measure)* |
+| SQLite FTS5 `unicode61 remove_diacritics 2` | Public domain ([SQLite](https://sqlite.org/copyright.html)) | baseline | As built; transactional with metadata; implicit AND, phrase and prefix (`*`) queries; folds diacritics at index time; no stemmer, no stopword filter; BM25 by default; one table per lexical instance |
+| SQLite FTS5 `unicode61 remove_diacritics 0` | Public domain | ablation | Diacritic-sensitive variant of the same tokenizer; separates `relatorio` from `relatório` in both directions (measured in `crates/seeky-store/tests/lexical_variants.rs`) |
+| SQLite FTS5 `porter` | Public domain | ablation | English Snowball stemming only. In SQLite 3.54.1 the tokenizer takes no `remove_diacritics` argument (`error in tokenizer constructor`), so it cannot serve a Portuguese corpus; there is no Portuguese FTS5 stemmer |
+| SQLite FTS5 `trigram` | Public domain | challenger | Substring and identifier matching, but every term needs ≥ 3 characters, the `*` prefix operator and `NEAR` are not accepted, `_` is a separator by default, and the index stores 3-grams (larger and slower to build). Adoption needs a query-translation shim in the adapter because the deployed lexical expression is quoted prefix terms |
+| Tantivy 0.27.0 ([crate](https://crates.io/crates/tantivy/0.27.0)) | MIT | challenger | Segment-based with mmap; separate index files, so crash consistency runs through the external-component and outbox machinery (SPEC-0006-R17). Tokenizer pipeline: simple tokenizer → lowercase → ASCII folding → optional stopwords → optional Snowball. `Stemmer` comes from `frostem` 2.20261016.4 (BSD-3-Clause) and covers Portuguese and English; `StopWordFilter` has per-language lists behind the `stopwords` feature. 0.27 has no standalone prefix query type: prefix matching goes through the query grammar or a regex query |
+| Stemming / stopwords on vs off per language | — | ablation | The ablation is only partly expressible in FTS5: English stemming via `porter`, nothing for Portuguese, no stopword filter at all. Stopwords and Portuguese stemming can be measured only on the Tantivy side, which is itself evidence about the engine choice |
+
+Formats: FTS5 keeps the index inside the source-of-truth SQLite file, so a
+lexical rebuild is transactional with the metadata commit. Tantivy writes its
+own files per component; an adopted Tantivy component needs the generation
+marker, checksum manifest, and idempotent outbox replay of SPEC-0006-R17, plus
+the rebuild-cost and disk accounting the other external components carry.
 
 ## 8. Filename/path index
 
