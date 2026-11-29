@@ -12,6 +12,12 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Ranking stage refactor (WP-4.1, SPEC-0010 R1-R10, R12): `RankingConfig` and
+  the diagnostics/event types live in `seeky-core::ranking` with canonical JSON
+  and an in-crate hash, and `seeky-search` now composes retrieval, fusion,
+  document grouping, reranking, and diversity from explicit stage modules while
+  keeping the v1 hits, scores, order, filters, and goldens byte-identical. The
+  engine wiring and the remaining ranking WPs follow.
 - Structure chunker kept inside its token budget (WP-3.4 fix, ADR-0033): an
   oversized sentence splits at the last whitespace before the budget (character
   boundary when none), the heading header is charged to the budget, and anchor

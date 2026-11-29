@@ -619,7 +619,7 @@ Rules:
 | 3.7 | Not started | — | — |
 | 3.8 | Not started | - | The spec gate is satisfied: the five SPEC-0009 amendments are landed (SPEC-0005 v1.1, SPEC-0006 v0.4, SPEC-0007 v0.5, SPEC-0008 v0.4, SPEC-0013 v0.4; D-0057). Implementation waits on the OCR engine/default decision (WP-2.11's GPU tier and the Stage B/C bake-off). |
 | 3.9 | Not started | — | — |
-| 4.1 | Not started | — | — |
+| 4.1 | In progress | SPEC-0010 R1-R10 and R12: `RankingConfig` and the diagnostics/event types in `seeky-core::ranking` (canonical JSON + in-crate SHA-256, validated ranges); `seeky-search` refactored into `query/`, `retrieve/`, `fuse/`, `document/`, `rerank`, `diversity`, `pipeline`, `outcome`, preserving the v1 hits/scores/order and goldens; 14 property tests for stage order, determinism, dedupe, bounds, cancellation, and config threading; [PR #65](https://github.com/bgeneto/seeky/pull/65) | Remaining: engine wiring of `search_with_ranking`/`search_ranked`, the bench run-record hash, the v1 snapshot fixture, rerank-pair cancellation (WP-4.8), and duplicate clustering (WP-4.5). `search_with_ranking` is not yet used by the shell; the smoke gate and goldens are unchanged. |
 | 4.2 | Not started | — | — |
 | 4.3 | Not started | — | — |
 | 4.4 | Not started | — | — |

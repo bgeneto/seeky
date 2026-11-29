@@ -22,6 +22,24 @@ Entry format:
 
 ## Entries
 
+### D-0062 — WP-4.1 keeps config in core and the v1 pipeline byte-identical (2026-11-29)
+- By: orchestrator, WP-4.1
+- Question: where does `RankingConfig` live, and how do the new stage modules
+  avoid changing the frozen v1 search behavior?
+- Options: put the config in `seeky-search` and re-export from core (core
+  cannot depend on search), or keep the data type in core; wire the stages into
+  the engine now, or land the refactor with the v1 path byte-identical and wire
+  later.
+- Chosen: the data-only config and diagnostics in `seeky-core::ranking`, with
+  canonical JSON and an in-crate SHA-256 so `seeky-core` stays `serde` +
+  `thiserror` (no crypto dependency); the `seeky-search` stage modules preserve
+  the v1 hits, scores, order, filters, and goldens, and the engine wiring lands
+  with the later WPs. Property tests cover the architecture invariants.
+- Revert: move the config back behind an engine projection only if a later spec
+  decides core should no longer own ranking data.
+- Links: [PR #65](https://github.com/bgeneto/seeky/pull/65),
+  [SPEC-0010](../specs/SPEC-0010-ranking-pipeline.md)
+
 ### D-0061 — WP-6.1 uses `ed25519-dalek` and a dependency-free publisher (2026-11-29)
 - By: orchestrator, WP-6.1
 - Question: which Ed25519 implementation ships, and should `tools/seeky-publish`
