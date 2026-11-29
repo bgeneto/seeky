@@ -1471,7 +1471,7 @@ reach:
   WP-2.2 Rust integration merged (R28 cross-language test and R30
   deploy/confirm; PR #36).
 - **Phase 2 wave 3 (done):** WP-2.5 index traits merged (SPEC-0006 R20-R24;
-  PR #39). **Wave 4 (next):** WP-2.13 modality contracts; WP-2.6's Stage
+  PR #39). **Wave 4 (running):** WP-2.13 modality contracts; WP-2.6's Stage
   0/Stage A screening runs in parallel.
 - **Bake-offs:** WP-2.6 Stage 0/Stage A is running (report
   `docs/benchmarks/results/2026-11-28-embedding-bakeoff/`; Stage B/C await
