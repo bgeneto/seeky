@@ -6,6 +6,12 @@
 //! Responsibilities and allowed dependencies:
 //! `docs/specs/SPEC-0001-workspace-and-crate-boundaries.md` (sections 4.2 and
 //! 4.4).
+//!
+//! The retrieval path is composed of the stage modules of SPEC-0010 §4.1:
+//! `query/` analyzes, `retrieve/` runs the first-stage retrievers, `fuse.rs`
+//! fuses their ranks, `document/` groups, dedupes, and orders, `rerank.rs` and
+//! `diversity.rs` are the later-stage seams, and `pipeline.rs` is the only place
+//! that knows the stage order.
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -34,10 +40,61 @@ impl Error {
     }
 }
 
+/// Typed ranking-pipeline failure (SPEC-0010 §4.4).
+///
+/// There is no free-text catch-all: every failure names its cause (R56).
+#[derive(Debug, thiserror::Error)]
+pub enum RankingError {
+    /// The configuration is outside its documented range; nothing was read.
+    #[error(transparent)]
+    InvalidConfig(#[from] seeky_core::RankingConfigError),
+    /// An inline query filter could not be parsed.
+    #[error("invalid query filter: {kind:?}")]
+    InvalidQueryFilter {
+        /// Predicate family the fragment claimed.
+        kind: seeky_core::FilterKind,
+    },
+    /// A backend returned a non-finite score, which violates its contract.
+    #[error("non-finite score from {retriever}")]
+    NonFiniteScore {
+        /// Stage or retriever that produced it.
+        retriever: &'static str,
+    },
+    /// The request was cancelled; no partial result is returned.
+    #[error("cancelled")]
+    Cancelled,
+    /// A first-stage index failed.
+    #[error("index error: {0}")]
+    Index(#[from] seeky_core::IndexError),
+    /// Hydration or another store read failed.
+    #[error("store error: {0}")]
+    Store(#[from] seeky_core::StoreError),
+}
+
+impl From<RankingError> for Error {
+    fn from(error: RankingError) -> Self {
+        match error {
+            RankingError::Index(error) => Self::Index(error),
+            RankingError::Store(error) => Self::Storage(error),
+            other => Self::Internal(other.to_string()),
+        }
+    }
+}
+
 pub type Result<T> = std::result::Result<T, Error>;
 
-mod search;
-pub use search::{
-    FirstStage, SearchParameters, SearchResult, fuse_tagged_rankings, search, search_first_stage,
-};
+mod config;
+mod diversity;
+mod document;
+mod fuse;
+mod outcome;
+mod pipeline;
+mod query;
+mod rerank;
+mod retrieve;
+
+pub use fuse::{FusedUnit, fuse, fuse_tagged_rankings};
+pub use outcome::{HitSources, RankingOutcome, SearchResult};
+pub use pipeline::{SearchParameters, search, search_first_stage, search_with_ranking};
+pub use retrieve::FirstStage;
 pub use seeky_core::SearchHit;

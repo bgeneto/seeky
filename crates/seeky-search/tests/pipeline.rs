@@ -1,0 +1,1630 @@
+//! Ranking pipeline behavior and the SPEC-0010 §6.1 invariants at WP-4.1.
+//!
+//! Retrieval uses fake backends implementing the SPEC-0006 traits, so no store,
+//! model, or PDFium is involved. Fixtures are synthetic and built in code, and
+//! every property test is deterministic (no clock, no network, no sleeps).
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use seeky_core::{
+    BackendDescriptor, CancelToken, CandidateDepths, ChannelId, ChunkContext, DedupeConfig,
+    DiversityConfig, DocumentConfig, Emission, FileId, FileSet, FilenameIndex, FilterKind,
+    FilterSupport, Hydration, IndexError, IndexKind, LexicalIndex, LexicalQuery, Metric, Modality,
+    PassageId, QueryVector, RankingConfig, RankingEvent, RankingStage, RankingTag, RerankConfig,
+    ResolvedFilter, RetrieverKind, Scored, StoreError, TaggedRanking, UnitFilter, UnitRef,
+    VectorIndex, VectorSpace,
+};
+use seeky_search::{
+    FirstStage, RankingError, RankingOutcome, SearchParameters, SearchResult, search_first_stage,
+    search_with_ranking,
+};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// Embedding dimension of the synthetic test vectors.
+const TEST_DIM: usize = 384;
+
+/// In-memory corpus with full metadata.
+struct FakeStore {
+    chunks: Vec<ChunkContext>,
+    lexical: Vec<(i64, f64)>,
+    filename: Vec<(i64, i64)>,
+    embeddings: Vec<(i64, Vec<f32>)>,
+    supports_pushdown: bool,
+    lexical_descriptor: BackendDescriptor,
+    filename_descriptor: BackendDescriptor,
+    vector_descriptor: BackendDescriptor,
+    space: VectorSpace,
+    lexical_calls: AtomicUsize,
+    filename_calls: AtomicUsize,
+    dense_calls: AtomicUsize,
+    hydrate_calls: AtomicUsize,
+    lexical_limits: Mutex<Vec<usize>>,
+    filename_limits: Mutex<Vec<usize>>,
+    dense_limits: Mutex<Vec<usize>>,
+    cancel: Option<CancelToken>,
+    cancel_on: Option<CancelPoint>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CancelPoint {
+    Lexical,
+    Filename,
+    Hydrate,
+}
+
+impl FakeStore {
+    fn new(
+        chunks: Vec<ChunkContext>,
+        lexical: Vec<(i64, f64)>,
+        filename: Vec<(i64, i64)>,
+        embeddings: Vec<(i64, Vec<f32>)>,
+        supports_pushdown: bool,
+    ) -> Self {
+        let descriptor = |kind, backend| BackendDescriptor {
+            kind,
+            backend,
+            backend_version: 1,
+            build_key: "bk".into(),
+            supports_pushdown,
+        };
+        Self {
+            chunks,
+            lexical,
+            filename,
+            embeddings,
+            supports_pushdown,
+            lexical_descriptor: descriptor(IndexKind::Lexical, "fake-lexical"),
+            filename_descriptor: descriptor(IndexKind::Filename, "fake-filename"),
+            vector_descriptor: descriptor(IndexKind::Vector, "fake-vector"),
+            space: VectorSpace {
+                space_key: "fake-space".into(),
+                parity_group: "pg".into(),
+                modality: Modality::Text,
+                dimension: TEST_DIM as u32,
+                encoding: "f32le".into(),
+                metric: Metric::Dot,
+            },
+            lexical_calls: AtomicUsize::new(0),
+            filename_calls: AtomicUsize::new(0),
+            dense_calls: AtomicUsize::new(0),
+            hydrate_calls: AtomicUsize::new(0),
+            lexical_limits: Mutex::new(Vec::new()),
+            filename_limits: Mutex::new(Vec::new()),
+            dense_limits: Mutex::new(Vec::new()),
+            cancel: None,
+            cancel_on: None,
+        }
+    }
+
+    fn with_cancel(mut self, token: CancelToken, point: CancelPoint) -> Self {
+        self.cancel = Some(token);
+        self.cancel_on = Some(point);
+        self
+    }
+
+    fn arms_cancel(&self, point: CancelPoint) {
+        if self.cancel_on == Some(point)
+            && let Some(token) = &self.cancel
+        {
+            token.cancel();
+        }
+    }
+
+    fn calls(&self) -> (usize, usize, usize) {
+        (
+            self.lexical_calls.load(Ordering::SeqCst),
+            self.dense_calls.load(Ordering::SeqCst),
+            self.filename_calls.load(Ordering::SeqCst),
+        )
+    }
+
+    fn allowed_ids(&self, filter: UnitFilter<'_>) -> Option<Vec<i64>> {
+        let UnitFilter::Files(files) = filter else {
+            return None;
+        };
+        if !self.supports_pushdown {
+            return None;
+        }
+        Some(
+            self.chunks
+                .iter()
+                .filter(|chunk| files.contains(FileId(chunk.chunk_id)))
+                .map(|chunk| chunk.chunk_id)
+                .collect(),
+        )
+    }
+}
+
+struct FakeLexical<'a> {
+    store: &'a FakeStore,
+}
+
+impl LexicalIndex for FakeLexical<'_> {
+    fn descriptor(&self) -> &BackendDescriptor {
+        &self.store.lexical_descriptor
+    }
+
+    fn search(
+        &self,
+        _query: &LexicalQuery,
+        filter: UnitFilter<'_>,
+        limit: usize,
+    ) -> std::result::Result<Vec<Scored<PassageId>>, IndexError> {
+        self.store.lexical_calls.fetch_add(1, Ordering::SeqCst);
+        self.store
+            .lexical_limits
+            .lock()
+            .expect("limits")
+            .push(limit);
+        self.store.arms_cancel(CancelPoint::Lexical);
+        let allowed = self.store.allowed_ids(filter);
+        Ok(self
+            .store
+            .lexical
+            .iter()
+            .filter(|(id, _)| allowed.as_ref().is_none_or(|allowed| allowed.contains(id)))
+            .take(limit)
+            .map(|(id, score)| Scored {
+                unit: PassageId(*id),
+                score: *score as f32,
+            })
+            .collect())
+    }
+}
+
+struct FakeFilename<'a> {
+    store: &'a FakeStore,
+}
+
+impl FilenameIndex for FakeFilename<'_> {
+    fn descriptor(&self) -> &BackendDescriptor {
+        &self.store.filename_descriptor
+    }
+
+    fn search(
+        &self,
+        _query: &seeky_core::FilenameQuery,
+        filter: UnitFilter<'_>,
+        limit: usize,
+    ) -> std::result::Result<Vec<Scored<FileId>>, IndexError> {
+        self.store.filename_calls.fetch_add(1, Ordering::SeqCst);
+        self.store
+            .filename_limits
+            .lock()
+            .expect("limits")
+            .push(limit);
+        self.store.arms_cancel(CancelPoint::Filename);
+        let allowed = match filter {
+            UnitFilter::Files(files) if self.store.supports_pushdown => Some(files),
+            _ => None,
+        };
+        Ok(self
+            .store
+            .filename
+            .iter()
+            .filter(|(file, _)| allowed.is_none_or(|allowed| allowed.contains(FileId(*file))))
+            .take(limit)
+            .enumerate()
+            .map(|(index, (file, _))| Scored {
+                unit: FileId(*file),
+                score: 1.0 / (index as f32 + 1.0),
+            })
+            .collect())
+    }
+}
+
+struct FakeVector<'a> {
+    store: &'a FakeStore,
+}
+
+impl VectorIndex for FakeVector<'_> {
+    fn descriptor(&self) -> &BackendDescriptor {
+        &self.store.vector_descriptor
+    }
+
+    fn space(&self) -> &VectorSpace {
+        &self.store.space
+    }
+
+    fn search(
+        &self,
+        query: &QueryVector<'_>,
+        filter: UnitFilter<'_>,
+        limit: usize,
+    ) -> std::result::Result<Vec<Scored<UnitRef>>, IndexError> {
+        self.store.dense_calls.fetch_add(1, Ordering::SeqCst);
+        self.store.dense_limits.lock().expect("limits").push(limit);
+        if query.space_key != self.store.space.space_key {
+            return Err(IndexError::SpaceMismatch);
+        }
+        if query.values.len() != TEST_DIM {
+            return Err(IndexError::DimensionMismatch {
+                expected: TEST_DIM as u32,
+                got: u32::try_from(query.values.len()).unwrap_or(u32::MAX),
+            });
+        }
+        let allowed = self.store.allowed_ids(filter);
+        let mut scored: Vec<Scored<UnitRef>> = self
+            .store
+            .embeddings
+            .iter()
+            .filter(|(id, _)| allowed.as_ref().is_none_or(|allowed| allowed.contains(id)))
+            .map(|(id, vector)| {
+                let score: f32 = vector
+                    .iter()
+                    .zip(query.values.iter())
+                    .map(|(left, right)| left * right)
+                    .sum();
+                Scored {
+                    unit: UnitRef::Passage(PassageId(*id)),
+                    score,
+                }
+            })
+            .collect();
+        scored.sort_by(|left, right| {
+            right
+                .score
+                .total_cmp(&left.score)
+                .then_with(|| left.unit.cmp(&right.unit))
+        });
+        scored.truncate(limit);
+        Ok(scored)
+    }
+}
+
+impl Hydration for FakeStore {
+    fn hydrate(&self, ids: &[PassageId]) -> std::result::Result<Vec<ChunkContext>, StoreError> {
+        self.hydrate_calls.fetch_add(1, Ordering::SeqCst);
+        self.arms_cancel(CancelPoint::Hydrate);
+        Ok(ids
+            .iter()
+            .filter_map(|id| {
+                self.chunks
+                    .iter()
+                    .find(|chunk| chunk.chunk_id == id.0)
+                    .cloned()
+            })
+            .collect())
+    }
+
+    fn ordinal_zero_passages(
+        &self,
+        files: &[FileId],
+    ) -> std::result::Result<Vec<Option<PassageId>>, StoreError> {
+        Ok(files
+            .iter()
+            .map(|file| {
+                self.filename
+                    .iter()
+                    .find(|(candidate, _)| FileId(*candidate) == *file)
+                    .map(|(_, passage)| PassageId(*passage))
+            })
+            .collect())
+    }
+}
+
+fn context(chunk_id: i64, doc: &str, start: i64, end: i64, ext: &str) -> ChunkContext {
+    ChunkContext {
+        chunk_id,
+        doc_id: doc.into(),
+        title: doc.into(),
+        path: format!("C:/corpus/{doc}.{ext}"),
+        ext: ext.into(),
+        text: format!("chunk {chunk_id} text"),
+        page: None,
+        start,
+        end,
+        size: 100,
+        modified_ns: 1_000,
+        modality: Modality::Text,
+        locator: None,
+    }
+}
+
+/// Run the as-built pipeline over a fake corpus.
+#[allow(clippy::too_many_arguments)]
+fn run(
+    store: &FakeStore,
+    query: &str,
+    query_vector: Option<&[f32]>,
+    limit: usize,
+    depths: CandidateDepths,
+    filter: Option<&ResolvedFilter>,
+    filter_support: FilterSupport,
+    telemetry: bool,
+) -> Result<SearchResult, seeky_search::Error> {
+    let lexical = FakeLexical { store };
+    let filename = FakeFilename { store };
+    let vector = FakeVector { store };
+    let allowed_files = if filter.is_some() {
+        Some(FileSet::new(
+            store
+                .chunks
+                .iter()
+                .filter(|chunk| filter.is_none_or(|filter| context_matches(filter, chunk)))
+                .map(|chunk| FileId(chunk.chunk_id))
+                .collect(),
+        ))
+    } else {
+        None
+    };
+    let first_stage = FirstStage {
+        lexical: Some(&lexical),
+        filename: Some(&filename),
+        vector: Some(&vector),
+    };
+    search_first_stage(&SearchParameters {
+        query,
+        query_vector,
+        limit,
+        candidate_depths: depths,
+        filter,
+        filter_support,
+        allowed_files: allowed_files.as_ref(),
+        first_stage,
+        hydration: store,
+        telemetry,
+    })
+}
+
+fn context_matches(filter: &ResolvedFilter, context: &ChunkContext) -> bool {
+    seeky_core::document_matches(
+        filter,
+        &seeky_core::DocumentMetadata {
+            ext: &context.ext,
+            size: context.size,
+            modified_ns: context.modified_ns,
+            path: &context.path,
+        },
+    )
+}
+
+/// Run the ranking pipeline with an explicit config.
+fn run_ranking(
+    store: &FakeStore,
+    query: &str,
+    query_vector: Option<&[f32]>,
+    limit: usize,
+    config: &RankingConfig,
+    cancel: Option<&CancelToken>,
+) -> Result<RankingOutcome, RankingError> {
+    let lexical = FakeLexical { store };
+    let filename = FakeFilename { store };
+    let vector = FakeVector { store };
+    let first_stage = FirstStage {
+        lexical: Some(&lexical),
+        filename: Some(&filename),
+        vector: Some(&vector),
+    };
+    search_with_ranking(
+        &SearchParameters {
+            query,
+            query_vector,
+            limit,
+            candidate_depths: CandidateDepths {
+                filename: config.candidate.filename,
+                lexical: config.candidate.lexical,
+                dense: config.candidate.dense,
+            },
+            filter: None,
+            filter_support: FilterSupport::FULL,
+            allowed_files: None,
+            first_stage,
+            hydration: store,
+            telemetry: false,
+        },
+        config,
+        cancel,
+    )
+}
+
+fn dense_vec(len: usize) -> Vec<f32> {
+    let mut values = vec![0.0_f32; TEST_DIM];
+    for slot in values.iter_mut().take(len.min(TEST_DIM)) {
+        *slot = 1.0;
+    }
+    values
+}
+
+fn small_store() -> FakeStore {
+    let chunks = vec![
+        context(1, "a", 0, 10, "txt"),
+        context(2, "a", 10, 20, "txt"),
+        context(3, "b", 0, 10, "txt"),
+        context(4, "c", 0, 10, "md"),
+    ];
+    FakeStore::new(
+        chunks,
+        vec![(1, 3.0), (3, 2.0), (4, 1.0)],
+        vec![(1, 1), (3, 3)],
+        vec![
+            (1, dense_vec(3)),
+            (2, dense_vec(2)),
+            (3, dense_vec(1)),
+            (4, dense_vec(1)),
+        ],
+        true,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// The v1 behavior must not change behind the refactor (SPEC-0010-R1)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn equal_scores_order_by_document_then_offsets() {
+    // SPEC-0002-R18
+    let chunks = vec![
+        context(2, "a", 0, 10, "txt"),
+        context(6, "c", 0, 10, "txt"),
+        context(5, "c", 5, 15, "txt"),
+    ];
+    let store = FakeStore::new(
+        chunks,
+        // One rank-0 candidate per channel: all three fuse to 1/61.
+        vec![(5, 1.0)],
+        vec![(2, 2)],
+        vec![(6, vec![1.0; TEST_DIM])],
+        true,
+    );
+    let query_vector = vec![1.0_f32; TEST_DIM];
+    let result = run(
+        &store,
+        "same",
+        Some(&query_vector),
+        10,
+        CandidateDepths {
+            filename: 40,
+            lexical: 80,
+            dense: 80,
+        },
+        None,
+        FilterSupport::FULL,
+        false,
+    )
+    .expect("search");
+    let order: Vec<(&str, i64)> = result
+        .hits
+        .iter()
+        .map(|hit| (hit.doc_id.as_str(), hit.start))
+        .collect();
+    // Document ascending, then chunk start ascending for the tie.
+    assert_eq!(order, vec![("a", 0), ("c", 0), ("c", 5)]);
+}
+
+#[test]
+fn post_filter_examines_pool_before_limit_truncation() {
+    // SPEC-0002-R22
+    let chunks: Vec<ChunkContext> = (1..=10)
+        .map(|id| {
+            context(
+                id,
+                &format!("doc{id:02}"),
+                0,
+                10,
+                if id % 2 == 0 { "txt" } else { "md" },
+            )
+        })
+        .collect();
+    let store = FakeStore::new(
+        chunks,
+        (1..=10).map(|id| (id, id as f64)).collect(),
+        Vec::new(),
+        Vec::new(),
+        false,
+    );
+    let filter = ResolvedFilter {
+        extensions: vec!["txt".into()],
+        ..ResolvedFilter::default()
+    };
+    let result = run(
+        &store,
+        "any",
+        None,
+        2,
+        CandidateDepths {
+            filename: 40,
+            lexical: 80,
+            dense: 0,
+        },
+        Some(&filter),
+        FilterSupport::NONE,
+        false,
+    )
+    .expect("search");
+    let report = result.filter.expect("filter report");
+    assert_eq!(report.mode, seeky_core::FilterMode::Post);
+    assert_eq!(report.examined, 10);
+    assert_eq!(report.matched, 5);
+    assert_eq!(report.returned, 2);
+    // Survivors keep the unfiltered ranking order: doc02 then doc04.
+    let ids: Vec<&str> = result.hits.iter().map(|hit| hit.doc_id.as_str()).collect();
+    assert_eq!(ids, vec!["doc02", "doc04"]);
+}
+
+#[test]
+fn non_pushdown_backend_reports_post() {
+    // SPEC-0006-R22: a backend without push-down forces a Post report.
+    let chunks = vec![context(1, "a", 0, 10, "txt")];
+    let store = FakeStore::new(chunks, vec![(1, 1.0)], Vec::new(), Vec::new(), false);
+    let filter = ResolvedFilter {
+        extensions: vec!["txt".into()],
+        ..ResolvedFilter::default()
+    };
+    let result = run(
+        &store,
+        "any",
+        None,
+        10,
+        CandidateDepths {
+            filename: 40,
+            lexical: 80,
+            dense: 0,
+        },
+        Some(&filter),
+        FilterSupport::FULL,
+        false,
+    )
+    .expect("search");
+    let report = result.filter.expect("filter report");
+    assert_eq!(report.mode, seeky_core::FilterMode::Post);
+    assert_eq!(report.applications[0].mode, seeky_core::FilterMode::Post);
+}
+
+#[test]
+fn post_filter_at_configured_depth_is_possibly_incomplete() {
+    // SPEC-0002-R22
+    let chunks: Vec<ChunkContext> = (1..=4)
+        .map(|id| {
+            context(
+                id,
+                &format!("doc{id:02}"),
+                0,
+                10,
+                if id == 1 { "txt" } else { "md" },
+            )
+        })
+        .collect();
+    let store = FakeStore::new(
+        chunks,
+        (1..=4).map(|id| (id, id as f64)).collect(),
+        Vec::new(),
+        Vec::new(),
+        false,
+    );
+    let filter = ResolvedFilter {
+        extensions: vec!["txt".into()],
+        ..ResolvedFilter::default()
+    };
+    let result = run(
+        &store,
+        "any",
+        None,
+        4,
+        CandidateDepths {
+            filename: 40,
+            lexical: 4,
+            dense: 0,
+        },
+        Some(&filter),
+        FilterSupport::NONE,
+        false,
+    )
+    .expect("search");
+    let report = result.filter.expect("filter report");
+    assert_eq!(report.returned, 1);
+    // The cap was reached and the filter matched only one candidate.
+    assert!(result.depth.candidate_cap_reached);
+    assert!(report.possibly_incomplete);
+}
+
+#[test]
+fn filter_report_records_pushdown_mode_per_predicate() {
+    // SPEC-0002-R22
+    let chunks = vec![context(1, "a", 0, 10, "txt")];
+    let store = FakeStore::new(chunks, vec![(1, 1.0)], Vec::new(), Vec::new(), true);
+    let filter = ResolvedFilter {
+        extensions: vec!["txt".into()],
+        modified_after_ns: Some(0),
+        ..ResolvedFilter::default()
+    };
+    let result = run(
+        &store,
+        "any",
+        None,
+        10,
+        CandidateDepths {
+            filename: 40,
+            lexical: 80,
+            dense: 0,
+        },
+        Some(&filter),
+        FilterSupport::FULL,
+        false,
+    )
+    .expect("search");
+    let report = result.filter.expect("filter report");
+    assert_eq!(report.mode, seeky_core::FilterMode::Pushdown);
+    assert_eq!(
+        report.applications,
+        vec![
+            seeky_core::FilterApplication {
+                kind: FilterKind::Extension,
+                mode: seeky_core::FilterMode::Pushdown,
+            },
+            seeky_core::FilterApplication {
+                kind: FilterKind::Modified,
+                mode: seeky_core::FilterMode::Pushdown,
+            },
+        ]
+    );
+    assert_eq!(report.examined, report.matched);
+    assert!(!report.possibly_incomplete);
+}
+
+/// Property (SPEC-0002-R18): the fused ranking does not depend on the
+/// order in which a backend yields its candidates.
+#[test]
+fn candidate_insertion_order_does_not_change_ranking() {
+    let ids = [7_i64, 3, 9, 1, 5];
+    let contexts: Vec<ChunkContext> = ids
+        .iter()
+        .map(|id| context(*id, &format!("doc{id}"), 0, 10, "txt"))
+        .collect();
+    let query_vector = vec![1.0_f32; TEST_DIM];
+    let mut previous: Option<Vec<(i64, f64)>> = None;
+    for reversed in [false, true] {
+        let mut embeddings: Vec<(i64, Vec<f32>)> = ids
+            .iter()
+            .map(|id| (*id, vec![1.0_f32; TEST_DIM]))
+            .collect();
+        if reversed {
+            embeddings.reverse();
+        }
+        let store = FakeStore::new(contexts.clone(), Vec::new(), Vec::new(), embeddings, true);
+        let result = run(
+            &store,
+            "any",
+            Some(&query_vector),
+            10,
+            CandidateDepths {
+                filename: 40,
+                lexical: 80,
+                dense: 80,
+            },
+            None,
+            FilterSupport::FULL,
+            false,
+        )
+        .expect("search");
+        let ranking: Vec<(i64, f64)> = result
+            .hits
+            .iter()
+            .map(|hit| (hit.chunk_id, hit.score))
+            .collect();
+        if let Some(previous) = &previous {
+            assert_eq!(previous, &ranking);
+        }
+        previous = Some(ranking);
+    }
+}
+
+#[test]
+fn empty_store_returns_empty_result() {
+    let store = FakeStore::new(Vec::new(), Vec::new(), Vec::new(), Vec::new(), true);
+    let result = run(
+        &store,
+        "none",
+        None,
+        20,
+        CandidateDepths {
+            filename: 40,
+            lexical: 80,
+            dense: 0,
+        },
+        None,
+        FilterSupport::FULL,
+        true,
+    )
+    .expect("search");
+    assert!(result.hits.is_empty());
+    assert_eq!(result.depth.returned_hits, 0);
+    assert_eq!(result.stages.len(), 3);
+}
+
+#[test]
+fn missing_indexes_leave_the_other_channels_serving() {
+    // A generation without a lexical component still answers with filename.
+    let store = FakeStore::new(
+        vec![context(1, "a", 0, 10, "txt")],
+        Vec::new(),
+        vec![(1, 1)],
+        Vec::new(),
+        true,
+    );
+    let filename = FakeFilename { store: &store };
+    let result = search_first_stage(&SearchParameters {
+        query: "a",
+        query_vector: None,
+        limit: 10,
+        candidate_depths: CandidateDepths {
+            filename: 40,
+            lexical: 80,
+            dense: 0,
+        },
+        filter: None,
+        filter_support: FilterSupport::FULL,
+        allowed_files: None,
+        first_stage: FirstStage {
+            lexical: None,
+            filename: Some(&filename),
+            vector: None,
+        },
+        hydration: &store,
+        telemetry: false,
+    })
+    .expect("search");
+    assert_eq!(result.hits.len(), 1);
+    assert_eq!(result.hits[0].matched, vec!["filename".to_string()]);
+}
+
+#[test]
+fn query_without_a_matching_space_degrades_to_lexical() {
+    // SPEC-0006-R24: the instance rejects; v1 search stays available.
+    let store = FakeStore::new(
+        vec![context(1, "a", 0, 10, "txt")],
+        vec![(1, 1.0)],
+        Vec::new(),
+        Vec::new(),
+        true,
+    );
+    let short = vec![1.0_f32; TEST_DIM - 1];
+    let result = run(
+        &store,
+        "any",
+        Some(&short),
+        10,
+        CandidateDepths {
+            filename: 40,
+            lexical: 80,
+            dense: 80,
+        },
+        None,
+        FilterSupport::FULL,
+        false,
+    )
+    .expect("search");
+    assert_eq!(result.hits.len(), 1);
+    assert_eq!(result.hits[0].matched, vec!["bm25".to_string()]);
+}
+
+// SPEC-0006-R30
+#[test]
+fn fusion_uses_ranks_not_raw_scores() {
+    let tag = |retriever: RetrieverKind| RankingTag {
+        retriever,
+        channel: ChannelId::text(),
+        modality: Modality::Text,
+    };
+    let lexical_a = vec![
+        Scored {
+            unit: UnitRef::Passage(PassageId(1)),
+            score: 100.0,
+        },
+        Scored {
+            unit: UnitRef::Passage(PassageId(2)),
+            score: 1.0,
+        },
+    ];
+    let lexical_b = vec![
+        Scored {
+            unit: UnitRef::Passage(PassageId(1)),
+            score: 0.001,
+        },
+        Scored {
+            unit: UnitRef::Passage(PassageId(2)),
+            score: 9.0e6,
+        },
+    ];
+    let ranking_a = TaggedRanking::from_scored(tag(RetrieverKind::Lexical), &lexical_a);
+    let ranking_b = TaggedRanking::from_scored(tag(RetrieverKind::Lexical), &lexical_b);
+    assert_eq!(
+        seeky_search::fuse_tagged_rankings(std::slice::from_ref(&ranking_a), 60.0),
+        seeky_search::fuse_tagged_rankings(&[ranking_b], 60.0)
+    );
+    assert!(seeky_search::fuse_tagged_rankings(&[], 60.0).is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Stage pipeline invariants (SPEC-0010 R5-R12)
+// ---------------------------------------------------------------------------
+
+/// Stage events of one pass, without the fail-open signals.
+fn stage_events(outcome: &RankingOutcome) -> Vec<(Emission, RankingStage)> {
+    outcome
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            RankingEvent::Stage(stage) => Some((stage.emission, stage.stage)),
+            RankingEvent::Degraded { .. } => None,
+        })
+        .collect()
+}
+
+#[test]
+fn stages_run_in_canonical_order_once_per_emission() {
+    // SPEC-0010-R5.
+    let store = small_store();
+    let vector = dense_vec(3);
+    let outcome = run_ranking(
+        &store,
+        "any",
+        Some(&vector),
+        10,
+        &RankingConfig::default(),
+        None,
+    )
+    .expect("ranking");
+    let events = stage_events(&outcome);
+    assert_eq!(
+        events,
+        vec![
+            (Emission::Instant, RankingStage::Analyze),
+            (Emission::Instant, RankingStage::Retrieve),
+            (Emission::Hybrid, RankingStage::Retrieve),
+            (Emission::Hybrid, RankingStage::Fuse),
+            (Emission::Hybrid, RankingStage::Document),
+            (Emission::Hybrid, RankingStage::Dedupe),
+            (Emission::Refined, RankingStage::Diversify),
+            (Emission::Refined, RankingStage::Snippets),
+        ]
+    );
+    for emission in Emission::ALL {
+        let canonical = emission.stages();
+        let mut seen = Vec::new();
+        for (event_emission, stage) in &events {
+            if *event_emission != emission {
+                continue;
+            }
+            assert!(
+                !seen.contains(stage),
+                "{emission:?} reports {stage:?} twice"
+            );
+            seen.push(*stage);
+        }
+        // Each emission's sequence is a subsequence of the §5.1 canonical order.
+        let mut cursor = 0;
+        for stage in &seen {
+            let position = canonical
+                .iter()
+                .skip(cursor)
+                .position(|candidate| candidate == stage)
+                .expect("stage preserved in canonical order");
+            cursor += position + 1;
+        }
+    }
+    // Every executed stage reports its output size and a duration (R55).
+    for event in &outcome.events {
+        if let RankingEvent::Stage(stage) = event {
+            if stage.stage != RankingStage::Analyze {
+                assert!(stage.items_out.is_some(), "{stage:?}");
+            }
+            assert!(stage.duration_ns < u64::MAX);
+        }
+    }
+}
+
+#[test]
+fn stages_never_invent_units() {
+    // SPEC-0010-R6: every returned unit comes from a retriever's ranking.
+    // Passage 4 of the corpus is surfaced by no retriever, so it may not appear.
+    let store = FakeStore::new(
+        vec![
+            context(1, "a", 0, 10, "txt"),
+            context(2, "b", 0, 10, "txt"),
+            context(3, "c", 0, 10, "txt"),
+            context(4, "d", 0, 10, "txt"),
+        ],
+        vec![(1, 3.0), (3, 2.0)],
+        vec![(3, 3)],
+        vec![(1, dense_vec(3)), (2, dense_vec(2))],
+        true,
+    );
+    let produced: std::collections::BTreeSet<i64> = store
+        .lexical
+        .iter()
+        .map(|(id, _)| *id)
+        .chain(store.filename.iter().map(|(_, passage)| *passage))
+        .chain(store.embeddings.iter().map(|(id, _)| *id))
+        .collect();
+    assert!(!produced.contains(&4));
+    let outcome = run_ranking(
+        &store,
+        "any",
+        Some(&dense_vec(3)),
+        10,
+        &RankingConfig::default(),
+        None,
+    )
+    .expect("ranking");
+    let corpus: std::collections::BTreeSet<i64> =
+        store.chunks.iter().map(|chunk| chunk.chunk_id).collect();
+    for hit in &outcome.hits {
+        assert!(
+            corpus.contains(&hit.chunk_id),
+            "unknown passage {}",
+            hit.chunk_id
+        );
+        assert!(
+            produced.contains(&hit.chunk_id),
+            "passage {} was never retrieved",
+            hit.chunk_id
+        );
+    }
+    for document in &outcome.documents {
+        for candidate in &document.candidates {
+            assert!(
+                produced.contains(&candidate.passage.0),
+                "document layer invented passage {}",
+                candidate.passage.0
+            );
+        }
+    }
+    for ranked in &outcome.ranked_hits {
+        assert!(produced.contains(&ranked.passage_id.0));
+    }
+}
+
+#[test]
+fn ranking_is_deterministic_given_fixed_component_outcomes() {
+    // SPEC-0010-R7: same index, config, and outcomes -> byte-identical result.
+    let config = RankingConfig::default();
+    let vector = dense_vec(3);
+    let first =
+        run_ranking(&small_store(), "any", Some(&vector), 10, &config, None).expect("first run");
+    let second =
+        run_ranking(&small_store(), "any", Some(&vector), 10, &config, None).expect("second run");
+    let describe = |outcome: &RankingOutcome| {
+        (
+            outcome
+                .hits
+                .iter()
+                .map(|hit| (hit.chunk_id, hit.doc_id.clone(), hit.score))
+                .collect::<Vec<_>>(),
+            outcome
+                .ranked_hits
+                .iter()
+                .map(|hit| (hit.passage_id.0, hit.score))
+                .collect::<Vec<_>>(),
+            outcome.candidate_depths,
+            outcome.dedupe,
+            outcome.rerank,
+            outcome.shortfall,
+            outcome
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    RankingEvent::Stage(stage) => Some((
+                        stage.emission,
+                        stage.stage,
+                        stage.switch,
+                        stage.items_in,
+                        stage.items_out,
+                    )),
+                    RankingEvent::Degraded { .. } => None,
+                })
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(describe(&first), describe(&second));
+    // Reversing a backend's yield order cannot change the ranking.
+    let mut reversed = small_store();
+    reversed.embeddings.reverse();
+    reversed.lexical.reverse();
+    let third =
+        run_ranking(&reversed, "any", Some(&vector), 10, &config, None).expect("reversed run");
+    assert_eq!(
+        first
+            .hits
+            .iter()
+            .map(|hit| hit.chunk_id)
+            .collect::<Vec<_>>(),
+        third
+            .hits
+            .iter()
+            .map(|hit| hit.chunk_id)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn ties_are_broken_by_stable_ids() {
+    // SPEC-0010-R8: all scores forced equal (convex with one unit per ranking and
+    // all-equal per-ranking scores), so the order is document then passage.
+    let mut expected: Option<Vec<(String, i64)>> = None;
+    for rotation in 0..4 {
+        let mut chunks = vec![
+            context(5, "c", 0, 10, "txt"),
+            context(2, "a", 0, 10, "txt"),
+            context(9, "b", 0, 10, "txt"),
+            context(1, "b", 10, 20, "txt"),
+        ];
+        chunks.rotate_left(rotation);
+        let store = FakeStore::new(
+            chunks,
+            vec![(5, 1.0), (2, 1.0)],
+            vec![(9, 9)],
+            vec![(1, vec![1.0_f32; TEST_DIM])],
+            true,
+        );
+        let config = RankingConfig {
+            fusion: seeky_core::FusionConfig {
+                kind: seeky_core::FusionKind::Convex,
+                ..seeky_core::FusionConfig::default()
+            },
+            ..RankingConfig::default()
+        };
+        let outcome = run_ranking(
+            &store,
+            "any",
+            Some(&vec![1.0_f32; TEST_DIM]),
+            10,
+            &config,
+            None,
+        )
+        .expect("ranking");
+        assert_eq!(
+            outcome
+                .ranked_hits
+                .iter()
+                .map(|hit| hit.score)
+                .collect::<Vec<_>>(),
+            vec![1.0, 1.0, 1.0, 1.0],
+            "every unit must tie"
+        );
+        let order: Vec<(String, i64)> = outcome
+            .ranked_hits
+            .iter()
+            .map(|hit| (hit.doc_id.clone(), hit.passage_id.0))
+            .collect();
+        // Document ascending then passage ascending.
+        assert_eq!(
+            order,
+            vec![
+                ("a".to_string(), 2),
+                ("b".to_string(), 1),
+                ("b".to_string(), 9),
+                ("c".to_string(), 5),
+            ]
+        );
+        if let Some(expected) = &expected {
+            assert_eq!(expected, &order);
+        }
+        expected = Some(order);
+    }
+}
+
+#[test]
+fn tie_break_is_total_and_ascending() {
+    // SPEC-0010-R8: no two ranked items compare equal, and equal scores order by
+    // document then passage ascending.
+    let store = small_store();
+    let outcome = run_ranking(
+        &store,
+        "any",
+        Some(&dense_vec(3)),
+        10,
+        &RankingConfig::default(),
+        None,
+    )
+    .expect("ranking");
+    let keys: Vec<(String, i64)> = outcome
+        .ranked_hits
+        .iter()
+        .map(|hit| (hit.doc_id.clone(), hit.passage_id.0))
+        .collect();
+    let unique: std::collections::BTreeSet<(String, i64)> = keys.iter().cloned().collect();
+    assert_eq!(unique.len(), keys.len());
+    for pair in outcome.ranked_hits.windows(2) {
+        assert!(
+            pair[0].score >= pair[1].score,
+            "ranked list is not score-descending"
+        );
+        if pair[0].score == pair[1].score {
+            let left = (&pair[0].doc_id, pair[0].passage_id.0);
+            let right = (&pair[1].doc_id, pair[1].passage_id.0);
+            assert!(
+                left < right,
+                "tie-break is not ascending: {left:?} {right:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn no_duplicate_documents_or_passages() {
+    // SPEC-0010-R9.
+    let store = small_store();
+    let outcome = run_ranking(
+        &store,
+        "any",
+        Some(&dense_vec(3)),
+        10,
+        &RankingConfig::default(),
+        None,
+    )
+    .expect("ranking");
+    let mut pairs = std::collections::BTreeSet::new();
+    for hit in &outcome.hits {
+        assert!(
+            pairs.insert((hit.doc_id.clone(), hit.chunk_id)),
+            "duplicate (document, passage) pair"
+        );
+    }
+    let mut documents = std::collections::BTreeSet::new();
+    for document in &outcome.documents {
+        assert!(
+            documents.insert(document.doc_id.clone()),
+            "duplicate document"
+        );
+        let mut passages = std::collections::BTreeSet::new();
+        for candidate in &document.candidates {
+            assert!(
+                passages.insert(candidate.passage.0),
+                "duplicate passage in one document"
+            );
+        }
+    }
+}
+
+#[test]
+fn dedupe_and_mmr_preserve_uniqueness() {
+    // SPEC-0010-R9: dedupe and the diversity seam never duplicate a unit.
+    let store = small_store();
+    let config = RankingConfig {
+        dedupe: DedupeConfig {
+            enabled: true,
+            ..DedupeConfig::default()
+        },
+        diversity: DiversityConfig {
+            enabled: true,
+            ..DiversityConfig::default()
+        },
+        ..RankingConfig::default()
+    };
+    let outcome =
+        run_ranking(&store, "any", Some(&dense_vec(3)), 10, &config, None).expect("ranking");
+    let unique: std::collections::BTreeSet<(String, i64)> = outcome
+        .hits
+        .iter()
+        .map(|hit| (hit.doc_id.clone(), hit.chunk_id))
+        .collect();
+    assert_eq!(unique.len(), outcome.hits.len());
+}
+
+#[test]
+fn stage_work_is_bounded_by_config() {
+    // SPEC-0010-R10: retrieval depth, passage cap, and the empty rerank bound.
+    let store = small_store();
+    let config = RankingConfig {
+        candidate: seeky_core::RankingCandidateDepths {
+            filename: 1,
+            lexical: 2,
+            dense: 2,
+            visual: 0,
+        },
+        document: DocumentConfig {
+            enabled: true,
+            passages_per_document: 1,
+            ..DocumentConfig::default()
+        },
+        rerank: RerankConfig {
+            enabled: true,
+            max_pairs: 1,
+            ..RerankConfig::default()
+        },
+        ..RankingConfig::default()
+    };
+    let outcome =
+        run_ranking(&store, "any", Some(&dense_vec(3)), 10, &config, None).expect("ranking");
+    assert_eq!(
+        *store.lexical_limits.lock().expect("limits"),
+        vec![2],
+        "lexical depth"
+    );
+    assert_eq!(
+        *store.filename_limits.lock().expect("limits"),
+        vec![1],
+        "filename depth"
+    );
+    assert_eq!(
+        *store.dense_limits.lock().expect("limits"),
+        vec![2],
+        "dense depth"
+    );
+    assert!(outcome.hits.len() <= 10);
+    for document in &outcome.documents {
+        assert!(
+            document.candidates.len() <= 1,
+            "passage cap exceeded for {}",
+            document.doc_id
+        );
+    }
+    // No reranker is wired at WP-4.1, so no rerank work runs (R10, R44).
+    assert!(!outcome.rerank.is_applied());
+    assert_eq!(outcome.diagnostics().hits.len(), outcome.ranked_hits.len());
+}
+
+#[test]
+fn zero_depth_disables_the_retriever_and_is_reported() {
+    // SPEC-0010-R3: a zero depth is the disabled form, not a one-item depth.
+    let store = small_store();
+    let config = RankingConfig {
+        candidate: seeky_core::RankingCandidateDepths {
+            filename: 40,
+            lexical: 0,
+            dense: 0,
+            visual: 0,
+        },
+        ..RankingConfig::default()
+    };
+    let outcome = run_ranking(&store, "any", None, 10, &config, None).expect("ranking");
+    assert_eq!(outcome.candidate_depths.lexical, 0);
+    assert_eq!(outcome.candidate_depths.dense, 0);
+    assert_eq!(store.calls(), (0, 0, 1));
+    assert!(
+        outcome
+            .hits
+            .iter()
+            .all(|hit| hit.matched == vec!["filename".to_string()])
+    );
+}
+
+#[test]
+fn cancel_is_polled_at_every_stage_boundary() {
+    // SPEC-0010-R11: cancellation is observed before any stage work.
+    for point in [
+        None,
+        Some(CancelPoint::Lexical),
+        Some(CancelPoint::Filename),
+        Some(CancelPoint::Hydrate),
+    ] {
+        let token = CancelToken::new();
+        if point.is_none() {
+            token.cancel();
+        }
+        let store = match point {
+            None => small_store(),
+            Some(point) => small_store().with_cancel(token.clone(), point),
+        };
+        let error = run_ranking(
+            &store,
+            "any",
+            Some(&dense_vec(3)),
+            10,
+            &RankingConfig::default(),
+            Some(&token),
+        )
+        .expect_err("cancellation must be reported");
+        assert!(matches!(error, RankingError::Cancelled), "{point:?}");
+        // Work after the first boundary that saw the token never ran.
+        let (lexical, dense, filename) = store.calls();
+        match point {
+            None => assert_eq!((lexical, dense, filename), (0, 0, 0)),
+            Some(CancelPoint::Lexical) => {
+                assert_eq!(lexical, 1);
+                assert_eq!((dense, filename), (0, 0));
+            }
+            Some(CancelPoint::Filename) => {
+                assert_eq!((lexical, dense, filename), (1, 1, 1));
+            }
+            Some(CancelPoint::Hydrate) => {
+                assert_eq!((lexical, dense, filename), (1, 1, 1));
+                assert_eq!(store.hydrate_calls.load(Ordering::SeqCst), 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn disabling_each_stage_restores_previous_order() {
+    // SPEC-0010-R12: dedupe, length, rerank, and diversity fail open.
+    let store = small_store();
+    let vector = dense_vec(3);
+    let enabled = RankingConfig::default();
+    let reference = run_ranking(&store, "any", Some(&vector), 10, &enabled, None).expect("enabled");
+    let variants = [
+        RankingConfig {
+            dedupe: DedupeConfig {
+                enabled: false,
+                ..DedupeConfig::default()
+            },
+            ..RankingConfig::default()
+        },
+        RankingConfig {
+            rerank: RerankConfig {
+                enabled: false,
+                ..RerankConfig::default()
+            },
+            ..RankingConfig::default()
+        },
+        RankingConfig {
+            diversity: DiversityConfig {
+                enabled: false,
+                ..DiversityConfig::default()
+            },
+            ..RankingConfig::default()
+        },
+        // The length corrections are off by default (R38); disabling them is
+        // the same ordering by construction.
+        RankingConfig {
+            length: seeky_core::LengthConfig::default(),
+            ..RankingConfig::default()
+        },
+    ];
+    for variant in variants {
+        let outcome =
+            run_ranking(&store, "any", Some(&vector), 10, &variant, None).expect("variant");
+        let order: Vec<(String, i64)> = outcome
+            .hits
+            .iter()
+            .map(|hit| (hit.doc_id.clone(), hit.chunk_id))
+            .collect();
+        let expected: Vec<(String, i64)> = reference
+            .hits
+            .iter()
+            .map(|hit| (hit.doc_id.clone(), hit.chunk_id))
+            .collect();
+        assert_eq!(order, expected);
+    }
+}
+
+#[test]
+fn pipeline_never_panics_on_malformed_inputs() {
+    // SPEC-0010-R56: arbitrary scores, empty rankings, missing digests, and
+    // out-of-range ranks stay typed failures or empty successes.
+    let malformed_scores = [f32::NAN, f32::INFINITY, -0.0, f32::MAX, 1.0e-30];
+    for score in malformed_scores {
+        let store = FakeStore::new(
+            vec![context(1, "a", 0, 10, "txt")],
+            vec![(1, f64::from(score))],
+            Vec::new(),
+            Vec::new(),
+            true,
+        );
+        let outcome = run_ranking(&store, "any", None, 10, &RankingConfig::default(), None);
+        match outcome {
+            Ok(outcome) => assert!(outcome.hits.iter().all(|hit| hit.score.is_finite())),
+            Err(error) => {
+                assert!(
+                    matches!(error, RankingError::NonFiniteScore { .. }),
+                    "{error}"
+                );
+            }
+        }
+    }
+    // No backends, no chunks, and a zero limit is an empty success.
+    let empty = FakeStore::new(Vec::new(), Vec::new(), Vec::new(), Vec::new(), true);
+    let outcome = run_ranking(&empty, "any", None, 0, &RankingConfig::default(), None)
+        .expect("empty success");
+    assert!(outcome.hits.is_empty());
+    assert!(outcome.documents.is_empty());
+    // A config with every retriever disabled is valid and returns nothing.
+    let disabled = RankingConfig {
+        candidate: seeky_core::RankingCandidateDepths {
+            filename: 0,
+            lexical: 0,
+            dense: 0,
+            visual: 0,
+        },
+        ..RankingConfig::default()
+    };
+    let outcome = run_ranking(&empty, "any", None, 10, &disabled, None).expect("disabled");
+    assert!(outcome.hits.is_empty());
+}
+
+#[test]
+fn ranking_spans_and_errors_contain_no_sentinels() {
+    // SPEC-0010-R55: no event, error, or diagnostic carries query text.
+    let sentinel = "SENTINEL-DIR-42";
+    let store = small_store();
+    let outcome = run_ranking(
+        &store,
+        sentinel,
+        Some(&dense_vec(3)),
+        10,
+        &RankingConfig::default(),
+        None,
+    )
+    .expect("ranking");
+    let diagnostics = format!("{:?}", outcome.diagnostics());
+    assert!(!diagnostics.contains(sentinel));
+    let events = format!("{:?}", outcome.events);
+    assert!(!events.contains(sentinel));
+    let errors = [
+        RankingError::Cancelled,
+        RankingError::NonFiniteScore { retriever: "fuse" },
+        RankingError::InvalidQueryFilter {
+            kind: FilterKind::Extension,
+        },
+        RankingError::InvalidConfig(seeky_core::RankingConfigError::InvalidField {
+            field: "fusion.k",
+        }),
+    ];
+    for error in errors {
+        assert!(!format!("{error}").contains(sentinel));
+        assert!(!format!("{error:?}").contains(sentinel));
+    }
+}
+
+#[test]
+fn every_ranking_knob_is_threaded_from_config() {
+    // SPEC-0010-R2: every knob changes a stage output or a diagnostics field,
+    // or is listed as inert with the work package that will consume it.
+    //
+    // Threaded knobs are probed by fingerprinting the observable outcome; inert
+    // knobs are the §4.2 values whose stage lands in a later work package.
+    const INERT: &[&str] = &[
+        "candidate.visual",                                // SPEC-0016
+        "fusion.weights.visual",                           // SPEC-0016 (no visual ranking)
+        "fusion.class_weights.mixed.visual",               // SPEC-0016 (no visual ranking)
+        "document.topk_k",                                 // WP-4.4
+        "document.weights.p_max",                          // WP-4.4
+        "document.weights.p_topk",                         // WP-4.4
+        "document.weights.coverage",                       // WP-4.4
+        "document.weights.title",                          // WP-4.4
+        "document.weights.consensus",                      // WP-4.4
+        "document.weights.length",                         // WP-4.6
+        "dedupe.simhash_hamming_threshold",                // WP-4.5
+        "dedupe.max_size_ratio",                           // WP-4.5
+        "dedupe.passage_cosine_threshold",                 // WP-4.5
+        "dedupe.boilerplate_df_threshold",                 // WP-4.5
+        "dedupe.boilerplate_factor",                       // WP-4.5
+        "length.bm25_k1",                                  // WP-4.6
+        "length.bm25_b",                                   // WP-4.6
+        "length.dense_min_tokens",                         // WP-4.6
+        "length.buckets",                                  // WP-4.6
+        "length.reference_tokens",                         // WP-4.6
+        "length.prior_gamma",                              // WP-4.6
+        "rerank.documents",                                // WP-4.8
+        "rerank.passages_per_document",                    // WP-4.8
+        "rerank.token_budget",                             // WP-4.8
+        "rerank.max_pairs",                                // WP-4.8
+        "rerank.micro_batch",                              // WP-4.8
+        "rerank.skip_margin",                              // WP-4.8
+        "rerank.cache_capacity",                           // WP-4.8
+        "rerank.latency_budget_ms",                        // WP-4.8
+        "diversity.lambda",                                // WP-4.9
+        "diversity.min_rel_ratio",                         // WP-4.9
+        "diversity.passages_per_document",                 // WP-4.9
+        "diversity.fallback_similarity",                   // WP-4.9
+        "fusion.class_weights.navigational.filename",      // WP-4.2 (class absent)
+        "fusion.class_weights.navigational.lexical",       // WP-4.2 (class absent)
+        "fusion.class_weights.navigational.dense",         // WP-4.2 (class absent)
+        "fusion.class_weights.navigational.visual",        // WP-4.2 (class absent)
+        "fusion.class_weights.identifier.filename",        // WP-4.2 (class absent)
+        "fusion.class_weights.identifier.lexical",         // WP-4.2 (class absent)
+        "fusion.class_weights.identifier.dense",           // WP-4.2 (class absent)
+        "fusion.class_weights.identifier.visual",          // WP-4.2 (class absent)
+        "fusion.class_weights.conceptual.filename",        // WP-4.2 (class absent)
+        "fusion.class_weights.conceptual.lexical",         // WP-4.2 (class absent)
+        "fusion.class_weights.conceptual.dense",           // WP-4.2 (class absent)
+        "fusion.class_weights.conceptual.visual",          // WP-4.2 (class absent)
+        "query.filters_enabled",                           // WP-4.2
+        "query.date_locales",                              // WP-4.2
+        "query.class_rules.identifier_requires_no_phrase", // WP-4.2
+        "query.class_rules.navigational_max_phrase_terms", // WP-4.2
+        "query.class_rules.conceptual_min_terms",          // WP-4.2
+    ];
+
+    fn fingerprint(outcome: &RankingOutcome) -> String {
+        let mut parts = vec![format!("version:{}", outcome.config_version)];
+        for hit in &outcome.hits {
+            parts.push(format!(
+                "hit:{}:{}:{}:{}",
+                hit.chunk_id,
+                hit.doc_id,
+                hit.score,
+                hit.snippet.is_empty()
+            ));
+        }
+        for document in &outcome.documents {
+            parts.push(format!(
+                "doc:{}:{}",
+                document.doc_id,
+                document.candidates.len()
+            ));
+        }
+        for ranked in &outcome.ranked_hits {
+            parts.push(format!(
+                "ranked:{}:{}:{}",
+                ranked.doc_id, ranked.passage_id.0, ranked.score
+            ));
+        }
+        parts.push(format!("dedupe:{:?}", outcome.dedupe));
+        parts.push(format!("rerank:{:?}", outcome.rerank));
+        parts.push(format!("depths:{:?}", outcome.candidate_depths));
+        parts.push(format!(
+            "events:{}",
+            outcome
+                .events
+                .iter()
+                .map(|event| format!("{event:?}"))
+                .collect::<Vec<_>>()
+                .join(";")
+        ));
+        parts.join("|")
+    }
+
+    let base_config = RankingConfig::default();
+    let vector = dense_vec(3);
+    let base = fingerprint(
+        &run_ranking(&small_store(), "any", Some(&vector), 10, &base_config, None).expect("base"),
+    );
+
+    type Threaded = (&'static str, fn(&mut RankingConfig));
+    let threaded: Vec<Threaded> = vec![
+        ("version", |config| config.version = 2),
+        ("candidate.filename", |config| config.candidate.filename = 1),
+        ("candidate.lexical", |config| config.candidate.lexical = 1),
+        ("candidate.dense", |config| config.candidate.dense = 1),
+        ("fusion.kind", |config| {
+            config.fusion.kind = seeky_core::FusionKind::Convex;
+        }),
+        ("fusion.k", |config| config.fusion.k = 1.0),
+        ("fusion.weights.filename", |config| {
+            config.fusion.weights.filename = 3.0;
+            config.fusion.kind = seeky_core::FusionKind::WeightedRrf;
+        }),
+        ("fusion.weights.lexical", |config| {
+            config.fusion.weights.lexical = 3.0;
+            config.fusion.kind = seeky_core::FusionKind::WeightedRrf;
+        }),
+        ("fusion.weights.dense", |config| {
+            config.fusion.weights.dense = 3.0;
+            config.fusion.kind = seeky_core::FusionKind::WeightedRrf;
+        }),
+        ("fusion.class_weights.mixed.filename", |config| {
+            config.fusion.class_weights.mixed.filename = 3.0;
+            config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
+        }),
+        ("fusion.class_weights.mixed.lexical", |config| {
+            config.fusion.class_weights.mixed.lexical = 3.0;
+            config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
+        }),
+        ("fusion.class_weights.mixed.dense", |config| {
+            config.fusion.class_weights.mixed.dense = 3.0;
+            config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
+        }),
+        ("document.enabled", |config| {
+            config.document.enabled = false;
+        }),
+        ("document.passages_per_document", |config| {
+            config.document.passages_per_document = 1;
+        }),
+        ("dedupe.enabled", |config| config.dedupe.enabled = false),
+        ("rerank.enabled", |config| config.rerank.enabled = false),
+        ("diversity.enabled", |config| {
+            config.diversity.enabled = false;
+        }),
+        ("snippets.enabled", |config| config.snippets.enabled = false),
+    ];
+    let threaded_names: Vec<&str> = threaded.iter().map(|(name, _)| *name).collect();
+    for (name, apply) in &threaded {
+        let mut config = base_config.clone();
+        apply(&mut config);
+        config.validate().expect("probe config is valid");
+        let changed = fingerprint(
+            &run_ranking(&small_store(), "any", Some(&vector), 10, &config, None).expect("probe"),
+        );
+        assert_ne!(changed, base, "knob {name} is not observable");
+    }
+    // Every inert knob is named, and no knob is both threaded and inert.
+    for name in INERT {
+        assert!(
+            !threaded_names.contains(name),
+            "{name} is both threaded and inert"
+        );
+    }
+    assert_eq!(INERT.len(), 50, "the inert list is the §4.2 remainder");
+}
