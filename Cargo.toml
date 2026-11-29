@@ -3,7 +3,7 @@
 # profiles declared in member manifests.
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/desktop/src-tauri", "tools/seeky-bench"]
+members = ["crates/*", "apps/desktop/src-tauri", "tools/seeky-bench", "tools/seeky-publish"]
 
 [workspace.package]
 version = "0.1.0"
@@ -19,6 +19,10 @@ authors = ["Seeky contributors"]
 anyhow = "1.0.105"
 blake3 = "1.8.8"
 calamine = "0.38.0"
+# Ed25519 detached signatures for the asset manifest (SPEC-0013-R2/R5).
+# BSD-3-Clause, ADR-0022 allowed; verification is in seeky-provision, signing
+# only in the non-shipping tools/seeky-publish.
+ed25519-dalek = { version = "3.0.0", default-features = false, features = ["fast", "zeroize"] }
 # Filename bake-off challenger (WP-2.8), off by default: Unlicense/MIT and
 # dependency-free; prefix enumeration and the Levenshtein automaton are what
 # the in-memory alternatives would otherwise have to reimplement.

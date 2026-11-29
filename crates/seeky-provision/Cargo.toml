@@ -14,6 +14,16 @@ publish = false
 hw-tests = []
 
 [dependencies]
+seeky-core = { path = "../seeky-core" }
+# Manifest JSON is parsed here, never in seeky-core (SPEC-0001 section 4.4).
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+# Ed25519 verification (BSD-3-Clause, ADR-0022 allowed). The asymmetric half
+# of signing lives only in tools/seeky-publish; the client ships verification.
+ed25519-dalek.workspace = true
 
 [lints]
 workspace = true
