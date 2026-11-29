@@ -79,7 +79,40 @@ Once H6 merges the verified, frozen `bench/qrels/sdc/sdc-smoke-v1/` onto
    `Smoke gate (WP-1.8)` runs end-to-end (no longer dormant), downloads/caches
    the pinned PDFium runtime, extracts text PDFs cleanly, and passes
    `compare --gate wp1.8`.
+
+   As-built note: the lexical job downloads the pinned PDFium but does not use
+   it, so PDFs are skipped; see the known gap in §4.
 3. Add `WP-1.8 smoke gate (sdc-smoke-v1, lexical, hardware-free)` to `main`
    branch protection as a required status check.
 4. Mark WP-1.8 **Done** in `docs/plans/seeky-implementation-plan.md` §15.3 and
    update §16.
+
+## 4. Activation status
+
+As of 2026-11-29, with `sdc-smoke-v1` published on `main`:
+
+- **Label:** `smoke-rebaseline` exists in the repository (maintainer-approved
+  config re-baseline; it still requires an `ADR-NNNN` line in the PR body).
+- **Active runs are green:** the first active `WP-1.8 smoke gate
+  (sdc-smoke-v1, lexical, hardware-free)` checks passed on PRs
+  [#43](https://github.com/bgeneto/seeky/pull/43),
+  [#44](https://github.com/bgeneto/seeky/pull/44), and
+  [#47](https://github.com/bgeneto/seeky/pull/47); `compare --gate wp1.8`
+  reported `WITHIN_THRESHOLD` (for example
+  [run 46230764502](https://github.com/bgeneto/seeky/actions/runs/46230764502):
+  baseline `f4aafbb` 0.267579 vs candidate `1d8b546` 0.274024 macro nDCG@10).
+- **Remaining step:** making the job a required status check needs a `main`
+  branch-protection change. That is a repository-policy change, so the
+  orchestrator is deferring it to the maintainer; this runbook does not
+  change repository settings or CI.
+- **Known gap (observed, not yet decided):** the CI config is lexical-only
+  (`semantic = false`), and `Engine::open_lexical` deliberately points PDFium
+  at `<data-dir>/missing-pdfium.dll`
+  (`crates/seeky-engine/src/engine.rs`). The pinned-PDFium step above
+  therefore does not extract PDFs in this job: all 17 PDFs in `sdc-smoke` are
+  skipped, baseline and candidate alike. The gate still compares equal
+  inputs, but the smoke run indexes 93 of 180 documents. Whether the gate
+  should gain a lexical-with-extraction mode or be documented as PDF-free is
+  for the orchestrator to record (see
+  [`results/2026-11-29-smoke-eval/report.md`](results/2026-11-29-smoke-eval/report.md),
+  section 3).
