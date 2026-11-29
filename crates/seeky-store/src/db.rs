@@ -13,7 +13,7 @@ use crate::index::push_file_predicate;
 use crate::{Result, StoreError};
 use rusqlite::{Connection, OptionalExtension, params};
 use seeky_core::{
-    EntityKind, FileId, FileSet, IndexError, IndexKind, Locator, Metric, Modality, PassageId,
+    EntityKind, FileId, FileSet, IndexError, IndexKind, Locator, Modality, PassageId,
     ResolvedFilter, Root, StoreComponent, VectorSpace,
 };
 
@@ -620,63 +620,27 @@ pub(crate) fn chunk_contexts(conn: &Connection, ids: &[i64]) -> Result<Vec<Chunk
     Ok(result)
 }
 
-/// Vector space recorded on an instance, as the exact-f32 scan needs it.
-pub(crate) fn instance_space(conn: &Connection, instance_id: i64) -> Result<VectorSpace> {
-    let row = conn
-        .query_row(
-            "SELECT space_key, parity_group, modality, dimension, encoding, metric
-             FROM index_instances WHERE id = ?1 AND kind = 'vector' AND location = 'sqlite'",
-            params![instance_id],
-            |row| {
-                Ok((
-                    row.get::<_, Option<String>>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                    row.get::<_, Option<i64>>(3)?,
-                    row.get::<_, Option<String>>(4)?,
-                    row.get::<_, Option<String>>(5)?,
-                ))
-            },
-        )
-        .optional()
-        .map_err(sqlite_to_store_error)?;
-    let Some((space_key, parity_group, modality, dimension, encoding, metric)) = row else {
-        return Err(StoreError::NotFound(EntityKind::Instance));
-    };
-    let space_key = space_key.ok_or(StoreError::Corrupt {
-        component: StoreComponent::Index,
-    })?;
-    let dimension = dimension.ok_or(StoreError::Corrupt {
-        component: StoreComponent::Index,
-    })?;
-    let dimension = u32::try_from(dimension).map_err(|_| IndexError::DimensionMismatch {
-        expected: 0,
-        got: 0,
-    })?;
-    let modality = match modality.as_deref() {
-        Some("text") | None => Modality::Text,
-        Some("image") => Modality::Image,
-        Some(_) => {
-            return Err(StoreError::Corrupt {
-                component: StoreComponent::Index,
-            });
-        }
-    };
-    Ok(VectorSpace {
-        space_key,
-        parity_group: parity_group.unwrap_or_default(),
-        modality,
-        dimension,
-        encoding: encoding.unwrap_or_else(|| "f32le".to_string()),
-        metric: match metric.as_deref() {
-            Some("cosine") => Metric::Cosine,
-            _ => Metric::Dot,
-        },
-    })
+/// Bytes of decoded vectors one scan step holds before it is scored.
+///
+/// A step is a whole number of rows, so the buffer is a contiguous row-major
+/// matrix slice; its size is bounded by this constant, never by the number of
+/// stored vectors (R3).
+const SCAN_CHUNK_BYTES: usize = 256 * 1024;
+
+/// Row capacity of one scan step for `dimension` (at least one row).
+pub(crate) fn scan_chunk_rows(dimension: u32) -> usize {
+    let row_bytes = usize::try_from(dimension)
+        .unwrap_or(0)
+        .saturating_mul(4)
+        .max(1);
+    (SCAN_CHUNK_BYTES / row_bytes).clamp(1, 4096)
 }
 
-/// Decode one stored vector, rejecting a length that does not match the space.
-pub(crate) fn decode_f32(space: &VectorSpace, bytes: &[u8]) -> Result<Vec<f32>> {
+/// Append one stored vector to `values`, checking its encoding and length.
+///
+/// The vector is decoded in place, so a scan reuses one buffer instead of
+/// allocating a `Vec<f32>` per row.
+fn decode_into(space: &VectorSpace, bytes: &[u8], values: &mut Vec<f32>) -> Result<()> {
     if !space.encoding.eq_ignore_ascii_case("f32le") {
         return Err(IndexError::Unavailable {
             kind: IndexKind::Vector,
@@ -691,27 +655,42 @@ pub(crate) fn decode_f32(space: &VectorSpace, bytes: &[u8]) -> Result<Vec<f32>> 
         }
         .into());
     }
-    let mut values = Vec::with_capacity(expected);
-    for chunk in bytes.as_chunks::<4>().0 {
-        values.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
-    }
-    if values.iter().any(|value| !value.is_finite()) {
+    let start = values.len();
+    values.extend(
+        bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|bytes| f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])),
+    );
+    if values[start..].iter().any(|value| !value.is_finite()) {
         return Err(IndexError::NonFiniteVector.into());
     }
-    Ok(values)
+    Ok(())
 }
 
-/// Every stored vector of one instance, with its unit id.
+/// Stream one instance's stored vectors in bounded chunks, in unit order.
 ///
-/// The join table follows the instance's modality, so a text instance can
-/// never return a visual unit and vice versa (SPEC-0006-R27).
-pub(crate) fn all_embeddings(
+/// `visit` receives one step at a time: the unit ids in the order the query
+/// returns them and their vectors laid out row-major in one contiguous buffer.
+/// Nothing else is retained, so a scan of a million vectors holds one step and
+/// the caller's hits rather than the whole corpus (R3); the materialising read
+/// this replaces held every `(unit, Vec<f32>)` pair at once.
+///
+/// The access shape is deliberately unchanged: the same join in the same
+/// `unit_id` order, so a query plan and a hit order cannot move underneath the
+/// change (WP-2.9). The join table follows the instance's modality, so a text
+/// instance can never return a visual unit and vice versa (SPEC-0006-R27).
+///
+/// `visit` runs while the cursor is open, so it must not re-enter `conn`.
+pub(crate) fn scan_embeddings(
     conn: &Connection,
+    space: &VectorSpace,
     instance_id: i64,
     modality: Modality,
     files: Option<&FileSet>,
-) -> Result<Vec<(i64, Vec<f32>)>> {
-    let space = instance_space(conn, instance_id)?;
+    mut visit: impl FnMut(&[i64], &[f32]) -> Result<()>,
+) -> Result<()> {
     let (unit_table, alias, unit_kind, file_column) = match modality {
         Modality::Text => ("passages", "p", "passage", "p.file_id"),
         Modality::Image => ("visual_units", "v", "visual", "v.file_id"),
@@ -729,22 +708,38 @@ pub(crate) fn all_embeddings(
         rusqlite::types::Value::Integer(instance_id),
     ];
     if !push_file_predicate(files, file_column, &mut sql, &mut values) {
-        return Ok(Vec::new());
+        return Ok(());
     }
     sql.push_str(" ORDER BY ve.unit_id");
+    let dimension = usize::try_from(space.dimension).unwrap_or(0);
+    let chunk_rows = scan_chunk_rows(space.dimension);
+    let mut ids: Vec<i64> = Vec::with_capacity(chunk_rows);
+    let mut vectors: Vec<f32> = Vec::with_capacity(chunk_rows.saturating_mul(dimension));
     let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
-    let rows = statement
-        .query_map(rusqlite::params_from_iter(values.iter()), |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
-        })
-        .map_err(sqlite_to_store_error)?
-        .collect::<rusqlite::Result<Vec<_>>>()
+    let mut rows = statement
+        .query(rusqlite::params_from_iter(values.iter()))
         .map_err(sqlite_to_store_error)?;
-    let mut result = Vec::with_capacity(rows.len());
-    for (unit_id, bytes) in rows {
-        result.push((unit_id, decode_f32(&space, &bytes)?));
+    while let Some(row) = rows.next().map_err(sqlite_to_store_error)? {
+        let unit_id: i64 = row.get(0).map_err(sqlite_to_store_error)?;
+        let rusqlite::types::ValueRef::Blob(bytes) =
+            row.get_ref(1).map_err(sqlite_to_store_error)?
+        else {
+            return Err(StoreError::Corrupt {
+                component: StoreComponent::Index,
+            });
+        };
+        decode_into(space, bytes, &mut vectors)?;
+        ids.push(unit_id);
+        if ids.len() == chunk_rows {
+            visit(&ids, &vectors)?;
+            ids.clear();
+            vectors.clear();
+        }
     }
-    Ok(result)
+    if !ids.is_empty() {
+        visit(&ids, &vectors)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn get_setting(conn: &Connection, key: &str) -> Result<Option<String>> {

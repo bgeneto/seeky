@@ -376,12 +376,6 @@ impl VectorIndex for ExactF32VectorIndex {
         if files.is_some_and(FileSet::is_empty) {
             return Ok(Vec::new());
         }
-        let rows = self
-            .connection
-            .with(|connection| {
-                db::all_embeddings(connection, self.instance_id, self.space.modality, files)
-            })
-            .map_err(|error| index_error(self.descriptor.backend, IndexKind::Vector, error))?;
         let query_norm = match self.space.metric {
             Metric::Dot => 1.0,
             Metric::Cosine => query
@@ -391,35 +385,67 @@ impl VectorIndex for ExactF32VectorIndex {
                 .sum::<f32>()
                 .sqrt(),
         };
-        let mut hits = Vec::with_capacity(rows.len());
-        for (unit_id, values) in rows {
-            let dot: f32 = values
-                .iter()
-                .zip(query.values.iter())
-                .map(|(a, b)| a * b)
-                .sum();
-            let score = match self.space.metric {
-                Metric::Dot => dot,
-                Metric::Cosine => {
-                    let norm = values.iter().map(|value| value * value).sum::<f32>().sqrt();
-                    if query_norm == 0.0 || norm == 0.0 {
-                        0.0
-                    } else {
-                        dot / (norm * query_norm)
-                    }
-                }
-            };
-            if !score.is_finite() {
-                return Err(IndexError::NonFiniteVector);
-            }
-            hits.push(Scored {
-                unit: match self.space.modality {
-                    Modality::Text => UnitRef::Passage(PassageId(unit_id)),
-                    Modality::Image => UnitRef::Visual(seeky_core::VisualUnitId(unit_id)),
-                },
-                score,
-            });
-        }
+        let dimension = usize::try_from(self.space.dimension).unwrap_or(0);
+        let mut hits: Vec<Scored<UnitRef>> = Vec::new();
+        self.connection
+            .with(|connection| {
+                // The scan streams the vectors in bounded chunks; each chunk is
+                // scored in place and dropped, so the peak is one chunk plus the
+                // hits, not one `Vec<f32>` per stored vector (WP-2.9).
+                db::scan_embeddings(
+                    connection,
+                    &self.space,
+                    self.instance_id,
+                    self.space.modality,
+                    files,
+                    |units, values| {
+                        for (index, unit_id) in units.iter().enumerate() {
+                            let start = index.saturating_mul(dimension);
+                            let Some(vector) = values.get(start..start.saturating_add(dimension))
+                            else {
+                                return Err(IndexError::Corrupt {
+                                    kind: IndexKind::Vector,
+                                }
+                                .into());
+                            };
+                            let dot: f32 = vector
+                                .iter()
+                                .zip(query.values.iter())
+                                .map(|(a, b)| a * b)
+                                .sum();
+                            let score = match self.space.metric {
+                                Metric::Dot => dot,
+                                Metric::Cosine => {
+                                    let norm = vector
+                                        .iter()
+                                        .map(|value| value * value)
+                                        .sum::<f32>()
+                                        .sqrt();
+                                    if query_norm == 0.0 || norm == 0.0 {
+                                        0.0
+                                    } else {
+                                        dot / (norm * query_norm)
+                                    }
+                                }
+                            };
+                            if !score.is_finite() {
+                                return Err(IndexError::NonFiniteVector.into());
+                            }
+                            hits.push(Scored {
+                                unit: match self.space.modality {
+                                    Modality::Text => UnitRef::Passage(PassageId(*unit_id)),
+                                    Modality::Image => {
+                                        UnitRef::Visual(seeky_core::VisualUnitId(*unit_id))
+                                    }
+                                },
+                                score,
+                            });
+                        }
+                        Ok(())
+                    },
+                )
+            })
+            .map_err(|error| index_error(self.descriptor.backend, IndexKind::Vector, error))?;
         hits.sort_by(|left, right| {
             right
                 .score
@@ -903,5 +929,365 @@ mod tests {
                 .expect_err("reject"),
             IndexError::SpaceMismatch
         ));
+    }
+
+    #[test]
+    fn malformed_stored_vector_is_rejected() {
+        // WP-2.9: streaming decodes the same bytes the materialised read did,
+        // so a bad cache row is still a typed error, never a panic or a hit.
+        let shared = memory();
+        let instance_id = db(&shared, |connection| insert_instance(connection, 4));
+        let index = ExactF32VectorIndex::new(shared.clone(), &instance_ref(instance_id, 4));
+        let values = [1.0_f32, 0.0, 0.0, 0.0];
+        let query = QueryVector {
+            space_key: index.space().space_key.as_str(),
+            values: &values,
+        };
+        assert_eq!(
+            index
+                .search(&query, UnitFilter::All, 5)
+                .expect("search")
+                .len(),
+            1
+        );
+        let corrupt = db(&shared, |connection| {
+            connection
+                .execute("UPDATE embedding_cache SET vector = 42", [])
+                .map_err(|_| ())
+        });
+        corrupt.expect("an integer is storable in a BLOB column");
+        assert!(matches!(
+            index
+                .search(&query, UnitFilter::All, 5)
+                .expect_err("reject"),
+            IndexError::Corrupt {
+                kind: IndexKind::Vector
+            }
+        ));
+        db(&shared, |connection| {
+            connection
+                .execute("UPDATE embedding_cache SET vector = x'0000'", [])
+                .unwrap();
+        });
+        assert!(matches!(
+            index
+                .search(&query, UnitFilter::All, 5)
+                .expect_err("reject"),
+            IndexError::DimensionMismatch {
+                expected: 4,
+                got: 0
+            }
+        ));
+        db(&shared, |connection| {
+            connection
+                .execute(
+                    "UPDATE embedding_cache SET vector = x'0000C07F000000000000000000000000'",
+                    [],
+                )
+                .unwrap();
+        });
+        assert!(matches!(
+            index
+                .search(&query, UnitFilter::All, 5)
+                .expect_err("reject"),
+            IndexError::NonFiniteVector
+        ));
+        db(&shared, |connection| {
+            connection
+                .execute(
+                    "UPDATE embedding_cache SET vector = x'0000803F000000000000000000000000'",
+                    [],
+                )
+                .unwrap();
+        });
+        assert_eq!(
+            index
+                .search(&query, UnitFilter::All, 5)
+                .expect("search")
+                .len(),
+            1
+        );
+    }
+
+    /// One ready text vector instance with no rows, so a test seeds its own.
+    fn insert_empty_instance(connection: &Connection, dimension: u32, metric: &str) -> i64 {
+        connection
+            .execute(
+                "INSERT INTO index_instances(
+                   kind, modality, backend, backend_version, build_key, space_key,
+                   parity_group, dimension, encoding, metric, location, state,
+                   applied_through, units
+                 ) VALUES ('vector', 'text', 'exact-f32', 1, ?1, ?2, 'pg', ?3, 'f32le',
+                           ?4, 'sqlite', 'ready', 0, 0)",
+                params![
+                    format!("build-scan-{dimension}-{metric}"),
+                    format!("space-{dimension}"),
+                    i64::from(dimension),
+                    metric
+                ],
+            )
+            .unwrap();
+        connection.last_insert_rowid()
+    }
+
+    /// A deterministic vector: a xorshift stream in [-0.5, 0.5], with every
+    /// 97th row a copy of the row before it so exact score ties occur and the
+    /// unit-id tie-break is exercised.
+    fn fixture_vector(dimension: usize, row: usize) -> Vec<f32> {
+        let source = if row > 0 && row.is_multiple_of(97) {
+            row - 1
+        } else {
+            row
+        };
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64 ^ (source as u64 + 1);
+        (0..dimension)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state >> 11) as f32 / (1_u64 << 53) as f32 - 0.5
+            })
+            .collect()
+    }
+
+    /// Two files, `rows` passages split between them, and one cache row and
+    /// vector entry per passage, for an instance of `dimension`.
+    fn seed_scan_fixture(shared: &SharedConnection, instance_id: i64, dimension: u32, rows: usize) {
+        db(shared, |connection| {
+            connection
+                .execute(
+                    "INSERT INTO files(
+                       id, doc_id, root_id, rel_path, path, title, ext, size, modified,
+                       modified_ns, status, indexed_at
+                     ) VALUES (2, 'doc-2', 'root-1', 'g.txt', '/g.txt', 'g', 'txt', 1, 0, 0,
+                               'indexed', 0)",
+                    [],
+                )
+                .unwrap();
+            // The fixture owns the passage table: `memory()` seeds one passage
+            // for the single-unit tests, and this scan seeds its own ids.
+            connection.execute("DELETE FROM passages", []).unwrap();
+            connection.execute_batch("BEGIN").unwrap();
+            {
+                let mut passage = connection
+                    .prepare(
+                        "INSERT INTO passages(
+                           id, file_id, chunking_id, ordinal, text, start_offset, end_offset
+                         ) VALUES (?1, ?2, 1, ?3, 'row', 0, 3)",
+                    )
+                    .unwrap();
+                let mut cache = connection
+                    .prepare(
+                        "INSERT INTO embedding_cache(
+                           space_key, embed_key, encoding, dimension, vector, created_at
+                         ) VALUES (?1, ?2, 'f32le', ?3, ?4, 0)",
+                    )
+                    .unwrap();
+                let mut entry = connection
+                    .prepare(
+                        "INSERT INTO vector_entries(instance_id, unit_kind, unit_id, embed_key)
+                         VALUES (?1, 'passage', ?2, ?3)",
+                    )
+                    .unwrap();
+                for row in 0..rows {
+                    let unit_id = row as i64 + 1;
+                    let mut embed_key = [0_u8; 32];
+                    embed_key[..8].copy_from_slice(&(row as u64).to_le_bytes());
+                    let mut bytes = Vec::with_capacity(dimension as usize * 4);
+                    for value in fixture_vector(dimension as usize, row) {
+                        bytes.extend_from_slice(&value.to_le_bytes());
+                    }
+                    let file = i64::try_from(row % 2).unwrap() + 1;
+                    passage.execute(params![unit_id, file, unit_id]).unwrap();
+                    cache
+                        .execute(params![
+                            format!("space-{dimension}"),
+                            embed_key.as_slice(),
+                            i64::from(dimension),
+                            bytes
+                        ])
+                        .unwrap();
+                    entry
+                        .execute(params![instance_id, unit_id, embed_key.as_slice()])
+                        .unwrap();
+                }
+            }
+            connection.execute_batch("COMMIT").unwrap();
+        });
+    }
+
+    /// The pre-change scan, kept here as the parity reference: every row
+    /// materialised as its own `Vec<f32>`, then the same dot products, the same
+    /// total order, and the same truncation.
+    ///
+    /// It is the adapter's `search` body as it stood before WP-2.9's
+    /// access-shape fix, verbatim except that it takes the adapter's fields
+    /// instead of `self`.
+    fn materialised_scan(
+        connection: &Connection,
+        instance_id: i64,
+        space: &VectorSpace,
+        query: &QueryVector<'_>,
+        files: Option<&FileSet>,
+        limit: usize,
+    ) -> std::result::Result<Vec<Scored<UnitRef>>, IndexError> {
+        let (unit_table, alias, unit_kind, file_column) = match space.modality {
+            Modality::Text => ("passages", "p", "passage", "p.file_id"),
+            Modality::Image => ("visual_units", "v", "visual", "v.file_id"),
+        };
+        let mut sql = format!(
+            "SELECT ve.unit_id, c.vector
+             FROM vector_entries ve
+             JOIN embedding_cache c
+               ON c.space_key = ?1 AND c.embed_key = ve.embed_key
+             JOIN {unit_table} {alias} ON {alias}.id = ve.unit_id
+             WHERE ve.instance_id = ?2 AND ve.unit_kind = '{unit_kind}'"
+        );
+        let mut values = vec![
+            rusqlite::types::Value::Text(space.space_key.clone()),
+            rusqlite::types::Value::Integer(instance_id),
+        ];
+        if !push_file_predicate(files, file_column, &mut sql, &mut values) {
+            return Ok(Vec::new());
+        }
+        sql.push_str(" ORDER BY ve.unit_id");
+        let mut statement = connection.prepare(&sql).unwrap();
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(values.iter()), |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        let expected = usize::try_from(space.dimension).unwrap_or(0);
+        let mut decoded: Vec<(i64, Vec<f32>)> = Vec::with_capacity(rows.len());
+        for (unit_id, bytes) in rows {
+            let mut vector = Vec::with_capacity(expected);
+            for chunk in bytes.as_chunks::<4>().0 {
+                vector.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+            }
+            decoded.push((unit_id, vector));
+        }
+        let query_norm = match space.metric {
+            Metric::Dot => 1.0,
+            Metric::Cosine => query
+                .values
+                .iter()
+                .map(|value| value * value)
+                .sum::<f32>()
+                .sqrt(),
+        };
+        let mut hits = Vec::with_capacity(decoded.len());
+        for (unit_id, vector) in decoded {
+            let dot: f32 = vector
+                .iter()
+                .zip(query.values.iter())
+                .map(|(a, b)| a * b)
+                .sum();
+            let score = match space.metric {
+                Metric::Dot => dot,
+                Metric::Cosine => {
+                    let norm = vector.iter().map(|value| value * value).sum::<f32>().sqrt();
+                    if query_norm == 0.0 || norm == 0.0 {
+                        0.0
+                    } else {
+                        dot / (norm * query_norm)
+                    }
+                }
+            };
+            hits.push(Scored {
+                unit: match space.modality {
+                    Modality::Text => UnitRef::Passage(PassageId(unit_id)),
+                    Modality::Image => UnitRef::Visual(seeky_core::VisualUnitId(unit_id)),
+                },
+                score,
+            });
+        }
+        hits.sort_by(|left, right| {
+            right
+                .score
+                .total_cmp(&left.score)
+                .then_with(|| left.unit.cmp(&right.unit))
+        });
+        hits.truncate(limit);
+        Ok(hits)
+    }
+
+    #[test]
+    fn streamed_scan_matches_the_materialised_reference() {
+        // WP-2.9: the access shape changed; no score, no order, no tie, and no
+        // truncation may move. More than two scan steps, both metrics.
+        let shared = memory();
+        let dimension = 8;
+        let rows = crate::db::scan_chunk_rows(dimension) * 2 + 1;
+        for (metric, recorded) in [(Metric::Dot, "dot"), (Metric::Cosine, "cosine")] {
+            let instance_id = db(&shared, |connection| {
+                insert_empty_instance(connection, dimension, recorded)
+            });
+            seed_scan_fixture(&shared, instance_id, dimension, rows);
+            let mut instance = instance_ref(instance_id, dimension);
+            instance.metric = Some(metric);
+            let index = ExactF32VectorIndex::new(shared.clone(), &instance);
+            let query_values: Vec<f32> = fixture_vector(dimension as usize, 3)
+                .iter()
+                .map(|value| value * 1.5)
+                .collect();
+            let query = QueryVector {
+                space_key: index.space().space_key.as_str(),
+                values: &query_values,
+            };
+            let other_file = FileSet::new(vec![seeky_core::FileId(2)]);
+            let no_files = FileSet::new(Vec::new());
+            for (filter, limit) in [
+                (UnitFilter::All, 100),
+                (UnitFilter::All, rows),
+                (UnitFilter::All, 7),
+                (UnitFilter::Files(&other_file), 50),
+                (UnitFilter::Files(&other_file), 3),
+                (UnitFilter::Files(&no_files), 10),
+            ] {
+                let streamed = index.search(&query, filter, limit).expect("scan");
+                let files = files_of(filter);
+                let materialised = db(&shared, |connection| {
+                    materialised_scan(connection, instance_id, index.space(), &query, files, limit)
+                })
+                .expect("reference");
+                assert_eq!(streamed.len(), materialised.len(), "{recorded} {limit}");
+                for (left, right) in streamed.iter().zip(&materialised) {
+                    assert_eq!(left.unit, right.unit, "{recorded} {limit}");
+                    assert_eq!(
+                        left.score.to_bits(),
+                        right.score.to_bits(),
+                        "{recorded} {limit}: {:?} vs {:?}",
+                        left.score,
+                        right.score
+                    );
+                }
+            }
+            db(&shared, |connection| {
+                connection
+                    .execute(
+                        "DELETE FROM vector_entries WHERE instance_id = ?1",
+                        params![instance_id],
+                    )
+                    .unwrap();
+                connection
+                    .execute(
+                        "DELETE FROM index_instances WHERE id = ?1",
+                        params![instance_id],
+                    )
+                    .unwrap();
+                connection
+                    .execute(
+                        "DELETE FROM embedding_cache WHERE space_key = ?1",
+                        params![format!("space-{dimension}")],
+                    )
+                    .unwrap();
+                connection.execute("DELETE FROM passages", []).unwrap();
+                connection
+                    .execute("DELETE FROM files WHERE id = 2", [])
+                    .unwrap();
+            });
+        }
     }
 }
