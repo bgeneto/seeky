@@ -29,13 +29,17 @@ param(
     # states the difference; the comparison is two orders of magnitude.
     [int]$ExactQueries = 100,
     [int]$ExactPasses = 3,
+    # A private copy of the driver: the shared Cargo target is used by other
+    # worktrees, and a concurrent build replaces `release/examples/*.exe` under
+    # a running sweep.
+    [string]$Exe = "",
     [switch]$Resume
 )
 
 $ErrorActionPreference = "Stop"
 $repo = Resolve-Path (Join-Path $PSScriptRoot "../../../..")
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $repo "target" }
-$exe = Join-Path $target "release/examples/vector-screen.exe"
+$exe = if ([string]::IsNullOrEmpty($Exe)) { Join-Path $target "release/examples/vector-screen.exe" } else { $Exe }
 if (-not (Test-Path $exe)) {
     throw "build the driver first: cargo build -p seeky-store --release --features vector-challenger,vector-challenger-usearch --example vector-screen"
 }
@@ -66,7 +70,7 @@ foreach ($model in $Models) {
             $runPath = Join-Path $Out "$name.trec"
             $statsPath = Join-Path $Out "$name.json"
             if ($Resume -and (Test-Path $runPath) -and (Test-Path $statsPath)) {
-                Write-Host "$name: present, skipped"
+                Write-Host "${name}: present, skipped"
                 continue
             }
             $passes = Passes $slice
@@ -86,6 +90,12 @@ foreach ($model in $Models) {
             } else {
                 $arguments += @("--repeat", $passes)
             }
+            if ($run.Variant -like "usearch*") {
+                # The expansion that meets Q5 (report section 2.2); a graph
+                # measured at the default 64 would be priced at the wrong point
+                # of its own curve.
+                $arguments += @("--expansion-search", "256")
+            }
             if ($run.Truncate -gt 0) { $arguments += @("--truncate", $run.Truncate) }
             Write-Host "== $name"
             & $exe @arguments
@@ -94,3 +104,4 @@ foreach ($model in $Models) {
     }
 }
 Write-Host "stage A runs complete in $Out"
+
