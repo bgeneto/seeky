@@ -1,0 +1,576 @@
+{
+  "depth": 100,
+  "models": {
+    "arctic-m-v2": {
+      "reference": "arctic-m-v2-mldr-pt-exact-f32.trec",
+      "variants": {
+        "binary": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.5583,
+          "queries": 200,
+          "recall_at_k": 0.5583,
+          "reference": "arctic-m-v2-mldr-pt-exact-f32.trec",
+          "run": "arctic-m-v2-mldr-pt-binary.trec",
+          "variant": "binary"
+        },
+        "binary-rescore": {
+          "identical_rankings": 2,
+          "identical_share": 0.01,
+          "precision_at_k": 0.89615,
+          "queries": 200,
+          "recall_at_k": 0.89615,
+          "reference": "arctic-m-v2-mldr-pt-exact-f32.trec",
+          "run": "arctic-m-v2-mldr-pt-binary-rescore.trec",
+          "variant": "binary-rescore"
+        },
+        "flat-f32": {
+          "identical_rankings": 200,
+          "identical_share": 1.0,
+          "precision_at_k": 1.0,
+          "queries": 200,
+          "recall_at_k": 1.0,
+          "reference": "arctic-m-v2-mldr-pt-exact-f32.trec",
+          "run": "arctic-m-v2-mldr-pt-flat-f32.trec",
+          "variant": "flat-f32"
+        },
+        "int8": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.9934,
+          "queries": 200,
+          "recall_at_k": 0.9934,
+          "reference": "arctic-m-v2-mldr-pt-exact-f32.trec",
+          "run": "arctic-m-v2-mldr-pt-int8.trec",
+          "variant": "int8"
+        },
+        "int8-rescore": {
+          "identical_rankings": 200,
+          "identical_share": 1.0,
+          "precision_at_k": 1.0,
+          "queries": 200,
+          "recall_at_k": 1.0,
+          "reference": "arctic-m-v2-mldr-pt-exact-f32.trec",
+          "run": "arctic-m-v2-mldr-pt-int8-rescore.trec",
+          "variant": "int8-rescore"
+        },
+        "usearch-f32": {
+          "identical_rankings": 66,
+          "identical_share": 0.33,
+          "precision_at_k": 0.9833,
+          "queries": 200,
+          "recall_at_k": 0.9833,
+          "reference": "arctic-m-v2-mldr-pt-exact-f32.trec",
+          "run": "arctic-m-v2-mldr-pt-usearch-f32.trec",
+          "variant": "usearch-f32"
+        },
+        "usearch-i8": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.98045,
+          "queries": 200,
+          "recall_at_k": 0.98045,
+          "reference": "arctic-m-v2-mldr-pt-exact-f32.trec",
+          "run": "arctic-m-v2-mldr-pt-usearch-i8.trec",
+          "variant": "usearch-i8"
+        }
+      }
+    },
+    "bekko-a25m": {
+      "reference": "bekko-a25m-mldr-pt-exact-f32.trec",
+      "variants": {
+        "binary": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.4559,
+          "queries": 200,
+          "recall_at_k": 0.4559,
+          "reference": "bekko-a25m-mldr-pt-exact-f32.trec",
+          "run": "bekko-a25m-mldr-pt-binary.trec",
+          "variant": "binary"
+        },
+        "binary-mrl128": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.33985,
+          "queries": 200,
+          "recall_at_k": 0.33985,
+          "reference": "bekko-a25m-mldr-pt-flat-f32-mrl128.trec",
+          "run": "bekko-a25m-mldr-pt-binary-mrl128.trec",
+          "variant": "binary"
+        },
+        "binary-mrl256": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.40075,
+          "queries": 200,
+          "recall_at_k": 0.40075,
+          "reference": "bekko-a25m-mldr-pt-flat-f32-mrl256.trec",
+          "run": "bekko-a25m-mldr-pt-binary-mrl256.trec",
+          "variant": "binary"
+        },
+        "binary-rescore": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.78775,
+          "queries": 200,
+          "recall_at_k": 0.78775,
+          "reference": "bekko-a25m-mldr-pt-exact-f32.trec",
+          "run": "bekko-a25m-mldr-pt-binary-rescore.trec",
+          "variant": "binary-rescore"
+        },
+        "flat-f32": {
+          "identical_rankings": 200,
+          "identical_share": 1.0,
+          "precision_at_k": 1.0,
+          "queries": 200,
+          "recall_at_k": 1.0,
+          "reference": "bekko-a25m-mldr-pt-exact-f32.trec",
+          "run": "bekko-a25m-mldr-pt-flat-f32.trec",
+          "variant": "flat-f32"
+        },
+        "int8": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.99075,
+          "queries": 200,
+          "recall_at_k": 0.99075,
+          "reference": "bekko-a25m-mldr-pt-exact-f32.trec",
+          "run": "bekko-a25m-mldr-pt-int8.trec",
+          "variant": "int8"
+        },
+        "int8-mrl128": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.98865,
+          "queries": 200,
+          "recall_at_k": 0.98865,
+          "reference": "bekko-a25m-mldr-pt-flat-f32-mrl128.trec",
+          "run": "bekko-a25m-mldr-pt-int8-mrl128.trec",
+          "variant": "int8"
+        },
+        "int8-mrl256": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.991,
+          "queries": 200,
+          "recall_at_k": 0.991,
+          "reference": "bekko-a25m-mldr-pt-flat-f32-mrl256.trec",
+          "run": "bekko-a25m-mldr-pt-int8-mrl256.trec",
+          "variant": "int8"
+        },
+        "int8-rescore": {
+          "identical_rankings": 200,
+          "identical_share": 1.0,
+          "precision_at_k": 1.0,
+          "queries": 200,
+          "recall_at_k": 1.0,
+          "reference": "bekko-a25m-mldr-pt-exact-f32.trec",
+          "run": "bekko-a25m-mldr-pt-int8-rescore.trec",
+          "variant": "int8-rescore"
+        },
+        "usearch-f32": {
+          "identical_rankings": 91,
+          "identical_share": 0.455,
+          "precision_at_k": 0.99045,
+          "queries": 200,
+          "recall_at_k": 0.99045,
+          "reference": "bekko-a25m-mldr-pt-exact-f32.trec",
+          "run": "bekko-a25m-mldr-pt-usearch-f32.trec",
+          "variant": "usearch-f32"
+        },
+        "usearch-i8": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.9842,
+          "queries": 200,
+          "recall_at_k": 0.9842,
+          "reference": "bekko-a25m-mldr-pt-exact-f32.trec",
+          "run": "bekko-a25m-mldr-pt-usearch-i8.trec",
+          "variant": "usearch-i8"
+        },
+        "usearch-i8-mrl128": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.9828,
+          "queries": 200,
+          "recall_at_k": 0.9828,
+          "reference": "bekko-a25m-mldr-pt-flat-f32-mrl128.trec",
+          "run": "bekko-a25m-mldr-pt-usearch-i8-mrl128.trec",
+          "variant": "usearch-i8"
+        },
+        "usearch-i8-mrl256": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.983,
+          "queries": 200,
+          "recall_at_k": 0.983,
+          "reference": "bekko-a25m-mldr-pt-flat-f32-mrl256.trec",
+          "run": "bekko-a25m-mldr-pt-usearch-i8-mrl256.trec",
+          "variant": "usearch-i8"
+        }
+      }
+    },
+    "bekko-a8m": {
+      "reference": "bekko-a8m-mldr-pt-exact-f32.trec",
+      "variants": {
+        "binary": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.4473,
+          "queries": 200,
+          "recall_at_k": 0.4473,
+          "reference": "bekko-a8m-mldr-pt-exact-f32.trec",
+          "run": "bekko-a8m-mldr-pt-binary.trec",
+          "variant": "binary"
+        },
+        "binary-mrl128": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.33365,
+          "queries": 200,
+          "recall_at_k": 0.33365,
+          "reference": "bekko-a8m-mldr-pt-flat-f32-mrl128.trec",
+          "run": "bekko-a8m-mldr-pt-binary-mrl128.trec",
+          "variant": "binary"
+        },
+        "binary-mrl256": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.4,
+          "queries": 200,
+          "recall_at_k": 0.4,
+          "reference": "bekko-a8m-mldr-pt-flat-f32-mrl256.trec",
+          "run": "bekko-a8m-mldr-pt-binary-mrl256.trec",
+          "variant": "binary"
+        },
+        "binary-rescore": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.77825,
+          "queries": 200,
+          "recall_at_k": 0.77825,
+          "reference": "bekko-a8m-mldr-pt-exact-f32.trec",
+          "run": "bekko-a8m-mldr-pt-binary-rescore.trec",
+          "variant": "binary-rescore"
+        },
+        "flat-f32": {
+          "identical_rankings": 200,
+          "identical_share": 1.0,
+          "precision_at_k": 1.0,
+          "queries": 200,
+          "recall_at_k": 1.0,
+          "reference": "bekko-a8m-mldr-pt-exact-f32.trec",
+          "run": "bekko-a8m-mldr-pt-flat-f32.trec",
+          "variant": "flat-f32"
+        },
+        "int8": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.9896,
+          "queries": 200,
+          "recall_at_k": 0.9896,
+          "reference": "bekko-a8m-mldr-pt-exact-f32.trec",
+          "run": "bekko-a8m-mldr-pt-int8.trec",
+          "variant": "int8"
+        },
+        "int8-mrl128": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.9886,
+          "queries": 200,
+          "recall_at_k": 0.9886,
+          "reference": "bekko-a8m-mldr-pt-flat-f32-mrl128.trec",
+          "run": "bekko-a8m-mldr-pt-int8-mrl128.trec",
+          "variant": "int8"
+        },
+        "int8-mrl256": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.9886,
+          "queries": 200,
+          "recall_at_k": 0.9886,
+          "reference": "bekko-a8m-mldr-pt-flat-f32-mrl256.trec",
+          "run": "bekko-a8m-mldr-pt-int8-mrl256.trec",
+          "variant": "int8"
+        },
+        "int8-rescore": {
+          "identical_rankings": 200,
+          "identical_share": 1.0,
+          "precision_at_k": 1.0,
+          "queries": 200,
+          "recall_at_k": 1.0,
+          "reference": "bekko-a8m-mldr-pt-exact-f32.trec",
+          "run": "bekko-a8m-mldr-pt-int8-rescore.trec",
+          "variant": "int8-rescore"
+        },
+        "usearch-f32": {
+          "identical_rankings": 103,
+          "identical_share": 0.515,
+          "precision_at_k": 0.99155,
+          "queries": 200,
+          "recall_at_k": 0.99155,
+          "reference": "bekko-a8m-mldr-pt-exact-f32.trec",
+          "run": "bekko-a8m-mldr-pt-usearch-f32.trec",
+          "variant": "usearch-f32"
+        },
+        "usearch-i8": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.98445,
+          "queries": 200,
+          "recall_at_k": 0.98445,
+          "reference": "bekko-a8m-mldr-pt-exact-f32.trec",
+          "run": "bekko-a8m-mldr-pt-usearch-i8.trec",
+          "variant": "usearch-i8"
+        },
+        "usearch-i8-mrl128": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.9829,
+          "queries": 200,
+          "recall_at_k": 0.9829,
+          "reference": "bekko-a8m-mldr-pt-flat-f32-mrl128.trec",
+          "run": "bekko-a8m-mldr-pt-usearch-i8-mrl128.trec",
+          "variant": "usearch-i8"
+        },
+        "usearch-i8-mrl256": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.9826,
+          "queries": 200,
+          "recall_at_k": 0.9826,
+          "reference": "bekko-a8m-mldr-pt-flat-f32-mrl256.trec",
+          "run": "bekko-a8m-mldr-pt-usearch-i8-mrl256.trec",
+          "variant": "usearch-i8"
+        }
+      }
+    },
+    "granite-311m-r2": {
+      "reference": "granite-311m-r2-mldr-pt-exact-f32.trec",
+      "variants": {
+        "binary": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.5632,
+          "queries": 200,
+          "recall_at_k": 0.5632,
+          "reference": "granite-311m-r2-mldr-pt-exact-f32.trec",
+          "run": "granite-311m-r2-mldr-pt-binary.trec",
+          "variant": "binary"
+        },
+        "binary-rescore": {
+          "identical_rankings": 7,
+          "identical_share": 0.035,
+          "precision_at_k": 0.8993,
+          "queries": 200,
+          "recall_at_k": 0.8993,
+          "reference": "granite-311m-r2-mldr-pt-exact-f32.trec",
+          "run": "granite-311m-r2-mldr-pt-binary-rescore.trec",
+          "variant": "binary-rescore"
+        },
+        "flat-f32": {
+          "identical_rankings": 200,
+          "identical_share": 1.0,
+          "precision_at_k": 1.0,
+          "queries": 200,
+          "recall_at_k": 1.0,
+          "reference": "granite-311m-r2-mldr-pt-exact-f32.trec",
+          "run": "granite-311m-r2-mldr-pt-flat-f32.trec",
+          "variant": "flat-f32"
+        },
+        "int8": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.9707,
+          "queries": 200,
+          "recall_at_k": 0.9707,
+          "reference": "granite-311m-r2-mldr-pt-exact-f32.trec",
+          "run": "granite-311m-r2-mldr-pt-int8.trec",
+          "variant": "int8"
+        },
+        "int8-rescore": {
+          "identical_rankings": 200,
+          "identical_share": 1.0,
+          "precision_at_k": 1.0,
+          "queries": 200,
+          "recall_at_k": 1.0,
+          "reference": "granite-311m-r2-mldr-pt-exact-f32.trec",
+          "run": "granite-311m-r2-mldr-pt-int8-rescore.trec",
+          "variant": "int8-rescore"
+        },
+        "usearch-f32": {
+          "identical_rankings": 124,
+          "identical_share": 0.62,
+          "precision_at_k": 0.9946,
+          "queries": 200,
+          "recall_at_k": 0.9946,
+          "reference": "granite-311m-r2-mldr-pt-exact-f32.trec",
+          "run": "granite-311m-r2-mldr-pt-usearch-f32.trec",
+          "variant": "usearch-f32"
+        },
+        "usearch-i8": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.9672,
+          "queries": 200,
+          "recall_at_k": 0.9672,
+          "reference": "granite-311m-r2-mldr-pt-exact-f32.trec",
+          "run": "granite-311m-r2-mldr-pt-usearch-i8.trec",
+          "variant": "usearch-i8"
+        }
+      }
+    },
+    "granite-97m-r2": {
+      "reference": "granite-97m-r2-mldr-pt-exact-f32.trec",
+      "variants": {
+        "binary": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.5043,
+          "queries": 200,
+          "recall_at_k": 0.5043,
+          "reference": "granite-97m-r2-mldr-pt-exact-f32.trec",
+          "run": "granite-97m-r2-mldr-pt-binary.trec",
+          "variant": "binary"
+        },
+        "binary-rescore": {
+          "identical_rankings": 4,
+          "identical_share": 0.02,
+          "precision_at_k": 0.8414,
+          "queries": 200,
+          "recall_at_k": 0.8414,
+          "reference": "granite-97m-r2-mldr-pt-exact-f32.trec",
+          "run": "granite-97m-r2-mldr-pt-binary-rescore.trec",
+          "variant": "binary-rescore"
+        },
+        "flat-f32": {
+          "identical_rankings": 200,
+          "identical_share": 1.0,
+          "precision_at_k": 1.0,
+          "queries": 200,
+          "recall_at_k": 1.0,
+          "reference": "granite-97m-r2-mldr-pt-exact-f32.trec",
+          "run": "granite-97m-r2-mldr-pt-flat-f32.trec",
+          "variant": "flat-f32"
+        },
+        "int8": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.94545,
+          "queries": 200,
+          "recall_at_k": 0.94545,
+          "reference": "granite-97m-r2-mldr-pt-exact-f32.trec",
+          "run": "granite-97m-r2-mldr-pt-int8.trec",
+          "variant": "int8"
+        },
+        "int8-rescore": {
+          "identical_rankings": 200,
+          "identical_share": 1.0,
+          "precision_at_k": 1.0,
+          "queries": 200,
+          "recall_at_k": 1.0,
+          "reference": "granite-97m-r2-mldr-pt-exact-f32.trec",
+          "run": "granite-97m-r2-mldr-pt-int8-rescore.trec",
+          "variant": "int8-rescore"
+        },
+        "usearch-f32": {
+          "identical_rankings": 124,
+          "identical_share": 0.62,
+          "precision_at_k": 0.99345,
+          "queries": 200,
+          "recall_at_k": 0.99345,
+          "reference": "granite-97m-r2-mldr-pt-exact-f32.trec",
+          "run": "granite-97m-r2-mldr-pt-usearch-f32.trec",
+          "variant": "usearch-f32"
+        },
+        "usearch-i8": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.94305,
+          "queries": 200,
+          "recall_at_k": 0.94305,
+          "reference": "granite-97m-r2-mldr-pt-exact-f32.trec",
+          "run": "granite-97m-r2-mldr-pt-usearch-i8.trec",
+          "variant": "usearch-i8"
+        }
+      }
+    },
+    "gte-multilingual-base": {
+      "reference": "gte-multilingual-base-mldr-pt-exact-f32.trec",
+      "variants": {
+        "binary": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.55565,
+          "queries": 200,
+          "recall_at_k": 0.55565,
+          "reference": "gte-multilingual-base-mldr-pt-exact-f32.trec",
+          "run": "gte-multilingual-base-mldr-pt-binary.trec",
+          "variant": "binary"
+        },
+        "binary-rescore": {
+          "identical_rankings": 1,
+          "identical_share": 0.005,
+          "precision_at_k": 0.88545,
+          "queries": 200,
+          "recall_at_k": 0.88545,
+          "reference": "gte-multilingual-base-mldr-pt-exact-f32.trec",
+          "run": "gte-multilingual-base-mldr-pt-binary-rescore.trec",
+          "variant": "binary-rescore"
+        },
+        "flat-f32": {
+          "identical_rankings": 200,
+          "identical_share": 1.0,
+          "precision_at_k": 1.0,
+          "queries": 200,
+          "recall_at_k": 1.0,
+          "reference": "gte-multilingual-base-mldr-pt-exact-f32.trec",
+          "run": "gte-multilingual-base-mldr-pt-flat-f32.trec",
+          "variant": "flat-f32"
+        },
+        "int8": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.9909,
+          "queries": 200,
+          "recall_at_k": 0.9909,
+          "reference": "gte-multilingual-base-mldr-pt-exact-f32.trec",
+          "run": "gte-multilingual-base-mldr-pt-int8.trec",
+          "variant": "int8"
+        },
+        "int8-rescore": {
+          "identical_rankings": 200,
+          "identical_share": 1.0,
+          "precision_at_k": 1.0,
+          "queries": 200,
+          "recall_at_k": 1.0,
+          "reference": "gte-multilingual-base-mldr-pt-exact-f32.trec",
+          "run": "gte-multilingual-base-mldr-pt-int8-rescore.trec",
+          "variant": "int8-rescore"
+        },
+        "usearch-f32": {
+          "identical_rankings": 134,
+          "identical_share": 0.67,
+          "precision_at_k": 0.99515,
+          "queries": 200,
+          "recall_at_k": 0.99515,
+          "reference": "gte-multilingual-base-mldr-pt-exact-f32.trec",
+          "run": "gte-multilingual-base-mldr-pt-usearch-f32.trec",
+          "variant": "usearch-f32"
+        },
+        "usearch-i8": {
+          "identical_rankings": 0,
+          "identical_share": 0.0,
+          "precision_at_k": 0.9879,
+          "queries": 200,
+          "recall_at_k": 0.9879,
+          "reference": "gte-multilingual-base-mldr-pt-exact-f32.trec",
+          "run": "gte-multilingual-base-mldr-pt-usearch-i8.trec",
+          "variant": "usearch-i8"
+        }
+      }
+    }
+  },
+  "slice": "mldr-pt"
+}

@@ -1,0 +1,32 @@
+{
+  "backend": "exact-f32",
+  "component_ms": 532.894,
+  "depth": 100,
+  "derived_index_bytes": 6020960,
+  "dimension": 768,
+  "documents": 6569,
+  "encoding_bytes_per_dimension": 4.0,
+  "measured_bytes_per_million_passages": 916571776.5261074,
+  "model": "gte-multilingual-base",
+  "passes": 5,
+  "precision": "f32",
+  "probe_multiplier": 4,
+  "queries": 200,
+  "query_p50_ms": 0.1631,
+  "query_p95_ms": 0.24409999999999998,
+  "query_p99_ms": 0.3498,
+  "rescore": "none",
+  "run": "gte-multilingual-base-mldr-pt-usearch-i8.trec",
+  "samples": 1000,
+  "schema_version": 1,
+  "slice": "mldr-pt",
+  "split": "dev",
+  "store_ms": 0.0,
+  "updates": {
+    "deletes": 1000,
+    "per_change_us": 48.9626,
+    "total_ms": 97.9252,
+    "upserts": 1000
+  },
+  "variant": "usearch-i8"
+}

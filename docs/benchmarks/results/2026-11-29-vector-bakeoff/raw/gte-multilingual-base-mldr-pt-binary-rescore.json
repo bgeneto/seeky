@@ -1,0 +1,32 @@
+{
+  "backend": "exact-f32",
+  "component_ms": 37.0529,
+  "depth": 100,
+  "derived_index_bytes": 21347216,
+  "dimension": 768,
+  "documents": 6569,
+  "encoding_bytes_per_dimension": 4.125,
+  "measured_bytes_per_million_passages": 3249690363.830111,
+  "model": "gte-multilingual-base",
+  "passes": 5,
+  "precision": "b1",
+  "probe_multiplier": 4,
+  "queries": 200,
+  "query_p50_ms": 0.31339999999999996,
+  "query_p95_ms": 0.40499999999999997,
+  "query_p99_ms": 0.5259,
+  "rescore": "f32",
+  "run": "gte-multilingual-base-mldr-pt-binary-rescore.trec",
+  "samples": 1000,
+  "schema_version": 1,
+  "slice": "mldr-pt",
+  "split": "dev",
+  "store_ms": 0.0,
+  "updates": {
+    "deletes": 1000,
+    "per_change_us": 4.9425,
+    "total_ms": 9.885,
+    "upserts": 1000
+  },
+  "variant": "binary-rescore"
+}

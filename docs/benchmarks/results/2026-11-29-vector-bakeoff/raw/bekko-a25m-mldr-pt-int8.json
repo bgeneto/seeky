@@ -1,0 +1,32 @@
+{
+  "backend": "exact-f32",
+  "component_ms": 10.184000000000001,
+  "depth": 100,
+  "derived_index_bytes": 3056312,
+  "dimension": 384,
+  "documents": 6569,
+  "encoding_bytes_per_dimension": 1.0,
+  "measured_bytes_per_million_passages": 465262901.5070787,
+  "model": "bekko-a25m",
+  "passes": 5,
+  "precision": "int8",
+  "probe_multiplier": 4,
+  "queries": 200,
+  "query_p50_ms": 0.5249,
+  "query_p95_ms": 0.5949,
+  "query_p99_ms": 0.7366,
+  "rescore": "none",
+  "run": "bekko-a25m-mldr-pt-int8.trec",
+  "samples": 1000,
+  "schema_version": 1,
+  "slice": "mldr-pt",
+  "split": "dev",
+  "store_ms": 0.0,
+  "updates": {
+    "deletes": 1000,
+    "per_change_us": 3.4388,
+    "total_ms": 6.8776,
+    "upserts": 1000
+  },
+  "variant": "int8"
+}

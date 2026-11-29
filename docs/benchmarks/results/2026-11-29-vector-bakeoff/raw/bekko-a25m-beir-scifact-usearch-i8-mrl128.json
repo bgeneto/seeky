@@ -1,0 +1,32 @@
+{
+  "backend": "exact-f32",
+  "component_ms": 265.2216,
+  "depth": 100,
+  "derived_index_bytes": 1432464,
+  "dimension": 128,
+  "documents": 5183,
+  "encoding_bytes_per_dimension": 4.0,
+  "measured_bytes_per_million_passages": 276377387.61335135,
+  "model": "bekko-a25m",
+  "passes": 3,
+  "precision": "f32",
+  "probe_multiplier": 4,
+  "queries": 809,
+  "query_p50_ms": 0.11299999999999999,
+  "query_p95_ms": 0.1306,
+  "query_p99_ms": 0.1628,
+  "rescore": "none",
+  "run": "bekko-a25m-beir-scifact-usearch-i8-mrl128.trec",
+  "samples": 2427,
+  "schema_version": 1,
+  "slice": "beir-scifact",
+  "split": "dev",
+  "store_ms": 0.0,
+  "updates": {
+    "deletes": 1000,
+    "per_change_us": 30.390849999999997,
+    "total_ms": 60.7817,
+    "upserts": 1000
+  },
+  "variant": "usearch-i8"
+}

@@ -1,0 +1,32 @@
+{
+  "backend": "exact-f32",
+  "component_ms": 14.5944,
+  "depth": 100,
+  "derived_index_bytes": 8377875,
+  "dimension": 384,
+  "documents": 5183,
+  "encoding_bytes_per_dimension": 4.0,
+  "measured_bytes_per_million_passages": 1616414238.8578043,
+  "model": "granite-97m-r2",
+  "passes": 3,
+  "precision": "f32",
+  "probe_multiplier": 4,
+  "queries": 809,
+  "query_p50_ms": 0.7413,
+  "query_p95_ms": 1.1347,
+  "query_p99_ms": 1.5479,
+  "rescore": "none",
+  "run": "granite-97m-r2-beir-scifact-flat-f32.trec",
+  "samples": 2427,
+  "schema_version": 1,
+  "slice": "beir-scifact",
+  "split": "dev",
+  "store_ms": 0.0,
+  "updates": {
+    "deletes": 1000,
+    "per_change_us": 5.7291,
+    "total_ms": 11.4582,
+    "upserts": 1000
+  },
+  "variant": "flat-f32"
+}

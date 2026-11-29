@@ -1,0 +1,32 @@
+{
+  "backend": "exact-f32",
+  "component_ms": 25.8218,
+  "depth": 100,
+  "derived_index_bytes": 1167680,
+  "dimension": 768,
+  "documents": 6569,
+  "encoding_bytes_per_dimension": 0.125,
+  "measured_bytes_per_million_passages": 177756127.26442382,
+  "model": "arctic-m-v2",
+  "passes": 5,
+  "precision": "b1",
+  "probe_multiplier": 4,
+  "queries": 200,
+  "query_p50_ms": 0.1889,
+  "query_p95_ms": 0.20220000000000002,
+  "query_p99_ms": 0.2879,
+  "rescore": "none",
+  "run": "arctic-m-v2-mldr-pt-binary.trec",
+  "samples": 1000,
+  "schema_version": 1,
+  "slice": "mldr-pt",
+  "split": "dev",
+  "store_ms": 0.0,
+  "updates": {
+    "deletes": 1000,
+    "per_change_us": 4.7448999999999995,
+    "total_ms": 9.489799999999999,
+    "upserts": 1000
+  },
+  "variant": "binary"
+}

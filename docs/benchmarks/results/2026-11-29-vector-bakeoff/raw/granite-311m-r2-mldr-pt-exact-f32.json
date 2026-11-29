@@ -1,0 +1,32 @@
+{
+  "backend": "exact-f32",
+  "component_ms": 14839.8449,
+  "depth": 100,
+  "derived_index_bytes": 41564032,
+  "dimension": 768,
+  "documents": 6569,
+  "encoding_bytes_per_dimension": 4.0,
+  "measured_bytes_per_million_passages": 6327299741.208708,
+  "model": "granite-311m-r2",
+  "passes": 1,
+  "precision": "f32",
+  "probe_multiplier": 4,
+  "queries": 200,
+  "query_p50_ms": 549.6417,
+  "query_p95_ms": 607.7705,
+  "query_p99_ms": 622.3842000000001,
+  "rescore": "none",
+  "run": "granite-311m-r2-mldr-pt-exact-f32.trec",
+  "samples": 200,
+  "schema_version": 1,
+  "slice": "mldr-pt",
+  "split": "dev",
+  "store_ms": 14839.8449,
+  "updates": {
+    "deletes": 0,
+    "per_change_us": 74.2762,
+    "total_ms": 74.2762,
+    "upserts": 1000
+  },
+  "variant": "exact-f32"
+}

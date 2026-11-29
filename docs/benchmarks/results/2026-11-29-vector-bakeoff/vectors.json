@@ -1,0 +1,343 @@
+{
+  "format": 1,
+  "max_tokens": 512,
+  "reference": "docs/benchmarks/results/2026-11-28-embedding-bakeoff/reference_embedder.py",
+  "vectors": {
+    "arctic-m-v2/beir-scifact": {
+      "dataset": "beir-scifact",
+      "dimension": 768,
+      "documents": {
+        "dimension": 768,
+        "file": "docs.f32",
+        "ids": "docs.ids.json",
+        "ids_sha256": "37f90fa1e2ad54da518fa1dfa64daf80f4e6a3f30a1040f504e8bcaf992c7cef",
+        "rows": 5183,
+        "sha256": "df9f7a2dc83b804cc6f758031510f4c34a10c5b05f71a2e2fbd9c8700659becc"
+      },
+      "language": "en",
+      "model": "arctic-m-v2",
+      "passage_prefix": "",
+      "pooling": "cls",
+      "queries": {
+        "dimension": 768,
+        "file": "queries.f32",
+        "ids": "queries.ids.json",
+        "ids_sha256": "40b62f1bbb2943c39cf1f222c045373adbf5b3cfa59ed08eeeec5334c81e84f3",
+        "rows": 809,
+        "sha256": "79ba988e9d1beb5fa192521cefbc3feab22d4855aa5d2977ca534ae61386f6be"
+      },
+      "query_prefix": "query: ",
+      "seconds": 1042.4,
+      "slice": "beir-scifact",
+      "split": "dev"
+    },
+    "arctic-m-v2/mldr-pt": {
+      "dataset": "mldr-pt",
+      "dimension": 768,
+      "documents": {
+        "dimension": 768,
+        "file": "docs.f32",
+        "ids": "docs.ids.json",
+        "ids_sha256": "6608a17df15c9413c0df34ad7b892362890d97bace19d5230c7e7d8a6009d204",
+        "rows": 6569,
+        "sha256": "f11daf50d6cbd5e8a2cbc768450f7a90f781c7ae7e31658c045f1541bb19ffaf"
+      },
+      "language": "pt",
+      "model": "arctic-m-v2",
+      "passage_prefix": "",
+      "pooling": "cls",
+      "queries": {
+        "dimension": 768,
+        "file": "queries.f32",
+        "ids": "queries.ids.json",
+        "ids_sha256": "fe1751ec50ed6e852bfed334a9752d79cc8fec16182a5d9510e4c7b911320478",
+        "rows": 200,
+        "sha256": "6c40295bf6fcd4765b3fe5528a42a305edc2ad4f3b095530ef6ef07407f86d78"
+      },
+      "query_prefix": "query: ",
+      "seconds": 1303.9,
+      "slice": "mldr-pt",
+      "split": "dev"
+    },
+    "bekko-a25m/beir-scifact": {
+      "dataset": "beir-scifact",
+      "dimension": 384,
+      "documents": {
+        "dimension": 384,
+        "file": "docs.f32",
+        "ids": "docs.ids.json",
+        "ids_sha256": "37f90fa1e2ad54da518fa1dfa64daf80f4e6a3f30a1040f504e8bcaf992c7cef",
+        "rows": 5183,
+        "sha256": "d0ca1bb32714e23ee57c35786a43f05ca7b9beb58d4a5f9b0082fc0241f2d468"
+      },
+      "language": "en",
+      "model": "bekko-a25m",
+      "passage_prefix": "",
+      "pooling": "mean",
+      "queries": {
+        "dimension": 384,
+        "file": "queries.f32",
+        "ids": "queries.ids.json",
+        "ids_sha256": "40b62f1bbb2943c39cf1f222c045373adbf5b3cfa59ed08eeeec5334c81e84f3",
+        "rows": 809,
+        "sha256": "98eb22aca67bfd9757b54dd3e454a8fe163218d5a5ce18c1bbc8d2c901ced777"
+      },
+      "query_prefix": "",
+      "seconds": 297.7,
+      "slice": "beir-scifact",
+      "split": "dev"
+    },
+    "bekko-a25m/mldr-pt": {
+      "dataset": "mldr-pt",
+      "dimension": 384,
+      "documents": {
+        "dimension": 384,
+        "file": "docs.f32",
+        "ids": "docs.ids.json",
+        "ids_sha256": "6608a17df15c9413c0df34ad7b892362890d97bace19d5230c7e7d8a6009d204",
+        "rows": 6569,
+        "sha256": "577d1d907dcecffaddd38a071aa5781e8dc9347878b3836d63d181b839fd8f37"
+      },
+      "language": "pt",
+      "model": "bekko-a25m",
+      "passage_prefix": "",
+      "pooling": "mean",
+      "queries": {
+        "dimension": 384,
+        "file": "queries.f32",
+        "ids": "queries.ids.json",
+        "ids_sha256": "fe1751ec50ed6e852bfed334a9752d79cc8fec16182a5d9510e4c7b911320478",
+        "rows": 200,
+        "sha256": "c5bf357b2fd0e9508a1f184bbd9254e8e9c8b25badf794fb97d38b7f740070b2"
+      },
+      "query_prefix": "",
+      "seconds": 402.8,
+      "slice": "mldr-pt",
+      "split": "dev"
+    },
+    "bekko-a8m/beir-scifact": {
+      "dataset": "beir-scifact",
+      "dimension": 384,
+      "documents": {
+        "dimension": 384,
+        "file": "docs.f32",
+        "ids": "docs.ids.json",
+        "ids_sha256": "37f90fa1e2ad54da518fa1dfa64daf80f4e6a3f30a1040f504e8bcaf992c7cef",
+        "rows": 5183,
+        "sha256": "058afc05d9c63344760a2c26854a135c45584b9c966296cf6dd530d14754219d"
+      },
+      "language": "en",
+      "model": "bekko-a8m",
+      "passage_prefix": "",
+      "pooling": "mean",
+      "queries": {
+        "dimension": 384,
+        "file": "queries.f32",
+        "ids": "queries.ids.json",
+        "ids_sha256": "40b62f1bbb2943c39cf1f222c045373adbf5b3cfa59ed08eeeec5334c81e84f3",
+        "rows": 809,
+        "sha256": "ecf018368dcc39e233fea5694bdca10a00702a542f0b430f1dcb324d7d05ae76"
+      },
+      "query_prefix": "",
+      "seconds": 100.0,
+      "slice": "beir-scifact",
+      "split": "dev"
+    },
+    "bekko-a8m/mldr-pt": {
+      "dataset": "mldr-pt",
+      "dimension": 384,
+      "documents": {
+        "dimension": 384,
+        "file": "docs.f32",
+        "ids": "docs.ids.json",
+        "ids_sha256": "6608a17df15c9413c0df34ad7b892362890d97bace19d5230c7e7d8a6009d204",
+        "rows": 6569,
+        "sha256": "bd9a7d367a27764a2c7ffdabc6477b2d71277c4c3659a7927fb35bd528f7e5a2"
+      },
+      "language": "pt",
+      "model": "bekko-a8m",
+      "passage_prefix": "",
+      "pooling": "mean",
+      "queries": {
+        "dimension": 384,
+        "file": "queries.f32",
+        "ids": "queries.ids.json",
+        "ids_sha256": "fe1751ec50ed6e852bfed334a9752d79cc8fec16182a5d9510e4c7b911320478",
+        "rows": 200,
+        "sha256": "d11eaa3519f6944dcb390f87ebcd364a6806c0d89848a381c5999b51c20333d9"
+      },
+      "query_prefix": "",
+      "seconds": 162.9,
+      "slice": "mldr-pt",
+      "split": "dev"
+    },
+    "granite-311m-r2/beir-scifact": {
+      "dataset": "beir-scifact",
+      "dimension": 768,
+      "documents": {
+        "dimension": 768,
+        "file": "docs.f32",
+        "ids": "docs.ids.json",
+        "ids_sha256": "37f90fa1e2ad54da518fa1dfa64daf80f4e6a3f30a1040f504e8bcaf992c7cef",
+        "rows": 5183,
+        "sha256": "feff9e45836e5f8bf7a7fe78f9a5c74717be0c9a00ee4b0807c31bbd37e65779"
+      },
+      "language": "en",
+      "model": "granite-311m-r2",
+      "passage_prefix": "",
+      "pooling": "cls",
+      "queries": {
+        "dimension": 768,
+        "file": "queries.f32",
+        "ids": "queries.ids.json",
+        "ids_sha256": "40b62f1bbb2943c39cf1f222c045373adbf5b3cfa59ed08eeeec5334c81e84f3",
+        "rows": 809,
+        "sha256": "11fa4d490f535cb3f1412726d4522ab6367a7fc2bcbf3cf13f4145beaa0cc353"
+      },
+      "query_prefix": "",
+      "seconds": 1090.5,
+      "slice": "beir-scifact",
+      "split": "dev"
+    },
+    "granite-311m-r2/mldr-pt": {
+      "dataset": "mldr-pt",
+      "dimension": 768,
+      "documents": {
+        "dimension": 768,
+        "file": "docs.f32",
+        "ids": "docs.ids.json",
+        "ids_sha256": "6608a17df15c9413c0df34ad7b892362890d97bace19d5230c7e7d8a6009d204",
+        "rows": 6569,
+        "sha256": "6f8b77b71dda0a7597622e44954712c9dff7bc0e0bf24330edf025579eb70326"
+      },
+      "language": "pt",
+      "model": "granite-311m-r2",
+      "passage_prefix": "",
+      "pooling": "cls",
+      "queries": {
+        "dimension": 768,
+        "file": "queries.f32",
+        "ids": "queries.ids.json",
+        "ids_sha256": "fe1751ec50ed6e852bfed334a9752d79cc8fec16182a5d9510e4c7b911320478",
+        "rows": 200,
+        "sha256": "306ba4807b829431a531b1b037637240d82636ca0c3fcbf2c7a6cb3d4b87016b"
+      },
+      "query_prefix": "",
+      "seconds": 1525.1,
+      "slice": "mldr-pt",
+      "split": "dev"
+    },
+    "granite-97m-r2/beir-scifact": {
+      "dataset": "beir-scifact",
+      "dimension": 384,
+      "documents": {
+        "dimension": 384,
+        "file": "docs.f32",
+        "ids": "docs.ids.json",
+        "ids_sha256": "37f90fa1e2ad54da518fa1dfa64daf80f4e6a3f30a1040f504e8bcaf992c7cef",
+        "rows": 5183,
+        "sha256": "717d6aae719f18bf5bc7512f20f9f6ab0e07377d5463bd5d9f26a0ffa62ebcf7"
+      },
+      "language": "en",
+      "model": "granite-97m-r2",
+      "passage_prefix": "",
+      "pooling": "cls",
+      "queries": {
+        "dimension": 384,
+        "file": "queries.f32",
+        "ids": "queries.ids.json",
+        "ids_sha256": "40b62f1bbb2943c39cf1f222c045373adbf5b3cfa59ed08eeeec5334c81e84f3",
+        "rows": 809,
+        "sha256": "db3c11339a2a2f118c9e03cf22a8ed9735a3e694b10ce757fcfdb96218eb99f1"
+      },
+      "query_prefix": "",
+      "seconds": 328.6,
+      "slice": "beir-scifact",
+      "split": "dev"
+    },
+    "granite-97m-r2/mldr-pt": {
+      "dataset": "mldr-pt",
+      "dimension": 384,
+      "documents": {
+        "dimension": 384,
+        "file": "docs.f32",
+        "ids": "docs.ids.json",
+        "ids_sha256": "6608a17df15c9413c0df34ad7b892362890d97bace19d5230c7e7d8a6009d204",
+        "rows": 6569,
+        "sha256": "00b35dd29fbcca867713e6d5f99dc97a0978fa2b90c10350b10f2826c4994f53"
+      },
+      "language": "pt",
+      "model": "granite-97m-r2",
+      "passage_prefix": "",
+      "pooling": "cls",
+      "queries": {
+        "dimension": 384,
+        "file": "queries.f32",
+        "ids": "queries.ids.json",
+        "ids_sha256": "fe1751ec50ed6e852bfed334a9752d79cc8fec16182a5d9510e4c7b911320478",
+        "rows": 200,
+        "sha256": "da895266260a09198a29bab25d8cf7072417fc7a1ac6cdde55cd42769d124a22"
+      },
+      "query_prefix": "",
+      "seconds": 425.0,
+      "slice": "mldr-pt",
+      "split": "dev"
+    },
+    "gte-multilingual-base/beir-scifact": {
+      "dataset": "beir-scifact",
+      "dimension": 768,
+      "documents": {
+        "dimension": 768,
+        "file": "docs.f32",
+        "ids": "docs.ids.json",
+        "ids_sha256": "37f90fa1e2ad54da518fa1dfa64daf80f4e6a3f30a1040f504e8bcaf992c7cef",
+        "rows": 5183,
+        "sha256": "913d58443f3c7612f58baa04123dfa81c1de40d534d6f7a3017811617913b7ae"
+      },
+      "language": "en",
+      "model": "gte-multilingual-base",
+      "passage_prefix": "",
+      "pooling": "cls",
+      "queries": {
+        "dimension": 768,
+        "file": "queries.f32",
+        "ids": "queries.ids.json",
+        "ids_sha256": "40b62f1bbb2943c39cf1f222c045373adbf5b3cfa59ed08eeeec5334c81e84f3",
+        "rows": 809,
+        "sha256": "cf73d50499cf2756237ca16e2fde28d1624cfad4e3b911a2e76f6847d00f9b97"
+      },
+      "query_prefix": "",
+      "seconds": 1000.6,
+      "slice": "beir-scifact",
+      "split": "dev"
+    },
+    "gte-multilingual-base/mldr-pt": {
+      "dataset": "mldr-pt",
+      "dimension": 768,
+      "documents": {
+        "dimension": 768,
+        "file": "docs.f32",
+        "ids": "docs.ids.json",
+        "ids_sha256": "6608a17df15c9413c0df34ad7b892362890d97bace19d5230c7e7d8a6009d204",
+        "rows": 6569,
+        "sha256": "31cc1f4e8fd4fce2176832a8764c179c4b56c9cae2b8fd57cddf04b508bfbe88"
+      },
+      "language": "pt",
+      "model": "gte-multilingual-base",
+      "passage_prefix": "",
+      "pooling": "cls",
+      "queries": {
+        "dimension": 768,
+        "file": "queries.f32",
+        "ids": "queries.ids.json",
+        "ids_sha256": "fe1751ec50ed6e852bfed334a9752d79cc8fec16182a5d9510e4c7b911320478",
+        "rows": 200,
+        "sha256": "9f481bd486ef90aedd6ad70e21d8f0843b58a80db05259c56300848a1f95ef87"
+      },
+      "query_prefix": "",
+      "seconds": 1294.9,
+      "slice": "mldr-pt",
+      "split": "dev"
+    }
+  }
+}

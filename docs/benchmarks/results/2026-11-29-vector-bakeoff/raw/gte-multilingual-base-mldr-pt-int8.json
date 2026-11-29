@@ -1,0 +1,32 @@
+{
+  "backend": "exact-f32",
+  "component_ms": 21.9672,
+  "depth": 100,
+  "derived_index_bytes": 5581619,
+  "dimension": 768,
+  "documents": 6569,
+  "encoding_bytes_per_dimension": 1.0,
+  "measured_bytes_per_million_passages": 849690820.5206271,
+  "model": "gte-multilingual-base",
+  "passes": 5,
+  "precision": "int8",
+  "probe_multiplier": 4,
+  "queries": 200,
+  "query_p50_ms": 0.9711000000000001,
+  "query_p95_ms": 1.1582999999999999,
+  "query_p99_ms": 1.3095999999999999,
+  "rescore": "none",
+  "run": "gte-multilingual-base-mldr-pt-int8.trec",
+  "samples": 1000,
+  "schema_version": 1,
+  "slice": "mldr-pt",
+  "split": "dev",
+  "store_ms": 0.0,
+  "updates": {
+    "deletes": 1000,
+    "per_change_us": 4.4896,
+    "total_ms": 8.9792,
+    "upserts": 1000
+  },
+  "variant": "int8"
+}

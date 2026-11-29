@@ -1,0 +1,499 @@
+{
+  "area": "embedder",
+  "frontier": [
+    "bekko-a25m-mldr-pt-binary-mrl128",
+    "bekko-a25m-mldr-pt-binary-mrl256",
+    "bekko-a25m-mldr-pt-int8",
+    "bekko-a25m-mldr-pt-int8-mrl256",
+    "bekko-a25m-mldr-pt-usearch-i8-mrl256",
+    "bekko-a8m-mldr-pt-binary",
+    "bekko-a8m-mldr-pt-binary-mrl256",
+    "gte-multilingual-base-mldr-pt-binary",
+    "gte-multilingual-base-mldr-pt-int8"
+  ],
+  "objective": "maximise weighted nDCG@10 at the smallest total bytes",
+  "rows": [
+    {
+      "id": "arctic-m-v2-mldr-pt-binary",
+      "pareto": false,
+      "quality": 0.5615033437407491,
+      "query_p95_ms": 0.2022,
+      "reason": null,
+      "total_bytes": 1167680
+    },
+    {
+      "id": "arctic-m-v2-mldr-pt-binary-rescore",
+      "pareto": false,
+      "quality": 0.6058894725719594,
+      "query_p95_ms": 0.3376,
+      "reason": null,
+      "total_bytes": 21347647
+    },
+    {
+      "id": "arctic-m-v2-mldr-pt-exact-f32",
+      "pareto": false,
+      "quality": 0.6058894725719594,
+      "query_p95_ms": 628.4674,
+      "reason": null,
+      "total_bytes": 41584488
+    },
+    {
+      "id": "arctic-m-v2-mldr-pt-flat-f32",
+      "pareto": false,
+      "quality": 0.6058894725719594,
+      "query_p95_ms": 3.3019,
+      "reason": null,
+      "total_bytes": 20717015
+    },
+    {
+      "id": "arctic-m-v2-mldr-pt-int8",
+      "pareto": false,
+      "quality": 0.607734823804102,
+      "query_p95_ms": 1.4458,
+      "reason": null,
+      "total_bytes": 5582050
+    },
+    {
+      "id": "arctic-m-v2-mldr-pt-int8-rescore",
+      "pareto": false,
+      "quality": 0.6058894725719594,
+      "query_p95_ms": 1.2871,
+      "reason": null,
+      "total_bytes": 25762017
+    },
+    {
+      "id": "arctic-m-v2-mldr-pt-usearch-f32",
+      "pareto": false,
+      "quality": 0.6058894725719594,
+      "query_p95_ms": 0.8265,
+      "reason": null,
+      "total_bytes": 21155936
+    },
+    {
+      "id": "arctic-m-v2-mldr-pt-usearch-i8",
+      "pareto": false,
+      "quality": 0.607734823804102,
+      "query_p95_ms": 0.3239,
+      "reason": null,
+      "total_bytes": 6020960
+    },
+    {
+      "id": "bekko-a25m-mldr-pt-binary",
+      "pareto": false,
+      "quality": 0.5135036519148466,
+      "query_p95_ms": 0.1549,
+      "reason": null,
+      "total_bytes": 849126
+    },
+    {
+      "id": "bekko-a25m-mldr-pt-binary-mrl128",
+      "pareto": true,
+      "quality": 0.3536850895487571,
+      "query_p95_ms": 0.1262,
+      "reason": null,
+      "total_bytes": 636876
+    },
+    {
+      "id": "bekko-a25m-mldr-pt-binary-mrl256",
+      "pareto": true,
+      "quality": 0.46710132511442354,
+      "query_p95_ms": 0.1429,
+      "reason": null,
+      "total_bytes": 745455
+    },
+    {
+      "id": "bekko-a25m-mldr-pt-binary-rescore",
+      "pareto": false,
+      "quality": 0.6212748921238369,
+      "query_p95_ms": 0.2214,
+      "reason": null,
+      "total_bytes": 10939109
+    },
+    {
+      "id": "bekko-a25m-mldr-pt-exact-f32",
+      "pareto": false,
+      "quality": 0.6204243909133743,
+      "query_p95_ms": 577.2652,
+      "reason": null,
+      "total_bytes": 41600968
+    },
+    {
+      "id": "bekko-a25m-mldr-pt-flat-f32",
+      "pareto": false,
+      "quality": 0.6204243909133743,
+      "query_p95_ms": 1.0142,
+      "reason": null,
+      "total_bytes": 10623789
+    },
+    {
+      "id": "bekko-a25m-mldr-pt-int8",
+      "pareto": true,
+      "quality": 0.620869692801497,
+      "query_p95_ms": 0.5949,
+      "reason": null,
+      "total_bytes": 3056312
+    },
+    {
+      "id": "bekko-a25m-mldr-pt-int8-mrl128",
+      "pareto": false,
+      "quality": 0.5946468111085791,
+      "query_p95_ms": 0.247,
+      "reason": null,
+      "total_bytes": 1372606
+    },
+    {
+      "id": "bekko-a25m-mldr-pt-int8-mrl256",
+      "pareto": true,
+      "quality": 0.617788801695585,
+      "query_p95_ms": 0.41,
+      "reason": null,
+      "total_bytes": 2216913
+    },
+    {
+      "id": "bekko-a25m-mldr-pt-int8-rescore",
+      "pareto": false,
+      "quality": 0.6204243909133743,
+      "query_p95_ms": 0.6584,
+      "reason": null,
+      "total_bytes": 13146295
+    },
+    {
+      "id": "bekko-a25m-mldr-pt-usearch-f32",
+      "pareto": false,
+      "quality": 0.6182710081230074,
+      "query_p95_ms": 0.3832,
+      "reason": null,
+      "total_bytes": 11065952
+    },
+    {
+      "id": "bekko-a25m-mldr-pt-usearch-i8",
+      "pareto": false,
+      "quality": 0.61871631001113,
+      "query_p95_ms": 0.1671,
+      "reason": null,
+      "total_bytes": 3498464
+    },
+    {
+      "id": "bekko-a25m-mldr-pt-usearch-i8-mrl128",
+      "pareto": false,
+      "quality": 0.5946468111085791,
+      "query_p95_ms": 0.1445,
+      "reason": null,
+      "total_bytes": 1816800
+    },
+    {
+      "id": "bekko-a25m-mldr-pt-usearch-i8-mrl256",
+      "pareto": true,
+      "quality": 0.6193063002327831,
+      "query_p95_ms": 0.1587,
+      "reason": null,
+      "total_bytes": 2657632
+    },
+    {
+      "id": "bekko-a8m-mldr-pt-binary",
+      "pareto": true,
+      "quality": 0.5236401539640864,
+      "query_p95_ms": 0.1553,
+      "reason": null,
+      "total_bytes": 849027
+    },
+    {
+      "id": "bekko-a8m-mldr-pt-binary-mrl128",
+      "pareto": false,
+      "quality": 0.346745915517576,
+      "query_p95_ms": 0.1257,
+      "reason": null,
+      "total_bytes": 636961
+    },
+    {
+      "id": "bekko-a8m-mldr-pt-binary-mrl256",
+      "pareto": true,
+      "quality": 0.47181180477768137,
+      "query_p95_ms": 0.1438,
+      "reason": null,
+      "total_bytes": 745589
+    },
+    {
+      "id": "bekko-a8m-mldr-pt-binary-rescore",
+      "pareto": false,
+      "quality": 0.6152270748580492,
+      "query_p95_ms": 0.2254,
+      "reason": null,
+      "total_bytes": 10939010
+    },
+    {
+      "id": "bekko-a8m-mldr-pt-exact-f32",
+      "pareto": false,
+      "quality": 0.6152270748580492,
+      "query_p95_ms": 587.2498,
+      "reason": null,
+      "total_bytes": 41613136
+    },
+    {
+      "id": "bekko-a8m-mldr-pt-flat-f32",
+      "pareto": false,
+      "quality": 0.6152270748580492,
+      "query_p95_ms": 0.9878,
+      "reason": null,
+      "total_bytes": 10623690
+    },
+    {
+      "id": "bekko-a8m-mldr-pt-int8",
+      "pareto": false,
+      "quality": 0.6152270748580492,
+      "query_p95_ms": 0.5911,
+      "reason": null,
+      "total_bytes": 3056212
+    },
+    {
+      "id": "bekko-a8m-mldr-pt-int8-mrl128",
+      "pareto": false,
+      "quality": 0.5720334562744032,
+      "query_p95_ms": 0.2495,
+      "reason": null,
+      "total_bytes": 1372691
+    },
+    {
+      "id": "bekko-a8m-mldr-pt-int8-mrl256",
+      "pareto": false,
+      "quality": 0.6113883260479516,
+      "query_p95_ms": 0.4056,
+      "reason": null,
+      "total_bytes": 2217047
+    },
+    {
+      "id": "bekko-a8m-mldr-pt-int8-rescore",
+      "pareto": false,
+      "quality": 0.6152270748580492,
+      "query_p95_ms": 0.6569,
+      "reason": null,
+      "total_bytes": 13146195
+    },
+    {
+      "id": "bekko-a8m-mldr-pt-usearch-f32",
+      "pareto": false,
+      "quality": 0.6152270748580492,
+      "query_p95_ms": 0.3861,
+      "reason": null,
+      "total_bytes": 11065952
+    },
+    {
+      "id": "bekko-a8m-mldr-pt-usearch-i8",
+      "pareto": false,
+      "quality": 0.6152270748580492,
+      "query_p95_ms": 0.1634,
+      "reason": null,
+      "total_bytes": 3498464
+    },
+    {
+      "id": "bekko-a8m-mldr-pt-usearch-i8-mrl128",
+      "pareto": false,
+      "quality": 0.5720334562744032,
+      "query_p95_ms": 0.1618,
+      "reason": null,
+      "total_bytes": 1816800
+    },
+    {
+      "id": "bekko-a8m-mldr-pt-usearch-i8-mrl256",
+      "pareto": false,
+      "quality": 0.6113883260479516,
+      "query_p95_ms": 0.1567,
+      "reason": null,
+      "total_bytes": 2657632
+    },
+    {
+      "id": "granite-311m-r2-mldr-pt-binary",
+      "pareto": false,
+      "quality": 0.5129077304835818,
+      "query_p95_ms": 0.3025,
+      "reason": null,
+      "total_bytes": 1167172
+    },
+    {
+      "id": "granite-311m-r2-mldr-pt-binary-rescore",
+      "pareto": false,
+      "quality": 0.5934624661176712,
+      "query_p95_ms": 0.5338,
+      "reason": null,
+      "total_bytes": 21347139
+    },
+    {
+      "id": "granite-311m-r2-mldr-pt-exact-f32",
+      "pareto": false,
+      "quality": 0.5934624661176712,
+      "query_p95_ms": 607.7705,
+      "reason": null,
+      "total_bytes": 41564032
+    },
+    {
+      "id": "granite-311m-r2-mldr-pt-flat-f32",
+      "pareto": false,
+      "quality": 0.5934624661176712,
+      "query_p95_ms": 3.097,
+      "reason": null,
+      "total_bytes": 20716507
+    },
+    {
+      "id": "granite-311m-r2-mldr-pt-int8",
+      "pareto": false,
+      "quality": 0.5884684890363963,
+      "query_p95_ms": 1.4952,
+      "reason": null,
+      "total_bytes": 5581542
+    },
+    {
+      "id": "granite-311m-r2-mldr-pt-int8-rescore",
+      "pareto": false,
+      "quality": 0.5934624661176712,
+      "query_p95_ms": 1.8531,
+      "reason": null,
+      "total_bytes": 25761509
+    },
+    {
+      "id": "granite-311m-r2-mldr-pt-usearch-f32",
+      "pareto": false,
+      "quality": 0.5934624661176712,
+      "query_p95_ms": 0.9142,
+      "reason": null,
+      "total_bytes": 21155936
+    },
+    {
+      "id": "granite-311m-r2-mldr-pt-usearch-i8",
+      "pareto": false,
+      "quality": 0.5884684890363963,
+      "query_p95_ms": 0.2597,
+      "reason": null,
+      "total_bytes": 6020960
+    },
+    {
+      "id": "granite-97m-r2-mldr-pt-binary",
+      "pareto": false,
+      "quality": 0.4573836242134596,
+      "query_p95_ms": 0.1545,
+      "reason": null,
+      "total_bytes": 843499
+    },
+    {
+      "id": "granite-97m-r2-mldr-pt-binary-rescore",
+      "pareto": false,
+      "quality": 0.5695195025791265,
+      "query_p95_ms": 0.2298,
+      "reason": null,
+      "total_bytes": 10933482
+    },
+    {
+      "id": "granite-97m-r2-mldr-pt-exact-f32",
+      "pareto": false,
+      "quality": 0.5726741513469837,
+      "query_p95_ms": 592.3315,
+      "reason": null,
+      "total_bytes": 41584536
+    },
+    {
+      "id": "granite-97m-r2-mldr-pt-flat-f32",
+      "pareto": false,
+      "quality": 0.5726741513469837,
+      "query_p95_ms": 0.9989,
+      "reason": null,
+      "total_bytes": 10618162
+    },
+    {
+      "id": "granite-97m-r2-mldr-pt-int8",
+      "pareto": false,
+      "quality": 0.5822826009657265,
+      "query_p95_ms": 0.5733,
+      "reason": null,
+      "total_bytes": 3050685
+    },
+    {
+      "id": "granite-97m-r2-mldr-pt-int8-rescore",
+      "pareto": false,
+      "quality": 0.5726741513469837,
+      "query_p95_ms": 0.6475,
+      "reason": null,
+      "total_bytes": 13140668
+    },
+    {
+      "id": "granite-97m-r2-mldr-pt-usearch-f32",
+      "pareto": false,
+      "quality": 0.5726741513469837,
+      "query_p95_ms": 0.3781,
+      "reason": null,
+      "total_bytes": 11065952
+    },
+    {
+      "id": "granite-97m-r2-mldr-pt-usearch-i8",
+      "pareto": false,
+      "quality": 0.5822826009657265,
+      "query_p95_ms": 0.156,
+      "reason": null,
+      "total_bytes": 3498464
+    },
+    {
+      "id": "gte-multilingual-base-mldr-pt-binary",
+      "pareto": true,
+      "quality": 0.5976301603871399,
+      "query_p95_ms": 0.2343,
+      "reason": null,
+      "total_bytes": 1167249
+    },
+    {
+      "id": "gte-multilingual-base-mldr-pt-binary-rescore",
+      "pareto": false,
+      "quality": 0.6263984731659848,
+      "query_p95_ms": 0.405,
+      "reason": null,
+      "total_bytes": 21347216
+    },
+    {
+      "id": "gte-multilingual-base-mldr-pt-exact-f32",
+      "pareto": false,
+      "quality": 0.6263984731659848,
+      "query_p95_ms": 628.1167,
+      "reason": null,
+      "total_bytes": 41523024
+    },
+    {
+      "id": "gte-multilingual-base-mldr-pt-flat-f32",
+      "pareto": false,
+      "quality": 0.6263984731659848,
+      "query_p95_ms": 2.6738,
+      "reason": null,
+      "total_bytes": 20716584
+    },
+    {
+      "id": "gte-multilingual-base-mldr-pt-int8",
+      "pareto": true,
+      "quality": 0.6278437972975743,
+      "query_p95_ms": 1.1583,
+      "reason": null,
+      "total_bytes": 5581619
+    },
+    {
+      "id": "gte-multilingual-base-mldr-pt-int8-rescore",
+      "pareto": false,
+      "quality": 0.6263984731659848,
+      "query_p95_ms": 1.3545,
+      "reason": null,
+      "total_bytes": 25761586
+    },
+    {
+      "id": "gte-multilingual-base-mldr-pt-usearch-f32",
+      "pareto": false,
+      "quality": 0.6263984731659848,
+      "query_p95_ms": 0.9157,
+      "reason": null,
+      "total_bytes": 21155936
+    },
+    {
+      "id": "gte-multilingual-base-mldr-pt-usearch-i8",
+      "pareto": false,
+      "quality": 0.6278437972975743,
+      "query_p95_ms": 0.2441,
+      "reason": null,
+      "total_bytes": 6020960
+    }
+  ],
+  "schema_version": 1,
+  "stage": "screen"
+}
