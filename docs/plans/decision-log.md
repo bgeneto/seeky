@@ -22,6 +22,47 @@ Entry format:
 
 ## Entries
 
+### D-0053 — Extraction's memory gauge is an approximation backed by retired bytes (2026-11-29)
+- By: orchestrator, WP-3.5
+- Question: SPEC-0008-R10 needs a per-extraction memory cap, but the allocator
+  offers no portable per-task accounting.
+- Options: a custom global allocator with per-thread counters, or a resident-set
+  growth check plus a retained-bytes floor before committing a result.
+- Chosen: the gauge approximation (RSS growth sampled at block boundaries, with
+  a retained-bytes floor), documented as approximate; a hard OS cap is the
+  worker transport's job if it lands. The test uses a fake gauge, so the logic
+  is deterministic.
+- Revert: move to the worker transport with an OS job cap, or add the
+  allocator counters, when a real per-task bound is required.
+- Links: [report](../benchmarks/results/2026-11-29-extraction-hardening/report.md),
+  [PR #58](https://github.com/bgeneto/seeky/pull/58)
+
+### D-0052 — Fuzz budget: 12 CPU-hours per format family per month (2026-11-29)
+- By: orchestrator, WP-3.5
+- Question: SPEC-0008-R12 needs a recorded CPU-hour budget for the fuzz jobs.
+- Options: a single nightly soak, only PR smoke, or a split budget.
+- Chosen: 12 CPU-hours per family per month, provisionally split as 0.5 h PR
+  smoke, 3 h nightly, 3 h weekly, and 5.5 h pre-release soak, based on
+  600-1,870 exec/s per family under ASan (1,000 exec/s conservative). The
+  report owns the number; a change is a report revision, not a silent edit.
+- Revert: re-derive the budget from the first monthly run's actuals.
+- Links: [report](../benchmarks/results/2026-11-29-extraction-hardening/report.md),
+  [PR #58](https://github.com/bgeneto/seeky/pull/58)
+
+### D-0051 — WP-3.5 guards extraction at the engine seam (2026-11-29)
+- By: orchestrator, WP-3.5
+- Question: where should the deadline/memory/panic guard live — in every
+  extractor, or once around the extraction call?
+- Options: per-extractor guards, or a single `GuardedExtraction` seam in the
+  engine that wraps the extractor.
+- Chosen: one engine seam, so every format and the future worker transport get
+  the same guard and the extractors stay side-effect free. The fast lane
+  extracts through it.
+- Revert: move the guard into the worker transport when R11's transport is
+  adopted.
+- Links: [PR #58](https://github.com/bgeneto/seeky/pull/58),
+  [SPEC-0008](../specs/SPEC-0008-document-extraction.md)
+
 ### D-0050 — WP-3.6 adds `file_key` and `RenameFile` without a migration (2026-11-29)
 - By: orchestrator, WP-3.6
 - Question: identity renames need a stable file key and a title/ext update path;

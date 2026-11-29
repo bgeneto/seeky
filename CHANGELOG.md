@@ -12,6 +12,15 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Extraction hardening (WP-3.5, SPEC-0008 R10/R11): every extraction runs under
+  a deadline, a memory cap, and panic isolation returning typed
+  `Timeout`/`MemoryLimit`/`PanicContained` while keeping the previous document
+  version; the conformance suite covers the in-process extractor and a fake
+  worker transport; nine `cargo-fuzz` targets with a 36-seed malformed corpus
+  and a provisional 12 CPU-hour-per-family-per-month budget; the reachable RTF
+  char-boundary panic is fixed with its regression seed and test; CI gains a
+  60 s-per-family smoke and nightly/weekly soak jobs. R12 stays open until the
+  first budgeted run.
 - Startup reconcile (WP-3.6, SPEC-0007 R27-R30): a parallel, cancellable stat
   walk with whole-second size/mtime skip, identity renames, crash resume, and
   progress/cancellation through the existing status and events; search answers

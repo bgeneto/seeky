@@ -1,0 +1,65 @@
+name: Fuzz soak
+
+on:
+  schedule:
+    # Nightly, 6 minutes per family; weekly longer soak on Sundays.
+    - cron: "17 3 * * 1-6"
+    - cron: "17 4 * * 0"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: "Seconds per family"
+        required: false
+        default: "19800"
+
+permissions:
+  contents: read
+
+jobs:
+  soak:
+    name: Fuzz soak (${{ github.event.schedule == '17 4 * * 0' && 'weekly' || 'nightly' }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          lfs: true
+
+      - name: Install the pinned and nightly toolchains
+        run: |
+          rustup toolchain install
+          rustup toolchain install nightly --profile minimal
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
+
+      - name: Build the fuzz targets
+        working-directory: crates/seeky-extract/fuzz
+        run: cargo +nightly fuzz build
+
+      - name: Soak, one family at a time
+        working-directory: crates/seeky-extract/fuzz
+        shell: bash
+        env:
+          DISPATCH_SECONDS: ${{ inputs.seconds }}
+          SCHEDULE: ${{ github.event.schedule }}
+        run: |
+          if [ -n "$DISPATCH_SECONDS" ]; then
+            seconds="$DISPATCH_SECONDS"
+          elif [ "$SCHEDULE" = "17 4 * * 0" ]; then
+            seconds=2700
+          else
+            seconds=360
+          fi
+          for target in text markdown html office sheets rtf epub mail pdf; do
+            cargo +nightly fuzz run "$target" -- -max_total_time="$seconds" -rss_limit_mb=2048
+          done
+
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-crash-artifacts
+          path: crates/seeky-extract/fuzz/artifacts/
+          if-no-files-found: ignore

@@ -196,3 +196,32 @@ jobs:
 
       - name: Check all workspace targets
         run: cargo check --workspace --all-targets
+
+  fuzz-smoke:
+    name: Fuzz smoke (per parser family)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          lfs: true
+
+      - name: Install the pinned and nightly toolchains
+        run: |
+          rustup toolchain install
+          rustup toolchain install nightly --profile minimal
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
+
+      - name: Build the fuzz targets
+        working-directory: crates/seeky-extract/fuzz
+        run: cargo +nightly fuzz build
+
+      - name: Time-boxed smoke, 60 s per family
+        working-directory: crates/seeky-extract/fuzz
+        run: |
+          for target in text markdown html office sheets rtf epub mail pdf; do
+            cargo +nightly fuzz run "$target" -- -max_total_time=60 -rss_limit_mb=2048
+          done
