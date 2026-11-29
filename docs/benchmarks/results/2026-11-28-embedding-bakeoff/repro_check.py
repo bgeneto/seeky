@@ -48,6 +48,7 @@ def screen(workspace: Path, repo: Path, python: str, bench: str, candidates: Pat
            dataset: Path, cache: Path, out: Path) -> None:
     env = {
         "PYTHONPATH": str(repo / "tools" / "model-export" / "src"),
+        "SEEKY_BENCH_ROOT": str(repo),
         "SEEKY_STAGE_A_MODELS": str(workspace),
         "HF_HUB_OFFLINE": "1",
         "SEEKY_STAGE_A_THREADS": "8",

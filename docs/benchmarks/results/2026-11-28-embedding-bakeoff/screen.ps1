@@ -15,6 +15,7 @@ $bench = "$env:CARGO_TARGET_DIR\debug\seeky-bench.exe"
 if (-not (Test-Path $bench)) { $bench = "$repo\target\debug\seeky-bench.exe" }
 
 $env:PYTHONPATH = "$repo\tools\model-export\src"
+$env:SEEKY_BENCH_ROOT = $repo
 $env:SEEKY_STAGE_A_MODELS = $ws
 $env:SEEKY_STAGE_A_THREADS = "8"
 $env:HF_HUB_OFFLINE = "1"
