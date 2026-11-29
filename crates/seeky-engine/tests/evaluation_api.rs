@@ -410,9 +410,9 @@ fn telemetry_omits_query_document_and_path_fields() -> TestResult {
     Ok(())
 }
 
-/// SPEC-0002-R19
+/// SPEC-0002-R41: the declared schema-2 bump; `Single` delivery is unchanged.
 #[test]
-fn telemetry_emits_single_delivery_stage_only() -> TestResult {
+fn search_with_emits_telemetry_schema_2() -> TestResult {
     let test_dir = TestDir::new("telemetry-delivery")?;
     let (engine, _corpus) = index_corpus(&test_dir, &[("a.txt", NEEDLE)])?;
     let outcome = engine.search_with(
@@ -423,7 +423,7 @@ fn telemetry_emits_single_delivery_stage_only() -> TestResult {
         },
     )?;
     let telemetry = outcome.telemetry.expect("telemetry");
-    assert_eq!(telemetry.schema_version, 1);
+    assert_eq!(telemetry.schema_version, 2);
     assert_eq!(telemetry.delivery_stage, DeliveryStage::Single);
     engine.shutdown()?;
     Ok(())

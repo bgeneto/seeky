@@ -13,6 +13,7 @@ mod provider;
 mod provision;
 mod ranking;
 mod reconcile;
+mod session;
 mod snippet;
 mod storage;
 pub use evaluation::{
@@ -78,6 +79,9 @@ pub use ranking::{
 };
 pub use reconcile::{ReconcileFile, ReconcileReport};
 use serde::Serialize;
+pub use session::{
+    HitSnippet, QueryCacheConfig, SearchSessionOptions, SearchUpdate, SessionId, Supersession,
+};
 pub use snippet::{
     Highlight, HighlightKind, PassageSpan, Snippet, SnippetEngineKind, SnippetError,
     SnippetOptions, SnippetRequest, SnippetScorer, SnippetScorerId, SnippetStrategy,

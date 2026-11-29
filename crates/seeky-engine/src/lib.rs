@@ -13,6 +13,7 @@ mod generations;
 mod indexer;
 pub mod indexing;
 mod provider;
+mod session;
 
 pub use capability::{ProvisionStatusSource, ProvisioningLink, lexical_first_capabilities};
 pub use chunker::{PROFILE_ENV, resolve_plan};
@@ -25,14 +26,16 @@ pub use seeky_core::{
     Backend, CandidateDepths, CapabilityFailure, CapabilityKind, CapabilityState, Counts,
     DeliveryStage, DepthReport, DocId, DocumentView, EngineInfo, EngineStatus, FileSignature,
     FilterApplication, FilterKind, FilterMode, FilterReport, FilterSupport, FolderFilter,
-    HardwareProfile, IndexHealth, IndexProgress, IndexSummary, MeasurementTable, MetadataFilter,
-    ModelIdentity, ProviderAvailability, ProviderDiagnostics, ProviderEvent, ProviderEventSink,
-    ProviderId, ProviderKind, ProviderPolicy, ProviderRefusal, ProviderState,
-    ProvisionCapabilities, QueryEmbeddingProbe, QueryEmbeddingTiming, Root, RootCoverage, RootId,
-    SearchHit, SearchMode, SearchOptions, SearchOutcome, SearchRequest, SearchResponse,
-    SearchStage, SearchTelemetry, StageTiming, Workload,
+    HardwareProfile, HitSnippet, IndexHealth, IndexProgress, IndexSummary, MeasurementTable,
+    MetadataFilter, ModelIdentity, ProviderAvailability, ProviderDiagnostics, ProviderEvent,
+    ProviderEventSink, ProviderId, ProviderKind, ProviderPolicy, ProviderRefusal, ProviderState,
+    ProvisionCapabilities, QueryCacheConfig, QueryEmbeddingProbe, QueryEmbeddingTiming, Root,
+    RootCoverage, RootId, SearchHit, SearchMode, SearchOptions, SearchOutcome, SearchRequest,
+    SearchResponse, SearchSessionOptions, SearchStage, SearchTelemetry, SearchUpdate, SessionId,
+    StageTiming, Supersession, Workload,
 };
 pub use seeky_provision::{ProvisionEvent, ProvisionEventSink, SemanticParity};
+pub use session::{SearchPoll, SearchSession, SessionError, SessionOutcome};
 
 pub type Error = EngineError;
 pub type Result<T> = std::result::Result<T, EngineError>;

@@ -150,6 +150,9 @@ pub struct SnippetPass<'a> {
 pub struct BuiltHits {
     /// v1 hits in their frozen order; `snippet` is the bare slice (R5, R31).
     pub hits: Vec<SearchHit>,
+    /// The structured snippet of each hit, aligned 1:1; `None` without a
+    /// snippet. SPEC-0002 v2 projects these without duplicating the text.
+    pub snippets: Vec<Option<seeky_core::Snippet>>,
     /// Counts of the pass; `None` when snippets were disabled.
     pub report: Option<SnippetReport>,
     /// Distinct scorer fallbacks, for the pipeline's `Degraded` events (R26).
@@ -182,7 +185,7 @@ pub fn build_hits(
 
     // Snippets first, in result order, so the later sort cannot mis-associate
     // them (R15): one bounded batch per hit list.
-    let (texts, report, degraded) = if snippets.enabled {
+    let (texts, details, report, degraded) = if snippets.enabled {
         let items: Vec<PassageInput<'_>> = top
             .iter()
             .enumerate()
@@ -219,9 +222,14 @@ pub fn build_hits(
                     .unwrap_or_default()
             })
             .collect();
-        (texts, Some(batch.report), batch.degraded)
+        (texts, batch.snippets, Some(batch.report), batch.degraded)
     } else {
-        (vec![String::new(); top.len()], None, Vec::new())
+        (
+            vec![String::new(); top.len()],
+            vec![None; top.len()],
+            None,
+            Vec::new(),
+        )
     };
 
     let max_score = top
@@ -230,6 +238,7 @@ pub fn build_hits(
         .fold(f64::MIN, f64::max)
         .max(1e-12);
     let mut hits: Vec<SearchHit> = Vec::with_capacity(top.len());
+    let mut snippets = Vec::with_capacity(top.len());
     for (index, (context, score)) in top.into_iter().enumerate() {
         let mut matched = Vec::new();
         if lexical.contains(&context.chunk_id) {
@@ -258,15 +267,23 @@ pub fn build_hits(
             end: context.end,
             matched,
         });
+        snippets.push(details.get(index).cloned().flatten());
     }
-    hits.sort_by(rank_hits);
-    for hit in &hits {
+    // Keep the structured snippets aligned with the hits the sort reorders
+    // (SPEC-0002-R39): the pair moves together, so `hit_index` is exact.
+    let mut ordered: Vec<(SearchHit, Option<seeky_core::Snippet>)> =
+        hits.drain(..).zip(snippets.drain(..)).collect();
+    ordered.sort_by(|left, right| rank_hits(&left.0, &right.0));
+    for (hit, snippet) in ordered {
         if !hit.score.is_finite() {
             return Err(RankingError::NonFiniteScore { retriever: "fuse" });
         }
+        hits.push(hit);
+        snippets.push(snippet);
     }
     Ok(BuiltHits {
         hits,
+        snippets,
         report,
         degraded,
     })

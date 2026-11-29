@@ -11,24 +11,34 @@ use crate::provider::{
     ProviderEvents, ProviderRuntime, ProviderSettings, SessionDecision, backend_policy,
     cpu_only_availability, parse_policy_or_error, policy_setting, session_decision,
 };
+use crate::session::{
+    SearchSession, SessionError, SessionOutcome, SessionRegistry, SessionState, next_session_id,
+};
 use notify::event::{ModifyKind, RenameMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use seeky_core::{
     Backend, CandidateDepths, CapabilityFailure, CapabilityKind, CapabilityState, DeliveryStage,
     DocId, EngineInfo, EngineStatus, EpSupplier, ExtractionService, FilterSupport,
-    GovernorCeilings, HardwareProfile, IndexHealth, IndexProgress, IndexSummary, MeasurementTable,
-    MetadataFilter, ProviderAvailability, ProviderDiagnostics, ProviderEvent, ProviderEventSink,
-    ProviderId, ProviderKind, ProviderPolicy, ProvisionCapabilities, QueryEmbeddingProbe,
-    QueryEmbeddingTiming, ReindexScope, Root, RootCoverage, RootId, SearchMode, SearchOptions,
-    SearchOutcome, SearchRequest, SearchResponse, SearchTelemetry, SessionConfig, TextEmbedder,
+    GovernorCeilings, HardwareProfile, HitSnippet, IndexHealth, IndexProgress, IndexSummary,
+    MeasurementTable, MetadataFilter, ProviderAvailability, ProviderDiagnostics, ProviderEvent,
+    ProviderEventSink, ProviderId, ProviderKind, ProviderPolicy, ProvisionCapabilities,
+    QueryCacheConfig, QueryEmbeddingProbe, QueryEmbeddingTiming, RankingConfig, ReindexScope,
+    ResolvedFilter, Root, RootCoverage, RootId, SearchMode, SearchOptions, SearchOutcome,
+    SearchRequest, SearchResponse, SearchSessionOptions, SearchTelemetry, SearchUpdate,
+    SessionConfig, SessionId, Supersession, TextEmbedder,
 };
 use seeky_infer::{ModelRegistry, OrtRuntimeConfig};
 use seeky_provision::SemanticParity;
+use seeky_search::{
+    DenseQuery, DenseQuerySource, EmissionObserver, EmissionPayload, ProgressiveOptions,
+    QueryEnvironment, RerankWiring, SnippetWiring,
+};
 use seeky_store::{
     BackendDefaults, GenerationRecipe, ReadSnapshot, Store, StoreConfig, VectorChoice,
     VolumeDiskSpace, WriteCommand,
 };
 use std::collections::HashMap;
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -75,6 +85,10 @@ pub enum EngineError {
     Internal(String),
     #[error("metadata unavailable: {0}")]
     MetadataUnavailable(String),
+    /// Session admission refused: four visible sessions or eight live workers
+    /// are already running (SPEC-0002-R34). Only `start_search` returns it.
+    #[error("search busy")]
+    SearchBusy,
 }
 
 impl From<seeky_core::Error> for EngineError {
@@ -241,6 +255,84 @@ struct Inner {
     /// The detected hardware profile, refreshed by
     /// [`Engine::detect_hardware`] (SPEC-0012-R3, §5.2).
     provider_profile: RwLock<Option<HardwareProfile>>,
+
+    /// The authoritative ranking configuration sessions run with
+    /// (SPEC-0002-R42, R43). `search_with` keeps the frozen v1.1 path.
+    ranking_config: RwLock<RankingConfig>,
+    /// Process-local query-embedding LRU (SPEC-0002-R44).
+    query_cache: Mutex<QueryCache>,
+    /// The provisioned cross-encoder sessions may use (WP-4.8); `None` keeps
+    /// every session at `Refined` and never fabricates a `Reranked` emission
+    /// (SPEC-0002-R40).
+    reranker: RwLock<Option<Arc<dyn seeky_core::CrossEncoderReranker>>>,
+    /// Process-local reranker score cache, shared across sessions (R47).
+    rerank_cache: seeky_search::RerankCache,
+    /// Session admission and accounting (R34).
+    sessions: Arc<SessionRegistry>,
+}
+
+/// Bounded process-local LRU of query embeddings (SPEC-0002 §10.5.6).
+///
+/// The key is the active vector-space identity plus a SHA-256 digest of the
+/// query bytes: the plaintext query is never retained. The value is the vector.
+struct QueryCache {
+    config: QueryCacheConfig,
+    entries: std::collections::VecDeque<(String, Vec<f32>)>,
+}
+
+impl QueryCache {
+    fn new() -> Self {
+        Self {
+            config: QueryCacheConfig::default(),
+            entries: std::collections::VecDeque::new(),
+        }
+    }
+
+    fn get(&mut self, key: &str) -> Option<Vec<f32>> {
+        if !self.config.enabled {
+            return None;
+        }
+        let position = self
+            .entries
+            .iter()
+            .position(|(candidate, _)| candidate == key)?;
+        let entry = self.entries.remove(position)?;
+        let vector = entry.1.clone();
+        self.entries.push_back(entry);
+        Some(vector)
+    }
+
+    fn insert(&mut self, key: String, vector: Vec<f32>) {
+        if !self.config.enabled {
+            return;
+        }
+        if let Some(position) = self
+            .entries
+            .iter()
+            .position(|(candidate, _)| *candidate == key)
+        {
+            self.entries.remove(position);
+        }
+        self.entries.push_back((key, vector));
+        while self.entries.len() > self.config.capacity {
+            self.entries.pop_front();
+        }
+    }
+
+    fn configure(&mut self, config: QueryCacheConfig) {
+        if self.config != config {
+            self.config = config;
+            self.entries.clear();
+        }
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -955,6 +1047,11 @@ impl Engine {
             provider_events: Arc::new(ProviderEvents::default()),
             provider_registry: Mutex::new(None),
             provider_profile: RwLock::new(None),
+            ranking_config: RwLock::new(RankingConfig::default()),
+            query_cache: Mutex::new(QueryCache::new()),
+            reranker: RwLock::new(None),
+            rerank_cache: seeky_search::RerankCache::new(1024),
+            sessions: Arc::new(SessionRegistry::default()),
         });
         let engine = Engine {
             inner,
@@ -1005,13 +1102,11 @@ impl Engine {
         status_of(&self.inner)
     }
 
-    /// The indexing control surface (SPEC-0007 §4.5).
+    /// The indexing control surface (SPEC-0007 §4.5), published verbatim on
+    /// `Engine` (SPEC-0002-R49).
     ///
-    /// Phase 3 adds no public `Engine` method and no `EngineError` variant: the
-    /// surface lives on `IndexControl` inside `seeky-engine` (F4 option b). This
-    /// hidden accessor exists so workspace tests can assert the status snapshot
-    /// and the mode matrix without publishing the surface on `Engine`.
-    #[doc(hidden)]
+    /// The behavior, scope, events, and errors stay SPEC-0007's; v2 neither
+    /// redefines them nor exposes the surface as a search payload.
     #[must_use]
     pub fn index_control(&self) -> IndexControl {
         self.inner.control.clone()
@@ -1038,6 +1133,9 @@ impl Engine {
             .engine
             .lock()
             .map_err(|_| internal!("engine lock poisoned"))? = Some(embedder);
+        // A model or space change clears the query-embedding cache
+        // (SPEC-0002-R44).
+        self.clear_query_cache();
         ensure_semantic_generation(&self.inner.store, &descriptor)?;
         crate::generations::resume_build(&self.inner.store)?;
         Ok(())
@@ -1069,13 +1167,11 @@ impl Engine {
         }
     }
 
-    /// The current capability value (SPEC-0013-R17, R18).
+    /// The current capability value (SPEC-0013-R17, R18; published by
+    /// SPEC-0002-R40).
     ///
-    /// Additive internal surface for the app's provisioning status; the public
-    /// engine-level `Capabilities` accessor is API v2 (SPEC-0013-R31). Without
-    /// an attached provisioner this reports filename and lexical `Ready` and
-    /// everything else `Unavailable`.
-    #[doc(hidden)]
+    /// Without an attached provisioner this reports filename and lexical
+    /// `Ready` and everything else `Unavailable`.
     #[must_use]
     pub fn capabilities(&self) -> ProvisionCapabilities {
         capabilities_of(&self.inner)
@@ -1327,6 +1423,8 @@ impl Engine {
             .engine
             .lock()
             .map_err(|_| internal!("engine lock poisoned"))? = None;
+        // A backend change can load a different model space (SPEC-0002-R44).
+        self.clear_query_cache();
         // SPEC-0012 §4.5: one provider-policy value stays authoritative, so the
         // v1 selector writes `providers.policy` too; a later
         // `set_provider_policy` simply overwrites it.
@@ -1741,7 +1839,202 @@ impl Engine {
         let threads = std::thread::available_parallelism()
             .map(|value| u32::try_from(value.get()).unwrap_or(u32::MAX))
             .unwrap_or(1);
-        EngineConfigSnapshot::build(&backend, model.as_ref(), threads)
+        EngineConfigSnapshot::build(
+            &backend,
+            model.as_ref(),
+            threads,
+            &self.ranking_config(),
+            self.query_cache_config(),
+        )
+    }
+
+    /// The authoritative ranking configuration sessions run with
+    /// (SPEC-0002-R42, R43).
+    ///
+    /// `search`/`search_with` keep the frozen v1.1 as-built configuration; this
+    /// is the v2 path's configuration and the value the snapshot renders.
+    #[must_use]
+    pub fn ranking_config(&self) -> RankingConfig {
+        self.inner
+            .ranking_config
+            .read()
+            .map(|config| config.clone())
+            .unwrap_or_default()
+    }
+
+    /// Validate and apply a ranking configuration.
+    ///
+    /// The change applies atomically to sessions started afterwards; a running
+    /// session keeps the configuration it started with (R43).
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` naming only the offending field, when validation fails.
+    pub fn set_ranking_config(&self, config: RankingConfig) -> Result<()> {
+        config
+            .validate()
+            .map_err(|error| EngineError::InvalidInput(error.field().to_string()))?;
+        *self
+            .inner
+            .ranking_config
+            .write()
+            .map_err(|_| internal!("ranking config lock poisoned"))? = config;
+        Ok(())
+    }
+
+    /// The effective query-embedding cache settings (SPEC-0002-R44).
+    #[must_use]
+    pub fn query_cache_config(&self) -> QueryCacheConfig {
+        self.inner
+            .query_cache
+            .lock()
+            .map(|cache| cache.config)
+            .unwrap_or_default()
+    }
+
+    /// Change the query-embedding cache; it is cleared on a configuration
+    /// change (R44).
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when an enabled capacity is outside `1..=4096`.
+    pub fn set_query_cache(&self, config: QueryCacheConfig) -> Result<()> {
+        config
+            .validate()
+            .map_err(|error| EngineError::InvalidInput(error.to_string()))?;
+        self.inner
+            .query_cache
+            .lock()
+            .map_err(|_| internal!("query cache lock poisoned"))?
+            .configure(config);
+        Ok(())
+    }
+
+    /// Drop every cached query embedding (R44).
+    pub fn clear_query_cache(&self) {
+        if let Ok(mut cache) = self.inner.query_cache.lock() {
+            cache.clear();
+        }
+    }
+
+    /// Number of cached query embeddings; hidden, for tests and diagnostics.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn query_cache_len_for_test(&self) -> usize {
+        self.inner
+            .query_cache
+            .lock()
+            .map(|cache| cache.len())
+            .unwrap_or(0)
+    }
+
+    /// Visible session count; hidden, for tests and diagnostics.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn session_visible_for_test(&self) -> usize {
+        self.inner.sessions.visible()
+    }
+
+    /// Live session worker count; hidden, for tests and diagnostics.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn session_live_workers_for_test(&self) -> usize {
+        self.inner.sessions.live_workers()
+    }
+
+    /// The active interactive session; hidden, for tests and diagnostics.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn session_active_interactive_for_test(&self) -> Option<SessionId> {
+        self.inner.sessions.active_interactive()
+    }
+
+    /// Install a cross-encoder the session path may use (WP-4.8 wiring).
+    ///
+    /// Hidden: the provisioned-model API is not part of the 1.0 surface; a
+    /// deployed build without one never fabricates a `Reranked` emission
+    /// (SPEC-0002-R40).
+    #[doc(hidden)]
+    pub fn set_reranker_for_test(
+        &self,
+        reranker: Option<Arc<dyn seeky_core::CrossEncoderReranker>>,
+    ) {
+        if let Ok(mut slot) = self.inner.reranker.write() {
+            *slot = reranker;
+        }
+    }
+
+    /// Start one progressive search session (SPEC-0002-R26).
+    ///
+    /// Validation runs first: an invalid request creates no session and
+    /// cancels nothing (R27). Admission then applies the four-visible /
+    /// eight-worker bounds and may return [`EngineError::SearchBusy`] (R34).
+    /// `Supersession::CancelActiveInteractive` supersedes the previous
+    /// interactive session only after both succeeded (R33).
+    ///
+    /// # Errors
+    ///
+    /// The typed `EngineError` of §4.3/§9.4.8 for an invalid request,
+    /// `InvalidInput` for evaluation mode with supersession, and `SearchBusy`
+    /// when the admission limit is reached.
+    pub fn start_search(
+        &self,
+        request: &SearchRequest,
+        options: &SearchSessionOptions,
+    ) -> Result<SearchSession> {
+        let limit = validate_session_request(self, request, options)?;
+        let interactive = options.search.mode == SearchMode::Interactive;
+        let filter = match &options.search.filters {
+            Some(filter) => Some(self.resolve_filter(filter)?),
+            None => None,
+        };
+        let id = next_session_id();
+        let state = SessionState::new(id, Arc::clone(&self.inner.sessions));
+        // The previous interactive session is captured before admission so a
+        // refused start supersedes nothing (SPEC-0002-R27).
+        let previous = if options.supersession == Supersession::CancelActiveInteractive {
+            self.inner.sessions.active_state()
+        } else {
+            None
+        };
+        self.inner.sessions.admit(id, interactive, &state)?;
+        if let Some(previous) = previous {
+            previous.supersede(id);
+        }
+        let ranking = self.ranking_config();
+        let job = SessionJob {
+            id,
+            query: request.query.clone(),
+            limit,
+            options: options.clone(),
+            filter,
+            ranking,
+            backend: self
+                .inner
+                .engine
+                .lock()
+                .ok()
+                .and_then(|slot| {
+                    slot.as_ref()
+                        .map(|engine| engine.descriptor().provider.label().to_ascii_uppercase())
+                })
+                .unwrap_or_else(|| "BM25".to_string()),
+        };
+        let inner = Arc::clone(&self.inner);
+        let worker_state = Arc::clone(&state);
+        let spawn = std::thread::Builder::new()
+            .name(format!("seeky-session-{}", id.0))
+            .spawn(move || run_session_worker(&inner, &job, &worker_state));
+        if spawn.is_err() {
+            self.inner.sessions.abandon(id);
+            state.terminate(SessionOutcome::Failed {
+                last_stage: None,
+                emissions: 0,
+                error: SessionError::Internal("session worker spawn failed"),
+            });
+            return Err(EngineError::Internal("session worker spawn failed".into()));
+        }
+        Ok(SearchSession::new(state))
     }
 
     pub fn document(&self, id: &DocId) -> Result<Option<seeky_core::DocumentView>> {
@@ -1755,9 +2048,24 @@ impl Engine {
     }
 
     pub fn shutdown(self) -> Result<()> {
+        // SPEC-0002-R48: cancel every session, deliver no update afterwards,
+        // and wait for the session workers within the scheduler's shutdown
+        // budget. A worker still inside a model call at the deadline is
+        // recorded as `ShutdownTimeout` and abandoned; the v1 watcher/worker
+        // join below is unchanged.
+        let budget = Duration::from_millis(SchedulerConfig::default().shutdown_budget_ms);
+        let sessions = self.inner.sessions.begin_shutdown();
+        if !self
+            .inner
+            .sessions
+            .wait_for_workers(Instant::now() + budget)
+        {
+            for state in &sessions {
+                state.shutdown_timed_out();
+            }
+        }
         // SPEC-0007-R38: cancel the lanes within the budget, then drain the
         // writer; unfinished jobs stay pending and replay next session.
-        let budget = Duration::from_millis(SchedulerConfig::default().shutdown_budget_ms);
         let _ = self.inner.control.shutdown(budget);
         // Release the instance lock now rather than when the last clone of this
         // engine drops, so the same process can reopen the directory.
@@ -1780,6 +2088,298 @@ impl Engine {
                 .map_err(|_| internal!("watcher worker panicked"))?;
         }
         Ok(())
+    }
+}
+
+/// One session's immutable job; everything the worker needs, and no lock.
+struct SessionJob {
+    id: SessionId,
+    query: String,
+    limit: usize,
+    options: SearchSessionOptions,
+    filter: Option<ResolvedFilter>,
+    ranking: RankingConfig,
+    backend: String,
+}
+
+/// Validate a start request without touching any session (SPEC-0002-R27).
+fn validate_session_request(
+    engine: &Engine,
+    request: &SearchRequest,
+    options: &SearchSessionOptions,
+) -> Result<usize> {
+    if options.supersession == Supersession::CancelActiveInteractive
+        && options.search.mode == SearchMode::Evaluation
+    {
+        return Err(EngineError::InvalidInput(
+            "evaluation sessions cannot supersede".into(),
+        ));
+    }
+    match options.search.mode {
+        SearchMode::Interactive => Ok(request.limit.unwrap_or(20).clamp(1, 50)),
+        SearchMode::Evaluation => {
+            let Some(limit) = request.limit else {
+                return Err(EngineError::InvalidInput(
+                    "evaluation search requires an explicit limit".into(),
+                ));
+            };
+            if !(1..=1000).contains(&limit) {
+                return Err(EngineError::InvalidInput(
+                    "evaluation limit must be in 1..=1000".into(),
+                ));
+            }
+            Ok(limit)
+        }
+    }
+    .and_then(|limit| {
+        // A filter's root must exist before a session is created, in either
+        // mode (SPEC-0002-R27, R45).
+        if let Some(filter) = &options.search.filters {
+            engine.resolve_filter(filter)?;
+        }
+        Ok(limit)
+    })
+}
+
+/// Run one session worker, mapping its end to exactly one outcome.
+fn run_session_worker(inner: &Arc<Inner>, job: &SessionJob, state: &Arc<SessionState>) {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| run_session_pass(inner, job, state)));
+    match result {
+        Ok(Ok(())) => state.worker_finished(true, None),
+        Ok(Err(SessionError::Ranking(seeky_search::RankingError::Cancelled))) => {
+            state.worker_cancelled();
+        }
+        Ok(Err(error)) => state.worker_finished(false, Some(error)),
+        // A stage panic never unwinds across the session (SPEC-0002-R35).
+        Err(_) => state.worker_finished(false, Some(SessionError::Internal("stage panic"))),
+    }
+    inner.sessions.worker_exited();
+}
+
+/// One progressive pass over the session's pinned read snapshot.
+fn run_session_pass(
+    inner: &Arc<Inner>,
+    job: &SessionJob,
+    state: &Arc<SessionState>,
+) -> std::result::Result<(), SessionError> {
+    let _span =
+        tracing::info_span!("search.session", session = state.id().0, limit = job.limit).entered();
+    // One snapshot pins the generation for the session's whole life
+    // (SPEC-0002 §10.5.3). It is a WAL reader: it never blocks the single
+    // writer, and no engine mutex is held while it lives.
+    let snapshot = inner
+        .store
+        .read()
+        .map_err(|error| SessionError::from_store(&error))?;
+    let allowed = match &job.filter {
+        Some(filter) => Some(
+            snapshot
+                .filter_file_set(filter)
+                .map_err(|error| SessionError::from_store(&error))?,
+        ),
+        None => None,
+    };
+    let depths = CandidateDepths {
+        filename: job.ranking.candidate.filename,
+        lexical: job.ranking.candidate.lexical,
+        dense: job.ranking.candidate.dense,
+    };
+    let params = seeky_search::SearchParameters {
+        query: &job.query,
+        query_vector: None,
+        limit: job.limit,
+        candidate_depths: depths,
+        filter: job.filter.as_ref(),
+        filter_support: FilterSupport::FULL,
+        allowed_files: allowed.as_ref(),
+        first_stage: seeky_search::FirstStage {
+            lexical: snapshot
+                .lexical()
+                .map_err(|error| SessionError::from_store(&error))?,
+            filename: snapshot
+                .filename()
+                .map_err(|error| SessionError::from_store(&error))?,
+            vector: snapshot
+                .vector(seeky_core::Modality::Text)
+                .map_err(|error| SessionError::from_store(&error))?,
+        },
+        hydration: &snapshot,
+        dedupe_hydration: Some(&snapshot),
+        telemetry: job.options.search.telemetry,
+    };
+    let reranker = inner.reranker.read().ok().and_then(|slot| slot.clone());
+    let wiring = RerankWiring {
+        reranker: reranker.as_deref(),
+        cache: Some(&inner.rerank_cache),
+        per_pair_ms: None,
+        clock: None,
+    };
+    let mut dense = SessionDense {
+        inner,
+        query: &job.query,
+        telemetry: job.options.search.telemetry,
+    };
+    let mut observer = SessionObserver {
+        state: Arc::clone(state),
+        job,
+        inner,
+        started: Instant::now(),
+        sequence: 0,
+    };
+    let started = observer.started;
+    let mut options = ProgressiveOptions {
+        observer: &mut observer,
+        dense: &mut dense,
+        stop_after: job.options.stop_after,
+        started,
+    };
+    seeky_search::search_progressive(
+        &params,
+        &job.ranking,
+        Some(state.cancel_token()),
+        &QueryEnvironment::default(),
+        &wiring,
+        &SnippetWiring::none(),
+        &mut options,
+    )
+    .map_err(SessionError::from)?;
+    Ok(())
+}
+
+/// The engine's lazy dense-query source, backed by the query-embedding LRU.
+struct SessionDense<'a> {
+    inner: &'a Arc<Inner>,
+    query: &'a str,
+    telemetry: bool,
+}
+
+impl DenseQuerySource for SessionDense<'_> {
+    fn dense_query(&mut self) -> Option<DenseQuery> {
+        // A missing capability, model, space, or generation is the documented
+        // fail-open path: the pass continues lexical-only (SPEC-0002-R35).
+        if !semantic_ready(self.inner) {
+            return None;
+        }
+        if ensure_engine(self.inner).is_err() {
+            return None;
+        }
+        let snapshot = self.inner.store.read().ok()?;
+        if !(snapshot.dense_available() && dense_space_matches(self.inner, &snapshot)) {
+            return None;
+        }
+        drop(snapshot);
+        let embedder = self.inner.engine.lock().ok()?.clone()?;
+        let identity = embedder.descriptor().model_identity();
+        let key = query_cache_key(embedder.descriptor(), self.query);
+        if let Some(vector) = self
+            .inner
+            .query_cache
+            .lock()
+            .ok()
+            .and_then(|mut cache| cache.get(&key))
+        {
+            return Some(DenseQuery {
+                vector,
+                timing: self.telemetry.then_some(QueryEmbeddingTiming {
+                    duration_ns: 0,
+                    cache_hit: true,
+                    model: Some(identity),
+                }),
+            });
+        }
+        let started = Instant::now();
+        let vector = embedder.embed_query(self.query).ok()?.values;
+        let duration_ns = elapsed_ns(started);
+        if let Ok(mut cache) = self.inner.query_cache.lock() {
+            cache.insert(key, vector.clone());
+        }
+        Some(DenseQuery {
+            vector,
+            timing: self.telemetry.then_some(QueryEmbeddingTiming {
+                duration_ns,
+                cache_hit: false,
+                model: Some(identity),
+            }),
+        })
+    }
+}
+
+/// The cache key: active vector-space identity plus a digest of the query.
+///
+/// The plaintext query never enters the cache (SPEC-0002-R44).
+fn query_cache_key(descriptor: &seeky_core::ActiveModelDescriptor, query: &str) -> String {
+    format!(
+        "{}|{}|{}|{}",
+        descriptor.space_id.as_deref().unwrap_or_default(),
+        descriptor.sha256,
+        descriptor.variant_id,
+        seeky_core::sha256_hex_bytes(query.as_bytes()),
+    )
+}
+
+/// Turn each emitted payload into the session's wire update and hand it off.
+struct SessionObserver<'a> {
+    state: Arc<SessionState>,
+    job: &'a SessionJob,
+    inner: &'a Arc<Inner>,
+    started: Instant,
+    sequence: u32,
+}
+
+impl EmissionObserver for SessionObserver<'_> {
+    fn emit(&mut self, payload: EmissionPayload) -> bool {
+        let elapsed_ns = self.started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+        let snippets: Vec<HitSnippet> = payload
+            .hits
+            .iter()
+            .enumerate()
+            .filter_map(|(index, hit)| {
+                let snippet = payload.snippets.get(index)?.as_ref()?;
+                (!hit.snippet.is_empty()).then(|| HitSnippet::project(index, snippet))
+            })
+            .collect();
+        let telemetry = self.job.options.search.telemetry.then(|| SearchTelemetry {
+            schema_version: SearchTelemetry::SCHEMA_VERSION,
+            delivery_stage: delivery_stage(payload.emission),
+            total_ns: elapsed_ns,
+            query_embedding: payload.query_embedding,
+            stages: payload.stages,
+            results_requested: self.job.limit,
+            results_returned: payload.hits.len(),
+        });
+        let update = SearchUpdate {
+            session_id: self.job.id,
+            stage: payload.emission,
+            sequence: self.sequence,
+            is_final: payload.is_final,
+            response: SearchResponse {
+                hits: payload.hits,
+                backend: self.job.backend.clone(),
+                semantic_used: payload.semantic_used,
+                took_ms: elapsed_ns / 1_000_000,
+            },
+            snippets,
+            events: payload.events,
+            depth: payload.depth,
+            filter: payload.filter,
+            telemetry,
+            capabilities: capabilities_of(self.inner),
+            elapsed_ns,
+            config_version: self.job.ranking.version,
+            config_hash: self.job.ranking.config_hash(),
+        };
+        self.sequence = self.sequence.saturating_add(1);
+        self.state.push(update)
+    }
+}
+
+/// The telemetry delivery stage of one emission.
+fn delivery_stage(emission: seeky_core::Emission) -> DeliveryStage {
+    match emission {
+        seeky_core::Emission::Instant => DeliveryStage::Instant,
+        seeky_core::Emission::Hybrid => DeliveryStage::Hybrid,
+        seeky_core::Emission::Refined => DeliveryStage::Refined,
+        seeky_core::Emission::Reranked => DeliveryStage::Reranked,
     }
 }
 
@@ -2030,8 +2630,43 @@ mod tests {
         directory
     }
 
-    // SPEC-0013-R22: a release build ignores a path override from the
-    // environment; a debug build honours the same documented value.
+    // SPEC-0002-R44: the cache key includes the vector-space identity, so two
+    // spaces never share an embedding.
+    #[test]
+    fn query_cache_key_includes_the_space_identity() {
+        let mut model = crate::test_model::fake_descriptor_for_cache_test();
+        let first = query_cache_key(&model, "query");
+        model.space_id = Some("other/space".into());
+        let second = query_cache_key(&model, "query");
+        assert_ne!(first, second);
+        model.space_id = Some("fake/test".into());
+        model.variant_id = "other-variant".into();
+        let third = query_cache_key(&model, "query");
+        assert_ne!(first, third);
+    }
+
+    // SPEC-0002-R44: the cache retains digests only, never the plaintext query.
+    #[test]
+    fn query_cache_retains_no_plaintext_query() {
+        let mut cache = QueryCache::new();
+        let model = crate::test_model::fake_descriptor_for_cache_test();
+        let key = query_cache_key(&model, "private-query-sentinel");
+        cache.insert(key, vec![0.5; 4]);
+        assert_eq!(cache.len(), 1);
+        let stored: String = {
+            let entry = cache.entries.front().expect("one entry");
+            entry.0.clone()
+        };
+        assert!(!stored.contains("private-query-sentinel"));
+        assert!(stored.contains(&seeky_core::sha256_hex_bytes(b"private-query-sentinel")));
+        assert_eq!(cache.get(&stored), Some(vec![0.5; 4]));
+        cache.configure(QueryCacheConfig {
+            enabled: true,
+            capacity: 4,
+        });
+        assert_eq!(cache.len(), 0);
+    }
+
     #[test]
     fn release_build_ignores_path_env_overrides() {
         let value = Some(std::ffi::OsString::from("C:/models/override"));

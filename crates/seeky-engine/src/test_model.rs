@@ -10,6 +10,27 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+/// A synthetic descriptor for unit tests that only read identity fields.
+#[cfg(test)]
+pub(crate) fn fake_descriptor_for_cache_test() -> seeky_core::ActiveModelDescriptor {
+    seeky_core::ActiveModelDescriptor {
+        role: seeky_core::ModelRole::Embedding,
+        id: "fake-embedder".into(),
+        revision: "test".into(),
+        component: "text".into(),
+        modality: seeky_core::Modality::Text,
+        variant_id: "fake".into(),
+        precision: seeky_core::Precision::Fp32,
+        provider: seeky_core::ProviderKind::Cpu,
+        dimension: Some(4),
+        space_id: Some("fake/test".into()),
+        parity_group: Some("pg-fake".into()),
+        tokenizer_revision: Some("fake-tokenizer".into()),
+        preprocessing: "fake".into(),
+        sha256: "0".repeat(64),
+    }
+}
+
 #[path = "test_model_vectors.rs"]
 mod test_model_vectors;
 
