@@ -29,6 +29,113 @@ pub struct PassageId(pub i64);
 #[serde(transparent)]
 pub struct VisualUnitId(pub i64);
 
+/// What kind of visual unit a row of `visual_units` describes
+/// (SPEC-0006 section 4.2, ADR-0023 decision 1.1).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VisualUnitKind {
+    /// A whole still image file.
+    Image,
+    /// One slide of a presentation.
+    Slide,
+    /// One embedded figure of a document.
+    Figure,
+    /// One region of a rendered page.
+    PageRegion,
+}
+
+impl VisualUnitKind {
+    /// Store representation used by the `visual_units.kind` column.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Image => "image",
+            Self::Slide => "slide",
+            Self::Figure => "figure",
+            Self::PageRegion => "page_region",
+        }
+    }
+
+    /// Parse the store representation.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "image" => Some(Self::Image),
+            "slide" => Some(Self::Slide),
+            "figure" => Some(Self::Figure),
+            "page_region" => Some(Self::PageRegion),
+            _ => None,
+        }
+    }
+}
+
+/// Where a retrieval unit came from inside its file (SPEC-0006 section 4.2).
+///
+/// Passages and visual units share one locator vocabulary so a caller can
+/// resolve a hit without knowing the channel that produced it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum Locator {
+    /// A page of a paginated document.
+    Page {
+        /// One-based page number.
+        page: i64,
+    },
+    /// A slide of a presentation.
+    Slide {
+        /// One-based slide number.
+        slide: i64,
+    },
+    /// A cell of a spreadsheet.
+    SheetCell {
+        /// One-based sheet number.
+        sheet: i64,
+        /// Zero-based row.
+        row: i64,
+        /// Zero-based column.
+        col: i64,
+    },
+    /// A line of a plain-text or source file.
+    Line {
+        /// One-based line number.
+        line: i64,
+    },
+    /// A rectangular region of a rendered page.
+    Region {
+        /// One-based page number.
+        page: i64,
+        /// Left edge in pixels.
+        x: u32,
+        /// Top edge in pixels.
+        y: u32,
+        /// Width in pixels.
+        width: u32,
+        /// Height in pixels.
+        height: u32,
+    },
+}
+
+/// One visual unit of one file (SPEC-0006-R25, ADR-0023 decision 1.1).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VisualUnit {
+    /// Retrieval-unit identifier.
+    pub id: VisualUnitId,
+    /// Owning file.
+    pub file: FileId,
+    /// Ordinal inside the file.
+    pub ordinal: i64,
+    /// Image, slide, figure, or page region.
+    pub kind: VisualUnitKind,
+    /// Where the unit sits in its file.
+    pub locator: Locator,
+    /// Pixel width when known.
+    pub width: Option<u32>,
+    /// Pixel height when known.
+    pub height: Option<u32>,
+    /// Content hash of the unit's bytes (blake3).
+    pub content_hash: Vec<u8>,
+}
+
 /// Index generation identifier; one lineage per channel.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -142,6 +249,26 @@ pub enum UnitRef {
     Visual(VisualUnitId),
 }
 
+impl UnitRef {
+    /// Modality this unit belongs to (SPEC-0006-R25, R27).
+    #[must_use]
+    pub fn modality(self) -> Modality {
+        match self {
+            Self::Passage(_) => Modality::Text,
+            Self::Visual(_) => Modality::Image,
+        }
+    }
+
+    /// Raw unit identifier.
+    #[must_use]
+    pub fn id(self) -> i64 {
+        match self {
+            Self::Passage(id) => id.0,
+            Self::Visual(id) => id.0,
+        }
+    }
+}
+
 /// One scored retrieval unit; `score` is finite and higher is better.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Scored<U> {
@@ -149,6 +276,68 @@ pub struct Scored<U> {
     pub unit: U,
     /// Finite score; higher is better.
     pub score: f32,
+}
+
+/// Which first-stage retriever produced one ranking (SPEC-0006-R30).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RetrieverKind {
+    /// Lexical (BM25/FTS) passages.
+    Lexical,
+    /// Filename/path files.
+    Filename,
+    /// Dense vectors of one embedding instance.
+    Dense,
+}
+
+/// Provenance of one first-stage ranking (SPEC-0006-R30).
+///
+/// Fusion consumes ranks, so a ranking is tagged with where it came from
+/// instead of carrying raw scores that are not comparable across modalities.
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub struct RankingTag {
+    /// Retriever that produced the ranking.
+    pub retriever: RetrieverKind,
+    /// Channel the retriever belongs to.
+    pub channel: ChannelId,
+    /// Modality of the ranked units.
+    pub modality: Modality,
+}
+
+/// One ranked unit list; only order is normative (SPEC-0006-R27, R30).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TaggedRanking {
+    /// Where the ranking came from.
+    pub tag: RankingTag,
+    /// Units in rank order, best first.
+    pub units: Vec<UnitRef>,
+}
+
+impl TaggedRanking {
+    /// Build a ranking from backend hits, discarding their raw scores.
+    ///
+    /// Scores from different instances (and never from different modalities)
+    /// are not comparable, so fusion keeps only the order the backend
+    /// established (ADR-0023 decision 1.5).
+    #[must_use]
+    pub fn from_scored(tag: RankingTag, hits: &[Scored<UnitRef>]) -> Self {
+        Self {
+            tag,
+            units: hits.iter().map(|hit| hit.unit).collect(),
+        }
+    }
+
+    /// Number of ranked units.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.units.len()
+    }
+
+    /// Whether the ranking is empty.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.units.is_empty()
+    }
 }
 
 /// The units a retrieval may return (SPEC-0006-R22).
@@ -527,6 +716,13 @@ pub enum GenerationConflict {
     BelowCoverage(GenerationId),
     /// No generation exists for the channel.
     NoActive(ChannelId),
+    /// A recipe declares a component its channel may not own (R26).
+    ComponentNotAllowed {
+        /// Channel whose recipe is rejected.
+        channel: ChannelId,
+        /// Component kind that is not allowed there.
+        component: IndexKind,
+    },
 }
 
 /// A backend selection with its canonical configuration.
@@ -893,5 +1089,106 @@ mod tests {
         );
         assert_eq!(space.modality, Modality::Text);
         assert_eq!(space.metric, Metric::Dot);
+    }
+
+    // SPEC-0006-R25: a retrieval unit knows its modality.
+    #[test]
+    fn unit_ref_reports_its_modality() {
+        assert_eq!(UnitRef::Passage(PassageId(1)).modality(), Modality::Text);
+        assert_eq!(UnitRef::Visual(VisualUnitId(2)).modality(), Modality::Image);
+        assert_eq!(UnitRef::Passage(PassageId(1)).id(), 1);
+        assert_eq!(UnitRef::Visual(VisualUnitId(2)).id(), 2);
+    }
+
+    // SPEC-0006-R25: the visual-unit vocabulary is closed and round-trips.
+    #[test]
+    fn visual_unit_kind_round_trips() {
+        for kind in [
+            VisualUnitKind::Image,
+            VisualUnitKind::Slide,
+            VisualUnitKind::Figure,
+            VisualUnitKind::PageRegion,
+        ] {
+            assert_eq!(VisualUnitKind::parse(kind.as_str()), Some(kind));
+        }
+        assert_eq!(VisualUnitKind::parse("video"), None);
+    }
+
+    // SPEC-0006-R30: fusion keeps order and discards raw scores.
+    #[test]
+    fn tagged_ranking_keeps_only_ranks() {
+        let tag = RankingTag {
+            retriever: RetrieverKind::Dense,
+            channel: ChannelId::visual(),
+            modality: Modality::Image,
+        };
+        let first = TaggedRanking::from_scored(
+            tag.clone(),
+            &[
+                Scored {
+                    unit: UnitRef::Visual(VisualUnitId(9)),
+                    score: 0.9,
+                },
+                Scored {
+                    unit: UnitRef::Visual(VisualUnitId(4)),
+                    score: 0.1,
+                },
+            ],
+        );
+        let rescaled = TaggedRanking::from_scored(
+            tag.clone(),
+            &[
+                Scored {
+                    unit: UnitRef::Visual(VisualUnitId(9)),
+                    score: 1.0e6,
+                },
+                Scored {
+                    unit: UnitRef::Visual(VisualUnitId(4)),
+                    score: -3.5,
+                },
+            ],
+        );
+        assert_eq!(first, rescaled);
+        assert_eq!(
+            first.units,
+            vec![
+                UnitRef::Visual(VisualUnitId(9)),
+                UnitRef::Visual(VisualUnitId(4))
+            ]
+        );
+        assert_eq!(first.len(), 2);
+        assert!(!first.is_empty());
+        assert_eq!(first.tag.retriever, RetrieverKind::Dense);
+        assert_eq!(first.tag.modality, Modality::Image);
+    }
+
+    // SPEC-0006-R25: a visual unit carries its locator, size, and hash.
+    #[test]
+    fn visual_unit_carries_its_locator_and_size() {
+        let unit = VisualUnit {
+            id: VisualUnitId(7),
+            file: FileId(3),
+            ordinal: 1,
+            kind: VisualUnitKind::Figure,
+            locator: Locator::Region {
+                page: 4,
+                x: 0,
+                y: 8,
+                width: 640,
+                height: 480,
+            },
+            width: Some(640),
+            height: Some(480),
+            content_hash: vec![1, 2, 3],
+        };
+        assert_eq!(unit.kind, VisualUnitKind::Figure);
+        assert!(matches!(
+            unit.locator,
+            Locator::Region {
+                page: 4,
+                width: 640,
+                ..
+            }
+        ));
     }
 }
