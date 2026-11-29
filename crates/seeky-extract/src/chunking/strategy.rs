@@ -167,6 +167,9 @@ pub fn chunk_with_plan(
         ChunkStrategy::Structure(recipe) => {
             let mut recipe = recipe;
             recipe.max_chunks_per_file = plan.max_chunks_per_file;
+            // The header is emitted only when the plan asks for it, and it is
+            // charged to the budget only when it is emitted (R18).
+            recipe.heading_path_format = if plan.heading_header { 1 } else { 0 };
             return super::chunk(doc, &recipe, cancel);
         }
         ChunkStrategy::CharsWindow {
