@@ -22,6 +22,20 @@ Entry format:
 
 ## Entries
 
+### D-0088 — MMR stays off; floor 0 is the candidate after Q7 misses (2026-11-29)
+- By: orchestrator, WP-4.9
+- Question: adopt MMR diversity, and with which relevance floor?
+- Options: keep diversity off, use lambda 0.8 with floor 0.25, or lambda 0.8 with floor 0.
+- Chosen: keep `diversity.enabled = false`. The initial floor 0.25 costs 1.56
+  nDCG points on the exploratory slice (Q7 allows 1.0); floor 0 costs 0.87 and
+  improves distinct relevant directionally. On full dev, lambda 0.8 raises nDCG
+  +0.0142 and drops the duplicate rate 0.2825 -> 0.1956 (Holm p 0.001), so
+  floor 0 is the WP-4.12 candidate; no default or rule changed.
+- Revert: none; a `sdc-v1` test and WP-4.12 decision supersede the candidate.
+- Links: [PR #89](https://github.com/bgeneto/seeky/pull/89),
+  [report](../benchmarks/results/2026-11-29-mmr/report.md),
+  [SPEC-0010](../specs/SPEC-0010-ranking-pipeline.md)
+
 ### D-0087 — Generations promote atomically; the deployed S5 run is still owed (2026-11-29)
 - By: orchestrator, WP-3.7
 - Question: can index generations be promoted safely without search downtime, and

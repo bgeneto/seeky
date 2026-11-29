@@ -12,6 +12,13 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- MMR diversity and per-document limits (WP-4.9, SPEC-0010 R51-R54): real MMR
+  over hydrated vectors with a Jaccard/none fallback, lambda and relevance floor
+  in config, deterministic tie-break, at most three passages per document with
+  new-aspect exceptions, quoted phrases never removed, and disabled = identity.
+  The default stays off: the initial floor 0.25 misses Q7 by 1.56 points, floor
+  0 misses by 0.87 and is the WP-4.12 candidate; full dev shows +0.0142 nDCG and
+  0.2825 to 0.1956 duplicate rate.
 - Index generations (WP-3.7, SPEC-0006 R31-R40): a new generation builds in the
   background while the active one serves, promotion is atomic only after
   completeness/verification, readers never see a half-built generation, GC
