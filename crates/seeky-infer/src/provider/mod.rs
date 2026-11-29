@@ -25,7 +25,7 @@ pub(crate) use router::ResilientRunner;
 use seeky_core::{
     GpuInfo, GpuVendor, HardwareProfile, MeasurementTable, ProviderAvailability,
     ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId, ProviderKind, ProviderState,
-    WorkloadMeasurement,
+    Selection, SelectionInputs, Workload, WorkloadMeasurement, select_with,
 };
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
@@ -358,6 +358,35 @@ impl ProviderLayer {
                 let _ = layer.ensure_measured(&key, sampler);
             })
             .ok()
+    }
+
+    /// Select a provider for one call (SPEC-0012-R4, R8, R9, R14).
+    ///
+    /// `indexing_running` is the caller's knowledge that indexing is actually
+    /// about to run: a paused governor simply does not select for `Indexing`
+    /// (§5.3). `Query` selection never reads it.
+    pub(crate) fn select(
+        &self,
+        inputs: &SelectionInputs<'_>,
+        indexing_running: bool,
+    ) -> Option<Selection> {
+        if inputs.workload == Workload::Indexing && !indexing_running {
+            return None;
+        }
+        let discrete: Vec<u8> = self
+            .profile()
+            .map(|profile| {
+                profile
+                    .gpus
+                    .iter()
+                    .filter(|gpu| gpu.is_discrete)
+                    .map(|gpu| gpu.device_index)
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(select_with(inputs, |id| {
+            id.kind != ProviderKind::Cpu && discrete.contains(&id.device_index)
+        }))
     }
 
     /// Offer the GPU tier at most once; the offer persists until reset (R10).
