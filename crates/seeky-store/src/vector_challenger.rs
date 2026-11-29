@@ -639,6 +639,23 @@ impl FlatVectorIndex {
     ) -> BinaryHeap<std::cmp::Reverse<Candidate>> {
         let mut heap: BinaryHeap<std::cmp::Reverse<Candidate>> = BinaryHeap::with_capacity(probe);
         let dimension = self.space.dimension as usize;
+        // The query is quantized once, outside the scan: doing it per row would
+        // make a narrow scan slower than a wide one. That is the difference the
+        // bake-off measures.
+        let int8_query: Vec<i32> = match self.config.precision {
+            Precision::Int8 => query
+                .values
+                .iter()
+                .map(|value| (value / query_scale).round().clamp(-127.0, 127.0) as i32)
+                .collect(),
+            _ => Vec::new(),
+        };
+        let binary_query: Vec<u64> = match self.config.precision {
+            Precision::Binary => (0..self.words)
+                .map(|word| query_signs(query.values, word))
+                .collect(),
+            _ => Vec::new(),
+        };
         for (row_index, row) in self.rows.iter().enumerate() {
             if row.deleted || !allowed(row.file, files) {
                 continue;
@@ -660,25 +677,21 @@ impl FlatVectorIndex {
                 Precision::Int8 => {
                     let start = row_index * dimension;
                     let codes = &self.codes[start..start + dimension];
-                    let accumulator: i32 = codes
-                        .iter()
-                        .zip(query.values.iter())
-                        .map(|(code, value)| {
-                            i32::from(*code as i8)
-                                * (value / query_scale).round().clamp(-127.0, 127.0) as i32
-                        })
-                        .sum();
+                    let mut accumulator = 0_i32;
+                    for (code, weighted) in codes.iter().zip(int8_query.iter()) {
+                        accumulator += i32::from(*code as i8) * weighted;
+                    }
                     (accumulator as f32) * self.scale * query_scale
                 }
                 Precision::Binary => {
                     let start = row_index * self.words * 8;
                     let mut differing = 0_u32;
-                    for word in 0..self.words {
+                    for (word, query_word) in binary_query.iter().enumerate() {
                         let offset = start + word * 8;
                         let stored = u64::from_le_bytes(
                             self.codes[offset..offset + 8].try_into().unwrap_or([0; 8]),
                         );
-                        differing += (stored ^ query_signs(query.values, word)).count_ones();
+                        differing += (stored ^ query_word).count_ones();
                     }
                     // `dimension - 2 * hamming` is the exact sign correlation:
                     // monotone in the true cosine for unit vectors.
@@ -905,6 +918,20 @@ impl FlatVectorWriter {
             applied_through: ChangeSeq(0),
             directory,
         })
+    }
+
+    /// A writer that updates `index` in place, persisting to `directory` at
+    /// each commit.
+    #[must_use]
+    pub fn from_index(index: FlatVectorIndex, directory: Option<std::path::PathBuf>) -> Self {
+        let applied_through = index.applied_through;
+        Self {
+            index,
+            pending: Vec::new(),
+            deleted: Vec::new(),
+            applied_through,
+            directory,
+        }
     }
 
     /// The built component.

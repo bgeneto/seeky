@@ -256,6 +256,12 @@ impl UsearchVectorIndex {
         if self.index.contains(key) {
             self.index.remove(key).map_err(|_| backend_error())?;
         }
+        // USearch refuses an insertion past its reserved capacity, so the graph
+        // grows geometrically here instead of failing a batch.
+        if self.index.capacity() < self.index.size() + 1 {
+            let wanted = (self.index.size() * 2).max(1024);
+            self.index.reserve(wanted).map_err(|_| backend_error())?;
+        }
         match self.scalar {
             UsearchScalar::F32 => {
                 self.index.add(key, values).map_err(|_| backend_error())?;
@@ -532,6 +538,13 @@ impl UsearchVectorWriter {
     ) -> Result<Self, IndexError> {
         let index = UsearchVectorIndex::build(space, &[], config)?;
         Ok(Self { index, directory })
+    }
+
+    /// A writer that updates `index` in place, saving on every commit when
+    /// `directory` is set.
+    #[must_use]
+    pub fn from_index(index: UsearchVectorIndex, directory: Option<std::path::PathBuf>) -> Self {
+        Self { index, directory }
     }
 
     /// The graph.
