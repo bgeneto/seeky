@@ -331,12 +331,33 @@ def test_render_tables_is_sanitized():
             }
         ],
         "excluded": [row.as_manifest_row() for row in EXCLUDED_CANDIDATES],
+        "registry": [
+            {
+                "id": "fake",
+                "label": "Fake OCR",
+                "tier": "cpu-default",
+                "adapter": "fake",
+                "revision": "r1",
+                "license": "MIT",
+                "repository": "example/fake",
+            },
+            {
+                "id": "unrun",
+                "label": "Unrun OCR",
+                "tier": "gpu-opt-in",
+                "adapter": "transformers",
+                "revision": "r2",
+                "license": "Apache-2.0",
+                "repository": "example/unrun",
+            },
+        ],
         "failures": [{"id": "broken", "reason": "Runtime: no engine"}],
     }
     tables = ocr_screen.render_tables(report)
     assert "Stage A retrieval impact" in tables
     assert "Stage 0 exclusions" in tables
     assert "Fake OCR" in tables
+    assert "| Unrun OCR | gpu-opt-in | `r2` | Apache-2.0 | transformers | not run |" in tables
     assert "1.23%" in tables
     assert "C:\\" not in tables
     assert "a" * 64 not in tables

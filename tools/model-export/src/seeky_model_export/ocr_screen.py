@@ -1112,13 +1112,19 @@ def _number(value: Any, digits: int = 3) -> str:
 def render_tables(report: dict[str, Any]) -> str:
     """Sanitized markdown tables for the committed report (no paths, no text)."""
     lines: list[str] = []
-    lines.append("### Stage 0 registry\n")
-    lines.append("| Candidate | Tier | Revision | Licence | Runtime path |")
-    lines.append("|---|---|---|---|---|")
-    for row in report["candidates"]:
+    ran = {row["id"] for row in report["candidates"]}
+    registry = report.get("registry") or [
+        {key: row.get(key) for key in ("id", "label", "tier", "revision", "license", "adapter")}
+        for row in report["candidates"]
+    ]
+    lines.append("### Stage 0 registry and Stage A coverage\n")
+    lines.append("| Candidate | Tier | Revision | Licence | Runtime path | Stage A |")
+    lines.append("|---|---|---|---|---|---|")
+    for row in registry:
+        coverage = "ran" if row["id"] in ran else "not run"
         lines.append(
             f"| {row['label']} | {row['tier']} | `{row['revision']}` | {row['license']} "
-            f"| {row['adapter']} |"
+            f"| {row['adapter']} | {coverage} |"
         )
     lines.append("")
     lines.append("### Stage 0 exclusions\n")
