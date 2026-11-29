@@ -2,17 +2,19 @@
 //!
 //! These are the FTS5 lexical, filename, and exact-f32 functions the PoC
 //! exposed, re-pointed at `files`/`passages` behind generation instances.
-//! SPEC-0006-R20 (WP-2.5) moves them behind the index traits; until then the
-//! store keeps them and consumes them through [`crate::ReadSnapshot`].
+//! Since WP-2.5 the index adapters of [`crate::index`] own them and the search
+//! crate reaches them only through the SPEC-0006 section 4.4 traits.
 //!
 //! Every function takes the instance it belongs to: one lexical instance is one
 //! `lexical_fts_<id>` table, so two generations never share analyzer state.
 
 use crate::error::sqlite_to_store_error;
+use crate::index::push_file_predicate;
 use crate::{Result, StoreError};
 use rusqlite::{Connection, OptionalExtension, params};
 use seeky_core::{
-    EntityKind, FileId, IndexError, IndexKind, PassageId, ResolvedFilter, Root, StoreComponent,
+    EntityKind, FileId, FileSet, IndexError, IndexKind, Metric, Modality, PassageId,
+    ResolvedFilter, Root, StoreComponent, VectorSpace,
 };
 
 /// One chunk as the indexing pipeline prepared it.
@@ -289,7 +291,7 @@ pub(crate) fn bm25_filtered(
     instance_id: i64,
     query: &str,
     limit: usize,
-    filter: Option<&ResolvedFilter>,
+    files: Option<&FileSet>,
 ) -> Result<Vec<(i64, f64)>> {
     if limit == 0 {
         return Ok(Vec::new());
@@ -303,8 +305,8 @@ pub(crate) fn bm25_filtered(
          WHERE {table} MATCH ?"
     );
     let mut values = vec![rusqlite::types::Value::Text(query.to_string())];
-    if let Some(filter) = filter {
-        push_filter_predicates(filter, &mut sql, &mut values);
+    if !push_file_predicate(files, "f.id", &mut sql, &mut values) {
+        return Ok(Vec::new());
     }
     sql.push_str(&format!(" ORDER BY bm25({table}), p.id LIMIT ?"));
     values.push(rusqlite::types::Value::Integer(limit as i64));
@@ -318,25 +320,24 @@ pub(crate) fn bm25_filtered(
         .map_err(sqlite_to_store_error)
 }
 
-/// Filename/path candidates (ordinal-0 passages), optionally filtered.
-pub(crate) fn filename_filtered(
+/// Filename/path candidates as files, optionally filtered before `limit`.
+///
+/// The as-built order is the PoC's: whole `modified` seconds descending, then
+/// title, then the ordinal-0 passage id. Files written in the same second keep
+/// the title/id order, so the candidate set and RRF ranks do not shift
+/// (SPEC-0006-R23, the WP-1.8 smoke gate).
+pub(crate) fn filename_files(
     conn: &Connection,
     query: &str,
     limit: usize,
-    filter: Option<&ResolvedFilter>,
+    files: Option<&FileSet>,
 ) -> Result<Vec<i64>> {
-    let mut terms: Vec<String> = Vec::new();
-    for token in query.split(|character: char| !character.is_alphanumeric()) {
-        let term = token.trim().to_lowercase();
-        if term.chars().count() >= 2 && !terms.contains(&term) {
-            terms.push(term);
-        }
-    }
-    if terms.is_empty() {
+    let terms: Vec<String> = filename_terms(query);
+    if terms.is_empty() || limit == 0 {
         return Ok(Vec::new());
     }
     let mut sql = String::from(
-        "SELECT p.id
+        "SELECT f.id
          FROM passages p
          JOIN files f ON f.id = p.file_id
          WHERE p.ordinal = 0 AND (",
@@ -353,12 +354,9 @@ pub(crate) fn filename_filtered(
         values.push(rusqlite::types::Value::Text(term.clone()));
         values.push(rusqlite::types::Value::Text(term.clone()));
     }
-    if let Some(filter) = filter {
-        push_filter_predicates(filter, &mut sql, &mut values);
+    if !push_file_predicate(files, "f.id", &mut sql, &mut values) {
+        return Ok(Vec::new());
     }
-    // Whole seconds, like the PoC: files written in the same second keep the
-    // title/id order, so the candidate set and RRF ranks do not shift
-    // (SPEC-0006-R23, the WP-1.8 smoke gate).
     sql.push_str(" ORDER BY f.modified DESC, f.title, p.id LIMIT ?");
     values.push(rusqlite::types::Value::Integer(limit.clamp(1, 200) as i64));
     let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
@@ -367,6 +365,56 @@ pub(crate) fn filename_filtered(
         .map_err(sqlite_to_store_error)?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .map_err(sqlite_to_store_error)
+}
+
+/// The lowercase, deduplicated, at-least-two-character terms of a query.
+pub(crate) fn filename_terms(query: &str) -> Vec<String> {
+    let mut terms: Vec<String> = Vec::new();
+    for token in query.split(|character: char| !character.is_alphanumeric()) {
+        let term = token.trim().to_lowercase();
+        if term.chars().count() >= 2 && !terms.contains(&term) {
+            terms.push(term);
+        }
+    }
+    terms
+}
+
+/// File IDs whose file satisfies every SQL-expressible predicate.
+pub(crate) fn file_ids_matching(conn: &Connection, filter: &ResolvedFilter) -> Result<Vec<i64>> {
+    let mut sql = String::from("SELECT f.id FROM files f WHERE 1 = 1");
+    let mut values = Vec::new();
+    push_filter_predicates(filter, &mut sql, &mut values);
+    sql.push_str(" ORDER BY f.id");
+    let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
+    let rows = statement
+        .query_map(rusqlite::params_from_iter(values.iter()), |row| row.get(0))
+        .map_err(sqlite_to_store_error)?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)
+}
+
+/// The ordinal-0 passage of each file, in input order.
+pub(crate) fn ordinal_zero_passages(conn: &Connection, files: &[i64]) -> Result<Vec<Option<i64>>> {
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders = files.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+    let sql = format!(
+        "SELECT file_id, MIN(id) FROM passages
+         WHERE ordinal = 0 AND file_id IN ({placeholders})
+         GROUP BY file_id"
+    );
+    let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
+    let parameters: Vec<&dyn rusqlite::ToSql> =
+        files.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
+    let rows = statement
+        .query_map(parameters.as_slice(), |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+        })
+        .map_err(sqlite_to_store_error)?
+        .collect::<rusqlite::Result<std::collections::HashMap<i64, i64>>>()
+        .map_err(sqlite_to_store_error)?;
+    Ok(files.iter().map(|file| rows.get(file).copied()).collect())
 }
 
 /// Passage IDs whose file satisfies every SQL-expressible predicate.
@@ -501,32 +549,27 @@ pub(crate) fn chunk_contexts(conn: &Connection, ids: &[i64]) -> Result<Vec<Chunk
     Ok(result)
 }
 
-/// Vector space recorded on an instance, as needed by the exact-f32 scan.
-#[derive(Clone, Debug)]
-pub(crate) struct InstanceSpace {
-    pub(crate) space_key: String,
-    pub(crate) dimension: u32,
-    pub(crate) encoding: String,
-}
-
-pub(crate) fn instance_space(conn: &Connection, instance_id: i64) -> Result<InstanceSpace> {
+/// Vector space recorded on an instance, as the exact-f32 scan needs it.
+pub(crate) fn instance_space(conn: &Connection, instance_id: i64) -> Result<VectorSpace> {
     let row = conn
         .query_row(
-            "SELECT space_key, parity_group, dimension, encoding
+            "SELECT space_key, parity_group, modality, dimension, encoding, metric
              FROM index_instances WHERE id = ?1 AND kind = 'vector' AND location = 'sqlite'",
             params![instance_id],
             |row| {
                 Ok((
                     row.get::<_, Option<String>>(0)?,
                     row.get::<_, Option<String>>(1)?,
-                    row.get::<_, Option<i64>>(2)?,
-                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
                 ))
             },
         )
         .optional()
         .map_err(sqlite_to_store_error)?;
-    let Some((space_key, parity_group, dimension, encoding)) = row else {
+    let Some((space_key, parity_group, modality, dimension, encoding, metric)) = row else {
         return Err(StoreError::NotFound(EntityKind::Instance));
     };
     let space_key = space_key.ok_or(StoreError::Corrupt {
@@ -539,16 +582,30 @@ pub(crate) fn instance_space(conn: &Connection, instance_id: i64) -> Result<Inst
         expected: 0,
         got: 0,
     })?;
-    let _ = parity_group;
-    Ok(InstanceSpace {
+    let modality = match modality.as_deref() {
+        Some("text") | None => Modality::Text,
+        Some("image") => Modality::Image,
+        Some(_) => {
+            return Err(StoreError::Corrupt {
+                component: StoreComponent::Index,
+            });
+        }
+    };
+    Ok(VectorSpace {
         space_key,
+        parity_group: parity_group.unwrap_or_default(),
+        modality,
         dimension,
         encoding: encoding.unwrap_or_else(|| "f32le".to_string()),
+        metric: match metric.as_deref() {
+            Some("cosine") => Metric::Cosine,
+            _ => Metric::Dot,
+        },
     })
 }
 
 /// Decode one stored vector, rejecting a length that does not match the space.
-pub(crate) fn decode_f32(space: &InstanceSpace, bytes: &[u8]) -> Result<Vec<f32>> {
+pub(crate) fn decode_f32(space: &VectorSpace, bytes: &[u8]) -> Result<Vec<f32>> {
     if !space.encoding.eq_ignore_ascii_case("f32le") {
         return Err(IndexError::Unavailable {
             kind: IndexKind::Vector,
@@ -574,20 +631,31 @@ pub(crate) fn decode_f32(space: &InstanceSpace, bytes: &[u8]) -> Result<Vec<f32>
 }
 
 /// Every stored vector of one instance, with its unit id.
-pub(crate) fn all_embeddings(conn: &Connection, instance_id: i64) -> Result<Vec<(i64, Vec<f32>)>> {
+pub(crate) fn all_embeddings(
+    conn: &Connection,
+    instance_id: i64,
+    files: Option<&FileSet>,
+) -> Result<Vec<(i64, Vec<f32>)>> {
     let space = instance_space(conn, instance_id)?;
-    let mut statement = conn
-        .prepare(
-            "SELECT ve.unit_id, c.vector
-             FROM vector_entries ve
-             JOIN embedding_cache c
-               ON c.space_key = ?1 AND c.embed_key = ve.embed_key
-             WHERE ve.instance_id = ?2 AND ve.unit_kind = 'passage'
-             ORDER BY ve.unit_id",
-        )
-        .map_err(sqlite_to_store_error)?;
+    let mut sql = String::from(
+        "SELECT ve.unit_id, c.vector
+         FROM vector_entries ve
+         JOIN embedding_cache c
+           ON c.space_key = ?1 AND c.embed_key = ve.embed_key
+         JOIN passages p ON p.id = ve.unit_id
+         WHERE ve.instance_id = ?2 AND ve.unit_kind = 'passage'",
+    );
+    let mut values = vec![
+        rusqlite::types::Value::Text(space.space_key.clone()),
+        rusqlite::types::Value::Integer(instance_id),
+    ];
+    if !push_file_predicate(files, "p.file_id", &mut sql, &mut values) {
+        return Ok(Vec::new());
+    }
+    sql.push_str(" ORDER BY ve.unit_id");
+    let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
     let rows = statement
-        .query_map(params![space.space_key, instance_id], |row| {
+        .query_map(rusqlite::params_from_iter(values.iter()), |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
         })
         .map_err(sqlite_to_store_error)?
