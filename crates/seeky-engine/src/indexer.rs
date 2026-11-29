@@ -98,12 +98,17 @@ pub fn scan_root(root_path: &Path) -> Vec<PathBuf> {
 /// Extraction goes through the hardened seam, so one file is bounded by its
 /// deadline, its memory cap, and the panic boundary, and every failure is a
 /// typed skip rather than a panic (SPEC-0007-R36, SPEC-0008-R10).
+///
+/// `plan` selects a non-default chunking strategy. `None` is the deployed
+/// character window, unchanged; `Some` is a WP-2.10 benchmark profile, which
+/// chunks the extraction's blocks and spans (SPEC-0008-R17-R22).
 pub fn prepare_file(
     path: &Path,
     metadata: &std::fs::Metadata,
     extraction: &dyn ExtractionService,
     limits: &ExtractLimits,
     cancel: &CancelToken,
+    plan: Option<&seeky_extract::ChunkPlan>,
 ) -> std::result::Result<PreparedFile, PrepareError> {
     let extension = path
         .extension()
@@ -116,7 +121,7 @@ pub fn prepare_file(
     let Some((format, class)) = seeky_core::classify_extension(&extension) else {
         return Err(PrepareError::Unsupported);
     };
-    let text = {
+    let document = {
         let _span = tracing::info_span!("index.extract", extension = %extension).entered();
         let input = ExtractInput {
             path,
@@ -126,15 +131,39 @@ pub fn prepare_file(
         extraction
             .extract(&input, limits, cancel)
             .map_err(PrepareError::Extraction)?
-            .text
     };
-    let text = text.trim().to_string();
-    if text.chars().count() < 20 {
+    if document.text.trim().chars().count() < 20 {
         return Err(PrepareError::TooShort);
     }
-    let chunks = {
-        let _span = tracing::info_span!("index.chunk", characters = text.chars().count()).entered();
-        seeky_extract::chunk_text(&text)
+    let (content, chunks) = match plan {
+        None => {
+            let text = document.text.trim().to_string();
+            let chunks = {
+                let _span =
+                    tracing::info_span!("index.chunk", characters = text.chars().count()).entered();
+                seeky_extract::chunk_text(&text)
+            };
+            (text, chunks)
+        }
+        Some(plan) => {
+            let chunks = {
+                let _span =
+                    tracing::info_span!("index.chunk", characters = document.text.chars().count())
+                        .entered();
+                seeky_extract::chunk_with_plan(&document, plan, cancel).0
+            };
+            let chunks = chunks
+                .iter()
+                .map(|chunk| {
+                    (
+                        seeky_extract::chunk_text_of(&document, chunk),
+                        usize::try_from(chunk.span.start).unwrap_or(0),
+                        usize::try_from(chunk.span.end).unwrap_or(0),
+                    )
+                })
+                .collect();
+            (document.text.clone(), chunks)
+        }
     };
     if chunks.is_empty() {
         return Err(PrepareError::NoChunks);
@@ -163,7 +192,7 @@ pub fn prepare_file(
         modified,
         modified_ns,
         file_key,
-        content: text,
+        content,
         chunks,
     })
 }

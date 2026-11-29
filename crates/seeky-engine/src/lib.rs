@@ -4,12 +4,14 @@
 //! Responsibilities and allowed dependencies:
 //! `docs/specs/SPEC-0001-workspace-and-crate-boundaries.md` (sections 4.2 and 4.4).
 
+mod chunker;
 mod config_snapshot;
 mod engine;
 pub mod extraction;
 mod indexer;
 pub mod indexing;
 
+pub use chunker::{PROFILE_ENV, resolve_plan};
 pub use config_snapshot::EngineConfigSnapshot;
 pub use engine::{Engine, EngineConfig, EngineError, EngineEvents, ResolvedEngineConfig};
 pub use seeky_core::{
