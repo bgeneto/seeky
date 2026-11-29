@@ -294,15 +294,16 @@ the deployed lexical channel:
   maximum** (≤ 0.02 % of chunks over), but neither family is anchored: a window
   chains from the previous window's end, so one edit moves every later
   boundary.
-- **The structure-aware chunker overshoots its budget on long documents**: 27 %
-  of chunks exceed 512 real tokens at the provisional 384/48 target (67 % at
-  512/64) because an oversized sentence is added whole instead of being split
-  at the last whitespace before the budget (SPEC-0008 §5.7 step 2). It is the
-  only anchored, structure-aware family and the heading path is cheap
-  (+1.5 tokens per chunk when headings exist), so the ADR draft
-  ([`adr-draft.md`](results/2026-11-29-chunking-bakeoff/adr-draft.md)) proposes
-  256/32 with the header **after** that fix, and keeps the as-built default
-  until it is accepted.
+- **The structure-aware chunker overshot its budget on long documents**: 27 % of
+  chunks exceeded 512 real tokens at the provisional 384/48 target (67 % at
+  512/64) because an oversized sentence was added whole instead of being split
+  at the last whitespace before the budget (SPEC-0008 §5.7 step 2). The fix has
+  landed: the share is now 0.00 % at 256/32 and 0.01–0.05 % at 384/48. The
+  family is the only anchored, structure-aware one and the heading path is cheap
+  (+1.5 tokens per chunk when headings exist), so
+  [ADR-0033](../adr/0033-chunking-recipe-and-context-header.md) (Proposed)
+  proposes 256/32 with the header, keeps 384/48 as viable after the post-fix
+  quality re-measure, and keeps the as-built default until it is accepted.
 - The heading-path header is unmeasurable in a lexical run (the store indexes
   the chunk text; the header lives only in the embedding input); its retrieval
   benefit is WP-2.6 Stage B work.

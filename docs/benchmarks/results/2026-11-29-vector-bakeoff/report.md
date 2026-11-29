@@ -5,7 +5,7 @@
 | Work package / spec | WP-2.9 / SPEC-0006 (R20–R24, §4.3, §5.4), SPEC-0003 (metrics) |
 | Hypothesis | The as-built exact f32 scan over SQLite cannot meet the search and disk budgets at product scale, and a quantized flat scan or an HNSW graph reclaims one or both without losing the exact-f32 ranking quality. |
 | Gate(s) | Q5 (quantized/ANN Recall@100 ≥ 0.99 versus exact f32 after rescoring); S2 (hybrid stage p95 ≤ 120 ms, reported indicatively at component level); R4 (≤ 2.5 GB of index per 1M passages, from measured bytes); I3 (indexing throughput); Q2 (no slice regresses beyond 2.0 nDCG@10 against the exact-f32 row). |
-| Decision | **No single challenge clears Q5 and R4 at every dimension, and the as-built backend clears neither at product scale.** The proposed default is `flat-int8` with f32 rescoring at ≤ 448 dimensions; `flat-int8` alone where the space is 384-dimensional and the reviewer accepts the measured Q5 margin; nothing else. [ADR-0034](../../../adr/0034-dense-vector-index-and-quantization.md) is a **draft in this directory**, not filed under `docs/adr/`, and the default is unchanged. |
+| Decision | **No single challenge clears Q5 and R4 at every dimension, and the as-built backend's access path was the defect, now fixed.** The default stays **`exact-f32`**; [ADR-0034](../../../adr/0034-dense-vector-index-and-quantization.md) is filed as **Proposed**, and it names `int8-rescore` at ≤ 448 dimensions as the leading candidate, `int8` alone only where a reviewer accepts the measured Q5 margin, and nothing at 768 dimensions. |
 | Commit | the WP-2.9 commits on `wp/2.9-vector-bakeoff`; the measurement tree is clean. |
 | Config hash | Not a ranking configuration: every candidate is a first-stage dense component behind `VectorIndex`. The candidate manifests (`candidates-*.json`) record each variant's identity, measured index bytes, and measured p95. |
 | Hardware tier | **T2 only**: Intel Core Ultra 7 265KF, 20 cores, 63.7 GB, Windows 11 Pro 10.0.26200, rustc 1.99.1. No physical T1 device was available and **Stage B (T1/T1-emulated) did not run**: it was designed, scripted, and stopped for this work package's timebox before its first row completed (§2.6). Every latency number is *latency-provisional*. |
@@ -196,6 +196,17 @@ The Portuguese slice reproduces these within 0.03 GB ([`matrix.md`](matrix.md) A
 
 ### 2.4 Latency, build, and update cost (Stage A, T2)
 
+> **Update (2026-11-29, PR #66 — scan fix).** The `exact-f32` latency column
+> below is the pre-fix Stage A artifact and stays as measured. The access-shape
+> follow-up this report asked for has landed ([`scan-fix.md`](scan-fix.md)): the
+> same store, queries, and depth now answer in **16.5 ms p95** on `mldr-pt`
+> (384 dims) and **16.1 ms** on `beir-scifact` (768 dims) — 13.0–15.5× and
+> 10.7–12.9× faster — with bit-identical scores and order (a blake3 digest over
+> every hit's unit id and score bits matches on both slices), under one 256 KiB
+> streamed step plus a bounded 256 MiB mmap window. The challenger rows are
+> unchanged by that commit; the flat-versus-graph comparison should be re-run
+> with the new baseline at Stage B.
+
 #### `bekko-a25m` (384 dims), `mldr-pt`
 
 | Variant | p95 ms | Build ms | Update µs/change | Samples |
@@ -297,6 +308,14 @@ have rested on it are marked as unmeasured in §3.2.
    product. The query plan already uses the primary key (§3.2, item 9), so this
    is not a missing index: it is 5,183 round trips and 8 MB of row copies per
    query.
+   **Corrected by the follow-up (PR #66, [`scan-fix.md`](scan-fix.md)):** the
+   BLOB copy is only ≈4 ms of a 220 ms query — a pure Rust-side streaming
+   rewrite of the same SQL buys nothing (290–371 ms) — and the cost is one
+   random page read per stored vector through the VFS, because the scan walks
+   `unit_id` order over a cache table held in `(space_key, embed_key)` order.
+   Streamed bounded steps plus a 256 MiB mmap window on read connections bring
+   the same queries to 16.5 / 16.1 ms p95 with bit-identical scores, so the
+   numbers above stay as the Stage A record of the defect, not as its cause.
 2. **Compression is the only axis that closes R4, and it closes it easily.**
    int8 is 0.47 GB per million passages at 384 dimensions and 0.85 GB at 768 —
    1/3 to 1/4 of f32 — and binary is another 4× below that. Both are ours, need
@@ -383,32 +402,41 @@ have rested on it are marked as unmeasured in §3.2.
 
 Decision per methodology §7, on the Stage A evidence only:
 
-1. **The as-built dense backend is beaten decisively, and not on quality.** It
-   answers 5–6.5 thousand passages at 454–628 ms p95 and needs 6.3–6.6 GB per
-   million passages; the flat control answers the same queries with the same
-   ranking in 0.79–3.82 ms, and `int8` in 0.48–1.50 ms at 0.46–0.85 GB. The
-   measured gap is 100–600× in latency and 2.5× in disk at a corpus a twentieth
-   of `sdc-s`.
+1. **The Stage A screen beat the as-built dense backend decisively, and not on
+   quality.** It answered 5–6.5 thousand passages at 454–628 ms p95 and needs
+   6.3–6.6 GB per million passages; the flat control answers the same queries
+   with the same ranking in 0.79–3.82 ms, and `int8` in 0.48–1.50 ms at
+   0.46–0.85 GB. As measured in Stage A that gap was 100–600× in latency and
+   2.5× in disk at a corpus a twentieth of `sdc-s`. **The access-shape half of
+   that gap is closed** (PR #66, [`scan-fix.md`](scan-fix.md)): the exact f32 scan
+   now answers in 16.5 / 16.1 ms p95 with bit-identical scores, so the access
+   path is no longer the blocker. What stays open is scale — the scan is still
+   linear, so at 1M passages it is the Stage B question, not a defect — and
+   disk, which only compression closes.
 2. **On quality, no challenger is separable from exact f32 within noise.**
    `int8`, `int8-rescore`, `binary-rescore`, and both `usearch` variants land
    within ±0.5 nDCG@10 points on both slices; `int8` is even *better* by +0.96 on
    one model/slice. The ranking that decides is the recall gate, not nDCG.
-3. **Only `flat-int8` with f32 rescoring clears Q5 on every model and slice**
-   (Recall@100 1.0000, identical ranking). Its disk cost is 2.00 GB per million
-   at 384 dimensions — inside R4 — and 3.92 GB at 768, which is outside. So:
-   **`int8-rescore` is the leading candidate at ≤ 448 dimensions; nothing clears
-   both gates at 768.**
+3. **Only `flat-int8` with f32 rescoring clears Q5 on every model and slice
+   with an exact ranking** (Recall@100 1.0000). Its disk cost is 2.00 GB per
+   million at 384 dimensions — inside R4 — and 3.92 GB at 768, which is outside.
+   `usearch-f32` at ef ≥ 1024 is the other 384-dimensional point that clears both
+   Q5 and R4 (1.68 GB), and it is rejected on build and update cost, not on a
+   gate. So: **`int8-rescore` is the leading candidate at ≤ 448 dimensions;
+   nothing clears both gates at 768.**
 4. **No challenger is selected and the default stays `exact-f32`.** Three of the
    four conditions an adoption needs are unmet: Stage B never ran, there is no
    paired test path, and the Q5/R4 intersection is dimension-dependent.
    [ADR-0034](../../../adr/0034-dense-vector-index-and-quantization.md) is filed as **Proposed** and changes no default.
 5. **What a reviewer should take forward, in order:**
    - `int8-rescore` at 384–448 dimensions as the default candidate, with
-     `int8`-only as the disk-cheap alternative where a 0.9896–0.9934 Q5 margin is
-     acceptable;
-   - the access-shape fix behind it — the 570× is the per-row materialisation,
-     not the encoding — as its own `seeky-store` work package, because it pays
-     off whether or not quantization ships;
+     `int8`-only as the disk-cheap alternative where its measured Q5 margin
+     (§2.2: it passes on `bekko-a25m`, `gte-base`, and `arctic-v2` on `mldr-pt`
+     and on `bekko-a8m`, `bekko-a25m`, and `arctic-v2` on `beir-scifact`) is
+     accepted — never as an unconditional substitute;
+   - no access-shape item: the scan fix landed (PR #66,
+     [`scan-fix.md`](scan-fix.md)) with bit-identical scores, and what it leaves
+     is the linear scan at 1M, which is the next item;
    - Stage B on a physical T1 at 100k and 1M passages, which is the only way to
      decide flat-versus-graph;
    - a `vector` area in `seeky-bench` with Q5 and R4 as first-class checks, so the
@@ -416,18 +444,25 @@ Decision per methodology §7, on the Stage A evidence only:
    - a decision on R4 versus 768-dimensional spaces, which is a budget question
      that no index backend can answer.
 
-Follow-ups this report justifies, none of them done here:
+Follow-ups this report justifies, none of them done here except the scan fix:
 
 1. **Stage B** (`run-stage-b.ps1`) at 100k and 1M passages on a real T1.
+   Owner: WP-2.9's remaining rounds.
 2. **Stage C** on the SDC `test` split under a predeclared confirmation, for the
-   one or two variants a reviewer keeps.
+   one or two variants a reviewer keeps. Owner: WP-2.9, after ADR-0034 is accepted.
 3. **A paired significance test path** so a 0.1-point difference can be called a
-   tie or a loss instead of a note.
+   tie or a loss instead of a note. Owner: `seeky-bench`/WP-2.9.
 4. **`file` in `VectorChange`**, so a writer-driven component can push a file
-   filter down (the same gap WP-2.8 found for `modified`).
-5. **A `vector` bake-off area** in `seeky-bench`, with Q5 and R4 checks.
+   filter down (the same gap WP-2.8 found for `modified`). It is a SPEC-0006
+   amendment owned by the component's adopting work package; nothing needs it
+   while no challenger is selected.
+5. **A `vector` bake-off area** in `seeky-bench`, with Q5 and R4 checks. Owner:
+   WP-2.9's Stage B round, which is the next vector screen and the first that
+   would use it.
 6. **A decision on the dimension budget**: R4 at 2.5 GB cannot hold an f32
-   vector plus its codes beyond ≈448 dimensions.
+   vector plus its codes beyond ≈448 dimensions. Owner: the WP-2.6 embedding
+   decision together with the methodology/R4 budget owner; a locked-budget change
+   is an ADR and maintainer-gated, so it is not decided here.
 
 ## 5. Reproduction
 
