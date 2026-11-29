@@ -12,6 +12,21 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- CUDA path frozen (WP-5.7, SPEC-0012 R23/R24, ADR-0038): `ProviderKind` can
+  refuse frozen kinds, CUDA is never selected/registered/provisioned/loaded by
+  default (stale libraries and dev overrides are refused before a session), an
+  NVIDIA discrete GPU is not offered a CUDA tier, and the remaining PoC code is
+  behind the non-default `cuda-poc` feature with a release guard.
+- Capability and coverage wiring (WP-6.3, SPEC-0013 R17-R21): the engine reports
+  lexical/filename ready before any asset and semantic/rerank only after
+  verified assets plus parity, survives restart from the installed set, forwards
+  each `ProvisionEvent` once through the provisioner sink, reports exact
+  per-root coverage, and never serves a dense model whose space differs from the
+  recipe. R19's poll gate awaits T1.
+- Embedding cache verified (WP-3.3, SPEC-0007 R22-R26): rename/move/copy reuse
+  vectors with zero inference, text/generation/recipe changes miss, the cache
+  survives reopen and crashes, and a corrupt cache row is now a counted miss
+  instead of an empty vector. I5 = 0 with 1,829 passages reused on `sdc-s`.
 - Length-bias corrections (WP-4.6, SPEC-0010 R35-R39): dense scores are
   calibrated per length bucket before ranking, rerank scores per bucket before
   re-aggregation (raw model scores stay cached), the shared document length

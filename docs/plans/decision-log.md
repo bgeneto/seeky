@@ -22,6 +22,37 @@ Entry format:
 
 ## Entries
 
+### D-0085 — Capability coverage is exact per root; the poll gate runs on T1 (2026-11-29)
+- By: orchestrator, WP-6.3
+- Question: how should semantic coverage be reported and gate-checked?
+- Options: report a single process-wide number, or exact per-root/per-generation
+  counts with the one-root fast path; verify the 5 ms poll on the dev machine or
+  on T1.
+- Chosen: exact per-root counts (empty root 1.0, no generation 0.0) with a
+  scalar fast path for the one-root shape; a multi-root per-file split is exact
+  but ~40 ms at 100k, so the locked 5 ms budget names the one-root shape. The
+  dev-machine p95 of 2.1 ms is not a claim; the T1/`sdc-m` run is in the
+  maintainer queue. R19 stays unverified until then.
+- Revert: change the budget only via the methodology/ADR, not by widening.
+- Links: [PR #88](https://github.com/bgeneto/seeky/pull/88),
+  [SPEC-0013](../specs/SPEC-0013-provisioning-and-distribution.md)
+
+### D-0084 — CUDA frozen: R23 overrides R10's GPU offer, engine selector next (2026-11-29)
+- By: orchestrator, WP-5.7
+- Question: R10 requires a GPU-tier offer but R23 freezes CUDA, and the engine
+  still has a `Backend::Cuda` selector.
+- Options: keep offering a CUDA tier that cannot be satisfied, or read R10
+  through R23 and offer only non-frozen providers.
+- Chosen: no GPU-tier offer for an NVIDIA discrete GPU, because the only
+  provider it could name is frozen; a persisted pre-freeze offer is stale. R10
+  is read as scoped to non-frozen providers. The remaining engine selector and
+  snapshot label resolve to a refused explicit CUDA and are a WP-6.3/engine
+  deprecation follow-up so 1.0 does not advertise CUDA.
+- Revert: if a GPU EP returns post-1.0, a new ADR reopens the offer.
+- Links: [PR #86](https://github.com/bgeneto/seeky/pull/86),
+  [ADR-0016](../adr/0016-cpu-first-npu-ready-execution.md),
+  [ADR-0038](../adr/0038-release-1-0-cpu-only-npu-deferred.md)
+
 ### D-0083 — BM25 k1/b tuning is blocked by FTS5's compiled-in scorer (2026-11-29)
 - By: orchestrator, WP-4.6
 - Question: R34 needs tunable BM25 `k1`/`b`, but the default lexical backend is

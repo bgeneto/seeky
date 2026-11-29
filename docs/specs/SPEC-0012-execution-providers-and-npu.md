@@ -131,8 +131,8 @@ hardware-gated parity test.
 
 | ID | Requirement | Verification | Status |
 |---|---|---|---|
-| SPEC-0012-R23 | The engine shall never select `ProviderKind::Cuda` under `Auto`, shall never offer it in a provider choice, shall never provision a CUDA runtime, and shall report a variant whose only declared provider is `Cuda` as unusable with `ProviderRefused` instead of loading it. | unit `auto_never_selects_cuda`; unit `cuda_only_variant_is_reported_unusable`; unit `cuda_is_not_provisionable` | Open |
-| SPEC-0012-R24 | Any remaining CUDA code path shall be behind a non-default cargo feature that is absent from release builds and from the default workspace feature set, and the removal shall leave the CPU and NPU paths unchanged. | inspection `cuda_code_is_feature_gated_and_not_default`; existing CPU and NPU tests pass unchanged | Open |
+| SPEC-0012-R23 | The engine shall never select `ProviderKind::Cuda` under `Auto`, shall never offer it in a provider choice, shall never provision a CUDA runtime, and shall report a variant whose only declared provider is `Cuda` as unusable with `ProviderRefused` instead of loading it. | unit `auto_never_selects_cuda`; unit `cuda_only_variant_is_reported_unusable`; unit `cuda_is_not_provisionable` | Implemented (WP-5.7) |
+| SPEC-0012-R24 | Any remaining CUDA code path shall be behind a non-default cargo feature that is absent from release builds and from the default workspace feature set, and the removal shall leave the CPU and NPU paths unchanged. | inspection `cuda_code_is_feature_gated_and_not_default`; existing CPU and NPU tests pass unchanged | Implemented (WP-5.7) |
 
 ### 3.6 Cross-cutting — budgets, energy, privacy
 
