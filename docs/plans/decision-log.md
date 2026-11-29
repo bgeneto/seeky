@@ -22,6 +22,26 @@ Entry format:
 
 ## Entries
 
+### D-0006 — Smoke-gate checkout-name artifact in filename matching (2026-11-28)
+- By: orchestrator, WP-2.4
+- Question: the WP-1.8 smoke gate's filename channel matches the absolute
+  path, so the baseline checkout name (`baseline` in CI, `...-base` locally)
+  contains substrings such as `as` that many Portuguese queries hit. On
+  `f707868` this leaves a ~0.04-point residual (well inside the 1.0 gate) that
+  depends on the checkout directory name, not on ranking code.
+- Options: (A) make the filename match root-independent now (relative
+  path/title only); (B) make the gate's checkout names neutral; (C) accept
+  the residual and schedule a follow-up.
+- Chosen: (C) for WP-2.4. The gate passes at 0.04 and the pre-fix regression
+  was 1.95; changing the filename index belongs to WP-2.8 (the filename index
+  bake-off), and changing the gate workflow belongs to WP-1.8. Record the
+  follow-up rather than widening the threshold or hiding the check.
+- Revert: change `filename_filtered` to match only the root-relative path and
+  title, or normalize the gate's baseline/candidate checkout names.
+- Links: [PR #37](https://github.com/bgeneto/seeky/pull/37),
+  [SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md)
+  R23, SPEC-0003 R29
+
 ### D-0005 — Bake-off Stage B/C semantics (2026-11-28)
 - By: orchestrator, WP-2.2
 - Options: (A) one declared system per `--stage confirm` invocation, as
