@@ -22,6 +22,82 @@ Entry format:
 
 ## Entries
 
+### D-0016 — Model-independent chunking and where truncation is counted (2026-11-29)
+- By: spec author (Lane P10 revision), WP-3.4/WP-3.5 under D-0011
+- Question: `indexing.md` §2.4 said chunks are budgeted "using the active
+  embedding model's tokenizer", which contradicts ADR-0018 (chunking before a
+  model exists) and SPEC-0006 §7 Q7 (a tokenizer-dependent key forces a full
+  re-chunk when the first model arrives). Separately, SPEC-0007 R19 and SPEC-0008
+  R21 counted truncated passages in the pipeline/chunker, but the truncation
+  happens inside `TextEmbedder::embed_passages` (SPEC-0005, Implemented) and is
+  only visible as a `seeky-infer` span field.
+- Options: (A) make chunking tokenizer-dependent and keep the counts in the
+  pipeline/chunker; (B) model-independent estimator, truncation stays a
+  `seeky-infer` fact, no SPEC-0005 change.
+- Chosen: (B). `indexing.md` §2.4 now specifies a versioned, model-independent
+  estimator with build-time tokenizer validation; SPEC-0008 R20/R21 own the
+  recipe and the estimate, the manifest rule performs truncation inside
+  `seeky-infer`, and the truncated fraction is a report gate (WP-3.4 report). The
+  per-window/per-file counters are removed from SPEC-0007 R19 and
+  `ChunkStats::truncated_passages` from SPEC-0008, so no requirement counts what
+  it cannot observe and no SPEC-0005 amendment is needed.
+- Revert: restore the tokenizer sentence in `indexing.md` §2.4 and re-add the
+  counters, which requires a SPEC-0005 contract for per-call truncation.
+- Links: [indexing.md](../architecture/indexing.md) §2.4,
+  [SPEC-0007](../specs/SPEC-0007-indexing-pipeline.md) R19, Q12,
+  [SPEC-0008](../specs/SPEC-0008-document-extraction.md) R20, R21, Q1,
+  [ADR-0018](../adr/0018-lexical-first-availability.md)
+
+### D-0015 — Golden snapshots are versioned baselines (2026-11-29)
+- By: spec author (Lane P10 revision), SPEC-0008 Q13 under D-0011
+- Question: SPEC-0002 §5.5 and SPEC-0006-R23 (Accepted, Implemented) require the
+  committed golden snapshot to stay unchanged, but the Phase 3 extraction and
+  chunking change necessarily changes every passage boundary. A WP note or the
+  `sdc-smoke` `--allow-config-change` flag cannot authorize changing a golden an
+  Accepted spec requires.
+- Options: (A) leave the snapshot frozen and refuse the extraction change;
+  (B) make the snapshot a versioned baseline that an authorizing spec may
+  re-capture; (C) re-baseline through the smoke-gate mechanism.
+- Chosen: (B). SPEC-0002 §5.5 (v1.2, spec version 0.6) now defines a
+  `golden_baseline_version`; an Accepted spec that authorizes an extraction,
+  chunking, tokenizer, or input-recipe change may re-capture the snapshot in the
+  same commit with both snapshots in the diff, the authorizing spec's requirement
+  IDs, and a CHANGELOG entry. `golden_lexical`/`golden_hybrid_cpu` still compare
+  exactly within a baseline, and SPEC-0006-R23's "committed snapshot unchanged" is
+  read as "unchanged within a baseline" (a clarification, no requirement text
+  change). (C) stays a separate smoke-gate mechanism. This resolves SPEC-0008
+  B1/Q13.
+- Revert: remove the §5.5 clause and restore the strict reading; WP-3.4 then
+  cannot land its extraction change without a new ADR.
+- Links: [SPEC-0002](../specs/SPEC-0002-engine-api.md) §5.5, §8,
+  [SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md) R23,
+  [SPEC-0008](../specs/SPEC-0008-document-extraction.md) Q13,
+  [SPEC-0003](../specs/SPEC-0003-evaluation-harness.md) R31
+
+### D-0014 — SPEC-0006 §4.5 command list: one atomic commit per data change (2026-11-29)
+- By: spec author (Lane P10 revision), SPEC-0007 Q3b under D-0011
+- Question: SPEC-0007 needs the file/vector data commit and its job completion in
+  one transaction, but SPEC-0006 §4.5 (Accepted, Implemented) lists `UpsertFile`,
+  `PutVectors`, and `PutCache` as separate commands and is used by the engine,
+  the indexer, and the store tests. A Draft-spec acceptance cannot replace an
+  Accepted spec's code block on its own.
+- Options: (A) keep the old commands and add the new ones beside them;
+  (B) replace them, with the old ones deleted from every caller; (C) keep job
+  completion as a separate write.
+- Chosen: (B), authorized under D-0011. `CommitFile { file, passages, jobs_done }`
+  replaces `UpsertFile`; `CommitEmbeddings { generation, entries, jobs_done }`
+  replaces `PutVectors` + `PutCache`; `EmbeddedUnit` folds the old
+  `VectorRecord` + `CacheRecord`. The PoC-migration and reindex paths call
+  `CommitFile` with empty `jobs_done`. SPEC-0006 is v0.3 with a changelog row; no
+  requirement changes (R8/R9/R10/R16/R17 hold), and WP-3.1 must not merge until
+  this record exists. (A) would keep two paths to one commit; (C) reintroduces
+  the replay window.
+- Revert: restore the three commands in SPEC-0006 §4.5 and SPEC-0007 §4.6, and
+  keep job completion as a separate `FinishJob`.
+- Links: [SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md) §4.5, §8,
+  [SPEC-0007](../specs/SPEC-0007-indexing-pipeline.md) §4.6, Q3b,
+  [PR #43 second review](https://github.com/bgeneto/seeky/pull/43#issuecomment-7251360854)
+
 ### D-0013 — WP-1.8 required check deferred to repository policy (2026-11-29)
 - By: orchestrator, Phase 1
 - Question: make `Smoke gate (WP-1.8)` a required PR check, which needs branch

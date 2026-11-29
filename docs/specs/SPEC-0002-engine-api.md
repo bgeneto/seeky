@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| Status | Implemented (v1, v1.1 evaluation extension) |
-| Version | 0.5 (API v1; v1.1 evaluation extension implemented by WP-1.2; API v2 adds progressive search in WP-4.3) |
+| Status | Implemented (v1, v1.1 evaluation extension; §5.5 amended in v1.2) |
+| Version | 0.6 (API v1; v1.1 evaluation extension implemented by WP-1.2; §5.5 golden-baseline clause added 2026-11-29; API v2 adds progressive search in WP-4.3) |
 | Owner | Maintainer |
 | Phase / work packages | Phase 0 — WP-0.2, WP-0.3; Phase 1 — prerequisite for WP-1.2, WP-1.6, and B0 (SPEC-0003 H1) |
 | Crates touched | `seeky-core`, `seeky-extract`, `seeky-infer`, `seeky-store`, `seeky-search`, `seeky-engine`, `seeky-desktop`; v1.1 adds no crate and no shell change |
@@ -231,6 +231,23 @@ runtime behavior is unchanged.
 - **Snapshot:** JSON under `crates/seeky-engine/tests/golden/`, with a header
   recording the PoC commit, backend, and Seeky version. Re-capturing it later
   requires a reason in the commit message and a CHANGELOG entry.
+- **Snapshot baseline and authorized re-capture (amendment 2026-11-29, v1.2).**
+  A snapshot is a *versioned baseline*: the header records a
+  `golden_baseline_version` in addition to the fields above. An Accepted spec
+  that authorizes a change to extraction, chunking, tokenization, or the
+  embedding input recipe may re-capture the snapshot **in the same commit as the
+  behavior change**, provided the commit (a) carries the old and the new snapshot
+  files in the diff, (b) names the authorizing spec and requirement IDs in the
+  message, and (c) adds a CHANGELOG entry. This is not a tolerance change and not
+  a way to hide a regression: the comparison rule above still applies unchanged
+  between two runs of one baseline, and the new baseline must be justified by the
+  authorizing spec, never by a failing test. The `sdc-smoke` gate
+  ([SPEC-0003](SPEC-0003-evaluation-harness.md) R31, `--allow-config-change`) is a
+  separate mechanism and is **not** a substitute for this clause. This clause
+  reads [SPEC-0006](SPEC-0006-storage-index-backends-and-generations.md) R23's
+  "committed snapshot unchanged" as "unchanged within a baseline", as decided in
+  the decision log (D-0013); it is the mechanism SPEC-0008 Q13 uses for its
+  extraction/chunking change.
 
 ## 6. Acceptance
 
@@ -284,7 +301,8 @@ behavior. Index and search timings must not be claimed better or worse.
 | 0.2 | 2026-11-27 | WP-0.3 implemented R1 and R5-R8: the shell calls only Engine, accepts document IDs instead of paths, opens only the §5.4 allowlist, and reveals source/unknown types. All v1 requirements are implemented |
 | 0.3 | 2026-11-27 | Draft v1.1 evaluation extension (R17–R25): depth to 1,000 with deterministic ordering, in-process stage telemetry, an uncached query-embedding probe, exact extension/date/folder/size filters with push-down/post reporting and typed unavailable-metadata errors, and a canonical configuration snapshot for hashing. Not accepted; no v1 requirement changed |
 | 0.4 | 2026-11-27 | Maintainer accepted the v1.1 evaluation extension with the §9.7 proposals as written; R17–R25 move from Draft to Open. Unblocks WP-1.2 and WP-1.6; no v1 requirement changed |
-| 0.5 | 2026-11-27 | WP-1.2 implemented R17–R25: evaluation depth, deterministic order, telemetry, uncached query-embedding probe, structured filters with pushdown/post reporting, and the config snapshot. v1 search and payloads are unchanged |
+| 0.6 | 2026-11-29 | §5.5 amendment (v1.2, decision log D-0013): a snapshot is a versioned baseline (`golden_baseline_version` in the header), and an Accepted spec that authorizes an extraction/chunking/tokenizer/input-recipe change may re-capture it in the same commit with both snapshots in the diff, the authorizing spec's IDs, and a CHANGELOG entry. This reads SPEC-0006-R23's "committed snapshot unchanged" as "unchanged within a baseline" and is the mechanism SPEC-0008 Q13 uses; the `sdc-smoke` `--allow-config-change` path remains separate. No requirement ID changes |
+| 0.5 | 2026-11-27 | WP-1.2 implemented R17-R25: evaluation depth, deterministic order, telemetry, uncached query-embedding probe, structured filters with pushdown/post reporting, and the config snapshot. v1 search and payloads are unchanged |
 
 ## 9. API v1.1 evaluation extension (Implemented)
 
