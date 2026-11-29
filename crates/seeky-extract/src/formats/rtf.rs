@@ -96,6 +96,18 @@ impl State {
     }
 }
 
+/// The first character boundary at or after `index`.
+///
+/// The parser scans bytes but slices the decoded text, so an escape can leave
+/// `index` inside a multi-byte character; every slice must start and end on a
+/// boundary (SPEC-0008-R4: malformed input never panics).
+fn char_boundary(rtf: &str, mut index: usize) -> usize {
+    while index < rtf.len() && !rtf.is_char_boundary(index) {
+        index += 1;
+    }
+    index
+}
+
 /// Parse an RTF document, returning how many picture or object groups were
 /// skipped.
 fn build(builder: &mut Builder, rtf: &str, cancel: &CancelToken) -> Result<u32, ExtractError> {
@@ -108,7 +120,16 @@ fn build(builder: &mut Builder, rtf: &str, cancel: &CancelToken) -> Result<u32, 
         if cancel.is_cancelled() {
             return Err(ExtractError::Cancelled);
         }
-        match bytes[index] {
+        // The scan walks bytes but the slices below index `rtf`, so an escape
+        // that ended inside a multi-byte character — a control symbol that is a
+        // continuation byte, or `\'` over a three-byte character — must move to
+        // the next boundary first: slicing inside one would panic
+        // (SPEC-0008-R4: malformed input never panics).
+        index = char_boundary(rtf, index);
+        let Some(&byte) = bytes.get(index) else {
+            break;
+        };
+        match byte {
             b'{' => {
                 stack.push(state.skip_depth > 0);
                 index += 1;
@@ -353,5 +374,24 @@ mod tests {
         for sample in ["", "{", "{}{}{", "\\", "{\\u}", "{\\'", "{\\*\\pict}"] {
             let _ = build_rtf(sample);
         }
+    }
+
+    // SPEC-0008-R4: a control symbol that is the first byte of a multi-byte
+    // character must not split it. These are the exact bytes the WP-3.5 fuzz
+    // run found: `{\rtf1\` then U+00E9 then `}`.
+    #[test]
+    fn non_ascii_control_symbol_does_not_panic() {
+        let bytes: [u8; 10] = [0x7B, 0x5C, 0x72, 0x74, 0x66, 0x31, 0x5C, 0xC3, 0xA9, 0x7D];
+        let rtf = std::str::from_utf8(&bytes).expect("the seed is valid UTF-8");
+        assert_eq!(rtf, "{\\rtf1\\é}");
+        // The unknown non-ASCII control symbol is ignored, as every unknown
+        // control symbol is; what matters is that the parser returns a value.
+        let raw = build_rtf(rtf);
+        assert!(raw.text.trim().is_empty(), "text={:?}", raw.text);
+
+        // The same character after a valid control word stays text, so the
+        // boundary guard does not swallow ordinary non-ASCII content.
+        let raw = build_rtf("{\\rtf1 Renova\\'e7\\u227?o\\par}");
+        assert!(raw.text.contains("Renovação"), "text={:?}", raw.text);
     }
 }
