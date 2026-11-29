@@ -7,6 +7,7 @@
 #![allow(clippy::print_stdout)]
 
 pub mod artifact;
+pub mod bakeoff;
 pub mod corpus;
 pub mod engine;
 pub mod environment;
@@ -99,22 +100,22 @@ pub struct Parsed {
 }
 
 impl Parsed {
-    fn value(&self, name: &str) -> Option<&str> {
+    pub(crate) fn value(&self, name: &str) -> Option<&str> {
         self.values
             .get(name)
             .and_then(|values| values.first())
             .map(String::as_str)
     }
 
-    fn values(&self, name: &str) -> &[String] {
+    pub(crate) fn values(&self, name: &str) -> &[String] {
         self.values.get(name).map(Vec::as_slice).unwrap_or_default()
     }
 
-    fn flag(&self, name: &str) -> bool {
+    pub(crate) fn flag(&self, name: &str) -> bool {
         self.flags.contains(name)
     }
 
-    fn required(&self, name: &str) -> Result<&str> {
+    pub(crate) fn required(&self, name: &str) -> Result<&str> {
         self.value(name)
             .ok_or_else(|| Failure::usage(format!("missing required flag {name}")))
     }
@@ -130,7 +131,7 @@ const BOOL_FLAGS: [&str; 5] = [
 
 const REPEATABLE: [&str; 2] = ["--candidate", "--gate-id"];
 
-fn parse_flags(args: &[String], allowed: &[&str]) -> Result<Parsed> {
+pub(crate) fn parse_flags(args: &[String], allowed: &[&str]) -> Result<Parsed> {
     let mut parsed = Parsed::default();
     let mut index = 0;
     while index < args.len() {
@@ -193,6 +194,7 @@ pub fn run_with_paths(paths: &BenchPaths, args: Vec<String>) -> Result<()> {
         "eval" => command_eval(paths, rest),
         "perf" => command_perf(paths, rest),
         "compare" => command_compare(paths, rest),
+        "bakeoff" => bakeoff::command(paths, rest),
         "report" => command_report(rest),
         perf::startup::PROBE_COMMAND => command_startup_probe(rest),
         other => Err(Failure::usage(format!("unknown subcommand {other}"))),
@@ -207,6 +209,7 @@ fn print_usage() {
            seeky-bench eval    --corpus <id> --split <dev|test> --config <path> --data-dir <dir> --output <dir> [--judgment-set <id>] [--system-id <id>] [--limit <1..=1000>] [--code-enabled] [--purpose <screen|deploy|confirm>] [--confirmation <path>] [--baseline <results.json>] [--require-clean] [--seed <seed>]\n\
            seeky-bench perf    --corpus <id> --config <path> --data-dir <dir> --output <dir> [--suite <s>] [--stage <s>] [--repetitions <n>] [--queries <n>] [--tier <T0|T1|T1-emulated|T2>] [--cpus <list>] [--memory-limit <bytes>] [--code-enabled]\n\
            seeky-bench compare --baseline <results.json> --candidate <results.json> [--candidate <results.json> ...] [--repeat-candidate <results.json>] [--gate <wp1.8>] [--baseline-commit <sha>] --output <dir> [--seed <seed>]\n\
+           seeky-bench bakeoff <area> --stage <screen|deploy|confirm> --candidates <file> --corpus <id> --output <dir> [--split <dev|test>] [--confirmation <manifest.json>]\n\
            seeky-bench report  --results <results.json> --output <summary.md> [--overwrite]\n\n\
          All commands emit exit code 0 only on success."
     );
