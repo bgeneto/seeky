@@ -319,10 +319,24 @@ impl AssetPaths {
     /// The immutable version directory of one asset (SPEC-0013-R11).
     ///
     /// Derived from the class, the asset ID, and the version only; a manifest's
-    /// file path never influences it.
+    /// file path never influences it. The version appears **once** and is always
+    /// the last segment: the shipped manifest IDs are `<kind>/<name>/<version>`,
+    /// so the trailing ID segment is replaced by the version instead of being
+    /// repeated, and an ID that does not mirror its version is used as-is with
+    /// the version appended.
     #[must_use]
     pub fn asset_dir(&self, class: AssetClass, id: &AssetId, version: &str) -> PathBuf {
-        segment(&segment(&self.class_dir(class), id.as_str()), version)
+        let id_text = id.as_str();
+        let (parent, last) = id_text
+            .rsplit_once('/')
+            .map_or(("", id_text), |(parent, last)| (parent, last));
+        let stem = if last == version { parent } else { id_text };
+        let base = if stem.is_empty() {
+            self.class_dir(class)
+        } else {
+            segment(&self.class_dir(class), stem)
+        };
+        segment(&base, version)
     }
 
     /// The scratch file of one file of one asset.
@@ -640,14 +654,15 @@ mod tests {
     use seeky_core::{AssetClass, CpuIsaLevel, PlatformArch, PlatformOs, sha256_hex};
     use std::io::Read;
 
-    // SPEC-0013-R11: the cache path comes from IDs, never from manifest paths.
+    // SPEC-0013-R11: the cache path comes from IDs, never from manifest paths,
+    // and the version appears once.
     #[test]
     fn cache_path_is_derived_from_ids_not_manifest_strings() {
         let paths = AssetPaths::new("data");
         let id = AssetId("embed/example-multilingual/2026.12".to_owned());
         let directory = paths.asset_dir(AssetClass::EmbeddingModel, &id, "2026.12");
-        // SPEC-0013 §4.6 is literal: `<class>/<asset-id>/<version>/`, and an
-        // asset ID that already ends in its version therefore repeats it.
+        // The shipped asset IDs are `<kind>/<name>/<version>`, so the ID already
+        // carries the version and the path must not repeat it.
         assert_eq!(
             directory,
             PathBuf::from("data")
@@ -656,8 +671,26 @@ mod tests {
                 .join("embed")
                 .join("example-multilingual")
                 .join("2026.12")
-                .join("2026.12")
         );
+        assert!(!directory.to_string_lossy().ends_with("2026.12\\2026.12"));
+
+        // An ID that does not end with its version keeps the version segment.
+        let runtime = AssetId("runtimes/onnxruntime".to_owned());
+        assert_eq!(
+            paths.asset_dir(AssetClass::Runtime, &runtime, "1.22.0"),
+            PathBuf::from("data")
+                .join("assets")
+                .join("runtime")
+                .join("runtimes")
+                .join("onnxruntime")
+                .join("1.22.0")
+        );
+
+        // The version is part of the path either way, and version directories of
+        // one asset never collapse into each other.
+        let newer = paths.asset_dir(AssetClass::EmbeddingModel, &id, "2027.01");
+        assert_ne!(directory, newer);
+        assert!(newer.ends_with(Path::new("2027.01")));
 
         // Two manifests that name different source paths for one ID and version
         // install into the same directory.
@@ -685,6 +718,7 @@ mod tests {
         assert!(safe_join(Path::new("root"), "../outside").is_none());
         assert!(safe_join(Path::new("root"), "a//b").is_none());
         assert!(safe_join(Path::new("root"), "a\\b").is_none());
+        assert!(safe_join(Path::new("root"), "C:/a").is_none());
     }
 
     // SPEC-0013-R10: a torn metadata file is ignored, not fatal.
