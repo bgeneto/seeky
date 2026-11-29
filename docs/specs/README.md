@@ -66,7 +66,7 @@ Specs are written just-in-time, as the first task of their phase (see the
 | Spec | Title | Phase | Work packages | Status |
 |---|---|---|---|---|
 | [SPEC-0001](SPEC-0001-workspace-and-crate-boundaries.md) | Workspace and crate boundaries | 0 | WP-0.1 | Implemented (v0.3) |
-| [SPEC-0002](SPEC-0002-engine-api.md) | Engine API (v1 headless; v1.1 evaluation extension; v2 progressive search) | 0, 4 | WP-0.2, WP-0.3, WP-4.3; v1.1 gates WP-1.2/WP-1.6 | Implemented (v1, v1.1) |
+| [SPEC-0002](SPEC-0002-engine-api.md) | Engine API (v1 headless; v1.1 evaluation extension; v2 progressive search) | 0, 4 | WP-0.2, WP-0.3, WP-4.3; v1.1 gates WP-1.2/WP-1.6 | Implemented (v1, v1.1); v2 Draft |
 | [SPEC-0003](SPEC-0003-evaluation-harness.md) | Evaluation and benchmark harness | 1 | WP-1.1, WP-1.2, WP-1.5, WP-1.6, WP-1.8, WP-4.12 (R33) | Accepted (maintainer pre-approval in /goal; R33 per ADR-0036) (33/33 implemented) |
 | [SPEC-0004](SPEC-0004-sdc-corpus-and-judgments.md) | Seeky Desktop Corpus and relevance judgments (incl. the visual slice) | 1, 10 | WP-1.3, WP-1.4, WP-10.1 | Accepted (maintainer pre-approval in /goal; amended to 0.8) (24/27 implemented) |
 | [SPEC-0005](SPEC-0005-model-manifest-and-ort-adapter.md) | Model manifest (incl. modalities and components), ONNX Runtime adapter, and bake-off toolchain | 2 | WP-2.1, WP-2.2, WP-2.13 | Implemented (WP-2.1, WP-2.2, WP-2.13; gates not Verified) |
