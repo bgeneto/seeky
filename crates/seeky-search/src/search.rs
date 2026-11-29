@@ -1,10 +1,10 @@
 use crate::{Error, Result};
 use seeky_core::{
-    BackendDescriptor, CandidateDepths, ChunkContext, DepthReport, DocumentMetadata, FileId,
-    FileSet, FilenameIndex, FilenameQuery, FilterApplication, FilterMode, FilterReport,
-    FilterSupport, Hydration, IndexError, LexicalIndex, LexicalQuery, PassageId, QueryVector,
-    ResolvedFilter, SearchHit, SearchStage, StageTiming, UnitFilter, UnitRef, VectorIndex,
-    document_matches,
+    BackendDescriptor, CandidateDepths, ChannelId, ChunkContext, DepthReport, DocumentMetadata,
+    FileId, FileSet, FilenameIndex, FilenameQuery, FilterApplication, FilterMode, FilterReport,
+    FilterSupport, Hydration, IndexError, LexicalIndex, LexicalQuery, Modality, PassageId,
+    QueryVector, RankingTag, ResolvedFilter, RetrieverKind, SearchHit, SearchStage, StageTiming,
+    TaggedRanking, UnitFilter, UnitRef, VectorIndex, document_matches,
 };
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
@@ -212,7 +212,35 @@ pub fn search_first_stage(params: &SearchParameters<'_>) -> Result<SearchResult>
     let started = Instant::now();
     let fused = {
         let _span = tracing::info_span!("search.fuse").entered();
-        rrf(&[lexical_ids, semantic_ids, filename], 60.0)
+        let tag = |retriever| RankingTag {
+            retriever,
+            channel: ChannelId::text(),
+            modality: Modality::Text,
+        };
+        let rankings = vec![
+            TaggedRanking {
+                tag: tag(RetrieverKind::Lexical),
+                units: lexical_ids
+                    .iter()
+                    .map(|id| UnitRef::Passage(PassageId(*id)))
+                    .collect(),
+            },
+            TaggedRanking {
+                tag: tag(RetrieverKind::Dense),
+                units: semantic_ids
+                    .iter()
+                    .map(|id| UnitRef::Passage(PassageId(*id)))
+                    .collect(),
+            },
+            TaggedRanking {
+                tag: tag(RetrieverKind::Filename),
+                units: filename
+                    .iter()
+                    .map(|id| UnitRef::Passage(PassageId(*id)))
+                    .collect(),
+            },
+        ];
+        fused_passages(&fuse_tagged_rankings(&rankings, 60.0))
     };
     let pool_len = fused.len();
     let post_filtering = params.filter.is_some() && pushdown_filter.is_none();
@@ -500,14 +528,22 @@ fn fts_query(query: &str) -> Option<String> {
     }
 }
 
-fn rrf(rankings: &[Vec<i64>], k: f64) -> Vec<(i64, f64)> {
-    let mut scores: HashMap<i64, f64> = HashMap::new();
+/// Reciprocal rank fusion over a variable-length list of tagged rankings
+/// (SPEC-0006-R30, ADR-0023 decision 1.5).
+///
+/// Every ranking contributes `1 / (k + rank + 1)` per unit; raw backend scores
+/// never enter the computation, so rankings from different instances or
+/// modalities are fused on rank alone. Ties break by unit, so the output is
+/// deterministic.
+#[must_use]
+pub fn fuse_tagged_rankings(rankings: &[TaggedRanking], k: f64) -> Vec<(UnitRef, f64)> {
+    let mut scores: HashMap<UnitRef, f64> = HashMap::new();
     for ranking in rankings {
-        for (index, id) in ranking.iter().enumerate() {
-            *scores.entry(*id).or_insert(0.0) += 1.0 / (k + (index as f64) + 1.0);
+        for (index, unit) in ranking.units.iter().enumerate() {
+            *scores.entry(*unit).or_insert(0.0) += 1.0 / (k + (index as f64) + 1.0);
         }
     }
-    let mut result: Vec<(i64, f64)> = scores.into_iter().collect();
+    let mut result: Vec<(UnitRef, f64)> = scores.into_iter().collect();
     result.sort_by(|left, right| {
         right
             .1
@@ -516,6 +552,17 @@ fn rrf(rankings: &[Vec<i64>], k: f64) -> Vec<(i64, f64)> {
             .then_with(|| left.0.cmp(&right.0))
     });
     result
+}
+
+/// Keep the passage units of a fused ranking in the text hit space.
+fn fused_passages(fused: &[(UnitRef, f64)]) -> Vec<(i64, f64)> {
+    fused
+        .iter()
+        .filter_map(|(unit, score)| match unit {
+            UnitRef::Passage(id) => Some((id.0, *score)),
+            UnitRef::Visual(_) => None,
+        })
+        .collect()
 }
 
 fn snippet(text: &str, query: &str) -> String {
@@ -542,7 +589,10 @@ fn snippet(text: &str, query: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use seeky_core::{FilterKind, IndexKind, Metric, Modality, Scored, StoreError, VectorSpace};
+    use seeky_core::{
+        ChannelId, FilterKind, IndexKind, Metric, Modality, RankingTag, RetrieverKind, Scored,
+        StoreError, TaggedRanking, VectorSpace, VisualUnitId,
+    };
 
     /// Embedding dimension of the synthetic test vectors.
     const TEST_DIM: usize = 384;
@@ -1170,5 +1220,95 @@ mod tests {
         .expect("search");
         assert_eq!(result.hits.len(), 1);
         assert_eq!(result.hits[0].matched, vec!["bm25".to_string()]);
+    }
+
+    // SPEC-0006-R30
+    #[test]
+    fn fusion_uses_ranks_not_raw_scores() {
+        let tag = |retriever: RetrieverKind| RankingTag {
+            retriever,
+            channel: ChannelId::text(),
+            modality: Modality::Text,
+        };
+        let lexical_a = vec![
+            Scored {
+                unit: UnitRef::Passage(PassageId(1)),
+                score: 100.0,
+            },
+            Scored {
+                unit: UnitRef::Passage(PassageId(2)),
+                score: 1.0,
+            },
+        ];
+        // The same ranks with wildly different scores fuse identically.
+        let lexical_b = vec![
+            Scored {
+                unit: UnitRef::Passage(PassageId(1)),
+                score: 0.001,
+            },
+            Scored {
+                unit: UnitRef::Passage(PassageId(2)),
+                score: 9.0e6,
+            },
+        ];
+        let ranking_a = TaggedRanking::from_scored(tag(RetrieverKind::Lexical), &lexical_a);
+        let ranking_b = TaggedRanking::from_scored(tag(RetrieverKind::Lexical), &lexical_b);
+        assert_eq!(
+            fuse_tagged_rankings(std::slice::from_ref(&ranking_a), 60.0),
+            fuse_tagged_rankings(&[ranking_b], 60.0)
+        );
+
+        // A variable-length list, including a visual unit, fuses by rank.
+        let dense = TaggedRanking {
+            tag: RankingTag {
+                retriever: RetrieverKind::Dense,
+                channel: ChannelId::visual(),
+                modality: Modality::Image,
+            },
+            units: vec![
+                UnitRef::Visual(VisualUnitId(9)),
+                UnitRef::Passage(PassageId(2)),
+            ],
+        };
+        let fused = fuse_tagged_rankings(&[ranking_a, dense], 60.0);
+        let order: Vec<UnitRef> = fused.iter().map(|(unit, _)| *unit).collect();
+        assert_eq!(
+            order,
+            vec![
+                UnitRef::Passage(PassageId(2)),
+                UnitRef::Passage(PassageId(1)),
+                UnitRef::Visual(VisualUnitId(9)),
+            ]
+        );
+        assert!((fused[0].1 - 2.0 / 62.0).abs() < 1e-12);
+        assert!((fused[1].1 - 1.0 / 61.0).abs() < 1e-12);
+        assert!((fused[2].1 - 1.0 / 61.0).abs() < 1e-12);
+        assert!(fuse_tagged_rankings(&[], 60.0).is_empty());
+
+        // Exactly the as-built text rankings keep the v1 RRF output.
+        let filename = TaggedRanking {
+            tag: tag(RetrieverKind::Filename),
+            units: vec![UnitRef::Passage(PassageId(3))],
+        };
+        let lexical = TaggedRanking {
+            tag: tag(RetrieverKind::Lexical),
+            units: vec![
+                UnitRef::Passage(PassageId(1)),
+                UnitRef::Passage(PassageId(3)),
+            ],
+        };
+        let semantic = TaggedRanking {
+            tag: tag(RetrieverKind::Dense),
+            units: vec![UnitRef::Passage(PassageId(2))],
+        };
+        let fused = fuse_tagged_rankings(&[lexical, semantic, filename], 60.0);
+        assert_eq!(
+            fused,
+            vec![
+                (UnitRef::Passage(PassageId(3)), 1.0 / 62.0 + 1.0 / 61.0),
+                (UnitRef::Passage(PassageId(1)), 1.0 / 61.0),
+                (UnitRef::Passage(PassageId(2)), 1.0 / 61.0),
+            ]
+        );
     }
 }
