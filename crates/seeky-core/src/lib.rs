@@ -32,9 +32,10 @@ pub use storage::{
     BackendChoice, BackendDescriptor, ChangeSeq, ChunkContext, EntityKind, FileChange, FileId,
     FileSet, FilenameIndex, FilenameIndexWriter, FilenameQuery, GenerationConflict, GenerationId,
     GenerationRecipe, GenerationState, Hydration, IndexError, IndexKind, LexicalIndex,
-    LexicalIndexWriter, LexicalQuery, PassageChange, PassageId, QueryVector, Scored, StorageEvent,
-    StoreComponent, StoreError, UnavailableReason, UnitFilter, UnitRef, VectorChange, VectorChoice,
-    VectorIndex, VectorIndexWriter, VectorSpace, VisualUnitId,
+    LexicalIndexWriter, LexicalQuery, Locator, PassageChange, PassageId, QueryVector, RankingTag,
+    RetrieverKind, Scored, StorageEvent, StoreComponent, StoreError, TaggedRanking,
+    UnavailableReason, UnitFilter, UnitRef, VectorChange, VectorChoice, VectorIndex,
+    VectorIndexWriter, VectorSpace, VisualUnit, VisualUnitId, VisualUnitKind,
 };
 
 pub type RootId = String;
