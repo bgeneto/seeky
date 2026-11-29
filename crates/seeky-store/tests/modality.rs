@@ -163,6 +163,51 @@ fn visual_units_empty_without_image_channel() -> TestResult {
     Ok(())
 }
 
+// SPEC-0006-R25
+#[test]
+fn hydrated_units_carry_modality_and_locator() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let root_id = add_root(&store, &corpus)?;
+    write_file(&store, &root_id, &corpus.join("a.txt"), "a", "alpha beta")?;
+    {
+        let connection = raw(&test_dir);
+        connection
+            .execute(
+                "UPDATE passages SET locator = '{\"kind\":\"page\",\"page\":7}' WHERE id = 1",
+                [],
+            )
+            .unwrap();
+    }
+    let snapshot = store.read()?;
+    let contexts = seeky_core::Hydration::hydrate(&snapshot, &[seeky_core::PassageId(1)])?;
+    assert_eq!(contexts.len(), 1);
+    assert_eq!(contexts[0].modality, Modality::Text);
+    assert_eq!(
+        contexts[0].locator,
+        Some(seeky_core::Locator::Page { page: 7 })
+    );
+    drop(snapshot);
+
+    // A malformed stored locator is a typed corruption, never a panic.
+    {
+        let connection = raw(&test_dir);
+        connection
+            .execute("UPDATE passages SET locator = 'not json' WHERE id = 1", [])
+            .unwrap();
+    }
+    let snapshot = store.read()?;
+    assert!(matches!(
+        seeky_core::Hydration::hydrate(&snapshot, &[seeky_core::PassageId(1)]),
+        Err(StoreError::Corrupt {
+            component: seeky_core::StoreComponent::Index
+        })
+    ));
+    Ok(())
+}
+
 // SPEC-0006-R26
 #[test]
 fn one_active_and_one_building_per_channel() -> TestResult {
