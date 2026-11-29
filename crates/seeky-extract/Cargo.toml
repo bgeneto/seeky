@@ -21,5 +21,9 @@ seeky-core = { path = "../seeky-core" }
 thiserror.workspace = true
 zip.workspace = true
 
+[dev-dependencies]
+zip = { workspace = true }
+
 [lints]
 workspace = true
+

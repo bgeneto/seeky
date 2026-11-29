@@ -501,3 +501,37 @@ fn canonical_recipe_json_is_stable() {
     assert!(json.starts_with("{\"format\":1,\"estimator\":{\"name\":\"chars-per-token\""));
     assert!(!json.contains("model"));
 }
+
+// SPEC-0008-R15: language metadata never changes chunking or the embedding
+// input.
+#[test]
+fn language_metadata_does_not_change_chunking_or_the_embedding_input() {
+    use seeky_core::LanguageGuess;
+    let mut document = long_paragraphs(6);
+    let recipe = small_recipe();
+    let (before, before_stats) = chunk(&document, &recipe, &CancelToken::new());
+    let inputs: Vec<String> = before
+        .iter()
+        .map(|chunk| embedding_input(&document, chunk, 1).into_owned())
+        .collect();
+    document.language = Some(LanguageGuess {
+        tag: "pt".to_string(),
+        confidence: 0.99,
+        unknown: false,
+    });
+    for block in &mut document.blocks {
+        block.language = Some(LanguageGuess {
+            tag: "en".to_string(),
+            confidence: 0.99,
+            unknown: false,
+        });
+    }
+    let (after, after_stats) = chunk(&document, &recipe, &CancelToken::new());
+    assert_eq!(before, after);
+    assert_eq!(before_stats, after_stats);
+    let again: Vec<String> = after
+        .iter()
+        .map(|chunk| embedding_input(&document, chunk, 1).into_owned())
+        .collect();
+    assert_eq!(inputs, again);
+}
