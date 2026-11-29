@@ -22,6 +22,23 @@ Entry format:
 
 ## Entries
 
+### D-0079 — Snippet config shape is v2; the smoke-gate hash stays stable (2026-11-29)
+- By: orchestrator, WP-4.10
+- Question: SPEC-0011 adds snippet fields to `RankingConfig`, which changes
+  its canonical hash; does the WP-1.8 gate need a re-baseline?
+- Options: re-baseline the gate with an ADR, or verify the gate's own hash is
+  independent of `RankingConfig`.
+- Chosen: no re-baseline. The gate hashes `EngineConfigSnapshot`, which only
+  carries `"snippets":{"enabled":true}` and does not consume `RankingConfig`;
+  the real gate passed `WITHIN_THRESHOLD`, drop -0.637, candidate and repeat
+  byte-identical. `RANKING_CONFIG_VERSION` is 2 and the ranking hash is
+  `7a461a34` (prefix), visible only in ranking diagnostics.
+- Revert: if the gate later starts hashing `RankingConfig`, re-baseline through
+  the ADR-gated `--allow-config-change` path, never by widening the threshold.
+- Links: [PR #84](https://github.com/bgeneto/seeky/pull/84),
+  [SPEC-0011](../specs/SPEC-0011-snippet-engine.md),
+  [smoke runbook](../benchmarks/smoke-gate-activation.md)
+
 ### D-0078 — Q4 passes on the collapsible-only metric; both are default report metrics (2026-11-29)
 - By: orchestrator, WP-4.5/WP-4.12
 - Question: does near-duplicate collapsing meet the redefined Q4, and should the

@@ -12,6 +12,13 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Snippet engine (WP-4.10, SPEC-0011 R1-R24, R26, R30-R33): exact document
+  slices with one char conversion, grapheme-safe 200-320 character windows,
+  pt/en/CJK sentence segmentation, folded highlights, structured truncation
+  flags (the shell renders markers), a model-free heuristic scorer with
+  fail-open, and `SearchHit.snippet` kept as a plain string. Ranking config
+  shape is v2; the snippet engine stays `heuristic` and the real smoke gate
+  passes unchanged.
 - Near-duplicate collapsing (WP-4.5, SPEC-0010 R28-R33): exact-hash and 64-bit
   SimHash collapse with extension/size/version-group guards, a canonical choice
   that never removes the top result, idempotent passage dedupe, boilerplate
