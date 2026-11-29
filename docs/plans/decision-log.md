@@ -22,6 +22,22 @@ Entry format:
 
 ## Entries
 
+### D-0089 — The architecture overview now names four emissions (2026-11-29)
+- By: orchestrator, SPEC-0002 v2 review
+- Question: `architecture/overview.md` §3 listed three progressive updates
+  (Instant/Hybrid/Refined) while SPEC-0010 §5.1 defines four emissions, with
+  the reranked pass as its own emission replacing the Refined ordering.
+- Options: keep the overview's three-row model (and contradict the accepted
+  ranking spec), or update it to four emissions.
+- Chosen: update the overview to Instant, Hybrid, Refined, and Reranked, with
+  Hybrid carrying the document layer and Reranked replacing the Refined
+  ordering; no code or spec behavior changed. The SPEC-0002 v2 draft is the
+  transport contract for these four points.
+- Revert: only with a SPEC-0010 revision, not by editing the overview alone.
+- Links: [overview](../architecture/overview.md),
+  [SPEC-0010](../specs/SPEC-0010-ranking-pipeline.md) §5.1,
+  [SPEC-0002](../specs/SPEC-0002-engine-api.md) §10
+
 ### D-0088 — MMR stays off; floor 0 is the candidate after Q7 misses (2026-11-29)
 - By: orchestrator, WP-4.9
 - Question: adopt MMR diversity, and with which relevance floor?

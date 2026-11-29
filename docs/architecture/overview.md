@@ -115,8 +115,9 @@ through the same stages.
 | Stage | Contents | Typical trigger |
 |---|---|---|
 | `Instant` | Filename/path + lexical results, document-grouped | Always first |
-| `Hybrid` | + dense retrieval, fusion, aggregation, dedupe, diversity | When semantic capability is active |
-| `Refined` | + cross-encoder reranking and final snippets for visible results | When rerank budget/capability allows |
+| `Hybrid` | + dense retrieval, fusion, and the full document layer (aggregation, dedupe, collapse, length) | When semantic capability is active |
+| `Refined` | + diversity and snippets over the current ordering | When the budget reaches it |
+| `Reranked` | + cross-encoder reranking, re-aggregation, and final diversity; replaces the Refined ordering | When a reranker and its budget allow |
 
 Each update carries the full ordered result list (not a diff), the query
 generation number, stage timings, and capability flags. A newer query cancels
