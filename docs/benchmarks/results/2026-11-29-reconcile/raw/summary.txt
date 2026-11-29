@@ -1,0 +1,18 @@
+## i4-reconcile-clean.jsonl
+
+startup duration_ms=31 scanned=6703 files=6379 unchanged=6379 created=0 modified=0 removed=0 renamed=0 enqueued=0 files_per_s=205.774,2
+idle p50_us=13877 p95_us=14840
+overlap duration_ms min=140 median=147 max=158
+overlap files_per_s min=40.373,4 median=43.394,6 max=45.564,3
+overlap p95_us min=110208 median=112944 max=116388
+overlap searches per repetition=8
+
+## i4-reconcile-full.jsonl
+
+startup duration_ms=59 scanned=10421 files=6429 unchanged=6379 created=50 modified=0 removed=0 renamed=0 enqueued=50 files_per_s=108.966,1
+idle p50_us=14182 p95_us=15430
+overlap duration_ms min=170 median=177 max=181
+overlap files_per_s min=35.519,3 median=36.948,3 max=37.817,6
+overlap p95_us min=119444 median=127750 max=134769
+overlap searches per repetition=8
+
