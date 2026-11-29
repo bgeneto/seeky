@@ -208,6 +208,8 @@ P3 WP-2.2 (Python stages) ──(after P1)──► WP-2.2 integration─┼─�
 | P8 | WP-2.8 filename/path index bake-off | this workstation | WP-2.5 merged | `wp/2.8-filename-bakeoff` |
 | P9 | WP-2.11 OCR screening, Stage 0 + Stage A | this workstation | WP-1.1, WP-1.3, WP-2.2 done | `wp/2.11-ocr-screening` |
 | P10 | SPEC-0007 and SPEC-0008 drafts (Phase 3 prerequisites) | anywhere | WP-2.4/2.5/2.13 contracts merged | `spec/0007-0008-phase3` |
+| P11 | WP-2.9 vector store and quantization bake-off | this workstation | WP-2.5 and WP-2.6 finalists | `wp/2.9-vector-bakeoff` |
+| P12 | WP-2.10 chunking bake-off | this workstation | WP-2.6 finalists | `wp/2.10-chunking-bakeoff` |
 
 Shared files that need a single owner at a time:
 
@@ -1665,6 +1667,71 @@ DONE: two Draft PRs with the requirement-to-test matrix and proposed records
 (spec index rows Draft, plan §16). Never set Accepted. STOP if the
 architecture contradicts itself or the plan/specs conflict; record the
 conflict in §7 and report.
+```
+
+### Lane P11: WP-2.9, vector store and quantization bake-off
+
+```text
+WORK PACKAGE: WP-2.9 per plan §7, candidates §9, methodology §7-§8. Compare
+the exact f32 scan against flat int8 + f32 rescoring, binary Hamming +
+rescoring, USearch HNSW, sqlite-vec, and conditional LanceDB behind the
+WP-2.5 `VectorIndex`, jointly with Matryoshka truncation. Record quality,
+recall, latency, RSS, disk, and update cost; draft the ADR. The exact f32
+default stays until the ADR is accepted.
+RUNS ON: this workstation. BRANCH: wp/2.9-vector-bakeoff. STARTS AFTER:
+WP-2.5 merged and the WP-2.6 finalists/embeddings are available.
+READ: candidates §9/§12; methodology §7, §8.2-§8.5; SPEC-0006 R20-R24,
+§4.4, §5.4; WP-2.5 `VectorIndex`/`VectorSpace`; ADR-0019/0020/0022/0023.
+
+OWNED PATHS: `crates/seeky-store` (challenger vector adapters behind
+off-by-default features; exact f32 default untouched; no dimension constant),
+`crates/seeky-core` only for a shared contract type, `tools/seeky-bench/
+configs/`, `docs/benchmarks/results/<YYYY-MM-DD>-vector-bakeoff/`,
+`docs/benchmarks/candidates.md §9`, root `Cargo.toml`/`Cargo.lock` only for
+ADR-0022-checked `usearch`, `sqlite-vec`, and conditional `lancedb`.
+Do not change the default, plan, CHANGELOG, audit, other specs, apps,
+tools/model-export, or CI. Propose records in the PR.
+
+CONTENT/TESTS: Stage 0 licence refresh; implement challengers behind the
+trait; conformance suite for every backend; dimension/space/non-finite
+rejection; quantized-vs-f32 recall and nDCG parity at the documented
+tolerances; Matryoshka dims; Stage A quality on a fixed dev set and Stage B
+on T1/T1-emulated (label provisional if emulated). Never use `test`.
+DONE: report + ADR draft with the measured winner or an explicit tie; WP-2.9
+stays In progress until the ADR is accepted. PR with PROPOSED RECORDS.
+STOP: a licence is not ADR-0022-allowed, a new dependency beyond the brief is
+needed, T1/T1-emulated is unavailable for every Stage B number, or the
+default/goldens would change; report.
+```
+
+### Lane P12: WP-2.10, chunking bake-off
+
+```text
+WORK PACKAGE: WP-2.10 per plan §7, candidates §11, methodology §7-§8.
+Compare the as-built 1,200/200 character chunking with token windows,
+structure-aware blocks, and an in-document heading-path header (never the
+filename) using the WP-2.6 finalist tokenizer(s). Record quality, indexing
+throughput, disk, and retrieval impact; draft the ADR. The as-built chunking
+stays until the ADR is accepted.
+RUNS ON: this workstation. BRANCH: wp/2.10-chunking-bakeoff. STARTS AFTER:
+the WP-2.6 finalists/embeddings and tokenizers are available.
+READ: candidates §11; methodology §2.5, §7, §8.2-§8.5; SPEC-0006 §4.3;
+SPEC-0008 when Accepted; ADR-0022/0023; docs/architecture/indexing.md.
+
+OWNED PATHS: `crates/seeky-extract` (chunking variants and tests),
+`crates/seeky-engine` only for chunking wiring, `tools/seeky-bench/configs/`,
+`docs/benchmarks/results/<YYYY-MM-DD>-chunking-bakeoff/`,
+`docs/benchmarks/candidates.md §11`. Do not change the default, plan,
+CHANGELOG, audit, other specs, apps, tools/model-export, or CI.
+
+CONTENT/TESTS: deterministic chunk boundaries and chunking keys; property
+tests for no text loss/overlap bounds; tokenizer-aware limits; heading-path
+header never includes the filename; block/locator preservation; Stage A/B
+quality and throughput; never use `test`.
+DONE: report + ADR draft; WP-2.10 In progress until accepted. PR with
+PROPOSED RECORDS.
+STOP: a licence is not ADR-0022-allowed, a new dependency beyond the brief is
+needed, WP-2.6 is unavailable, or the default/goldens would change; report.
 ```
 
 ## 8. Where the unattended run ends
