@@ -14,9 +14,9 @@
 ## 1. Problem and goal
 
 The as-built retrieval path is chunk-level BM25 plus filename matching plus an
-exact dense scan, fused with RRF in one `search.rs`, with a fixed `DIM`, no
-document layer, no dedupe, no length correction, no reranking, no diversity, and
-no cancellation. The architecture
+exact dense scan, fused with RRF in one `search.rs`, with no document layer, no
+dedupe, no length correction, no reranking, no diversity, and no query
+cancellation. The architecture
 ([retrieval-engine.md](../architecture/retrieval-engine.md)) specifies a cascade
 instead: a deterministic query analysis and router, three or more first-stage
 retrievers fused by rank, a document layer that first-classes document retrieval,
