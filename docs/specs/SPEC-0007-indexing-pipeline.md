@@ -148,7 +148,7 @@ pub struct IndexJob {
 
 /// Typed, privacy-safe failure classes. No free text, no path, no message.
 pub enum JobErrorKind {
-    Encrypted, Unsupported, Binary, TooLarge, Empty, Corrupt, Timeout,
+    Encrypted, Unsupported, Binary, TooLarge, Empty, ImageOnly, Corrupt, Timeout,
     MemoryLimit, Panic, PermissionDenied, Vanished, Io, Busy,
     ModelUnavailable, Store, Inference,
 }
@@ -442,10 +442,12 @@ from the committed one; otherwise it is a no-op.
 ```
 
 `skipped` and `failed` differ only in cause: `skipped` is a permanent property of
-the file (encrypted, binary, unsupported, too large, empty, timeout at the
-deadline, memory cap), `failed` is a transient class that exhausted its attempts
-(store busy, model unavailable, I/O on a removable volume). Both are terminal and
-both are reported once. A later change to the same path re-arms the job.
+the file (encrypted, binary, unsupported, too large, empty, image-only without
+the OCR pack, timeout at the deadline, memory cap), `failed` is a transient class
+that exhausted its attempts (store busy, model unavailable, I/O on a removable
+volume). Both are terminal and both are reported once. A later change to the same
+path re-arms the job. `ImageOnly` keeps the file's row and filename entry so the
+file stays findable by name (SPEC-0008 R8, R24).
 
 **Idempotency without a transactional claim.** The scheduler reads ready jobs
 from a read snapshot, keeps in-flight IDs in memory, and never needs an atomic
@@ -810,5 +812,5 @@ Per AGENTS.md §2 these are reported, not silently resolved:
 
 | Version | Date | Change |
 |---|---|---|
-| 0.2 | 2026-11-29 | Complete draft (Lane P10): durable jobs and scheduler (§4.1, §5.2), two-speed lanes and search isolation (§5.3), dynamic batching (§5.4), content-addressed cache protocol and rename/copy reuse (§5.5), startup reconcile and gated OS journals (§5.6), crash recovery and shutdown (§5.7), memory/CPU/disk/power ceilings (§5.8), typed events/errors/privacy (§5.9), the additive engine and store interfaces (§4.5, §4.6), and R9–R39. R1–R8 kept verbatim from v0.1 (SPEC-0006 §6.3 cites R7). Status stays **Draft**. |
+| 0.2 | 2026-11-29 | Complete draft (Lane P10): durable jobs and scheduler (§4.1, §5.2), two-speed lanes and search isolation (§5.3), dynamic batching (§5.4), content-addressed cache protocol and rename/copy reuse (§5.5), startup reconcile and gated OS journals (§5.6), crash recovery and shutdown (§5.7), memory/CPU/disk/power ceilings (§5.8), typed events/errors/privacy (§5.9), the additive engine and store interfaces (§4.5, §4.6), and R9–R39. R1–R8 kept verbatim from v0.1 (SPEC-0006 §6.3 cites R7). `JobErrorKind::ImageOnly` keeps the typed scanned-path reason of SPEC-0008 R8/R24 as a permanent skip. Status stays **Draft**. |
 | 0.1 | 2026-11-27 | Partial draft: governor modes and full-speed indexing from ADR-0025; other sections pending Phase 3 |
