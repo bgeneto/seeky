@@ -22,6 +22,125 @@ Entry format:
 
 ## Entries
 
+### D-0038 — The static `release.json` "update manifest" and the WebView2 Evergreen prerequisite (2026-11-29)
+- By: `llm:deepseek-flash` (Lane P16 spec author), WP-9.1; recorded at the delegated acceptance
+- Options: publish a Tauri updater manifest; publish a static release record that
+  the app never fetches; publish no manifest. For Windows, bundle a fixed
+  WebView2 runtime, let the installer fetch a bootstrapper, or declare Evergreen
+  as an OS prerequisite.
+- Chosen: a static `release.json` plus `SHA256SUMS`, notes, and notices that the
+  application never consumes, because architecture §10 allows no self-update
+  without a signed-updater ADR and ADR-0008 forbids a service; an in-app updater
+  would need a superseding ADR and an extension of the §5.2 trust boundary
+  (R20, Q8). WebView2 Evergreen is an OS prerequisite: a fixed runtime (~150 MB)
+  cannot fit D1 and a bootstrapper would download during install, which R3
+  forbids; the installer fails with one actionable sentence when it is absent,
+  and the clean-VM check decides the absent case (Q1). Installation itself is
+  network-free and the first launch performs only SPEC-0013 provisioning.
+- Revert: add the signed-updater ADR and extend the trust boundary before any
+  app fetch, or bundle WebView2 under a D1 budget ADR; R3, R6, R20, Q1, and §5.2
+  change together.
+- Links: [SPEC-0015](../specs/SPEC-0015-release-packaging-and-signing.md) R3, R6,
+  R20, §2, §5.2, §7 Q1/Q8;
+  [architecture/distribution-and-provisioning.md](../architecture/distribution-and-provisioning.md)
+  §10; [ADR-0008](../adr/0008-no-sidecar-no-http-api.md);
+  [SPEC-0013](../specs/SPEC-0013-provisioning-and-distribution.md) R15;
+  [PR #51](https://github.com/bgeneto/seeky/pull/51)
+
+### D-0037 — D2 belongs to the release checklist, D1 uses decimal bytes, and the record set is digest-linked (2026-11-29)
+- By: `llm:deepseek-flash` (Lane P16 spec author), WP-9.1, WP-9.2; recorded at the delegated acceptance
+- Options: leave D2 inside the manifest-compatibility item; add `budget.D2` read
+  from the provisioning report; define "25 MB" as 25,000,000 bytes (decimal) or
+  26,214,400 bytes (binary); commit the release files with or without digests.
+- Chosen: `budget.D2` reads SPEC-0013's provisioning report (SPEC-0013-R6/R28),
+  which stays the measurement's owner and is never recomputed here, because the
+  D2 miss must fail the release through the requirement that reports it and the
+  `manifest` item must stay compatibility-only (B4). D1 is
+  `release.installer_budget_bytes = 25,000,000` (decimal, the stricter reading),
+  and Q6 asks the budgets ADR to state the convention once for that key, D2, O3,
+  and V3; no locked budget is changed. The committed release set links
+  `checklist.json`, `trusted-keys.json`, `notices.md`, and both `notes` locales
+  by SHA-256 from the record, so `release.json` is the audit surface and a
+  missing locale, file, or digest fails the checklist (R7, R31, §4.2).
+- Revert: move D2 back into the `manifest` item, restore a binary MB reading for
+  D1, and drop the digest links (R23, R31, §4.2, §4.4 and their tests change
+  together); the D2 miss would then be reported by an item that cannot block.
+- Links: [SPEC-0015](../specs/SPEC-0015-release-packaging-and-signing.md) R5, R7,
+  R23, R31, §4.2, §4.4, §6.2, §7 Q6/Q7;
+  [SPEC-0013](../specs/SPEC-0013-provisioning-and-distribution.md) §6.2, R6, R28;
+  [methodology](../benchmarks/methodology.md) §5.3; [PR #51](https://github.com/bgeneto/seeky/pull/51)
+
+### D-0036 — Per-build provenance in `builds[]` and `config_hash` as the evaluation-snapshot digest (2026-11-29)
+- By: `llm:deepseek-flash` (Lane P16 spec author), WP-9.1; recorded at the delegated acceptance
+- Options: one `build` block for the whole release; per-artifact provenance; or a
+  `builds[]` array of per-(OS, architecture) builds that artifacts reference.
+- Chosen: `builds[]`, because one Windows `tauri build` command, one runner
+  image, and one `reference_run` cannot describe five targets on three runners
+  producing seven artifacts. Each entry names its target triple, toolchain,
+  lockfile digests, builder workflow/run/image, command, `config_hash`, and its
+  own reproducibility result; every artifact names exactly one build and every
+  build produces at least one artifact. `config_hash` is the SHA-256 of the
+  canonical evaluation configuration snapshot the harness records (SPEC-0003
+  §4.9 and R16; SPEC-0002 §9.4), is identical across every build entry, and is
+  never a lockfile or installer digest; the checklist compares each report's
+  recorded hash with the entry whose platform the report names (R23).
+- Revert: collapse provenance back into one block and drop the per-build
+  reproducibility field; R7, R10, R11, §4.2, and the related tests change
+  together, and R23 loses its per-build comparison.
+- Links: [SPEC-0015](../specs/SPEC-0015-release-packaging-and-signing.md) §4.2,
+  R7, R10, R11, R23; [SPEC-0003](../specs/SPEC-0003-evaluation-harness.md) §4.9,
+  R16; [PR #51](https://github.com/bgeneto/seeky/pull/51)
+
+### D-0035 — The release-trust helper in `seeky-provision` and the build-emitted `trusted-keys.json` (2026-11-29)
+- By: `llm:deepseek-flash` (Lane P16 spec author), WP-9.1; recorded at the delegated acceptance
+- Options: have the stdlib-Python release tool implement Ed25519 (a second
+  crypto implementation); add a verification subcommand to `seeky-bench` or a
+  shipped-crate binary (a second CLI contract); or add a dev-only
+  `seeky-provision` example plus two additive `pub` items that emit the
+  compile-time keys and run the SPEC-0013 verifier, with the Python tool
+  shelling out.
+- Chosen: the example plus two additive items, because the Python tool cannot
+  read a Rust constant or call a Rust verifier without a named interface, and one
+  verifier and one key source are safer than a second Ed25519. The example
+  (`crates/seeky-provision/examples/release_trust.rs`, `keys` and `verify` modes)
+  is compiled by `cargo test`, installed by no bundler, and is internal tooling in
+  the ADR-0008 sense. The build job writes `releases/<version>/trusted-keys.json`
+  from the compile-time set (SPEC-0013-R3); the record copies it (SPEC-0015-R17);
+  the checklist compares both and runs `verify` (R29); the Python tool contains
+  no signature code (`python_release_tool_contains_no_signature_implementation`).
+  The items add no dependency and change no existing shape or client behavior;
+  Q11 records that the implementation PR needs the orchestrator's path assignment
+  for the crate SPEC-0013 owns.
+- Revert: withdraw the example and items, and either accept a tested second
+  verifier in the Python tool (renaming R29's rule and removing
+  `trusted-keys.json` from the record) or move the helper to a different
+  non-shipping tool; R17, R29, §4.9, §4.7, and R31 change together.
+- Links: [SPEC-0015](../specs/SPEC-0015-release-packaging-and-signing.md) §4.9,
+  R17, R29, §7 Q11; [SPEC-0013](../specs/SPEC-0013-provisioning-and-distribution.md)
+  §4.1, R2, R3; [PR #51](https://github.com/bgeneto/seeky/pull/51)
+
+### D-0034 — Delegated acceptance of SPEC-0015 v0.4 (2026-11-29)
+- By: `llm:deepseek-flash@2026-11-29` (acceptance reviewer, ADR-0029); records written by the Lane P16 author
+- Options: accept the approved v0.4 draft, send it back for another revision, or
+  leave it Draft.
+- Chosen: accept it, because the reviewer approved it at head `2085339` in a
+  separate session that did not write or edit the document (ADR-0029 decision 1),
+  after three review rounds (B1-B8) that checked 34/34 requirements against §6.1,
+  the installer/asset trust separation, the release-trust helper interface, the
+  `builds[]` record shape, the checklist's D2 item, and the digest-linked release
+  set. The status line is exactly
+  `Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029)`; the header and
+  the [specs index](../specs/README.md#index) row are set in this commit, the
+  version stays 0.4, and no requirement text changed. WP-9.1 and WP-9.2 may start
+  once their plan dependencies are done; the key, certificate, CI-secret, and
+  first-publish actions stay `[human]` (SPEC-0015 §6.4).
+- Revert: restore `Draft` in the [SPEC-0015 header](../specs/SPEC-0015-release-packaging-and-signing.md)
+  and the specs index, and add a superseding entry that names this one; no code
+  exists yet, so nothing else changes.
+- Links: [PR #51](https://github.com/bgeneto/seeky/pull/51),
+  [SPEC-0015 approval](https://github.com/bgeneto/seeky/pull/51#issuecomment-7252223530),
+  [SPEC-0015](../specs/SPEC-0015-release-packaging-and-signing.md) §8
+
 ### D-0033 — SPEC-0006 read-side fields and the SPEC-0011 `snippets.*` shape bump are follow-up revisions (2026-11-29)
 - By: `llm:deepseek-flash` (Lane P15 spec author), WP-4.5, WP-4.10; recorded at the delegated acceptance
 - Options: amend SPEC-0006 and SPEC-0011 silently in the acceptance commits, or record

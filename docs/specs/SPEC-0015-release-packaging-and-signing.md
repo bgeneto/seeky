@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Draft |
+| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
 | Version | 0.4 |
 | Owner | Maintainer (draft written by an agent under [ADR-0029](../adr/0029-autonomous-agent-operation.md)) |
 | Phase / work packages | Phase 9 — WP-9.1, WP-9.2 (WP-9.3 documentation and WP-9.4 GA gate are out of scope) |
@@ -10,11 +10,12 @@
 | Governing docs | vision §2 (P3, P4, P6), §4, §5.1, §5.3; [ADR-0008](../adr/0008-no-sidecar-no-http-api.md), [ADR-0009](../adr/0009-mit-license.md), [ADR-0010](../adr/0010-no-account-no-license-key.md), [ADR-0011](../adr/0011-slim-first-run-provisioning.md), [ADR-0018](../adr/0018-lexical-first-availability.md), [ADR-0022](../adr/0022-permissive-license-gate.md), [ADR-0029](../adr/0029-autonomous-agent-operation.md); [`architecture/distribution-and-provisioning.md`](../architecture/distribution-and-provisioning.md) §1–§13; [`architecture/overview.md`](../architecture/overview.md) §3; [SPEC-0013](SPEC-0013-provisioning-and-distribution.md) (asset manifest, client trust, publish contract); [SPEC-0002](SPEC-0002-engine-api.md) §2, §9.4, §9.5.9 (frozen API, config snapshot, privacy); [SPEC-0003](SPEC-0003-evaluation-harness.md) §4.9, R16 (configuration hash); [methodology](../benchmarks/methodology.md) §5.3, §5.5, §10 |
 | Benchmark gates | D1 per artifact (installer ≤ 25,000,000 bytes), rebuild equality, and the release checklist (all items pass) — §6.2. D2/O3 are measured and owned by [SPEC-0013](SPEC-0013-provisioning-and-distribution.md) and only read here |
 
-> **Draft.** Written to the [template](_template.md); **not Accepted**. No work
-> package may start until an independent acceptance reviewer records its verdict
-> in the PR ([ADR-0029](../adr/0029-autonomous-agent-operation.md) §4 step 2).
-> **This draft creates no key, certificate, account, secret, or release.** Every
-> step that needs one is marked `[human]` and is a maintainer action
+> **Accepted** (delegated: `llm:deepseek-flash@2026-11-29`, ADR-0029) at v0.4,
+> after the acceptance reviewer approved head `2085339` in the PR without
+> writing or editing the document. WP-9.1 and WP-9.2 may start now that their
+> plan dependencies are done.
+> **No key, certificate, account, secret, or release is created by this spec.**
+> Every step that needs one is marked `[human]` and is a maintainer action
 > (AGENTS §4, ADR-0029 decision 5, [SPEC-0013](SPEC-0013-provisioning-and-distribution.md)
 > R32). This spec fixes the artifact contract, the checklist, and what the
 > release record must prove — not who holds the keys.
@@ -921,6 +922,7 @@ release checklist as `[human]` evidence (ADR-0029 decision 5).
 
 | Version | Date | Change |
 |---|---|---|
+| 0.4 (Accepted) | 2026-11-29 | Delegated acceptance ([ADR-0029](../adr/0029-autonomous-agent-operation.md)) at head `2085339` in [PR #51](https://github.com/bgeneto/seeky/pull/51): the status line is `Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029)`; the version, requirements, interfaces, and tests are unchanged from 0.4. |
 | 0.4 | 2026-11-29 | Third-review correction: the `notes` map now carries `{ "file", "sha256" }` for both locales, so every file R31 commits is digest-linked; R7 requires both note locales with digests, R31 says "both notes files" and names `notes_digest_mismatch_fails_the_release`, §4.2 adds the notes rule, and `release_record_links_record_files_by_digest` covers both locales. |
 | 0.3 | 2026-11-29 | Second-review corrections: §6.4 item 7 now matches R3 — the installer makes no request; the first launch (and a later one) makes only SPEC-0013's provisioning requests, with no registration or license check; R31 adds `trusted-keys.json` to the committed release set and links it by digest, and the record gains `asset_trust.trusted_keys_sha256` (§4.2), with the digest test renamed to `release_record_links_record_files_by_digest`. |
 | 0.2 | 2026-11-29 | Review 1 corrections (B1–B5 and the non-blocking set): R3 separates the network-free installer from SPEC-0013's first-launch provisioning; R17/R29 and §4.9 name the build-emitted `trusted-keys.json` and the non-shipping `seeky-provision` release-trust helper, so the Python tool reuses the verifier and key set instead of duplicating Ed25519; R7/R10/R11/§4.2 replace the single `build` block with per-build `builds[]` provenance and define `config_hash` as the evaluation-snapshot digest; R23 adds D2 (owned by SPEC-0013) and `budget.D2`, and `manifest` is compatibility only; R26 says "bundled or advertised" native runtime; R5 cites `release.installer_budget_bytes`, R6 states the macOS/WKWebView case, R9 fixes the `SHA256SUMS` emitter, R16 owns the 60-day rule, R21 keeps O3, R25 admits `review_required` only through SPEC-0013's flag; §6.4 item 4 cross-references bucket provisioning and item 7 restates the first-launch rule; §7 adds Q11 and C3 is clarified. 96 named checks, all requirements covered. |
