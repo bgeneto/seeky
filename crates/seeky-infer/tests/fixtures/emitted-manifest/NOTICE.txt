@@ -1,0 +1,1 @@
+Synthetic, redistributable Seeky test fixture; no third-party weights.

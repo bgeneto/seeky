@@ -1,0 +1,119 @@
+{
+  "components": [
+    {
+      "decode": null,
+      "image_preprocessing": null,
+      "io": {
+        "dimension": 4,
+        "inputs": [
+          {
+            "dtype": "i64",
+            "name": "input_ids",
+            "role": "input_ids"
+          },
+          {
+            "dtype": "i64",
+            "name": "attention_mask",
+            "role": "attention_mask"
+          }
+        ],
+        "metric": "cosine",
+        "normalize": true,
+        "output_activation": "none",
+        "outputs": [
+          {
+            "dtype": "f32",
+            "name": "sentence_embedding",
+            "role": "embeddings"
+          }
+        ],
+        "pooling": "in_graph",
+        "truncatable_to": []
+      },
+      "modality": "text",
+      "name": "text",
+      "parity": {
+        "load_check_tolerance": 0.99,
+        "metric": "cosine",
+        "reference_precision": "fp32",
+        "thresholds": {
+          "max_cer_delta_points": null,
+          "max_ndcg10_drop_points": 0.5,
+          "min_cross_modal_recall_at_10": null,
+          "min_kendall_tau_b": null,
+          "min_mean_cosine": 0.99,
+          "min_neighbor_recall_at_100": 0.98
+        },
+        "vectors_file": {
+          "bytes": 524,
+          "path": "parity_text.jsonl",
+          "sha256": "fc03297abf088b7b8fec6324fb6c0b69ff9be3375d0dbb94d4680059b7ec9da1"
+        }
+      },
+      "prompts": {
+        "fixed_transcription_prompt": null,
+        "instruction": null,
+        "passage": null,
+        "query": null
+      },
+      "tokenizer": {
+        "add_special_tokens": false,
+        "bos_id": null,
+        "eos_id": null,
+        "files": [
+          {
+            "bytes": 360,
+            "path": "tokenizer.json",
+            "sha256": "761d7defc0bbb0136579e823e66ba7bd5eaf101eb2305d3c110e10b353e8c3a2"
+          }
+        ],
+        "max_tokens": 16,
+        "pad_id": 0,
+        "padding_side": "right",
+        "pair_format": null,
+        "revision": "tok-v1"
+      },
+      "variants": [
+        {
+          "ep_hints": null,
+          "files": [
+            {
+              "bytes": 392,
+              "path": "text_fp32.onnx",
+              "sha256": "a6a3add2924414a49c4ff0a771c64b1e963cc19b957dcbaf01d19f4a52a06a37"
+            }
+          ],
+          "parity_group": "pg-v1-b77d1e3144ffe67b",
+          "precision": "fp32",
+          "providers": [
+            "cpu"
+          ],
+          "shape_mode": {
+            "kind": "dynamic"
+          },
+          "variant_id": "text-fp32"
+        }
+      ]
+    }
+  ],
+  "default_channel": "text",
+  "id": "fixture/tiny-embed/v1",
+  "languages": [
+    "en"
+  ],
+  "license": {
+    "license_file": "LICENSE.txt",
+    "notice_file": "NOTICE.txt",
+    "spdx": "Apache-2.0",
+    "status": "allowed",
+    "upstream_url": null,
+    "use_policy_note": null
+  },
+  "modalities": [
+    "text"
+  ],
+  "revision": "2026.11.r1",
+  "role": "embedding",
+  "schema_version": 1,
+  "space_id": "fixture/tiny/2026.11.r1"
+}

@@ -1,0 +1,37 @@
+{
+  "attention": "eager",
+  "candidate_digest": "0000000000000000000000000000000000000000000000000000000000000000",
+  "candidate_id": "fixture/tiny-embed/v1",
+  "exporter": {
+    "implementation": "hand-built fixture graph",
+    "onnx": "1.19.1",
+    "onnxruntime": "n/a",
+    "package": "seeky-model-export",
+    "torch": "n/a",
+    "version": "2.0.0"
+  },
+  "failure": null,
+  "graphs": [
+    {
+      "error": null,
+      "files": [
+        {
+          "bytes": 392,
+          "path": "text.onnx",
+          "sha256": "a6a3add2924414a49c4ff0a771c64b1e963cc19b957dcbaf01d19f4a52a06a37",
+          "shape": "dynamic"
+        }
+      ],
+      "name": "text",
+      "status": "ok",
+      "unsupported_operators": []
+    }
+  ],
+  "opset": 17,
+  "revision": "2026.11.r1",
+  "schema_version": 1,
+  "seed": 0,
+  "static_buckets": [],
+  "status": "ok",
+  "unsupported_operators": []
+}

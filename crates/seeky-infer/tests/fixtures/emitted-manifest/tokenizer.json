@@ -1,0 +1,22 @@
+{
+  "version": "1.0",
+  "truncation": null,
+  "padding": null,
+  "added_tokens": [],
+  "pre_tokenizer": {
+    "type": "Whitespace"
+  },
+  "post_processor": null,
+  "decoder": null,
+  "model": {
+    "type": "WordLevel",
+    "vocab": {
+      "[UNK]": 0,
+      "alpha": 1,
+      "beta": 2,
+      "gamma": 3,
+      "delta": 4
+    },
+    "unk_token": "[UNK]"
+  }
+}

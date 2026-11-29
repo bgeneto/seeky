@@ -1,0 +1,4 @@
+{"expected":[0.0,1.0,0.0,0.0],"id":"p0","inputs":{"attention_mask":[[1]],"input_ids":[[3]]},"kind":"passage","text":"gamma"}
+{"expected":[1.0,0.0,0.0,0.0],"id":"p1","inputs":{"attention_mask":[[1]],"input_ids":[[1]]},"kind":"passage","text":"alpha"}
+{"expected":[0.948683,0.316228,0.0,0.0],"id":"q0","inputs":{"attention_mask":[[1,1]],"input_ids":[[1,2]]},"kind":"query","text":"alpha beta"}
+{"expected":[0.707107,0.707107,0.0,0.0],"id":"q1","inputs":{"attention_mask":[[1]],"input_ids":[[2]]},"kind":"query","text":"beta"}
