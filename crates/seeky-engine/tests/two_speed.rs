@@ -1136,10 +1136,15 @@ fn active_generation_backlog_outranks_building_generation() -> common::TestResul
     let _ = engine
         .index_control()
         .wait_for_reconcile(Duration::from_secs(30));
-    assert!(wait_until(|| {
+    let settled = wait_until(|| {
         let status = engine.index_control().status();
         status.lanes[1].pending == 0
-    }));
+    });
+    assert!(
+        settled,
+        "the semantic lane drains: {:?}",
+        engine.index_control().status()
+    );
     let calls = recorder.calls.lock().unwrap().clone();
     assert!(calls.len() >= 2, "{} calls", calls.len());
     let first = &calls[0];
@@ -1150,20 +1155,24 @@ fn active_generation_backlog_outranks_building_generation() -> common::TestResul
         calls.len()
     );
     // Both jobs settled, and the building job survived the active completion.
-    let status = engine.index_control().status();
-    assert_eq!(status.lanes[1].failed, 0, "{status:?}");
-    assert!(
-        status
+    // The completed build is then promoted and the superseded generation is
+    // collected (SPEC-0006-R35, R37), so wait for the lifecycle, not just for
+    // an empty queue: coverage must name the former building generation as the
+    // active one. The ordering assertion above is what this test is about.
+    let promoted = wait_until(|| {
+        engine
+            .index_control()
+            .status()
             .coverage
             .iter()
-            .any(|coverage| coverage.generation.0 == active)
-    );
+            .any(|coverage| coverage.generation.0 == building && coverage.active)
+    });
     assert!(
-        status
-            .coverage
-            .iter()
-            .any(|coverage| coverage.generation.0 == building)
+        promoted,
+        "the completed build serves: {:?}",
+        engine.index_control().status()
     );
+    assert_eq!(engine.index_control().status().lanes[1].failed, 0);
     engine.shutdown()?;
     Ok(())
 }
