@@ -65,7 +65,8 @@ mod screen {
 vector-screen --variant <id> --dir <model/slice> --model <id> --slice <id> \
 --run <file.trec> --stats <file.json> [--depth 100] [--repeat 5] [--probe 4] \
 [--truncate <dims>] [--data-dir <dir>] [--component-dir <dir>] \
-[--scale-docs <n>] [--update-batch 1000] [--queries <n>]
+[--scale-docs <n>] [--update-batch 1000] [--queries <n>] \
+[--expansion-search <n>] [--connectivity <n>]
 
 variants:
   exact-f32        as-built exact f32 scan over SQLite (the store backend)
@@ -101,6 +102,15 @@ variants:
             .map(|value| value.parse())
             .transpose()?;
         let update_batch = number(&values, "--update-batch", UPDATE_BATCH)?;
+        // HNSW's quality/latency dial. A graph that misses Q5 at the default
+        // expansion is not a rejected graph; it is a graph measured at the
+        // wrong setting, which is what the report's recall curve shows.
+        let expansion_search = number(
+            &values,
+            "--expansion-search",
+            seeky_store::DEFAULT_EXPANSION_SEARCH,
+        )?;
+        let connectivity = number(&values, "--connectivity", seeky_store::DEFAULT_CONNECTIVITY)?;
         let truncate: Option<u32> = values
             .get("--truncate")
             .map(|value| value.parse())
@@ -183,6 +193,8 @@ variants:
             store_ms: 0.0,
             component_ms: 0.0,
             component_bytes: 0,
+            connectivity,
+            expansion_search,
         };
         let data_dir = values
             .get("--data-dir")
@@ -408,6 +420,8 @@ variants:
         store_ms: f64,
         component_ms: f64,
         component_bytes: u64,
+        connectivity: usize,
+        expansion_search: usize,
     }
 
     impl Built {
@@ -575,10 +589,12 @@ variants:
                 } else {
                     seeky_store::UsearchScalar::F32
                 };
-                let usearch_config = match scalar {
+                let mut usearch_config = match scalar {
                     seeky_store::UsearchScalar::F32 => seeky_store::UsearchConfig::f32(),
                     seeky_store::UsearchScalar::I8 => seeky_store::UsearchConfig::i8(),
                 };
+                usearch_config.connectivity = self.connectivity.max(1);
+                usearch_config.expansion_search = self.expansion_search.max(1);
                 self.space = space_for(
                     model,
                     slice,
@@ -652,15 +668,6 @@ variants:
             }
             #[cfg(feature = "vector-challenger-usearch")]
             if let Some(index) = self.usearch.take() {
-                let scalar = if self.variant == "usearch-i8" {
-                    seeky_store::UsearchScalar::I8
-                } else {
-                    seeky_store::UsearchScalar::F32
-                };
-                let usearch_config = match scalar {
-                    seeky_store::UsearchScalar::F32 => seeky_store::UsearchConfig::f32(),
-                    seeky_store::UsearchScalar::I8 => seeky_store::UsearchConfig::i8(),
-                };
                 let mut writer = seeky_store::UsearchVectorWriter::from_index(index, None);
                 let mut changes: Vec<VectorChange<'_>> = Vec::with_capacity(take * 2);
                 for (index, vector) in values.iter().enumerate() {
@@ -679,7 +686,6 @@ variants:
                 writer.apply(&changes)?;
                 writer.commit(ChangeSeq(take as u64))?;
                 let elapsed = started.elapsed().as_secs_f64() * 1000.0;
-                let _ = usearch_config;
                 return Ok(serde_json::json!({
                     "upserts": take,
                     "deletes": take,
