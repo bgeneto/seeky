@@ -104,6 +104,9 @@ jobs:
       - name: Test the workspace without hardware features
         run: cargo test --workspace
 
+      - name: Release-gate the extraction panic guard (ADR-0032)
+        run: cargo run --release -p seeky-engine --example extraction_panic_gate
+
   deny:
     name: cargo-deny (bans, licenses, advisories, sources)
     runs-on: ubuntu-latest
