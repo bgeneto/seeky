@@ -892,6 +892,14 @@ impl FstFilenameIndex {
             .and_then(|index| self.postings.get(index))
             .map_or(&[], Vec::as_slice)
     }
+
+    /// Record the best weight a term earned for the documents of one term.
+    fn raise(&self, best: &mut BTreeMap<usize, f32>, value: u64, weight: f32) {
+        for index in self.postings_of(value) {
+            let entry = best.entry(*index as usize).or_insert(0.0);
+            *entry = entry.max(weight);
+        }
+    }
 }
 
 impl FilenameIndex for FstFilenameIndex {
@@ -918,23 +926,22 @@ impl FilenameIndex for FstFilenameIndex {
         }
         let mut scores: BTreeMap<usize, f32> = BTreeMap::new();
         for term in &terms {
-            // Exact, then prefix, then bounded fuzzy: a term earns the weight
-            // of its best match, so a file named exactly after the query is
-            // not outranked by a longer file that merely starts the same way.
-            for (candidate, value) in self.prefix_postings(term) {
-                let weight = if candidate == *term { 3.0 } else { 2.0 };
-                for index in self.postings_of(value) {
-                    let entry = scores.entry(*index as usize).or_insert(0.0);
-                    *entry = entry.max(weight);
-                }
+            // Exact, then prefix, then bounded fuzzy: each term earns the
+            // weight of its best match *and* is summed across the query's
+            // terms, so a file that matches every term outranks a longer file
+            // that matches all but one.
+            let mut best: BTreeMap<usize, f32> = BTreeMap::new();
+            for (matched, value) in self.prefix_postings(term) {
+                let weight = if matched == *term { 3.0 } else { 2.0 };
+                self.raise(&mut best, value, weight);
             }
             for (value, distance) in self.fuzzy_postings(term) {
                 let length = term.chars().count().max(1) as f32;
                 let weight = 1.0 - f32::from(distance) / length;
-                for index in self.postings_of(value) {
-                    let entry = scores.entry(*index as usize).or_insert(0.0);
-                    *entry = entry.max(weight);
-                }
+                self.raise(&mut best, value, weight);
+            }
+            for (index, weight) in best {
+                *scores.entry(index).or_insert(0.0) += weight;
             }
         }
         let scale = terms.len() as f32;

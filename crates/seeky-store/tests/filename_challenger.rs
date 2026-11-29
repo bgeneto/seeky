@@ -249,6 +249,31 @@ fn names(dir: &TestDir, store: &Store) -> TestResult {
     Ok(())
 }
 
+/// Two files whose PoC order disagrees with their coverage, for the scoring
+/// regression: the `budget` file matches one term of `budget ledger quarterly`
+/// and is newer, the `budget ledger` file matches two and is older, so only
+/// coverage can put the fuller match first.
+fn coverage(dir: &TestDir, store: &Store) -> TestResult {
+    let root = common::add_root(store, dir.path())?;
+    put(
+        dir,
+        store,
+        &root,
+        "Budget",
+        "files/documents/finance/2027/budget.xlsx",
+        1_700_000_020,
+    )?;
+    put(
+        dir,
+        store,
+        &root,
+        "Budget ledger",
+        "files/documents/finance/2019/budget ledger.docx",
+        1_700_000_001,
+    )?;
+    Ok(())
+}
+
 /// R21: every challenger returns sorted, bounded, finite, deterministic hits.
 fn assert_contract(index: &dyn FilenameIndex, query: &str, limit: usize) {
     let hits = index
@@ -285,6 +310,38 @@ fn assert_contract(index: &dyn FilenameIndex, query: &str, limit: usize) {
         )
         .expect("search");
     assert_eq!(hits, again, "identical input must agree");
+}
+
+/// A file that matches more of a query outranks a newer file that matches less.
+///
+/// Regression: the `fst` scorer first took the maximum weight per document
+/// across terms instead of summing per term, so a file matching one term tied
+/// with a file matching two and the PoC recency order decided. Both files are
+/// otherwise identical in kind, so the recency order is the only alternative
+/// explanation and the assertion is about coverage alone.
+#[test]
+fn full_coverage_outranks_partial_coverage_in_every_challenger() -> TestResult {
+    let harness = Harness::new(coverage)?;
+    let documents = documents_of(&harness.store)?;
+    let fuller = documents
+        .iter()
+        .find(|document| document.rel_path.ends_with(".docx"))
+        .expect("docx")
+        .file;
+    let newer = documents
+        .iter()
+        .find(|document| document.rel_path.ends_with(".xlsx"))
+        .expect("xlsx")
+        .file;
+    // The PoC order alone puts the newer file first; coverage must invert it.
+    assert_eq!(harness.sql("budget ledger quarterly", 10)?[0], newer);
+    for backend in &harness.backends {
+        let name = backend.name;
+        let hits = ids(backend.index.as_ref(), "budget ledger quarterly", 10)?;
+        assert_eq!(hits.first().copied(), Some(fuller), "{name}");
+        assert_eq!(hits.get(1).copied(), Some(newer), "{name}");
+    }
+    Ok(())
 }
 
 #[test]
