@@ -12,6 +12,12 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Progressive search API v2 accepted (SPEC-0002 §10, delegated): pull-based
+  `Instant`/`Hybrid`/`Refined`/`Reranked` sessions with start/next/cancel,
+  S1-S6 budgets, supersession, typed terminal outcomes, interactive filters,
+  structured snippets, and capability gating. v1 search, commands, and goldens
+  stay frozen; telemetry/snapshot schema 2 and `EngineError::SearchBusy` are the
+  three declared versioned changes. WP-4.3 implements it.
 - Engine provider surface (WP-5.1, SPEC-0012): `providers.*` settings,
   hardware/availability/measurement and diagnostics accessors, provider-event
   forwarding to the shell sink, policy persistence, and per-workload selection

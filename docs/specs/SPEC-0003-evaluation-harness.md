@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Accepted (maintainer pre-approval in /goal) |
-| Version | 0.4 (Phase 1 quality, statistics, reporting, performance, CI smoke; Q4 metrics per ADR-0036) |
+| Version | 0.5 (Phase 1 quality, statistics, reporting, performance, CI smoke; Q4 per ADR-0036; SPEC-0002 v2 run records use schema 2) |
 | Owner | Maintainer |
 | Phase / work packages | Phase 1 — WP-1.1, WP-1.2, WP-1.5, WP-1.6, WP-1.8 |
 | Crates touched | `seeky-eval` (new implementation); `tools/seeky-bench` (new workspace tool); `bench/datasets/` and `bench/exposures/` data contracts |
@@ -1606,6 +1606,7 @@ an error, never a quality result.
 | Version | Date | Change |
 |---|---|---|
 | 0.4 | 2026-11-29 | Maintainer decision (ADR-0036, D-0077): added R33 and the §4.4 `CollapsibleDuplicateRate@k` and family `Recall@k` definitions with a §5.8 B reference example, so gate Q4 measures only duplicates SPEC-0010-R29 permits collapsing and content-level recall; R8 and the existing metrics are unchanged |
+| 0.5 | 2026-11-29 | SPEC-0002 v2 acceptance (ADR-0029): progressive-search run records use schema 2 (extended stage names and telemetry); v1/v1.1 runs remain schema 1 and their config-hash baseline is unchanged. No requirement edited. |
 | 0.3 | 2026-11-27 | WP-1.5 completed R23–R24: pinned `beir-trec-covid`, `mldr-en`, `mmarco-pt`, `mmarco-pt-en`, `mmarco-en-pt`, `miracl-es`, and `quati-pt` with `files_root: null` Stage A manifests, deterministic 50/50 carve-outs for single-split sources, and offline verification across all 11 datasets |
 | 0.3 | 2026-11-27 | ADR-0026: R30 and §5.6 accept records verified or adjudicated by a human or model reviewer; wording only, the gate logic already counted any recorded verifier |
 | 0.3 | 2026-11-27 | WP-1.8 implemented R29-R31: `compare --gate wp1.8` applies the §5.6 rules in order and emits one typed gate row (reason code in `details` and `observed.reason`) in a `smoke_gate` report; R31 run invariants read each `run.trec`; R30 reads provenance from the committed set; `.github/workflows/smoke-gate.yml` is dormant until `sdc-smoke-v1` is published (H6) |

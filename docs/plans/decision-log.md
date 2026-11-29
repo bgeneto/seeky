@@ -22,6 +22,24 @@ Entry format:
 
 ## Entries
 
+### D-0091 — SPEC-0002 v2 accepted; progressive sessions are the v2 transport (2026-11-29)
+- By: orchestrator; accepted by the delegated reviewer under ADR-0029
+- Question: accept the progressive-search API and settle its open questions?
+- Options: accept with the recorded resolutions, or keep iterating.
+- Chosen: accept. Q1 S4 is measured on the observable terminal outcome (a
+  single ONNX run is not preemptible); Q2 the session is a pull handle; Q8
+  interactive filters are allowed on sessions while `search_with` keeps the v1.1
+  rejection; Q11 adds `EngineError::SearchBusy` plus the telemetry enum
+  variants; Q12 publishes `IndexControl` but not a unified `Engine::subscribe`.
+  The three versioned v1.1 changes are telemetry schema 2, snapshot schema 2
+  (new baseline), and `SearchBusy`; v1 search/commands/goldens stay frozen.
+  SPEC-0003 records schema 2 only for v2 runs; the overview's four emissions
+  are corrected in D-0089.
+- Revert: a v2.x ADR may change the transport or budgets; v1 stays frozen.
+- Links: [PR #93](https://github.com/bgeneto/seeky/pull/93),
+  [SPEC-0002](../specs/SPEC-0002-engine-api.md) §10,
+  [SPEC-0010](../specs/SPEC-0010-ranking-pipeline.md)
+
 ### D-0090 — Provider settings are exposed; application waits on the infer API (2026-11-29)
 - By: orchestrator, WP-5.1
 - Question: how much of the engine-side provider surface should 1.0 apply when
