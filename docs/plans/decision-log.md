@@ -22,7 +22,23 @@ Entry format:
 
 ## Entries
 
-### D-0077 — Q4 gate definition versus SPEC-0010-R29 (2026-11-29)
+### D-0078 — Q4 passes on the collapsible-only metric; both are default report metrics (2026-11-29)
+- By: orchestrator, WP-4.5/WP-4.12
+- Question: does near-duplicate collapsing meet the redefined Q4, and should the
+  new metrics be requested by default?
+- Options: report them only when a report opts in, or request them everywhere.
+- Chosen: Q4 passes — collapsible duplicate rate 14.17 % to 0.00 % (< 5 %) and
+  family Recall rises 0.4774 to 0.5216 — and both `collapsible_duplicate_rate_k`
+  and `family_recall_k` are in `DEFAULT_METRICS` because SPEC-0003-R33 says the
+  evaluator "shall also compute" them. The all-kinds rate stays 15.42 % and is
+  exactly the extension/version/scan pairs R29 protects; no threshold changed.
+  The threshold-12 simhash control is deterministic after PR #85's sort fix.
+- Revert: drop the metrics from defaults only with a SPEC-0003 change.
+- Links: [PR #85](https://github.com/bgeneto/seeky/pull/85),
+  [report](../benchmarks/results/2026-11-29-near-duplicates/report.md),
+  [SPEC-0003](../specs/SPEC-0003-evaluation-harness.md)
+
+### D-0077 - Q4 gate definition versus SPEC-0010-R29 (2026-11-29)
 - By: maintainer, WP-4.5 escalation (recorded by `llm:claude-opus-5-5@claude-opus-5-5`)
 - Question: Q4 (duplicate rate@10 ≤ 5 % over all cluster kinds, literal
   Recall@10 not lower) cannot pass under R29, which forbids collapsing across

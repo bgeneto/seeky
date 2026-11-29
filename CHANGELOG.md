@@ -18,8 +18,9 @@ roadmap (§6), with the date.
   down-weighting that never deletes, and counted missing digests. The all-kinds
   top-10 duplicate rate falls from 27.08 % to 15.42 % with family-aware quality
   unchanged; Q4 was redefined by ADR-0036 to count only R29-collapsible
-  duplicates, whose metric (SPEC-0003-R33) is the remaining verification. The
-  default keeps dedupe off.
+  duplicates; that metric (SPEC-0003-R33) now passes Q4 at 0.00 % with family
+  Recall rising 0.4774 to 0.5216. The default keeps dedupe off.
+- Q4 metrics in the default report (SPEC-0003-R33): `collapsible_duplicate_rate_k` and `family_recall_k` are computed beside nDCG/MRR/Recall, reported unavailable without cluster labels, and the simhash control is deterministic.
 - Embedding Stage B (WP-2.6): the three compact finalists are exported and
   measured with parity-on-load (cos 0.9999–1.0000, R@100 0.9885–0.9988);
   `gte-multilingual-base` fp16 fails parity-on-load and is refused, so the mid
