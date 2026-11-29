@@ -20,8 +20,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-const AREAS: [&str; 7] = [
-    "embedder", "reranker", "sparse", "snippet", "lexical", "ocr", "visual",
+const AREAS: [&str; 8] = [
+    "embedder", "reranker", "sparse", "snippet", "lexical", "filename", "ocr", "visual",
 ];
 const STAGES: [&str; 3] = ["screen", "deploy", "confirm"];
 
@@ -1096,6 +1096,12 @@ fn budget_checks(area: &str, cost: &Cost) -> BTreeMap<String, Check> {
                 "I3".into(),
                 check(cost.passages_per_second, I3_PASSAGES_PER_SECOND, false),
             );
+        }
+        "filename" => {
+            // S1 is the Instant stage and the filename channel is part of it,
+            // so the same p95 ceiling applies. I3 is not: it counts passages
+            // per second, and a filename component indexes files.
+            checks.insert("S1".into(), check(cost.query_p95_ms, S1_P95_MS, true));
         }
         "ocr" => {
             checks.insert("O3".into(), check(bytes, O3_BYTES as f64, true));
