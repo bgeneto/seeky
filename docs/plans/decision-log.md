@@ -22,6 +22,136 @@ Entry format:
 
 ## Entries
 
+### D-0028 — SPEC-0012 lane decisions: supplier, latent GPU path, licence gate, follow-ups (2026-11-29)
+- By: `llm:deepseek-flash` (spec author, Lane P13), WP-5.1; accepted under the ADR-0029 delegation
+- Options: model Windows ML as a new manifest `ProviderKind` value, or as an EP
+  supplier over an existing kind; ship a GPU provider for `full_speed`, or leave
+  the path latent; admit vendor EP binaries on vendor documentation, or gate
+  each on ADR-0022; keep the manifest-tightening rule in SPEC-0012 only, or move
+  it into SPEC-0005.
+- Chosen: supplier — `EpSupplier::WindowsMl` over an existing `ProviderKind`, so
+  `ProviderKind`, `InferEvent`, and `model.json` v1 stay unchanged; latent GPU —
+  ADR-0025's full-speed discrete GPU is honoured in R9/§5.3 but has no eligible
+  provider in 1.0 (ADR-0016 §3 ships no GPU runtime; WP-5.7 freezes CUDA); gate —
+  R30 requires each vendor EP binary and its required runtime pieces to be
+  licence-screened and recorded before publish or load, a `review_required` EP
+  is refused even with the model licence flag, and unclear terms stop the work
+  package for the maintainer queue; follow-ups — the K3 re-test and the
+  EP-library budget ceiling are proposed for plan §16, and R16's
+  `StaticBuckets ≥ tokenizer.max_tokens` inspection rule is proposed as a
+  SPEC-0005 v1.1 row (Q11) before WP-5.2 ships it.
+- Revert: supersede with an ADR if WP-5.6 needs a distinct manifest provider
+  value, if an opt-in GPU pack lands, or if an EP's terms become clear enough to
+  admit; withdraw the SPEC-0005 v1.1 proposal and relax R16 in the same change.
+- Links: [PR #45](https://github.com/bgeneto/seeky/pull/45),
+  [SPEC-0012](../specs/SPEC-0012-execution-providers-and-npu.md) §3.4, §3.6,
+  §5.12, §7 Q1/Q2/Q9/Q11
+
+### D-0027 — One write path for assets; keys and the bucket stay maintainer-only (2026-11-29)
+- By: `llm:deepseek-flash` (spec author, Lane P13), WP-6.1; accepted under the ADR-0029 delegation
+- Options: let `seeky-provision` upload as well as download; put the publisher in
+  a shipped crate; put it in a non-shipping workspace member; leave the location
+  unspecified; and either include the notices screen here or leave it to the
+  desktop spec.
+- Chosen: `tools/seeky-publish` is the only write path — a workspace member with
+  `publish = false`, never a dependency of the app, tested against a fake store;
+  `seeky-provision` stays read-only with no write-capable storage client;
+  generating the signing key pair, holding or rotating it, provisioning the
+  bucket, writing CI secrets, signing the installer, and the first real publish
+  are maintainer actions (ADR-0029 decision 5, AGENTS §4), and only the
+  maintainer-triggered CI publish job — from maintainer-provisioned secrets —
+  reaches the real bucket; notices are **data** here (R26) and the view is
+  SPEC-0014 / WP-7.6, so the plan's WP-6.5 row should read "notices data".
+- Revert: move the publisher or grant upload rights only through a new ADR, and
+  never by widening a client credential.
+- Links: [PR #46](https://github.com/bgeneto/seeky/pull/46),
+  [SPEC-0013](../specs/SPEC-0013-provisioning-and-distribution.md) §2, §6.3,
+  §7 Q9; R5, R26, R32
+
+### D-0026 — D2 is missed; the budget decision is escalated, not waived (2026-11-29)
+- By: `llm:deepseek-flash` (spec author, Lane P13), WP-6.1; accepted under the ADR-0029 delegation
+- Options: hide the miss behind the K1 proxy figures; report the worst case
+  (470 MB embedder + 1.22 GB reranker, 6.8× D2); report the smallest
+  parity-passing pair; change a locked budget inside a spec.
+- Chosen: report both and escalate. The WP-0.6 report's smallest
+  **parity-passing** pair — `bekko-a8m` published-default (130,099,079 B) +
+  `hs-rerank-1` published-default (160,582,339 B) + the ORT CPU runtime
+  (14,877,304 B) ≈ **305.6 MB, about 1.22× the 250 MB D2 ceiling** — is stated in
+  SPEC-0013 §6.2 with the caveat that those are supplementary, not
+  kill-criterion, rows. Phase 6's exit evidence ("D1/D2 met") is therefore
+  contingent on a smaller selected model (WP-2.6 / WP-4.8) or a budgets ADR. No
+  locked budget is changed by a spec, and the miss is not hidden.
+- Revert: none needed; when a selected set fits D2 or the budgets ADR lands,
+  record the number and the report that proves it.
+- Links: [PR #46](https://github.com/bgeneto/seeky/pull/46),
+  [SPEC-0013](../specs/SPEC-0013-provisioning-and-distribution.md) §6.2, §7 Q4,
+  R6, R28; `docs/benchmarks/results/2026-11-27-ort-gate/summary.md`
+
+### D-0025 — Ed25519 detached signatures with compile-time public keys; custody in SPEC-0015 (2026-11-29)
+- By: `llm:deepseek-flash` (spec author, Lane P13), WP-6.1; accepted under the ADR-0029 delegation
+- Options: sign the manifest with an embedded symmetric secret; fetch keys at
+  runtime; embed a set of public keys and rotate only through app updates; defer
+  the signature decision to the unwritten release spec.
+- Chosen: Ed25519 (RFC 8032) over the exact bytes of `manifest.json`, with the
+  signature in `manifest.json.sig` as 128 lowercase hex characters; the client
+  carries a compile-time set of public keys (ID → 32 bytes), names the key with
+  `signing_key_id`, and refuses an unknown key as `SignatureRejected`. Rotation
+  happens only through an app update that adds a key ID; there is no runtime key
+  fetch. Key generation, custody, the rotation ceremony, and the installer
+  certificate belong to SPEC-0015 (unwritten); if it chooses another container
+  (for example JWS), SPEC-0013 §4.1 and R2 change together before WP-6.1 starts.
+- Revert: supersede with the release spec's container, keeping the
+  verify-before-use ordering and the rejection of unknown keys.
+- Links: [PR #46](https://github.com/bgeneto/seeky/pull/46),
+  [SPEC-0013](../specs/SPEC-0013-provisioning-and-distribution.md) §4.1, §7 Q2;
+  R2, R3
+
+### D-0024 — Hash-pinned `model_json`, and capability data without a v1 API change (2026-11-29)
+- By: `llm:deepseek-flash` (spec author, Lane P13), WP-6.1; accepted under the ADR-0029 delegation
+- Options: embed the full model manifest in the asset manifest, or ship a
+  hash-pinned `model.json` file; expose capabilities through the v1 engine
+  status/search payloads, through a provisioner-owned sink, or through an
+  undeclared SPEC-0002 amendment.
+- Chosen: hash-pinned `model_json` — the asset manifest names the file with the
+  `model_json` role and pins its SHA-256, so SPEC-0005's schema stays the only
+  model schema and there is no second copy of the truth (architecture §5 allows
+  either). Capability state is exposed through
+  `ProvisionEvent::CapabilityChanged`, `ProvisionCapabilities`, and a
+  provisioner-owned `ProvisionEventSink` implemented by the shell; the v1 and
+  v1.1 status and search payloads do not change, result-carried flags are
+  deferred to SPEC-0012-R31 / SPEC-0002 v2, and adding
+  `provisioning_progress`/`capabilities_changed` to SPEC-0002's `EngineEvents`
+  is recorded as a **proposed additive SPEC-0002 v1.x row**, not assumed.
+- Revert: embed the model manifest or move the capability surface into SPEC-0002
+  only through that spec's own change with a version bump.
+- Links: [PR #46](https://github.com/bgeneto/seeky/pull/46),
+  [SPEC-0013](../specs/SPEC-0013-provisioning-and-distribution.md) §4.1, §4.3,
+  §4.5, §7 Q1/Q11; R18, R20, R31
+
+### D-0023 — Delegated acceptance of SPEC-0012 v0.4 and SPEC-0013 v0.3 (2026-11-29)
+- By: orchestrator, Phase 5/6 spec lane (ADR-0029 decision 1 delegated acceptance)
+- Options: accept both drafts as reviewed; send them back for another
+  correction pass; escalate to the maintainer.
+- Chosen: accept both. SPEC-0012 v0.4 (head `5c511f9`) and SPEC-0013 v0.3 (head
+  `9b389f8`) were reviewed in independent sessions that did not write or edit
+  either document; every blocking finding was closed in the document text over
+  three (SPEC-0012) and two (SPEC-0013) passes, and the last review of
+  SPEC-0012 left one one-line contradiction which is closed in v0.4. Both
+  headers now read
+  `Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029)` with their
+  versions unchanged; requirement text was not edited in this acceptance commit.
+  The specs remain deliverables for Phase 5 and Phase 6; no requirement is
+  implemented by this entry.
+- Revert: set both headers back to `Draft`, remove the two index rows, and add a
+  new entry naming this one; implementation must stop until a reviewer accepts
+  again.
+- Links: [PR #45](https://github.com/bgeneto/seeky/pull/45) and its
+  [third review](https://github.com/bgeneto/seeky/pull/45#issuecomment-7251653393);
+  [PR #46](https://github.com/bgeneto/seeky/pull/46) and its
+  [second review](https://github.com/bgeneto/seeky/pull/46#issuecomment-7251489509);
+  [SPEC-0012](../specs/SPEC-0012-execution-providers-and-npu.md) §8,
+  [SPEC-0013](../specs/SPEC-0013-provisioning-and-distribution.md) §8
+
 ### D-0022 ΓÇö Ceilings are not screened at Stage A on this reference runtime (2026-11-28)
 - By: WP-2.6 worker, WP-2.6
 - Options: screen `bge-m3` and `qwen3-embedding-0.6b` anyway, screen them on the

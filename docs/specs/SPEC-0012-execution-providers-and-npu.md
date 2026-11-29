@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Draft |
+| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
 | Version | 0.4 |
 | Owner | Maintainer (draft written by an agent under [ADR-0029](../adr/0029-autonomous-agent-operation.md)) |
 | Phase / work packages | Phase 5 — WP-5.1, WP-5.2, WP-5.3, WP-5.4, WP-5.5, WP-5.6, WP-5.7 |
@@ -731,6 +731,7 @@ log entry) before this spec is marked `Implemented`.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.4 | 2026-11-29 | Delegated acceptance (ADR-0029) after the third review of v0.4: status set to `Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029)`; no requirement text changed. Decision log D-0023, D-0028. |
 | 0.4 | 2026-11-29 | Third-review corrections: §4.3 keeps exactly one forwarding rule (ProviderEvent is provider diagnostics, delivered to an optional ProviderEventSink and retained in ProviderDiagnostics; it is not a v1 Tauri event and EngineEvents gains no variant), names the sink and the ModelRegistry accessors, and cites SPEC-0002 v2 (WP-4.3) instead of the v1.1 §9; R9's battery rule now uses §5.3's measured-energy order with the metric and CPU as fall-through, so CPU may beat an NPU whose energy is unmeasured. |
 | 0.3 | 2026-11-29 | Second-review corrections: R9 and §5.3 gain ADR-0025's battery rule for background indexing (energy first, NPU then CPU) with the test renamed to `..._for_indexing`, while query selection stays fastest; R5's record carries `peak_rss_bytes` and R25 refuses a device only on a recorded value (a missing counter reports the gap, never a pass or a refusal); `ProviderRefusal::LicenceRefused` replaces the `NotProvisioned` code and a `review_required` EP is deliberately refused even with the model licence flag; §5.1 states the state key as a roll-up for the variant in use; §4.3 names the forwarding surface and keeps `EngineEvents` unchanged; R16's manifest tightening is recorded as proposed SPEC-0005 v1.1 work (Q11); the UI bullet is out of WP-5.1's definition of done. |
 | 0.2 | 2026-11-29 | First-review corrections: R2 scoped to release builds with the SPEC-0005 §5.6 dev overrides and no new `InferError`; R6/R15/R16 now implement/extend SPEC-0005-R17/R18 (accepted tuple and cache path) instead of restating them; R9 uses the implemented `GovernorHint` and ADR-0025's full-speed/battery rule; R10 splits engine eligibility from the SPEC-0014 control; R11 defines the versioned diagnostics surface and the event union; R5's record carries `schema_version`; the inverted Auto gate is fixed; R25–R27 have explicit verification rows; R30 adds the ADR-0022 gate for vendor EP binaries; A11 cited. |
