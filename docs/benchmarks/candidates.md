@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Living document — refreshed at the start of every bake-off |
-| Last refresh | 2026-11-28 (WP-2.6 Stage 0) |
+| Last refresh | 2026-11-29 (WP-2.9 Stage 0, vector stores) |
 | Related | [methodology](methodology.md), [ADR-0022](../adr/0022-permissive-license-gate.md), [inference-and-models](../architecture/inference-and-models.md) |
 
 This registry seeds the bake-offs. It is **not** a ranking. Facts marked
@@ -241,19 +241,27 @@ smoke-gate re-baseline as the preconditions for adoption.
 
 ## 9. Vector stores and quantization
 
+Refreshed 2026-11-29 for the WP-2.9 Stage 0 paper screen. Versions, licenses,
+and buildability were verified against crates.io and the crate sources at the
+pinned version (2026-11-29); the Stage A/B result is in
+[`results/2026-11-29-vector-bakeoff/report.md`](results/2026-11-29-vector-bakeoff/report.md).
+
 | Candidate | License | Role | Notes |
 |---|---|---|---|
-| Exact f32 scan over SQLite BLOBs | — | baseline | As built; loads all vectors per query |
-| Flat memory-mapped int8 scan + f32 rescoring (SIMD) | ours | challenger | Trivial updates; no graph maintenance |
-| Binary (1-bit) Hamming first pass + int8/f32 rescoring | ours | challenger | Leading CPU-first candidate at 1M passages |
-| USearch HNSW (f16/i8/b1) | Apache-2.0 | challenger | ANN for L-scale; mmap views; predicate filtering |
-| sqlite-vec | MIT/Apache-2.0 | challenger | Single-file simplicity |
-| LanceDB (embedded) | Apache-2.0 | conditional | Only if lighter options miss budget (dependency weight, binary size) |
+| Exact f32 scan over SQLite BLOBs | — | baseline | As built; loads all vectors per query ([`ExactF32VectorIndex`](../../../crates/seeky-store/src/index.rs)) |
+| Flat f32 scan over one buffer | ours | control | Same answers as the baseline, no SQLite round trip; isolates the algorithm from the store |
+| Flat int8 scan + optional f32 rescoring (no new dependency) | ours | challenger | One symmetric step per instance; 1 byte/dim, 5 bytes/dim rescored; trivial updates, no graph maintenance |
+| Binary (1-bit) Hamming first pass + optional f32 rescoring | ours | challenger | 0.125 byte/dim, 4.125 rescored; needs a wider probe than int8 for the same recall |
+| USearch HNSW, `usearch` 2.26.6 | Apache-2.0 (verified 2026-11-29) | challenger | ANN for L-scale; f32 and i8 variants priced, f16 and b1 not (see the report's integration cost); predicate filtering; `restore_view` memory-maps a saved graph; requires `reserve` ahead of insertions |
+| sqlite-vec, `sqlite-vec` crate | MIT/Apache-2.0 (verified 2026-11-29) | excluded for this round | The published 0.1.10-alpha.4 crate does not compile on Windows (`sqlite-vec-diskann.c` missing from the package); 0.1.9 compiles but registers through `sqlite3_auto_extension`, an `unsafe` call, and `crates/seeky-store` is `#![forbid(unsafe_code)]` with no audited module in SPEC-0001 §5.3. Re-entry needs either a fixed release or a spec change |
+| LanceDB (embedded) | Apache-2.0 | conditional, not entered | The condition is "only if lighter options miss the budget". The flat challengers close the index-disk budget (R4) by 4–20× at 384–768 dimensions with no new dependency, and USearch covers the ANN role, so the condition did not fire |
 | Qdrant/Milvus/pgvector servers, FAISS | — | excluded | Server processes or heavy native deps with no benefit at target scale |
 | `memista` | GPL-3.0 | excluded | License |
 
 Matryoshka truncation (for example 768 → 256) is evaluated jointly with
-quantization.
+quantization, as a distinct space key (the truncated vectors are not comparable
+with the untruncated ones).
+
 
 ## 10. Fusion
 
