@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
-| Version | 0.4 |
+| Version | 0.5 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 3 — WP-3.4, WP-3.5, WP-3.9 |
 | Crates touched | `seeky-extract` (extractors, normalization, language ID, chunker, OCR adapter contract), `seeky-core` (block, locator, chunk and error types), `seeky-engine` (file classes, the code-indexing setting, pipeline integration). **Not** `seeky-infer`: OCR transcription is WP-3.8/SPEC-0009's, and this spec only defines the value that wiring records. |
@@ -317,7 +317,8 @@ in-document text and is part of the embedding input; it is persisted only inside
 
 ### 4.5 Configuration keys
 
-Defaults are provisional; the owner column names the report that may change one.
+Defaults are provisional; the owner column names the report or ADR that may
+change one.
 
 | Key | Default | Owner |
 |---|---|---|
@@ -332,8 +333,8 @@ Defaults are provisional; the owner column names the report that may change one.
 | `extract.binary.nul_ratio_percent` | 2 | WP-3.4 |
 | `extract.language.min_chars` | 40 | WP-3.9 |
 | `extract.language.confidence_floor` | 0.5 | WP-3.9 |
-| `extract.chunk.target_tokens` | 384 | WP-2.10 bake-off |
-| `extract.chunk.overlap_tokens` | 48 | WP-2.10 |
+| `extract.chunk.target_tokens` | 256 | ADR-0033 (WP-2.10) |
+| `extract.chunk.overlap_tokens` | 32 | ADR-0033 (WP-2.10) |
 | `extract.chunk.min_tokens` | 24 | WP-2.10 |
 | `extract.chunk.max_chunks_per_file` | 2000 | WP-3.4 |
 | `extract.ocr.text_threshold_chars_per_page` | 40 | SPEC-0009 (WP-3.8) |
@@ -716,7 +717,7 @@ briefs.
 | Q3 | **Partial-extraction policy.** A partial PDF can index unreadable or half-scanned documents; an atomic policy can lose a 400-page report to one broken page. SPEC-0006 §4.2 delegates the `locator`/`heading_path` payloads to this spec. | **Resolved (D-0017):** page-level partial for PDF below `max_failed_page_ratio` (0.2) **and record-level partial for MBOX** below `max_failed_records`, both via `PartialInfo` (R4); archive containers fail atomically. Locator JSON keys are Appendix B's; `heading_path` is `[{level, text}]`. | Acceptance reviewer; implemented WP-3.4 | Resolved (D-0017) |
 | Q4 | **Block and locator taxonomy ownership.** New types in `seeky-core` must not drift from SPEC-0006's storage comment, and a `Message` locator (for MBOX) would be an additive variant. | **Resolved (D-0017):** types in `seeky-core`, taxonomy in Appendix B, additive changes are spec changes (R-d). v1 uses `Line` for non-paginated formats including EML/MBOX, so no `Locator` variant is added now; the SPEC-0006 §4.2 comment update is a follow-up, not a v1 change. | Acceptance reviewer; SPEC-0006 owner for the comment | Resolved (D-0017) |
 | Q5 | **Parser and crate choices for the new formats (ODT, RTF, EPUB, EML, MBOX) and for structured DOCX/PPTX/XLSX.** The as-built code uses regexes over XML and `zip`/`calamine`/`pdfium-render`. | Prefer the existing permissive crates (`zip`, `calamine`, `pdfium-render`) plus hand-written OOXML/ODF/RTF subset parsers; no GPL/AGPL/NC parser. **The WP-3.4 brief must pin every added crate (MIME parser included) with its licence, a `deny.toml` review, and a `docs/benchmarks/candidates.md` entry before work starts** — "if its licence is confirmed" cannot survive into implementation (ADR-0022). | WP-3.4 brief / orchestrator (ADR-0022) | No (deferral is explicit) |
-| Q6 | **Chunking parameters** (target 384, overlap 48, min 24) and their interaction with NPU static buckets. | Provisional; the WP-2.10 bake-off owns the grid and the values; the estimator's conservatism keeps static-bucket truncation rare, which audit A11 requires to become visible and counted rather than silent. | WP-2.10 | No |
+| Q6 | **Chunking parameters** (target 256, overlap 32, min 24) and their interaction with NPU static buckets. | Provisional; the WP-2.10 bake-off owns the grid and [ADR-0033](../adr/0033-chunking-recipe-and-context-header.md) (Proposed) sets the target recipe, with 384/48 viable after its post-fix quality re-measure; the estimator's conservatism keeps static-bucket truncation rare, which audit A11 requires to become visible and counted rather than silent. | WP-2.10 / ADR-0033 | No |
 | Q7 | **Language-identifier library.** Candidates differ in accuracy on short text, size, and licence. | A native, permissive library chosen at WP-3.9 with a small accuracy check on the SDC pt/en slices, a size review, and the same licence/`candidates.md` pin the brief must record before work (Q5 rule). `Unknown` whenever confidence is low (R14). | WP-3.9 | No |
 | Q8 | **EML/MBOX semantics:** which headers, body preference, attachments. | `Subject`/`From`/`To`/`Date` as one `MessageHeader` block; `text/plain` preferred, `text/html` converted; attachments never opened and counted as skipped. | WP-3.4 | No |
 | Q9 | **EPUB order and navigation.** Spine order is reading order; the nav/NCX duplicates it. | Index the spine in order; exclude the nav document and NCX as navigation; headings extend the heading path per spine item. | WP-3.4 | No |
@@ -808,6 +809,7 @@ were confirmed by the first reviewer (2026-11-29) and are kept for the record.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.5 | 2026-11-29 | §4.5's provisional chunking recipe moves from `target_tokens = 384` / `overlap_tokens = 48` to the [ADR-0033](../adr/0033-chunking-recipe-and-context-header.md) target **256 / 32** (with `min_tokens = 24` and the heading path on unchanged), now that the §5.7 budget-conformance fix has landed: measured over 512 real tokens on the WP-2.10 `mldr-pt` sample, the structure chunker's truncation share is 0.00 % at 256/32 and 0.01–0.05 % at 384/48 (was 3.12 % / 27.18 %), so 384/48 is viable but is not the target until its quality is re-measured post-fix. The values stay provisional, and the recipe becomes the engine's default only when ADR-0033 is accepted and the profile leaves the `SEEKY_CHUNK_PROFILE` override for the engine config snapshot (owner WP-2.10); the dense half of the evidence is WP-2.6 Stage B, and the encoding-detection gap that makes the `sdc-smoke` rows incomparable stays with WP-3.4/WP-3.7; §7 Q6's parameter list follows (§4.5 is the normative one). No requirement ID or requirement text changed. |
 | 0.4 | 2026-11-29 | Records the 1.0 language decision of [SPEC-0009](SPEC-0009-ocr-asset-pack.md) §7.1 A-5 (decision log D-0042): §5.6 states that an OCR'd document keeps the language recorded at extraction — `Unknown` when extraction could not identify it — with **no** second identification pass over OCR text in 1.0, that the OCR path runs no identifier of its own (SPEC-0009-R15), and that a re-identification pass is deferred to a later revision needing no index migration. §6.1 records where the rule is verified. No requirement ID or requirement text changed. |
 | 0.3 | 2026-11-29 | **Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029).** Merge records and the reviewer's non-blocking corrections: decision-log references renumbered to D-0014 (SPEC-0006 §4.5), D-0015 (golden baselines), and D-0016 (model-independent chunking) after main took D-0012/D-0013, with the acceptance recorded in the shared D-0017; §7's Q2/Q3/Q4 rows are marked Resolved with the recorded decisions; `extract.max_failed_records` added to §4.5; R4's `mbox_partial_is_refused_above_max_failed_records` added to §6.1; R21 says only that the chunker reports `ChunkStats` counts (the estimate is per chunk on `Chunk.token_estimate`). |
 | 0.3 | 2026-11-29 | Third-pass revision (PR #44 second review): Q13 is closed by the SPEC-0002 v1.2 §5.5 golden-baseline amendment (D-0015), so no blocking question remains; `ChunkStats::truncated_passages` is removed and R21 leaves model-max truncation to `seeky-infer`'s telemetry plus the WP-3.4 report (D-0016); `Block.language` is added so R15's per-block claim is assertable, with the document language persisted and block language extraction-time metadata; R4 bounds the MBOX partial by `max_failed_records`; §5.3 records deletions instead of claiming none; §5.7's overlap caveat is explicit (an overlap may move the next start, never an end); R24's ADR-0021 rule is a cross-spec constraint on SPEC-0009; Q1's `indexing.md` §2.4 correction landed on the branch; the review-response table covers both passes. Still **Draft**. |

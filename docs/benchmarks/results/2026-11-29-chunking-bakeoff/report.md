@@ -5,7 +5,7 @@
 | Work package / spec | WP-2.10 / SPEC-0008 (R17–R22), SPEC-0003 (metrics) |
 | Hypothesis | Structure-aware, anchored chunking with an in-document heading header beats fixed 1,200/200 character windows on retrieval quality per index cost, and token windows are a cheaper proxy for it |
 | Gate(s) | Q2 (no slice regression), I3 (indexing throughput), R4 (index footprint); S2 only indirectly (passage count feeds the candidate depth); no budget is claimed at T2 |
-| Decision | **Inconclusive on quality; keep the as-built default.** The paired differences are all inside the 95 % CI. The as-built 1,200/200 character window therefore stays the deployed default until the ADR draft in [`adr-draft.md`](adr-draft.md) is accepted; that draft recommends the SPEC-0008 structure-aware chunker at 256/32 *after* a budget-conformance fix it needs first |
+| Decision | **Inconclusive on quality; keep the as-built default.** The paired differences are all inside the 95 % CI. The as-built 1,200/200 character window therefore stays the deployed default until [ADR-0033](../../../adr/0033-chunking-recipe-and-context-header.md) (Proposed) is accepted; that ADR recommends the SPEC-0008 structure-aware chunker at 256/32, and the budget-conformance fix it needed is **done** (PR #64) |
 | Commit | `acc74b485b46e46ed7dab43e883ee1bd3fd1f7cc` for the `mldr-pt` rows, `b5c6d1c04d12f350673d639bc4743f46c02b0a1b` for the `sdc-smoke` rows (both clean trees, `--require-clean`); the commits between them change the size-measurement example only, never the engine |
 | Config hash | `01b45b0f26b459725a468956362c8df7d8c112e3216ad590e3aa61371d480c34` (engine snapshot, corpus, and eval settings; identical for every variant — see the system-id caveat in §3) |
 | Hardware tier | **T2** (this workstation), not T1: Intel Core Ultra 7 265KF, 20 logical cores, Windows 11 Pro. No latency or throughput entry is a budget claim |
@@ -204,6 +204,18 @@ row.
   document (unit test `char_window_keeps_a_document_the_as_built_chunker_drops_entirely`),
   but it did not fire on either corpus.
 
+> **Post-fix note (2026-11-29, PR #64).** The table and the bullets above are the
+> Stage A artifact, measured against the pre-fix chunker. The budget fix
+> (`fix(extract): keep structure chunks inside the token budget`) splits an
+> oversized sentence at the last whitespace before the budget, charges the
+> heading header to the budget, and bounds anchor reach to boundaries the fill
+> reached, so it keeps every chunk and embedding input within the `2 × target`
+> ceiling. Re-measured with the same tooling, the share over 512 real tokens is
+> **0.00 %** at 256/32 (was 3.12 %) and **0.01–0.05 %** at 384/48 (was 27.18 %);
+> chunk counts rise 1.5–1.7× (decision log D-0060). The `2 × target` ceiling is
+> a sizing bound on the estimate, not an allowance for truncation. Quality has
+> **not** been re-measured post-fix: that is the open follow-up for 384/48.
+
 ### Pareto view
 
 Quality is tied, so the frontier is decided by cost: `token-128-0` has the
@@ -219,15 +231,16 @@ machine-readable frontline.
 1. **Quality cannot decide this bake-off.** Every paired 95 % CI contains zero
    on 200 `mldr-pt` queries, and the point spread is under 1.1 nDCG points.
    Reporting a winner from these numbers would be picking noise.
-2. **The structure chunker does not respect its own budget** on long documents
+2. **The structure chunker did not respect its own budget** on long documents
    (finding in §2: 27 % of chunks above 512 real tokens at target 384, 67 % at
    512). SPEC-0008 §5.7 step 2 requires an oversized sentence to be split at
    the last whitespace before the budget and step 2's fill to close at the
-   boundary that fits; the as-built loop adds whole units and reaches for an
-   anchor up to `2 × target`. This is a conformance defect of the WP-3.4
-   chunker, not a property of structure-aware chunking, and it must be fixed
-   before 384/48 can be a default. It is also invisible to the unit tests,
-   which use short synthetic paragraphs.
+   boundary that fits; the as-built loop added whole units and reached for an
+   anchor up to `2 × target`. This was a conformance defect of the WP-3.4
+   chunker, not a property of structure-aware chunking, and it was invisible to
+   the unit tests, which use short synthetic paragraphs. **Fixed in PR #64**:
+   the same measurement now reports 0.00 % at 256/32 and 0.01–0.05 % at 384/48
+   (§2 post-fix note); the remaining gate is the post-fix quality re-measure.
 3. **Anchoring is the qualitative difference the numbers cannot price.** The
    deployed window and all token windows chain each window from the previous
    window's end, so a character inserted early in a document moves every later
@@ -282,7 +295,7 @@ machine-readable frontline.
 
 - **Lexical only.** Chunk size and the heading header act on the dense space
   first; a lexical BM25 over the stored text is a lower bound on their effect.
-  The real decision needs WP-2.6 Stage B, and the ADR draft says so.
+  The real decision needs WP-2.6 Stage B, and ADR-0033 says so.
 - **T2 host, single run per row.** Index times are wall-clock on a developer
   machine with other work in flight; they are compared within this run only.
   The paired quality statistics are deterministic (same index, same queries).
@@ -299,26 +312,35 @@ machine-readable frontline.
   moves, and the quality evidence here is a tie.
 - **ADR** ([ADR-0033](../../../adr/0033-chunking-recipe-and-context-header.md),
   filed as Proposed): structure-aware, anchored chunking at `target_tokens = 256`,
-  `overlap_tokens = 32`, `min_tokens = 24`, `heading_path_format = 1`, **after**
-  the budget-conformance fix in the next bullet. Rationale: it is the only
-  family that is anchored and structure-aware, it is quality-neutral on `dev`,
-  and at 256 the truncation share is 3.1 % before the fix and is bounded by
-  `2 × target` after it. 384/48 cannot be adopted while 27 % of chunks are
-  truncated.
-- **Follow-up (extract, bug fix):** split an oversized sentence at the last
-  whitespace before the budget and never let a unit carry a chunk past the
-  ceiling, per SPEC-0008 §5.7 step 2; a test that no chunk exceeds
-  `2 × target` on a long unpunctuated paragraph. Owner: whoever takes the
-  SPEC-0008 conformance work; it is a behaviour change to the chunker and needs
-  its own commit and a spec §3 status note.
+  `overlap_tokens = 32`, `min_tokens = 24`, `heading_path_format = 1`. Rationale:
+  it is the only family that is anchored and structure-aware, it is
+  quality-neutral on `dev`, and the budget fix below is **done**: the truncation
+  share is 0.00 % at 256/32 (was 3.12 %) and 0.01–0.05 % at 384/48 (was
+  27.18 %). 384/48 is therefore **viable after the quality re-measure**, and it
+  is also the best point estimate here; it is not the target until that
+  re-measure, and 256/32 is the conservative target until then. The fix's
+  `2 × target` ceiling is a sizing bound on the chunk estimate, not a truncation
+  allowance.
+- **Follow-up (extract, done in PR #64):** an oversized sentence splits at the
+  last whitespace before the budget, nothing carries a chunk past the ceiling,
+  the heading header is charged to the budget, and anchor reach is bounded to
+  boundaries the fill reached, per SPEC-0008 §5.7 step 2
+  (`fix(extract): keep structure chunks inside the token budget`, tests for a
+  long unpunctuated paragraph, an oversized sentence, CJK, an oversized sheet
+  row and code block, the header budget, and a seeded property that no chunk or
+  embedding input exceeds the `2 × target` ceiling). Owner: WP-3.4.
+- **Follow-up (WP-2.10):** re-run the size measurement and the quality
+  comparison for 256/32 and 384/48 post-fix; the ADR's 384/48 viability rests on
+  it, and the post-fix chunk counts rise 1.5–1.7× (decision log D-0060).
 - **Follow-up (WP-2.6 Stage B):** measure the same plans with the deployed
   embedder — the header ablation is unmeasurable in a lexical run, and dense
   retrieval is where chunk size pays.
-- **Follow-up (extraction):** encoding detection for cp1252/UTF-16 text, so the
-  new extractor does not lose documents the flat reader could decode.
-- **Follow-up (engine config):** put the chunking profile into the engine
-  config snapshot when it stops being a benchmark override, so harness rows are
-  distinguishable by system id and the chunking key follows the recipe.
+- **Follow-up (extraction, WP-3.4/WP-3.7):** encoding detection for cp1252/UTF-16
+  text, so the new extractor does not lose documents the flat reader could
+  decode.
+- **Follow-up (engine config, WP-2.10):** put the chunking profile into the
+  engine config snapshot when it stops being a benchmark override, so harness
+  rows are distinguishable by system id and the chunking key follows the recipe.
 
 ## 5. Reproduction
 

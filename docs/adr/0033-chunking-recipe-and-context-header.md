@@ -34,7 +34,8 @@ What it found:
    `seeky-infer`; at 512/64 it is 67 %. The fill loop adds whole sentence units
    and then reaches for an anchor up to `2 × target`, without SPEC-0008 §5.7
    step 2's rule for a sentence larger than the budget. This is a
-   conformance defect, fixable in the chunker, not a property of the family.
+   conformance defect, fixable in the chunker, not a property of the family;
+   decision item 3 records the fix and the post-fix shares.
 3. **The window families are size-safe but not anchored.** They never exceed
    512 real tokens (≤ 0.02 %), but each window chains from the previous one's
    end, so an edit early in a document moves every later boundary; and a window
@@ -52,21 +53,25 @@ What it found:
 1. **The deployed default does not change in this work package.** The as-built
    1,200/200 character window stays the chunker of record until this ADR is
    accepted. WP-2.10 delivers measurement, not a behaviour change.
-2. **Adopt structure-aware, anchored chunking as the target default once it
-   respects its budget**, with the SPEC-0008 recipe
+2. **Adopt structure-aware, anchored chunking as the target default now that it
+   respects its budget** (item 3), with the SPEC-0008 recipe
    `target_tokens = 256`, `overlap_tokens = 32`, `min_tokens = 24`,
    `heading_path_format = 1`, `normalization_format = 1`,
    `max_chunks_per_file = 2000`, on the evidence that:
    - it is the only family that is anchored (SPEC-0008-R19 property tests) and
      structure-aware (R17: never crosses a page, slide, section, or code block);
    - it is quality-neutral on `dev`, so it costs nothing measurable in quality;
-   - at 256 the truncation share is 3.1 % before the fix, and after the fix it
-     is bounded by `2 × target` rather than unbounded;
+   - after the budget fix of item 3 its truncation share is 0.00 % at 256/32
+     (was 3.12 %); the fix's `2 × target` ceiling is a separate sizing bound on
+     the chunk estimate, not a truncation allowance;
    - the header costs ~1.5 tokens and never carries file metadata.
-   384/48 is **rejected while 27 % of chunks are truncated**; it may be
-   revisited after the fix, and `structure-384-48` was in fact the best point
-   estimate (+0.17 nDCG points, not significant), so the target may move up
-   once the truncation share is measured again.
+   384/48 **was** rejected pre-fix, when 27.18 % of its chunks were truncated.
+   Post-fix that share is 0.01–0.05 %, so the recipe is viable; it is also the
+   bake-off's best point estimate (+0.17 nDCG points, not significant). It is
+   not the target only because that point estimate is not significant and was
+   measured pre-fix, and no dense run has priced the larger chunk either. 256/32
+   is the conservative target until the post-fix re-measure, and the target may
+   move up after it.
 3. **The budget-conformance fix has landed** (PR #64): an oversized sentence
    splits at the last whitespace before the budget, no unit carries a chunk
    past the ceiling, and anchor reach is bounded to boundaries the fill
@@ -93,7 +98,8 @@ What it found:
   the new strategies are reachable only through the benchmark override.
 - The engine keeps a chunker that can move every downstream boundary on an
   edit, until item 2 lands (item 3's budget fix is done). This is the cost the
-  ADR accepts in exchange for not shipping an unvalidated truncation rate.
+  ADR accepts in exchange for not shipping a recipe whose post-fix quality has
+  not been measured.
 - Re-chunking on adoption changes every chunking key and forces one re-embed of
   the corpus (SPEC-0007 generation rules); the ADR records that as a one-time
   cost, not a regression.
@@ -105,11 +111,11 @@ What it found:
 
 | Alternative | Why not |
 |---|---|
-| Adopt `structure-384-48` immediately | 27 % of chunks truncated; a quarter of the corpus is embedded as a fragment |
+| Adopt `structure-384-48` immediately | Post-fix its truncation share is 0.01–0.05 %, so the budget objection is gone; what is still missing is the post-fix quality re-measure (and any dense run), so 256/32 stays the conservative target |
 | Adopt `token-256-32` (cheap index, size-safe) | Not anchored, structure-blind; no quality gain; the anchoring property is the reason to change at all |
 | Keep the window default and drop structure-aware chunking | Loses R19 anchoring, R17 structure boundaries, and the heading path; the bake-off shows no quality *gain* but no loss either, and the family is already implemented and tested |
 | Ship both and choose by document type | Adds a configuration dimension with no evidence to set it; rejected as complexity |
-| Promote a recipe now and fix truncation later | Makes a known defect the default, which ADR-0029's "reversible and conservative" rule forbids |
+| Promote a recipe now and re-measure later | The truncation defect is fixed (0.00 % at 256/32, 0.01–0.05 % at 384/48), so this is no longer a truncation risk; it is still a default set on a quality tie measured only pre-fix, which ADR-0029's "reversible and conservative" rule forbids |
 
 ## Evidence
 
