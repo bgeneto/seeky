@@ -647,10 +647,3 @@ fn search_answers_while_reconcile_walks() -> common::TestResult {
     engine.shutdown()?;
     Ok(())
 }
-
-// The helper module's `common::TestResult` is a boxed error; keep the unused
-// recording surface out of the test binary.
-#[allow(dead_code)]
-fn unused<T>(value: T) -> T {
-    value
-}
