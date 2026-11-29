@@ -1,0 +1,72 @@
+{
+  "corpus": "mldr-pt-legacy",
+  "documents_sampled": 598,
+  "documents_too_short": 0,
+  "documents_total": 6569,
+  "extraction_failure_reasons": {},
+  "extraction_failures": {},
+  "plans": [
+    {
+      "chars": {
+        "max": 1200,
+        "mean": 1179.096168174561,
+        "p50": 1196,
+        "p95": 1199,
+        "p99": 1199
+      },
+      "chunks": 18790,
+      "chunks_per_document": 31.421404682274247,
+      "documents": 598,
+      "documents_dropped_whole": 0,
+      "documents_with_heading_path": 0,
+      "estimate_tokens": {
+        "max": 379,
+        "mean": 369.01490154337415,
+        "p50": 374,
+        "p95": 375,
+        "p99": 375
+      },
+      "plan": "legacy",
+      "real_tokens": {
+        "bekko-a8m": {
+          "max": 630,
+          "mean": 293.02299095263436,
+          "over_max": 3,
+          "p50": 294,
+          "p95": 343,
+          "p99": 377,
+          "share_over_max": 0.00015965939329430547
+        },
+        "e5-small": {
+          "max": 597,
+          "mean": 291.4484300159659,
+          "over_max": 3,
+          "p50": 294,
+          "p95": 331,
+          "p99": 353,
+          "share_over_max": 0.00015965939329430547
+        },
+        "granite-97m-r2": {
+          "max": 617,
+          "mean": 284.33288983501865,
+          "over_max": 2,
+          "p50": 286,
+          "p95": 327,
+          "p99": 353,
+          "share_over_max": 0.00010643959552953698
+        }
+      },
+      "real_tokens_input": {},
+      "uncovered_non_whitespace_chars": 0,
+      "uncovered_share": 0.0
+    }
+  ],
+  "sample_stride": 11,
+  "schema_version": 1,
+  "tokenizer_max": 512,
+  "tokenizers": [
+    "e5-small",
+    "granite-97m-r2",
+    "bekko-a8m"
+  ]
+}

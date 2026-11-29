@@ -273,6 +273,32 @@ quantization.
 | Structure-aware (headings, paragraphs, pages, slides, sheets, code blocks) | challenger |
 | + in-document heading path as contextual header (never the filename) | ablation |
 
+Measured in the WP-2.10 Stage A screen
+([report](results/2026-11-29-chunking-bakeoff/report.md), 2026-11-29) on
+`mldr-pt` `dev` (200 queries, 6,569 long documents) and `sdc-smoke` `dev`, with
+the deployed lexical channel:
+
+- **Quality is a tie.** Every paired 95 % CI against the as-built window
+  contains zero; the point spread is under 1.1 nDCG@10 points and nothing is
+  significant. No candidate is adopted on quality.
+- **The as-built window and every token window stay under a 512-token model
+  maximum** (≤ 0.02 % of chunks over), but neither family is anchored: a window
+  chains from the previous window's end, so one edit moves every later
+  boundary.
+- **The structure-aware chunker overshoots its budget on long documents**: 27 %
+  of chunks exceed 512 real tokens at the provisional 384/48 target (67 % at
+  512/64) because an oversized sentence is added whole instead of being split
+  at the last whitespace before the budget (SPEC-0008 §5.7 step 2). It is the
+  only anchored, structure-aware family and the heading path is cheap
+  (+1.5 tokens per chunk when headings exist), so the ADR draft
+  ([`adr-draft.md`](results/2026-11-29-chunking-bakeoff/adr-draft.md)) proposes
+  256/32 with the header **after** that fix, and keeps the as-built default
+  until it is accepted.
+- The heading-path header is unmeasurable in a lexical run (the store indexes
+  the chunk text; the header lives only in the embedding input); its retrieval
+  benefit is WP-2.6 Stage B work.
+
+
 ## 12. Supporting libraries
 
 | Need | Baseline | Challengers |
