@@ -32,6 +32,8 @@ pub struct FileLaneExecutor {
     metrics: Arc<IndexMetrics>,
     extraction: Arc<dyn ExtractionService>,
     lexical_only: bool,
+    /// WP-2.10 benchmark chunking profile; `None` is the deployed chunker.
+    plan: Option<seeky_extract::ChunkPlan>,
 }
 
 impl FileLaneExecutor {
@@ -43,6 +45,7 @@ impl FileLaneExecutor {
         metrics: Arc<IndexMetrics>,
         extraction: Arc<dyn ExtractionService>,
         lexical_only: bool,
+        plan: Option<seeky_extract::ChunkPlan>,
     ) -> Self {
         Self {
             store,
@@ -51,6 +54,7 @@ impl FileLaneExecutor {
             metrics,
             extraction,
             lexical_only,
+            plan,
         }
     }
 
@@ -122,6 +126,7 @@ impl FileLaneExecutor {
                 crate::indexer::format_of(&path).unwrap_or(seeky_core::DocumentFormat::PlainText),
             ),
             &CancelToken::new(),
+            self.plan.as_ref(),
         ) {
             Ok(prepared) => prepared,
             // Every extraction failure is a typed skip, so the job commits

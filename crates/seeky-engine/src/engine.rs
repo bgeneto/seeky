@@ -9,11 +9,11 @@ use crate::indexing::{
 use notify::event::{ModifyKind, RenameMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use seeky_core::{
-    Backend, CandidateDepths, DeliveryStage, DocId, EngineInfo, EngineStatus, FilterSupport,
-    GovernorCeilings, IndexHealth, IndexProgress, IndexSummary, MetadataFilter, ProviderPolicy,
-    QueryEmbeddingProbe, QueryEmbeddingTiming, ReindexScope, Root, RootId, SearchMode,
-    SearchOptions, SearchOutcome, SearchRequest, SearchResponse, SearchTelemetry, SessionConfig,
-    TextEmbedder,
+    Backend, CandidateDepths, DeliveryStage, DocId, EngineInfo, EngineStatus, ExtractionService,
+    FilterSupport, GovernorCeilings, IndexHealth, IndexProgress, IndexSummary, MetadataFilter,
+    ProviderPolicy, QueryEmbeddingProbe, QueryEmbeddingTiming, ReindexScope, Root, RootId,
+    SearchMode, SearchOptions, SearchOutcome, SearchRequest, SearchResponse, SearchTelemetry,
+    SessionConfig, TextEmbedder,
 };
 use seeky_infer::{ModelRegistry, OrtRuntimeConfig};
 use seeky_store::{
@@ -548,6 +548,22 @@ impl Engine {
         let engine_slot: Arc<Mutex<Option<Arc<dyn TextEmbedder>>>> = Arc::new(Mutex::new(None));
         let events_bus = Arc::new(EventBus::default());
         let control_channel = Control::new();
+        // The benchmark chunking profile is read once, before any file work, so
+        // a mistyped profile fails the open instead of the index (WP-2.10). A
+        // structured plan needs blocks, so it runs behind the hardened seam
+        // with the in-process extractor rather than the as-built text façade.
+        let chunk_plan = crate::chunker::resolve_plan(
+            std::env::var(crate::chunker::PROFILE_ENV).ok().as_deref(),
+        )?;
+        let extraction: Arc<dyn ExtractionService> = if chunk_plan.is_some() {
+            Arc::new(seeky_extract::InProcessExtraction::with_pdfium(
+                config.pdfium_dll.clone(),
+            ))
+        } else {
+            Arc::new(crate::extraction::AsBuiltExtraction::new(
+                config.pdfium_dll.clone(),
+            ))
+        };
         let governor = Governor::new(
             GovernorCeilings::default(),
             Arc::new(crate::indexing::SystemPower),
@@ -580,13 +596,12 @@ impl Engine {
                 governor.clone(),
                 metrics.clone(),
                 Arc::new(crate::extraction::GuardedExtraction::new(
-                    Arc::new(crate::extraction::AsBuiltExtraction::new(
-                        config.pdfium_dll.clone(),
-                    )),
+                    extraction,
                     Arc::new(crate::indexing::SystemClock),
                     Arc::new(crate::extraction::ProcessMemory),
                 )),
                 test_lexical,
+                chunk_plan,
             )),
             events_bus.clone(),
             control_channel,
