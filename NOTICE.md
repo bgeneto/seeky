@@ -41,6 +41,10 @@ phase of the [implementation plan](docs/plans/seeky-implementation-plan.md).
 - **Models, runtimes, and libraries adopted by Seeky:** must pass the
   permissive-license gate ([ADR-0022](docs/adr/0022-permissive-license-gate.md));
   every provisioned asset carries its own license and notice files.
+- **Unicode Character Database data:** `crates/seeky-extract/src/unicode/tables.rs`
+  is generated data from UCD 17.0.0, used under the
+  [Unicode License v3](https://www.unicode.org/license.txt) (permissive,
+  `Unicode-3.0` in `deny.toml`). The file is data, not third-party code.
 - **Evaluation datasets:** downloaded by scripts for internal benchmarking; data
   with research-only terms is never redistributed in this repository.
 - **Screenshots:** `docs/assets/screenshots/gety/` are user-provided and may

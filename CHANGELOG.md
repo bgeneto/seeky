@@ -12,6 +12,14 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Structured extraction and model-independent chunking (WP-3.4, SPEC-0008
+  R1-R5, R7, R9, R13-R15, R17-R24): every Appendix A format returns ordered
+  blocks with locators and a span-preserving normalizer (NFC from generated
+  UCD data, de-hyphenation with an offset map, boilerplate marking), document
+  and per-block language identification without a neural runtime, OCR
+  candidate metadata, and deterministic chunking with `ChunkStats`. The engine
+  still runs the v1 extraction path until its wiring and golden re-capture, and
+  the fidelity report and WP-3.5 limits/fuzz remain.
 - Release, packaging, and signing spec accepted (SPEC-0015 v0.4, delegated
   under ADR-0029): the installer matrix, artifact digests and provenance,
   reproducible-build rules, the OS-vs-asset signature trust boundary, a
