@@ -12,6 +12,14 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Filename/path index bake-off, Stage A (WP-2.8, ADR-0031 Proposed): the
+  as-built SQL matcher is compared with an FTS5 field, an `fst` term
+  dictionary, and an in-memory trigram table behind the off-by-default
+  filename challenger feature. The SQL default loses 0.46–0.50 nDCG@10 on the
+  fixed dev screen and ranks `filename_partial` at 17–29 where every
+  challenger ranks it 1–2; the three challengers tie within noise, so the
+  default stays `sql-filename`. Report:
+  `docs/benchmarks/results/2026-11-29-filename-bakeoff/report.md`.
 - Lexical engine and analyzer bake-off, Stage A (WP-2.7, ADR-0030
   Proposed): the lexical analyzer is now part of the component
   configuration (`{"tokenizer": ...}` selects FTS5 `unicode61` with or
