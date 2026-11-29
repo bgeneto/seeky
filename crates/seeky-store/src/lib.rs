@@ -25,15 +25,16 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, RwLock};
 
 pub use db::{
-    CacheRecord, ChunkContext, ChunkInput, FileRecord, FileView, PassageRecord, PassageView,
-    SearchStore, UnitKind, VectorRecord,
+    CacheRecord, ChunkInput, FileRecord, FileView, PassageRecord, PassageView, SearchStore,
+    UnitKind, VectorRecord,
 };
-pub use reader::{FileSet, GenerationSnapshot, Hydrated, InstanceRef, ReadSnapshot, Retriever};
+pub use reader::{GenerationSnapshot, Hydrated, InstanceRef, ReadSnapshot, Retriever};
 pub use report::{ComponentStatus, GenerationStatus, InstanceStorage, StorageReport};
 pub use seeky_core::{
-    BackendChoice, ChangeSeq, ChannelId, EntityKind, FileId, GenerationConflict, GenerationId,
-    GenerationRecipe, GenerationState, IndexError, IndexKind, Metric, Modality, PassageId,
-    SpaceRecipe, StorageEvent, StoreComponent, StoreError, UnavailableReason, VectorChoice,
+    BackendChoice, ChangeSeq, ChannelId, ChunkContext, EntityKind, FileId, FileSet,
+    GenerationConflict, GenerationId, GenerationRecipe, GenerationState, IndexError, IndexKind,
+    Metric, Modality, PassageId, SpaceRecipe, StorageEvent, StoreComponent, StoreError,
+    UnavailableReason, VectorChoice,
 };
 pub use writer::{Pending, WriteCommand, WriterHandle};
 

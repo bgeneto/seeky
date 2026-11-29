@@ -31,31 +31,7 @@ pub struct ChunkInput {
 }
 
 /// One hydrated passage plus its file metadata.
-#[derive(Clone, Debug)]
-pub struct ChunkContext {
-    /// Passage identifier.
-    pub chunk_id: i64,
-    /// Public opaque document identifier.
-    pub doc_id: String,
-    /// File title.
-    pub title: String,
-    /// Absolute indexed path.
-    pub path: String,
-    /// Lowercase extension without a dot.
-    pub ext: String,
-    /// Passage text.
-    pub text: String,
-    /// Page number when known.
-    pub page: Option<i64>,
-    /// Start character offset.
-    pub start: i64,
-    /// End character offset.
-    pub end: i64,
-    /// Indexed size in bytes.
-    pub size: i64,
-    /// Indexed modified time in UTC nanoseconds.
-    pub modified_ns: i64,
-}
+pub use seeky_core::ChunkContext;
 
 /// One file record submitted by the indexing pipeline.
 #[derive(Clone, Debug)]

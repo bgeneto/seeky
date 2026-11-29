@@ -1,9 +1,10 @@
 //! Storage and index contracts shared by `seeky-store`, `seeky-search`, and
-//! `seeky-engine` (SPEC-0006 sections 4.3 and 4.6).
+//! `seeky-engine` (SPEC-0006 sections 4.3, 4.4, and 4.6).
 //!
-//! Only the identifiers, generation/recipe types, and the typed error and event
-//! enums live here. The index backend traits (SPEC-0006 section 4.4) belong to
-//! WP-2.5 and the concrete store (schema, writer, readers) to `seeky-store`.
+//! The identifiers, the generation/recipe types, the index backend traits and
+//! their retrieval types, the hydration seam the search pipeline needs, and the
+//! typed error and event enums live here. The concrete store (schema, writer,
+//! readers, as-built backends) lives in `seeky-store`.
 //!
 //! `Metric`, `Modality`, `ChannelId`, and `SpaceRecipe` are declared once in
 //! [`crate::infer`] (SPEC-0005) and re-exported here so both specs share one
@@ -33,6 +34,77 @@ pub struct VisualUnitId(pub i64);
 #[serde(transparent)]
 pub struct GenerationId(pub i64);
 
+/// A sorted, deduplicated set of file IDs (SPEC-0006 section 4.4).
+///
+/// The store builds it from a SPEC-0002 metadata filter so a backend can apply
+/// the whole predicate set as one push-down unit.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct FileSet {
+    ids: Vec<FileId>,
+}
+
+impl FileSet {
+    /// Build a set from any order, sorting and deduplicating.
+    #[must_use]
+    pub fn new(mut ids: Vec<FileId>) -> Self {
+        ids.sort();
+        ids.dedup();
+        Self { ids }
+    }
+
+    /// Contained IDs in ascending order.
+    #[must_use]
+    pub fn ids(&self) -> &[FileId] {
+        &self.ids
+    }
+
+    /// Whether the set contains one file.
+    #[must_use]
+    pub fn contains(&self, id: FileId) -> bool {
+        self.ids.binary_search(&id).is_ok()
+    }
+
+    /// Number of files.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    /// Whether the set is empty.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+}
+
+/// One hydrated passage plus the file metadata a search hit needs
+/// (SPEC-0006 section 4.5).
+#[derive(Clone, Debug)]
+pub struct ChunkContext {
+    /// Passage identifier.
+    pub chunk_id: i64,
+    /// Public opaque document identifier.
+    pub doc_id: String,
+    /// File title.
+    pub title: String,
+    /// Absolute indexed path.
+    pub path: String,
+    /// Lowercase extension without a dot.
+    pub ext: String,
+    /// Passage text.
+    pub text: String,
+    /// Page number when known.
+    pub page: Option<i64>,
+    /// Start character offset.
+    pub start: i64,
+    /// End character offset.
+    pub end: i64,
+    /// Indexed size in bytes.
+    pub size: i64,
+    /// Indexed modified time in UTC nanoseconds.
+    pub modified_ns: i64,
+}
+
 /// Monotonic store commit sequence.
 #[derive(
     Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize,
@@ -58,6 +130,294 @@ pub enum IndexKind {
     Filename,
     /// Dense vector index.
     Vector,
+}
+
+/// A retrieval unit returned by a backend (SPEC-0006 section 4.4).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind", content = "id")]
+pub enum UnitRef {
+    /// A passage of the text channel.
+    Passage(PassageId),
+    /// A visual unit of an image-modality channel.
+    Visual(VisualUnitId),
+}
+
+/// One scored retrieval unit; `score` is finite and higher is better.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Scored<U> {
+    /// Retrieval unit.
+    pub unit: U,
+    /// Finite score; higher is better.
+    pub score: f32,
+}
+
+/// The units a retrieval may return (SPEC-0006-R22).
+#[derive(Clone, Copy, Debug)]
+pub enum UnitFilter<'a> {
+    /// No restricted set.
+    All,
+    /// Only units of these files; the store builds the set from SPEC-0002
+    /// filters.
+    Files(&'a FileSet),
+}
+
+/// Identity and capabilities of one index instance.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BackendDescriptor {
+    /// Component kind.
+    pub kind: IndexKind,
+    /// Backend name (`fts5`, `sql-filename`, `exact-f32`).
+    pub backend: &'static str,
+    /// Backend version; a bump invalidates build keys.
+    pub backend_version: u32,
+    /// Content-addressed build key of the instance.
+    pub build_key: String,
+    /// Whether the backend applies a [`UnitFilter`] before its candidate cap.
+    pub supports_pushdown: bool,
+}
+
+/// The recorded embedding space of one vector instance (SPEC-0006-R24).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VectorSpace {
+    /// Space key of the embedding space.
+    pub space_key: String,
+    /// Parity group the space belongs to.
+    pub parity_group: String,
+    /// Modality this instance embeds.
+    pub modality: Modality,
+    /// Recorded dimension; never a constant.
+    pub dimension: u32,
+    /// Element encoding (`f32le` as built).
+    pub encoding: String,
+    /// Similarity metric of the space.
+    pub metric: Metric,
+}
+
+/// A normalized lexical query (SPEC-0006 section 4.4).
+#[derive(Clone, Debug)]
+pub struct LexicalQuery {
+    /// Backend query text; never logged.
+    pub text: String,
+}
+
+/// A filename/path query (SPEC-0006 section 4.4).
+#[derive(Clone, Debug)]
+pub struct FilenameQuery {
+    /// Raw query text; the backend tokenizes it.
+    pub text: String,
+}
+
+/// A query vector with the space it belongs to (SPEC-0006 section 5.4).
+#[derive(Clone, Copy, Debug)]
+pub struct QueryVector<'a> {
+    /// Space key of the embedder that produced the vector.
+    pub space_key: &'a str,
+    /// Query values; the instance validates length and finiteness.
+    pub values: &'a [f32],
+}
+
+/// Lexical (BM25) retrieval (SPEC-0006-R20).
+pub trait LexicalIndex: Send + Sync {
+    /// Identity and capabilities of this instance.
+    fn descriptor(&self) -> &BackendDescriptor;
+
+    /// At most `limit` passages, best first (SPEC-0006-R21).
+    ///
+    /// # Errors
+    ///
+    /// The typed index failures of SPEC-0006 section 4.6.
+    fn search(
+        &self,
+        query: &LexicalQuery,
+        filter: UnitFilter<'_>,
+        limit: usize,
+    ) -> Result<Vec<Scored<PassageId>>, IndexError>;
+}
+
+/// Filename/path retrieval over files (SPEC-0006-R20).
+///
+/// A file hit is mapped to its ordinal-0 passage by the caller so the fused
+/// ranking stays in one unit space (SPEC-0006-R23).
+pub trait FilenameIndex: Send + Sync {
+    /// Identity and capabilities of this instance.
+    fn descriptor(&self) -> &BackendDescriptor;
+
+    /// At most `limit` files, best first (SPEC-0006-R21).
+    ///
+    /// # Errors
+    ///
+    /// The typed index failures of SPEC-0006 section 4.6.
+    fn search(
+        &self,
+        query: &FilenameQuery,
+        filter: UnitFilter<'_>,
+        limit: usize,
+    ) -> Result<Vec<Scored<FileId>>, IndexError>;
+}
+
+/// Dense retrieval inside exactly one embedding space (SPEC-0006-R20, R27).
+pub trait VectorIndex: Send + Sync {
+    /// Identity and capabilities of this instance.
+    fn descriptor(&self) -> &BackendDescriptor;
+
+    /// The recorded space: dimension, encoding, metric, modality, space key.
+    fn space(&self) -> &VectorSpace;
+
+    /// At most `limit` units, best first (SPEC-0006-R21).
+    ///
+    /// # Errors
+    ///
+    /// `DimensionMismatch`, `NonFiniteVector`, `SpaceMismatch`, or another
+    /// typed failure of SPEC-0006 section 4.6.
+    fn search(
+        &self,
+        query: &QueryVector<'_>,
+        filter: UnitFilter<'_>,
+        limit: usize,
+    ) -> Result<Vec<Scored<UnitRef>>, IndexError>;
+}
+
+/// One prepared passage change (writer side, SPEC-0006 section 4.4).
+#[derive(Clone, Copy, Debug)]
+pub enum PassageChange<'a> {
+    /// Insert or replace a passage.
+    Upsert {
+        /// Passage identifier.
+        id: PassageId,
+        /// Owning file.
+        file: FileId,
+        /// Passage text.
+        text: &'a str,
+    },
+    /// Remove a passage.
+    Delete {
+        /// Passage identifier.
+        id: PassageId,
+    },
+}
+
+/// One prepared file change (filename writer side).
+#[derive(Clone, Copy, Debug)]
+pub enum FileChange<'a> {
+    /// Insert or replace a file.
+    Upsert {
+        /// File identifier.
+        id: FileId,
+        /// Display title.
+        title: &'a str,
+        /// Root-relative path.
+        rel_path: &'a str,
+    },
+    /// Remove a file.
+    Delete {
+        /// File identifier.
+        id: FileId,
+    },
+}
+
+/// One prepared vector change (vector writer side).
+#[derive(Clone, Copy, Debug)]
+pub enum VectorChange<'a> {
+    /// Insert or replace a unit vector.
+    Upsert {
+        /// Retrieval unit.
+        unit: UnitRef,
+        /// Space the vector belongs to.
+        space_key: &'a str,
+        /// Parity group of the producing variant.
+        parity_group: &'a str,
+        /// Vector values.
+        values: &'a [f32],
+    },
+    /// Remove a unit vector.
+    Delete {
+        /// Retrieval unit.
+        unit: UnitRef,
+    },
+}
+
+/// Writer side of a lexical index; owned by the store-writer actor (R7).
+pub trait LexicalIndexWriter: Send {
+    /// Apply prepared changes.
+    ///
+    /// # Errors
+    ///
+    /// The typed index failures of SPEC-0006 section 4.6.
+    fn apply(&mut self, changes: &[PassageChange<'_>]) -> Result<(), IndexError>;
+
+    /// Make the applied changes durable and record `applied_through`.
+    ///
+    /// # Errors
+    ///
+    /// The typed index failures of SPEC-0006 section 4.6.
+    fn commit(&mut self, through: ChangeSeq) -> Result<(), IndexError>;
+
+    /// Highest change the instance has applied.
+    fn applied_through(&self) -> ChangeSeq;
+}
+
+/// Writer side of a filename index; owned by the store-writer actor (R7).
+pub trait FilenameIndexWriter: Send {
+    /// Apply prepared changes.
+    ///
+    /// # Errors
+    ///
+    /// The typed index failures of SPEC-0006 section 4.6.
+    fn apply(&mut self, changes: &[FileChange<'_>]) -> Result<(), IndexError>;
+
+    /// Make the applied changes durable and record `applied_through`.
+    ///
+    /// # Errors
+    ///
+    /// The typed index failures of SPEC-0006 section 4.6.
+    fn commit(&mut self, through: ChangeSeq) -> Result<(), IndexError>;
+
+    /// Highest change the instance has applied.
+    fn applied_through(&self) -> ChangeSeq;
+}
+
+/// Writer side of a vector index; owned by the store-writer actor (R7).
+pub trait VectorIndexWriter: Send {
+    /// Apply prepared changes.
+    ///
+    /// # Errors
+    ///
+    /// The typed index failures of SPEC-0006 section 4.6.
+    fn apply(&mut self, changes: &[VectorChange<'_>]) -> Result<(), IndexError>;
+
+    /// Make the applied changes durable and record `applied_through`.
+    ///
+    /// # Errors
+    ///
+    /// The typed index failures of SPEC-0006 section 4.6.
+    fn commit(&mut self, through: ChangeSeq) -> Result<(), IndexError>;
+
+    /// Highest change the instance has applied.
+    fn applied_through(&self) -> ChangeSeq;
+}
+
+/// Hydration seam the search pipeline uses after first-stage retrieval
+/// (SPEC-0006 section 4.5, R11).
+///
+/// This is not first-stage retrieval: the store implements it for a read
+/// snapshot so the search crate never sees SQL or a `rusqlite` type (R20).
+pub trait Hydration {
+    /// Passage contexts in input order; units absent from the snapshot are
+    /// dropped (R11).
+    ///
+    /// # Errors
+    ///
+    /// Typed store failures; malformed rows report `Corrupt`.
+    fn hydrate(&self, ids: &[PassageId]) -> Result<Vec<ChunkContext>, StoreError>;
+
+    /// The ordinal-0 passage of each file, in input order; `None` when the
+    /// snapshot cannot resolve one (filename channel, R23).
+    ///
+    /// # Errors
+    ///
+    /// Typed store failures; malformed rows report `Corrupt`.
+    fn ordinal_zero_passages(&self, files: &[FileId])
+    -> Result<Vec<Option<PassageId>>, StoreError>;
 }
 
 /// Which store component a corruption report refers to.
@@ -450,5 +810,88 @@ mod tests {
         assert_eq!(recipe.format, 1);
         assert_eq!(recipe.channel, ChannelId::text());
         assert!(recipe.space.is_none());
+    }
+
+    /// A minimal backend that proves the section 4.4 traits are implementable
+    /// with `seeky-core` types alone (SPEC-0006-R20).
+    struct FakeLexical {
+        descriptor: BackendDescriptor,
+    }
+
+    impl LexicalIndex for FakeLexical {
+        fn descriptor(&self) -> &BackendDescriptor {
+            &self.descriptor
+        }
+
+        fn search(
+            &self,
+            _query: &LexicalQuery,
+            filter: UnitFilter<'_>,
+            limit: usize,
+        ) -> Result<Vec<Scored<PassageId>>, IndexError> {
+            let allowed = match filter {
+                UnitFilter::All => Vec::new(),
+                UnitFilter::Files(files) => files.ids().to_vec(),
+            };
+            Ok(allowed
+                .iter()
+                .take(limit)
+                .enumerate()
+                .map(|(index, file)| Scored {
+                    unit: PassageId(file.0),
+                    score: 1.0 / (index as f32 + 1.0),
+                })
+                .collect())
+        }
+    }
+
+    #[test]
+    fn index_traits_are_implementable_with_core_types() {
+        // SPEC-0006-R20: a backend needs no store or SQL type to serve.
+        let backend = FakeLexical {
+            descriptor: BackendDescriptor {
+                kind: IndexKind::Lexical,
+                backend: "fake",
+                backend_version: 1,
+                build_key: "bk".into(),
+                supports_pushdown: true,
+            },
+        };
+        let files = FileSet::new(vec![FileId(3), FileId(1), FileId(3)]);
+        assert_eq!(files.ids(), [FileId(1), FileId(3)]);
+        let hits = backend
+            .search(
+                &LexicalQuery { text: "x".into() },
+                UnitFilter::Files(&files),
+                10,
+            )
+            .expect("search");
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].unit, PassageId(1));
+        assert!(hits.windows(2).all(|pair| pair[0].score >= pair[1].score));
+        assert_eq!(backend.descriptor().kind, IndexKind::Lexical);
+    }
+
+    #[test]
+    fn vector_space_carries_its_recorded_dimension() {
+        // SPEC-0006-R24: everything comes from the recorded space.
+        let space = VectorSpace {
+            space_key: "sk".into(),
+            parity_group: "pg".into(),
+            modality: Modality::Text,
+            dimension: 768,
+            encoding: "f32le".into(),
+            metric: Metric::Dot,
+        };
+        let query = QueryVector {
+            space_key: "sk",
+            values: &[0.0; 768],
+        };
+        assert_eq!(
+            usize::try_from(space.dimension).unwrap_or(0),
+            query.values.len()
+        );
+        assert_eq!(space.modality, Modality::Text);
+        assert_eq!(space.metric, Metric::Dot);
     }
 }
