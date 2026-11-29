@@ -211,7 +211,6 @@ impl OrtTextEmbedder {
         encodings: &[Encoded],
         padded_len: usize,
         truncation: Option<u32>,
-        normalize: bool,
         side: PaddingSide,
     ) -> Result<Vec<Vec<f32>>> {
         let outputs = session.run(inputs, &io.outputs)?;
@@ -227,9 +226,7 @@ impl OrtTextEmbedder {
                 expected: "embeddings".to_string(),
                 got: "none".to_string(),
             })?;
-        postprocess(
-            embedding, io, encodings, padded_len, truncation, normalize, side,
-        )
+        postprocess(embedding, io, encodings, padded_len, truncation, side)
     }
 
     /// Parity-on-load for an embedder: mean cosine and worst single vector
@@ -261,7 +258,6 @@ impl OrtTextEmbedder {
                 std::slice::from_ref(&encoding),
                 batch.len,
                 self.truncation,
-                self.io.normalize,
                 self.side(),
             )?;
             let vector = vectors.pop().ok_or(InferError::ParityFailed {
@@ -314,7 +310,6 @@ fn postprocess(
     encodings: &[Encoded],
     padded_len: usize,
     truncation: Option<u32>,
-    normalize: bool,
     side: PaddingSide,
 ) -> Result<Vec<Vec<f32>>> {
     let data = tensor.f32_values()?;
@@ -383,12 +378,25 @@ fn postprocess(
         }
     }
     let _ = padded_len;
+    finish_rows(&mut rows, io, truncation)?;
+    Ok(rows)
+}
+
+/// Apply manifest truncation and L2 normalization to pooled rows.
+///
+/// Shared by the text and vision embedders so both paths enforce the same
+/// Matryoshka and unit-length rules (SPEC-0005 §5.3, R5).
+pub(crate) fn finish_rows(
+    rows: &mut [Vec<f32>],
+    io: &ComponentIo,
+    truncation: Option<u32>,
+) -> Result<()> {
     if let Some(requested) = truncation {
         if !io.truncatable_to.contains(&requested) {
             return Err(InferError::InvalidTruncationDimension { requested });
         }
         let requested = requested as usize;
-        for row in &mut rows {
+        for row in rows.iter_mut() {
             if requested > row.len() {
                 return Err(InferError::InvalidTruncationDimension {
                     requested: requested as u32,
@@ -397,8 +405,8 @@ fn postprocess(
             row.truncate(requested);
         }
     }
-    if normalize {
-        for row in &mut rows {
+    if io.normalize {
+        for row in rows.iter_mut() {
             let norm = row.iter().map(|value| value * value).sum::<f32>().sqrt();
             if norm <= 1e-12 || !norm.is_finite() {
                 return Err(InferError::NonFiniteOutput);
@@ -408,7 +416,7 @@ fn postprocess(
             }
         }
     }
-    Ok(rows)
+    Ok(())
 }
 
 impl TextEmbedder for OrtTextEmbedder {
@@ -441,7 +449,6 @@ impl TextEmbedder for OrtTextEmbedder {
             std::slice::from_ref(&encoding),
             batch.len,
             self.truncation,
-            self.io.normalize,
             self.side(),
         )?;
         let values = rows.pop().ok_or(InferError::ShapeMismatch {
@@ -509,7 +516,6 @@ impl TextEmbedder for OrtTextEmbedder {
                     &batch_encodings,
                     padded.len,
                     self.truncation,
-                    self.io.normalize,
                     self.side(),
                 )?
             };
@@ -728,7 +734,6 @@ mod tests {
                     std::slice::from_ref(&tokenizer),
                     batch.len,
                     Some(dimension),
-                    io.normalize,
                     PaddingSide::Right,
                 )
                 .expect("truncate");
@@ -767,7 +772,6 @@ mod tests {
                 std::slice::from_ref(&tokenizer),
                 batch.len,
                 Some(3),
-                true,
                 PaddingSide::Right,
             ),
             Err(InferError::InvalidTruncationDimension { requested: 3 })

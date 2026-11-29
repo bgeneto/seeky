@@ -19,6 +19,56 @@ pub(crate) const TOKENIZER_JSON: &[u8] = b"{\"version\":\"1.0\",\"model\":{\"typ
 pub(crate) const LICENSE_TEXT: &[u8] = b"synthetic fixture license (MIT)";
 /// SYNTHETIC notice text.
 pub(crate) const NOTICE_TEXT: &[u8] = b"synthetic fixture notice";
+/// SYNTHETIC vision component weights.
+pub(crate) const VISION_WEIGHTS: &[u8] = b"synthetic-vision-onnx-weights-v1";
+
+/// Pixel bytes of the synthetic 2x2 RGB image used by vision tests.
+pub(crate) const VISION_PIXELS: [u8; 12] = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120];
+
+/// Deterministic fake vision embedding for [`VISION_PIXELS`].
+///
+/// Mirrors `FakeRunner::vision`: the fixture's expected vector must match the
+/// fake runner, never a real model.
+pub(crate) fn fake_image_embedding(dimension: usize) -> Vec<f32> {
+    let sum: f32 = VISION_PIXELS.iter().map(|byte| f32::from(*byte)).sum();
+    let mut vector: Vec<f32> = (0..dimension)
+        .map(|column| (sum % 97.0) / 97.0 + column as f32 / 97.0)
+        .collect();
+    let norm = vector.iter().map(|value| value * value).sum::<f32>().sqrt();
+    for value in &mut vector {
+        *value /= norm;
+    }
+    vector
+}
+
+/// The image parity line matching [`fake_image_embedding`].
+pub(crate) fn image_parity_jsonl(dimension: usize) -> Vec<u8> {
+    let mut base64 = String::new();
+    for chunk in VISION_PIXELS.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = chunk.get(1).copied().map_or(0, u32::from);
+        let b2 = chunk.get(2).copied().map_or(0, u32::from);
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        for shift in [18, 12, 6, 0] {
+            let index = ((triple >> shift) & 0x3f) as usize;
+            base64.push(
+                b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"[index] as char,
+            );
+        }
+    }
+    let expected = fake_image_embedding(dimension);
+    serde_json::json!({
+        "id": "v0",
+        "kind": "image",
+        "image_base64": base64,
+        "format": "rgb8",
+        "width": 2,
+        "height": 2,
+        "expected": expected,
+    })
+    .to_string()
+    .into_bytes()
+}
 
 /// One parity line used by the base manifest.
 pub(crate) fn base_parity_jsonl() -> Vec<u8> {
@@ -230,5 +280,120 @@ pub(crate) fn write_fake_parity_model(root: &TestDir, name: &str) -> PathBuf {
     let json = serde_json::to_string_pretty(&value).expect("manifest json");
     let dir = write_model_dir(root, name, &json);
     std::fs::write(dir.join("parity_text.jsonl"), parity).expect("write parity");
+    dir
+}
+
+/// Manifest value of a unified multimodal embedding model.
+///
+/// The text component is the base fixture; the vision component shares its
+/// `space_id`, dimension, and truncation list (SPEC-0005-R20).
+pub(crate) fn multimodal_manifest_value() -> serde_json::Value {
+    let mut value = base_manifest_value();
+    value["modalities"] = serde_json::json!(["text", "image"]);
+    let vision = artifact("vision_fp32.onnx", VISION_WEIGHTS);
+    let parity = artifact("parity_vision.jsonl", &image_parity_jsonl(8));
+    let component = serde_json::json!({
+        "name": "vision",
+        "modality": "image",
+        "io": {
+            "inputs": [{"name": "pixel_values", "dtype": "f32", "role": "pixel_values"}],
+            "outputs": [{"name": "image_embedding", "dtype": "f32", "role": "embeddings"}],
+            "pooling": "in_graph",
+            "normalize": true,
+            "metric": "cosine",
+            "dimension": 8,
+            "truncatable_to": [4, 2],
+            "output_activation": "none"
+        },
+        "tokenizer": null,
+        "prompts": null,
+        "image_preprocessing": {
+            "recipe_id": "img-exact2-rgb-rescale-nchw-v1",
+            "resize_policy": "exact",
+            "width": 2,
+            "height": 2,
+            "interpolation": "bilinear",
+            "color_space": "rgb",
+            "rescale_factor": 1.0,
+            "mean": [0.0, 0.0, 0.0],
+            "std": [1.0, 1.0, 1.0],
+            "layout": "nchw",
+            "token_budget": 4
+        },
+        "decode": null,
+        "variants": [{
+            "variant_id": "fp32-cpu",
+            "precision": "fp32",
+            "providers": ["cpu"],
+            "shape_mode": {"kind": "dynamic"},
+            "files": [{"path": vision.path, "bytes": vision.bytes, "sha256": vision.sha256}],
+            "parity_group": "pg-v1-fp32ref",
+            "ep_hints": null
+        }],
+        "parity": {
+            "vectors_file": {
+                "path": parity.path,
+                "bytes": parity.bytes,
+                "sha256": parity.sha256
+            },
+            "reference_precision": "fp32",
+            "metric": "cosine",
+            "load_check_tolerance": 0.99,
+            "thresholds": {
+                "min_mean_cosine": 0.99,
+                "min_neighbor_recall_at_100": 0.98,
+                "max_ndcg10_drop_points": 0.5,
+                "min_kendall_tau_b": null,
+                "max_cer_delta_points": null,
+                "min_cross_modal_recall_at_10": 0.98
+            }
+        }
+    });
+    value["components"]
+        .as_array_mut()
+        .expect("components")
+        .push(component);
+    value
+}
+
+/// Write a multimodal model directory; the vision pack is optional (R22).
+pub(crate) fn write_multimodal_model_dir(
+    root: &TestDir,
+    name: &str,
+    with_vision_pack: bool,
+) -> PathBuf {
+    let parity = image_parity_jsonl(8);
+    let mut value = multimodal_manifest_value();
+    let vision_file = artifact("vision_fp32.onnx", VISION_WEIGHTS);
+    value["components"][1]["variants"][0]["files"][0] = serde_json::json!({
+        "path": vision_file.path,
+        "bytes": vision_file.bytes,
+        "sha256": vision_file.sha256,
+    });
+    value["components"][1]["parity"]["vectors_file"] = serde_json::json!({
+        "path": "parity_vision.jsonl",
+        "bytes": parity.len(),
+        "sha256": format!("{:x}", Sha256::digest(&parity)),
+    });
+    // The text component's parity must match the fake text embedder.
+    let query = fake_embedding("hello world", 8);
+    let passage = fake_embedding("hello passage", 8);
+    let text_parity = format!(
+        "{}\n{}\n",
+        serde_json::json!({"id": "p0", "kind": "query", "text": "hello world", "expected": query}),
+        serde_json::json!({"id": "p1", "kind": "passage", "text": "hello passage", "expected": passage})
+    );
+    value["components"][0]["parity"]["vectors_file"] = serde_json::json!({
+        "path": "parity_text.jsonl",
+        "bytes": text_parity.len(),
+        "sha256": format!("{:x}", Sha256::digest(text_parity.as_bytes())),
+    });
+    let json = serde_json::to_string_pretty(&value).expect("manifest json");
+    let dir = write_model_dir(root, name, &json);
+    std::fs::write(dir.join("parity_text.jsonl"), text_parity).expect("write text parity");
+    if with_vision_pack {
+        write_artifact(&dir, "vision_fp32.onnx", VISION_WEIGHTS);
+        std::fs::write(dir.join("parity_vision.jsonl"), parity).expect("write vision parity");
+    }
     dir
 }

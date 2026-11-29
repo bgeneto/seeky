@@ -6,6 +6,7 @@
 use crate::Result;
 use crate::session::{NamedTensor, SessionFactory, SessionLimits, SessionRunner, SessionSpec};
 use seeky_core::{InferError, InferEvent, InferEventSink, ProviderKind, TensorDtype, TensorSpec};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 type Hook = Box<dyn FnMut(&[NamedTensor], &[TensorSpec]) -> Result<Vec<NamedTensor>> + Send>;
@@ -18,6 +19,15 @@ pub(crate) struct FakeRunner {
     pub(crate) calls: Arc<Mutex<Vec<Vec<NamedTensor>>>>,
     pub(crate) reconfigures: Arc<Mutex<Vec<SessionLimits>>>,
     limits: SessionLimits,
+    live: Option<Arc<AtomicUsize>>,
+}
+
+impl Drop for FakeRunner {
+    fn drop(&mut self) {
+        if let Some(live) = &self.live {
+            live.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
 }
 
 impl FakeRunner {
@@ -31,7 +41,15 @@ impl FakeRunner {
                 intra_op_threads: 1,
                 inter_op_threads: 1,
             },
+            live: None,
         }
+    }
+
+    /// Count this runner in `live` until it is dropped.
+    pub(crate) fn counting_live(mut self, live: Arc<AtomicUsize>) -> Self {
+        live.fetch_add(1, Ordering::SeqCst);
+        self.live = Some(live);
+        self
     }
 
     /// Rank-2 `[batch, dimension]` embeddings derived deterministically from
@@ -87,6 +105,45 @@ impl FakeRunner {
                     vec![batch, seq, dimension],
                     data,
                 )])
+            }),
+        )
+    }
+
+    /// Rank-2 `[batch, dimension]` image embeddings derived deterministically
+    /// from the pixel tensor, so a preprocessing change is observable.
+    pub(crate) fn vision(
+        provider: ProviderKind,
+        workload: seeky_core::Workload,
+        dimension: usize,
+    ) -> Self {
+        Self::new(
+            provider,
+            workload,
+            Box::new(move |inputs, outputs| {
+                let pixels = inputs
+                    .iter()
+                    .find(|input| matches!(input.values, crate::session::TensorValues::F32(_)))
+                    .ok_or(InferError::ShapeMismatch {
+                        expected: "pixel_values".to_string(),
+                        got: "none".to_string(),
+                    })?;
+                let values = pixels.f32_values()?;
+                let batch = pixels.shape.first().copied().unwrap_or(1).max(1);
+                if values.len() % batch != 0 {
+                    return Err(InferError::ShapeMismatch {
+                        expected: "divisible pixel batch".to_string(),
+                        got: format!("{} over {batch}", values.len()),
+                    });
+                }
+                let per_image = values.len() / batch;
+                let mut data = Vec::with_capacity(batch * dimension);
+                for row in 0..batch {
+                    let sum: f32 = values[row * per_image..(row + 1) * per_image].iter().sum();
+                    for column in 0..dimension {
+                        data.push((sum % 97.0) / 97.0 + column as f32 / 97.0);
+                    }
+                }
+                Ok(vec![f32_output(&outputs[0], vec![batch, dimension], data)])
             }),
         )
     }

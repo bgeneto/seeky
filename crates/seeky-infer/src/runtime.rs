@@ -16,10 +16,11 @@ use crate::session::{
 };
 use crate::sparse::{OrtSparseEncoder, SparseLimits};
 use crate::tokens::{RealTokenizerFactory, TokenizerFactory};
+use crate::vision::OrtVisionEmbedder;
 use seeky_core::{
     ActiveModelDescriptor, AssetKind, ComponentSpec, CrossEncoderReranker, InferError, InferEvent,
-    InferEventSink, Modality, ModelVariant, OcrTranscriber, ProviderKind, SparseEncoder,
-    TensorRole, TextEmbedder, TokenizerSpec, Workload,
+    InferEventSink, Modality, ModelRole, ModelVariant, OcrTranscriber, ProviderKind, SparseEncoder,
+    TensorRole, TextEmbedder, TokenizerSpec, VisionEmbedder, Workload,
 };
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -175,6 +176,121 @@ impl ModelRegistry {
                         seeky_core::FallbackReason::ParityFailed,
                     );
                     let _ = (measured, required);
+                    continue;
+                }
+                Err(ParityFailure::Fallback { measured, required }) => {
+                    return Err(InferError::ParityFailed {
+                        provider,
+                        measured,
+                        required,
+                    });
+                }
+                Err(ParityFailure::Fatal(error)) => return Err(error),
+            }
+        }
+        Err(last_error.unwrap_or(InferError::NoCompatibleVariant {
+            provider: ProviderKind::Cpu,
+        }))
+    }
+
+    /// Load only the vision component, lazily, with its own session (R21, R22).
+    ///
+    /// The text loaders never call this: a unified multimodal manifest serves
+    /// text queries with the text component alone (ADR-0023 decision 1.6).
+    pub fn load_vision_embedder(
+        &self,
+        manifest: &ValidatedManifest,
+        config: &seeky_core::SessionConfig,
+    ) -> Result<Arc<dyn VisionEmbedder>> {
+        let not_found = || InferError::ComponentNotFound {
+            component: "vision",
+        };
+        if manifest.manifest().role != ModelRole::Embedding {
+            return Err(not_found());
+        }
+        let component = manifest
+            .component_by_modality(Modality::Image)
+            .ok_or_else(not_found)?;
+        let preprocessing = component
+            .image_preprocessing
+            .clone()
+            .ok_or_else(not_found)?;
+        let _span = tracing::info_span!(
+            "infer.model.load",
+            model_id = %manifest.manifest().id,
+            component = %component.name
+        )
+        .entered();
+        verify_component_files(manifest, component, &component.variants[0])?;
+        let mut last_error: Option<InferError> = None;
+        for provider in provider_candidates(config.provider_policy) {
+            let Some(variant) = select_variant(component, provider) else {
+                if provider != ProviderKind::Cpu {
+                    self.fallback(
+                        manifest,
+                        component,
+                        provider,
+                        seeky_core::FallbackReason::Unsupported,
+                    );
+                }
+                continue;
+            };
+            verify_component_files(manifest, component, variant)?;
+            let session = match self.create_one(
+                manifest,
+                component,
+                variant,
+                provider,
+                config,
+                Workload::Query,
+            ) {
+                Ok(session) => session,
+                Err(error) if provider != ProviderKind::Cpu => {
+                    self.fallback(
+                        manifest,
+                        component,
+                        provider,
+                        seeky_core::FallbackReason::LoadFailed,
+                    );
+                    last_error = Some(error);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let descriptor = self.descriptor(manifest, component, variant, provider, config)?;
+            let embedder = OrtVisionEmbedder::new(
+                descriptor,
+                preprocessing.clone(),
+                component.io.clone(),
+                manifest.clone(),
+                component.name.clone(),
+                variant.clone(),
+                provider,
+                Arc::clone(&self.factory),
+                Arc::clone(&self.events),
+                self.cache_dir.clone(),
+                SessionLimits {
+                    intra_op_threads: config.query_intra_op_threads,
+                    inter_op_threads: config.inter_op_threads,
+                },
+                config.truncation_dimension,
+                session,
+            );
+            match self.verify_parity(
+                manifest,
+                component,
+                variant,
+                provider,
+                |records, tolerance| embedder.parity(records, tolerance),
+            ) {
+                Ok(()) => return Ok(Arc::new(embedder)),
+                Err(ParityFailure::Fallback { .. }) if provider != ProviderKind::Cpu => {
+                    self.fallback(
+                        manifest,
+                        component,
+                        provider,
+                        seeky_core::FallbackReason::ParityFailed,
+                    );
                     continue;
                 }
                 Err(ParityFailure::Fallback { measured, required }) => {
@@ -625,7 +741,9 @@ impl ModelRegistry {
         {
             return Ok(());
         }
-        let bytes = std::fs::read(manifest.asset_path(&component.parity.vectors_file.path))
+        let bytes = manifest
+            .assets()
+            .read(&manifest.asset_path(&component.parity.vectors_file.path))
             .map_err(|_| {
                 ParityFailure::Fatal(InferError::MissingAsset {
                     kind: AssetKind::ParityVectors,
@@ -758,7 +876,7 @@ mod tests {
     use crate::session::SessionSpec;
     use crate::test_support::{TestDir, base_manifest_json, write_model_dir};
     use crate::tokens::{FakeTokenizer, TokenizerBackend};
-    use seeky_core::{FallbackReason, GovernorHint, ProviderPolicy, SessionConfig};
+    use seeky_core::{CancelToken, FallbackReason, GovernorHint, ProviderPolicy, SessionConfig};
 
     fn registry(
         factory: FakeFactory,
@@ -986,5 +1104,299 @@ mod tests {
                 .inspect_manifest(&dir.path().join("absent"), false)
                 .is_err()
         );
+    }
+
+    /// Asset loader that records every path a load touches (R22).
+    #[derive(Clone, Default)]
+    struct CountedAssets {
+        touched: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl CountedAssets {
+        fn record(&self, path: &Path) {
+            if let Ok(mut touched) = self.touched.lock() {
+                touched.push(path.to_string_lossy().to_string());
+            }
+        }
+
+        fn paths(&self) -> Vec<String> {
+            self.touched
+                .lock()
+                .map(|paths| paths.clone())
+                .unwrap_or_default()
+        }
+
+        fn vision_paths(&self) -> Vec<String> {
+            self.paths()
+                .into_iter()
+                .filter(|path| {
+                    std::path::Path::new(path)
+                        .file_name()
+                        .is_some_and(|name| name.to_string_lossy().starts_with("vision"))
+                })
+                .collect()
+        }
+    }
+
+    impl crate::manifest::AssetLoader for CountedAssets {
+        fn metadata_len(&self, path: &Path) -> std::io::Result<u64> {
+            self.record(path);
+            std::fs::metadata(path).map(|metadata| metadata.len())
+        }
+
+        fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+            self.record(path);
+            std::fs::read(path)
+        }
+
+        fn sha256(&self, path: &Path) -> std::io::Result<String> {
+            self.record(path);
+            <crate::manifest::RealAssets as crate::manifest::AssetLoader>::sha256(
+                &crate::manifest::RealAssets,
+                path,
+            )
+        }
+    }
+
+    fn is_vision_file(path: &Path) -> bool {
+        path.file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("vision"))
+    }
+
+    fn embedding_runner(spec: &SessionSpec) -> Result<Box<dyn SessionRunner>> {
+        if is_vision_file(&spec.file) {
+            Ok(Box::new(FakeRunner::vision(
+                ProviderKind::Cpu,
+                spec.workload,
+                8,
+            )))
+        } else {
+            Ok(Box::new(FakeRunner::embedding(
+                ProviderKind::Cpu,
+                spec.workload,
+                8,
+            )))
+        }
+    }
+
+    // SPEC-0005-R22
+    #[test]
+    fn text_query_never_opens_vision_component() {
+        let factory = FakeFactory::new(embedding_runner);
+        let specs = Arc::clone(&factory.specs);
+        let (registry, _, _) = registry(factory, 512);
+        let dir = TestDir::new("text-only");
+        let model_dir = crate::test_support::write_multimodal_model_dir(&dir, "model", true);
+        let count = CountedAssets::default();
+        let manifest =
+            crate::manifest::inspect_manifest_with(&model_dir, false, Arc::new(count.clone()))
+                .expect("manifest");
+        let embedder = registry
+            .load_text_embedder(&manifest, &SessionConfig::default())
+            .expect("text loads");
+        let query = embedder.embed_query("hello").expect("query");
+        assert_eq!(query.modality, seeky_core::Modality::Text);
+        embedder
+            .embed_passages(&["hello passage"], &CancelToken::new())
+            .expect("passages");
+        assert_eq!(
+            count.vision_paths(),
+            Vec::<String>::new(),
+            "text load touched vision assets"
+        );
+        let specs = specs.lock().expect("specs").clone();
+        assert!(!specs.is_empty());
+        for spec in specs {
+            assert!(
+                !is_vision_file(&spec.file),
+                "text load created a vision session"
+            );
+        }
+    }
+
+    // SPEC-0005-R22
+    #[test]
+    fn text_loads_even_when_vision_pack_absent() {
+        let (registry, _, _) = registry(FakeFactory::new(embedding_runner), 512);
+        let dir = TestDir::new("no-pack");
+        let model_dir = crate::test_support::write_multimodal_model_dir(&dir, "model", false);
+        let manifest = registry
+            .inspect_manifest(&model_dir, false)
+            .expect("manifest validates without vision files");
+        let embedder = registry
+            .load_text_embedder(&manifest, &SessionConfig::default())
+            .expect("text component loads alone");
+        assert_eq!(embedder.descriptor().modality, seeky_core::Modality::Text);
+        assert!(matches!(
+            registry.load_vision_embedder(&manifest, &SessionConfig::default()),
+            Err(InferError::MissingAsset {
+                kind: AssetKind::ModelWeights
+            })
+        ));
+    }
+
+    // SPEC-0005-R22
+    #[test]
+    fn vision_unload_keeps_text_session_serving() {
+        let text_live = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let vision_live = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let text_counter = Arc::clone(&text_live);
+        let vision_counter = Arc::clone(&vision_live);
+        let factory = FakeFactory::new(move |spec: &SessionSpec| {
+            if is_vision_file(&spec.file) {
+                Ok(Box::new(
+                    FakeRunner::vision(ProviderKind::Cpu, spec.workload, 8)
+                        .counting_live(Arc::clone(&vision_counter)),
+                ))
+            } else {
+                Ok(Box::new(
+                    FakeRunner::embedding(ProviderKind::Cpu, spec.workload, 8)
+                        .counting_live(Arc::clone(&text_counter)),
+                ))
+            }
+        });
+        let (registry, _, sink) = registry(factory, 512);
+        let dir = TestDir::new("unload");
+        let model_dir = crate::test_support::write_multimodal_model_dir(&dir, "model", true);
+        let manifest = registry
+            .inspect_manifest(&model_dir, false)
+            .expect("manifest");
+        let embedder = registry
+            .load_text_embedder(&manifest, &SessionConfig::default())
+            .expect("text");
+        let vision = registry
+            .load_vision_embedder(&manifest, &SessionConfig::default())
+            .expect("vision");
+        assert_eq!(text_live.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(vision_live.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let image = crate::test_support::VISION_PIXELS;
+        let vector = vision
+            .embed_image_query(seeky_core::ImageInput::Rgb8 {
+                width: 2,
+                height: 2,
+                bytes: &image,
+            })
+            .expect("image query");
+        assert_eq!(vector.values.len(), 8);
+
+        vision.unload();
+        assert_eq!(
+            vision_live.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "unload drops the vision session"
+        );
+        assert_eq!(text_live.load(std::sync::atomic::Ordering::SeqCst), 2);
+        // Text keeps serving after the vision session is gone.
+        embedder
+            .embed_query("hello")
+            .expect("text query after unload");
+        embedder
+            .embed_passages(&["hello passage"], &CancelToken::new())
+            .expect("text passages after unload");
+        assert_eq!(text_live.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(
+            sink.events()
+                .iter()
+                .any(|event| matches!(event, InferEvent::VisionComponentUnloaded { .. }))
+        );
+        // A later vision call reloads lazily from the verified manifest.
+        let vector = vision
+            .embed_image_query(seeky_core::ImageInput::Rgb8 {
+                width: 2,
+                height: 2,
+                bytes: &image,
+            })
+            .expect("reloaded image query");
+        assert_eq!(vector.values.len(), 8);
+        assert_eq!(vision_live.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(vision.descriptor().modality, seeky_core::Modality::Image);
+    }
+
+    // SPEC-0005-R21
+    #[test]
+    fn vision_embedder_tags_image_modality_and_space() {
+        let (registry, _, _) = registry(FakeFactory::new(embedding_runner), 512);
+        let dir = TestDir::new("image-tags");
+        let model_dir = crate::test_support::write_multimodal_model_dir(&dir, "model", true);
+        let manifest = registry
+            .inspect_manifest(&model_dir, false)
+            .expect("manifest");
+        let vision = registry
+            .load_vision_embedder(&manifest, &SessionConfig::default())
+            .expect("vision");
+        assert_eq!(vision.descriptor().modality, seeky_core::Modality::Image);
+        assert_eq!(
+            vision.descriptor().space_id.as_deref(),
+            Some("fixture-mini/2026.11.r1")
+        );
+        assert!(vision.descriptor().parity_group.is_some());
+        assert_eq!(vision.dimension(), 8);
+        let image = crate::test_support::VISION_PIXELS;
+        for input in [
+            seeky_core::ImageInput::Rgb8 {
+                width: 2,
+                height: 2,
+                bytes: &image,
+            },
+            seeky_core::ImageInput::Encoded {
+                format: seeky_core::EncodedImageFormat::Png,
+                bytes: &png_bytes(2, 2, &image),
+            },
+        ] {
+            let vector = vision.embed_image_query(input).expect("embed image");
+            assert_eq!(vector.modality, seeky_core::Modality::Image);
+            assert_eq!(vector.space_id, "fixture-mini/2026.11.r1");
+            assert_eq!(vector.parity_group.as_deref(), Some("pg-v1-fp32ref"));
+            assert_eq!(vector.values.len(), 8);
+            assert!(vector.values.iter().all(|value| value.is_finite()));
+            let norm = vector
+                .values
+                .iter()
+                .map(|value| value * value)
+                .sum::<f32>()
+                .sqrt();
+            assert!((norm - 1.0).abs() < 1e-5, "normalized, norm={norm}");
+        }
+        // The batch path tags every row and rejects a cancelled call.
+        let vectors = vision
+            .embed_images(
+                &[seeky_core::ImageInput::Rgb8 {
+                    width: 2,
+                    height: 2,
+                    bytes: &image,
+                }; 2],
+                &CancelToken::new(),
+            )
+            .expect("batch");
+        assert_eq!(vectors.len(), 2);
+        assert!(vectors.iter().all(|vector| {
+            vector.modality == seeky_core::Modality::Image && vector.values.len() == 8
+        }));
+        let cancelled = CancelToken::new();
+        cancelled.cancel();
+        assert!(matches!(
+            vision.embed_images(
+                &[seeky_core::ImageInput::Rgb8 {
+                    width: 2,
+                    height: 2,
+                    bytes: &image,
+                }],
+                &cancelled
+            ),
+            Err(InferError::Cancelled)
+        ));
+    }
+
+    /// Encode a raw RGB buffer as PNG in memory (test-only fixture).
+    fn png_bytes(width: u32, height: u32, rgb: &[u8]) -> Vec<u8> {
+        let image = image::RgbImage::from_raw(width, height, rgb.to_vec()).expect("rgb image");
+        let mut bytes = Vec::new();
+        image
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .expect("encode png");
+        bytes
     }
 }
