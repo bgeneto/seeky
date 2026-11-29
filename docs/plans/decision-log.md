@@ -22,6 +22,25 @@ Entry format:
 
 ## Entries
 
+### D-0003 — Bake-off Stage A dataset interchange and manifest provider metadata (2026-11-28)
+- By: orchestrator, WP-2.2
+- Options for the Stage A input: (A) keep the BEIR-layout dev set as the
+  interchange and add the SDC dev export in the benchmark lane; (B) add an
+  SDC reader to `tools/model-export` now; (C) defer Stage A entirely.
+- Chosen: (A). SPEC-0005-R29 requires the frozen `dev` screening set and
+  metrics computed only through `seeky-bench`/`seeky-eval`; the BEIR layout
+  is the existing interchange (SPEC-0003 §4.2), and the SDC-specific export
+  belongs to the benchmark lane before the first SDC screen in WP-2.6.
+  `emit-manifest` writes `providers: ["cpu"]` and `ep_hints: null` until a
+  validated accelerator variant exists; the bake-off lane supplies that
+  metadata then (SPEC-0005 §4.1). `default_channel` is `text` when any text
+  component exists, matching the unified multimodal channel of SPEC-0006
+  §5.4.
+- Revert: add a shared SDC reader to `tools/model-export` and change the
+  manifest defaults before the first SDC Stage A run.
+- Links: [PR #34](https://github.com/bgeneto/seeky/pull/34),
+  [SPEC-0005](../specs/SPEC-0005-model-manifest-and-ort-adapter.md) R28/R29
+
 ### D-0002 — Phase 2 wave 1 lanes and ordering (2026-11-28)
 - By: orchestrator, Phase 2
 - Options: run WP-2.1, WP-2.2, WP-2.4, and WP-2.13 at once; run WP-2.1 and

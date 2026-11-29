@@ -12,6 +12,16 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- `tools/model-export` v2 (WP-2.2): `export`, `quantize`, `parity`,
+  `emit-manifest`, and `screen` subcommands for the SPEC-0005 bake-off
+  protocol, with static-bucket exports, a quantization matrix, dev-only
+  calibration, parity groups with isolated NPU probes, deterministic
+  `model.json`/`parity.jsonl` emission, and a hash-keyed Stage A cache that
+  writes canonical SPEC-0003 TREC runs.
+- `seeky-bench bakeoff` (WP-2.2): Stage A screening with a Pareto frontier,
+  methodology §8.5 deployment-cost tables, budget checks, and the
+  SPEC-0003-R21 test-split guard. Stages B/C deploy and confirm follow the
+  WP-2.1 engine integration.
 - Autonomous agent operation (ADR-0029): a reviewer agent in a separate
   session accepts specs and ADRs; agents decide ambiguities, document
   conflicts, missed budgets, scope, and bake-off outcomes themselves and
