@@ -22,6 +22,37 @@ Entry format:
 
 ## Entries
 
+### D-0087 — Generations promote atomically; the deployed S5 run is still owed (2026-11-29)
+- By: orchestrator, WP-3.7
+- Question: can index generations be promoted safely without search downtime, and
+  are the interference budgets proven?
+- Options: mark WP-3.7 Done on the hardware-free tests, or keep it In progress
+  until the deployed-model S5/R3/R4 run exists.
+- Chosen: In progress. Atomic promotion, failed-build isolation, generation-
+  scoped caches, crash-safe readers, and unreferenced GC are implemented and
+  tested (19 store + 3 engine tests), but the S5/R3/R4 numbers need the installed
+  ONNX assets on `sdc-s`/`sdc-m`; the ignored harness is committed and no number
+  is claimed. No default or golden changed; the smoke gate is green.
+- Revert: none; the remaining run only verifies, it does not change behavior.
+- Links: [PR #91](https://github.com/bgeneto/seeky/pull/91),
+  [report](../benchmarks/results/2026-11-29-generations/report.md),
+  [SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md)
+
+### D-0086 — The release checklist reads a committed evidence declaration (2026-11-29)
+- By: orchestrator, WP-9.2
+- Question: SPEC-0015 names no input file for the checklist, and the tool needs
+  budget and tier facts.
+- Options: infer them from arbitrary reports, or require a committed
+  `releases/<version>/evidence.json` plus `release.config.json` keys.
+- Chosen: the checklist reads the committed `evidence.json` declaration;
+  `release.config.json` gains `gate_budgets` (D2/O3/V3) and `evidence_tiers`,
+  D1 stays from exact record bytes, and a report declaring a different
+  threshold is `E_EVIDENCE_STALE`. No budget value changed; the command accepts
+  the spec's `check`/`--report` spellings and never signs or publishes.
+- Revert: change the input shape only with a SPEC-0015 revision.
+- Links: [PR #90](https://github.com/bgeneto/seeky/pull/90),
+  [SPEC-0015](../specs/SPEC-0015-release-packaging-and-signing.md)
+
 ### D-0085 — Capability coverage is exact per root; the poll gate runs on T1 (2026-11-29)
 - By: orchestrator, WP-6.3
 - Question: how should semantic coverage be reported and gate-checked?

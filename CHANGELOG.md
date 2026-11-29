@@ -12,6 +12,18 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Index generations (WP-3.7, SPEC-0006 R31-R40): a new generation builds in the
+  background while the active one serves, promotion is atomic only after
+  completeness/verification, readers never see a half-built generation, GC
+  removes only unreferenced or crash-leftover generations with disk accounting,
+  cache keys are generation-scoped, and a failed build leaves the active
+  generation intact. The deployed-model S5/R3/R4 run is still owed.
+- Release checklist (WP-9.2, SPEC-0015 R22-R32/R34): `seeky-release checklist`
+  evaluates committed evidence in §5.4 order — CI, artifacts/digests,
+  provenance, reproducibility, S/I/R/D budgets (D2 350 MB), Q1-Q7,
+  licences/notices, advisories, manifest via the Rust trust helper,
+  secrets/privacy, en/pt notes, optional packs — and fails closed with
+  deterministic, path-free output. R33 publish remains `[human]`.
 - CUDA path frozen (WP-5.7, SPEC-0012 R23/R24, ADR-0038): `ProviderKind` can
   refuse frozen kinds, CUDA is never selected/registered/provisioned/loaded by
   default (stale libraries and dev overrides are refused before a session), an
