@@ -1,0 +1,2368 @@
+{
+  "schema_version": 1,
+  "run_id": "seekybench01b45b0f26b4",
+  "kind": "quality",
+  "generated_at": "2026-11-29T09:41:51Z",
+  "report": {
+    "work_package": "WP-1.2",
+    "spec": "SPEC-0003",
+    "area": "mldr-pt",
+    "title": "eval mldr-pt Dev",
+    "hypothesis": "",
+    "gate_ids": []
+  },
+  "tool": {
+    "name": "seeky-bench",
+    "version": "0.1.0",
+    "eval_version": "0.1.0"
+  },
+  "commit": {
+    "sha": "acc74b485b46e46ed7dab43e883ee1bd3fd1f7cc",
+    "dirty": false
+  },
+  "environment": {
+    "captured_at": "2026-11-29T09:41:51Z",
+    "cpu": {
+      "features": [
+        "avx2"
+      ],
+      "logical_cores": 20,
+      "model": null,
+      "physical_cores": null,
+      "vendor": null
+    },
+    "devices": {
+      "gpu": null,
+      "npu": null
+    },
+    "emulation": null,
+    "memory_bytes": null,
+    "os": {
+      "arch": "x86_64",
+      "build": null,
+      "family": "windows",
+      "version": null
+    },
+    "power": null,
+    "process": {
+      "sampling_interval_ms": 50,
+      "scope": "engine_headless"
+    },
+    "quiet_window": {
+      "heavy_processes": [],
+      "verified": false
+    },
+    "runtime": {
+      "ort_version": null,
+      "rustc": null,
+      "seeky_version": "0.1.0"
+    },
+    "schema_version": 1,
+    "tier": "T2"
+  },
+  "dataset": {
+    "id": "mldr-pt",
+    "split": "dev",
+    "configuration": "default",
+    "corpus_hash": "4ebb4f421afa897a35b95b6c0390fea20a4d42b2d0fd114684f41ee9b25f87f3",
+    "fingerprint": "471e4f47af3cca3559de978c77736ee5ffdbf4ac5618893fb340b97eb96bb7c9",
+    "judgment_set_id": "mldr-pt-dev",
+    "judgment_set_hash": "d9a429676ed03aeae488be04314a7fd9ca6ab3a50af12334ce9815cc89934503",
+    "query_count": 200,
+    "query_set_sha256": "064556fec87ba9a27b710ba1eeb7345111c3aadee321b9068d80a82657bf153c",
+    "visibility": "public"
+  },
+  "system": {
+    "system_id": "01b45b0f",
+    "config_hash": "01b45b0f26b459725a468956362c8df7d8c112e3216ad590e3aa61371d480c34",
+    "models": [],
+    "provider": "cpu"
+  },
+  "command": [
+    "seeky-bench",
+    "--corpus",
+    "mldr-pt",
+    "--split",
+    "dev",
+    "--config",
+    "tools/seeky-bench/configs/chunk-screen-lexical.json",
+    "--data-dir",
+    "<data-dir>",
+    "--output",
+    "<output>",
+    "--require-clean"
+  ],
+  "quality": {
+    "filter_mode": "none",
+    "macro": {
+      "mrr_10": 0.5324305555555555,
+      "ndcg_10": 0.6296600147923216,
+      "recall_100": 0.96,
+      "success_1": 0.205
+    },
+    "weighted_primary": null,
+    "slices": {
+      "category": {
+        "groups": {
+          "conceptual": {
+            "query_count": 200,
+            "metrics": {
+              "mrr_10": 0.5324305555555555,
+              "ndcg_10": 0.6296600147923216,
+              "recall_100": 0.96,
+              "success_1": 0.205
+            }
+          }
+        }
+      },
+      "language": {
+        "groups": {
+          "pt": {
+            "query_count": 200,
+            "metrics": {
+              "mrr_10": 0.5324305555555555,
+              "ndcg_10": 0.6296600147923216,
+              "recall_100": 0.96,
+              "success_1": 0.205
+            }
+          }
+        }
+      }
+    },
+    "categories": {
+      "conceptual": {
+        "query_count": 200,
+        "metrics": {
+          "mrr_10": 0.5324305555555555,
+          "ndcg_10": 0.6296600147923216,
+          "recall_100": 0.96,
+          "success_1": 0.205
+        }
+      }
+    },
+    "duplicate": null,
+    "diversity": null,
+    "queries_without_positive": 0,
+    "unmapped_chunks": 0,
+    "per_query": [
+      {
+        "query_id": "q-pt-1002",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-1006",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-1007",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1032",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-1035",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1036",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1038",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1058",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1071",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1073",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1083",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.25,
+          "ndcg_10": 0.43067655807339306,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1090",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.0,
+          "ndcg_10": 0.0,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1099",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-11",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1105",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-1108",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-1109",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-112",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1125",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.25,
+          "ndcg_10": 0.43067655807339306,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1137",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.0,
+          "ndcg_10": 0.0,
+          "recall_100": 0.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1153",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1158",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1165",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1177",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1180",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1191",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1192",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1195",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1205",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1206",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1207",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1218",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-1220",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.3333333333333333,
+          "ndcg_10": 0.5,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1229",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-1230",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1232",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1236",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.3333333333333333,
+          "ndcg_10": 0.5,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1258",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-1263",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1268",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1269",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.0,
+          "ndcg_10": 0.0,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1275",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1280",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.0,
+          "ndcg_10": 0.0,
+          "recall_100": 0.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1282",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1288",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.3333333333333333,
+          "ndcg_10": 0.5,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1308",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1315",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1317",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.0,
+          "ndcg_10": 0.0,
+          "recall_100": 0.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1322",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1324",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1331",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1334",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1336",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.0,
+          "ndcg_10": 0.0,
+          "recall_100": 0.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1338",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-1339",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1340",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.3333333333333333,
+          "ndcg_10": 0.5,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1346",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1348",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-135",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1351",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1356",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-1364",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-1367",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.16666666666666666,
+          "ndcg_10": 0.3562071871080222,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1377",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1379",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-1380",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.3333333333333333,
+          "ndcg_10": 0.5,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-1381",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-14",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-151",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.25,
+          "ndcg_10": 0.43067655807339306,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-153",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-154",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-158",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-17",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-175",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-209",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-212",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.0,
+          "ndcg_10": 0.0,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-213",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-215",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.0,
+          "ndcg_10": 0.0,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-216",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-22",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-220",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-226",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-250",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-258",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-280",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-289",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-296",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-305",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-307",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-310",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.3333333333333333,
+          "ndcg_10": 0.5,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-32",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-322",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-324",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.25,
+          "ndcg_10": 0.43067655807339306,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-327",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-344",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-36",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.0,
+          "ndcg_10": 0.0,
+          "recall_100": 0.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-371",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-376",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.16666666666666666,
+          "ndcg_10": 0.3562071871080222,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-384",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-386",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.0,
+          "ndcg_10": 0.0,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-392",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.3333333333333333,
+          "ndcg_10": 0.5,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-398",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.3333333333333333,
+          "ndcg_10": 0.5,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-40",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-405",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-406",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-418",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.3333333333333333,
+          "ndcg_10": 0.5,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-431",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-434",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-436",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-440",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-442",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-458",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-459",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-467",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-49",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.0,
+          "ndcg_10": 0.0,
+          "recall_100": 0.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-490",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-492",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-494",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-498",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-520",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-532",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.3333333333333333,
+          "ndcg_10": 0.5,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-537",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-540",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-547",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-554",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.0,
+          "ndcg_10": 0.0,
+          "recall_100": 0.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-558",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-559",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-564",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-565",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-566",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-577",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.125,
+          "ndcg_10": 0.31546487678572877,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-579",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-58",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-584",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-589",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.0,
+          "ndcg_10": 0.0,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-591",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-595",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-598",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.0,
+          "ndcg_10": 0.0,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-603",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-604",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.3333333333333333,
+          "ndcg_10": 0.5,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-605",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-611",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-626",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-634",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-638",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-644",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-649",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.3333333333333333,
+          "ndcg_10": 0.5,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-650",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-666",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-668",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-682",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-684",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.0,
+          "ndcg_10": 0.0,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-690",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-692",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-701",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-730",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-731",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-736",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-737",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-738",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.0,
+          "ndcg_10": 0.0,
+          "recall_100": 0.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-747",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-75",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-756",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-757",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-758",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-759",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-761",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-776",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-784",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-79",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-798",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-807",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-820",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-823",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.3333333333333333,
+          "ndcg_10": 0.5,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-829",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-832",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.3333333333333333,
+          "ndcg_10": 0.5,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-837",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-845",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-852",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-853",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.0,
+          "ndcg_10": 0.0,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-857",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-858",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-863",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-864",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-875",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-882",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.25,
+          "ndcg_10": 0.43067655807339306,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-915",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-92",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-931",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.1111111111111111,
+          "ndcg_10": 0.3010299956639812,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-95",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-955",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-96",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-963",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-964",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.0,
+          "ndcg_10": 0.0,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-970",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-972",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      },
+      {
+        "query_id": "q-pt-974",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-980",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-984",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 0.5,
+          "ndcg_10": 0.6309297535714575,
+          "recall_100": 1.0,
+          "success_1": 0.0
+        }
+      },
+      {
+        "query_id": "q-pt-99",
+        "category": "conceptual",
+        "language_slice": "pt",
+        "metrics": {
+          "mrr_10": 1.0,
+          "ndcg_10": 1.0,
+          "recall_100": 1.0,
+          "success_1": 1.0
+        }
+      }
+    ],
+    "warnings": []
+  },
+  "performance": null,
+  "comparisons": [],
+  "gates": [],
+  "decision": {
+    "status": "not_applicable",
+    "text": "Benchmark evidence only"
+  },
+  "artifacts": {
+    "run": "run.trec",
+    "passage_run": null,
+    "config_snapshot": "config.snapshot.json",
+    "environment": "environment.json",
+    "checksums": "checksums.sha256",
+    "index": null,
+    "exposure": null,
+    "pareto": null
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "corpus_id": "mldr-pt",
+  "corpus_hash": "4ebb4f421afa897a35b95b6c0390fea20a4d42b2d0fd114684f41ee9b25f87f3",
+  "code_enabled": false,
+  "config_hash": "aa7c871458860cba93f929e6569d29644f7ae0a0ee5fcf5d8e044fe440564ee8",
+  "models": [],
+  "counts": {
+    "documents": 6564,
+    "chunks": 522064
+  },
+  "timings": {
+    "elapsed_ms": 106402
+  },
+  "roots": [
+    "data/files"
+  ]
+}

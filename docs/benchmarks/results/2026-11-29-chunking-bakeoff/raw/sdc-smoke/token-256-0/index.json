@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "corpus_id": "sdc-smoke",
+  "corpus_hash": "365511dd074fea2c577f75cf160fc933c398954b8b3949a8c67d0a5c80118234",
+  "code_enabled": false,
+  "config_hash": "aa7c871458860cba93f929e6569d29644f7ae0a0ee5fcf5d8e044fe440564ee8",
+  "models": [],
+  "counts": {
+    "documents": 74,
+    "chunks": 84
+  },
+  "timings": {
+    "elapsed_ms": 103
+  },
+  "roots": [
+    "files/documents"
+  ]
+}
