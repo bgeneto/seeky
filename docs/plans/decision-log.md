@@ -22,6 +22,30 @@ Entry format:
 
 ## Entries
 
+### D-0004 — Native OpenVINO and the test-only Gety fixture in WP-2.1 (2026-11-28)
+- By: orchestrator, WP-2.1
+- Options for the PoC native OpenVINO path: (A) keep it behind the
+  off-by-default `legacy-openvino` feature as SPEC-0005 Q2 chose; (B) delete
+  it and let WP-5.2 re-add a clean wrapper if its bake-off needs native IR;
+  (C) keep it in the default build.
+- Chosen: (B). R6 and §6.3 require zero `unsafe`, zero `set_var`/`remove_var`,
+  and no `PATH` mutation in `seeky-infer`; the PoC path cannot load the NPU
+  library by explicit path without those, and ADR-0019 decision 5 already
+  removes native OpenVINO unless WP-5.2 proves an advantage. CUDA and every
+  production Gety discovery function are deleted with it. A test-only
+  `#[cfg(any(test, feature = "hw-tests"))]` fixture may locate the local
+  `gety-embed-v0` artifact to keep SPEC-0002 `golden_hybrid_cpu` green; the
+  P8/production inspection rule applies to production paths, not that gated
+  fixture. The fixture is unique per process, marker-validated, and never
+  distributed; its SPDX value is an explicit test-only placeholder.
+- Revert: restore the PoC path behind `legacy-openvino` with explicit-path
+  loading and zero `PATH` mutation, or drop the native comparison in WP-5.2;
+  move the fixture discovery to an env-only helper if the inspection must
+  cover test code too.
+- Links: [PR #35](https://github.com/bgeneto/seeky/pull/35),
+  [SPEC-0005](../specs/SPEC-0005-model-manifest-and-ort-adapter.md) R6/R19,
+  audit A9
+
 ### D-0003 — Bake-off Stage A dataset interchange and manifest provider metadata (2026-11-28)
 - By: orchestrator, WP-2.2
 - Options for the Stage A input: (A) keep the BEIR-layout dev set as the

@@ -12,6 +12,16 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Model Manifest v1 and the inference runtime v2 (WP-2.1, SPEC-0005
+  R1–R19): a fail-closed `model.json` loader with SHA-256 asset checks,
+  manifest-driven tokenizer, prompts, pooling, Matryoshka truncation and
+  normalization; `TextEmbedder`, `CrossEncoderReranker`, `SparseEncoder`, and
+  the gated deterministic `OcrTranscriber`; separate batch-1 query and
+  throughput indexing ORT sessions; bounded length-sorted batching,
+  cancellation and governor hints; parity-on-load with CPU fallback; and
+  privacy-safe `tracing` spans. `seeky-core` owns the manifest and trait
+  types; `seeky-infer` owns the runtime and has no `unsafe` or `PATH`
+  mutation.
 - `tools/model-export` v2 (WP-2.2): `export`, `quantize`, `parity`,
   `emit-manifest`, and `screen` subcommands for the SPEC-0005 bake-off
   protocol, with static-bucket exports, a quantization matrix, dev-only
@@ -239,6 +249,12 @@ roadmap (§6), with the date.
 
 ### Changed
 
+- The PoC's hardcoded model (`DIM = 384`, tensor names, prompts, pad id),
+  Gety installation discovery, native OpenVINO, and CUDA paths are removed
+  (WP-2.1, audit A5/A7/A9, SPEC-0005 R6). Semantic search now loads a
+  manifest directory and ONNX Runtime library from the explicit
+  `SEEKY_MODEL_DIR` and `SEEKY_ORT_LIB` development overrides; without them
+  the engine serves lexical and filename search only.
 - `compare --gate wp1.8` now writes a `smoke_gate` report (candidate quality,
   gate row, run, and config snapshot) instead of a `comparison` report, and
   always records a gate row, including for incompatible inputs; paired
