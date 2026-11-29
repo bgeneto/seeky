@@ -812,6 +812,40 @@ fn hardware_profile_roundtrips() {
     }
 }
 
+// SPEC-0012-R3
+#[test]
+fn hardware_profile_contains_no_identifiers() {
+    let profile = HardwareProfile {
+        npus: vec![seeky_core::NpuInfo {
+            vendor: seeky_core::NpuVendor::Intel,
+            device_name: "Intel AI Boost".to_string(),
+            driver_version: Some("32.0.100.3717".to_string()),
+            device_index: 0,
+        }],
+        ..discrete_gpu_profile()
+    };
+    let json = serde_json::to_string(&profile).expect("serialize");
+    for banned in [
+        "C:\\",
+        "/home/",
+        "\\\\?\\",
+        "Users",
+        "Documents",
+        "@",
+        "hostname",
+        "computer",
+        "serial",
+    ] {
+        assert!(
+            !json
+                .to_ascii_lowercase()
+                .contains(&banned.to_ascii_lowercase()),
+            "profile leaked {banned}: {json}"
+        );
+    }
+    assert!(json.contains("Intel AI Boost"));
+}
+
 // SPEC-0012-R2
 #[test]
 fn no_env_var_is_read_on_the_release_asset_path() {
