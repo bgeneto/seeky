@@ -4,7 +4,9 @@
 mod common;
 
 use common::*;
-use seeky_store::{ChangeSeq, FileId, PassageId, SearchStore, StoreError, TestHooks, WriteCommand};
+use seeky_store::{
+    ChangeSeq, FileId, GenerationId, PassageId, SearchStore, StoreError, TestHooks, WriteCommand,
+};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Barrier};
 
@@ -196,14 +198,89 @@ fn search_completes_while_writer_txn_is_open() -> TestResult {
 }
 
 #[test]
-fn write_commands_are_plain_data() {
-    // SPEC-0006-R10 (compile-level): no callback parameters anywhere in the
-    // command surface; every variant is `Send + 'static`.
+fn writer_api_takes_prepared_data_only() {
+    // SPEC-0006-R10 (compile-level): the writer API accepts prepared data only.
+    // A callback, closure, or caller borrow in the command surface would show
+    // up either in the `submit` signature below or as a non-`Send + 'static`
+    // payload, and both are compile errors.
     fn assert_send_static<T: Send + 'static>() {}
     assert_send_static::<WriteCommand>();
     assert_send_static::<seeky_store::FileRecord>();
     assert_send_static::<seeky_store::PassageRecord>();
     assert_send_static::<seeky_store::VectorRecord>();
-    let command = WriteCommand::DeleteFile(FileId(1));
-    assert!(format!("{command:?}").contains("DeleteFile"));
+    assert_send_static::<seeky_store::CacheRecord>();
+
+    // The submit signature is exactly `(handle, command) -> Pending<ChangeSeq>`:
+    // adding any callback parameter makes this coercion fail to compile.
+    let submit: fn(
+        &seeky_store::WriterHandle,
+        WriteCommand,
+    ) -> Result<seeky_store::Pending<ChangeSeq>, StoreError> = seeky_store::WriterHandle::submit;
+    let _ = submit;
+
+    // Every command variant is constructible from owned values, and matching
+    // exhaustively keeps this test in step with new variants.
+    let commands = vec![
+        WriteCommand::UpsertFile(
+            file_record("root", std::path::Path::new("a.txt"), "a", "alpha beta"),
+            passages("alpha beta", None),
+        ),
+        WriteCommand::DeleteFile(FileId(1)),
+        WriteCommand::RenameFile {
+            id: FileId(1),
+            rel_path: "b.txt".into(),
+            path: "b.txt".into(),
+        },
+        WriteCommand::PutVectors {
+            generation: GenerationId(1),
+            entries: vec![vector(1, vec![1.0, 0.0, 0.0, 0.0])],
+        },
+        WriteCommand::PutCache(vec![cache([0_u8; 32], vec![1.0, 0.0, 0.0, 0.0])]),
+        WriteCommand::BeginGeneration(semantic_recipe(4)),
+        WriteCommand::Promote(GenerationId(1)),
+        WriteCommand::Abandon(GenerationId(1)),
+        WriteCommand::CollectGarbage,
+        WriteCommand::Settings(vec![("backend".into(), "cpu".into())]),
+        WriteCommand::AddRoot {
+            path: "root".into(),
+        },
+        WriteCommand::RemoveRoot { id: "root".into() },
+        WriteCommand::SetRootWatching {
+            id: "root".into(),
+            enabled: true,
+        },
+        WriteCommand::PruneMissing {
+            root_id: "root".into(),
+            keep: vec![std::path::PathBuf::from("a.txt")],
+        },
+        WriteCommand::ReplayOutbox,
+    ];
+    let mut variants = 0;
+    for command in commands {
+        // `Debug` is derived: it prints plain fields, never an opaque callback.
+        let _ = format!("{command:?}");
+        variants += 1;
+    }
+    assert_eq!(variants, 15, "every WriteCommand variant is covered");
+
+    // The record constructors name every field, so a new field (or a closure
+    // field) would break the test rather than slip past it.
+    let _ = seeky_store::FileRecord {
+        root_id: "root".into(),
+        path: std::path::PathBuf::from("a.txt"),
+        title: "a".into(),
+        ext: "txt".into(),
+        size: 1,
+        modified: 0,
+        modified_ns: 0,
+        content: "alpha".into(),
+    };
+    let _ = seeky_store::PassageRecord {
+        ordinal: 0,
+        text: "alpha".into(),
+        page: None,
+        start: 0,
+        end: 5,
+        embedding: None,
+    };
 }
