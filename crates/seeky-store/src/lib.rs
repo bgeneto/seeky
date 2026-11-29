@@ -18,6 +18,8 @@ mod index;
 mod reader;
 mod report;
 mod schema;
+#[cfg(feature = "lexical-challenger")]
+mod tantivy_index;
 mod writer;
 
 use rusqlite::Connection;
@@ -42,6 +44,8 @@ pub use seeky_core::{
     Metric, Modality, PassageId, SpaceRecipe, StorageEvent, StoreComponent, StoreError,
     UnavailableReason, VectorChoice,
 };
+#[cfg(feature = "lexical-challenger")]
+pub use tantivy_index::{TantivyLexicalBuilder, TantivyLexicalIndex};
 pub use writer::{Pending, WriteCommand, WriterHandle};
 
 /// Most recent schema version this build writes (SPEC-0006 section 4.2).
