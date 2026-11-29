@@ -22,6 +22,26 @@ Entry format:
 
 ## Entries
 
+### D-0005 — Bake-off Stage B/C semantics (2026-11-28)
+- By: orchestrator, WP-2.2
+- Options: (A) one declared system per `--stage confirm` invocation, as
+  `seeky-bench eval` does; (B) loop all declared systems inside one
+  confirmation. Pareto: (A) quality × total bytes with latency and memory in
+  the cost table and budget checks; (B) a multi-axis frontier. Latency:
+  nearest-rank p95 with the sample-minimum eligibility rule, or report no
+  budget claim.
+- Chosen: A/A/nearest-rank. SPEC-0003-R21 governs the one-time `test`
+  exposure, and one system per run keeps the ledger auditable; deployment
+  cost is measured in bytes, with latency and RSS as checked columns; a run
+  below the methodology §3.2 sample minimum is explicitly
+  `qualifies_for_budget: false` rather than a budget claim. Stage B scores
+  document runs and leaves passage mapping to `eval`, matching its output.
+- Revert: add an internal multi-system loop, a multi-axis Pareto, or a
+  different percentile estimator before the first confirmation run.
+- Links: [PR #36](https://github.com/bgeneto/seeky/pull/36),
+  [SPEC-0005](../specs/SPEC-0005-model-manifest-and-ort-adapter.md) R30,
+  methodology §8.5
+
 ### D-0004 — Native OpenVINO and the test-only Gety fixture in WP-2.1 (2026-11-28)
 - By: orchestrator, WP-2.1
 - Options for the PoC native OpenVINO path: (A) keep it behind the
