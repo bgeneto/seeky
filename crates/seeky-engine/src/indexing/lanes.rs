@@ -9,7 +9,10 @@
 
 use super::{IndexMetrics, JobExecution, LaneExecutor};
 use crate::indexing::governor::Governor;
-use seeky_core::{FileSignature, GenerationId, JobErrorKind, JobOutcome, Lane, TextEmbedder};
+use seeky_core::{
+    CancelToken, ExtractLimits, ExtractionService, FileSignature, GenerationId, JobErrorKind,
+    JobOutcome, Lane, TextEmbedder,
+};
 use seeky_store::{
     EmbedRequest, EmbeddedUnit, FileRecord, PassageRecord, Store, TEXT_INPUT_RECIPE_VERSION,
     WriteCommand,
@@ -27,7 +30,7 @@ pub struct FileLaneExecutor {
     embedder: EmbedderSource,
     governor: Arc<Governor>,
     metrics: Arc<IndexMetrics>,
-    pdfium: PathBuf,
+    extraction: Arc<dyn ExtractionService>,
     lexical_only: bool,
 }
 
@@ -38,7 +41,7 @@ impl FileLaneExecutor {
         embedder: EmbedderSource,
         governor: Arc<Governor>,
         metrics: Arc<IndexMetrics>,
-        pdfium: PathBuf,
+        extraction: Arc<dyn ExtractionService>,
         lexical_only: bool,
     ) -> Self {
         Self {
@@ -46,7 +49,7 @@ impl FileLaneExecutor {
             embedder,
             governor,
             metrics,
-            pdfium,
+            extraction,
             lexical_only,
         }
     }
@@ -111,16 +114,23 @@ impl FileLaneExecutor {
             }
             _ => {}
         }
-        let prepared = match crate::indexer::prepare_file(&path, &self.pdfium, &metadata) {
+        let prepared = match crate::indexer::prepare_file(
+            &path,
+            &metadata,
+            self.extraction.as_ref(),
+            &ExtractLimits::for_format(
+                crate::indexer::format_of(&path).unwrap_or(seeky_core::DocumentFormat::PlainText),
+            ),
+            &CancelToken::new(),
+        ) {
             Ok(prepared) => prepared,
+            // Every extraction failure is a typed skip, so the job commits
+            // nothing and the previous version of the document stays in place
+            // (SPEC-0008-R10, R13).
             Err(error) => {
-                let reason = match error {
-                    crate::EngineError::InvalidInput(message) if message.contains("too short") => {
-                        JobErrorKind::Empty
-                    }
-                    _ => JobErrorKind::Corrupt,
-                };
-                return JobExecution::uncommitted(JobOutcome::Skipped { reason });
+                return JobExecution::uncommitted(JobOutcome::Skipped {
+                    reason: error.job_error_kind(),
+                });
             }
         };
         let passages = passage_records_of(&prepared);

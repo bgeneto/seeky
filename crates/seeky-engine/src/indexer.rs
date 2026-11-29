@@ -4,10 +4,14 @@
 //! how to walk a root, decide whether a path is worth opening, and turn one file
 //! into a title, a size, a signature, and its chunks (SPEC-0007 §5.3).
 
-use crate::Result;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 use walkdir::WalkDir;
+
+use seeky_core::{
+    CancelToken, DocumentFormat, ExtractError, ExtractInput, ExtractLimits, ExtractionService,
+    JobErrorKind,
+};
 
 /// One file prepared for the fast lane's commit.
 #[derive(Clone, Debug)]
@@ -30,6 +34,36 @@ pub struct PreparedFile {
     pub content: String,
     /// Chunks as `(text, start, end)`.
     pub chunks: Vec<(String, usize, usize)>,
+}
+
+/// Why one file could not be prepared, typed and free of user text
+/// (SPEC-0008-R10, SPEC-0007-R36).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PrepareError {
+    /// The extension is not in Appendix A.
+    Unsupported,
+    /// The file is over the pipeline's own size cap.
+    TooLarge,
+    /// The extracted text is below the pipeline's floor.
+    TooShort,
+    /// The chunker produced nothing.
+    NoChunks,
+    /// The extraction seam's typed failure (SPEC-0008 §4.2).
+    Extraction(ExtractError),
+}
+
+impl PrepareError {
+    /// The job outcome a lane records for this failure (SPEC-0008 §5.9).
+    #[must_use]
+    pub fn job_error_kind(self) -> JobErrorKind {
+        match self {
+            Self::Unsupported => JobErrorKind::Unsupported,
+            Self::TooLarge => JobErrorKind::TooLarge,
+            Self::TooShort => JobErrorKind::Empty,
+            Self::NoChunks => JobErrorKind::Corrupt,
+            Self::Extraction(error) => crate::extraction::job_error_kind(error),
+        }
+    }
 }
 
 const MAX_FILE_BYTES: u64 = 25 * 1024 * 1024;
@@ -61,41 +95,49 @@ pub fn scan_root(root_path: &Path) -> Vec<PathBuf> {
 
 /// Stat, extract, and chunk one file for the fast lane.
 ///
-/// A file that is too large, unreadable, or empty is a typed skip, never a
-/// panic (SPEC-0007-R36).
+/// Extraction goes through the hardened seam, so one file is bounded by its
+/// deadline, its memory cap, and the panic boundary, and every failure is a
+/// typed skip rather than a panic (SPEC-0007-R36, SPEC-0008-R10).
 pub fn prepare_file(
     path: &Path,
-    pdfium: &Path,
     metadata: &std::fs::Metadata,
-) -> Result<PreparedFile> {
+    extraction: &dyn ExtractionService,
+    limits: &ExtractLimits,
+    cancel: &CancelToken,
+) -> std::result::Result<PreparedFile, PrepareError> {
     let extension = path
         .extension()
         .and_then(|extension| extension.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
     if metadata.len() > MAX_FILE_BYTES {
-        return Err(crate::EngineError::InvalidInput(
-            "file exceeds 25 MB limit".into(),
-        ));
+        return Err(PrepareError::TooLarge);
     }
+    let Some((format, class)) = seeky_core::classify_extension(&extension) else {
+        return Err(PrepareError::Unsupported);
+    };
     let text = {
         let _span = tracing::info_span!("index.extract", extension = %extension).entered();
-        seeky_extract::extract(path, pdfium)?
+        let input = ExtractInput {
+            path,
+            format,
+            class,
+        };
+        extraction
+            .extract(&input, limits, cancel)
+            .map_err(PrepareError::Extraction)?
+            .text
     };
     let text = text.trim().to_string();
     if text.chars().count() < 20 {
-        return Err(crate::EngineError::InvalidInput(
-            "extracted text too short".into(),
-        ));
+        return Err(PrepareError::TooShort);
     }
     let chunks = {
         let _span = tracing::info_span!("index.chunk", characters = text.chars().count()).entered();
         seeky_extract::chunk_text(&text)
     };
     if chunks.is_empty() {
-        return Err(crate::EngineError::InvalidInput(
-            "no chunks produced".into(),
-        ));
+        return Err(PrepareError::NoChunks);
     }
     let duration = metadata
         .modified()
@@ -134,6 +176,17 @@ pub fn is_supported_file(path: &Path) -> bool {
         .unwrap_or("")
         .to_ascii_lowercase();
     seeky_extract::supported_ext(&ext)
+}
+
+/// The Appendix A format of one path, or `None` when its extension is not in the
+/// table (SPEC-0008-R3, §5.1).
+#[must_use]
+pub fn format_of(path: &Path) -> Option<DocumentFormat> {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+        .and_then(|extension| seeky_core::classify_extension(&extension))
+        .map(|(format, _class)| format)
 }
 
 /// Directory names the walker never descends into.

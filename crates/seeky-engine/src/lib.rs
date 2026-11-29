@@ -6,6 +6,7 @@
 
 mod config_snapshot;
 mod engine;
+pub mod extraction;
 mod indexer;
 pub mod indexing;
 

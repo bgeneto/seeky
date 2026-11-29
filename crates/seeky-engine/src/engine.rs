@@ -579,7 +579,13 @@ impl Engine {
                 embedder_source,
                 governor.clone(),
                 metrics.clone(),
-                config.pdfium_dll.clone(),
+                Arc::new(crate::extraction::GuardedExtraction::new(
+                    Arc::new(crate::extraction::AsBuiltExtraction::new(
+                        config.pdfium_dll.clone(),
+                    )),
+                    Arc::new(crate::indexing::SystemClock),
+                    Arc::new(crate::extraction::ProcessMemory),
+                )),
                 test_lexical,
             )),
             events_bus.clone(),
