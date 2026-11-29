@@ -4333,9 +4333,11 @@ dependencies = [
 name = "seeky-extract"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "calamine",
  "pdfium-render",
  "regex",
+ "seeky-core",
  "thiserror 2.0.21",
  "zip",
 ]

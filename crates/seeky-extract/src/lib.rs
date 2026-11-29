@@ -1,15 +1,23 @@
 //! Seeky extraction: format extraction, normalization, language
-//! identification, chunking, and the OCR adapter.
+//! identification, chunking, and the OCR adapter (SPEC-0008).
 //!
 //! Responsibilities and allowed dependencies:
 //! `docs/specs/SPEC-0001-workspace-and-crate-boundaries.md` (sections 4.2 and 4.4).
+//!
+//! Crate boundaries (SPEC-0008 §4): the value types and traits live in
+//! `seeky-core`; this crate holds the parsers, the normalizer, the language
+//! identifier, and the chunker. It depends on neither `seeky-infer` nor
+//! `seeky-store`, never writes to the index, and never logs a path or text.
 
 use std::fmt::Display;
 
+/// Errors of the v1 extraction entry points.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    /// A message that names neither a path nor document text.
     #[error("{0}")]
     Message(String),
+    /// An operating-system failure.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -43,8 +51,31 @@ macro_rules! error {
     };
 }
 
+mod blocks;
+pub mod chunking;
+mod detect;
+mod formats;
+pub mod language;
+mod normalize;
+mod ocr;
+mod read;
+mod registry;
+mod unicode;
+mod xml;
+mod zip_support;
+
+// The v1 surface the engine still calls. SPEC-0008-R6 removes `supported_ext`
+// with the engine wiring commit, so it stays unchanged here.
 mod chunk;
 mod extract;
 
 pub use chunk::chunk_text;
+pub use chunking::{
+    chunk as chunk_document, chunk_text as chunk_text_of, embedding_input, estimate_tokens,
+};
+pub use detect::detect as detect_format;
 pub use extract::{extract, supported_ext};
+pub use language::HeuristicLanguageIdentifier;
+pub use normalize::NORMALIZATION_FORMAT;
+pub use ocr::{no_text_error, scan_candidates};
+pub use registry::{InProcessExtraction, no_text_reason};
