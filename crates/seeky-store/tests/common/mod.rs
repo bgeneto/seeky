@@ -77,6 +77,7 @@ pub fn file_record(root_id: &str, path: &Path, title: &str, content: &str) -> Fi
         size: content.len() as i64,
         modified: 1_700_000_000,
         modified_ns: 1_700_000_000_000_000_000,
+        file_key: None,
         content: content.to_string(),
     }
 }

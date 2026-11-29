@@ -483,9 +483,20 @@ fn apply_one(
         ),
         WriteCommand::DeleteFile(id) => delete_file(conn, id.0, touched, touched_vectors, outbox),
         WriteCommand::RenameFile { id, rel_path, path } => {
+            // SPEC-0007-R23/R28: a rename updates the path, the title, and the
+            // filename entry; the passages and vectors stay with the row.
+            let title = std::path::Path::new(path)
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or("Untitled");
+            let ext = std::path::Path::new(path)
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
             conn.execute(
-                "UPDATE files SET rel_path = ?1, path = ?2 WHERE id = ?3",
-                params![rel_path, path, id.0],
+                "UPDATE files SET rel_path = ?1, path = ?2, title = ?3, ext = ?4 WHERE id = ?5",
+                params![rel_path, path, title, ext, id.0],
             )
             .map_err(sqlite_to_store_error)?;
             touched.insert(id.0);
@@ -650,8 +661,8 @@ fn commit_file(
     conn.execute(
         "INSERT INTO files(
            doc_id, root_id, rel_path, path, title, ext, file_class, size, modified,
-           modified_ns, status, indexed_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, 'indexed', ?10)",
+           modified_ns, file_key, status, indexed_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10, 'indexed', ?11)",
         params![
             doc_id,
             file.root_id,
@@ -662,6 +673,7 @@ fn commit_file(
             file.size,
             file.modified,
             file.modified_ns,
+            file.file_key,
             db::now_secs()
         ],
     )
@@ -1016,6 +1028,7 @@ mod tests {
                 size: 1,
                 modified: 0,
                 modified_ns: 0,
+                file_key: None,
                 content: String::new(),
             },
             passages: records,

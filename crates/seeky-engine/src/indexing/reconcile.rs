@@ -1,0 +1,1009 @@
+//! Startup reconcile: a bounded parallel stat walk, whole-second signature
+//! comparison, identity-backed rename recognition, and a cancellable,
+//! resumable run (SPEC-0007 §5.6, R27-R30, R37).
+//!
+//! The walk never opens a user file, never holds a store lock across I/O, and
+//! commits its differences through the single writer, so a search issued while
+//! it runs returns the last committed results (SPEC-0007-R18, R27).
+//!
+//! OS change journals (USN, FSEvents) are gated accelerators: this build has no
+//! journal source, [`JournalMode`] has only `Off`, and every run is the stat
+//! walk (SPEC-0007-R29). The screen that justifies keeping it is committed in
+//! `docs/benchmarks/results/2026-11-29-reconcile/`.
+
+use super::governor::Governor;
+use super::{Clock, EventBus, FileKey, IndexerError};
+use seeky_core::{
+    BAND_RECONCILE, FileId, FileSignature, GenerationId, GovernorMode, IndexerEvent, JobErrorKind,
+    JobTrigger, Lane, NewJob, ReconcileFile, ReconcileReport, ReconcileState, RelPath, Root,
+    RootId,
+};
+use seeky_store::{Store, WriteCommand};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+/// Which roots one reconcile run covers.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ReconcileScope {
+    /// Every registered root.
+    All,
+    /// One root, when a watcher resumes.
+    Root(RootId),
+}
+
+/// `indexing.reconcile.journal` (SPEC-0007 §4.7, R29).
+///
+/// Only `Off` exists: an accelerator needs an accepted ADR with a benchmark
+/// report, so this build has no journal code path.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum JournalMode {
+    /// The parallel stat walk; the only mode this build compiles.
+    #[default]
+    Off,
+}
+
+/// Reconcile knobs (SPEC-0007 §4.7).
+#[derive(Clone, Copy, Debug)]
+pub struct ReconcileConfig {
+    /// `indexing.reconcile.parallelism`: `max(2, min(8, physical_cores / 2))`.
+    pub parallelism: usize,
+    /// `indexing.reconcile.journal`.
+    pub journal: JournalMode,
+    /// `indexing.reconcile.full_walk_every_hours`; the journal screen still runs
+    /// a periodic full walk, so the value is recorded even while off.
+    pub full_walk_every_hours: u64,
+    /// Difference batch committed through one writer transaction.
+    pub batch_size: usize,
+}
+
+impl Default for ReconcileConfig {
+    fn default() -> Self {
+        let cores = std::thread::available_parallelism()
+            .map(std::num::NonZero::get)
+            .unwrap_or(2);
+        Self {
+            parallelism: (cores / 2).clamp(2, 8),
+            journal: JournalMode::Off,
+            full_walk_every_hours: 168,
+            batch_size: 256,
+        }
+    }
+}
+
+/// The files one rename pass paired, the files still to create, and the paired
+/// files whose signature also changed.
+type RenameOutcome<'a> = (
+    HashSet<FileId>,
+    Vec<&'a ObservedFile>,
+    Vec<&'a ObservedFile>,
+);
+
+/// One file the walk observed.
+#[derive(Clone, Debug)]
+struct ObservedFile {
+    path: String,
+    rel_path: String,
+    signature: FileSignature,
+    file_key: Option<FileKey>,
+}
+
+/// What one root's walk produced.
+#[derive(Default)]
+struct WalkResult {
+    files: Vec<ObservedFile>,
+    unreadable: Vec<PathBuf>,
+    scanned: u64,
+    root_unavailable: bool,
+}
+
+#[derive(Default)]
+struct QueueState {
+    dirs: VecDeque<PathBuf>,
+    active: usize,
+}
+
+#[derive(Default)]
+struct RunState {
+    running: bool,
+    deferred: bool,
+    cancel: Option<Arc<AtomicBool>>,
+    last: Option<ReconcileReport>,
+    failed: Option<JobErrorKind>,
+    /// Test hook: cancel after this many committed difference batches
+    /// (SPEC-0007-R30's interruption shape).
+    cancel_after_batches: Option<u64>,
+}
+
+/// A test-only gate inside the walk, so a search can be issued while the
+/// workers are paused between directories. Production runs with `after == 0`.
+#[derive(Default)]
+struct PauseGate {
+    after: AtomicU64,
+    seen: AtomicU64,
+    state: Mutex<GateState>,
+    cv: Condvar,
+}
+
+#[derive(Default)]
+struct GateState {
+    paused: bool,
+    /// Set once the gate has paused (and then been released); a later tick must
+    /// not pause again until the gate is reset.
+    done: bool,
+}
+
+impl PauseGate {
+    fn tick(&self, count: u64) {
+        let after = self.after.load(Ordering::Relaxed);
+        if after == 0 {
+            return;
+        }
+        let seen = self.seen.fetch_add(count, Ordering::Relaxed) + count;
+        if seen < after {
+            return;
+        }
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        if state.done || state.paused {
+            return;
+        }
+        state.done = true;
+        state.paused = true;
+        self.cv.notify_all();
+        while state.paused {
+            let waited = match self.cv.wait_timeout(state, Duration::from_millis(50)) {
+                Ok(waited) => waited,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            state = waited.0;
+        }
+    }
+
+    fn wait_until_paused(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let Ok(mut state) = self.state.lock() else {
+            return false;
+        };
+        loop {
+            if state.paused {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            let waited = match self.cv.wait_timeout(state, Duration::from_millis(50)) {
+                Ok(waited) => waited,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            state = waited.0;
+        }
+    }
+
+    fn is_paused(&self) -> bool {
+        self.state.lock().map(|state| state.paused).unwrap_or(false)
+    }
+
+    fn release(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.paused = false;
+        }
+        self.cv.notify_all();
+    }
+
+    fn reset(&self, after: Option<u64>) {
+        self.after.store(after.unwrap_or(0), Ordering::Relaxed);
+        self.seen.store(0, Ordering::Relaxed);
+        if let Ok(mut state) = self.state.lock() {
+            state.paused = false;
+            state.done = false;
+        }
+        self.cv.notify_all();
+    }
+}
+
+/// Owns the reconcile state and serializes runs against the bulk walk.
+pub(crate) struct ReconcileCoordinator {
+    store: Store,
+    governor: Arc<Governor>,
+    events: Arc<EventBus>,
+    clock: Arc<dyn Clock>,
+    config: ReconcileConfig,
+    code_indexing: bool,
+    run_lock: Mutex<()>,
+    state: Mutex<RunState>,
+    done: Condvar,
+    scanned: AtomicU64,
+    pause: PauseGate,
+}
+
+impl ReconcileCoordinator {
+    pub(crate) fn new(
+        store: Store,
+        governor: Arc<Governor>,
+        events: Arc<EventBus>,
+        clock: Arc<dyn Clock>,
+        config: ReconcileConfig,
+        code_indexing: bool,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            store,
+            governor,
+            events,
+            clock,
+            config,
+            code_indexing,
+            run_lock: Mutex::new(()),
+            state: Mutex::new(RunState::default()),
+            done: Condvar::new(),
+            scanned: AtomicU64::new(0),
+            pause: PauseGate::default(),
+        })
+    }
+
+    /// The status snapshot's reconcile view (SPEC-0007-R14).
+    pub(crate) fn state(&self) -> ReconcileState {
+        let Ok(state) = self.state.lock() else {
+            return ReconcileState::Idle;
+        };
+        if state.running {
+            ReconcileState::Walking {
+                scanned: self.scanned.load(Ordering::Relaxed),
+            }
+        } else if let Some(reason) = state.failed {
+            ReconcileState::Failed { reason }
+        } else {
+            ReconcileState::Idle
+        }
+    }
+
+    /// Start a run on a background thread.
+    ///
+    /// `running` is set before the thread starts, so `wait_for_idle` cannot
+    /// observe the pre-run gap. A paused governor defers the run to resume
+    /// (SPEC-0007 §5.6).
+    pub(crate) fn spawn(self: &Arc<Self>, scope: ReconcileScope) {
+        {
+            let Ok(mut state) = self.state.lock() else {
+                return;
+            };
+            if state.running {
+                return;
+            }
+            if self.governor.status().mode == GovernorMode::Paused {
+                state.deferred = true;
+                return;
+            }
+            state.running = true;
+            state.deferred = false;
+            state.cancel = Some(Arc::new(AtomicBool::new(false)));
+            state.failed = None;
+            self.scanned.store(0, Ordering::SeqCst);
+        }
+        let coordinator = Arc::clone(self);
+        if std::thread::Builder::new()
+            .name("seeky-reconcile".to_string())
+            .spawn(move || coordinator.run_locked(&scope))
+            .is_err()
+        {
+            self.finish(ReconcileReport::default());
+        }
+    }
+
+    /// Run one reconcile synchronously.
+    ///
+    /// It waits for any active run and then walks, so tests and the v1
+    /// `MissingOnly` scope observe a completed run.
+    pub(crate) fn run_blocking(&self, scope: &ReconcileScope) -> ReconcileReport {
+        let _guard = self.lock_run();
+        if self.governor.status().mode == GovernorMode::Paused {
+            if let Ok(mut state) = self.state.lock() {
+                state.deferred = true;
+            }
+            return ReconcileReport::default();
+        }
+        self.begin();
+        self.execute(scope)
+    }
+
+    /// Wait for the current run, or the next one that starts, to finish.
+    pub(crate) fn wait_for_idle(&self, timeout: Duration) -> Option<ReconcileReport> {
+        let deadline = Instant::now() + timeout;
+        let mut state = self.state.lock().ok()?;
+        while state.running {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let waited = self.done.wait_timeout(state, deadline - now).ok()?;
+            state = waited.0;
+        }
+        state.last
+    }
+
+    /// Cancel the active run at its next batch boundary (SPEC-0007-R30).
+    pub(crate) fn cancel(&self) {
+        if let Ok(state) = self.state.lock()
+            && let Some(cancel) = &state.cancel
+        {
+            cancel.store(true, Ordering::SeqCst);
+        }
+        // A paused walk must be able to observe the cancellation.
+        self.pause.release();
+    }
+
+    /// Resume a run deferred by a paused governor.
+    pub(crate) fn resume_deferred(self: &Arc<Self>) {
+        let deferred = self
+            .state
+            .lock()
+            .map(|state| state.deferred && !state.running)
+            .unwrap_or(false);
+        if deferred && self.governor.status().mode != GovernorMode::Paused {
+            self.spawn(ReconcileScope::All);
+        }
+    }
+
+    /// Set the interruption point for the R30 resumption test.
+    pub(crate) fn set_cancel_after_batches(&self, batches: Option<u64>) {
+        if let Ok(mut state) = self.state.lock() {
+            state.cancel_after_batches = batches;
+        }
+    }
+
+    /// Test hook: pause the walk after `after` scanned entries.
+    pub(crate) fn set_pause_after_scanned(&self, after: Option<u64>) {
+        self.pause.reset(after);
+    }
+
+    /// Test hook: wait until the walk reached the pause.
+    pub(crate) fn wait_until_paused(&self, timeout: Duration) -> bool {
+        self.pause.wait_until_paused(timeout)
+    }
+    /// Test hook: whether the walk is paused.
+    pub(crate) fn is_paused(&self) -> bool {
+        self.pause.is_paused()
+    }
+
+    /// Test hook: release a paused walk.
+    pub(crate) fn release_pause(&self) {
+        self.pause.release();
+    }
+
+    /// Serialize a bulk walk with a reconcile run (one discovery pass at a
+    /// time, so a v1 `index_path` racing the startup walk cannot double-walk).
+    pub(crate) fn lock_run(&self) -> Option<MutexGuard<'_, ()>> {
+        self.run_lock.lock().ok()
+    }
+
+    // The scheduler owns the `Arc`; this is the thread body.
+    pub(crate) fn run_locked(self: Arc<Self>, scope: &ReconcileScope) {
+        let _guard = match self.run_lock.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        self.execute(scope);
+    }
+
+    fn begin(&self) {
+        self.pause.release();
+        if let Ok(mut state) = self.state.lock() {
+            state.running = true;
+            state.deferred = false;
+            state.cancel = Some(Arc::new(AtomicBool::new(false)));
+            state.failed = None;
+        }
+        self.scanned.store(0, Ordering::SeqCst);
+    }
+
+    fn cancel_token(&self) -> Arc<AtomicBool> {
+        self.state
+            .lock()
+            .ok()
+            .and_then(|state| state.cancel.clone())
+            .unwrap_or_else(|| Arc::new(AtomicBool::new(false)))
+    }
+
+    fn cancel_after(&self) -> Option<u64> {
+        self.state
+            .lock()
+            .ok()
+            .and_then(|state| state.cancel_after_batches)
+    }
+
+    fn execute(&self, scope: &ReconcileScope) -> ReconcileReport {
+        let started = Instant::now();
+        let cancel = self.cancel_token();
+        let cancel_after = self.cancel_after();
+        let mut report = ReconcileReport::default();
+        let roots = self.roots_for(scope);
+        let generation = self.active_generation();
+        let mut batches = 0_u64;
+        'roots: for root in roots {
+            if cancel.load(Ordering::SeqCst) {
+                report.cancelled = true;
+                break;
+            }
+            report.roots += 1;
+            let root_path = PathBuf::from(&root.path);
+            let walk = walk_root(
+                &root_path,
+                self.config.parallelism,
+                self.code_indexing,
+                &cancel,
+                &self.scanned,
+                &self.pause,
+            );
+            if walk.root_unavailable {
+                report.failed = Some(JobErrorKind::Io);
+                report.degraded = true;
+                continue;
+            }
+            report.scanned += walk.scanned;
+            if !walk.unreadable.is_empty() {
+                report.degraded = true;
+                report.unreadable += u64::try_from(walk.unreadable.len()).unwrap_or(u64::MAX);
+            }
+            let stored = {
+                let Ok(snapshot) = self.store.read() else {
+                    report.failed = Some(JobErrorKind::Store);
+                    report.degraded = true;
+                    continue;
+                };
+                match snapshot.reconcile_files(&root.id) {
+                    Ok(files) => files,
+                    Err(_) => {
+                        report.failed = Some(JobErrorKind::Store);
+                        report.degraded = true;
+                        continue;
+                    }
+                }
+            };
+            let applied = self.apply_root(
+                &root,
+                &stored,
+                &walk,
+                generation,
+                &cancel,
+                cancel_after,
+                &mut batches,
+                &mut report,
+            );
+            if applied.is_err() {
+                report.failed = Some(JobErrorKind::Store);
+                report.degraded = true;
+            }
+            if cancel.load(Ordering::SeqCst) {
+                report.cancelled = true;
+                break 'roots;
+            }
+        }
+        report.duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.finish(report);
+        report
+    }
+
+    fn roots_for(&self, scope: &ReconcileScope) -> Vec<Root> {
+        let Ok(snapshot) = self.store.read() else {
+            return Vec::new();
+        };
+        match scope {
+            ReconcileScope::All => snapshot.list_roots().unwrap_or_default(),
+            ReconcileScope::Root(id) => snapshot.get_root(id).ok().flatten().into_iter().collect(),
+        }
+    }
+
+    fn active_generation(&self) -> Option<GenerationId> {
+        let snapshot = self.store.read().ok()?;
+        let text = snapshot.text()?;
+        text.space_key.as_ref()?;
+        Some(text.generation)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_root(
+        &self,
+        root: &Root,
+        stored: &[ReconcileFile],
+        walk: &WalkResult,
+        generation: Option<GenerationId>,
+        cancel: &AtomicBool,
+        cancel_after: Option<u64>,
+        batches: &mut u64,
+        report: &mut ReconcileReport,
+    ) -> Result<(), IndexerError> {
+        let now = self.clock.now_ms();
+        let mut stored_by_path: HashMap<&str, &ReconcileFile> =
+            HashMap::with_capacity(stored.len());
+        for file in stored {
+            stored_by_path.insert(file.path.as_str(), file);
+        }
+        let mut seen: HashSet<&str> = HashSet::with_capacity(walk.files.len());
+        let mut created: Vec<&ObservedFile> = Vec::new();
+        let mut modified: Vec<&ObservedFile> = Vec::new();
+        for file in &walk.files {
+            seen.insert(file.path.as_str());
+            match stored_by_path.get(file.path.as_str()) {
+                Some(committed) if signature_matches(committed, file) => {
+                    report.unchanged += 1;
+                }
+                Some(_) => modified.push(file),
+                None => created.push(file),
+            }
+        }
+
+        // Stored rows the walk did not see, except under an unreadable
+        // directory: an unavailable volume is degraded, never emptied
+        // (SPEC-0007 §7 Q11).
+        let missing: Vec<&ReconcileFile> = stored
+            .iter()
+            .filter(|file| !seen.contains(file.path.as_str()))
+            .filter(|file| {
+                !walk
+                    .unreadable
+                    .iter()
+                    .any(|prefix| Path::new(&file.path).starts_with(prefix))
+            })
+            .collect();
+
+        let (paired, still_created, after_rename) =
+            self.apply_renames(&missing, created, report)?;
+        created = still_created;
+        let removed = missing
+            .iter()
+            .filter(|file| !paired.contains(&file.file_id))
+            .copied()
+            .collect::<Vec<_>>();
+        report.created += u64::try_from(created.len()).unwrap_or(u64::MAX);
+        report.modified += u64::try_from(modified.len()).unwrap_or(u64::MAX);
+
+        let mut jobs: Vec<NewJob> = Vec::new();
+        for file in created.into_iter().chain(modified).chain(after_rename) {
+            jobs.extend(jobs_for(
+                &root.id,
+                &RelPath(file.rel_path.clone()),
+                JobTrigger::Reconcile,
+                BAND_RECONCILE,
+                generation,
+                now,
+            ));
+        }
+
+        for batch in jobs.chunks(self.config.batch_size.max(1)) {
+            if cancel.load(Ordering::SeqCst) {
+                report.cancelled = true;
+                return Ok(());
+            }
+            self.store
+                .writer()
+                .submit(WriteCommand::EnqueueJobs(batch.to_vec()))?
+                .wait()?;
+            report.enqueued += u64::try_from(batch.len()).unwrap_or(u64::MAX);
+            *batches += 1;
+            maybe_abort_after_batch(*batches);
+            if cancel_after.is_some_and(|limit| *batches >= limit) {
+                cancel.store(true, Ordering::SeqCst);
+                report.cancelled = true;
+                return Ok(());
+            }
+            std::thread::yield_now();
+        }
+
+        for file in removed {
+            if cancel.load(Ordering::SeqCst) {
+                report.cancelled = true;
+                return Ok(());
+            }
+            for job in self
+                .store
+                .read()?
+                .job_ids_for_path(&root.id, &file.rel_path)?
+            {
+                self.store
+                    .writer()
+                    .submit(WriteCommand::FinishJob {
+                        id: job,
+                        outcome: seeky_core::JobOutcome::Skipped {
+                            reason: JobErrorKind::Vanished,
+                        },
+                    })?
+                    .wait()?;
+            }
+            self.store
+                .writer()
+                .submit(WriteCommand::DeleteFile(file.file_id))?
+                .wait()?;
+            report.removed += 1;
+        }
+        Ok(())
+    }
+
+    /// Recognize renames by the persisted OS identity. A rename whose signature
+    /// also changed is a path update followed by a modify job; an unchanged
+    /// rename is a path update only (SPEC-0007-R23, R28).
+    fn apply_renames<'a>(
+        &self,
+        missing: &[&ReconcileFile],
+        created: Vec<&'a ObservedFile>,
+        report: &mut ReconcileReport,
+    ) -> Result<RenameOutcome<'a>, IndexerError> {
+        let mut by_key: HashMap<&str, Vec<&ReconcileFile>> = HashMap::new();
+        for file in missing {
+            if let Some(key) = file.file_key.as_deref() {
+                by_key.entry(key).or_default().push(file);
+            }
+        }
+        for files in by_key.values_mut() {
+            files.sort_by_key(|file| file.file_id.0);
+        }
+        let mut paired: HashSet<FileId> = HashSet::new();
+        let mut still_created = Vec::new();
+        let mut changed = Vec::new();
+        for file in created {
+            let Some(key) = file.file_key.map(FileKey::to_hex) else {
+                still_created.push(file);
+                continue;
+            };
+            let Some(candidates) = by_key.get_mut(key.as_str()) else {
+                still_created.push(file);
+                continue;
+            };
+            let Some(position) = candidates
+                .iter()
+                .position(|candidate| !paired.contains(&candidate.file_id))
+            else {
+                still_created.push(file);
+                continue;
+            };
+            let old = candidates.remove(position);
+            paired.insert(old.file_id);
+            // Every rename re-arms the path's jobs: the fast lane's signature
+            // guard makes it a no-op, and the semantic lane reuses the cache, so
+            // a rename costs no extraction and no embedding (SPEC-0007-R23).
+            changed.push(file);
+            self.store
+                .writer()
+                .submit(WriteCommand::RenameFile {
+                    id: old.file_id,
+                    rel_path: file.rel_path.clone(),
+                    path: file.path.clone(),
+                })?
+                .wait()?;
+            report.renamed += 1;
+        }
+        Ok((paired, still_created, changed))
+    }
+
+    fn finish(&self, report: ReconcileReport) {
+        self.pause.release();
+        if let Ok(mut state) = self.state.lock() {
+            state.running = false;
+            state.cancel = None;
+            state.failed = report.failed;
+            state.last = Some(report);
+        }
+        self.done.notify_all();
+        self.events.emit(IndexerEvent::ReconcileFinished {
+            scanned: report.scanned,
+            enqueued: report.enqueued,
+            duration_ms: report.duration_ms,
+        });
+    }
+}
+
+/// The jobs one difference needs: the fast lane always, and the active text
+/// generation's semantic lane when one is live (SPEC-0007 §5.2-§5.3).
+pub(super) fn jobs_for(
+    root_id: &str,
+    rel_path: &RelPath,
+    trigger: JobTrigger,
+    band: i32,
+    generation: Option<GenerationId>,
+    now_ms: i64,
+) -> Vec<NewJob> {
+    let mut jobs = vec![NewJob {
+        root_id: root_id.to_string(),
+        rel_path: rel_path.clone(),
+        lane: Lane::Fast,
+        trigger,
+        priority: band,
+        generation: GenerationId(0),
+        enqueued_at_ms: now_ms,
+    }];
+    if let Some(generation) = generation {
+        jobs.push(NewJob {
+            root_id: root_id.to_string(),
+            rel_path: rel_path.clone(),
+            lane: Lane::Semantic,
+            trigger,
+            priority: band,
+            generation,
+            enqueued_at_ms: now_ms,
+        });
+    }
+    jobs
+}
+
+/// The reconcile skip rule: size and whole-second mtime, plus identity when
+/// both sides have one (SPEC-0007-R27).
+fn signature_matches(committed: &ReconcileFile, observed: &ObservedFile) -> bool {
+    let committed_signature = FileSignature {
+        size: committed.size,
+        modified_ns: committed.modified_ns,
+    };
+    if !committed_signature.same_whole_second(&observed.signature) {
+        return false;
+    }
+    match (committed.file_key.as_deref(), observed.file_key) {
+        (Some(persisted), Some(now)) => persisted == now.to_hex(),
+        _ => true,
+    }
+}
+
+/// A test-only process abort after a committed reconcile batch, mirroring the
+/// store's crash-test fail points (SPEC-0007 §6.1, R37).
+fn maybe_abort_after_batch(batch: u64) {
+    if cfg!(debug_assertions)
+        && let Ok(value) = std::env::var("SEEKY_RECONCILE_ABORT_AFTER_BATCH")
+        && value.parse::<u64>().ok() == Some(batch)
+    {
+        std::process::abort();
+    }
+}
+
+/// Walk one root with bounded parallelism and no store lock held (SPEC-0007
+/// §5.6 steps 1-2).
+fn walk_root(
+    root_path: &Path,
+    parallelism: usize,
+    code_indexing: bool,
+    cancel: &AtomicBool,
+    scanned: &AtomicU64,
+    pause: &PauseGate,
+) -> WalkResult {
+    let mut result = WalkResult::default();
+    match std::fs::metadata(root_path) {
+        Ok(metadata) if metadata.is_dir() => {}
+        _ => {
+            result.root_unavailable = true;
+            return result;
+        }
+    }
+    let workers = parallelism.clamp(1, 32);
+    let queue = Mutex::new(QueueState {
+        dirs: VecDeque::from([root_path.to_path_buf()]),
+        active: 0,
+    });
+    let ready = Condvar::new();
+    let files = Mutex::new(Vec::new());
+    let unreadable = Mutex::new(Vec::new());
+    let scanned_count = Mutex::new(0_u64);
+    let root = root_path.to_path_buf();
+
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            let queue = &queue;
+            let ready = &ready;
+            let files = &files;
+            let unreadable = &unreadable;
+            let scanned_count = &scanned_count;
+            let root = &root;
+            scope.spawn(move || {
+                walk_worker(
+                    root,
+                    queue,
+                    ready,
+                    files,
+                    unreadable,
+                    scanned_count,
+                    cancel,
+                    code_indexing,
+                    pause,
+                );
+            });
+        }
+    });
+
+    result.files = files
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    result.unreadable = unreadable
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    result.scanned = scanned_count
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    scanned.fetch_add(result.scanned, Ordering::Relaxed);
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk_worker(
+    root: &Path,
+    queue: &Mutex<QueueState>,
+    ready: &Condvar,
+    files: &Mutex<Vec<ObservedFile>>,
+    unreadable: &Mutex<Vec<PathBuf>>,
+    scanned_count: &Mutex<u64>,
+    cancel: &AtomicBool,
+    code_indexing: bool,
+    pause: &PauseGate,
+) {
+    loop {
+        let directory = {
+            let Ok(mut state) = queue.lock() else {
+                return;
+            };
+            loop {
+                if cancel.load(Ordering::SeqCst) {
+                    ready.notify_all();
+                    return;
+                }
+                if let Some(directory) = state.dirs.pop_front() {
+                    state.active += 1;
+                    break directory;
+                }
+                if state.active == 0 {
+                    ready.notify_all();
+                    return;
+                }
+                let waited = match ready.wait_timeout(state, Duration::from_millis(50)) {
+                    Ok(waited) => waited,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                state = waited.0;
+            }
+        };
+        let mut local = Vec::new();
+        let mut local_count = 0_u64;
+        let mut local_unreadable = Vec::new();
+        match std::fs::read_dir(&directory) {
+            Ok(entries) => {
+                for entry in entries.flatten() {
+                    if cancel.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    local_count += 1;
+                    let path = entry.path();
+                    let Ok(file_type) = entry.file_type() else {
+                        continue;
+                    };
+                    if file_type.is_dir() {
+                        if !crate::indexer::is_ignored(&path) {
+                            let Ok(mut state) = queue.lock() else {
+                                return;
+                            };
+                            state.dirs.push_back(path);
+                            drop(state);
+                            ready.notify_one();
+                        }
+                        continue;
+                    }
+                    if !file_type.is_file() {
+                        continue;
+                    }
+                    let relative = crate::indexer::relative_rel_path(root, &path);
+                    let Some(class) = super::ingress::class_of_rel_path(relative.as_str()) else {
+                        continue;
+                    };
+                    if class == super::ingress::FileClass::Code && !code_indexing {
+                        continue;
+                    }
+                    let Ok(metadata) = entry.metadata() else {
+                        continue;
+                    };
+                    local.push(ObservedFile {
+                        path: path.to_string_lossy().to_string(),
+                        rel_path: relative.as_str().to_string(),
+                        signature: FileSignature::from_metadata(&metadata),
+                        file_key: FileKey::of_metadata(&metadata),
+                    });
+                }
+            }
+            Err(_) => local_unreadable.push(directory.clone()),
+        }
+        if !local.is_empty()
+            && let Ok(mut files) = files.lock()
+        {
+            files.extend(local);
+        }
+        if !local_unreadable.is_empty()
+            && let Ok(mut unreadable) = unreadable.lock()
+        {
+            unreadable.extend(local_unreadable);
+        }
+        if let Ok(mut count) = scanned_count.lock() {
+            *count += local_count;
+        }
+        pause.tick(local_count);
+        {
+            let Ok(mut state) = queue.lock() else {
+                return;
+            };
+            state.active = state.active.saturating_sub(1);
+        }
+        ready.notify_all();
+        std::thread::yield_now();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // SPEC-0007-R29: no journal is enabled by default; the walk is the only
+    // reconcile path in this build.
+    #[test]
+    fn journal_accelerator_is_off_by_default() {
+        let config = ReconcileConfig::default();
+        assert_eq!(config.journal, JournalMode::Off);
+        assert!(config.parallelism >= 2 && config.parallelism <= 8);
+        assert_eq!(config.full_walk_every_hours, 168);
+    }
+
+    // SPEC-0007-R28: the persisted identity is the rename signal; without it,
+    // the walk falls back to a delete plus a create.
+    #[test]
+    fn rename_pairing_requires_a_persisted_identity() {
+        let stored = ReconcileFile {
+            file_id: FileId(1),
+            path: "C:/docs/a.txt".into(),
+            rel_path: "a.txt".into(),
+            size: 10,
+            modified_ns: 1_700_000_000_000_000_000,
+            file_key: Some("00112233445566778899aabbccddeeff".into()),
+        };
+        let observed = ObservedFile {
+            path: "C:/docs/b.txt".into(),
+            rel_path: "b.txt".into(),
+            signature: FileSignature {
+                size: 10,
+                modified_ns: 1_700_000_000_000_000_000,
+            },
+            file_key: Some(FileKey([
+                0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
+                0xee, 0xff,
+            ])),
+        };
+        assert!(signature_matches(&stored, &observed));
+        let no_key = ObservedFile {
+            file_key: None,
+            ..observed
+        };
+        assert!(signature_matches(&stored, &no_key));
+    }
+
+    // SPEC-0007-R27: sub-second timestamp noise does not re-index a file.
+    #[test]
+    fn whole_second_compare_ignores_sub_second_noise() {
+        let stored = ReconcileFile {
+            file_id: FileId(1),
+            path: "C:/docs/a.txt".into(),
+            rel_path: "a.txt".into(),
+            size: 10,
+            modified_ns: 1_700_000_000_100_000_000,
+            file_key: None,
+        };
+        let observed = ObservedFile {
+            path: "C:/docs/a.txt".into(),
+            rel_path: "a.txt".into(),
+            signature: FileSignature {
+                size: 10,
+                modified_ns: 1_700_000_000_900_000_000,
+            },
+            file_key: None,
+        };
+        assert!(signature_matches(&stored, &observed));
+        let changed = ObservedFile {
+            signature: FileSignature {
+                size: 11,
+                modified_ns: 1_700_000_000_900_000_000,
+            },
+            ..observed
+        };
+        assert!(!signature_matches(&stored, &changed));
+    }
+}

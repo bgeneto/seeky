@@ -11,6 +11,7 @@ mod governor;
 mod ingress;
 mod lanes;
 mod lock;
+mod reconcile;
 mod scheduler;
 
 pub use control::IndexControl;
@@ -21,6 +22,8 @@ pub use governor::{
 pub use ingress::{FileClass, class_of_ext, class_of_rel_path};
 pub use lanes::{EmbedderSource, FileLaneExecutor};
 pub use lock::{InstanceLock, InstanceLockError};
+pub(crate) use reconcile::ReconcileCoordinator;
+pub use reconcile::{JournalMode, ReconcileConfig, ReconcileScope};
 pub use scheduler::{Scheduler, SchedulerConfig, ShutdownReport};
 
 use seeky_core::{IndexerEvent, JobErrorKind, JobOutcome, Lane, ReindexScope, RelPath, RootId};
@@ -160,6 +163,67 @@ pub enum ChangeKind {
 /// device and inode), when it exposes one.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct FileKey(pub [u8; 16]);
+
+impl FileKey {
+    /// The identity of one metadata snapshot, when the platform exposes one.
+    ///
+    /// Unix exposes `(device, inode)` through the standard library; Windows
+    /// does not expose the volume/file index without an unaudited FFI call, so
+    /// it reports no identity and reconcile takes the cache-backed
+    /// delete-plus-create path (SPEC-0007-R28).
+    #[must_use]
+    pub fn of_metadata(metadata: &std::fs::Metadata) -> Option<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let mut bytes = [0_u8; 16];
+            bytes[..8].copy_from_slice(&metadata.dev().to_le_bytes());
+            bytes[8..].copy_from_slice(&metadata.ino().to_le_bytes());
+            Some(Self(bytes))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = metadata;
+            None
+        }
+    }
+
+    /// The persisted representation (`files.file_key`).
+    #[must_use]
+    pub fn to_hex(self) -> String {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut value = String::with_capacity(32);
+        for byte in self.0 {
+            value.push(char::from(HEX[usize::from(byte >> 4)]));
+            value.push(char::from(HEX[usize::from(byte & 0x0f)]));
+        }
+        value
+    }
+
+    /// Parse the persisted representation.
+    #[must_use]
+    pub fn from_hex(value: &str) -> Option<Self> {
+        if value.len() != 32 {
+            return None;
+        }
+        let mut bytes = [0_u8; 16];
+        for (index, slot) in bytes.iter_mut().enumerate() {
+            let high = hex_digit(value.as_bytes()[index * 2])?;
+            let low = hex_digit(value.as_bytes()[index * 2 + 1])?;
+            *slot = (high << 4) | low;
+        }
+        Some(Self(bytes))
+    }
+}
+
+fn hex_digit(value: u8) -> Option<u8> {
+    match value {
+        b'0'..=b'9' => Some(value - b'0'),
+        b'a'..=b'f' => Some(value - b'a' + 10),
+        b'A'..=b'F' => Some(value - b'A' + 10),
+        _ => None,
+    }
+}
 
 /// One lane's execution result (SPEC-0007 §4.6, §5.7).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

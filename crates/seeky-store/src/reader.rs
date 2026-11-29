@@ -415,6 +415,19 @@ impl ReadSnapshot {
         self.with(|connection| db::document_signature(connection, path))
     }
 
+    /// Committed file signatures of one root, for the startup reconcile
+    /// (SPEC-0007 §5.6, R27-R28).
+    ///
+    /// Additive read: it does not change any command or schema shape and it
+    /// never opens a user file.
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn reconcile_files(&self, root_id: &str) -> Result<Vec<seeky_core::ReconcileFile>> {
+        self.with(|connection| db::reconcile_files(connection, root_id))
+    }
+
     /// One document view by public ID.
     ///
     /// # Errors

@@ -380,6 +380,7 @@ pub fn file_record_of(root_id: &str, prepared: &crate::indexer::PreparedFile) ->
         size: prepared.size,
         modified: prepared.modified,
         modified_ns: prepared.modified_ns,
+        file_key: prepared.file_key.clone(),
         content: prepared.content.clone(),
     }
 }

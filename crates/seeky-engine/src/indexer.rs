@@ -24,6 +24,8 @@ pub struct PreparedFile {
     pub modified: i64,
     /// Modified time in UTC nanoseconds.
     pub modified_ns: i64,
+    /// OS file identity, when the platform exposes one (SPEC-0007-R28).
+    pub file_key: Option<String>,
     /// Extracted document text.
     pub content: String,
     /// Chunks as `(text, start, end)`.
@@ -109,6 +111,8 @@ pub fn prepare_file(
         .unwrap_or("Untitled")
         .to_string();
     let ext = extension;
+    let file_key =
+        crate::indexing::FileKey::of_metadata(metadata).map(crate::indexing::FileKey::to_hex);
     Ok(PreparedFile {
         path: path.to_path_buf(),
         title,
@@ -116,6 +120,7 @@ pub fn prepare_file(
         size: metadata.len() as i64,
         modified,
         modified_ns,
+        file_key,
         content: text,
         chunks,
     })

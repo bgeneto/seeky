@@ -8,6 +8,7 @@ mod evaluation;
 mod extraction;
 mod indexing;
 mod infer;
+mod reconcile;
 mod storage;
 pub use evaluation::{
     CandidateDepths, DeliveryStage, DepthReport, DocumentMetadata, FilterApplication, FilterKind,
@@ -43,6 +44,7 @@ pub use infer::{
     SparseVector, TaggedVector, TensorDtype, TensorRole, TensorSpec, TextEmbedder,
     TokenizerErrorKind, TokenizerSpec, VisionEmbedder, Workload,
 };
+pub use reconcile::{ReconcileFile, ReconcileReport};
 use serde::Serialize;
 use std::time::{SystemTime, UNIX_EPOCH};
 pub use storage::{
@@ -141,6 +143,26 @@ impl FileSignature {
             modified_ns,
         }
     }
+
+    /// Modified time truncated to the whole second the PoC used for ordering
+    /// and for the unchanged check.
+    ///
+    /// Reconcile compares whole seconds, not nanoseconds, so sub-second
+    /// timestamp noise from a copy, a checkout, or a coarse filesystem does not
+    /// re-index a file whose content did not change (WP-3.6).
+    #[must_use]
+    pub fn modified_secs(&self) -> i64 {
+        self.modified_ns.div_euclid(1_000_000_000)
+    }
+
+    /// Whether the size and the whole-second mtime match.
+    ///
+    /// This is the reconcile skip rule; the fast lane's replay guard still uses
+    /// exact equality, so a watcher-observed sub-second change is not lost.
+    #[must_use]
+    pub fn same_whole_second(&self, other: &Self) -> bool {
+        self.size == other.size && self.modified_secs() == other.modified_secs()
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -238,4 +260,36 @@ pub fn now_secs() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs() as i64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // SPEC-0007-R27: reconcile skips a file whose size and whole-second mtime
+    // are unchanged, even when sub-second timestamp noise differs.
+    #[test]
+    fn whole_second_signature_ignores_sub_second_noise() {
+        let committed = FileSignature {
+            size: 42,
+            modified_ns: 1_700_000_000_100_000_000,
+        };
+        let observed = FileSignature {
+            size: 42,
+            modified_ns: 1_700_000_000_900_000_000,
+        };
+        assert_eq!(committed.modified_secs(), 1_700_000_000);
+        assert!(committed.same_whole_second(&observed));
+
+        let changed_size = FileSignature {
+            size: 43,
+            ..observed
+        };
+        assert!(!committed.same_whole_second(&changed_size));
+        let changed_second = FileSignature {
+            size: 42,
+            modified_ns: 1_700_000_001_000_000_000,
+        };
+        assert!(!committed.same_whole_second(&changed_second));
+    }
 }

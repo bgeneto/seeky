@@ -51,6 +51,10 @@ impl IndexControl {
                 paused.to_string(),
             )]))?
             .wait()?;
+        if mode != GovernorMode::Paused {
+            // SPEC-0007 §5.6: a reconcile deferred by the pause resumes.
+            self.scheduler.resume_reconcile();
+        }
         Ok(status)
     }
 
@@ -84,6 +88,65 @@ impl IndexControl {
     /// Cancel a scope cooperatively (SPEC-0007-R12).
     pub fn cancel(&self, scope: &ReindexScope) {
         self.scheduler.cancel(scope);
+    }
+
+    /// Run one reconcile synchronously (SPEC-0007-R27).
+    ///
+    /// The production path starts this from `Engine::open` and a watcher
+    /// resume; this hidden accessor exists so workspace tests can drive the
+    /// walk deterministically.
+    #[doc(hidden)]
+    #[must_use]
+    #[allow(clippy::needless_pass_by_value)] // an ergonomic façade over the scheduler
+    pub fn reconcile(&self, scope: super::ReconcileScope) -> seeky_core::ReconcileReport {
+        self.scheduler.reconcile_blocking(&scope)
+    }
+
+    /// Wait for the running startup reconcile, or the next one that starts.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn wait_for_reconcile(
+        &self,
+        timeout: std::time::Duration,
+    ) -> Option<seeky_core::ReconcileReport> {
+        self.scheduler.wait_for_reconcile(timeout)
+    }
+
+    /// Cancel the active reconcile at its next batch boundary.
+    #[doc(hidden)]
+    pub fn cancel_reconcile(&self) {
+        self.scheduler.cancel_reconcile();
+    }
+
+    /// Interrupt the next reconcile after N committed batches (R30 test).
+    #[doc(hidden)]
+    pub fn set_reconcile_cancel_after(&self, batches: Option<u64>) {
+        self.scheduler.set_reconcile_cancel_after(batches);
+    }
+
+    /// Pause the next reconcile walk after N scanned entries (isolation test).
+    #[doc(hidden)]
+    pub fn set_reconcile_pause_after_scanned(&self, after: Option<u64>) {
+        self.scheduler.set_reconcile_pause_after_scanned(after);
+    }
+
+    /// Wait until the reconcile walk reached its pause point.
+    #[doc(hidden)]
+    pub fn wait_for_reconcile_pause(&self, timeout: std::time::Duration) -> bool {
+        self.scheduler.wait_for_reconcile_pause(timeout)
+    }
+
+    /// Whether the reconcile walk is paused at its test point.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn reconcile_is_paused(&self) -> bool {
+        self.scheduler.reconcile_is_paused()
+    }
+
+    /// Release the paused reconcile walk.
+    #[doc(hidden)]
+    pub fn release_reconcile_pause(&self) {
+        self.scheduler.release_reconcile_pause();
     }
 
     /// Stop the lanes within `budget` (SPEC-0007-R38).
