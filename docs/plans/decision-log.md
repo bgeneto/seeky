@@ -22,6 +22,100 @@ Entry format:
 
 ## Entries
 
+### D-0042 — The OCR language rule and the amendment gate before WP-3.8 (2026-11-29)
+- By: orchestrator, WP-2.11 / WP-3.8; recorded at the delegated acceptance of SPEC-0009
+- Options: (A) add a second language-identification pass over OCR text in 1.0;
+  (B) keep the language recorded at extraction and defer a re-identification
+  pass; and start WP-3.8 either right after SPEC-0009's acceptance or only once
+  the five cross-spec amendments land.
+- Chosen: (B). SPEC-0008 v0.3 identifies the language at extraction and no
+  requirement needs a second pass, so an OCR'd document keeps the recorded
+  language (`Unknown` when extraction could not identify it) and there is no
+  second identifier in 1.0 (SPEC-0009 R15). SPEC-0008 v0.4 records that decision
+  and defers a re-identification pass to a later revision. The five amendments
+  (SPEC-0005 v1.1, SPEC-0006 v0.4, SPEC-0007 v0.5, SPEC-0013 v0.4,
+  SPEC-0008 v0.4) gate WP-3.8's first commit, not this acceptance.
+- Revert: a later SPEC-0008 revision adds the second pass and its requirement,
+  and a new entry names this one. No index migration is needed: language is
+  metadata and no passage or vector is keyed on it.
+- Links: [PR #48](https://github.com/bgeneto/seeky/pull/48),
+  [SPEC-0009](../specs/SPEC-0009-ocr-asset-pack.md) R15, R-f, §7.1 A-5;
+  [SPEC-0008](../specs/SPEC-0008-document-extraction.md) v0.4
+
+### D-0041 — OCR provenance, job reporting, and the OS component live in SPEC-0006/0007/0013 (2026-11-29)
+- By: orchestrator, WP-3.8; recorded at the delegated acceptance of SPEC-0009
+- Options: for provenance, a `files` column, one JSON blob, or two new tables;
+  for reporting, a new `OcrEvent` enum or a field on the existing indexing
+  event; for the non-redistributed OS component, an asset variant in the
+  provisioning manifest or a resolver/config capability identity.
+- Chosen: two new tables, `ocr_files` and `ocr_pages`, in SPEC-0006 v0.4 schema
+  step 3 (`user_version` 3, forward-only migration adding tables only,
+  `SchemaTooNew` on a v2 binary, existing rows untouched, no `files` column, no
+  generation/channel/vector); an optional
+  `ocr: Option<OcrJobSummary>` on SPEC-0007 v0.5's existing
+  `IndexerEvent::JobFinished { lane, outcome, ocr }` (with `JobOutcome`
+  unchanged), plus `JobTrigger::CapabilityReady` for the capability re-enqueue
+  through the existing `NewJob` path and the existing `IndexJob.priority` as the
+  only sub-priority mechanism; and a resolver/config
+  `OcrCapabilityIdentity::OsComponent { api, revision }` in SPEC-0013 v0.4, with
+  no manifest entry, no `files[]`, no licence/notice record, and R25 applying to
+  redistributed assets only. Each owning spec carries its own changelog row.
+- Revert: drop the two tables (content only; no reindex), revert the event field
+  and trigger, and remove the capability identity. None of it changes an
+  Accepted ADR.
+- Links: [SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md)
+  v0.4, [SPEC-0007](../specs/SPEC-0007-indexing-pipeline.md) v0.5,
+  [SPEC-0013](../specs/SPEC-0013-provisioning-and-distribution.md) v0.4,
+  [SPEC-0009](../specs/SPEC-0009-ocr-asset-pack.md) R1, R19, R21, R28, §7.1
+  A-2/A-3/A-4
+
+### D-0040 — The `OcrEngine` v1.1 extension: identity, optional descriptor, required detail (2026-11-29)
+- By: orchestrator, WP-2.11 / WP-3.8; recorded at the delegated acceptance of SPEC-0009
+- Options: keep SPEC-0005 v1.0's `descriptor() -> &ActiveModelDescriptor` and
+  have the OS adapter fabricate a model descriptor; or extend the trait with a
+  required `identity()` and narrow `descriptor()` to `Option`.
+- Chosen: the additive extension with the narrowing, because the OS OCR API has
+  no model id, revision, variant, precision, tokenizer, space/parity group, or
+  variant digest, and fabricating them would violate P8's manifest-driven rule
+  and misstate the provenance. `identity() -> &OcrCapabilityIdentity` is
+  required and supplies the provenance engine id/revision (`Asset` or
+  `OsComponent`); `descriptor() -> Option<&ActiveModelDescriptor>` defaults to
+  `None`; `tier()` defaults to `CpuDefault`; `supported_languages()` defaults to
+  `&[]` ("not declared"); `unload()` defaults to a no-op; and
+  `recognize_page_detailed() -> OcrPageText` is required, with no prompt,
+  temperature, or sampling parameter. `recognize_page()` becomes a provided
+  method delegating to it. New core types: `OcrLine`, `OcrPageText`, `OcrTier`,
+  `OcrCapabilityIdentity`. The change is source-breaking for future
+  implementers (no `OcrEngine` implementation exists today); SPEC-0005 v1.1
+  carries the changelog row.
+- Revert: a SPEC-0005 v1.2 that restores a required `descriptor()` only if a
+  manifest-backed OS adapter ever exists; no index changes either way.
+- Links: [SPEC-0005](../specs/SPEC-0005-model-manifest-and-ort-adapter.md) v1.1,
+  [SPEC-0009](../specs/SPEC-0009-ocr-asset-pack.md) R7, R8, R19, §7.1 A-1
+
+### D-0039 — Delegated acceptance of SPEC-0009 v0.3 (2026-11-29)
+- By: `llm:deepseek-flash@2026-11-29` (acceptance reviewer, ADR-0029); records written by the Lane P14 author
+- Options: accept the approved v0.3 draft, send it back for another revision, or
+  leave it Draft.
+- Chosen: accept it, because the reviewer approved it at head `1cabd5f` in a
+  separate session that did not write or edit the document (ADR-0029 decision 1),
+  after three review rounds (B1-B9, B10-B14, B15) that checked 29/29 requirements
+  against §6.1, the ADR-0021 transcriber split, the OS capability identity, the
+  event/schema ownership moves, and the pending GPU measurement. The status line
+  is exactly `Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029)`; the
+  header and the [specs index](../specs/README.md#index) row are set in this
+  commit, the version stays 0.3, and no requirement text changed. No default OCR
+  model, default-on state, or GPU pack is selected: WP-3.8's bake-off and ADR own
+  them, and the §7.1 amendments gate its first commit.
+- Revert: restore `Draft` in the
+  [SPEC-0009 header](../specs/SPEC-0009-ocr-asset-pack.md) and the specs index,
+  and add a superseding entry that names this one; no code exists yet, so
+  nothing else changes.
+- Links: [PR #48](https://github.com/bgeneto/seeky/pull/48), the approval comment
+  [issuecomment-7252288693](https://github.com/bgeneto/seeky/pull/48#issuecomment-7252288693),
+  [SPEC-0009](../specs/SPEC-0009-ocr-asset-pack.md),
+  [ADR-0029](../adr/0029-autonomous-agent-operation.md)
+
 ### D-0038 — The static `release.json` "update manifest" and the WebView2 Evergreen prerequisite (2026-11-29)
 - By: `llm:deepseek-flash` (Lane P16 spec author), WP-9.1; recorded at the delegated acceptance
 - Options: publish a Tauri updater manifest; publish a static release record that
