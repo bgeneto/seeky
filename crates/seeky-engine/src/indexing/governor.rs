@@ -1,0 +1,796 @@
+//! The indexing governor: modes, ceilings, and the constraint hint the lanes
+//! and `seeky-infer` receive (SPEC-0007 §4.3, §5.1, §5.8, R1-R8, R31-R34).
+//!
+//! The governor only decides *constraints*. It never names a provider, never
+//! changes the active model, never starts a download, and never starts a
+//! reindex (SPEC-0007-R7, ADR-0025): a mode change produces a typed event and a
+//! [`seeky_core::GovernorHint`], nothing else.
+
+use super::{Clock, Control, EventBus, IndexerError};
+use seeky_core::{
+    BatteryBehavior, GovernorCeilings, GovernorHint, GovernorMode, GovernorStatus, IndexerEvent,
+    Lane, LaneStatus, ModeChangeReason, PauseReason, PowerSource, ProviderIdentity,
+};
+use std::sync::{Arc, Mutex, RwLock};
+
+/// The machine's power source; a trait so tests inject AC, battery, or unknown
+/// (SPEC-0007 §5.8).
+pub trait PowerStatus: Send + Sync {
+    /// The source observed now.
+    fn current(&self) -> PowerSource;
+}
+
+/// Process memory in bytes, read through a trait so tests fake it
+/// (SPEC-0007-R31, Q4).
+pub trait MemoryGauge: Send + Sync {
+    /// Bytes the process currently has resident; `0` means "unknown".
+    fn used_bytes(&self) -> u64;
+}
+
+/// A platform without a memory gauge reports `0`, which never pauses.
+#[derive(Debug, Default)]
+pub struct UnknownMemory;
+
+impl MemoryGauge for UnknownMemory {
+    fn used_bytes(&self) -> u64 {
+        0
+    }
+}
+
+/// A platform without a power API reports [`PowerSource::Unknown`], which
+/// behaves as AC and never pauses (SPEC-0007 §5.8).
+#[derive(Debug, Default)]
+pub struct SystemPower;
+
+impl PowerStatus for SystemPower {
+    fn current(&self) -> PowerSource {
+        PowerSource::Unknown
+    }
+}
+
+/// State behind the governor.
+struct GovernorState {
+    status: GovernorStatus,
+    /// User pause persisted across sessions (SPEC-0007-R1, Q5).
+    paused_by_user: bool,
+    /// Per-lane pause reasons installed by the ceilings (memory, battery).
+    lane_pauses: [Option<PauseReason>; 3],
+}
+
+/// The governor.
+pub struct Governor {
+    state: RwLock<GovernorState>,
+    power: Arc<dyn PowerStatus>,
+    providers: Arc<dyn ProviderSelector>,
+    events: Arc<EventBus>,
+    control: Control,
+    clock: Arc<dyn Clock>,
+}
+
+impl Governor {
+    /// A governor for one session.
+    ///
+    /// `start_paused` is the persisted user setting: every session starts in
+    /// `default` or `paused`, never in `full_speed` (SPEC-0007-R1, R4).
+    pub(crate) fn new(
+        ceilings: GovernorCeilings,
+        power: Arc<dyn PowerStatus>,
+        providers: Arc<dyn ProviderSelector>,
+        events: Arc<EventBus>,
+        control: Control,
+        clock: Arc<dyn Clock>,
+        start_paused: bool,
+    ) -> Arc<Self> {
+        let observed = power.current();
+        let mode = if start_paused {
+            GovernorMode::Paused
+        } else {
+            GovernorMode::Default
+        };
+        let status = GovernorStatus {
+            mode,
+            reason: ModeChangeReason::Restart,
+            power: observed,
+            ceilings,
+            allow_discrete_gpu: false,
+            indexing_provider: ProviderIdentity::cpu(),
+        };
+        let governor = Arc::new(Self {
+            state: RwLock::new(GovernorState {
+                status,
+                paused_by_user: start_paused,
+                lane_pauses: [None; 3],
+            }),
+            power,
+            providers,
+            events,
+            control,
+            clock,
+        });
+        governor.recompute_provider();
+        governor
+    }
+
+    /// The current state.
+    #[must_use]
+    pub fn status(&self) -> GovernorStatus {
+        self.state
+            .read()
+            .map(|state| state.status.clone())
+            .unwrap_or_default()
+    }
+
+    /// The constraint set the lanes and `seeky-infer` receive (SPEC-0007-R2/R3).
+    #[must_use]
+    pub fn hint(&self) -> GovernorHint {
+        self.status().hint()
+    }
+
+    /// Whether the user paused indexing in this or a previous session.
+    #[must_use]
+    pub fn paused_by_user(&self) -> bool {
+        self.state
+            .read()
+            .map(|state| state.paused_by_user)
+            .unwrap_or(false)
+    }
+
+    /// Set a mode; an unsupported mode is rejected (SPEC-0007 §5.1).
+    ///
+    /// # Errors
+    ///
+    /// [`IndexerError::ModeRejected`] for a mode this build does not support.
+    pub fn set_mode(&self, mode: GovernorMode) -> Result<GovernorStatus, IndexerError> {
+        if !GovernorMode::ALL.contains(&mode) {
+            return Err(IndexerError::ModeRejected);
+        }
+        let changed = {
+            let mut state = self.state_write()?;
+            if state.status.mode == mode {
+                // Cheap and idempotent: no event for a no-op (SPEC-0007 §5.1).
+                return Ok(state.status.clone());
+            }
+            state.status.mode = mode;
+            state.status.reason = ModeChangeReason::User;
+            state.status.power = self.power.current();
+            state.paused_by_user = mode == GovernorMode::Paused;
+            true
+        };
+        debug_assert!(changed);
+        Ok(self.publish())
+    }
+
+    /// Both backlogs drained: full speed ends (SPEC-0007-R4).
+    pub fn on_backlogs_drained(&self) -> bool {
+        {
+            let Ok(mut state) = self.state.write() else {
+                return false;
+            };
+            if state.status.mode != GovernorMode::FullSpeed {
+                return false;
+            }
+            state.status.mode = GovernorMode::Default;
+            state.status.reason = ModeChangeReason::BacklogDrained;
+        }
+        self.publish();
+        true
+    }
+
+    /// Refresh the power source; AC loss ends full speed (SPEC-0007-R5).
+    pub fn refresh_power(&self) -> GovernorStatus {
+        let power = self.power.current();
+        let changed = {
+            let Ok(mut state) = self.state.write() else {
+                return self.status();
+            };
+            let mut changed = state.status.power != power;
+            state.status.power = power;
+            if state.status.mode == GovernorMode::FullSpeed && power.is_battery() {
+                state.status.mode = GovernorMode::Default;
+                state.status.reason = ModeChangeReason::PowerLost;
+                changed = true;
+            }
+            // The battery policy applies in `default` only (§4.7, §5.8) and
+            // never clobbers another ceiling's pause reason.
+            let semantic = lane_index(Lane::Semantic);
+            if power.is_battery()
+                && state.status.ceilings.battery_behavior == BatteryBehavior::PauseSemantic
+                && state.lane_pauses[semantic].is_none()
+            {
+                state.lane_pauses[semantic] = Some(PauseReason::BatteryPolicy);
+            } else if state.lane_pauses[semantic] == Some(PauseReason::BatteryPolicy) {
+                state.lane_pauses[semantic] = None;
+            }
+            changed
+        };
+        if changed {
+            self.publish()
+        } else {
+            self.status()
+        }
+    }
+
+    /// Install or clear a lane pause from the ceilings (memory, disk).
+    pub fn set_lane_pause(&self, lane: Lane, reason: Option<PauseReason>) -> Option<PauseReason> {
+        let Ok(mut state) = self.state.write() else {
+            return None;
+        };
+        let previous = state.lane_pauses[lane_index(lane)];
+        state.lane_pauses[lane_index(lane)] = reason;
+        previous
+    }
+
+    /// Apply the memory ceiling with hysteresis (SPEC-0007-R31).
+    ///
+    /// Above the ceiling the semantic and visual lanes pause and the fast lane
+    /// keeps running; below `memory_recovery_percent` of the ceiling they
+    /// resume. Search is never paused: it holds no governor token.
+    pub fn observe_memory(&self, used_bytes: u64) -> Option<(PauseReason, bool)> {
+        let (ceiling, recovery) = {
+            let Ok(state) = self.state.read() else {
+                return None;
+            };
+            (
+                state.status.ceilings.effective_memory_ceiling(),
+                state.status.ceilings.memory_recovery_percent.min(100),
+            )
+        };
+        if used_bytes == 0 || ceiling == 0 {
+            return None;
+        }
+        let Ok(mut state) = self.state.write() else {
+            return None;
+        };
+        let semantic = lane_index(Lane::Semantic);
+        let visual = lane_index(Lane::Visual);
+        if used_bytes > ceiling {
+            let mut changed = false;
+            for lane in [semantic, visual] {
+                if state.lane_pauses[lane].is_none() {
+                    state.lane_pauses[lane] = Some(PauseReason::MemoryPressure);
+                    changed = true;
+                }
+            }
+            if changed {
+                drop(state);
+                self.emit_lane_pauses();
+                return Some((PauseReason::MemoryPressure, true));
+            }
+            return None;
+        }
+        let recovery_threshold = ceiling * u64::from(recovery) / 100;
+        if used_bytes < recovery_threshold {
+            let mut changed = false;
+            for lane in [semantic, visual] {
+                if state.lane_pauses[lane] == Some(PauseReason::MemoryPressure) {
+                    state.lane_pauses[lane] = None;
+                    changed = true;
+                }
+            }
+            if changed {
+                drop(state);
+                self.emit_lane_pauses();
+                return Some((PauseReason::MemoryPressure, false));
+            }
+        }
+        None
+    }
+
+    /// Install or clear a lane pause and emit the matching typed event.
+    pub fn set_lane_pause_and_emit(
+        &self,
+        lane: Lane,
+        reason: Option<PauseReason>,
+    ) -> Option<PauseReason> {
+        let previous = self.set_lane_pause(lane, reason);
+        if previous != reason {
+            self.emit_lane_pauses();
+        }
+        previous
+    }
+
+    fn emit_lane_pauses(&self) {
+        let reasons = self.lane_pauses();
+        for lane in [Lane::Fast, Lane::Semantic, Lane::Visual] {
+            match reasons[lane_index(lane)] {
+                Some(reason) => self.events.emit(IndexerEvent::LanePaused { lane, reason }),
+                None => self.events.emit(IndexerEvent::LaneResumed { lane }),
+            }
+        }
+    }
+
+    /// The pause reasons in force.
+    #[must_use]
+    pub fn lane_pauses(&self) -> [Option<PauseReason>; 3] {
+        self.state
+            .read()
+            .map(|state| state.lane_pauses)
+            .unwrap_or([None; 3])
+    }
+
+    /// Mode plus the ceilings, for the status snapshot.
+    #[must_use]
+    pub fn ceilings(&self) -> GovernorCeilings {
+        self.status().ceilings
+    }
+
+    /// Milliseconds now, through the injected clock.
+    #[must_use]
+    pub fn now_ms(&self) -> i64 {
+        self.clock.now_ms()
+    }
+
+    /// Fill the per-lane pause reason for the status snapshot.
+    pub(crate) fn lane_status(&self, lane: Lane, mut status: LaneStatus) -> LaneStatus {
+        if let Ok(state) = self.state.read() {
+            status.paused = state.lane_pauses[lane_index(lane)];
+            if status.paused.is_none() && state.status.mode == GovernorMode::Paused {
+                status.paused = Some(PauseReason::UserPaused);
+            }
+        }
+        status
+    }
+
+    fn state_write(&self) -> Result<std::sync::RwLockWriteGuard<'_, GovernorState>, IndexerError> {
+        self.state.write().map_err(|_| IndexerError::ModeRejected)
+    }
+
+    /// Recompute the provider constraint, emit the mode event, and wake the
+    /// lanes. Called after every state change.
+    fn publish(&self) -> GovernorStatus {
+        self.recompute_provider();
+        let status = self.status();
+        self.emit_mode_changed(&status);
+        self.control.wake();
+        status
+    }
+
+    fn recompute_provider(&self) {
+        let Ok(mut state) = self.state.write() else {
+            return;
+        };
+        // `full_speed` may use the fastest validated provisioned provider; every
+        // other mode forbids a discrete GPU for indexing (SPEC-0007-R2, R3).
+        let power = state.status.power;
+        let allow = state.status.mode == GovernorMode::FullSpeed;
+        let identity = self.providers.select(state.status.mode, power, allow);
+        state.status.allow_discrete_gpu = allow;
+        state.status.indexing_provider = identity;
+    }
+
+    fn emit_mode_changed(&self, status: &GovernorStatus) {
+        let event = IndexerEvent::ModeChanged {
+            status: status.clone(),
+            reason: status.reason,
+        };
+        self.events.emit(event);
+        tracing::info_span!(
+            "index.governor",
+            mode = status.mode.as_str(),
+            reason = status.reason.as_str(),
+            power = ?status.power
+        )
+        .in_scope(|| {});
+    }
+}
+
+fn lane_index(lane: Lane) -> usize {
+    match lane {
+        Lane::Fast => 0,
+        Lane::Semantic => 1,
+        Lane::Visual => 2,
+    }
+}
+
+/// Default provider selector: the CPU only, which is what the as-built engine
+/// provisions (SPEC-0012 owns a measured choice later).
+#[derive(Debug, Default)]
+pub struct CpuOnlyProvider;
+
+impl ProviderSelector for CpuOnlyProvider {
+    fn select(
+        &self,
+        _mode: GovernorMode,
+        _power: PowerSource,
+        allow_discrete_gpu: bool,
+    ) -> ProviderIdentity {
+        // The flag is honoured; without a discrete-GPU provider there is nothing
+        // to select, so the CPU identity is returned either way.
+        let _ = allow_discrete_gpu;
+        ProviderIdentity::cpu()
+    }
+}
+
+/// Where the governor gets the selected identity from (SPEC-0007 §4.3,
+/// SPEC-0012 owns the measured choice).
+pub trait ProviderSelector: Send + Sync {
+    /// The provider identity to report for indexing.
+    fn select(
+        &self,
+        mode: GovernorMode,
+        power: PowerSource,
+        allow_discrete_gpu: bool,
+    ) -> ProviderIdentity;
+}
+
+/// A token bucket over one measurement window (SPEC-0007-R32).
+///
+/// Indexing work may start while the window's consumed CPU time is at or below
+/// `share_percent` of the window. `full_speed` never throttles, and query work
+/// never passes through this bucket, so it is never counted or blocked
+/// (SPEC-0007-R32 inspection).
+pub struct CpuShare {
+    share_percent: u8,
+    window_ms: i64,
+    used_ms: Mutex<(i64, i64)>,
+    clock: Arc<dyn Clock>,
+}
+
+impl CpuShare {
+    /// A bucket over `window_ms` milliseconds.
+    #[must_use]
+    pub fn new(share_percent: u8, window_ms: i64, clock: Arc<dyn Clock>) -> Self {
+        Self {
+            share_percent: share_percent.min(100),
+            window_ms: window_ms.max(1),
+            used_ms: Mutex::new((0, 0)),
+            clock,
+        }
+    }
+
+    /// Whether `work_ms` of indexing CPU may start now.
+    pub fn acquire(&self, mode: GovernorMode, work_ms: i64) -> bool {
+        if mode != GovernorMode::Default {
+            return true;
+        }
+        let now = self.clock.now_ms();
+        let Ok(mut used) = self.used_ms.lock() else {
+            return true;
+        };
+        let (window_start, consumed) = *used;
+        if now.saturating_sub(window_start) >= self.window_ms {
+            *used = (now, work_ms);
+            return true;
+        }
+        let budget = self.window_ms * i64::from(self.share_percent) / 100;
+        if consumed + work_ms <= budget {
+            *used = (window_start, consumed + work_ms);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Consumed milliseconds in the current window.
+    #[must_use]
+    pub fn used_ms(&self) -> i64 {
+        self.used_ms.lock().map(|used| used.1).unwrap_or(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::indexing::{FakeClock, SystemClock};
+
+    struct FakePower(std::sync::Mutex<PowerSource>);
+
+    impl PowerStatus for FakePower {
+        fn current(&self) -> PowerSource {
+            self.0
+                .lock()
+                .map(|power| *power)
+                .unwrap_or(PowerSource::Unknown)
+        }
+    }
+
+    /// A selector that honours `allow_discrete_gpu` and reports a discrete GPU
+    /// whenever it is allowed, so a governor that leaks the flag is caught.
+    struct FakeProviders;
+
+    impl ProviderSelector for FakeProviders {
+        fn select(
+            &self,
+            mode: GovernorMode,
+            power: PowerSource,
+            allow_discrete_gpu: bool,
+        ) -> ProviderIdentity {
+            if allow_discrete_gpu && mode == GovernorMode::FullSpeed {
+                return ProviderIdentity {
+                    kind: seeky_core::ProviderKind::Cuda,
+                    device: Some("0".into()),
+                    ep: None,
+                };
+            }
+            if power.is_battery() {
+                return ProviderIdentity {
+                    kind: seeky_core::ProviderKind::OpenVino,
+                    device: None,
+                    ep: Some("openvino".into()),
+                };
+            }
+            ProviderIdentity::cpu()
+        }
+    }
+
+    fn build_governor(
+        power: Arc<dyn PowerStatus>,
+        start_paused: bool,
+    ) -> (Arc<Governor>, Arc<EventBus>) {
+        let events = Arc::new(EventBus::default());
+        let governor = Governor::new(
+            GovernorCeilings::default(),
+            power,
+            Arc::new(FakeProviders),
+            events.clone(),
+            Control::new(),
+            Arc::new(SystemClock),
+            start_paused,
+        );
+        (governor, events)
+    }
+
+    fn ac() -> Arc<dyn PowerStatus> {
+        Arc::new(FakePower(std::sync::Mutex::new(PowerSource::Ac)))
+    }
+
+    // SPEC-0007-R1: a session starts in default, or in paused when the user
+    // paused indexing before the last shutdown.
+    #[test]
+    fn governor_starts_in_default_or_persisted_pause() {
+        let (fresh, _) = build_governor(ac(), false);
+        assert_eq!(fresh.status().mode, GovernorMode::Default);
+        let (paused, _) = build_governor(ac(), true);
+        assert_eq!(paused.status().mode, GovernorMode::Paused);
+        assert_eq!(paused.status().reason, ModeChangeReason::Restart);
+    }
+
+    // SPEC-0007-R1/R4: full speed is never restored by a restart.
+    #[test]
+    fn full_speed_is_never_restored_after_restart() {
+        let (first, _) = build_governor(ac(), false);
+        first.set_mode(GovernorMode::FullSpeed).expect("full speed");
+        assert_eq!(first.status().mode, GovernorMode::FullSpeed);
+        // A new session with the same persisted setting starts in `default`.
+        let (second, _) = build_governor(ac(), false);
+        assert_eq!(second.status().mode, GovernorMode::Default);
+        assert_eq!(second.status().reason, ModeChangeReason::Restart);
+    }
+
+    // SPEC-0007-R2: default never selects a discrete GPU.
+    #[test]
+    fn default_mode_never_selects_discrete_gpu() {
+        let (governor, _) = build_governor(ac(), false);
+        assert!(!governor.status().allow_discrete_gpu);
+        assert!(!governor.status().indexing_provider.is_discrete_gpu());
+        assert!(!governor.hint().allow_discrete_gpu);
+    }
+
+    // SPEC-0007-R2: on battery the governor prefers an efficient provider.
+    #[test]
+    fn battery_prefers_efficient_provider() {
+        let power = FakePower(std::sync::Mutex::new(PowerSource::Battery));
+        let (governor, _) = build_governor(Arc::new(power), false);
+        assert_eq!(governor.status().power, PowerSource::Battery);
+        assert!(!governor.hint().allow_discrete_gpu);
+        assert!(!governor.status().indexing_provider.is_discrete_gpu());
+        assert_eq!(
+            governor.status().indexing_provider.ep.as_deref(),
+            Some("openvino")
+        );
+    }
+
+    // SPEC-0007-R3: full speed allows the fastest validated provider.
+    #[test]
+    fn full_speed_allows_fastest_validated_provider() {
+        let (governor, _) = build_governor(ac(), false);
+        let status = governor
+            .set_mode(GovernorMode::FullSpeed)
+            .expect("full speed");
+        assert!(status.allow_discrete_gpu);
+        assert!(status.indexing_provider.is_discrete_gpu());
+        assert!(governor.hint().allow_discrete_gpu);
+        assert!(
+            governor.hint().indexing_max_batch_size
+                > GovernorHint::default().indexing_max_batch_size
+        );
+    }
+
+    // SPEC-0007-R4: both backlogs drained ends full speed.
+    #[test]
+    fn full_speed_ends_when_backlog_drains() {
+        let (governor, _) = build_governor(ac(), false);
+        governor
+            .set_mode(GovernorMode::FullSpeed)
+            .expect("full speed");
+        assert!(governor.on_backlogs_drained());
+        assert_eq!(governor.status().mode, GovernorMode::Default);
+        assert_eq!(governor.status().reason, ModeChangeReason::BacklogDrained);
+        // A second drain is a no-op.
+        assert!(!governor.on_backlogs_drained());
+    }
+
+    // SPEC-0007-R4: turning full speed off returns to default.
+    #[test]
+    fn full_speed_toggle_off_returns_default() {
+        let (governor, _) = build_governor(ac(), false);
+        governor
+            .set_mode(GovernorMode::FullSpeed)
+            .expect("full speed");
+        let status = governor.set_mode(GovernorMode::Default).expect("default");
+        assert_eq!(status.mode, GovernorMode::Default);
+        assert_eq!(status.reason, ModeChangeReason::User);
+        assert!(!status.allow_discrete_gpu);
+    }
+
+    // SPEC-0007-R4: a restart never restores full speed (see the R1 test); this
+    // one states the persisted setting is a boolean, not a mode string.
+    #[test]
+    fn restart_never_restores_full_speed() {
+        let (governor, _) = build_governor(ac(), false);
+        governor
+            .set_mode(GovernorMode::FullSpeed)
+            .expect("full speed");
+        governor.set_mode(GovernorMode::Paused).expect("paused");
+        assert!(governor.paused_by_user());
+        let (restarted, _) = build_governor(ac(), governor.paused_by_user());
+        assert_eq!(restarted.status().mode, GovernorMode::Paused);
+    }
+
+    // SPEC-0007-R5: AC loss ends full speed with a typed reason.
+    #[test]
+    fn ac_loss_ends_full_speed() {
+        let power = Arc::new(FakePower(std::sync::Mutex::new(PowerSource::Ac)));
+        let (governor, events) = build_governor(power.clone(), false);
+        let receiver = events.subscribe();
+        governor
+            .set_mode(GovernorMode::FullSpeed)
+            .expect("full speed");
+        assert!(matches!(
+            receiver.recv().expect("event"),
+            IndexerEvent::ModeChanged {
+                reason: ModeChangeReason::User,
+                ..
+            }
+        ));
+        *power.0.lock().expect("power") = PowerSource::Battery;
+        let status = governor.refresh_power();
+        assert_eq!(status.mode, GovernorMode::Default);
+        assert_eq!(status.reason, ModeChangeReason::PowerLost);
+        assert_eq!(status.power, PowerSource::Battery);
+        assert!(matches!(
+            receiver.recv().expect("event"),
+            IndexerEvent::ModeChanged {
+                status,
+                reason: ModeChangeReason::PowerLost,
+            } if status.power == PowerSource::Battery
+        ));
+        assert!(!status.allow_discrete_gpu);
+    }
+
+    // SPEC-0007-R8: mode events are typed and carry no strings to parse.
+    #[test]
+    fn mode_events_are_typed() {
+        let (governor, events) = build_governor(ac(), false);
+        let receiver = events.subscribe();
+        let status = governor.set_mode(GovernorMode::Paused).expect("paused");
+        match receiver.recv().expect("event") {
+            IndexerEvent::ModeChanged { status, reason } => {
+                assert_eq!(status.mode, GovernorMode::Paused);
+                assert_eq!(reason, ModeChangeReason::User);
+                assert_eq!(status.power, PowerSource::Ac);
+            }
+            other => panic!("unexpected event {other:?}"),
+        }
+        assert_eq!(status.mode, GovernorMode::Paused);
+        // Setting the current mode is a no-op that emits nothing.
+        governor.set_mode(GovernorMode::Paused).expect("idempotent");
+        assert!(receiver.try_recv().is_err(), "no event for a no-op");
+    }
+
+    // SPEC-0007-R32: default mode respects the CPU share; full speed never
+    // throttles.
+    #[test]
+    fn default_mode_respects_indexing_cpu_share() {
+        let share = CpuShare::new(50, 1_000, Arc::new(FakeClock::new(0)));
+        assert!(share.acquire(GovernorMode::Default, 200));
+        assert!(share.acquire(GovernorMode::Default, 300));
+        // 500 ms of the 50 %-of-1 s budget is spent.
+        assert_eq!(share.used_ms(), 500);
+        assert!(!share.acquire(GovernorMode::Default, 200));
+    }
+
+    // SPEC-0007-R32: full speed does not throttle.
+    #[test]
+    fn full_speed_does_not_throttle() {
+        let share = CpuShare::new(10, 1_000, Arc::new(FakeClock::new(0)));
+        assert!(share.acquire(GovernorMode::FullSpeed, 5_000));
+        assert!(share.acquire(GovernorMode::FullSpeed, 5_000));
+        assert_eq!(share.used_ms(), 0);
+    }
+
+    // SPEC-0007-R31: the memory ceiling pauses the semantic lane and never
+    // search.
+    #[test]
+    fn memory_ceiling_pauses_semantic_lane_not_search() {
+        let (governor, _) = build_governor(ac(), false);
+        let ceiling = GovernorCeilings::default().effective_memory_ceiling();
+        assert!(governor.observe_memory(ceiling + 1).is_some());
+        let pauses = governor.lane_pauses();
+        assert_eq!(pauses[0], None, "the fast lane and search keep running");
+        assert_eq!(pauses[1], Some(PauseReason::MemoryPressure));
+        assert_eq!(pauses[2], Some(PauseReason::MemoryPressure));
+        // An unknown gauge never pauses.
+        assert!(governor.observe_memory(0).is_none());
+    }
+
+    // SPEC-0007-R31: hysteresis resumes below the recovery threshold.
+    #[test]
+    fn semantic_lane_resumes_below_recovery_threshold() {
+        let (governor, _) = build_governor(ac(), false);
+        let ceiling = GovernorCeilings::default().effective_memory_ceiling();
+        assert!(governor.observe_memory(ceiling + 1).is_some());
+        // Between the threshold and the ceiling: still paused.
+        assert!(governor.observe_memory(ceiling * 95 / 100).is_none());
+        assert_eq!(governor.lane_pauses()[1], Some(PauseReason::MemoryPressure));
+        // Below the 90 % threshold: resumed.
+        assert!(governor.observe_memory(ceiling / 2).is_some());
+        assert_eq!(governor.lane_pauses()[1], None);
+    }
+
+    // SPEC-0007-R33: disk pressure pauses both lanes with a typed reason.
+    #[test]
+    fn disk_full_pauses_indexing_with_a_typed_reason() {
+        let (governor, events) = build_governor(ac(), false);
+        let receiver = events.subscribe();
+        governor.set_lane_pause_and_emit(Lane::Fast, Some(PauseReason::DiskFull));
+        assert!(matches!(
+            receiver.recv().expect("event"),
+            IndexerEvent::LanePaused {
+                lane: Lane::Fast,
+                reason: PauseReason::DiskFull
+            }
+        ));
+        assert_eq!(governor.lane_pauses()[0], Some(PauseReason::DiskFull));
+        assert_eq!(governor.lane_pauses()[1], None);
+    }
+
+    // SPEC-0007-R34: the user pause stops new work and never touches committed
+    // data or search.
+    #[test]
+    fn user_pause_stops_new_work() {
+        let (governor, _) = build_governor(ac(), false);
+        governor.set_mode(GovernorMode::Paused).expect("paused");
+        let status = governor.status();
+        assert_eq!(status.mode, GovernorMode::Paused);
+        assert!(!status.allow_discrete_gpu);
+        // The lanes report the user pause through the status snapshot.
+        let lane = governor.lane_status(Lane::Fast, LaneStatus::idle(Lane::Fast));
+        assert_eq!(lane.paused, Some(PauseReason::UserPaused));
+    }
+
+    // SPEC-0007-R31: the battery policy pauses only the semantic lane.
+    #[test]
+    fn battery_policy_pauses_only_the_semantic_lane() {
+        let power = Arc::new(FakePower(std::sync::Mutex::new(PowerSource::Ac)));
+        let events = Arc::new(EventBus::default());
+        let governor = Governor::new(
+            GovernorCeilings {
+                battery_behavior: BatteryBehavior::PauseSemantic,
+                ..GovernorCeilings::default()
+            },
+            power.clone(),
+            Arc::new(FakeProviders),
+            events,
+            Control::new(),
+            Arc::new(SystemClock),
+            false,
+        );
+        *power.0.lock().expect("power") = PowerSource::Battery;
+        governor.refresh_power();
+        let pauses = governor.lane_pauses();
+        assert_eq!(pauses[0], None, "the fast lane keeps running");
+        assert_eq!(pauses[1], Some(PauseReason::BatteryPolicy));
+        assert_eq!(pauses[2], None);
+    }
+}

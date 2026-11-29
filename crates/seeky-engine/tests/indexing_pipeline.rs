@@ -1,0 +1,520 @@
+//! The indexing control plane end to end: the instance lock, the status
+//! snapshot, durable job replay, the ingress gate, live removal, and the typed
+//! event and error surfaces (SPEC-0007 R9, R12-R14, R35-R42).
+//!
+//! Hardware-free: the engine runs in its lexical mode, the corpus is synthetic,
+//! and no test sleeps as a synchronization mechanism.
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use common::{RecordingEvents, TestDir, lexical_engine, write_documents};
+use seeky_core::{
+    GovernorMode, IndexerEvent, JobTrigger, Lane, PauseReason, ReindexScope, RelPath,
+};
+use seeky_engine::indexing::{
+    ChangeKind, FileChangeEvent, IndexerError, InstanceLock, InstanceLockError,
+};
+use seeky_engine::{Engine, EngineError, SearchRequest};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Wait for a condition the scheduler reaches asynchronously. Yields between
+/// checks instead of sleeping; fails after a generous deadline.
+fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if condition() {
+            return true;
+        }
+        std::thread::yield_now();
+    }
+    condition()
+}
+
+fn write(path: &Path, text: &str) -> Result<(), Box<dyn std::error::Error>> {
+    std::fs::write(path, text)?;
+    Ok(())
+}
+
+// SPEC-0007-R13: a refused open creates only the lock file.
+#[test]
+fn refused_open_creates_only_the_lock_file() -> common::TestResult {
+    let test_dir = TestDir::new("lock-refused")?;
+    let data_dir = test_dir.join("data");
+    std::fs::create_dir_all(&data_dir)?;
+    let _held = InstanceLock::acquire(&data_dir).map_err(|_| "first lock")?;
+    let refused = InstanceLock::acquire(&data_dir);
+    assert!(matches!(refused, Err(InstanceLockError::Held)));
+
+    let engine =
+        Engine::open_lexical_for_test(common::config(&test_dir), Arc::new(common::NoopEvents));
+    match engine {
+        Err(EngineError::Io(kind)) => assert_eq!(kind.kind(), std::io::ErrorKind::WouldBlock),
+        Err(other) => panic!("unexpected error {other:?}"),
+        Ok(_) => panic!("a second engine must not open"),
+    }
+    let entries: Vec<String> = std::fs::read_dir(&data_dir)?
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .collect();
+    assert_eq!(
+        entries,
+        vec!["index.lock".to_string()],
+        "only the lock file"
+    );
+    Ok(())
+}
+
+// SPEC-0007-R13: the second open fails before the store is touched.
+#[test]
+fn second_engine_open_is_refused_before_the_store_opens() -> common::TestResult {
+    let test_dir = TestDir::new("lock-second")?;
+    let corpus = test_dir.join("corpus");
+    write_documents(&corpus, 1)?;
+    let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    engine.index_path(&corpus)?;
+    let db = test_dir.join("data").join("seeky.db");
+    let before = std::fs::read(&db)?;
+
+    let second =
+        Engine::open_lexical_for_test(common::config(&test_dir), Arc::new(common::NoopEvents));
+    assert!(matches!(second, Err(EngineError::Io(_))));
+    assert_eq!(std::fs::read(&db)?, before, "the store file is unchanged");
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R13: closing the session releases the lock for the next one.
+#[test]
+fn advisory_lock_is_released_on_shutdown() -> common::TestResult {
+    let test_dir = TestDir::new("lock-release")?;
+    let first = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    first.shutdown()?;
+    let second = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    second.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R14: the status snapshot is consistent with the durable job rows and
+// computed without reading a user file.
+#[test]
+fn index_status_matches_job_rows() -> common::TestResult {
+    let test_dir = TestDir::new("status-rows")?;
+    let corpus = test_dir.join("corpus");
+    write_documents(&corpus, 2)?;
+    let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    let summary = engine.index_path(&corpus)?;
+    assert_eq!(summary.files, 2, "summary={summary:?}");
+
+    let control = engine.index_control();
+    let status = control.status();
+    assert_eq!(status.lanes[0].pending, 0, "the fast lane drained");
+    assert_eq!(status.lanes[0].failed, 0);
+    assert_eq!(status.queued_since_ms, None);
+
+    // Deleting the corpus proves the snapshot reads no user file: it still
+    // reports the same committed counts.
+    std::fs::remove_dir_all(&corpus)?;
+    let after = control.status();
+    assert_eq!(after.coverage, status.coverage);
+    assert_eq!(after.lanes[0].pending, 0);
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R14/R17: coverage is per generation and counts the committed state.
+#[test]
+fn index_status_coverage_is_per_generation() -> common::TestResult {
+    let test_dir = TestDir::new("status-coverage")?;
+    let corpus = test_dir.join("corpus");
+    write_documents(&corpus, 2)?;
+    let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    engine.index_path(&corpus)?;
+    let status = engine.index_control().status();
+    assert_eq!(status.coverage.len(), 1, "one live text generation");
+    let coverage = &status.coverage[0];
+    assert!(coverage.active, "the bootstrap generation serves queries");
+    assert_eq!(coverage.files_total, 2);
+    assert_eq!(coverage.passages_total, 2);
+    assert_eq!(
+        coverage.passages_embedded, 0,
+        "a lexical-only engine embeds nothing"
+    );
+    assert_eq!(coverage.files_complete, 0);
+    assert_eq!(coverage.files_partial, 2);
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R9: a pending job row replayed on the next session is processed
+// without a reindex call.
+#[test]
+fn pending_jobs_replay_after_a_restart() -> common::TestResult {
+    let test_dir = TestDir::new("replay")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    write(
+        &corpus.join("renewal.txt"),
+        "The contract renewal term is twelve months and this sentence is long enough.",
+    )?;
+
+    // Seed the durable row the way a killed session leaves it: a root, a job,
+    // and no engine holding the directory.
+    let root_id = {
+        let store = seeky_store::Store::open(
+            seeky_store::StoreConfig::new(test_dir.join("data")),
+            Arc::new(seeky_store::VolumeDiskSpace::new(test_dir.join("data"))),
+        )?;
+        store
+            .writer()
+            .submit(seeky_store::WriteCommand::AddRoot {
+                path: corpus.to_string_lossy().to_string(),
+            })?
+            .wait()?;
+        let root_id = {
+            let snapshot = store.read()?;
+            snapshot
+                .list_roots()?
+                .into_iter()
+                .next()
+                .map(|root| root.id)
+                .ok_or("root")?
+        };
+        store
+            .writer()
+            .submit(seeky_store::WriteCommand::EnqueueJobs(vec![
+                seeky_core::NewJob {
+                    root_id: root_id.clone(),
+                    rel_path: RelPath("renewal.txt".into()),
+                    lane: Lane::Fast,
+                    trigger: JobTrigger::Watcher,
+                    priority: seeky_core::BAND_WATCHER,
+                    generation: seeky_core::GenerationId(0),
+                    enqueued_at_ms: seeky_engine::indexing::now_ms(),
+                },
+            ]))?
+            .wait()?;
+        store.shutdown()?;
+        root_id
+    };
+    assert!(!root_id.is_empty());
+
+    let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    let indexed = wait_until(|| {
+        engine
+            .index_control()
+            .status()
+            .coverage
+            .first()
+            .is_some_and(|coverage| coverage.files_total == 1)
+    });
+    assert!(indexed, "the replayed job must index the file");
+    let response = engine.search(&SearchRequest {
+        query: "renewal".into(),
+        limit: Some(5),
+    })?;
+    assert!(!response.hits.is_empty(), "the file is findable");
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R40: a source file is not accepted while code indexing is off.
+#[test]
+fn code_file_change_is_not_accepted_while_code_indexing_is_off() -> common::TestResult {
+    let test_dir = TestDir::new("ingress-code")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    write(
+        &corpus.join("notes.txt"),
+        "The annual budget covers local search and this sentence is long enough.",
+    )?;
+    write(
+        &corpus.join("main.rs"),
+        "fn main() { let renewal_budget = 42; println!(\"{renewal_budget}\"); }",
+    )?;
+    let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    let summary = engine.index_path(&corpus)?;
+    assert_eq!(
+        summary.files, 1,
+        "only the document is accepted: {summary:?}"
+    );
+    assert!(summary.unchanged == 0);
+    let response = engine.search(&SearchRequest {
+        query: "main".into(),
+        limit: Some(10),
+    })?;
+    assert!(response.hits.iter().all(|hit| hit.title != "main"));
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R40: a document is accepted with code indexing off.
+#[test]
+fn document_change_is_accepted_with_code_indexing_off() -> common::TestResult {
+    let test_dir = TestDir::new("ingress-document")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    write(
+        &corpus.join("renewal.txt"),
+        "The contract renewal term is twelve months and this sentence is long enough.",
+    )?;
+    let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    let summary = engine.index_path(&corpus)?;
+    assert_eq!(summary.files, 1);
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R40/R42: a rename to an unaccepted extension removes the old entry
+// and creates no new one.
+#[test]
+fn unsupported_extension_change_is_not_accepted_and_removes_the_old_entry() -> common::TestResult {
+    let test_dir = TestDir::new("ingress-extension")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let path = corpus.join("renewal.txt");
+    write(
+        &path,
+        "The contract renewal term is twelve months and this sentence is long enough.",
+    )?;
+    let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    let root = engine.add_root(&corpus)?;
+    engine.index_path(&corpus)?;
+    assert_eq!(engine.index_control().status().coverage[0].files_total, 1);
+
+    // The watcher reports the rename; the old path leaves the index.
+    std::fs::rename(&path, corpus.join("renewal.exe"))?;
+    engine.submit_index_change_for_test(FileChangeEvent {
+        root_id: root.id.clone(),
+        rel_path: RelPath("renewal.exe".into()),
+        kind: ChangeKind::Renamed {
+            from: RelPath("renewal.txt".into()),
+        },
+        observed_at_ms: seeky_engine::indexing::now_ms(),
+        file_key: None,
+    });
+    let removed = wait_until(|| engine.index_control().status().coverage[0].files_total == 0);
+    assert!(removed, "the old entry is gone");
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R42: a removed path is deleted from every index and finishes its
+// pending jobs as `Skipped { Vanished }`.
+#[test]
+fn removed_file_is_deleted_from_every_index() -> common::TestResult {
+    let test_dir = TestDir::new("removal")?;
+    let corpus = test_dir.join("corpus");
+    write_documents(&corpus, 2)?;
+    let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    let root = engine.add_root(&corpus)?;
+    engine.index_path(&corpus)?;
+    let before = engine.index_control().status().coverage[0].files_total;
+    assert_eq!(before, 2);
+
+    std::fs::remove_file(corpus.join("document-00.txt"))?;
+    engine.submit_index_change_for_test(FileChangeEvent {
+        root_id: root.id.clone(),
+        rel_path: RelPath("document-00.txt".into()),
+        kind: ChangeKind::Removed,
+        observed_at_ms: seeky_engine::indexing::now_ms(),
+        file_key: None,
+    });
+    let after = wait_until(|| engine.index_control().status().coverage[0].files_total == 1);
+    assert!(after, "the removed file left every index");
+    let response = engine.search(&SearchRequest {
+        query: "\"document-00\"".into(),
+        limit: Some(10),
+    })?;
+    assert!(
+        response
+            .hits
+            .iter()
+            .all(|hit| !hit.path.ends_with("document-00.txt")),
+        "a deleted file is absent from the next snapshot"
+    );
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R35: events are typed, carry a lane and a reason, and never a path.
+#[test]
+fn indexer_events_are_typed_and_carry_lane_and_reason() -> common::TestResult {
+    let test_dir = TestDir::new("events-typed")?;
+    let corpus = test_dir.join("corpus");
+    write_documents(&corpus, 1)?;
+    let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    let events = engine.index_control().subscribe();
+    engine.index_path(&corpus)?;
+    let mut saw_job = false;
+    let mut saw_drain = false;
+    while let Ok(event) = events.try_recv() {
+        match event {
+            IndexerEvent::JobFinished { lane, outcome } => {
+                assert_eq!(lane, Lane::Fast);
+                assert_eq!(outcome.state(), seeky_core::JobState::Done);
+                saw_job = true;
+            }
+            IndexerEvent::BacklogDrained { lane } => {
+                // Both lanes report a drain; the semantic lane is idle because
+                // a lexical-only engine never enqueues semantic jobs.
+                assert!(matches!(lane, Lane::Fast | Lane::Semantic));
+                saw_drain = true;
+            }
+            other => {
+                let rendered = format!("{other:?}");
+                assert!(!rendered.contains(&corpus.to_string_lossy().to_string()));
+                assert!(!rendered.contains("document-00"));
+            }
+        }
+    }
+    assert!(saw_job, "a job completion event is emitted");
+    assert!(saw_drain, "a drained event is emitted");
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R39: no indexer error carries a path or user text.
+#[test]
+fn indexer_errors_contain_no_sentinels() {
+    let sentinel = "SENTINEL-7f3a-contract-text";
+    let errors = vec![
+        IndexerError::InstanceBusy,
+        IndexerError::ModeRejected,
+        IndexerError::InvalidScope,
+        IndexerError::Io(std::io::ErrorKind::NotFound),
+        IndexerError::Store(seeky_store::StoreError::DiskFull),
+    ];
+    for error in errors {
+        let rendered = format!("{error} {error:?}");
+        assert!(!rendered.contains(sentinel), "leaked sentinel: {rendered}");
+        assert!(
+            !rendered.contains('\\') && !rendered.contains('/'),
+            "{rendered}"
+        );
+    }
+}
+
+// SPEC-0007-R35/R39: the frozen v1 payload keeps its fields and is the only
+// path-bearing event surface.
+#[test]
+fn v1_index_progress_keeps_file_and_message() {
+    let progress = seeky_engine::IndexProgress {
+        phase: "extract".into(),
+        current: 1,
+        total: 2,
+        file: "C:/docs/renewal.txt".into(),
+        message: "Indexing renewal.txt".into(),
+    };
+    assert_eq!(progress.file, "C:/docs/renewal.txt");
+    assert_eq!(progress.message, "Indexing renewal.txt");
+    // The v2 events have no such fields at all.
+    let event = IndexerEvent::LanePaused {
+        lane: Lane::Semantic,
+        reason: PauseReason::MemoryPressure,
+    };
+    assert!(!format!("{event:?}").contains("C:/docs"));
+}
+
+// SPEC-0007-R12: cancelling stops at a batch boundary and leaves jobs pending.
+#[test]
+fn cancel_stops_at_a_batch_boundary_and_leaves_jobs_pending() -> common::TestResult {
+    let test_dir = TestDir::new("cancel-pending")?;
+    let corpus = test_dir.join("corpus");
+    write_documents(&corpus, 8)?;
+    let events = Arc::new(RecordingEvents::default());
+    let engine = lexical_engine(&test_dir, events.clone())?;
+    let control = engine.index_control();
+    std::thread::scope(|scope| {
+        let engine = engine.clone();
+        let corpus = corpus.clone();
+        let handle = scope.spawn(move || engine.index_path(&corpus));
+        // Cancel as soon as the scope's jobs exist, then keep re-cancelling so
+        // the decision cannot be missed (the lanes check between jobs).
+        let cancelled = wait_until(|| {
+            let status = control.status();
+            if status.lanes[0].pending > 0 {
+                control.cancel(&ReindexScope::All);
+                true
+            } else {
+                false
+            }
+        });
+        let summary = handle.join().expect("index thread")?;
+        if cancelled {
+            assert!(summary.cancelled, "a cancelled scope reports it");
+        }
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })?;
+    // Whatever happened, nothing is marked failed because of the cancellation.
+    assert_eq!(engine.index_control().status().lanes[0].failed, 0);
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R1/Q5: the user pause is a persisted boolean, never a mode.
+#[test]
+fn user_pause_survives_a_restart() -> common::TestResult {
+    let test_dir = TestDir::new("pause-restart")?;
+    let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    engine.index_control().set_mode(GovernorMode::Paused)?;
+    assert_eq!(engine.index_control().mode().mode, GovernorMode::Paused);
+    engine.shutdown()?;
+    let reopened = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    assert_eq!(reopened.index_control().mode().mode, GovernorMode::Paused);
+    // Resuming is one call and clears the persisted setting.
+    reopened.index_control().set_mode(GovernorMode::Default)?;
+    reopened.shutdown()?;
+    let again = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    assert_eq!(again.index_control().mode().mode, GovernorMode::Default);
+    again.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R41: `index_path` starts watching when the root's setting is on.
+#[test]
+fn index_path_starts_watching_when_enabled() -> common::TestResult {
+    let test_dir = TestDir::new("watch-enabled")?;
+    let corpus = test_dir.join("corpus");
+    write_documents(&corpus, 1)?;
+    let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    engine.index_path(&corpus)?;
+    let status = engine.status()?;
+    let root = status.roots.first().expect("root");
+    assert!(root.watch_enabled);
+    assert!(status.health.watching);
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R41: the v1 payload shape is unchanged.
+#[test]
+fn v1_index_path_payload_is_unchanged() -> common::TestResult {
+    let test_dir = TestDir::new("payload")?;
+    let corpus = test_dir.join("corpus");
+    write_documents(&corpus, 2)?;
+    let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    let summary: seeky_engine::IndexSummary = engine.index_path(&corpus)?;
+    assert_eq!(summary.scanned, 2);
+    assert_eq!(summary.files, 2);
+    assert!(summary.chunks >= 2);
+    assert_eq!(summary.unchanged, 0);
+    assert_eq!(summary.errors, 0);
+    assert_eq!(summary.removed, 0);
+    assert!(!summary.cancelled);
+    // A second pass is unchanged, not duplicated.
+    let again = engine.index_path(&corpus)?;
+    assert_eq!(again.files, 0);
+    assert_eq!(again.unchanged, 2);
+    engine.shutdown()?;
+    Ok(())
+}
+
+// The test directory helper lives in `common`; keep the import used when a
+// configuration path is needed.
+#[allow(dead_code)]
+fn data_dir_of(test_dir: &TestDir) -> PathBuf {
+    test_dir.join("data")
+}

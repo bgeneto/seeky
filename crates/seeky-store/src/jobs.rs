@@ -361,3 +361,16 @@ pub fn job_for_key(
     .optional()
     .map_err(sqlite_to_store_error)
 }
+
+/// The job rows of one path (SPEC-0007-R42's per-job removal).
+pub(crate) fn ids_for_path(conn: &Connection, root_id: &str, rel_path: &str) -> Result<Vec<JobId>> {
+    let mut statement = conn
+        .prepare("SELECT id FROM jobs WHERE root_id = ?1 AND rel_path = ?2 ORDER BY id")
+        .map_err(sqlite_to_store_error)?;
+    let ids = statement
+        .query_map(params![root_id, rel_path], |row| row.get(0))
+        .map_err(sqlite_to_store_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)?;
+    Ok(ids.into_iter().map(JobId).collect())
+}
