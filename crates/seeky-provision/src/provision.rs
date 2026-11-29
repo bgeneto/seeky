@@ -18,8 +18,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 use seeky_core::{
-    AssetClass, AssetEntry, AssetId, CapabilityFailure, CapabilityKind, CapabilityState, FileRole,
-    ProvisionCapabilities, sha256_from_hex, sha256_hex,
+    AssetClass, AssetEntry, AssetId, CapabilityFailure, CapabilityKind, CapabilityState,
+    DependencyLicense, FileRole, ProvisionCapabilities, ThirdPartyNotices, sha256_from_hex,
+    sha256_hex,
 };
 use sha2::{Digest, Sha256};
 
@@ -35,6 +36,8 @@ use crate::capability::{
 };
 use crate::download::DownloadContext;
 use crate::events::{ProvisionEvent, ProvisionEventSink};
+use crate::licensing::LicenseGate;
+use crate::notices::{self, NoticesError};
 use crate::selection::{SkippedAsset, TargetProfile, select_assets};
 use crate::signature::{VerifiedManifest, Verifier};
 use crate::transport::{
@@ -61,6 +64,13 @@ pub struct ProvisionConfig {
     pub channel: String,
     /// The development signature override, debug builds only (SPEC-0013-R3).
     pub allow_dev_unsigned: bool,
+    /// The explicit review flag for a `review_required` licence (SPEC-0013-R25).
+    ///
+    /// This is the same gate SPEC-0005's
+    /// `SessionConfig.allow_review_required_license` and the publisher's
+    /// `--allow-review-required` use: without it, a `review_required` asset is
+    /// refused; a forbidden licence is refused either way.
+    pub allow_review_required_license: bool,
     /// The tuning keys WP-6.2 owns (SPEC-0013 §4.8).
     pub tuning: ProvisionTuning,
 }
@@ -80,6 +90,7 @@ impl ProvisionConfig {
             app_version: app_version.into(),
             channel: channel.into(),
             allow_dev_unsigned: false,
+            allow_review_required_license: false,
             tuning: ProvisionTuning::default(),
         }
     }
@@ -500,6 +511,67 @@ impl Provisioner {
         &self.config
     }
 
+    /// The ADR-0022 licence gate this configuration expresses
+    /// (SPEC-0013-R25).
+    #[must_use]
+    pub fn license_gate(&self) -> LicenseGate {
+        LicenseGate {
+            allow_review_required: self.config.allow_review_required_license,
+        }
+    }
+
+    /// The deterministic third-party notices document for the active set
+    /// (SPEC-0013-R26).
+    ///
+    /// Covers every asset the installed set names (looked up in the verified
+    /// manifest) and every dependency in `dependencies`. The shell renders it;
+    /// the notices *view* is SPEC-0014 / WP-7.6's screen.
+    ///
+    /// # Errors
+    ///
+    /// [`NoticesError::NoVerifiedManifest`] when no manifest was loaded yet,
+    /// [`NoticesError::UncataloguedAsset`] when the cache holds an asset the
+    /// manifest does not describe, and [`NoticesError::Violation`] when an
+    /// entry fails the ADR-0022 gate (a forbidden licence, a missing licence,
+    /// or a `review_required` entry without
+    /// [`LicenseGate::allow_review_required`]).
+    pub fn notices(
+        &self,
+        dependencies: &[DependencyLicense],
+        gate: LicenseGate,
+    ) -> Result<ThirdPartyNotices, NoticesError> {
+        let manifest = self.manifest().ok_or(NoticesError::NoVerifiedManifest)?;
+        let installed = self.installed_set();
+        // Every installed asset must be covered, so an asset the manifest does
+        // not describe is an inconsistency, not an omission.
+        for asset in &installed.assets {
+            if !manifest
+                .manifest()
+                .assets
+                .iter()
+                .any(|candidate| candidate.id == asset.id)
+            {
+                return Err(NoticesError::UncataloguedAsset {
+                    asset: asset.id.clone(),
+                });
+            }
+        }
+        let assets: Vec<AssetEntry> = manifest
+            .manifest()
+            .assets
+            .iter()
+            .filter(|asset| installed.asset(&asset.id).is_some())
+            .cloned()
+            .collect();
+        notices::build_notices(
+            &manifest.manifest().manifest_id,
+            &assets,
+            dependencies,
+            gate,
+        )
+        .map_err(NoticesError::from)
+    }
+
     /// The cache layout.
     #[must_use]
     pub fn paths(&self) -> &AssetPaths {
@@ -645,11 +717,30 @@ impl Provisioner {
         self.state().manifest.clone()
     }
 
+    /// Refuse the first asset the ADR-0022 licence gate rejects
+    /// (SPEC-0013-R25).
+    fn check_licences<'a>(
+        &self,
+        assets: impl IntoIterator<Item = &'a AssetEntry>,
+    ) -> Result<(), ProvisionError> {
+        let gate = self.license_gate();
+        for asset in assets {
+            gate.check_asset(asset)
+                .map_err(|reason| ProvisionError::LicenseRefused {
+                    asset: asset.id.clone(),
+                    reason,
+                })?;
+        }
+        Ok(())
+    }
+
     /// Plan a run: what to fetch, what is already valid, and whether there is
-    /// room for it (SPEC-0013-R7, R14).
+    /// room for it (SPEC-0013-R7, R14, R25).
     ///
     /// # Errors
     ///
+    /// `LicenseRefused` before anything is planned for an asset whose licence
+    /// or notice metadata is missing or not allowed by ADR-0022,
     /// `InsufficientSpace` before anything is downloaded, and `Io` when the
     /// cache or the volume cannot be inspected.
     pub fn plan(
@@ -658,6 +749,7 @@ impl Provisioner {
         profile: &TargetProfile,
     ) -> Result<ProvisionPlan, ProvisionError> {
         let selection = select_assets(manifest, profile);
+        self.check_licences(selection.selected.iter())?;
         let mut to_download = Vec::new();
         let mut already_valid = Vec::new();
         let mut required_bytes = 0_u64;
@@ -717,6 +809,9 @@ impl Provisioner {
         plan: &ProvisionPlan,
         sink: &dyn ProvisionEventSink,
     ) -> Result<ProvisionOutcome, ProvisionError> {
+        // SPEC-0013-R25: refuse an asset the gate rejects before the lock, the
+        // first request, or any write.
+        self.check_licences(plan.to_download.iter().chain(plan.already_valid.iter()))?;
         let started = Instant::now();
         let _lock = InstanceLock::acquire(&self.paths, self.clock.now_unix_s())?;
         let previous = self.snapshot_metadata();
@@ -1008,6 +1103,8 @@ impl Provisioner {
                 },
             });
         }
+        // SPEC-0013-R25 applies to a bundle exactly as it does to a download.
+        self.check_licences(manifest.assets.iter())?;
 
         let now = self.clock.now_unix_s();
         let mut installed = Vec::new();

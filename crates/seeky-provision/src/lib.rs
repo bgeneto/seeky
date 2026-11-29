@@ -6,7 +6,9 @@
 //! compile-time trusted key set, the compatibility/default-set rules, and the
 //! byte budgets. WP-6.2 adds the download, install, cache, repair, and
 //! bundle lanes, the capability value the engine exposes, and the provisioning
-//! record.
+//! record. WP-6.5 adds the ADR-0022 licence gate for assets and dependencies
+//! (SPEC-0013-R25) and the deterministic third-party notices document
+//! (R26).
 //!
 //! Responsibilities and allowed dependencies:
 //! `docs/specs/SPEC-0001-workspace-and-crate-boundaries.md` (sections 4.2 and
@@ -33,7 +35,9 @@ mod events;
 mod fake;
 #[cfg(test)]
 mod fixture;
+mod licensing;
 mod manifest;
+mod notices;
 mod provision;
 mod selection;
 mod signature;
@@ -53,7 +57,14 @@ pub use error::{
     BundleRejection, ManifestError, ProvisionError, ProvisionErrorKind, SignatureRejection,
 };
 pub use events::{ProvisionEvent, ProvisionEventSink};
+pub use licensing::{
+    ALLOWED_SPDX, FORBIDDEN_LICENCE_PREFIXES, LicenseGate, LicenseRefusal, LicenseVerdict,
+    REVIEW_REQUIRED_LICENCE_PREFIXES, REVIEWED_LICENCE_EXCEPTIONS, classify_expression,
+};
 pub use manifest::{is_contained_relative, parse_manifest, validate_manifest};
+pub use notices::{
+    NoticesError, NoticesViolation, build_notices, release_gate, render_json, render_markdown,
+};
 pub use provision::{
     AssetRepair, AssetRetention, BundleId, BundleOutcome, FreeSpaceProbe, Fs4FreeSpaceProbe,
     InstalledSet, NoRetention, ProvisionConfig, ProvisionOutcome, ProvisionPlan, ProvisionTuning,

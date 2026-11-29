@@ -12,10 +12,11 @@ use std::sync::{Arc, Mutex};
 
 use seeky_core::{
     ASSET_MANIFEST_SCHEMA_VERSION, AssetClass, AssetEntry, AssetId, AssetManifest, CapabilityKind,
-    CapabilityState, CpuIsaLevel, FileRole, PlatformArch, PlatformOs,
+    CapabilityState, CpuIsaLevel, FileRole, LicenseStatus, PlatformArch, PlatformOs,
 };
 
 use super::*;
+use crate::ProvisionErrorKind;
 use crate::fake::{FakeClock, FakeFreeSpace, FixedJitter, RecordingSleeper, ScriptedTransport};
 use crate::fixture::{content_asset, payload};
 use crate::selection::TargetProfile;
@@ -174,8 +175,17 @@ impl Harness {
     }
 
     fn provisioner_with(&self, concurrency: usize) -> Provisioner {
+        self.provisioner_config(concurrency, false)
+    }
+
+    fn provisioner_allowing_review(&self) -> Provisioner {
+        self.provisioner_config(1, true)
+    }
+
+    fn provisioner_config(&self, concurrency: usize, allow_review: bool) -> Provisioner {
         let mut config = ProvisionConfig::new(self.directory.path(), BASE, APP_VERSION, "stable");
         config.tuning.max_concurrency = concurrency;
+        config.allow_review_required_license = allow_review;
         Provisioner::open(config, self.transport.clone(), self.clock.clone())
             .expect("the provisioner opens")
             .with_verifier(test_support::verifier())
@@ -1389,4 +1399,226 @@ fn parallel_install_is_bounded_and_complete() {
     let outcome = install_everything(&harness, &provisioner);
     assert_eq!(outcome.installed.len(), 4);
     assert_eq!(provisioner.installed_set().assets.len(), 4);
+}
+
+// SPEC-0013-R25: an asset whose licence or notice metadata is missing is
+// refused before the lock, the first request, or any write.
+#[test]
+fn asset_without_licence_or_notice_is_refused() {
+    let harness = Harness::new();
+    let provisioner = harness.provisioner();
+
+    let mut asset = harness.asset("embed/example-multilingual/2026.12");
+    asset.license.notice_file.clear();
+    // `parse_manifest` would reject this before verification, so the install
+    // gate is exercised through the same plan shape `apply` receives.
+    let plan = ProvisionPlan {
+        manifest_id: "stable-2026.12.01".to_owned(),
+        manifest_sha256: [0; 32],
+        to_download: vec![asset],
+        already_valid: Vec::new(),
+        skipped: Vec::new(),
+        required_bytes: 1,
+    };
+    let error = provisioner
+        .apply(&plan, harness.sink.as_ref())
+        .expect_err("the gate refuses an asset with no notice file");
+    assert!(matches!(error, ProvisionError::LicenseRefused { .. }));
+    assert!(harness.requests().is_empty(), "no request is made");
+}
+
+// SPEC-0013-R25: a forbidden SPDX identifier is refused at plan time.
+#[test]
+fn forbidden_spdx_is_refused() {
+    let harness = Harness::new();
+    let provisioner = harness.provisioner();
+    let mut manifest = harness.manifest.clone();
+    manifest.assets[1].license.spdx = "GPL-3.0-only".to_owned();
+
+    let error = provisioner
+        .plan(&test_support::verified(&manifest), &harness.profile())
+        .expect_err("GPL is forbidden");
+    match error {
+        ProvisionError::LicenseRefused { asset, reason } => {
+            assert_eq!(asset.as_str(), "embed/example-multilingual/2026.12");
+            assert!(matches!(
+                reason,
+                crate::LicenseRefusal::ForbiddenSpdx { .. }
+            ));
+        }
+        other => panic!("expected LicenseRefused, got {other:?}"),
+    }
+
+    // The same refusal survives the review flag, and no request was made.
+    let allowing = harness.provisioner_allowing_review();
+    assert!(
+        allowing
+            .plan(&test_support::verified(&manifest), &harness.profile())
+            .is_err()
+    );
+    assert!(harness.requests().is_empty());
+}
+
+// SPEC-0013-R25: a review_required licence passes only with the explicit flag.
+#[test]
+fn review_required_asset_needs_explicit_flag() {
+    let harness = Harness::new();
+    let mut manifest = harness.manifest.clone();
+    manifest.assets[1].license.spdx = "CC-BY-4.0".to_owned();
+    manifest.assets[1].license.status = LicenseStatus::ReviewRequired;
+
+    let error = harness
+        .provisioner()
+        .plan(&test_support::verified(&manifest), &harness.profile())
+        .expect_err("review required needs the flag");
+    assert!(matches!(
+        error,
+        ProvisionError::LicenseRefused {
+            reason: crate::LicenseRefusal::ReviewRequired { .. },
+            ..
+        }
+    ));
+
+    harness
+        .provisioner_allowing_review()
+        .plan(&test_support::verified(&manifest), &harness.profile())
+        .expect("the explicit flag permits it");
+}
+
+// SPEC-0013-R26: the provisioner supplies the data the shell renders, covering
+// every installed asset and every compiled-in dependency.
+#[test]
+fn notices_cover_the_installed_set() {
+    let harness = Harness::new();
+    let provisioner = harness.provisioner();
+    install_everything(&harness, &provisioner);
+
+    let dependencies = vec![DependencyLicense {
+        name: "serde".to_owned(),
+        version: "1.0.219".to_owned(),
+        spdx: Some("MIT OR Apache-2.0".to_owned()),
+        upstream_url: Some("https://example.invalid/serde".to_owned()),
+    }];
+    let notices = provisioner
+        .notices(&dependencies, LicenseGate::new())
+        .expect("the installed set has a complete notices document");
+    assert_eq!(notices.assets.len(), 4);
+    assert_eq!(notices.dependencies.len(), 1);
+    assert_eq!(notices.manifest_id, "stable-2026.12.01");
+    assert!(notices.is_complete());
+
+    let text = crate::render_markdown(&notices);
+    assert!(text.contains("runtime/onnxruntime/1.22.0"));
+    assert!(text.contains("serde"));
+    assert!(!text.contains(&harness.directory.path().to_string_lossy().to_string()));
+
+    // A forbidden dependency refuses the document.
+    let forbidden = vec![DependencyLicense {
+        name: "copyleft".to_owned(),
+        version: "1".to_owned(),
+        spdx: Some("AGPL-3.0-only".to_owned()),
+        upstream_url: None,
+    }];
+    assert!(provisioner.notices(&forbidden, LicenseGate::new()).is_err());
+}
+
+// SPEC-0013-R27: no provisioning path requests an account, a key, an email, or
+// an activation code.
+#[test]
+fn provisioning_flow_has_no_authentication_call() {
+    let harness = Harness::new();
+    let provisioner = harness.provisioner();
+    install_everything(&harness, &provisioner);
+
+    // The request shape itself has no credential field.
+    let request = format!("{:?}", crate::transport::GetRequest::whole());
+    assert!(request.contains("range"));
+    assert!(request.contains("if_none_match"));
+    for forbidden in [
+        "token",
+        "secret",
+        "password",
+        "authorization",
+        "api_key",
+        "account",
+        "login",
+        "email",
+    ] {
+        assert!(
+            !request.to_ascii_lowercase().contains(forbidden),
+            "{forbidden} in {request}"
+        );
+        assert!(
+            !format!("{:?}", provisioner.config())
+                .to_ascii_lowercase()
+                .contains(forbidden),
+            "{forbidden} in the provisioning configuration"
+        );
+    }
+
+    // No request the flow made asks for or carries a credential.
+    assert!(!harness.requests().is_empty());
+    for request in harness.requests() {
+        let url = request.url.to_ascii_lowercase();
+        for forbidden in [
+            "token",
+            "auth",
+            "login",
+            "account",
+            "signin",
+            "activation",
+            "subscription",
+        ] {
+            assert!(!url.contains(forbidden), "{forbidden} in {}", request.url);
+        }
+        assert!(!request.url.contains('?'), "no query in {}", request.url);
+        assert!(!request.url.contains('@'), "no identity in {}", request.url);
+    }
+
+    // And no error the flow can produce names an account step.
+    for kind in [
+        ProvisionErrorKind::Offline,
+        ProvisionErrorKind::ManifestUnavailable,
+        ProvisionErrorKind::ManifestInvalid,
+        ProvisionErrorKind::SignatureRejected,
+        ProvisionErrorKind::ChecksumMismatch,
+        ProvisionErrorKind::UnsupportedPlatform,
+        ProvisionErrorKind::LicenseRefused,
+        ProvisionErrorKind::InsufficientSpace,
+        ProvisionErrorKind::VersionMismatch,
+        ProvisionErrorKind::Busy,
+        ProvisionErrorKind::Io,
+        ProvisionErrorKind::BundleRejected,
+    ] {
+        let label = kind.as_str();
+        for forbidden in ["auth", "account", "key", "login", "activation"] {
+            assert!(!label.contains(forbidden), "{forbidden} in {label}");
+        }
+    }
+}
+
+// SPEC-0013-R26: the document never silently drops an installed asset.
+#[test]
+fn notices_refuse_an_installed_asset_missing_from_the_manifest() {
+    let mut harness = Harness::new();
+    let provisioner = harness.provisioner();
+    install_everything(&harness, &provisioner);
+
+    // A later manifest no longer names the OCR pack the cache still holds.
+    harness
+        .manifest
+        .assets
+        .retain(|asset| asset.class != AssetClass::OcrPack);
+    harness.publish_manifest();
+    provisioner
+        .load_cached_or_fetch_manifest()
+        .expect("the new manifest verifies");
+
+    let error = provisioner
+        .notices(&[], LicenseGate::new())
+        .expect_err("an installed asset the manifest does not name is refused");
+    assert!(matches!(
+        error,
+        crate::NoticesError::UncataloguedAsset { .. }
+    ));
 }

@@ -11,6 +11,8 @@ use std::io;
 use seeky_core::{AssetId, FileRole};
 use thiserror::Error;
 
+use crate::licensing::LicenseRefusal;
+
 /// A manifest that cannot be parsed or does not satisfy schema v2.
 #[derive(Debug, Error)]
 pub enum ManifestError {
@@ -248,6 +250,14 @@ pub enum ProvisionError {
         /// The incompatible asset.
         asset: AssetId,
     },
+    /// The asset failed the ADR-0022 licence and notice gate (SPEC-0013-R25).
+    #[error("asset `{asset}` was refused by the licence gate: {reason}")]
+    LicenseRefused {
+        /// The refused asset.
+        asset: AssetId,
+        /// Why the metadata or licence was refused.
+        reason: LicenseRefusal,
+    },
     /// Free space is below the required bytes plus the safety margin.
     #[error(
         "not enough free space: {required_bytes} bytes are required (including the margin) but \
@@ -343,6 +353,7 @@ impl ProvisionError {
             | Self::VersionMismatch { .. }
             | Self::ChecksumMismatch { .. }
             | Self::UnsupportedPlatform { .. }
+            | Self::LicenseRefused { .. }
             | Self::InsufficientSpace { .. }
             | Self::Busy
             | Self::BundleRejected { .. } => false,
@@ -361,6 +372,7 @@ impl ProvisionError {
             Self::ManifestUnavailable { .. } => ProvisionErrorKind::ManifestUnavailable,
             Self::ChecksumMismatch { .. } => ProvisionErrorKind::ChecksumMismatch,
             Self::UnsupportedPlatform { .. } => ProvisionErrorKind::UnsupportedPlatform,
+            Self::LicenseRefused { .. } => ProvisionErrorKind::LicenseRefused,
             Self::InsufficientSpace { .. } => ProvisionErrorKind::InsufficientSpace,
             Self::Busy => ProvisionErrorKind::Busy,
             Self::Io { .. } => ProvisionErrorKind::Io,
@@ -384,6 +396,8 @@ pub enum ProvisionErrorKind {
     ChecksumMismatch,
     /// The asset does not support this platform or hardware.
     UnsupportedPlatform,
+    /// The asset failed the ADR-0022 licence and notice gate.
+    LicenseRefused,
     /// Not enough free space for the set plus the margin.
     InsufficientSpace,
     /// The manifest requires a newer application.
@@ -407,6 +421,7 @@ impl ProvisionErrorKind {
             Self::SignatureRejected => "signature_rejected",
             Self::ChecksumMismatch => "checksum_mismatch",
             Self::UnsupportedPlatform => "unsupported_platform",
+            Self::LicenseRefused => "license_refused",
             Self::InsufficientSpace => "insufficient_space",
             Self::VersionMismatch => "version_mismatch",
             Self::Busy => "busy",
@@ -455,6 +470,14 @@ mod tests {
                 },
                 ProvisionErrorKind::UnsupportedPlatform,
                 "platform",
+            ),
+            (
+                ProvisionError::LicenseRefused {
+                    asset: sample_asset(),
+                    reason: LicenseRefusal::MissingMetadata,
+                },
+                ProvisionErrorKind::LicenseRefused,
+                "licence",
             ),
             (
                 ProvisionError::InsufficientSpace {
@@ -514,6 +537,12 @@ mod tests {
             ProvisionError::ChecksumMismatch {
                 asset: sample_asset(),
                 role: FileRole::Onnx,
+            },
+            ProvisionError::LicenseRefused {
+                asset: sample_asset(),
+                reason: LicenseRefusal::ForbiddenSpdx {
+                    spdx: "GPL-3.0-only".to_owned(),
+                },
             },
             ProvisionError::InsufficientSpace {
                 required_bytes: 1,
