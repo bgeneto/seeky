@@ -630,9 +630,12 @@ fn near_distance_report(
     }
 
     // Negative control: 500 seeded pairs from different duplicate families,
-    // same extension, inside the size-ratio guard.
+    // same extension, inside the size-ratio guard. The candidate list is sorted
+    // by document ID first so the sample is identical on every run; iterating a
+    // `HashMap` made the previous sample process-dependent.
     out.push_str("\nnegative_control\n");
-    let docs: Vec<&DocumentDigest> = identities.values().collect();
+    let mut docs: Vec<&DocumentDigest> = identities.values().collect();
+    docs.sort_by(|left, right| left.doc_id.cmp(&right.doc_id));
     let mut distances: Vec<u32> = Vec::new();
     let mut seed = 0x5eed_5eed_u64;
     let mut attempts = 0_usize;
@@ -674,6 +677,19 @@ fn near_distance_report(
         percentile(&distances, 5),
         median(&distances),
         distances.last().copied().unwrap_or(0)
+    ));
+    let at_or_below = |threshold: u32| {
+        distances
+            .iter()
+            .filter(|distance| **distance <= threshold)
+            .count()
+    };
+    out.push_str(&format!(
+        "negative_control_at_or_below=4:{} 8:{} 12:{} 16:{}\n",
+        at_or_below(4),
+        at_or_below(8),
+        at_or_below(12),
+        at_or_below(16)
     ));
     Ok(out)
 }

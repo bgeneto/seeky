@@ -15,4 +15,5 @@ dup-near-12	2	10	10	1.097
 
 negative_control
 positive_family_pairs=12 hamming_min=4 hamming_p50=10 hamming_max=16
-negative_control_pairs=500 hamming_min=14 hamming_p05=17 hamming_p50=28 hamming_max=44
+negative_control_pairs=500 hamming_min=13 hamming_p05=17 hamming_p50=27 hamming_max=44
+negative_control_at_or_below=4:0 8:0 12:0 16:16
