@@ -688,6 +688,10 @@ maintainer are in the [decision log](decision-log.md).
 | Let the orchestrator run `gh pr merge` without a prompt (Claude Code permission settings) | allow; keep prompting | allow | Unattended merges |
 | WP-1.8: make `Smoke gate (WP-1.8)` a required check (repository settings; the `smoke-rebaseline` label now exists) | do it; leave optional | do it | WP-1.8 Done |
 | WP-1.7: a quiet window on this workstation for the timed `sdc-s` perf series | schedule; use the CI runner | schedule | B0 perf numbers, budget lock |
+| Phase 5 exit: K3 (Intel NPU parity) fires on OpenVINO 2025.1 / driver 32.0.100.3717, so `Auto` stays CPU-only | re-test on newer ORT/OpenVINO/driver; ship 1.0 with CPU and no NPU speedup | re-test before Phase 5 exit; do not lower the parity bar | WP-5.x Accelerated claims; ADR "NPU acceleration" |
+| EP-library binary size is not covered by a locked budget (SPEC-0012 Q3) | set a new ceiling; measure and report | measure on T1 and add a budget row by ADR | Shipping vendor EP libraries |
+| D2 is missed: the smallest parity-passing pair is ~305.6 MB (1.22× D2), not just the 6.8× proxy set (SPEC-0013 Q4) | raise D2 by ADR; pick a smaller model; accept the miss | decide at the budgets ADR before Phase 6 exit | Phase 6 exit evidence, installer size |
+| Provisioning trust root: key generation/custody, bucket and CI secrets, certificate, and the first publish (SPEC-0013 R32) | maintainer actions; delegate later | perform once, outside the repo | Signed publish path, WP-6.4 |
 | Phase 0 manual checks: the app opens an existing index; a PDF result opens and a `.py` result is revealed in Explorer | run them | run them | Phase 0 exit evidence |
 | WP-5.2–5.4 (NPU hardware) and WP-6.6 (clean VMs) | provide hardware; defer | defer until Phase 5/6 | Those WPs only |
 
