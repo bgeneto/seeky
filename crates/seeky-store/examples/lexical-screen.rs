@@ -22,7 +22,7 @@
 //! ```
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
-use seeky_core::{IndexError, IndexKind, LexicalIndex, LexicalQuery, UnitFilter};
+use seeky_core::{IndexError, IndexKind, LexicalQuery, UnitFilter};
 use seeky_store::{
     AnalyzerLanguage, BackendDefaults, DiskSpace, FileRecord, GenerationRecipe, LexicalAnalyzer,
     PassageRecord, Store, StoreConfig, WriteCommand,
@@ -37,6 +37,7 @@ const DEPTH: usize = 100;
 /// Files per writer command; the store's own batch bound is 512 units.
 const FILE_BATCH: usize = 32;
 /// Changes per Tantivy apply+commit step.
+#[cfg(feature = "lexical-challenger")]
 const CHANGES_BATCH: usize = 512;
 
 const USAGE: &str = "\
@@ -379,6 +380,7 @@ impl Indexed {
         } else {
             #[cfg(feature = "lexical-challenger")]
             {
+                use seeky_core::LexicalIndex;
                 let (index, _) = self.tantivy.as_ref().ok_or(unavailable)?;
                 index.search(&query, UnitFilter::All, self.depth)?
             }
