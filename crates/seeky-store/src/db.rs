@@ -54,6 +54,9 @@ pub struct FileRecord {
     pub modified_ns: i64,
     /// OS file identity, when the platform exposes one (SPEC-0007-R28).
     pub file_key: Option<String>,
+    /// BCP-47 language tag the extractor or identifier produced, when known
+    /// (SPEC-0008-R14, SPEC-0007-R16).
+    pub language: Option<String>,
     /// Document text (the `file_contents` view).
     pub content: String,
 }
@@ -75,6 +78,8 @@ pub struct PassageRecord {
     pub start: i64,
     /// End character offset.
     pub end: i64,
+    /// Versioned token estimate, when the caller computed one (SPEC-0007-R16).
+    pub token_len: Option<u32>,
 }
 
 /// Retrieval-unit kind of a vector entry.
@@ -912,13 +917,16 @@ pub struct FilePassage {
     pub text: String,
     /// In-document heading path, when the chunker recorded one.
     pub heading_path: Option<String>,
+    /// Versioned token estimate, when the fast lane computed one
+    /// (SPEC-0007-R16).
+    pub token_len: Option<u32>,
 }
 
 /// The passages of one file in ordinal order.
 pub(crate) fn passages_for_file(conn: &Connection, file_id: i64) -> Result<Vec<FilePassage>> {
     let mut statement = conn
         .prepare(
-            "SELECT id, text, heading_path FROM passages
+            "SELECT id, text, heading_path, token_len FROM passages
              WHERE file_id = ?1 ORDER BY ordinal",
         )
         .map_err(sqlite_to_store_error)?;
@@ -928,6 +936,9 @@ pub(crate) fn passages_for_file(conn: &Connection, file_id: i64) -> Result<Vec<F
                 id: row.get(0)?,
                 text: row.get(1)?,
                 heading_path: row.get(2)?,
+                token_len: row
+                    .get::<_, Option<i64>>(3)?
+                    .and_then(|value| u32::try_from(value).ok()),
             })
         })
         .map_err(sqlite_to_store_error)?;

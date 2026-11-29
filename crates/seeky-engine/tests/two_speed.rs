@@ -1,0 +1,1517 @@
+//! The two-speed pipeline end to end: the fast lane commits a file without a
+//! model, the semantic lane fills one file's passages in token-bounded windows,
+//! search never waits for either, a query preempts a queued batch, and a kill
+//! at either commit replays without duplication (SPEC-0007 R15-R21, R37).
+//!
+//! Hardware-free: a scripted `TextEmbedder` stands in for inference, the corpus
+//! is synthetic, and every wait is a condition on observable state (a gate, a
+//! channel, a status snapshot), never a sleep.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use common::{NoopEvents, TestDir, config, lexical_engine, write_documents};
+use seeky_core::{
+    ActiveModelDescriptor, CancelToken, GovernorHint, InferError, JobState, Lane, Modality,
+    ModelRole, Precision, ProviderKind, ReindexScope, RelPath, TaggedVector, TextEmbedder, UnitRef,
+};
+use seeky_engine::indexing::{ChangeKind, FileChangeEvent};
+use seeky_engine::{Engine, EngineConfig, SearchRequest};
+use seeky_store::{
+    BackendDefaults, EmbedRequest, GenerationRecipe, Store, StoreConfig, TEXT_CHUNKING_KEY,
+    TEXT_INPUT_RECIPE_VERSION, VectorChoice, VolumeDiskSpace, WriteCommand,
+};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+const DIMENSION: usize = 8;
+
+// ---------------------------------------------------------------------------
+// Deterministic fake embedder
+// ---------------------------------------------------------------------------
+
+/// A reusable park point: the lane or query stops here until the test releases
+/// it, which is how every concurrency test synchronizes without sleeping.
+#[derive(Default)]
+struct Gate {
+    state: Mutex<(bool, bool)>,
+    cv: Condvar,
+}
+
+impl Gate {
+    fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// Signal that the caller arrived, then wait for a release. A gate that was
+    /// already released returns immediately, so a replay after a cancellation
+    /// does not park twice.
+    fn park(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.0 = true;
+        self.cv.notify_all();
+        while !state.1 {
+            state = self.cv.wait(state).unwrap();
+        }
+    }
+
+    fn wait_entered(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut state = self.state.lock().unwrap();
+        while !state.0 {
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            state = self.cv.wait_timeout(state, deadline - now).unwrap().0;
+        }
+        true
+    }
+
+    fn release(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.1 = true;
+        self.cv.notify_all();
+    }
+}
+
+/// What one scripted embedder observed.
+#[derive(Default)]
+struct Recorder {
+    /// One entry per `embed_passages` call, holding that call's exact inputs.
+    calls: Mutex<Vec<Vec<String>>>,
+    /// Passages handed to the model in total.
+    passages: AtomicUsize,
+}
+
+struct FakeEmbedder {
+    descriptor: ActiveModelDescriptor,
+    recorder: Arc<Recorder>,
+    /// Park at the start of the n-th (zero-based) `embed_passages` call.
+    park_at_call: Option<usize>,
+    passage_gate: Option<Arc<Gate>>,
+    query_gate: Option<Arc<Gate>>,
+}
+
+impl FakeEmbedder {
+    fn new(recorder: Arc<Recorder>) -> Self {
+        Self {
+            descriptor: ActiveModelDescriptor {
+                role: ModelRole::Embedding,
+                id: "fake-two-speed".into(),
+                revision: "test".into(),
+                component: "text".into(),
+                modality: Modality::Text,
+                variant_id: "fake".into(),
+                precision: Precision::Fp32,
+                provider: ProviderKind::Cpu,
+                dimension: Some(u32::try_from(DIMENSION).unwrap()),
+                space_id: Some("fake/two-speed".into()),
+                parity_group: Some("pg-fake".into()),
+                tokenizer_revision: Some("fake-tokenizer".into()),
+                preprocessing: "fake".into(),
+                sha256: "0".repeat(64),
+            },
+            recorder,
+            park_at_call: None,
+            passage_gate: None,
+            query_gate: None,
+        }
+    }
+
+    fn parked(recorder: Arc<Recorder>, gate: Arc<Gate>) -> Self {
+        Self {
+            passage_gate: Some(gate),
+            ..Self::new(recorder)
+        }
+    }
+
+    fn with_query_gate(mut self, gate: Arc<Gate>) -> Self {
+        self.query_gate = Some(gate);
+        self
+    }
+
+    fn park_at(mut self, call: usize, gate: Arc<Gate>) -> Self {
+        self.park_at_call = Some(call);
+        self.passage_gate = Some(gate);
+        self
+    }
+}
+
+/// A deterministic vector that depends only on the exact input bytes, so a test
+/// can prove the pipeline wrote the vectors the embedder returned.
+fn vector_for(text: &str) -> Vec<f32> {
+    let mut values = vec![0.0_f32; DIMENSION];
+    for (index, byte) in text.bytes().enumerate() {
+        values[index % DIMENSION] += f32::from(byte);
+    }
+    values[0] += text.len() as f32;
+    values
+}
+
+impl TextEmbedder for FakeEmbedder {
+    fn descriptor(&self) -> &ActiveModelDescriptor {
+        &self.descriptor
+    }
+
+    fn dimension(&self) -> u32 {
+        u32::try_from(DIMENSION).unwrap()
+    }
+
+    fn embed_query(&self, text: &str) -> Result<TaggedVector, InferError> {
+        if let Some(gate) = &self.query_gate {
+            gate.park();
+        }
+        Ok(TaggedVector {
+            space_id: "fake/two-speed".into(),
+            parity_group: Some("pg-fake".into()),
+            modality: Modality::Text,
+            values: vector_for(text),
+        })
+    }
+
+    fn embed_passages(
+        &self,
+        passages: &[&str],
+        _cancel: &CancelToken,
+    ) -> Result<Vec<TaggedVector>, InferError> {
+        let index = {
+            let mut calls = self.recorder.calls.lock().unwrap();
+            calls.push(passages.iter().map(|text| (*text).to_string()).collect());
+            calls.len() - 1
+        };
+        if let Some(gate) = &self.passage_gate
+            && self.park_at_call.is_none_or(|park_at| park_at == index)
+        {
+            gate.park();
+        }
+        self.recorder
+            .passages
+            .fetch_add(passages.len(), Ordering::SeqCst);
+        Ok(passages
+            .iter()
+            .map(|text| TaggedVector {
+                space_id: "fake/two-speed".into(),
+                parity_group: Some("pg-fake".into()),
+                modality: Modality::Text,
+                values: vector_for(text),
+            })
+            .collect())
+    }
+
+    fn apply_governor_hint(&self, _hint: GovernorHint) -> Result<(), InferError> {
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Harness
+// ---------------------------------------------------------------------------
+
+fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline {
+        if condition() {
+            return true;
+        }
+        std::thread::yield_now();
+    }
+    condition()
+}
+
+fn write(path: &Path, text: &str) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, text)?;
+    Ok(())
+}
+
+fn fake_engine(
+    test_dir: &TestDir,
+    embedder: Arc<FakeEmbedder>,
+) -> Result<Engine, Box<dyn std::error::Error>> {
+    Ok(Engine::open_with_embedder_for_test(
+        config(test_dir),
+        Arc::new(NoopEvents),
+        embedder,
+    )?)
+}
+
+fn store_engine(
+    test_dir: &TestDir,
+    embedder: Arc<FakeEmbedder>,
+) -> Result<Engine, Box<dyn std::error::Error>> {
+    fake_engine(test_dir, embedder)
+}
+
+fn submit(engine: &Engine, root_id: &str, rel_path: &str, kind: ChangeKind) {
+    engine.submit_index_change_for_test(FileChangeEvent {
+        root_id: root_id.to_string(),
+        rel_path: RelPath(rel_path.to_string()),
+        kind,
+        observed_at_ms: seeky_engine::indexing::now_ms(),
+        file_key: None,
+    });
+}
+
+fn coverage_complete(engine: &Engine, files: u64) -> bool {
+    engine
+        .index_control()
+        .status()
+        .coverage
+        .iter()
+        .any(|coverage| coverage.active && coverage.files_complete == files)
+}
+
+/// A paragraph long enough to make several chunks, with unique words.
+fn paragraph(index: usize) -> String {
+    format!(
+        "Parágrafo {index} descreve a renovação contratual com cláusulas de aviso prévio, \
+         orçamento anual aprovado, prazos de entrega e responsabilidades das partes. \
+         O texto é sintético e serve apenas para produzir passagens distintas no índice. "
+    )
+}
+
+fn long_document(paragraphs: usize) -> String {
+    (0..paragraphs)
+        .map(paragraph)
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn data_dir(test_dir: &TestDir) -> PathBuf {
+    test_dir.join("data")
+}
+
+fn open_store(test_dir: &TestDir) -> Result<Store, Box<dyn std::error::Error>> {
+    let dir = data_dir(test_dir);
+    Ok(Store::open(
+        StoreConfig::new(dir.clone()),
+        Arc::new(VolumeDiskSpace::new(dir)),
+    )?)
+}
+
+fn all_inputs(store: &Store, root_id: &str, corpus: &Path) -> HashMap<String, (String, i64)> {
+    let mut inputs = HashMap::new();
+    let snapshot = store.read().unwrap();
+    for path in snapshot.file_paths_under_root(root_id).unwrap() {
+        let file = *snapshot
+            .file_ids_under_path(root_id, Path::new(path.as_str()))
+            .unwrap()
+            .first()
+            .expect("a file row");
+        let name = Path::new(path.as_str())
+            .strip_prefix(corpus)
+            .unwrap_or(Path::new(path.as_str()))
+            .to_string_lossy()
+            .to_string();
+        for passage in snapshot.passages_for_file(file).unwrap() {
+            let input = seeky_engine::indexing::embedding_input(
+                passage.heading_path.as_deref(),
+                &passage.text,
+            );
+            inputs.insert(input, (name.clone(), passage.id));
+        }
+    }
+    inputs
+}
+
+// ---------------------------------------------------------------------------
+// R15: the fast lane is model-free and alone makes a file findable
+// ---------------------------------------------------------------------------
+
+// SPEC-0007-R15: a lexical-only engine (no model) makes every supported
+// document findable by file name and by words.
+#[test]
+fn lexical_only_engine_makes_files_findable() -> common::TestResult {
+    let test_dir = TestDir::new("two-speed-lexical")?;
+    let corpus = test_dir.join("corpus");
+    write(
+        &corpus.join("contrato-alfa.txt"),
+        "A renovação do contrato anual exige aviso prévio de trinta dias e um orçamento aprovado.",
+    )?;
+    let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
+    engine.index_path(&corpus)?;
+
+    // By file name.
+    let by_name = engine.search(&SearchRequest {
+        query: "contrato alfa".into(),
+        limit: Some(5),
+    })?;
+    assert!(
+        by_name
+            .hits
+            .iter()
+            .any(|hit| hit.path.ends_with("contrato-alfa.txt")),
+        "findable by name: {by_name:?}"
+    );
+    // By words.
+    let by_words = engine.search(&SearchRequest {
+        query: "orçamento aprovado".into(),
+        limit: Some(5),
+    })?;
+    assert!(
+        by_words
+            .hits
+            .iter()
+            .any(|hit| hit.path.ends_with("contrato-alfa.txt")),
+        "findable by words: {by_words:?}"
+    );
+    // No model ran: nothing was embedded and the cache was never touched.
+    let status = engine.index_control().status();
+    assert_eq!(status.coverage[0].passages_embedded, 0);
+    assert_eq!(status.cache.hits + status.cache.misses, 0);
+    assert_eq!(status.lanes[1].pending, 0);
+    engine.shutdown()?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// R16: the fast commit carries the file metadata and is searchable at once
+// ---------------------------------------------------------------------------
+
+// SPEC-0007-R16: the fast commit makes a file searchable by name and words
+// while the semantic lane is parked inside inference.
+#[test]
+fn fast_commit_makes_file_findable_by_name_and_words() -> common::TestResult {
+    let test_dir = TestDir::new("two-speed-fast-visible")?;
+    let corpus = test_dir.join("corpus");
+    write(
+        &corpus.join("renewal-beta.txt"),
+        "The renewal of the annual contract requires thirty days of written notice.",
+    )?;
+    let recorder = Arc::new(Recorder::default());
+    let gate = Gate::new();
+    let engine = fake_engine(
+        &test_dir,
+        Arc::new(FakeEmbedder::parked(recorder, gate.clone())),
+    )?;
+    let control = engine.index_control();
+    std::thread::scope(|scope| {
+        let worker = engine.clone();
+        let corpus = corpus.clone();
+        let index = scope.spawn(move || worker.index_path(&corpus));
+        assert!(
+            gate.wait_entered(Duration::from_secs(20)),
+            "the semantic lane reached inference"
+        );
+        // The fast commit already happened: search finds the file by name and
+        // by words without waiting for the parked embedding.
+        let by_name = engine.search(&SearchRequest {
+            query: "renewal beta".into(),
+            limit: Some(5),
+        })?;
+        assert!(
+            by_name
+                .hits
+                .iter()
+                .any(|hit| hit.path.ends_with("renewal-beta.txt")),
+            "findable by name before semantic: {by_name:?}"
+        );
+        let by_words = engine.search(&SearchRequest {
+            query: "written notice".into(),
+            limit: Some(5),
+        })?;
+        assert!(
+            by_words
+                .hits
+                .iter()
+                .any(|hit| hit.path.ends_with("renewal-beta.txt")),
+            "findable by words before semantic: {by_words:?}"
+        );
+        // Partial coverage is reported truthfully while the batch is parked.
+        let status = control.status();
+        let coverage = status
+            .coverage
+            .iter()
+            .find(|coverage| coverage.active)
+            .expect("one live generation");
+        assert_eq!(coverage.files_partial, 1);
+        assert_eq!(coverage.files_complete, 0);
+        assert_eq!(coverage.passages_embedded, 0);
+        gate.release();
+        let summary = index.join().expect("index thread")?;
+        assert!(summary.files >= 1, "{summary:?}");
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })?;
+    assert!(wait_until(|| coverage_complete(&engine, 1)));
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R16: the committed file row carries the signature, the content
+// hash, the SimHash, the language, and the passages' token estimates.
+#[test]
+fn fast_commit_writes_signature_hash_simhash_and_language() -> common::TestResult {
+    let test_dir = TestDir::new("two-speed-integrity")?;
+    let corpus = test_dir.join("corpus");
+    let path = corpus.join("contrato.txt");
+    write(
+        &path,
+        "O contrato de renovação não foi assinado pela empresa, mas o prazo para a resposta é de \
+         trinta dias e o valor não muda.",
+    )?;
+    let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
+    engine.index_path(&corpus)?;
+    engine.shutdown()?;
+
+    let store = open_store(&test_dir)?;
+    let snapshot = store.read()?;
+    let stored_path = snapshot
+        .file_paths_under_root(&snapshot.list_roots()?.first().expect("root").id)?
+        .into_iter()
+        .find(|stored| stored.ends_with("contrato.txt"))
+        .expect("the committed path");
+    let integrity = snapshot
+        .file_integrity(&stored_path)?
+        .expect("the committed file row");
+    assert_eq!(integrity.content_hash.len(), 32, "a blake3 content hash");
+    assert!(
+        integrity.content_hash.iter().any(|byte| *byte != 0),
+        "the content hash is not empty"
+    );
+    assert_ne!(integrity.simhash, 0, "a non-empty document has a SimHash");
+    assert_eq!(
+        integrity.language.as_deref(),
+        Some("pt"),
+        "the extractor or identifier recorded the language"
+    );
+    let root = snapshot.list_roots()?.first().expect("root").id.clone();
+    let file = *snapshot
+        .file_ids_under_path(&root, Path::new(&stored_path))?
+        .first()
+        .expect("the file row");
+    let passages = snapshot.passages_for_file(file)?;
+    assert!(!passages.is_empty());
+    assert!(
+        passages
+            .iter()
+            .all(|passage| passage.token_len.unwrap_or(0) > 0),
+        "every passage carries its token estimate"
+    );
+    let signature = snapshot
+        .document_signature(Path::new(&stored_path))?
+        .expect("signature");
+    assert_eq!(signature.size, std::fs::metadata(&path)?.len() as i64);
+    store.shutdown()?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// R17: coverage requires every passage; partial batches are reported
+// ---------------------------------------------------------------------------
+
+fn long_document_corpus(test_dir: &TestDir) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let corpus = test_dir.join("corpus");
+    // ~50 KB of text: several windows under the governed token budget.
+    write(&corpus.join("long.txt"), &long_document(200))?;
+    Ok(corpus)
+}
+
+// SPEC-0007-R17: a file is semantically complete only when every passage of its
+// chunking has a committed vector.
+#[test]
+fn semantic_coverage_requires_every_passage_committed() -> common::TestResult {
+    let test_dir = TestDir::new("two-speed-coverage")?;
+    let corpus = long_document_corpus(&test_dir)?;
+    let recorder = Arc::new(Recorder::default());
+    let gate = Gate::new();
+    let embedder = FakeEmbedder::new(recorder).park_at(1, gate.clone());
+    let engine = fake_engine(&test_dir, Arc::new(embedder))?;
+    let control = engine.index_control();
+    std::thread::scope(|scope| {
+        let worker = engine.clone();
+        let corpus = corpus.clone();
+        let index = scope.spawn(move || worker.index_path(&corpus));
+        assert!(
+            gate.wait_entered(Duration::from_secs(20)),
+            "the second window reached inference"
+        );
+        let status = control.status();
+        let coverage = status
+            .coverage
+            .iter()
+            .find(|coverage| coverage.active)
+            .expect("one live generation");
+        assert!(
+            coverage.passages_embedded < coverage.passages_total,
+            "not every passage is embedded yet: {coverage:?}"
+        );
+        assert_eq!(
+            coverage.files_complete, 0,
+            "a partial file is never complete: {coverage:?}"
+        );
+        gate.release();
+        index.join().expect("index thread")?;
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })?;
+    assert!(wait_until(|| coverage_complete(&engine, 1)));
+    let status = control.status();
+    let coverage = status
+        .coverage
+        .iter()
+        .find(|coverage| coverage.active)
+        .expect("one live generation");
+    assert_eq!(coverage.passages_embedded, coverage.passages_total);
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R17: a partially committed batch counts as partial coverage, never
+// as complete.
+#[test]
+fn partial_batch_reports_partial_coverage() -> common::TestResult {
+    let test_dir = TestDir::new("two-speed-partial")?;
+    let corpus = long_document_corpus(&test_dir)?;
+    let recorder = Arc::new(Recorder::default());
+    let gate = Gate::new();
+    let embedder = FakeEmbedder::new(recorder).park_at(1, gate.clone());
+    let engine = fake_engine(&test_dir, Arc::new(embedder))?;
+    let control = engine.index_control();
+    std::thread::scope(|scope| {
+        let worker = engine.clone();
+        let corpus = corpus.clone();
+        let index = scope.spawn(move || worker.index_path(&corpus));
+        assert!(gate.wait_entered(Duration::from_secs(20)));
+        let status = control.status();
+        let coverage = status
+            .coverage
+            .iter()
+            .find(|coverage| coverage.active)
+            .expect("one live generation");
+        assert_eq!(coverage.files_partial, 1, "{coverage:?}");
+        assert_eq!(coverage.files_complete, 0, "{coverage:?}");
+        assert!(coverage.passages_embedded > 0, "{coverage:?}");
+        assert!(
+            coverage.passages_embedded < coverage.passages_total,
+            "{coverage:?}"
+        );
+        gate.release();
+        index.join().expect("index thread")?;
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })?;
+    assert!(wait_until(|| coverage_complete(&engine, 1)));
+    engine.shutdown()?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// R18: search never waits for a semantic batch
+// ---------------------------------------------------------------------------
+
+// SPEC-0007-R18: a search issued while a semantic batch is being embedded
+// returns without joining the batch.
+#[test]
+fn search_completes_while_semantic_batch_is_embedding() -> common::TestResult {
+    let test_dir = TestDir::new("two-speed-search-isolation")?;
+    let corpus = test_dir.join("corpus");
+    write(
+        &corpus.join("isolation.txt"),
+        "The isolation document mentions renewal and thirty days of written notice.",
+    )?;
+    let recorder = Arc::new(Recorder::default());
+    let gate = Gate::new();
+    let engine = fake_engine(
+        &test_dir,
+        Arc::new(FakeEmbedder::parked(recorder, gate.clone())),
+    )?;
+    std::thread::scope(|scope| {
+        let worker = engine.clone();
+        let corpus = corpus.clone();
+        let index = scope.spawn(move || worker.index_path(&corpus));
+        assert!(gate.wait_entered(Duration::from_secs(20)));
+
+        let (sender, receiver) = mpsc::channel();
+        let search_engine = engine.clone();
+        scope.spawn(move || {
+            let result = search_engine.search(&SearchRequest {
+                query: "written notice".into(),
+                limit: Some(5),
+            });
+            let _ = sender.send(result);
+        });
+        let outcome = receiver.recv_timeout(Duration::from_secs(10));
+        gate.release();
+        let outcome = outcome.expect("the search must finish while the batch is parked");
+        let response = outcome?;
+        assert!(!response.hits.is_empty(), "{response:?}");
+        index.join().expect("index thread")?;
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })?;
+    assert!(wait_until(|| coverage_complete(&engine, 1)));
+    engine.shutdown()?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// R19: one file per window, passage order, each passage once and unmodified
+// ---------------------------------------------------------------------------
+
+fn two_file_corpus(test_dir: &TestDir) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let corpus = test_dir.join("corpus");
+    write(&corpus.join("alpha.txt"), &long_document(5))?;
+    // A distinct document, so the two files share no cache entry.
+    let beta = long_document(5)
+        .replace("Parágrafo", "Secção")
+        .replace("renovação", "rescisão");
+    write(&corpus.join("beta.txt"), &beta)?;
+    Ok(corpus)
+}
+
+// SPEC-0007-R19: a window carries exactly one file's cache-missing passages in
+// passage order.
+#[test]
+fn file_window_contains_one_file_in_passage_order() -> common::TestResult {
+    let test_dir = TestDir::new("two-speed-window-one-file")?;
+    let corpus = two_file_corpus(&test_dir)?;
+    let recorder = Arc::new(Recorder::default());
+    let engine = fake_engine(&test_dir, Arc::new(FakeEmbedder::new(recorder.clone())))?;
+    engine.index_path(&corpus)?;
+    assert!(wait_until(|| coverage_complete(&engine, 2)));
+    engine.shutdown()?;
+
+    let calls = recorder.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 2, "one window per file: {calls:?}");
+    for call in &calls {
+        assert!(!call.is_empty());
+        let (file, _) = passage_location(&test_dir, &call[0]);
+        for text in call {
+            assert_eq!(
+                passage_location(&test_dir, text).0,
+                file,
+                "a window never mixes two files"
+            );
+        }
+        // Passage order inside the window.
+        let ordinals = call
+            .iter()
+            .map(|text| passage_location(&test_dir, text).1)
+            .collect::<Vec<_>>();
+        let mut sorted = ordinals.clone();
+        sorted.sort_unstable();
+        assert_eq!(ordinals, sorted, "passages stay in passage order");
+    }
+    Ok(())
+}
+
+/// The file name and ordinal that own one exact embedding input.
+fn passage_location(test_dir: &TestDir, input: &str) -> (String, i64) {
+    let store = open_store(test_dir).expect("store");
+    let snapshot = store.read().unwrap();
+    let root = snapshot.list_roots().unwrap().first().unwrap().id.clone();
+    let mut location = None;
+    for path in snapshot.file_paths_under_root(&root).unwrap() {
+        let file = *snapshot
+            .file_ids_under_path(&root, Path::new(path.as_str()))
+            .unwrap()
+            .first()
+            .unwrap();
+        for (ordinal, passage) in snapshot.passages_for_file(file).unwrap().iter().enumerate() {
+            let candidate = seeky_engine::indexing::embedding_input(
+                passage.heading_path.as_deref(),
+                &passage.text,
+            );
+            if candidate == input {
+                location = Some((path.clone(), ordinal as i64));
+            }
+        }
+    }
+    drop(snapshot);
+    store.shutdown().unwrap();
+    location.expect("the input belongs to a stored passage")
+}
+// SPEC-0007-R19: every cache-missing passage is handed to the embedder exactly
+// once and unmodified.
+#[test]
+fn window_passes_each_passage_once_and_unmodified() -> common::TestResult {
+    let test_dir = TestDir::new("two-speed-window-once")?;
+    let corpus = two_file_corpus(&test_dir)?;
+    let recorder = Arc::new(Recorder::default());
+    let engine = fake_engine(&test_dir, Arc::new(FakeEmbedder::new(recorder.clone())))?;
+    engine.index_path(&corpus)?;
+    assert!(wait_until(|| coverage_complete(&engine, 2)));
+    engine.shutdown()?;
+
+    let expected = {
+        let store = open_store(&test_dir)?;
+        let root = store
+            .read()?
+            .list_roots()?
+            .first()
+            .expect("root")
+            .id
+            .clone();
+        let inputs = all_inputs(&store, &root, &corpus);
+        store.shutdown()?;
+        inputs
+    };
+    let calls = recorder.calls.lock().unwrap().clone();
+    let passed: Vec<String> = calls.iter().flatten().cloned().collect();
+    let unique: HashSet<String> = passed.iter().cloned().collect();
+    assert_eq!(passed.len(), unique.len(), "no passage is embedded twice");
+    assert_eq!(
+        unique,
+        expected.keys().cloned().collect::<HashSet<_>>(),
+        "the model saw exactly the stored embedding inputs, unmodified"
+    );
+    Ok(())
+}
+
+// SPEC-0007-R19: the pipeline writes exactly the vectors the embedder returned.
+#[test]
+fn window_writes_exactly_the_returned_vectors() -> common::TestResult {
+    let test_dir = TestDir::new("two-speed-window-vectors")?;
+    let corpus = two_file_corpus(&test_dir)?;
+    let recorder = Arc::new(Recorder::default());
+    let engine = fake_engine(&test_dir, Arc::new(FakeEmbedder::new(recorder.clone())))?;
+    engine.index_path(&corpus)?;
+    assert!(wait_until(|| coverage_complete(&engine, 2)));
+    engine.shutdown()?;
+
+    let store = open_store(&test_dir)?;
+    let snapshot = store.read()?;
+    let root = snapshot.list_roots()?.first().expect("root").id.clone();
+    let inputs = all_inputs(&store, &root, &corpus);
+    let space = snapshot
+        .text()
+        .and_then(|text| text.space_key.clone())
+        .expect("the semantic generation");
+    let requests: Vec<EmbedRequest> = inputs
+        .keys()
+        .map(|input| EmbedRequest {
+            unit: UnitRef::Passage(seeky_core::PassageId(0)),
+            input: input.clone(),
+        })
+        .collect();
+    let lookups = snapshot.lookup_embeddings(&space, &requests)?;
+    assert_eq!(lookups.len(), inputs.len());
+    for (lookup, input) in lookups.iter().zip(inputs.keys()) {
+        match lookup {
+            seeky_store::CacheLookup::Hit(values) => {
+                assert_eq!(
+                    values.as_ref(),
+                    vector_for(input).as_slice(),
+                    "the cached vector is the returned vector"
+                );
+            }
+            seeky_store::CacheLookup::Miss => {
+                panic!("every passage is cached after a complete run")
+            }
+        }
+    }
+    drop(snapshot);
+    store.shutdown()?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// R20: bounded in-flight work
+// ---------------------------------------------------------------------------
+
+// SPEC-0007-R20: a flood of changes never puts more than one job per lane in
+// flight; the rest wait in the bounded queues.
+#[test]
+fn flood_of_changes_bounds_in_flight_units() -> common::TestResult {
+    let test_dir = TestDir::new("two-speed-flood")?;
+    let corpus = test_dir.join("corpus");
+    write_documents(&corpus, 200)?;
+    let recorder = Arc::new(Recorder::default());
+    let gate = Gate::new();
+    let engine = fake_engine(
+        &test_dir,
+        Arc::new(FakeEmbedder::parked(recorder, gate.clone())),
+    )?;
+    let root = engine.add_root(&corpus)?;
+    for index in 0..200 {
+        submit(
+            &engine,
+            &root.id,
+            &format!("document-{index:02}.txt"),
+            ChangeKind::Created,
+        );
+    }
+    // While the semantic lane is parked, the fast lane keeps committing; at
+    // most one job per lane is in flight at any observation.
+    let bounded = wait_until(|| {
+        let status = engine.index_control().status();
+        assert!(
+            status.lanes[0].in_flight <= 1 && status.lanes[1].in_flight <= 1,
+            "bounded in-flight work: {status:?}"
+        );
+        status.lanes[0].pending == 0
+    });
+    assert!(bounded, "the fast lane drains while semantic is parked");
+    gate.release();
+    assert!(wait_until(|| {
+        let status = engine.index_control().status();
+        status.lanes.iter().all(|lane| lane.pending == 0)
+    }));
+    engine.shutdown()?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// R6/R18: a queued batch yields to an interactive query
+// ---------------------------------------------------------------------------
+
+// SPEC-0007-R6: a queued semantic batch does not start while an interactive
+// query is in flight; it starts when the query finishes.
+#[test]
+fn queued_batch_yields_to_interactive_query() -> common::TestResult {
+    let test_dir = TestDir::new("two-speed-preempt")?;
+    let corpus = test_dir.join("corpus");
+    write(
+        &corpus.join("first.txt"),
+        "The first document mentions renewal, notice, and the annual contract terms.",
+    )?;
+    write(
+        &corpus.join("second.txt"),
+        "The second document mentions renewal, notice, and the annual contract terms.",
+    )?;
+    let recorder = Arc::new(Recorder::default());
+    let first_gate = Gate::new();
+    let query_gate = Gate::new();
+    // The first semantic call parks; the second file's batch is queued behind it.
+    let embedder = FakeEmbedder::new(recorder.clone())
+        .with_query_gate(query_gate.clone())
+        .park_at(0, first_gate.clone());
+    let engine = fake_engine(&test_dir, Arc::new(embedder))?;
+    let root = engine.add_root(&corpus)?;
+    let control = engine.index_control();
+
+    std::thread::scope(|scope| {
+        // 1. First file: its semantic batch parks inside inference.
+        submit(&engine, &root.id, "first.txt", ChangeKind::Created);
+        assert!(first_gate.wait_entered(Duration::from_secs(20)));
+        // 2. Second file: its fast commit lands while the first batch parks.
+        submit(&engine, &root.id, "second.txt", ChangeKind::Created);
+        assert!(wait_until(|| {
+            control
+                .status()
+                .coverage
+                .iter()
+                .any(|coverage| coverage.files_total >= 2)
+        }));
+        // 3. An interactive query is now served (and parks in inference).
+        let (query_done, query_result) = mpsc::channel();
+        let search_engine = engine.clone();
+        scope.spawn(move || {
+            let _ = query_done.send(search_engine.search(&SearchRequest {
+                query: "renewal".into(),
+                limit: Some(5),
+            }));
+        });
+        assert!(query_gate.wait_entered(Duration::from_secs(20)));
+        // 4. The first batch finishes; the second is claimed but must not start
+        //    a window while the query is in flight.
+        first_gate.release();
+        assert!(
+            wait_until(|| {
+                let status = control.status();
+                status.lanes[1].pending == 1 && status.lanes[1].in_flight == 1
+            }),
+            "the second batch is queued behind the query: {:?}",
+            control.status()
+        );
+        for _ in 0..2_000 {
+            assert_eq!(
+                recorder.calls.lock().unwrap().len(),
+                1,
+                "a queued batch does not start while a query runs"
+            );
+            std::thread::yield_now();
+        }
+        // 5. The query finishes and the queued batch runs.
+        query_gate.release();
+        assert!(query_result.recv_timeout(Duration::from_secs(20)).is_ok());
+        assert!(
+            wait_until(|| recorder.calls.lock().unwrap().len() >= 2),
+            "the queued batch starts after the query: {:?}",
+            control.status()
+        );
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })?;
+    engine.shutdown()?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// R21: active generation first, a building generation behind it
+// ---------------------------------------------------------------------------
+
+/// Build the recipe the engine uses for the fake space.
+fn generation_recipe(space: seeky_core::SpaceRecipe) -> GenerationRecipe {
+    let defaults = BackendDefaults::default();
+    GenerationRecipe {
+        format: GenerationRecipe::FORMAT,
+        channel: seeky_core::ChannelId::text(),
+        space: Some(space),
+        chunking_key: Some(TEXT_CHUNKING_KEY.to_string()),
+        lexical: Some(defaults.lexical),
+        filename: Some(defaults.filename),
+        vectors: vec![VectorChoice {
+            modality: Modality::Text,
+            backend: defaults.vector,
+            encoding: "f32le".to_string(),
+            metric: seeky_core::Metric::Dot,
+        }],
+    }
+}
+
+fn building_generation_recipe(embedder: &FakeEmbedder) -> GenerationRecipe {
+    generation_recipe(
+        embedder
+            .descriptor()
+            .space_recipe(TEXT_INPUT_RECIPE_VERSION)
+            .expect("the fake descriptor has a space"),
+    )
+}
+
+/// Seed the durable state without running any lane: two committed fast files,
+/// one active and one building generation of the fake space, and one semantic
+/// job per generation. Nothing is cached, so the ordering is observable.
+fn seed_two_generations(
+    test_dir: &TestDir,
+    corpus: &Path,
+    embedder: &FakeEmbedder,
+) -> Result<(i64, i64), Box<dyn std::error::Error>> {
+    let store = open_store(test_dir)?;
+    store
+        .writer()
+        .submit(WriteCommand::AddRoot {
+            path: corpus.to_string_lossy().to_string(),
+        })?
+        .wait()?;
+    let root = store
+        .read()?
+        .list_roots()?
+        .first()
+        .expect("root")
+        .id
+        .clone();
+    for name in ["alpha.txt", "beta.txt"] {
+        let path = corpus.join(name);
+        let content = std::fs::read_to_string(&path)?;
+        let passages: Vec<seeky_store::PassageRecord> = seeky_extract::chunk_text(&content)
+            .into_iter()
+            .enumerate()
+            .map(|(ordinal, (text, start, end))| seeky_store::PassageRecord {
+                ordinal: ordinal as i64,
+                token_len: Some(seeky_extract::estimate_tokens(&text)),
+                text,
+                page: None,
+                start: start as i64,
+                end: end as i64,
+            })
+            .collect();
+        store
+            .writer()
+            .submit(WriteCommand::CommitFile {
+                file: seeky_store::FileRecord {
+                    root_id: root.clone(),
+                    path,
+                    title: name.trim_end_matches(".txt").to_string(),
+                    ext: "txt".into(),
+                    size: content.len() as i64,
+                    modified: 1_700_000_000,
+                    modified_ns: 1_700_000_000_000_000_000,
+                    file_key: None,
+                    language: Some("pt".into()),
+                    content,
+                },
+                passages,
+                jobs_done: Vec::new(),
+            })?
+            .wait()?;
+    }
+    // One active and one building generation of the same space.
+    store
+        .writer()
+        .submit(WriteCommand::BeginGeneration(building_generation_recipe(
+            embedder,
+        )))?
+        .wait()?;
+    let active = store
+        .generation_status()?
+        .into_iter()
+        .find(|status| status.channel == seeky_core::ChannelId::text())
+        .and_then(|status| status.building)
+        .expect("a first generation")
+        .0;
+    store
+        .writer()
+        .submit(WriteCommand::Promote(seeky_core::GenerationId(active)))?
+        .wait()?;
+    store
+        .writer()
+        .submit(WriteCommand::BeginGeneration(building_generation_recipe(
+            embedder,
+        )))?
+        .wait()?;
+    let building = store
+        .generation_status()?
+        .into_iter()
+        .find(|status| status.channel == seeky_core::ChannelId::text())
+        .and_then(|status| status.building)
+        .expect("a building generation")
+        .0;
+    // The active job is older and has the worse band; the building job is newer
+    // and band 0. Only the generation ordering rule can put the active first.
+    let now = seeky_engine::indexing::now_ms();
+    store
+        .writer()
+        .submit(WriteCommand::EnqueueJobs(vec![
+            seeky_core::NewJob {
+                root_id: root.clone(),
+                rel_path: RelPath("alpha.txt".into()),
+                lane: Lane::Semantic,
+                trigger: seeky_core::JobTrigger::Watcher,
+                priority: seeky_core::BAND_WATCHER,
+                generation: seeky_core::GenerationId(active),
+                enqueued_at_ms: now,
+            },
+            seeky_core::NewJob {
+                root_id: root,
+                rel_path: RelPath("beta.txt".into()),
+                lane: Lane::Semantic,
+                trigger: seeky_core::JobTrigger::Watcher,
+                priority: seeky_core::BAND_USER_OPEN,
+                generation: seeky_core::GenerationId(building),
+                enqueued_at_ms: now + 1,
+            },
+        ]))?
+        .wait()?;
+    store.shutdown()?;
+    Ok((active, building))
+}
+// SPEC-0007-R21: the active generation's backlog is served before a building
+// generation's, whatever the bands say.
+#[test]
+fn active_generation_backlog_outranks_building_generation() -> common::TestResult {
+    let test_dir = TestDir::new("two-speed-generation-order")?;
+    let corpus = two_file_corpus(&test_dir)?;
+    let recorder = Arc::new(Recorder::default());
+    let probe = FakeEmbedder::new(recorder.clone());
+    let (active, building) = seed_two_generations(&test_dir, &corpus, &probe)?;
+
+    let engine = store_engine(&test_dir, Arc::new(FakeEmbedder::new(recorder.clone())))?;
+    assert!(wait_until(|| {
+        let status = engine.index_control().status();
+        status.lanes[1].pending == 0
+    }));
+    let calls = recorder.calls.lock().unwrap().clone();
+    assert!(calls.len() >= 2, "{calls:?}");
+    let first = &calls[0];
+    assert!(
+        first.iter().all(|text| text.contains("Parágrafo")),
+        "the active generation's file goes first: {first:?}"
+    );
+    // Both jobs settled, and the building job survived the active completion.
+    let status = engine.index_control().status();
+    assert_eq!(status.lanes[1].failed, 0, "{status:?}");
+    assert!(
+        status
+            .coverage
+            .iter()
+            .any(|coverage| coverage.generation.0 == active)
+    );
+    assert!(
+        status
+            .coverage
+            .iter()
+            .any(|coverage| coverage.generation.0 == building)
+    );
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R21: finishing the active job leaves the building generation's job
+// alive and it completes behind it.
+#[test]
+fn building_generation_job_survives_active_job_completion() -> common::TestResult {
+    let test_dir = TestDir::new("two-speed-generation-survives")?;
+    let corpus = two_file_corpus(&test_dir)?;
+    let recorder = Arc::new(Recorder::default());
+    let probe = FakeEmbedder::new(recorder.clone());
+    let (active, building) = seed_two_generations(&test_dir, &corpus, &probe)?;
+    let engine = store_engine(&test_dir, Arc::new(FakeEmbedder::new(recorder.clone())))?;
+    assert!(wait_until(|| {
+        let status = engine.index_control().status();
+        status.lanes[1].pending == 0
+    }));
+    engine.shutdown()?;
+
+    let store = open_store(&test_dir)?;
+    let snapshot = store.read()?;
+    let root = snapshot.list_roots()?.first().expect("root").id.clone();
+    let active_row = snapshot
+        .job_row(
+            &root,
+            "alpha.txt",
+            Lane::Semantic,
+            seeky_core::GenerationId(active),
+        )?
+        .expect("the active row");
+    let building_row = snapshot
+        .job_row(
+            &root,
+            "beta.txt",
+            Lane::Semantic,
+            seeky_core::GenerationId(building),
+        )?
+        .expect("the building row");
+    assert_eq!(active_row.state, JobState::Done, "{active_row:?}");
+    assert_eq!(
+        building_row.state,
+        JobState::Done,
+        "the building job completes after the active one: {building_row:?}"
+    );
+    let space = snapshot
+        .generation_space(seeky_core::GenerationId(building))?
+        .expect("the building generation");
+    assert!(
+        space.live && space.space_key.is_some(),
+        "the building generation keeps its space: {space:?}"
+    );
+    drop(snapshot);
+    store.shutdown()?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// R12/R22: cancel between windows, resume without rework
+// ---------------------------------------------------------------------------
+
+// SPEC-0007-R12/R22: cancelling stops the semantic lane at the next window and
+// the resumed run embeds only the passages the cache does not hold.
+#[test]
+fn cancel_stops_semantic_between_windows_and_resumes_without_rework() -> common::TestResult {
+    let test_dir = TestDir::new("two-speed-cancel")?;
+    let corpus = long_document_corpus(&test_dir)?;
+    let recorder = Arc::new(Recorder::default());
+    let gate = Gate::new();
+    let embedder = FakeEmbedder::new(recorder.clone()).park_at(1, gate.clone());
+    let engine = fake_engine(&test_dir, Arc::new(embedder))?;
+    let control = engine.index_control();
+
+    let cancelled = std::thread::scope(|scope| {
+        let worker = engine.clone();
+        let corpus = corpus.clone();
+        let index = scope.spawn(move || worker.index_path(&corpus));
+        assert!(gate.wait_entered(Duration::from_secs(20)));
+        control.cancel(&ReindexScope::All);
+        gate.release();
+        index.join().expect("index thread")
+    })?;
+    assert!(cancelled.cancelled, "{cancelled:?}");
+    let partial = control.status();
+    let coverage = partial
+        .coverage
+        .iter()
+        .find(|coverage| coverage.active)
+        .expect("one live generation");
+    assert!(
+        coverage.passages_embedded < coverage.passages_total,
+        "the cancelled run stops before the last window: {coverage:?}"
+    );
+    assert_eq!(partial.lanes[0].failed, 0, "nothing fails on cancel");
+    assert_eq!(partial.lanes[1].failed, 0, "nothing fails on cancel");
+
+    // Resume: the pending job replays, cache hits skip every committed window.
+    engine.index_path(&corpus)?;
+    let done = wait_until(|| coverage_complete(&engine, 1));
+    assert!(done, "resumed status={:?}", control.status());
+    let calls = recorder.calls.lock().unwrap().clone();
+    let passed: Vec<String> = calls.iter().flatten().cloned().collect();
+    let unique: HashSet<String> = passed.iter().cloned().collect();
+    assert_eq!(
+        passed.len(),
+        unique.len(),
+        "no passage is embedded twice across the cancel and the resume"
+    );
+    engine.shutdown()?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// R37: kill boundaries
+// ---------------------------------------------------------------------------
+
+fn corpus_for_crash(test_dir: &TestDir) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let corpus = test_dir.join("corpus");
+    write(
+        &corpus.join("crash.txt"),
+        "The crash document mentions renewal, notice, and the annual contract terms.",
+    )?;
+    Ok(corpus)
+}
+
+fn seed_root_and_job(
+    test_dir: &TestDir,
+    corpus: &Path,
+    lane: Lane,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let store = open_store(test_dir)?;
+    store
+        .writer()
+        .submit(WriteCommand::AddRoot {
+            path: corpus.to_string_lossy().to_string(),
+        })?
+        .wait()?;
+    let root = store
+        .read()?
+        .list_roots()?
+        .first()
+        .expect("root")
+        .id
+        .clone();
+    let generation = if lane == Lane::Fast {
+        seeky_core::GenerationId(0)
+    } else {
+        store
+            .read()?
+            .text()
+            .map(|text| text.generation)
+            .unwrap_or(seeky_core::GenerationId(0))
+    };
+    store
+        .writer()
+        .submit(WriteCommand::EnqueueJobs(vec![seeky_core::NewJob {
+            root_id: root.clone(),
+            rel_path: RelPath("crash.txt".into()),
+            lane,
+            trigger: seeky_core::JobTrigger::Watcher,
+            priority: seeky_core::BAND_WATCHER,
+            generation,
+            enqueued_at_ms: seeky_engine::indexing::now_ms(),
+        }]))?
+        .wait()?;
+    store.shutdown()?;
+    Ok(root)
+}
+
+// SPEC-0007-R37: a kill during the fast-lane commit leaves the job pending and
+// the replay commits the file exactly once.
+#[test]
+fn kill_during_fast_commit_replays_job() -> common::TestResult {
+    if let Ok(dir) = std::env::var("SEEKY_TWO_SPEED_DIR") {
+        // Child: replay the pending fast job and abort inside the commit.
+        let engine = Engine::open_lexical_for_test(
+            EngineConfig {
+                data_dir: PathBuf::from(dir),
+                resource_dir: None,
+            },
+            Arc::new(NoopEvents),
+        )?;
+        let _ = wait_until(|| {
+            engine
+                .index_control()
+                .status()
+                .coverage
+                .iter()
+                .any(|coverage| coverage.files_total == 1)
+        });
+        let _ = engine.shutdown();
+        std::process::exit(0);
+    }
+    let test_dir = TestDir::new("two-speed-crash-fast")?;
+    let corpus = corpus_for_crash(&test_dir)?;
+    seed_root_and_job(&test_dir, &corpus, Lane::Fast)?;
+
+    let output = std::process::Command::new(std::env::current_exe()?)
+        .arg("--exact")
+        .arg("kill_during_fast_commit_replays_job")
+        .arg("--nocapture")
+        .env("SEEKY_TWO_SPEED_DIR", data_dir(&test_dir))
+        .env("SEEKY_TWO_SPEED_ABORT", "fast-commit")
+        .env("RUST_BACKTRACE", "1")
+        .output()?;
+    assert!(
+        !output.status.success(),
+        "the child aborts before the fast commit: stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
+    assert!(wait_until(|| {
+        engine
+            .index_control()
+            .status()
+            .coverage
+            .iter()
+            .any(|coverage| coverage.files_total == 1)
+    }));
+    let response = engine.search(&SearchRequest {
+        query: "renewal".into(),
+        limit: Some(5),
+    })?;
+    assert!(!response.hits.is_empty(), "the replayed commit indexes it");
+    engine.shutdown()?;
+
+    let store = open_store(&test_dir)?;
+    let snapshot = store.read()?;
+    let root = snapshot.list_roots()?.first().expect("root").id.clone();
+    let paths = snapshot.file_paths_under_root(&root)?;
+    assert_eq!(paths.len(), 1, "exactly one file row");
+    let counts = snapshot.job_counts()?;
+    assert_eq!(counts[0].pending, 0, "{counts:?}");
+    assert_eq!(counts[0].done, 1, "one fast job, replayed once: {counts:?}");
+    drop(snapshot);
+    store.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R37: a kill after a partial semantic commit keeps its vectors and
+// the replay embeds only the passages the cache does not hold.
+#[test]
+fn kill_during_semantic_batch_keeps_vectors_and_replays() -> common::TestResult {
+    if let Ok(dir) = std::env::var("SEEKY_TWO_SPEED_DIR") {
+        // Child: fill the pending semantic job and abort after the first
+        // committed window (the fail point lives in `commit_vectors`).
+        let recorder = Arc::new(Recorder::default());
+        let engine = Engine::open_with_embedder_for_test(
+            EngineConfig {
+                data_dir: PathBuf::from(dir),
+                resource_dir: None,
+            },
+            Arc::new(NoopEvents),
+            Arc::new(FakeEmbedder::new(recorder)),
+        )?;
+        let _ = wait_until(|| {
+            engine
+                .index_control()
+                .status()
+                .coverage
+                .iter()
+                .any(|coverage| coverage.passages_embedded > 0)
+        });
+        let _ = engine.shutdown();
+        std::process::exit(0);
+    }
+
+    let test_dir = TestDir::new("two-speed-crash-semantic")?;
+    let corpus = test_dir.join("corpus");
+    let content = long_document(200);
+    write(&corpus.join("long.txt"), &content)?;
+    let path = corpus.join("long.txt");
+    // Seed the durable state directly: one committed fast file, one active
+    // semantic generation, and its pending job. No lane runs in the parent.
+    let store = open_store(&test_dir)?;
+    store
+        .writer()
+        .submit(WriteCommand::AddRoot {
+            path: corpus.to_string_lossy().to_string(),
+        })?
+        .wait()?;
+    let root = store
+        .read()?
+        .list_roots()?
+        .first()
+        .expect("root")
+        .id
+        .clone();
+    let passages: Vec<seeky_store::PassageRecord> = seeky_extract::chunk_text(&content)
+        .into_iter()
+        .enumerate()
+        .map(|(ordinal, (text, start, end))| seeky_store::PassageRecord {
+            ordinal: ordinal as i64,
+            token_len: Some(seeky_extract::estimate_tokens(&text)),
+            text,
+            page: None,
+            start: start as i64,
+            end: end as i64,
+        })
+        .collect();
+    let total = passages.len() as u64;
+    assert!(total > 0);
+    store
+        .writer()
+        .submit(WriteCommand::CommitFile {
+            file: seeky_store::FileRecord {
+                root_id: root.clone(),
+                path: path.clone(),
+                title: "long".into(),
+                ext: "txt".into(),
+                size: content.len() as i64,
+                modified: 1_700_000_000,
+                modified_ns: 1_700_000_000_000_000_000,
+                file_key: None,
+                language: Some("pt".into()),
+                content: content.clone(),
+            },
+            passages,
+            jobs_done: Vec::new(),
+        })?
+        .wait()?;
+    let probe = FakeEmbedder::new(Arc::new(Recorder::default()));
+    store
+        .writer()
+        .submit(WriteCommand::BeginGeneration(building_generation_recipe(
+            &probe,
+        )))?
+        .wait()?;
+    let generation = store
+        .generation_status()?
+        .into_iter()
+        .find(|status| status.channel == seeky_core::ChannelId::text())
+        .and_then(|status| status.building)
+        .expect("a semantic generation");
+    store
+        .writer()
+        .submit(WriteCommand::Promote(generation))?
+        .wait()?;
+    store
+        .writer()
+        .submit(WriteCommand::EnqueueJobs(vec![seeky_core::NewJob {
+            root_id: root,
+            rel_path: RelPath("long.txt".into()),
+            lane: Lane::Semantic,
+            trigger: seeky_core::JobTrigger::Reconcile,
+            priority: seeky_core::BAND_RECONCILE,
+            generation,
+            enqueued_at_ms: seeky_engine::indexing::now_ms(),
+        }]))?
+        .wait()?;
+    store.shutdown()?;
+
+    let output = std::process::Command::new(std::env::current_exe()?)
+        .arg("--exact")
+        .arg("kill_during_semantic_batch_keeps_vectors_and_replays")
+        .arg("--nocapture")
+        .env("SEEKY_TWO_SPEED_DIR", data_dir(&test_dir))
+        .env("SEEKY_TWO_SPEED_ABORT", "semantic-window")
+        .env("RUST_BACKTRACE", "1")
+        .output()?;
+    assert!(
+        !output.status.success(),
+        "the child aborts after the first committed window: stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    // The committed window survived; the replay fills only the rest.
+    let recorder = Arc::new(Recorder::default());
+    let engine = fake_engine(&test_dir, Arc::new(FakeEmbedder::new(recorder.clone())))?;
+    assert!(wait_until(|| coverage_complete(&engine, 1)));
+    let coverage = engine.index_control().status().coverage[0].clone();
+    assert_eq!(coverage.passages_embedded, coverage.passages_total);
+    assert_eq!(coverage.passages_total, total);
+    let replayed = recorder.passages.load(Ordering::SeqCst);
+    assert!(
+        replayed > 0 && replayed < usize::try_from(total).unwrap(),
+        "the replay embeds only the cache-missing passages: replayed={replayed} total={total}"
+    );
+    assert!(
+        engine.index_control().status().cache.hits > 0,
+        "the committed window came from the cache"
+    );
+    engine.shutdown()?;
+    Ok(())
+}

@@ -30,6 +30,9 @@ pub struct PreparedFile {
     pub modified_ns: i64,
     /// OS file identity, when the platform exposes one (SPEC-0007-R28).
     pub file_key: Option<String>,
+    /// BCP-47 language tag when the extractor or identifier produced one
+    /// (SPEC-0008-R14, SPEC-0007-R16).
+    pub language: Option<String>,
     /// Extracted document text.
     pub content: String,
     /// Chunks as `(text, start, end)`.
@@ -184,6 +187,20 @@ pub fn prepare_file(
     let ext = extension;
     let file_key =
         crate::indexing::FileKey::of_metadata(metadata).map(crate::indexing::FileKey::to_hex);
+    // The document's language is the extractor's when it produced one;
+    // otherwise the native identifier decides (SPEC-0008-R14). It is persisted
+    // by the fast-lane commit (SPEC-0007-R16) and never enters the embedding
+    // input.
+    let language = document
+        .language
+        .as_ref()
+        .filter(|guess| !guess.unknown)
+        .map(|guess| guess.tag.clone())
+        .or_else(|| {
+            use seeky_core::LanguageIdentifier;
+            let guess = seeky_extract::HeuristicLanguageIdentifier::new().identify(&document.text);
+            (!guess.unknown).then_some(guess.tag)
+        });
     Ok(PreparedFile {
         path: path.to_path_buf(),
         title,
@@ -192,6 +209,7 @@ pub fn prepare_file(
         modified,
         modified_ns,
         file_key,
+        language,
         content,
         chunks,
     })

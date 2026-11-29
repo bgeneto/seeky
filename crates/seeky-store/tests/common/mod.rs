@@ -78,6 +78,7 @@ pub fn file_record(root_id: &str, path: &Path, title: &str, content: &str) -> Fi
         modified: 1_700_000_000,
         modified_ns: 1_700_000_000_000_000_000,
         file_key: None,
+        language: None,
         content: content.to_string(),
     }
 }
@@ -94,6 +95,7 @@ pub fn passages(content: &str) -> Vec<PassageRecord> {
             page: None,
             start: 0,
             end: line.len() as i64,
+            token_len: None,
         })
         .collect()
 }

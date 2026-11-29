@@ -82,7 +82,15 @@ fn newer_schema_is_refused_without_writes() -> TestResult {
             .execute_batch("PRAGMA user_version = 99")
             .unwrap();
     }
-    let before = std::fs::read(test_dir.data_dir().join("seeky.db")).unwrap();
+    // A refused open must not run DDL or write a row. The main database file's
+    // bytes are not the invariant: closing a WAL reader may checkpoint a frame
+    // without changing the schema, so the check is the logical state a write
+    // would move (the schema version, the user version, and the store's rows).
+    let before = (
+        schema_version(&test_dir),
+        user_version(&test_dir),
+        row_counts(&test_dir),
+    );
     let error = Store::open(config(&test_dir), disk()).expect_err("must refuse");
     assert!(matches!(
         error,
@@ -91,10 +99,27 @@ fn newer_schema_is_refused_without_writes() -> TestResult {
             supported: seeky_store::LATEST_SCHEMA_VERSION
         }
     ));
-    let after = std::fs::read(test_dir.data_dir().join("seeky.db")).unwrap();
+    let after = (
+        schema_version(&test_dir),
+        user_version(&test_dir),
+        row_counts(&test_dir),
+    );
     assert_eq!(before, after, "a newer schema must not be written to");
     assert_eq!(user_version(&test_dir), 99);
     Ok(())
+}
+
+/// The row counts of the tables a refused open could touch.
+fn row_counts(test_dir: &TestDir) -> (i64, i64, i64) {
+    let connection = raw(test_dir);
+    let count = |table: &str| -> i64 {
+        connection
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+    };
+    (count("store_meta"), count("settings"), count("files"))
 }
 
 #[test]
