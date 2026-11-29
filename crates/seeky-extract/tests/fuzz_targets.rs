@@ -282,10 +282,10 @@ fn committed_seeds_produce_typed_outcomes() {
                 }
                 Err(error) => {
                     // SPEC-0008-R4/R12: a panic is never an acceptable outcome,
-                    // contained or not. (The bounded run of 2026-11-29 found one
-                    // in the RTF parser; it is recorded in the WP-3.5 report and
-                    // is not seeded until the parser is fixed, so this guard
-                    // fails the moment such a seed lands.)
+                    // contained or not. The bounded run of 2026-11-29 found one
+                    // in the RTF parser (`malformed-utf8-control.bin`); the
+                    // parser now returns a typed outcome for it, and this guard
+                    // fails the moment any seed panics again.
                     assert_ne!(
                         error,
                         ExtractError::PanicContained,
