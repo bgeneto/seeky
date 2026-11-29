@@ -26,8 +26,8 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, RwLock};
 
 pub use db::{
-    CacheRecord, ChunkInput, FileRecord, FileView, PassageRecord, PassageView, SearchStore,
-    UnitKind, VectorRecord,
+    CacheRecord, ChunkInput, FileRecord, FileView, PassageRecord, PassageView, UnitKind,
+    VectorRecord,
 };
 pub use index::{ExactF32VectorIndex, IndexBackends, SqlFilenameIndex, SqliteLexicalIndex};
 pub use reader::{GenerationSnapshot, Hydrated, InstanceRef, ReadSnapshot, Retriever};

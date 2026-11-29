@@ -7,15 +7,15 @@
 //! never held across I/O. Hydration is authoritative: an index hit whose unit
 //! is absent from the snapshot's transaction is dropped and counted.
 
-use crate::db::{self, FileView, PassageView, SearchStore};
+use crate::db::{self, FileView, PassageView};
 use crate::error::sqlite_to_store_error;
 use crate::index::{GenerationIndexes, SharedConnection};
 use crate::{PublishedSnapshots, Result, StoreError};
 use rusqlite::{Connection, OpenFlags, params};
 use seeky_core::{
     ChangeSeq, ChannelId, ChunkContext, FileId, FileSet, FilenameIndex, GenerationId, Hydration,
-    IndexError, IndexKind, LexicalIndex, MetadataFilter, Metric, Modality, PassageId,
-    ResolvedFilter, Root, StoreComponent, UnavailableReason, VectorIndex,
+    IndexKind, LexicalIndex, MetadataFilter, Metric, Modality, PassageId, ResolvedFilter, Root,
+    StoreComponent, UnavailableReason, VectorIndex,
 };
 
 /// A pool of read-only connections.
@@ -233,25 +233,6 @@ impl ReadSnapshot {
     #[must_use]
     pub fn commit_seq(&self) -> ChangeSeq {
         self.generations.commit_seq
-    }
-
-    fn instance(&self, kind: IndexKind) -> Result<Option<InstanceRef>> {
-        let Some(generation) = self.text() else {
-            return Ok(None);
-        };
-        let retriever = match kind {
-            IndexKind::Lexical => &generation.lexical,
-            IndexKind::Filename => &generation.filename,
-            IndexKind::Vector => match generation.vector(Modality::Text) {
-                Some(retriever) => retriever,
-                None => return Ok(None),
-            },
-        };
-        match retriever {
-            Retriever::Ready(instance) => Ok(Some(instance.clone())),
-            Retriever::Unavailable(_) => Err(IndexError::Unavailable { kind }.into()),
-            Retriever::Absent => Ok(None),
-        }
     }
 
     /// Files matching every predicate, sorted and deduplicated.
@@ -525,81 +506,6 @@ impl Hydration for ReadSnapshot {
         let raw: Vec<i64> = files.iter().map(|id| id.0).collect();
         let passages = self.with(|connection| db::ordinal_zero_passages(connection, &raw))?;
         Ok(passages.into_iter().map(|id| id.map(PassageId)).collect())
-    }
-}
-
-impl SearchStore for ReadSnapshot {
-    fn all_embeddings(&self) -> Result<Vec<(i64, Vec<f32>)>> {
-        let Some(instance) = self.instance(IndexKind::Vector)? else {
-            return Ok(Vec::new());
-        };
-        if instance.external {
-            return Err(IndexError::Unavailable {
-                kind: IndexKind::Vector,
-            }
-            .into());
-        }
-        self.with(|connection| db::all_embeddings(connection, instance.instance_id, None))
-    }
-
-    fn bm25_filtered(
-        &self,
-        query: &str,
-        limit: usize,
-        filter: Option<&ResolvedFilter>,
-    ) -> Result<Vec<(i64, f64)>> {
-        let Some(instance) = self.instance(IndexKind::Lexical)? else {
-            return Ok(Vec::new());
-        };
-        if instance.external {
-            return Err(IndexError::Unavailable {
-                kind: IndexKind::Lexical,
-            }
-            .into());
-        }
-        let files = filter
-            .map(|filter| self.filter_file_set(filter))
-            .transpose()?;
-        self.with(|connection| {
-            db::bm25_filtered(
-                connection,
-                instance.instance_id,
-                query,
-                limit,
-                files.as_ref(),
-            )
-        })
-    }
-
-    fn filename_chunks_filtered(
-        &self,
-        query: &str,
-        limit: usize,
-        filter: Option<&ResolvedFilter>,
-    ) -> Result<Vec<i64>> {
-        if self.instance(IndexKind::Filename)?.is_none() {
-            return Ok(Vec::new());
-        }
-        let files = filter
-            .map(|filter| self.filter_file_set(filter))
-            .transpose()?;
-        self.with(|connection| {
-            let ids = db::filename_files(connection, query, limit, files.as_ref())?;
-            let passages = db::ordinal_zero_passages(connection, &ids)?;
-            Ok(passages.into_iter().flatten().collect())
-        })
-    }
-
-    fn chunk_contexts(&self, ids: &[i64]) -> Result<Vec<ChunkContext>> {
-        self.with(|connection| db::chunk_contexts(connection, ids))
-    }
-
-    fn chunk_ids_matching(&self, filter: &ResolvedFilter) -> Result<Vec<i64>> {
-        self.with(|connection| db::chunk_ids_matching(connection, filter))
-    }
-
-    fn missing_filter_metadata(&self, filter: &ResolvedFilter) -> Result<Option<&'static str>> {
-        self.with(|connection| db::missing_filter_metadata(connection, filter))
     }
 }
 

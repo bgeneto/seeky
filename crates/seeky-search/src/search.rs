@@ -1,14 +1,30 @@
 use crate::{Error, Result};
 use seeky_core::{
-    CandidateDepths, DepthReport, DocumentMetadata, FilterApplication, FilterMode, FilterReport,
-    FilterSupport, ResolvedFilter, SearchHit, SearchStage, StageTiming, document_matches,
+    BackendDescriptor, CandidateDepths, ChunkContext, DepthReport, DocumentMetadata, FileId,
+    FileSet, FilenameIndex, FilenameQuery, FilterApplication, FilterMode, FilterReport,
+    FilterSupport, Hydration, IndexError, LexicalIndex, LexicalQuery, PassageId, QueryVector,
+    ResolvedFilter, SearchHit, SearchStage, StageTiming, UnitFilter, UnitRef, VectorIndex,
+    document_matches,
 };
-use seeky_store::{ChunkContext, SearchStore};
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
+/// The first-stage backends of one read snapshot (SPEC-0006 section 4.4).
+///
+/// A missing component is `None`: the channel is absent from the generation, not
+/// failing. `seeky-search` never names a store type for retrieval (R20).
+#[derive(Clone, Copy)]
+pub struct FirstStage<'a> {
+    /// Lexical backend.
+    pub lexical: Option<&'a dyn LexicalIndex>,
+    /// Filename backend.
+    pub filename: Option<&'a dyn FilenameIndex>,
+    /// Dense backend of the query vector's modality.
+    pub vector: Option<&'a dyn VectorIndex>,
+}
+
 /// One search pipeline invocation.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct SearchParameters<'a> {
     /// Query text.
     pub query: &'a str,
@@ -19,12 +35,16 @@ pub struct SearchParameters<'a> {
     pub limit: usize,
     /// Candidate depth requested from each first-stage retriever.
     pub candidate_depths: CandidateDepths,
-    /// Active embedding dimension of the query vector's space.
-    pub query_dimension: usize,
     /// Validated metadata filter.
     pub filter: Option<&'a ResolvedFilter>,
-    /// Which retrievers can apply predicates before their candidate cap.
+    /// Which predicate kinds the caller's configuration can push down.
     pub filter_support: FilterSupport,
+    /// Allowed files of `filter`, built by the store (SPEC-0006 section 4.4).
+    pub allowed_files: Option<&'a FileSet>,
+    /// First-stage backends of the snapshot.
+    pub first_stage: FirstStage<'a>,
+    /// Hydration seam of the same snapshot.
+    pub hydration: &'a dyn Hydration,
     /// Opt-in stage timings.
     pub telemetry: bool,
 }
@@ -44,7 +64,8 @@ pub struct SearchResult {
 
 /// v1 signature: one blocking lexical/hybrid search, clamped to 1..=50.
 pub fn search(
-    store: &dyn SearchStore,
+    first_stage: &FirstStage<'_>,
+    hydration: &dyn Hydration,
     query: &str,
     query_vector: Option<&[f32]>,
     limit: usize,
@@ -55,51 +76,46 @@ pub fn search(
         lexical: 80,
         dense: if query_vector.is_some() { 80 } else { 0 },
     };
-    let result = search_with_store(
-        store,
-        &SearchParameters {
-            query,
-            query_vector,
-            limit,
-            candidate_depths,
-            query_dimension: query_vector.map_or(0, <[f32]>::len),
-            filter: None,
-            filter_support: FilterSupport::FULL,
-            telemetry: false,
-        },
-    )?;
+    let result = search_first_stage(&SearchParameters {
+        query,
+        query_vector,
+        limit,
+        candidate_depths,
+        filter: None,
+        filter_support: FilterSupport::FULL,
+        allowed_files: None,
+        first_stage: *first_stage,
+        hydration,
+        telemetry: false,
+    })?;
     Ok(result.hits)
 }
 
 /// Evaluation pipeline with optional filters, telemetry, and depth reporting.
-pub fn search_with_store(
-    store: &dyn SearchStore,
-    params: &SearchParameters<'_>,
-) -> Result<SearchResult> {
+pub fn search_first_stage(params: &SearchParameters<'_>) -> Result<SearchResult> {
     let limit = params.limit.max(1);
     let mut filter_depths = params.candidate_depths;
     if params.query_vector.is_none() {
         filter_depths.dense = 0;
     }
+    let first_stage = params.first_stage;
 
-    // All-or-nothing pushdown: a predicate is pushed down only when every
-    // enabled retriever supports it (SPEC-0002 section 9.4.4).
-    let pushdown_filter = params.filter.filter(|filter| {
-        !filter.is_empty()
-            && filter
-                .active_kinds()
-                .iter()
-                .all(|kind| params.filter_support.supports(*kind))
-    });
+    let pushdown_filter = pushdown_filter(params, &filter_depths);
+    let unit_filter = match (pushdown_filter, params.allowed_files) {
+        (Some(_), Some(files)) => UnitFilter::Files(files),
+        _ => UnitFilter::All,
+    };
 
     let mut stages = Vec::with_capacity(5);
 
     let started = Instant::now();
     let lexical = {
         let _span = tracing::info_span!("search.lexical", limit = filter_depths.lexical).entered();
-        match fts_query(params.query) {
-            Some(fts) => store.bm25_filtered(&fts, filter_depths.lexical, pushdown_filter)?,
-            None => Vec::new(),
+        match (first_stage.lexical, fts_query(params.query)) {
+            (Some(index), Some(text)) if filter_depths.lexical > 0 => index
+                .search(&LexicalQuery { text }, unit_filter, filter_depths.lexical)
+                .map_err(Error::Index)?,
+            _ => Vec::new(),
         }
     };
     record_stage(
@@ -112,27 +128,32 @@ pub fn search_with_store(
     );
 
     let started = Instant::now();
-    let dense = match params.query_vector {
-        Some(vector) => {
+    let dense = match (params.query_vector, first_stage.vector) {
+        (Some(values), Some(index)) if filter_depths.dense > 0 => {
             let _span = tracing::info_span!("search.dense", limit = filter_depths.dense).entered();
-            let allowed = match pushdown_filter {
-                Some(filter) => Some(
-                    store
-                        .chunk_ids_matching(filter)?
-                        .into_iter()
-                        .collect::<HashSet<i64>>(),
-                ),
-                None => None,
+            let query = QueryVector {
+                space_key: index.space().space_key.as_str(),
+                values,
             };
-            dense(
-                store,
-                vector,
-                params.query_dimension,
-                filter_depths.dense,
-                allowed.as_ref(),
-            )?
+            match index.search(&query, unit_filter, filter_depths.dense) {
+                Ok(hits) => hits
+                    .into_iter()
+                    .map(|hit| match hit.unit {
+                        UnitRef::Passage(id) => (id.0, hit.score),
+                        UnitRef::Visual(id) => (id.0, hit.score),
+                    })
+                    .collect(),
+                // v1 behavior: a query that does not fit the active space or
+                // instance degrades to lexical search instead of failing.
+                Err(
+                    IndexError::DimensionMismatch { .. }
+                    | IndexError::NonFiniteVector
+                    | IndexError::SpaceMismatch,
+                ) => Vec::new(),
+                Err(error) => return Err(Error::Index(error)),
+            }
         }
-        None => Vec::new(),
+        _ => Vec::new(),
     };
     if params.query_vector.is_some() {
         record_stage(
@@ -149,7 +170,21 @@ pub fn search_with_store(
     let filename = {
         let _span =
             tracing::info_span!("search.filename", limit = filter_depths.filename).entered();
-        store.filename_chunks_filtered(params.query, filter_depths.filename, pushdown_filter)?
+        match (first_stage.filename, filter_depths.filename) {
+            (Some(index), depth) if depth > 0 => {
+                let hits = index
+                    .search(
+                        &FilenameQuery {
+                            text: params.query.to_string(),
+                        },
+                        unit_filter,
+                        depth,
+                    )
+                    .map_err(Error::Index)?;
+                map_filename_hits(params.hydration, &hits)?
+            }
+            _ => Vec::new(),
+        }
     };
     record_stage(
         params.telemetry,
@@ -160,7 +195,7 @@ pub fn search_with_store(
         filename.len(),
     );
 
-    let lexical_ids: Vec<i64> = lexical.iter().map(|(id, _)| *id).collect();
+    let lexical_ids: Vec<i64> = lexical.iter().map(|hit| hit.unit.0).collect();
     let semantic_ids: Vec<i64> = dense.iter().map(|(id, _)| *id).collect();
     let lexical_set: HashSet<i64> = lexical_ids.iter().copied().collect();
     let semantic_set: HashSet<i64> = semantic_ids.iter().copied().collect();
@@ -169,9 +204,9 @@ pub fn search_with_store(
     let candidate_cap_reached = cap_reached(
         &filter_depths,
         params.query_vector,
-        &lexical,
-        &dense,
-        &filename,
+        lexical.len(),
+        dense.len(),
+        filename.len(),
     );
 
     let started = Instant::now();
@@ -194,8 +229,11 @@ pub fn search_with_store(
         } else {
             pool_len.min(limit)
         };
-        let ids: Vec<i64> = fused[..fetch].iter().map(|(id, _)| *id).collect();
-        let contexts = store.chunk_contexts(&ids)?;
+        let ids: Vec<PassageId> = fused[..fetch]
+            .iter()
+            .map(|(id, _)| PassageId(*id))
+            .collect();
+        let contexts = params.hydration.hydrate(&ids).map_err(Error::Storage)?;
         let by_id: HashMap<i64, ChunkContext> = contexts
             .into_iter()
             .map(|context| (context.chunk_id, context))
@@ -335,16 +373,71 @@ pub fn search_with_store(
     })
 }
 
+/// The filter to push down, if every enabled backend applies it itself.
+///
+/// R22: a backend that does not declare `supports_pushdown` makes the caller
+/// post-filter and report `Post`, never `Pushdown`.
+fn pushdown_filter<'a>(
+    params: &SearchParameters<'a>,
+    depths: &CandidateDepths,
+) -> Option<&'a ResolvedFilter> {
+    let filter = params.filter.filter(|filter| !filter.is_empty())?;
+    params.allowed_files?;
+    if !filter
+        .active_kinds()
+        .iter()
+        .all(|kind| params.filter_support.supports(*kind))
+    {
+        return None;
+    }
+    let lexical = params.first_stage.lexical.filter(|_| depths.lexical > 0);
+    let filename = params.first_stage.filename.filter(|_| depths.filename > 0);
+    let vector = params
+        .first_stage
+        .vector
+        .filter(|_| depths.dense > 0 && params.query_vector.is_some());
+    let declared = |descriptor: &BackendDescriptor| descriptor.supports_pushdown;
+    if lexical.is_some_and(|index| !declared(index.descriptor())) {
+        return None;
+    }
+    if filename.is_some_and(|index| !declared(index.descriptor())) {
+        return None;
+    }
+    if vector.is_some_and(|index| !declared(index.descriptor())) {
+        return None;
+    }
+    Some(filter)
+}
+
+/// Map filename hits to the ordinal-0 passages of their files (R23).
+fn map_filename_hits(
+    hydration: &dyn Hydration,
+    hits: &[seeky_core::Scored<FileId>],
+) -> Result<Vec<i64>> {
+    if hits.is_empty() {
+        return Ok(Vec::new());
+    }
+    let files: Vec<FileId> = hits.iter().map(|hit| hit.unit).collect();
+    let passages = hydration
+        .ordinal_zero_passages(&files)
+        .map_err(Error::Storage)?;
+    Ok(passages
+        .into_iter()
+        .flatten()
+        .map(|passage| passage.0)
+        .collect())
+}
+
 fn cap_reached(
     depths: &CandidateDepths,
     query_vector: Option<&[f32]>,
-    lexical: &[(i64, f64)],
-    dense: &[(i64, f32)],
-    filename: &[i64],
+    lexical_len: usize,
+    dense_len: usize,
+    filename_len: usize,
 ) -> bool {
-    let lexical_capped = depths.lexical > 0 && lexical.len() == depths.lexical;
-    let dense_capped = query_vector.is_some() && depths.dense > 0 && dense.len() == depths.dense;
-    let filename_capped = depths.filename > 0 && filename.len() == depths.filename;
+    let lexical_capped = depths.lexical > 0 && lexical_len == depths.lexical;
+    let dense_capped = query_vector.is_some() && depths.dense > 0 && dense_len == depths.dense;
+    let filename_capped = depths.filename > 0 && filename_len == depths.filename;
     lexical_capped || dense_capped || filename_capped
 }
 
@@ -407,42 +500,6 @@ fn fts_query(query: &str) -> Option<String> {
     }
 }
 
-fn dense(
-    store: &dyn SearchStore,
-    query: &[f32],
-    dimension: usize,
-    limit: usize,
-    allowed: Option<&HashSet<i64>>,
-) -> Result<Vec<(i64, f32)>> {
-    if dimension == 0 || query.len() != dimension {
-        return Ok(Vec::new());
-    }
-    let mut scored = Vec::new();
-    for (chunk_id, vector) in store.all_embeddings()? {
-        if vector.len() != query.len() {
-            continue;
-        }
-        if let Some(allowed) = allowed
-            && !allowed.contains(&chunk_id)
-        {
-            continue;
-        }
-        let score: f32 = vector.iter().zip(query.iter()).map(|(a, b)| a * b).sum();
-        if !score.is_finite() {
-            return Err(Error::Internal("non-finite dense score".into()));
-        }
-        scored.push((chunk_id, score));
-    }
-    scored.sort_by(|left, right| {
-        right
-            .1
-            .total_cmp(&left.1)
-            .then_with(|| left.0.cmp(&right.0))
-    });
-    scored.truncate(limit);
-    Ok(scored)
-}
-
 fn rrf(rankings: &[Vec<i64>], k: f64) -> Vec<(i64, f64)> {
     let mut scores: HashMap<i64, f64> = HashMap::new();
     for ranking in rankings {
@@ -485,95 +542,223 @@ fn snippet(text: &str, query: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use seeky_core::FilterKind;
+    use seeky_core::{FilterKind, IndexKind, Metric, Modality, Scored, StoreError, VectorSpace};
 
     /// Embedding dimension of the synthetic test vectors.
     const TEST_DIM: usize = 384;
 
-    /// In-memory store with full metadata, used for pipeline property tests.
+    /// In-memory corpus with full metadata, used for pipeline property tests.
     struct FakeStore {
         chunks: Vec<ChunkContext>,
         lexical: Vec<(i64, f64)>,
-        filename: Vec<i64>,
+        filename: Vec<(i64, i64)>,
         embeddings: Vec<(i64, Vec<f32>)>,
         supports_pushdown: bool,
+        lexical_descriptor: BackendDescriptor,
+        filename_descriptor: BackendDescriptor,
+        vector_descriptor: BackendDescriptor,
+        space: VectorSpace,
     }
 
-    impl SearchStore for FakeStore {
-        fn all_embeddings(&self) -> seeky_store::Result<Vec<(i64, Vec<f32>)>> {
-            Ok(self.embeddings.clone())
+    impl FakeStore {
+        fn new(
+            chunks: Vec<ChunkContext>,
+            lexical: Vec<(i64, f64)>,
+            filename: Vec<(i64, i64)>,
+            embeddings: Vec<(i64, Vec<f32>)>,
+            supports_pushdown: bool,
+        ) -> Self {
+            let descriptor = |kind, backend| BackendDescriptor {
+                kind,
+                backend,
+                backend_version: 1,
+                build_key: "bk".into(),
+                supports_pushdown,
+            };
+            Self {
+                chunks,
+                lexical,
+                filename,
+                embeddings,
+                supports_pushdown,
+                lexical_descriptor: descriptor(IndexKind::Lexical, "fake-lexical"),
+                filename_descriptor: descriptor(IndexKind::Filename, "fake-filename"),
+                vector_descriptor: descriptor(IndexKind::Vector, "fake-vector"),
+                space: VectorSpace {
+                    space_key: "fake-space".into(),
+                    parity_group: "pg".into(),
+                    modality: Modality::Text,
+                    dimension: TEST_DIM as u32,
+                    encoding: "f32le".into(),
+                    metric: Metric::Dot,
+                },
+            }
         }
 
-        fn chunk_contexts(&self, ids: &[i64]) -> seeky_store::Result<Vec<ChunkContext>> {
+        fn allowed_ids(&self, filter: UnitFilter<'_>) -> Option<Vec<i64>> {
+            let UnitFilter::Files(files) = filter else {
+                return None;
+            };
+            if !self.supports_pushdown {
+                return None;
+            }
+            Some(
+                self.chunks
+                    .iter()
+                    .filter(|chunk| files.contains(FileId(chunk.chunk_id)))
+                    .map(|chunk| chunk.chunk_id)
+                    .collect(),
+            )
+        }
+    }
+
+    struct FakeLexical<'a> {
+        store: &'a FakeStore,
+    }
+
+    impl LexicalIndex for FakeLexical<'_> {
+        fn descriptor(&self) -> &BackendDescriptor {
+            &self.store.lexical_descriptor
+        }
+
+        fn search(
+            &self,
+            _query: &LexicalQuery,
+            filter: UnitFilter<'_>,
+            limit: usize,
+        ) -> std::result::Result<Vec<Scored<PassageId>>, IndexError> {
+            let allowed = self.store.allowed_ids(filter);
+            Ok(self
+                .store
+                .lexical
+                .iter()
+                .filter(|(id, _)| allowed.as_ref().is_none_or(|allowed| allowed.contains(id)))
+                .take(limit)
+                .map(|(id, score)| Scored {
+                    unit: PassageId(*id),
+                    score: *score as f32,
+                })
+                .collect())
+        }
+    }
+
+    struct FakeFilename<'a> {
+        store: &'a FakeStore,
+    }
+
+    impl FilenameIndex for FakeFilename<'_> {
+        fn descriptor(&self) -> &BackendDescriptor {
+            &self.store.filename_descriptor
+        }
+
+        fn search(
+            &self,
+            _query: &FilenameQuery,
+            filter: UnitFilter<'_>,
+            limit: usize,
+        ) -> std::result::Result<Vec<Scored<FileId>>, IndexError> {
+            let allowed = match filter {
+                UnitFilter::Files(files) if self.store.supports_pushdown => Some(files),
+                _ => None,
+            };
+            Ok(self
+                .store
+                .filename
+                .iter()
+                .filter(|(file, _)| allowed.is_none_or(|allowed| allowed.contains(FileId(*file))))
+                .take(limit)
+                .enumerate()
+                .map(|(index, (file, _))| Scored {
+                    unit: FileId(*file),
+                    score: 1.0 / (index as f32 + 1.0),
+                })
+                .collect())
+        }
+    }
+
+    struct FakeVector<'a> {
+        store: &'a FakeStore,
+    }
+
+    impl VectorIndex for FakeVector<'_> {
+        fn descriptor(&self) -> &BackendDescriptor {
+            &self.store.vector_descriptor
+        }
+
+        fn space(&self) -> &VectorSpace {
+            &self.store.space
+        }
+
+        fn search(
+            &self,
+            query: &QueryVector<'_>,
+            filter: UnitFilter<'_>,
+            limit: usize,
+        ) -> std::result::Result<Vec<Scored<UnitRef>>, IndexError> {
+            if query.space_key != self.store.space.space_key {
+                return Err(IndexError::SpaceMismatch);
+            }
+            if query.values.len() != TEST_DIM {
+                return Err(IndexError::DimensionMismatch {
+                    expected: TEST_DIM as u32,
+                    got: u32::try_from(query.values.len()).unwrap_or(u32::MAX),
+                });
+            }
+            let allowed = self.store.allowed_ids(filter);
+            let mut scored: Vec<Scored<UnitRef>> = self
+                .store
+                .embeddings
+                .iter()
+                .filter(|(id, _)| allowed.as_ref().is_none_or(|allowed| allowed.contains(id)))
+                .map(|(id, vector)| {
+                    let score: f32 = vector
+                        .iter()
+                        .zip(query.values.iter())
+                        .map(|(a, b)| a * b)
+                        .sum();
+                    Scored {
+                        unit: UnitRef::Passage(PassageId(*id)),
+                        score,
+                    }
+                })
+                .collect();
+            scored.sort_by(|left, right| {
+                right
+                    .score
+                    .total_cmp(&left.score)
+                    .then_with(|| left.unit.cmp(&right.unit))
+            });
+            scored.truncate(limit);
+            Ok(scored)
+        }
+    }
+
+    impl Hydration for FakeStore {
+        fn hydrate(&self, ids: &[PassageId]) -> std::result::Result<Vec<ChunkContext>, StoreError> {
             Ok(ids
                 .iter()
                 .filter_map(|id| {
                     self.chunks
                         .iter()
-                        .find(|chunk| chunk.chunk_id == *id)
+                        .find(|chunk| chunk.chunk_id == id.0)
                         .cloned()
                 })
                 .collect())
         }
 
-        fn bm25_filtered(
+        fn ordinal_zero_passages(
             &self,
-            _query: &str,
-            limit: usize,
-            filter: Option<&ResolvedFilter>,
-        ) -> seeky_store::Result<Vec<(i64, f64)>> {
-            Ok(self
-                .lexical
+            files: &[FileId],
+        ) -> std::result::Result<Vec<Option<PassageId>>, StoreError> {
+            Ok(files
                 .iter()
-                .copied()
-                .filter(|(id, _)| match filter {
-                    Some(filter) if self.supports_pushdown => self
-                        .chunks
+                .map(|file| {
+                    self.filename
                         .iter()
-                        .find(|chunk| chunk.chunk_id == *id)
-                        .is_some_and(|chunk| context_matches(filter, chunk)),
-                    _ => true,
+                        .find(|(candidate, _)| FileId(*candidate) == *file)
+                        .map(|(_, passage)| PassageId(*passage))
                 })
-                .take(limit)
                 .collect())
-        }
-
-        fn filename_chunks_filtered(
-            &self,
-            _query: &str,
-            limit: usize,
-            filter: Option<&ResolvedFilter>,
-        ) -> seeky_store::Result<Vec<i64>> {
-            Ok(self
-                .filename
-                .iter()
-                .copied()
-                .filter(|id| match filter {
-                    Some(filter) if self.supports_pushdown => self
-                        .chunks
-                        .iter()
-                        .find(|chunk| chunk.chunk_id == *id)
-                        .is_some_and(|chunk| context_matches(filter, chunk)),
-                    _ => true,
-                })
-                .take(limit)
-                .collect())
-        }
-
-        fn chunk_ids_matching(&self, filter: &ResolvedFilter) -> seeky_store::Result<Vec<i64>> {
-            Ok(self
-                .chunks
-                .iter()
-                .filter(|chunk| context_matches(filter, chunk))
-                .map(|chunk| chunk.chunk_id)
-                .collect())
-        }
-
-        fn missing_filter_metadata(
-            &self,
-            _filter: &ResolvedFilter,
-        ) -> seeky_store::Result<Option<&'static str>> {
-            Ok(None)
         }
     }
 
@@ -593,6 +778,53 @@ mod tests {
         }
     }
 
+    /// Run the pipeline over a fake corpus.
+    #[allow(clippy::too_many_arguments)]
+    fn run(
+        store: &FakeStore,
+        query: &str,
+        query_vector: Option<&[f32]>,
+        limit: usize,
+        depths: CandidateDepths,
+        filter: Option<&ResolvedFilter>,
+        filter_support: FilterSupport,
+        telemetry: bool,
+    ) -> Result<SearchResult> {
+        let lexical = FakeLexical { store };
+        let filename = FakeFilename { store };
+        let vector = FakeVector { store };
+        let allowed_files = if filter.is_some() {
+            Some(FileSet::new(
+                store
+                    .chunks
+                    .iter()
+                    .filter(|chunk| filter.is_none_or(|filter| context_matches(filter, chunk)))
+                    .map(|chunk| FileId(chunk.chunk_id))
+                    .collect(),
+            ))
+        } else {
+            None
+        };
+        let first_stage = FirstStage {
+            lexical: Some(&lexical),
+            filename: Some(&filename),
+            vector: Some(&vector),
+        };
+        let allowed = allowed_files.as_ref();
+        search_first_stage(&SearchParameters {
+            query,
+            query_vector,
+            limit,
+            candidate_depths: depths,
+            filter,
+            filter_support,
+            allowed_files: allowed,
+            first_stage,
+            hydration: store,
+            telemetry,
+        })
+    }
+
     #[test]
     fn equal_scores_order_by_document_then_offsets() {
         // SPEC-0002-R18
@@ -601,31 +833,28 @@ mod tests {
             context(6, "c", 0, 10, "txt"),
             context(5, "c", 5, 15, "txt"),
         ];
-        let store = FakeStore {
+        let store = FakeStore::new(
             chunks,
             // One rank-0 candidate per channel: all three fuse to 1/61.
-            lexical: vec![(5, -1.0)],
-            filename: vec![2],
-            embeddings: vec![(6, vec![1.0; TEST_DIM])],
-            supports_pushdown: true,
-        };
+            vec![(5, 1.0)],
+            vec![(2, 2)],
+            vec![(6, vec![1.0; TEST_DIM])],
+            true,
+        );
         let query_vector = vec![1.0_f32; TEST_DIM];
-        let result = search_with_store(
+        let result = run(
             &store,
-            &SearchParameters {
-                query: "same",
-                query_vector: Some(&query_vector),
-                limit: 10,
-                candidate_depths: CandidateDepths {
-                    filename: 40,
-                    lexical: 80,
-                    dense: 80,
-                },
-                query_dimension: TEST_DIM,
-                filter: None,
-                filter_support: FilterSupport::FULL,
-                telemetry: false,
+            "same",
+            Some(&query_vector),
+            10,
+            CandidateDepths {
+                filename: 40,
+                lexical: 80,
+                dense: 80,
             },
+            None,
+            FilterSupport::FULL,
+            false,
         )
         .expect("search");
         let order: Vec<(&str, i64)> = result
@@ -651,33 +880,30 @@ mod tests {
                 )
             })
             .collect();
-        let store = FakeStore {
+        let store = FakeStore::new(
             chunks,
-            lexical: (1..=10).map(|id| (id, -(id as f64))).collect(),
-            filename: vec![],
-            embeddings: vec![],
-            supports_pushdown: false,
-        };
+            (1..=10).map(|id| (id, id as f64)).collect(),
+            Vec::new(),
+            Vec::new(),
+            false,
+        );
         let filter = ResolvedFilter {
             extensions: vec!["txt".into()],
             ..ResolvedFilter::default()
         };
-        let result = search_with_store(
+        let result = run(
             &store,
-            &SearchParameters {
-                query: "any",
-                query_vector: None,
-                limit: 2,
-                candidate_depths: CandidateDepths {
-                    filename: 40,
-                    lexical: 80,
-                    dense: 0,
-                },
-                query_dimension: 0,
-                filter: Some(&filter),
-                filter_support: FilterSupport::NONE,
-                telemetry: false,
+            "any",
+            None,
+            2,
+            CandidateDepths {
+                filename: 40,
+                lexical: 80,
+                dense: 0,
             },
+            Some(&filter),
+            FilterSupport::NONE,
+            false,
         )
         .expect("search");
         let report = result.filter.expect("filter report");
@@ -688,6 +914,35 @@ mod tests {
         // Survivors keep the unfiltered ranking order: doc02 then doc04.
         let ids: Vec<&str> = result.hits.iter().map(|hit| hit.doc_id.as_str()).collect();
         assert_eq!(ids, vec!["doc02", "doc04"]);
+    }
+
+    #[test]
+    fn non_pushdown_backend_reports_post() {
+        // SPEC-0006-R22: a backend without push-down forces a Post report.
+        let chunks = vec![context(1, "a", 0, 10, "txt")];
+        let store = FakeStore::new(chunks, vec![(1, 1.0)], Vec::new(), Vec::new(), false);
+        let filter = ResolvedFilter {
+            extensions: vec!["txt".into()],
+            ..ResolvedFilter::default()
+        };
+        let result = run(
+            &store,
+            "any",
+            None,
+            10,
+            CandidateDepths {
+                filename: 40,
+                lexical: 80,
+                dense: 0,
+            },
+            Some(&filter),
+            FilterSupport::FULL,
+            false,
+        )
+        .expect("search");
+        let report = result.filter.expect("filter report");
+        assert_eq!(report.mode, FilterMode::Post);
+        assert_eq!(report.applications[0].mode, FilterMode::Post);
     }
 
     #[test]
@@ -704,33 +959,30 @@ mod tests {
                 )
             })
             .collect();
-        let store = FakeStore {
+        let store = FakeStore::new(
             chunks,
-            lexical: (1..=4).map(|id| (id, -(id as f64))).collect(),
-            filename: vec![],
-            embeddings: vec![],
-            supports_pushdown: false,
-        };
+            (1..=4).map(|id| (id, id as f64)).collect(),
+            Vec::new(),
+            Vec::new(),
+            false,
+        );
         let filter = ResolvedFilter {
             extensions: vec!["txt".into()],
             ..ResolvedFilter::default()
         };
-        let result = search_with_store(
+        let result = run(
             &store,
-            &SearchParameters {
-                query: "any",
-                query_vector: None,
-                limit: 4,
-                candidate_depths: CandidateDepths {
-                    filename: 40,
-                    lexical: 4,
-                    dense: 0,
-                },
-                query_dimension: 0,
-                filter: Some(&filter),
-                filter_support: FilterSupport::NONE,
-                telemetry: false,
+            "any",
+            None,
+            4,
+            CandidateDepths {
+                filename: 40,
+                lexical: 4,
+                dense: 0,
             },
+            Some(&filter),
+            FilterSupport::NONE,
+            false,
         )
         .expect("search");
         let report = result.filter.expect("filter report");
@@ -744,34 +996,25 @@ mod tests {
     fn filter_report_records_pushdown_mode_per_predicate() {
         // SPEC-0002-R22
         let chunks = vec![context(1, "a", 0, 10, "txt")];
-        let store = FakeStore {
-            chunks,
-            lexical: vec![(1, -1.0)],
-            filename: vec![],
-            embeddings: vec![],
-            supports_pushdown: true,
-        };
+        let store = FakeStore::new(chunks, vec![(1, 1.0)], Vec::new(), Vec::new(), true);
         let filter = ResolvedFilter {
             extensions: vec!["txt".into()],
             modified_after_ns: Some(0),
             ..ResolvedFilter::default()
         };
-        let result = search_with_store(
+        let result = run(
             &store,
-            &SearchParameters {
-                query: "any",
-                query_vector: None,
-                limit: 10,
-                candidate_depths: CandidateDepths {
-                    filename: 40,
-                    lexical: 80,
-                    dense: 0,
-                },
-                query_dimension: 0,
-                filter: Some(&filter),
-                filter_support: FilterSupport::FULL,
-                telemetry: false,
+            "any",
+            None,
+            10,
+            CandidateDepths {
+                filename: 40,
+                lexical: 80,
+                dense: 0,
             },
+            Some(&filter),
+            FilterSupport::FULL,
+            false,
         )
         .expect("search");
         let report = result.filter.expect("filter report");
@@ -794,7 +1037,7 @@ mod tests {
     }
 
     /// Property (SPEC-0002-R18): the fused ranking does not depend on the
-    /// order in which the store yields its candidates.
+    /// order in which a backend yields its candidates.
     #[test]
     fn candidate_insertion_order_does_not_change_ranking() {
         let ids = [7_i64, 3, 9, 1, 5];
@@ -812,29 +1055,20 @@ mod tests {
             if reversed {
                 embeddings.reverse();
             }
-            let store = FakeStore {
-                chunks: contexts.clone(),
-                lexical: vec![],
-                filename: vec![],
-                embeddings,
-                supports_pushdown: true,
-            };
-            let result = search_with_store(
+            let store = FakeStore::new(contexts.clone(), Vec::new(), Vec::new(), embeddings, true);
+            let result = run(
                 &store,
-                &SearchParameters {
-                    query: "any",
-                    query_vector: Some(&query_vector),
-                    limit: 10,
-                    candidate_depths: CandidateDepths {
-                        filename: 40,
-                        lexical: 80,
-                        dense: 80,
-                    },
-                    query_dimension: TEST_DIM,
-                    filter: None,
-                    filter_support: FilterSupport::FULL,
-                    telemetry: false,
+                "any",
+                Some(&query_vector),
+                10,
+                CandidateDepths {
+                    filename: 40,
+                    lexical: 80,
+                    dense: 80,
                 },
+                None,
+                FilterSupport::FULL,
+                false,
             )
             .expect("search");
             let ranking: Vec<(i64, f64)> = result
@@ -851,33 +1085,90 @@ mod tests {
 
     #[test]
     fn empty_store_returns_empty_result() {
-        let store = FakeStore {
-            chunks: vec![],
-            lexical: vec![],
-            filename: vec![],
-            embeddings: vec![],
-            supports_pushdown: true,
-        };
-        let result = search_with_store(
+        let store = FakeStore::new(Vec::new(), Vec::new(), Vec::new(), Vec::new(), true);
+        let result = run(
             &store,
-            &SearchParameters {
-                query: "none",
-                query_vector: None,
-                limit: 20,
-                candidate_depths: CandidateDepths {
-                    filename: 40,
-                    lexical: 80,
-                    dense: 0,
-                },
-                query_dimension: 0,
-                filter: None,
-                filter_support: FilterSupport::FULL,
-                telemetry: true,
+            "none",
+            None,
+            20,
+            CandidateDepths {
+                filename: 40,
+                lexical: 80,
+                dense: 0,
             },
+            None,
+            FilterSupport::FULL,
+            true,
         )
         .expect("search");
         assert!(result.hits.is_empty());
         assert_eq!(result.depth.returned_hits, 0);
         assert_eq!(result.stages.len(), 3);
+    }
+
+    #[test]
+    fn missing_indexes_leave_the_other_channels_serving() {
+        // A generation without a lexical component still answers with filename.
+        let store = FakeStore::new(
+            vec![context(1, "a", 0, 10, "txt")],
+            Vec::new(),
+            vec![(1, 1)],
+            Vec::new(),
+            true,
+        );
+        let filename = FakeFilename { store: &store };
+        let result = search_first_stage(&SearchParameters {
+            query: "a",
+            query_vector: None,
+            limit: 10,
+            candidate_depths: CandidateDepths {
+                filename: 40,
+                lexical: 80,
+                dense: 0,
+            },
+            filter: None,
+            filter_support: FilterSupport::FULL,
+            allowed_files: None,
+            first_stage: FirstStage {
+                lexical: None,
+                filename: Some(&filename),
+                vector: None,
+            },
+            hydration: &store,
+            telemetry: false,
+        })
+        .expect("search");
+        assert_eq!(result.hits.len(), 1);
+        assert_eq!(result.hits[0].matched, vec!["filename".to_string()]);
+    }
+
+    #[test]
+    fn query_without_a_matching_space_degrades_to_lexical() {
+        // SPEC-0006-R24: the instance rejects; v1 search stays available.
+        let store = FakeStore::new(
+            vec![context(1, "a", 0, 10, "txt")],
+            vec![(1, 1.0)],
+            Vec::new(),
+            Vec::new(),
+            true,
+        );
+        let short = vec![1.0_f32; TEST_DIM - 1];
+        let result = run(
+            &store,
+            "any",
+            Some(&short),
+            10,
+            CandidateDepths {
+                filename: 40,
+                lexical: 80,
+                dense: 80,
+            },
+            None,
+            FilterSupport::FULL,
+            false,
+        )
+        .expect("search");
+        assert_eq!(result.hits.len(), 1);
+        assert_eq!(result.hits[0].matched, vec!["bm25".to_string()]);
     }
 }

@@ -7,7 +7,6 @@
 mod common;
 
 use common::*;
-use seeky_store::SearchStore;
 
 #[test]
 fn poc_db_migrates_without_loss() -> TestResult {
@@ -133,9 +132,9 @@ fn poc_migration_preserves_lexical_and_filename_results() -> TestResult {
         let lexical: Vec<(i64, f64)> = if fts.is_empty() {
             Vec::new()
         } else {
-            snapshot.bm25_filtered(&fts, 20, None)?
+            lexical_bm25(&snapshot, &fts, 20)?
         };
-        let filename = snapshot.filename_chunks_filtered(query, 20, None)?;
+        let filename = filename_passage_ids(&snapshot, query, 20)?;
         assert_eq!(
             lexical.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
             before[index]
@@ -146,8 +145,10 @@ fn poc_migration_preserves_lexical_and_filename_results() -> TestResult {
             "lexical ranking changed for {query:?}"
         );
         for ((_, expected), (_, actual)) in before[index].0.iter().zip(&lexical) {
+            // SPEC-0006 section 4.4 fixes the trait score at f32, so the PoC
+            // f64 value is compared exactly at that precision.
             assert!(
-                (expected - actual).abs() < 1e-9,
+                f64::from(*expected as f32) == *actual,
                 "lexical score changed for {query:?}: {expected} vs {actual}"
             );
         }

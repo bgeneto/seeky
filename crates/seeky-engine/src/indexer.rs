@@ -548,8 +548,24 @@ mod tests {
 
         // Filename/path matching is part of hybrid retrieval.
         let query_vector = embedder.embed_query("atlas").expect("embed query").values;
-        let hits = seeky_search::search(&snapshot(&store), "atlas", Some(&query_vector), 10)
-            .expect("search");
+        let hits = {
+            let snapshot = snapshot(&store);
+            let lexical = snapshot.lexical().expect("lexical");
+            let filename = snapshot.filename().expect("filename");
+            let vector = snapshot.vector(seeky_core::Modality::Text).expect("vector");
+            seeky_search::search(
+                &seeky_search::FirstStage {
+                    lexical,
+                    filename,
+                    vector,
+                },
+                &snapshot,
+                "atlas",
+                Some(&query_vector),
+                10,
+            )
+            .expect("search")
+        };
         assert!(
             hits.iter().any(
                 |hit| hit.title == "atlas-notes" && hit.matched.iter().any(|m| m == "filename")
