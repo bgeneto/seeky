@@ -11,13 +11,11 @@ mod common;
 
 use common::{NoopEvents, TestDir, lexical_engine, write_documents};
 use seeky_core::{
-    ActiveModelDescriptor, BAND_RECONCILE, CancelToken, GovernorHint, InferError, JobTrigger, Lane,
-    Modality, ModelRole, NewJob, Precision, ProviderKind, ReconcileReport, ReconcileState, RelPath,
-    TaggedVector, TextEmbedder,
+    ActiveModelDescriptor, CancelToken, GovernorHint, InferError, Modality, ModelRole, Precision,
+    ProviderKind, ReconcileReport, ReconcileState, TaggedVector, TextEmbedder,
 };
 use seeky_engine::indexing::ReconcileScope;
 use seeky_engine::{Engine, EngineConfig, SearchRequest};
-use seeky_store::{Store, StoreConfig, VolumeDiskSpace, WriteCommand};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -338,41 +336,6 @@ fn fake_engine(
     )?)
 }
 
-/// Re-arm the one file's semantic job after the fast commit.
-///
-/// WP-3.2 owns the lane ordering; this harness needs a committed passage and a
-/// live generation before it can measure cache reuse on a rename.
-fn rearm_semantic_job(test_dir: &TestDir) -> Result<(), Box<dyn std::error::Error>> {
-    let data_dir = test_dir.join("data");
-    let store = Store::open(
-        StoreConfig::new(data_dir.clone()),
-        Arc::new(VolumeDiskSpace::new(data_dir)),
-    )?;
-    let (root, generation) = {
-        let snapshot = store.read()?;
-        let root = snapshot.list_roots()?.into_iter().next().ok_or("root")?;
-        let generation = snapshot
-            .text()
-            .map(|text| text.generation)
-            .ok_or("generation")?;
-        (root.id, generation)
-    };
-    store
-        .writer()
-        .submit(WriteCommand::EnqueueJobs(vec![NewJob {
-            root_id: root,
-            rel_path: RelPath("renewal.txt".into()),
-            lane: Lane::Semantic,
-            trigger: JobTrigger::Reconcile,
-            priority: BAND_RECONCILE,
-            generation,
-            enqueued_at_ms: seeky_engine::indexing::now_ms(),
-        }]))?
-        .wait()?;
-    store.shutdown()?;
-    Ok(())
-}
-
 // SPEC-0007-R28: on a platform without a stable identity, a rename is a delete
 // plus a create and the cache makes it cost zero embeddings.
 #[cfg(windows)]
@@ -386,25 +349,30 @@ fn rename_without_identity_reuses_cached_vectors() -> common::TestResult {
         &old,
         "The contract renewal term is twelve months and this sentence is long enough.",
     )?;
-    let engine = fake_engine(&test_dir, Arc::new(FakeEmbedder::new()))?;
+    let first = Arc::new(FakeEmbedder::new());
+    let engine = fake_engine(&test_dir, first.clone())?;
     engine.index_path(&corpus)?;
     assert!(wait_for_drain(&engine));
-    engine.shutdown()?;
-
-    // The fast commit is durable; re-arm the semantic job so the cache is warm
-    // before the rename (lane ordering is WP-3.2's).
-    rearm_semantic_job(&test_dir)?;
-    let embedder = Arc::new(FakeEmbedder::new());
-    let engine = fake_engine(&test_dir, embedder.clone())?;
-    assert!(wait_for_drain(&engine));
+    // WP-3.2 lane ordering: the semantic job runs after the fast commit of the
+    // same path, in the same session, so the cache is warm without a re-arm.
     assert!(
-        embedder.passages.load(Ordering::SeqCst) > 0,
+        first.passages.load(Ordering::SeqCst) > 0,
         "the semantic job embeds: status={:?}",
         engine.index_control().status()
     );
     assert_eq!(
         engine.index_control().status().coverage[0].passages_embedded,
         1
+    );
+    engine.shutdown()?;
+
+    let embedder = Arc::new(FakeEmbedder::new());
+    let engine = fake_engine(&test_dir, embedder.clone())?;
+    assert!(wait_for_drain(&engine));
+    assert_eq!(
+        embedder.passages.load(Ordering::SeqCst),
+        0,
+        "the warm cache serves the unchanged file"
     );
     engine.shutdown()?;
 

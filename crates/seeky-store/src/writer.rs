@@ -661,8 +661,8 @@ fn commit_file(
     conn.execute(
         "INSERT INTO files(
            doc_id, root_id, rel_path, path, title, ext, file_class, size, modified,
-           modified_ns, file_key, status, indexed_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10, 'indexed', ?11)",
+           modified_ns, file_key, content_hash, simhash, language, status, indexed_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 'indexed', ?14)",
         params![
             doc_id,
             file.root_id,
@@ -674,6 +674,9 @@ fn commit_file(
             file.modified,
             file.modified_ns,
             file.file_key,
+            blake3::hash(file.content.as_bytes()).as_bytes().as_slice(),
+            simhash64(&file.content),
+            file.language,
             db::now_secs()
         ],
     )
@@ -694,7 +697,7 @@ fn commit_file(
             "INSERT INTO passages(
                file_id, chunking_id, ordinal, text, start_offset, end_offset, page,
                locator, heading_path, token_len, text_hash, source
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, NULL, NULL, ?8, 'extracted')",
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, NULL, ?8, ?9, 'extracted')",
             params![
                 file_id,
                 chunking_id,
@@ -703,6 +706,7 @@ fn commit_file(
                 passage.start,
                 passage.end,
                 passage.page,
+                passage.token_len,
                 text_hash.as_bytes().as_slice()
             ],
         )
@@ -730,6 +734,40 @@ fn commit_file(
         )?;
     }
     Ok(())
+}
+
+/// A deterministic 64-bit SimHash of a document's word tokens.
+///
+/// The value is a near-duplicate key: documents that differ in a few tokens
+/// keep a small Hamming distance. It never leaves the store as content and is
+/// not part of the embedding input (SPEC-0007-R16, §5.5).
+fn simhash64(text: &str) -> i64 {
+    let mut weights = [0_i64; 64];
+    let mut tokens = 0_u32;
+    for token in text.split(|character: char| !character.is_alphanumeric()) {
+        if token.is_empty() {
+            continue;
+        }
+        let hash = blake3::hash(token.to_lowercase().as_bytes());
+        let mut value = 0_u64;
+        for byte in &hash.as_bytes()[..8] {
+            value = (value << 8) | u64::from(*byte);
+        }
+        for (bit, weight) in weights.iter_mut().enumerate() {
+            *weight += if (value >> bit) & 1 == 1 { 1 } else { -1 };
+        }
+        tokens += 1;
+    }
+    if tokens == 0 {
+        return 0;
+    }
+    let mut value = 0_u64;
+    for (bit, weight) in weights.iter().enumerate() {
+        if *weight >= 0 {
+            value |= 1_u64 << bit;
+        }
+    }
+    value as i64
 }
 
 fn validate_vector(values: &[f32], dimension: Option<u32>) -> Result<()> {
@@ -1017,6 +1055,7 @@ mod tests {
                 page: None,
                 start: 0,
                 end: 1,
+                token_len: None,
             })
             .collect();
         WriteCommand::CommitFile {
@@ -1029,6 +1068,7 @@ mod tests {
                 modified: 0,
                 modified_ns: 0,
                 file_key: None,
+                language: None,
                 content: String::new(),
             },
             passages: records,

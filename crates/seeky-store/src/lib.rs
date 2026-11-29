@@ -49,7 +49,10 @@ pub use filename_challenger::{
 pub use index::{
     BackendOpenCounts, ExactF32VectorIndex, IndexBackends, SqlFilenameIndex, SqliteLexicalIndex,
 };
-pub use reader::{GenerationSnapshot, Hydrated, InstanceRef, ReadSnapshot, Retriever};
+pub use reader::{
+    FileIntegrity, GenerationSnapshot, GenerationSpace, Hydrated, InstanceRef, ReadSnapshot,
+    Retriever,
+};
 pub use report::{ComponentStatus, GenerationStatus, InstanceStorage, StorageReport};
 pub use seeky_core::{
     BackendChoice, ChangeSeq, ChannelId, ChunkContext, EntityKind, FileId, FileSet,

@@ -61,6 +61,80 @@ fn committed_write_visible_to_next_snapshot() -> TestResult {
     Ok(())
 }
 
+// SPEC-0007-R16: the fast-lane commit persists the file's signature, content
+// hash, SimHash, language, and the passages' token estimates in one command.
+#[test]
+fn fast_commit_writes_signature_hash_simhash_and_language() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let root_id = seed_root(&store, &corpus);
+    let path = corpus.join("contrato.txt");
+    let content = "O contrato de renovação anual tem uma cláusula de aviso prévio de trinta dias.";
+    let mut file = file_record(&root_id, &path, "contrato", content);
+    file.language = Some("pt".to_string());
+    file.modified_ns = 1_700_000_000_123_456_789;
+    let mut records =
+        passages("O contrato de renovação anual tem uma cláusula.\nAviso prévio de trinta dias.");
+    for passage in &mut records {
+        passage.token_len = Some(11);
+    }
+    store
+        .writer()
+        .submit(WriteCommand::CommitFile {
+            file,
+            passages: records,
+            jobs_done: Vec::new(),
+        })?
+        .wait()?;
+
+    let snapshot = store.read()?;
+    let integrity = snapshot
+        .file_integrity(&path.to_string_lossy())?
+        .expect("the committed row");
+    assert_eq!(
+        integrity.content_hash,
+        blake3::hash(content.as_bytes()).as_bytes().to_vec(),
+        "the content hash is blake3 of the committed text"
+    );
+    assert_ne!(integrity.simhash, 0, "a non-empty document has a SimHash");
+    assert_eq!(integrity.language.as_deref(), Some("pt"));
+    let stored = snapshot.passages_for_file(
+        *snapshot
+            .file_ids_under_path(&root_id, &path)?
+            .first()
+            .expect("the file row"),
+    )?;
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[0].token_len, Some(11));
+    assert_eq!(stored[1].token_len, Some(11));
+    let signature = snapshot
+        .document_signature(&path)?
+        .expect("the signature is committed");
+    assert_eq!(signature.size, content.len() as i64);
+    assert_eq!(signature.modified_ns, 1_700_000_000_123_456_789);
+    // The same document has the same SimHash; a different one does not.
+    let again = file_record(&root_id, &corpus.join("copia.txt"), "copia", content);
+    store
+        .writer()
+        .submit(WriteCommand::CommitFile {
+            file: again,
+            passages: passages("O contrato de renovação anual tem uma cláusula."),
+            jobs_done: Vec::new(),
+        })?
+        .wait()?;
+    let copy = store
+        .read()?
+        .file_integrity(&corpus.join("copia.txt").to_string_lossy())?
+        .expect("the copy");
+    assert_eq!(
+        copy.simhash, integrity.simhash,
+        "a copy is a near-duplicate"
+    );
+    Ok(())
+}
+
 #[test]
 fn writes_before_pause_are_durable_and_later_ones_rejected() -> TestResult {
     // SPEC-0006-R15 (the pause flag, without a fault)
@@ -301,6 +375,7 @@ fn writer_api_takes_prepared_data_only() {
         modified: 0,
         modified_ns: 0,
         file_key: None,
+        language: None,
         content: "alpha".into(),
     };
     let _ = seeky_store::PassageRecord {
@@ -309,6 +384,7 @@ fn writer_api_takes_prepared_data_only() {
         page: None,
         start: 0,
         end: 5,
+        token_len: None,
     };
 }
 

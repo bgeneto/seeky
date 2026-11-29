@@ -665,6 +665,7 @@ impl Engine {
                 )),
                 test_lexical,
                 chunk_plan,
+                control_channel.clone(),
             )),
             events_bus.clone(),
             control_channel,
@@ -1060,6 +1061,10 @@ impl Engine {
         };
         let started = Instant::now();
         let _span = tracing::info_span!("search", limit).entered();
+        // R6/R18: the query counts as interactive work, so the lanes yield at
+        // their next batch window. The guard is an atomic, never a lock: search
+        // does not wait for indexing and indexing does not hold search back.
+        let _query = self.inner.scheduler.query_guard();
 
         let semantic_used = ensure_engine(&self.inner).is_ok()
             && self

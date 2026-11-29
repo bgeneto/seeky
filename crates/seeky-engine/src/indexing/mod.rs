@@ -6,6 +6,7 @@
 //! two data commits; `seeky-core` owns the types. This module holds no SQL and
 //! no `rusqlite` type (SPEC-0001 §4.4, SPEC-0007 §6.3).
 
+mod batching;
 mod control;
 mod governor;
 mod ingress;
@@ -14,13 +15,14 @@ mod lock;
 mod reconcile;
 mod scheduler;
 
+pub use batching::{Window, plan_window};
 pub use control::IndexControl;
 pub use governor::{
     CpuOnlyProvider, CpuShare, Governor, MemoryGauge, PowerStatus, ProviderSelector, SystemPower,
     UnknownMemory,
 };
 pub use ingress::{FileClass, class_of_ext, class_of_rel_path};
-pub use lanes::{EmbedderSource, FileLaneExecutor};
+pub use lanes::{EmbedderSource, FileLaneExecutor, embedding_input};
 pub use lock::{InstanceLock, InstanceLockError};
 pub(crate) use reconcile::ReconcileCoordinator;
 pub use reconcile::{JournalMode, ReconcileConfig, ReconcileScope};
@@ -29,7 +31,6 @@ pub use scheduler::{Scheduler, SchedulerConfig, ShutdownReport};
 use seeky_core::{IndexerEvent, JobErrorKind, JobOutcome, Lane, ReindexScope, RelPath, RootId};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
 /// The pipeline's only error type (SPEC-0007 §4.5, R36).
 ///
 /// Typed, exhaustive, and free of user text. It lives in `seeky-engine`, not in
@@ -225,6 +226,45 @@ fn hex_digit(value: u8) -> Option<u8> {
     }
 }
 
+/// The persisted job identity, shared by the scheduler and the lane control so
+/// a cancelled scope can be checked between batch windows (SPEC-0007-R12).
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub struct JobKey {
+    /// Owning root.
+    pub root_id: String,
+    /// Root-relative path.
+    pub rel_path: RelPath,
+    /// Lane.
+    pub lane: Lane,
+    /// Generation; `0` for lanes that need none.
+    pub generation: i64,
+}
+
+impl JobKey {
+    /// The key of one durable row or one claimed job.
+    #[must_use]
+    pub fn new(root_id: &str, rel_path: &RelPath, lane: Lane, generation: i64) -> Self {
+        Self {
+            root_id: root_id.to_string(),
+            rel_path: rel_path.clone(),
+            lane,
+            generation,
+        }
+    }
+
+    /// The key of one claimed job.
+    #[must_use]
+    pub fn of(job: &seeky_core::IndexJob) -> Self {
+        Self::new(&job.root_id, &job.rel_path, job.lane, job.generation.0)
+    }
+
+    /// The key a not-yet-enqueued row will have.
+    #[must_use]
+    pub fn of_new(job: &seeky_core::NewJob) -> Self {
+        Self::new(&job.root_id, &job.rel_path, job.lane, job.generation.0)
+    }
+}
+
 /// One lane's execution result (SPEC-0007 §4.6, §5.7).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct JobExecution {
@@ -233,6 +273,13 @@ pub struct JobExecution {
     /// Whether the executor's data transaction already carried the completion
     /// (`jobs_done`). When it did, the scheduler records nothing.
     pub completion_committed: bool,
+    /// Whether the lane stopped at a batch boundary because a query preempted
+    /// it or its scope was cancelled. The job stays pending and is replayed
+    /// (SPEC-0007-R12, R18).
+    pub interrupted: bool,
+    /// Whether a partial batch committed but the job is not complete yet: the
+    /// scheduler records nothing and the job stays pending (SPEC-0007-R17).
+    pub partial: bool,
 }
 
 impl JobExecution {
@@ -242,6 +289,8 @@ impl JobExecution {
         Self {
             outcome,
             completion_committed: true,
+            interrupted: false,
+            partial: false,
         }
     }
 
@@ -251,6 +300,38 @@ impl JobExecution {
         Self {
             outcome,
             completion_committed: false,
+            interrupted: false,
+            partial: false,
+        }
+    }
+
+    /// The lane stopped between windows; the job keeps its state and pending
+    /// rows replay it later (SPEC-0007-R12).
+    #[must_use]
+    pub fn interrupted() -> Self {
+        Self {
+            outcome: JobOutcome::Skipped {
+                reason: JobErrorKind::Busy,
+            },
+            completion_committed: false,
+            interrupted: true,
+            partial: false,
+        }
+    }
+
+    /// One window of a longer file committed; the job is still pending
+    /// (SPEC-0007-R17).
+    #[must_use]
+    pub fn progress() -> Self {
+        Self {
+            outcome: JobOutcome::Done {
+                passages: 0,
+                embedded: 0,
+                cached: 0,
+            },
+            completion_committed: false,
+            interrupted: false,
+            partial: true,
         }
     }
 }
@@ -324,12 +405,24 @@ impl EventBus {
     }
 }
 
-/// Whether a lane should keep going: the user's pause, shutdown, or a scope
-/// cancellation (SPEC-0007-R12, R34).
-#[derive(Clone, Default)]
+/// Whether a lane should keep going: the user's pause, shutdown, a query that
+/// outranks indexing, or a scope cancellation (SPEC-0007-R12, R18, R34).
+#[derive(Clone)]
 pub(crate) struct Control {
     pub(crate) shutdown: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) notify: Arc<(Mutex<bool>, std::sync::Condvar)>,
+    /// Queries currently being served. Lanes yield between batch windows while
+    /// it is non-zero; a query never takes this as a token and never waits on
+    /// it (SPEC-0007-R6, R18, R32).
+    queries: Arc<std::sync::atomic::AtomicUsize>,
+    /// The job keys a cancelled scope still owns (SPEC-0007-R12).
+    cancelled: Arc<Mutex<std::collections::HashSet<JobKey>>>,
+}
+
+impl Default for Control {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Control {
@@ -337,7 +430,70 @@ impl Control {
         Self {
             shutdown: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             notify: Arc::new((Mutex::new(false), std::sync::Condvar::new())),
+            queries: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            cancelled: Arc::new(Mutex::new(std::collections::HashSet::new())),
         }
+    }
+
+    /// Mark a query in flight; the returned guard marks it finished on drop.
+    pub(crate) fn query_guard(&self) -> QueryGuard {
+        self.queries
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        QueryGuard {
+            control: self.clone(),
+        }
+    }
+
+    /// Whether any interactive query is being served right now.
+    pub(crate) fn query_active(&self) -> bool {
+        self.queries.load(std::sync::atomic::Ordering::SeqCst) > 0
+    }
+
+    /// Yield to interactive queries between batch windows: while one is being
+    /// served the lane parks here, and the query's completion wakes it
+    /// (SPEC-0007-R6). Search never calls this, so it never waits for indexing.
+    pub(crate) fn yield_to_queries(&self, poll: Duration) {
+        while self.query_active() && !self.is_stopping() {
+            self.wait_for_work(poll);
+        }
+    }
+
+    /// Record the keys a cancelled scope still owns.
+    pub(crate) fn cancel_keys(&self, keys: impl IntoIterator<Item = JobKey>) {
+        if let Ok(mut cancelled) = self.cancelled.lock() {
+            cancelled.extend(keys);
+        }
+    }
+
+    /// A re-armed job is no longer cancelled.
+    pub(crate) fn uncancel(&self, key: &JobKey) {
+        if let Ok(mut cancelled) = self.cancelled.lock() {
+            cancelled.remove(key);
+        }
+    }
+
+    /// A new reindex scope revives the jobs it selects (SPEC-0007-R12): the
+    /// cancelled rows stay pending and are servable again.
+    pub(crate) fn uncancel_scope(&self, scope: &ReindexScope) {
+        let Ok(mut cancelled) = self.cancelled.lock() else {
+            return;
+        };
+        cancelled.retain(|key| match scope {
+            ReindexScope::All => false,
+            ReindexScope::Root(root) => &key.root_id != root,
+            ReindexScope::Path { root, rel_path } => {
+                &key.root_id != root || &key.rel_path != rel_path
+            }
+            ReindexScope::MissingOnly => true,
+        });
+    }
+
+    /// Whether this job belongs to a cancelled scope.
+    pub(crate) fn is_cancelled(&self, key: &JobKey) -> bool {
+        self.cancelled
+            .lock()
+            .map(|cancelled| cancelled.contains(key))
+            .unwrap_or(false)
     }
 
     pub(crate) fn wake(&self) {
@@ -370,6 +526,21 @@ impl Control {
             pending = waited.0;
         }
         *pending = false;
+    }
+}
+
+/// One interactive search's lifetime (SPEC-0007-R6).
+pub(crate) struct QueryGuard {
+    control: Control,
+}
+
+impl Drop for QueryGuard {
+    fn drop(&mut self) {
+        self.control
+            .queries
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        // A lane parked in `yield_to_queries` resumes now.
+        self.control.wake();
     }
 }
 

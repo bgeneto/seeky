@@ -147,6 +147,30 @@ impl Retriever {
     }
 }
 
+/// The embedding space and liveness of one generation row
+/// (SPEC-0007-R21): what the semantic lane needs before it fills a generation
+/// that is not the active one.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GenerationSpace {
+    /// The generation's embedding space, when it has one.
+    pub space_key: Option<String>,
+    /// `true` for `active` and `building`; a promoted or abandoned row is not
+    /// a fill target.
+    pub live: bool,
+}
+
+/// One file's fast-lane integrity fields (SPEC-0007-R16): the content hash,
+/// the near-duplicate SimHash, and the language tag the pipeline recorded.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct FileIntegrity {
+    /// `blake3` of the committed document content.
+    pub content_hash: Vec<u8>,
+    /// 64-bit SimHash of the document's word tokens; `0` for an empty document.
+    pub simhash: i64,
+    /// BCP-47 language tag, when the extractor identified one.
+    pub language: Option<String>,
+}
+
 /// The published state of one channel's active generation.
 #[derive(Clone, Debug)]
 pub struct GenerationSnapshot {
@@ -602,6 +626,79 @@ impl ReadSnapshot {
         rel_path: &str,
     ) -> Result<Vec<seeky_core::JobId>> {
         self.with(|connection| crate::jobs::ids_for_path(connection, root_id, rel_path))
+    }
+
+    /// One job row by its persisted key (SPEC-0007-R21, §5.3).
+    ///
+    /// The semantic lane's claim reads the path's fast row: while it is
+    /// `pending` the fast commit has not landed, so the semantic job waits
+    /// instead of embedding a version the index does not hold yet.
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn job_row(
+        &self,
+        root_id: &str,
+        rel_path: &str,
+        lane: seeky_core::Lane,
+        generation: GenerationId,
+    ) -> Result<Option<seeky_core::IndexJob>> {
+        self.with(|connection| {
+            crate::jobs::job_for_key(connection, root_id, rel_path, lane, generation)
+        })
+    }
+
+    /// The embedding space and liveness of one generation (SPEC-0007-R21).
+    ///
+    /// The semantic lane fills the active generation and, behind it, a
+    /// `building` generation; both need their own `space_key`, which is a
+    /// property of the generation row, not of the active snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn generation_space(&self, generation: GenerationId) -> Result<Option<GenerationSpace>> {
+        self.with(|connection| {
+            connection
+                .query_row(
+                    "SELECT space_key, state FROM generations WHERE id = ?1",
+                    params![generation.0],
+                    |row| {
+                        let state: String = row.get(1)?;
+                        Ok(GenerationSpace {
+                            space_key: row.get(0)?,
+                            live: state == "active" || state == "building",
+                        })
+                    },
+                )
+                .optional()
+                .map_err(sqlite_to_store_error)
+        })
+    }
+
+    /// One file's fast-lane integrity fields by absolute path (SPEC-0007-R16).
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn file_integrity(&self, path: &str) -> Result<Option<FileIntegrity>> {
+        self.with(|connection| {
+            connection
+                .query_row(
+                    "SELECT content_hash, simhash, language FROM files WHERE path = ?1",
+                    params![path],
+                    |row| {
+                        Ok(FileIntegrity {
+                            content_hash: row.get::<_, Option<Vec<u8>>>(0)?.unwrap_or_default(),
+                            simhash: row.get::<_, Option<i64>>(1)?.unwrap_or(0),
+                            language: row.get(2)?,
+                        })
+                    },
+                )
+                .optional()
+                .map_err(sqlite_to_store_error)
+        })
     }
 
     /// One file's passages in ordinal order, for the semantic lane

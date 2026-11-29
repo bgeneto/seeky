@@ -478,6 +478,7 @@ fn index_store(
                     page: None,
                     start: 0,
                     end: text.len() as i64,
+                    token_len: None,
                 })
                 .collect();
             indexed += records.len();
@@ -495,6 +496,7 @@ fn index_store(
                     modified: 1_700_000_000 + position as i64,
                     modified_ns: 1_700_000_000_000_000_000 + position as i64,
                     file_key: None,
+                    language: None,
                     content: String::new(),
                 },
                 passages: records,

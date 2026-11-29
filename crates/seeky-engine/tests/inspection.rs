@@ -42,3 +42,34 @@ fn text_path_never_loads_a_vision_component() {
         "the engine asks the store for the text-modality instance only (SPEC-0006-R28)"
     );
 }
+
+/// The fast-lane executor's body, from `fn fast(` to `fn semantic(`.
+fn fast_lane_source() -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join("indexing")
+        .join("lanes.rs");
+    let source = std::fs::read_to_string(path).expect("read lanes.rs");
+    let start = source.find("    fn fast(").expect("the fast lane");
+    let end = source
+        .find("    fn semantic(")
+        .expect("the semantic lane follows it");
+    source[start..end].to_string()
+}
+
+// SPEC-0007-R15: the fast lane opens no inference session and consults no
+// embedder; it commits with the store writer alone (inspection of the executor).
+#[test]
+fn fast_lane_opens_no_inference_session() {
+    let fast = fast_lane_source();
+    for forbidden in ["embedder", "embed_passages", "TextEmbedder", "InferError"] {
+        assert!(
+            !fast.contains(forbidden),
+            "the fast lane must not name {forbidden} (SPEC-0007-R15)"
+        );
+    }
+    assert!(
+        fast.contains("CommitFile"),
+        "the fast lane commits through the store writer"
+    );
+}

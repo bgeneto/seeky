@@ -9,7 +9,8 @@
 //! claim").
 
 use super::{
-    ChangeKind, Clock, Control, EventBus, FileChangeEvent, IndexMetrics, IndexerError, LaneExecutor,
+    ChangeKind, Clock, Control, EventBus, FileChangeEvent, IndexMetrics, IndexerError, JobKey,
+    LaneExecutor,
 };
 use crate::indexing::governor::Governor;
 use seeky_core::{
@@ -69,30 +70,6 @@ pub struct ShutdownReport {
     pub completed: bool,
     /// Jobs the lanes abandoned; they stay pending and replay next session.
     pub abandoned: u64,
-}
-
-/// The persisted job identity.
-#[derive(Clone, Debug, Eq, PartialEq, Hash)]
-pub struct JobKey {
-    /// Owning root.
-    pub root_id: String,
-    /// Root-relative path.
-    pub rel_path: RelPath,
-    /// Lane.
-    pub lane: Lane,
-    /// Generation; `0` for lanes that need none.
-    pub generation: i64,
-}
-
-impl JobKey {
-    fn new(root_id: &str, rel_path: &RelPath, lane: Lane, generation: GenerationId) -> Self {
-        Self {
-            root_id: root_id.to_string(),
-            rel_path: rel_path.clone(),
-            lane,
-            generation: generation.0,
-        }
-    }
 }
 
 struct TrackerState {
@@ -247,7 +224,9 @@ struct Inner {
     memory: Arc<dyn crate::indexing::MemoryGauge>,
     intake: SyncSender<Intake>,
     trackers: Mutex<Vec<Arc<ScopeTracker>>>,
-    in_flight: Mutex<HashSet<JobId>>,
+    /// In-flight jobs and their lanes, so the status reports each lane's own
+    /// count (SPEC-0007-R14).
+    in_flight: Mutex<std::collections::HashMap<JobId, Lane>>,
     throughput: Mutex<[f32; 3]>,
     drained: Mutex<[bool; 3]>,
     code_indexing: bool,
@@ -289,7 +268,7 @@ impl Scheduler {
             memory,
             intake,
             trackers: Mutex::new(Vec::new()),
-            in_flight: Mutex::new(HashSet::new()),
+            in_flight: Mutex::new(std::collections::HashMap::new()),
             throughput: Mutex::new([0.0; 3]),
             drained: Mutex::new([false; 3]),
             code_indexing,
@@ -331,6 +310,13 @@ impl Scheduler {
     /// Subscribe to typed indexer events (SPEC-0007-R35).
     pub(crate) fn subscribe(&self) -> Receiver<IndexerEvent> {
         self.inner.events.subscribe()
+    }
+
+    /// Mark one interactive query in flight until the guard drops
+    /// (SPEC-0007-R6). The lanes yield at their next batch boundary; the query
+    /// itself never waits for indexing (R18).
+    pub(crate) fn query_guard(&self) -> super::QueryGuard {
+        self.inner.control.query_guard()
     }
 
     /// Submit one change; the watcher's only call (SPEC-0007 §4.2).
@@ -406,11 +392,18 @@ impl Scheduler {
     }
 
     /// Cancel a scope cooperatively (SPEC-0007-R12).
+    ///
+    /// The scope's remaining keys are published to the lane control, so a
+    /// semantic batch stops at its next window and its job keeps `pending`
+    /// state (R12), while unrelated jobs keep running.
     pub fn cancel(&self, scope: &ReindexScope) {
         if let Ok(trackers) = self.inner.trackers.lock() {
             for tracker in trackers.iter() {
                 if scope_covers(scope, &tracker.scope) {
                     tracker.cancel();
+                    if let Ok(state) = tracker.state.lock() {
+                        self.inner.control.cancel_keys(state.keys.iter().cloned());
+                    }
                 }
             }
         }
@@ -424,9 +417,15 @@ impl Scheduler {
     /// `InvalidScope` when the scope names no known root, and typed store errors.
     pub fn reindex(&self, scope: ReindexScope) -> Result<super::JobHandle, IndexerError> {
         let (tracker, receiver) = ScopeTracker::new(scope.clone());
+        // A new scope revives the jobs it selects (SPEC-0007-R12).
+        self.inner.control.uncancel_scope(&scope);
         // Register before walking so a lane that finishes a job immediately
         // still finds the scope (the tracker's keys are added per batch).
         if let Ok(mut trackers) = self.inner.trackers.lock() {
+            // A cancelled scope is superseded by this one; its rows stay
+            // pending and this scope's keys drive the new tracking
+            // (SPEC-0007-R12).
+            trackers.retain(|existing| !existing.is_cancelled());
             trackers.push(tracker.clone());
         }
         // One discovery pass at a time: a v1 `index_path` racing the startup
@@ -480,12 +479,12 @@ impl Scheduler {
             ),
             Err(_) => ([seeky_core::JobCounts::default(); 3], None, Vec::new()),
         };
-        let in_flight = self
-            .inner
-            .in_flight
-            .lock()
-            .map(|ids| ids.len())
-            .unwrap_or(0);
+        let mut in_flight = [0_u64; 3];
+        if let Ok(ids) = self.inner.in_flight.lock() {
+            for lane in ids.values() {
+                in_flight[lane_slot(*lane)] += 1;
+            }
+        }
         let throughput = self
             .inner
             .throughput
@@ -501,11 +500,7 @@ impl Scheduler {
             lanes[index] = LaneStatus {
                 lane,
                 pending: counts[index].pending,
-                in_flight: if lane == Lane::Fast || lane == Lane::Semantic {
-                    u64::try_from(in_flight).unwrap_or(0)
-                } else {
-                    0
-                },
+                in_flight: in_flight[index],
                 failed: counts[index].failed,
                 throughput_per_s: throughput[index],
                 paused: None,
@@ -684,13 +679,14 @@ fn accept_path(
     if jobs.is_empty() {
         return Ok(());
     }
+    // A re-armed key is no longer part of a cancelled scope (SPEC-0007-R12).
+    for job in &jobs {
+        inner.control.uncancel(&JobKey::of_new(job));
+    }
     if let Some(tracker) = tracker {
         // Registered before the enqueue: a lane may finish a job before the
         // enqueue returns (SPEC-0007 §5.2).
-        tracker.add(
-            jobs.iter()
-                .map(|job| JobKey::new(&root.id, &job.rel_path, job.lane, job.generation)),
-        );
+        tracker.add(jobs.iter().map(JobKey::of_new));
     }
     inner
         .store
@@ -828,12 +824,12 @@ fn walk_root(
         if jobs.is_empty() {
             continue;
         }
+        for job in &jobs {
+            inner.control.uncancel(&JobKey::of_new(job));
+        }
         // The keys are registered before the enqueue: a lane may finish a job
         // before `walk_root` returns (SPEC-0007 §5.2).
-        tracker.add(
-            jobs.iter()
-                .map(|job| JobKey::new(&root.id, &job.rel_path, job.lane, job.generation)),
-        );
+        tracker.add(jobs.iter().map(JobKey::of_new));
         inner
             .store
             .writer()
@@ -975,6 +971,7 @@ fn disk_loop(inner: &Arc<Inner>) {
 fn claim(inner: &Arc<Inner>, lane: Lane) -> Option<seeky_core::IndexJob> {
     let snapshot = inner.store.read().ok()?;
     let window = inner.config.ready_window.max(1);
+    let active = snapshot.text().map(|text| text.generation.0);
     let mut candidates = snapshot.ready_jobs(lane, None, window).ok()?;
     if lane == Lane::Semantic {
         // The active generation's backlog strictly first; a building
@@ -986,10 +983,10 @@ fn claim(inner: &Arc<Inner>, lane: Lane) -> Option<seeky_core::IndexJob> {
             .filter(|coverage| !coverage.active)
             .map(|coverage| coverage.generation.0)
             .collect();
-        if let Some(text) = snapshot.text() {
+        if let Some(active) = active {
             candidates.extend(
                 snapshot
-                    .ready_jobs(lane, Some(text.generation), window)
+                    .ready_jobs(lane, Some(GenerationId(active)), window)
                     .ok()?,
             );
         }
@@ -1000,40 +997,91 @@ fn claim(inner: &Arc<Inner>, lane: Lane) -> Option<seeky_core::IndexJob> {
                     .ok()?,
             );
         }
+        // Fast before semantic for the same path (SPEC-0007 §5.3): a semantic
+        // job waits while its fast job is still pending, so it never embeds a
+        // version the fast lane has not committed yet, and never skips because
+        // the fast batch happened to be slower.
+        candidates.retain(|job| fast_committed_or_settled(&snapshot, job));
     }
+    // A row can be returned by more than one generation query only if the
+    // generations collide, which the store forbids; dedupe keeps the choice
+    // deterministic anyway.
+    let mut seen = std::collections::HashSet::new();
+    candidates.retain(|job| seen.insert(job.id));
     let now = inner.clock.now_ms();
     let in_flight = inner.in_flight.lock().ok()?;
-    candidates.retain(|job| !in_flight.contains(&job.id));
+    candidates.retain(|job| !in_flight.contains_key(&job.id));
     drop(in_flight);
-    let trackers = inner.trackers.lock().ok()?;
-    candidates.retain(|job| {
-        let key = JobKey::new(&job.root_id, &job.rel_path, job.lane, job.generation);
-        !trackers.iter().any(|tracker| {
-            tracker.is_cancelled()
-                && tracker
-                    .state
-                    .lock()
-                    .map(|state| state.keys.contains(&key))
-                    .unwrap_or(false)
-        })
-    });
-    drop(trackers);
+    // A cancelled scope's remaining rows are not claimed until a new scope
+    // revives them (SPEC-0007-R12).
+    candidates.retain(|job| !inner.control.is_cancelled(&JobKey::of(job)));
     let aging_ms = inner.config.aging_ms;
+    let generation_rank = |job: &seeky_core::IndexJob| -> i32 {
+        if lane != Lane::Semantic {
+            return 0;
+        }
+        match active {
+            // The generation that answers queries.
+            Some(active) if job.generation.0 == active => 0,
+            // A bind-on-claim row; it binds to the active generation.
+            _ if job.generation.0 == 0 => 1,
+            // A background rebuild: it never delays the active backlog.
+            _ => 2,
+        }
+    };
     let cursor = candidates
         .iter()
         .enumerate()
-        .min_by_key(|(index, job)| (job.sort_key(now, aging_ms), *index))
+        .min_by_key(|(index, job)| (generation_rank(job), job.sort_key(now, aging_ms), *index))
         .map(|(_, job)| job.clone())?;
     if let Ok(mut ids) = inner.in_flight.lock() {
-        ids.insert(cursor.id);
+        ids.insert(cursor.id, lane);
     }
     Some(cursor)
+}
+
+/// Whether a semantic job may run: its fast sibling is not pending anymore.
+///
+/// A fast job that is `done`, `skipped`, or `failed` has settled the path's
+/// content for this version; a pending (or backing-off) fast job has not, and a
+/// semantic job must not embed a stale or absent file row.
+fn fast_committed_or_settled(
+    snapshot: &seeky_store::ReadSnapshot,
+    job: &seeky_core::IndexJob,
+) -> bool {
+    match snapshot.job_row(
+        &job.root_id,
+        job.rel_path.as_str(),
+        Lane::Fast,
+        GenerationId(0),
+    ) {
+        Ok(Some(fast)) => fast.state != seeky_core::JobState::Pending,
+        // No fast row: nothing gates it (a generation build or a restored row).
+        Ok(None) => true,
+        // A read failure must not strand the lane; the executor reports it.
+        Err(_) => true,
+    }
 }
 
 /// Run one job, record its outcome, and notify the scopes it belongs to.
 fn run_job(inner: &Arc<Inner>, lane: Lane, job: &seeky_core::IndexJob) {
     let started = Instant::now();
     let execution = inner.executor.execute(job);
+    if execution.interrupted || execution.partial {
+        // The lane stopped at a batch boundary (a query preempted it, or its
+        // scope was cancelled) or committed one window of a longer file: the
+        // job keeps `pending` state and no outcome is recorded, so nothing is
+        // marked failed and nothing is lost (SPEC-0007-R12, R17, R18).
+        if let Ok(mut ids) = inner.in_flight.lock() {
+            ids.remove(&job.id);
+        }
+        if execution.interrupted {
+            inner
+                .control
+                .wait_for_work(Duration::from_millis(inner.config.poll_ms));
+        }
+        return;
+    }
     let passages = match execution.outcome {
         JobOutcome::Done { passages, .. } => u64::from(passages),
         _ => 0,
@@ -1083,13 +1131,15 @@ fn run_job(inner: &Arc<Inner>, lane: Lane, job: &seeky_core::IndexJob) {
             0.8 * *slot + 0.2 * sample
         };
     }
-    let key = JobKey::new(&job.root_id, &job.rel_path, job.lane, job.generation);
+    let key = JobKey::of(job);
     // The event is published before the scope tracker resolves, so a caller
     // that waits on the scope (v1 `index_path`) can drain the typed event
     // without racing the lane thread.
     inner
         .events
         .emit(IndexerEvent::JobFinished { lane, outcome });
+    // A settled job is no longer part of a cancelled scope (SPEC-0007-R12).
+    inner.control.uncancel(&key);
     if let Ok(trackers) = inner.trackers.lock() {
         for tracker in trackers.iter() {
             tracker.on_job(&key, &outcome);
@@ -1126,7 +1176,7 @@ fn mark_drained(inner: &Arc<Inner>, lane: Lane) {
     }) && inner
         .in_flight
         .lock()
-        .map(|ids| ids.is_empty())
+        .map(|ids| !ids.values().any(|in_flight_lane| *in_flight_lane == lane))
         .unwrap_or(false);
     if !idle {
         return;

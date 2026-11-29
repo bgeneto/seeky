@@ -323,6 +323,7 @@ variants:
                 modified: document.modified,
                 modified_ns: document.modified * 1_000_000_000,
                 file_key: None,
+                language: None,
                 content: String::new(),
             };
             let passage = PassageRecord {
@@ -331,6 +332,7 @@ variants:
                 page: None,
                 start: 0,
                 end: 4,
+                token_len: None,
             };
             store
                 .writer()
