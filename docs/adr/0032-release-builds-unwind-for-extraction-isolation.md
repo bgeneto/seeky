@@ -43,13 +43,16 @@ release profile change is smaller and can land first.
 3. SPEC-0001-R8 is amended in **SPEC-0001 v0.3** in the same change:
    `panic = "unwind"`, the other profile values unchanged, with a version and
    changelog row, and §7 open question 1 closed against this ADR.
-4. The proving gate is a **non-test `release` binary**: `cargo run --release`
-   on a small example/integration binary that feeds the minimized ten-byte RTF
-   seed through the extraction seam and asserts typed `PanicContained` /
-   `skipped: Panic`, plus a `cargo build --release` profile inspection.
-   `cargo test --release` cannot serve: Cargo ignores the `panic` setting for
-   test, bench, build-script, and proc-macro units, so a release test always
-   unwinds and would not catch a revert to `panic = "abort"`.
+4. The proving gate is a **non-test `release` binary** — an example or
+   `[[bin]]` target, never a `tests/` target: `cargo run --release` on a binary
+   that installs a deliberately panicking extractor (the `Scripted { panic =
+   true }` double, or a tiny `PanicExtractor`) and asserts typed
+   `PanicContained` / `skipped: Panic`, plus a `cargo build --release` profile
+   inspection. The ten-byte RTF seed from F1 is the regression input and now
+   extracts as typed `Empty`; it cannot drive this gate. `cargo test --release`
+   cannot serve: Cargo ignores the `panic` setting for test, bench,
+   build-script, and proc-macro units, so a release test always unwinds and
+   would not catch a revert to `panic = "abort"`.
 5. The cost is measured before the 1.0 gate and reported at
    `docs/benchmarks/results/<date>-release-unwind/report.md`: installer and
    engine binary bytes (D1 is reported as a miss, never silently relaxed) and
