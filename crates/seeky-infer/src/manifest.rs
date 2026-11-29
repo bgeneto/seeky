@@ -9,14 +9,77 @@ use seeky_core::{
 };
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
+use std::fmt;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+
+/// Reads the model assets a load step needs (SPEC-0005-R4, R22).
+///
+/// File verification goes through this seam so tests can prove exactly which
+/// paths a load touches: the text path must never open, read, or memory-map a
+/// `vision` component's assets (R22).
+pub trait AssetLoader: Send + Sync {
+    /// Declared byte length of one asset.
+    ///
+    /// # Errors
+    ///
+    /// The underlying I/O failure.
+    fn metadata_len(&self, path: &Path) -> std::io::Result<u64>;
+
+    /// Whole asset payload.
+    ///
+    /// # Errors
+    ///
+    /// The underlying I/O failure.
+    fn read(&self, path: &Path) -> std::io::Result<Vec<u8>>;
+
+    /// Lowercase SHA-256 of one asset, streamed so loading never buffers a
+    /// whole model file.
+    ///
+    /// # Errors
+    ///
+    /// The underlying I/O failure.
+    fn sha256(&self, path: &Path) -> std::io::Result<String>;
+}
+
+/// The real filesystem, with no caching or mapping.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RealAssets;
+
+impl AssetLoader for RealAssets {
+    fn metadata_len(&self, path: &Path) -> std::io::Result<u64> {
+        std::fs::metadata(path).map(|metadata| metadata.len())
+    }
+
+    fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+        std::fs::read(path)
+    }
+
+    fn sha256(&self, path: &Path) -> std::io::Result<String> {
+        let mut hasher = Sha256::new();
+        let mut handle = std::fs::File::open(path)?;
+        std::io::copy(&mut handle, &mut hasher)?;
+        Ok(format!("{:x}", hasher.finalize()))
+    }
+}
 
 /// A parsed, structurally validated manifest tied to the directory it came
 /// from. No ONNX Runtime session or tokenizer has been created yet.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ValidatedManifest {
     dir: PathBuf,
     manifest: ModelManifest,
+    assets: Arc<dyn AssetLoader>,
+}
+
+impl fmt::Debug for ValidatedManifest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ValidatedManifest")
+            .field("dir", &self.dir)
+            .field("manifest", &self.manifest)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ValidatedManifest {
@@ -30,6 +93,12 @@ impl ValidatedManifest {
     #[must_use]
     pub fn manifest(&self) -> &ModelManifest {
         &self.manifest
+    }
+
+    /// The asset loader every load step of this manifest uses.
+    #[must_use]
+    pub fn assets(&self) -> &dyn AssetLoader {
+        self.assets.as_ref()
     }
 
     /// Resolve a declared relative asset path under the model directory.
@@ -98,8 +167,21 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<ModelManifest> {
 /// `allow_review_required` admits ADR-0022 `review_required` licenses; it never
 /// admits a forbidden license.
 pub fn inspect_manifest(dir: &Path, allow_review_required: bool) -> Result<ValidatedManifest> {
+    inspect_manifest_with(dir, allow_review_required, Arc::new(RealAssets))
+}
+
+/// Inspect a manifest through an explicit [`AssetLoader`].
+///
+/// Validation reads only `model.json`; every declared artifact is verified
+/// later, per component, when that component loads (SPEC-0005 §5.1 step 6,
+/// R22).
+pub fn inspect_manifest_with(
+    dir: &Path,
+    allow_review_required: bool,
+    assets: Arc<dyn AssetLoader>,
+) -> Result<ValidatedManifest> {
     let path = dir.join("model.json");
-    let bytes = std::fs::read(&path).map_err(|error| {
+    let bytes = assets.read(&path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             InferError::MissingAsset {
                 kind: AssetKind::License,
@@ -114,6 +196,7 @@ pub fn inspect_manifest(dir: &Path, allow_review_required: bool) -> Result<Valid
     Ok(ValidatedManifest {
         dir: dir.to_path_buf(),
         manifest,
+        assets,
     })
 }
 
@@ -519,7 +602,11 @@ fn validate_artifact(file: &ArtifactFile, dir: &Path, _kind: AssetKind) -> Resul
     {
         return Err(violation(ManifestViolation::HashForm, "sha256"));
     }
-    ensure_contained(dir, &file.path)
+    // Structural validation never resolves or stats the path: a multimodal
+    // manifest must validate a text-only load without touching vision assets
+    // (R22). Containment is proved when the component's files load.
+    let _ = dir;
+    Ok(())
 }
 
 /// Identifiers: `^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}$`, no `..`, no `\`,
@@ -669,37 +756,49 @@ pub fn verify_component_files(
         } else {
             AssetKind::ModelWeights
         };
-        verify_artifact(manifest.dir(), file, kind)?;
+        verify_artifact(manifest.dir(), file, kind, manifest.assets())?;
     }
     if let Some(tokenizer) = &component.tokenizer {
         for file in &tokenizer.files {
-            verify_artifact(manifest.dir(), file, AssetKind::Tokenizer)?;
+            verify_artifact(
+                manifest.dir(),
+                file,
+                AssetKind::Tokenizer,
+                manifest.assets(),
+            )?;
         }
     }
     verify_artifact(
         manifest.dir(),
         &component.parity.vectors_file,
         AssetKind::ParityVectors,
+        manifest.assets(),
     )?;
     Ok(())
 }
 
-fn verify_artifact(dir: &Path, file: &ArtifactFile, kind: AssetKind) -> Result<()> {
+fn verify_artifact(
+    dir: &Path,
+    file: &ArtifactFile,
+    kind: AssetKind,
+    assets: &dyn AssetLoader,
+) -> Result<()> {
+    // R2: prove containment before opening the file (a symlink cannot escape).
+    ensure_contained(dir, &file.path)?;
     let path = dir.join(&file.path);
-    let metadata = std::fs::metadata(&path).map_err(|error| {
+    let length = assets.metadata_len(&path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             InferError::MissingAsset { kind }
         } else {
             InferError::Io(error.kind())
         }
     })?;
-    if metadata.len() != file.bytes {
+    if length != file.bytes {
         return Err(InferError::ChecksumMismatch { kind });
     }
-    let mut hasher = Sha256::new();
-    let mut handle = std::fs::File::open(&path).map_err(|error| InferError::Io(error.kind()))?;
-    std::io::copy(&mut handle, &mut hasher).map_err(|error| InferError::Io(error.kind()))?;
-    let digest = format!("{:x}", hasher.finalize());
+    let digest = assets
+        .sha256(&path)
+        .map_err(|error| InferError::Io(error.kind()))?;
     if digest != file.sha256 {
         return Err(InferError::ChecksumMismatch { kind });
     }
@@ -860,8 +959,111 @@ pub enum ParityRecord {
     },
     Image {
         id: String,
+        /// `png`, `jpeg`, `webp`, or `rgb8` raw bytes.
+        format: String,
+        /// Raw image bytes; never a preprocessed tensor (ADR-0023 1.3).
+        bytes: Vec<u8>,
+        width: Option<u32>,
+        height: Option<u32>,
         expected: Vec<f32>,
     },
+}
+
+impl ParityRecord {
+    /// Build the `seeky-core` image input of one image parity record.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidImage` for an unsupported format or a raw record without its
+    /// dimensions.
+    pub fn image_input(&self) -> Result<seeky_core::ImageInput<'_>> {
+        use seeky_core::{EncodedImageFormat, ImageInput};
+        let Self::Image {
+            format,
+            bytes,
+            width,
+            height,
+            ..
+        } = self
+        else {
+            return Err(InferError::InvalidImage {
+                reason: seeky_core::ImageErrorReason::UnsupportedLayout,
+            });
+        };
+        match format.as_str() {
+            "png" => Ok(ImageInput::Encoded {
+                format: EncodedImageFormat::Png,
+                bytes,
+            }),
+            "jpeg" | "jpg" => Ok(ImageInput::Encoded {
+                format: EncodedImageFormat::Jpeg,
+                bytes,
+            }),
+            "webp" => Ok(ImageInput::Encoded {
+                format: EncodedImageFormat::Webp,
+                bytes,
+            }),
+            "rgb8" => {
+                let (Some(width), Some(height)) = (width, height) else {
+                    return Err(InferError::InvalidImage {
+                        reason: seeky_core::ImageErrorReason::DimensionsMismatch,
+                    });
+                };
+                Ok(ImageInput::Rgb8 {
+                    width: *width,
+                    height: *height,
+                    bytes,
+                })
+            }
+            _ => Err(InferError::InvalidImage {
+                reason: seeky_core::ImageErrorReason::EncodedUnsupported,
+            }),
+        }
+    }
+}
+
+/// Decode standard base64 (RFC 4648 alphabet, optional `=` padding).
+///
+/// A tiny local decoder keeps `seeky-infer` free of another dependency; a
+/// malformed payload returns `None` and the caller reports a typed error.
+#[must_use]
+pub fn decode_base64(input: &str) -> Option<Vec<u8>> {
+    let bytes = input.as_bytes();
+    if !bytes.len().is_multiple_of(4) {
+        return None;
+    }
+    let mut output = Vec::with_capacity(bytes.len() / 4 * 3);
+    let mut buffer: u32 = 0;
+    let mut bits: u32 = 0;
+    let mut padding = 0usize;
+    for &byte in bytes {
+        let value = match byte {
+            b'A'..=b'Z' => u32::from(byte - b'A'),
+            b'a'..=b'z' => u32::from(byte - b'a') + 26,
+            b'0'..=b'9' => u32::from(byte - b'0') + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => {
+                padding += 1;
+                continue;
+            }
+            _ => return None,
+        };
+        if padding > 0 {
+            return None;
+        }
+        buffer = (buffer << 6) | value;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            output.push((buffer >> bits) as u8);
+            buffer &= (1 << bits) - 1;
+        }
+    }
+    if padding > 2 || bits >= 6 || buffer != 0 {
+        return None;
+    }
+    Some(output)
 }
 
 /// Parse a `parity.jsonl` payload; malformed lines are typed errors.
@@ -884,6 +1086,14 @@ pub fn parse_parity_jsonl(bytes: &[u8]) -> Result<Vec<ParityRecord>> {
         expected_terms: Option<Vec<(u32, f32)>>,
         #[serde(default)]
         expected_text: Option<String>,
+        #[serde(default)]
+        image_base64: Option<String>,
+        #[serde(default)]
+        format: Option<String>,
+        #[serde(default)]
+        width: Option<u32>,
+        #[serde(default)]
+        height: Option<u32>,
     }
     let text = std::str::from_utf8(bytes)
         .map_err(|_| violation(ManifestViolation::ParityInvariant, "parity"))?;
@@ -925,10 +1135,25 @@ pub fn parse_parity_jsonl(bytes: &[u8]) -> Result<Vec<ParityRecord>> {
                 id: raw.id,
                 expected_text: raw.expected_text.unwrap_or_default(),
             },
-            "image" => ParityRecord::Image {
-                id: raw.id,
-                expected: raw.expected.unwrap_or_default(),
-            },
+            "image" => {
+                let encoded = raw.image_base64.as_deref().ok_or_else(|| {
+                    violation(ManifestViolation::ParityInvariant, "parity.image_base64")
+                })?;
+                let bytes = decode_base64(encoded).ok_or_else(|| {
+                    violation(ManifestViolation::ParityInvariant, "parity.image_base64")
+                })?;
+                let format = raw.format.ok_or_else(|| {
+                    violation(ManifestViolation::ParityInvariant, "parity.format")
+                })?;
+                ParityRecord::Image {
+                    id: raw.id,
+                    format,
+                    bytes,
+                    width: raw.width,
+                    height: raw.height,
+                    expected: raw.expected.unwrap_or_default(),
+                }
+            }
             _ => return Err(violation(ManifestViolation::ParityInvariant, "parity.kind")),
         };
         records.push(record);
@@ -1322,5 +1547,77 @@ mod tests {
         let file = write_artifact(dir.path(), "a.bin", &payload);
         assert_eq!(file.bytes, 5);
         assert_eq!(file.sha256.len(), 64);
+    }
+
+    // SPEC-0005-R20
+    #[test]
+    fn multimodal_manifest_validates_text_and_vision_components() {
+        let dir = TestDir::new("multimodal");
+        let model_dir = crate::test_support::write_multimodal_model_dir(&dir, "model", true);
+        let manifest = inspect_manifest(&model_dir, false).expect("multimodal manifest");
+        assert_eq!(
+            manifest.manifest().modalities,
+            vec![Modality::Text, Modality::Image]
+        );
+        let text = manifest.component("text").expect("text");
+        let vision = manifest.component("vision").expect("vision");
+        assert_eq!(vision.modality, Modality::Image);
+        assert!(vision.image_preprocessing.is_some());
+        assert!(vision.tokenizer.is_none());
+        assert!(text.tokenizer.is_some());
+        assert_eq!(text.variants.len(), 1);
+        assert_eq!(vision.variants.len(), 1);
+        assert!(vision.parity.vectors_file.path.ends_with(".jsonl"));
+        // Every embedding component inherits the manifest's space id (R20).
+        for component in [text, vision] {
+            let descriptor = component_descriptor(
+                manifest.manifest(),
+                component,
+                &component.variants[0],
+                ProviderKind::Cpu,
+                &SessionConfig::default(),
+                variant_digest(&component.variants[0]),
+            )
+            .expect("descriptor");
+            assert_eq!(
+                descriptor.space_id.as_deref(),
+                Some("fixture-mini/2026.11.r1")
+            );
+            let recipe = descriptor.space_recipe(1).expect("recipe");
+            assert_eq!(recipe.space_id, "fixture-mini/2026.11.r1");
+        }
+        assert_eq!(
+            component_descriptor(
+                manifest.manifest(),
+                vision,
+                &vision.variants[0],
+                ProviderKind::Cpu,
+                &SessionConfig::default(),
+                variant_digest(&vision.variants[0]),
+            )
+            .expect("vision descriptor")
+            .preprocessing,
+            "img-exact2-rgb-rescale-nchw-v1"
+        );
+    }
+
+    // SPEC-0005-R20
+    #[test]
+    fn image_modality_without_vision_component_is_rejected() {
+        let dir = TestDir::new("no-vision");
+        let mut value = crate::test_support::multimodal_manifest_value();
+        value["components"]
+            .as_array_mut()
+            .expect("components")
+            .truncate(1);
+        let json = serde_json::to_string_pretty(&value).expect("json");
+        let model_dir = crate::test_support::write_model_dir(&dir, "model", &json);
+        assert!(matches!(
+            inspect_manifest(&model_dir, false),
+            Err(InferError::ManifestInvalid {
+                reason: ManifestViolation::ModalityInvariant,
+                ..
+            })
+        ));
     }
 }

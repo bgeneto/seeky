@@ -15,6 +15,7 @@ mod runtime;
 mod session;
 mod sparse;
 mod tokens;
+mod vision;
 
 #[cfg(test)]
 mod fake;
@@ -22,6 +23,7 @@ mod fake;
 mod test_support;
 
 pub use manifest::ValidatedManifest;
+pub use manifest::{AssetLoader, RealAssets};
 pub use runtime::describe_model;
 pub use runtime::{ModelRegistry, OrtRuntimeConfig};
 
