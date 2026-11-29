@@ -12,6 +12,13 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Chunking Stage A (WP-2.10, ADR-0033 Proposed): the deployed 1,200/200
+  character window is compared with seven token plans, four structure-aware
+  plans, and the heading header on `mldr-pt` and `sdc-smoke` dev. Quality is a
+  tie (every paired 95 % CI contains zero), so the default is unchanged. The
+  screen found a real defect: the structure chunker exceeds its own budget
+  (27.2 % of chunks over 512 real tokens at 384/48), so the recipe is gated on
+  a budget fix and a re-measure; no index is promoted.
 - OCR cross-spec amendments landed (SPEC-0005 v1.1, SPEC-0006 v0.4,
   SPEC-0007 v0.5, SPEC-0008 v0.4, SPEC-0013 v0.4): `OcrEngine::identity()` and
   an optional descriptor plus `recognize_page_detailed`, the `ocr_files`/

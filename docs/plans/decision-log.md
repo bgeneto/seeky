@@ -22,6 +22,24 @@ Entry format:
 
 ## Entries
 
+### D-0058 — Chunking Stage A is a quality tie; the budget defect gates adoption (2026-11-29)
+- By: orchestrator, WP-2.10
+- Question: adopt a chunking recipe after the Stage A screen?
+- Options: keep the deployed 1,200/200 character window, adopt a token window,
+  or adopt structure-aware chunking; and at what target.
+- Chosen: keep the deployed window now. Every paired difference is inside its
+  95 % CI, so there is no quality reason to move. [ADR-0033](../adr/0033-chunking-recipe-and-context-header.md)
+  (Proposed) names structure-aware anchored chunking at 256/32 after the budget
+  fix; 384/48 is rejected while 27.2 % of chunks exceed 512 real tokens. The
+  overshoot is a SPEC-0008 §5.7 conformance defect (oversized sentences and
+  unbounded anchor reach), owned by a WP-3.4 follow-up, and no recipe is
+  promoted until it lands and is re-measured.
+- Revert: re-open the ADR with the post-fix numbers; if the dense evidence in
+  WP-2.6 Stage B disagrees, this entry is superseded, not edited.
+- Links: [report](../benchmarks/results/2026-11-29-chunking-bakeoff/report.md),
+  [ADR-0033](../adr/0033-chunking-recipe-and-context-header.md),
+  [PR #59](https://github.com/bgeneto/seeky/pull/59)
+
 ### D-0057 — OCR schema is migration step 4, and `CapabilityReady` uses band 3 (2026-11-29)
 - By: orchestrator, WP-3.8 amendments
 - Question: SPEC-0009's A-2 says the OCR tables are SPEC-0006 "schema step 3";

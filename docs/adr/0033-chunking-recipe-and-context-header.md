@@ -1,18 +1,15 @@
-# ADR-0033 (DRAFT, not filed): chunking default and the context header
+# ADR-0033 - Chunking recipe and the context header
 
-**Status:** Proposed — **draft for the orchestrator to file** as
-`docs/adr/0033-chunking-recipe-and-context-header.md` and to index in
-`docs/adr/README.md`. A worker on WP-2.10 does not edit the ADR directory, the
-plan, or the indexes; this file is the proposal, in ADR shape, with the evidence
-of [`report.md`](report.md).
-
-**Date:** 2026-11-29 (WP-2.10)
-
-**Deciders:** maintainer (or a delegated acceptance reviewer under ADR-0029)
+- **Status:** Proposed
+- **Date:** 2026-11-29 (WP-2.10)
+- **Related:** [SPEC-0008](../specs/SPEC-0008-document-extraction.md),
+  [WP-2.10 report](../benchmarks/results/2026-11-29-chunking-bakeoff/report.md),
+  [SPEC-0007](../specs/SPEC-0007-indexing-pipeline.md),
+  [ADR-0019](0019-single-inference-engine.md), [ADR-0029](0029-autonomous-agent-operation.md)
 
 ## Context
 
-[SPEC-0008](../../../specs/SPEC-0008-document-extraction.md) defines the
+[SPEC-0008](../specs/SPEC-0008-document-extraction.md) defines the
 chunking recipe (`target_tokens`, `overlap_tokens`, `min_tokens`,
 `heading_path_format`, `max_chunks_per_file`) and leaves the values to
 WP-2.10. §4.5 currently carries provisional defaults of 384 / 48 / 24 with the
@@ -114,7 +111,7 @@ What it found:
 
 ## Evidence
 
-- [`report.md`](report.md) — setup, tables, analysis, threats to validity.
+- [`report.md`](../benchmarks/results/2026-11-29-chunking-bakeoff/report.md) — setup, tables, analysis, threats to validity.
 - [`raw/`](raw/) — harness artifacts (`results.json`, `run.trec`,
   `measurements.csv`, `compare-*/`), unedited.
 - [`sizes/`](sizes/) — chunk-size statistics and real-token distributions per
