@@ -11,7 +11,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use seeky_core::{ChannelId, GenerationId, GenerationRecipe, GenerationState};
 
 /// Newest schema version this build writes.
-pub(crate) const LATEST_SCHEMA: u32 = 2;
+pub(crate) const LATEST_SCHEMA: u32 = 3;
 
 /// Logical version of the PoC schema (the file itself carries `user_version` 0).
 pub(crate) const POC_SCHEMA: u32 = 1;
@@ -221,6 +221,218 @@ CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 /// Tables that identify a PoC database (`chunks_fts` shadow tables ignored).
 const POC_TABLES: &[&str] = &["roots", "documents", "chunks", "embeddings", "settings"];
 
+/// Schema v3 job table (SPEC-0007 §4.6, R9).
+///
+/// The identity is `(root_id, rel_path, lane, generation_id)` with `generation_id
+/// = 0` for every lane that is not per-generation: a sentinel keeps SQLite's
+/// `UNIQUE` meaningful instead of treating `NULL`s as distinct. That is what
+/// lets an `active` and a `building` semantic job for one path coexist.
+pub(crate) const SCHEMA_V3_JOBS: &str = r#"
+CREATE TABLE jobs (
+  id INTEGER PRIMARY KEY,
+  root_id TEXT NOT NULL REFERENCES roots(id) ON DELETE CASCADE,
+  rel_path TEXT NOT NULL,
+  lane TEXT NOT NULL,
+  generation_id INTEGER NOT NULL DEFAULT 0,
+  state TEXT NOT NULL,
+  trigger TEXT NOT NULL,
+  priority INTEGER NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  not_before INTEGER,
+  last_error_kind TEXT,
+  enqueued_at INTEGER NOT NULL,
+  updated_seq INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (root_id, rel_path, lane, generation_id)
+);
+CREATE INDEX idx_jobs_ready ON jobs(lane, state, generation_id, priority, enqueued_at, id);
+"#;
+
+/// One job row preserved by migration v3, in the v2 shape.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct PreservedJob {
+    pub(crate) id: i64,
+    pub(crate) root_id: String,
+    pub(crate) rel_path: String,
+    pub(crate) lane: &'static str,
+    pub(crate) generation_id: i64,
+    pub(crate) priority: i64,
+    pub(crate) attempts: i64,
+    pub(crate) not_before: Option<i64>,
+    pub(crate) last_error_kind: Option<String>,
+}
+
+impl PreservedJob {
+    /// The merged row: a collision keeps the higher priority and, on equal
+    /// priority, the lowest (oldest) id (SPEC-0007 §4.6).
+    ///
+    /// "Higher priority" is the stronger band, which is the *lower* number
+    /// because lower runs first (§4.1).
+    fn merge(self, other: &Self) -> Self {
+        if other.priority < self.priority || (other.priority == self.priority && other.id < self.id)
+        {
+            self.adopt(other)
+        } else {
+            self
+        }
+    }
+
+    fn adopt(mut self, other: &Self) -> Self {
+        self.id = other.id;
+        self.root_id = other.root_id.clone();
+        self.rel_path = other.rel_path.clone();
+        self.lane = other.lane;
+        self.generation_id = other.generation_id;
+        self.priority = other.priority;
+        self.attempts = other.attempts;
+        self.not_before = other.not_before;
+        self.last_error_kind = other.last_error_kind.clone();
+        self
+    }
+}
+
+/// Fold preserved rows onto the v3 key, reporting how many rows merged away.
+///
+/// `survivors + merged == rows.len()` always holds, which is the count identity
+/// R9 requires so that no job is silently dropped.
+pub(crate) fn merge_preserved_jobs(rows: Vec<PreservedJob>) -> (Vec<PreservedJob>, usize) {
+    let mut merged_rows: Vec<PreservedJob> = Vec::with_capacity(rows.len());
+    let mut merged = 0;
+    for row in rows {
+        match merged_rows.iter_mut().find(|kept| {
+            kept.root_id == row.root_id
+                && kept.rel_path == row.rel_path
+                && kept.lane == row.lane
+                && kept.generation_id == row.generation_id
+        }) {
+            Some(kept) => {
+                *kept = kept.clone().merge(&row);
+                merged += 1;
+            }
+            None => merged_rows.push(row),
+        }
+    }
+    merged_rows.sort_by_key(|row| row.id);
+    (merged_rows, merged)
+}
+
+/// Map the v2 `kind` column onto a v3 lane (SPEC-0007 §4.6).
+fn lane_of_kind(kind: &str) -> &'static str {
+    match kind {
+        "semantic" | "embed" | "embedding" => "semantic",
+        // 'fast' for kind in ('fast','lexical','extract') and for anything else.
+        _ => "fast",
+    }
+}
+
+/// Migration v2 → v3: recreate `jobs` with the `(root, rel_path, lane,
+/// generation)` key and preserve every row (SPEC-0007 §4.6, R9).
+///
+/// Every preserved row becomes `state = 'pending'`, `trigger = 'BulkScan'`,
+/// `enqueued_at` = the migration instant, and `updated_seq` = the commit
+/// sequence in force; `priority`, `attempts`, `not_before`, and
+/// `last_error_kind` are kept, and `kind` is mapped into `lane`. A preserved
+/// `semantic` row binds to the active text generation when one exists and
+/// otherwise keeps `generation_id = 0` ("bind on claim").
+fn migrate_v2_to_v3(conn: &Connection) -> Result<()> {
+    let enqueued_at = now_ms();
+    let updated_seq = read_commit_seq(conn)?;
+    let active_text: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM generations
+             WHERE channel_id = 'text' AND state = 'active'
+             ORDER BY id DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sqlite_to_store_error)?;
+    let rows = {
+        let mut statement = conn
+            .prepare(
+                "SELECT id, root_id, rel_path, kind, priority, attempts, not_before,
+                        last_error_kind
+                 FROM jobs ORDER BY id",
+            )
+            .map_err(sqlite_to_store_error)?;
+        statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, i64>(5)?,
+                    row.get::<_, Option<i64>>(6)?,
+                    row.get::<_, Option<String>>(7)?,
+                ))
+            })
+            .map_err(sqlite_to_store_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sqlite_to_store_error)?
+    };
+    let preserved: Vec<PreservedJob> = rows
+        .into_iter()
+        .map(
+            |(id, root_id, rel_path, kind, priority, attempts, not_before, error)| {
+                let lane = lane_of_kind(&kind);
+                PreservedJob {
+                    id,
+                    root_id,
+                    rel_path,
+                    lane,
+                    generation_id: if lane == "semantic" {
+                        active_text.unwrap_or(0)
+                    } else {
+                        0
+                    },
+                    priority,
+                    attempts,
+                    not_before,
+                    last_error_kind: error,
+                }
+            },
+        )
+        .collect();
+    let (preserved, _merged) = merge_preserved_jobs(preserved);
+
+    conn.execute_batch("DROP TABLE jobs")
+        .map_err(sqlite_to_store_error)?;
+    conn.execute_batch(SCHEMA_V3_JOBS)
+        .map_err(sqlite_to_store_error)?;
+    for row in preserved {
+        conn.execute(
+            "INSERT INTO jobs(
+               id, root_id, rel_path, lane, generation_id, state, trigger, priority,
+               attempts, not_before, last_error_kind, enqueued_at, updated_seq
+             ) VALUES (?1, ?2, ?3, ?4, ?5, 'pending', 'BulkScan', ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                row.id,
+                row.root_id,
+                row.rel_path,
+                row.lane,
+                row.generation_id,
+                row.priority,
+                row.attempts,
+                row.not_before,
+                row.last_error_kind,
+                enqueued_at,
+                i64::try_from(updated_seq).unwrap_or(i64::MAX)
+            ],
+        )
+        .map_err(sqlite_to_store_error)?;
+    }
+    Ok(())
+}
+
+/// Wall-clock milliseconds, the unit of job enqueue and backoff instants.
+pub(crate) fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
 fn user_tables(conn: &Connection) -> Result<Vec<String>> {
     let mut statement = conn
         .prepare(
@@ -283,6 +495,7 @@ pub(crate) fn create_latest_schema(
     let applied = (|| -> Result<()> {
         conn.execute_batch(SCHEMA_V2)
             .map_err(sqlite_to_store_error)?;
+        migrate_v2_to_v3(conn)?;
         set_user_version(conn, LATEST_SCHEMA)?;
         bootstrap(conn, defaults)?;
         Ok(())
@@ -311,11 +524,18 @@ pub(crate) struct MigrationStep {
     pub(crate) apply: fn(&Connection) -> Result<()>,
 }
 
-pub(crate) const MIGRATIONS: &[MigrationStep] = &[MigrationStep {
-    from: POC_SCHEMA,
-    to: 2,
-    apply: migrate_poc_to_v2,
-}];
+pub(crate) const MIGRATIONS: &[MigrationStep] = &[
+    MigrationStep {
+        from: POC_SCHEMA,
+        to: 2,
+        apply: migrate_poc_to_v2,
+    },
+    MigrationStep {
+        from: 2,
+        to: 3,
+        apply: migrate_v2_to_v3,
+    },
+];
 
 /// Migrate to the newest version, one transaction per step.
 ///
@@ -809,4 +1029,63 @@ pub(crate) fn write_commit_seq(conn: &Connection, seq: u64) -> Result<()> {
     )
     .map_err(sqlite_to_store_error)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn preserved(id: i64, lane: &'static str, priority: i64, generation: i64) -> PreservedJob {
+        PreservedJob {
+            id,
+            root_id: "root".into(),
+            rel_path: "a.txt".into(),
+            lane,
+            generation_id: generation,
+            priority,
+            attempts: 0,
+            not_before: None,
+            last_error_kind: None,
+        }
+    }
+
+    // SPEC-0007-R9: the v2 `kind` column maps onto a lane.
+    #[test]
+    fn migration_maps_kind_to_lane() {
+        for kind in ["fast", "lexical", "extract", "unknown-kind"] {
+            assert_eq!(lane_of_kind(kind), "fast", "kind {kind}");
+        }
+        for kind in ["semantic", "embed", "embedding"] {
+            assert_eq!(lane_of_kind(kind), "semantic", "kind {kind}");
+        }
+    }
+
+    // SPEC-0007-R9: a collision keeps the higher priority and, on equal
+    // priority, the lowest (oldest) id; no row is silently dropped.
+    #[test]
+    fn merged_preserved_rows_keep_the_strongest_and_oldest() {
+        // Two rows that map to the same key: the higher priority wins.
+        let (rows, merged) =
+            merge_preserved_jobs(vec![preserved(1, "fast", 3, 0), preserved(2, "fast", 1, 0)]);
+        assert_eq!(merged, 1);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, 2);
+        assert_eq!(rows[0].priority, 1);
+
+        // Equal priority keeps the lowest id.
+        let (rows, merged) =
+            merge_preserved_jobs(vec![preserved(7, "fast", 2, 0), preserved(5, "fast", 2, 0)]);
+        assert_eq!(merged, 1);
+        assert_eq!(rows[0].id, 5);
+        assert_eq!(rows.len() + merged, 2, "survivors + merged == original");
+
+        // Different lanes are different keys and never merge.
+        let (rows, merged) = merge_preserved_jobs(vec![
+            preserved(1, "fast", 4, 0),
+            preserved(2, "semantic", 4, 1),
+            preserved(3, "semantic", 4, 2),
+        ]);
+        assert_eq!(merged, 0);
+        assert_eq!(rows.len(), 3);
+    }
 }

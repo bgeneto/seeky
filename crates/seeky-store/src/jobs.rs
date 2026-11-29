@@ -1,0 +1,363 @@
+//! Durable job rows: the enqueue coalescing rule, terminal outcomes, backoff,
+//! ready-job reads, and counts (SPEC-0007 §4.6, §5.2, R9, R10, R21).
+//!
+//! One row per `(root_id, rel_path, lane, generation_id)`, with
+//! `generation_id = 0` for every lane that is not per-generation. Enqueuing is
+//! the only ingress, and it coalesces onto the existing row instead of adding
+//! another one, which is what makes reconcile, the watcher, and replay
+//! idempotent.
+//!
+//! `updated_seq` is the commit sequence a write will be part of; the expression
+//! `commit_seq + 1` is evaluated inside the same writer transaction that writes
+//! it, so a job row never records a sequence that has not committed.
+
+use crate::error::sqlite_to_store_error;
+use crate::{Result, StoreError};
+use rusqlite::{Connection, OptionalExtension, params};
+use seeky_core::{
+    GenerationId, IndexJob, JobCounts, JobErrorKind, JobId, JobOutcome, JobState, JobTrigger, Lane,
+    NewJob, RelPath, RootId, StoreComponent, band_for_change,
+};
+
+fn next_seq_sql() -> &'static str {
+    "COALESCE((SELECT CAST(value AS INTEGER) FROM store_meta WHERE key = 'commit_seq'), 0) + 1"
+}
+
+/// Enqueue jobs, coalescing each onto its `(root, rel_path, lane, generation)`
+/// row (SPEC-0007-R9).
+///
+/// A `pending` row is updated in place: the trigger escalates, the priority is
+/// recomputed as the lower band, `attempts` returns to 0, the backoff clears, and
+/// the original `enqueued_at` is kept so a re-submission does not reset aging. A
+/// terminal row (`done`, `skipped`, `failed`) is re-armed in place with a fresh
+/// `enqueued_at`.
+///
+/// Whether a `done` row should be re-armed at all is the caller's decision: the
+/// observed signature must differ from the committed one (SPEC-0007 §5.2).
+pub(crate) fn enqueue(conn: &Connection, jobs: &[NewJob]) -> Result<Vec<JobId>> {
+    let seq = next_seq_sql();
+    let mut ids = Vec::with_capacity(jobs.len());
+    for job in jobs {
+        let lane = job.lane.as_str();
+        let generation = job.generation.0;
+        let existing: Option<(i64, String, String, i64)> = conn
+            .query_row(
+                "SELECT id, state, trigger, priority FROM jobs
+                 WHERE root_id = ?1 AND rel_path = ?2 AND lane = ?3 AND generation_id = ?4",
+                params![job.root_id, job.rel_path.0, lane, generation],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, i64>(3)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(sqlite_to_store_error)?;
+        match existing {
+            Some((id, state, trigger, priority)) if state == JobState::Pending.as_str() => {
+                // Escalate the trigger and keep the strongest band.
+                let existing_trigger = JobTrigger::parse(&trigger).unwrap_or(job.trigger);
+                let escalated = if band_for_change(job.trigger, 0, None, None)
+                    < band_for_change(existing_trigger, 0, None, None)
+                {
+                    job.trigger
+                } else {
+                    existing_trigger
+                };
+                let priority = priority.min(i64::from(job.priority));
+                conn.execute(
+                    &format!(
+                        "UPDATE jobs SET trigger = ?1, priority = ?2, attempts = 0,
+                           not_before = NULL, last_error_kind = NULL, updated_seq = {seq}
+                         WHERE id = ?3"
+                    ),
+                    params![escalated.as_str(), priority, id],
+                )
+                .map_err(sqlite_to_store_error)?;
+                ids.push(JobId(id));
+            }
+            Some((id, _, _, _)) => {
+                // A terminal row is re-armed in place: never a second row for one
+                // key (the UNIQUE index forbids it).
+                conn.execute(
+                    &format!(
+                        "UPDATE jobs SET state = ?1, trigger = ?2, priority = ?3, attempts = 0,
+                           not_before = NULL, last_error_kind = NULL, enqueued_at = ?4,
+                           updated_seq = {seq}
+                         WHERE id = ?5"
+                    ),
+                    params![
+                        JobState::Pending.as_str(),
+                        job.trigger.as_str(),
+                        job.priority,
+                        job.enqueued_at_ms,
+                        id
+                    ],
+                )
+                .map_err(sqlite_to_store_error)?;
+                ids.push(JobId(id));
+            }
+            None => {
+                conn.execute(
+                    &format!(
+                        "INSERT INTO jobs(
+                           root_id, rel_path, lane, generation_id, state, trigger, priority,
+                           attempts, not_before, last_error_kind, enqueued_at, updated_seq
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, NULL, NULL, ?8, {seq})"
+                    ),
+                    params![
+                        job.root_id,
+                        job.rel_path.0,
+                        lane,
+                        generation,
+                        JobState::Pending.as_str(),
+                        job.trigger.as_str(),
+                        job.priority,
+                        job.enqueued_at_ms
+                    ],
+                )
+                .map_err(sqlite_to_store_error)?;
+                ids.push(JobId(conn.last_insert_rowid()));
+            }
+        }
+    }
+    Ok(ids)
+}
+
+/// Record one job's terminal outcome (SPEC-0007-R10).
+pub(crate) fn finish(conn: &Connection, id: JobId, outcome: &JobOutcome) -> Result<()> {
+    let seq = next_seq_sql();
+    let (state, attempts, reason) = match *outcome {
+        JobOutcome::Done { .. } => (JobState::Done, None, None),
+        JobOutcome::Skipped { reason } => (JobState::Skipped, None, Some(reason)),
+        JobOutcome::Failed { reason, attempts } => {
+            (JobState::Failed, Some(i64::from(attempts)), Some(reason))
+        }
+    };
+    conn.execute(
+        &format!(
+            "UPDATE jobs SET state = ?1, attempts = COALESCE(?2, attempts),
+               not_before = NULL, last_error_kind = ?3, updated_seq = {seq}
+             WHERE id = ?4"
+        ),
+        params![
+            state.as_str(),
+            attempts,
+            reason.map(JobErrorKind::as_str),
+            id.0
+        ],
+    )
+    .map_err(sqlite_to_store_error)?;
+    Ok(())
+}
+
+/// Park a job for a transient failure: still `pending`, with its attempt count
+/// and its `not_before` instant persisting across a restart (SPEC-0007-R10).
+pub(crate) fn defer(
+    conn: &Connection,
+    id: JobId,
+    attempts: u32,
+    not_before_ms: i64,
+    reason: JobErrorKind,
+) -> Result<()> {
+    let seq = next_seq_sql();
+    conn.execute(
+        &format!(
+            "UPDATE jobs SET state = ?1, attempts = ?2, not_before = ?3, last_error_kind = ?4,
+               updated_seq = {seq}
+             WHERE id = ?5"
+        ),
+        params![
+            JobState::Pending.as_str(),
+            i64::from(attempts),
+            not_before_ms,
+            reason.as_str(),
+            id.0
+        ],
+    )
+    .map_err(sqlite_to_store_error)?;
+    Ok(())
+}
+
+/// Delete every job row of one root (SPEC-0007 §4.6 `PruneJobs`).
+///
+/// The path-scoped mechanism is [`finish`] with `Skipped { Vanished }`; this one
+/// is root-scoped and used when a root is removed.
+pub(crate) fn prune(conn: &Connection, root_id: &str) -> Result<usize> {
+    conn.execute("DELETE FROM jobs WHERE root_id = ?1", params![root_id])
+        .map_err(sqlite_to_store_error)
+}
+
+fn job_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<IndexJob> {
+    let lane = row.get::<_, String>(3)?;
+    let state = row.get::<_, String>(4)?;
+    let trigger = row.get::<_, String>(5)?;
+    let lane = Lane::parse(&lane).ok_or(rusqlite::Error::InvalidColumnType(
+        3,
+        "lane".into(),
+        rusqlite::types::Type::Text,
+    ))?;
+    let state = JobState::parse(&state).ok_or(rusqlite::Error::InvalidColumnType(
+        4,
+        "state".into(),
+        rusqlite::types::Type::Text,
+    ))?;
+    let trigger = JobTrigger::parse(&trigger).ok_or(rusqlite::Error::InvalidColumnType(
+        5,
+        "trigger".into(),
+        rusqlite::types::Type::Text,
+    ))?;
+    Ok(IndexJob {
+        id: JobId(row.get(0)?),
+        root_id: row.get::<_, RootId>(1)?,
+        rel_path: RelPath(row.get(2)?),
+        lane,
+        state,
+        trigger,
+        priority: row.get::<_, i64>(6)? as i32,
+        generation: GenerationId(row.get(7)?),
+        attempts: row.get::<_, i64>(8)?.clamp(0, i64::from(u32::MAX)) as u32,
+        not_before_ms: row.get(9)?,
+        last_error: row
+            .get::<_, Option<String>>(10)?
+            .and_then(|value| JobErrorKind::parse(&value)),
+        enqueued_at_ms: row.get(11)?,
+    })
+}
+
+const JOB_SELECT: &str = "SELECT id, root_id, rel_path, lane, state, trigger, priority,
+        generation_id, attempts, not_before, last_error_kind, enqueued_at
+     FROM jobs";
+
+/// Ready jobs of one lane, oldest-priority first (SPEC-0007 §4.6, R21).
+///
+/// Rows are ordered by the stored priority, enqueue instant, and id. Aging is
+/// applied by the caller, which fetches a window and re-sorts with
+/// [`seeky_core::IndexJob::sort_key`]. `generation` selects one generation's
+/// semantic backlog; `None` returns the rows that carry no generation (the
+/// "bind on claim" semantic rows).
+pub(crate) fn ready(
+    conn: &Connection,
+    lane: Lane,
+    generation: Option<GenerationId>,
+    now_ms: i64,
+    limit: usize,
+) -> Result<Vec<IndexJob>> {
+    let generation = generation.map(|generation| generation.0).unwrap_or(0);
+    let mut statement = conn
+        .prepare(&format!(
+            "{JOB_SELECT}
+             WHERE lane = ?1 AND state = 'pending' AND generation_id = ?2
+               AND (not_before IS NULL OR not_before <= ?3)
+             ORDER BY priority, enqueued_at, id
+             LIMIT ?4"
+        ))
+        .map_err(sqlite_to_store_error)?;
+    let jobs = statement
+        .query_map(
+            params![
+                lane.as_str(),
+                generation,
+                now_ms,
+                i64::try_from(limit).unwrap_or(i64::MAX)
+            ],
+            job_from_row,
+        )
+        .map_err(sqlite_to_store_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)?;
+    Ok(jobs)
+}
+
+/// Per-lane job counts (SPEC-0007-R14).
+pub(crate) fn counts(conn: &Connection) -> Result<[JobCounts; 3]> {
+    let mut result = [JobCounts::default(); 3];
+    let now = crate::schema::now_ms();
+    let mut statement = conn
+        .prepare(
+            "SELECT lane, state, COUNT(*),
+                    SUM(CASE WHEN state = 'pending' AND not_before IS NOT NULL
+                                  AND not_before > ?1 THEN 1 ELSE 0 END)
+             FROM jobs GROUP BY lane, state",
+        )
+        .map_err(sqlite_to_store_error)?;
+    let rows = statement
+        .query_map(params![now], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+            ))
+        })
+        .map_err(sqlite_to_store_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)?;
+    for (lane, state, count, in_backoff) in rows {
+        let Some(lane) = Lane::parse(&lane) else {
+            return Err(StoreError::Corrupt {
+                component: StoreComponent::Database,
+            });
+        };
+        let slot = &mut result[lane_index(lane)];
+        let count = u64::try_from(count).unwrap_or(0);
+        match JobState::parse(&state) {
+            Some(JobState::Pending) => {
+                slot.pending = count;
+                slot.in_backoff = u64::try_from(in_backoff).unwrap_or(0);
+            }
+            Some(JobState::Done) => slot.done = count,
+            Some(JobState::Skipped) => slot.skipped = count,
+            Some(JobState::Failed) => slot.failed = count,
+            None => {
+                return Err(StoreError::Corrupt {
+                    component: StoreComponent::Database,
+                });
+            }
+        }
+    }
+    Ok(result)
+}
+
+/// Index of one lane in the fixed status order.
+pub(crate) fn lane_index(lane: Lane) -> usize {
+    match lane {
+        Lane::Fast => 0,
+        Lane::Semantic => 1,
+        Lane::Visual => 2,
+    }
+}
+
+/// The oldest pending enqueue instant, when any job waits (SPEC-0007-R14).
+pub(crate) fn queued_since(conn: &Connection) -> Result<Option<i64>> {
+    conn.query_row(
+        "SELECT MIN(enqueued_at) FROM jobs WHERE state = 'pending'",
+        [],
+        |row| row.get::<_, Option<i64>>(0),
+    )
+    .map_err(sqlite_to_store_error)
+}
+
+/// Every row of one key, for tests and status checks.
+#[doc(hidden)]
+pub fn job_for_key(
+    conn: &Connection,
+    root_id: &str,
+    rel_path: &str,
+    lane: Lane,
+    generation: GenerationId,
+) -> Result<Option<IndexJob>> {
+    conn.query_row(
+        &format!(
+            "{JOB_SELECT}
+             WHERE root_id = ?1 AND rel_path = ?2 AND lane = ?3 AND generation_id = ?4"
+        ),
+        params![root_id, rel_path, lane.as_str(), generation.0],
+        job_from_row,
+    )
+    .optional()
+    .map_err(sqlite_to_store_error)
+}

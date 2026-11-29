@@ -178,10 +178,11 @@ fn put(
     record.modified_ns = modified * 1_000_000_000 + 900_000_000 - relative.len() as i64;
     store
         .writer()
-        .submit(WriteCommand::UpsertFile(
-            record,
-            common::passages("body", None),
-        ))?
+        .submit(WriteCommand::CommitFile {
+            file: record,
+            passages: common::passages("body"),
+            jobs_done: Vec::new(),
+        })?
         .wait()?;
     Ok(())
 }

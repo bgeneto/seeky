@@ -5,8 +5,8 @@
 
 use seeky_core::ChangeSeq;
 use seeky_store::{
-    CacheRecord, ExternalIndexApplier, FileRecord, OutboxEntry, PassageRecord, Store, StoreConfig,
-    StoreError, TestHooks, UnitKind, VectorRecord, WriteCommand,
+    EmbeddedUnit, ExternalIndexApplier, FileRecord, OutboxEntry, PassageRecord, Store, StoreConfig,
+    StoreError, TestHooks, UnitKind, WriteCommand,
 };
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -81,10 +81,9 @@ pub fn file_record(root_id: &str, path: &Path, title: &str, content: &str) -> Fi
     }
 }
 
-/// One passage per non-empty line of `content`; the embedding goes to the
-/// first passage.
-pub fn passages(content: &str, embedding: Option<Vec<f32>>) -> Vec<PassageRecord> {
-    let mut records: Vec<PassageRecord> = content
+/// One passage per non-empty line of `content`.
+pub fn passages(content: &str) -> Vec<PassageRecord> {
+    content
         .lines()
         .filter(|line| !line.trim().is_empty())
         .enumerate()
@@ -94,15 +93,29 @@ pub fn passages(content: &str, embedding: Option<Vec<f32>>) -> Vec<PassageRecord
             page: None,
             start: 0,
             end: line.len() as i64,
-            embedding: None,
         })
-        .collect();
-    if let Some(embedding) = embedding
-        && let Some(first) = records.first_mut()
-    {
-        first.embedding = Some(embedding);
+        .collect()
+}
+
+/// One embedded unit: the cache preimage plus the vector.
+pub fn embedded(unit: seeky_core::UnitRef, input: &str, values: Vec<f32>) -> EmbeddedUnit {
+    EmbeddedUnit {
+        unit,
+        parity_group: "pg-test".to_string(),
+        input: input.to_string(),
+        values,
     }
-    records
+}
+
+/// The first non-empty line of `content`, which is what an embedding input
+/// derives from in these fixtures.
+fn first_line(content: &str) -> String {
+    content
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("")
+        .to_string()
 }
 
 pub fn add_root(store: &Store, path: &Path) -> Result<String, StoreError> {
@@ -128,10 +141,11 @@ pub fn write_file(
 ) -> Result<ChangeSeq, StoreError> {
     store
         .writer()
-        .submit(WriteCommand::UpsertFile(
-            file_record(root_id, path, title, content),
-            passages(content, None),
-        ))?
+        .submit(WriteCommand::CommitFile {
+            file: file_record(root_id, path, title, content),
+            passages: passages(content),
+            jobs_done: Vec::new(),
+        })?
         .wait()
 }
 
@@ -143,12 +157,53 @@ pub fn write_file_with_vector(
     content: &str,
     embedding: Vec<f32>,
 ) -> Result<ChangeSeq, StoreError> {
+    // SPEC-0007 §4.6: the file commit never embeds; the vector arrives through
+    // CommitEmbeddings for the active generation, keyed by its cache preimage.
+    let seq = write_file(store, root_id, path, title, content)?;
+    write_first_passage_vector(store, root_id, path, &first_line(content), embedding)?;
+    Ok(seq)
+}
+
+/// Commit the embedding of one file's first passage into the active text
+/// generation (the semantic-lane commit of SPEC-0007 §4.6).
+pub fn write_first_passage_vector(
+    store: &Store,
+    root_id: &str,
+    path: &Path,
+    input: &str,
+    embedding: Vec<f32>,
+) -> Result<ChangeSeq, StoreError> {
+    let (generation, passage) = {
+        let snapshot = store.read()?;
+        let generation = snapshot
+            .text()
+            .map(|text| text.generation)
+            .ok_or(StoreError::NotFound(seeky_core::EntityKind::Generation))?;
+        let file = snapshot
+            .file_ids_under_path(root_id, path)?
+            .into_iter()
+            .next()
+            .ok_or(StoreError::NotFound(seeky_core::EntityKind::File))?;
+        let passage = seeky_core::Hydration::ordinal_zero_passages(&snapshot, &[file])?
+            .into_iter()
+            .flatten()
+            .next();
+        (generation, passage)
+    };
+    let Some(passage) = passage else {
+        return Err(StoreError::NotFound(seeky_core::EntityKind::Passage));
+    };
     store
         .writer()
-        .submit(WriteCommand::UpsertFile(
-            file_record(root_id, path, title, content),
-            passages(content, Some(embedding)),
-        ))?
+        .submit(WriteCommand::CommitEmbeddings {
+            generation,
+            entries: vec![embedded(
+                seeky_core::UnitRef::Passage(passage),
+                input,
+                embedding,
+            )],
+            jobs_done: Vec::new(),
+        })?
         .wait()
 }
 
@@ -313,22 +368,13 @@ pub fn lexical_recipe(analyzer: seeky_store::LexicalAnalyzer) -> seeky_core::Gen
     }
 }
 
-/// A vector record for one passage id.
-pub fn vector(unit_id: i64, values: Vec<f32>) -> VectorRecord {
-    VectorRecord {
-        unit_kind: UnitKind::Passage,
-        unit_id,
+/// An embedded unit for one passage id, keyed by a fixed test preimage.
+pub fn vector(unit_id: i64, values: Vec<f32>) -> EmbeddedUnit {
+    embedded(
+        seeky_core::UnitRef::Passage(seeky_core::PassageId(unit_id)),
+        "vector input",
         values,
-    }
-}
-
-/// A cache record keyed by content.
-pub fn cache(embed_key: [u8; 32], values: Vec<f32>) -> CacheRecord {
-    CacheRecord {
-        embed_key,
-        dimension: values.len() as u32,
-        values,
-    }
+    )
 }
 
 /// Bytes of the first line of a hash for a stable external component name.

@@ -330,11 +330,14 @@ variants:
                 page: None,
                 start: 0,
                 end: 4,
-                embedding: None,
             };
             store
                 .writer()
-                .submit(WriteCommand::UpsertFile(record, vec![passage]))?
+                .submit(WriteCommand::CommitFile {
+                    file: record,
+                    passages: vec![passage],
+                    jobs_done: Vec::new(),
+                })?
                 .wait()?;
         }
         Ok((store, started.elapsed().as_secs_f64() * 1000.0))
