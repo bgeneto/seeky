@@ -16,7 +16,7 @@ param(
     [string]$Bench = "$env:CARGO_TARGET_DIR\release\seeky-bench.exe",
     [string]$Scratch = "$env:TEMP\seeky-wp210",
     [string[]]$Corpora = @("mldr-pt", "sdc-smoke"),
-    [string[]]$VariantIds = @()
+    [string]$Only = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -42,9 +42,10 @@ $variants = @(
 )
 
 New-Item -ItemType Directory -Force -Path $Scratch | Out-Null
-if ($VariantIds.Count -gt 0) {
-    $variants = $variants | Where-Object { $VariantIds -contains $_.id }
-    if ($variants.Count -eq 0) { throw "no variant matches $VariantIds" }
+if ($Only -ne "") {
+    $wanted = $Only -split ","
+    $variants = $variants | Where-Object { $wanted -contains $_.id }
+    if ($variants.Count -eq 0) { throw "no variant matches $Only" }
 }
 $measurements = @()
 $copies = @()
