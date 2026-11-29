@@ -235,7 +235,39 @@ pub(crate) fn begin_generation(
     }
     let channel = recipe.channel.clone();
     let is_text = channel == ChannelId::text();
-    if !is_text {
+    if is_text {
+        // R26: the text channel's generations always own the lexical and
+        // filename components, and an embedding generation also owns the
+        // text-vector component. A lexical-only text generation (a temporary
+        // state of SPEC-0006 section 5.3) has no embedding space and so no
+        // vector instance to require.
+        for (present, component) in [
+            (recipe.lexical.is_some(), IndexKind::Lexical),
+            (recipe.filename.is_some(), IndexKind::Filename),
+        ] {
+            if !present {
+                return Err(StoreError::GenerationConflict(
+                    GenerationConflict::ComponentRequired {
+                        channel: channel.clone(),
+                        component,
+                    },
+                ));
+            }
+        }
+        if recipe.space.is_some()
+            && !recipe
+                .vectors
+                .iter()
+                .any(|choice| choice.modality == Modality::Text)
+        {
+            return Err(StoreError::GenerationConflict(
+                GenerationConflict::ComponentRequired {
+                    channel: channel.clone(),
+                    component: IndexKind::Vector,
+                },
+            ));
+        }
+    } else {
         let offending = if recipe.lexical.is_some() {
             Some(IndexKind::Lexical)
         } else if recipe.filename.is_some() {

@@ -209,6 +209,84 @@ fn hydrated_units_carry_modality_and_locator() -> TestResult {
 }
 
 // SPEC-0006-R26
+fn assert_component_required(
+    store: &Store,
+    recipe: GenerationRecipe,
+    expected: seeky_core::IndexKind,
+) {
+    let error = store
+        .writer()
+        .submit(WriteCommand::BeginGeneration(recipe))
+        .unwrap()
+        .wait()
+        .expect_err("the text channel must own the missing component");
+    assert!(
+        matches!(
+            error,
+            StoreError::GenerationConflict(GenerationConflict::ComponentRequired {
+                component,
+                ..
+            }) if component == expected
+        ),
+        "unexpected {error:?}"
+    );
+}
+
+// SPEC-0006-R26
+#[test]
+fn text_generation_requires_lexical_and_filename() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+
+    let mut without_lexical = semantic_recipe(4);
+    without_lexical.lexical = None;
+    assert_component_required(&store, without_lexical, seeky_core::IndexKind::Lexical);
+
+    let mut without_filename = semantic_recipe(4);
+    without_filename.filename = None;
+    assert_component_required(&store, without_filename, seeky_core::IndexKind::Filename);
+
+    // An embedding text generation must own a text-modality vector instance.
+    let mut without_text_vector = semantic_recipe(4);
+    without_text_vector.vectors.clear();
+    assert_component_required(&store, without_text_vector, seeky_core::IndexKind::Vector);
+
+    // A lexical-only text generation (no embedding space) has no vector to
+    // require and is still accepted; it owns lexical and filename only.
+    let mut lexical_only = semantic_recipe(4);
+    lexical_only.space = None;
+    lexical_only.vectors.clear();
+    store
+        .writer()
+        .submit(WriteCommand::BeginGeneration(lexical_only))?
+        .wait()?;
+    let connection = raw(&test_dir);
+    let vectors: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM index_instances i
+             JOIN generation_components gc ON gc.instance_id = i.id
+             JOIN generations g ON g.id = gc.generation_id
+             WHERE g.state = 'building' AND i.kind = 'vector'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(vectors, 0);
+    let lexical: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM index_instances i
+             JOIN generation_components gc ON gc.instance_id = i.id
+             JOIN generations g ON g.id = gc.generation_id
+             WHERE g.state = 'building' AND i.kind IN ('lexical', 'filename')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(lexical, 2);
+    Ok(())
+}
+
+// SPEC-0006-R26
 #[test]
 fn one_active_and_one_building_per_channel() -> TestResult {
     let test_dir = TestDir::new()?;
