@@ -22,6 +22,23 @@ Entry format:
 
 ## Entries
 
+### D-0070 — The release record stores signature state, never key material (2026-11-29)
+- By: orchestrator, WP-9.1
+- Question: SPEC-0015-R16 needs certificate identity/expiry and notarization
+  facts, but the release record must never carry key material.
+- Options: store paths/keys, omit the facts, or extend the record with state
+  fields.
+- Chosen: `signature.certificate {identity, not_after}`, `notarized`,
+  `stapled`, and a per-artifact `signature.state` of `unsigned` (with reason) or
+  `signed`; a missing/unknown/invented state fails, an expired certificate
+  fails, and a certificate expiring within 60 days warns. The tool accepts no key or certificate path; the
+  helper from PR #76 emits the compile-time public keys and verifies manifests.
+- Revert: change the record shape only with a SPEC-0015 revision and a new
+  decision.
+- Links: [PR #75](https://github.com/bgeneto/seeky/pull/75),
+  [PR #76](https://github.com/bgeneto/seeky/pull/76),
+  [SPEC-0015](../specs/SPEC-0015-release-packaging-and-signing.md)
+
 ### D-0069 — The document layer caps passages, not documents (2026-11-29)
 - By: orchestrator, WP-4.4
 - Question: the brief's "8-document cap" does not match SPEC-0010, which caps

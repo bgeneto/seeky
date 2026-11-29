@@ -12,6 +12,16 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Installers and release record (WP-9.1, SPEC-0015 R1, R2, R5-R12, R14, R16):
+  per-platform Tauri targets, PDFium staging, and `tools/seeky-release`, which
+  emits canonical `release.json`/`SHA256SUMS` with per-build reproducibility and
+  signature **states only** (unsigned with reason, or signed with identity,
+  timestamp, notarization, and certificate expiry). Real Windows bundles are
+  MSI 11.19 MB and NSIS 8.12 MB, both inside D1; macOS/Linux artifacts remain
+  unmeasured. No key, certificate, or publish action is included.
+- Release trust helper: `seeky-provision` adds a dev-only `release_trust`
+  example and two additive items that emit `trusted-keys.json` and verify a
+  manifest (SPEC-0015 §4.9), with no second Ed25519 and no key generation.
 - Two-speed indexing (WP-3.2, SPEC-0007 R6, R15-R21, R37): the fast lane
   commits metadata/signature/hashes/language/passages and lexical/filename
   entries per file with no inference, and the semantic lane embeds cache-missing

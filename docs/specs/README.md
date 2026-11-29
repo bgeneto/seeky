@@ -79,7 +79,7 @@ Specs are written just-in-time, as the first task of their phase (see the
 | [SPEC-0012](SPEC-0012-execution-providers-and-npu.md) | Execution providers and NPU acceleration | 5 | WP-5.1–WP-5.7 | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) (14/30 implemented) |
 | [SPEC-0013](SPEC-0013-provisioning-and-distribution.md) | Provisioning and distribution | 6 | WP-6.1–WP-6.5 | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) (22/32 implemented) |
 | [SPEC-0014](SPEC-0014-desktop-experience.md) | Desktop experience: shell, i18n, themes, progressive UI | 7 | WP-7.1–WP-7.9 (v1: WP-7.1, WP-7.2) | Implemented (v1) |
-| [SPEC-0015](SPEC-0015-release-packaging-and-signing.md) | Release, packaging, and signing | 9 | WP-9.1, WP-9.2 | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
+| [SPEC-0015](SPEC-0015-release-packaging-and-signing.md) | Release, packaging, and signing | 9 | WP-9.1, WP-9.2 | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) (12/34 implemented) |
 | SPEC-0016 | Visual retrieval pack: visual units, channels, fusion, image queries ([ADR-0023](../adr/0023-multimodal-ready-engine.md)) | 10 | WP-10.3–WP-10.7 | Not written |
 
 Template: [`_template.md`](_template.md).
