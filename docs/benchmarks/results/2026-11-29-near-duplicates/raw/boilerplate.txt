@@ -1,0 +1,13 @@
+passages=2224
+distinct_hashes=813
+documents=200
+max_document_frequency=11
+boilerplate_df_threshold=8 down_weighted_passages=264 factor=0.5
+df=11 hashes=1 cumulative_at_or_above=1
+df=10 hashes=2 cumulative_at_or_above=3
+df=9 hashes=8 cumulative_at_or_above=11
+df=8 hashes=20 cumulative_at_or_above=31
+df=7 hashes=23 cumulative_at_or_above=54
+df=6 hashes=36 cumulative_at_or_above=90
+df=5 hashes=38 cumulative_at_or_above=128
+df=4 hashes=49 cumulative_at_or_above=177

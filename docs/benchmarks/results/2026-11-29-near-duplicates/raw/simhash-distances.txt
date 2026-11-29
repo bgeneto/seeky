@@ -1,0 +1,18 @@
+labeled_near_duplicate_clusters
+cluster	members	hamming_min	hamming_max	size_ratio_max
+dup-near-01	2	10	10	1.240
+dup-near-02	2	13	13	1.157
+dup-near-03	2	9	9	1.178
+dup-near-04	2	5	5	1.178
+dup-near-05	2	10	10	1.034
+dup-near-06	2	9	9	1.044
+dup-near-07	2	16	16	1.177
+dup-near-08	2	12	12	1.234
+dup-near-09	2	16	16	1.191
+dup-near-10	2	6	6	1.243
+dup-near-11	2	4	4	1.138
+dup-near-12	2	10	10	1.097
+
+negative_control
+positive_family_pairs=12 hamming_min=4 hamming_p50=10 hamming_max=16
+negative_control_pairs=500 hamming_min=14 hamming_p05=17 hamming_p50=28 hamming_max=44

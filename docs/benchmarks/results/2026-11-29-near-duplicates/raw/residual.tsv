@@ -1,0 +1,16 @@
+system	kind	top10_duplicate_occurrences
+as-is	exact_byte	40
+as-is	exact_text	20
+as-is	near_duplicate	14
+as-is	scanned_variant	25
+as-is	version	15
+as-is	total	114
+exact	exact_text	23
+exact	near_duplicate	16
+exact	scanned_variant	27
+exact	version	17
+exact	total	83
+near-h12	exact_text	23
+near-h12	scanned_variant	29
+near-h12	version	19
+near-h12	total	71
