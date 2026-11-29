@@ -532,20 +532,42 @@ pub(crate) fn prepare_poc_rename(conn: &Connection) -> Result<()> {
 
 /// Create the FTS5 table of every in-SQLite lexical instance that lacks one;
 /// an existing table with content behind it is left alone.
+///
+/// The tokenizer comes from the instance's analyzer: the lexical member of the
+/// generation recipe that owns it (SPEC-0006 section 4.4, "analyzer inside").
+/// The as-built analyzer renders the same clause this function has always
+/// written, so a default store keeps its tables and `build_key` unchanged
+/// (R23). External lexical instances own their files and get no table.
 pub(crate) fn create_lexical_tables(conn: &Connection) -> Result<()> {
     let mut statement = conn
         .prepare(
-            "SELECT i.id FROM index_instances i
+            "SELECT i.id, i.backend, g.recipe
+             FROM index_instances i
+             LEFT JOIN generation_components gc ON gc.instance_id = i.id
+             LEFT JOIN generations g ON g.id = gc.generation_id
              WHERE i.kind = 'lexical' AND i.location = 'sqlite'",
         )
         .map_err(sqlite_to_store_error)?;
-    let ids = statement
-        .query_map([], |row| row.get::<_, i64>(0))
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })
         .map_err(sqlite_to_store_error)?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(sqlite_to_store_error)?;
     drop(statement);
-    for id in ids {
+    for (id, backend, recipe) in rows {
+        let analyzer = analyzer_of(backend.as_str(), recipe.as_deref())?;
+        if analyzer.is_external() {
+            continue;
+        }
+        let clause = analyzer.fts5_clause().ok_or(StoreError::Corrupt {
+            component: seeky_core::StoreComponent::Index,
+        })?;
         let table = crate::lexical_table_name(id);
         let exists: Option<String> = conn
             .query_row(
@@ -558,7 +580,7 @@ pub(crate) fn create_lexical_tables(conn: &Connection) -> Result<()> {
         conn.execute_batch(&format!(
             "CREATE VIRTUAL TABLE IF NOT EXISTS {table} USING fts5(
                text, content='passages', content_rowid='id',
-               tokenize='unicode61 remove_diacritics 2'
+               tokenize='{clause}'
              );"
         ))
         .map_err(sqlite_to_store_error)?;
@@ -568,6 +590,34 @@ pub(crate) fn create_lexical_tables(conn: &Connection) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The analyzer of one stored lexical instance.
+///
+/// A lexical instance always belongs to the generation that created it, so a
+/// missing or unreadable recipe is corruption, not a fallback: guessing the
+/// tokenizer would silently re-index a corpus differently from its build key.
+fn analyzer_of(backend: &str, recipe: Option<&str>) -> Result<crate::LexicalAnalyzer> {
+    let recipe = recipe.ok_or(StoreError::Corrupt {
+        component: seeky_core::StoreComponent::Index,
+    })?;
+    let recipe: seeky_core::GenerationRecipe =
+        serde_json::from_str(recipe).map_err(|_| StoreError::Corrupt {
+            component: seeky_core::StoreComponent::Index,
+        })?;
+    let choice = recipe.lexical.ok_or(StoreError::Corrupt {
+        component: seeky_core::StoreComponent::Index,
+    })?;
+    let analyzer =
+        crate::LexicalAnalyzer::parse(&choice.config).map_err(|_| StoreError::Corrupt {
+            component: seeky_core::StoreComponent::Index,
+        })?;
+    if !analyzer.matches_backend(backend) || choice.backend != analyzer.backend_name() {
+        return Err(StoreError::Corrupt {
+            component: seeky_core::StoreComponent::Index,
+        });
+    }
+    Ok(analyzer)
 }
 
 /// Insert the always-present text channel, its first lexical-only generation,
@@ -687,6 +737,8 @@ pub(crate) struct GenerationRow {
     pub(crate) channel: ChannelId,
     pub(crate) recipe_key: String,
     pub(crate) space_key: Option<String>,
+    /// Canonical recipe JSON (the analyzer of a lexical member lives here).
+    pub(crate) recipe: String,
 }
 
 /// Read every generation in a state, newest first.
@@ -699,7 +751,7 @@ pub(crate) fn generations_in_states(
     }
     let placeholders = states.iter().map(|_| "?").collect::<Vec<_>>().join(",");
     let sql = format!(
-        "SELECT id, channel_id, recipe_key, space_key
+        "SELECT id, channel_id, recipe_key, space_key, recipe
          FROM generations WHERE state IN ({placeholders}) ORDER BY id"
     );
     let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
@@ -714,18 +766,20 @@ pub(crate) fn generations_in_states(
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, Option<String>>(3)?,
+                row.get::<_, String>(4)?,
             ))
         })
         .map_err(sqlite_to_store_error)?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(sqlite_to_store_error)?;
     let mut result = Vec::with_capacity(rows.len());
-    for (id, channel, recipe_key, space_key) in rows {
+    for (id, channel, recipe_key, space_key, recipe) in rows {
         result.push(GenerationRow {
             id: GenerationId(id),
             channel: ChannelId(channel),
             recipe_key,
             space_key,
+            recipe,
         });
     }
     Ok(result)

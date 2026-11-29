@@ -290,6 +290,29 @@ pub fn semantic_recipe(dimension: u32) -> seeky_core::GenerationRecipe {
     }
 }
 
+/// A lexical-only text recipe with one analyzer variant.
+///
+/// No embedding space is declared, so the generation is a distinct one even
+/// when the as-built generation already serves text: an analyzer change is a
+/// new component with its own `build_key` and FTS5 table (SPEC-0006-R23).
+pub fn lexical_recipe(analyzer: seeky_store::LexicalAnalyzer) -> seeky_core::GenerationRecipe {
+    use seeky_core::{BackendChoice, ChannelId, GenerationRecipe};
+    let defaults = seeky_store::BackendDefaults::default();
+    GenerationRecipe {
+        format: GenerationRecipe::FORMAT,
+        channel: ChannelId::text(),
+        space: None,
+        chunking_key: Some(seeky_store::TEXT_CHUNKING_KEY.to_string()),
+        lexical: Some(BackendChoice {
+            backend: analyzer.backend_name().to_string(),
+            backend_version: 1,
+            config: analyzer.config_json(),
+        }),
+        filename: Some(defaults.filename),
+        vectors: Vec::new(),
+    }
+}
+
 /// A vector record for one passage id.
 pub fn vector(unit_id: i64, values: Vec<f32>) -> VectorRecord {
     VectorRecord {

@@ -95,6 +95,9 @@ pub struct InstanceRef {
     pub units: u64,
     /// Whether the instance lives outside SQLite.
     pub external: bool,
+    /// Analyzer of a lexical instance, from its generation recipe
+    /// (SPEC-0006 section 4.4, "analyzer inside").
+    pub analyzer: Option<crate::LexicalAnalyzer>,
 }
 
 /// A component of a generation: ready, unavailable, or absent.
@@ -545,10 +548,33 @@ struct InstanceRow {
     state: String,
 }
 
+/// The lexical analyzer of one generation, from its recipe JSON.
+///
+/// The generation always carries the recipe it was created from, so a missing
+/// or unreadable lexical member is corruption: falling back to the default
+/// tokenizer would serve a table built with a different one (SPEC-0006-R23).
+fn generation_analyzer(
+    generation: &crate::schema::GenerationRow,
+) -> Result<crate::LexicalAnalyzer> {
+    let recipe: seeky_core::GenerationRecipe =
+        serde_json::from_str(&generation.recipe).map_err(|_| StoreError::Corrupt {
+            component: StoreComponent::Index,
+        })?;
+    match recipe.lexical {
+        None => Ok(crate::LexicalAnalyzer::DEFAULT),
+        Some(choice) => {
+            crate::LexicalAnalyzer::parse(&choice.config).map_err(|_| StoreError::Corrupt {
+                component: StoreComponent::Index,
+            })
+        }
+    }
+}
+
 fn build_generation_snapshot(
     connection: &Connection,
     generation: &crate::schema::GenerationRow,
 ) -> Result<GenerationSnapshot> {
+    let analyzer = generation_analyzer(generation)?;
     let mut snapshot = GenerationSnapshot {
         generation: generation.id,
         channel: generation.channel.clone(),
@@ -629,6 +655,11 @@ fn build_generation_snapshot(
                 applied_through: ChangeSeq(u64::try_from(row.applied_through).unwrap_or(0)),
                 units: u64::try_from(row.units).unwrap_or(0),
                 external: row.location != "sqlite",
+                analyzer: if kind == IndexKind::Lexical {
+                    Some(analyzer)
+                } else {
+                    None
+                },
             })
         };
         match kind {

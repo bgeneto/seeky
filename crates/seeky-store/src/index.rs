@@ -14,7 +14,7 @@
 
 use crate::db;
 use crate::reader::InstanceRef;
-use crate::{Result, StoreError};
+use crate::{LexicalAnalyzer, Result, StoreError};
 use rusqlite::Connection;
 use seeky_core::{
     BackendDescriptor, ChannelId, FileId, FileSet, FilenameIndex, FilenameQuery, IndexError,
@@ -157,19 +157,52 @@ fn files_of(filter: UnitFilter<'_>) -> Option<&FileSet> {
 }
 
 /// The FTS5 lexical backend (SPEC-0006-R23).
+///
+/// One adapter serves every in-SQLite analyzer variant; the instance's
+/// [`LexicalAnalyzer`] decides the backend name it reports and the query
+/// translation it needs.
 pub struct SqliteLexicalIndex {
     connection: SharedConnection,
     descriptor: BackendDescriptor,
     instance_id: i64,
+    analyzer: LexicalAnalyzer,
 }
 
 impl SqliteLexicalIndex {
-    fn new(connection: SharedConnection, instance: &InstanceRef) -> Self {
+    fn new(
+        connection: SharedConnection,
+        instance: &InstanceRef,
+        analyzer: LexicalAnalyzer,
+    ) -> Self {
         Self {
             connection,
-            descriptor: descriptor_for(instance, "fts5"),
+            descriptor: descriptor_for(instance, analyzer.backend_name()),
             instance_id: instance.instance_id,
+            analyzer,
         }
+    }
+
+    /// The FTS5 `MATCH` expression this analyzer accepts.
+    ///
+    /// The as-built `unicode61` path passes the caller's expression through
+    /// untouched (SPEC-0006-R23). The trigram tokenizer rejects a prefix `*`
+    /// and cannot match fewer than three characters, so the variant rewrites
+    /// the same terms into phrase alternatives; `None` means no term survives.
+    fn match_expression(&self, text: &str) -> Option<String> {
+        if !self.analyzer.is_trigram() {
+            return Some(text.to_string());
+        }
+        let terms = crate::analyzer::query_terms(text, self.analyzer.min_term_chars());
+        if terms.is_empty() {
+            return None;
+        }
+        Some(
+            terms
+                .iter()
+                .map(|term| format!("\"{term}\""))
+                .collect::<Vec<_>>()
+                .join(" OR "),
+        )
     }
 }
 
@@ -191,10 +224,13 @@ impl LexicalIndex for SqliteLexicalIndex {
         if files.is_some_and(FileSet::is_empty) {
             return Ok(Vec::new());
         }
+        let Some(expression) = self.match_expression(&query.text) else {
+            return Ok(Vec::new());
+        };
         let rows = self
             .connection
             .with(|connection| {
-                db::bm25_filtered(connection, self.instance_id, &query.text, limit, files)
+                db::bm25_filtered(connection, self.instance_id, &expression, limit, files)
             })
             .map_err(|error| index_error(self.descriptor.backend, IndexKind::Lexical, error))?;
         let mut hits: Vec<Scored<PassageId>> = rows
@@ -414,10 +450,18 @@ impl IndexBackends {
         connection: SharedConnection,
         instance: &InstanceRef,
     ) -> Opened<SqliteLexicalIndex> {
-        if instance.external || instance.backend != "fts5" {
+        if instance.external {
             return Opened::Unavailable;
         }
-        Opened::Ready(Box::new(SqliteLexicalIndex::new(connection, instance)))
+        let Some(analyzer) = instance.analyzer else {
+            return Opened::Unavailable;
+        };
+        if !analyzer.matches_backend(&instance.backend) || analyzer.is_external() {
+            return Opened::Unavailable;
+        }
+        Opened::Ready(Box::new(SqliteLexicalIndex::new(
+            connection, instance, analyzer,
+        )))
     }
 
     pub(crate) fn filename(
@@ -722,6 +766,7 @@ mod tests {
             applied_through: seeky_core::ChangeSeq(0),
             units: 1,
             external: false,
+            analyzer: None,
         }
     }
 
