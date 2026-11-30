@@ -78,5 +78,8 @@ pub use detect::detect as detect_format;
 pub use extract::{extract, supported_ext};
 pub use language::HeuristicLanguageIdentifier;
 pub use normalize::NORMALIZATION_FORMAT;
-pub use ocr::{no_text_error, scan_candidates};
+pub use ocr::{
+    ImageDecodeCaps, ImageDecodeError, ImageDocument, decode_image_file, no_text_error,
+    scan_candidates,
+};
 pub use registry::{InProcessExtraction, no_text_reason};

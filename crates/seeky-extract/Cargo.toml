@@ -15,6 +15,7 @@ hw-tests = []
 [dependencies]
 blake3.workspace = true
 calamine.workspace = true
+image.workspace = true
 pdfium-render.workspace = true
 regex.workspace = true
 seeky-core = { path = "../seeky-core" }

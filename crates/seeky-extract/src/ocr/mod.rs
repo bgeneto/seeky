@@ -1,13 +1,15 @@
-//! Scanned-page detection and the OCR provenance comparison (SPEC-0008-R23,
-//! R24).
+//! Scanned-page detection and OCR image decoding (SPEC-0008-R23/R24,
+//! SPEC-0009-R17).
 //!
-//! This module owns only the *derived* mark and the re-OCR rule. Running an
-//! OCR engine, writing its text into passages, and scheduling it are
-//! SPEC-0009/WP-3.8's; where the pack is absent a scanned page produces no text
-//! and the typed `ImageOnly` reason, which is a permanent skip rather than a
-//! failure.
+//! Candidate marking stays derived. Image decoding lives here so the engine
+//! can hand one page to an `OcrEngine` without this crate depending on
+//! `seeky-infer`.
+
+mod image;
 
 use seeky_core::ExtractError;
+
+pub use image::{ImageDecodeCaps, ImageDecodeError, ImageDocument, decode_image_file};
 
 /// One-based page numbers whose extractable text is below the threshold.
 ///

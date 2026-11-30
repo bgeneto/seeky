@@ -138,8 +138,12 @@ impl Drop for Scratch {
     }
 }
 
+/// SPEC-0009-R17: the image decoder is fuzzed, and it is not a format family.
+const IMAGE_DECODER_TARGET: &str = "ocr_image_decode_never_panics";
+
 // SPEC-0008-R12: one target per format family, and every Appendix A format is
-// driven by exactly one of them.
+// driven by exactly one of them. SPEC-0009-R17 adds the image decoder beside
+// that set; it declares no formats, so it cannot take a family's place.
 #[test]
 fn fuzz_targets_cover_every_format_family() {
     let targets = targets();
@@ -148,9 +152,21 @@ fn fuzz_targets_cover_every_format_family() {
         "expected one target per parser family, found {}",
         targets.len()
     );
+    let image_decoder = targets
+        .iter()
+        .find(|target| target.name == IMAGE_DECODER_TARGET)
+        .expect("SPEC-0009-R17: ocr_image_decode_never_panics is missing");
+    assert!(
+        image_decoder.formats.is_empty(),
+        "the image decoder is not a SPEC-0008 format family: {:?}",
+        image_decoder.formats
+    );
 
     let mut seen: Vec<String> = Vec::new();
     for target in &targets {
+        if target.name == IMAGE_DECODER_TARGET {
+            continue;
+        }
         for format in &target.formats {
             assert!(
                 !seen.contains(format),
@@ -245,6 +261,10 @@ fn committed_seeds_produce_typed_outcomes() {
             .iter()
             .map(|name| format_from_name(name))
             .collect();
+        if target.name == IMAGE_DECODER_TARGET {
+            check_image_decoder_seeds(&target.name);
+            continue;
+        }
         for seed in seeds(&target.name) {
             let bytes = std::fs::read(&seed).expect("read seed");
             let Some((format, payload)) = split(&bytes, &formats) else {
@@ -394,6 +414,54 @@ fn valid_text_seeds_extract() {
             );
         }
     }
+}
+
+/// SPEC-0009-R17: image-decoder seeds are raw bytes and produce a typed result.
+fn check_image_decoder_seeds(name: &str) {
+    use seeky_extract::{ImageDecodeCaps, ImageDecodeError, decode_image_file};
+    let caps = ImageDecodeCaps::provisional();
+    let mut decoded = 0usize;
+    let mut rejected = 0usize;
+    for seed in seeds(name) {
+        let bytes = std::fs::read(&seed).expect("read seed");
+        let label = seed
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            decode_image_file(&bytes, &caps)
+        }));
+        let outcome = outcome.unwrap_or_else(|_| panic!("{label}: the image decoder panicked"));
+        match outcome {
+            Ok(document) => {
+                assert_eq!(document.page, 1, "{label}");
+                assert_eq!(document.page_count, 1, "{label}");
+                assert!(document.width > 0 && document.height > 0, "{label}");
+                let pixels = u64::from(document.width).saturating_mul(u64::from(document.height));
+                assert!(pixels <= u64::from(caps.max_pixels), "{label}");
+                assert_eq!(
+                    u64::try_from(document.rgb.len()).unwrap_or(u64::MAX),
+                    pixels.saturating_mul(3),
+                    "{label}"
+                );
+                decoded += 1;
+            }
+            Err(error) => {
+                assert!(
+                    matches!(
+                        error,
+                        ImageDecodeError::UnsupportedImage
+                            | ImageDecodeError::ImageTooLarge
+                            | ImageDecodeError::DecodeFailed
+                    ),
+                    "{label}: untyped {error:?}"
+                );
+                rejected += 1;
+            }
+        }
+    }
+    assert!(decoded > 0, "no image seed decoded");
+    assert!(rejected > 0, "no image seed was rejected");
 }
 
 /// The seeded corpus is small enough to stay in the repository.
