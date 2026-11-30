@@ -12,6 +12,11 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- WP-7.5 filters (SPEC-0014 R37-R41): extension, modified-date, folder and size
+  predicates are entered as removable chips, validated locally, and sent only
+  on `start_search`; the view shows the engine's `FilterReport` counts and the
+  `possibly_incomplete` hint, and a predicate the index cannot serve can be
+  removed in place. Filters are in memory only and reset when leaving Search.
 - `pool_drafter adjudicate --rejects` (SPEC-0004 5.5/5.6, D-0118): a rejected
   query's positive pooled pairs become grade-0 disputes for the third family,
   so the query keeps its carried judgments and every pooled pair still gets an
