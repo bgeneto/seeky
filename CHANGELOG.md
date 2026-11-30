@@ -12,6 +12,10 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- **WP-3.1 named suites:** full-speed batch bounds with a fake embedder (R3),
+  replay idempotency and the backoff/exhaustion paths (R10), the disk-full
+  pause/search-continues integration through a one-shot store fail point (R33),
+  and shutdown requeue within budget (R38); no product behavior change.
 - **Session terminal failure:** a search session that fails after admission
   reports exactly one typed, category-only `Failed` message on the existing
   `start_search` channel (SPEC-0002 v2.1, D-0132); success, cancel and
