@@ -208,6 +208,7 @@ class Dispute:
     draft_reason: str
     review: dict | None  # the prompt-v1 document_grades entry, for changed_grade
     review_row: dict  # the whole prompt-v1 log row
+    from_reject: bool = False  # the row came from the reject log (D-0118)
 
 
 @dataclass
@@ -301,6 +302,7 @@ def plan_adjudication(
     review_rows: list[dict],
     queries: dict[str, dict],
     reasons: dict[tuple[str, str], str],
+    reject_rows: tuple[dict, ...] | list[dict] = (),
 ) -> AdjudicationPlan:
     """Select exactly the disputed records of an applied prompt-v1 review.
 
@@ -309,6 +311,13 @@ def plan_adjudication(
     document it still has in ``state: draft``. A selected record that is no
     longer a draft, or a log that disagrees with the pool, is refused: the
     tool adjudicates disputes, never decided or unknown records.
+
+    ``reject_rows`` (the log `sdc_v2 filter-review` kept out of apply-review,
+    D-0116/D-0118) contribute every pooled document the reviewer graded
+    implicitly by rejecting the query: review_grade 0 for each draft document
+    whose draft grade is above 0. The third family decides that grade, so a
+    rejected query never loses its carried judgments and every pooled pair
+    still gets an explicit judgment before publication.
     """
 
     documents, _ = index_pool_rows(document_rows, passage_rows)
@@ -424,6 +433,67 @@ def plan_adjudication(
             changed += 1
         if not changed:
             skipped["fix_grades_without_grade_change"] += 1
+    # D-0118: a filtered reject still needs a final grade for every pooled
+    # document. The reviewer's implicit grade for a rejected query is 0 (none of
+    # the listed documents answers it); the third family decides it, because a
+    # reviewer cannot remove a query on pooled-only evidence and publication
+    # refuses an unjudged pooled pair.
+    rejected: dict[str, dict] = {}
+    for number, row in enumerate(reject_rows, 1):
+        where = f"rejects:{number}"
+        if not isinstance(row, dict):
+            raise AdjudicationError(f"{where}: row must be an object")
+        query_id = row.get("query_id")
+        if query_id not in queries:
+            raise AdjudicationError(f"{where}: {query_id!r} is not a query of this judgment set")
+        if row.get("verdict") != "reject":
+            raise AdjudicationError(f"{where}: only reject rows belong in the reject log")
+        if query_id in seen:
+            raise AdjudicationError(f"{where}: {query_id} is also in the applied log")
+        if query_id in rejected:
+            raise AdjudicationError(f"{where}: {query_id} is rejected twice")
+        if not isinstance(row.get("query_checks"), dict):
+            raise AdjudicationError(f"{where}: query_checks must be an object")
+        if not isinstance(row.get("notes"), str) or not row["notes"].strip():
+            raise AdjudicationError(f"{where}: notes must state what the reviewer checked")
+        rejected[query_id] = row
+    for query_id in sorted(rejected):
+        entry = rejected[query_id]
+        row_ids = sorted(key for key in documents if key[0] == query_id)
+        if not row_ids:
+            skipped["reject_without_draft_document"] += 1
+            continue
+        for key in row_ids:
+            row = documents[key]
+            state = row["provenance"]["state"]
+            if state != "draft":
+                raise AdjudicationError(
+                    f"{query_id}/{key[1]}: state {state!r} is not a dispute; only draft records are adjudicated"
+                )
+            if row["grade"] == 0:
+                skipped["reject_grade_already_zero"] += 1
+                continue
+            drafted_by.add(row["provenance"]["drafted_by"])
+            disputes.append(
+                Dispute(
+                    query_id=query_id,
+                    document_id=key[1],
+                    kind="changed_grade",
+                    draft_grade=row["grade"],
+                    review_grade=0,
+                    draft_reason=reasons.get(key, ""),
+                    review={
+                        "document_id": key[1],
+                        "draft_grade": row["grade"],
+                        "grade": 0,
+                        "evidence_passage_ids": [],
+                        "subtopic_labels": [],
+                        "reason": entry["notes"],
+                    },
+                    review_row=entry,
+                    from_reject=True,
+                )
+            )
     disputes.sort(key=lambda item: (item.query_id, item.document_id))
     return AdjudicationPlan(
         disputes=disputes,

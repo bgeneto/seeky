@@ -228,6 +228,13 @@ def _adjudication_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--split", choices=("dev", "test"), default="dev")
     parser.add_argument("--pool", required=True, type=Path, help="post-apply pool/draft directory holding qrels.draft.*.jsonl")
     parser.add_argument("--review-log", required=True, type=Path, help="the applied prompt-v1 log, e.g. bench/qrels/sdc/reviews/<set>.<reviewer>.prompt-v1.jsonl")
+    parser.add_argument(
+        "--rejects",
+        type=Path,
+        default=None,
+        help="the reject rows kept out of apply-review (sdc_v2 filter-review --rejects); "
+        "each pooled document then gets a third-family grade instead of a dropped query",
+    )
     parser.add_argument("--corpus", required=True, type=Path, help="generated SDC tree with manifest.json, corpus.jsonl, passages.jsonl")
     parser.add_argument("--output", required=True, type=Path, help="adjudication log, e.g. bench/qrels/sdc/reviews/<set>.adjudication-v1.jsonl")
     parser.add_argument("--model", default="google_ai/gemini-4-neon", help="model name the endpoint expects (may be an alias)")
@@ -266,6 +273,7 @@ def _adjudicate(args) -> int:
         load_jsonl(args.review_log),
         queries,
         load_draft_reasons(args.pool),
+        tuple(load_jsonl(args.rejects)) if args.rejects is not None else (),
     )
     base_set_id = manifest["judgment_set_id"]
     set_id = plan.set_id or base_set_id

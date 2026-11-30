@@ -121,6 +121,12 @@ def _filter_parser(sub: argparse._SubParsersAction) -> None:
         help="verdict to drop (repeatable; default: reject)",
     )
     parser.add_argument("--report", type=Path, default=None, help="write the JSON filter report here")
+    parser.add_argument(
+        "--rejects",
+        type=Path,
+        default=None,
+        help="write the dropped rows here for adjudication (never applied by apply-review)",
+    )
     parser.add_argument("--force", action="store_true", help="replace an existing output")
     parser.set_defaults(command="filter-review")
 
@@ -190,6 +196,7 @@ def main(argv: list[str] | None = None) -> int:
                 review=Path(args.review),
                 output=Path(args.output),
                 drop=tuple(args.drop) if args.drop else ("reject",),
+                rejects=Path(args.rejects) if args.rejects is not None else None,
                 report=args.report,
                 force=args.force,
             )

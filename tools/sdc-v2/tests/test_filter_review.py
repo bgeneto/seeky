@@ -38,6 +38,25 @@ class FilterReviewTests(unittest.TestCase):
         self.assertEqual(report["dropped_sample"], ["q2"])
         self.assertEqual(report["verdict_counts"]["reject"], 1)
 
+    def test_the_dropped_rows_are_written_for_adjudication(self):
+        rejects = self.root / "rejects.jsonl"
+        self.write(row("q1", "accept"), row("q2", "reject"), row("q3", "reject"))
+        report = filter_review(
+            FilterOptions(review=self.review, output=self.output, rejects=rejects)
+        )
+        self.assertEqual(rejects.read_text(encoding="utf-8"),
+                         row("q2", "reject") + "\n" + row("q3", "reject") + "\n")
+        self.assertEqual(report["rejects"], "rejects.jsonl")
+        self.assertEqual(self.output.read_text(encoding="utf-8"), row("q1", "accept") + "\n")
+
+    def test_the_kept_and_dropped_logs_must_differ(self):
+        self.write(row("q1", "reject"))
+        with self.assertRaises(AssemblyError):
+            filter_review(
+                FilterOptions(review=self.review, output=self.output,
+                              rejects=self.output, force=True)
+            )
+
     def test_a_report_is_written_when_asked(self):
         self.write(row("q1", "accept"), row("q2", "reject"))
         report_path = self.root / "report.json"

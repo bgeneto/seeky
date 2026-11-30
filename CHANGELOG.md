@@ -12,6 +12,11 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- `pool_drafter adjudicate --rejects` (SPEC-0004 5.5/5.6, D-0118): a rejected
+  query's positive pooled pairs become grade-0 disputes for the third family,
+  so the query keeps its carried judgments and every pooled pair still gets an
+  explicit grade before publication. `sdc_v2 filter-review --rejects` writes
+  the dropped rows for this path; apply-review never sees them.
 - ADR-0041 (Proposed): checkout-independent deterministic order and document
   identity. Same-tree/same-commit comparisons stay mandatory until it lands; a
   root-relative tie-break, a declared root key for `doc_id` with a schema bump,

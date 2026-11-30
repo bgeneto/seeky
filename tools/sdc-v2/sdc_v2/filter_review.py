@@ -7,10 +7,11 @@ rejected identifier queries name an identifier that exists in exactly one
 corpus document; the target was simply not pooled, and applying the reject
 would drop the query and hide a recall failure.
 
-`filter-review` writes the log minus the dropped verdicts, keeps every kept
-line byte for byte, and reports what it dropped so the report can disclose the
-rate. The kept query keeps its carried judgments; the reviewed pool rows stay
-unverified and assembly excludes them.
+`filter-review` writes the log minus the dropped verdicts (byte for byte) and,
+when asked, the dropped rows to a separate log. The kept query keeps its
+carried judgments; the dropped rows must still reach the third family, because
+every pooled pair needs an explicit grade before the set can be published
+(D-0118). `apply-review` must never see the dropped log.
 """
 
 from __future__ import annotations
@@ -29,8 +30,16 @@ class FilterOptions:
     review: Path
     output: Path
     drop: tuple[str, ...] = ("reject",)
+    rejects: Path | None = None
     report: Path | None = None
     force: bool = False
+
+
+def _refuse_existing(path: Path, force: bool, input_path: Path) -> None:
+    if path.exists() and not force:
+        raise fail(OUTPUT_EXISTS, "refusing to replace an existing output", file=path.name)
+    if path.resolve() == input_path.resolve():
+        raise fail(OUTPUT_EXISTS, "an output must not be the input log", file=path.name)
 
 
 def filter_review(options: FilterOptions) -> dict:
@@ -40,10 +49,11 @@ def filter_review(options: FilterOptions) -> dict:
     unknown = sorted(set(options.drop) - set(VERDICTS))
     if unknown:
         raise fail(SCHEMA_INVALID, f"cannot drop unknown verdict(s) {unknown}", file=display)
-    if options.output.exists() and not options.force:
-        raise fail(OUTPUT_EXISTS, "refusing to replace an existing output", file=options.output.name)
-    if options.output.resolve() == options.review.resolve():
-        raise fail(OUTPUT_EXISTS, "the filtered log must not be the input log", file=display)
+    _refuse_existing(options.output, options.force, options.review)
+    if options.rejects is not None:
+        _refuse_existing(options.rejects, options.force, options.review)
+        if options.rejects.resolve() == options.output.resolve():
+            raise fail(OUTPUT_EXISTS, "the kept and dropped logs must differ", file=display)
 
     try:
         text = options.review.read_text(encoding="utf-8")
@@ -53,6 +63,7 @@ def filter_review(options: FilterOptions) -> dict:
         raise fail(SCHEMA_INVALID, "JSONL must end with exactly one LF newline", file=display)
 
     kept_lines: list[str] = []
+    dropped_lines: list[str] = []
     per_verdict = {verdict: 0 for verdict in VERDICTS}
     dropped: list[str] = []
     seen: set[str] = set()
@@ -74,15 +85,18 @@ def filter_review(options: FilterOptions) -> dict:
         per_verdict[verdict] += 1
         if verdict in options.drop:
             dropped.append(query_id)
+            dropped_lines.append(line)
             continue
         kept_lines.append(line)
 
-    payload = "".join(line + "\n" for line in kept_lines).encode("utf-8")
-    write_bytes(options.output, payload)
+    write_bytes(options.output, "".join(line + "\n" for line in kept_lines).encode("utf-8"))
+    if options.rejects is not None:
+        write_bytes(options.rejects, "".join(line + "\n" for line in dropped_lines).encode("utf-8"))
     report = {
         "schema_version": 1,
         "input": display,
         "output": options.output.name,
+        "rejects": options.rejects.name if options.rejects is not None else None,
         "dropped_verdicts": list(options.drop),
         "reviewed_queries": len(seen),
         "kept_queries": len(kept_lines),
@@ -99,8 +113,9 @@ def format_report(report: dict) -> str:
     counts = ", ".join(
         f"{name} {count}" for name, count in report["verdict_counts"].items() if count
     )
+    detail = "" if report.get("rejects") is None else f"; dropped rows -> {report['rejects']}"
     return (
         f"kept {report['kept_queries']} of {report['reviewed_queries']} reviewed queries "
         f"({counts}); dropped {report['dropped_queries']} "
-        f"{'/'.join(report['dropped_verdicts'])} row(s) -> {report['output']}"
+        f"{'/'.join(report['dropped_verdicts'])} row(s) -> {report['output']}{detail}"
     )

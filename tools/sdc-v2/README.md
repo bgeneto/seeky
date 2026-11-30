@@ -23,12 +23,15 @@ pool-drafter ──► sdc_v2 prepare-review ──► sdc_v2 filter-review
              ──► sdc_v2 check ──► sdc_generator publish
 ```
 
-`filter-review` implements D-0116: a reviewer sees only pooled documents, so a
-`reject` verdict ("the query is unanswerable") cannot be justified from that
-evidence. It writes the log minus the dropped verdicts (byte for byte, default
-`reject`), reports the per-verdict counts, and leaves those queries with their
-carried judgments and their new pool rows unverified. Apply the filtered log
-with `qrels_drafter apply-review`; the dropped rate is disclosed in the report.
+`filter-review` implements D-0116/D-0118: a reviewer sees only pooled
+documents, so a `reject` verdict ("the query is unanswerable") cannot be
+justified from that evidence and must not remove a query. It writes the log
+minus the dropped verdicts (byte for byte, default `reject`), keeps the dropped
+rows in a separate log, and reports the per-verdict counts. Apply the kept log
+with `qrels_drafter apply-review` - never the dropped one - and pass the dropped
+log to `pool_drafter adjudicate --rejects`, which turns each reject into a
+grade-0 dispute per positive pooled pair so the third family decides it and
+every pooled pair still gets an explicit grade before publication.
 
 Standard library only, offline, never imported by an engine crate, never ships.
 
@@ -48,10 +51,11 @@ python -m sdc_v2 prepare-review `
   --corpus <sdc-s tree> --review bench/qrels/sdc/reviews/<log>.jsonl `
   --reviewer llm:<model-id>@<immutable-revision>
 
-# 1. Drop review verdicts the pooled evidence cannot justify (D-0116).
+# 1. Drop review verdicts the pooled evidence cannot justify (D-0116/D-0118).
 python -m sdc_v2 filter-review `
   --review bench/qrels/sdc/reviews/<log>.jsonl `
   --output bench/qrels/sdc/drafts/<log>-filtered.jsonl `
+  --rejects bench/qrels/sdc/drafts/<log>-rejects.jsonl `
   --report bench/qrels/sdc/drafts/<log>-filter.json
 
 # 2. Assemble the draft set (SPEC-0004 4.7 draft layout, quarantined).

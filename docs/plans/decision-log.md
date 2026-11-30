@@ -22,6 +22,32 @@ Entry format:
 
 ## Entries
 
+### D-0118 - Rejected queries are adjudicated pair by pair, never dropped (2026-11-30)
+- By: orchestrator, SPEC-0004 5.5/5.6
+- Question: the dry-run assembly on real data passed every gate except
+  `frozen_pool_has_no_unjudged_candidate` (9,054 draft pairs; publish refuses),
+  so D-0116's "keep the drafts and disclose" cannot publish `sdc-v2`. How do a
+  rejected query's pooled pairs reach an explicit grade?
+- Evidence: the 81 rejects cover 2,665 draft document pairs; 1,497 have a grade
+  above 0. A reviewer that rejects a query implicitly grades every listed
+  document 0 (none of them answers it), which is the correct document-level
+  grade even when the query's true target exists but was not pooled.
+- Chosen: `sdc_v2 filter-review --rejects` writes the dropped rows to a
+  separate log that `apply-review` never sees; `pool_drafter adjudicate
+  --rejects` maps each reject to one `changed_grade` dispute per positive draft
+  pair, with `review_grade: 0` and the reviewer's notes as the reason, and the
+  third family decides. The query keeps its carried v1 judgments, no query is
+  dropped, and every pooled pair ends `verified` or `adjudicated`; a pair the
+  adjudicator calls `unjudgeable` stays unjudged, is disclosed, and publish
+  refuses - the honest outcome.
+- Check on real data (109 reviewed queries): 1,547 disputes - 1,497 from
+  rejects and 50 changed grades - with 1,168 already-zero pairs and 3 accepted
+  queries skipped.
+- Revert: drop the `--rejects` log and publish nothing until a different
+  answerability rule exists.
+- Links: [D-0116](decision-log.md), [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md)
+  5.5/5.6, [ADR-0026](../adr/0026-llm-assisted-judgment-drafting.md)
+
 ### D-0117 - The checkout-independent order and identity work is proposed, not implemented (2026-11-30)
 - By: orchestrator, WP-1.7
 - Question: D-0099 (tie order follows the absolute-path `doc_id`) and D-0100

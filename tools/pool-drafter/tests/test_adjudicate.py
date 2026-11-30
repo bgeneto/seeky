@@ -321,13 +321,14 @@ class AdjudicationFixture(unittest.TestCase):
     def review_rows(self) -> list[dict]:
         return [json.loads(line) for line in self.paths["review"].read_text(encoding="utf-8").splitlines()]
 
-    def plan(self, document_rows=None, review_rows=None):
+    def plan(self, document_rows=None, review_rows=None, reject_rows=None):
         return plan_adjudication(
             document_rows if document_rows is not None else self.rows(),
             self.rows("qrels.draft.passages.jsonl"),
             review_rows if review_rows is not None else self.review_rows(),
             QUERIES,
             load_draft_reasons(self.paths["pool"]),
+            tuple(reject_rows or ()),
         )
 
     def evidence(self, query_id: str, document_id: str, limits: ReviewLimits | None = None):
@@ -423,6 +424,29 @@ class SelectionTests(AdjudicationFixture):
         self.assertEqual(plan.set_id, "sdc-v2")
         self.assertIn(REVIEWER, plan.drafted_by)
         self.assertIn(DRAFTER, plan.drafted_by)
+
+    def test_a_reject_grades_each_positive_draft_zero_and_skips_zeros(self):
+        reject = review_row("q2", "reject", notes="searched every listed document; none answers")
+        plan = self.plan(review_rows=[], reject_rows=[reject])
+        pairs = [(item.document_id, item.draft_grade, item.review_grade, item.from_reject)
+                 for item in plan.disputes]
+        self.assertEqual(pairs, [("doc-c", 2, 0, True)])
+        self.assertEqual(plan.skipped_verdicts.get("reject_grade_already_zero"), 1)
+
+    def test_a_reject_of_an_already_decided_query_is_refused(self):
+        reject = review_row("q1", "reject", notes="searched every listed document; none answers")
+        with self.assertRaises(AdjudicationError):
+            self.plan(review_rows=[], reject_rows=[reject])
+
+    def test_a_reject_in_both_logs_is_refused(self):
+        reject = review_row("q2", "reject", notes="searched every listed document; none answers")
+        with self.assertRaises(AdjudicationError):
+            self.plan(reject_rows=[reject])
+
+    def test_a_non_reject_row_in_the_reject_log_is_refused(self):
+        accept = review_row("q2", "accept")
+        with self.assertRaises(AdjudicationError):
+            self.plan(review_rows=[], reject_rows=[accept])
 
     def test_a_decided_pool_row_is_refused(self):
         rows = [json.loads(json.dumps(row)) for row in self.rows()]

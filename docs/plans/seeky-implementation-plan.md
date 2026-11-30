@@ -693,12 +693,16 @@ Rules:
 - **Reviewer quality finding:** those 109 reviews hold 81 `reject` verdicts,
   and for the 50 rejected identifier queries the identifier exists in exactly
   one corpus document, so the "unanswerable" claim is false (the target was
-  simply not pooled). Rejects are not applied without whole-corpus evidence
-  (D-0116); the new pool rows stay unverified and disclosed.
-- **Tooling on main:** prompt-v1 review (116 tests, incl. the think-block
-  parser, the fatal-402 abort, and the CLI line), third-family adjudication,
-  `sdc-v2 filter-review` (D-0116), sdc-v2 prepare/assemble/check (73 tests),
-  R24 validators (118 tests); publication and B0 runners syntax-verified.
+  simply not pooled). Rejects never remove a query; each becomes a grade-0
+  dispute per positive pooled pair and the third family decides it
+  (D-0116/D-0118). A dry run on the 28 applied rows plus the 81 rejects plans
+  1,547 disputes (1,497 from rejects, 50 changed grades), so publication is no
+  longer blocked by the reject policy.
+- **Tooling on main:** prompt-v1 review and third-family adjudication (121
+  tests, incl. the think-block parser, the fatal-402 abort, the reject path,
+  and failure diagnostics), `sdc-v2 filter-review` (D-0116/D-0118), sdc-v2
+  prepare/assemble/check (75 tests), R24 validators (118 tests); publication
+  and B0 runners syntax-verified.
 - **Failures:** Ubuntu 26.04 lost the Tauri apt packages (pinned 24.04); an
   inherited progressive-fixture tie and cancel race (fixed); the review
   endpoint exhausted its credits (402, queue item); AppImage misses D1 at
@@ -723,7 +727,7 @@ finished items and add the next ones, so this list never points at done work.
 | Item | Options | Recommendation | Unblocks |
 |---|---|---|---|
 | sdc-v2 review stopped at 109/302: the reviewer endpoint answers HTTP 402 (payment required) | add credits to the key behind `SEEKY_DRAFT_BASE_URL`, or supply another non-drafter-family reviewer key/base URL (the reviewer identity must stay recorded) | top up the same endpoint: the 109 accepted replies are cached and the run resumes without rework (D-0115) | sdc-v2 publication, WP-4.7 on sdc-v2, the B0 re-baseline |
-| sdc-v2 review rejects: 81 of 109 verdicts reject queries as "unanswerable", but the rejected identifier exists in the corpus (only unpooled) | apply rejects (hides recall failures), keep the drafts and disclose (D-0116), or add whole-corpus answerability evidence to SPEC-0004 and adjudicate rejects | keep the drafts, publish the carried v1 judgments, disclose the reject rate; a v2 reviewer prompt or an adjudication path is a later decision | reviewer coverage of all 302 queries |
+| sdc-v2 review rejects: 81 of 109 verdicts reject queries as "unanswerable", but the rejected identifier exists in the corpus (only unpooled) | apply rejects (hides recall failures), keep the drafts and disclose (D-0116), or adjudicate each reject as a grade-0 change (D-0118) | D-0118 is implemented: rejects are planned as 1,497 grade-0 disputes for the third family, the query keeps its v1 judgments, and publication needs those adjudications like any other dispute. A v2 reviewer prompt remains a later decision | reviewer coverage of all 302 queries |
 
 Only the hard stops of ADR-0029 decision 5 wait here; agents keep working on
 everything else. Each item gives the question, the options, a
