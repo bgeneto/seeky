@@ -4,6 +4,7 @@
 //! Responsibilities and allowed dependencies:
 //! `docs/specs/SPEC-0001-workspace-and-crate-boundaries.md` (sections 4.2 and 4.4).
 
+mod analyzer;
 mod capability;
 mod chunker;
 mod config_snapshot;
@@ -15,6 +16,7 @@ pub mod indexing;
 mod provider;
 mod session;
 
+pub use analyzer::{ANALYZER_POLICY_ENV, resolve_policy};
 pub use capability::{ProvisionStatusSource, ProvisioningLink, lexical_first_capabilities};
 pub use chunker::{PROFILE_ENV, resolve_plan};
 pub use config_snapshot::EngineConfigSnapshot;
@@ -39,6 +41,9 @@ pub use seeky_core::{
     SearchStage, SearchTelemetry, SearchUpdate, SessionId, StageTiming, Supersession, Workload,
 };
 pub use seeky_provision::{ProvisionEvent, ProvisionEventSink, ProvisionSnapshot, SemanticParity};
+// WP-3.9: the shell and the engine tests name the analyzer route through
+// `seeky-engine`, so they never depend on `seeky-store` directly.
+pub use seeky_store::{AnalyzerLanguage, AnalyzerPolicy, AnalyzerRouting};
 pub use session::{
     SearchPoll, SearchSession, SessionError, SessionFailure, SessionFailureCause, SessionMessage,
     SessionOutcome,

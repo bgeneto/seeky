@@ -13,9 +13,9 @@ use crate::index::{BackendOpenCounts, GenerationIndexes, SharedConnection};
 use crate::{PublishedSnapshots, Result, StoreError};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use seeky_core::{
-    ChangeSeq, ChannelId, ChunkContext, FileId, FileSet, FilenameIndex, GenerationId, Hydration,
-    IndexKind, LexicalIndex, MetadataFilter, Metric, Modality, PassageId, ResolvedFilter, Root,
-    StoreComponent, UnavailableReason, VectorIndex,
+    ChangeSeq, ChannelId, ChunkContext, FileId, FileSet, FilenameIndex, GenerationId,
+    GenerationRecipe, Hydration, IndexKind, LexicalIndex, MetadataFilter, Metric, Modality,
+    PassageId, ResolvedFilter, Root, StoreComponent, UnavailableReason, VectorIndex,
 };
 
 /// A pool of read-only connections.
@@ -707,6 +707,37 @@ impl ReadSnapshot {
                 .optional()
                 .map_err(sqlite_to_store_error)
         })
+    }
+
+    /// The active text generation's recipe (SPEC-0006 §4.3).
+    ///
+    /// Analyzer routing (SPEC-0008-R16) rewrites only the recipe's `lexical`
+    /// member, so every other component — embedding space, chunking, filename,
+    /// and vectors — is preserved and the rebuild stays lexical-only.
+    ///
+    /// # Errors
+    ///
+    /// `Corrupt` when the recorded recipe is unreadable; never a fallback that
+    /// could silently change the analyzer.
+    pub fn text_generation_recipe(&self) -> Result<Option<GenerationRecipe>> {
+        let recipe: Option<String> = self.with(|connection| {
+            connection
+                .query_row(
+                    "SELECT recipe FROM generations
+                     WHERE channel_id = 'text' AND state = 'active'",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(sqlite_to_store_error)
+        })?;
+        recipe
+            .map(|recipe| {
+                serde_json::from_str(&recipe).map_err(|_| StoreError::Corrupt {
+                    component: StoreComponent::Database,
+                })
+            })
+            .transpose()
     }
 
     /// One file's fast-lane integrity fields by absolute path (SPEC-0007-R16).
