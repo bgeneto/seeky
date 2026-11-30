@@ -694,6 +694,7 @@ maintainer are in the [decision log](decision-log.md).
 | WP-9.4 AppImage D1: 89,856,504 B vs 25 MB (linuxdeploy bundles the webkit/GTK closure) | exclude libs + declare runtime deps (ADR), drop AppImage (R1 change), or per-format budget (ADR) | exclusion + runtime deps preserves the format | WP-9.4 D1 |
 | WP-9.4 Linux glibc floor: building on 24.04 raises it above the provisional Ubuntu 22.04 minimum | pin ubuntu-22.04 in the release workflow, or change SPEC-0015 4.1 by ADR | pin 22.04 | release compatibility |
 | Provisioning trust root: key generation/custody, bucket and CI secrets, certificate, and the first publish (SPEC-0013 R32) | maintainer actions; delegate later | perform once, outside the repo | Signed publish path, WP-6.4 |
+| WP-7.4 manual UI check: Folders screen in both themes and en/pt, with a real root and the Pause/Full-speed replies | run it on `tauri dev`; #104 stays draft until then | run it | WP-7.4 Done |
 | Phase 0 manual checks: the app opens an existing index; a PDF result opens and a `.py` result is revealed in Explorer | run them | run them | Phase 0 exit evidence |
 | WP-6.6 (clean VMs) | provide VMs; defer | defer until Phase 6 | WP-6.6 only (WP-5.2–5.6 are post-1.0, ADR-0038) |
 
