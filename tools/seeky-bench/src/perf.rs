@@ -332,27 +332,40 @@ pub(crate) fn run(
         collected.warn("query_embedding not measured: suite not requested");
     }
     let mut idle_rss = None;
-    let mut index_resources = None;
+    let mut index_passages = None;
     if options.suites.resources {
         idle_rss = resources::idle_rss(
             sampler.as_ref(),
             IDLE_SAMPLES,
             Duration::from_millis(resources::SAMPLING_INTERVAL_MS),
         );
-        let index_bytes = resources::directory_bytes(data_dir, &[engine::SIDECAR_NAME])?;
-        let passages = adapter
-            .engine()
-            .status()
-            .map_err(|error| Failure::engine(error.to_string()))?
-            .counts
-            .chunks;
-        let per_1k = resources::disk_bytes_per_1k_passages(
-            index_bytes,
-            u64::try_from(passages).unwrap_or(0),
-        )?;
-        index_resources = Some((index_bytes, per_1k));
+        index_passages = Some(
+            adapter
+                .engine()
+                .status()
+                .map_err(|error| Failure::engine(error.to_string()))?
+                .counts
+                .chunks,
+        );
     }
     adapter.shutdown()?;
+    // R4 (SPEC-0003 section 4.10): walk the data directory only after the
+    // store has checkpointed its WAL, and skip the runtime artifact caches.
+    // The ORT compiled graph is regenerated on first use and is not index
+    // content; counting it made the dense B0 report 103 GB/1M instead of the
+    // index's 7.77 GB/1M.
+    let index_resources = match index_passages {
+        Some(passages) => {
+            let index_bytes =
+                resources::directory_bytes(data_dir, &[engine::SIDECAR_NAME, "cache"])?;
+            let per_1k = resources::disk_bytes_per_1k_passages(
+                index_bytes,
+                u64::try_from(passages).unwrap_or(0),
+            )?;
+            Some((index_bytes, per_1k))
+        }
+        None => None,
+    };
 
     if options.suites.startup {
         startup_suite(&mut collected, &clock, data_dir, &options.config_path);

@@ -599,6 +599,10 @@ roadmap (§6), with the date.
   code.
 
 ### Fixed
+- Benchmark R4 now measures the index after the store checkpoints its WAL and
+  excludes the regenerable `<data-dir>/cache/` ORT graph cache (D-0101); the
+  dense B0 figure was 103.3 GB/1M instead of the index's 7.77 GB/1M. No budget
+  value changed.
 - SDC generated files now carry their declared `metadata.modified_at` instead of
   the generation clock (D-0095): the 42 date-filtered `mixed_semantic_metadata`
   queries go from 0.0000 to 0.4243 (BM25-only) / 0.4177 (PoC) nDCG@10, and 18 of

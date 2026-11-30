@@ -22,7 +22,25 @@ Entry format:
 
 ## Entries
 
-### D-0100 — The B0 index provenance is not reconstructible from the record (2026-11-30)
+### D-0101 — The R4 walk checkpoints the store and excludes the runtime cache (2026-11-30)
+- By: orchestrator, WP-1.7
+- Question: the dense B0 run reported a 103.3 GB/1M disk footprint, about 13x
+  the index's real size; which bytes should R4 count?
+- Options: count the whole data directory, or count the index after the store
+  checkpoints and exclude regenerable runtime caches.
+- Chosen: the latter. `perf` now captures the passage count before
+  `adapter.shutdown()`, walks the data directory **after** the shutdown (so the
+  WAL is checkpointed), and skips `<data-dir>/cache/` (the ORT compiled graph,
+  regenerated on first use) in addition to the harness sidecar; a unit test
+  proves the skip. The B0 index-only figure is 7.77 GB/1M (45.3 MB / 5,829
+  chunks), not 103.3 GB/1M. No budget value changed; the B0 report keeps the
+  measured numbers and the corrected index-only figure.
+- Revert: a provider-specific cache that is not regenerable must be counted by
+  its own row, not re-included under R4.
+- Links: [B0 report](../benchmarks/results/2026-11-30-baseline-b0/report.md),
+  [SPEC-0003](../specs/SPEC-0003-evaluation-harness.md) §4.10
+
+### D-0100 - The B0 index provenance is not reconstructible from the record (2026-11-30)
 - By: orchestrator, WP-1.7
 - Question: why does the same corpus manifest produce a different BM25 baseline
   (0.2380 vs 0.2264) after the schema-2 index rebuild, although the B0 binary on

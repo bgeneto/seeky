@@ -145,3 +145,48 @@ pub fn directory_bytes(dir: &Path, skip: &[&str]) -> Result<u64> {
     }
     Ok(total)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "seeky-bench-resources-{}-{name}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("scratch dir");
+        dir
+    }
+
+    /// SPEC-0003 section 4.10 / R4: the index footprint is the store, not the
+    /// regenerable ORT graph cache or the harness sidecar.
+    #[test]
+    fn directory_bytes_skips_runtime_cache_and_harness_metadata() {
+        let dir = scratch("index-bytes");
+        fs::write(dir.join("seeky.db"), vec![0_u8; 100]).expect("db");
+        fs::write(dir.join("index.metadata.json"), vec![0_u8; 10]).expect("sidecar");
+        fs::create_dir_all(dir.join("cache").join("ort")).expect("cache dir");
+        fs::write(
+            dir.join("cache").join("ort").join("optimized.onnx"),
+            vec![0_u8; 1000],
+        )
+        .expect("cache file");
+        fs::create_dir_all(dir.join("index").join("gen-2")).expect("generation dir");
+        fs::write(
+            dir.join("index").join("gen-2").join("GENERATION.json"),
+            vec![0_u8; 5],
+        )
+        .expect("generation file");
+
+        let bytes = directory_bytes(&dir, &["index.metadata.json", "cache"]).expect("measure");
+        assert_eq!(bytes, 105);
+        let with_cache = directory_bytes(&dir, &["index.metadata.json"]).expect("measure");
+        assert_eq!(with_cache, 1105);
+
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
+}
