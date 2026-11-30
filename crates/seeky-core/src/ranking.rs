@@ -425,6 +425,27 @@ impl Default for DiversityConfig {
     }
 }
 
+impl DiversityConfig {
+    /// The WP-4.9 **candidate**: λ 0.8 with the relevance floor removed.
+    ///
+    /// The diversity report measured the initial `min_rel_ratio = 0.25` at a
+    /// 1.56-point exploratory cost (above Q7's 1.0-point limit) and the same
+    /// arm with the floor at 0.0 at 0.87 points, with distinct relevant@10
+    /// moving in the right direction
+    /// (`docs/benchmarks/results/2026-11-29-mmr/report.md` §4–§5). This
+    /// constructor is the reproducible value the next report runs; it is **not**
+    /// a default change (R57): [`DiversityConfig::default`] keeps the §4.2
+    /// initial 0.25 until that report and, where a rule is set, an ADR says
+    /// otherwise.
+    #[must_use]
+    pub fn floor_zero_candidate() -> Self {
+        Self {
+            min_rel_ratio: 0.0,
+            ..Self::default()
+        }
+    }
+}
+
 /// Fallback document similarity when the active generation has no vectors.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -2019,6 +2040,36 @@ mod tests {
                 .buckets
                 .iter()
                 .all(|bucket| bucket.factor == 1.0)
+        );
+    }
+
+    #[test]
+    fn mmr_floor_zero_candidate_is_expressed_by_config_not_the_default() {
+        // SPEC-0010-R52, R57: the WP-4.9 report's floor-0 arm is a selectable
+        // value, and the default keeps the §4.2 initial 0.25.
+        let default = DiversityConfig::default();
+        assert_eq!(default.min_rel_ratio, 0.25);
+        let candidate = DiversityConfig::floor_zero_candidate();
+        assert_eq!(candidate.min_rel_ratio, 0.0);
+        assert_eq!(candidate.lambda, default.lambda);
+        assert_eq!(
+            candidate.passages_per_document,
+            default.passages_per_document
+        );
+        assert_eq!(candidate.fallback_similarity, default.fallback_similarity);
+        // A zero floor is inside the documented `[0, 1]` range (R3).
+        let config = RankingConfig {
+            diversity: candidate,
+            ..RankingConfig::default()
+        };
+        config.validate().expect("the floor-0 candidate is valid");
+        // The value is observable in the canonical config the run record
+        // carries (R4), and the default row still says 0.25 (R57).
+        assert!(config.canonical_json().contains("\"min_rel_ratio\":0"));
+        assert!(
+            RankingConfig::default()
+                .canonical_json()
+                .contains("\"min_rel_ratio\":0.25")
         );
     }
 
