@@ -22,6 +22,40 @@ Entry format:
 
 ## Entries
 
+### D-0156 — The publish-assets runner rebuilds the files from pack recipes (2026-11-30)
+- By: `llm:claude-opus-5-5`, WP-6.1/WP-2.12, SPEC-0013-R32, ADR-0042
+- Question: how does the `publish-assets` workflow get the files a manifest
+  names, when a hosted runner's checkout holds no weights (D-0146)?
+- Options: (A) rebuild every file on the runner from a committed per-asset
+  recipe that pins upstream revisions and SHA-256, and refuse any byte the
+  manifest does not pin; (B) make the maintainer's local
+  `seeky-publish --store gh` run the only supported path and drop the CI job;
+  (C) a self-hosted runner that reads the maintainer's disk.
+- Evidence: from the pinned upstream revision `c721113d` and the committed
+  recipe, `stage_pack` rebuilt all six files of `stable-2026.12.01` byte for
+  byte (onnx 1.19.1, protobuf 7.36.2, numpy 2.3.5, CPython 3.11). That
+  includes `text_published_mixed.onnx` (`5f9c543b…`), which is the upstream
+  `onnx/model.onnx` (`96d8cc61…`) after `wrap_published`. A `--store dir`
+  run of `seeky-publish` over the staged tree then wrote a manifest
+  identical to the committed `stable.json`.
+- Chosen: (A). It keeps ADR-0042 decision 4 as written: a
+  maintainer-triggered job uploads to a draft with the job token, so no ADR
+  is needed. Each recipe gets a `pack.json` that maps every manifest path to
+  a committed recipe file, a pinned HTTPS download, or a pinned vendor graph
+  plus `wrap_published`. The workflow drops its `source_dir` input, stages
+  into the runner's temp directory, and runs
+  `cargo run -p seeky-publish --bin seeky-publish`. Inputs reach the shell
+  through the environment. (B) gives up CI publishing. (C) exposes a runner
+  on a public repository. An asset whose recipe cannot rebuild it byte for
+  byte, or that has no recipe yet, is still published from the maintainer's
+  machine with `seeky-publish --store gh`, as in D-0146. The staging step
+  refuses such an asset by name, so the job never uploads a partial set.
+- Revert: restore the `source_dir` input and delete `pack.json`,
+  `stage_pack.py`, and `requirements-stage.txt`.
+- Links: `.github/workflows/publish-assets.yml`,
+  `tools/model-export/src/seeky_model_export/stage_pack.py`,
+  `tools/model-export/recipes/bekko-a8m/pack.json`, D-0146
+
 ### D-0155 — History commit, clear, and turn-off timing (2026-11-30)
 - By: acceptance reviewer llm:grok@2026-11-30, WP-7.10
 - Question: who owns the dwell, and when does turning history off delete entries?
@@ -69,6 +103,7 @@ Entry format:
 - Chosen: **MMR off** ([ADR-0051](../adr/0051-progressive-ranking-default.md)), because the Q1 re-run on `sdc-v2` dev measured the 0.25 floor 1.74 points below off (paired 95 % CI [0.82, 2.83]) and 12.63 below off in `mixed_semantic_metadata`; floor 0 is byte-identical to off and the duplicate rate does not improve. The identifier-emphasis fusion candidate (56.56 at the old floor, 58.30 with MMR off) is measured but **not adopted**: ADR-0035 decision 3's single-retriever, second-`dev`-set, and S2 conditions are not demonstrated on the new index, and the new-index cross-lingual regression (45.07 → 24.63, −20.44 [−31.37, −11.09]) is an open Q2 blocker. `rrf` stays the fusion default. The schema-2 config hash moves to `0365e03e…`; the next PR needs `smoke-rebaseline: ADR-0051` and the maintainer label.
 - Revert: supersede ADR-0051 and set `DiversityConfig::default().enabled = true`; no stored state changes.
 - Links: [ADR-0051](../adr/0051-progressive-ranking-default.md), [Q1 report](../benchmarks/results/2026-11-30-q1-candidates/report.md), [SPEC-0010](../specs/SPEC-0010-ranking-pipeline.md) v0.3, plan §15.3 WP-4.9.
+
 
 ### D-0149 — OCR lines are recognized independently (2026-11-30)
 - By: WP-3.8 slice 1 author, recorded by the wave N orchestrator

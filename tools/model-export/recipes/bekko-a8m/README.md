@@ -20,6 +20,7 @@ file, and the licence bundle.
 | `model.json` | the emitted Model Manifest v1, byte-identical to `emit-manifest --load-check-records 16` over a model directory that holds only the deployed graph |
 | `parity_text.jsonl` | the 16-record parity-on-load check (8 query + 8 passage), a deterministic prefix of the full 1,100-record Stage B evidence |
 | `license.json`, `LICENSE.txt`, `NOTICE.txt` | the ADR-0022 licence bundle the manifest declares |
+| `pack.json` | where the publish runner gets each file of the provisioned pack: a committed file, or a pinned upstream download with its SHA-256 (D-0156) |
 
 ## Pinned digests
 
@@ -117,9 +118,14 @@ Runtime CPU runtime is a separate asset (14,877,304 B); the pair is 179.5 MB,
 
 Publishing is a maintainer action and there is no key or bucket step
 ([ADR-0042](../../../../docs/adr/0042-pinned-asset-manifest-on-github-releases.md)):
-the publish workflow hashes and uploads each file to a *draft*
+the publish workflow first rebuilds the pack on the runner from `pack.json`
+(`python -m seeky_model_export.stage_pack`, D-0156). It copies the committed
+files, downloads `tokenizer.json` and the vendor `onnx/model.onnx` at the
+pinned revision, checks their SHA-256, appends the pooling with
+`seeky_model_export.wrap_published`, and refuses any file whose bytes differ
+from the manifest. It then hashes and uploads each file to a *draft*
 `assets-<manifest_id>` GitHub release with the repository's `GITHUB_TOKEN`,
-re-downloads and re-hashes them, then opens the manifest PR that names this
-pack; the maintainer publishes the draft release and merges that PR. Assets are
+re-downloads and re-hashes them, and writes the manifest for the PR that names
+this pack; the maintainer publishes the draft release and merges that PR. Assets are
 fetched as `<source>/<sha256>` and verified by hash. Nothing in this directory
 creates, signs, or uploads an artifact.
