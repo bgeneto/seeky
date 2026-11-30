@@ -1,6 +1,6 @@
 # ADR-0044 - Structured extraction is the engine's default
 
-- **Status:** Proposed
+- **Status:** Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029)
 - **Date:** 2026-11-30
 - **Related:** [SPEC-0008](../specs/SPEC-0008-document-extraction.md) R6, R7, R8,
   R16; [SPEC-0007](../specs/SPEC-0007-indexing-pipeline.md) R15, R40;
@@ -42,9 +42,9 @@ On one dev machine, both sides on the decoder-fixed tree (`sdc-v1` dev, 322
 queries, lexical): 5,589 → 8,110 of 9,000 documents indexed (+2,521: RTF +634,
 ODT +629, EPUB +631, EML +627); passages 5,829 → 8,344; index 10,184 → 17,282
 ms; weighted nDCG@10 0.2504 → 0.3222, paired +7.17 points [4.56, 9.90],
-p = 0.0001. The non-Latin slice returns to 0.2943 (it was 0.2519, then 0.0000
-with the decoder defect). Cross-lingual 0.0094 → 0.0025 is recorded as an
-observation, not a gate. The 840 PDFs remain unindexed without PDFium; the 50
+p = 0.0001. The non-Latin slice is 0.2943: it was 0.2519 as built, fell to
+0.0000 in the pre-#112 draft, and is 0.2943 here. Cross-lingual 0.0094 → 0.0025
+is recorded as an observation, not a gate. The 840 PDFs remain unindexed without PDFium; the 50
 PNGs are image-only and wait for OCR (WP-3.8). That is unchanged and disclosed.
 
 ## Consequences
@@ -61,8 +61,8 @@ PNGs are image-only and wait for OCR (WP-3.8). That is unchanged and disclosed.
 
 ## Alternatives
 
-- Keep the as-built extractor until PDFium lands: leaves four formats and all
-  non-Latin text unindexed, and the defect would keep hiding.
+- Keep the as-built extractor until PDFium lands: leaves four formats
+  unindexed.
 - Keep both behind a flag: two code paths with different text for the same
   file, and a default that silently picks one; the golden baseline cannot
   describe both.

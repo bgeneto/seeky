@@ -22,6 +22,40 @@ Entry format:
 
 ## Entries
 
+### D-0128 - ADR-0044 is accepted as the structured-extraction default (2026-11-30)
+- By: acceptance reviewer `llm:deepseek-flash@2026-11-30`, WP-3.4 / WP-1.8
+- Question: should the structured in-process extractor be the engine's only
+  extraction path, and should the WP-1.8 smoke gate re-baseline for the
+  resulting text change?
+- Options: (A) keep the as-built extractor until PDFium lands; (B) make
+  `InProcessExtraction` the default, remove `AsBuiltExtraction`, and re-baseline
+  the smoke gate under this ADR.
+- Chosen: (B), [ADR-0044](../adr/0044-structured-extraction-default.md),
+  accepted under ADR-0029. `Engine::open` always uses `InProcessExtraction`
+  (PDFium when configured); `SEEKY_CHUNK_PROFILE` selects only the benchmark
+  chunk plan; `AsBuiltExtraction` is removed; classification comes from
+  `seeky_core::SUPPORTED_EXTENSIONS` (SPEC-0007-R40); an empty or image-only
+  file keeps a file row and filename entry with a typed `Skipped` reason
+  (SPEC-0008-R8); the per-chunk token estimate is SPEC-0008-R21 and already
+  wired, and R16 stays wholly Open as the analyzer-change requirement.
+  Evidence: the post-#112 dev run indexes 8,110/9,000 `sdc-s` documents
+  (5,589 as built; +2,521: RTF +634, ODT +629, EPUB +631, EML +627), passages
+  5,829 → 8,344, weighted nDCG@10 0.2504 → 0.3222 (+7.17 points [4.56, 9.90],
+  p = 0.0001), non-Latin 0.2519 → 0.2943; PDF 840 and PNG 50 remain unindexed
+  (PDFium/OCR, WP-3.8). The WP-1.8 lexical golden is baseline 2 (D-0015); the
+  smoke re-baseline is authorized by the `smoke-rebaseline: ADR-0044` line once
+  the maintainer applies the `smoke-rebaseline` label. No locked budget changes
+  (S/I/R/D untouched).
+- Revert: restore `AsBuiltExtraction`, switch `Engine::open` back to it, restore
+  the lexical golden to baseline 1, keep the #112 decoder fix, and authorize the
+  inverse smoke-gate change (a superseding ADR plus its
+  `smoke-rebaseline: ADR-NNNN` line and the maintainer's label); record the
+  evidence in the decision log.
+- Links: [ADR-0044](../adr/0044-structured-extraction-default.md),
+  [PR #111](https://github.com/bgeneto/seeky/pull/111),
+  [extraction-wiring report](../benchmarks/results/2026-11-30-extraction-wiring/report.md),
+  D-0015
+
 ### D-0127 - The default pack declares only the deployed graph (2026-11-30)
 - By: worker, WP-2.12; recorded at the delegated acceptance
 - Question: how can the fp32 parity reference stay evidence without shipping
