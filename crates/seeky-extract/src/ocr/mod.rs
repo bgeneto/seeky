@@ -1,15 +1,28 @@
-//! Scanned-page detection and OCR image decoding (SPEC-0008-R23/R24,
-//! SPEC-0009-R17).
+//! Scanned-page detection, image decoding, and candidate-page rasterization
+//! (SPEC-0008-R23/R24, SPEC-0009-R16–R18).
 //!
-//! Candidate marking stays derived. Image decoding lives here so the engine
-//! can hand one page to an `OcrEngine` without this crate depending on
-//! `seeky-infer`.
+//! Candidate marking stays derived. Decoding and rasterization live here so
+//! the engine can hand one page image to an `OcrEngine` without this crate
+//! depending on `seeky-infer`. Outcome enums match SPEC-0009 §4.2; they live
+//! in this crate because this slice cannot edit `seeky-core`.
 
+mod guard;
 mod image;
+mod pdfium;
+mod raster;
 
 use seeky_core::ExtractError;
 
+pub use guard::{
+    BoundedDecodeError, OcrClock, OcrFailure, OcrFileOutcome, OcrGuard, OcrMemoryGauge,
+    OcrPageOutcome, OcrStop, decode_image_bounded, fold_page_outcomes, run_bounded_raster,
+};
 pub use image::{ImageDecodeCaps, ImageDecodeError, ImageDocument, decode_image_file};
+pub use pdfium::PdfiumRasterizer;
+pub use raster::{
+    OcrRasterConfig, PageImage, PageRasterizer, RasterAttempt, RasterError, RasterRequest,
+    pixels_for_points, rasterize_candidates,
+};
 
 /// One-based page numbers whose extractable text is below the threshold.
 ///
