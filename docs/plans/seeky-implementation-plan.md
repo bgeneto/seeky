@@ -676,65 +676,15 @@ Rules:
 
 ## 16. Immediate next actions
 
-### Morning report (2026-11-30, in progress — final after the sdc-v2 B0)
+### Morning report (2026-11-30, in progress - final after the sdc-v2 B0)
 
-- **Finished overnight:** the B0 performance baseline (T1-emulated, quiet window,
-  R4 fixed, R6 26.4 s -> 2.01 s via the 16-record per-kind load check), the B0
-  quality half and variants, the SDC mtime fix with the date-filtered category
-  measurable, the budgets ADR-0040, SPEC-0014 v2 acceptance and the WP-7.3 UI,
-  the six shell projections, the WP-9.4 per-platform D1 evidence, the 24.04 CI
-  pin and the progressive-session flake fixes.
-- **Draft:** complete 2026-11-30 03:29: 9,288 pairs, 0 missing, grades
-  0:4143 1:4406 2:448 3:291, committed (`4165d03`).
-- **Review stopped at 109/302:** the reviewer endpoint answered HTTP 402
-  (payment required) from roughly query 105 onward, and all 193 retries got
-  402. Credits are a money hard stop, so the review and draft automations are
-  paused and the partial log is not applied (D-0115).
-- **Reviewer quality finding:** those 109 reviews hold 81 `reject` verdicts,
-  and for the 50 rejected identifier queries the identifier exists in exactly
-  one corpus document, so the "unanswerable" claim is false (the target was
-  simply not pooled). Rejects never remove a query; each becomes a grade-0
-  dispute per positive pooled pair and the third family decides it
-  (D-0116/D-0118). A dry run on the 28 applied rows plus the 81 rejects plans
-  1,547 disputes (1,497 from rejects, 50 changed grades), so publication is no
-  longer blocked by the reject policy.
-- **Reviewer agreement (109 reviewed queries):** 51.4 % of compared pairs
-  changed; `known_item` 27.5 %, `filename_partial` 37.7 %, `needle_in_haystack`
-  44.2 % and `exact_identifier` 52.8 % are below the 70 % threshold and are
-  flagged low confidence. Every changed pair is adjudicated; the table comes
-  from `review-agreement.py`, which runs again on the complete log.
-- **Full chain dry-run on real data (offline):** prepare → filter → apply →
-  adjudicate-plan → apply-adjudication → assemble → check added 1,781 pooled
-  documents (234 from the 28 reviewed queries, 1,547 from the planned
-  adjudication) and moved the open gate from 9,054 to 7,507 unjudged pairs —
-  exactly the 193 still-unreviewed queries. Every other gate passes, so a
-  complete review plus adjudication closes the publication gate.
-- **Publication mechanics validated:** after fixing an evidence inconsistency
-  that hit 12 of 9,288 simulated decisions (D-0119), a fully adjudicated
-  simulation passed all eight `check` gates with `pool_unjudged: 0`, and
-  `judgments publish` to a temp path plus strict `judgments validate` both
-  exit 0. The simulated artifacts were deleted; nothing fabricated is
-  committed.
-- **Tooling on main:** prompt-v1 review and third-family adjudication (121
-  tests, incl. the think-block parser, the fatal-402 abort, the reject path,
-  and failure diagnostics), `sdc-v2 filter-review` (D-0116/D-0118), sdc-v2
-  prepare/assemble/check (75 tests), R24 validators (118 tests); publication
-  and B0 runners syntax-verified.
-- **Failures:** Ubuntu 26.04 lost the Tauri apt packages (pinned 24.04); an
-  inherited progressive-fixture tie and cancel race (fixed); the review
-  endpoint exhausted its credits (402, queue item); AppImage misses D1 at
-  89.9 MB (queue item).
-- **Decisions added:** D-0101 to D-0116 (R4 scope, R6 subset, R46 gap, pool
-  backend/launch, review model, adjudication provenance, fixture/cancel, the
-  split-frozen assembly, the cancel return value, the reply parser, the 402
-  stop, and the reject policy).
-- **Next:** top up the reviewer endpoint (or supply another non-drafter key),
-  finish the review, adjudicate the changed grades and the rejects, assemble
-  and publish sdc-v2, then the B0 re-baseline and the final report. An
-  acceptance reviewer should accept or amend
-  [ADR-0041](../adr/0041-checkout-independent-order-and-identity.md) (Proposed:
-  checkout-independent order and identity) before the cross-rebuild comparison
-  work resumes.
+- **Review:** complete, 302/302 (`llm:deepseek-v4.1-flash`, prompt v1); accept 8, fix_grades 96, fix_query 36, needs_adjudication 6, reject 156; 47.63 % of 7,945 compared pairs changed; `exact_identifier`, `filename_partial`, `known_item` and `needle_in_haystack` are below 70 % agreement (low confidence).
+- **Adjudication:** 1,363/5,127 decided by `llm:gemini-4-neon`, 0 failed, 3 unjudgeable (`q-sdc-v1-000405`, re-asked with the filename); the provider rate-limits tokens, so the run uses `reasoning_effort=medium` at 8 workers (~5 pairs/min, about 12 h left) and resumes from cache.
+- **sdc-v2:** not published; the post-adjudication chain is scripted and was validated offline (8/8 gates, `pool_unjudged: 0`, publish + strict validate).
+- **Sprint (main):** ADR-0043 and ADR-0044 accepted; WP-3.4 merged (8,110/9,000 documents, +7.17 points [4.56, 9.90], non-Latin 0.2943); WP-7.5 and WP-7.7 merged; #115 (pinned manifest) in CI; W2 catalog/engine descriptor next.
+- **Failure:** the WP-3.4 cleanup emptied `bench/corpora/sdc/sdc-s`; rebuilt deterministically and verified `3dbc2e22...`.
+- **Decisions:** D-0120 to D-0128 (token budget, fix_query, unjudgeable retry, cooldown retry, reasoning effort, ADR-0043/0044 acceptance).
+- **Next:** finish adjudication -> apply/assemble/check/publish/validate -> B0 dev runs (PoC vs BM25 vs dense-only, paired CIs, Q2/Q3, unjudged disclosure) -> R24 Implemented -> final report.
 
 Kept current by the commit that completes or changes an action: remove
 finished items and add the next ones, so this list never points at done work.
