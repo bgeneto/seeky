@@ -63,6 +63,7 @@ class FatalStatusTests(unittest.TestCase):
         self.assertIsInstance(result, Completion)
         self.assertEqual(result.content, '{"ok": true}')
         self.assertEqual(result.fingerprint, "fp-test")
+        self.assertEqual(result.finish_reason, "stop")
 
 
 if __name__ == "__main__":

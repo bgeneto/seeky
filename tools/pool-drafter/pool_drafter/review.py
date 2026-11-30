@@ -756,8 +756,17 @@ def review_query(context: ReviewContext, evidence: QueryEvidence) -> dict:
         {"role": "user", "content": evidence.message},
     ]
     last_error = ""
+    last_reply: dict = {}
     for attempt in range(1, context.max_attempts + 1):
         completion = context.client.complete(messages)
+        # Content-free shape of the last reply: enough to tell a truncation from
+        # an empty answer or a model that replied in prose (D-0114 neighbour).
+        last_reply = {
+            "content_chars": len(completion.content or ""),
+            "finish_reason": completion.finish_reason,
+            "completion_tokens": (completion.usage or {}).get("completion_tokens"),
+            "prompt_tokens": (completion.usage or {}).get("prompt_tokens"),
+        }
         try:
             row = parse_review_reply(completion.content, evidence)
         except ReviewError as exc:
@@ -774,8 +783,14 @@ def review_query(context: ReviewContext, evidence: QueryEvidence) -> dict:
             "attempts": attempt,
             "fingerprint": completion.fingerprint,
             "usage": completion.usage,
+            "finish_reason": completion.finish_reason,
         }
-    return {"query_id": evidence.query_id, "error": last_error, "attempts": context.max_attempts}
+    return {
+        "query_id": evidence.query_id,
+        "error": last_error,
+        "attempts": context.max_attempts,
+        "reply": last_reply,
+    }
 
 
 def canonical_row(row: dict) -> dict:

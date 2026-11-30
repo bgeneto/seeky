@@ -664,6 +664,10 @@ roadmap (§6), with the date.
   code.
 
 ### Fixed
+- A failed review reply now keeps a content-free shape in the resumable cache
+  (`finish_reason`, completion/prompt tokens, content length), so a truncation,
+  an empty answer, or a prose reply is diagnosable without storing any text;
+  successful rows record `finish_reason` too.
 - A 401, 402, or 403 from the model endpoint now raises `FatalClientError` and
   aborts the review or adjudication run, cancelling queued requests; previously
   an exhausted account wrote one failure row for every remaining query

@@ -38,6 +38,7 @@ class Completion:
     content: str
     fingerprint: str | None
     usage: dict
+    finish_reason: str | None = None
 
 
 class ChatClient(Protocol):
@@ -103,8 +104,12 @@ class OpenAICompatibleClient:
             time.sleep(delay)
             delay = min(delay * 2, 60.0)
         try:
-            message = payload["choices"][0]["message"]
+            choice = payload["choices"][0]
+            message = choice["message"]
             content = message.get("content") or ""
+            finish_reason = choice.get("finish_reason")
         except (KeyError, IndexError, TypeError, AttributeError) as exc:
             raise ClientError("the model endpoint returned no choices") from exc
-        return Completion(content, payload.get("system_fingerprint"), payload.get("usage") or {})
+        return Completion(
+            content, payload.get("system_fingerprint"), payload.get("usage") or {}, finish_reason
+        )

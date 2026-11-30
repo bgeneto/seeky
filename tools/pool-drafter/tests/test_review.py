@@ -122,6 +122,22 @@ class FatalClient:
         raise FatalClientError("the model endpoint answered HTTP 402; check the key and its credits")
 
 
+class TruncatedClient:
+    """Returns a cut-off reply three times, like a max_tokens stop."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def complete(self, messages):
+        self.calls += 1
+        return Completion(
+            '{"query_id": "q1", "verdict": "acc',
+            "fp-test",
+            {"completion_tokens": 4096, "prompt_tokens": 40000},
+            "length",
+        )
+
+
 class FakeClient:
     """Answers by query id, records calls, and never opens a socket."""
 
@@ -581,6 +597,19 @@ class RunTests(ReviewFixture):
         # cancelled, and no per-query failure row is written.
         self.assertLessEqual(client.calls, 2)
         self.assertFalse(self.cache_path().exists())
+
+    def test_a_failed_reply_keeps_a_content_free_diagnostic(self):
+        # A cut-off reply and an empty one look identical to the summary; the
+        # cache row keeps the shape so the cause is known without the text.
+        client = TruncatedClient()
+        context = ReviewContext(self.prompt, client, "FUPiA", REVIEWER, "sdc-v2", "sdc-v1", "dev")
+        stats = run_reviews(context, [self.evidence("q1")], self.cache_path(), workers=1)
+        self.assertEqual(stats["failed"], 1)
+        row = json.loads(self.cache_path().read_text(encoding="utf-8").splitlines()[0])
+        self.assertEqual(row["reply"]["finish_reason"], "length")
+        self.assertEqual(row["reply"]["completion_tokens"], 4096)
+        self.assertGreater(row["reply"]["content_chars"], 0)
+        self.assertNotIn("content", row["reply"])
 
     def test_cli_exits_two_with_one_clean_line_on_a_fatal_endpoint(self):
         args = [
