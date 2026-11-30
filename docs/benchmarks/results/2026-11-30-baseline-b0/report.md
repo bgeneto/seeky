@@ -83,12 +83,13 @@ The harness's generated `summary.md` leaves S1/S2/S3 empty (it has no staged map
 The quality half and its follow-ups are
 [`quality-dev.md`](quality-dev.md) (PoC vs BM25-only),
 [`quality-mtime.md`](quality-mtime.md) (the SDC mtime fix), and
-[`quality-variants.md`](quality-variants.md) (dense-only/filename-only).
+[`quality-variants.md`](quality-variants.md) (dense-only/filename-only) and
+[`r6-parity-fixture.md`](r6-parity-fixture.md) (the 16-record load check).
 
 ## 3. Analysis
 
 1. **The dominant threat is coverage, not the engine.** 5,829 chunks are 18.8x fewer than the 109,689 canonical passages; the exact-f32 scan that dominated the pre-WP-2.9 pipeline is O(passages). The 42 ms dense p95 is a supported-subset number and must not be read as an `sdc-m` budget claim. The next B0 iteration needs WP-3.4 engine wiring (rtf/odt/epub/eml), PDFium in the lexically-measured path, and OCR/visual excluded as now.
-2. **R6 is a real, actionable miss.** Cold open spends about 24 s verifying the manifest's load-time parity fixture: `parity_text.jsonl` carries the full 1,100-record Stage B parity slice, and the loader encodes every record before the engine can answer a semantic query. A direct `__startup-probe` on the checkpointed index reproduces 23.8-24.0 s. The shipped manifest should carry a small fixed load-check sample (tens of records) while the full 1,100-record report stays as bake-off evidence. Until then, every `bekko-a8m` deployment misses R6 by about 8x.
+2. **R6 was a real, actionable miss.** Cold open spent about 24 s verifying the manifest's load-time parity fixture: `parity_text.jsonl` carries the full 1,100-record Stage B parity slice, and the loader encodes every record before the engine can answer a semantic query. D-0102/PR #101 fixed it: `emit-manifest` now ships a deterministic per-kind 16-record load check (8 query + 8 passage) while the full report stays as bake-off evidence, and R6 measures **2.01 s median** on the same index. The B0 numbers above stay as measured.
 3. **R1 misses because the model session holds about 700 MB of RSS.** The engine is 750 MB idle with no webview; the published graph is 130 MB on disk, so the gap is ORT session/arena retention, not the assets. Turning off the memory arena or trimming after load is the obvious follow-up; it belongs with the WP-5 selector work, and R1 as written (300 MB) is not met.
 4. **R4 misses at this scale and does not improve with the extrapolation.** The lexical index is 4.29 GB/1M (FTS5 + rows); the dense index is 7.77 GB/1M (exact-f32 vectors, embedding cache, text, FTS). ADR-0034 kept exact-f32; the B0 is the first end-to-end evidence that the default vector representation cannot meet R4 on its own. `int8-rescore` (ADR-0034's viable compression) plus deduplicating the cache copy of the same vectors is the path.
 5. **The harness R4 measurement was wrong for dense runs.** It included the ORT cache and an uncheckpointed WAL; D-0101 fixes it (walk after the store checkpoint and exclude `<data-dir>/cache/`), with a unit test. The B0 artifacts stay as measured and their corrected index-only figure is 7.77 GB/1M.
@@ -102,7 +103,7 @@ The quality half and its follow-ups are
 - **Budgets:** the follow-up ADR (`Locked budgets v1`) locks S/I/R/D after the B0 quality half. The misses above (R1, R4, R6, projected I3) are recorded as misses, not hidden or relaxed; each has a follow-up below.
 - **Follow-ups:**
   1. WP-3.4: wire the structured extractor into the engine and add PDFium to the measured lexical path; re-run B0 at full `sdc-s` coverage, then the `sdc-m` scale gate.
-  2. Manifest load check: ship a small parity fixture (tens of records) and keep the 1,100-record report as evidence; re-measure R6.
+  2. Manifest load check: **done** (D-0102, PR #101) — a per-kind 16-record check, R6 2.01 s median; the full report stays as evidence.
   3. Memory: trim/disable the ORT arena after load where it does not cost latency; re-measure R1/R3.
   4. Disk: adopt `int8-rescore` and stop duplicating vectors between the embedding cache and the vector index; re-measure R4.
   5. Harness: exclude `<data-dir>/cache/` and checkpoint before the R4 walk; time Instant before semantic load once WP-4.3 lands.

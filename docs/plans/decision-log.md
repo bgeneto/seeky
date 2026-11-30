@@ -22,6 +22,29 @@ Entry format:
 
 ## Entries
 
+### D-0102 — The deployed load check is a 16-record per-kind parity subset (2026-11-30)
+- By: orchestrator, WP-1.7
+- Question: the B0 manifest shipped the full 1,100-record parity slice, so
+  parity-on-load cost 26.4 s of the R6 cold start; what should the deployed
+  check contain?
+- Options: keep the full evidence slice in the manifest, drop the load check, or
+  ship a small fixed subset while keeping the full report as evidence.
+- Chosen: `emit-manifest --load-check-records N` (default 16) writes a
+  deterministic **per-kind** subset (8 query + 8 passage at the default) into the
+  deployed `parity_<variant>.jsonl`, keeps the full `parity.json`/full fixture
+  as bake-off evidence, and refuses a count that cannot cover every kind. R6 on
+  the B0 index: **2,010 ms median [2,002–2,047] vs 26,440 ms** full (n=5/10,
+  −92.4 %), inside the 3 s budget; the negative control still fails closed.
+  Caveats: measured on the B0 supported subset (5,589 docs), warm OS cache
+  (`os_cache` uncontrolled), and the 16-record check is a smoke check, not the
+  full parity report. No engine, default, config, or budget change.
+- Revert: a model whose parity fixture cannot cover both workloads at N fails
+  closed and needs a larger N; the full report stays the authority.
+- Links: [R6 report](../benchmarks/results/2026-11-30-baseline-b0/r6-parity-fixture.md),
+  [B0 report](../benchmarks/results/2026-11-30-baseline-b0/report.md),
+  [PR #101](https://github.com/bgeneto/seeky/pull/101),
+  [SPEC-0005](../specs/SPEC-0005-model-manifest-and-ort-adapter.md)
+
 ### D-0103 — R46 shell semantics and the post-admission failure gap (2026-11-30)
 - By: orchestrator, WP-4.3/WP-7.3
 - Question: the spec fixes the three R46 commands but not `cancel_search`'s

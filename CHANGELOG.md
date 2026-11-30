@@ -12,6 +12,15 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- `tools/pool-drafter` and the versioned
+  [pool judgment brief](docs/benchmarks/pool-judgment-brief.md) v1
+  (SPEC-0004 R24 §5.6, ADR-0028): builds the depth-20 pool of TREC runs
+  against a published SDC judgment set and drafts a candidate judgment for
+  every unjudged pooled pair through an OpenAI-compatible endpoint, with
+  validated replies, a resumable cache, and `state: draft` records for a
+  second-model review. It is the drafting half of `sdc-v2`; `qrels-drafter`
+  stays offline. The B0 dev pool of BM25, PoC, and dense-only has 9,288
+  unjudged pairs.
 - Search session shell commands (WP-4.3 R46, SPEC-0002): `start_search` with
   the declared per-session forwarding loop, the `cancel_search` active-session
   registry, and `get_capabilities`; typed `UnknownSession`/`SearchBusy` errors,
@@ -604,6 +613,12 @@ roadmap (§6), with the date.
   code.
 
 ### Fixed
+- Deployed manifests now carry a deterministic per-kind parity load check (8
+  query + 8 passage records by default) instead of the full 1,100-record
+  evidence slice (D-0102): R6 cold start falls from 26.4 s to 2.01 s median on
+  the B0 index, inside the 3 s budget, while the full report stays as bake-off
+  evidence. `emit-manifest --load-check-records` refuses a count that cannot
+  cover every workload kind.
 - Benchmark R4 now measures the index after the store checkpoints its WAL and
   excludes the regenerable `<data-dir>/cache/` ORT graph cache (D-0101); the
   dense B0 figure was 103.3 GB/1M instead of the index's 7.77 GB/1M. No budget
