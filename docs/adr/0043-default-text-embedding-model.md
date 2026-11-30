@@ -41,10 +41,12 @@ inventory (SPEC-0006 generations) has no reference space.
 The evidence available today is strong enough for a **provisional** decision:
 
 - **Stage A** (reference runtime, `mldr-pt` and `beir-scifact` dev): the
-  compact `bekko-a8m` scores 66.89 macro nDCG@10 at 106.2 MB of published int8
-  ONNX — +7.52 points over the accepted `multilingual-e5-small` baseline at
-  comparable size — and sits on the quality × bytes Pareto frontier with
-  `bekko-a25m` and `granite-97m-r2`.
+  compact `bekko-a8m` scores 66.89 macro nDCG@10 **on its fp32 reference**
+  (424 MB; Stage A's 106.2 MB figure is the smallest *published* int8 file, a
+  size estimate only, which Stage B §3.1 found not deployable) — +7.52 points
+  over the accepted `multilingual-e5-small` baseline at comparable size — and
+  sits on the quality × bytes Pareto frontier with `bekko-a25m` and
+  `granite-97m-r2`.
 - **Stage B** (ONNX Runtime CPU at T1-emulated, dev): int8 does **not** hold
   parity for these ModernBERT-class graphs (dynamic int8: cosine 0.9618,
   Recall@100 0.8532 on `bekko-a8m`; static QDQ collapses to 0.1249). The
@@ -91,7 +93,8 @@ selection itself is not licence-blocked (MIT, `allowed`).
    report, not fixed here).
    FP16 passes parity but is 202.3 MiB and slower on CPU (the "fp16 trap" Stage
    B measured on `granite-97m-r2`); int8 variants fail parity. Neither is
-   selected, and no quantization of this candidate is selected by this ADR.
+   selected, and no additional quantization beyond the vendor's published
+   graph is selected by this ADR.
 
 3. **The pack is a provisioned asset named by the committed manifest.** The pack
    is the Model Manifest v1 emitted by `tools/model-export` (`model.json` +
@@ -108,9 +111,11 @@ selection itself is not licence-blocked (MIT, `allowed`).
    `SEEKY_MODEL_DIR` override; release builds resolve it through the embedded
    manifest. The **full** parity evidence stays in the external model directory;
    the deployed manifest carries the deterministic 16-record load check, as B0's
-   R6 finding and D-0102 require. The catalog entry and its exact digests are
-   proposed as a follow-up commit on branch `wp/2.12-provision-catalog`, to be
-   sequenced after Lane W5's `seeky-provision` rework lands.
+   R6 finding and D-0102 require. The catalog entry and its exact digests are a
+   separate commit on branch `wp/2.12-provision-catalog` (`1c1bcf9`), sequenced
+   after Lane W5's `seeky-provision` rework; asset `embed/bekko-a8m/c721113d`
+   is therefore **not shipped by this PR**, and until that branch and a release
+   land, only the `SEEKY_MODEL_DIR` development path reaches the pack.
 
 4. **This decision is provisional until WP-2.6 Stage C runs on `sdc-v2`.** It
    selects a default so the manifest entry, the dev path, and B1 can exist and
@@ -125,6 +130,10 @@ selection itself is not licence-blocked (MIT, `allowed`).
      gate Q2 on any language slice or query category; or
    - **the B1 report** on `sdc-v1` dev (and `sdc-v2` dev once published) shows
      a statistically significant loss against B0 on the weighted primary score.
+   The B1 trigger is **not yet evaluable against the defined B1**: the
+   structured extractor is not wired into the engine and no B0-ranking control
+   exists (SPEC-0010-R58), so the measured +5.15-point B1-HEAD delta is pipeline
+   drift, not attributable to this model (B1 report §1.3, §3).
    In both cases the replacement is the winning finalist (compact tier:
    `bekko-a25m` or `granite-97m-r2`; mid tier only if it is resolved and
    parity-passing) with a new `space_id` and a new index generation — vectors
@@ -139,7 +148,8 @@ selection itself is not licence-blocked (MIT, `allowed`).
    opens the manifest PR, (2) publishes that draft release, and (3) merges the
    manifest PR. Those three steps are hard stops (AGENTS §4, SPEC-0013-R32
    under v0.5); this ADR authorises the pack, not the publish. The publish is
-   queued in the plan's maintainer queue, not performed here.
+   queued for the plan's maintainer queue — the exact §16 rows are proposed in
+   PR #113 — and not performed here.
 
 ## Consequences
 
@@ -163,7 +173,11 @@ selection itself is not licence-blocked (MIT, `allowed`).
   judgments to tune the default.
 - **Follow-ups:** run Stage C when `sdc-v2` is published; resolve the mid tier;
   re-check S2 at `sdc-s` now that the vector-scan defect is fixed (the Stage B
-  S2 miss was the vector path, not the embedder).
+  S2 miss was the vector path, not the embedder). The B1 report's Q2 regressions
+  against B0 — `exact_identifier` −7.36, `known_item` −3.85, and the non-Latin
+  slice −16.0 points — are **ranking-stage findings owned by WP-4.2/WP-4.7**
+  (query routing and fusion weights), explicitly **not** embedder findings, and
+  they must be resolved before any Q2 claim.
 
 ## Alternatives considered
 
