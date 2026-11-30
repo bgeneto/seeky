@@ -12,6 +12,11 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- **Pool-completeness diagnostics in `seeky-eval` / `seeky-bench` (SPEC-0003-R34, D-0105):**
+  added `condensed_ndcg_<k>` (judged-only condensed-list nDCG@k) and
+  `unjudged_rate_<k>` as disclosed secondary metrics in `MetricSelection::default()`
+  and `seeky-bench`'s `DEFAULT_METRICS`. Primary `ndcg_10` and all gate rules
+  are unchanged.
 - **CUDA wave specs accepted (ADR-0050, PR #134):** `SPEC-0012` v0.5 (R31–R38;
   R23–R24 superseded; R9, R10, R30 amended; D-0144 asset-cache-only NVIDIA
   library preloading), `SPEC-0013` v0.7 (R33–R38, §4.9 ORT 1.22.0 / CUDA 12.x /

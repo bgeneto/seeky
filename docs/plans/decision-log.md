@@ -22,6 +22,15 @@ Entry format:
 
 ## Entries
 
+### D-0151 — New-index cross-lingual drop is `sdc-v2` pooling bias; refresh the dev pool before any routing change (2026-11-30)
+- By: maintainer-directed investigation, WP-1.1/WP-4.9
+- Question: is the 45.07 → 24.63 (−20.44) `cross_language` drop on the 8,110-document index a retrieval regression requiring a cross-lingual routing rule?
+- Evidence: `sdc-v2` was pooled from the old 5,589-document index (no `.epub`/`.odt`/`.rtf`/`.eml`). On the new 8,110-document index (`structure-384-48`), **87 of 210 top-10 `cross_language` results (41.4%) are unjudged** (vs 0.0% on the old index): 31 `epub`, 28 `odt`, 15 `rtf`, 10 `eml`, 2 `pptx`, 1 `md`. Many are direct grade-3 matches in `corpus.jsonl` (e.g., `q-sdc-v1-000951`, `q-sdc-v1-000969`) scored as `0` because they are unjudged. On linear-gain condensed-list nDCG@10 (judged-only, SPEC-0003-R34), `cross_language` is **45.07 (old) vs 44.96 (new v1) / 44.31 (new progressive)** — a flat tie — and every other category ties or improves (`exploratory` 64.30 → 65.43, `filename_partial` 14.00 → 26.02, `known_item` 50.60 → 71.16).
+- Options: (A) tune a cross-lingual route against stale `sdc-v2` qrels; (B) implement SPEC-0003-R34 (`condensed_ndcg_10`, `unjudged_rate_10`) and refresh/extend the `dev` judgment pool on the 8,110-document index under ADR-0026, then re-evaluate Q1/Q2 cleanly before deciding any cross-lingual route.
+- Chosen: **(B).** Tuning against stale qrels would suppress genuinely relevant newly-extracted formats. Condensed nDCG@10 and unjudged@10 are secondary diagnostics only (D-0105) and never decide a gate; the refreshed `dev` pool provides the binding Q1/Q2 evidence.
+- Revert: keep `sdc-v2` frozen and treat the 8,110-document index as incomparable to `sdc-v2`.
+- Links: [Q1 report](../benchmarks/results/2026-11-30-q1-candidates/report.md) §6.1, [SPEC-0003](../specs/SPEC-0003-evaluation-harness.md) R34, D-0105, D-0150.
+
 ### D-0150 - MMR off; the identifier-emphasis fusion candidate deferred (2026-11-30)
 - By: orchestrator, WP-4.9/WP-4.7; acceptance `llm:deepseek-flash@2026-11-30` (ADR-0029)
 - Options: keep MMR `min_rel_ratio` 0.25; turn MMR off; adopt floor 0; adopt the identifier-emphasis fusion; adopt fusion + MMR off.

@@ -16,6 +16,13 @@ use crate::run::{Run, RunRow, RunTarget};
 pub enum MetricKind {
     /// Document nDCG.
     Ndcg,
+    /// Document condensed-list nDCG (SPEC-0003-R34, D-0105): drops unjudged
+    /// documents before applying cutoff `k`. Secondary pool-completeness
+    /// diagnostic only; never decides a gate.
+    CondensedNdcg,
+    /// Fraction of the top-`k` returned documents absent from the query's
+    /// judgments (SPEC-0003-R34, D-0105).
+    UnjudgedRate,
     /// Document MRR.
     Mrr,
     /// Document recall.
@@ -71,6 +78,8 @@ impl MetricSpec {
     pub fn id(self) -> String {
         let prefix = match self.kind {
             MetricKind::Ndcg => "ndcg",
+            MetricKind::CondensedNdcg => "condensed_ndcg",
+            MetricKind::UnjudgedRate => "unjudged_rate",
             MetricKind::Mrr => "mrr",
             MetricKind::Recall => "recall",
             MetricKind::Success => "success",
@@ -114,6 +123,14 @@ impl Default for MetricSelection {
             metrics: vec![
                 MetricSpec {
                     kind: MetricKind::Ndcg,
+                    cutoff: 10,
+                },
+                MetricSpec {
+                    kind: MetricKind::CondensedNdcg,
+                    cutoff: 10,
+                },
+                MetricSpec {
+                    kind: MetricKind::UnjudgedRate,
                     cutoff: 10,
                 },
                 MetricSpec {
@@ -212,6 +229,8 @@ impl MetricSpec {
             let (name, cutoff) = split_metric_id(id)?;
             let kind = match name {
                 "ndcg" => MetricKind::Ndcg,
+                "condensed_ndcg" => MetricKind::CondensedNdcg,
+                "unjudged_rate" => MetricKind::UnjudgedRate,
                 "mrr" => MetricKind::Mrr,
                 "recall" => MetricKind::Recall,
                 "success" => MetricKind::Success,
@@ -538,6 +557,16 @@ fn compute_metric(
         MetricKind::Ndcg | MetricKind::PassageNdcg => {
             Some(ndcg(&returned, &concepts.grades, cutoff))
         }
+        MetricKind::CondensedNdcg => {
+            let judged: Vec<&str> = rows
+                .iter()
+                .map(|row| row.target.id())
+                .filter(|id| concepts.grades.contains_key(id))
+                .take(cutoff)
+                .collect();
+            Some(ndcg(&judged, &concepts.grades, cutoff))
+        }
+        MetricKind::UnjudgedRate => Some(unjudged_rate(&returned, &concepts.grades)),
         MetricKind::Mrr | MetricKind::PassageMrr => Some(mrr(&returned, &concepts.grades, cutoff)),
         MetricKind::Recall | MetricKind::PassageRecall => {
             Some(recall(&returned, &concepts.positive, cutoff))
@@ -623,6 +652,17 @@ fn ndcg(returned: &[&str], grades: &BTreeMap<&str, u8>, cutoff: usize) -> f64 {
         .map(|(index, grade)| f64::from(*grade) / discount(index + 1))
         .sum();
     if ideal == 0.0 { 0.0 } else { actual / ideal }
+}
+
+fn unjudged_rate(returned: &[&str], grades: &BTreeMap<&str, u8>) -> f64 {
+    if returned.is_empty() {
+        return 0.0;
+    }
+    let unjudged = returned
+        .iter()
+        .filter(|id| !grades.contains_key(**id))
+        .count();
+    unjudged as f64 / returned.len() as f64
 }
 
 fn mrr(returned: &[&str], grades: &BTreeMap<&str, u8>, cutoff: usize) -> f64 {
@@ -1842,6 +1882,223 @@ mod tests {
         assert_eq!(
             positives.len() as u64,
             diversity["total_positive_subtopics"].as_u64().unwrap()
+        );
+    }
+
+    // SPEC-0003-R34
+    #[test]
+    fn condensed_ndcg_drops_unjudged_and_matches_reference_value() {
+        let dataset = DatasetBuilder::new()
+            .document("u1", "unjudged 1", false)
+            .document("u2", "unjudged 2", false)
+            .document("d_rel", "relevant", false)
+            .document("d_zero", "judged zero", false)
+            .document("d_rel2", "relevant 2", false)
+            .query(
+                "q1",
+                "query",
+                Cat::CrossLanguage,
+                Slice::CrossLingual,
+                Split::Dev,
+                Config::Default,
+            )
+            .document_judgment("q1", "d_rel", 3, &[], &[])
+            .document_judgment("q1", "d_zero", 0, &[], &[])
+            .document_judgment("q1", "d_rel2", 2, &[], &[])
+            .build();
+        // Top-2 are unjudged; judged docs appear at ranks 3, 4, 5.
+        // At cutoff=2: standard ndcg@2 = 0.0, condensed_ndcg@2 keeps [d_rel (3), d_zero (0)].
+        let run = Run {
+            run_id: "r".to_owned(),
+            system_id: "s".to_owned(),
+            rows: vec![
+                RunRow {
+                    query_id: "q1".to_owned(),
+                    target: RunTarget::Document("u1".to_owned()),
+                    rank: 1,
+                    score: 5.0,
+                },
+                RunRow {
+                    query_id: "q1".to_owned(),
+                    target: RunTarget::Document("u2".to_owned()),
+                    rank: 2,
+                    score: 4.0,
+                },
+                RunRow {
+                    query_id: "q1".to_owned(),
+                    target: RunTarget::Document("d_rel".to_owned()),
+                    rank: 3,
+                    score: 3.0,
+                },
+                RunRow {
+                    query_id: "q1".to_owned(),
+                    target: RunTarget::Document("d_zero".to_owned()),
+                    rank: 4,
+                    score: 2.0,
+                },
+                RunRow {
+                    query_id: "q1".to_owned(),
+                    target: RunTarget::Document("d_rel2".to_owned()),
+                    rank: 5,
+                    score: 1.0,
+                },
+            ],
+        };
+        let selection = MetricSelection::from_ids(&["ndcg_2", "condensed_ndcg_2"]).unwrap();
+        let result = evaluate(&dataset, &run, &selection).unwrap();
+        assert_close(result.per_query["q1"]["ndcg_2"], 0.0, "standard ndcg_2");
+        let expected_dcg = 3.0 / discount(1) + 0.0 / discount(2);
+        let expected_idcg = 3.0 / discount(1) + 2.0 / discount(2);
+        assert_close(
+            result.per_query["q1"]["condensed_ndcg_2"],
+            expected_dcg / expected_idcg,
+            "condensed_ndcg_2",
+        );
+    }
+
+    // SPEC-0003-R34
+    #[test]
+    fn condensed_ndcg_equals_ndcg_when_all_returned_are_judged() {
+        let dataset = DatasetBuilder::new()
+            .document("d1", "doc 1", false)
+            .document("d2", "doc 2", false)
+            .document("d3", "doc 3", false)
+            .query(
+                "q1",
+                "query",
+                Cat::Conceptual,
+                Slice::En,
+                Split::Dev,
+                Config::Default,
+            )
+            .document_judgment("q1", "d1", 1, &[], &[])
+            .document_judgment("q1", "d2", 0, &[], &[])
+            .document_judgment("q1", "d3", 3, &[], &[])
+            .build();
+        let run = Run {
+            run_id: "r".to_owned(),
+            system_id: "s".to_owned(),
+            rows: vec![
+                RunRow {
+                    query_id: "q1".to_owned(),
+                    target: RunTarget::Document("d1".to_owned()),
+                    rank: 1,
+                    score: 3.0,
+                },
+                RunRow {
+                    query_id: "q1".to_owned(),
+                    target: RunTarget::Document("d2".to_owned()),
+                    rank: 2,
+                    score: 2.0,
+                },
+                RunRow {
+                    query_id: "q1".to_owned(),
+                    target: RunTarget::Document("d3".to_owned()),
+                    rank: 3,
+                    score: 1.0,
+                },
+            ],
+        };
+        let selection =
+            MetricSelection::from_ids(&["ndcg_10", "condensed_ndcg_10", "unjudged_rate_10"])
+                .unwrap();
+        let result = evaluate(&dataset, &run, &selection).unwrap();
+        assert_close(
+            result.per_query["q1"]["condensed_ndcg_10"],
+            result.per_query["q1"]["ndcg_10"],
+            "condensed equals ndcg when all judged",
+        );
+        assert_close(
+            result.per_query["q1"]["unjudged_rate_10"],
+            0.0,
+            "unjudged_rate_10 is 0 when all judged",
+        );
+    }
+
+    // SPEC-0003-R34
+    #[test]
+    fn unjudged_rate_counts_absent_qrels_at_cutoff() {
+        let dataset = DatasetBuilder::new()
+            .document("u1", "unjudged 1", false)
+            .document("d1", "judged 1", false)
+            .document("u2", "unjudged 2", false)
+            .document("d2", "judged 2", false)
+            .query(
+                "q1",
+                "query",
+                Cat::CrossLanguage,
+                Slice::CrossLingual,
+                Split::Dev,
+                Config::Default,
+            )
+            .document_judgment("q1", "d1", 3, &[], &[])
+            .document_judgment("q1", "d2", 0, &[], &[])
+            .build();
+        let run = Run {
+            run_id: "r".to_owned(),
+            system_id: "s".to_owned(),
+            rows: vec![
+                RunRow {
+                    query_id: "q1".to_owned(),
+                    target: RunTarget::Document("u1".to_owned()),
+                    rank: 1,
+                    score: 4.0,
+                },
+                RunRow {
+                    query_id: "q1".to_owned(),
+                    target: RunTarget::Document("d1".to_owned()),
+                    rank: 2,
+                    score: 3.0,
+                },
+                RunRow {
+                    query_id: "q1".to_owned(),
+                    target: RunTarget::Document("u2".to_owned()),
+                    rank: 3,
+                    score: 2.0,
+                },
+                RunRow {
+                    query_id: "q1".to_owned(),
+                    target: RunTarget::Document("d2".to_owned()),
+                    rank: 4,
+                    score: 1.0,
+                },
+            ],
+        };
+        let selection = MetricSelection::from_ids(&["unjudged_rate_2", "unjudged_rate_4"]).unwrap();
+        let result = evaluate(&dataset, &run, &selection).unwrap();
+        assert_close(
+            result.per_query["q1"]["unjudged_rate_2"],
+            0.5,
+            "unjudged_rate_2",
+        );
+        assert_close(
+            result.per_query["q1"]["unjudged_rate_4"],
+            0.5,
+            "unjudged_rate_4",
+        );
+    }
+
+    // SPEC-0003-R34
+    #[test]
+    fn condensed_ndcg_and_unjudged_rate_parse_from_metric_ids() {
+        let selection = MetricSelection::from_ids(&["condensed_ndcg_10", "unjudged_rate_10"])
+            .expect("valid R34 metric IDs");
+        assert_eq!(
+            selection.ids(),
+            vec![
+                "condensed_ndcg_10".to_owned(),
+                "unjudged_rate_10".to_owned()
+            ]
+        );
+        assert!(
+            MetricSelection::default()
+                .ids()
+                .contains(&"condensed_ndcg_10".to_owned())
+        );
+        assert!(
+            MetricSelection::default()
+                .ids()
+                .contains(&"unjudged_rate_10".to_owned())
         );
     }
 }

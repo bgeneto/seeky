@@ -94,6 +94,7 @@ All requirements are open. The WP column names the implementation owner.
 | SPEC-0003-R31 | WP-1.8 | Before passing WP-1.8, `compare` shall validate ranking invariants and rerun determinism: unique targets, contiguous ranks, finite nonincreasing scores, complete expected query coverage, only default documents, and identical target order in a second clean run of the same candidate. | `wp18_ranking_invariants_reject_bad_runs`; `wp18_requires_identical_repeat_order`; boundary tests for every invariant | Implemented |
 | SPEC-0003-R32 | WP-1.2 | Where a query declares structured filters, `seeky-bench` shall apply the supported extension/date/folder/size predicates exactly to corpus metadata, report whether filtering was pushed into retrieval or applied to returned hits, and fail with a typed error when required metadata is unavailable rather than ignoring a filter. | `filters_are_applied_exactly_and_reported`; `unsupported_filter_metadata_is_an_error`; `post_filtering_does_not_hide_truncated_depth` | Implemented (WP-1.2) |
 | SPEC-0003-R33 | WP-4.12 | Where duplicate-cluster labels exist, the evaluator shall also compute `CollapsibleDuplicateRate@k` and family `Recall@k` on the duplicate-heavy slice exactly as §4.4 defines for gate Q4 (ADR-0036), judge collapsibility pairwise from cluster kind, recorded extension, and shared version clusters without union-find transitivity, keep `DuplicateRate@k` and literal `Recall@k` reported beside them, and report both new metrics unavailable when the dataset has no cluster labels. | `collapsible_duplicate_rate_matches_reference_value`; `collapsible_pairs_never_cross_extension_version_or_scan`; `family_recall_matches_reference_value`; `missing_clusters_report_metric_unavailable` | Implemented (WP-4.12) |
+| SPEC-0003-R34 | WP-1.1 | As disclosed secondary pool-completeness diagnostics (D-0105), the evaluator shall compute document `CondensedNdcg@k` (`condensed_ndcg_<k>`, filtering the full returned ranking to documents present in the query's judgments before truncating at `k` and applying the §4.4 linear-gain nDCG formula) and `UnjudgedRate@k` (`unjudged_rate_<k>`, fraction of the first `k` returned unique documents absent from the query's judgments, 0 when empty), and `seeky-bench` shall include `condensed_ndcg_10` and `unjudged_rate_10` in default quality reports without replacing the weighted primary or deciding any gate. | `condensed_ndcg_drops_unjudged_and_matches_reference_value`; `condensed_ndcg_equals_ndcg_when_all_returned_are_judged`; `unjudged_rate_counts_absent_qrels_at_cutoff`; `condensed_ndcg_and_unjudged_rate_parse_from_metric_ids` | Implemented (WP-1.1) |
 
 Status: `Open` → `Implemented` (code and tests merged, tagged with the WP) →
 `Verified` (applicable benchmark gate passed with a linked report). The
@@ -596,6 +597,14 @@ Gate Q4 uses two further metrics on the same slice (ADR-0036, R33):
 
 The collapsible rate deliberately omits the engine's SimHash and size-ratio
 thresholds (SPEC-0010-R29): those are the mechanism under test.
+
+Pool-completeness diagnostics (D-0105, R34) are secondary, disclosed metrics
+that never replace `weighted_primary` and never decide a gate:
+
+| Metric | Definition |
+|---|---|
+| `CondensedNdcg@k` (`condensed_ndcg_<k>`) | Filter the query's full deduplicated document ranking to documents present in the query's judgments (grade 0–3), then compute linear-gain nDCG@k over the first `k` judged documents using the full judged ideal DCG@k. Equals `nDCG@k` when all top-`k` documents are judged; 0 when no positive judgment exists. |
+| `UnjudgedRate@k` (`unjudged_rate_<k>`) | Over the first `k` unique returned document IDs, `unjudged / returned`, where a document is unjudged when it is absent from the query's judgments. If `returned = 0`, value is 0. |
 
 Diversity metrics are meaningful only for `exploratory` queries whose verified
 judgments have positive subtopic labels. `seeky-eval` returns
@@ -1605,6 +1614,7 @@ an error, never a quality result.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.7 | 2026-11-30 | Maintainer-requested D-0105 implementation: added R34 and §4.4 definitions for `CondensedNdcg@k` (`condensed_ndcg_<k>`) and `UnjudgedRate@k` (`unjudged_rate_<k>`) as disclosed secondary pool-completeness diagnostics in `seeky-eval` and `seeky-bench` default quality reports; primary metrics and gates are unchanged. |
 | 0.4 | 2026-11-29 | Maintainer decision (ADR-0036, D-0077): added R33 and the §4.4 `CollapsibleDuplicateRate@k` and family `Recall@k` definitions with a §5.8 B reference example, so gate Q4 measures only duplicates SPEC-0010-R29 permits collapsing and content-level recall; R8 and the existing metrics are unchanged |
 | 0.5 | 2026-11-29 | SPEC-0002 v2 acceptance (ADR-0029): progressive-search run records use schema 2 (extended stage names and telemetry); v1/v1.1 runs remain schema 1 and their config-hash baseline is unchanged. No requirement edited. |
 | 0.6 | 2026-11-30 | ADR-0039 clarification, no requirement edited: the v1/v1.1 *run-record* schema stays 1, but the engine config-snapshot hash changes once with SPEC-0002 v2 schema 2, so the WP-1.8 baseline is re-created under the ADR-gated override; schema-1 and schema-2 config hashes are never compared. |
