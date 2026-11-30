@@ -127,6 +127,28 @@ jobs:
       - name: Check dependency policies
         run: cargo deny check bans licenses advisories sources
 
+  provision-http:
+    name: Build seeky-provision with the HTTP transport
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      # native-tls on Linux uses the OS trust store through OpenSSL, so the
+      # headers and pkg-config must be present before the crate links.
+      - name: Install OpenSSL headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libssl-dev pkg-config
+
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build the crate with its OS-trust HTTP transport
+        run: cargo build -p seeky-provision --features http
+
   web:
     name: TypeScript typecheck + frontend build
     runs-on: ubuntu-24.04
