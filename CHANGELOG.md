@@ -12,6 +12,12 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Per-platform unsigned release bundles measured (WP-9.4, SPEC-0015):
+  Windows x64 MSI 11.6 MB / NSIS 8.4 MB, macOS arm64/x64 10.1/10.8 MB, Linux
+  deb 12.0 MB all pass D1; the AppImage is 89.9 MB and misses because
+  linuxdeploy bundles the webkit/GTK closure. Recorded, no budget, matrix, or
+  signing change; the AppImage and glibc-floor decisions are maintainer queue
+  items.
 - `tools/pool-drafter adjudicate` and `apply-adjudication` (SPEC-0004 R24,
   D-0110): third-family decisions for reviewer-changed and
   `needs_adjudication` records, with `unjudgeable` never becoming grade 0,
