@@ -12,6 +12,14 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- B0 T1-emulated performance baseline (WP-1.7, SPEC-0003): verified quiet-window
+  runs for the lexical and dense configs on `sdc-s` at `2cd9f68`, with the
+  results, environment, config snapshots, and index sidecars under
+  [`docs/benchmarks/results/2026-11-30-baseline-b0/`](docs/benchmarks/results/2026-11-30-baseline-b0/report.md).
+  The as-built extractor covers 5,589 of 9,000 documents, so the series is a
+  supported-subset baseline, not `sdc-m`; it records R1 (750 MB idle), R4
+  (7.77 GB/1M, index-only) and R6 (26.6 s cold semantic start) as misses and
+  S5/I3 at the budget line.
 - PDFium ships with the installer (WP-6.4, SPEC-0013/SPEC-0015): a stdlib
   `tools/seeky-pdfium` fetches the pinned `chromium/8179` archive per platform,
   verifies both archive and extracted-library SHA-256, stages atomically into

@@ -22,6 +22,33 @@ Entry format:
 
 ## Entries
 
+### D-0092 — B0 performance is recorded on the supported-format `sdc-s` subset (2026-11-30)
+- By: orchestrator, WP-1.7
+- Question: which deployment and corpus define the B0 performance baseline, and
+  what do its numbers mean when the as-built extractor indexes only 5,589 of
+  9,000 documents?
+- Options: wait for WP-3.4's engine wiring and PDFium in the harness before
+  measuring, or record the supported-subset baseline now and re-run at full
+  coverage later.
+- Chosen: record now at commit `2cd9f68`, on `sdc-s` regenerated with the C3
+  `needle_mode: per_document` profile (corpus hash `3dbc2e22...`), with the
+  provisional deployable `bekko-a8m` `text-published_mixed` graph (byte-identical
+  to the WP-2.6 Stage B locked artifact). 50 dev queries x 30 repetitions, all
+  suites, both configs, quiet window verified. The series is explicitly a
+  supported-subset baseline: 5,829 chunks, not the 109,689 canonical passages or
+  `sdc-m`. It records R1 (750 MB idle RSS), R4 (7.77 GB/1M index-only) and R6
+  (26.6 s cold semantic start, dominated by the 1,100-record parity-on-load
+  fixture) as misses, I3 projected at ~31.4 min per 100k (a borderline miss),
+  and S5 dense at 1.477 [1.440, 1.502]. The harness's R4 walk includes the ORT
+  compiled cache and an uncheckpointed WAL, so that reported figure is not an
+  index footprint and needs a harness fix. No default, budget value, or engine
+  behavior changed; the budgets ADR follows the B0 quality half.
+- Revert: re-run B0 at full `sdc-s` and `sdc-m` coverage after WP-3.4 wiring and
+  the parity-fixture/R1/R4 follow-ups; the method and the recorded misses stay.
+- Links: [B0 report](../benchmarks/results/2026-11-30-baseline-b0/report.md),
+  [SPEC-0003](../specs/SPEC-0003-evaluation-harness.md),
+  [runbook](../benchmarks/wp17-perf-runbook.md)
+
 ### D-0091 — SPEC-0002 v2 accepted; progressive sessions are the v2 transport (2026-11-29)
 - By: orchestrator; accepted by the delegated reviewer under ADR-0029
 - Question: accept the progressive-search API and settle its open questions?

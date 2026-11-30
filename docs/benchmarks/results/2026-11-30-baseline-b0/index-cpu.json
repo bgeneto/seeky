@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "corpus_id": "sdc-s",
+  "corpus_hash": "3dbc2e22c47dd221c23688a55df762d4d0ffb41cc9b3b92f28a37f51c5c6c4a4",
+  "code_enabled": false,
+  "config_hash": "67c06a485479f09ee90cec8c1ccbb043cdc3d9ce21063c966b79e4d77a70ec5f",
+  "models": [
+    {
+      "id": "bekko-a8m/c721113d",
+      "task": "embedder",
+      "variant": "text-published_mixed",
+      "sha256": "5f9c543bc1ca125809c7f17e7b0a1a8e9cb7905390aeef0f533c04590982a4f8",
+      "provider": "cpu"
+    }
+  ],
+  "counts": {
+    "documents": 5589,
+    "chunks": 5829
+  },
+  "timings": {
+    "elapsed_ms": 175256
+  },
+  "roots": [
+    "files/documents"
+  ]
+}

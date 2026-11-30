@@ -1,0 +1,258 @@
+{
+  "schema_version": 1,
+  "run_id": "20261130000104-perf",
+  "kind": "performance",
+  "generated_at": "2026-11-30T00:01:04Z",
+  "report": {
+    "work_package": "WP-1.7",
+    "spec": "SPEC-0003",
+    "area": "sdc-s",
+    "title": "perf sdc-s T1-emulated",
+    "hypothesis": "",
+    "gate_ids": []
+  },
+  "tool": {
+    "name": "seeky-bench",
+    "version": "0.1.0",
+    "eval_version": "0.1.0"
+  },
+  "commit": {
+    "sha": "2cd9f6835db288f65fce09d7f5b2e22278aa6b0c",
+    "dirty": false
+  },
+  "environment": {
+    "captured_at": "2026-11-29T23:59:48Z",
+    "cpu": {
+      "features": [
+        "avx2"
+      ],
+      "logical_cores": 20,
+      "model": null,
+      "physical_cores": null,
+      "vendor": null
+    },
+    "devices": {
+      "gpu": null,
+      "npu": null
+    },
+    "emulation": {
+      "logical_cpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "memory_limit_bytes": 12884901888
+    },
+    "memory_bytes": 68398948352,
+    "os": {
+      "arch": "x86_64",
+      "build": null,
+      "family": "windows",
+      "version": null
+    },
+    "power": null,
+    "process": {
+      "sampling_interval_ms": 50,
+      "scope": "engine_headless"
+    },
+    "quiet_window": {
+      "heavy_processes": [],
+      "verified": true
+    },
+    "runtime": {
+      "ort_version": null,
+      "rustc": null,
+      "seeky_version": "0.1.0"
+    },
+    "schema_version": 1,
+    "tier": "T1-emulated"
+  },
+  "dataset": {
+    "id": "sdc-s",
+    "split": "dev",
+    "configuration": "default",
+    "corpus_hash": "3dbc2e22c47dd221c23688a55df762d4d0ffb41cc9b3b92f28a37f51c5c6c4a4",
+    "fingerprint": "9fbb6f6b65acd3f314e17ac5ea03dada1fa9d211fa3a0bf279da982fad187368",
+    "judgment_set_id": "dev-queries-only",
+    "judgment_set_hash": "6efee5620aeb83b2573c776636a5defb8c5f88a7a09a14039b06eacbc4ec6887",
+    "query_count": 486,
+    "query_set_sha256": "6cd2308e25598a11a3a936eb92c1e28631737d936a4c6dbf2c2d14ab545684e4",
+    "visibility": "public"
+  },
+  "system": {
+    "system_id": "120db767",
+    "config_hash": "120db767ef47db28520120e54570998069edf937a4c7bdf3b6c1e2d523d5d43f",
+    "models": [],
+    "provider": "cpu"
+  },
+  "command": [
+    "seeky-bench",
+    "--corpus",
+    "sdc-s",
+    "--config",
+    "tools/seeky-bench/configs/b0-poc-lexical.json",
+    "--data-dir",
+    "<data-dir>",
+    "--output",
+    "<output>",
+    "--suite",
+    "all",
+    "--stage",
+    "single",
+    "--repetitions",
+    "30",
+    "--tier",
+    "T1-emulated",
+    "--cpus",
+    "0-7",
+    "--memory-limit",
+    "12884901888",
+    "--work-package",
+    "WP-1.7",
+    "--spec",
+    "SPEC-0003",
+    "--queries",
+    "50",
+    "--queries-file",
+    "bench/qrels/sdc/drafts/sdc-v1/queries.draft.jsonl"
+  ],
+  "quality": null,
+  "performance": {
+    "tier": "T1-emulated",
+    "qualifies_for_budget": true,
+    "search": [
+      {
+        "stage": "single",
+        "condition": "warm_idle",
+        "queries": 1500,
+        "repetitions": 30,
+        "latency_ms": {
+          "p50": 11.4845,
+          "p95": 15.24808,
+          "p99": 16.009558,
+          "ci95": {
+            "p50": [
+              11.3051,
+              11.55885
+            ],
+            "p95": [
+              15.122064999999997,
+              15.391915000000001
+            ],
+            "p99": [
+              15.7712,
+              16.420304999999995
+            ]
+          }
+        }
+      },
+      {
+        "stage": "single",
+        "condition": "warm_indexing",
+        "queries": 1500,
+        "repetitions": 30,
+        "latency_ms": {
+          "p50": 14.61535,
+          "p95": 19.688269999999996,
+          "p99": 23.204625,
+          "ci95": {
+            "p50": [
+              14.456800000000001,
+              14.80115
+            ],
+            "p95": [
+              19.190780375000003,
+              20.3039
+            ],
+            "p99": [
+              21.941302999999998,
+              23.452071999999998
+            ]
+          }
+        }
+      }
+    ],
+    "query_embedding": null,
+    "indexing": {
+      "files_per_s": 618.5027949653274,
+      "extract_mb_per_s": 4.37922454755591,
+      "passages_per_s": 645.0622279214339,
+      "provider": "cpu",
+      "samples": 1
+    },
+    "time_to_searchable": {
+      "lexical_ms": {
+        "samples": 5,
+        "p50": 28.233,
+        "p95": 29.30436
+      },
+      "semantic_ms": {
+        "samples": 0,
+        "p50": 0.0,
+        "p95": 0.0
+      }
+    },
+    "interference_ratio": {
+      "value": 1.302480122863313,
+      "idle_p95_ms": 15.115985,
+      "indexing_p95_ms": 19.688269999999996,
+      "ci95": [
+        1.267738265683968,
+        1.3455462077757945
+      ]
+    },
+    "resources": {
+      "idle_rss_bytes": 19693568,
+      "peak_rss_bytes": 61804544,
+      "page_cache_bytes": null,
+      "index_bytes": 25023612,
+      "disk_bytes_per_1k_passages": 4292951.106536284,
+      "scope": "engine_headless",
+      "sampling_interval_ms": 50
+    },
+    "startup": {
+      "cold": true,
+      "os_cache": "uncontrolled",
+      "instant_capable_ms": 49.5773,
+      "semantic_capable_ms": null
+    },
+    "distribution": null,
+    "ocr": null,
+    "visual": null,
+    "energy": null,
+    "warnings": [
+      "query_embedding unavailable: no semantic model is active",
+      "startup.semantic_capable_ms unavailable: no semantic model is active",
+      "startup.os_cache uncontrolled: the OS page cache was not flushed",
+      "indexing.samples is 1: one bulk run; extraction and embedding share one timed pass",
+      "time_to_searchable.semantic_ms unavailable: no semantic model is active",
+      "time_to_searchable measures a single changed file indexed explicitly (watching off, no debounce)",
+      "resources.page_cache_bytes unavailable: the OS exposes no per-index page-cache figure to the harness",
+      "distribution unavailable: no installer package is part of this run",
+      "ocr unavailable: no OCR pack is installed",
+      "visual unavailable: no visual pack is installed",
+      "energy unavailable: energy is not measurable by the harness"
+    ]
+  },
+  "comparisons": [],
+  "gates": [],
+  "decision": {
+    "status": "not_applicable",
+    "text": "Budget-eligible performance evidence"
+  },
+  "artifacts": {
+    "run": null,
+    "passage_run": null,
+    "config_snapshot": "config.snapshot.json",
+    "environment": "environment.json",
+    "checksums": "checksums.sha256",
+    "index": null,
+    "exposure": null,
+    "pareto": null
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "corpus_id": "sdc-s",
+  "corpus_hash": "3dbc2e22c47dd221c23688a55df762d4d0ffb41cc9b3b92f28a37f51c5c6c4a4",
+  "code_enabled": false,
+  "config_hash": "aa7c871458860cba93f929e6569d29644f7ae0a0ee5fcf5d8e044fe440564ee8",
+  "models": [],
+  "counts": {
+    "documents": 5589,
+    "chunks": 5829
+  },
+  "timings": {
+    "elapsed_ms": 11082
+  },
+  "roots": [
+    "files/documents"
+  ]
+}
