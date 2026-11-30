@@ -35,10 +35,12 @@ Entry format:
   review grades. A `needs_adjudication` query (still drafted by the inkling)
   takes the reviewer as the second participant and becomes `state: adjudicated`
   with `adjudicated_by: llm:gemini-4-neon@2026-11-30`. Both pass the generator's
-  provenance validator; the adjudication log carries the adjudicator identity
-  and the apply run records `--adjudicated-by`. A log row with the adjudicator
-  identity/prompt hash would need a SPEC-0004/qrels-drafter schema change and is
-  deferred; `apply-review` overwriting the original `drafted_by` is the cause.
+  provenance validator; the applied qrels records the adjudicator in
+  `verified_by`/`adjudicated_by` and the apply run takes `--adjudicated-by`.
+  The fixed seven-key adjudication log row itself has no identity field and the
+  prompt hash lives only in the run summary; adding either needs a
+  SPEC-0004/qrels-drafter schema change and is deferred. `apply-review`
+  overwriting the original `drafted_by` is the cause.
 - Revert: if the log schema gains the identity or `apply-review` preserves the
   original drafter, the changed rows can become `adjudicated`; the decisions do
   not change.
