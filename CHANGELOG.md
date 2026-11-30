@@ -860,6 +860,9 @@ roadmap (§6), with the date.
   (D-0030; the frozen v1 snapshot is untouched).
 
 ### Fixed
+- A well-formed file of 20-39 characters is reported as empty, not corrupt.
+  It is still not indexed. Malformed input stays corrupt
+  (`short_well_formed_document_is_empty_not_corrupt`).
 - A removed document can no longer come back: `RemovePath` finishes the path's
   jobs and deletes its rows in one store transaction, and a lane that commits
   afterwards is refused as a stale job (`removal_cannot_be_undone_by_a_late_commit`;
