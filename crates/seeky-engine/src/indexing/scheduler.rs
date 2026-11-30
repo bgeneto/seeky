@@ -229,7 +229,9 @@ struct Inner {
     in_flight: Mutex<std::collections::HashMap<JobId, Lane>>,
     throughput: Mutex<[f32; 3]>,
     drained: Mutex<[bool; 3]>,
-    code_indexing: bool,
+    /// Live `index.code_indexing` flag (ADR-0024). Shared with reconcile so a
+    /// settings change is visible to the next accept and the next walk.
+    code_indexing: Arc<AtomicBool>,
     reconcile: Arc<super::ReconcileCoordinator>,
     threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
 }
@@ -250,7 +252,7 @@ impl Scheduler {
         control: Control,
         clock: Arc<dyn Clock>,
         config: SchedulerConfig,
-        code_indexing: bool,
+        code_indexing: Arc<AtomicBool>,
         metrics: Arc<IndexMetrics>,
         memory: Arc<dyn crate::indexing::MemoryGauge>,
         reconcile: Arc<super::ReconcileCoordinator>,
@@ -317,6 +319,20 @@ impl Scheduler {
     /// itself never waits for indexing (R18).
     pub(crate) fn query_guard(&self) -> super::QueryGuard {
         self.inner.control.query_guard()
+    }
+
+    /// Publish the source-code setting (SPEC-0008-R6, ADR-0024).
+    ///
+    /// The ingest loop and the bulk walk read this on the next change, so
+    /// turning the setting on or off does not wait for a process restart.
+    pub(crate) fn set_code_indexing(&self, enabled: bool) {
+        self.inner.code_indexing.store(enabled, Ordering::Release);
+    }
+
+    /// The source-code setting the scheduler is enforcing.
+    #[must_use]
+    pub(crate) fn code_indexing(&self) -> bool {
+        self.inner.code_indexing.load(Ordering::Acquire)
     }
 
     /// Submit one change; the watcher's only call (SPEC-0007 §4.2).
@@ -656,7 +672,7 @@ fn accept_path(
         // Not accepted (SPEC-0007-R40): no job, no file row, no filename entry.
         return Ok(());
     };
-    if class == super::ingress::FileClass::Code && !inner.code_indexing {
+    if class == super::ingress::FileClass::Code && !inner.code_indexing.load(Ordering::Acquire) {
         return Ok(());
     }
     let path = absolute_path(&root.path, rel_path.as_str());
@@ -794,7 +810,8 @@ fn walk_root(
         let Some(class) = super::ingress::class_of_rel_path(rel_path.as_str()) else {
             continue;
         };
-        if class == super::ingress::FileClass::Code && !inner.code_indexing {
+        if class == super::ingress::FileClass::Code && !inner.code_indexing.load(Ordering::Acquire)
+        {
             continue;
         }
         let Ok(metadata) = std::fs::metadata(path) else {
@@ -1225,7 +1242,7 @@ mod tests {
     use seeky_store::{FileRecord, StoreConfig, VolumeDiskSpace};
     use std::collections::VecDeque;
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::{Duration, Instant};
 
@@ -1413,13 +1430,14 @@ mod tests {
                 clock.clone(),
                 false,
             );
+            let code_indexing = Arc::new(AtomicBool::new(false));
             let reconcile = ReconcileCoordinator::new(
                 store.clone(),
                 governor.clone(),
                 events.clone(),
                 clock.clone(),
                 ReconcileConfig::default(),
-                false,
+                Arc::clone(&code_indexing),
             );
             let executor = Arc::new(ScriptedExecutor::new(replies, default, gate));
             let scheduler = Scheduler::start(
@@ -1430,7 +1448,7 @@ mod tests {
                 control,
                 clock.clone(),
                 config,
-                false,
+                code_indexing,
                 Arc::new(IndexMetrics::default()),
                 Arc::new(UnknownMemory),
                 reconcile,

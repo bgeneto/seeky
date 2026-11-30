@@ -1,0 +1,12 @@
+{
+  "capabilities": [
+    ["filename", "ready"],
+    ["lexical", "ready"],
+    ["semantic", "unavailable"],
+    ["rerank", "unavailable"],
+    ["ocr", "unavailable"],
+    ["visual", "unavailable"],
+    ["npu", "unavailable"]
+  ],
+  "packs": []
+}

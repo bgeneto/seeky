@@ -55,6 +55,136 @@ fn elapsed_ns(started: Instant) -> u64 {
     started.elapsed().as_nanos().min(u64::MAX as u128) as u64
 }
 
+/// The settings-store spelling of a boolean, matching `index.paused`.
+fn flag_setting(enabled: bool) -> &'static str {
+    if enabled { "1" } else { "0" }
+}
+
+/// Enqueue source files already under the roots at background priority
+/// (SPEC-0008-R6, SPEC-0007 band 4). Documents are left alone.
+fn enqueue_existing_source_files(state: &Inner) -> Result<()> {
+    let roots = state.store.read()?.list_roots()?;
+    let now = crate::indexing::now_ms();
+    for root in roots {
+        let root_path = PathBuf::from(&root.path);
+        let files = crate::indexer::scan_root(&root_path);
+        let snapshot = state.store.read()?;
+        let generation = snapshot
+            .text()
+            .filter(|text| text.space_key.is_some())
+            .map(|text| text.generation);
+        let mut jobs = Vec::new();
+        for path in files {
+            let rel_path = crate::indexer::relative_rel_path(&root_path, &path);
+            if !rel_path.is_safe_root_relative() {
+                continue;
+            }
+            if crate::indexing::class_of_rel_path(rel_path.as_str())
+                != Some(crate::indexing::FileClass::Code)
+            {
+                continue;
+            }
+            let Ok(metadata) = std::fs::metadata(&path) else {
+                continue;
+            };
+            if !metadata.is_file() {
+                continue;
+            }
+            let observed = seeky_core::FileSignature::from_metadata(&metadata);
+            if snapshot.document_signature(&path)? == Some(observed) {
+                continue;
+            }
+            jobs.extend(code_jobs(&root.id, &rel_path, generation, now));
+        }
+        drop(snapshot);
+        if jobs.is_empty() {
+            continue;
+        }
+        state
+            .store
+            .writer()
+            .submit(WriteCommand::EnqueueJobs(jobs))?
+            .wait()?;
+    }
+    Ok(())
+}
+
+/// One source file's background jobs: the fast lane, and the semantic lane
+/// when a text generation has a space (SPEC-0007 §5.2).
+fn code_jobs(
+    root_id: &str,
+    rel_path: &seeky_core::RelPath,
+    generation: Option<seeky_core::GenerationId>,
+    now_ms: i64,
+) -> Vec<seeky_core::NewJob> {
+    let trigger = seeky_core::JobTrigger::BulkScan;
+    let priority = seeky_core::band_for_change(trigger, now_ms, None, None);
+    let mut jobs = vec![seeky_core::NewJob {
+        root_id: root_id.to_owned(),
+        rel_path: rel_path.clone(),
+        lane: seeky_core::Lane::Fast,
+        trigger,
+        priority,
+        generation: seeky_core::GenerationId(0),
+        enqueued_at_ms: now_ms,
+    }];
+    if let Some(generation) = generation {
+        jobs.push(seeky_core::NewJob {
+            root_id: root_id.to_owned(),
+            rel_path: rel_path.clone(),
+            lane: seeky_core::Lane::Semantic,
+            trigger,
+            priority,
+            generation,
+            enqueued_at_ms: now_ms,
+        });
+    }
+    jobs
+}
+
+/// Remove every source-file entry. Documents stay (SPEC-0008-R6).
+fn remove_source_entries(state: &Inner) -> Result<()> {
+    let roots = state.store.read()?.list_roots()?;
+    for root in roots {
+        let root_path = PathBuf::from(&root.path);
+        let mut rel_paths = Vec::new();
+        {
+            let snapshot = state.store.read()?;
+            for file in snapshot.reconcile_files(&root.id)? {
+                if crate::indexing::class_of_rel_path(&file.rel_path)
+                    == Some(crate::indexing::FileClass::Code)
+                {
+                    rel_paths.push(file.rel_path);
+                }
+            }
+        }
+        for path in crate::indexer::scan_root(&root_path) {
+            let rel_path = crate::indexer::relative_rel_path(&root_path, &path);
+            if !rel_path.is_safe_root_relative() {
+                continue;
+            }
+            if crate::indexing::class_of_rel_path(rel_path.as_str())
+                == Some(crate::indexing::FileClass::Code)
+            {
+                rel_paths.push(rel_path.as_str().to_owned());
+            }
+        }
+        rel_paths.sort();
+        rel_paths.dedup();
+        for rel_path in rel_paths {
+            state
+                .store
+                .writer()
+                .submit(WriteCommand::RemovePath {
+                    root_id: root.id.clone(),
+                    rel_path,
+                })?
+                .wait()?;
+        }
+    }
+    Ok(())
+}
+
 fn map_search_error(error: seeky_search::Error) -> EngineError {
     match error {
         seeky_search::Error::Storage(error) => EngineError::Storage(error),
@@ -1087,13 +1217,14 @@ impl Engine {
         };
         let metrics = Arc::new(crate::indexing::IndexMetrics::default());
         let scheduler_config = SchedulerConfig::default();
+        let code_indexing = Arc::new(AtomicBool::new(code_indexing));
         let reconcile = crate::indexing::ReconcileCoordinator::new(
             store.clone(),
             governor.clone(),
             events_bus.clone(),
             Arc::new(crate::indexing::SystemClock),
             scheduler_config.reconcile,
-            code_indexing,
+            Arc::clone(&code_indexing),
         );
         let scheduler = Arc::new(Scheduler::start(
             store.clone(),
@@ -1443,6 +1574,167 @@ impl Engine {
     #[doc(hidden)]
     pub fn set_provider_policy_from_str(&self, policy: &str) -> Result<EngineStatus> {
         self.set_provider_policy(parse_policy_or_error(policy)?)
+    }
+
+    /// Whether background indexing may use a discrete GPU (SPEC-0012-R9).
+    ///
+    /// Persistence only. Selection still follows the measured CPU-only `Auto`
+    /// rule until a pack and a measurement exist (ADR-0050, WP-5.8).
+    #[must_use]
+    pub fn use_gpu_for_background_indexing(&self) -> bool {
+        self.provider_settings().use_gpu_for_background_indexing
+    }
+
+    /// Persist `providers.use_gpu_for_background_indexing` (SPEC-0012-R9).
+    ///
+    /// Does not register an execution provider, load a GPU library, or change
+    /// which provider `Auto` selects.
+    ///
+    /// # Errors
+    ///
+    /// A typed store write failure.
+    pub fn set_use_gpu_for_background_indexing(&self, enabled: bool) -> Result<bool> {
+        self.write_provider_flag(
+            crate::provider::KEY_USE_GPU_FOR_BACKGROUND_INDEXING,
+            enabled,
+            |settings| settings.use_gpu_for_background_indexing = enabled,
+        )?;
+        Ok(enabled)
+    }
+
+    /// Whether the user dismissed the CUDA pack offer (SPEC-0012-R10, SPEC-0014-R69).
+    #[must_use]
+    pub fn cuda_offer_dismissed(&self) -> bool {
+        self.provider_settings().cuda_offer_dismissed
+    }
+
+    /// Persist dismissal of the CUDA pack offer so it is not raised again
+    /// (SPEC-0014-R69, SPEC-0012-R10).
+    ///
+    /// Does not download, install, or reindex. The post-1.0 quality-tier
+    /// install is not this setting.
+    ///
+    /// # Errors
+    ///
+    /// A typed store write failure.
+    pub fn dismiss_cuda_pack_offer(&self) -> Result<()> {
+        self.write_provider_flag(
+            crate::provider::KEY_CUDA_OFFER_DISMISSED,
+            true,
+            |settings| settings.cuda_offer_dismissed = true,
+        )
+    }
+
+    /// Clear the CUDA offer dismissal so the offer may be raised again
+    /// (SPEC-0012-R10).
+    ///
+    /// # Errors
+    ///
+    /// A typed store write failure.
+    pub fn reset_cuda_pack_offer(&self) -> Result<()> {
+        self.write_provider_flag(
+            crate::provider::KEY_CUDA_OFFER_DISMISSED,
+            false,
+            |settings| settings.cuda_offer_dismissed = false,
+        )
+    }
+
+    /// Write one boolean `providers.*` key and the in-memory copy.
+    fn write_provider_flag(
+        &self,
+        key: &str,
+        enabled: bool,
+        apply: impl FnOnce(&mut ProviderSettings),
+    ) -> Result<()> {
+        self.inner
+            .store
+            .writer()
+            .submit(WriteCommand::Settings(vec![(
+                key.to_owned(),
+                flag_setting(enabled).to_owned(),
+            )]))?
+            .wait()?;
+        if let Ok(mut settings) = self.inner.provider_settings.write() {
+            apply(&mut settings);
+        }
+        Ok(())
+    }
+
+    /// The source-code indexing setting (SPEC-0008-R6, ADR-0024). Off by default.
+    #[must_use]
+    pub fn code_indexing(&self) -> bool {
+        self.inner.scheduler.code_indexing()
+    }
+
+    /// Persist `index.code_indexing` and apply it (SPEC-0008-R6).
+    ///
+    /// Turning it on enqueues existing source files at background priority
+    /// (SPEC-0007 band 4). Turning it off removes their entries and leaves
+    /// documents in place. The scheduler reads the new value on the next
+    /// change, so a restart is not required.
+    ///
+    /// # Errors
+    ///
+    /// A typed store or indexing failure. The setting is persisted before the
+    /// enqueue or removal, so a partial walk can be resumed by setting the
+    /// value again.
+    pub fn set_code_indexing(&self, enabled: bool) -> Result<bool> {
+        self.inner
+            .store
+            .writer()
+            .submit(WriteCommand::Settings(vec![(
+                "index.code_indexing".to_owned(),
+                flag_setting(enabled).to_owned(),
+            )]))?
+            .wait()?;
+        self.inner.scheduler.set_code_indexing(enabled);
+        if enabled {
+            enqueue_existing_source_files(&self.inner)?;
+        } else {
+            remove_source_entries(&self.inner)?;
+        }
+        Ok(enabled)
+    }
+
+    /// The third-party notices document (SPEC-0013-R26, SPEC-0014-R45).
+    ///
+    /// Forwards [`seeky_provision::Provisioner::notices`] when a provisioner is
+    /// attached. Otherwise the embedded manifest supplies the document, with
+    /// no installed assets. `dependencies` are the compiled-in licences the
+    /// caller has; this build does not invent them. The document has no path.
+    ///
+    /// # Errors
+    ///
+    /// A typed notices failure (no manifest, an uncatalogued asset, or an
+    /// ADR-0022 refusal). The message names an identifier, never a path.
+    pub fn notices(
+        &self,
+        dependencies: &[seeky_core::DependencyLicense],
+    ) -> Result<seeky_core::ThirdPartyNotices> {
+        if let Some(link) = provisioning(&self.inner)
+            && link.is_attached()
+        {
+            return link
+                .notices(dependencies)
+                .map_err(|error| EngineError::InvalidInput(error.to_string()));
+        }
+        crate::capability::notices_from_embedded(dependencies)
+            .map_err(|error| EngineError::InvalidInput(error.to_string()))
+    }
+
+    /// Optional packs with download size and SPDX licence (SPEC-0014-R46).
+    ///
+    /// An attached provisioner is the source. Otherwise the embedded manifest
+    /// is. A pack the manifest does not name is absent. Nothing is downloaded
+    /// and the OCR capability is not changed (ADR-0049).
+    #[must_use]
+    pub fn optional_packs(&self) -> Vec<crate::capability::OptionalPack> {
+        if let Some(link) = provisioning(&self.inner)
+            && link.is_attached()
+        {
+            return link.optional_packs();
+        }
+        crate::capability::optional_packs_from_embedded()
     }
 
     /// Feed one event through the engine's forwarding surface (tests only).

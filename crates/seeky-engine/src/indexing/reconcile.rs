@@ -212,7 +212,8 @@ pub(crate) struct ReconcileCoordinator {
     events: Arc<EventBus>,
     clock: Arc<dyn Clock>,
     config: ReconcileConfig,
-    code_indexing: bool,
+    /// Shared with the scheduler so a settings change applies to the next walk.
+    code_indexing: Arc<AtomicBool>,
     run_lock: Mutex<()>,
     state: Mutex<RunState>,
     done: Condvar,
@@ -227,7 +228,7 @@ impl ReconcileCoordinator {
         events: Arc<EventBus>,
         clock: Arc<dyn Clock>,
         config: ReconcileConfig,
-        code_indexing: bool,
+        code_indexing: Arc<AtomicBool>,
     ) -> Arc<Self> {
         Arc::new(Self {
             store,
@@ -432,7 +433,7 @@ impl ReconcileCoordinator {
             let walk = walk_root(
                 &root_path,
                 self.config.parallelism,
-                self.code_indexing,
+                self.code_indexing.load(Ordering::Acquire),
                 &cancel,
                 &self.scanned,
                 &self.pause,

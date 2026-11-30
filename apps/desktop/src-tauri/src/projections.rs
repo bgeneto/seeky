@@ -20,9 +20,10 @@
 
 use crate::{ensure_document_exists, openable_path, resolve_document_path};
 use seeky_engine::{
-    Engine, EngineConfigSnapshot, GovernorMode, GovernorStatus, IndexStatus,
-    PROVIDER_DIAGNOSTICS_SCHEMA_VERSION, ProviderDiagnostics, ProviderEvent, ProviderEventSink,
-    ReindexScope, RootCoverage,
+    DependencyLicense, Engine, EngineConfigSnapshot, GovernorMode, GovernorStatus, IndexStatus,
+    OptionalPack, PROVIDER_DIAGNOSTICS_SCHEMA_VERSION, ProviderAvailability, ProviderDiagnostics,
+    ProviderEvent, ProviderEventSink, ProviderKind, ProviderPolicy, ProvisionCapabilities,
+    ReindexScope, RootCoverage, ThirdPartyNotices,
 };
 use serde::Serialize;
 use std::path::Path;
@@ -38,6 +39,8 @@ pub(crate) enum ArgumentError {
     UnknownIndexMode,
     /// `reindex` received an empty scope: neither `all` nor a root id.
     EmptyReindexScope,
+    /// `set_provider_policy` received a name other than `auto`, `cpu`, or `cuda`.
+    UnknownProviderPolicy,
 }
 
 impl std::fmt::Display for ArgumentError {
@@ -45,6 +48,7 @@ impl std::fmt::Display for ArgumentError {
         match self {
             Self::UnknownIndexMode => write!(formatter, "unknown index mode"),
             Self::EmptyReindexScope => write!(formatter, "reindex scope is empty"),
+            Self::UnknownProviderPolicy => write!(formatter, "unknown provider policy"),
         }
     }
 }
@@ -254,11 +258,162 @@ pub(crate) fn config_snapshot(state: State<'_, Engine>) -> Result<ConfigSnapshot
     ConfigSnapshotView::new(&snapshot)
 }
 
+/// `get_capabilities` with the optional-pack size and licence fields
+/// (SPEC-0014-R46). The capability list itself is unchanged.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct CapabilitiesProjection {
+    /// The provisioner's capability value (SPEC-0013 §4.4).
+    pub capabilities: ProvisionCapabilities,
+    /// Optional packs the installed manifest names. Empty when it names none.
+    pub packs: Vec<OptionalPack>,
+}
+
+/// The capabilities projection. Reads only; it does not download.
+pub(crate) fn capabilities_projection(engine: &Engine) -> CapabilitiesProjection {
+    CapabilitiesProjection {
+        capabilities: engine.capabilities(),
+        packs: engine.optional_packs(),
+    }
+}
+
+/// `get_provider_diagnostics` plus the provider list (SPEC-0014-R43, SPEC-0012 §4.2).
+///
+/// `providers` carries state, driver version, and library bytes. No path.
+/// The `provider-diagnostics` channel stays a one-event envelope; this view is
+/// the command's initial read.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct ProviderDiagnosticsView {
+    /// The engine's diagnostics schema version.
+    pub schema_version: u16,
+    /// Retained provider events, oldest first.
+    pub events: Vec<ProviderEvent>,
+    /// Providers this process can offer.
+    pub providers: Vec<ProviderAvailability>,
+}
+
+/// The diagnostics command payload.
+#[must_use]
+pub(crate) fn provider_diagnostics_view(engine: &Engine) -> ProviderDiagnosticsView {
+    let diagnostics = engine.provider_diagnostics();
+    ProviderDiagnosticsView {
+        schema_version: diagnostics.schema_version,
+        events: diagnostics.events,
+        providers: engine.provider_availability(),
+    }
+}
+
+/// `set_provider_policy` accepts `auto`, `cpu`, and `cuda` only (SPEC-0012-R8, R12).
+///
+/// Other provider names stay on the engine's internal parser. This command
+/// does not register a CUDA execution provider.
+pub(crate) fn parse_provider_policy(value: &str) -> Result<ProviderPolicy, ArgumentError> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "auto" => Ok(ProviderPolicy::Auto),
+        "cpu" => Ok(ProviderPolicy::Explicit(ProviderKind::Cpu)),
+        "cuda" => Ok(ProviderPolicy::Explicit(ProviderKind::Cuda)),
+        _ => Err(ArgumentError::UnknownProviderPolicy),
+    }
+}
+
+/// The policy name the shell returns. Path-free.
+#[must_use]
+pub(crate) fn policy_name(policy: ProviderPolicy) -> &'static str {
+    match policy {
+        ProviderPolicy::Auto => "auto",
+        ProviderPolicy::Explicit(ProviderKind::Cpu) => "cpu",
+        ProviderPolicy::Explicit(ProviderKind::Cuda) => "cuda",
+        ProviderPolicy::Explicit(_) => "explicit",
+    }
+}
+
+/// The `set_provider_policy` reply.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct ProviderPolicyView {
+    /// `auto`, `cpu`, or `cuda`.
+    pub policy: String,
+}
+
 /// SPEC-0014-R43: the initial provider diagnostics read; the channel follows.
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
-pub(crate) fn get_provider_diagnostics(state: State<'_, Engine>) -> ProviderDiagnostics {
-    state.provider_diagnostics()
+pub(crate) fn get_provider_diagnostics(state: State<'_, Engine>) -> ProviderDiagnosticsView {
+    provider_diagnostics_view(state.inner())
+}
+
+/// SPEC-0014-R45: the notices document, forwarded unchanged.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
+pub(crate) fn get_notices(state: State<'_, Engine>) -> Result<ThirdPartyNotices, String> {
+    // Compiled-in dependency licences are supplied by the caller of
+    // `Engine::notices`. The shell has no second catalogue, so it forwards
+    // an empty slice and the engine covers installed assets.
+    state
+        .notices(&[] as &[DependencyLicense])
+        .map_err(|error| error.to_string())
+}
+
+/// SPEC-0014-R63: the engine's `index.code_indexing` value. Off by default.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
+pub(crate) fn get_code_indexing(state: State<'_, Engine>) -> bool {
+    state.code_indexing()
+}
+
+/// SPEC-0014-R63, SPEC-0008-R6: persist the setting and enqueue or remove.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
+pub(crate) fn set_code_indexing(state: State<'_, Engine>, enabled: bool) -> Result<bool, String> {
+    state
+        .set_code_indexing(enabled)
+        .map_err(|error| error.to_string())
+}
+
+/// SPEC-0012-R12, SPEC-0014-R67: `auto`, `cpu`, or `cuda` for new sessions.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
+pub(crate) fn set_provider_policy(
+    state: State<'_, Engine>,
+    policy: String,
+) -> Result<ProviderPolicyView, String> {
+    let parsed = parse_provider_policy(&policy).map_err(|error| error.to_string())?;
+    state
+        .set_provider_policy(parsed)
+        .map_err(|error| error.to_string())?;
+    Ok(ProviderPolicyView {
+        policy: policy_name(parsed).to_owned(),
+    })
+}
+
+/// SPEC-0014-R69, SPEC-0012-R10: persist dismissal of the CUDA pack offer.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
+pub(crate) fn dismiss_cuda_pack_offer(state: State<'_, Engine>) -> Result<bool, String> {
+    state
+        .dismiss_cuda_pack_offer()
+        .map_err(|error| error.to_string())?;
+    Ok(state.cuda_offer_dismissed())
+}
+
+/// SPEC-0012-R10: clear the dismissal so the offer may be raised again.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
+pub(crate) fn reset_cuda_pack_offer(state: State<'_, Engine>) -> Result<bool, String> {
+    state
+        .reset_cuda_pack_offer()
+        .map_err(|error| error.to_string())?;
+    Ok(state.cuda_offer_dismissed())
+}
+
+/// SPEC-0012-R9, SPEC-0014-R68: persist the background-indexing GPU switch.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
+pub(crate) fn set_use_gpu_for_background_indexing(
+    state: State<'_, Engine>,
+    enabled: bool,
+) -> Result<bool, String> {
+    state
+        .set_use_gpu_for_background_indexing(enabled)
+        .map_err(|error| error.to_string())
 }
 
 /// SPEC-0014-R52: the preview's secondary action; reveals, never opens.
@@ -272,8 +427,8 @@ pub(crate) fn reveal_document(state: State<'_, Engine>, id: String) -> Result<()
 mod tests {
     use super::*;
     use seeky_engine::{
-        EngineConfig, EngineEvents, IndexHealth, IndexProgress, ProviderId, ProviderRefusal,
-        SearchRequest,
+        EngineConfig, EngineEvents, IndexHealth, IndexProgress, ProviderId, ProviderKind,
+        ProviderPolicy, ProviderRefusal, SearchRequest,
     };
     use std::cell::RefCell;
     use std::path::PathBuf;
@@ -637,5 +792,94 @@ mod tests {
         assert!(reveal_document_with(&actions, &engine, &id).is_err());
         assert!(actions.revealed.borrow().is_empty());
         engine.shutdown().expect("shutdown");
+    }
+
+    fn golden(name: &str) -> serde_json::Value {
+        let text = match name {
+            "capabilities-projection.json" => {
+                include_str!(
+                    "../../../../crates/seeky-engine/tests/golden/capabilities-projection.json"
+                )
+            }
+            "provider-diagnostics-view.json" => {
+                include_str!(
+                    "../../../../crates/seeky-engine/tests/golden/provider-diagnostics-view.json"
+                )
+            }
+            "notices-shell.json" => {
+                include_str!("../../../../crates/seeky-engine/tests/golden/notices-shell.json")
+            }
+            "provider-policy.json" => {
+                include_str!("../../../../crates/seeky-engine/tests/golden/provider-policy.json")
+            }
+            other => panic!("unknown golden {other}"),
+        };
+        serde_json::from_str(text).expect(name)
+    }
+
+    /// SPEC-0014-R46, R45, R43: the new projections match the golden JSON and
+    /// carry no path.
+    #[test]
+    fn settings_projections_match_the_golden_json() {
+        let scratch = Scratch::new("settings-golden");
+        let engine = open_lexical(&scratch, "data");
+        let capabilities = serde_json::to_value(capabilities_projection(&engine)).expect("json");
+        assert_eq!(capabilities, golden("capabilities-projection.json"));
+        let diagnostics = serde_json::to_value(provider_diagnostics_view(&engine)).expect("json");
+        assert_eq!(diagnostics, golden("provider-diagnostics-view.json"));
+        let notices = engine.notices(&[]).expect("notices");
+        assert_eq!(
+            serde_json::to_value(&notices).expect("json"),
+            golden("notices-shell.json")
+        );
+        for value in [&capabilities, &diagnostics] {
+            let rendered = value.to_string();
+            assert!(!rendered.contains("license_file"));
+            assert!(!rendered.contains(&scratch.0.display().to_string()));
+        }
+        assert!(!engine.code_indexing());
+        engine
+            .set_provider_policy(parse_provider_policy("cpu").expect("cpu"))
+            .expect("policy");
+        assert_eq!(
+            serde_json::json!({ "policy": "cpu" }),
+            golden("provider-policy.json")
+        );
+        engine.dismiss_cuda_pack_offer().expect("dismiss");
+        assert!(engine.cuda_offer_dismissed());
+        engine.reset_cuda_pack_offer().expect("reset");
+        assert!(!engine.cuda_offer_dismissed());
+        assert!(
+            !engine
+                .set_use_gpu_for_background_indexing(false)
+                .expect("gpu")
+        );
+        engine.shutdown().expect("shutdown");
+    }
+
+    /// SPEC-0012-R12: the shell command accepts auto, cpu, and cuda only.
+    #[test]
+    fn provider_policy_names_are_auto_cpu_and_cuda() {
+        assert_eq!(parse_provider_policy("auto"), Ok(ProviderPolicy::Auto));
+        assert_eq!(
+            parse_provider_policy(" CPU "),
+            Ok(ProviderPolicy::Explicit(ProviderKind::Cpu))
+        );
+        assert_eq!(
+            parse_provider_policy("cuda"),
+            Ok(ProviderPolicy::Explicit(ProviderKind::Cuda))
+        );
+        assert_eq!(
+            parse_provider_policy("npu"),
+            Err(ArgumentError::UnknownProviderPolicy)
+        );
+        assert_eq!(
+            parse_provider_policy("gpu"),
+            Err(ArgumentError::UnknownProviderPolicy)
+        );
+        assert_eq!(
+            policy_name(ProviderPolicy::Explicit(ProviderKind::Cuda)),
+            "cuda"
+        );
     }
 }

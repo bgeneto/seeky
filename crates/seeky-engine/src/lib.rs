@@ -18,7 +18,10 @@ pub mod rerank;
 mod session;
 
 pub use analyzer::{ANALYZER_POLICY_ENV, resolve_policy};
-pub use capability::{ProvisionStatusSource, ProvisioningLink, lexical_first_capabilities};
+pub use capability::{
+    OptionalPack, ProvisionStatusSource, ProvisioningLink, lexical_first_capabilities,
+    notices_from_embedded, optional_packs_from_embedded, optional_packs_of,
+};
 pub use chunker::{PROFILE_ENV, resolve_plan};
 pub use config_snapshot::EngineConfigSnapshot;
 pub use engine::{
@@ -34,16 +37,17 @@ pub use rerank::{
 // depends on `seeky-core` directly (deny.toml's wrapper matrix).
 pub use seeky_core::{
     Backend, CandidateDepths, CapabilityFailure, CapabilityKind, CapabilityState, Counts,
-    DeliveryStage, DepthReport, DocId, DocumentView, EngineInfo, EngineStatus, FileSignature,
-    FilterApplication, FilterKind, FilterMode, FilterReport, FilterSupport, FolderFilter,
-    GovernorMode, GovernorStatus, HardwareProfile, HitSnippet, IndexHealth, IndexProgress,
-    IndexStatus, IndexSummary, MeasurementTable, MetadataFilter, ModelIdentity,
+    DeliveryStage, DependencyLicense, DepthReport, DocId, DocumentView, EngineInfo, EngineStatus,
+    FileSignature, FilterApplication, FilterKind, FilterMode, FilterReport, FilterSupport,
+    FolderFilter, GovernorMode, GovernorStatus, HardwareProfile, HitSnippet, IndexHealth,
+    IndexProgress, IndexStatus, IndexSummary, MeasurementTable, MetadataFilter, ModelIdentity,
     PROVIDER_DIAGNOSTICS_SCHEMA_VERSION, ProviderAvailability, ProviderDiagnostics, ProviderEvent,
     ProviderEventSink, ProviderId, ProviderKind, ProviderPolicy, ProviderRefusal, ProviderState,
     ProvisionCapabilities, QueryCacheConfig, QueryEmbeddingProbe, QueryEmbeddingTiming,
     RankedOutcome, RankingDiagnostics, ReindexScope, Root, RootCoverage, RootId, SearchHit,
     SearchMode, SearchOptions, SearchOutcome, SearchRequest, SearchResponse, SearchSessionOptions,
-    SearchStage, SearchTelemetry, SearchUpdate, SessionId, StageTiming, Supersession, Workload,
+    SearchStage, SearchTelemetry, SearchUpdate, SessionId, StageTiming, Supersession,
+    ThirdPartyNotices, Workload,
 };
 pub use seeky_provision::{ProvisionEvent, ProvisionEventSink, ProvisionSnapshot, SemanticParity};
 // WP-3.9: the shell and the engine tests name the analyzer route through
