@@ -509,7 +509,13 @@ impl Store {
             .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
 
         let db_path = config.data_dir.join("seeky.db");
+        let existed = db_path.is_file();
         let mut connection = open_write_connection(&db_path)?;
+        // H1 finding F-3: an existing database is structurally checked before
+        // the schema is trusted. A brand-new file has nothing to check.
+        if existed {
+            quick_check(&connection)?;
+        }
         let schema_state = schema::inspect_schema(&connection)?;
         if matches!(
             schema_state,
@@ -981,6 +987,24 @@ fn open_write_connection(path: &Path) -> Result<Connection> {
         .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
         .map_err(error::sqlite_to_store_error)?;
     Ok(connection)
+}
+
+/// SQLite's fast structural check of an existing database.
+///
+/// `quick_check(1)` stops after the first error. Any non-`ok` result, and any
+/// SQLite failure raised while checking, is a corrupt database (§5.2; H1
+/// finding F-3); the caller may then quarantine and recreate it.
+fn quick_check(connection: &Connection) -> Result<()> {
+    let result: String = connection
+        .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
+        .map_err(error::sqlite_to_store_error)?;
+    if result == "ok" {
+        Ok(())
+    } else {
+        Err(seeky_core::StoreError::Corrupt {
+            component: seeky_core::StoreComponent::Database,
+        })
+    }
 }
 
 /// Journal and durability pragmas, applied only to a database this build may

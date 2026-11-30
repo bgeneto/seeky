@@ -31,6 +31,26 @@ impl RelPath {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Whether the stored form is a safe root-relative path.
+    ///
+    /// The stored form uses `/` separators. An empty value, an empty
+    /// component, `.`, `..`, a leading separator, a backslash, or a Windows
+    /// drive/UNC prefix could escape the root once joined, so it is rejected
+    /// (SPEC-0002 §9.5.5; H1 finding F-2).
+    #[must_use]
+    pub fn is_safe_root_relative(&self) -> bool {
+        let value = self.0.as_str();
+        if value.is_empty() || value.starts_with('/') || value.contains('\\') {
+            return false;
+        }
+        value.split('/').all(|component| {
+            !component.is_empty()
+                && component != "."
+                && component != ".."
+                && !component.contains(':')
+        })
+    }
 }
 
 impl From<String> for RelPath {
@@ -966,6 +986,36 @@ pub type IndexerEventReceiver = std::sync::mpsc::Receiver<IndexerEvent>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // SPEC-0002 §9.5.5, H1 finding F-2: only a safe root-relative form may be
+    // joined to a root.
+    #[test]
+    fn rel_path_rejects_every_root_escape_form() {
+        for safe in [
+            "notes/renewal.txt",
+            "data/2026/report 01.md",
+            "relatório/çedilha.txt",
+        ] {
+            assert!(RelPath::from(safe).is_safe_root_relative(), "{safe}");
+        }
+        for unsafe_path in [
+            "",
+            "../outside.txt",
+            "notes/../../outside.txt",
+            "./notes.txt",
+            "notes//empty.txt",
+            "/absolute.txt",
+            "C:/Users/me/notes.txt",
+            r"..\outside.txt",
+            r"\\server\share\doc.txt",
+            "//server/share/doc.txt",
+        ] {
+            assert!(
+                !RelPath::from(unsafe_path).is_safe_root_relative(),
+                "{unsafe_path}"
+            );
+        }
+    }
 
     // SPEC-0007-R8: the reason set is closed and typed.
     #[test]

@@ -1081,6 +1081,9 @@ pub enum StoreError {
     /// A referenced row does not exist.
     #[error("not found: {0:?}")]
     NotFound(EntityKind),
+    /// A commit named a job that a removal or another owner already finished.
+    #[error("job is no longer pending")]
+    StaleJob,
     /// A SQLite failure, reduced to its extended result code.
     #[error("sqlite error code {0}")]
     Sqlite(i32),

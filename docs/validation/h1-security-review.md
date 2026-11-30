@@ -249,18 +249,21 @@ check.
 | `idle_maintenance_compacts_without_losing_rows` | `wal_checkpoint(TRUNCATE)` + `VACUUM` reclaim free pages, keep every surviving row and lexical entry, and leave an empty WAL |
 | `store-maintenance.py` | The same procedure runs against a real data directory, refuses a missing or in-use store, and reports content-free sizes and counts |
 
-The 72 h watcher-churn soak is **not** run here. The accelerated harness
-(`crates/seeky-engine/tests/soak_watcher_churn.rs`) runs a 12-minute slice in
-about one second in CI and scales with `SEEKY_SOAK_MINUTES`; the full 4320-minute
-run is queued to the orchestrator's performance queue, as the brief requires.
+The full accelerated 4,320-minute (72 simulated hours) watcher-churn run
+passes on 2026-11-30 after the removal fix: see
+[`results/2026-11-30-h1-soak/report.md`](../benchmarks/results/2026-11-30-h1-soak/report.md).
+The first full run failed at simulated minute 510 (a removed document came
+back); the cause was a stale-snapshot removal racing an in-flight lane commit,
+fixed by the atomic `RemovePath` and the `StaleJob` guard. The real wall-clock
+72 h run remains a PERF QUEUE item; the accelerated run uses the same code path.
 
 ## 7. Findings summary
 
 | ID | Area | Severity | State |
 |---|---|---|---|
 | F-1 | UNC/network roots are accepted and read over the network | Medium (privacy) | Open; needs `seeky-engine`/`seeky-store` source change |
-| F-2 | `RelPath` is unvalidated against `..`/absolute forms | Low (defense in depth) | Open; needs `seeky-core`/`seeky-engine` source change |
-| F-3 | `Store::open` does not run `quick_check` | Medium (reliability) | Open; needs `crates/seeky-store/src` change |
+| F-2 | `RelPath` is unvalidated against `..`/absolute forms | Low (defense in depth) | **Closed**: `RelPath::is_safe_root_relative` rejects empty, `.`/`..`, leading-separator, backslash, and drive/UNC forms; `ingest_change` refuses them with `IndexerError::InvalidRelPath` (`rel_path_rejects_every_root_escape_form`, `watcher_events_cannot_escape_the_root`) |
+| F-3 | `Store::open` does not run `quick_check` | Medium (reliability) | **Closed**: `Store::open` runs `PRAGMA quick_check(1)` on an existing database before schema inspection and maps a non-`ok` result to `StoreError::Corrupt { Database }` (`open_refuses_a_truncated_database`) |
 | R-1 | `style-src 'unsafe-inline'` residual | Low (documented) | Accepted residual, SPEC-0014 §7 item 10 |
 | - | Fuzzing | - | 808,548 executions, 0 findings; R12 budget run still queued |
 | - | Dependencies | - | `cargo deny check` green with four approved ignores |

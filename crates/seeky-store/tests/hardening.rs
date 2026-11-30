@@ -14,7 +14,10 @@
 mod common;
 
 use common::*;
-use seeky_store::{FailPoint, Store, StoreConfig, VolumeDiskSpace, WriteCommand};
+use seeky_core::{GenerationId, JobTrigger, Lane, NewJob, RelPath};
+use seeky_store::{
+    FailPoint, Store, StoreComponent, StoreConfig, StoreError, VolumeDiskSpace, WriteCommand,
+};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -278,6 +281,63 @@ fn quick_check_detects_a_truncated_database() -> TestResult {
     Ok(())
 }
 
+/// H1 finding F-3: `Store::open` runs the check before it trusts the schema, so
+/// a truncated database is reported as corrupt instead of served.
+#[test]
+fn open_refuses_a_truncated_database() -> TestResult {
+    // WP-8.2 integrity check
+    let test_dir = TestDir::new()?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    {
+        let store = open(&test_dir)?;
+        let root_id = add_root(&store, &corpus)?;
+        for index in 0..24 {
+            let name = format!("doc-{index:02}.txt");
+            let body = (0..20)
+                .map(|line| format!("document {index} line {line}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            write_file(&store, &root_id, &corpus.join(&name), &name, &body)?;
+        }
+        store.shutdown()?;
+    }
+    {
+        let connection = raw(&test_dir);
+        connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+    }
+    let db_path = test_dir.data_dir().join("seeky.db");
+    let original = std::fs::read(&db_path)?;
+    assert!(
+        original.len() > 4096,
+        "the fixture needs more than one page"
+    );
+    std::fs::write(&db_path, &original[..4096])?;
+
+    let error = match open(&test_dir) {
+        Ok(store) => {
+            let _ = store.shutdown();
+            panic!("a truncated database must not open");
+        }
+        Err(error) => error,
+    };
+    assert!(
+        matches!(
+            error,
+            StoreError::Corrupt {
+                component: StoreComponent::Database
+            }
+        ),
+        "{error:?}"
+    );
+    assert_eq!(
+        std::fs::metadata(&db_path)?.len(),
+        4096,
+        "the check must not modify the file"
+    );
+    Ok(())
+}
+
 /// Close a store, then run the idle-maintenance procedure on its database.
 fn maintain(test_dir: &TestDir) -> Result<Maintenance, Box<dyn std::error::Error>> {
     let connection = raw(test_dir);
@@ -389,6 +449,83 @@ fn idle_maintenance_compacts_without_losing_rows() -> TestResult {
         "the surviving lexical entry still matches"
     );
     drop(snapshot);
+    store.shutdown()?;
+    Ok(())
+}
+
+/// SPEC-0007-R42: a removal finishes the path's jobs and deletes its rows in
+/// one transaction; a lane that commits afterwards is refused (`StaleJob`), so
+/// a removed document cannot come back.
+#[test]
+fn removal_cannot_be_undone_by_a_late_commit() -> TestResult {
+    // WP-8.2 watcher churn, H1 soak regression
+    let test_dir = TestDir::new()?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let store = open(&test_dir)?;
+    let root_id = add_root(&store, &corpus)?;
+    let path = corpus.join("race.txt");
+    let rel_path = "race.txt";
+    store
+        .writer()
+        .submit(WriteCommand::EnqueueJobs(vec![NewJob {
+            root_id: root_id.clone(),
+            rel_path: RelPath::from(rel_path),
+            lane: Lane::Fast,
+            trigger: JobTrigger::Watcher,
+            priority: 0,
+            generation: GenerationId(0),
+            enqueued_at_ms: 1,
+        }]))?
+        .wait()?;
+    let job = store
+        .read()?
+        .job_ids_for_path(&root_id, rel_path)?
+        .into_iter()
+        .next()
+        .expect("enqueued job");
+    let file = file_record(&root_id, &path, "race", "race content token");
+    store
+        .writer()
+        .submit(WriteCommand::CommitFile {
+            file: file.clone(),
+            passages: passages("race content token"),
+            jobs_done: vec![job],
+        })?
+        .wait()?;
+    assert_eq!(store.read()?.file_ids_under_path(&root_id, &path)?.len(), 1);
+
+    store
+        .writer()
+        .submit(WriteCommand::RemovePath {
+            root_id: root_id.clone(),
+            rel_path: rel_path.to_string(),
+        })?
+        .wait()?;
+    assert!(
+        store
+            .read()?
+            .file_ids_under_path(&root_id, &path)?
+            .is_empty()
+    );
+
+    let error = store
+        .writer()
+        .submit(WriteCommand::CommitFile {
+            file,
+            passages: passages("race content token"),
+            jobs_done: vec![job],
+        })?
+        .wait()
+        .expect_err("a finished job must not commit again");
+    assert!(matches!(error, StoreError::StaleJob), "{error:?}");
+    assert!(
+        store
+            .read()?
+            .file_ids_under_path(&root_id, &path)?
+            .is_empty(),
+        "the late commit resurrected the removed file"
+    );
     store.shutdown()?;
     Ok(())
 }

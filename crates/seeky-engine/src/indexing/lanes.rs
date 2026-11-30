@@ -217,10 +217,7 @@ impl FileLaneExecutor {
                 embedded: 0,
                 cached: 0,
             }),
-            Err(error) => JobExecution::uncommitted(JobOutcome::Failed {
-                reason: super::store_error_kind(&error),
-                attempts: job.attempts,
-            }),
+            Err(error) => commit_failure(&error, job.attempts),
         }
     }
 
@@ -514,10 +511,7 @@ impl FileLaneExecutor {
                     JobExecution::progress()
                 }
             },
-            Err(error) => JobExecution::uncommitted(JobOutcome::Failed {
-                reason: super::store_error_kind(&error),
-                attempts: job.attempts,
-            }),
+            Err(error) => commit_failure(&error, job.attempts),
         }
     }
 
@@ -605,4 +599,18 @@ pub fn passage_records_of(prepared: &crate::indexer::PreparedFile) -> Vec<Passag
             token_len: Some(seeky_extract::estimate_tokens(text)),
         })
         .collect()
+}
+
+/// A stale job is a removal that won the race, not a data failure.
+fn commit_failure(error: &seeky_store::StoreError, attempts: u32) -> JobExecution {
+    if matches!(error, seeky_store::StoreError::StaleJob) {
+        JobExecution::uncommitted(JobOutcome::Skipped {
+            reason: JobErrorKind::Vanished,
+        })
+    } else {
+        JobExecution::uncommitted(JobOutcome::Failed {
+            reason: super::store_error_kind(error),
+            attempts,
+        })
+    }
 }

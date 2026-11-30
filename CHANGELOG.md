@@ -838,6 +838,14 @@ roadmap (§6), with the date.
   (D-0030; the frozen v1 snapshot is untouched).
 
 ### Fixed
+- A removed document can no longer come back: `RemovePath` finishes the path's
+  jobs and deletes its rows in one store transaction, and a lane that commits
+  afterwards is refused as a stale job (`removal_cannot_be_undone_by_a_late_commit`;
+  the full 4,320-minute accelerated soak passes).
+- Watcher paths that are empty, contain `.`/`..`, are absolute, or use a
+  backslash/drive/UNC form are refused before joining a root (H1 finding F-2).
+- `Store::open` runs `PRAGMA quick_check(1)` on an existing database and reports
+  corruption before serving it (H1 finding F-3).
 - `seeky-bench eval` and `bakeoff` no longer abort when a query returns fewer
   hits than the metric cutoff without a post-filter; SPEC-0003 §5.3 scores the
   returned list, so a legitimate short list (for example after MMR) yields

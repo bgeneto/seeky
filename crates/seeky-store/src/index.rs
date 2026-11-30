@@ -109,7 +109,9 @@ fn index_error(backend: &'static str, kind: IndexKind, error: StoreError) -> Ind
         StoreError::DiskFull => IndexError::DiskFull,
         StoreError::Io(kind) => IndexError::Io(kind),
         StoreError::Sqlite(code) => IndexError::Backend { backend, code },
-        StoreError::NotFound(_) | StoreError::WriterClosed => IndexError::Unavailable { kind },
+        StoreError::NotFound(_) | StoreError::WriterClosed | StoreError::StaleJob => {
+            IndexError::Unavailable { kind }
+        }
         StoreError::SchemaTooNew { .. }
         | StoreError::UnrecognizedSchema
         | StoreError::MigrationFailed { .. }

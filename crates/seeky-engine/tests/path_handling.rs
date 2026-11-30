@@ -11,6 +11,8 @@
 mod common;
 
 use common::{NoopEvents, TestDir, lexical_engine};
+use seeky_core::RelPath;
+use seeky_engine::indexing::{ChangeKind, FileChangeEvent};
 use seeky_engine::{Engine, SearchRequest};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -186,6 +188,60 @@ fn symlinked_directory_outside_the_root_is_not_indexed() -> common::TestResult {
             hit.path
         );
     }
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// H1 finding F-2: a watcher event is rejected before its root-relative path
+/// can be joined to the root, so `..` and absolute names never read outside it.
+#[test]
+fn watcher_events_cannot_escape_the_root() -> common::TestResult {
+    // WP-8.4 path handling, SPEC-0002 §9.5.5
+    let test_dir = TestDir::new("paths-watch-escape")?;
+    let corpus = corpus(&test_dir)?;
+    let outside = test_dir.join("outside.txt");
+    std::fs::write(&outside, OUTSIDE_TEXT)?;
+    let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
+    let root = engine.add_root(&corpus)?;
+    engine.set_root_watching(&root.id, false)?;
+    engine.index_path(&corpus)?;
+    assert!(
+        wait_until(30, || finds(&engine, "inside")),
+        "the inside document never became searchable"
+    );
+
+    for rel_path in [
+        "../outside.txt".to_string(),
+        outside.to_string_lossy().to_string(),
+    ] {
+        engine.submit_index_change_for_test(FileChangeEvent {
+            root_id: root.id.clone(),
+            rel_path: RelPath(rel_path),
+            kind: ChangeKind::Created,
+            observed_at_ms: seeky_engine::indexing::now_ms(),
+            file_key: None,
+        });
+    }
+    assert!(
+        wait_until(30, || {
+            let status = engine.index_control().status();
+            status.queued_since_ms.is_none()
+                && status
+                    .lanes
+                    .iter()
+                    .all(|lane| lane.pending == 0 && lane.in_flight == 0)
+        }),
+        "the rejected events never drained"
+    );
+    assert!(
+        !finds(&engine, "secret"),
+        "a watcher event read an outside file"
+    );
+    assert_eq!(
+        indexed_files(&engine),
+        1,
+        "a rejected event must not create a file row"
+    );
     engine.shutdown()?;
     Ok(())
 }

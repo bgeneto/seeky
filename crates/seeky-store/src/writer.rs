@@ -51,6 +51,16 @@ pub enum WriteCommand {
     },
     /// Delete one file and every derived unit.
     DeleteFile(FileId),
+    /// Finish every job and delete every file row for one root-relative path in
+    /// one transaction. A concurrent `CommitFile`/`CommitEmbeddings` for one of
+    /// those jobs then sees a terminal job and refuses (`StaleJob`), so a
+    /// removal can never be undone by an in-flight lane commit (SPEC-0007-R42).
+    RemovePath {
+        /// Owning root.
+        root_id: RootId,
+        /// Root-relative path with `/` separators.
+        rel_path: String,
+    },
     /// Rename one file, keeping its identity.
     RenameFile {
         /// File to rename.
@@ -490,6 +500,41 @@ fn apply_one(
             outbox,
         ),
         WriteCommand::DeleteFile(id) => delete_file(conn, id.0, touched, touched_vectors, outbox),
+        WriteCommand::RemovePath { root_id, rel_path } => {
+            let jobs: Vec<i64> = {
+                let mut statement = conn
+                    .prepare("SELECT id FROM jobs WHERE root_id = ?1 AND rel_path = ?2")
+                    .map_err(sqlite_to_store_error)?;
+                statement
+                    .query_map(params![root_id, rel_path], |row| row.get(0))
+                    .map_err(sqlite_to_store_error)?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(sqlite_to_store_error)?
+            };
+            for id in jobs {
+                jobs::finish(
+                    conn,
+                    JobId(id),
+                    &JobOutcome::Skipped {
+                        reason: JobErrorKind::Vanished,
+                    },
+                )?;
+            }
+            let files: Vec<i64> = {
+                let mut statement = conn
+                    .prepare("SELECT id FROM files WHERE root_id = ?1 AND rel_path = ?2")
+                    .map_err(sqlite_to_store_error)?;
+                statement
+                    .query_map(params![root_id, rel_path], |row| row.get(0))
+                    .map_err(sqlite_to_store_error)?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(sqlite_to_store_error)?
+            };
+            for id in files {
+                delete_file(conn, id, touched, touched_vectors, outbox)?;
+            }
+            Ok(())
+        }
         WriteCommand::RenameFile { id, rel_path, path } => {
             // SPEC-0007-R23/R28: a rename updates the path, the title, and the
             // filename entry; the passages and vectors stay with the row.
@@ -695,6 +740,28 @@ pub(crate) fn live_instances(conn: &Connection) -> Result<Vec<LiveInstance>> {
     Ok(live)
 }
 
+/// Refuse a data commit unless every job it completes is still pending.
+///
+/// A removal finishes the path's jobs in the same transaction that deletes the
+/// rows; a lane that read the file before the removal must not resurrect it by
+/// committing afterwards (SPEC-0007-R42, H1 soak).
+fn require_pending_jobs(conn: &Connection, jobs_done: &[JobId]) -> Result<()> {
+    for id in jobs_done {
+        let state: Option<String> = conn
+            .query_row(
+                "SELECT state FROM jobs WHERE id = ?1",
+                params![id.0],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sqlite_to_store_error)?;
+        if state.as_deref() != Some("pending") {
+            return Err(StoreError::StaleJob);
+        }
+    }
+    Ok(())
+}
+
 fn commit_file(
     conn: &Connection,
     file: &FileRecord,
@@ -705,6 +772,7 @@ fn commit_file(
     outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
 ) -> Result<()> {
     let path = file.path.to_string_lossy().to_string();
+    require_pending_jobs(conn, jobs_done)?;
     let root_path = db::root_path(conn, &file.root_id)?;
     let doc_id = crate::hash_key(path.as_bytes());
     let rel_path = crate::schema::root_relative(&root_path, &path);
@@ -1002,6 +1070,7 @@ fn commit_embeddings(
     outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
 ) -> Result<()> {
     let components: Vec<VectorInstanceRow> = {
+        require_pending_jobs(conn, jobs_done)?;
         let mut statement = conn
             .prepare(
                 "SELECT i.id, i.space_key, i.parity_group, i.dimension, i.modality, i.location

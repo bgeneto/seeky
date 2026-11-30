@@ -47,6 +47,9 @@ pub enum IndexerError {
     /// The reindex scope names nothing this build can index.
     #[error("reindex scope is empty or unknown")]
     InvalidScope,
+    /// A producer supplied a path that could escape its root.
+    #[error("root-relative path is invalid")]
+    InvalidRelPath,
     /// A store failure.
     #[error("store error: {0}")]
     Store(#[from] seeky_store::StoreError),

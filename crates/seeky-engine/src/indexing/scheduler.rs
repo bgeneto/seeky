@@ -14,8 +14,8 @@ use super::{
 };
 use crate::indexing::governor::Governor;
 use seeky_core::{
-    FileSignature, GenerationId, IndexStatus, IndexSummary, IndexerEvent, JobErrorKind, JobId,
-    JobOutcome, JobTrigger, Lane, LaneStatus, NewJob, ReindexScope, RelPath, band_for_change,
+    FileSignature, GenerationId, IndexStatus, IndexSummary, IndexerEvent, JobId, JobOutcome,
+    JobTrigger, Lane, LaneStatus, NewJob, ReindexScope, RelPath, band_for_change,
 };
 use seeky_store::{Store, WriteCommand};
 use std::collections::HashSet;
@@ -600,6 +600,14 @@ fn ingest_loop(inner: &Arc<Inner>, receiver: &Receiver<Intake>) {
 
 /// Apply the ingress gate and the signature guard, then enqueue (§5.2).
 fn ingest_change(inner: &Arc<Inner>, change: FileChangeEvent) -> Result<(), IndexerError> {
+    if !change.rel_path.is_safe_root_relative() {
+        return Err(IndexerError::InvalidRelPath);
+    }
+    if let ChangeKind::Renamed { from } = &change.kind
+        && !from.is_safe_root_relative()
+    {
+        return Err(IndexerError::InvalidRelPath);
+    }
     let snapshot = inner.store.read()?;
     let Some(root) = snapshot.get_root(&change.root_id)? else {
         return Ok(());
@@ -728,27 +736,17 @@ fn remove_path(
     rel_path: &RelPath,
 ) -> Result<(), IndexerError> {
     let path = absolute_path(&root.path, rel_path.as_str());
+    // Only for the tracker's removed count; the writer re-reads the rows inside
+    // the transaction so a lane that commits concurrently cannot resurrect one.
     let files = snapshot.file_ids_under_path(&root.id, &path)?;
-    let jobs = snapshot.job_ids_for_path(&root.id, rel_path.as_str())?;
-    for job in jobs {
-        inner
-            .store
-            .writer()
-            .submit(WriteCommand::FinishJob {
-                id: job,
-                outcome: JobOutcome::Skipped {
-                    reason: JobErrorKind::Vanished,
-                },
-            })?
-            .wait()?;
-    }
-    for file in &files {
-        inner
-            .store
-            .writer()
-            .submit(WriteCommand::DeleteFile(*file))?
-            .wait()?;
-    }
+    inner
+        .store
+        .writer()
+        .submit(WriteCommand::RemovePath {
+            root_id: root.id.clone(),
+            rel_path: rel_path.as_str().to_string(),
+        })?
+        .wait()?;
     if !files.is_empty()
         && let Ok(trackers) = inner.trackers.lock()
     {

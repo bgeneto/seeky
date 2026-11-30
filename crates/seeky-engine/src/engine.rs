@@ -2931,6 +2931,7 @@ fn indexer_error_label(error: &IndexerError) -> String {
         IndexerError::InstanceBusy => "instance busy".to_string(),
         IndexerError::ModeRejected => "mode rejected".to_string(),
         IndexerError::InvalidScope => "invalid scope".to_string(),
+        IndexerError::InvalidRelPath => "invalid relative path".to_string(),
         IndexerError::Store(_) => "store error".to_string(),
         IndexerError::Inference(_) => "inference error".to_string(),
         IndexerError::Extraction(_) => "extraction error".to_string(),
