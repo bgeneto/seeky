@@ -22,6 +22,25 @@ Entry format:
 
 ## Entries
 
+### D-0107 - The sdc-v2 draft stays on the `FUPiA`/Inkling-2-Mini backend (2026-11-30)
+- By: orchestrator, WP-1.7/SPEC-0004 R24
+- Question: the `FUPiA` drafter emits about 1,020 reasoning tokens per pair
+  and the endpoint's aggregate draft throughput is roughly 0.04-0.06 pairs/s
+  (a 40-70 h run); should the draft switch to a faster alias?
+- Options: `FUPiA-fast` (faster tiny-request latency), the direct
+  `Inkling-2-Mini` alias, or keep `FUPiA` and run resumably.
+- Chosen: keep `FUPiA`. It and `Inkling-2-Mini` share the same system
+  fingerprint (`vllm-0.34.0rc1.dev1178+g555d0e316-4113305e`), so they are the
+  declared drafter; `FUPiA-fast` has a different fingerprint
+  (`fp_020ef1d3d8`), i.e. a different backend/model, and switching would change
+  the drafter identity and quality. The draft is resumable from
+  `responses.jsonl`; run it in 8 h detached windows and re-launch until complete.
+  The rate and the disclosure go into the morning report.
+- Revert: if the maintainer reconfigures the same model on a faster backend,
+  keep the identity and re-run the remaining pairs from the cache.
+- Links: [pool-drafts README](../../bench/qrels/sdc/pool-drafts/README.md),
+  D-0104
+
 ### D-0106 - The shell projects six index/provider/config surfaces through `seeky-engine` (2026-11-30)
 - By: orchestrator, WP-7.4/WP-7.6/WP-7.7
 - Question: how does the shell expose index status/mode, reindex, config
