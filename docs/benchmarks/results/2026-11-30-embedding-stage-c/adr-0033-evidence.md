@@ -6,6 +6,9 @@
 > quality re-measure and a dense-space run. Neither exists yet. The deployed
 > default is still the 1,200/200 character window; no default changes in this
 > work package.
+>
+> **Decided on `dev` only; no held-out confirmation (ADR-0047).** The dense
+> half runs on the full `sdc-v2` dev split; the `test` split stays sealed.
 
 ## 1. What is measured, and what is not
 
@@ -19,7 +22,7 @@
 
 ## 2. Runs to fill
 
-All runs use the same corpus hash and judgment set as the Stage C confirmation
+All runs use the same corpus hash and judgment set as the Stage C run
 (`sdc-v2` dev for the quality half). The only variable is the chunk profile.
 
 ### E1 — lexical re-measure (post-fix)
@@ -89,7 +92,8 @@ Methodology §7 plus ADR-0033 decisions 2-4:
 
 A tie is not a reason to change the deployed default. ADR-0029's
 reversible-and-conservative rule and ADR-0033 decision 1 keep the deployed
-chunker until this table is filled.
+chunker until this table is filled. The verdict is **decided on `dev` only; no
+held-out confirmation (ADR-0047)**.
 
 ## 5. The code/spec conflict this evidence must close
 
@@ -118,7 +122,8 @@ truncation share, report in [`benchmarks/results/2026-11-30-embedding-stage-c/`]
 `ChunkPlan::ADR_0033_TARGET` pins the target recipe. | <Verdict: 256/32 stays /
 384/48 supersedes / structure family rejected>; the deployed default is
 <changed / unchanged>; `seeky-core` `ChunkRecipe::DEFAULT` and the engine grid
-test <moved / still 384/48>; the config-snapshot key remains the follow-up. |
+test <moved / still 384/48>; the config-snapshot key remains the follow-up;
+decided on `dev` only, no held-out confirmation (ADR-0047). |
 ```
 
 ### 6.2 CHANGELOG

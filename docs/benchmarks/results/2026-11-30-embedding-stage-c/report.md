@@ -1,19 +1,23 @@
-# 2026-11-30 — embedder: WP-2.6 Stage C confirmation (report skeleton)
+# 2026-11-30 — embedder: WP-2.6 Stage C on `sdc-v2` dev (report skeleton)
 
 > **Status: skeleton. No number below was measured.** The confirming run on
-> `sdc-v2` `test` has not happened. Every `TBD` is filled from the queue's
+> `sdc-v2` **dev** has not happened. Every `TBD` is filled from the queue's
 > `results.json`/`compare` output; never type a number from memory. The
 > runnable inputs are in [`README.md`](README.md), and the decision evidence is
 > [`adr-0043-proposal.md`](adr-0043-proposal.md) (embedder) and
 > [`adr-0033-evidence.md`](adr-0033-evidence.md) (chunking).
+>
+> **Decided on `dev` only; no held-out confirmation (ADR-0047).** The `test`
+> split stays sealed and `test_exposure` stays `unexposed`. This is the 1.0
+> decision split by [ADR-0047](../../../adr/0047-release-1-0-decides-on-dev.md).
 
 | Field | Value |
 |---|---|
-| Work package / spec | WP-2.6 Stage C, WP-2.10 Stage B/C / SPEC-0005 R30, SPEC-0008 §5.7, SPEC-0003-R21 |
-| Hypothesis | The provisional default `bekko-a8m` holds its Stage B lead over `bekko-a25m` and `granite-97m-r2` on unseen `sdc-v2` test data, Q2 included; structure-aware 256/32 chunking is at least a quality tie with the deployed 1,200/200 window in a dense space. |
-| Gate(s) | Q2 (language slice and query category, relative to the baseline) and the Stage C significant-loss rule of [ADR-0043](../../../adr/0043-default-text-embedding-model.md) decision 5; ADR-0033 quality/cost criteria (see the evidence file). Q1 is the separate pipeline panel's gate and is **not** claimed by this embedder confirmation. |
+| Work package / spec | WP-2.6 Stage C, WP-2.10 Stage B/C / SPEC-0005 R30, SPEC-0008 §5.7, ADR-0047 |
+| Hypothesis | The provisional default `bekko-a8m` holds its Stage B lead over `bekko-a25m` and `granite-97m-r2` on the full `sdc-v2` dev split, Q2 included; structure-aware 256/32 chunking is at least a quality tie with the code-default 384/48 in a dense space. |
+| Gate(s) | Q1, Q2 on `sdc-v2` **dev** with paired 95 % CIs (ADR-0047 decision 1); the ADR-0043 revert rule; ADR-0033 quality/cost criteria. Q1 is the pipeline panel's gate; this run decides the embedder and does not claim Q1. |
 | Decision | `TBD` — confirm `bekko-a8m`, or supersede ADR-0043 with the winning finalist; and 256/32 / 384/48 / reject for ADR-0033 |
-| Commit | `TBD` (the queue records the commit and the clean-tree state; a dirty tree fails the guard) |
+| Commit | `TBD` (the queue records the commit and the clean-tree state) |
 | Config hash | `TBD` — per system in `results.json`; the run config is [`configs/stage-c-cpu.json`](configs/stage-c-cpu.json), byte-equivalent to `b0-poc-cpu` |
 | Hardware tier | `T1-emulated` (Gate H3: CPUs 0-7, 12 GiB job object, High Performance) unless the queue uses a physical T1; record `qualifies_for_budget` honestly |
 
@@ -24,9 +28,9 @@
 | Field | Value |
 |---|---|
 | Corpus | `sdc-s`, corpus hash `TBD` (compare with `3dbc2e22…` from the B0 re-baseline) |
-| Judgment set | `sdc-v2`, hash `TBD` (the confirmation records the exact values) |
-| Dev split | 264 published dev queries, less the recorded exclusions and the `code_enabled` population; `query_count` is in `results.json` |
-| Test split | sealed until the confirmation; `test_exposure` must read `unexposed` before the first run and `exposed` after |
+| Judgment set | `sdc-v2`, hash `TBD` |
+| Split | **`dev` only** (ADR-0047). 264 published dev queries; the evaluated population excludes the 38 `code_enabled` queries (ADR-0024) and the recorded exclusions, as in the B0 re-baseline (226 evaluated) |
+| Test split | **sealed.** No 1.0 decision reads it; `test_exposure` stays `unexposed` |
 | Depth | `--limit 100`, default metric set (seven ids incl. the two duplicate rates and family recall) |
 
 ### 1.2 Systems
@@ -41,8 +45,8 @@ One deployed variant per finalist, each bound to its own index by
 | `bekko-a25m` | `44f0b8af0f487acd0ccf1a7cb7ae7a29a6dfc09c` | `text-published_mixed` | 199,301,096 | `a5045c73fad086717810fd8c8aebcb72468b786f2eb8e05781bf4374dd11e718` | `pg-v1-0ba0edf7b4c6ff51` | MIT | candidate |
 | `granite-97m-r2` | `835ad14087e140460703cf0fae09f97d469d65c2` | `text-fp16` | 195,257,532 | `ae194b7cad7d3813a1ae0ba213c7f4d11ff471c701b55ed53fc56c2577dcebbc` | `pg-v1-12498b472b1f9fb7` | Apache-2.0 | candidate |
 
-Mid tier: **not in this confirmation** (unresolved; see README §3). A resolved
-mid-tier winner would need its own baseline + at most two candidate slots.
+Mid tier: **not in this comparison** (unresolved; see README §3). A resolved
+mid-tier winner would need its own predeclared run.
 
 Chunking arms for WP-2.10 (same embedder, same ranking config, only the
 chunking profile differs). The pair is the code-default 384/48 against the
@@ -68,7 +72,7 @@ commit, the real command lines, the tier, and the environment capture
 
 ## 2. Results
 
-### 2.1 Quality — `sdc-v2 test` (fill from `results.json`)
+### 2.1 Quality — `sdc-v2` dev (fill from `results.json`)
 
 | System | Weighted nDCG@10 | Macro nDCG@10 | MRR@10 | Recall@100 | Success@1 | Queries without a positive |
 |---|---:|---:|---:|---:|---:|---:|
@@ -80,11 +84,11 @@ Paired differences against the baseline, 95 % CI, seed `seeky-eval-v1`
 (from `compare`): `TBD`. A CI that spans zero is a tie; do not call a point
 estimate a win.
 
-### 2.2 Q2 — language and query category (`sdc-v2 test`)
+### 2.2 Q2 — language and query category (`sdc-v2` dev)
 
 The gate is a regression of more than 2.0 nDCG@10 points against the baseline;
-the denominator is the evaluated population, and `code_search` is out of the
-default configuration (ADR-0024).
+the denominator is the evaluated dev population, and `code_search` is out of
+the default configuration (ADR-0024).
 
 | Slice / category | `bekko-a8m` | `bekko-a25m` | `granite-97m-r2` | Worst delta vs baseline | Q2 |
 |---|---:|---:|---:|---:|:--:|
@@ -103,7 +107,7 @@ default configuration (ADR-0024).
 ### 2.3 Deployment cost — Stage B table (§8.5)
 
 Stage C is a quality confirmation; cost fields are metadata. Record them from
-the Stage B index/perf run at the same commit, not from the test run.
+the dev `bakeoff deploy` output at the same commit.
 
 | System | D2 download (≤ 350 MB) | S2 p95 (≤ 120 ms) | I3 passages/s (≥ 56) | Peak RSS (≤ 1.5 GB) | R4 GB/1M | Load ms |
 |---|---:|---:|---:|---:|---:|---:|
@@ -118,11 +122,11 @@ uses [ADR-0037](../../../adr/0037-d2-default-download-350-mb.md), not the older
 
 ### 2.4 Chunking — WP-2.10 arms (fill from the profile runs)
 
-| Arm | Chunks | Chunks over 512 real tokens | Weighted nDCG@10 | Paired delta vs deployed (95 % CI) | I3 | Q2 |
+| Arm | Chunks | Chunks over 512 real tokens | Weighted nDCG@10 | Paired delta vs 384/48 (95 % CI) | I3 | Q2 |
 |---|---:|---:|---:|---|---:|:--:|
 | Deployed 1,200/200 | TBD | TBD | TBD | — | TBD | TBD |
-| Structure 256/32 | TBD | TBD | TBD | TBD | TBD | TBD |
 | Structure 384/48 | TBD | TBD | TBD | TBD | TBD | TBD |
+| Structure 256/32 | TBD | TBD | TBD | TBD | TBD | TBD |
 
 ## 3. Analysis
 
@@ -132,16 +136,20 @@ uses [ADR-0037](../../../adr/0037-d2-default-download-350-mb.md), not the older
 - **Tie handling.** A difference inside the 95 % CI is a tie; the tie-breakers
   are methodology §7 (no new engine, image capability, then size/RAM/throughput/
   simplicity).
-- **Revert rule.** ADR-0043 decision 5 fires only on a significant loss or a Q2
-  failure on a language slice or query category, or a significant B1 loss on
-  dev. A tie does not fire it.
-- **B1 caveat.** The B1 trigger is still not evaluable against the defined B1
-  (structured extractor wiring + B0-ranking control, SPEC-0010-R58); do not
-  report B1-HEAD drift as an embedder finding.
+- **Revert rule.** ADR-0043 decision 5 fires on a significant loss or a Q2
+  failure. On this run the Q2 view is relative to the baseline on `dev`; an
+  absolute Q2 miss shared by every system is a ranking-stage finding
+  (WP-4.2/WP-4.7), not an embedder loss.
+- **ADR-0047 caveat.** `dev` both selects and confirms, so the risk of
+  overfitting is higher than a held-out confirmation. The candidates and
+  configs were predeclared; this report must say "decided on `dev` only; no
+  held-out confirmation (ADR-0047)". It must not be described as a held-out
+  result.
 - **Threats to validity.** `T1-emulated` vs physical T1; unverified quiet
-  window if the harness runs Node/Python; 38 `code_enabled` queries outside the
-  default; filtered queries that return no document; `granite-97m-r2`'s fp16
-  CPU throughput; fp16 being a deployment fallback, not an accelerator path.
+  window if the harness runs Node/Python; the 38 `code_enabled` queries outside
+  the default; filtered queries that return no document; `granite-97m-r2`'s
+  fp16 CPU throughput; fp16 being a deployment fallback, not an accelerator
+  path.
 
 ## 4. Decision and follow-ups
 
@@ -153,20 +161,23 @@ Fill exactly one row per decision and link the ADR text.
 | ADR-0033 recipe | `TBD` — 256/32 / 384/48 / reject structure family | §2.4; checklist in [`adr-0033-evidence.md`](adr-0033-evidence.md) |
 | Re-index / space | `TBD` — a model or recipe change is a new `space_id` and a background generation, never a silent swap | ADR-0019, SPEC-0006/0007 |
 
+Both decisions are **decided on `dev` only; no held-out confirmation
+(ADR-0047)**.
+
 Follow-ups that are explicitly **not** part of this decision: the
-`exact_identifier`/`known_item`/non-Latin Q2 regressions (WP-4.2/WP-4.7); the
-`gte` parity-on-load input-path defect; the mid-tier export; the
-`seeky-infer` `variants[0]` preflight defect. The `bakeoff --judgment-set`
-selector is no longer a blocker: it landed in `b0ac63b` and the commands above
-use it.
+`exact_identifier`/`known_item`/non-Latin findings (WP-4.2/WP-4.7); the `gte`
+parity-on-load input-path defect; the mid-tier export; the `seeky-infer`
+`variants[0]` preflight defect. The `test` pool and a held-out audit are
+post-1.0 work (ADR-0047 decision 3).
 
 ## 5. Reproduction
 
 1. Build `seeky-bench` at the recorded commit.
-2. Follow [`README.md`](README.md) §5 in order (index → dev → confirmation →
-   test, one system per process).
-3. Copy `results.json`, `summary.md`, `exposure.json`, `pareto.json`, and the
-   `compare-*` documents from the external workspace into this directory (a
+2. Follow [`README.md`](README.md) §5 in order (index → dev deploy; the
+   chunking pair separately).
+3. Copy `results.json`, `summary.md`, `pareto.json`, and
+   `deployment-costs.json` from the external workspace into this directory (a
    sanitised copy: no absolute paths, no query text).
 4. Fill this report from those files; run the ADR-0033 checklist.
-5. Commit the report and the proposed ADR records in one change.
+5. Commit the report and the proposed ADR records in one change, with the
+   "decided on `dev` only" statement.

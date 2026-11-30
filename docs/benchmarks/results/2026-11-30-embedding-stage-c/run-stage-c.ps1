@@ -5,14 +5,14 @@
 # `seeky-eval`, or `model-export`. Run `-Stage plan` first; it prints every
 # command with resolved paths and changes nothing.
 #
-# `bakeoff` names the judgment set explicitly (b0ac63b):
-# `--judgment-set sdc-v2` reaches screen, deploy, and confirm, so the Stage C
-# runs no longer resolve to `sdc-v1`. This driver still guards that the resolved
-# set is `sdc-v2`: a Stage C run on another set is a different decision.
+# ADR-0047: release 1.0 decides on the full `sdc-v2` **dev** split. The `test`
+# split stays sealed, `test_exposure` stays unexposed, and no 1.0 runbook here
+# opens it. `bakeoff` names the judgment set explicitly (b0ac63b), and this
+# driver guards that the resolved set is `sdc-v2`.
 
 [CmdletBinding()]
 param(
-    [ValidateSet("plan", "index", "dev", "deploy", "confirmation", "confirm", "chunking", "all")]
+    [ValidateSet("plan", "index", "dev", "deploy", "chunking", "all")]
     [string]$Stage = "plan",
 
     [string]$Workspace = "$env:LOCALAPPDATA\seeky-dev\wp26c",
@@ -28,9 +28,7 @@ param(
     [string]$Tier = "T1-emulated",
     [string]$Cpus = "0-7",
     [string]$MemoryLimit = "12884901888",
-    [int]$Limit = 100,
-    [string]$DevComparison = "",
-    [string]$ConfirmationOut = ""
+    [int]$Limit = 100
 )
 
 $ErrorActionPreference = "Stop"
@@ -45,9 +43,6 @@ if (-not $Bench) {
 }
 if (-not $ManifestRoot) { $ManifestRoot = Join-Path $Workspace "manifests" }
 if (-not $SdcBenchRoot) { $SdcBenchRoot = Join-Path $Workspace "bench-root" }
-if (-not $ConfirmationOut) {
-    $ConfirmationOut = Join-Path $PSScriptRoot "confirmation.json"
-}
 $configPath = if ([System.IO.Path]::IsPathRooted($Config)) { $Config } else { Join-Path $Repo $Config }
 $Config = (Resolve-Path $configPath).Path
 $ConfigRel = $Config.Substring($Repo.Length + 1).Replace('\', '/')
@@ -56,27 +51,9 @@ function Get-IndexDir([string]$Candidate) {
     return (Join-Path $Workspace "index\$Candidate\sdc-s")
 }
 
-function Get-DevResult([string]$Candidate) {
-    foreach ($shape in "dev-out", "deploy-out") {
-        $path = Join-Path $Workspace "$shape\$Candidate\results.json"
-        if (Test-Path $path) { return (Get-Content $path -Raw | ConvertFrom-Json) }
-    }
-    throw "No dev results.json for $Candidate under <ws>\dev-out or <ws>\deploy-out; run -Stage dev first."
-}
-
-function Get-ConfigHash($Result) {
-    if ($Result.PSObject.Properties.Name -contains "system" -and $Result.system.config_hash) {
-        return $Result.system.config_hash
-    }
-    if ($Result.PSObject.Properties.Name -contains "candidates" -and $Result.candidates[0].measured.config_hash) {
-        return $Result.candidates[0].measured.config_hash
-    }
-    throw "The results document has no system or measured config_hash."
-}
-
 function Get-JudgmentArgs {
     if ($JudgmentSet -ne "sdc-v2") {
-        throw "Stage C runs the published sdc-v2 judgments; -JudgmentSet is '$JudgmentSet'. Use sdc-v2 (the confirmation declares it)."
+        throw "Stage C decides on the published sdc-v2 judgments; -JudgmentSet is '$JudgmentSet'. Use sdc-v2."
     }
     return @("--judgment-set", $JudgmentSet)
 }
@@ -141,15 +118,16 @@ function Write-Plan([string]$Candidate) {
     Write-Host "== $Candidate"
     Write-Host "  SEEKY_MODEL_DIR=$manifest"
     Write-Host "  index    -> $dataDir"
+    Write-Host "  dev      -> eval --corpus sdc-s --split dev --judgment-set $JudgmentSet --config $ConfigRel --data-dir $dataDir --output <ws>\dev-out\$Candidate"
     Write-Host "  deploy   -> bakeoff embedder --stage deploy --candidates $deployDoc --corpus sdc-s --split dev --judgment-set $JudgmentSet --tier $Tier --cpus $Cpus --memory-limit $MemoryLimit --output <ws>\deploy-out\$Candidate"
-    Write-Host "  confirm  -> bakeoff embedder --stage confirm --candidates $deployDoc --corpus sdc-s --split test --judgment-set $JudgmentSet --confirmation $ConfirmationOut --config $ConfigRel --data-dir $dataDir --output <ws>\confirm\$Candidate"
 }
 
 switch ($Stage) {
     "plan" {
         Write-Warning "plan only: nothing is executed and no number is claimed."
+        Write-Warning "ADR-0047: Stage C decides on sdc-v2 dev; the test split is sealed and no command here opens it."
         if ($JudgmentSet -ne "sdc-v2") {
-            Write-Warning "Stage C runs sdc-v2; -JudgmentSet is '$JudgmentSet' and every stage will refuse."
+            Write-Warning "Stage C runs sdc-v2; -JudgmentSet is '$JudgmentSet' and every measurement stage will refuse."
         }
         foreach ($candidate in $Candidates) { Write-Plan $candidate }
         foreach ($arm in Get-ChunkingArms) {
@@ -183,8 +161,8 @@ switch ($Stage) {
     }
 
     "dev" {
-        # Dev half of Stage C. `eval` produces the quality and paired
-        # comparisons; `bakeoff deploy` produces the deployment-cost table too.
+        # Quality-only dev pass. `bakeoff deploy` in the next stage adds the
+        # Pareto and deployment-cost tables.
         $judgmentArgs = Get-JudgmentArgs
         if (-not (Test-Path $Bench)) { throw "build seeky-bench first: cargo build --release -p seeky-bench" }
         $env:SEEKY_BENCH_ROOT = $SdcBenchRoot
@@ -213,6 +191,7 @@ switch ($Stage) {
     }
 
     "deploy" {
+        # The 1.0 Stage C run: deployed quality + cost on sdc-v2 dev.
         $judgmentArgs = Get-JudgmentArgs
         if (-not (Test-Path $Bench)) { throw "build seeky-bench first: cargo build --release -p seeky-bench" }
         $env:SEEKY_BENCH_ROOT = $SdcBenchRoot
@@ -228,64 +207,6 @@ switch ($Stage) {
             Write-Host "== deploy $candidate"
             & $Bench @arguments
             if ($LASTEXITCODE -ne 0) { throw "deploy $candidate failed with $LASTEXITCODE" }
-        }
-        break
-    }
-
-    "confirmation" {
-        $null = Get-JudgmentArgs
-        if (-not $DevComparison) {
-            $DevComparison = Join-Path $Workspace ("compare-{0}-vs-{1}\results.json" -f $Candidates[0], $Candidates[1])
-        }
-        if (-not (Test-Path $DevComparison)) { throw "No dev comparison at $DevComparison" }
-        $baseline = Get-DevResult $Candidates[0]
-        if ($baseline.dataset.judgment_set_id -ne $JudgmentSet) {
-            throw "The dev results use judgment set $($baseline.dataset.judgment_set_id), not $JudgmentSet; refusing to build the confirmation."
-        }
-        $confirmation = Get-Content (Join-Path $PSScriptRoot "confirmation.template.json") -Raw | ConvertFrom-Json
-        $confirmation.created_at = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-        $confirmation.dev_comparison_sha256 = (Get-FileHash -Algorithm SHA256 $DevComparison).Hash.ToLowerInvariant()
-        $confirmation.dataset.id = $baseline.dataset.id
-        $confirmation.dataset.corpus_hash = $baseline.dataset.corpus_hash
-        $confirmation.dataset.judgment_set_id = $baseline.dataset.judgment_set_id
-        $confirmation.dataset.judgment_set_hash = $baseline.dataset.judgment_set_hash
-        $confirmation.evaluation.limit = $Limit
-        $systems = @()
-        for ($index = 0; $index -lt $Candidates.Length; $index++) {
-            $candidate = $Candidates[$index]
-            $result = Get-DevResult $candidate
-            $systems += [pscustomobject]@{
-                system_id = $candidate
-                config_path = $ConfigRel
-                config_hash = (Get-ConfigHash $result)
-                role = $(if ($index -eq 0) { "baseline" } else { "candidate" })
-            }
-        }
-        $confirmation.systems = $systems
-        $confirmation | ConvertTo-Json -Depth 6 | Set-Content -Path $ConfirmationOut -Encoding utf8
-        Write-Host "wrote $ConfirmationOut; commit it, then run -Stage confirm from a clean tree."
-        break
-    }
-
-    "confirm" {
-        $judgmentArgs = Get-JudgmentArgs
-        if (-not (Test-Path $ConfirmationOut)) { throw "No confirmation at $ConfirmationOut" }
-        if (-not (Test-Path $Bench)) { throw "build seeky-bench first: cargo build --release -p seeky-bench" }
-        $dirty = & git -C $Repo status --porcelain
-        if ($dirty) { throw "TEST_NOT_ALLOWED: the work tree is not clean. Commit the confirmation first." }
-        $env:SEEKY_BENCH_ROOT = $SdcBenchRoot
-        $env:SEEKY_ORT_LIB = $OrtLib
-        foreach ($candidate in $Candidates) {
-            $env:SEEKY_MODEL_DIR = Join-Path $ManifestRoot $candidate
-            $out = Join-Path $Workspace "confirm\$candidate"
-            New-Item -ItemType Directory -Force -Path $out | Out-Null
-            $arguments = @("bakeoff", "embedder", "--stage", "confirm", "--candidates",
-                (Join-Path $Workspace "deploy\$candidate.json"), "--corpus", "sdc-s", "--split", "test",
-                "--confirmation", $ConfirmationOut, "--config", $Config,
-                "--data-dir", (Get-IndexDir $candidate), "--output", $out) + $judgmentArgs
-            Write-Host "== confirm $candidate (one test invocation; no rerun)"
-            & $Bench @arguments
-            if ($LASTEXITCODE -ne 0) { throw "confirm $candidate failed with $LASTEXITCODE" }
         }
         break
     }
