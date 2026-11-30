@@ -196,6 +196,14 @@ configurations.
 | **T1 Reference** | 2024–2025 mainstream laptop, 8–12 cores, 16 GB RAM, NVMe, with an NPU (Intel Core Ultra, AMD Ryzen AI, or Snapdragon X class) | **Budgets are defined and verified here, CPU-only**; NPU measured separately |
 | **T2 Workstation** | Development machine (20 threads, 64 GB, Intel NPU, discrete GPU) | Iteration only; never used to claim a budget is met |
 
+**GPU runs (ADR-0050).** The opt-in CUDA pack is measured on T2's NVIDIA GPU
+(or a named reference GPU) and reported per provider, device, and driver:
+parity per component against the CPU reference, indexing passages/s with the
+CPU figure from the same run, batch-1 query p50/p95, S5 interference, cold
+start, peak RSS, peak VRAM, and the pack's download and installed bytes per
+platform. GPU numbers never verify or relax a locked budget; budgets stay
+T1 CPU-only.
+
 Until a physical T1 device is available, "T1-emulated" runs pin the process to
 a documented core subset with a memory cap; reports must label them as such.
 ARM64 (Snapdragon, Apple Silicon) joins the matrix in the cross-platform phase.

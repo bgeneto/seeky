@@ -105,9 +105,15 @@ Derived principles (equally binding):
 - Local search history: past queries with the date and time of each search,
   kept on the device and bounded in size ([ADR-0045](../adr/0045-local-search-history.md)).
 - Embedded storage only (SQLite + embedded lexical/vector indexes).
-- CPU inference everywhere (1.0 ships CPU-only; [ADR-0038](../adr/0038-release-1-0-cpu-only-npu-deferred.md)).
+- CPU inference everywhere, plus an **opt-in NVIDIA CUDA acceleration pack**
+  (Windows x64 and Linux x64) that runs the same default models faster when
+  the user installs it; never required, never the default, never a change in
+  results ([ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md);
+  NPU stays deferred, [ADR-0038](../adr/0038-release-1-0-cpu-only-npu-deferred.md)).
 - Slim installer; first-run download of models/runtimes from the project's
-  GitHub Releases, pinned by SHA-256 hashes compiled into the app; fully offline
+  GitHub Releases, pinned by SHA-256 hashes compiled into the app (the opt-in
+  CUDA pack's NVIDIA libraries come pinned the same way from NVIDIA's own
+  download site, after the user accepts NVIDIA's terms; ADR-0050); fully offline
   afterward ([ADR-0042](../adr/0042-pinned-asset-manifest-on-github-releases.md)).
 - Light and dark themes; English and Portuguese UI ([ADR-0012](../adr/0012-two-themes-minimal-ui-en-pt.md)).
 - Windows first; macOS and Linux as cross-platform targets before 1.0 GA.
@@ -119,7 +125,8 @@ Derived principles (equally binding):
 - NPU acceleration through ONNX Runtime execution providers (the engine stays
   NPU-ready under P2; [ADR-0038](../adr/0038-release-1-0-cpu-only-npu-deferred.md)).
 - Saved searches.
-- Other opt-in GPU asset packs (for example faster initial indexing).
+- Other opt-in GPU asset packs (larger GPU-only models, other GPU vendors or
+  APIs); the 1.0 CUDA pack accelerates the default models only (ADR-0050).
 
 ### Out of scope (permanently, unless this document changes)
 

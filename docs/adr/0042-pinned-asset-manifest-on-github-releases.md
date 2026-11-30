@@ -1,6 +1,6 @@
 # ADR-0042 — Pinned asset manifest, assets on GitHub Releases
 
-- **Status:** Accepted (maintainer decision, 2026-11-30)
+- **Status:** Accepted (maintainer decision, 2026-11-30); decision 3 amended by [ADR-0050](0050-opt-in-cuda-acceleration-pack-in-1-0.md) (NVIDIA origin for the CUDA pack only)
 - **Date:** 2026-11-30
 - **Supersedes:** [ADR-0011](0011-slim-first-run-provisioning.md) (its source
   and trust parts; the slim installer and first-run download stay, and

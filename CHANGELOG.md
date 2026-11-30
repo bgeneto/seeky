@@ -12,6 +12,14 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- **Opt-in NVIDIA CUDA acceleration pack planned for 1.0 (ADR-0050):** on
+  Windows x64 and Linux x64, users may install a CUDA pack that runs the same
+  default models on an NVIDIA GPU (no reindex, no change in results); the
+  NVIDIA libraries download from NVIDIA after the user accepts its terms.
+  A GPU stays optional and never the default; budgets stay CPU-only. Amends
+  ADR-0038 (1.0 is no longer CPU-only inference; NPU stays deferred) and
+  replaces the WP-5.7 CUDA freeze. New work packages WP-5.8, WP-5.9, WP-6.7,
+  WP-7.11.
 - **Chunking target and Stage C artifacts (WP-2.6/WP-2.10):** a pinned
   256/32/24 target plan (no default change), the dev-only Stage C driver with
   its predeclared candidates, and the 384/48 vs 256/32 chunking pair.

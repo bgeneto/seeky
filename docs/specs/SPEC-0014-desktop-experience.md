@@ -10,6 +10,12 @@
 | Governing docs | [vision](../product/vision.md) §2 P1–P8, §5.2–§5.3, §6; [ADR-0006](../adr/0006-narrow-webview-capabilities.md); [ADR-0012](../adr/0012-two-themes-minimal-ui-en-pt.md); [ADR-0015](../adr/0015-engine-first-architecture.md); [ADR-0018](../adr/0018-lexical-first-availability.md); [ADR-0021](../adr/0021-no-generative-models-in-product.md); [ADR-0022](../adr/0022-permissive-license-gate.md); [ADR-0023](../adr/0023-multimodal-ready-engine.md); [ADR-0024](../adr/0024-source-code-indexing-opt-in.md); [ADR-0025](../adr/0025-automatic-provider-opt-in-gpu-tier-full-speed.md); [ADR-0027](../adr/0027-progressive-reranking-budget.md); [ADR-0029](../adr/0029-autonomous-agent-operation.md); [architecture overview](../architecture/overview.md) §3, §6; [SPEC-0002](SPEC-0002-engine-api.md) §4.3–§4.4, §5.4, §9.4.3–§9.4.5, §10 (v2); [SPEC-0007](SPEC-0007-indexing-pipeline.md) §4.4–§4.5; [SPEC-0011](SPEC-0011-snippet-engine.md) §4.1, §5.5; [SPEC-0012](SPEC-0012-execution-providers-and-npu.md) §4.2–§4.3; [SPEC-0013](SPEC-0013-provisioning-and-distribution.md) §4.4–§4.5; [SPEC-0008](SPEC-0008-document-extraction.md) §4 (locators, code-indexing setting) |
 | Benchmark gates | None locked and none claimed. No retrieval, indexing, inference, provisioning, or asset-size behavior changes. v2 records UI-side timings as diagnostics for its own report (§6.2); it claims no S*/I*/R*/D*/O*/V*/Q* row |
 
+> **Pending revision (ADR-0050, 2026-11-30).** Settings gain the CUDA pack
+> row (size, NVIDIA terms, install/remove, background-indexing switch) and its
+> one-time offer; the PoC `settings.backend.cuda.*` strings are retired
+> ([ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md)). The
+> revision is owned by lane CU1 in [`agent-briefs.md`](../plans/agent-briefs.md) §10.
+
 ## 1. Problem and goal
 
 The current desktop UI is English-only and dark-only. Translatable copy,

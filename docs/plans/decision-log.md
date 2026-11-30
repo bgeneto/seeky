@@ -22,6 +22,27 @@ Entry format:
 
 ## Entries
 
+### D-0143 - GPU acceleration enters 1.0 as an opt-in CUDA pack (2026-11-30)
+- By: maintainer (recorded by an agent), ADR-0050
+- Question: should the first release offer NVIDIA GPU acceleration, given
+  ADR-0038 made 1.0 CPU-only and WP-5.7 froze the PoC CUDA path?
+- Options: keep 1.0 CPU-only; opt-in CUDA pack with the same models; also a
+  GPU quality tier with larger models. For the NVIDIA libraries: fetch from
+  NVIDIA after user acceptance; re-host on the Seeky asset release (ADR-0022
+  exception); require a user-installed CUDA.
+- Chosen: opt-in CUDA pack, same models, Windows x64 and Linux x64; NVIDIA
+  libraries fetched directly from NVIDIA, pinned by SHA-256 in the
+  compiled-in manifest, after the user accepts NVIDIA's terms. P1 holds: no GPU
+  is required or default, and budgets stay T1 CPU-only. Precedence: vision
+  §4's "CPU inference everywhere" line, ADR-0038 decisions 1 and 3, ADR-0016
+  decision 3, ADR-0025 items 3 and 8, ADR-0042 decision 3, and ADR-0022's
+  scope are amended by the maintainer through ADR-0050; SPEC-0012 R23/R24 no
+  longer bind and SPEC-0012/0013/0014 get revisions through lane CU1.
+- Revert: a superseding ADR that restores ADR-0038 decision 1, removes the
+  WP-5.8/5.9/6.7/7.11 rows, and puts the freeze back (SPEC-0012 R23/R24).
+- Links: [ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md),
+  plan §7 Phase 5/6/7 and §16 item 11, agent-briefs §10.
+
 ### D-0142 - Hardening harnesses land; the fuzz budget is not spent (2026-11-30)
 - By: orchestrator, WP-8.2/WP-8.4, SPEC-0008 R12, ADR-0029
 - Question: how much of the security review can be claimed from one wave, and

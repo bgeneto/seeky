@@ -16,6 +16,13 @@
 > Implementation evidence cited here (the WP-0.6 gate report) is *why* the
 > default is conservative; it is not a substitute for this spec's gates.
 
+> **Pending revision (ADR-0050, 2026-11-30).** [ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md)
+> brings an opt-in NVIDIA CUDA pack into 1.0. It outranks this spec
+> (AGENTS.md §2): R23 and R24 (the CUDA freeze) no longer bind, and R9, R10,
+> and R30 will be amended. Revision v0.5 is owned by lane CU1 in
+> [`agent-briefs.md`](../plans/agent-briefs.md) §10; until it is Accepted, no
+> CUDA code may be written against this spec.
+
 ## 1. Problem and goal
 
 SPEC-0005 §4.2 already ships the provider *vocabulary*

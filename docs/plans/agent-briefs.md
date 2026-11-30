@@ -2345,3 +2345,317 @@ real documents and sees: every Appendix A document format indexed, semantic
 hits for a paraphrased Portuguese query and an English one, filter chips that
 narrow the results, and highlighted snippets. Until the pack is published,
 the model is supplied through `SEEKY_MODEL_DIR`.
+
+## 10. CUDA wave (maintainer decision, 2026-11-30, ADR-0050)
+
+[ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md) brings an
+opt-in NVIDIA CUDA acceleration pack into 1.0: the **same** default models,
+on Windows x64 and Linux x64, through the ONNX Runtime CUDA execution
+provider. The CUDA-enabled ORT build is a normal Seeky asset; the NVIDIA
+libraries (CUDA runtime, cuBLAS/cuBLASLt, cuFFT, cuDNN) are downloaded from
+NVIDIA's own redistributable archives, pinned by SHA-256, only after the user
+accepts NVIDIA's terms (`vendor_user_accepted`). P1 is unchanged: no GPU is
+required or default, and every budget stays T1 CPU-only.
+
+Order: **CU1** (specs) → acceptance review → **CU2** and **CU3** in parallel →
+**CU4**, and **CU5** (gate report) once CU2 and CU3 are merged. CU1 is
+docs-only and may run next to any other lane; CU2 and CU3 each compile the
+full workspace.
+
+### Orchestrator prompt (CUDA wave)
+
+Paste everything inside the block. It adds to §1; where they differ, this one
+wins for this wave.
+
+```text
+You are the ORCHESTRATOR for the CUDA wave on Seeky (GitHub: bgeneto/seeky).
+Your session is at the repository root on `main`, clean and equal to
+origin/main.
+
+Read first, fully: AGENTS.md (binding),
+docs/adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md (the maintainer
+decision this wave implements), ADR-0016, ADR-0019, ADR-0022, ADR-0025,
+ADR-0038, ADR-0042, docs/plans/agent-briefs.md §1 (your standing loop and
+NEVER list), §3 (worker preamble), and §10 (this wave), and
+docs/plans/seeky-implementation-plan.md §7 Phases 5-7, §15.3 rows 5.7, 5.8,
+5.9, 6.7, 7.11, and §16 item 11.
+
+GOAL: deliver ADR-0050 end to end: accepted spec revisions, the CUDA
+provider (WP-5.8), the CUDA pack provisioning (WP-6.7), the Settings surface
+(WP-7.11), and the WP-5.9 gate report that decides whether the pack is
+offered in 1.0. Run the §1 LOOP with these lanes:
+
+1. CU1 first (SPEC-0012 v0.5, SPEC-0013 v0.7, SPEC-0014 CUDA revision).
+   When its PR is ready, start an acceptance reviewer in a separate session,
+   preferably a different model family, with AGENTS.md §4 step 2 and
+   ADR-0050 as the decision it must conform to. The reviewer must reject a
+   revision that relaxes parity, makes CUDA default or required, lets an
+   NVIDIA file load without a recorded acceptance, or publishes an NVIDIA
+   file on a Seeky release. On approval: delegated status line, decision-log
+   entry, merge. Two rejections -> Maintainer queue.
+2. After CU1 merges: write the accepted requirement IDs into the CU2, CU3,
+   and CU4 briefs (replace the "<from CU1>" placeholders) and commit that as
+   `docs(plan): CUDA wave requirement IDs`; then launch CU2 and CU3 in
+   parallel, each in its own worktree. Their owned paths do not overlap; if
+   either needs the other's path, it stops and reports, and you sequence the
+   change.
+3. After CU2 and CU3 merge: launch CU4 (UI and shell) and CU5. CU5 runs on
+   THIS workstation (it has the NVIDIA GPU), in a quiet window, never while
+   another lane compiles.
+4. Integrate each PR per §1 step 5, including the hw-tests command on this
+   workstation for CU2 and CU3. Record per AGENTS.md §4 step 8 in one
+   bookkeeping commit per PR (plan rows 5.7/5.8/5.9/6.7/7.11, §15.2, §16,
+   CHANGELOG, spec and ADR indexes, conformance audit).
+5. CU5's verdict: if ADR-0050 decision 9 passes, record WP-5.9 Done and the
+   pack stays offered. If it fails, write a superseding ADR draft that stops
+   offering the pack in 1.0 (the code stays), send it to an acceptance
+   reviewer, and record the miss as a miss. Never re-run until green, never
+   tune on a test split, never relax a threshold.
+
+HARD STOPS for this wave (plan §16 Maintainer queue; keep other lanes moving):
+- publishing the assets release or merging a manifest that contains the
+  CUDA pack (maintainer clicks, ADR-0042 decision 5);
+- the NVIDIA terms text confirmation (plan §16 Maintainer queue);
+- any NVIDIA, CUDA, or cuDNN binary in the repository or on a Seeky release;
+- any dependency whose licence is not allowed by ADR-0022 (the NVIDIA
+  libraries are the only `vendor_user_accepted` items, and only as fetched
+  archives, never as crates or committed files);
+- WP-6.6 clean-machine validation with an NVIDIA GPU (human: VMs/hardware).
+
+NEVER (in addition to §1): give CUDA a fixed priority over CPU in `Auto`;
+let hardware detection download anything; read or mutate PATH or
+LD_LIBRARY_PATH; add a GPU-only model or variant; mix vectors that failed
+parity; claim a GPU speedup before CU5's report is committed.
+
+Stop when CU1-CU5 are merged or blocked only by hard stops. Report: PRs
+merged, the CU5 verdict with its numbers, decision-log entries added, and the
+Maintainer queue items with options and recommendations.
+```
+
+### Lane CU1: SPEC-0012 v0.5, SPEC-0013 v0.7, SPEC-0014 CUDA revision
+
+```text
+TASK: revise three Accepted specs for ADR-0050 so WP-5.8, WP-6.7, and
+WP-7.11 can start. Docs only. BRANCH: spec/adr-0050-cuda.
+
+READ: ADR-0050 (binding), ADR-0016, ADR-0019, ADR-0022, ADR-0025, ADR-0038,
+ADR-0042; SPEC-0005 §4.1-§4.4 (parity tuple and tolerance); SPEC-0012,
+SPEC-0013, SPEC-0014 in full; crates/seeky-infer/src/provider/*,
+crates/seeky-infer/src/cuda_poc.rs, and
+crates/seeky-provision/src/{manifest,licensing,download,provision}.rs to
+ground the contracts in the as-built code; docs/specs/_template.md.
+
+OWNED PATHS: docs/specs/SPEC-0012-execution-providers-and-npu.md,
+docs/specs/SPEC-0013-provisioning-and-distribution.md,
+docs/specs/SPEC-0014-desktop-experience.md (remove each "Pending revision
+(ADR-0050)" note when its revision is written). Nothing else.
+
+MUST, SPEC-0012 v0.5:
+- R23 and R24 become "Superseded (ADR-0050)" (keep the IDs; never reuse
+  them). New requirements from R31 on, each with a named §6.1 test: CUDA EP
+  registration only from the asset cache (R2 unchanged), with the
+  CUDA-enabled ORT build loaded for the whole process when the pack is
+  installed; per-component parity-on-load (embedder, reranker, OCR) through
+  SPEC-0005-R17 unchanged; measured `Auto` with no fixed order; explicit
+  `Cuda` with CPU fallback; the power rule of ADR-0050 decision 5 and the
+  "Use the GPU for background indexing" setting; the one-time offer of
+  decision 8 (amend R10); the `vendor_user_accepted` acceptance check before
+  any NVIDIA file is loaded (amend R30); a typed refusal for an insufficient
+  driver or a missing GPU; CUDA EP options that keep startup and parity
+  stable (for example a heuristic cuDNN algorithm search and a bounded GPU
+  memory arena; justify each); deleting `cuda-poc` and the freeze refusal.
+- Resolve, and record in the decision log, how the NVIDIA DLL/.so
+  dependencies are found WITHOUT touching PATH or LD_LIBRARY_PATH.
+  Recommended: install them in the pack directory and preload each by
+  absolute path in dependency order in an audited `unsafe` module with
+  `// SAFETY:` comments (libloading is already in the tree through `ort`),
+  then register the EP. CU2 proves it with an hw-test on Windows and a
+  hardware-free unit test of the order.
+- State that installing or removing the pack takes effect at the next start
+  (one ORT library is loaded per process), while provider-policy changes
+  still apply without a restart (R12).
+MUST, SPEC-0013 v0.7:
+- the `vendor_user_accepted` licence status (only for the NVIDIA items
+  ADR-0050 names); a second compile-time origin constant
+  `https://developer.download.nvidia.com/compute/` usable only by assets with
+  that status; archive entries pinned by archive SHA-256 plus per-member
+  path, size, and SHA-256; extraction of only the named members with the
+  existing containment rules (traversal, absolute paths, and links refused);
+  `.zip` for Windows and `.tar.xz` for Linux; atomic install and removal of
+  the whole pack; a recorded terms acceptance (terms ID and version, local
+  only) checked before the first request; the CUDA-enabled ORT build as a
+  Seeky runtime asset; size reporting outside D2; the publisher refuses to
+  upload any `vendor_user_accepted` file.
+- Pin, in a §4 table, the ORT version (the same as the CPU runtime asset),
+  the CUDA and cuDNN major lines that ORT build requires (from ONNX Runtime's
+  official CUDA EP requirements page), and the NVIDIA redist component
+  names; exact archive hashes are WP-6.7's.
+MUST, SPEC-0014 revision:
+- Settings: a "GPU acceleration (NVIDIA CUDA)" pack row shown only on
+  Windows/Linux x64 with an NVIDIA GPU, with the download size, a plain
+  statement that results do not change, NVIDIA's terms (text plus link) and
+  an explicit accept step, install progress, remove, and a "restart to use
+  the GPU" notice; `Cuda` in the provider override when installed; the
+  background-indexing switch; the one-time dismissible offer; localized
+  refusals; retire the PoC `settings.backend.cuda.*` strings and the "FP16
+  Gety export" copy; list the en/pt keys; name the component tests.
+
+TESTS: none (docs); every new requirement has a named test in §6.1.
+Green: links resolve; no catalog edits here.
+STOP: anything ADR-0050 does not decide that would set a new rule (write it
+as an open question with a recommendation instead).
+Report: PR link, new and changed requirement IDs per spec, open questions,
+proposed records (spec index versions, decision-log entries).
+```
+
+### Lane CU2: WP-5.8, the CUDA execution provider
+
+```text
+TASK: implement SPEC-0012 v0.5 <from CU1: new IDs and the R9, R10, R30
+amendments>. BRANCH: wp/5.8-cuda-provider.
+
+READ: ADR-0050, SPEC-0012 v0.5, SPEC-0005 §4.1-§4.4, the merged provider
+layer (crates/seeky-infer/src/provider/*, runtime.rs, session.rs,
+cuda_poc.rs), crates/seeky-engine/src/provider.rs and provider/*,
+crates/seeky-infer/tests/cuda_freeze.rs.
+
+OWNED PATHS: crates/seeky-infer/**, crates/seeky-core/src/{provider.rs,
+provider/**, infer.rs}, crates/seeky-engine/src/{provider.rs, provider/**,
+engine.rs (the runtime-library choice at startup only),
+config_snapshot.rs}. Do NOT touch crates/seeky-provision (CU3),
+apps/desktop (CU4), the root Cargo.toml or deny.toml (ask), CI, or shared
+records.
+
+MUST: delete the `cuda-poc` feature, cuda_poc.rs, its release guard, and the
+freeze refusal; replace tests/cuda_freeze.rs with tests of the new behavior.
+Load the CUDA-enabled ORT build when the provisioner reports the pack
+installed with its acceptance recorded; otherwise load the CPU build exactly
+as today. Resolve NVIDIA libraries only from the asset cache, per CU1's
+decision, never through environment variables. Every component runs
+parity-on-load on CUDA; a failure disables CUDA for that component only.
+`Auto` stays measured, and CPU-only without measurements. Background
+indexing uses CUDA only on AC power with the setting on, or in full speed.
+`Backend::Cuda` resolves to `Explicit(Cuda)`. A missing GPU, driver, or
+library gives a typed refusal and CPU, never a panic or a search error.
+
+TESTS FIRST: every SPEC-0012 v0.5 §6.1 row for the new IDs, hardware-free
+with a fake EP and a fake library loader; `hw-tests` on this workstation's
+NVIDIA GPU for real registration, the preload order, and the parity of the
+default embedder. Existing CPU and NPU tests stay unchanged and green.
+
+Green: AGENTS.md §5 Rust checks, plus
+`cargo test --workspace --features hw-tests -- --test-threads=1` on this
+workstation with the pack files supplied through the documented debug-only
+overrides.
+STOP: CUDA parity of the default embedder fails on the real GPU (report the
+numbers; do not change tolerances or variants); a crate that is not already
+in the lockfile is needed; a path outside OWNED PATHS.
+Report: PR link, requirement-to-test table, hw-test summary (parity per
+component), proposed records.
+```
+
+### Lane CU3: WP-6.7, CUDA pack provisioning
+
+```text
+TASK: implement SPEC-0013 v0.7 <from CU1: new and amended IDs>.
+BRANCH: wp/6.7-cuda-pack.
+
+READ: ADR-0050, ADR-0042, ADR-0022, SPEC-0013 v0.7, the merged
+crates/seeky-provision and tools/seeky-publish, the channel manifests in
+crates/seeky-provision/manifests/.
+
+OWNED PATHS: crates/seeky-provision/**, tools/seeky-publish/**,
+crates/seeky-engine/src/capability.rs, and a new
+crates/seeky-engine/src/provision_pack.rs for the engine-facing pack API
+(install, remove, status, record acceptance). Do NOT touch the files CU2
+owns, apps/desktop (CU4), deny.toml or the root Cargo.toml without asking,
+or shared records.
+
+MUST: the `vendor_user_accepted` status and the NVIDIA origin constant,
+usable only by those assets; archive plus member SHA-256 pins; extraction of
+the named members only, with the existing containment rules; `.zip`
+(Windows) and `.tar.xz` (Linux); atomic install and removal; no request
+before the recorded acceptance of the exact terms version; the publisher
+refuses to upload a `vendor_user_accepted` file. Fill the manifest entries
+for Windows x64 and Linux x64 with the hashes and sizes from NVIDIA's
+official redist JSON for the CU1-pinned versions, and add the CUDA-enabled
+ORT build as a Seeky asset (uploaded later by the maintainer's publish).
+Report the pack's download and installed bytes per platform.
+
+DEPENDENCIES: `tar` (MIT/Apache-2.0) and a pure-Rust xz decoder (for example
+`lzma-rs`, MIT) are allowed if `cargo deny check` passes; ask the
+orchestrator to add them to the root Cargo.toml. Nothing else new.
+
+TESTS FIRST: every SPEC-0013 v0.7 §6.1 row for the new IDs, against the fake
+store and synthetic archives (never real NVIDIA files in the repository);
+fault injection for a partial download, a wrong member hash, a traversal
+member, and a removal during install.
+Green: AGENTS.md §5 Rust checks, including `cargo deny check`.
+STOP: NVIDIA's terms forbid the direct-download flow as specified (quote the
+clause; do not interpret it); a hash cannot be pinned from NVIDIA's official
+JSON; a path outside OWNED PATHS.
+Report: PR link, requirement-to-test table, the manifest diff, pack sizes per
+platform, proposed records, and the exact NVIDIA terms texts and versions
+for the maintainer's confirmation (plan §16 queue).
+```
+
+### Lane CU4: WP-7.11, CUDA pack in Settings
+
+```text
+TASK: implement the SPEC-0014 CUDA revision <from CU1: IDs>.
+BRANCH: wp/7.11-cuda-settings.
+
+READ: ADR-0050, ADR-0012, the SPEC-0014 CUDA revision, the merged Settings
+view (apps/desktop/src/settings/*), CU3's engine pack API, and CU2's provider
+surface.
+
+OWNED PATHS: apps/desktop/** (UI, i18n catalogs, Tauri shell commands for
+the pack API and provider policy), docs/user/** (en and pt guides: the
+Backend row, the "selected backend is unavailable" troubleshooting entry,
+and a new "GPU acceleration" section). Do NOT touch engine crates.
+
+MUST: the pack row only on Windows/Linux x64 with an NVIDIA GPU; the size,
+the "results do not change" statement, NVIDIA's terms with an explicit
+accept step before any download, progress, remove, and the restart notice;
+`Cuda` in the provider override when installed; the background-indexing
+switch; the one-time dismissible offer; every string in en and pt; no "AI"
+badges or decorative metrics (ADR-0012); the PoC CUDA strings retired.
+TESTS FIRST: the revision's component tests with mocked IPC.
+Green: `npm run build`, `npm run format:check`, `npm run i18n:check`,
+`npm run test:unit`, plus the Rust checks for the shell.
+STOP: an engine command is missing (report it; do not add it to an engine
+crate).
+Report: PR link, requirement-to-test table, screenshots in both themes and
+both locales (no personal paths), proposed records; the manual check goes to
+the Maintainer queue.
+```
+
+### Lane CU5: WP-5.9, CUDA pack gate report (this workstation)
+
+```text
+TASK: measure the CUDA pack against ADR-0050 decision 9 and write the report.
+BRANCH: bench/5.9-cuda-gate. RUNS ON: this workstation (NVIDIA GPU), on AC
+power, in a quiet window, never next to a compiling lane.
+
+READ: ADR-0050 decision 9, docs/benchmarks/methodology.md §4 ("GPU runs")
+and §5, docs/benchmarks/_report-template.md, the WP-1.7 perf runbook,
+SPEC-0012 v0.5 gates.
+
+OWNED PATHS: docs/benchmarks/results/<date>-cuda-gate/**, and
+tools/seeky-bench/** only if a provider flag or a VRAM sampler is missing
+(the sampler may call `nvidia-smi` from the bench tool only, never from the
+product).
+
+MEASURE (same commit, same corpus, CPU and CUDA in the same run): parity per
+component (mean cosine and Recall@100 against the CPU reference); indexing
+passages/s on `sdc-s` with 95 % CI for CPU (T2) and CUDA; batch-1 query
+p50/p95 for both; S5 interference with CUDA indexing active; cold start with
+the pack installed and a warm cache (R6); peak RSS and peak VRAM; the pack's
+download and installed bytes per platform; GPU model, driver, CUDA, cuDNN,
+and ORT versions. Retrieval quality on `sdc-v2 dev` equals CPU within parity
+(state it; never use `test`).
+VERDICT: pass or fail per item of decision 9, numbers only, no tuning.
+Green: the report renders; raw JSON committed; no personal paths.
+STOP: parity fails (report it; do not change the variant or the tolerance).
+Report: PR link, the verdict table, proposed records.
+```

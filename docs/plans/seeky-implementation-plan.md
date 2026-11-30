@@ -46,7 +46,7 @@ provisional until locked by ADR at the end of Phase 1.
 
 | Principle | What it forces in this plan |
 |---|---|
-| CPU-first | Budgets measured CPU-only on T1; models selected for batch-1 latency and indexing throughput on CPU; GPU work frozen |
+| CPU-first | Budgets measured CPU-only on T1; models selected for batch-1 latency and indexing throughput on CPU; GPU only through the opt-in CUDA pack that runs the same models ([ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md)) |
 | NPU-ready | ONNX Runtime EPs (OpenVINO, QNN, VitisAI, CoreML); Intel NPU reach checked in the WP-0.6 gate (K3); parity-on-load; static shapes; compiled caches; Phase 5 |
 | Local-first | No content in network requests or logs; provisioning is the only network use |
 | Performance-first | Budgets defined before code; perf harness in Phase 1; interference and stage latency are gates |
@@ -104,7 +104,7 @@ WPs that edit the same crate module are sequenced by the orchestrator.
 | Storage | One SQLite connection behind a mutex; FTS5; f32 BLOBs | Single-writer actor + WAL readers; pluggable indexes; generations (Phase 2–3) |
 | Retrieval | Chunk-level BM25 + filename + exact cosine + RRF | Query routing, document layer, dedupe, length correction, reranking, diversity, snippets, progressive stages (Phase 4) |
 | Models | `gety-embed-v0` read from a Gety install; `DIM = 384` hardcoded | Manifest-driven, benchmark-selected models (Phase 2) |
-| Inference | ORT CPU, ORT CUDA, native OpenVINO NPU (two engines) | ONNX Runtime only (ADR-0019), validated by WP-0.6; CPU-first session design; NPU via ORT EPs; CUDA frozen (Phases 0, 2, 5) |
+| Inference | ORT CPU, ORT CUDA, native OpenVINO NPU (two engines) | ONNX Runtime only (ADR-0019), validated by WP-0.6; CPU-first session design; NPU via ORT EPs (post-1.0); CUDA as an opt-in pack with the same models ([ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md); Phases 0, 2, 5, 6, 7) |
 | Indexing | Full scan + watcher; size/mtime skip; per-file transactions | Durable jobs, two-speed lanes, embedding cache, reconcile, governor (Phase 3) |
 | Extraction | PDFium, DOCX, XLSX, PPTX, HTML, text; char-based chunks | Structured blocks, locators, more formats, fuzzing, token/structure-aware chunks, OCR (Phase 3) |
 | Evaluation | None | Harness, SDC corpus, public sets, perf harness, B0 (Phase 1) |
@@ -291,7 +291,7 @@ delivery within budgets.
 **Exit evidence:** Q1–Q7 and S1–S4 met at `sdc-m` on T1 CPU-only; every
 mechanism has an ablation result; failing mechanisms ship disabled by config.
 
-### Phase 5 — NPU acceleration (parallel track)
+### Phase 5 — Execution providers: CUDA pack (1.0), NPU (post-1.0) (parallel track)
 
 | WP | Work package | Spec | Depends | Deliverables |
 |---|---|---|---|---|
@@ -302,11 +302,14 @@ mechanism has an ablation result; failing mechanisms ship disabled by config.
 | 5.5 | Apple CoreML EP (with Phase 8 macOS port) | SPEC-0012 | 5.1 | Report |
 | 5.6 | Windows ML as an EP supplier: evaluation | SPEC-0012 | 5.1 | Report + decision |
 | 5.7 | Freeze the PoC CUDA path: remove from auto-selection and defaults; keep code only behind a dev feature until removal | — | 5.1 | ADR-0016 compliance |
+| 5.8 | CUDA execution provider (ADR-0050): register the CUDA EP from the asset cache, per-component parity-on-load against the CPU reference, measured per-workload `Auto`, `Explicit(Cuda)`, power rule (background on AC only), VRAM/RSS reporting, `vendor_user_accepted` acceptance check; delete the `cuda-poc` feature and the freeze refusal | SPEC-0012 v0.5 | 5.1, 5.7 | CUDA provider with CPU fallback; hardware-free tests with a fake EP; `hw-tests` on an NVIDIA GPU |
+| 5.9 | **[this workstation: NVIDIA GPU]** CUDA pack gate report (ADR-0050 decision 9): parity per component, indexing passages/s vs CPU (≥ 2.0×), query p50/p95, S5, R6, peak RSS/VRAM, pack bytes per platform | SPEC-0012 v0.5 | 5.8, 6.7 | Report; pack offered in 1.0 or not (superseding ADR if not) |
 
-**Exit evidence (1.0, [ADR-0038](../adr/0038-release-1-0-cpu-only-npu-deferred.md)):**
-WP-5.1 and WP-5.7 only: the provider layer resolves to CPU with
+**Exit evidence (1.0, [ADR-0038](../adr/0038-release-1-0-cpu-only-npu-deferred.md) as amended by [ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md)):**
+WP-5.1, WP-5.7, WP-5.8, and WP-5.9: the provider layer resolves to CPU with
 parity-checked fallback, auto mode never selects a provider slower than CPU for
-a workload, and R6 is met on CPU. WP-5.2 to WP-5.6 (NPU vendors, Windows ML)
+a workload, R6 is met on CPU, and the WP-5.9 report decides whether the CUDA
+pack is offered in 1.0. WP-5.2 to WP-5.6 (NPU vendors, Windows ML)
 are deferred post-1.0; their exit evidence (an NPU validated with vector
 parity, compiled caches, energy per 1k passages) applies when they resume.
 
@@ -319,7 +322,8 @@ parity, compiled caches, energy per 1k passages) applies when they resume.
 | 6.3 | Capability model: lexical-first availability, semantic coverage per root, capability events | SPEC-0013, SPEC-0002 | 6.2, 3.2 | ADR-0018 behavior |
 | 6.4 | Remove Gety dependency, bundled IR, and model LFS rule; PDFium in installer | SPEC-0013 | 2.6, 6.2 | Clean repository; D1 measured |
 | 6.5 | License and notice pipeline (`cargo-deny`, asset notices, third-party notices view) | SPEC-0013 | 6.1 | Notices shipped with every asset |
-| 6.6 | **[human: VMs]** Clean-machine validation: Windows x64 CPU-only, Windows x64 + Intel NPU, Windows ARM64 + Qualcomm NPU | — | 6.2–6.5 | Validation record |
+| 6.6 | **[human: VMs]** Clean-machine validation: Windows x64 CPU-only, Windows x64 + NVIDIA GPU with the CUDA pack (ADR-0050), Windows x64 + Intel NPU, Windows ARM64 + Qualcomm NPU | — | 6.2–6.5 | Validation record |
+| 6.7 | CUDA pack provisioning (ADR-0050): the `vendor_user_accepted` licence class, a second compile-time origin for NVIDIA redistributable archives with archive-plus-member SHA-256 pins and contained member extraction, the CUDA-enabled ORT build as a Seeky asset, atomic pack install/remove, the runtime swap, recorded terms acceptance, and the publisher/manifest entries (Windows x64, Linux x64) | SPEC-0013 v0.7 | 6.1, 6.2, 6.5 | Pack installable and removable; fault-injection and hash tests; sizes reported |
 
 **Exit evidence:** provisioning acceptance criteria pass; D1/D2 met; no request
 contains user data (verified by traffic capture).
@@ -338,6 +342,7 @@ contains user data (verified by traffic capture).
 | 7.8 | Accessibility pass; component tests with mocked IPC; E2E smoke via WebDriver | SPEC-0014 | 7.1–7.7 | UI test suite |
 | 7.9 | Strict Content Security Policy | SPEC-0014 | 7.3 | CSP enabled |
 | 7.10 | Search history (ADR-0045): engine-owned store and retention (180 days, 1,000 entries), `Engine` record/list/delete/clear API, shell commands, History list in the Search view, Settings switch | SPEC-0014 + SPEC-0002 addenda (to draft) | 7.3, 7.6 | Search history |
+| 7.11 | CUDA pack in Settings (ADR-0050): pack row with size, NVIDIA terms, install/remove and progress, `Explicit(Cuda)` in the provider override, the background-indexing switch, the one-time offer, en/pt strings, user guide updates; retire the PoC CUDA strings | SPEC-0014 (CUDA revision) | 7.6, 5.8, 6.7 | Settings surface |
 
 **Exit evidence:** UX acceptance (keyboard, screen reader essentials,
 contrast, no untranslated strings, diagnostics off the default screen, search
@@ -516,6 +521,7 @@ Options discussed in earlier documents that this plan deliberately drops:
 | Exact name, weights availability, and license of the OCRia variant to test; OXR-1.0 and MiniCPM-OCR licenses | **Resolved** (WP-2.11 Stage 0, 2026-11-29): OCRia excluded (custom ineligible), OXR-1.0 excluded (restricted), MiniCPM-OCR Apache-2.0; no default selected |
 | CPU default OCR model, OCR default on/off | **Resolved** ([ADR-0049](../adr/0049-cpu-ocr-default-ppocrv6-tiny.md), 2026-11-30): PP-OCRv6 tiny (provisional), on by default |
 | GPU opt-in OCR pack (offered or not) | **Resolved** (ADR-0049): none for 1.0; a GPU pack needs a new ADR |
+| GPU acceleration in 1.0 | **Resolved** ([ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md), maintainer, 2026-11-30): opt-in NVIDIA CUDA pack, same models, Windows/Linux x64; shipping gate WP-5.9 |
 | Native OpenVINO path kept or removed | WP-2.3, WP-5.2 |
 | Extraction in-process vs worker process | WP-3.5 fuzz evidence + ADR |
 | Windows ML as EP supplier | WP-5.6 |
@@ -641,13 +647,16 @@ Rules:
 | 5.4 | Deferred (post-1.0) | — | ADR-0038 |
 | 5.5 | Deferred (post-1.0) | — | ADR-0038 |
 | 5.6 | Deferred (post-1.0) | — | ADR-0038 |
-| 5.7 | Done | SPEC-0012 R23/R24, ADR-0038: `ProviderKind::frozen_refusal` marks CUDA only; CUDA is never selected or registered in any policy/workload/power/governor combination, a stale library or dev override is refused before a session, an NVIDIA discrete GPU is no longer offered a CUDA tier, and the PoC code sits behind the non-default `cuda-poc` feature with a release guard; tests plus the `cuda_freeze` inspection; [PR #86](https://github.com/bgeneto/seeky/pull/86) | The engine `Backend::Cuda` selector and snapshot label still exist and resolve to a refused explicit CUDA; deprecating them is a WP-6.3/engine follow-up (D-0084). WP-5.2-5.6 are deferred post-1.0. |
+| 5.7 | Done | SPEC-0012 R23/R24, ADR-0038: `ProviderKind::frozen_refusal` marks CUDA only; CUDA is never selected or registered in any policy/workload/power/governor combination, a stale library or dev override is refused before a session, an NVIDIA discrete GPU is no longer offered a CUDA tier, and the PoC code sits behind the non-default `cuda-poc` feature with a release guard; tests plus the `cuda_freeze` inspection; [PR #86](https://github.com/bgeneto/seeky/pull/86) | The engine `Backend::Cuda` selector and snapshot label still exist and resolve to a refused explicit CUDA; deprecating them is a WP-6.3/engine follow-up (D-0084). WP-5.2-5.6 are deferred post-1.0. Superseded by ADR-0050: WP-5.8 replaces the freeze with the real CUDA path and deletes `cuda-poc`. |
+| 5.8 | Not started | — | Waits on SPEC-0012 v0.5 (lane CU1, agent-briefs §10) |
+| 5.9 | Not started | — | Needs WP-5.8, WP-6.7 and the workstation NVIDIA GPU |
 | 6.1 | In progress | SPEC-0013 R1-R3, R5-R7: namespace-safe manifest v2 parsing (`deny_unknown_fields`, POSIX paths, duplicate checks, hash-pinned `model_json`, RFC 3339), Ed25519 `verify_strict` over exact bytes with compile-time keys and a private `VerifiedManifest` constructor, deterministic per-role/per-class selection with D1/D2/O3 verdicts, and `tools/seeky-publish` (hash, immutable upload, re-download/re-hash, sig then manifest, fake-store tests, no keygen); `ed25519-dalek` 3.0 (BSD-3) is the only new shipped dependency; [PR #63](https://github.com/bgeneto/seeky/pull/63) | R4 stays Open because its CI-scan inspections are orchestrator-owned. Remaining: the [ADR-0042](../adr/0042-pinned-asset-manifest-on-github-releases.md) rework under SPEC-0013 v0.5 (embedded manifest replaces the signature path, R1-R5 back to Open; the publisher targets a draft GitHub release `assets-<manifest_id>` with the job token), then the maintainer's first publish (R32: trigger the workflow, publish the draft, merge the manifest). No key ceremony or bucket is needed any more. The rework is merged ([PR #115](https://github.com/bgeneto/seeky/pull/115)): the committed `manifests/stable.json` is compiled in, requests are `<source>/<sha256>` with HTTPS-only redirects, bundles are hash-named, `ManifestRejected` is the release refusal, and `.github/workflows/publish-assets.yml` uploads to a draft `assets-<manifest_id>` release with the job token. Remaining: the D2 report and the first publish (R32). |
 | 6.2 | In progress | SPEC-0013 R8-R16, R29, R30: resumable download with `Range`/`Content-Range` and bounded retries, SHA-256 before use, atomic versioned install/cache, repair, signed offline bundles (containment before extraction), free-space precheck, path-free requests and typed errors, OS-trust HTTP transport behind the `http` feature, plus capability/coverage and the provisioning record; `ed25519-dalek` + `fs4` only, `cargo deny` clean; [PR #67](https://github.com/bgeneto/seeky/pull/67) | R17-R19/R21 are implemented on the provisioner side and stay Open until WP-6.3 wires the engine/store halves. The engine half is merged ([PR #126](https://github.com/bgeneto/seeky/pull/126)): `ProvisionSnapshot { capabilities, coverage }` is path-free per class, `Provisioner::snapshot()`, `ProvisionStatusSource::snapshot()` and `Engine::provision_snapshot()` are wired, with `snapshot_reports_capabilities_and_path_free_coverage` and `provision_snapshot_reports_capabilities_and_coverage`; the CI job building `seeky-provision --features http` is on `main` (`0bc8526`, job `provision-http`). Remaining: the concurrency measurement. SPEC-0013 v0.5 (ADR-0042) reopens R13, R15, R16 for content-addressed URLs, hash-named bundles, and `ManifestRejected`; the rework is merged ([PR #115](https://github.com/bgeneto/seeky/pull/115)). |
 | 6.3 | Done | SPEC-0013 R17-R21: the engine reports provisioner-derived capabilities (lexical/filename ready before assets, semantic/rerank after verified assets + parity), survives restart from the installed set, forwards every `ProvisionEvent` once through the provisioner sink, reports exact per-root coverage (empty root 1.0, no generation 0.0) and blocks dense when the model space differs from the recipe; event payloads are path-free and v1 shapes unchanged; 12 engine/store tests; [PR #88](https://github.com/bgeneto/seeky/pull/88) | R19 is Verified only after the coverage-poll gate runs on T1/`sdc-m` (the dev-machine 2.1 ms p95 is not a budget claim); the maintainer queue carries that run. Shell channels stay SPEC-0014/WP-7.x. |
 | 6.4 | Done | SPEC-0013 R23/R24: the Gety install discovery is gone, PDFium resolves from the application resources (typed `Unsupported` when absent), all path overrides are debug-only, the bundled OpenVINO IR (119.3 MB) and the model LFS rule are removed, the fuzz-corpus blobs stay LFS-tracked, and a repository-hygiene test rejects Gety paths and committed weights; real Windows bundles measure MSI 7.25 MB / NSIS 5.07 MB without PDFium in [`benchmarks/results/2026-11-29-distribution/`](../benchmarks/results/2026-11-29-distribution/summary.md); [PR #69](https://github.com/bgeneto/seeky/pull/69) | R22 stays Open (the resolver is WP-6.3). PDFium now ships through `tools/seeky-pdfium` ([PR #92](https://github.com/bgeneto/seeky/pull/92)): the pinned `chromium/8179` archive and extracted library are SHA-256-verified per platform, staged atomically into the existing bundle resources, and cached safely; Windows x64 adds 3.93 MB MSI / 3.05 MB NSIS (D1 headroom retained), other platforms are estimated 3-4 MB and verified in WP-9.4. R22 stays Open until every runtime/model is resolved by asset ID through SPEC-0013. ADR-0007 is Deprecated; `CONTRIBUTING.md` no longer needs a Gety install. |
 | 6.5 | Done | SPEC-0013 R25-R27: the ADR-0022 licence gate refuses missing/forbidden/`review_required` assets unless the explicit flag is set (checked before the lock and any request), a deterministic notices document covers every installed asset and crate dependency with stable ordering and no paths/timestamps, `Provisioner::notices` serves the installed set, a `seeky-notices` generator produces the same bytes twice, and the flow makes no authentication call; 654 dependencies covered in the real-graph smoke; [PR #70](https://github.com/bgeneto/seeky/pull/70) | The notices *view* remains SPEC-0014/WP-7.6 (data only here). The engine should re-export/forward `Provisioner::notices` when the shell wires it; no ADR/default change. |
 | 6.6 | Not started | — | — |
+| 6.7 | Not started | — | Waits on SPEC-0013 v0.7 (lane CU1, agent-briefs §10) |
 | 7.1 | Done | SPEC-0014 v0.2 R1–R9, R16, R17: `apps/desktop/src/i18n/`, `src/layout/previewWidth.ts`, `scripts/check-i18n.mjs`, `tests/unit/` (`npm run i18n:check`, `npm run test:unit` in CI); manual locale check by the maintainer 2026-11-27 | Dependency moved from Phase 0 to WP-0.3 by the maintainer on 2026-11-27: the UI needs only the thin shell, not the WP-0.6 ORT gate |
 | 7.2 | Done | [SPEC-0014](../specs/SPEC-0014-desktop-experience.md) v0.2 R10–R15: `apps/desktop/src/theme/` (two semantic token sets, System/Light/Dark preference, native theme and background sync), `scripts/check-theme.mjs` (`npm run theme:check`: WCAG 2.2 AA text and non-text pairs in both themes, run in CI), `tests/unit/theme.test.ts` and `theme-check.test.ts`; frontend gzip +2.8 kB; [PR #17](https://github.com/bgeneto/seeky/pull/17); commits: `git log --grep "WP-7.2"` | Merged on the maintainer's go-ahead after the native titlebar/startup-flash check on `tauri dev`; WP-7.3–WP-7.9 await SPEC-0014 v2 |
 | 7.3 | In progress | SPEC-0014 v2 R18-R30; the progressive UI is merged ([PR #102](https://github.com/bgeneto/seeky/pull/102)): typed session client, identity-preserving reducer, four emissions, stale/duplicate/terminal discard, cancel/supersede, keyboard-first list, 105 unit tests plus the i18n/theme/build/format checks; `search_documents` is retired from the search view. | R27 is **Implemented** ([PR #125](https://github.com/bgeneto/seeky/pull/125)): the typed terminal `SessionFailure` is parsed once, mapped to five typed causes, rendered as one localized error while the last list stays, a retry reuses the last query, and `Completed`/`Cancelled`/`Superseded` stay error-free; stale or duplicate terminal messages are discarded (`search-failure.test.ts`, `api-session-message.test.ts`, plus controller/store tests; 221 unit tests, build/format/i18n/theme green). The DOM-level rows marked in the spec are WP-7.8; the P-UI timings and the §6.4 reference-machine matrix are not measured, so the WP stays In progress. |
@@ -658,6 +667,7 @@ Rules:
 | 7.8 | In progress | SPEC-0014 v2 R53-R56; merged ([PR #119](https://github.com/bgeneto/seeky/pull/119)): one typed `DesktopApi` over an injectable transport (`src/api/`), no view/hook calls Tauri directly, the WP-7.8 harness and fake transport, component tests for every row WP-7.3/7.4/7.5/7.7 deferred here (`chip_remove_is_keyboard_reachable`, `filter_errors_are_announced_and_linked`, `no_markup_is_injected_by_the_preview`, focus/scroll/reorder), and a dormant WebDriver smoke suite (`SEEKY_E2E=1`); 166 unit tests, build/format/i18n/theme green. | R53 projection commands join in WP-7.4/WP-7.6; the E2E needs a display runner and `tauri-driver`; the manual two-theme check remains. |
 | 7.9 | In progress | SPEC-0014 v2 R57-R60; merged ([PR #124](https://github.com/bgeneto/seeky/pull/124)): a strict CSP (§4.15 minimum, no `unsafe-eval`, no inline script, dev server isolated in `devCsp`) with config-parsing tests, the WCAG 2.2 AA baseline (heading outline, polite live region, visible focus, ≥24 px targets, reduced motion), keyboard/error recovery (invalid filter, failed session, busy retry), and the en/pt + two-theme closure (69 text + 26 non-text pairs); 206 unit tests, build/format/i18n/theme green. | The §6.4 manual verification (real webview CSP, focus ring both themes, screen-reader announcements, reduced motion, full contrast matrix) is queued; until then the row stays In progress and R57-R60 are Implemented, not Verified. |
 | 7.10 | Not started | [ADR-0045](../adr/0045-local-search-history.md) accepted 2026-11-30 | Draft and accept the SPEC-0014 (UI) and SPEC-0002 (engine API, store, retention) addenda before any code |
+| 7.11 | Not started | — | Waits on the SPEC-0014 CUDA revision (lane CU1), WP-5.8, WP-6.7 |
 | 8.1 | Not started | — | — |
 | 8.2 | In progress | [PR #131](https://github.com/bgeneto/seeky/pull/131): crash injection at `before_commit`, `after_sqlite_commit` and `sqlite_full` with reopen judged by `quick_check`, `integrity_check`, `foreign_key_check`, the FTS5 integrity check and an orphan-passage scan; recovery is idempotent across two opens; idle maintenance (`wal_checkpoint(TRUNCATE)` + `VACUUM`) keeps rows and lexical entries; a deterministic watcher-churn soak harness (`SEEKY_SOAK_MINUTES` scales 12 -> 4320) checks convergence, search safety and restart survival. | The 72 h run is queued in the PERF QUEUE; `quick_check` on open (F-3) needs the store owner; the 20-39 character `NoChunks -> Corrupt` label is an engine follow-up. |
 | 8.3 | Not started | — | — |
@@ -720,6 +730,7 @@ maintainer are in the [decision log](decision-log.md).
 | WP-7.6 missing surfaces: get_notices, pack size/licence + R64 transport, an index.code_indexing accessor/setter, a persisted GpuTierOffered dismissal, providers: ProviderAvailability[], set_provider_policy | add them to the shell/engine projections, then the UI | sequence after the wave | WP-7.6 Done |
 | Phase 0 manual checks: the app opens an existing index; a PDF result opens and a `.py` result is revealed in Explorer | run them | run them | Phase 0 exit evidence |
 | WP-6.6 (clean VMs) | provide VMs; defer | defer until Phase 6 | WP-6.6 only (WP-5.2–5.6 are post-1.0, ADR-0038) |
+| Confirm the NVIDIA terms shown for the CUDA pack (ADR-0050 decision 7): the exact EULA/licence texts and versions that WP-6.7 pins for the CUDA runtime, cuBLAS, cuFFT, and cuDNN redistributables | confirm; ask for changes | confirm before the first manifest that contains the CUDA pack is merged | CUDA pack in a published manifest |
 
 1. Maintainer reviews and accepts this plan (the
    [vision](../product/vision.md) and ADR-0015 to ADR-0023 are Accepted).
@@ -833,3 +844,13 @@ maintainer are in the [decision log](decision-log.md).
     execution-provider library sizes are measured on T1 and get a budget row by
     ADR (D-0082). Agent task: report the GPU-tier EP libraries per platform
     under `docs/benchmarks/results/<date>-ep-sizes/`, then propose the ADR.
+11. Maintainer decision of 2026-11-30: 1.0 offers an opt-in NVIDIA CUDA
+    acceleration pack that runs the same default models on Windows x64 and
+    Linux x64; NVIDIA files are fetched from NVIDIA after the user accepts its
+    terms, never re-hosted
+    ([ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md), D-0143).
+    Orchestrator: run the CUDA wave in
+    [`agent-briefs.md`](agent-briefs.md) §10 — lane CU1 (SPEC-0012 v0.5,
+    SPEC-0013 v0.7, SPEC-0014 CUDA revision) first, then CU2 (WP-5.8), CU3
+    (WP-6.7), CU4 (WP-7.11), and CU5 (WP-5.9 gate report on this
+    workstation's NVIDIA GPU).

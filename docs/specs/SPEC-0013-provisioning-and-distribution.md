@@ -19,6 +19,13 @@
 > release and merging the manifest stay maintainer actions (AGENTS §4); the
 > installer certificate stays SPEC-0015's.
 
+> **Pending revision (ADR-0050, 2026-11-30).** The opt-in CUDA pack adds a
+> second compile-time origin for NVIDIA archives (`vendor_user_accepted`),
+> archive-plus-member hashing, and a runtime swap to the CUDA-enabled ORT
+> build ([ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md)).
+> Revision v0.7 is owned by lane CU1 in
+> [`agent-briefs.md`](../plans/agent-briefs.md) §10.
+
 ## 1. Problem and goal
 
 Seeky must install small, search immediately, and become semantic without an
