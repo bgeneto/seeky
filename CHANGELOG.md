@@ -12,6 +12,16 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- **Failed searches recover (SPEC-0014-R27):** a session that terminates
+  `Failed` keeps the last result list, shows one localized error keyed by
+  the typed cause, and offers a retry of the same query; completed,
+  cancelled, and superseded sessions show no error, and raw engine text is
+  never rendered.
+- **Search history is now a required feature (ADR-0045):** the Search view
+  will list previous searches with their date and time and run them again;
+  history is local, never logged or sent, keeps at most 180 days and 1,000
+  entries, is on by default, and can be cleared entry by entry or in full, or
+  turned off. Vision §4/§5 updated; implementation is planned as WP-7.10.
 - **B0 re-baseline on `sdc-v2` (dev):** PoC hybrid 34.19 vs BM25-only 28.98
   weighted nDCG@10 (+5.20 points [+2.18, +8.39]) and dense-only 33.34
   (+4.36 vs BM25, a tie with the hybrid), on 226 evaluated queries with

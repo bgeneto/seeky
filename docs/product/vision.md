@@ -102,6 +102,8 @@ Derived principles (equally binding):
 - Query-aware extractive snippets with highlights (the "pruner" of a search
   engine: it selects original text for a human, never rewrites it).
 - Metadata filters: folder, extension/type, modified date, size.
+- Local search history: past queries with the date and time of each search,
+  kept on the device and bounded in size ([ADR-0045](../adr/0045-local-search-history.md)).
 - Embedded storage only (SQLite + embedded lexical/vector indexes).
 - CPU inference everywhere (1.0 ships CPU-only; [ADR-0038](../adr/0038-release-1-0-cpu-only-npu-deferred.md)).
 - Slim installer; first-run download of models/runtimes from the project's
@@ -116,7 +118,7 @@ Derived principles (equally binding):
 - Search inside archives (zip, 7z), network drives, removable-drive indexes.
 - NPU acceleration through ONNX Runtime execution providers (the engine stays
   NPU-ready under P2; [ADR-0038](../adr/0038-release-1-0-cpu-only-npu-deferred.md)).
-- Saved searches; search history beyond a small local recent-queries list.
+- Saved searches.
 - Other opt-in GPU asset packs (for example faster initial indexing).
 
 ### Out of scope (permanently, unless this document changes)
@@ -152,6 +154,9 @@ Derived principles (equally binding):
   status, coverage, pause/resume), **Settings** (language, theme, indexing
   options, notices, advanced diagnostics).
 - Progressive results; keyboard-first; cancel stale queries instantly.
+- Search history is mandatory: the Search surface lists previous searches with
+  the date and time of each, and selecting one runs it again
+  ([ADR-0045](../adr/0045-local-search-history.md)).
 - Exactly two themes (light/dark), OS default, optional override, accessible
   contrast and focus states.
 - English and Portuguese catalogs from day one; OS locale detection; regional
@@ -168,6 +173,9 @@ Derived principles (equally binding):
 - Logs are local, rotating, and redacted (no document text; paths hashed or
   truncated by default).
 - No document content is ever included in network requests.
+- Search history stays on the device, is never logged or transmitted, keeps
+  at most 180 days and 1,000 entries, and the user can delete entries, clear
+  it, or turn it off ([ADR-0045](../adr/0045-local-search-history.md)).
 
 ## 6. Quality priorities
 
