@@ -58,6 +58,13 @@ def _assemble_parser(sub: argparse._SubParsersAction) -> None:
         metavar="DIR",
         help="also write the split-named files (pools.dev.jsonl, pools.test.jsonl, ...) for inspection",
     )
+    parser.add_argument(
+        "--exclude-queries",
+        type=Path,
+        default=None,
+        metavar="JSONL",
+        help="recorded dev-query exclusions ({query_id, reason}); they leave the set and are listed in the manifest",
+    )
     parser.add_argument("--report", type=Path, default=None, help="write the JSON assembly report here")
     parser.add_argument(
         "--corpus",
@@ -217,6 +224,7 @@ def main(argv: list[str] | None = None) -> int:
                 dry_run=args.dry_run,
                 published_preview=args.published_preview,
                 report=args.report,
+                exclude_queries=args.exclude_queries,
                 corpus=args.corpus,
             )
             report = assemble(options)

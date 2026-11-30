@@ -59,6 +59,28 @@ class AssembleTest(unittest.TestCase):
 
     # -- the assembled set ------------------------------------------------
 
+    def test_assemble_excludes_a_recorded_dev_query(self) -> None:
+        # D-0133: a query whose pairs cannot be judged leaves the set, listed
+        # with a reason; it is not graded 0 and the rest of the set is intact.
+        exclusions = self.root / "excluded.jsonl"
+        exclusions.write_text(
+            json.dumps({"query_id": "q-sdc-v1-000002", "reason": "no evidence citation"}) + "\n",
+            encoding="utf-8",
+        )
+        assemble(self.options(exclude_queries=exclusions))
+        queries = [
+            json.loads(line)
+            for line in (self.output / "queries.draft.jsonl").read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        manifest = _manifest(self.output)
+        self.assertNotIn("q-sdc-v1-000002", {row["_id"] for row in queries})
+        self.assertEqual(
+            manifest["excluded_queries"],
+            [{"query_id": "q-sdc-v1-000002", "reason": "no evidence citation"}],
+        )
+        self.assertEqual(manifest["query_counts"]["dev"], 1)
+
     def test_assemble_writes_the_draft_layout_with_expected_counts(self) -> None:
         report = assemble(self.options())
 

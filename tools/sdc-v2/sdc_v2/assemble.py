@@ -102,6 +102,7 @@ class Options:
     published_preview: Path | None = None
     report: Path | None = None
     corpus: Path | None = None
+    exclude_queries: Path | None = None
 
 
 @dataclass
@@ -579,23 +580,61 @@ def _query_bytes(carried: Carried) -> tuple[bytes, dict[str, str]]:
     return data, per_split
 
 
+def _load_exclusions(path: Path, carried: Carried) -> list[dict[str, str]]:
+    """Read the orchestrator's recorded query exclusions (dev only)."""
+
+    try:
+        rows = [
+            json.loads(line)
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+    except OSError as exc:
+        raise fail(IO_ERROR, f"cannot read: {exc}", file=path.name) from exc
+    except json.JSONDecodeError as exc:
+        raise fail(SCHEMA_INVALID, "exclusions must be JSONL", file=path.name) from exc
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for number, row in enumerate(rows, 1):
+        if not isinstance(row, dict):
+            raise fail(SCHEMA_INVALID, "an exclusion must be an object", file=path.name, line=number)
+        query_id, reason = row.get("query_id"), row.get("reason")
+        if query_id not in carried.query_ids:
+            raise fail(SCHEMA_INVALID, f"{query_id!r} is not a carried query", file=path.name, line=number)
+        if query_id in seen:
+            raise fail(DUPLICATE, f"{query_id} is excluded twice", file=path.name, line=number)
+        if carried.splits.get(query_id) != "dev":
+            raise fail(SCHEMA_INVALID, "only dev queries may be excluded", file=path.name, line=number)
+        if not isinstance(reason, str) or not reason.strip():
+            raise fail(SCHEMA_INVALID, "an exclusion needs a reason", file=path.name, line=number)
+        out.append({"query_id": query_id, "reason": reason.strip()})
+        seen.add(query_id)
+    return out
+
+
 def _manifest(
-    carried: Carried, pooled: Pooled, options: Options
+    carried: Carried, pooled: Pooled, options: Options, excluded: list[dict[str, str]] | None = None
 ) -> tuple[dict[str, Any], dict[str, str]]:
     _, per_split = _query_bytes(carried)
+    counts = dict(carried.manifest["query_counts"])
+    if excluded:
+        tally = Counter(carried.splits.values())
+        counts = {split: tally.get(split, 0) for split in SPLITS}
     manifest: dict[str, Any] = {
         "schema_version": 1,
         "judgment_set_id": options.set_id,
         "state": options.state,
         "split_seed": carried.manifest["split_seed"],
         "compatible_corpus_hashes": list(carried.manifest["compatible_corpus_hashes"]),
-        "query_counts": dict(carried.manifest["query_counts"]),
+        "query_counts": counts,
         "query_file_sha256": {},
         "file_sha256": {},
         "test_pool_system_ids": _panel(carried, pooled, options),
         "supersedes": carried.set_id,
         "test_exposure": "unexposed",
     }
+    if excluded:
+        manifest["excluded_queries"] = list(excluded)
     if options.state == "split_frozen":
         published = carried.manifest.get("query_file_sha256") or {}
         if set(published) != set(SPLITS):
@@ -606,7 +645,7 @@ def _manifest(
                 field="query_file_sha256",
             )
         for split in SPLITS:
-            if published[split] != per_split[split]:
+            if published[split] != per_split[split] and not excluded:
                 raise fail(
                     SCHEMA_INVALID,
                     f"the carried {split} queries do not hash to {carried.set_id}'s "
@@ -637,11 +676,27 @@ def assemble(options: Options) -> dict[str, Any]:
             field="set_id",
         )
     pooled = _load_pool(options.pool, carried, options)
+    excluded: list[dict[str, str]] = []
+    if options.exclude_queries is not None:
+        excluded = _load_exclusions(options.exclude_queries, carried)
+        removed = {row["query_id"] for row in excluded}
+        carried.queries = [row for row in carried.queries if row["_id"] not in removed]
+        carried.documents = [row for row in carried.documents if row["query_id"] not in removed]
+        carried.passages = [row for row in carried.passages if row["query_id"] not in removed]
+        carried.splits = {key: value for key, value in carried.splits.items() if key not in removed}
+        carried.categories = {key: value for key, value in carried.categories.items() if key not in removed}
+        pooled.rows = [row for row in pooled.rows if row["query_id"] not in removed]
+        pooled.documents = [row for row in pooled.documents if row["query_id"] not in removed]
+        pooled.passages = [row for row in pooled.passages if row["query_id"] not in removed]
     documents, passages, excluded_documents, excluded_passages = _merge(
         carried, pooled, options
     )
+    if excluded:
+        removed = {row["query_id"] for row in excluded}
+        documents = [row for row in documents if row["query_id"] not in removed]
+        passages = [row for row in passages if row["query_id"] not in removed]
     disclosure = _unjudged(pooled, documents)
-    manifest, per_split = _manifest(carried, pooled, options)
+    manifest, per_split = _manifest(carried, pooled, options, excluded)
 
     query_bytes, _ = _query_bytes(carried)
     files = {
