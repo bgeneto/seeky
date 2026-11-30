@@ -8,19 +8,23 @@
 //   start_search(query, limit, filters, channel) -> SessionId (on admission)
 //   cancel_search(session_id) -> "cancelled" | "already_finished"
 //   get_capabilities() -> ProvisionCapabilities
-// The channel carries only `SearchUpdate`; the terminal outcome is not sent,
-// so a session closes on the update with `is_final: true` (R24) and a local
-// cancel marks it cancelled (R22). The retired v1 search command and the v1.1
-// blocking command are deliberately absent: the desktop never calls either
-// (R18, R39).
+// The channel carries the SPEC-0002 v2.1 `SessionMessage` union: the v1
+// `SearchUpdate` emissions, or exactly one typed `SessionFailure` when the
+// active session terminates `Failed` (D-0132). A session otherwise closes on
+// the update with `is_final: true` (R24), and a local cancel marks it
+// cancelled (R22). The retired v1 search command and the v1.1 blocking command
+// are deliberately absent: the desktop never calls either (R18, R39).
 import type {
   ConfigSnapshotView,
   ProviderDiagnostics,
   ProvisionCapabilities,
   SearchUpdate,
+  SessionFailureCause,
   SessionId,
+  SessionMessage,
   StartSearchRequest,
 } from "./types.ts";
+import { sessionFailureCause } from "./types.ts";
 import type {
   DocumentView,
   EngineInfo,
@@ -99,15 +103,17 @@ export type ProbeResult = Pick<EngineInfo, "backend" | "device" | "model">;
 /** The search subset the search controller depends on (R18-R30). */
 export interface SearchApi {
   /**
-   * Starts a session and routes every `SearchUpdate` to `onUpdate`. Resolves
-   * with the admitted `SessionId` as soon as the engine admits the call;
-   * updates may arrive before or after this promise settles, so the caller
-   * adopts the id when it is known and otherwise takes it from the first
-   * update.
+   * Starts a session and routes every channel message to `onMessage`: each
+   * `SearchUpdate` emission, and at most one terminal `SessionFailure` when
+   * the active session fails after admission (SPEC-0002 v2.1, D-0132).
+   * Resolves with the admitted `SessionId` as soon as the engine admits the
+   * call; messages may arrive before or after this promise settles, so the
+   * caller adopts the id when it is known and otherwise takes it from the
+   * first update.
    */
   startSearch(
     request: StartSearchRequest,
-    onUpdate: (update: SearchUpdate) => void,
+    onMessage: (message: SessionMessage) => void,
   ): Promise<SessionId>;
   /**
    * Cancels the session its id names. `"already_finished"` is an idempotent
@@ -185,6 +191,37 @@ export function normaliseSessionId(value: unknown): SessionId | null {
 }
 
 /**
+ * Reads one `start_search` channel payload as the SPEC-0002 v2.1
+ * `SessionMessage` union (§10.4.1, D-0132). An emission keeps its exact v1
+ * shape; a failure carries `{ session_id, cause }`, and its cause is
+ * normalized to one of the five categories, so an older client never renders
+ * an unknown wire string. Any other shape is not a session message and is
+ * discarded, leaving the last list and the session untouched.
+ */
+export function parseSessionMessage(value: unknown): SessionMessage | null {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+  const message = value as Record<string, unknown>;
+  if (message.cause !== undefined) {
+    if (typeof message.cause !== "string") return null;
+    const id = message.session_id;
+    if (typeof id !== "number" || !Number.isFinite(id) || id < 0) return null;
+    const cause: SessionFailureCause = sessionFailureCause(message.cause);
+    return { session_id: id, cause };
+  }
+  if (
+    typeof message.stage === "string" &&
+    typeof message.sequence === "number" &&
+    message.response !== null &&
+    typeof message.response === "object"
+  ) {
+    return value as SearchUpdate;
+  }
+  return null;
+}
+
+/**
  * Which failure a rejected `start_search` is (SPEC-0014-R26). The shell
  * contract is a typed `{ kind: "busy" }`; the engine's `EngineError::SearchBusy`
  * display text is also recognized so a plain `String` command error works.
@@ -239,10 +276,14 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
     pickFolder(title) {
       return transport.pickDirectory(title);
     },
-    async startSearch(request, onUpdate) {
-      // The channel is created before the call: updates that arrive while the
-      // invocation is still pending are delivered, never buffered by us.
-      const channel = transport.channel<SearchUpdate>(onUpdate);
+    async startSearch(request, onMessage) {
+      // The channel is created before the call: messages that arrive while the
+      // invocation is still pending are delivered, never buffered by us. The
+      // parser is the one place the wire shape becomes a typed message.
+      const channel = transport.channel<unknown>((message) => {
+        const parsed = parseSessionMessage(message);
+        if (parsed !== null) onMessage(parsed);
+      });
       const result = await transport.invoke<unknown>(COMMANDS.startSearch, {
         query: request.query,
         limit: request.limit,

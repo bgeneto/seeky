@@ -7,6 +7,9 @@ import type {
   ProvisionCapabilities,
   SearchHit,
   SearchUpdate,
+  SessionFailure,
+  SessionFailureCause,
+  SessionMessage,
   StartSearchRequest,
 } from "../../src/api/types.ts";
 
@@ -102,6 +105,17 @@ export function makeUpdate(options: UpdateOptions = {}): SearchUpdate {
   };
 }
 
+/**
+ * The one terminal `SessionFailure` a session sends after admission
+ * (SPEC-0002 v2.1 §10.4.1, D-0132).
+ */
+export function makeFailure(
+  cause: SessionFailureCause = "internal",
+  sessionId = 1,
+): SessionFailure {
+  return { session_id: sessionId, cause };
+}
+
 type PendingAdmission = {
   resolve: (id: number) => void;
   reject: (error: unknown) => void;
@@ -110,13 +124,13 @@ type PendingAdmission = {
 /**
  * A scriptable `DesktopApi` matching the WP-4.3 shell: `startSearch` resolves
  * with the admitted session id (by default immediately, one per call), and
- * `emit` pushes an update into a call's channel whether or not its admission
- * has resolved yet.
+ * `emit` pushes one `SessionMessage` into a call's channel whether or not its
+ * admission has resolved yet.
  */
 export function fakeSearchApi() {
   const calls: {
     request: StartSearchRequest;
-    onUpdate: (u: SearchUpdate) => void;
+    onMessage: (message: SessionMessage) => void;
   }[] = [];
   const pending: PendingAdmission[] = [];
   const cancelled: number[] = [];
@@ -134,9 +148,9 @@ export function fakeSearchApi() {
   let capabilityListeners = 0;
 
   const api: SearchApi = {
-    startSearch(request, onUpdate) {
+    startSearch(request, onMessage) {
       const index = calls.length;
-      calls.push({ request, onUpdate });
+      calls.push({ request, onMessage });
       if (hasNextFailure) {
         hasNextFailure = false;
         const error = nextFailure;
@@ -192,9 +206,9 @@ export function fakeSearchApi() {
     setCapabilities(next: ProvisionCapabilities) {
       capabilities = next;
     },
-    /** Pushes one emission into call `index`'s channel. */
-    emit(index: number, update: SearchUpdate) {
-      calls[index].onUpdate(update);
+    /** Pushes one message into call `index`'s channel. */
+    emit(index: number, message: SessionMessage) {
+      calls[index].onMessage(message);
     },
     /** Resolves the admission of call `index` with `id`. */
     admit(index: number, id: number) {

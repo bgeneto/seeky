@@ -13,6 +13,7 @@ import type {
   MetadataFilter,
   StartSearchRequest,
 } from "../api/types.ts";
+import { isSessionFailure } from "../api/types.ts";
 import type { SelectionKey } from "./selection.ts";
 import type { ResultRow } from "./emissions.ts";
 import {
@@ -39,6 +40,7 @@ import {
   resultRows,
   searchBusy,
   selectSearchRow,
+  sessionFailed,
   sessionFinished,
   sessionStarted,
   setCapabilities,
@@ -172,10 +174,16 @@ export function createSearchController(
       filters,
     };
     try {
-      const admitted = await api.startSearch(args, (update) => {
+      const admitted = await api.startSearch(args, (message) => {
         // A superseded call's channel is no longer ours (R22).
         if (run !== generation || disposed) return;
-        publish(applySearchUpdate(state, update));
+        if (isSessionFailure(message)) {
+          // The one typed terminal failure of this active session (D-0132):
+          // keep the last list, show one localized error, offer the retry.
+          publish(sessionFailed(state, message));
+          return;
+        }
+        publish(applySearchUpdate(state, message));
       });
       // `start_search` returns on admission; updates may already have been
       // applied. Adopting the id lets Escape cancel before the first update.
@@ -194,9 +202,9 @@ export function createSearchController(
       if (startSearchFailure(error) === "busy") {
         publish(searchBusy(state));
       } else {
-        // The shell delivers no mid-session outcome (the channel carries only
-        // `SearchUpdate`), so a rejected start is the observable failure path:
-        // keep the last list and offer the retry (R27, §5.12).
+        // A rejected start is the pre-admission failure path (a session that
+        // fails after admission sends the terminal `SessionFailure` on its
+        // channel instead, D-0132): keep the last list and offer the retry.
         publish(sessionFinished(state, "failed"));
       }
     }
