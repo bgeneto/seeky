@@ -1,14 +1,14 @@
-# SPEC-0014 — Desktop experience (v1: localization and themes)
+# SPEC-0014 — Desktop experience (v1: localization and themes; v2: progressive search UI, folders, filters, settings, preview, tests, security)
 
 | Field | Value |
 |---|---|
-| Status | Accepted (2026-11-27, gate H2) |
-| Version | 0.2 (desktop experience v1; adds the resizable preview, R17) |
+| Status | **Draft (v2; WP-7.3–WP-7.9)**. v1 (R1–R17) Accepted 2026-11-27 (gate H2); the v0.2 addendum was accepted 2026-11-27. v1 requirements, statuses, and sections are unchanged by this draft |
+| Version | 0.3 (desktop experience v2; adds §2.1, §3.1, §4.8–§4.15, §5.6–§5.12, §6.1 v2 tests, §6.4, §7.4, and R18–R60) |
 | Owner | Maintainer |
-| Phase / work packages | Phase 7 — WP-7.1, WP-7.2 |
-| Crates touched | `seeky-desktop` only (`apps/desktop` React UI and Tauri shell); no engine crate |
-| Governing docs | [vision](../product/vision.md) §2 P3–P5 and §5.2; [ADR-0012](../adr/0012-two-themes-minimal-ui-en-pt.md); [ADR-0006](../adr/0006-narrow-webview-capabilities.md); [ADR-0022](../adr/0022-permissive-license-gate.md); [ADR-0024](../adr/0024-source-code-indexing-opt-in.md) (WP-7.6 only); [SPEC-0002](SPEC-0002-engine-api.md) §4.3–§4.4 |
-| Benchmark gates | None. No retrieval, indexing, inference, provisioning, or asset-size behavior changes |
+| Phase / work packages | Phase 7 — WP-7.1, WP-7.2 (v1, implemented); WP-7.3–WP-7.9 (v2, this draft) |
+| Crates touched | `seeky-desktop` only (`apps/desktop` React UI, its typed frontend API, the Tauri shell command set and capability file); no engine crate, no engine API, no SPEC-0002 payload |
+| Governing docs | [vision](../product/vision.md) §2 P1–P8, §5.2–§5.3, §6; [ADR-0006](../adr/0006-narrow-webview-capabilities.md); [ADR-0012](../adr/0012-two-themes-minimal-ui-en-pt.md); [ADR-0015](../adr/0015-engine-first-architecture.md); [ADR-0018](../adr/0018-lexical-first-availability.md); [ADR-0021](../adr/0021-no-generative-models-in-product.md); [ADR-0022](../adr/0022-permissive-license-gate.md); [ADR-0023](../adr/0023-multimodal-ready-engine.md); [ADR-0024](../adr/0024-source-code-indexing-opt-in.md); [ADR-0025](../adr/0025-automatic-provider-opt-in-gpu-tier-full-speed.md); [ADR-0027](../adr/0027-progressive-reranking-budget.md); [ADR-0029](../adr/0029-autonomous-agent-operation.md); [architecture overview](../architecture/overview.md) §3, §6; [SPEC-0002](SPEC-0002-engine-api.md) §4.3–§4.4, §5.4, §9.4.3–§9.4.5, §10 (v2); [SPEC-0007](SPEC-0007-indexing-pipeline.md) §4.4–§4.5; [SPEC-0011](SPEC-0011-snippet-engine.md) §4.1, §5.5; [SPEC-0012](SPEC-0012-execution-providers-and-npu.md) §4.2–§4.3; [SPEC-0013](SPEC-0013-provisioning-and-distribution.md) §4.4–§4.5; [SPEC-0008](SPEC-0008-document-extraction.md) §4 (locators, code-indexing setting) |
+| Benchmark gates | None locked and none claimed. No retrieval, indexing, inference, provisioning, or asset-size behavior changes. v2 records UI-side timings as diagnostics for its own report (§6.2); it claims no S*/I*/R*/D*/O*/V*/Q* row |
 
 ## 1. Problem and goal
 
@@ -63,6 +63,54 @@ or filesystem behavior and performs no network request.
   Theme controls needed by WP-7.1/WP-7.2; it does not deliver the WP-7.6
   Settings redesign.
 
+### 2.1 Desktop experience v2 scope (WP-7.3–WP-7.9)
+
+v2 delivers the seven work packages that v1 §2 deferred. It is a **UI and shell
+draft**: it adds no engine method, no engine payload, and no ranking, indexing,
+snippet, provisioning, or provider behavior. Every value it renders comes from
+a surface that an accepted spec already defines (SPEC-0002 §10, SPEC-0007 §4.4–
+§4.5, SPEC-0011 §4.1, SPEC-0012 §4.2–§4.3, SPEC-0013 §4.4–§4.5, SPEC-0008 §4).
+
+| WP | v2 scope | Requirements | Depends on |
+|---|---|---|---|
+| WP-7.3 | Progressive search UI: `Instant`/`Hybrid`/`Refined`/`Reranked` emissions rendered incrementally over the SPEC-0002 §10 session channel, stable hit identity and focus across emissions, stale-session discard, cancel and supersede, empty/busy/failed states, keyboard-first selection, no layout thrash | R18–R30 | WP-4.3 (session API and the §10.4.5 shell forwarder) |
+| WP-7.4 | Folders, coverage, indexing status, and provisioning: per-root state and watching, exact semantic coverage, lexical-first availability, download/resume/repair progress, lane status, Pause/Resume and the temporary Full speed action, health counts | R31–R36 | WP-3.1/WP-3.2 (governor, lanes), WP-6.3 (capabilities, coverage), §4.8.1 transport addendum |
+| WP-7.5 | Search entry and filters: extension, date, folder, and size predicates pushed into retrieval over the session path, filter chips, validation, and the v1.1 rejection semantics where they still apply | R37–R41 | WP-4.2 (query filters), SPEC-0002-R45 (interactive filters) |
+| WP-7.6 | Settings and status: roots, provider diagnostics and the `Auto`/`CPU`/provider override, the ADR-0024 source-code control, notices and licences, optional packs gated off by default, the privacy statement, and advanced diagnostics behind a disclosure | R42–R48 | WP-5.1 (providers), WP-6.3/WP-6.5 (capabilities, notices), §4.8.1 |
+| WP-7.7 | Preview, highlights, and locators: snippet spans and flags from SPEC-0011, one-to-one alignment with hits, localized locator labels, open versus reveal through narrow Rust commands | R49–R52 | WP-4.10 (snippets, implemented) |
+| WP-7.8 | IPC and command testing seam: one typed frontend API, no business logic in components, component tests with mocked IPC, and an optional WebDriver smoke suite | R53–R56 | WP-7.1–WP-7.7 |
+| WP-7.9 | Security, accessibility, and polish: strict CSP, WCAG 2.2 AA baseline, keyboard completeness, error recovery, `prefers-reduced-motion`, two-theme and en/pt closure for every new surface | R57–R60 | WP-7.3 |
+
+- **In:** the seven rows above, the v2 sections of this document, the typed
+  frontend API of §4.9, and the narrow shell commands and events of §4.8.
+- **Out (and where it is handled instead):**
+  - ranking, filtering, snippet, coverage, governance, or provisioning logic in
+    the UI → SPEC-0002, SPEC-0007, SPEC-0011, SPEC-0013;
+  - a second search path, a re-ranker in the webview, client-side result
+    filtering, or client-side score normalization → forbidden (§5.6);
+  - query or result persistence, search history, telemetry, analytics, crash
+    upload, or a network request → forbidden (P3, ADR-0010, ADR-0021);
+  - generative copy, summaries, chat, AI badges, dashboards, onboarding
+    carousels, or decorative metrics → forbidden (ADR-0012, ADR-0021);
+  - per-root exclusion editing → **not in v2**: no accepted engine surface
+    exists for it (§7.4 Q3); the Folders view shows only what the engine
+    reports;
+  - opening a document at a locator through an OS handler → only where a
+    tested mechanism exists (§5.10, §7.4 Q4);
+  - a visual/image-search UI → Phase 10 and SPEC-0016; v2 only keeps the
+    optional-pack gate of §5.11 so the entry appears when the pack ships;
+  - model selection, downloads, or reindexes triggered by hardware detection →
+    forbidden (ADR-0025);
+  - additional locales, a theme editor, or a third theme → v1 §2 stays in force.
+
+Work-package numbering follows [plan §7](../plans/seeky-implementation-plan.md#phase-7--desktop-experience-parallel-track)
+and the consumer map of [SPEC-0002 §10.6](SPEC-0002-engine-api.md#106-acceptance):
+WP-7.4 Folders, WP-7.5 filters, WP-7.6 Settings, WP-7.7 preview. §7.4 Q1 records
+that this is the binding numbering: the plan (precedence level 5) and the
+accepted SPEC-0002 (level 3) both state it, so a brief or draft that assigns
+filters to WP-7.4 and the preview to WP-7.5 is the lower-precedence document and
+must be corrected rather than followed.
+
 ## 3. Requirements (EARS)
 
 | ID | Requirement | Verification | Status |
@@ -88,6 +136,70 @@ or filesystem behavior and performs no network request.
 Status: `Open` → `Implemented` (code and its test merged; name WP-7.1 or WP-7.2)
 → `Verified` (any applicable acceptance gate passed). This draft defines no
 benchmark-verified requirement.
+
+### 3.1 Desktop experience v2 requirements (WP-7.3–WP-7.9, Draft)
+
+Every row is `Open`; the WP that implements it is named. R18–R60 are additive
+and do not renumber, supersede, or weaken R1–R17. A row that consumes engine
+data names its source spec in §4.8; a row whose data arrives only through the
+§4.8.1 transport addendum says so.
+
+| ID | Requirement | Verification | Status |
+|---|---|---|---|
+| | **Progressive search UI (WP-7.3)** | | |
+| SPEC-0014-R18 | The search view shall obtain results only through `start_search` and its `SearchUpdate` channel, cancellation only through `cancel_search`, and capability state only through `get_capabilities` and the `capabilities-changed` event; it shall call no other search command, shall not use the v1 `search_documents` command once the session path is active, and shall add no webview permission beyond the v1 §4.5 set. | inspection `search_view_uses_only_the_declared_commands`; inspection `no_new_capability_permission_is_added` | Open |
+| SPEC-0014-R19 | When a `SearchUpdate` for the active session is applied, the desktop shall replace the rendered list with that update's complete ordered list, in the engine's order, keyed by `(doc_id, chunk_id)`; it shall never sort, re-score, merge, or deduplicate by `score` or by any client-side rule, and a hit present in both emissions shall keep one row identity. | unit `update_replaces_the_full_list`; unit `hits_are_keyed_by_doc_and_chunk_id`; unit `list_is_never_sorted_by_score` | Open |
+| SPEC-0014-R20 | While an update is applied, the desktop shall keep the selected row, the keyboard focus, and the results scroll anchor on the same hit identity when that hit is still present, and shall place focus and the anchor on the nearest surviving neighbour — never on index zero — when it is gone. | unit `selection_follows_the_same_hit_across_emissions`; unit `focus_survives_a_reorder`; unit `scroll_anchor_survives_items_inserted_above`; unit `removed_hit_moves_anchor_to_a_neighbour` | Open |
+| SPEC-0014-R21 | If an arriving update's `session_id` is not the active session, its `sequence` is not greater than the last applied sequence for that session, or a terminal outcome has already been recorded, then the desktop shall discard it without changing the list, the counters, the selection, or the focus. | unit `update_from_a_previous_session_is_discarded`; unit `non_increasing_sequence_is_discarded`; unit `update_after_a_terminal_outcome_is_discarded` | Open |
+| SPEC-0014-R22 | When the user submits a new query while a session is active, the desktop shall start the new session and rely on the engine's interactive supersession to terminate the previous one (SPEC-0002-R33, R46), shall keep the previous list rendered until the new session's first update arrives, and shall never show an empty flash or an error for a superseded or cancelled session. Escape shall cancel the active session through `cancel_search` and keep the last list. | unit `new_query_supersedes_the_previous_session`; unit `previous_list_stays_until_the_first_update`; unit `escape_cancels_and_keeps_the_last_list`; unit `superseded_session_shows_no_error` | Open |
+| SPEC-0014-R23 | The desktop shall start a session only on an explicit submit, shall not debounce or throttle the query, shall apply every emission of the active session exactly once in arrival order, and shall never coalesce, drop, or re-order emissions; a keystroke that is not a submit shall start no session. | unit `typing_does_not_start_a_session`; unit `every_emission_is_applied_exactly_once`; unit `emissions_are_applied_in_arrival_order` | Open |
+| SPEC-0014-R24 | While emissions arrive, the desktop shall label the current stage from the update's `stage` with a localized label and show the cumulative `took_ms` formatted per v1 §4.2; it shall claim completion only after `is_final`, and an unrecognized `stage` value shall render a localized generic stage, never the raw value. | unit `stage_label_follows_the_emission`; unit `completion_is_shown_only_after_the_final_flag`; unit `unknown_stage_uses_a_localized_generic` | Open |
+| SPEC-0014-R25 | If a non-final emission has no hits, then the desktop shall keep the previous list and show a localized in-progress state; if the final emission has no hits, then it shall show the localized empty state; and where the empty result coincides with an unready semantic capability, it shall state that only filename and lexical matches were searched, once, from the capability state. | unit `empty_instant_keeps_the_previous_list`; unit `final_empty_emission_shows_the_empty_state`; unit `pending_semantic_capability_is_explained_once` | Open |
+| SPEC-0014-R26 | If `start_search` returns `SearchBusy`, then the desktop shall start no session, keep the previous list, show a localized transient busy notice instead of a modal or a persistent error, and shall not retry automatically; the next explicit submit is the retry path. | unit `search_busy_keeps_the_previous_list`; unit `search_busy_is_a_transient_notice_not_a_modal`; unit `search_busy_is_not_retried_automatically` | Open |
+| SPEC-0014-R27 | When a session terminates, `Completed`, `Cancelled`, and `Superseded` shall produce no error state; `Failed` shall keep the last rendered list, show a localized operation error with a retry action, and never display the typed `SessionError` text, a store error, or a path. A failed session shall leave search usable. | unit `cancelled_and_superseded_are_not_errors`; unit `failed_session_keeps_the_last_list_and_offers_retry`; unit `session_error_text_is_never_displayed` | Open |
+| SPEC-0014-R28 | The result list shall be a single tab stop with roving focus: ArrowUp/ArrowDown move one row and stop at the ends, Home/End select the first/last row, PageUp/PageDown move by the visible page, Enter loads the selected hit's preview, and a selected hit that disappears moves focus to its nearest neighbour. | unit `arrow_keys_move_selection_and_stop_at_the_ends`; unit `home_and_end_select_the_first_and_last_hit`; unit `enter_loads_the_selected_hit_preview`; unit `focus_moves_to_a_neighbor_when_the_selected_hit_disappears` | Open |
+| SPEC-0014-R29 | When an update is applied, the desktop shall not remount a row whose hit identity is unchanged, shall not move the results container's scroll offset while the selected hit survives, and shall not animate, transition, or re-order a row under the pointer or the keyboard focus. | unit `unchanged_rows_are_not_remounted`; unit `container_scroll_offset_is_stable_on_reorder`; unit `no_transition_animates_a_reordered_row` | Open |
+| SPEC-0014-R30 | The desktop shall persist no query, result, title, path, snippet, filter, or selection, shall write none of them to the console, a log, an error notice, or a developer diagnostic, and shall keep its only stored values at the v1 §4.2 preference keys. | unit `only_documented_preferences_are_persisted`; unit `query_and_paths_are_not_logged`; unit `notices_and_errors_contain_no_document_identifiers` | Open |
+| | **Folders, coverage, indexing status, provisioning (WP-7.4)** | | |
+| SPEC-0014-R31 | The Folders view shall render every root from `list_roots`/`get_status` with its path, document count, and watch state, and shall change watch state only through `set_root_watching`, showing the engine's returned value rather than an optimistically toggled one. | unit `root_rows_render_from_engine_data`; unit `root_watch_toggle_calls_set_root_watching`; unit `watch_state_comes_from_the_engine_reply` | Open |
+| SPEC-0014-R32 | Where the shell reports per-root coverage, the desktop shall display the exact `passages_embedded`/`passages_total` counts and the `coverage` ratio formatted for the active locale, shall render a missing generation (`coverage = 0.0`, `Unavailable`) as a localized "semantic not ready" state rather than an error, and shall render an empty root (`total = 0`, `coverage = 1.0`) as complete; it shall never estimate, animate, or round a coverage value in the user's favour. | unit `coverage_uses_exact_counts`; unit `coverage_without_a_generation_is_not_an_error`; unit `empty_root_coverage_is_complete`; unit `coverage_is_never_estimated` | Open |
+| SPEC-0014-R33 | While filename and lexical capabilities are ready, the desktop shall keep search enabled, shall not block the app on provisioning or show a blocking download wall, and shall state which capabilities are active from `get_capabilities` and `capabilities-changed`; a capability transition shall update that statement without a restart or a reload of the views. | unit `search_is_available_while_semantic_is_not_ready`; unit `no_blocking_provisioning_wall`; unit `capability_change_updates_the_status_line`; manual `search_stays_usable_while_indexing_and_downloading` | Open |
+| SPEC-0014-R34 | When provisioning events arrive, the desktop shall render per-asset progress from `received`/`total` with v1 §4.2 byte formatting, shall show a resumed download as continuing from its recorded offset rather than restarting at zero, shall show verified and installed transitions, and on failure shall offer the repair action with a localized reason keyed by the typed error — never a raw error string or a path. | unit `download_progress_uses_received_and_total`; unit `resumed_download_continues_at_the_recorded_offset`; unit `provision_failure_offers_repair_with_a_localized_reason` | Open |
+| SPEC-0014-R35 | The indexing surface shall show lane pending/in-flight/failed counts, throughput, and the reconcile state from `get_index_status`, and shall offer Pause/Resume and the temporary Full speed action of ADR-0025 item 4: Full speed shall be shown as active only while the engine reports the `full_speed` mode, shall revert when a `ModeChanged` reports another mode, shall be stored nowhere, and shall state the battery condition while it runs on battery. | unit `lane_status_renders_pending_and_throughput`; unit `full_speed_is_shown_only_while_the_engine_reports_it`; unit `mode_change_event_reverts_the_control`; unit `full_speed_is_never_persisted`; unit `full_speed_on_battery_is_stated` | Open |
+| SPEC-0014-R36 | The health surface shall show counts (pending, skipped, errors, last indexed, extraction issues) from typed engine data and localized state keys, and shall not echo `last_message`, `last_error`, `details[]`, or an `IndexProgress.message` as translated copy, consistent with v1 R8. | unit `health_renders_counts_not_raw_messages`; unit `extraction_issue_count_is_localized`; unit `raw_progress_message_is_not_shown_as_copy` | Open |
+| | **Search entry and filters (WP-7.5)** | | |
+| SPEC-0014-R37 | The filter entry shall express extension (multi-select), modified date range, folder (root plus relative prefix), and size (min/max in binary units) as chips that map one-to-one onto the `MetadataFilter` fields of SPEC-0002 §9.4.3, and the desktop shall perform no filtering of its own: every predicate is sent to the engine and the rendered list is the engine's. | unit `filter_chips_map_to_metadata_filter_fields`; unit `no_client_side_result_filtering`; unit `extension_values_are_normalized` | Open |
+| SPEC-0014-R38 | Before a filtered search is started, the desktop shall reject an invalid draft locally — an all-empty filter, a modified-after bound not earlier than the modified-before bound, a minimum size above the maximum, an extension outside the §9.4.3 grammar, or a folder prefix that is not POSIX with a trailing slash — with an inline localized message, and shall send no `start_search` call for it; bounds shall be converted to UTC nanoseconds in one pure module. | unit `invalid_date_range_is_rejected_before_the_call`; unit `empty_filter_is_not_sent`; unit `size_bounds_are_ordered`; unit `folder_prefix_is_posix_with_a_trailing_slash`; unit `date_bounds_are_utc_nanoseconds` | Open |
+| SPEC-0014-R39 | Filters shall be applied only on the session path (`start_search`), and the desktop shall never call the v1.1 blocking `search_with`; if the engine reports a filter that cannot be served because the index lacks the metadata (`MetadataUnavailable`), then the desktop shall show a localized explanation, keep the previous list, and offer removing that specific predicate. | unit `filters_are_sent_on_the_session_command`; unit `search_with_is_never_used_by_the_desktop`; unit `metadata_unavailable_filter_is_explained_and_removable` | Open |
+| SPEC-0014-R40 | While filters are active, the desktop shall show one removable chip per predicate plus a clear-all action, and shall state the applied filter mode and the `examined`/`matched`/`returned` counts from the emission's `FilterReport` with localized, grouped numbers; when `possibly_incomplete` is true it shall show a localized hint that lower-ranked matches may be missing. | unit `active_chips_are_visible_and_removable`; unit `filter_report_counts_are_localized`; unit `possibly_incomplete_shows_a_hint` | Open |
+| SPEC-0014-R41 | Every filter control and chip removal shall be reachable and operable by keyboard with a visible focus indicator, a validation message shall be announced to assistive technology and associated with its input, and the filter draft shall not survive leaving the view or restarting the app. | unit `chip_remove_is_keyboard_reachable`; unit `filter_errors_are_announced_and_linked`; unit `filters_are_not_persisted` | Open |
+| | **Settings, diagnostics, notices, packs (WP-7.6)** | | |
+| SPEC-0014-R42 | Settings shall hold the v1 Language and Theme controls unchanged, the ADR-0024 "Index source code" control defaulting to off, the provider policy control, notices, the privacy statement, and an advanced-diagnostics section behind an explicit disclosure; the default Settings view shall show no model internals, no paths, and no decorative metrics, and a path shown inside advanced diagnostics shall be truncated by default, revealed only by an explicit action, and never logged or transmitted. | unit `advanced_diagnostics_are_behind_a_disclosure`; unit `default_settings_view_shows_no_model_internals`; unit `code_indexing_defaults_off`; unit `diagnostic_paths_are_truncated_by_default` | Open |
+| SPEC-0014-R43 | The diagnostics surface shall render each provider's state, driver, measured workload metric, and energy sample or an explicit "unavailable" from `ProviderDiagnostics`, shall localize every `ProviderRefusal` and `ProviderState` value, and shall show the provider actually chosen per workload; changing the policy shall take effect for new sessions without a restart, and an unavailable energy counter shall never be shown as an estimate. | unit `provider_state_and_refusals_are_localized`; unit `measurement_shows_p95_and_throughput_per_workload`; unit `unavailable_energy_is_stated_not_estimated`; unit `policy_change_does_not_need_a_restart` | Open |
+| SPEC-0014-R44 | Where the engine offers the GPU quality tier, the desktop shall show at most one dismissible offer, shall persist its dismissal through the engine so it is not raised again, and shall show the download size and any reindex cost before any download; accepting shall be an explicit confirmation and no pack, runtime, or model shall be downloaded on detection alone. | unit `gpu_tier_offer_is_shown_once_and_dismissible`; unit `gpu_tier_confirmation_shows_size_and_reindex_cost`; unit `gpu_tier_never_downloads_without_confirmation` | Open |
+| SPEC-0014-R45 | The notices view shall render the deterministic third-party notices document (SPEC-0013-R26) as selectable plain text covering every installed asset and compiled-in dependency, localizing only its surrounding labels and headings and never the licence names, SPDX identifiers, or upstream project names, and shall add no path, timestamp, host name, or account identifier of its own. | unit `notices_view_renders_the_deterministic_document`; unit `notices_view_adds_no_paths_or_timestamps`; unit `notices_identifiers_are_not_translated` | Open |
+| SPEC-0014-R46 | Optional packs (the CPU OCR pack today, the visual pack when it exists) shall be shown as optional, off by default, with their download size and licence before installation, and only an explicit user action shall plan, download, or install one; an entry for a pack that does not exist in the installed build shall not be rendered. | unit `optional_packs_are_off_by_default`; unit `pack_install_shows_size_and_licence_first`; unit `visual_pack_entry_is_absent_without_the_pack` | Open |
+| SPEC-0014-R47 | The privacy statement shall be a localized, static description of P3: content and indexes stay local, there is no account, telemetry, analytics, or crash upload, and the only network use is downloading public signed assets; it shall have no consent switch, no analytics toggle, and no interactive opt-in. | unit `privacy_statement_is_localized_and_static`; unit `no_telemetry_or_analytics_control_exists` | Open |
+| SPEC-0014-R48 | The Settings surface shall consume the same status view models as the other views instead of recomputing counts, and shall render engine-supplied technical identifiers (provider, device, model, shape, version) as identifiers, never as translatable copy, consistent with v1 §4.6. | unit `settings_status_uses_the_shared_view_model`; unit `technical_identifiers_are_not_translated` | Open |
+| | **Preview, highlights, locators (WP-7.7)** | | |
+| SPEC-0014-R49 | The preview shall render the hit's snippet text as plain text split into segments by `HitSnippet.highlights` byte ranges, distinguishing `Exact` from `Folded` only by a style token and an accessible label, and shall never inject HTML, Markdown, or markup; leading/trailing truncation shall be shown as a locale-appropriate marker driven by the flags, never by text the engine added. | unit `highlights_render_as_text_segments`; unit `no_markup_is_injected_by_the_preview`; unit `truncation_markers_follow_the_flags` | Open |
+| SPEC-0014-R50 | The desktop shall align `HitSnippet` to its hit by `hit_index` into the same update's `response.hits` and keep that alignment across emissions by hit identity; it shall ignore a highlight range that is empty, inverted, or outside the snippet text (dropping the highlight, keeping the text), and shall never re-slice, re-flow, collapse, or normalize the snippet string. | unit `snippets_align_by_hit_index`; unit `invalid_ranges_drop_the_highlight_not_the_text`; unit `snippet_text_is_never_reflowed` | Open |
+| SPEC-0014-R51 | The preview shall render the hit's locator as a localized label for its kind (page, slide, sheet cell, line, region), shall never derive or shift a locator from character or byte offsets, and shall offer an "open at locator" action only where the shell has a tested mechanism for that format. | unit `locator_labels_are_localized_per_kind`; unit `locator_is_never_derived_from_offsets`; unit `open_at_locator_is_offered_only_where_supported` | Open |
+| SPEC-0014-R52 | The preview's primary action shall call `open_document` and its secondary action shall call `reveal_document`; both shall take only the document id, never a path, and the desktop shall add no opener, shell, or filesystem capability, so source files and every type outside the SPEC-0002 §5.4 allowlist are revealed rather than executed (ADR-0024 decision 4). | unit `open_and_reveal_take_only_a_document_id`; shell unit `reveal_document_never_opens_a_source_file`; inspection `no_opener_or_fs_permission_is_added` | Open |
+| | **IPC and command testing seam (WP-7.8)** | | |
+| SPEC-0014-R53 | The desktop shall have exactly one typed IPC module, `src/api/desktop.ts`, which owns every `invoke` call and every event subscription, exposes one function or subscription per §4.8 command and channel, and is constructed over an injectable transport so a test can substitute a fake; no component, hook, or view module shall import a Tauri API or call `invoke` or `listen` directly. | unit `components_do_not_call_invoke_or_listen`; unit `api_surface_matches_the_command_inventory`; unit `fake_transport_satisfies_the_api_interface` | Open |
+| SPEC-0014-R54 | Components shall render view models and dispatch intents only: session handling, emission application, selection, filtering, formatting, byte-range segmentation, locator labelling, and status derivation shall live in the pure modules of §4.9, which shall be testable without a React renderer or a Tauri runtime. | unit `pure_modules_own_computation`; unit `components_render_view_models_only`; inspection `no_formatting_or_filtering_in_components` | Open |
+| SPEC-0014-R55 | Each view shall have component tests over a fake transport that cover the states of §5.6–§5.11 — every emission, empty, searching, busy, failed, provisioning, coverage, governor, settings/diagnostics, and preview — in both `en` and `pt`, including the keyboard paths of R28 and R41. | unit `search_view_renders_each_emission_from_a_fake_transport`; unit `folders_view_renders_coverage_and_governor_states`; unit `settings_view_renders_provider_diagnostics`; unit `preview_renders_highlights_from_a_fake_transport`; unit `component_states_render_in_both_locales` | Open |
+| SPEC-0014-R56 | Where a display-capable runner is available, the frontend suite shall include an end-to-end smoke test that launches the built app against `apps/desktop/demo`, searches, opens the preview, and switches theme and locale; the job shall be additive and dormant until the maintainer enables it as a check, and it shall never be required for a hardware-free pull request to pass. | e2e `e2e_smoke_searches_previews_and_switches_theme_and_locale` (dormant job, runbook entry) | Open |
+| | **Security, accessibility, polish (WP-7.9)** | | |
+| SPEC-0014-R57 | The built app shall ship a strict Content Security Policy instead of `csp: null`: no `unsafe-eval`, no remote `script`/`style`/`font`/`img`/`connect` origin, no `http:` or `https:` script source, and a documented, minimal exception list for the local dev server only; a build whose `csp` is null or remote-permissive shall fail the check. | inspection `csp_is_not_null_and_allows_no_remote_origin`; unit `csp_allows_no_unsafe_eval_or_inline_script`; manual `csp_blocks_a_remote_request_and_eval` | Open |
+| SPEC-0014-R58 | The UI shall meet a WCAG 2.2 AA baseline: landmarks and one heading order, listbox/option semantics for results and list semantics for filter chips, a polite live region for the stage and result count that does not announce every emission more than once per settle window, a visible focus indicator in both themes, focus trapped in dialogs and restored on close, no keyboard trap, and `prefers-reduced-motion` disabling reordering and other transitions. | unit `results_announce_stage_and_count_politely`; unit `focus_is_visible_in_both_themes`; unit `dialog_focus_is_trapped_and_restored`; unit `reduced_motion_disables_transitions`; unit `landmarks_and_heading_order` | Open |
+| SPEC-0014-R59 | Every v2 action shall be reachable and operable by keyboard, and every error state shall be recoverable in place: a visible localized message, one next action (retry, remove the predicate, repair, open settings), and focus returned to the control that caused the error or to its nearest surviving equivalent. | unit `every_v2_action_is_keyboard_reachable`; unit `error_focus_returns_to_the_originating_control`; unit `every_error_state_offers_a_next_action` | Open |
+| SPEC-0014-R60 | Every new v2 string shall exist in `en` and `pt` under the v1 §4.1 grammar, with the two new first segments of §4.10, and shall pass `npm run i18n:check`; no new palette literal shall appear outside `tokens.ts`, and every new semantic pair shall be enumerated in `theme:check` and meet the v1 R14/R15 targets in both themes. | unit `new_catalogs_pass_parity_and_key_grammar`; unit `no_new_palette_literals_outside_tokens`; unit `new_token_pairs_meet_aa`; `npm run i18n:check`, `npm run theme:check` | Open |
+
+Status: `Open` → `Implemented (WP-7.x)` when its named tests are merged, →
+`Verified` only through §6.4's UX acceptance for its work package. v2 defines no
+benchmark-verified requirement (§6.2).
 
 ## 4. Interfaces
 
@@ -557,6 +669,386 @@ backend strings. Their current render sites are covered by R8: use
 localized phase key, or `common.state.working`/`common.error.generic` as
 appropriate. Raw extraction-detail list items are not shown as default v1 UI.
 
+### 4.8 Shell boundary for v2: commands, events, and schema 2
+
+v2 restates v1 §4.5's narrow boundary for the new command and event set. The
+rule is unchanged: **the webview calls commands and listens to events; it never
+touches SQLite, models, user files, or the filesystem.** A command body in
+`apps/desktop/src-tauri` may map arguments, apply interactive supersession, run
+the SPEC-0002 §10.4.5 forwarding loop, and translate a typed error into a typed
+command error. It contains no ranking, filtering, snippet, coverage, provisioning,
+provider-selection, or path logic (ADR-0015, SPEC-0002-R46).
+
+#### 4.8.1 Command inventory
+
+| Command | Status | Owner of the payload | Used by |
+|---|---|---|---|
+| `get_status` | v1, unchanged | SPEC-0002 §4.4 | v1 surfaces, Folders summary |
+| `list_roots`, `add_root`, `remove_root`, `set_root_watching` | v1, unchanged | SPEC-0002 §4.4 | Folders |
+| `start_index`, `cancel_index` | v1 façade, unchanged | SPEC-0007-R41 | Folders, manual reindex |
+| `get_document` | v1, unchanged | SPEC-0002 §4.4 | Preview text |
+| `open_document` | v1, unchanged | SPEC-0002 §5.4, ADR-0024 | Preview primary action |
+| `search_documents` | v1, unchanged; retired from the search view by WP-7.3 and kept in the shell until the §10.5.9 item 7 removal is authorized | SPEC-0002 §4.4 | none after WP-7.3 |
+| `start_search` | v2 | SPEC-0002-R46, §10.4.1 | WP-7.3, WP-7.5 |
+| `cancel_search` | v2 | SPEC-0002-R46 | WP-7.3 |
+| `get_capabilities` | v2 | SPEC-0002-R46, SPEC-0013 §4.4 | WP-7.4, WP-7.6 |
+| `get_index_status` | v2 **transport addendum** (§7.4 Q2) | SPEC-0007 §4.4 `IndexStatus` + SPEC-0013 §4.4 `RootCoverage` | WP-7.4, WP-7.6 |
+| `set_index_mode` | v2 **transport addendum** | SPEC-0007 §4.5 `IndexControl::set_mode`, published by SPEC-0002-R49 | WP-7.4 |
+| `reindex` | v2 **transport addendum** | SPEC-0007 §4.5 `IndexControl::reindex` | WP-7.4, WP-7.6 |
+| `get_code_indexing`, `set_code_indexing` | v2 **transport addendum** | SPEC-0008-R6 setting `index.code_indexing`, ADR-0024 | WP-7.6 |
+| `reveal_document` | v2, shell-only | ADR-0006 pattern (§5.10) | WP-7.7 |
+
+Every command takes only identifiers and primitives — a `String` root/document
+id, a query string, a limit, a filter object, an enum name. The v1 root commands
+keep taking the single path the native dialog returned (`add_root`,
+`start_index`), because that payload is frozen (v1 §4.5); **no v2 command takes a
+path**, no command takes a document path, the folder filter carries a
+root-relative prefix (§5.8), and no command returns a path it did not receive
+from the engine's own payload.
+
+`get_index_status` returns exactly the union of two published values, with no
+new engine type:
+
+```ts
+type IndexStatusView = {
+  status: IndexStatus;            // SPEC-0007 §4.4, unchanged
+  coverage: RootCoverage[];       // SPEC-0013 §4.4, unchanged
+};
+```
+
+Capabilities are **not** duplicated here: `get_capabilities` and
+`capabilities-changed` are their only source (SPEC-0013-R18, SPEC-0002-R40), so a
+capability never disagrees between two payloads.
+
+The four addendum commands are thin projections of surfaces that are already
+accepted: `Engine::index_control()` (SPEC-0002-R49 publishes SPEC-0007 §4.5
+verbatim), `Engine::capabilities()` (SPEC-0002-R40), the `RootCoverage` values
+of SPEC-0013-R19, and the SPEC-0008 code-indexing setting that ADR-0024
+decision 2 requires. They add no engine method, no engine type, and no
+`EngineError` variant; they only put those values on the existing transport.
+Adding them to SPEC-0002's §4.4/§10.4.5 tables is a transport-only amendment
+recorded in §7.4 Q2. Until it is recorded, WP-7.4's governor and coverage rows
+(R32, R35) cannot claim `Implemented`; WP-7.3, WP-7.5, WP-7.7, WP-7.8, and
+WP-7.9 are unaffected.
+
+#### 4.8.2 Event channels and schema 2
+
+| Channel | Payload | Source | Versioning rule |
+|---|---|---|---|
+| `index-progress` | `IndexProgress` | SPEC-0002 §4.2 `EngineEvents` (frozen v1) | v1 shape; never extended, never read for translated copy (v1 R8) |
+| `index-health` | `IndexHealth` | SPEC-0002 §4.2 `EngineEvents` (frozen v1) | v1 shape |
+| `index-event` | `IndexerEvent` | SPEC-0007 §4.4 | unversioned enum; an unknown variant is ignored and recorded only as a redacted developer diagnostic |
+| `provisioning-progress` | `ProvisionEvent` | SPEC-0013 §4.5 | unversioned enum; same unknown-variant rule |
+| `capabilities-changed` | `CapabilityChanged` payload of `ProvisionEvent` | SPEC-0013-R18, §4.5 | unversioned; the desktop re-reads `get_capabilities` after it |
+| `provider-diagnostics` | `ProviderDiagnostics` | SPEC-0012 §4.3 | `PROVIDER_DIAGNOSTICS_SCHEMA_VERSION` (currently 1); an unknown value hides the section's detail, never guesses a field |
+| search channel (`tauri::ipc::Channel<SearchUpdate>`) | `SearchUpdate` | SPEC-0002 §10.4.1 | payload unversioned; its `telemetry` is schema 2 |
+| (not a channel) `EngineConfigSnapshot` | `EngineConfigSnapshot` | SPEC-0002 §10.4.6 | `schema_version = 2` |
+
+**Schema-2 rule.** `SearchTelemetry.schema_version` and
+`EngineConfigSnapshot.schema_version` are the versioned v1.1 diagnostics that
+SPEC-0002-R41/R42 declare. The desktop shall read both values and shall treat an
+unknown value as "diagnostics unavailable in this build": the advanced
+diagnostics section shows a localized notice and no field-by-field detail, and
+the search view keeps rendering hits, stages, and filter counts, because none of
+those depends on telemetry. The desktop shall never derive a `config_hash`, a
+`ranking.sha256`, or a stage duration of its own, and shall never display a
+telemetry or snapshot value as a quality or speed claim.
+
+The `stage` field of an update serializes as `instant`, `hybrid`, `refined`, or
+`reranked` (SPEC-0002 §10.4.1); the desktop maps those four strings to keys and
+treats anything else as `search.stage.unknown` (R24).
+
+#### 4.8.3 Webview capabilities
+
+The capability file keeps the exact v1 §4.5 permission list:
+`core:default`, the five narrow window/webview setters, and `dialog:default`.
+v2 adds **no** permission: no `opener`, no `fs`, no `shell`, no `store`, no
+`http`, no `process`, no `updater`. Opening and revealing are Rust commands
+(ADR-0006, R52). The dialog plugin stays user-initiated only.
+
+### 4.9 Frontend modules, pure logic, and view models
+
+v2 adds these frontend-owned files. Paths and exported names are part of the
+contract; everything under `src/search`, `src/preview`, `src/indexing`,
+`src/provisioning`, and `src/settings` is pure TypeScript with no Tauri import,
+so it runs under `node --test` (v1 §6.1's rule).
+
+```text
+apps/desktop/src/api/desktop.ts        the single IPC boundary (R53)
+apps/desktop/src/api/types.ts          TS mirrors of the §4.8 payloads
+apps/desktop/src/search/session.ts     session slot, sequence, stale discard (R21)
+apps/desktop/src/search/emissions.ts   SearchUpdate -> ResultView (R19, R24, R25)
+apps/desktop/src/search/selection.ts   keyboard model, anchor reconcile (R20, R28)
+apps/desktop/src/search/filters.ts     FilterDraft <-> MetadataFilter (R37-R40)
+apps/desktop/src/preview/segments.ts   snippet text + highlights -> segments (R49, R50)
+apps/desktop/src/preview/locator.ts    Locator -> localized label (R51)
+apps/desktop/src/indexing/status.ts    IndexStatus -> governor/lane view (R35)
+apps/desktop/src/provisioning/status.ts ProvisionEvent -> progress view (R34)
+apps/desktop/src/settings/diagnostics.ts ProviderDiagnostics -> rows (R43)
+```
+
+```ts
+// search/session.ts
+export type SessionSlot = {
+  id: number;                 // SearchUpdate.session_id
+  last_sequence: number | null;
+  terminal: boolean;
+};
+export function acceptUpdate(
+  slot: SessionSlot,
+  update: SearchUpdate,
+): { slot: SessionSlot; applied: boolean };
+
+// search/emissions.ts
+export type ResultRow = { key: string; hit: SearchHit; snippet: HitSnippet | null };
+export type ResultView = {
+  rows: ResultRow[];
+  stage: Emission;            // "instant" | "hybrid" | "refined" | "reranked"
+  sequence: number;
+  took_ms: number;
+  is_final: boolean;
+  filter: FilterReport | null;
+};
+export function rowKey(hit: SearchHit): string;        // `${hit.doc_id}:${hit.chunk_id}`
+export function applyUpdate(previous: ResultView | null, update: SearchUpdate): ResultView;
+
+// search/selection.ts
+export type SelectionState = { selected: string | null; page_size: number };
+export function moveSelection(state: SelectionState, rows: ResultRow[],
+  key: "up" | "down" | "home" | "end" | "pageUp" | "pageDown"): SelectionState;
+export function reconcileSelection(state: SelectionState, rows: ResultRow[]): SelectionState;
+
+// search/filters.ts
+export type FilterError =
+  | "empty" | "dateOrder" | "sizeOrder" | "extensionGrammar" | "folderPrefix";
+export function toMetadataFilter(
+  draft: FilterDraft,
+): { ok: true; filter: MetadataFilter } | { ok: false; errors: FilterError[] };
+
+// preview/segments.ts
+export type Segment = { text: string; kind: "plain" | "exact" | "folded" };
+export function toSegments(text: string, highlights: Highlight[]): Segment[];
+
+// preview/locator.ts
+export function locatorLabel(locator: Locator): MessageKey; // never derived from offsets
+
+// indexing/status.ts
+export function governorView(status: IndexStatus): {
+  mode: "default" | "full_speed" | "paused";
+  lanes: { pending: number; in_flight: number; failed: number; throughput: number }[];
+  reconcile: ReconcileState;
+};
+
+// provisioning/status.ts
+export function provisionView(events: ProvisionEvent[]): {
+  assets: { id: string; received: number; total: number; state: ProvisionAssetState }[];
+};
+
+// settings/diagnostics.ts
+export function diagnosticRows(diagnostics: ProviderDiagnostics): DiagnosticRow[];
+```
+
+`applyUpdate` is total: it never throws, never reads a clock, never formats a
+number for display (that stays in the existing `I18n` module), and returns a new
+`ResultView` whose `rows` keep the order of `update.response.hits`. It attaches a
+`HitSnippet` only where `hit_index` is in range (R50). It is the only place that
+converts an engine payload into render data.
+
+### 4.10 i18n key and message policy for v2
+
+v1 §4.1 stays in force: flat JSON, `en` and `pt`, the same key grammar, per-message
+English fallback, CLDR plurals through `Intl`, no HTML in messages, and
+`npm run i18n:check` as the gate. v2 adds exactly two first segments to the
+allowed set — `provisioning` and `notices` — for first-run/download/repair copy
+and the third-party notices view. Every other v2 string uses an existing first
+segment (`search`, `folders`, `indexing`, `settings`, `preview`, `status`,
+`errors`, `common`, `nav`, `window`). No v1 key is renamed or removed.
+
+Additional v2 rules:
+
+1. One key per engine enum value, never a key per observed message: provider
+   states, provider refusals, capability kinds, capability failure reasons,
+   pause reasons, lane names, and locator kinds each get a
+   `…state.<enumValue>`/`…refusal.<enumValue>` style key, and a test iterates the
+   closed enum list so a new variant cannot ship untranslated (R43, R60).
+2. Dynamic identifiers remain data (v1 §4.6): provider, model, device, shape,
+   version, asset id, and root path are never interpolated into a message as
+   translated words; they are placed in a parameterised message as values.
+3. A stage, count, coverage, size, date, or duration is formatted through the v1
+   `I18n` helpers (`number`, `bytes`, `dateTime`, `date`), never by string
+   concatenation. Coverage uses `Intl.NumberFormat` with
+   `style: "percent"` and at most one fraction digit.
+4. Highlight text is never part of a message: the preview renders text nodes and
+   styles them with semantic tokens (R49). A truncation marker is a message plus
+   an accessible label, not an injected character in `SearchHit.snippet`.
+5. Error copy names the operation and the next action in one sentence (vision
+   §5.2) and never includes a typed error text, a path, or an asset path.
+
+The table fixes the key names that more than one work package shares. The full
+list is produced by each WP under these rules; a key not listed here is still
+bound by the grammar and by rule 1.
+
+| Key | en | pt |
+|---|---|---|
+| `search.stage.instant` | Instant | Imediato |
+| `search.stage.hybrid` | Hybrid | Híbrido |
+| `search.stage.refined` | Refined | Refinado |
+| `search.stage.reranked` | Reranked | Reordenado |
+| `search.stage.unknown` | Searching… | Pesquisando… |
+| `search.status.searchingStage` | Searching ({stage})… | Pesquisando ({stage})… |
+| `search.status.semanticPending` | Filename and keyword matches only. Semantic search is still preparing. | Somente nomes de arquivo e palavras-chave. A busca semântica ainda está sendo preparada. |
+| `search.notice.busy` | Search is busy. Try again in a moment. | A busca está ocupada. Tente novamente em instantes. |
+| `search.action.retry` | Try again | Tentar novamente |
+| `search.error.sessionFailed` | The search could not finish. | Não foi possível concluir a busca. |
+| `search.filter.extension.label` | File type | Tipo de arquivo |
+| `search.filter.date.label` | Modified | Modificado |
+| `search.filter.folder.label` | Folder | Pasta |
+| `search.filter.size.label` | Size | Tamanho |
+| `search.filter.action.clearAll` | Clear filters | Limpar filtros |
+| `search.filter.action.remove` | Remove filter {label} | Remover filtro {label} |
+| `search.filter.error.empty` | Choose at least one filter. | Escolha pelo menos um filtro. |
+| `search.filter.error.dateOrder` | The start date must be before the end date. | A data inicial deve ser anterior à final. |
+| `search.filter.error.sizeOrder` | The minimum size must be smaller than the maximum. | O tamanho mínimo deve ser menor que o máximo. |
+| `search.filter.report` | {examined} examined · {matched} matched · {returned} shown | {examined} examinados · {matched} correspondentes · {returned} exibidos |
+| `search.filter.incomplete` | Lower-ranked matches may be missing. | Resultados menos relevantes podem estar ausentes. |
+| `folders.coverage.label` | Semantic coverage | Cobertura semântica |
+| `folders.coverage.counts` | {embedded} of {total} passages | {embedded} de {total} trechos |
+| `folders.coverage.notReady` | Semantic search not ready | Busca semântica não disponível |
+| `folders.coverage.complete` | Complete | Completa |
+| `indexing.lane.pending` | Pending | Pendentes |
+| `indexing.lane.inFlight` | In progress | Em andamento |
+| `indexing.lane.failed` | Failed | Com falha |
+| `provisioning.firstRun.note` | Search works now. Semantic search starts automatically when its files are ready. | A busca já funciona. A busca semântica começa automaticamente quando os arquivos estiverem prontos. |
+| `provisioning.asset.downloading` | Downloading {asset} · {received} of {total} | Baixando {asset} · {received} de {total} |
+| `provisioning.asset.verifying` | Verifying {asset} | Verificando {asset} |
+| `provisioning.asset.installed` | {asset} installed | {asset} instalado |
+| `provisioning.action.repair` | Repair | Reparar |
+| `provisioning.error.offline` | You appear to be offline. Try again when the connection is back. | Você parece estar sem conexão. Tente novamente quando a conexão voltar. |
+| `provisioning.error.checksum` | A downloaded file does not match its checksum. Repair to continue. | Um arquivo baixado não corresponde ao seu checksum. Repare para continuar. |
+| `provisioning.error.insufficientSpace` | Not enough free disk space. Free {required} and try again. | Espaço em disco insuficiente. Libere {required} e tente novamente. |
+| `settings.diagnostics.title` | Advanced diagnostics | Diagnósticos avançados |
+| `settings.diagnostics.action.show` | Show diagnostics | Mostrar diagnósticos |
+| `settings.diagnostics.unsupported` | These diagnostics come from a newer version of the engine. | Estes diagnósticos vêm de uma versão mais nova do motor. |
+| `settings.provider.workload.query` | Query | Consulta |
+| `settings.provider.workload.indexing` | Indexing | Indexação |
+| `settings.provider.energyUnavailable` | Not measured | Não medido |
+| `settings.packs.title` | Optional packs | Pacotes opcionais |
+| `settings.packs.ocr.label` | Text in scanned documents (OCR) | Texto em documentos digitalizados (OCR) |
+| `settings.privacy.title` | Privacy | Privacidade |
+| `settings.privacy.body` | Everything stays on this computer: no account, no telemetry, no uploads. Only public, signed model files are downloaded. | Tudo fica neste computador: sem conta, sem telemetria, sem envios. Apenas arquivos de modelo públicos e assinados são baixados. |
+| `notices.title` | Third-party notices | Avisos de terceiros |
+| `preview.locator.page` | Page {page} | Página {page} |
+| `preview.locator.slide` | Slide {slide} | Slide {slide} |
+| `preview.locator.sheetCell` | Sheet {sheet}, cell {cell} | Planilha {sheet}, célula {cell} |
+| `preview.locator.line` | Line {line} | Linha {line} |
+| `preview.locator.region` | Region | Região |
+| `preview.action.reveal` | Show in folder | Mostrar na pasta |
+| `preview.truncation.leading` | Snippet starts earlier | O trecho começa antes |
+| `preview.truncation.trailing` | Snippet continues | O trecho continua |
+
+### 4.11 The two-theme rule for v2
+
+Exactly two token sets stay the rule (v1 R10–R15, ADR-0012). v2 adds no palette,
+no third theme, and no per-surface override:
+
+- Components consume only `--color-<token>` variables produced by `theme.ts`; a
+  new literal in component CSS fails `npm run theme:check`.
+- If a v2 state needs a role the token set lacks, the token is added to **both**
+  `light` and `dark`, its pairs are enumerated in `check-theme.mjs`, and both
+  themes are inspected. The pairs v2 must add are: selected chip text on
+  `selected`/`accent`, stage badge text on `panelRaised`, progress track and bar
+  on `panel`/`accent`, notice text on `infoBg`/`warningBg`/`dangerBg`/
+  `successBg`, listbox row text and marker on `selected` and `hover`, focused
+  row indicator (`focusRing`) against `selected`, highlighted text on `mark`
+  with `onMark`, and disabled text on `disabled`.
+- Highlight rendering uses the `mark`/`onMark` pair for exact matches and the
+  same pair with `accentText`-weighted decoration for folded matches; a folded
+  highlight must remain distinguishable from an exact one without relying on
+  colour alone (a dotted underline), so WCAG 1.4.1 is not violated.
+- Both themes are a manual check for every v2 surface until WP-7.8's component
+  tests exist; after that, the component tests render both themes and the manual
+  matrix shrinks to native-window and screen-reader checks.
+
+### 4.12 Keyboard and accessibility contract
+
+| Surface | Roles and keyboard |
+|---|---|
+| Result list | one tab stop, `role="listbox"` with `role="option"` rows and `aria-activedescendant`; ArrowUp/Down, Home/End, PageUp/PageDown; Enter loads the preview (R28) |
+| Query input | `role="searchbox"`; Enter submits; Escape clears the input when it is empty of a session, otherwise cancels the session (R22) |
+| Filter chips | `role="list"`; each chip is a button with the localized remove name; Backspace removes the last chip while the filter row has focus; the clear-all action is a button (R41) |
+| Stage/status line | `role="status"`, `aria-live="polite"`, announcing the stage and result count at most once per settled emission (R58) |
+| Preview | `role="region"` with an accessible name; the v1 R17 splitter keeps `role="separator"` and its ARIA values; close returns focus to the results row that opened it |
+| Diagnostics | a disclosure (`aria-expanded`) over a static table; no focusable cell unless it is an action |
+| Errors | `role="alert"` for a failed session or a provisioning failure, with the next action as the first focusable element (R59) |
+
+Rules: no keyboard trap; focus is always visible in both themes; `prefers-reduced-motion: reduce` disables reorder transitions and progress animation; every icon-only action has a localized accessible name; and a removed row, a removed chip, or a closed dialog returns focus deterministically (R20, R59).
+
+### 4.13 Performance expectations
+
+The UI must not be the reason a stage feels slow, and it must never hide or
+reorder an emission. These targets are **provisional diagnostics**, measured in
+the implementing work package's report with `performance.mark`/`measure` around
+the emission→paint path; none of them is a locked budget, and none of them is an
+S*, I*, R*, or Q* row (SPEC-0002 §10.6.2 owns the latency budgets).
+
+| ID | Target (dev machine, 50 hits) | Measured by |
+|---|---|---|
+| P-UI1 | received → list painted ≤ 16 ms, one frame | WP-7.3 report |
+| P-UI2 | reorder with 30 % new hits ≤ 8 ms | WP-7.3 report |
+| P-UI3 | no single main-thread task > 50 ms during a session | WP-7.3 report |
+| P-UI4 | one 320-character snippet segmented ≤ 1 ms | WP-7.7 report |
+| P-UI5 | 1,000 `index-event`/`provisioning-progress` events applied ≤ 16 ms total, no unbounded queue | WP-7.4 report |
+
+Consequences that are requirements, not targets: no debounce or coalescing that
+delays or merges an emission (R23); no per-hit IPC call (R19, R53); no scroll
+jump or remount on update (R29); and no unbounded in-memory history of updates
+(the desktop keeps the last applied `ResultView` and the session slot, R19, R21).
+
+### 4.14 Testability before WP-7.8
+
+WP-7.8 owns the IPC seam and the component suite, but WP-7.3–WP-7.7 must be
+provable before it lands. The split is:
+
+- **Unit-testable from the first commit of each WP**, with Node 24's `node:test`
+  and no React renderer, because §4.9's modules are pure and take plain payload
+  objects: `acceptUpdate`, `applyUpdate`, `rowKey`, `moveSelection`,
+  `reconcileSelection`, `toMetadataFilter`, `toSegments`, `locatorLabel`,
+  `governorView`, `provisionView`, `diagnosticRows`. Their tests construct
+  literal `SearchUpdate`/`IndexStatus`/`ProvisionEvent` values in the fixture
+  style of `apps/desktop/tests/unit/` and assert view models, not DOM.
+- **Manual-only until WP-7.8:** component rendering, focus order, live-region
+  behaviour, native window and screen-reader checks. §6.4's matrix is mandatory
+  and is not reported as an automated test.
+- **WP-7.8 then adds** the fake transport, component tests (§6.1 v2 table), and
+  the optional WebDriver smoke job (R56), and it converts the manual rows it can
+  cover; the native and screen-reader rows stay manual.
+
+The fake transport is one object satisfying `src/api/desktop.ts`'s interface,
+returning fixtures and pushing fixture events. It is the only test seam; a test
+never stubs a Tauri global.
+
+### 4.15 Security: CSP and file actions
+
+- **CSP (R57).** `tauri.conf.json` shall replace `"csp": null` with a policy
+  whose minimum is: `default-src 'self'`; `script-src 'self'`; `style-src 'self'
+  'unsafe-inline'` (React style attributes and Tauri's injected styles; inline
+  **script** stays forbidden); `img-src 'self' asset: data:`; `font-src 'self'`;
+  `connect-src 'self' ipc: http://ipc.localhost` (the Tauri IPC transport);
+  `object-src 'none'`; `base-uri 'self'`; `form-action 'none'`;
+  `frame-ancestors 'none'`. No `http:`/`https:` origin appears in a release
+  policy. The Vite dev server origin belongs in the dev-only config
+  (`tauri.linux.conf.json`/dev overrides), never in the shipped policy, and the
+  dev exception is documented in the WP-7.9 report.
+- **File actions (R52).** `open_document` and `reveal_document` are the only
+  file actions, they take a document id, they resolve the path inside the shell
+  from `Engine::document_path`, they reject an unknown or stale id before any OS
+  call, they normalise Windows verbatim paths in one place, and they are tested
+  with the existing `#[cfg(test)]` fakes. Source files and every non-allowlisted
+  type are revealed, never opened (ADR-0024 decision 4).
+- **No new network.** The desktop makes no request of its own; provisioning
+  requests remain SPEC-0013's, made by the engine's provisioner. There is no
+  telemetry client, no crash reporter, no update checker in the webview.
+
 ## 5. Behavior details
 
 ### 5.1 Locale resolution and changes
@@ -654,6 +1146,197 @@ width live and persists it on release. `ArrowLeft`/`ArrowRight` widen/narrow by
 420 px. A stored value that is not a finite integer of at least 300 is ignored.
 Below 900 px the preview stays hidden as before. No engine call is involved.
 
+### 5.6 Search session lifecycle in the UI
+
+The desktop mirrors the SPEC-0002 §10.5.1 state machine without owning any of
+it. What it holds is one session slot per active search:
+
+```text
+idle ──submit──> starting ──update*──> streaming ──final update──> settled
+                    │                     │
+                    ├─SearchBusy────────> idle (previous list kept, transient notice)
+                    └─other error───────> idle (previous list kept, error + retry)
+                                          └──cancel/Escape/new query──> cancelled
+```
+
+Rules:
+
+1. **Submit** starts a new session (the engine supersedes the previous one,
+   SPEC-0002-R33), sets the slot, and leaves the previous `ResultView` rendered.
+   The list is replaced by the first update of the new session, never by an empty
+   placeholder (R22).
+2. **Emission order is the render order.** `applyUpdate` is called for each
+   update in arrival order and its output is rendered as is; the UI never sorts,
+   re-scores, or merges (R19). SPEC-0002 §10.5.5 states why: a hit's score is
+   normalized over the list of its own emission, so it can change between
+   emissions, and only the final emission's scores are comparable.
+3. **Identity, not index.** Rows are keyed by `(doc_id, chunk_id)`; selection and
+   focus are keyed the same way, so `Hybrid` inserting hits above the current
+   selection does not move the selection (R20).
+4. **Stage narrative.** Each update shows its stage label, the cumulative
+   `took_ms`, and the result count; `Reranked` is shown only when it arrives, and
+   its absence is not an error (SPEC-0002 §10.5.2, ADR-0027). `is_final` is the
+   only completion signal (R24).
+5. **No speculative work.** The desktop does not request the next stage, does not
+   poll, does not re-issue a slower query to "improve" a list, and does not cache
+   a previous query's hits for reuse across sessions.
+6. **Teardown.** Leaving the view, closing the window, or shutting down cancels
+   the active session and drops the slot; no update arriving after that changes
+   state (R21).
+
+### 5.7 Stale, superseded, cancelled, busy, failed
+
+| Situation | Engine signal | Desktop behavior |
+|---|---|---|
+| A late update from a replaced query | `session_id` ≠ active | discard silently; no notice (R21) |
+| A duplicate or out-of-order update | `sequence` ≤ last applied | discard silently (R21) |
+| The user submits a new query | engine supersedes | previous list stays until the new first update; no error (R22) |
+| The user presses Escape | `Finished(Cancelled)` | keep the last list; show the idle state; no error (R22, R27) |
+| Admission limit reached | `EngineError::SearchBusy` | keep the list, transient localized notice, no auto-retry (R26) |
+| A required stage failed | `Finished(Failed{..})` | keep the last list, localized error + retry, never the error text (R27) |
+| An optional stage degraded | `events[]` with a degraded entry | render the list; show the degraded note once in the stage line, not as an error (SPEC-0002-R35) |
+| Provisioning/semantic not ready | capability state | keep search working; state lexical-only once (R25, R33) |
+
+The desktop never converts a `Cancelled` or `Superseded` outcome into an error,
+never retries a failed session on its own, and never shows a modal for a
+transient condition.
+
+### 5.8 Filters
+
+1. A chip carries exactly one predicate of `MetadataFilter`
+   (SPEC-0002 §9.4.3): `extensions[]`, a `{after, before}` date pair, a
+   `{root_id, relative_prefix}` folder, or a `{min_bytes, max_bytes}` pair.
+   Multiple chips of the same kind merge into one predicate list — extensions
+   are ORed and deduplicated and sorted, date and size keep one bound pair — and
+   different kinds are ANDed by the engine, not by the UI (R37).
+2. Validation happens in `toMetadataFilter` before the call (R38). The engine
+   remains the authority: if it still rejects the request (for example a
+   `MetadataUnavailable` predicate), the desktop shows the localized explanation
+   and offers removal of that chip (R39).
+3. Dates are chosen with a locale-formatted date input, converted to UTC
+   nanoseconds at day boundaries (inclusive start of day, exclusive start of the
+   following day for an end date), and never sent as a local string; sizes are
+   entered in binary units and converted to exact bytes.
+4. The folder predicate is a root chosen from `list_roots` plus a relative
+   prefix inside it, picked with the native folder dialog or typed; the desktop
+   normalises it to POSIX with a trailing slash, refuses a value outside the
+   selected root, and sends only `{root_id, relative_prefix}` to the engine. The
+   normalisation uses only data the engine already returned, so the engine never
+   receives a webview-supplied absolute path.
+5. Filters are **in memory only** (R41): they are not persisted, not restored on
+   restart, and are cleared by the explicit clear-all action.
+6. The v1.1 rule that `search_with` rejects interactive filters stays true
+   because the desktop never calls `search_with` (R39).
+
+### 5.9 Folders, coverage, provisioning, and the governor
+
+1. **Roots.** The view renders the engine's roots and the engine's watch state
+   (R31). Removing a root and adding one go through the v1 commands unchanged; a
+   notices sentence states what happened, using the v1 catalog keys where they
+   exist.
+2. **Coverage.** v2 shows the per-root semantic coverage from `RootCoverage`
+   (SPEC-0013 §4.4, R19): exact counts, a percent formatted for the locale, `1.0`
+   for an empty root, and the "not ready" state — not 0 % as a failure — when no
+   semantic generation exists (R32).
+3. **Lexical-first.** Nothing in the app gates on provisioning: a fresh install
+   with no assets searches filename and lexical immediately (ADR-0018), the
+   semantic state is stated once, and the first-run note says semantic search
+   will start by itself (R33, `provisioning.firstRun.note`).
+4. **Downloads.** Progress comes from `received`/`total` of the current asset, a
+   resumed attempt continues from its offset, and a failure offers repair with a
+   localized reason derived from the typed `ProvisionErrorKind`
+   (SPEC-0013 §5.6, R34). No download starts because hardware was detected
+   (ADR-0025 item 5).
+5. **Governor.** Pause/Resume calls `set_index_mode`; Full speed is an action
+   that is shown only while `GovernorStatus.mode == full_speed`, reverts on
+   `ModeChanged` (including the AC-power-loss transition of ADR-0025 item 4 and
+   `full_speed_endedPowerLost` from v1 §7.3), is never written to storage, and
+   says so while on battery (R35). Pause follows SPEC-0007-R1: it persists and
+   survives a restart, and it never pauses search.
+6. **Health.** Counts and localized states only; a raw engine message is not
+   translated and not echoed (R36, v1 R8).
+
+### 5.10 Preview, highlights, locators, open versus reveal
+
+1. Selecting a hit loads the preview from the hit already in the update — the
+   snippet text and `HitSnippet` are in the payload, so no extra call is needed
+   for the highlighted view. `get_document` is used only for the surrounding
+   document text when the UI offers it, and it is not called for every row.
+2. **Highlights.** `HitSnippet.highlights` are byte ranges into
+   `SearchHit.snippet` (SPEC-0002-R39, SPEC-0011-R32). `toSegments` walks the
+   string once by UTF-8 byte offsets, emits plain and highlighted segments, and
+   drops any range that is empty, inverted, or out of bounds (R49, R50). No
+   `dangerouslySetInnerHTML`, no `innerHTML`, no Markdown, and no re-flow: the
+   text is rendered exactly as received, including newlines and tabs.
+3. **Truncation.** A leading or trailing flag renders a marker element with the
+   localized accessible label; the snippet string itself is untouched
+   (SPEC-0011-R5).
+4. **Locators.** `HitSnippet.locator` (SPEC-0011-R21) is rendered as a localized
+   label by kind; the desktop never recomputes a locator from offsets and never
+   shows a page number it inferred from the hit's `page` field when a locator is
+   present.
+5. **Open versus reveal.** The primary action calls `open_document`, which opens
+   an allowlisted document and reveals anything else; the secondary action calls
+   `reveal_document`, which always reveals. Both take only the document id
+   (R52). "Open at locator" is offered only where the shell has a tested
+   mechanism for that format; otherwise the document opens at the top and the
+   locator label stays visible in the preview (R51, §7.4 Q4).
+6. **Preview width.** v1 R17 and §5.5 are unchanged, including the keyboard
+   resize and the persisted `seeky.ui.previewWidth.v1`.
+
+### 5.11 Settings, diagnostics, notices, and packs
+
+1. **Structure.** Settings keeps the v1 order (Keyword/Preferences first) and
+   adds, in this order: indexing options, optional packs, notices, privacy, and
+   a collapsed advanced-diagnostics section (R42). The v1 "Active engine" and
+   "Model paths" blocks move inside that disclosure. Nothing on the default view
+   names a model, a provider, or a path. Inside the disclosure a path is
+   truncated to its last segment by default, with an explicit reveal for the full
+   value, and it is never logged, copied to the clipboard automatically, or sent
+   anywhere.
+2. **Provider policy.** `Auto`, `CPU`, and each validated provider present on the
+   machine; `Auto` describes itself as the fastest validated option for this
+   computer rather than naming a fixed order (ADR-0025 item 2, v1 §7.3). A
+   policy change applies to new sessions without a restart (SPEC-0012-R12).
+3. **Diagnostics.** Rows come from `ProviderDiagnostics`
+   (`PROVIDER_DIAGNOSTICS_SCHEMA_VERSION`): state, driver, `QueryLatency
+   {p50_us,p95_us}` or `IndexingThroughput {items_per_second}`, energy per
+   1,000 items or "not measured", the chosen provider per workload, and the
+   refusal reason for every refused provider (R43). A refusal is an explanation,
+   not an error state.
+4. **GPU tier.** At most one dismissible offer, persisted through the engine
+   (SPEC-0012-R10); confirming shows download size and reindex cost first
+   (ADR-0025 item 6) and installs nothing without confirmation (R44).
+5. **Notices.** The view renders the deterministic document of SPEC-0013-R26. It
+   is compiled in or returned by the engine; the view adds no path, timestamp, or
+   host data and needs no network (R45).
+6. **Optional packs.** OCR today, visual later: shown with size and licence,
+   off by default, installed only on an explicit action, removable, and absent
+   from the list when the build has no such pack (R46, ADR-0023).
+7. **Privacy.** A static localized statement of P3 with no switch (R47). There is
+   no analytics, telemetry, crash-report, or update-check control, because none
+   of those exists.
+
+### 5.12 Error recovery matrix
+
+Every failure the UI can show has one visible message, one next action, and a
+defined focus destination (R59).
+
+| Failure | Message key | Next action | Focus |
+|---|---|---|---|
+| `start_search` rejected (validation) | the filter-specific error (R38) | fix the chip | the offending control |
+| `SearchBusy` | `search.notice.busy` | retry by submitting again | the query input |
+| Session `Failed` | `search.error.sessionFailed` | `search.action.retry` | the retry button |
+| `MetadataUnavailable` for a filter | `search.filter.*` explanation | remove that chip | the chip |
+| Preview document missing or stale | `errors.preview.load` | reload the list / reveal | the preview close button |
+| Open/reveal refused | `errors.preview.open` | try reveal | the action button |
+| Provisioning failure | the typed reason key (R34) | `provisioning.action.repair` | the repair button |
+| Unsupported diagnostics schema | `settings.diagnostics.unsupported` | none (informational) | the disclosure header |
+| Indexing paused (disk, battery, user) | the pause-reason key | resume or free space | the pause control |
+
+No path, document text, query, asset path, or engine error text appears in any
+of these messages.
+
 ## 6. Acceptance
 
 ### 6.1 Tests
@@ -722,6 +1405,170 @@ Implementation PRs for WP-7.1/WP-7.2 also run the AGENTS.md §5 checks and
 `npm run i18n:check`, `npm run theme:check`, and `npm run test:unit` from
 `apps/desktop`. No hardware-dependent test is required.
 
+#### v2 tests (WP-7.3–WP-7.9)
+
+v2 keeps the v1 split: pure modules are unit-tested with Node 24's `node:test`
+under `apps/desktop/tests/unit/` from the first commit of each work package
+(§4.14), component tests arrive with WP-7.8, and the manual rows of §6.4 stay
+mandatory until then. Fixtures are literal `SearchUpdate`, `IndexStatus`,
+`ProvisionEvent`, `ProviderDiagnostics`, and `SearchHit`/`HitSnippet` values
+committed beside the tests; no test starts an engine, opens a window, or stubs a
+Tauri global. Each name below carries its requirement ID in the test name or a
+doc comment.
+
+| Test | Requirement IDs |
+|---|---|
+| **WP-7.3** | |
+| `search_view_uses_only_the_declared_commands` (inspection) | R18 |
+| `no_new_capability_permission_is_added` (inspection) | R18, R52 |
+| `update_replaces_the_full_list` | R19 |
+| `hits_are_keyed_by_doc_and_chunk_id` | R19 |
+| `list_is_never_sorted_by_score` | R19 |
+| `selection_follows_the_same_hit_across_emissions` | R20 |
+| `focus_survives_a_reorder` | R20 |
+| `scroll_anchor_survives_items_inserted_above` | R20 |
+| `removed_hit_moves_anchor_to_a_neighbour` | R20 |
+| `update_from_a_previous_session_is_discarded` | R21 |
+| `non_increasing_sequence_is_discarded` | R21 |
+| `update_after_a_terminal_outcome_is_discarded` | R21 |
+| `new_query_supersedes_the_previous_session` | R22 |
+| `previous_list_stays_until_the_first_update` | R22 |
+| `escape_cancels_and_keeps_the_last_list` | R22 |
+| `superseded_session_shows_no_error` | R22, R27 |
+| `typing_does_not_start_a_session` | R23 |
+| `every_emission_is_applied_exactly_once` | R23 |
+| `emissions_are_applied_in_arrival_order` | R23 |
+| `stage_label_follows_the_emission` | R24 |
+| `completion_is_shown_only_after_the_final_flag` | R24 |
+| `unknown_stage_uses_a_localized_generic` | R24 |
+| `empty_instant_keeps_the_previous_list` | R25 |
+| `final_empty_emission_shows_the_empty_state` | R25 |
+| `pending_semantic_capability_is_explained_once` | R25, R33 |
+| `search_busy_keeps_the_previous_list` | R26 |
+| `search_busy_is_a_transient_notice_not_a_modal` | R26 |
+| `search_busy_is_not_retried_automatically` | R26 |
+| `cancelled_and_superseded_are_not_errors` | R27 |
+| `failed_session_keeps_the_last_list_and_offers_retry` | R27 |
+| `session_error_text_is_never_displayed` | R27 |
+| `arrow_keys_move_selection_and_stop_at_the_ends` | R28 |
+| `home_and_end_select_the_first_and_last_hit` | R28 |
+| `enter_loads_the_selected_hit_preview` | R28 |
+| `focus_moves_to_a_neighbor_when_the_selected_hit_disappears` | R28 |
+| `unchanged_rows_are_not_remounted` | R29 |
+| `container_scroll_offset_is_stable_on_reorder` | R29 |
+| `no_transition_animates_a_reordered_row` | R29 |
+| `only_documented_preferences_are_persisted` | R30, R41 |
+| `query_and_paths_are_not_logged` | R30 |
+| `notices_and_errors_contain_no_document_identifiers` | R30 |
+| **WP-7.4** | |
+| `root_rows_render_from_engine_data` | R31 |
+| `root_watch_toggle_calls_set_root_watching` | R31 |
+| `watch_state_comes_from_the_engine_reply` | R31 |
+| `coverage_uses_exact_counts` | R32 |
+| `coverage_without_a_generation_is_not_an_error` | R32 |
+| `empty_root_coverage_is_complete` | R32 |
+| `coverage_is_never_estimated` | R32 |
+| `search_is_available_while_semantic_is_not_ready` | R33 |
+| `no_blocking_provisioning_wall` | R33 |
+| `capability_change_updates_the_status_line` | R33 |
+| `download_progress_uses_received_and_total` | R34 |
+| `resumed_download_continues_at_the_recorded_offset` | R34 |
+| `provision_failure_offers_repair_with_a_localized_reason` | R34 |
+| `lane_status_renders_pending_and_throughput` | R35 |
+| `full_speed_is_shown_only_while_the_engine_reports_it` | R35 |
+| `mode_change_event_reverts_the_control` | R35 |
+| `full_speed_is_never_persisted` | R35 |
+| `full_speed_on_battery_is_stated` | R35 |
+| `health_renders_counts_not_raw_messages` | R36 |
+| `extraction_issue_count_is_localized` | R36 |
+| `raw_progress_message_is_not_shown_as_copy` | R36 |
+| **WP-7.5** | |
+| `filter_chips_map_to_metadata_filter_fields` | R37 |
+| `no_client_side_result_filtering` | R37 |
+| `extension_values_are_normalized` | R37 |
+| `invalid_date_range_is_rejected_before_the_call` | R38 |
+| `empty_filter_is_not_sent` | R38 |
+| `size_bounds_are_ordered` | R38 |
+| `folder_prefix_is_posix_with_a_trailing_slash` | R38 |
+| `date_bounds_are_utc_nanoseconds` | R38 |
+| `filters_are_sent_on_the_session_command` | R39 |
+| `search_with_is_never_used_by_the_desktop` | R39 |
+| `metadata_unavailable_filter_is_explained_and_removable` | R39 |
+| `active_chips_are_visible_and_removable` | R40 |
+| `filter_report_counts_are_localized` | R40 |
+| `possibly_incomplete_shows_a_hint` | R40 |
+| `chip_remove_is_keyboard_reachable` | R41 |
+| `filter_errors_are_announced_and_linked` | R41 |
+| `filters_are_not_persisted` | R41 |
+| **WP-7.6** | |
+| `advanced_diagnostics_are_behind_a_disclosure` | R42 |
+| `default_settings_view_shows_no_model_internals` | R42 |
+| `code_indexing_defaults_off` | R42 |
+| `diagnostic_paths_are_truncated_by_default` | R42 |
+| `provider_state_and_refusals_are_localized` | R43 |
+| `measurement_shows_p95_and_throughput_per_workload` | R43 |
+| `unavailable_energy_is_stated_not_estimated` | R43 |
+| `policy_change_does_not_need_a_restart` | R43 |
+| `gpu_tier_offer_is_shown_once_and_dismissible` | R44 |
+| `gpu_tier_confirmation_shows_size_and_reindex_cost` | R44 |
+| `gpu_tier_never_downloads_without_confirmation` | R44 |
+| `notices_view_renders_the_deterministic_document` | R45 |
+| `notices_view_adds_no_paths_or_timestamps` | R45 |
+| `notices_identifiers_are_not_translated` | R45 |
+| `optional_packs_are_off_by_default` | R46 |
+| `pack_install_shows_size_and_licence_first` | R46 |
+| `visual_pack_entry_is_absent_without_the_pack` | R46 |
+| `privacy_statement_is_localized_and_static` | R47 |
+| `no_telemetry_or_analytics_control_exists` | R47 |
+| `settings_status_uses_the_shared_view_model` | R48 |
+| `technical_identifiers_are_not_translated` | R48, R60 |
+| **WP-7.7** | |
+| `highlights_render_as_text_segments` | R49 |
+| `no_markup_is_injected_by_the_preview` | R49 |
+| `truncation_markers_follow_the_flags` | R49 |
+| `snippets_align_by_hit_index` | R50 |
+| `invalid_ranges_drop_the_highlight_not_the_text` | R50 |
+| `snippet_text_is_never_reflowed` | R50 |
+| `locator_labels_are_localized_per_kind` | R51 |
+| `locator_is_never_derived_from_offsets` | R51 |
+| `open_at_locator_is_offered_only_where_supported` | R51 |
+| `open_and_reveal_take_only_a_document_id` | R52 |
+| `reveal_document_never_opens_a_source_file` (shell unit, `src-tauri`) | R52 |
+| `no_opener_or_fs_permission_is_added` (inspection) | R52 |
+| **WP-7.8** | |
+| `components_do_not_call_invoke_or_listen` | R53 |
+| `api_surface_matches_the_command_inventory` | R53, R18 |
+| `fake_transport_satisfies_the_api_interface` | R53 |
+| `pure_modules_own_computation` | R54 |
+| `components_render_view_models_only` | R54 |
+| `no_formatting_or_filtering_in_components` (inspection) | R54 |
+| `search_view_renders_each_emission_from_a_fake_transport` | R55 |
+| `folders_view_renders_coverage_and_governor_states` | R55 |
+| `settings_view_renders_provider_diagnostics` | R55 |
+| `preview_renders_highlights_from_a_fake_transport` | R55 |
+| `component_states_render_in_both_locales` | R55 |
+| `e2e_smoke_searches_previews_and_switches_theme_and_locale` (dormant job) | R56 |
+| **WP-7.9** | |
+| `csp_is_not_null_and_allows_no_remote_origin` (inspection) | R57 |
+| `csp_allows_no_unsafe_eval_or_inline_script` (unit over the parsed policy) | R57 |
+| `results_announce_stage_and_count_politely` | R58 |
+| `focus_is_visible_in_both_themes` | R58 |
+| `dialog_focus_is_trapped_and_restored` | R58 |
+| `reduced_motion_disables_transitions` | R58 |
+| `landmarks_and_heading_order` | R58 |
+| `every_v2_action_is_keyboard_reachable` | R59 |
+| `error_focus_returns_to_the_originating_control` | R59 |
+| `every_error_state_offers_a_next_action` | R59 |
+| `new_catalogs_pass_parity_and_key_grammar` | R60 |
+| `no_new_palette_literals_outside_tokens` | R60 |
+| `new_token_pairs_meet_aa` | R60 |
+
+Every v2 PR also runs the AGENTS.md §5 checks, `npm run i18n:check`,
+`npm run theme:check`, and `npm run test:unit` from `apps/desktop`. No new
+production dependency, model, or asset is required by v2, so no hardware test and
+no `cargo deny` change is expected; a PR that needs one stops and reports
+(§4.8, ADR-0022).
+
 ### 6.2 Benchmark gates
 
 | Gate | Dataset/split | Tier | Threshold | Baseline report |
@@ -731,6 +1578,22 @@ Implementation PRs for WP-7.1/WP-7.2 also run the AGENTS.md §5 checks and
 The implementation PR records the production frontend gzip-size delta for the
 chosen i18n approach and catalogs as diagnostic evidence, without claiming a
 speed improvement or introducing a locked size budget.
+
+v2 adds no gate and claims no row. Its only measurements are the provisional
+UI-side diagnostics of §4.13, recorded in the implementing work package's report:
+
+| Measurement | Dataset | Tier | Threshold | Report |
+|---|---|---|---|---|
+| P-UI1 received→painted, 50 hits | `sdc-smoke` dev, 40 queries | dev machine | ≤ 16 ms (provisional) | WP-7.3 report |
+| P-UI2 reorder, 30 % new hits | same | dev machine | ≤ 8 ms (provisional) | WP-7.3 report |
+| P-UI3 longest main-thread task | same | dev machine | ≤ 50 ms (provisional) | WP-7.3 report |
+| P-UI4 snippet segmentation | 320-character snippet | dev machine | ≤ 1 ms (provisional) | WP-7.7 report |
+| P-UI5 event burst | 1,000 synthetic events | dev machine | ≤ 16 ms total, no queue growth | WP-7.4 report |
+
+A missed provisional target is reported as missed and becomes a follow-up in the
+work package row; it never blocks a merge and never becomes a locked budget
+without an ADR. S1–S6 remain SPEC-0002 §10.6.2's and are measured headlessly, not
+in the webview.
 
 ### 6.3 Inspection
 
@@ -747,6 +1610,52 @@ speed improvement or introducing a locked size budget.
 - No production dependency is added under the recommended design. The normal
   TypeScript build, Prettier check, hardware-free Rust tests, and existing
   golden test remain green.
+
+v2 adds:
+
+- No engine crate, no engine API, and no SPEC-0002 payload changes: the diff is
+  `apps/desktop/src`, `apps/desktop/src-tauri` (commands, capability file, shell
+  tests), `apps/desktop/tests`, `apps/desktop/scripts`, `tauri.conf.json`
+  (window/CSP only), and `package.json` only if a test or lint script needs one.
+- The four §4.8.1 addendum commands are the only new Rust surface, each a
+  projection of an accepted engine value, each with a unit test, and each
+  containing no ranking, filtering, snippet, coverage, or path logic.
+- `apps/desktop/src-tauri` still imports no ranking, store, or extraction crate
+  and holds no query, filter, or snippet logic (SPEC-0002-R46).
+- `apps/desktop/src` imports no Tauri API outside `src/api/desktop.ts` (R53) and
+  performs no filtering, sorting, scoring, offset conversion, or formatting in a
+  component (R54).
+- `tauri.conf.json` sets a strict CSP (R57) and the capability file still lists
+  only the v1 §4.5 permissions (R18, R52).
+- No `localStorage` key beyond v1 §4.2's three; no `fetch`, `XMLHttpRequest`,
+  `WebSocket`, or `sendBeacon` call exists in `apps/desktop/src` (R30, P3).
+- `npm run i18n:check`, `npm run theme:check`, `npm run test:unit`,
+  `npm run build`, and `npm run format:check` pass from `apps/desktop`; the
+  workspace §5 Rust checks pass because the shell still compiles without new
+  warnings.
+
+### 6.4 v2 UX acceptance criteria (per work package)
+
+A v2 work package is **Verified** only when its automated tests are merged, the
+row's manual checks below pass on the reference machine, and the frontend checks
+are green. The manual matrix is mandatory before WP-7.8 (v1 §6.1's rule) and
+shrinks to native-window and assistive-technology rows afterwards.
+
+| WP | Manual acceptance checks |
+|---|---|
+| WP-7.3 | Submit a query on a folder whose semantic coverage is partial: `Instant` appears first, the list grows through `Hybrid`/`Refined`, the selected row does not move, typing a new query mid-flight replaces the list without a flash; Escape cancels; a 50-hit list stays smooth; only one search field is reachable by Tab; ArrowUp/Down/Home/End/PageUp/PageDown/Enter all work; both themes and both locales show no clipped stage label or untranslated string |
+| WP-7.4 | Fresh profile with no assets: search works while the download runs; the semantic state reads "not ready", not an error or 0 %; a paused download resumes at its offset; a corrupt asset offers repair; Pause persists across a restart; Full speed reverts when the backlog drains, when the app restarts, and when AC power is lost; no blocking wall exists |
+| WP-7.5 | Add one chip per kind and confirm each narrows the list server-side (counts change); an impossible date range and a reversed size range are refused inline; a filter the index cannot serve explains itself and can be removed; FilterReport counts match the visible list; chips are removable by keyboard; filters do not survive a restart |
+| WP-7.6 | Settings shows no model name on the default view; the disclosure reveals provider state, measurements, chosen provider, and refusal reasons; changing the policy changes the next session only; "Index source code" is off after a fresh install and turning it on reindexes; notices render offline with no path or timestamp; a pack shows size and licence before installing and nothing installs on detection; the privacy statement has no switch |
+| WP-7.7 | Highlights align with the snippet text and survive a reranked reorder; a snippet with a decomposed accent and a CJK snippet render without splitting a cluster; leading/trailing truncation markers appear only with their flags; a PDF shows its page label, a spreadsheet its sheet/cell, a text file its line; Open opens an allowlisted type and reveals a `.py`; Show in folder always reveals; no path is passed to the webview |
+| WP-7.8 | Every view renders from the fake transport in both locales; keyboard paths of R28/R41 run in component tests; the WebDriver smoke job (if enabled) passes on Windows; a review of `src` finds no `invoke`/`listen` outside `src/api/desktop.ts` |
+| WP-7.9 | CSP: a remote script, a remote stylesheet, and `eval` are all blocked, while the app works; keyboard-only traversal of every v2 surface shows a visible focus ring in both themes; a screen reader announces the result count once per settled emission and the stage change; dialog focus is trapped and restored; reduced motion removes reorder animation; both themes and both locales pass the expanded contrast matrix |
+
+The named manual checks that the requirement rows cite are exercised in the rows
+above: `search_stays_usable_while_indexing_and_downloading` (WP-7.4),
+`csp_blocks_a_remote_request_and_eval` (WP-7.9), and the v1
+`focus_and_control_states_meet_contrast_targets` re-run over the new §4.11
+pairs.
 
 ## 7. Risks and open questions
 
@@ -824,6 +1733,42 @@ at gate H2 on 2026-11-27, including the §7.1 recommendation (in-house module, n
 production i18n library), the §7.2 confirmations (R8 does not change SPEC-0002;
 v1 has one `pt` catalog with `pt-BR` formatting), and the explicit v1 scope.
 
+### 7.4 v2 risks and open questions
+
+The paragraph above is v1's record and remains true for v1. v2 is a Draft and
+carries the questions below. Each names its decider and whether it blocks
+acceptance; none of them reopens a v1 requirement.
+
+| # | Item | Proposal | Decides | Blocks acceptance? |
+|---|---|---|---|---|
+| 1 | **Work-package numbering.** The plan §7 and SPEC-0002 §10.6 fix WP-7.4 Folders, WP-7.5 filters, WP-7.6 Settings, WP-7.7 preview, WP-7.8 tests, WP-7.9 CSP. | Keep that numbering, as §2.1 does. A brief or draft that assigns filters to WP-7.4 and the preview to WP-7.5 is the lower-precedence document and must be corrected, not followed (ADR-0029). Record it in the decision log with this row as the citation. | Orchestrator + acceptance reviewer | No |
+| 2 | **Index-control transport.** SPEC-0002 v2 exposes `start_search`, `cancel_search`, and `get_capabilities`; it publishes `Engine::index_control()` and `Engine::capabilities()` but adds no command for them, and nothing carries `IndexStatus`, `RootCoverage`, or the SPEC-0008 code-indexing setting to the webview. | Add the four transport-only commands of §4.8.1 (`get_index_status`, `set_index_mode`, `reindex`, `get_code_indexing`/`set_code_indexing`), each a projection of an accepted engine value, with a short SPEC-0002 §4.4/§10.4.5 amendment record. They add no engine method, type, or error. If the reviewer rejects the amendment, R32, R35, and R42's code-indexing half stay `Open` for a later version while the rest of v2 ships. | Acceptance reviewer + SPEC-0002 owner | No — it blocks `Implemented` for R32, R35, and R42's code-indexing half only |
+| 3 | **Per-root exclusions.** Plan WP-7.4 lists "exclusions"; SPEC-0006 has an `exclusions` column whose content is SPEC-0007/SPEC-0008's, but no accepted engine surface configures it. | Ship no exclusion editor in v2 (§2.1 Out). Add it when an accepted spec defines the pattern syntax, its storage, and its invalidation rule; until then the Folders view shows no exclusion UI rather than a control that does nothing. | Orchestrator + SPEC-0007/0008 owners | No |
+| 4 | **Open at locator.** Plan WP-7.7 says "open file at locator where supported"; no shell mechanism passes a page or cell to an OS handler, and inventing one would be a new integration and a new risk surface. | Show the locator label always; offer "open at locator" only for a format where the shell has a tested mechanism (a later WP). Default behavior opens the document at the top and reveals a non-allowlisted type (ADR-0024). | WP-7.7 + maintainer | No |
+| 5 | **`SearchBusy` under rapid typing.** The engine admits four visible sessions; the desktop creates one at a time, but a submit during supersession can still race admission. | Treat `SearchBusy` as transient (R26): keep the list, no modal, no automatic retry, and the next explicit submit retries. Measure it in the WP-7.3 report with rapid submissions; if it is common, revisit the desktop's submit ordering and session teardown instead of widening the engine limit. | WP-7.3 report | No |
+| 6 | **Live-region verbosity.** Four emissions per query can make `aria-live` chatter unusable for screen-reader users. | Announce the stage and the settled count at most once per emission and never the per-row changes (R58); a settle window is allowed for the count but never for the list content. Verify manually in WP-7.9 with NVDA and Narrator. | WP-7.9 reviewer | No |
+| 7 | **CSP and Tauri's injected styles.** React style attributes and Tauri's own style injection need `style-src 'unsafe-inline'`; forbidding it would break the UI, allowing it weakens the policy. | Keep `'unsafe-inline'` for **styles only**, forbid it for scripts and never add `unsafe-eval` (R57); record the residual risk and the dev-server exception in the WP-7.9 report. A stricter nonce/hash policy is a later hardening item, not a 1.0 blocker. | WP-7.9 + maintainer | No |
+| 8 | **E2E on CI.** A WebDriver suite needs a display-capable runner and can flake, while v1's component tests cover behaviour without a window. | Ship the smoke test dormant (R56) and keep the hardware-free PR suite as the gate; the maintainer decides whether to make it required, as with WP-1.8 (decision log D-0013). | Maintainer | No |
+| 9 | **Filter persistence.** Users may expect filters to survive a view switch; persisting them would add stored state with a path or a root id. | Keep filters in memory for v2 (R41) and revisit only with a privacy review of what a persisted folder predicate reveals; a query or path is never persisted (R30). | Maintainer + P3 review | No |
+| 10 | **`sdc` dependency of the UI timings.** P-UI1–P-UI5 are measured on a dev machine with `sdc-smoke`, not on T1. | Report them as provisional diagnostics (§6.2) and never as a budget; if a UI regression is suspected later, `seeky-bench perf` remains the authority for engine latency. | WP-7.3 report | No |
+
+A note on where provisioning work sits, because the plan's WP-7.4 and WP-7.6
+both touch it: **provisioning progress** (first-run availability, download,
+resume, repair) is WP-7.4's R33–R34, because ADR-0018 makes availability part of
+the Folders/indexing surface and the same events drive coverage and capability
+state; the **notices view** and the **optional-pack install choices** are
+WP-7.6's R45–R46, because SPEC-0013-R26 assigns the notices view to WP-7.6 and
+ADR-0023 makes pack installation a setting. No v2 requirement therefore spans two
+work packages.
+
+**Document conflict for the orchestrator (not this spec's path).**
+[SPEC-0002 §10](SPEC-0002-engine-api.md#10-api-v2-progressive-search-draft)'s
+status block still reads "Draft, written 2026-11-29 for WP-4.3" while that
+spec's header and §8 changelog record v0.9 as **Accepted (delegated,
+ADR-0029)**, and the [specs index](README.md#index) agrees with the header. This
+spec relies on the accepted reading (R49, R46, R39, R45). The lower-precedence
+inline block should be corrected; this spec's owned path cannot edit it.
+
 ## 8. Changelog
 
 | Version | Date | Change |
@@ -832,3 +1777,4 @@ v1 has one `pt` catalog with `pt-BR` formatting), and the explicit v1 scope.
 | 0.1 | 2026-11-27 | Added §7.3 forward decisions for v2 (Full speed, indexing labels, provider override, opt-in GPU tier) from ADR-0025; no v1 requirement changed |
 | 0.1 | 2026-11-27 | Accepted at gate H2 with the §7.1 recommendation and §7.2 confirmations as written; unblocks WP-7.1 then WP-7.2 |
 | 0.2 | 2026-11-27 | Addendum accepted by the maintainer: R17 (resizable preview, §5.5) joins v1 scope under WP-7.1; the close control stays visible at every width; no other requirement changed |
+| 0.3 | 2026-11-29 | **Draft v2 (WP-7.3–WP-7.9).** Adds §2.1 (scope and WP mapping), §3.1 (R18–R60), §4.8–§4.15 (shell boundary and command inventory, frontend modules, event/schema-2 consumption, i18n policy with two new first segments, two-theme pairs, keyboard contract, provisional UI timings, testability before WP-7.8, CSP and file actions), §5.6–§5.12 (session lifecycle, stale/busy/failed, filters, folders/coverage/provisioning/governor, preview/locators, settings/notices/packs, error recovery), §6.1 v2 tests, §6.2 provisional measurements, §6.4 per-WP UX acceptance, §7.4 open questions. No v1 requirement, status, or section changed; the spec header and version move to the v2 draft state |
