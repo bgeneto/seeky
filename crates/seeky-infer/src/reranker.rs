@@ -12,6 +12,22 @@ use seeky_core::{
 };
 use std::sync::{Arc, Mutex};
 
+/// What looking for a reranker pack at a directory found (WP-4.8).
+///
+/// A deployment that never installed the pack, and a directory that holds
+/// some other model, are typed no-ops rather than errors: the search path
+/// keeps its previous ordering and reports `Skipped { NoModel }`
+/// (SPEC-0010-R48), so a missing or stale pack never fails a search.
+pub enum RerankPackLoad {
+    /// The directory holds no `model.json` (or does not exist).
+    NoManifest,
+    /// The manifest declares no cross-encoder component (for example an
+    /// embedder pack named by mistake).
+    NotAReranker,
+    /// A loaded cross-encoder whose parity-on-load check passed.
+    Loaded(Arc<dyn CrossEncoderReranker>),
+}
+
 /// One loaded cross-encoder.
 pub(crate) struct OrtCrossEncoderReranker {
     descriptor: ActiveModelDescriptor,
@@ -440,5 +456,188 @@ mod tests {
                 .is_empty()
         );
         let _ = Metric::Cosine;
+    }
+
+    /// Manifest value of a test-only cross-encoder pack, plus the parity line
+    /// whose expected logit matches `FakeRunner::scripted`.
+    fn rerank_manifest_value(expected_logit: f32) -> (serde_json::Value, String) {
+        use sha2::Digest;
+
+        let parity = format!(
+            "{}\n",
+            serde_json::json!({
+                "id": "p0",
+                "kind": "pair",
+                "query": "hello world",
+                "passage": "hello passage",
+                "expected_logit": expected_logit,
+            })
+        );
+        let mut value = crate::test_support::base_manifest_value();
+        value["id"] = serde_json::json!("rerank/fixture");
+        value["role"] = serde_json::json!("rerank");
+        value["space_id"] = serde_json::Value::Null;
+        value["default_channel"] = serde_json::Value::Null;
+        let component = &mut value["components"][0];
+        component["name"] = serde_json::json!("cross_encoder");
+        component["io"] = serde_json::json!({
+            "inputs": [
+                {"name": "input_ids", "dtype": "i64", "role": "input_ids"},
+                {"name": "attention_mask", "dtype": "i64", "role": "attention_mask"}
+            ],
+            "outputs": [{"name": "logits", "dtype": "f32", "role": "logits"}],
+            "pooling": "none",
+            "normalize": false,
+            "metric": null,
+            "dimension": null,
+            "truncatable_to": [],
+            "output_activation": "none"
+        });
+        component["prompts"] = serde_json::Value::Null;
+        component["tokenizer"]["max_tokens"] = serde_json::json!(512);
+        component["tokenizer"]["pair_format"] = serde_json::json!("tokenizer_pair");
+        component["parity"]["metric"] = serde_json::json!("logit_delta");
+        component["parity"]["load_check_tolerance"] = serde_json::json!(0.01);
+        component["parity"]["thresholds"] = serde_json::json!({
+            "min_mean_cosine": null,
+            "min_neighbor_recall_at_100": null,
+            "max_ndcg10_drop_points": null,
+            "min_kendall_tau_b": 0.95,
+            "max_cer_delta_points": null,
+            "min_cross_modal_recall_at_10": null
+        });
+        component["parity"]["vectors_file"] = serde_json::json!({
+            "path": "parity_text.jsonl",
+            "bytes": parity.len(),
+            "sha256": format!("{:x}", sha2::Sha256::digest(parity.as_bytes())),
+        });
+        serde_json::from_value::<seeky_core::ModelManifest>(value.clone())
+            .expect("the fixture manifest matches the v1 schema");
+        (value, parity)
+    }
+
+    /// A registry whose sessions score every pair with `expected_logit`.
+    fn rerank_registry(
+        root: &crate::test_support::TestDir,
+        expected_logit: f32,
+    ) -> crate::runtime::ModelRegistry {
+        use crate::session::SessionSpec;
+        use crate::tokens::TokenizerFactory;
+
+        struct FakeTokenizerFactory(Arc<FakeTokenizer>);
+
+        impl TokenizerFactory for FakeTokenizerFactory {
+            fn create(
+                &self,
+                _spec: &seeky_core::TokenizerSpec,
+                _path: &std::path::Path,
+            ) -> Result<Arc<dyn TokenizerBackend>> {
+                Ok(self.0.clone())
+            }
+        }
+
+        let tokenizer: Arc<FakeTokenizer> = Arc::new(FakeTokenizer::new(512));
+        let factory = crate::fake::FakeFactory::new(move |_spec: &SessionSpec| {
+            Ok(Box::new(FakeRunner::scripted(
+                ProviderKind::Cpu,
+                Workload::Query,
+                vec![vec![expected_logit]],
+                vec![1, 1],
+            )))
+        });
+        crate::runtime::ModelRegistry::with_factory(
+            root.path().join("cache"),
+            Arc::new(seeky_core::NoopEventSink),
+            Arc::new(factory),
+            Arc::new(FakeTokenizerFactory(tokenizer)),
+        )
+    }
+
+    // SPEC-0010-R48: a deployment without a reranker pack is a typed no-op.
+    #[test]
+    fn rerank_pack_without_manifest_is_a_typed_no_op() {
+        let root = crate::test_support::TestDir::new("rerank-pack-absent");
+        let registry = rerank_registry(&root, 0.5);
+        let config = seeky_core::SessionConfig::default();
+
+        let empty = root.path().join("empty");
+        std::fs::create_dir_all(&empty).expect("empty dir");
+        assert!(matches!(
+            registry.load_rerank_pack(&empty, &config),
+            Ok(RerankPackLoad::NoManifest)
+        ));
+
+        let missing = root.path().join("missing");
+        assert!(matches!(
+            registry.load_rerank_pack(&missing, &config),
+            Ok(RerankPackLoad::NoManifest)
+        ));
+    }
+
+    // SPEC-0010-R48: a stale path to a non-reranker pack is a typed no-op.
+    #[test]
+    fn rerank_pack_with_an_embedding_manifest_is_not_a_reranker() {
+        let root = crate::test_support::TestDir::new("rerank-pack-wrong-role");
+        let registry = rerank_registry(&root, 0.5);
+        let embed = crate::test_support::write_model_dir(
+            &root,
+            "embed",
+            &crate::test_support::base_manifest_json(),
+        );
+        assert!(matches!(
+            registry.load_rerank_pack(&embed, &seeky_core::SessionConfig::default()),
+            Ok(RerankPackLoad::NotAReranker)
+        ));
+    }
+
+    // SPEC-0005-R13, SPEC-0010-R48: the construction path loads a declared
+    // cross-encoder and it scores pairs.
+    #[test]
+    fn rerank_pack_loads_a_declared_cross_encoder() {
+        let root = crate::test_support::TestDir::new("rerank-pack-loads");
+        let registry = rerank_registry(&root, 0.5);
+        let (value, parity) = rerank_manifest_value(0.5);
+        let manifest = serde_json::to_string_pretty(&value).expect("manifest json");
+        let dir = crate::test_support::write_model_dir(&root, "rerank", &manifest);
+        std::fs::write(dir.join("parity_text.jsonl"), parity).expect("parity");
+
+        let loaded = registry
+            .load_rerank_pack(&dir, &seeky_core::SessionConfig::default())
+            .expect("pack");
+        let RerankPackLoad::Loaded(reranker) = loaded else {
+            panic!("the pack declares a cross-encoder");
+        };
+        assert_eq!(reranker.descriptor().role, ModelRole::Rerank);
+        assert_eq!(
+            reranker
+                .score_pairs(
+                    "hello world",
+                    &["hello passage"],
+                    RerankOptions {
+                        max_pairs: 1,
+                        max_pair_tokens: 8,
+                        micro_batch_size: 1,
+                    },
+                    &CancelToken::new(),
+                )
+                .expect("scores"),
+            vec![0.5]
+        );
+    }
+
+    // SPEC-0005-R17: a CPU parity failure is a typed error, never a silent
+    // wrong-score session.
+    #[test]
+    fn rerank_pack_parity_failure_is_a_typed_error() {
+        let root = crate::test_support::TestDir::new("rerank-pack-parity");
+        let registry = rerank_registry(&root, 0.0);
+        let (value, parity) = rerank_manifest_value(5.0);
+        let manifest = serde_json::to_string_pretty(&value).expect("manifest json");
+        let dir = crate::test_support::write_model_dir(&root, "rerank", &manifest);
+        std::fs::write(dir.join("parity_text.jsonl"), parity).expect("parity");
+        assert!(matches!(
+            registry.load_rerank_pack(&dir, &seeky_core::SessionConfig::default()),
+            Err(InferError::ParityFailed { .. })
+        ));
     }
 }
