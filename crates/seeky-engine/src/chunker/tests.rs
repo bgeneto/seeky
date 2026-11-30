@@ -56,9 +56,9 @@ fn the_grid_parses_to_the_named_strategies() {
     assert_eq!(chars, seeky_extract::ChunkPlan::CHARS_BASELINE);
 }
 
-/// A structured plan needs blocks: the as-built façade returns none, so the
-/// engine must wrap the in-process extractor, and this test pins that a
-/// structure plan over a façade document produces no chunk at all.
+/// A structured plan needs blocks: a document with no blocks yields no chunk,
+/// so the engine must wrap the in-process extractor, and this test pins that a
+/// structure plan over an empty document produces no chunk at all.
 #[test]
 fn a_structure_plan_needs_a_structured_extraction() {
     let dir = std::env::temp_dir().join(format!(
@@ -107,7 +107,7 @@ fn a_structure_plan_needs_a_structured_extraction() {
     assert!(chunk_count(&structured, &plan) >= 2);
     // A token window does not need them.
     assert!(chunk_count(&structured, &text_plan) >= 1);
-    // A façade document without blocks yields nothing for a structure plan.
+    // A document without blocks yields nothing for a structure plan.
     let empty = seeky_core::ExtractedDocument::empty(seeky_core::DocumentFormat::Markdown);
     assert!(
         seeky_extract::chunk_with_plan(&empty, &plan, &seeky_core::CancelToken::new())

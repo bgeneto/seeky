@@ -171,6 +171,39 @@ pub fn prepare_file(
     if chunks.is_empty() {
         return Err(PrepareError::NoChunks);
     }
+    let mut prepared = file_row(path, metadata);
+    // The document's language is the extractor's when it produced one;
+    // otherwise the native identifier decides (SPEC-0008-R14). It is persisted
+    // by the fast-lane commit (SPEC-0007-R16) and never enters the embedding
+    // input.
+    prepared.language = document
+        .language
+        .as_ref()
+        .filter(|guess| !guess.unknown)
+        .map(|guess| guess.tag.clone())
+        .or_else(|| {
+            use seeky_core::LanguageIdentifier;
+            let guess = seeky_extract::HeuristicLanguageIdentifier::new().identify(&document.text);
+            (!guess.unknown).then_some(guess.tag)
+        });
+    prepared.content = content;
+    prepared.chunks = chunks;
+    Ok(prepared)
+}
+
+/// The file-row fields of one path, with no extracted text or chunks.
+///
+/// The fast lane commits this row for a file whose extraction is a permanent
+/// `Empty` or `ImageOnly` skip, so the path keeps a file row and a filename
+/// entry instead of vanishing from the index (SPEC-0008-R8). The caller leaves
+/// `content`/`chunks` empty; the job row carries the typed reason.
+#[must_use]
+pub fn file_row(path: &Path, metadata: &std::fs::Metadata) -> PreparedFile {
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
     let duration = metadata
         .modified()
         .ok()
@@ -184,45 +217,36 @@ pub fn prepare_file(
         .and_then(|stem| stem.to_str())
         .unwrap_or("Untitled")
         .to_string();
-    let ext = extension;
     let file_key =
         crate::indexing::FileKey::of_metadata(metadata).map(crate::indexing::FileKey::to_hex);
-    // The document's language is the extractor's when it produced one;
-    // otherwise the native identifier decides (SPEC-0008-R14). It is persisted
-    // by the fast-lane commit (SPEC-0007-R16) and never enters the embedding
-    // input.
-    let language = document
-        .language
-        .as_ref()
-        .filter(|guess| !guess.unknown)
-        .map(|guess| guess.tag.clone())
-        .or_else(|| {
-            use seeky_core::LanguageIdentifier;
-            let guess = seeky_extract::HeuristicLanguageIdentifier::new().identify(&document.text);
-            (!guess.unknown).then_some(guess.tag)
-        });
-    Ok(PreparedFile {
+    PreparedFile {
         path: path.to_path_buf(),
         title,
-        ext,
+        ext: extension,
         size: metadata.len() as i64,
         modified,
         modified_ns,
         file_key,
-        language,
-        content,
-        chunks,
-    })
+        language: None,
+        content: String::new(),
+        chunks: Vec::new(),
+    }
 }
 
-/// Whether the extractor can read one path's format.
+/// Whether Appendix A accepts one path's extension.
+///
+/// The table lives in `seeky-core` (`SUPPORTED_EXTENSIONS`) and is the only
+/// extension list in the workspace (SPEC-0008-R6, §6.3); the class gate is the
+/// scheduler's (SPEC-0007-R40). Both documents and code files are *scanned*, so
+/// enabling `index.code_indexing` can enqueue the source files a previous scan
+/// already found.
 pub fn is_supported_file(path: &Path) -> bool {
     let ext = path
         .extension()
         .and_then(|extension| extension.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    seeky_extract::supported_ext(&ext)
+    seeky_core::classify_extension(&ext).is_some()
 }
 
 /// The Appendix A format of one path, or `None` when its extension is not in the
@@ -313,9 +337,15 @@ mod tests {
     }
 
     #[test]
-    fn supported_files_follow_the_extractor() {
+    fn supported_files_follow_appendix_a() {
         assert!(is_supported_file(Path::new("a.txt")));
         assert!(is_supported_file(Path::new("a.PDF")));
+        // Formats the as-built list skipped are now scanned: their extractor
+        // exists and Appendix A is the single table (SPEC-0008-R2, R6).
+        for extension in ["text", "odt", "rtf", "epub", "eml", "mbox"] {
+            assert!(is_supported_file(Path::new(&format!("a.{extension}"))));
+        }
         assert!(!is_supported_file(Path::new("a.exe")));
+        assert!(!is_supported_file(Path::new("a.doc")));
     }
 }

@@ -5,10 +5,9 @@
 //! `Code` only while `index.code_indexing` is on (ADR-0024). A rejected change
 //! creates no job, no file row, and no filename entry.
 //!
-//! SPEC-0008 owns the versioned extension list (Appendix A); until it is
-//! accepted, this module uses the as-built extraction set plus ADR-0024's
-//! source-code classes, and WP-3.4 replaces the table without touching its
-//! callers.
+//! The extension and class table is SPEC-0008 Appendix A, held once in
+//! `seeky_core::SUPPORTED_EXTENSIONS`; this module never keeps a second list
+//! (SPEC-0008-R6, §6.3). WP-3.4's engine wiring removed the as-built duplicate.
 
 /// The two file classes of ADR-0024.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -19,24 +18,14 @@ pub enum FileClass {
     Code,
 }
 
-/// Source-code extensions of ADR-0024 that the as-built extractor can read.
-const CODE_EXTENSIONS: &[&str] = &[
-    "c", "h", "cpp", "hpp", "cs", "java", "go", "rs", "py", "js", "jsx", "ts", "tsx", "rb", "php",
-    "sh", "ps1", "sql",
-];
-
 /// The class of one lowercase extension, or `None` when it is not accepted at
 /// all (SPEC-0007-R40).
 #[must_use]
 pub fn class_of_ext(ext: &str) -> Option<FileClass> {
-    if !seeky_extract::supported_ext(ext) {
-        return None;
-    }
-    if CODE_EXTENSIONS.contains(&ext) {
-        Some(FileClass::Code)
-    } else {
-        Some(FileClass::Document)
-    }
+    seeky_core::classify_extension(ext).map(|(_format, class)| match class {
+        seeky_core::FileClass::Document => FileClass::Document,
+        seeky_core::FileClass::Code => FileClass::Code,
+    })
 }
 
 /// The class of one root-relative path.

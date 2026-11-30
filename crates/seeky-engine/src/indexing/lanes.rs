@@ -13,8 +13,8 @@ use super::batching::plan_window;
 use super::{Control, IndexMetrics, JobExecution, JobKey, LaneExecutor};
 use crate::indexing::governor::Governor;
 use seeky_core::{
-    CancelToken, ExtractLimits, ExtractionService, FileSignature, GenerationId, IndexJob,
-    JobErrorKind, JobOutcome, Lane, TextEmbedder,
+    CancelToken, ExtractError, ExtractLimits, ExtractionService, FileSignature, GenerationId,
+    IndexJob, JobErrorKind, JobOutcome, Lane, TextEmbedder,
 };
 use seeky_store::{
     EmbedRequest, EmbeddedUnit, FileRecord, PassageRecord, Store, TEXT_INPUT_RECIPE_VERSION,
@@ -161,13 +161,40 @@ impl FileLaneExecutor {
             self.plan.as_ref(),
         ) {
             Ok(prepared) => prepared,
-            // Every extraction failure is a typed skip, so the job commits
-            // nothing and the previous version of the document stays in place
-            // (SPEC-0008-R10, R13).
+            // A document with no extractable text keeps its file row and
+            // filename entry and is recorded with the typed `Empty`/`ImageOnly`
+            // reason, never dropped silently (SPEC-0008-R8). Every other
+            // extraction failure commits nothing (SPEC-0008-R10, R13).
             Err(error) => {
-                return JobExecution::uncommitted(JobOutcome::Skipped {
-                    reason: error.job_error_kind(),
-                });
+                let reason = error.job_error_kind();
+                if matches!(
+                    error,
+                    crate::indexer::PrepareError::Extraction(
+                        ExtractError::Empty | ExtractError::ImageOnly
+                    )
+                ) {
+                    let file =
+                        file_record_of(&job.root_id, &crate::indexer::file_row(&path, &metadata));
+                    // The row carries no passage and no completion: the job row
+                    // below keeps the typed skip reason, so health and the UI
+                    // can tell "no text" from "not indexed".
+                    if let Err(store_error) = self
+                        .store
+                        .writer()
+                        .submit(WriteCommand::CommitFile {
+                            file,
+                            passages: Vec::new(),
+                            jobs_done: Vec::new(),
+                        })
+                        .and_then(seeky_store::Pending::wait)
+                    {
+                        return JobExecution::uncommitted(JobOutcome::Failed {
+                            reason: super::store_error_kind(&store_error),
+                            attempts: job.attempts,
+                        });
+                    }
+                }
+                return JobExecution::uncommitted(JobOutcome::Skipped { reason });
             }
         };
         let passages = passage_records_of(&prepared);

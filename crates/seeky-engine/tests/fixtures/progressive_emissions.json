@@ -4,7 +4,7 @@
       "events": "stage:analyze:Enabled:None:None,stage:retrieve:Enabled:None:Some(4),stage:document:DisabledByConfig:Some(4):Some(3)",
       "hits": [
         {
-          "end": 91,
+          "end": 90,
           "ext": "txt",
           "file": "alpha.txt",
           "matched": [
@@ -17,7 +17,7 @@
           "start": 0
         },
         {
-          "end": 90,
+          "end": 89,
           "ext": "txt",
           "file": "beta.txt",
           "matched": [
@@ -29,7 +29,7 @@
           "start": 0
         },
         {
-          "end": 108,
+          "end": 107,
           "ext": "txt",
           "file": "gamma.txt",
           "matched": [
@@ -50,7 +50,7 @@
       "events": "stage:retrieve:DisabledByConfig:None:Some(0),stage:fuse:Enabled:Some(4):Some(3),stage:document:DisabledByConfig:Some(3):Some(3),stage:dedupe:DisabledByConfig:Some(3):Some(3),stage:length:DisabledByConfig:Some(3):Some(3)",
       "hits": [
         {
-          "end": 91,
+          "end": 90,
           "ext": "txt",
           "file": "alpha.txt",
           "matched": [
@@ -63,7 +63,7 @@
           "start": 0
         },
         {
-          "end": 90,
+          "end": 89,
           "ext": "txt",
           "file": "beta.txt",
           "matched": [
@@ -75,7 +75,7 @@
           "start": 0
         },
         {
-          "end": 108,
+          "end": 107,
           "ext": "txt",
           "file": "gamma.txt",
           "matched": [
@@ -96,7 +96,7 @@
       "events": "stage:diversify:DisabledByConfig:Some(3):Some(3),stage:snippets:DisabledByConfig:None:None",
       "hits": [
         {
-          "end": 91,
+          "end": 90,
           "ext": "txt",
           "file": "alpha.txt",
           "matched": [
@@ -105,11 +105,11 @@
           ],
           "page": null,
           "score": 1.0,
-          "snippet": "The needle appears in this benchmark document so lexical retrieval can find it.  alpha body",
+          "snippet": "The needle appears in this benchmark document so lexical retrieval can find it. alpha body",
           "start": 0
         },
         {
-          "end": 90,
+          "end": 89,
           "ext": "txt",
           "file": "beta.txt",
           "matched": [
@@ -117,11 +117,11 @@
           ],
           "page": null,
           "score": 0.492,
-          "snippet": "The needle appears in this benchmark document so lexical retrieval can find it.  beta body",
+          "snippet": "The needle appears in this benchmark document so lexical retrieval can find it. beta body",
           "start": 0
         },
         {
-          "end": 108,
+          "end": 107,
           "ext": "txt",
           "file": "gamma.txt",
           "matched": [
@@ -129,7 +129,7 @@
           ],
           "page": null,
           "score": 0.484,
-          "snippet": "The needle appears in this benchmark document so lexical retrieval can find it.  gamma body with extra words",
+          "snippet": "The needle appears in this benchmark document so lexical retrieval can find it. gamma body with extra words",
           "start": 0
         }
       ],
@@ -137,7 +137,7 @@
       "sequence": 2,
       "snippets": [
         {
-          "end_utf8": 91,
+          "end_utf8": 90,
           "highlights": [
             {
               "end_utf8": 10,
@@ -145,9 +145,9 @@
               "start_utf8": 4
             },
             {
-              "end_utf8": 86,
+              "end_utf8": 85,
               "kind": "exact",
-              "start_utf8": 81
+              "start_utf8": 80
             }
           ],
           "hit_index": 0,
@@ -161,7 +161,7 @@
           "trailing_truncated": false
         },
         {
-          "end_utf8": 90,
+          "end_utf8": 89,
           "highlights": [
             {
               "end_utf8": 10,
@@ -180,7 +180,7 @@
           "trailing_truncated": false
         },
         {
-          "end_utf8": 108,
+          "end_utf8": 107,
           "highlights": [
             {
               "end_utf8": 10,
