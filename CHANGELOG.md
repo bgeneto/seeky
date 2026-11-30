@@ -12,6 +12,9 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- **Chunking target and Stage C artifacts (WP-2.6/WP-2.10):** a pinned
+  256/32/24 target plan (no default change), the dev-only Stage C driver with
+  its predeclared candidates, and the 384/48 vs 256/32 chunking pair.
 - **Crash, soak and security hardening (WP-8.2/WP-8.4):** crash injection at
   three commit boundaries with integrity-checked recovery, idle maintenance,
   a deterministic watcher-churn soak harness, and a security-review record;
