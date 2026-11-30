@@ -403,7 +403,17 @@ mod tests {
                 .set_mode(mode)
                 .expect("the engine accepts it");
             assert_eq!(status.mode, expected);
-            assert_eq!(engine.index_control().mode().mode, expected);
+            // Full speed ends by itself once both backlogs drain (SPEC-0007),
+            // which a one-file corpus can do between the two calls.
+            let current = engine.index_control().mode();
+            let drained =
+                expected == GovernorMode::FullSpeed && current.mode == GovernorMode::Default;
+            assert!(
+                current.mode == expected || drained,
+                "read back {:?} ({:?}) after setting {expected:?}",
+                current.mode,
+                current.reason
+            );
         }
         engine.shutdown().expect("shutdown");
     }
