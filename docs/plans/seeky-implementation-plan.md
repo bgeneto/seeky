@@ -854,3 +854,11 @@ maintainer are in the [decision log](decision-log.md).
     SPEC-0013 v0.7, SPEC-0014 CUDA revision) first, then CU2 (WP-5.8), CU3
     (WP-6.7), CU4 (WP-7.11), and CU5 (WP-5.9 gate report on this
     workstation's NVIDIA GPU).
+12. Wave N runs alongside the CUDA wave
+    ([`agent-briefs.md`](agent-briefs.md) §11, one path-ownership table for
+    both): OCR wiring WP-3.8 (N1a engine, N1b rasterization, N1c scheduling,
+    N1d pack entry and switch, N1e Stage B/C on `dev`), the WP-7.6 engine and
+    shell surfaces and Settings completion (N2a, N2b), search history
+    WP-7.10 (N3a spec addenda, N3b engine/store, N3c UI), and hardening
+    findings F-2/F-3 plus the fuzz-budget evidence (N4). Start now: CU1,
+    N1a, N1b, N2a, N4.

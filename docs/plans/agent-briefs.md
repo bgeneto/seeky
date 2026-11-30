@@ -2395,8 +2395,10 @@ offered in 1.0. Run the §1 LOOP with these lanes:
    entry, merge. Two rejections -> Maintainer queue.
 2. After CU1 merges: write the accepted requirement IDs into the CU2, CU3,
    and CU4 briefs (replace the "<from CU1>" placeholders) and commit that as
-   `docs(plan): CUDA wave requirement IDs`; then launch CU2 and CU3 in
-   parallel, each in its own worktree. Their owned paths do not overlap; if
+   `docs(plan): CUDA wave requirement IDs`; then, once the §11
+   path-ownership table frees their paths (N1a for seeky-infer; N2a and
+   N4-engine for the engine files), launch CU2 and CU3 in parallel, each in
+   its own worktree. Their owned paths do not overlap; if
    either needs the other's path, it stops and reports, and you sequence the
    change.
 3. After CU2 and CU3 merge: launch CU4 (UI and shell) and CU5. CU5 runs on
@@ -2658,4 +2660,365 @@ VERDICT: pass or fail per item of decision 9, numbers only, no tuning.
 Green: the report renders; raw JSON committed; no personal paths.
 STOP: parity fails (report it; do not change the variant or the tolerance).
 Report: PR link, the verdict table, proposed records.
+```
+
+## 11. Wave N: OCR wiring, Settings surfaces, search history, hardening (2026-11-30)
+
+This wave runs **alongside the CUDA wave (§10)**. Its goal is what a user of
+1.0 notices: scanned PDFs and images become searchable (WP-3.8), Settings
+stops showing placeholders (WP-7.6), search history exists (WP-7.10,
+ADR-0045), and two open security findings close (WP-8.2/WP-8.4). It changes
+no rule in AGENTS.md; §1 is the orchestrator's standing loop.
+
+### Path ownership and order across both waves
+
+Several lanes need the same crates. These single-writer rules decide the
+order; the orchestrator never runs two lanes that own the same path.
+
+| Shared path | Order of writers |
+|---|---|
+| `crates/seeky-infer/**` | N1a (OCR engine) → CU2 (CUDA provider) |
+| `crates/seeky-engine/src/{engine.rs, lib.rs, config_snapshot.rs, capability.rs}` | N2a (Settings surfaces) → N4-engine (F-2 watch batch) → CU2 / CU3 → N1c (OCR scheduling) |
+| `crates/seeky-store/**` | N4 (`db.rs` only) and N3b (`history.rs`, schema) may run together (disjoint files); N1c (OCR passages) after both |
+| `crates/seeky-provision/**` | CU3 → N1d (OCR pack entry) |
+| `docs/specs/SPEC-0014-*` | CU1 → N3a (history addendum) |
+| `apps/desktop/**` | N2b → N3c → CU4 → N1d (the OCR switch); whichever is ready first among N3c and CU4 may go first |
+
+A one-line `mod` or `pub use` in a crate's `lib.rs` is an allowed shared
+touch; the orchestrator resolves it on rebase.
+
+Start now, in parallel: **CU1**, **N1a**, **N2a**, **N3a is blocked by CU1**,
+**N4**. At most two of these compile the full workspace at once (N1a, N2a,
+N4 do; CU1 does not).
+
+### Orchestrator prompt (wave N)
+
+Paste everything inside the block into the same orchestrator session that
+runs the CUDA wave, or into a new one.
+
+```text
+You are the ORCHESTRATOR for wave N on Seeky (GitHub: bgeneto/seeky), which
+runs alongside the CUDA wave. Your session is at the repository root on
+`main`, clean and equal to origin/main.
+
+Read first, fully: AGENTS.md (binding); docs/plans/agent-briefs.md §1 (your
+standing loop and NEVER list), §3 (worker preamble), §10 (CUDA wave) and §11
+(this wave, including its path-ownership table); the plan
+docs/plans/seeky-implementation-plan.md §7, §15.3 rows 3.8, 7.6, 7.10, 8.2,
+8.4, and §16; ADR-0045 and ADR-0049; SPEC-0009, SPEC-0014, SPEC-0002,
+SPEC-0008.
+
+GOAL: run lanes N1a-N1e, N2a-N2b, N3a-N3c, and N4 to merged, together with
+the CUDA lanes CU1-CU5, using the §1 LOOP. The §11 ownership table is
+binding: never start a lane while another running lane owns one of its
+paths; when two lanes are ready for the same path, prefer the one listed
+first in the table. Run at most 5 workers at once and at most 2 that compile
+the full workspace. Benchmark lanes (N1e, CU5) run on this workstation in a
+quiet window, never next to a compiling lane.
+
+Specs: N3a is a spec lane. When its PR is ready, start an acceptance
+reviewer in a separate session (a different model family when available)
+with AGENTS.md §4 step 2. Fill the accepted IDs into N3b and N3c (replace
+"<from N3a>") in a `docs(plan): wave N requirement IDs` commit before
+launching them.
+
+Integrate each PR per §1 step 5 and record per AGENTS.md §4 step 8 in one
+bookkeeping commit per PR (plan §15.3 rows, §15.2, §16, CHANGELOG, specs and
+ADR indexes, conformance audit and h1-security-review findings).
+
+HARD STOPS for this wave (plan §16 Maintainer queue; keep the others moving):
+publishing an assets release or merging a manifest that adds the OCR pack;
+the F-1 network-root policy; manual two-theme/two-locale UI checks; any
+dependency not allowed by ADR-0022.
+
+Stop when every lane of §10 and §11 is merged or blocked only by a hard
+stop. Report: PRs merged, lane states, decision-log entries added, the OCR
+Stage B/C verdict, and the Maintainer queue with options and
+recommendations.
+```
+
+### Lane N1a: WP-3.8 slice 1, the OCR engine on ONNX Runtime
+
+```text
+TASK: implement SPEC-0009 R2, R6, R7, R8, R9 (and R27's engine-load half)
+for the ADR-0049 default: PP-OCRv6 tiny detection + recognition on ONNX
+Runtime behind `OcrEngine`. BRANCH: wp/3.8-ocr-engine.
+
+READ: ADR-0049, ADR-0019, SPEC-0009 v0.5 (§3, §4, §5, §6.1), SPEC-0005 §4.1
+(manifest, parity-on-load), crates/seeky-infer/src/{ocr.rs, manifest.rs,
+session.rs, runtime.rs}, crates/seeky-core/src/infer.rs (OCR traits),
+tools/model-export (the OCR export and parity tooling), and
+docs/benchmarks/results/2026-11-29-ocr-screening/.
+
+OWNED PATHS: crates/seeky-infer/** (OCR modules, tests, fixtures),
+crates/seeky-core/src/infer.rs (OCR types only), tools/model-export/**
+(OCR manifest emission). Do NOT touch seeky-engine, seeky-extract,
+seeky-provision, apps/desktop, or shared records. CU2 waits for this lane,
+so keep it tight: merge, then stop.
+
+MUST: the OCR manifest is model-agnostic (no hardcoded tensor names, input
+sizes, alphabet, or thresholds; P8); detection, box ordering, crop,
+recognition, and CTC decoding are deterministic (R9); CPU provider only;
+parity-on-load with the committed parity records; typed errors, no panic on
+malformed images. Model weights stay outside the repository; tests use a
+tiny synthetic graph or `SEEKY_MODEL_DIR` behind `hw-tests`.
+
+TESTS FIRST: the SPEC-0009 §6.1 rows for R2, R6-R9 and R27 (load half),
+hardware-free with fakes; `hw-tests` with the real tiny graphs on this
+workstation (a committed synthetic page renders to the expected text).
+Green: AGENTS.md §5 Rust checks plus the hw-tests command.
+STOP: the tiny graphs fail parity under ORT CPU (report numbers; do not
+change thresholds); a new dependency; a path outside OWNED PATHS.
+Report: PR link, requirement-to-test table, hw-test output, proposed records.
+```
+
+### Lane N1b: WP-3.8 slice 2, candidate-page rasterization and image decoding
+
+```text
+TASK: implement SPEC-0009 R16, R17, R18 in seeky-extract.
+BRANCH: wp/3.8-ocr-raster. May start with N1a (disjoint paths).
+
+READ: SPEC-0009 v0.5 §3 R16-R18 and §4, SPEC-0008 (extraction contract,
+deadlines, memory gauge, R10-R12), ADR-0032, crates/seeky-extract/**
+(PDFium wrapper, GuardedExtraction), crates/seeky-extract/fuzz/.
+
+OWNED PATHS: crates/seeky-extract/** (including fuzz targets and corpus).
+
+MUST: rasterize only candidate pages, on demand, one page in memory at a
+time, at the manifest-declared resolution; image files are single-page
+documents; every decode runs under the extraction deadline and memory gauge;
+oversized or malformed images fail with a typed outcome (no panic); add a
+fuzz target for the image decoders and seed it.
+TESTS FIRST: the §6.1 rows for R16-R18, malformed-input tests, and the new
+fuzz target in the fuzz-smoke job's list.
+Green: AGENTS.md §5 Rust checks; `cargo +nightly fuzz build` for the new
+target.
+STOP: a new image codec dependency (the workspace `image` crate is allowed);
+a path outside OWNED PATHS.
+Report: PR link, requirement-to-test table, proposed records.
+```
+
+### Lane N1c: WP-3.8 slice 3, OCR scheduling, outcomes, provenance
+
+```text
+TASK: implement SPEC-0009 R11-R15, R19-R22, R25-R28: the engine decides
+which pages need OCR, schedules them under the governor, persists typed
+outcomes and provenance, and indexes OCR text as `source = 'ocr'` passages.
+BRANCH: wp/3.8-ocr-engine-wiring. Starts after N1a, N1b, N2a, CU2, CU3,
+N3b, and N4 have released the engine and store paths (§11 table).
+
+READ: SPEC-0009 v0.5, SPEC-0007 (jobs, governor), SPEC-0008-R23
+(provenance), SPEC-0006 (store, generations), the merged N1a and N1b code,
+crates/seeky-engine/src/{indexer.rs, indexing/**, engine.rs},
+crates/seeky-store/src/{schema.rs, writer.rs}.
+
+OWNED PATHS: crates/seeky-engine/src/{indexer.rs, indexing/**, engine.rs,
+config_snapshot.rs}, crates/seeky-store/src/{schema.rs, writer.rs,
+reader.rs}, crates/seeky-engine/tests/**.
+
+MUST: OCR only for pages below `extract.ocr.text_threshold_chars_per_page`;
+no OCR pack -> pages stay `ImageOnly` and the file stays findable by name
+(R14); re-OCR only when engine id/revision/preprocessing changes (R20);
+existing files, passages, and generations untouched by the migration (R21);
+at most `ocr.concurrency` pages in flight; cancellation by pause, shutdown,
+reindex, or staleness leaves no partial passages (R25); sessions released
+after idle (R26); a load or runtime failure falls back per R27; no new event
+stream (R28). Search never waits for OCR.
+TESTS FIRST: the §6.1 rows for those IDs, with a fake `OcrEngine`;
+integration tests through the `Engine` API; the smoke gate stays green.
+Green: AGENTS.md §5 Rust checks.
+STOP: a store migration that would rewrite existing passages; a path
+outside OWNED PATHS.
+Report: PR link, requirement-to-test table, proposed records.
+```
+
+### Lane N1d: WP-3.8 slice 4, OCR pack entry and the Settings switch
+
+```text
+TASK: the `OcrPack` provisioning entry (SPEC-0009 R6, SPEC-0013 asset class
+`ocr-pack`) in the channel manifest, and the Settings switch for OCR
+(SPEC-0014's optional-pack rows; on by default per ADR-0049).
+BRANCH: wp/3.8-ocr-pack. Starts after CU3 (provision) and CU4 (desktop)
+merge.
+
+OWNED PATHS: crates/seeky-provision/manifests/**, crates/seeky-provision/
+src/selection.rs (OCR class only), apps/desktop/src/settings/**, the en/pt
+catalogs. The manifest entry is written for a maintainer publish; it is not
+published by this lane.
+MUST: licence and notice metadata (Apache-2.0) per ADR-0022; O3 (pack
+<= 150 MB) reported; the switch shows the pack size and never downloads
+without the user's action when OCR is off; en/pt strings.
+TESTS FIRST: selection and manifest tests for the OCR class; component tests
+for the switch with mocked IPC.
+Green: AGENTS.md §5 (Rust and frontend).
+STOP: the publish itself (hard stop); a path outside OWNED PATHS.
+Report: PR link, tests, manifest diff, proposed records; the manual UI check
+and the publish go to the Maintainer queue.
+```
+
+### Lane N1e: WP-3.8 slice 5, OCR Stage B/C on `dev` (this workstation)
+
+```text
+TASK: the SPEC-0009 R23/R24 report that confirms or supersedes ADR-0049:
+O1-O4 on T1-emulated CPU, S2 and S5 with OCR running, retrieval impact on
+the scanned-document slice of `sdc-v2 dev` (ADR-0047: decide on dev; never
+`test`). BRANCH: bench/3.8-ocr-stage-bc. After N1c merges; quiet window.
+OWNED PATHS: docs/benchmarks/results/<date>-ocr-stage-bc/**, and
+tools/seeky-bench/** only if an OCR flag is missing.
+VERDICT: per gate, numbers only; if ADR-0049 fails, draft the superseding
+ADR for an acceptance reviewer. Never tune on `test`.
+Report: PR link, verdict table, proposed records.
+```
+
+### Lane N2a: WP-7.6 engine and shell surfaces
+
+```text
+TASK: add the engine and shell surfaces that WP-7.6 is waiting for, so
+SPEC-0014 R43, R45, R46, R62, R63 can be implemented: `get_notices`; pack
+size and licence fields in `get_capabilities`; an `index.code_indexing`
+getter and setter (SPEC-0008-R6, ADR-0024); a persisted GPU-offer dismissal
+and reset (SPEC-0012-R10, SPEC-0014-R62; the same store serves the ADR-0050
+CUDA offer later); `providers: ProviderAvailability[]` with state, driver
+version, and library bytes; and `set_provider_policy`.
+BRANCH: wp/7.6-engine-surfaces. Runs now; CU2 and CU3 wait for it.
+
+READ: SPEC-0014 v2 R42-R48, R62-R64 and its §7.4 transport addendum,
+SPEC-0002 (engine API rules), SPEC-0012 R10/R11, SPEC-0013 R25-R27
+(notices), SPEC-0008-R6, ADR-0024, ADR-0015, crates/seeky-engine/src/{lib.rs,
+engine.rs, config_snapshot.rs, capability.rs, provider.rs},
+crates/seeky-provision/src/notices.rs (read only),
+apps/desktop/src-tauri/src/{lib.rs, projections.rs}.
+
+OWNED PATHS: crates/seeky-engine/src/{lib.rs, engine.rs, config_snapshot.rs,
+capability.rs, provider.rs}, crates/seeky-engine/tests/**,
+apps/desktop/src-tauri/src/**, apps/desktop/src/api/** (types only). Do NOT
+touch seeky-provision (read its public API only), seeky-infer, the Settings
+view (N2b), or shared records.
+
+MUST: projections are path-free (privacy rules of SPEC-0014 and SPEC-0012
+R11/R29); `set_provider_policy` applies to new sessions without a restart
+(SPEC-0012-R12); the code-indexing setter persists and triggers the
+SPEC-0008-R6 behavior; every new command is in the shell allowlist and the
+CSP is unchanged.
+TESTS FIRST: engine integration tests per surface (named after the
+SPEC-0014/SPEC-0008/SPEC-0012 IDs), shell projection tests, golden JSON for
+each new projection.
+Green: AGENTS.md §5 Rust checks plus `npm run build`.
+STOP: a surface the specs do not define (report it with a proposal); a path
+outside OWNED PATHS.
+Report: PR link, ID-to-test table, the new command list, proposed records.
+```
+
+### Lane N2b: WP-7.6 Settings completion
+
+```text
+TASK: implement SPEC-0014 R43 (provider list), R45 (notices view), R46 (pack
+size and licence), R62 (persisted offer dismissal), R63 (Index source code
+control) in the Settings view on top of N2a. BRANCH: wp/7.6-settings-complete.
+After N2a merges.
+OWNED PATHS: apps/desktop/src/** (excluding src/api/** types that N2a
+changed, which are read only), apps/desktop/tests/**, the en/pt catalogs.
+MUST: ADR-0012 minimal UI; every string in en and pt; path internals stay
+behind the existing explicit reveal.
+TESTS FIRST: the SPEC-0014 §6.1 component tests for those IDs with mocked
+IPC.
+Green: `npm run build`, `npm run format:check`, `npm run i18n:check`,
+`npm run test:unit`.
+STOP: a missing engine surface (report it).
+Report: PR link, ID-to-test table, screenshots in both themes and locales
+(no personal paths), proposed records; the manual check goes to the
+Maintainer queue.
+```
+
+### Lane N3a: WP-7.10 spec addenda (search history)
+
+```text
+TASK: write the SPEC-0002 addendum (engine API: record, list, delete one,
+clear, retention of 180 days and 1,000 entries, the store table, privacy and
+redaction rules) and the SPEC-0014 addendum (History list in the Search
+view, Settings switch, keyboard behavior, en/pt keys) for ADR-0045.
+BRANCH: spec/7.10-search-history. After CU1 merges (SPEC-0014 single
+writer).
+READ: ADR-0045 (binding), vision P3 and §4, SPEC-0002, SPEC-0014, SPEC-0006
+(store, migrations), docs/specs/_template.md.
+OWNED PATHS: docs/specs/SPEC-0002-engine-api.md,
+docs/specs/SPEC-0014-desktop-experience.md.
+MUST: history never leaves the machine and never enters logs, diagnostics,
+or crash reports; it is cleared with the index only when the user asks;
+every requirement has a named test.
+Report: PR link, new requirement IDs, open questions, proposed records.
+```
+
+### Lane N3b: WP-7.10 history store and engine API
+
+```text
+TASK: implement the N3a engine and store requirements <from N3a>.
+BRANCH: wp/7.10-history-engine. After N3a is Accepted.
+OWNED PATHS: a new crates/seeky-store/src/history.rs plus its migration in
+crates/seeky-store/src/schema.rs (additive only), a new
+crates/seeky-engine/src/history.rs holding the `impl Engine` history methods
+(one-line `mod`/`pub use` touches in lib.rs are allowed),
+crates/seeky-engine/tests/history*.rs.
+MUST: retention enforced on write and on open; bounded size; no history
+write on the query hot path that can block a search (write after the
+session's first result, off the query thread); typed errors.
+TESTS FIRST: every N3a §6.1 row for engine and store; a migration test that
+leaves existing tables untouched.
+Green: AGENTS.md §5 Rust checks.
+Report: PR link, ID-to-test table, proposed records.
+```
+
+### Lane N3c: WP-7.10 history in the shell and UI
+
+```text
+TASK: implement the N3a UI requirements <from N3a>: shell commands for the
+history API, the History list in the Search view, delete and clear, the
+Settings switch. BRANCH: wp/7.10-history-ui. After N3b and N2b merge.
+OWNED PATHS: apps/desktop/** (shell commands, UI, catalogs, tests).
+TESTS FIRST: N3a's component tests with mocked IPC.
+Green: AGENTS.md §5 (Rust and frontend).
+Report: PR link, ID-to-test table, screenshots, proposed records; the manual
+check goes to the Maintainer queue.
+```
+
+### Lane N4: hardening, findings F-2 and F-3, the fuzz budget
+
+```text
+FIRST: check `main` and open PRs (`git log --grep "F-2\|F-3"`, `gh pr
+list`): on 2026-11-30 another session already had uncommitted F-2/F-3 work
+(`RelPath` validation, `quick_check` on open). Whatever has landed is not
+redone; the lane shrinks to what is left (often only the fuzz evidence).
+
+TASK: close security-review findings F-3 (no integrity check on store open)
+and F-2 (unvalidated root-relative paths), fix the 20-39 character
+`NoChunks -> Corrupt` label, and give SPEC-0008-R12 its first budgeted
+evidence. BRANCH: wp/8.4-hardening. Runs now.
+
+READ: docs/validation/h1-security-review.md (F-1..F-3), SPEC-0008 R10-R12,
+SPEC-0006 (store open), the plan rows 3.5, 8.2, 8.4,
+.github/workflows/fuzz-soak.yml.
+
+OWNED PATHS: crates/seeky-store/src/db.rs (open path only),
+crates/seeky-core/src/indexing.rs (`RelPath` only),
+crates/seeky-extract/fuzz/** (corpus only). The engine half of F-2
+(`process_watch_batch` in crates/seeky-engine/src/engine.rs) is a second PR
+on the same branch name suffix `-engine`, started only when no other lane
+owns engine.rs (after N2a, before CU2), plus, docs/benchmarks/results/
+<date>-fuzz-budget/**.
+
+MUST: `Store::open` runs `quick_check`; a failure gives a typed error and the
+existing recovery path, never a panic or silent use; `RelPath` construction
+rejects `..`, absolute, and drive-qualified forms with a typed error, and a
+watcher path outside its root is dropped and reported (not indexed); the
+label bug gets a regression test. Fuzz: collect the scheduled `Fuzz soak`
+runs with `gh run list/view` (read only), add up CPU-hours per family
+against the 12 h/family/month budget, and commit a short report with the
+run IDs and any crash artifacts; do not change the workflow or its schedule.
+F-1 (network roots) is a maintainer decision: do not change it.
+TESTS FIRST: regression tests for each finding (fail before, pass after).
+Green: AGENTS.md §5 Rust checks.
+STOP: a store schema change; a crash found by fuzzing (report it with its
+minimized input path; the fix becomes its own lane).
+Report: PR link, finding-to-test table, the fuzz budget table, proposed
+records (h1-security-review status rows, audit, plan 8.2/8.4/3.5).
 ```
