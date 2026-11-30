@@ -12,6 +12,11 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- **B0 re-baseline on `sdc-v2` (dev):** PoC hybrid 34.19 vs BM25-only 28.98
+  weighted nDCG@10 (+5.20 points [+2.18, +8.39]) and dense-only 33.34
+  (+4.36 vs BM25, a tie with the hybrid), on 226 evaluated queries with
+  0.00-0.33 % unjudged top-20; the report discloses the 38 code-enabled and
+  18 filtered queries it cannot score.
 - **CSP and accessibility closure (WP-7.9):** a strict content security policy
   (no `unsafe-eval`, no inline script, dev server isolated), the WCAG 2.2 AA
   baseline (heading outline, polite live region, visible focus, 24 px targets,

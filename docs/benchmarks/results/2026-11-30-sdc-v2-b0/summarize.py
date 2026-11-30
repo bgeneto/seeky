@@ -215,8 +215,66 @@ def main() -> int:
 
     add("## 7. Analysis")
     add("")
-    add("Filled in after the run; the tables above are generated from the")
-    add("artifacts, so any prose must agree with them.")
+    manifest = load(summary_path)
+    dev_rows = [
+        json.loads(line)
+        for line in (summary_path.parent / "queries.dev.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    code_ids = {row["_id"] for row in dev_rows if row.get("configuration") == "code_enabled"}
+    run_ids = {
+        line.split()[0]
+        for line in (root / "b0-poc-cpu" / "run.trec").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    }
+    empty_filtered = [
+        row
+        for row in dev_rows
+        if row.get("filters") and row["_id"] not in run_ids and row["_id"] not in code_ids
+    ]
+    excluded = manifest.get("excluded_queries") or []
+    evaluated = runs["b0-poc-cpu"]["dataset"]["query_count"]
+    add(
+        f"The evaluated population is **{evaluated} of {len(dev_rows)}** dev queries. "
+        f"The {len(code_ids)} `code_search` queries are `code_enabled` and the shipped "
+        "default does not index source code (ADR-0024), so they leave the population "
+        "instead of being scored 0. "
+        f"The {len(excluded)} recorded exclusions (D-0133) are not in the set at all."
+    )
+    add("")
+    add(
+        f"**{len(empty_filtered)} filtered queries return no document** (the evaluator's "
+        "`queries without results`), the known WP-3.4 metadata gap: they are scored 0 "
+        "inside `mixed_semantic_metadata`, so that category's absolute number "
+        "understates the engine. Every other system shares the same population."
+    )
+    add("")
+    prim = comps["poc-vs-bm25"]["comparisons"][0]["metrics"]["weighted_primary"]
+    dense = comps["dense-vs-bm25"]["comparisons"][0]["metrics"]["weighted_primary"]
+    add(
+        f"PoC hybrid beats BM25-only by **{prim['delta_points']:+.2f} points** weighted "
+        f"nDCG@10 [{prim['ci95_low'] * 100:+.2f}, {prim['ci95_high'] * 100:+.2f}], so the "
+        "RRF hybrid keeps the ranking default; dense-only is "
+        f"**{dense['delta_points']:+.2f}** [{dense['ci95_low'] * 100:+.2f}, "
+        f"{dense['ci95_high'] * 100:+.2f}] against BM25 and "
+        f"{comps['dense-vs-poc']['comparisons'][0]['metrics']['weighted_primary']['delta_points']:+.2f} "
+        "against PoC, a tie, so it does not replace the hybrid."
+    )
+    add("")
+    add(
+        "The Q2 flags are the Q1 lane's targets: PoC loses `exact_identifier` to "
+        "BM25-only while gaining `exploratory` and `conceptual`; dense-only loses "
+        "`known_item` and `needle_in_haystack` to both. No Q3 gate is claimed: no "
+        "system reaches Recall@100 0.95 on the known-item, identifier or needle "
+        "slice, so candidate coverage, not fusion, is the constraint."
+    )
+    add("")
+    add(
+        "`dirty: true` on the evaluated commit is this untracked results directory "
+        "itself; the runner refuses any other work-tree change. Unjudged top-20 is "
+        "0.00-0.33 %, so a delta here is not an artifact of missing judgments "
+        "(the `sdc-v1` baseline ran at 82-89 % unjudged)."
+    )
     add("")
     add("## 8. Reproduction")
     add("")

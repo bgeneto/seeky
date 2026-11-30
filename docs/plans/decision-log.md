@@ -22,6 +22,27 @@ Entry format:
 
 ## Entries
 
+### D-0135 - The B0 panel keeps the RRF hybrid and the test pool is a new version (2026-11-30)
+- By: orchestrator, WP-1.7, SPEC-0004 §5.6, maintainer objective
+- Question: after the published `sdc-v2` dev B0, which ranking default stands, and
+  how is the `test` pool published without editing a frozen set?
+- Evidence: dev weighted nDCG@10 (226 evaluated queries) is PoC hybrid 34.19,
+  BM25-only 28.98, dense-only 33.34. PoC vs BM25 is +5.20 points [+2.18, +8.39];
+  dense-only vs BM25 is +4.36 [+0.05, +8.82] and dense-only vs PoC is -0.84
+  [-4.21, +2.70], a tie. Q2 regressions are `exact_identifier` for PoC and
+  `known_item`/`needle_in_haystack` for dense-only.
+- Chosen: keep the RRF hybrid default (a tie keeps the default; the win confirms
+  it) and give the Q2 regressions to the Q1 lane. Publish the depth-20 `test`
+  pool of the predeclared panel (BM25, PoC hybrid, dense-only) as a successor
+  version `sdc-v2.1` (`supersedes: sdc-v2`), never by editing `sdc-v2`; its new
+  judgments follow the same draft/review/adjudicate chain, and an unrepresentable
+  test query is excluded per query, never graded 0 (D-0133).
+- Revert: a later Stage C/test confirmation with a paired CI excluding zero
+  replaces the default and the version; neither is locked by this entry.
+- Links: [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.6,
+  [`report.md`](../benchmarks/results/2026-11-30-sdc-v2-b0/report.md), D-0119,
+  D-0133
+
 ### D-0134 - Reviewer-implicit acceptance completes the 2,313 skipped pairs (2026-11-30)
 - By: orchestrator, WP-1.7, SPEC-0004 §5.5, maintainer hard stop
 - Question: the published-pool gate named 2,313 pooled pairs the single pass
