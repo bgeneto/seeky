@@ -63,7 +63,10 @@ impl PrepareError {
             Self::Unsupported => JobErrorKind::Unsupported,
             Self::TooLarge => JobErrorKind::TooLarge,
             Self::TooShort => JobErrorKind::Empty,
-            Self::NoChunks => JobErrorKind::Corrupt,
+            // 20–39 characters clears the text floor and misses the
+            // chunker's 40-character floor, so the file is empty of chunks,
+            // not malformed. `Corrupt` stays the extraction `Malformed` mapping.
+            Self::NoChunks => JobErrorKind::Empty,
             Self::Extraction(error) => crate::extraction::job_error_kind(error),
         }
     }
@@ -347,5 +350,82 @@ mod tests {
         }
         assert!(!is_supported_file(Path::new("a.exe")));
         assert!(!is_supported_file(Path::new("a.doc")));
+    }
+
+    // A well-formed file of 20–39 characters clears the 20-character text
+    // floor and misses the chunker's 40-character floor, so `prepare_file`
+    // returns `NoChunks`. That outcome is `Empty`. The old mapping reported
+    // `Corrupt`, and this assertion fails while that mapping is in place.
+    // The chunk floor stays 40: 40 characters still prepares, and the file
+    // is not indexed from this error.
+    #[test]
+    fn short_well_formed_document_is_empty_not_corrupt() {
+        assert_eq!(
+            PrepareError::Extraction(ExtractError::Malformed {
+                format: DocumentFormat::PlainText,
+                stage: seeky_core::ParseStage::Parse,
+            })
+            .job_error_kind(),
+            JobErrorKind::Corrupt,
+            "malformed input stays Corrupt"
+        );
+
+        let root = std::env::temp_dir().join(format!(
+            "seeky-short-label-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&root).expect("the per-test directory is created");
+        let _cleanup = RemoveOnDrop(root.clone());
+        let extraction = seeky_extract::InProcessExtraction::new();
+        let limits = ExtractLimits::for_format(DocumentFormat::PlainText);
+
+        for chars in [20_usize, 39] {
+            let text: String = ('a'..='z').cycle().take(chars).collect();
+            let path = root.join(format!("note-{chars}.txt"));
+            std::fs::write(&path, &text).expect("the short fixture is written");
+            let metadata = std::fs::metadata(&path).expect("the short fixture is readable");
+            let error = prepare_file(
+                &path,
+                &metadata,
+                &extraction,
+                &limits,
+                &CancelToken::new(),
+                None,
+            )
+            .expect_err("20-39 characters stay below the 40-character chunk floor");
+            assert_eq!(error, PrepareError::NoChunks, "{chars} characters");
+            assert_eq!(
+                error.job_error_kind(),
+                JobErrorKind::Empty,
+                "{chars} characters must not be reported as Corrupt"
+            );
+        }
+
+        let text: String = ('a'..='z').cycle().take(40).collect();
+        let path = root.join("note-40.txt");
+        std::fs::write(&path, &text).expect("the 40-character fixture is written");
+        let metadata = std::fs::metadata(&path).expect("the 40-character fixture is readable");
+        let prepared = prepare_file(
+            &path,
+            &metadata,
+            &extraction,
+            &limits,
+            &CancelToken::new(),
+            None,
+        )
+        .expect("40 characters still clears the chunk floor");
+        assert_eq!(prepared.chunks.len(), 1);
+    }
+
+    struct RemoveOnDrop(PathBuf);
+
+    impl Drop for RemoveOnDrop {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 }

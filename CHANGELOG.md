@@ -835,6 +835,11 @@ roadmap (§6), with the date.
   without touching any other cached decision (D-0122).
 
 ### Changed
+- **CI PR turnaround:** temporarily gated `Hardware-free tests` (Windows and
+  Ubuntu) and `Fuzz smoke (per parser family)` off `pull_request` runs in
+  `.github/workflows/ci.yml`; both still run on `push` to `main` and
+  `workflow_dispatch` (and fuzzing continues nightly/weekly in
+  `.github/workflows/fuzz-soak.yml`).
 - The 1.0 progressive ranking default turns **MMR off** (ADR-0051): **53.43**
   weighted nDCG@10 on `sdc-v2` dev against 51.69 for the old default
   (+1.74 [0.82, 2.83]), removing a 12.63-point `mixed_semantic_metadata`
@@ -861,6 +866,9 @@ roadmap (§6), with the date.
   or network access, so document content is never read over SMB; the Folders
   screen shows a localized message (en/pt). A share mapped to a drive letter
   is not detected yet (known limit).
+- A well-formed file of 20-39 characters is reported as empty, not corrupt.
+  It is still not indexed. Malformed input stays corrupt
+  (`short_well_formed_document_is_empty_not_corrupt`).
 - A removed document can no longer come back: `RemovePath` finishes the path's
   jobs and deletes its rows in one store transaction, and a lane that commits
   afterwards is refused as a stale job (`removal_cannot_be_undone_by_a_late_commit`;
