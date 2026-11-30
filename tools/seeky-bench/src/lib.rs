@@ -33,8 +33,10 @@ pub const DEFAULT_LIMIT: usize = 100;
 /// `CollapsibleDuplicateRate@10` and family `Recall@10` (SPEC-0003-R33,
 /// ADR-0036) are recorded beside the all-kinds `DuplicateRate@10`; on a
 /// dataset without cluster labels they are reported unavailable, never 0.
-pub const DEFAULT_METRICS: [&str; 7] = [
+pub const DEFAULT_METRICS: [&str; 9] = [
     "ndcg_10",
+    "condensed_ndcg_10",
+    "unjudged_rate_10",
     "mrr_10",
     "recall_100",
     "success_1",
