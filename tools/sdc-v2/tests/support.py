@@ -29,6 +29,7 @@ TOOL_ROOT = TESTS_DIR.parent
 REPO_ROOT = TOOL_ROOT.parents[1]
 sys.path.insert(0, str(TOOL_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "tools" / "sdc-generator"))
+sys.path.insert(0, str(REPO_ROOT / "tools" / "qrels-drafter"))
 
 from sdc_v2.jsonio import jsonl_bytes, pretty_json_bytes  # noqa: E402
 
@@ -210,7 +211,20 @@ def write_corpus(root: Path) -> Path:
     corpus_rows = [
         {
             "_id": document_id,
-            "metadata": {"text_sha256": _sha(document["text"])},
+            "metadata": {
+                "byte_count": len(document["text"].encode("utf-8")),
+                "duplicate_cluster_ids": [],
+                "file_class": "document",
+                "format": "txt",
+                "is_latest": True,
+                "languages": ["en"],
+                "modified_at": "2026-01-01T00:00:00Z",
+                "relative_path": f"files/{document_id}.txt",
+                "source_item_id": f"synth-{document_id}",
+                "text_sha256": _sha(document["text"]),
+                "version_group_id": None,
+                "version_number": None,
+            },
             "text": document["text"],
             "title": document["title"],
         }
@@ -219,7 +233,10 @@ def write_corpus(root: Path) -> Path:
     passage_rows = [
         {
             "_id": _passage_id(document_id),
+            "boilerplate_family_id": None,
             "document_id": document_id,
+            "end_utf8": len(document["passage"].encode("utf-8")),
+            "kind": "body",
             "start_utf8": 0,
             "text": document["passage"],
             "text_sha256": _sha(document["passage"]),
@@ -228,6 +245,9 @@ def write_corpus(root: Path) -> Path:
     ]
     _write_jsonl(root / "corpus.jsonl", corpus_rows)
     _write_jsonl(root / "passages.jsonl", passage_rows)
+    # The qrels-drafter corpus reader also wants these two sidecars.
+    _write_jsonl(root / "duplicate-clusters.jsonl", [])
+    _write_jsonl(root / "versions.jsonl", [])
     manifest = {
         "corpus_hash": CORPUS_HASH,
         "sidecars": {
@@ -460,6 +480,68 @@ def draft_output(root: Path, name: str = "sdc-v2") -> Path:
     """A SPEC-0004 4.7 quarantine path: <root>/bench/qrels/sdc/drafts/<name>."""
 
     return root / "bench" / "qrels" / "sdc" / "drafts" / name
+
+
+def raw_pool_documents() -> list[dict]:
+    """The pool-drafter shape: one draft judgment per unjudged pooled pair."""
+
+    return [
+        _document_row("q-sdc-v1-000001", "doc-beta", 2, _pool_draft(), "sdc-v2"),
+        _document_row("q-sdc-v1-000001", "doc-gamma", 0, _pool_draft(), "sdc-v2"),
+        _document_row("q-sdc-v1-000002", "doc-alpha", 1, _pool_draft(), "sdc-v2"),
+        _document_row("q-sdc-v1-000002", "doc-gamma", 0, _pool_draft(), "sdc-v2"),
+        _document_row("q-sdc-v1-000002", "doc-delta", 0, _pool_draft(), "sdc-v2"),
+    ]
+
+
+def raw_pool_passages() -> list[dict]:
+    return [
+        _passage_row("q-sdc-v1-000001", "doc-beta", 2, _pool_draft(), "sdc-v2"),
+        _passage_row("q-sdc-v1-000002", "doc-alpha", 1, _pool_draft(), "sdc-v2"),
+    ]
+
+
+def write_raw_pool(root: Path) -> Path:
+    """A fresh ``pool-drafter`` directory: drafts only, no review applied."""
+
+    return write_pool(
+        root,
+        documents=raw_pool_documents(),
+        passages=raw_pool_passages(),
+        summary={"complete": True, "missing_pairs": 0},
+    )
+
+
+REVIEWER = "llm:test-reviewer@2026-11-30"
+
+
+def review_log() -> list[dict]:
+    """A prompt-v1 style log: one accept, one fix_grades."""
+
+    return [
+        {"query_id": "q-sdc-v1-000001", "verdict": "accept"},
+        {
+            "query_id": "q-sdc-v1-000002",
+            "verdict": "fix_grades",
+            "document_grades": [
+                {
+                    "document_id": "doc-alpha",
+                    "grade": 2,
+                    "evidence_passage_ids": ["doc-alpha:p:b-0001"],
+                    "subtopic_labels": [],
+                }
+            ],
+            "passage_grades": [
+                {"passage_id": "doc-alpha:p:b-0001", "grade": 2}
+            ],
+        },
+    ]
+
+
+def write_review_log(root: Path) -> Path:
+    path = root / "review.jsonl"
+    path.write_bytes(jsonl_bytes(review_log()))
+    return path
 
 
 def build(root: Path) -> tuple[Path, Path, Path]:

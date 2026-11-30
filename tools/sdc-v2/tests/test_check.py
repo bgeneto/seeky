@@ -214,6 +214,70 @@ class CliTest(unittest.TestCase):
         self.assertTrue(report["ok"])
         self.assertEqual(report["validation"]["returncode"], 0)
 
+    def test_prepare_review_prints_the_next_command(self) -> None:
+        raw = support.write_raw_pool(self.root / "raw-pool")
+        work = support.draft_output(self.root, "sdc-v2-review")
+        code, out, err = self._run(
+            [
+                "prepare-review",
+                "--v1",
+                str(self.v1),
+                "--pool",
+                str(raw),
+                "--output",
+                str(work),
+                "--corpus",
+                str(self.corpus),
+                "--review",
+                str(self.root / "review.jsonl"),
+                "--reviewer",
+                support.REVIEWER,
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("sdc-v2 working set (draft)", out)
+        self.assertIn("next (not run):", out)
+        self.assertIn("python -m qrels_drafter apply-review", out)
+        self.assertIn(support.REVIEWER, out)
+        self.assertTrue((work / "judgment-set.json").is_file())
+
+    def test_prepare_review_json_flag(self) -> None:
+        raw = support.write_raw_pool(self.root / "raw-pool")
+        work = support.draft_output(self.root, "sdc-v2-review")
+        code, out, err = self._run(
+            [
+                "prepare-review",
+                "--v1",
+                str(self.v1),
+                "--pool",
+                str(raw),
+                "--output",
+                str(work),
+                "--json",
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        report = json.loads(out)
+        self.assertEqual(report["state"], "draft")
+        self.assertEqual(report["judgments"]["states"], {"draft": 7})
+        self.assertIn("<review log>", report["next_command"])
+
+    def test_prepare_review_prints_a_typed_error(self) -> None:
+        code, out, err = self._run(
+            [
+                "prepare-review",
+                "--v1",
+                str(self.v1),
+                "--pool",
+                str(self.root / "missing"),
+                "--output",
+                str(support.draft_output(self.root, "sdc-v2-review")),
+            ]
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(err)["file"], "pools.draft.jsonl")
+        self.assertEqual(out, "")
+
 
 def _set(path: Path) -> tuple[dict, dict]:
     from sdc_v2.assemble import load_set
