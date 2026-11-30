@@ -1,5 +1,5 @@
-//! Path handling for the H1 security review (WP-8.4): roots are canonical,
-//! a review of what the engine agrees to index, and symlink behavior.
+//! Path handling for the H1 security review (WP-8.4): canonical roots, what the
+//! engine agrees to index, and symlink containment.
 //!
 //! These tests never touch the network and never leave the per-test temporary
 //! directory. The traversal and UNC findings of the review are about paths the
@@ -15,6 +15,13 @@ use seeky_engine::{Engine, SearchRequest};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+/// The inside document must clear the pipeline's 40-character chunk floor, or
+/// the fast lane drops it as `NoChunks` and the row proves nothing.
+const INSIDE_TEXT: &str = "inside path handling token for the symlink containment test\n";
+/// The outside document is long enough to be indexed if the walker ever followed
+/// the link, so the negative assertion is meaningful.
+const OUTSIDE_TEXT: &str = "outside secret token that must never be indexed by the walker\n";
 
 fn wait_until(seconds: u64, mut condition: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + Duration::from_secs(seconds);
@@ -37,11 +44,11 @@ fn indexed_files(engine: &Engine) -> u64 {
         .unwrap_or(0)
 }
 
-/// `corpus`, created empty, with a nested directory and a file to point at.
+/// `corpus`, created with a nested directory and one document to point at.
 fn corpus(test_dir: &TestDir) -> Result<PathBuf, Box<dyn std::error::Error>> {
     let corpus = test_dir.join("corpus");
     std::fs::create_dir_all(corpus.join("nested"))?;
-    std::fs::write(corpus.join("inside.txt"), "inside path handling token\n")?;
+    std::fs::write(corpus.join("inside.txt"), INSIDE_TEXT)?;
     Ok(corpus)
 }
 
@@ -74,65 +81,111 @@ fn registered_roots_are_canonical() -> common::TestResult {
     Ok(())
 }
 
-/// Create a directory symlink, or report that this host refuses it. Windows
+/// Create a directory symlink, or return the OS error that refused it. Windows
 /// needs developer mode or elevation; the Unix CI runner does not.
-fn try_symlink_dir(target: &Path, link: &Path) -> bool {
+fn try_symlink_dir(target: &Path, link: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
-        std::os::unix::fs::symlink(target, link).is_ok()
+        std::os::unix::fs::symlink(target, link)
     }
     #[cfg(windows)]
     {
-        std::os::windows::fs::symlink_dir(target, link).is_ok()
+        std::os::windows::fs::symlink_dir(target, link)
     }
     #[cfg(not(any(unix, windows)))]
     {
         let _ = (target, link);
-        false
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "this platform has no directory-symlink API",
+        ))
     }
+}
+
+/// Search for one term and report whether any hit came back.
+fn finds(engine: &Engine, query: &str) -> bool {
+    engine
+        .search(&SearchRequest {
+            query: query.to_string(),
+            limit: Some(10),
+        })
+        .map(|response| !response.hits.is_empty())
+        .unwrap_or(false)
 }
 
 // WP-8.4: the walker never follows a directory symlink, so a link inside a root
 // cannot pull a file from outside the root into the index.
+//
+// The two assertions are the actual security property (the inside file is
+// indexed, the outside target is not). `index_path`'s summary and the lane
+// statuses are in the failure message so a regression names the stage that
+// broke instead of only the count.
 #[test]
+#[allow(clippy::print_stderr)] // an explicit skip names the OS error; tests must not be silent
 fn symlinked_directory_outside_the_root_is_not_indexed() -> common::TestResult {
     // WP-8.4 path handling
     let test_dir = TestDir::new("paths-symlink")?;
     let corpus = corpus(&test_dir)?;
     let outside = test_dir.join("outside");
     std::fs::create_dir_all(&outside)?;
-    std::fs::write(outside.join("secret.txt"), "outside secret token\n")?;
-    if !try_symlink_dir(&outside, &corpus.join("escape")) {
-        // The host refuses symlink creation; the Unix CI job runs this row.
+    std::fs::write(outside.join("secret.txt"), OUTSIDE_TEXT)?;
+    if let Err(error) = try_symlink_dir(&outside, &corpus.join("escape")) {
+        eprintln!(
+            "path_handling: skipping the symlink row: this OS refused to create a \
+             directory symlink ({error}); the Unix CI job runs it"
+        );
         return Ok(());
     }
+
     let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
-    engine.set_root_watching(
-        &engine
-            .add_root(&corpus)
-            .map_err(|error| format!("add_root: {error}"))?
-            .id,
-        false,
-    )?;
-    engine.index_path(&corpus)?;
-    assert!(
-        wait_until(30, || indexed_files(&engine) == 1),
-        "only the file inside the root is indexed, got {} files",
-        indexed_files(&engine)
+    let root = engine.add_root(&corpus)?;
+    // The OS watcher would add nondeterministic events; `index_path` is the
+    // explicit walk this test judges.
+    engine.set_root_watching(&root.id, false)?;
+    let summary = engine.index_path(&corpus)?;
+    let status = engine.index_control().status();
+
+    assert_eq!(
+        summary.scanned, 1,
+        "the walk must see the inside document and not descend the link: {summary:?}"
     );
-    let response = engine.search(&SearchRequest {
-        query: "secret".into(),
-        limit: Some(10),
-    })?;
     assert!(
-        response.hits.is_empty(),
+        wait_until(30, || finds(&engine, "inside")),
+        "the file inside the root never became searchable: \
+         scanned={} files={} unchanged={} skipped={} errors={} details={:?}; \
+         lanes={:?} (a document shorter than the 40-character chunk floor is \
+         skipped as NoChunks, so the fixture must stay long enough)",
+        summary.scanned,
+        summary.files,
+        summary.unchanged,
+        summary.skipped,
+        summary.errors,
+        summary.details,
+        status.lanes
+    );
+    assert_eq!(
+        indexed_files(&engine),
+        1,
+        "only the inside file is in the coverage: scanned={} files={} details={:?}",
+        summary.scanned,
+        summary.files,
+        summary.details
+    );
+    assert!(
+        !finds(&engine, "secret"),
         "a symlinked directory leaked an outside file into the index"
     );
     let response = engine.search(&SearchRequest {
         query: "inside".into(),
         limit: Some(10),
     })?;
-    assert!(!response.hits.is_empty(), "the inside file is indexed");
+    for hit in &response.hits {
+        assert!(
+            !hit.path.contains("outside") && !hit.path.contains("escape"),
+            "a hit names the outside target: {}",
+            hit.path
+        );
+    }
     engine.shutdown()?;
     Ok(())
 }
