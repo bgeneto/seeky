@@ -148,6 +148,10 @@ impl EngineAdapter {
                 ));
             }
         }
+        // WP-4.8: a release engine reads no path override (SPEC-0013-R22), so
+        // the harness names the provisioned reranker pack here. No pack named is
+        // a typed no-op, and `ranking.rerank.enabled` decides whether it is used.
+        engine.set_reranker_pack_for_test(dev_path("SEEKY_RERANK_DIR"));
         Ok(Self {
             engine,
             ranked: config.ranking.is_some(),
