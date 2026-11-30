@@ -8,7 +8,6 @@ import {
   type Unsubscribe,
   type DesktopApi,
 } from "../../src/api/desktop.ts";
-import type { SearchUpdate } from "../../src/api/types.ts";
 import type {
   ConfigSnapshotView,
   ProviderDiagnostics,
@@ -126,7 +125,7 @@ export function defaultCapabilities(): ProvisionCapabilities {
  */
 export function fakeDesktopTransport(options: FakeTransportOptions = {}) {
   const invocations: Invocation[] = [];
-  const channels: SearchChannel<SearchUpdate>[] = [];
+  const channels: SearchChannel<unknown>[] = [];
   const listeners = new Map<string, Set<(payload: unknown) => void>>();
   const replies = new Map<string, unknown>();
   let session = 0;
@@ -174,7 +173,7 @@ export function fakeDesktopTransport(options: FakeTransportOptions = {}) {
     },
     channel<T>(onMessage: (message: T) => void): SearchChannel<T> {
       const channel = { onmessage: onMessage };
-      channels.push(channel as SearchChannel<SearchUpdate>);
+      channels.push(channel as SearchChannel<unknown>);
       return channel;
     },
     listen<T>(
@@ -208,9 +207,9 @@ export function fakeDesktopTransport(options: FakeTransportOptions = {}) {
     failNext(command: string, error: unknown) {
       fail = { command, error };
     },
-    /** Pushes one emission into the channel opened by call `index`. */
-    emitSearch(index: number, update: SearchUpdate) {
-      channels[index].onmessage(update);
+    /** Pushes one raw channel payload into the channel opened by call `index`. */
+    emitSearch(index: number, message: unknown) {
+      channels[index].onmessage(message);
     },
     /** Pushes one event to every current subscriber of `event`. */
     emit(event: string, payload: unknown) {

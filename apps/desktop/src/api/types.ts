@@ -141,6 +141,60 @@ export type SearchUpdate = {
 };
 
 /**
+ * The category of the one terminal `Failed` a session sends
+ * (SPEC-0002 v2.1 §10.4.1, D-0132). Exactly these five values; the payload
+ * carries no error text, path, query, or document content.
+ */
+export type SessionFailureCause =
+  | "store"
+  | "generation_unavailable"
+  | "shutdown_timeout"
+  | "ranking"
+  | "internal";
+
+/** The five cause strings in the engine's order (SPEC-0002 §10.4.1). */
+export const SESSION_FAILURE_CAUSES: readonly SessionFailureCause[] = [
+  "store",
+  "generation_unavailable",
+  "shutdown_timeout",
+  "ranking",
+  "internal",
+];
+
+/** The typed terminal failure a session sends after the updates it kept. */
+export type SessionFailure = {
+  session_id: SessionId;
+  cause: SessionFailureCause;
+};
+
+/**
+ * What `start_search`'s channel carries (SPEC-0002 v2.1 §10.4.1, D-0132).
+ * The wire form is untagged: an emission keeps the v1 `SearchUpdate` bytes,
+ * and the engine sends exactly one `SessionFailure` only when the active
+ * session terminates `Failed`. `Completed`, `Cancelled`, and `Superseded`
+ * send nothing (SPEC-0014-R27).
+ */
+export type SessionMessage = SearchUpdate | SessionFailure;
+
+/**
+ * Maps one wire cause to a known category. A newer engine's value is an
+ * unknown shape to this build: it becomes `internal`, so no raw string ever
+ * reaches the UI (SPEC-0014-R27, §4.8.2's unknown-variant rule).
+ */
+export function sessionFailureCause(value: string): SessionFailureCause {
+  return (SESSION_FAILURE_CAUSES as readonly string[]).includes(value)
+    ? (value as SessionFailureCause)
+    : "internal";
+}
+
+/** Whether a parsed channel message is the terminal failure, not an emission. */
+export function isSessionFailure(
+  message: SessionMessage,
+): message is SessionFailure {
+  return typeof (message as { cause?: unknown }).cause === "string";
+}
+
+/**
  * The engine value of one metadata filter (SPEC-0002 §9.4.3), as the shell's
  * `SearchFilters` DTO accepts it (WP-4.3). The desktop only ever forwards it;
  * the engine validates and applies it (SPEC-0014-R37).

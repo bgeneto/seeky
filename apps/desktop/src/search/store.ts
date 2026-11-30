@@ -8,6 +8,8 @@ import type {
   MetadataFilter,
   ProvisionCapabilities,
   SearchUpdate,
+  SessionFailure,
+  SessionFailureCause,
   SessionId,
   StageName,
 } from "../api/types.ts";
@@ -69,6 +71,11 @@ export type SearchState = {
   stage: StageLine | null;
   selection: SelectionState;
   outcome: TerminalOutcome | null;
+  /**
+   * The typed cause of a terminal `Failed` (SPEC-0002 v2.1 §10.4.1), or null.
+   * Only a category: never the `SessionError` text, a path, or content (R27).
+   */
+  failure: SessionFailureCause | null;
   /** A `SearchBusy` transient notice; never a modal (R26). */
   busy: boolean;
   /** The query a failed session may retry (R27). */
@@ -110,6 +117,7 @@ export function initialSearchState(
       page_size: options.pageSize ?? DEFAULT_PAGE_SIZE,
     },
     outcome: null,
+    failure: null,
     busy: false,
     retry: null,
     semanticReady: null,
@@ -152,6 +160,7 @@ export function submitSearch(
     status: "starting",
     stage: null,
     outcome: null,
+    failure: null,
     busy: false,
     retry: null,
     filterErrors: [],
@@ -223,6 +232,7 @@ export function applySearchUpdate(
     selection,
     status: update.is_final === true ? "settled" : "streaming",
     outcome: update.is_final === true ? "completed" : null,
+    failure: null,
     busy: false,
     retry: null,
     filterErrors: [],
@@ -249,6 +259,7 @@ export function sessionFinished(
       status: "settled",
       slot,
       outcome: "failed",
+      failure: null,
       busy: false,
       retry: query === "" ? null : { query, filters: state.filters },
       resume: null,
@@ -259,8 +270,42 @@ export function sessionFinished(
     status: "settled",
     slot,
     outcome,
+    failure: null,
     busy: false,
     retry: null,
+    resume: null,
+  };
+}
+
+/**
+ * The engine's one terminal `SessionFailure` (SPEC-0002 v2.1 §10.4.1, D-0132),
+ * arriving after the updates the session kept. It keeps the last rendered
+ * list, records only the typed cause, and offers one retry of the same query
+ * (R27). A failure from a session that is no longer active, or a second
+ * terminal message, changes nothing (R21).
+ */
+export function sessionFailed(
+  state: SearchState,
+  failure: SessionFailure,
+): SearchState {
+  if (state.outcome !== null) return state;
+  if (state.status !== "starting" && state.status !== "streaming") return state;
+  const id = Number(failure.session_id);
+  if (!Number.isFinite(id) || id < 0) return state;
+  if (state.slot !== null && state.slot.id !== id) return state;
+  const query = state.lastQuery ?? state.draft.trim();
+  return {
+    ...state,
+    status: "settled",
+    slot: {
+      id,
+      last_sequence: state.slot?.last_sequence ?? null,
+      terminal: true,
+    },
+    outcome: "failed",
+    failure: failure.cause,
+    busy: false,
+    retry: query === "" ? null : { query, filters: state.filters },
     resume: null,
   };
 }
@@ -379,6 +424,7 @@ export function leaveSearch(state: SearchState): SearchState {
     slot: null,
     stage: null,
     outcome: null,
+    failure: null,
     busy: false,
     retry: null,
     resume: null,
@@ -462,6 +508,29 @@ export function statusLine(state: SearchState): StatusLine | null {
   return null;
 }
 
+/**
+ * One cause per terminal failure category (SPEC-0002 v2.1 §10.4.1, R27). A
+ * newer engine's unknown cause was already normalized to `internal`; the raw
+ * wire value never reaches a catalog key.
+ */
+const FAILURE_ERROR_KEYS: Record<SessionFailureCause, MessageKey> = {
+  store: "search.error.sessionFailed.store",
+  generation_unavailable: "search.error.sessionFailed.generationUnavailable",
+  shutdown_timeout: "search.error.sessionFailed.shutdownTimeout",
+  ranking: "search.error.sessionFailed.ranking",
+  internal: "search.error.sessionFailed.internal",
+};
+
+/**
+ * The one localized error key for a failed session (R27). A rejected start
+ * carries no cause and keeps the generic key.
+ */
+export function failureErrorKey(cause: SessionFailureCause | null): MessageKey {
+  return cause === null
+    ? "search.error.sessionFailed"
+    : FAILURE_ERROR_KEYS[cause];
+}
+
 /** The notice/error copy: message keys only, never a typed error or a path. */
 export function noticeKeys(state: SearchState): {
   busy: MessageKey | null;
@@ -470,7 +539,7 @@ export function noticeKeys(state: SearchState): {
 } {
   return {
     busy: state.busy ? "search.notice.busy" : null,
-    error: state.outcome === "failed" ? "search.error.sessionFailed" : null,
+    error: state.outcome === "failed" ? failureErrorKey(state.failure) : null,
     retry: state.retry ? "search.action.retry" : null,
   };
 }
