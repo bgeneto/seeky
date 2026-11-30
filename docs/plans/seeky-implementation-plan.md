@@ -649,7 +649,7 @@ Rules:
 | 6.6 | Not started | — | — |
 | 7.1 | Done | SPEC-0014 v0.2 R1–R9, R16, R17: `apps/desktop/src/i18n/`, `src/layout/previewWidth.ts`, `scripts/check-i18n.mjs`, `tests/unit/` (`npm run i18n:check`, `npm run test:unit` in CI); manual locale check by the maintainer 2026-11-27 | Dependency moved from Phase 0 to WP-0.3 by the maintainer on 2026-11-27: the UI needs only the thin shell, not the WP-0.6 ORT gate |
 | 7.2 | Done | [SPEC-0014](../specs/SPEC-0014-desktop-experience.md) v0.2 R10–R15: `apps/desktop/src/theme/` (two semantic token sets, System/Light/Dark preference, native theme and background sync), `scripts/check-theme.mjs` (`npm run theme:check`: WCAG 2.2 AA text and non-text pairs in both themes, run in CI), `tests/unit/theme.test.ts` and `theme-check.test.ts`; frontend gzip +2.8 kB; [PR #17](https://github.com/bgeneto/seeky/pull/17); commits: `git log --grep "WP-7.2"` | Merged on the maintainer's go-ahead after the native titlebar/startup-flash check on `tauri dev`; WP-7.3–WP-7.9 await SPEC-0014 v2 |
-| 7.3 | Not started | - | SPEC-0014 v2 R18-R30 (Accepted 0.4): progressive Instant/Hybrid/Refined/Reranked rendering, stable (doc_id, chunk_id) identity, stale/duplicate/terminal discard, supersede/cancel, keyboard-first list, no debounce or layout thrash. Blocked on the R46 shell commands (WP-4.3); the SPEC-0014 v2 contract is accepted. |
+| 7.3 | In progress | SPEC-0014 v2 R18-R30; the progressive UI is merged ([PR #102](https://github.com/bgeneto/seeky/pull/102)): typed session client, identity-preserving reducer, four emissions, stale/duplicate/terminal discard, cancel/supersede, keyboard-first list, 105 unit tests plus the i18n/theme/build/format checks; `search_documents` is retired from the search view. | R27 stays Open: a post-admission failure has no terminal transport (D-0103). The DOM-level rows marked in the spec are WP-7.8; the P-UI timings are not measured. |
 | 7.4 | Not started | - | SPEC-0014 v2 R31-R36 (Accepted 0.4): roots and watching, exact coverage 0.0/1.0 semantics, lexical-first availability, first-run download/resume/repair progress, lane status with Pause/Full speed, health counts. The `IndexControl` transport addendum in section 7.4 Q2 needs an acceptance reviewer and a SPEC-0002-owner nod. |
 | 7.5 | Not started | - | SPEC-0014 v2 R37-R41 (Accepted 0.4): filter chips mapped to `MetadataFilter`, no client filtering, local validation, session-path only, `FilterReport` display, keyboard/persistence rules. |
 | 7.6 | Not started | - | SPEC-0014 v2 R42-R48 (Accepted 0.4): settings disclosure, provider diagnostics/refusals/measurements, notices, optional packs, privacy statement, identifiers are not copy. Code indexing stays off by default (ADR-0024). |
@@ -721,8 +721,19 @@ maintainer are in the [decision log](decision-log.md).
    ([PR #28](https://github.com/bgeneto/seeky/pull/28)): 405 of 732 queries
    verified; C1–C4 are done, the second H6 pass (deepseek-flash) is applied,
    and `sdc-v1` is published at `bench/qrels/sdc/sdc-v1/` (720 queries,
-   360 dev / 360 test; WP-1.4 Done). Its depth-20 run pool is deferred to
-   `sdc-v2` (SPEC-0004 0.8); nothing in Phase 2 waits on it.
+   360 dev / 360 test; WP-1.4 Done). Its depth-20 run pool is `sdc-v2`
+   (SPEC-0004 0.8 §5.6, R24 Open). Every ranking-quality decision waits on
+   it — Q1/Q2/Q3, the SDC-based Stage B/C bake-offs (WP-2.6, WP-2.10), and
+   Phase 4 fusion/rerank choices — because 82-89 % of B0 top-20 results are
+   unjudged on `sdc-v1` dev. Plan (decision log D-0104): the dev pool of
+   BM25-only, the PoC hybrid (post-mtime runs) and dense-only (re-run on the
+   post-mtime index) is drafted by Inkling-2-Mini through `tools/pool-drafter`
+   into `bench/qrels/sdc/pool-drafts/sdc-v2/dev/` (read its
+   `draft-summary.json` for completeness), then reviewed by a hosted model of
+   another family into `bench/qrels/sdc/reviews/`, then assembled and
+   published as `sdc-v2`. The `test` pool follows WP-3.4, with dense-only
+   added to the panel. A judged-only secondary metric (condensed-list
+   nDCG@10) waits on a SPEC-0003 amendment (D-0105).
 5. WP-1.8: runner PDFium (`chromium/8179`, Apache-2.0, SHA-256), OCR-absent
    policy until WP-3.8, and the ADR-gated `--allow-config-change` re-baseline
    path are merged ([PR #23](https://github.com/bgeneto/seeky/pull/23),

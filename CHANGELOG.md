@@ -12,15 +12,13 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
-- `tools/pool-drafter` and the versioned
-  [pool judgment brief](docs/benchmarks/pool-judgment-brief.md) v1
-  (SPEC-0004 R24 §5.6, ADR-0028): builds the depth-20 pool of TREC runs
-  against a published SDC judgment set and drafts a candidate judgment for
-  every unjudged pooled pair through an OpenAI-compatible endpoint, with
-  validated replies, a resumable cache, and `state: draft` records for a
-  second-model review. It is the drafting half of `sdc-v2`; `qrels-drafter`
-  stays offline. The B0 dev pool of BM25, PoC, and dense-only has 9,288
-  unjudged pairs.
+- Progressive search UI (WP-7.3, SPEC-0014 v2 R18-R30): a typed session client,
+  identity-preserving incremental results over `Instant`/`Hybrid`/`Refined`/
+  `Reranked`, stale/duplicate/terminal discard, cancel/supersede, a
+  keyboard-first list with a stage narrative, and en/pt strings; 105 unit tests
+  plus the i18n/theme/build/format checks. `search_documents` is retired from
+  the search view. R27's mid-session failure stays blocked on a terminal
+  transport (D-0103).
 - Search session shell commands (WP-4.3 R46, SPEC-0002): `start_search` with
   the declared per-session forwarding loop, the `cancel_search` active-session
   registry, and `get_capabilities`; typed `UnknownSession`/`SearchBusy` errors,
