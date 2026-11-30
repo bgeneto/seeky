@@ -6,8 +6,8 @@
 //!   (R8);
 //! - source files are classified from Appendix A and stay out of the index
 //!   while `index.code_indexing` is off (R6, SPEC-0007-R40);
-//! - the fast-lane commit carries the versioned token estimate (WP-3.4's
-//!   remaining R16 wiring in the plan's sense).
+//! - the fast-lane commit carries SPEC-0008-R21's versioned token estimate
+//!   (the chunker's estimator is already wired; this test pins the engine path).
 //!
 //! PDF fixtures need PDFium; the PDF branch runs under `hw-tests` with
 //! `SEEKY_PDFIUM_DLL` set, exactly like `format_goldens` in `seeky-extract`.
@@ -175,7 +175,14 @@ fn pdfium_available() -> bool {
 fn copy_corpus(corpus: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(corpus)?;
     for fixture in FIXTURES {
-        std::fs::copy(fixtures_dir().join(fixture.name), corpus.join(fixture.name))?;
+        let source = fixtures_dir().join(fixture.name);
+        let destination = corpus.join(fixture.name);
+        std::fs::copy(&source, &destination).map_err(|error| {
+            std::io::Error::new(
+                error.kind(),
+                format!("fixture {} at {}: {error}", fixture.name, source.display()),
+            )
+        })?;
     }
     Ok(())
 }
@@ -393,8 +400,8 @@ fn code_files_are_not_indexed_when_the_setting_is_off() -> common::TestResult {
     Ok(())
 }
 
-// WP-3.4 (plan §15.3, R16's token-estimate wiring): the fast-lane commit stores
-// the versioned estimator's count for each passage.
+// SPEC-0008-R21: the fast-lane commit stores the versioned estimator's count
+// for each passage (the estimator itself is the chunker's, already implemented).
 #[test]
 fn passages_carry_the_versioned_token_estimate() -> common::TestResult {
     let test_dir = TestDir::new("extraction-token-estimate")?;
