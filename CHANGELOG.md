@@ -12,6 +12,11 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- `tools/pool-drafter adjudicate` and `apply-adjudication` (SPEC-0004 R24,
+  D-0110): third-family decisions for reviewer-changed and
+  `needs_adjudication` records, with `unjudgeable` never becoming grade 0,
+  resumable caches, family refusal, and a provenance-safe apply into a new
+  directory. 106 hermetic tests.
 - `tools/pool-drafter review` (SPEC-0004 R24, D-0109): a per-query,
   self-contained prompt-v1 review over the pooled drafts, a resumable reply
   cache, strict verdict/grade validation, a 1..16 worker cap and a
