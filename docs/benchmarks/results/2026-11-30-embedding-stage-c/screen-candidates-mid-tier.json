@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "area": "embedder",
+  "corpus": "sdc-s",
+  "split": "dev",
+  "limit": 100,
+  "candidates": [
+    {
+      "id": "gte-multilingual-base",
+      "revision": "6dde5e2ebcac02a5459a3cf310346901fa1dc8ff",
+      "variant": "fp32-reference",
+      "engine": "pytorch-reference",
+      "module": "../2026-11-28-embedding-bakeoff/reference_embedder.py",
+      "factory": "build_gte_multilingual_base",
+      "tier": "T1",
+      "license": "Apache-2.0",
+      "pooling": "cls",
+      "prompts": "none",
+      "dimension": 768,
+      "max_tokens": 512,
+      "reference_bytes": 610753338,
+      "stage_b_deployed_bytes": 628192838,
+      "note": "Stage B: fp16 passes offline parity but fails parity-on-load in seeky-infer (cosine 0.9215 < 0.99). Not deployable until that input-path defect is fixed; it may not enter a confirmation."
+    },
+    {
+      "id": "arctic-m-v2",
+      "revision": "95c2741480856aa9666782eb4afe11959938017f",
+      "variant": "fp32-reference",
+      "engine": "pytorch-reference",
+      "module": "../2026-11-28-embedding-bakeoff/reference_embedder.py",
+      "factory": "build_arctic_m_v2",
+      "tier": "T1",
+      "license": "Apache-2.0",
+      "pooling": "cls",
+      "prompts": "query: ",
+      "dimension": 768,
+      "max_tokens": 512,
+      "reference_bytes": 1226099913,
+      "stage_b_deployed_bytes": 310916060,
+      "note": "Stage B timeboxed it out before export. A mid-tier entry needs export + the 8.4 parity matrix + a deployment index before any confirmation."
+    },
+    {
+      "id": "granite-311m-r2",
+      "revision": "44399559930365213510b1ee2eb15ded83374f0e",
+      "variant": "fp32-reference",
+      "engine": "pytorch-reference",
+      "module": "../2026-11-28-embedding-bakeoff/reference_embedder.py",
+      "factory": "build_granite_311m_r2",
+      "tier": "T1",
+      "license": "Apache-2.0",
+      "pooling": "cls",
+      "prompts": "none",
+      "dimension": 768,
+      "max_tokens": 512,
+      "reference_bytes": 1247170481,
+      "stage_b_deployed_bytes": 313421909,
+      "note": "Stage B timeboxed it out before export. Same prerequisite as arctic-m-v2."
+    }
+  ]
+}
+
