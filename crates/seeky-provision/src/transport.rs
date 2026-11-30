@@ -8,10 +8,10 @@
 //! and it is the only code that can open a socket; the rest of the crate never
 //! sees a third-party HTTP type (SPEC-0001 §4.4).
 //!
-//! Requests carry a manifest-derived relative path, an optional inclusive byte
-//! range, an optional `If-None-Match`, and no other field (R15). There is no
-//! cookie jar, no redirect-with-credentials, no proxy discovery, and no
-//! installation identifier.
+//! A request is `<source>/<sha256>` plus an optional inclusive byte range
+//! (R15). There is no manifest, key, or signature request, no cookie jar, no
+//! redirect-with-credentials, no proxy discovery, and no installation
+//! identifier. A redirect is followed only when its target is HTTPS.
 
 use std::io::Read;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -27,12 +27,13 @@ use crate::ProvisionError;
 /// machine, the user, or the installation (SPEC-0013-R15).
 pub const PRODUCT_TOKEN: &str = "seeky-provision/1";
 
-/// The bytes a ranged or conditional fetch needs (SPEC-0013 §4.3).
+/// The bytes a ranged fetch needs (SPEC-0013 §4.3, R15).
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct GetRequest {
     /// Inclusive `(first, last)` byte range, or `None` for the whole body.
     pub range: Option<(u64, u64)>,
-    /// The previous `ETag`, for a conditional manifest fetch.
+    /// Reserved for a future conditional fetch; unused since v0.5 because no
+    /// manifest is fetched.
     pub if_none_match: Option<String>,
 }
 
@@ -140,6 +141,9 @@ pub enum TransportError {
     /// The transport cannot express this request (for example TLS support is
     /// not compiled in).
     Unsupported,
+    /// The source redirected to a URL that is not HTTPS; the redirect was
+    /// refused (SPEC-0013-R15).
+    InsecureRedirect,
 }
 
 impl std::fmt::Display for TransportError {
@@ -149,8 +153,48 @@ impl std::fmt::Display for TransportError {
             Self::Timeout => formatter.write_str("the asset source timed out"),
             Self::Status { status } => write!(formatter, "the asset source returned HTTP {status}"),
             Self::Unsupported => formatter.write_str("this build cannot perform a network request"),
+            Self::InsecureRedirect => {
+                formatter.write_str("the asset source redirected to a non-HTTPS URL")
+            }
         }
     }
+}
+
+/// Resolve a redirect target and refuse anything that is not HTTPS
+/// (SPEC-0013-R15).
+///
+/// An absolute HTTPS URL is accepted, an absolute-path reference is resolved
+/// against the current origin, and a scheme-relative reference keeps the
+/// current scheme (which must already be HTTPS). Everything else, including a
+/// plain `http://` target, is refused.
+///
+/// # Errors
+///
+/// [`TransportError::InsecureRedirect`] when the target is not HTTPS, or when a
+/// relative target cannot be resolved.
+pub fn resolve_redirect(current: &str, location: &str) -> Result<String, TransportError> {
+    let location = location.trim();
+    let resolved = if let Some(rest) = location.strip_prefix("//") {
+        let (scheme, _) = current
+            .split_once("://")
+            .ok_or(TransportError::InsecureRedirect)?;
+        format!("{scheme}://{rest}")
+    } else if location.starts_with('/') {
+        let (scheme, rest) = current
+            .split_once("://")
+            .ok_or(TransportError::InsecureRedirect)?;
+        let origin = rest.split('/').next().unwrap_or(rest);
+        format!("{scheme}://{origin}{location}")
+    } else {
+        location.to_owned()
+    };
+    if !resolved
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
+    {
+        return Err(TransportError::InsecureRedirect);
+    }
+    Ok(resolved)
 }
 
 /// Everything that touches the network (SPEC-0013 §4.3).
@@ -327,6 +371,7 @@ impl RetryPolicy {
                 "opening a network connection",
                 std::io::ErrorKind::Unsupported,
             ),
+            TransportError::InsecureRedirect => ProvisionError::InsecureRedirect { asset },
         }
     }
 }
@@ -412,6 +457,38 @@ mod tests {
         let conditional = GetRequest::conditional(Some("etag-1".to_owned()));
         assert_eq!(conditional.if_none_match.as_deref(), Some("etag-1"));
         assert!(GetRequest::conditional(None).if_none_match.is_none());
+    }
+
+    // SPEC-0013-R15: only an HTTPS redirect is followed.
+    #[test]
+    fn redirect_to_non_https_is_refused() {
+        let current = "https://github.com/bgeneto/seeky/releases/download/assets-x/abc";
+        assert_eq!(
+            resolve_redirect(current, "https://release-assets.githubusercontent.com/abc")
+                .expect("absolute HTTPS"),
+            "https://release-assets.githubusercontent.com/abc"
+        );
+        assert_eq!(
+            resolve_redirect(current, "/next").expect("an absolute path stays on HTTPS"),
+            "https://github.com/next"
+        );
+        assert!(matches!(
+            resolve_redirect(current, "http://example.invalid/abc"),
+            Err(TransportError::InsecureRedirect)
+        ));
+        // A scheme-relative target inherits HTTPS and is allowed.
+        assert_eq!(
+            resolve_redirect(current, "//example.invalid/abc").expect("scheme-relative HTTPS"),
+            "https://example.invalid/abc"
+        );
+        assert!(matches!(
+            resolve_redirect(current, "ftp://example.invalid/abc"),
+            Err(TransportError::InsecureRedirect)
+        ));
+        assert!(matches!(
+            resolve_redirect("http://example.invalid/current", "/next"),
+            Err(TransportError::InsecureRedirect)
+        ));
     }
 
     #[test]

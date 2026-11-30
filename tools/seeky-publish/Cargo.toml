@@ -1,6 +1,6 @@
 [package]
 name = "seeky-publish"
-description = "Internal CI-only asset publisher for the Seeky asset bucket (never shipped)"
+description = "Internal CI-only asset publisher for GitHub Releases (never shipped)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -17,11 +17,14 @@ path = "src/lib.rs"
 name = "seeky-publish"
 path = "src/main.rs"
 
+[[bin]]
+name = "seeky-notices"
+path = "src/bin/seeky-notices.rs"
+
 [dependencies]
-# ADR-0022: BSD-3-Clause (the signing half of the same crate the client uses to
-# verify). No object-storage client, no credential, and no internal crate:
-# SPEC-0013-R4 keeps the provisioner graph free of a publisher.
-ed25519-dalek.workspace = true
+# No credential, no object-storage client, no signing key, and no internal
+# crate: SPEC-0013-R4/R5 keep the provisioner graph free of a publisher and make
+# the GitHub job token the only write credential.
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

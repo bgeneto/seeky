@@ -18,10 +18,9 @@ use seeky_core::{
 use super::*;
 use crate::ProvisionErrorKind;
 use crate::fake::{FakeClock, FakeFreeSpace, FixedJitter, RecordingSleeper, ScriptedTransport};
-use crate::fixture::{content_asset, payload};
+use crate::fixture::{content_asset, payload, trusted};
 use crate::selection::TargetProfile;
-use crate::signature::test_support;
-use crate::transport::{GetResponse, TransportError};
+use crate::transport::{GetRequest, GetResponse, TransportError};
 
 const BASE: &str = "https://assets.example.invalid/stable";
 const APP_VERSION: &str = "0.6.0";
@@ -111,7 +110,7 @@ impl Harness {
             manifest_id: "stable-2026.12.01".to_owned(),
             generated_at: "2026-12-01T00:00:00Z".to_owned(),
             minimum_app_version: APP_VERSION.to_owned(),
-            signing_key_id: "k1".to_owned(),
+            signing_key_id: None,
             assets: vec![runtime, embedder, reranker, ocr],
         };
 
@@ -137,13 +136,22 @@ impl Harness {
             manifest,
             bodies,
         };
-        for (path, bytes) in &harness.bodies {
-            harness
-                .transport
-                .insert(crate::download::asset_url(BASE, path), bytes);
-        }
-        harness.publish_manifest();
+        harness.serve_bodies();
         harness
+    }
+
+    /// Serve every manifest file at its content-addressed URL.
+    fn serve_bodies(&self) {
+        for asset in &self.manifest.assets {
+            for file in &asset.files {
+                let bytes = self
+                    .bodies
+                    .get(&file.path)
+                    .expect("the harness has every file");
+                self.transport
+                    .insert(crate::download::asset_url(BASE, &file.sha256), bytes);
+            }
+        }
     }
 
     /// The bytes the harness serves for one manifest path.
@@ -151,19 +159,8 @@ impl Harness {
         self.bodies.get(path).cloned()
     }
 
-    fn publish_manifest(&self) {
-        let bytes = serde_json::to_vec(&self.manifest).expect("serialize manifest");
-        let signature = test_support::signature(&bytes);
-        self.transport
-            .insert(crate::download::asset_url(BASE, "manifest.json"), &bytes);
-        self.transport.insert(
-            crate::download::asset_url(BASE, "manifest.json.sig"),
-            &signature,
-        );
-    }
-
     fn verified(&self) -> VerifiedManifest {
-        test_support::verified(&self.manifest)
+        trusted(&self.manifest)
     }
 
     fn profile(&self) -> TargetProfile {
@@ -188,7 +185,7 @@ impl Harness {
         config.allow_review_required_license = allow_review;
         Provisioner::open(config, self.transport.clone(), self.clock.clone())
             .expect("the provisioner opens")
-            .with_verifier(test_support::verifier())
+            .with_test_manifest(self.verified())
             .with_free_space_probe(self.free_space.clone())
             .with_sleeper(self.sleeper.clone())
             .with_jitter(Arc::new(FixedJitter::new(0)))
@@ -224,8 +221,6 @@ impl Harness {
         let mut asset = asset;
         asset.version = version.to_owned();
         for (path, body) in contents {
-            self.transport
-                .insert(crate::download::asset_url(BASE, &path), &body);
             self.bodies.insert(path, body);
         }
         let position = self
@@ -235,7 +230,11 @@ impl Harness {
             .position(|candidate| candidate.class == AssetClass::EmbeddingModel)
             .expect("embedder position");
         self.manifest.assets[position] = asset.clone();
-        self.publish_manifest();
+        for file in &asset.files {
+            let body = self.body(&file.path).expect("the new file is served");
+            self.transport
+                .insert(crate::download::asset_url(BASE, &file.sha256), &body);
+        }
         asset
     }
 
@@ -283,8 +282,8 @@ fn corrupt(path: &Path) {
 
 fn install_everything(harness: &Harness, provisioner: &Provisioner) -> ProvisionOutcome {
     let manifest = provisioner
-        .load_cached_or_fetch_manifest()
-        .expect("the harness manifest verifies");
+        .load_manifest()
+        .expect("the harness manifest is trusted");
     let plan = provisioner
         .plan(&manifest, &harness.profile())
         .expect("plan");
@@ -499,7 +498,7 @@ fn previous_set_survives_failed_update() {
         .find(|file| file.role == FileRole::Onnx)
         .expect("onnx");
     harness.transport.insert(
-        crate::download::asset_url(BASE, &onnx.path),
+        crate::download::asset_url(BASE, &onnx.sha256),
         &vec![0x5a_u8; onnx.bytes as usize],
     );
 
@@ -546,7 +545,7 @@ fn previous_set_is_reusable_after_failed_update() {
         .find(|file| file.role == FileRole::Onnx)
         .expect("onnx");
     harness.transport.insert(
-        crate::download::asset_url(BASE, &onnx.path),
+        crate::download::asset_url(BASE, &onnx.sha256),
         &vec![0x33_u8; onnx.bytes as usize],
     );
     let plan = harness.plan(&provisioner).expect("plan");
@@ -599,7 +598,7 @@ fn previous_is_cleared_in_the_write_that_permits_removal() {
         .find(|file| file.role == FileRole::Onnx)
         .expect("onnx");
     harness.transport.insert(
-        crate::download::asset_url(BASE, &onnx.path),
+        crate::download::asset_url(BASE, &onnx.sha256),
         &vec![0x11_u8; onnx.bytes as usize],
     );
     let plan = harness.plan(&provisioner).expect("plan");
@@ -625,7 +624,7 @@ fn rollback_target_is_never_a_missing_set() {
         .find(|file| file.role == FileRole::Onnx)
         .expect("onnx");
     harness.transport.insert(
-        crate::download::asset_url(BASE, &onnx.path),
+        crate::download::asset_url(BASE, &onnx.sha256),
         &vec![0x77_u8; onnx.bytes as usize],
     );
     let plan = harness.plan(&provisioner).expect("plan");
@@ -749,7 +748,11 @@ fn repair_redownloads_corrupt_asset() {
     assert!(matches!(repaired, AssetRepair::Repaired { files: 1, .. }));
     let requests = harness.requests();
     assert_eq!(requests.len(), 1, "only the corrupt file is fetched");
-    assert!(requests[0].url.ends_with("text_int8.onnx"));
+    assert!(
+        requests[0]
+            .url
+            .ends_with(&seeky_core::sha256_hex(&embedder.files[1].sha256))
+    );
     // The repaired file verifies again.
     let repaired_file = embedder
         .files
@@ -829,7 +832,7 @@ fn search_stays_available_during_repair() {
     }
 }
 
-// SPEC-0013-R13: a signed bundle installs its verified files.
+// SPEC-0013-R13: a hash-named bundle installs its verified files.
 #[test]
 fn offline_bundle_import_installs_verified_assets() {
     let harness = Harness::new();
@@ -843,6 +846,7 @@ fn offline_bundle_import_installs_verified_assets() {
     assert_eq!(outcome.bundle.as_str(), "stable-2026.12.01");
     assert_eq!(outcome.installed.len(), 4);
     assert_eq!(outcome.bytes_installed, bytes);
+    assert!(outcome.ignored.is_empty());
     let embedder = harness.asset("embed/example-multilingual/2026.12");
     assert!(harness.destination(&embedder, FileRole::Onnx).is_file());
     assert_eq!(provisioner.installed_set().assets.len(), 4);
@@ -850,48 +854,53 @@ fn offline_bundle_import_installs_verified_assets() {
     assert!(harness.requests().is_empty());
 }
 
-/// Write a bundle holding the signed manifest and every asset file.
-fn write_harness_bundle(harness: &Harness, path: &Path) -> u64 {
-    let manifest_bytes = serde_json::to_vec(&harness.manifest).expect("serialize");
-    let signature = test_support::signature(&manifest_bytes);
-    let mut entries = vec![
-        crate::BundleEntry::new(crate::MANIFEST_NAME, manifest_bytes),
-        crate::BundleEntry::new(crate::SIGNATURE_NAME, signature),
-    ];
+/// Write a bundle whose entries are named by SHA-256, optionally only the
+/// files of `only`.
+fn write_harness_bundle_entries(harness: &Harness, path: &Path, only: Option<AssetClass>) -> u64 {
     let mut total = 0_u64;
+    let mut entries = Vec::new();
     for asset in &harness.manifest.assets {
+        if only.is_some_and(|class| class != asset.class) {
+            continue;
+        }
         for file in &asset.files {
             let contents = harness
                 .body(&file.path)
                 .expect("the harness serves every file");
             total = total.saturating_add(contents.len() as u64);
-            entries.push(crate::BundleEntry::new(file.path.clone(), contents));
+            entries.push(crate::BundleEntry::new(
+                seeky_core::sha256_hex(&file.sha256),
+                contents,
+            ));
         }
     }
     crate::write_bundle(path, &entries).expect("write the bundle");
     total
 }
 
-// SPEC-0013-R13: a tampered bundle is refused.
+/// Write a bundle holding every asset file, named by SHA-256.
+fn write_harness_bundle(harness: &Harness, path: &Path) -> u64 {
+    write_harness_bundle_entries(harness, path, None)
+}
+
+// SPEC-0013-R13: an entry named by a pinned digest with other bytes is refused.
 #[test]
 fn tampered_bundle_is_rejected() {
     let harness = Harness::new();
     let provisioner = harness.provisioner();
     let path = harness.directory.path().join("tampered.zip");
-    let manifest_bytes = serde_json::to_vec(&harness.manifest).expect("serialize");
-    let signature = test_support::signature(&manifest_bytes);
-    let mut entries = vec![
-        crate::BundleEntry::new(crate::MANIFEST_NAME, manifest_bytes.clone()),
-        crate::BundleEntry::new(crate::SIGNATURE_NAME, signature.clone()),
-    ];
     let embedder = harness.asset("embed/example-multilingual/2026.12");
+    let mut entries = Vec::new();
     for asset in &harness.manifest.assets {
         for file in &asset.files {
             let mut body = harness.body(&file.path).expect("served");
             if asset.id == embedder.id && file.role == FileRole::Onnx {
                 body[0] ^= 0xff;
             }
-            entries.push(crate::BundleEntry::new(file.path.clone(), body));
+            entries.push(crate::BundleEntry::new(
+                seeky_core::sha256_hex(&file.sha256),
+                body,
+            ));
         }
     }
     crate::write_bundle(&path, &entries).expect("write the bundle");
@@ -900,28 +909,27 @@ fn tampered_bundle_is_rejected() {
         .expect_err("tampered content is refused");
     assert!(matches!(error, ProvisionError::ChecksumMismatch { .. }));
     assert!(provisioner.installed_set().assets.is_empty());
+}
 
-    // A wrong signature is refused before any file is touched.
-    let path = harness.directory.path().join("forged.zip");
-    let mut entries = vec![
-        crate::BundleEntry::new(crate::MANIFEST_NAME, manifest_bytes),
-        crate::BundleEntry::new(
-            crate::SIGNATURE_NAME,
-            test_support::signature_with(b"another document", &[0x24; 32]),
-        ),
-    ];
-    for asset in &harness.manifest.assets {
-        for file in &asset.files {
-            let body = harness.body(&file.path).expect("served");
-            entries.push(crate::BundleEntry::new(file.path.clone(), body));
-        }
-    }
-    crate::write_bundle(&path, &entries).expect("write the bundle");
-    let error = provisioner
+// SPEC-0013-R13: an entry the manifest does not pin is ignored, not installed.
+#[test]
+fn bundle_entry_not_in_the_manifest_is_ignored() {
+    let harness = Harness::new();
+    let provisioner = harness.provisioner();
+    let path = harness.directory.path().join("extra.zip");
+    write_harness_bundle(&harness, &path);
+    let mut entries = crate::read_bundle(&path).expect("read the bundle");
+    let unknown = "ee".repeat(32);
+    entries.push(crate::BundleEntry::new(&unknown, b"not pinned".to_vec()));
+    entries.push(crate::BundleEntry::new("README.txt", b"read me".to_vec()));
+    crate::write_bundle(&path, &entries).expect("rewrite the bundle");
+
+    let outcome = provisioner
         .import_bundle(&path)
-        .expect_err("a forged signature is refused");
-    assert!(matches!(error, ProvisionError::SignatureRejected { .. }));
-    assert!(provisioner.installed_set().assets.is_empty());
+        .expect("the pinned entries import");
+    assert_eq!(outcome.installed.len(), 4);
+    assert!(outcome.ignored.contains(&unknown));
+    assert!(outcome.ignored.contains(&"README.txt".to_owned()));
 }
 
 // SPEC-0013-R13: removing a bundle keeps what the active set requires.
@@ -937,27 +945,8 @@ fn bundle_removal_keeps_required_assets() {
 
     // A second bundle carrying only the runtime becomes the active set.
     let runtime = harness.asset("runtime/onnxruntime/1.22.0");
-    let manifest = AssetManifest {
-        manifest_id: "stable-2026.12.02".to_owned(),
-        assets: vec![runtime.clone()],
-        ..harness.manifest.clone()
-    };
-    let manifest_bytes = serde_json::to_vec(&manifest).expect("serialize");
-    let mut entries = vec![
-        crate::BundleEntry::new(crate::MANIFEST_NAME, manifest_bytes),
-        crate::BundleEntry::new(
-            crate::SIGNATURE_NAME,
-            test_support::signature(&serde_json::to_vec(&manifest).expect("serialize")),
-        ),
-    ];
-    for file in &runtime.files {
-        entries.push(crate::BundleEntry::new(
-            file.path.clone(),
-            harness.body(&file.path).expect("served"),
-        ));
-    }
     let small = harness.directory.path().join("runtime.zip");
-    crate::write_bundle(&small, &entries).expect("write the bundle");
+    write_harness_bundle_entries(&harness, &small, Some(AssetClass::Runtime));
     provisioner
         .import_bundle(&small)
         .expect("import the runtime set");
@@ -965,7 +954,7 @@ fn bundle_removal_keeps_required_assets() {
 
     provisioner
         .remove_bundle(&BundleId("stable-2026.12.01".to_owned()))
-        .expect("the superseded bundle is removable");
+        .expect("the bundle record is removable");
 
     // The runtime stays; the assets the active set no longer needs are gone.
     assert!(
@@ -1001,9 +990,15 @@ fn requests_contain_only_static_fields() {
         .manifest
         .assets
         .iter()
-        .flat_map(|asset| asset.files.iter().map(|file| file.path.clone()))
+        .flat_map(|asset| {
+            asset
+                .files
+                .iter()
+                .map(|file| seeky_core::sha256_hex(&file.sha256))
+        })
         .collect();
     let data = harness.directory.path().to_string_lossy().to_string();
+    assert!(!harness.requests().is_empty());
     for request in harness.requests() {
         assert!(request.url.starts_with(BASE), "{}", request.url);
         let suffix = request
@@ -1011,13 +1006,19 @@ fn requests_contain_only_static_fields() {
             .trim_start_matches(BASE)
             .trim_start_matches('/')
             .to_owned();
-        if suffix != "manifest.json" && suffix != "manifest.json.sig" {
-            assert!(
-                declared.contains(&suffix),
-                "{} is not a manifest path",
-                request.url
-            );
-        }
+        assert_eq!(suffix.len(), 64, "{} is not a digest", request.url);
+        assert!(
+            suffix
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
+            "{} is not lowercase hex",
+            request.url
+        );
+        assert!(
+            declared.contains(&suffix),
+            "{} is not a pinned file",
+            request.url
+        );
         assert!(request.if_none_match.is_none());
         if let Some((first, last)) = request.range {
             assert!(first <= last);
@@ -1025,6 +1026,22 @@ fn requests_contain_only_static_fields() {
         assert!(!request.url.contains(&data));
         assert!(!request.url.contains("Users"));
         assert!(!request.url.contains('@'));
+    }
+}
+
+// SPEC-0013-R2: a full install fetches no manifest, key, or signature.
+#[test]
+fn no_runtime_manifest_key_or_signature_fetch() {
+    let harness = Harness::new();
+    let provisioner = harness.provisioner();
+    install_everything(&harness, &provisioner);
+    for request in harness.requests() {
+        let url = request.url.to_ascii_lowercase();
+        assert!(!url.contains("manifest"), "{url}");
+        assert!(!url.contains(".sig"), "{url}");
+        assert!(!url.contains("key"), "{url}");
+        assert!(url.starts_with(BASE));
+        assert_eq!(url.len(), BASE.len() + 1 + 64, "{url}");
     }
 }
 
@@ -1041,7 +1058,7 @@ fn user_paths_never_reach_requests_or_logs() {
     let onnx = harness.destination(&embedder, FileRole::Onnx);
     corrupt(&onnx);
     harness.transport.insert(
-        crate::download::asset_url(BASE, &embedder.files[1].path),
+        crate::download::asset_url(BASE, &embedder.files[1].sha256),
         b"bad",
     );
     let error = provisioner
@@ -1136,9 +1153,11 @@ fn newer_manifest_activates_after_verification() {
     install_everything(&harness, &provisioner);
     let new_embedder = harness.bump_embedder("2027.01");
 
+    // A new process picks up the newer embedded manifest.
+    let provisioner = harness.provisioner();
     let manifest = provisioner
-        .load_cached_or_fetch_manifest()
-        .expect("the newer manifest verifies");
+        .load_manifest()
+        .expect("the newer manifest is trusted");
     assert_eq!(manifest.manifest().manifest_id, "stable-2026.12.01");
     let plan = provisioner
         .plan(&manifest, &harness.profile())
@@ -1293,59 +1312,55 @@ fn provisioning_record_omits_user_identifiers() {
     }
 }
 
-// SPEC-0013-R2: nothing is planned from a manifest whose signature is refused.
+// SPEC-0013-R2: the embedded manifest loads with no transport at all.
 #[test]
-fn unverified_manifest_is_never_planned() {
-    let harness = Harness::new();
-    let provisioner = harness.provisioner();
-    let mut manifest = harness.manifest.clone();
-    manifest.manifest_id = "stable-2026.12.99".to_owned();
-    let bytes = serde_json::to_vec(&manifest).expect("serialize");
-    // The old signature is still served, over different bytes.
-    harness
-        .transport
-        .insert(crate::download::asset_url(BASE, "manifest.json"), &bytes);
-    let error = provisioner
-        .load_cached_or_fetch_manifest()
-        .expect_err("a tampered manifest is refused");
-    assert!(matches!(error, ProvisionError::SignatureRejected { .. }));
-    assert!(provisioner.manifest().is_none());
-    assert_eq!(
-        harness.requests().len(),
-        2,
-        "only the manifest and its signature were fetched"
-    );
-}
-
-// SPEC-0013 §5.6: with no network the cached manifest keeps the set usable.
-#[test]
-fn offline_uses_the_cached_manifest() {
-    let harness = Harness::new();
-    let provisioner = harness.provisioner();
-    let first = provisioner
-        .load_cached_or_fetch_manifest()
-        .expect("the manifest is fetched");
-    drop(provisioner);
-
-    let offline = Provisioner::open(
-        ProvisionConfig::new(harness.directory.path(), BASE, APP_VERSION, "stable"),
+fn embedded_manifest_loads_without_a_network_request() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let sink = Arc::new(crate::events::RecordingSink::default());
+    let provisioner = Provisioner::open(
+        ProvisionConfig::new(directory.path(), BASE, APP_VERSION, "stable"),
         Arc::new(OfflineTransport),
-        harness.clock.clone(),
+        Arc::new(FakeClock::new(1_764_547_200)),
     )
     .expect("open offline")
-    .with_verifier(test_support::verifier())
-    .with_sink(harness.sink.clone());
-    let cached = offline
-        .load_cached_or_fetch_manifest()
-        .expect("the cached manifest is used");
-    assert_eq!(cached.sha256(), first.sha256());
-    assert!(harness.sink.events().iter().any(|event| matches!(
+    .with_sink(sink.clone());
+    let loaded = provisioner
+        .load_manifest()
+        .expect("the embedded manifest needs no network");
+    let expected: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(
+        crate::embedded_manifest_bytes("stable").expect("stable is embedded"),
+    )
+    .into();
+    assert_eq!(loaded.sha256(), expected);
+    assert!(loaded.dev_override_record().is_none());
+    assert!(sink.events().iter().any(|event| matches!(
         event,
         ProvisionEvent::ManifestFetched {
-            from_cache: true,
+            from_cache: false,
             ..
         }
     )));
+}
+
+// SPEC-0013-R3: the debug override is recorded in the provisioning record.
+#[test]
+#[cfg(debug_assertions)]
+fn dev_manifest_override_is_recorded_in_the_provisioning_record() {
+    let harness = Harness::new();
+    let path = harness.directory.path().join("dev-manifest.json");
+    fs::write(
+        &path,
+        serde_json::to_vec(&harness.manifest).expect("serialize"),
+    )
+    .expect("write the override");
+    let mut config = ProvisionConfig::new(harness.directory.path(), BASE, APP_VERSION, "stable");
+    config.dev_manifest = Some(path);
+    let provisioner =
+        Provisioner::open(config, harness.transport.clone(), harness.clock.clone()).expect("open");
+    let loaded = provisioner.load_manifest().expect("the override loads");
+    assert!(loaded.dev_override_record().is_some());
+    assert_eq!(loaded.manifest().manifest_id, "stable-2026.12.01");
+    assert!(provisioner.build_record().dev_override);
 }
 
 /// A transport with no network at all.
@@ -1354,6 +1369,189 @@ struct OfflineTransport;
 impl HttpTransport for OfflineTransport {
     fn get(&self, _url: &str, _request: GetRequest) -> Result<GetResponse, TransportError> {
         Err(TransportError::Offline)
+    }
+}
+
+// SPEC-0013-R4: no private key, token, or credential lives in the client or
+// the publisher sources or the publish workflow.
+#[test]
+fn no_private_key_material_in_repository() {
+    let crate_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let repo_root = crate_root.join("../..");
+    let roots = [
+        crate_root.clone(),
+        repo_root.join("tools/seeky-publish"),
+        repo_root.join(".github/workflows"),
+    ];
+    let mut scanned = 0_usize;
+    for root in &roots {
+        scan_for_private_key_material(root, &mut scanned);
+    }
+    assert!(scanned > 10, "the scan saw only {scanned} files");
+}
+
+fn scan_for_private_key_material(directory: &Path, scanned: &mut usize) {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| matches!(name, "target" | ".git" | "node_modules"))
+        {
+            continue;
+        }
+        if path.is_dir() {
+            scan_for_private_key_material(&path, scanned);
+            continue;
+        }
+        if path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| matches!(extension, "key" | "pem" | "p12" | "pfx"))
+        {
+            panic!("private-key material file: {}", path.display());
+        }
+        let Ok(bytes) = fs::read(&path) else {
+            continue;
+        };
+        if bytes.len() > 1_000_000 {
+            continue;
+        }
+        let Ok(text) = String::from_utf8(bytes) else {
+            continue;
+        };
+        *scanned += 1;
+        // Built at runtime so this test's own source does not contain a
+        // marker it would flag.
+        let markers = [
+            concat!("BEGIN", " PRIVATE KEY"),
+            concat!("BEGIN RSA", " PRIVATE KEY"),
+            concat!("BEGIN OPENSSH", " PRIVATE KEY"),
+            concat!("AGE-SECRET", "-KEY"),
+        ];
+        for marker in markers {
+            assert!(!text.contains(marker), "{marker} in {}", path.display());
+        }
+    }
+}
+
+// SPEC-0013-R4: the client graph has no write-capable storage client and no
+// publisher dependency.
+#[test]
+fn seeky_provision_has_no_publish_credential() {
+    let manifest = include_str!("../../Cargo.toml");
+    assert!(manifest.contains("publish = false"));
+    // Only the dependency tables matter; comments name the publisher crate.
+    let dependencies: String = manifest
+        .split("[dependencies]")
+        .nth(1)
+        .and_then(|rest| rest.split("[dev-dependencies]").next())
+        .expect("the crate has a dependency table")
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!dependencies.contains("seeky-publish"));
+    for forbidden in [
+        "aws-sdk",
+        "aws-config",
+        "rusoto",
+        "reqwest",
+        "octocrab",
+        "github",
+        "cloudflare",
+        "s3",
+    ] {
+        assert!(
+            !dependencies.to_ascii_lowercase().contains(forbidden),
+            "{forbidden} in the provisioner dependencies"
+        );
+    }
+}
+
+// SPEC-0013-R15: no installation identifier is generated or carried.
+#[test]
+fn no_installation_identifier_is_generated() {
+    for source in [
+        include_str!("../provision.rs"),
+        include_str!("../transport.rs"),
+        include_str!("../download.rs"),
+        include_str!("../trusted.rs"),
+    ] {
+        for forbidden in [
+            "Uuid",
+            "uuid",
+            "installation_id",
+            "machine_id",
+            "hostname",
+            "serial_",
+        ] {
+            assert!(
+                !source.contains(forbidden),
+                "{forbidden} in the release path"
+            );
+        }
+    }
+}
+
+// SPEC-0013-R16: malformed manifests and bundles return typed errors, never a
+// panic (the deterministic corpus stands in for a fuzz target).
+#[test]
+fn provision_parser_never_panics() {
+    let valid = serde_json::to_vec(&harness_manifest()).expect("serialize");
+    let mut inputs: Vec<Vec<u8>> = vec![
+        Vec::new(),
+        b"{".to_vec(),
+        b"null".to_vec(),
+        b"{\"schema\":2}".to_vec(),
+        vec![0xff; 64],
+    ];
+    let mut state = 0x1234_5678_9abc_def0_u64;
+    for _ in 0..512 {
+        let mut mutated = valid.clone();
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        let index = (state as usize) % mutated.len();
+        mutated[index] ^= (state >> 32) as u8;
+        inputs.push(mutated);
+    }
+    for input in inputs {
+        let _ = crate::parse_manifest(&input);
+    }
+
+    // The bundle reader is the other attacker-reachable parser.
+    let directory = tempfile::tempdir().expect("temp dir");
+    let path = directory.path().join("bundle.zip");
+    crate::write_bundle(
+        &path,
+        &[crate::BundleEntry::new(
+            "ab".repeat(32),
+            b"payload".to_vec(),
+        )],
+    )
+    .expect("write");
+    let valid = fs::read(&path).expect("read");
+    for length in (0..valid.len()).step_by(13) {
+        let truncated = directory.path().join("truncated.zip");
+        fs::write(&truncated, &valid[..length]).expect("write");
+        let _ = crate::read_bundle(&truncated);
+    }
+}
+
+/// A complete manifest for the parser corpus.
+fn harness_manifest() -> AssetManifest {
+    AssetManifest {
+        schema: ASSET_MANIFEST_SCHEMA_VERSION,
+        channel: "stable".to_owned(),
+        manifest_id: "stable-2026.12.01".to_owned(),
+        generated_at: "2026-12-01T00:00:00Z".to_owned(),
+        minimum_app_version: APP_VERSION.to_owned(),
+        signing_key_id: None,
+        assets: Vec::new(),
     }
 }
 
@@ -1436,7 +1634,7 @@ fn forbidden_spdx_is_refused() {
     manifest.assets[1].license.spdx = "GPL-3.0-only".to_owned();
 
     let error = provisioner
-        .plan(&test_support::verified(&manifest), &harness.profile())
+        .plan(&trusted(&manifest), &harness.profile())
         .expect_err("GPL is forbidden");
     match error {
         ProvisionError::LicenseRefused { asset, reason } => {
@@ -1453,7 +1651,7 @@ fn forbidden_spdx_is_refused() {
     let allowing = harness.provisioner_allowing_review();
     assert!(
         allowing
-            .plan(&test_support::verified(&manifest), &harness.profile())
+            .plan(&trusted(&manifest), &harness.profile())
             .is_err()
     );
     assert!(harness.requests().is_empty());
@@ -1469,7 +1667,7 @@ fn review_required_asset_needs_explicit_flag() {
 
     let error = harness
         .provisioner()
-        .plan(&test_support::verified(&manifest), &harness.profile())
+        .plan(&trusted(&manifest), &harness.profile())
         .expect_err("review required needs the flag");
     assert!(matches!(
         error,
@@ -1481,7 +1679,7 @@ fn review_required_asset_needs_explicit_flag() {
 
     harness
         .provisioner_allowing_review()
-        .plan(&test_support::verified(&manifest), &harness.profile())
+        .plan(&trusted(&manifest), &harness.profile())
         .expect("the explicit flag permits it");
 }
 
@@ -1580,7 +1778,7 @@ fn provisioning_flow_has_no_authentication_call() {
         ProvisionErrorKind::Offline,
         ProvisionErrorKind::ManifestUnavailable,
         ProvisionErrorKind::ManifestInvalid,
-        ProvisionErrorKind::SignatureRejected,
+        ProvisionErrorKind::ManifestRejected,
         ProvisionErrorKind::ChecksumMismatch,
         ProvisionErrorKind::UnsupportedPlatform,
         ProvisionErrorKind::LicenseRefused,
@@ -1609,10 +1807,10 @@ fn notices_refuse_an_installed_asset_missing_from_the_manifest() {
         .manifest
         .assets
         .retain(|asset| asset.class != AssetClass::OcrPack);
-    harness.publish_manifest();
+    let provisioner = harness.provisioner();
     provisioner
-        .load_cached_or_fetch_manifest()
-        .expect("the new manifest verifies");
+        .load_manifest()
+        .expect("the new manifest is trusted");
 
     let error = provisioner
         .notices(&[], LicenseGate::new())

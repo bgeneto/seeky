@@ -9,6 +9,16 @@ use seeky_core::{
 };
 use sha2::{Digest, Sha256};
 
+use crate::trusted::VerifiedManifest;
+
+/// Wrap a fixture manifest the way the trusted loader wraps the embedded
+/// bytes, without a signature: tests run in debug builds and never touch the
+/// dormant verifier.
+pub(crate) fn trusted(manifest: &AssetManifest) -> VerifiedManifest {
+    let bytes = serde_json::to_vec(manifest).expect("fixture serializes");
+    VerifiedManifest::from_bytes(&bytes, None).expect("the fixture manifest parses")
+}
+
 /// A deterministic 32-byte digest (every byte equal to `byte`).
 pub(crate) fn sha(byte: u8) -> [u8; 32] {
     [byte; 32]
@@ -103,6 +113,8 @@ pub(crate) fn asset(
 
 /// The model files a model asset needs to satisfy the `model_json` pin.
 pub(crate) fn model_files(prefix: &str, onnx_bytes: u64, digest: u8) -> Vec<AssetFile> {
+    // Every file has its own digest: the same digest with different sizes is
+    // contradictory and the parser refuses it (SPEC-0013-R1).
     vec![
         file(
             FileRole::ModelJson,
@@ -114,19 +126,19 @@ pub(crate) fn model_files(prefix: &str, onnx_bytes: u64, digest: u8) -> Vec<Asse
             FileRole::Tokenizer,
             &format!("{prefix}/tokenizer.json"),
             4_201_920,
-            digest,
+            digest.wrapping_add(1),
         ),
         file(
             FileRole::Onnx,
             &format!("{prefix}/text_int8.onnx"),
             onnx_bytes,
-            digest,
+            digest.wrapping_add(2),
         ),
         file(
             FileRole::Parity,
             &format!("{prefix}/parity_text.jsonl"),
             18_432,
-            digest,
+            digest.wrapping_add(3),
         ),
     ]
 }
@@ -181,7 +193,9 @@ pub(crate) fn sample_manifest() -> AssetManifest {
         manifest_id: "stable-2026.12.01".to_owned(),
         generated_at: "2026-12-01T00:00:00Z".to_owned(),
         minimum_app_version: "0.6.0".to_owned(),
-        signing_key_id: "k1".to_owned(),
+        // The dormant verifier's tests sign this fixture; a pinned manifest
+        // clears the field (ADR-0042).
+        signing_key_id: Some("k1".to_owned()),
         assets: vec![runtime, embedder, reranker, ocr],
     }
 }

@@ -70,6 +70,12 @@ pub enum ManifestError {
         /// The offending asset ID.
         asset: String,
     },
+    /// One digest is declared with two different byte sizes.
+    #[error("asset `{asset}` declares one SHA-256 with two different sizes")]
+    DuplicateFileDigest {
+        /// The offending asset ID.
+        asset: String,
+    },
     /// A model asset does not pin its `model.json`.
     #[error("model asset `{asset}` must pin a `model_json` file (SPEC-0013-R1)")]
     MissingModelJson {
@@ -99,7 +105,20 @@ pub enum ManifestError {
     },
 }
 
+/// Why a manifest source was refused (SPEC-0013-R2, R3, ADR-0042).
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum ManifestRejection {
+    /// A release build was asked to trust a manifest from anywhere but the
+    /// bytes compiled into it.
+    #[error("a release build trusts only the manifest compiled into the application")]
+    ForeignSource,
+}
+
 /// Why a manifest signature was refused (SPEC-0013-R2).
+///
+/// Dormant: the pinned-manifest release path never produces this error
+/// (ADR-0042). It remains for a future remote catalog and the non-shipping
+/// SPEC-0015 helper.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum SignatureRejection {
     /// The signature file is absent or empty.
@@ -197,7 +216,16 @@ pub enum ProvisionError {
     /// The manifest failed parsing or validation.
     #[error("{0}")]
     ManifestInvalid(#[from] ManifestError),
+    /// A manifest came from a source a release build may not trust.
+    #[error("asset manifest rejected: {reason}; report this build defect")]
+    ManifestRejected {
+        /// The reason the manifest source was refused.
+        reason: ManifestRejection,
+    },
     /// The signature was missing, malformed, from an unknown key, or wrong.
+    ///
+    /// Dormant, like the verifier: no release code path produces it
+    /// (SPEC-0013-R3, ADR-0042).
     #[error("manifest signature rejected: {reason}")]
     SignatureRejected {
         /// The reason the signature was refused.
@@ -231,6 +259,16 @@ pub enum ProvisionError {
         asset: Option<AssetId>,
         /// The HTTP status the source returned, when it returned one.
         status: Option<u16>,
+    },
+    /// The asset source redirected to a non-HTTPS URL (SPEC-0013-R15).
+    #[error(
+        "the asset source redirected to a non-HTTPS URL{}; the redirect was refused, so this \
+         source cannot be used",
+        asset_note(.asset)
+    )]
+    InsecureRedirect {
+        /// The asset whose request was redirected.
+        asset: Option<AssetId>,
     },
     /// A downloaded file does not hash to the manifest's digest.
     #[error(
@@ -314,6 +352,15 @@ impl ProvisionError {
         Self::SignatureRejected { reason }
     }
 
+    /// Build a `ManifestRejected` error.
+    ///
+    /// Only the debug build can name a foreign source, so the constructor is
+    /// compiled out of a release build.
+    #[cfg(debug_assertions)]
+    pub(crate) fn manifest_rejected(reason: ManifestRejection) -> Self {
+        Self::ManifestRejected { reason }
+    }
+
     /// Build an `Io` error from an underlying failure.
     pub(crate) fn io(operation: &'static str, error: &io::Error) -> Self {
         Self::Io {
@@ -349,7 +396,9 @@ impl ProvisionError {
                     | io::ErrorKind::Other
             ),
             Self::ManifestInvalid(_)
+            | Self::ManifestRejected { .. }
             | Self::SignatureRejected { .. }
+            | Self::InsecureRedirect { .. }
             | Self::VersionMismatch { .. }
             | Self::ChecksumMismatch { .. }
             | Self::UnsupportedPlatform { .. }
@@ -366,7 +415,9 @@ impl ProvisionError {
     pub fn kind(&self) -> ProvisionErrorKind {
         match self {
             Self::ManifestInvalid(_) => ProvisionErrorKind::ManifestInvalid,
+            Self::ManifestRejected { .. } => ProvisionErrorKind::ManifestRejected,
             Self::SignatureRejected { .. } => ProvisionErrorKind::SignatureRejected,
+            Self::InsecureRedirect { .. } => ProvisionErrorKind::InsecureRedirect,
             Self::VersionMismatch { .. } => ProvisionErrorKind::VersionMismatch,
             Self::Offline { .. } => ProvisionErrorKind::Offline,
             Self::ManifestUnavailable { .. } => ProvisionErrorKind::ManifestUnavailable,
@@ -390,8 +441,12 @@ pub enum ProvisionErrorKind {
     ManifestUnavailable,
     /// The manifest failed parsing or validation.
     ManifestInvalid,
-    /// The manifest signature was refused.
+    /// The manifest came from a source a release build may not trust.
+    ManifestRejected,
+    /// The manifest signature was refused (dormant, ADR-0042).
     SignatureRejected,
+    /// The asset source redirected to a non-HTTPS URL.
+    InsecureRedirect,
     /// A downloaded file does not match its pinned digest.
     ChecksumMismatch,
     /// The asset does not support this platform or hardware.
@@ -418,7 +473,9 @@ impl ProvisionErrorKind {
             Self::Offline => "offline",
             Self::ManifestUnavailable => "manifest_unavailable",
             Self::ManifestInvalid => "manifest_invalid",
+            Self::ManifestRejected => "manifest_rejected",
             Self::SignatureRejected => "signature_rejected",
+            Self::InsecureRedirect => "insecure_redirect",
             Self::ChecksumMismatch => "checksum_mismatch",
             Self::UnsupportedPlatform => "unsupported_platform",
             Self::LicenseRefused => "license_refused",
@@ -502,6 +559,11 @@ mod tests {
                 "app",
             ),
             (
+                ProvisionError::manifest_rejected(ManifestRejection::ForeignSource),
+                ProvisionErrorKind::ManifestRejected,
+                "report",
+            ),
+            (
                 ProvisionError::signature(SignatureRejection::KeyDoesNotVerify),
                 ProvisionErrorKind::SignatureRejected,
                 "signature",
@@ -529,6 +591,7 @@ mod tests {
     #[test]
     fn error_text_contains_no_path_or_content() {
         let errors = vec![
+            ProvisionError::manifest_rejected(ManifestRejection::ForeignSource),
             ProvisionError::offline(Some(sample_asset())),
             ProvisionError::ManifestUnavailable {
                 asset: Some(sample_asset()),

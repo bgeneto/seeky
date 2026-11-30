@@ -385,7 +385,7 @@ mod tests {
     #[test]
     fn verify_rejects_an_unknown_signing_key() {
         let mut manifest = sample_manifest();
-        manifest.signing_key_id = "k9".to_owned();
+        manifest.signing_key_id = Some("k9".to_owned());
         let (bytes, signature) = signed(&manifest);
         let verdict = verify_with(&test_support::verifier(), &bytes, &signature);
         assert!(!verdict.accepted());
@@ -451,7 +451,7 @@ mod tests {
         assert_eq!(verdict.reason(), "key_does_not_verify");
 
         let mut unknown = sample_manifest();
-        unknown.signing_key_id = "k9".to_owned();
+        unknown.signing_key_id = Some("k9".to_owned());
         let (unknown_bytes, unknown_signature) = signed(&unknown);
         let verdict = verify_manifest(&unknown_bytes, &unknown_signature);
         assert!(!verdict.accepted());

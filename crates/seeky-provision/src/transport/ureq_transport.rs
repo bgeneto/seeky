@@ -17,7 +17,9 @@
 
 use std::time::Duration;
 
-use super::{GetRequest, GetResponse, HttpTransport, PRODUCT_TOKEN, TransportError};
+use super::{
+    GetRequest, GetResponse, HttpTransport, PRODUCT_TOKEN, TransportError, resolve_redirect,
+};
 
 /// Timeouts and redirect policy for the real transport.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -28,8 +30,8 @@ pub struct UreqOptions {
     pub request_timeout: Duration,
     /// Idle timeout while a body is being read.
     pub read_timeout: Duration,
-    /// Redirects to follow. Zero keeps a request to the URL the manifest named
-    /// and never to an unverified redirect target (SPEC-0013-R15).
+    /// Redirects to follow. A target is followed only when it is HTTPS
+    /// (SPEC-0013-R15); GitHub Releases redirects its download host once.
     pub max_redirects: u32,
 }
 
@@ -39,7 +41,7 @@ impl Default for UreqOptions {
             connect_timeout: Duration::from_secs(15),
             request_timeout: Duration::from_secs(60),
             read_timeout: Duration::from_secs(60),
-            max_redirects: 0,
+            max_redirects: 5,
         }
     }
 }
@@ -85,38 +87,55 @@ impl Default for UreqTransport {
 
 impl HttpTransport for UreqTransport {
     fn get(&self, url: &str, request: GetRequest) -> Result<GetResponse, TransportError> {
-        let mut builder = self
-            .agent
-            .get(url)
-            .header("User-Agent", PRODUCT_TOKEN)
-            // No transparent decompression: byte offsets and ranges must match
-            // what the manifest pins.
-            .header("Accept-Encoding", "identity");
-        if let Some((first, last)) = request.range {
-            builder = builder.header("Range", format!("bytes={first}-{last}"));
-        }
-        if let Some(etag) = request.if_none_match.as_deref() {
-            builder = builder.header("If-None-Match", etag);
-        }
+        let mut current = url.to_owned();
+        let mut followed = 0_u32;
+        loop {
+            let mut builder = self
+                .agent
+                .get(&current)
+                .header("User-Agent", PRODUCT_TOKEN)
+                // No transparent decompression: byte offsets and ranges must
+                // match what the manifest pins.
+                .header("Accept-Encoding", "identity");
+            if let Some((first, last)) = request.range {
+                builder = builder.header("Range", format!("bytes={first}-{last}"));
+            }
+            if let Some(etag) = request.if_none_match.as_deref() {
+                builder = builder.header("If-None-Match", etag);
+            }
 
-        let (parts, body) = builder
-            .call()
-            .map_err(|error| map_error(&error))?
-            .into_parts();
-        let header = |name: &str| {
-            parts
-                .headers
-                .get(name)
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_owned)
-        };
-        Ok(GetResponse {
-            status: parts.status.as_u16(),
-            body: Box::new(body.into_reader()),
-            etag: header("etag"),
-            content_range: header("content-range").and_then(|value| parse_content_range(&value)),
-            content_length: header("content-length").and_then(|value| value.parse::<u64>().ok()),
-        })
+            let (parts, body) = builder
+                .call()
+                .map_err(|error| map_error(&error))?
+                .into_parts();
+            let header = |name: &str| {
+                parts
+                    .headers
+                    .get(name)
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_owned)
+            };
+            let status = parts.status.as_u16();
+            if matches!(status, 301 | 302 | 303 | 307 | 308) {
+                if followed >= self.options.max_redirects {
+                    return Err(TransportError::Offline);
+                }
+                let location = header("location").ok_or(TransportError::Offline)?;
+                current = resolve_redirect(&current, &location)?;
+                followed += 1;
+                // Drop the redirect body and request the target.
+                continue;
+            }
+            return Ok(GetResponse {
+                status,
+                body: Box::new(body.into_reader()),
+                etag: header("etag"),
+                content_range: header("content-range")
+                    .and_then(|value| parse_content_range(&value)),
+                content_length: header("content-length")
+                    .and_then(|value| value.parse::<u64>().ok()),
+            });
+        }
     }
 }
 
@@ -156,7 +175,7 @@ mod tests {
     fn transport_is_a_http_transport_with_the_default_options() {
         let transport = UreqTransport::default();
         assert_eq!(transport.options(), UreqOptions::default());
-        assert_eq!(transport.options().max_redirects, 0);
+        assert_eq!(transport.options().max_redirects, 5);
         assert!(transport.options().connect_timeout <= transport.options().request_timeout);
         // The trait object the provisioner stores is satisfiable.
         let boxed: Arc<dyn HttpTransport> = Arc::new(transport);

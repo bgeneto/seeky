@@ -1,0 +1,56 @@
+name: publish-assets
+
+# Maintainer-triggered only (SPEC-0013-R32). The job hashes every file, uploads
+# it under its lowercase SHA-256 name to the DRAFT release
+# `assets-<manifest_id>`, re-downloads and re-hashes every upload, and writes
+# the canonical manifest as an artifact for a pull request. It never publishes
+# a release, merges a manifest, or generates a key (ADR-0042).
+on:
+  workflow_dispatch:
+    inputs:
+      manifest:
+        description: >-
+          Pinned manifest that names the files and their SHA-256, relative to
+          the repository root.
+        required: true
+        default: crates/seeky-provision/manifests/stable.json
+      source_dir:
+        description: Directory that holds the files at their manifest paths.
+        required: true
+      allow_review_required:
+        description: Allow a review_required licence (ADR-0022 gate).
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    # The only write credential is this job's own token, and it is scoped to
+    # this job only (SPEC-0013-R4, R32).
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Publish assets to the draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cargo run --release -p seeky-publish -- \
+            --manifest "${{ inputs.manifest }}" \
+            --source-dir "${{ inputs.source_dir }}" \
+            --store gh \
+            --manifest-out "${{ inputs.manifest }}" \
+            ${{ inputs.allow_review_required && '--allow-review-required' || '' }}
+
+      - name: Upload the canonical manifest for a pull request
+        uses: actions/upload-artifact@v4
+        with:
+          name: pinned-manifest
+          path: ${{ inputs.manifest }}

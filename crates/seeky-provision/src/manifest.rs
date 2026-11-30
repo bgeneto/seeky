@@ -15,7 +15,7 @@ use seeky_core::{
 };
 use std::collections::HashSet;
 
-use crate::ManifestError;
+use crate::{ManifestError, ProvisionError};
 
 /// Parse and validate a manifest from the exact bytes that were received.
 ///
@@ -47,7 +47,11 @@ pub fn validate_manifest(manifest: &AssetManifest) -> Result<(), ManifestError> 
     }
     require_text(&manifest.channel, "channel")?;
     require_text(&manifest.manifest_id, "manifest_id")?;
-    require_text(&manifest.signing_key_id, "signing_key_id")?;
+    // Optional and absent from a pinned manifest (ADR-0042); a present value
+    // must still be non-empty.
+    if let Some(signing_key_id) = manifest.signing_key_id.as_deref() {
+        require_text(signing_key_id, "signing_key_id")?;
+    }
     validate_timestamp(&manifest.generated_at)?;
     if parse_app_version(&manifest.minimum_app_version).is_none() {
         return Err(ManifestError::InvalidAppVersion {
@@ -85,6 +89,9 @@ fn validate_asset(asset: &AssetEntry) -> Result<(), ManifestError> {
     }
     let mut roles = HashSet::new();
     let mut paths = HashSet::new();
+    // The same digest may name identical files, but a digest with two declared
+    // sizes is contradictory and is refused (SPEC-0013-R1).
+    let mut digests: std::collections::HashMap<[u8; 32], u64> = std::collections::HashMap::new();
     for file in &asset.files {
         validate_file(&id, file)?;
         if !roles.insert(file.role) {
@@ -94,7 +101,13 @@ fn validate_asset(asset: &AssetEntry) -> Result<(), ManifestError> {
             });
         }
         if !paths.insert(file.path.as_str()) {
-            return Err(ManifestError::DuplicateFilePath { asset: id });
+            return Err(ManifestError::DuplicateFilePath { asset: id.clone() });
+        }
+        match digests.insert(file.sha256, file.bytes) {
+            Some(bytes) if bytes != file.bytes => {
+                return Err(ManifestError::DuplicateFileDigest { asset: id });
+            }
+            _ => {}
         }
     }
 
@@ -161,6 +174,40 @@ fn validate_file(asset: &str, file: &AssetFile) -> Result<(), ManifestError> {
 fn require_text(value: &str, field: &'static str) -> Result<(), ManifestError> {
     if value.trim().is_empty() {
         return Err(ManifestError::InvalidField { field });
+    }
+    Ok(())
+}
+
+/// Refuse a manifest whose `minimum_app_version` is newer than the running
+/// application (SPEC-0013-R7).
+///
+/// This lives with the manifest, not with the dormant verifier, so the release
+/// path never imports the signature module (SPEC-0013-R3).
+///
+/// # Errors
+///
+/// `VersionMismatch` when the manifest requires a newer application, or when
+/// either version cannot be compared.
+pub fn check_app_compatibility(
+    manifest: &crate::VerifiedManifest,
+    running_version: &str,
+) -> Result<(), ProvisionError> {
+    let required = &manifest.manifest().minimum_app_version;
+    let required_parsed = parse_app_version(required).ok_or(ProvisionError::ManifestInvalid(
+        ManifestError::InvalidAppVersion {
+            field: "minimum_app_version",
+        },
+    ))?;
+    let running_parsed =
+        parse_app_version(running_version).ok_or_else(|| ProvisionError::VersionMismatch {
+            required: required.clone(),
+            running: running_version.to_owned(),
+        })?;
+    if version_is_newer(&required_parsed, &running_parsed) {
+        return Err(ProvisionError::VersionMismatch {
+            required: required.clone(),
+            running: running_version.to_owned(),
+        });
     }
     Ok(())
 }
@@ -287,6 +334,40 @@ mod tests {
                 .iter()
                 .all(|asset| asset.has_model_json() == asset.class.is_model())
         );
+    }
+
+    // SPEC-0013-R1, ADR-0042: a pinned manifest has no `signing_key_id`.
+    #[test]
+    fn manifest_without_signing_key_id_parses() {
+        let mut manifest = sample_manifest();
+        manifest.signing_key_id = None;
+        assert!(manifest.signing_key_id.is_none());
+        let bytes = serde_json::to_vec(&manifest).expect("serialize");
+        let value: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+        assert!(
+            value.get("signing_key_id").is_none(),
+            "an absent key must not be serialized: {value}"
+        );
+        let parsed = parse_manifest(&bytes).expect("the pinned manifest parses");
+        assert!(parsed.signing_key_id.is_none());
+
+        // A present key is accepted but must not be blank.
+        let mut with_key = sample_manifest();
+        with_key.signing_key_id = Some("k1".to_owned());
+        assert_eq!(
+            parse_manifest(&serde_json::to_vec(&with_key).expect("serialize"))
+                .expect("a reserved key parses")
+                .signing_key_id
+                .as_deref(),
+            Some("k1")
+        );
+        with_key.signing_key_id = Some("   ".to_owned());
+        assert!(matches!(
+            parse_value(&with_key),
+            Err(ManifestError::InvalidField {
+                field: "signing_key_id"
+            })
+        ));
     }
 
     // SPEC-0013-R1
@@ -421,6 +502,29 @@ mod tests {
                 class.as_str()
             );
         }
+    }
+
+    // SPEC-0013-R1: one digest may name identical bytes, never two sizes.
+    #[test]
+    fn manifest_rejects_duplicate_digest_with_different_sizes() {
+        let mut manifest = sample_manifest();
+        let mut second = manifest.assets[0].files[0].clone();
+        second.role = FileRole::Other;
+        second.path = "models/same-bytes-other-name.bin".to_owned();
+        second.bytes += 1;
+        manifest.assets[0].files.push(second);
+        assert!(matches!(
+            parse_value(&manifest),
+            Err(ManifestError::DuplicateFileDigest { .. })
+        ));
+
+        // The same digest and the same size is not contradictory.
+        let mut manifest = sample_manifest();
+        let mut identical = manifest.assets[0].files[0].clone();
+        identical.role = FileRole::Other;
+        identical.path = "models/identical-copy.bin".to_owned();
+        manifest.assets[0].files.push(identical);
+        assert!(parse_value(&manifest).is_ok());
     }
 
     // SPEC-0013-R1

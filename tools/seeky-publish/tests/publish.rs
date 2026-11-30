@@ -1,59 +1,64 @@
-//! Hermetic publish-contract tests against a fake object store
-//! (SPEC-0013-R5). No network, no credential, and no real bucket: the store is
-//! an in-memory map that records the operation order.
+//! Hermetic publish-contract tests against a fake release store and a fake
+//! manifest writer (SPEC-0013-R5). No network, no credential, and no real
+//! release: the store is an in-memory map that records the operation order.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
-use ed25519_dalek::{SigningKey, VerifyingKey};
 use seeky_publish::{
-    LocalDirStore, ObjectStore, PublishError, PublishPolicy, PublishRequest, StoreError, publish,
+    LocalDirStore, ManifestWriter, PublishError, PublishPolicy, PublishRequest, ReleaseStore,
+    StoreError, publish,
 };
 use sha2::{Digest, Sha256};
 
-/// Deterministic, test-only signing seed. The production key set is untouched.
-const TEST_ONLY_SEED: [u8; 32] = [0x42; 32];
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Op {
+    EnsureDraft,
     Get(String),
-    PutNew(String),
-    Put(String),
+    UploadNew(String),
+    WriteManifest,
 }
 
 #[derive(Default)]
 struct FakeStore {
-    objects: RefCell<BTreeMap<String, Vec<u8>>>,
-    ops: RefCell<Vec<Op>>,
-    corrupt_key: RefCell<Option<String>>,
+    tag: RefCell<Option<String>>,
+    assets: RefCell<BTreeMap<String, Vec<u8>>>,
+    ops: Rc<RefCell<Vec<Op>>>,
+    corrupt: RefCell<Option<String>>,
 }
 
 impl FakeStore {
-    fn with_object(key: &str, bytes: &[u8]) -> Self {
-        let store = Self::default();
-        store
-            .objects
-            .borrow_mut()
-            .insert(key.to_owned(), bytes.to_vec());
-        store
+    fn with_ops(ops: Rc<RefCell<Vec<Op>>>) -> Self {
+        Self {
+            ops,
+            ..Self::default()
+        }
     }
 
     fn ops(&self) -> Vec<Op> {
         self.ops.borrow().clone()
     }
 
-    fn contains(&self, key: &str) -> bool {
-        self.objects.borrow().contains_key(key)
+    fn contains(&self, name: &str) -> bool {
+        self.assets.borrow().contains_key(name)
     }
 }
 
-impl ObjectStore for FakeStore {
-    fn get(&self, key: &str) -> Result<Option<Vec<u8>>, StoreError> {
-        self.ops.borrow_mut().push(Op::Get(key.to_owned()));
-        let value = self.objects.borrow().get(key).cloned();
+impl ReleaseStore for FakeStore {
+    fn ensure_draft(&self, tag: &str) -> Result<(), StoreError> {
+        self.ops.borrow_mut().push(Op::EnsureDraft);
+        self.tag.borrow_mut().replace(tag.to_owned());
+        Ok(())
+    }
+
+    fn get(&self, tag: &str, name: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        assert_eq!(self.tag.borrow().as_deref(), Some(tag));
+        self.ops.borrow_mut().push(Op::Get(name.to_owned()));
+        let value = self.assets.borrow().get(name).cloned();
         match value {
-            Some(mut bytes) if self.corrupt_key.borrow().as_deref() == Some(key) => {
+            Some(mut bytes) if self.corrupt.borrow().as_deref() == Some(name) => {
                 if let Some(first) = bytes.first_mut() {
                     *first ^= 0xff;
                 }
@@ -63,23 +68,45 @@ impl ObjectStore for FakeStore {
         }
     }
 
-    fn put(&self, key: &str, bytes: &[u8]) -> Result<(), StoreError> {
-        self.ops.borrow_mut().push(Op::Put(key.to_owned()));
-        self.objects
-            .borrow_mut()
-            .insert(key.to_owned(), bytes.to_vec());
-        Ok(())
-    }
-
-    fn put_new(&self, key: &str, bytes: &[u8]) -> Result<(), StoreError> {
-        self.ops.borrow_mut().push(Op::PutNew(key.to_owned()));
-        let mut objects = self.objects.borrow_mut();
-        if objects.contains_key(key) {
+    fn upload_new(&self, tag: &str, name: &str, bytes: &[u8]) -> Result<(), StoreError> {
+        assert_eq!(self.tag.borrow().as_deref(), Some(tag));
+        self.ops.borrow_mut().push(Op::UploadNew(name.to_owned()));
+        let mut assets = self.assets.borrow_mut();
+        if assets.contains_key(name) {
             return Err(StoreError::KeyExists);
         }
-        objects.insert(key.to_owned(), bytes.to_vec());
+        assets.insert(name.to_owned(), bytes.to_vec());
         Ok(())
     }
+}
+
+/// A writer that records into the same operation log as the store.
+struct FakeWriter {
+    ops: Rc<RefCell<Vec<Op>>>,
+    written: RefCell<Option<Vec<u8>>>,
+}
+
+impl FakeWriter {
+    fn new(ops: Rc<RefCell<Vec<Op>>>) -> Self {
+        Self {
+            ops,
+            written: RefCell::new(None),
+        }
+    }
+}
+
+impl ManifestWriter for FakeWriter {
+    fn write(&self, _channel: &str, bytes: &[u8]) -> Result<(), StoreError> {
+        self.ops.borrow_mut().push(Op::WriteManifest);
+        self.written.borrow_mut().replace(bytes.to_vec());
+        Ok(())
+    }
+}
+
+/// A store and writer sharing one operation log.
+fn harness() -> (FakeStore, FakeWriter) {
+    let ops = Rc::new(RefCell::new(Vec::new()));
+    (FakeStore::with_ops(Rc::clone(&ops)), FakeWriter::new(ops))
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -116,7 +143,6 @@ fn fixture() -> Fixture {
         "manifest_id": "stable-2026.12.01",
         "generated_at": "2026-12-01T00:00:00Z",
         "minimum_app_version": "0.6.0",
-        "signing_key_id": "k1",
         "assets": [
             {
                 "id": "embed/example/2026.12",
@@ -155,7 +181,6 @@ fn fixture() -> Fixture {
         serde_json::to_vec_pretty(&manifest).expect("serialize"),
     )
     .expect("manifest");
-
     Fixture {
         _dir: dir,
         source_dir,
@@ -165,16 +190,10 @@ fn fixture() -> Fixture {
     }
 }
 
-fn signing_key() -> SigningKey {
-    SigningKey::from_bytes(&TEST_ONLY_SEED)
-}
-
-fn request<'a>(fixture: &'a Fixture, key: &'a SigningKey) -> PublishRequest<'a> {
+fn request(fixture: &Fixture) -> PublishRequest<'_> {
     PublishRequest {
         source_dir: &fixture.source_dir,
         manifest_path: &fixture.manifest_path,
-        signing_key_id: "k1",
-        signing_key: key,
         policy: PublishPolicy::default(),
     }
 }
@@ -190,70 +209,69 @@ fn rewrite_manifest(fixture: &Fixture, mutate: impl FnOnce(&mut serde_json::Valu
     .expect("write manifest");
 }
 
-// SPEC-0013-R5
+// SPEC-0013-R5: a create-only upload never replaces an existing asset name.
 #[test]
-fn publish_refuses_key_overwrite() {
+fn publish_refuses_asset_replacement() {
     let fixture = fixture();
-    let key = signing_key();
-    let store = FakeStore::with_object("models/example/text.onnx", b"already-published");
-    let error = publish(&store, &request(&fixture, &key)).expect_err("overwrite refused");
+    let (store, writer) = harness();
+    store
+        .assets
+        .borrow_mut()
+        .insert(sha256_hex(&fixture.onnx), b"already-published".to_vec());
+    let error = publish(&store, &writer, &request(&fixture)).expect_err("overwrite refused");
     assert!(matches!(
         error,
-        PublishError::KeyOverwriteRefused { ref key }
-            if key == "models/example/text.onnx"
+        PublishError::KeyOverwriteRefused { ref name } if name == &sha256_hex(&fixture.onnx)
     ));
     assert_eq!(
-        store.objects.borrow().get("models/example/text.onnx"),
+        store.assets.borrow().get(&sha256_hex(&fixture.onnx)),
         Some(&b"already-published".to_vec())
     );
-    // Nothing is signed or published when an asset cannot be uploaded.
-    assert!(!store.contains("manifests/stable/manifest.json"));
-    assert!(!store.contains("manifests/stable/manifest.json.sig"));
+    // Nothing is written when an asset cannot be uploaded.
+    assert!(!writer.ops.borrow().contains(&Op::WriteManifest));
 }
 
-// SPEC-0013-R5
+// SPEC-0013-R5: every upload is verified by re-download before the manifest.
 #[test]
-fn publish_verifies_by_redownload_before_signing() {
+fn publish_verifies_by_redownload_before_writing_the_manifest() {
     let fixture = fixture();
-    let key = signing_key();
-    let store = FakeStore::default();
+    let (store, writer) = harness();
     store
-        .corrupt_key
+        .corrupt
         .borrow_mut()
-        .replace("models/example/text.onnx".to_owned());
-    let error = publish(&store, &request(&fixture, &key)).expect_err("corrupt read refused");
+        .replace(sha256_hex(&fixture.onnx));
+    let error = publish(&store, &writer, &request(&fixture)).expect_err("corrupt read refused");
     assert!(matches!(
         error,
-        PublishError::RedownloadMismatch { ref key } if key == "models/example/text.onnx"
+        PublishError::RedownloadMismatch { ref name } if name == &sha256_hex(&fixture.onnx)
     ));
-    assert!(!store.contains("manifests/stable/manifest.json"));
-    assert!(!store.contains("manifests/stable/manifest.json.sig"));
+    assert!(writer.written.borrow().is_none(), "no manifest on failure");
 
-    // In the success path the re-download happens before any signature write.
-    let store = FakeStore::default();
-    publish(&store, &request(&fixture, &key)).expect("publish");
-    let ops = store.ops();
+    // In the success path the re-download happens before any manifest write.
+    let (store, writer) = harness();
+    publish(&store, &writer, &request(&fixture)).expect("publish");
+    let ops = writer.ops.borrow().clone();
     let verify_get = ops
         .iter()
-        .rposition(|op| op == &Op::Get("models/example/text.onnx".to_owned()))
+        .rposition(|op| op == &Op::Get(sha256_hex(&fixture.onnx)))
         .expect("re-download");
-    let signature_put = ops
+    let write = ops
         .iter()
-        .position(|op| op == &Op::Put("manifests/stable/manifest.json.sig".to_owned()))
-        .expect("signature write");
-    assert!(verify_get < signature_put);
+        .position(|op| op == &Op::WriteManifest)
+        .expect("manifest write");
+    assert!(verify_get < write);
 }
 
-// SPEC-0013-R5
+// SPEC-0013-R5: an asset without licence or notice metadata is refused.
 #[test]
 fn publish_rejects_asset_without_notice() {
     let missing_notice = fixture();
     rewrite_manifest(&missing_notice, |value| {
         value["assets"][0]["license"]["notice_file"] = serde_json::json!("");
     });
-    let store = FakeStore::default();
-    let error = publish(&store, &request(&missing_notice, &signing_key()))
-        .expect_err("missing notice refused");
+    let (store, writer) = harness();
+    let error =
+        publish(&store, &writer, &request(&missing_notice)).expect_err("missing notice refused");
     assert!(
         matches!(error, PublishError::MissingNotice { ref asset } if asset == "embed/example/2026.12")
     );
@@ -267,109 +285,77 @@ fn publish_rejects_asset_without_notice() {
             .expect("license")
             .remove("license_file");
     });
-    let store = FakeStore::default();
+    let (store, writer) = harness();
     assert!(matches!(
-        publish(&store, &request(&missing_license, &signing_key())),
+        publish(&store, &writer, &request(&missing_license)),
         Err(PublishError::ManifestInvalid { .. })
     ));
     assert!(store.ops().is_empty());
 }
 
-// SPEC-0013-R5
+// SPEC-0013-R5: the manifest is written last, after every asset verifies.
 #[test]
-fn publish_orders_manifest_after_assets() {
+fn publish_writes_the_manifest_after_the_assets() {
     let fixture = fixture();
-    let store = FakeStore::default();
-    let outcome = publish(&store, &request(&fixture, &signing_key())).expect("publish");
+    let (store, writer) = harness();
+    let outcome = publish(&store, &writer, &request(&fixture)).expect("publish");
     assert_eq!(outcome.assets, 1);
     assert_eq!(outcome.files, 2);
-    assert_eq!(outcome.signature_key, "manifests/stable/manifest.json.sig");
-    assert_eq!(outcome.manifest_key, "manifests/stable/manifest.json");
-
-    let ops = store.ops();
-    let last_asset_put = ops
-        .iter()
-        .rposition(|op| matches!(op, Op::PutNew(_)))
-        .expect("asset uploads");
-    let signature_put = ops
-        .iter()
-        .position(|op| op == &Op::Put("manifests/stable/manifest.json.sig".to_owned()))
-        .expect("signature");
-    let manifest_put = ops
-        .iter()
-        .position(|op| op == &Op::Put("manifests/stable/manifest.json".to_owned()))
-        .expect("manifest");
-    assert!(last_asset_put < signature_put);
-    assert!(signature_put < manifest_put);
+    assert_eq!(outcome.tag, "assets-stable-2026.12.01");
     assert_eq!(
-        ops.last(),
-        Some(&Op::Put("manifests/stable/manifest.json".to_owned())),
-        "the manifest is published last"
+        outcome.manifest_path,
+        "crates/seeky-provision/manifests/stable.json"
     );
+    let ops = writer.ops.borrow().clone();
+    assert_eq!(ops.last(), Some(&Op::WriteManifest));
+    let first_write = ops.iter().position(|op| op == &Op::WriteManifest);
+    let last_upload = ops.iter().rposition(|op| matches!(op, Op::UploadNew(_)));
+    assert!(last_upload < first_write);
 }
 
-// SPEC-0013-R5, R2: what the publisher emitted is what the client verifies.
+// SPEC-0013-R5: release assets are named by lowercase SHA-256.
 #[test]
-fn published_signature_verifies_over_the_published_bytes() {
+fn publish_names_assets_by_sha256() {
     let fixture = fixture();
-    let store = FakeStore::default();
-    let outcome = publish(&store, &request(&fixture, &signing_key())).expect("publish");
-
-    let manifest = store
-        .objects
-        .borrow()
-        .get(&outcome.manifest_key)
-        .cloned()
-        .expect("manifest published");
-    let signature_text = store
-        .objects
-        .borrow()
-        .get(&outcome.signature_key)
-        .cloned()
-        .expect("signature published");
-    let signature_text = String::from_utf8(signature_text).expect("hex");
-    assert_eq!(signature_text.len(), 128);
-    assert!(
-        signature_text
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-    );
-
-    let mut signature_bytes = [0_u8; 64];
-    for (index, pair) in signature_text
-        .as_bytes()
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .enumerate()
-    {
-        let high = (pair[0] as char).to_digit(16).expect("hex");
-        let low = (pair[1] as char).to_digit(16).expect("hex");
-        signature_bytes[index] = ((high as u8) << 4) | low as u8;
+    let (store, writer) = harness();
+    publish(&store, &writer, &request(&fixture)).expect("publish");
+    let names: Vec<String> = store.assets.borrow().keys().cloned().collect();
+    assert_eq!(names.len(), 2);
+    for name in names {
+        assert_eq!(name.len(), 64, "{name}");
+        assert!(
+            name.bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        );
     }
-    let verifying_key =
-        VerifyingKey::from_bytes(&signing_key().verifying_key().to_bytes()).expect("public key");
-    verifying_key
-        .verify_strict(
-            &manifest,
-            &ed25519_dalek::Signature::from_bytes(&signature_bytes),
-        )
-        .expect("the published signature verifies over the published bytes");
+    assert!(store.contains(&sha256_hex(&fixture.onnx)));
+    assert!(store.contains(&sha256_hex(&fixture.model_json)));
+}
 
-    // Canonical: compact, keys sorted, and it round-trips to the same document.
+// SPEC-0013-R2, R5: the emitted manifest is canonical and carries no key.
+#[test]
+fn published_manifest_is_canonical_and_has_no_signing_key() {
+    let fixture = fixture();
+    let (store, writer) = harness();
+    publish(&store, &writer, &request(&fixture)).expect("publish");
+    let manifest = writer.written.borrow().clone().expect("manifest written");
     assert!(!manifest.contains(&b'\n'));
     let text = String::from_utf8(manifest.clone()).expect("utf-8");
     assert!(text.starts_with(r#"{"assets":"#));
+    assert!(!text.contains("signing_key_id"));
     let parsed: serde_json::Value = serde_json::from_slice(&manifest).expect("parses");
     let original: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&fixture.manifest_path).expect("manifest"))
             .expect("parses");
     assert_eq!(parsed, original);
-    // The canonical form keeps every file path and digest the client parses.
-    assert!(text.contains(&sha256_hex(&fixture.onnx)));
-    assert!(text.contains(&sha256_hex(&fixture.model_json)));
-    let expected: [u8; 32] = Sha256::digest(&manifest).into();
-    assert_eq!(outcome.manifest_sha256, expected);
+    // Nothing is fetched for a signature: only named assets are read.
+    for op in writer.ops.borrow().iter() {
+        if let Op::Get(name) | Op::UploadNew(name) = op {
+            assert_eq!(name.len(), 64, "{op:?}");
+            assert!(!name.contains("manifest"));
+            assert!(!name.contains("signature"));
+        }
+    }
 }
 
 // SPEC-0013-R5, R25: a forbidden licence never passes, even with the flag.
@@ -379,9 +365,9 @@ fn publish_rejects_forbidden_or_review_required_license() {
     rewrite_manifest(&gpl, |value| {
         value["assets"][0]["license"]["spdx"] = serde_json::json!("GPL-3.0-only");
     });
-    let store = FakeStore::default();
+    let (store, writer) = harness();
     assert!(matches!(
-        publish(&store, &request(&gpl, &signing_key())),
+        publish(&store, &writer, &request(&gpl)),
         Err(PublishError::LicenseNotAllowed { ref spdx, .. }) if spdx == "GPL-3.0-only"
     ));
     assert!(store.ops().is_empty());
@@ -393,48 +379,46 @@ fn publish_rejects_forbidden_or_review_required_license() {
         value["assets"][0]["license"]["spdx"] = serde_json::json!("Gemma-Terms");
         value["assets"][0]["license"]["status"] = serde_json::json!("review_required");
     });
-    let store = FakeStore::default();
+    let (store, writer) = harness();
     assert!(matches!(
-        publish(&store, &request(&review, &signing_key())),
+        publish(&store, &writer, &request(&review)),
         Err(PublishError::ReviewRequiredLicenseRefused { .. })
     ));
-    let review_key = signing_key();
     let flagged = PublishRequest {
         policy: PublishPolicy {
             allow_review_required_license: true,
         },
-        ..request(&review, &review_key)
+        ..request(&review)
     };
-    publish(&store, &flagged).expect("the explicit review flag admits it");
+    publish(&store, &writer, &flagged).expect("the explicit review flag admits it");
 
     let forbidden = fixture();
     rewrite_manifest(&forbidden, |value| {
         value["assets"][0]["license"]["spdx"] = serde_json::json!("AGPL-3.0-only");
         value["assets"][0]["license"]["status"] = serde_json::json!("review_required");
     });
-    let key = signing_key();
     let flagged = PublishRequest {
         policy: PublishPolicy {
             allow_review_required_license: true,
         },
-        ..request(&forbidden, &key)
+        ..request(&forbidden)
     };
+    let (store, writer) = harness();
     assert!(matches!(
-        publish(&FakeStore::default(), &flagged),
+        publish(&store, &writer, &flagged),
         Err(PublishError::LicenseNotAllowed { .. })
     ));
 }
 
-// SPEC-0013-R5: re-publishing identical bytes reuses the immutable keys.
+// SPEC-0013-R5: re-publishing identical bytes reuses the immutable assets.
 #[test]
 fn publish_is_idempotent_for_identical_bytes() {
     let fixture = fixture();
-    let key = signing_key();
-    let store = FakeStore::default();
-    let first = publish(&store, &request(&fixture, &key)).expect("first publish");
-    assert!(first.reused_keys.is_empty());
-    let second = publish(&store, &request(&fixture, &key)).expect("second publish");
-    assert_eq!(second.reused_keys.len(), 2);
+    let (store, writer) = harness();
+    let first = publish(&store, &writer, &request(&fixture)).expect("first publish");
+    assert!(first.reused_names.is_empty());
+    let second = publish(&store, &writer, &request(&fixture)).expect("second publish");
+    assert_eq!(second.reused_names.len(), 2);
     assert_eq!(first.manifest_sha256, second.manifest_sha256);
 }
 
@@ -448,81 +432,110 @@ fn publish_rejects_a_source_that_does_not_match_the_manifest() {
         b"tampered",
     )
     .expect("write");
-    let store = FakeStore::default();
+    let (store, writer) = harness();
     assert!(matches!(
-        publish(&store, &request(&fixture, &signing_key())),
+        publish(&store, &writer, &request(&fixture)),
         Err(PublishError::ArtifactMismatch { ref path, .. })
             if path == "models/example/text.onnx"
     ));
     assert!(store.ops().is_empty());
 }
 
-// SPEC-0013-R5: the local directory store is the binary's only backend and
-// refuses keys that escape its root.
+// SPEC-0013-R5: a pinned manifest must not name a key (ADR-0042).
 #[test]
-fn local_dir_store_contains_keys() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let store = LocalDirStore::new(dir.path().join("bucket"));
-    store.put_new("a/b.bin", b"one").expect("put");
-    assert_eq!(store.get("a/b.bin").expect("get"), Some(b"one".to_vec()));
-    assert_eq!(store.get("a/missing.bin").expect("get"), None);
+fn publish_rejects_a_manifest_that_names_a_signing_key() {
+    let fixture = fixture();
+    rewrite_manifest(&fixture, |value| {
+        value["signing_key_id"] = serde_json::json!("k1");
+    });
+    let (store, writer) = harness();
     assert!(matches!(
-        store.put_new("a/b.bin", b"two"),
+        publish(&store, &writer, &request(&fixture)),
+        Err(PublishError::ManifestInvalid { .. })
+    ));
+    assert!(store.ops().is_empty());
+}
+
+// SPEC-0013-R5: the local directory store is the binary's local backend and
+// refuses names that escape a release.
+#[test]
+fn local_dir_store_contains_assets() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = LocalDirStore::new(dir.path().join("releases"));
+    let tag = "assets-stable-2026.12.01";
+    store.ensure_draft(tag).expect("draft");
+    store.upload_new(tag, "abc", b"one").expect("put");
+    assert_eq!(store.get(tag, "abc").expect("get"), Some(b"one".to_vec()));
+    assert_eq!(store.get(tag, "missing").expect("get"), None);
+    assert!(matches!(
+        store.upload_new(tag, "abc", b"two"),
         Err(StoreError::KeyExists)
     ));
-    assert_eq!(store.get("a/b.bin").expect("get"), Some(b"one".to_vec()));
-    for key in ["../escape", "/absolute", "a\\b", "a//b", ""] {
+    assert_eq!(store.get(tag, "abc").expect("get"), Some(b"one".to_vec()));
+    for name in ["../escape", "/absolute", "a\\b", "a//b", ""] {
         assert!(
-            matches!(store.get(key), Err(StoreError::InvalidKey)),
-            "key {key:?} must be refused"
+            matches!(store.get(tag, name), Err(StoreError::InvalidKey)),
+            "name {name:?} must be refused"
         );
     }
 }
 
-// SPEC-0013-R32: no key is generated anywhere in the tool; the CLI refuses a
-// missing or malformed key file rather than creating one.
+// SPEC-0013-R4, R32: the workflow has one maintainer trigger, uses only the
+// job token, and scopes write access to the publish job.
 #[test]
-fn run_never_generates_a_key() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let fixture = fixture();
-    let key_path = dir.path().join("signing.key");
-    let failure = seeky_publish::run(&[
-        "--manifest".to_owned(),
-        fixture.manifest_path.display().to_string(),
-        "--source-dir".to_owned(),
-        fixture.source_dir.display().to_string(),
-        "--store-dir".to_owned(),
-        dir.path().join("bucket").display().to_string(),
-        "--key-id".to_owned(),
-        "k1".to_owned(),
-        "--key-file".to_owned(),
-        key_path.display().to_string(),
-    ])
-    .expect_err("a missing key file is a usage failure");
-    assert_eq!(failure.code, 2);
-    assert!(failure.message.contains("could not be read"));
-    assert!(!key_path.exists(), "the tool must not create a key file");
+fn publish_job_uses_only_the_job_token() {
+    let workflow = include_str!("../../../.github/workflows/publish-assets.yml");
+    assert!(workflow.contains("workflow_dispatch:"));
+    assert!(!workflow.contains("push:"));
+    assert!(!workflow.contains("pull_request:"));
+    assert!(!workflow.contains("schedule:"));
+    assert!(workflow.contains("contents: write"));
+    // The only credential is the job's own token; no stored secret is named.
+    assert!(workflow.contains("secrets.GITHUB_TOKEN") || workflow.contains("github.token"));
+    for forbidden in [
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "SEEKY_SIGNING_KEY",
+        "PRIVATE_KEY",
+        "CLOUDFLARE",
+        "R2_SECRET",
+    ] {
+        assert!(!workflow.contains(forbidden), "{forbidden} in the workflow");
+    }
+}
 
-    // A malformed key file is refused, not replaced.
-    std::fs::write(&key_path, b"not a key").expect("write");
-    let failure = seeky_publish::run(&[
-        "--manifest".to_owned(),
-        fixture.manifest_path.display().to_string(),
-        "--source-dir".to_owned(),
-        fixture.source_dir.display().to_string(),
-        "--store-dir".to_owned(),
-        dir.path().join("bucket").display().to_string(),
-        "--key-id".to_owned(),
-        "k1".to_owned(),
-        "--key-file".to_owned(),
-        key_path.display().to_string(),
-    ])
-    .expect_err("a malformed key file is a usage failure");
-    assert_eq!(failure.code, 2);
-    assert_eq!(
-        std::fs::read(&key_path).expect("read"),
-        b"not a key".to_vec()
-    );
+// SPEC-0013-R32: only a maintainer trigger exists, and it creates a draft.
+#[test]
+fn publish_job_has_a_maintainer_trigger_only() {
+    let workflow = include_str!("../../../.github/workflows/publish-assets.yml");
+    assert!(workflow.contains("workflow_dispatch:"));
+    assert!(!workflow.contains("push:"));
+    assert!(!workflow.contains("pull_request:"));
+    assert!(!workflow.contains("merge_group:"));
+}
+
+// SPEC-0013-R32: no key-generation code exists in the tool.
+#[test]
+fn no_key_generation_code_in_the_workspace() {
+    let sources = [
+        include_str!("../src/lib.rs"),
+        include_str!("../src/publish.rs"),
+        include_str!("../src/store.rs"),
+        include_str!("../src/local.rs"),
+        include_str!("../src/manifest.rs"),
+    ];
+    for source in sources {
+        for forbidden in [
+            "SigningKey",
+            "Signer::",
+            "generate_key",
+            "private_key",
+            "ed25519",
+            "signing.key",
+        ] {
+            assert!(!source.contains(forbidden), "{forbidden} in the publisher");
+        }
+    }
 }
 
 // Keep the fixture helper honest about what it writes.
