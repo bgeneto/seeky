@@ -66,5 +66,25 @@ class FatalStatusTests(unittest.TestCase):
         self.assertEqual(result.finish_reason, "stop")
 
 
+    def test_reasoning_effort_is_sent_only_when_configured(self):
+        # A gateway reasoning budget is opt-in; unset must keep the request
+        # exactly as before, so an endpoint that rejects the field is unaffected.
+        calls = []
+
+        def capture(request, timeout=None):
+            calls.append(json.loads(request.data.decode("utf-8")))
+            return _Response(completion_payload())
+
+        with mock.patch("urllib.request.urlopen", side_effect=capture):
+            OpenAICompatibleClient("https://example.invalid/v1", "m", "k").complete(
+                [{"role": "user", "content": "x"}]
+            )
+            OpenAICompatibleClient(
+                "https://example.invalid/v1", "m", "k", reasoning_effort="medium"
+            ).complete([{"role": "user", "content": "x"}])
+        self.assertNotIn("reasoning_effort", calls[0])
+        self.assertEqual(calls[1]["reasoning_effort"], "medium")
+
+
 if __name__ == "__main__":
     unittest.main()

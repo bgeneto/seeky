@@ -55,6 +55,8 @@ class OpenAICompatibleClient:
     timeout: float = 180.0
     retries: int = 5
     json_mode: bool = True
+    # Some gateways accept a reasoning budget. Unset keeps the endpoint default.
+    reasoning_effort: str | None = None
 
     def complete(self, messages: list[dict]) -> Completion:
         body = {
@@ -63,6 +65,8 @@ class OpenAICompatibleClient:
             "temperature": self.temperature,
             "max_tokens": self.max_tokens,
         }
+        if self.reasoning_effort is not None:
+            body["reasoning_effort"] = self.reasoning_effort
         if self.json_mode:
             body["response_format"] = {"type": "json_object"}
         data = json.dumps(body).encode("utf-8")

@@ -22,6 +22,35 @@ Entry format:
 
 ## Entries
 
+### D-0124 - The adjudicator runs at medium reasoning effort under the provider's rate limit (2026-11-30)
+- By: orchestrator, WP-1.7, SPEC-0004 §5.5
+- Question: after the top-up, real adjudication requests took about 150 s and
+  3,000-8,500 completion tokens each (almost all reasoning) and the run made
+  1-2 pairs/min at 8 workers, while a real request answered HTTP 429 and a
+  tiny probe answered 200. Why, and what should change?
+- Evidence: the gateway is rate-limited by tokens, not by concurrency. A
+  5,114-char pair adjudicated with `reasoning_effort: medium` returned the
+  same verdict in 31 s with 1,318 completion tokens (1,194 reasoning);
+  `reasoning_effort: low` was indistinguishable (32 s, 1,424 tokens). At the
+  default effort the same kind of pair cost ~4,000 tokens and ~150 s.
+- Options: keep the default effort and accept days of runtime; raise
+  concurrency (forbidden here, and it does not lift a token limit); switch
+  the third family (new provenance and cost); or lower the reasoning budget
+  and disclose it.
+- Chosen: `reasoning_effort: medium` for the remaining pairs through a new
+  `--reasoning-effort` option on `pool_drafter adjudicate`. The endpoint
+  default remains for review, and the 1,061 decisions already cached were
+  made at the default effort; the run resumes from them. The final report
+  discloses the mixed effort and the revert rule: if a spot-check shows the
+  medium-effort answers disagreeing with the draft and the reviewer where the
+  default would not, the remaining pairs go back to the default effort.
+- Revert: drop `--reasoning-effort` from the launcher; the cache stays valid
+  because the key does not include the request parameter.
+- Proof: 130 pool-drafter tests, including the request-body test (the field
+  is absent unless configured); the run resumes at 1,061 cached decisions.
+- Links: [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.5,
+  [D-0118](decision-log.md)
+
 ### D-0123 - The adjudicator deployment cooldown: keep the model, retry every 15 minutes (2026-11-30)
 - By: orchestrator, WP-1.7, SPEC-0004 §5.5
 - Question: the adjudication stopped producing rows at 1,036/5,127 (last write

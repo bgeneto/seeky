@@ -12,6 +12,10 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- `pool_drafter adjudicate --reasoning-effort low|medium|high` forwards a
+  gateway reasoning budget; the adjudication launcher uses `medium` because
+  the provider rate-limits tokens and the default effort made a 5,127-pair
+  pass take days (D-0124).
 - WP-7.5 filters (SPEC-0014 R37-R41): extension, modified-date, folder and size
   predicates are entered as removable chips, validated locally, and sent only
   on `start_search`; the view shows the engine's `FilterReport` counts and the
