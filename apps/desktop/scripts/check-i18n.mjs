@@ -16,6 +16,9 @@ export const NAMESPACES = new Set([
   "indexing",
   "status",
   "errors",
+  // SPEC-0014 §4.10: the two first segments v2 adds.
+  "provisioning",
+  "notices",
 ]);
 export const PLURAL_CATEGORIES = ["one", "other"];
 const PLACEHOLDER = /\{([a-z][A-Za-z0-9]*)\}/g;

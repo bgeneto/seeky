@@ -995,6 +995,139 @@ body.resizing {
   font-size: 11px;
 }
 
+/* Folders: per-root coverage, lanes, and provisioning (SPEC-0014-R31-R36) */
+
+.coverage-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+}
+
+.coverage-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-muted);
+  font-size: 11px;
+}
+
+.coverage-state {
+  color: var(--color-muted);
+  font-weight: 600;
+}
+
+.coverage-state.complete {
+  color: var(--color-success);
+}
+
+.coverage-state.not_ready {
+  color: var(--color-warning);
+}
+
+.coverage-percent {
+  color: var(--color-text);
+  font-weight: 600;
+}
+
+.coverage-bar {
+  display: flex;
+  width: 120px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--color-border);
+  overflow: hidden;
+}
+
+.coverage-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--color-accent);
+}
+
+.coverage-counts {
+  color: var(--color-subtle);
+  font-size: 11px;
+}
+
+.coverage-detail {
+  margin: 0;
+  color: var(--color-subtle);
+  font-size: 11px;
+}
+
+.lane-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.lane-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 9px;
+  background: var(--color-bg);
+}
+
+.lane-label {
+  color: var(--color-subtle);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.lane-counts {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.lane-throughput {
+  color: var(--color-muted);
+  font-size: 11px;
+}
+
+.lane-paused {
+  color: var(--color-warning);
+  font-size: 11px;
+}
+
+.capability-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 8px;
+}
+
+.provision-panel {
+  margin-top: 18px;
+  padding: 16px;
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  background: var(--color-panel);
+}
+
+.provision-asset {
+  margin-top: 8px;
+}
+
+.provision-failure {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 9px;
+  background: var(--color-bg);
+  color: var(--color-danger);
+  font-size: 12px;
+}
+
+.provision-failure p {
+  margin: 4px 0 0;
+}
+
 .type-panel,
 .setting-card,
 .callout {

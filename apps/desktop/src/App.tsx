@@ -8,16 +8,20 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import "./App.css";
-import { createDesktopApi } from "./api/desktop.ts";
+import { createDesktopApi, createIndexingApi } from "./api/desktop.ts";
 import { tauriTransport } from "./api/tauri.ts";
 import { Icon } from "./components/Icon.tsx";
 import { useI18n } from "./i18n/I18nProvider";
 import { LOCALE_PREFERENCES, type LocalePreference } from "./i18n/locale";
 import type { I18n, MessageKey, MessageValues } from "./i18n/messages";
-import { OPERATION_ERROR_KEYS, progressPhaseKey } from "./i18n/operations";
+import { OPERATION_ERROR_KEYS } from "./i18n/operations";
+import { createIndexingController } from "./indexing/controller.ts";
+import { foldersView } from "./indexing/folders.ts";
+import { FoldersView } from "./indexing/FoldersView.tsx";
+import { progressView } from "./indexing/status.ts";
+import { useIndexingState } from "./indexing/useIndexing.ts";
 import {
   PREVIEW_DEFAULT,
   PREVIEW_MIN,
@@ -35,21 +39,12 @@ import { isSearching } from "./search/store.ts";
 import { useSearchState } from "./search/useSearchState.ts";
 import { THEME_PREFERENCES, type ThemePreference } from "./theme/theme";
 import { useTheme } from "./theme/ThemeProvider";
-import type {
-  DocumentView,
-  IndexHealth,
-  IndexProgress,
-  IndexSummary,
-  Root,
-  SearchHit,
-  Status,
-} from "./types";
+import type { DocumentView, SearchHit } from "./types";
 
 type View = "search" | "files" | "settings";
 
 /** A notice is re-rendered from its key, so it follows locale changes. */
-type Notice =
-  { key: MessageKey; values?: MessageValues } | { summary: IndexSummary };
+type Notice = { key: MessageKey; values?: MessageValues };
 
 const BACKENDS: readonly {
   id: string;
@@ -83,16 +78,6 @@ const BACKENDS: readonly {
   },
 ];
 
-const SUPPORTED_TYPES: readonly [MessageKey, MessageKey][] = [
-  ["folders.supported.pdf.label", "folders.supported.pdf"],
-  ["folders.supported.docx.label", "folders.supported.docx"],
-  ["folders.supported.xlsx.label", "folders.supported.xlsx"],
-  ["folders.supported.pptx.label", "folders.supported.pptx"],
-  ["folders.supported.text.label", "folders.supported.text"],
-  ["folders.supported.html.label", "folders.supported.html"],
-  ["folders.supported.code.label", "folders.supported.code"],
-];
-
 const LOCALE_OPTIONS: Record<LocalePreference, MessageKey> = {
   system: "settings.locale.option.system",
   en: "settings.locale.option.en",
@@ -107,42 +92,8 @@ const THEME_OPTIONS: Record<ThemePreference, MessageKey> = {
 
 const layoutStore = createPreferenceStore(browserStorage);
 
-function formatWhen(i18n: I18n, timestamp: number | null | undefined) {
-  // Only a missing timestamp is "never"; epoch zero is a valid time (§4.2).
-  if (timestamp === null || timestamp === undefined) {
-    return i18n.t("common.time.never");
-  }
-  return i18n.dateTime(timestamp);
-}
-
-function summaryText(i18n: I18n, summary: IndexSummary) {
-  const { t } = i18n;
-  if (summary.cancelled) {
-    return t("folders.notice.indexCancelled", {
-      summary: i18n.list([
-        t("common.count.files", { count: summary.files }),
-        t("indexing.summary.chunks", { count: summary.chunks }),
-      ]),
-    });
-  }
-  const parts = [t("indexing.summary.updated", { count: summary.files })];
-  if (summary.unchanged) {
-    parts.push(t("indexing.summary.unchanged", { count: summary.unchanged }));
-  }
-  parts.push(t("indexing.summary.chunks", { count: summary.chunks }));
-  if (summary.skipped) {
-    parts.push(t("indexing.summary.skipped", { count: summary.skipped }));
-  }
-  if (summary.removed) {
-    parts.push(t("indexing.summary.removed", { count: summary.removed }));
-  }
-  return i18n.list(parts);
-}
-
 function noticeText(i18n: I18n, notice: Notice) {
-  return "summary" in notice
-    ? summaryText(i18n, notice.summary)
-    : i18n.t(notice.key, notice.values);
+  return i18n.t(notice.key, notice.values);
 }
 
 function escapeRegExp(value: string) {
@@ -176,14 +127,11 @@ function App() {
   const { i18n, preference, setPreference } = useI18n();
   const theme = useTheme();
   const { t } = i18n;
-  const [status, setStatus] = useState<Status | null>(null);
   const [view, setView] = useState<View>("search");
   // Raw IPC errors are diagnostic data; the UI shows an operation message (R8).
   const [error, setError] = useState<MessageKey | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [selected, setSelected] = useState<DocumentView | null>(null);
-  const [progress, setProgress] = useState<IndexProgress | null>(null);
-  const [indexing, setIndexing] = useState<string | null>(null);
   const [probing, setProbing] = useState<string | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const [previewWidth, setPreviewWidth] = useState(() =>
@@ -199,6 +147,33 @@ function App() {
   const search = useSearchState(searchController);
   const query = search.draft;
   const searching = isSearching(search);
+
+  // The Folders screen runs over the typed indexing client (R31-R36).
+  const indexingApi = useMemo(() => createIndexingApi(tauriTransport()), []);
+  const indexingController = useMemo(
+    () => createIndexingController(indexingApi),
+    [indexingApi],
+  );
+  const indexing = useIndexingState(indexingController);
+  const status = indexing.status;
+  const health = status?.health;
+  const progress = indexing.progress;
+  const bar = progressView(progress);
+  const folders = useMemo(
+    () =>
+      foldersView({
+        roots: indexing.roots,
+        coverage: indexing.index?.coverage ?? [],
+        index: indexing.index?.status ?? null,
+        governor: indexing.governor,
+        health: health ?? null,
+        capabilities: indexing.capabilities,
+        provisioning: indexing.provisioning,
+        pendingScope: indexing.pendingScope,
+        progress: indexing.progress,
+      }),
+    [indexing],
+  );
 
   function contentWidth() {
     return contentRef.current?.getBoundingClientRect().width ?? 0;
@@ -246,40 +221,18 @@ function App() {
     commitPreviewWidth(next);
   }
 
-  async function refresh() {
-    try {
-      const next = await invoke<Status>("get_status");
-      setStatus(next);
-    } catch {
-      setError(OPERATION_ERROR_KEYS.refresh);
-    }
-  }
-
   useEffect(() => {
-    refresh();
-    const progressListener = listen<IndexProgress>(
-      "index-progress",
-      (event) => {
-        setProgress(event.payload);
-      },
-    );
-    const healthListener = listen<IndexHealth>("index-health", (event) => {
-      setStatus((current) =>
-        current ? { ...current, health: event.payload } : current,
-      );
-      if (!event.payload.indexing) {
-        refresh();
-      }
-    });
+    // The controller owns `get_status`, `list_roots`, `get_index_status`, and
+    // every indexing channel, and polls the cheap snapshots (R31, R36).
+    void indexingController.start();
     const timer = window.setInterval(() => {
-      refresh();
+      void indexingController.refresh();
     }, 2000);
     return () => {
-      progressListener.then((unlisten) => unlisten()).catch(() => undefined);
-      healthListener.then((unlisten) => unlisten()).catch(() => undefined);
       window.clearInterval(timer);
+      indexingController.stop();
     };
-  }, []);
+  }, [indexingController]);
 
   useEffect(() => {
     void searchController.refreshCapabilities();
@@ -303,83 +256,25 @@ function App() {
         title: t("folders.dialog.addTitle"),
       });
       if (!picked || Array.isArray(picked)) return;
-      const root = await invoke<Root>("add_root", { path: picked });
-      await refresh();
+      await indexingController.addRoot(picked);
       setView("files");
-      setNotice({
-        key: root.watch_enabled
-          ? "folders.notice.addedWatching"
-          : "folders.notice.addedWatchFailed",
-      });
     } catch {
       setError(OPERATION_ERROR_KEYS.addFolder);
     }
   }
 
-  async function removeRoot(root: Root) {
-    try {
-      await invoke("remove_root", { id: root.id });
-      await refresh();
-      setNotice({
-        key: "folders.notice.removed",
-        values: { folder: cleanPath(root.path) },
-      });
-    } catch {
-      setError(OPERATION_ERROR_KEYS.removeFolder);
-    }
+  function rootById(id: string) {
+    return indexing.roots.find((root) => root.id === id) ?? null;
   }
 
-  async function toggleWatch(root: Root) {
-    try {
-      const updated = await invoke<Root>("set_root_watching", {
-        id: root.id,
-        enabled: !root.watch_enabled,
-      });
-      await refresh();
-      setNotice({
-        key: updated.watch_enabled
-          ? "folders.notice.watchResumed"
-          : "folders.notice.watchPaused",
-        values: { folder: basename(updated.path) },
-      });
-    } catch {
-      setError(OPERATION_ERROR_KEYS.watch);
-      await refresh();
-    }
+  function removeRoot(id: string) {
+    const root = rootById(id);
+    if (root) void indexingController.removeRoot(root);
   }
 
-  async function indexRoot(root: Root) {
-    setIndexing(root.path);
-    setError(null);
-    setNotice(null);
-    setProgress({
-      phase: "scan",
-      current: 0,
-      total: 0,
-      file: root.path,
-      message: "",
-    });
-    try {
-      const summary = await invoke<IndexSummary>("start_index", {
-        path: root.path,
-      });
-      setNotice({ summary });
-      await refresh();
-    } catch {
-      setError(OPERATION_ERROR_KEYS.startIndex);
-    } finally {
-      setIndexing(null);
-      setProgress(null);
-    }
-  }
-
-  async function cancelIndexing() {
-    try {
-      await invoke("cancel_index");
-      setNotice({ key: "folders.notice.cancelRequested" });
-    } catch {
-      setError(OPERATION_ERROR_KEYS.cancelIndex);
-    }
+  function toggleWatch(id: string) {
+    const root = rootById(id);
+    if (root) void indexingController.setWatching(root);
   }
 
   async function chooseBackend(backend: string) {
@@ -391,14 +286,14 @@ function App() {
         device: string;
         model: string;
       }>("probe_backend", { backend });
-      await refresh();
+      await indexingController.refresh();
       setNotice({
         key: "settings.backend.noticeReady",
         values: { backend: info.backend, device: info.device },
       });
     } catch {
       setError(OPERATION_ERROR_KEYS.probeBackend);
-      await refresh();
+      await indexingController.refresh();
     } finally {
       setProbing(null);
     }
@@ -426,25 +321,16 @@ function App() {
   }
 
   const counts = status?.counts;
-  const health = status?.health;
   const documents = counts?.documents ?? 0;
   const chunks = counts?.chunks ?? 0;
-  const progressPercent =
-    progress && progress.total > 0
-      ? Math.min(100, Math.round((progress.current / progress.total) * 100))
-      : 0;
   const engineName =
     status?.engine?.backend ??
     status?.backend_label ??
     t("common.status.notLoaded");
-
-  function healthMessage() {
-    if (health?.indexing) return t("common.state.working");
-    if (!health || health.last_indexed_at === null) {
-      return t("folders.health.noActivity");
-    }
-    return t("folders.health.state.idle");
-  }
+  // The Folders controller owns its own notices and errors; one banner shows
+  // whichever arrived last, and dismissing clears both.
+  const bannerError = error ?? indexing.error;
+  const bannerNotice = notice ?? indexing.notice;
 
   function pathValue(path: string | null | undefined) {
     return path ? cleanPath(path) : t("common.status.notFound");
@@ -541,18 +427,28 @@ function App() {
           </button>
         </header>
 
-        {error && (
+        {bannerError && (
           <div className="banner error">
-            <span>{t(error)}</span>
-            <button onClick={() => setError(null)}>
+            <span>{t(bannerError)}</span>
+            <button
+              onClick={() => {
+                setError(null);
+                indexingController.dismissError();
+              }}
+            >
               {t("common.action.dismiss")}
             </button>
           </div>
         )}
-        {notice && (
+        {bannerNotice && (
           <div className="banner notice">
-            <span>{noticeText(i18n, notice)}</span>
-            <button onClick={() => setNotice(null)}>
+            <span>{noticeText(i18n, bannerNotice)}</span>
+            <button
+              onClick={() => {
+                setNotice(null);
+                indexingController.dismissNotice();
+              }}
+            >
               {t("common.action.dismiss")}
             </button>
           </div>
@@ -614,184 +510,19 @@ function App() {
             )}
 
             {view === "files" && (
-              <div className="page">
-                <div className="page-head">
-                  <div>
-                    <div className="eyebrow">{t("folders.eyebrow")}</div>
-                    <h2>{t("folders.title")}</h2>
-                    <p>{t("folders.description")}</p>
-                  </div>
-                  <button className="primary" onClick={addFolder}>
-                    <Icon name="folder" />
-                    {t("folders.action.add")}
-                  </button>
-                </div>
-
-                <div className="root-list">
-                  {status?.roots.length === 0 && (
-                    <div className="empty-state">
-                      <Icon name="folder" />
-                      <h3>{t("folders.empty.title")}</h3>
-                      <p>{t("folders.empty.body")}</p>
-                    </div>
-                  )}
-                  {status?.roots.map((root) => (
-                    <div className="root-card" key={root.id}>
-                      <div className="root-icon">
-                        <Icon name="folder" />
-                      </div>
-                      <div className="root-body">
-                        <div className="root-title">{basename(root.path)}</div>
-                        <div className="root-path">{cleanPath(root.path)}</div>
-                        <div className="root-meta">
-                          {t("folders.root.meta.documents", {
-                            count: root.documents,
-                          })}{" "}
-                          ·{" "}
-                          {root.documents > 0
-                            ? t("folders.root.status.indexed")
-                            : t("folders.root.status.readyToIndex")}
-                        </div>
-                      </div>
-                      <div className="root-actions">
-                        <button
-                          className={`watch-button ${root.watch_enabled ? "on" : ""}`}
-                          onClick={() => toggleWatch(root)}
-                          aria-pressed={root.watch_enabled}
-                          title={
-                            root.watch_enabled
-                              ? t("folders.root.action.pauseWatching")
-                              : t("folders.root.action.resumeWatching")
-                          }
-                        >
-                          <span className="watch-dot" />
-                          {root.watch_enabled
-                            ? t("common.state.watching")
-                            : t("common.state.paused")}
-                        </button>
-                        <button
-                          className="secondary"
-                          onClick={() => indexRoot(root)}
-                          disabled={
-                            Boolean(indexing) || Boolean(health?.indexing)
-                          }
-                        >
-                          {indexing === root.path
-                            ? t("folders.root.action.indexing")
-                            : root.documents > 0
-                              ? t("folders.root.action.reindex")
-                              : t("folders.root.action.index")}
-                        </button>
-                        <button
-                          className="icon-button"
-                          onClick={() => removeRoot(root)}
-                          aria-label={t("folders.root.action.remove")}
-                        >
-                          <Icon name="x" />
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                <div className="health-panel">
-                  <div className="health-heading">
-                    <div>
-                      <div className="panel-heading">
-                        {t("folders.health.title")}
-                      </div>
-                      <p>{healthMessage()}</p>
-                    </div>
-                    <div className="health-actions">
-                      {health?.indexing && (
-                        <button
-                          className="ghost-button"
-                          onClick={cancelIndexing}
-                        >
-                          {t("folders.health.action.cancel")}
-                        </button>
-                      )}
-                      <span
-                        className={`health-state ${health?.indexing ? "busy" : ""}`}
-                      >
-                        {health?.indexing
-                          ? t("common.state.indexing")
-                          : t("folders.health.state.idle")}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="health-grid">
-                    <div>
-                      <span>{t("folders.health.watcher.label")}</span>
-                      <strong>
-                        {health?.watching
-                          ? t("folders.health.watcher.watching", {
-                              count: health.watched_roots,
-                            })
-                          : t("common.state.paused")}
-                      </strong>
-                    </div>
-                    <div>
-                      <span>{t("folders.health.pending")}</span>
-                      <strong>{i18n.number(health?.pending ?? 0)}</strong>
-                    </div>
-                    <div>
-                      <span>{t("folders.health.lastIndexed")}</span>
-                      <strong>
-                        {formatWhen(i18n, health?.last_indexed_at)}
-                      </strong>
-                    </div>
-                    <div>
-                      <span>{t("folders.health.skippedErrors")}</span>
-                      <strong>
-                        {i18n.number(health?.skipped ?? 0)} /{" "}
-                        {i18n.number(health?.errors ?? 0)}
-                      </strong>
-                    </div>
-                  </div>
-                  {health?.current_file && (
-                    <div className="health-current">
-                      {t("folders.health.processing")}{" "}
-                      <code>{cleanPath(health.current_file)}</code>
-                    </div>
-                  )}
-                  {health?.last_error && (
-                    <div className="health-error">
-                      {t("folders.health.lastError")}
-                    </div>
-                  )}
-                  {health && health.details.length > 0 && (
-                    <div className="health-details">
-                      {t("folders.health.recentIssues", {
-                        count: health.details.length,
-                      })}
-                    </div>
-                  )}
-                  <p className="health-hint">{t("folders.health.hint")}</p>
-                </div>
-
-                <div className="type-panel">
-                  <div className="panel-heading">
-                    {t("folders.supported.title")}
-                  </div>
-                  <div className="type-grid">
-                    {SUPPORTED_TYPES.map(([label, detail]) => (
-                      <div className="type-chip" key={label}>
-                        <strong>{t(label)}</strong>
-                        <span>{t(detail)}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="callout">
-                  <Icon name="database" />
-                  <div>
-                    <strong>{t("folders.how.title")}</strong>
-                    <p>{t("folders.how.body")}</p>
-                  </div>
-                </div>
-              </div>
+              <FoldersView
+                view={folders}
+                busy={indexing.pendingScope !== null}
+                onAdd={() => void addFolder()}
+                onRemove={removeRoot}
+                onToggleWatch={toggleWatch}
+                onReindexRoot={(id) => void indexingController.reindex(id)}
+                onReindexAll={() => void indexingController.reindexAll()}
+                onCancel={() => void indexingController.cancelIndex()}
+                onPause={() => void indexingController.pause()}
+                onResume={() => void indexingController.resume()}
+                onFullSpeed={() => void indexingController.fullSpeed()}
+              />
             )}
 
             {view === "settings" && (
@@ -1001,10 +732,10 @@ function App() {
         <footer className="statusbar">
           <div className="status-left">
             <span className="dot" />
-            {indexing || health?.indexing ? (
+            {progress || health?.indexing ? (
               <span>
-                {indexing
-                  ? `${t("status.indexingFolder", { folder: basename(indexing) })} · ${t(progressPhaseKey(progress?.phase))}`
+                {progress
+                  ? `${t("status.indexingFolder", { folder: basename(progress.file) })} · ${t(bar?.phaseKey ?? "common.state.working")}`
                   : `${t("status.watching")} · ${
                       health?.current_file
                         ? cleanPath(health.current_file)
@@ -1018,9 +749,9 @@ function App() {
               </span>
             )}
           </div>
-          {indexing && (
+          {bar?.percent !== null && bar?.percent !== undefined && (
             <div className="progress">
-              <div style={{ width: `${progressPercent}%` }} />
+              <div style={{ width: `${bar.percent}%` }} />
             </div>
           )}
           <div className="status-right">

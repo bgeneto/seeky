@@ -1,0 +1,403 @@
+// Indexing view models (SPEC-0014 §4.9, R31-R36). Pure TypeScript: no Tauri
+// import, no clock, no storage, and no formatting. Every value is the engine's
+// own; the module maps enum strings to localized keys and never estimates,
+// aggregates, or rounds a coverage or health value.
+import type {
+  GovernorMode,
+  GovernorStatus,
+  IndexStatus,
+  Lane,
+  LaneStatus,
+  PowerSource,
+  ReconcileState,
+} from "../api/types.ts";
+import type { MessageKey } from "../i18n/messages.ts";
+import { progressPhaseKey } from "../i18n/operations.ts";
+import type { IndexHealth, IndexProgress } from "../types.ts";
+
+const MODE_KEYS: Record<GovernorMode | "unknown", MessageKey> = {
+  default: "folders.governor.mode.default",
+  full_speed: "folders.governor.mode.fullSpeed",
+  paused: "folders.governor.mode.paused",
+  unknown: "folders.governor.mode.unknown",
+};
+
+const LANE_KEYS: Record<Lane | "unknown", MessageKey> = {
+  fast: "folders.lane.fast",
+  semantic: "folders.lane.semantic",
+  visual: "folders.lane.visual",
+  unknown: "folders.lane.unknown",
+};
+
+const PAUSE_KEYS: Record<string, MessageKey> = {
+  user_paused: "folders.pause.userPaused",
+  battery_policy: "folders.pause.batteryPolicy",
+  memory_pressure: "folders.pause.memoryPressure",
+  disk_full: "folders.pause.diskFull",
+  writes_paused: "folders.pause.writesPaused",
+  model_unavailable: "folders.pause.modelUnavailable",
+  provider_unavailable: "folders.pause.providerUnavailable",
+  generation_not_ready: "folders.pause.generationNotReady",
+};
+
+/** Normalizes one governor mode string; anything else is unknown. */
+export function governorMode(
+  value: string | null | undefined,
+): GovernorMode | "unknown" {
+  return value === "default" || value === "full_speed" || value === "paused"
+    ? value
+    : "unknown";
+}
+
+function isLane(value: string): value is Lane {
+  return value === "fast" || value === "semantic" || value === "visual";
+}
+
+/**
+ * Truncates a coverage ratio to one decimal of a percent for display.
+ *
+ * Truncation, never rounding: a value below `1.0` can never read as 100 %
+ * (SPEC-0014-R32, "never round a coverage value in the user's favour").
+ */
+export function displayRatio(ratio: number): number {
+  if (!Number.isFinite(ratio) || ratio <= 0) return 0;
+  if (ratio >= 1) return 1;
+  return Math.floor(ratio * 1000) / 1000;
+}
+
+export type CoverageState = "unknown" | "not_ready" | "partial" | "complete";
+
+export type CoverageView = {
+  state: CoverageState;
+  stateKey: MessageKey;
+  generationId: number | null;
+  /** Exact engine count, or null when the shell reported no coverage. */
+  embedded: number | null;
+  /** Exact engine count, or null when the shell reported no coverage. */
+  total: number | null;
+  /** The engine's `coverage` value, verbatim (never `embedded / total`). */
+  ratio: number | null;
+  /** `ratio` truncated for display; null when no ratio was reported. */
+  displayRatio: number | null;
+  /** Whole percent for the bar width; truncated, never rounded up. */
+  barPercent: number | null;
+};
+
+const COVERAGE_KEYS: Record<CoverageState, MessageKey> = {
+  unknown: "folders.coverage.notReported",
+  not_ready: "folders.coverage.notReady",
+  partial: "folders.coverage.partial",
+  complete: "folders.coverage.complete",
+};
+
+/**
+ * The per-root coverage state (SPEC-0014-R32, SPEC-0013-R19).
+ *
+ * A missing generation is the "semantic not ready" state; an empty root is
+ * complete; nothing here is an error state.
+ */
+export function coverageView(
+  coverage:
+    | {
+        generation_id?: number | null;
+        passages_total?: number;
+        passages_embedded?: number;
+        coverage?: number;
+      }
+    | null
+    | undefined,
+): CoverageView {
+  if (!coverage) {
+    return {
+      state: "unknown",
+      stateKey: COVERAGE_KEYS.unknown,
+      generationId: null,
+      embedded: null,
+      total: null,
+      ratio: null,
+      displayRatio: null,
+      barPercent: null,
+    };
+  }
+  const generationId =
+    typeof coverage.generation_id === "number" ? coverage.generation_id : null;
+  const total =
+    typeof coverage.passages_total === "number" ? coverage.passages_total : 0;
+  const embedded =
+    typeof coverage.passages_embedded === "number"
+      ? coverage.passages_embedded
+      : 0;
+  const ratio =
+    typeof coverage.coverage === "number" && Number.isFinite(coverage.coverage)
+      ? coverage.coverage
+      : null;
+
+  let state: CoverageState;
+  if (generationId === null) {
+    state = "not_ready";
+  } else if (total === 0) {
+    state = "complete";
+  } else if (ratio !== null && ratio >= 1) {
+    state = "complete";
+  } else {
+    state = "partial";
+  }
+
+  return {
+    state,
+    stateKey: COVERAGE_KEYS[state],
+    generationId,
+    embedded,
+    total,
+    ratio,
+    displayRatio: ratio === null ? null : displayRatio(ratio),
+    barPercent: ratio === null ? null : Math.floor(displayRatio(ratio) * 100),
+  };
+}
+
+export type LaneView = {
+  lane: Lane | "unknown";
+  labelKey: MessageKey;
+  pending: number;
+  inFlight: number;
+  failed: number;
+  throughputPerSecond: number;
+  /** The typed reason token, kept as data and never rendered as copy. */
+  paused: string | null;
+  pausedKey: MessageKey | null;
+};
+
+function laneView(lane: LaneStatus): LaneView {
+  const name = typeof lane.lane === "string" ? lane.lane : "";
+  const paused = typeof lane.paused === "string" ? lane.paused : null;
+  return {
+    lane: isLane(name) ? name : "unknown",
+    labelKey: isLane(name) ? LANE_KEYS[name] : LANE_KEYS.unknown,
+    pending: lane.pending ?? 0,
+    inFlight: lane.in_flight ?? 0,
+    failed: lane.failed ?? 0,
+    throughputPerSecond: lane.throughput_per_s ?? 0,
+    paused,
+    pausedKey:
+      paused === null
+        ? null
+        : Object.hasOwn(PAUSE_KEYS, paused)
+          ? PAUSE_KEYS[paused]
+          : "folders.pause.unknown",
+  };
+}
+
+export type ReconcileView = {
+  state: "unknown" | "idle" | "walking" | "journal_replay" | "failed";
+  key: MessageKey;
+  /** Directories and files seen so far, when the engine reports a walk. */
+  scanned: number | null;
+};
+
+const RECONCILE_KEYS: Record<ReconcileView["state"], MessageKey> = {
+  unknown: "folders.reconcile.unknown",
+  idle: "folders.reconcile.idle",
+  walking: "folders.reconcile.walking",
+  journal_replay: "folders.reconcile.journalReplay",
+  failed: "folders.reconcile.failed",
+};
+
+function reconcileView(
+  state: ReconcileState | null | undefined,
+): ReconcileView {
+  if (state === "idle") {
+    return { state: "idle", key: RECONCILE_KEYS.idle, scanned: null };
+  }
+  if (state !== null && typeof state === "object") {
+    if ("walking" in state && state.walking !== null) {
+      return {
+        state: "walking",
+        key: RECONCILE_KEYS.walking,
+        scanned:
+          typeof state.walking.scanned === "number"
+            ? state.walking.scanned
+            : null,
+      };
+    }
+    if ("journal_replay" in state) {
+      return {
+        state: "journal_replay",
+        key: RECONCILE_KEYS.journal_replay,
+        scanned: null,
+      };
+    }
+    if ("failed" in state) {
+      return { state: "failed", key: RECONCILE_KEYS.failed, scanned: null };
+    }
+  }
+  return { state: "unknown", key: RECONCILE_KEYS.unknown, scanned: null };
+}
+
+function powerSource(
+  value: string | null | undefined,
+): PowerSource | "unknown" {
+  return value === "ac" || value === "battery" || value === "unknown"
+    ? value
+    : "unknown";
+}
+
+export type GovernorView = {
+  mode: GovernorMode | "unknown";
+  modeKey: MessageKey;
+  /** Typed engine reason token; data, never copy. */
+  reason: string | null;
+  power: PowerSource | "unknown";
+  onBattery: boolean;
+  fullSpeedActive: boolean;
+  canPause: boolean;
+  canResume: boolean;
+  /** Full speed is offered except while paused. */
+  fullSpeedOffered: boolean;
+  lanes: LaneView[];
+  reconcile: ReconcileView;
+  batteryNoteKey: MessageKey | null;
+};
+
+/**
+ * The governor and lane view (SPEC-0014-R35).
+ *
+ * `governor` overrides the status snapshot only where the engine has reported a
+ * newer value (a `set_index_mode` reply or a `ModeChanged`): the lanes and the
+ * reconcile state always come from `get_index_status`. Full speed is active only
+ * for the engine's own `full_speed` value, and the mode is never stored here.
+ */
+export function governorView(
+  status: IndexStatus | null | undefined,
+  governor?: GovernorStatus | null,
+): GovernorView {
+  const live = governor ?? status?.governor ?? null;
+  const mode = governorMode(live?.mode);
+  const power = powerSource(live?.power);
+  const onBattery = power === "battery";
+  const lanes = Array.isArray(status?.lanes)
+    ? status.lanes.map((lane) => laneView(lane))
+    : [];
+  const fullSpeedActive = mode === "full_speed";
+  return {
+    mode,
+    modeKey: MODE_KEYS[mode],
+    reason: typeof live?.reason === "string" ? live.reason : null,
+    power,
+    onBattery,
+    fullSpeedActive,
+    canPause: mode !== "paused" && mode !== "unknown",
+    canResume: mode === "paused",
+    fullSpeedOffered: mode !== "paused" && mode !== "unknown",
+    lanes,
+    reconcile: reconcileView(status?.reconcile),
+    batteryNoteKey: onBattery
+      ? fullSpeedActive
+        ? "folders.governor.note.fullSpeedBattery"
+        : "folders.governor.note.battery"
+      : null,
+  };
+}
+
+export type HealthView = {
+  state: "no_activity" | "indexing" | "idle";
+  stateKey: MessageKey;
+  indexing: boolean;
+  watching: boolean;
+  watchedRoots: number;
+  pending: number;
+  skipped: number;
+  errors: number;
+  /** Number of issues the engine recorded; the strings stay in the engine. */
+  extractionIssues: number;
+  lastIndexedAt: number | null;
+  hasRecordedError: boolean;
+};
+
+/**
+ * The health counts (SPEC-0014-R36, v1 R8).
+ *
+ * No `last_message`, `last_error`, `details[]`, or `current_file` value crosses
+ * into the view: only counts, booleans, the timestamp, and localized keys.
+ */
+export function healthView(health: IndexHealth | null | undefined): HealthView {
+  if (!health) {
+    return {
+      state: "no_activity",
+      stateKey: "folders.health.noActivity",
+      indexing: false,
+      watching: false,
+      watchedRoots: 0,
+      pending: 0,
+      skipped: 0,
+      errors: 0,
+      extractionIssues: 0,
+      lastIndexedAt: null,
+      hasRecordedError: false,
+    };
+  }
+  const lastIndexedAt =
+    typeof health.last_indexed_at === "number" ? health.last_indexed_at : null;
+  const state = health.indexing
+    ? "indexing"
+    : lastIndexedAt === null
+      ? "no_activity"
+      : "idle";
+  return {
+    state,
+    stateKey:
+      state === "indexing"
+        ? "common.state.indexing"
+        : state === "idle"
+          ? "folders.health.state.idle"
+          : "folders.health.noActivity",
+    indexing: health.indexing,
+    watching: health.watching,
+    watchedRoots: health.watched_roots,
+    pending: health.pending,
+    skipped: health.skipped,
+    errors: health.errors,
+    extractionIssues: Array.isArray(health.details) ? health.details.length : 0,
+    lastIndexedAt,
+    hasRecordedError: typeof health.last_error === "string",
+  };
+}
+
+export type ProgressView = {
+  phaseKey: MessageKey;
+  current: number;
+  total: number;
+  /** Whole percent of the current phase, or null when the total is unknown. */
+  percent: number | null;
+};
+
+/**
+ * The progress bar's view (SPEC-0014-R36, v1 R8).
+ *
+ * Only the localized phase and the counts: an `IndexProgress.message` is engine
+ * text and never becomes copy.
+ */
+export function progressView(
+  progress: IndexProgress | null | undefined,
+): ProgressView | null {
+  if (!progress) return null;
+  const total = typeof progress.total === "number" ? progress.total : 0;
+  const current = typeof progress.current === "number" ? progress.current : 0;
+  return {
+    phaseKey: progressPhaseKey(progress.phase),
+    current,
+    total,
+    percent:
+      total > 0
+        ? Math.min(100, Math.max(0, Math.floor((current / total) * 100)))
+        : null,
+  };
+}
+
+// Kept at the top of the module: an unknown phase string never reaches copy.
+/** Whether a reindex for `scope` is still in flight (SPEC-0014-R35). */
+export function isReindexPending(
+  pendingScope: string | null,
+  scope: string,
+): boolean {
+  return pendingScope !== null && pendingScope === scope;
+}
