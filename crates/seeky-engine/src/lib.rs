@@ -11,6 +11,7 @@ mod config_snapshot;
 mod engine;
 pub mod extraction;
 mod generations;
+mod history;
 mod indexer;
 pub mod indexing;
 mod provider;
@@ -27,6 +28,7 @@ pub use config_snapshot::EngineConfigSnapshot;
 pub use engine::{
     Engine, EngineConfig, EngineError, EngineEvents, ResolvedEngineConfig, pdfium_library_name,
 };
+pub use history::{SearchHistoryEntry, SearchHistoryId};
 pub use provider::{MAX_RETAINED_PROVIDER_EVENTS, ProviderSettings};
 pub use rerank::{
     PackLoad, RegistryRerankLoader, RerankAbsence, RerankFailure, RerankPackConfig,
