@@ -18,7 +18,7 @@ permissions:
 jobs:
   soak:
     name: Fuzz soak (${{ github.event.schedule == '17 4 * * 0' && 'weekly' || 'nightly' }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v5

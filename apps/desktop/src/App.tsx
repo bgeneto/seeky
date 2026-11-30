@@ -7,15 +7,13 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
 import "./App.css";
-import { createDesktopApi, createIndexingApi } from "./api/desktop.ts";
-import { tauriTransport } from "./api/tauri.ts";
+import type { DesktopApi } from "./api/desktop.ts";
+import type { HitSnippet } from "./api/types.ts";
+import { engineName, noticeText, type Notice } from "./app/viewModel.ts";
 import { Icon } from "./components/Icon.tsx";
 import { useI18n } from "./i18n/I18nProvider";
-import { LOCALE_PREFERENCES, type LocalePreference } from "./i18n/locale";
-import type { I18n, MessageKey, MessageValues } from "./i18n/messages";
+import type { MessageKey } from "./i18n/messages";
 import { OPERATION_ERROR_KEYS } from "./i18n/operations";
 import { createIndexingController } from "./indexing/controller.ts";
 import { foldersView } from "./indexing/folders.ts";
@@ -32,98 +30,30 @@ import {
   parsePreviewWidth,
 } from "./layout/previewWidth";
 import { basename, cleanPath } from "./lib/paths.ts";
+import { PreviewPane } from "./preview/PreviewPane.tsx";
 import { browserStorage, createPreferenceStore } from "./preferences";
+import type { ResultRow } from "./search/emissions.ts";
 import { createSearchController } from "./search/controller.ts";
 import { SearchView } from "./search/SearchView.tsx";
 import { isSearching } from "./search/store.ts";
 import { useSearchState } from "./search/useSearchState.ts";
-import { THEME_PREFERENCES, type ThemePreference } from "./theme/theme";
+import { createSettingsController } from "./settings/controller.ts";
+import { SettingsView } from "./settings/SettingsView.tsx";
 import { useTheme } from "./theme/ThemeProvider";
 import type { DocumentView, SearchHit } from "./types";
 
 type View = "search" | "files" | "settings";
 
-/** A notice is re-rendered from its key, so it follows locale changes. */
-type Notice = { key: MessageKey; values?: MessageValues };
-
-const BACKENDS: readonly {
-  id: string;
-  label: MessageKey;
-  detail: MessageKey;
-  description: MessageKey;
-}[] = [
-  {
-    id: "auto",
-    label: "settings.backend.auto.label",
-    detail: "settings.backend.auto.detail",
-    description: "settings.backend.auto.description",
-  },
-  {
-    id: "cpu",
-    label: "settings.backend.cpu.label",
-    detail: "settings.backend.cpu.detail",
-    description: "settings.backend.cpu.description",
-  },
-  {
-    id: "cuda",
-    label: "settings.backend.cuda.label",
-    detail: "settings.backend.cuda.detail",
-    description: "settings.backend.cuda.description",
-  },
-  {
-    id: "npu",
-    label: "settings.backend.npu.label",
-    detail: "settings.backend.npu.detail",
-    description: "settings.backend.npu.description",
-  },
-];
-
-const LOCALE_OPTIONS: Record<LocalePreference, MessageKey> = {
-  system: "settings.locale.option.system",
-  en: "settings.locale.option.en",
-  pt: "settings.locale.option.pt",
-};
-
-const THEME_OPTIONS: Record<ThemePreference, MessageKey> = {
-  system: "settings.theme.option.system",
-  light: "settings.theme.option.light",
-  dark: "settings.theme.option.dark",
+/** The hit the preview shows, kept by identity across emissions (R50). */
+type PreviewTarget = {
+  key: string;
+  hit: SearchHit;
+  snippet: HitSnippet | null;
 };
 
 const layoutStore = createPreferenceStore(browserStorage);
 
-function noticeText(i18n: I18n, notice: Notice) {
-  return i18n.t(notice.key, notice.values);
-}
-
-function escapeRegExp(value: string) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function Highlighted({ text, query }: { text: string; query: string }) {
-  const terms = useMemo(
-    () =>
-      query
-        .split(/\s+/)
-        .map((term) => term.trim())
-        .filter((term) => term.length > 2)
-        .slice(0, 6),
-    [query],
-  );
-  if (!terms.length) return <>{text}</>;
-  const pattern = new RegExp(`(${terms.map(escapeRegExp).join("|")})`, "gi");
-  const isTerm = new RegExp(`^(?:${terms.map(escapeRegExp).join("|")})$`, "i");
-  const parts = text.split(pattern);
-  return (
-    <>
-      {parts.map((part, index) =>
-        isTerm.test(part) ? <mark key={index}>{part}</mark> : part,
-      )}
-    </>
-  );
-}
-
-function App() {
+function App({ api }: { api: DesktopApi }) {
   const { i18n, preference, setPreference } = useI18n();
   const theme = useTheme();
   const { t } = i18n;
@@ -132,27 +62,34 @@ function App() {
   const [error, setError] = useState<MessageKey | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [selected, setSelected] = useState<DocumentView | null>(null);
+  // The preview target: a hit identity plus the snippet of its last emission
+  // (R49, R50). It follows the identity, so a reorder never shows the wrong
+  // snippet and a later emission's snippet replaces an earlier one.
+  const [preview, setPreview] = useState<PreviewTarget | null>(null);
+  // Ignores a `get_document` reply for a hit the user has already replaced.
+  const previewRequest = useRef(0);
   const [probing, setProbing] = useState<string | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const [previewWidth, setPreviewWidth] = useState(() =>
     parsePreviewWidth(layoutStore.read(PREVIEW_WIDTH_KEY)),
   );
 
-  // The search view runs over the typed session client (SPEC-0014-R18-R30).
-  const searchApi = useMemo(() => createDesktopApi(tauriTransport()), []);
-  const searchController = useMemo(
-    () => createSearchController(searchApi),
-    [searchApi],
-  );
+  // The search view runs over the injected typed client (SPEC-0014-R18-R30).
+  const searchController = useMemo(() => createSearchController(api), [api]);
   const search = useSearchState(searchController);
+  // The Settings surface's diagnostics/offer controller (R42-R44); it lives
+  // for the app session so the one GPU offer is dismissed once (R44).
+  const settingsController = useMemo(
+    () => createSettingsController(api),
+    [api],
+  );
   const query = search.draft;
   const searching = isSearching(search);
 
   // The Folders screen runs over the typed indexing client (R31-R36).
-  const indexingApi = useMemo(() => createIndexingApi(tauriTransport()), []);
   const indexingController = useMemo(
-    () => createIndexingController(indexingApi),
-    [indexingApi],
+    () => createIndexingController(api),
+    [api],
   );
   const indexing = useIndexingState(indexingController);
   const status = indexing.status;
@@ -238,24 +175,45 @@ function App() {
     void searchController.refreshCapabilities();
   }, [searchController]);
 
+  // R59/§5.12: a SearchBusy notice sends focus back to the query input.
+  useEffect(() => {
+    if (search.busy) document.getElementById("search-query")?.focus();
+  }, [search.busy]);
+
   useEffect(() => {
     if (view !== "search") {
       setSelected(null);
+      setPreview(null);
+      previewRequest.current += 1;
       // Leaving the view cancels the session and drops the slot (§5.6).
       searchController.leave();
     }
   }, [view, searchController]);
 
+  // R50: across emissions the preview follows the hit's identity, so it picks
+  // up the snippet of a later emission (and never the snippet of the row that
+  // now occupies the hit's old position).
+  useEffect(() => {
+    setPreview((current) => {
+      if (current === null) return current;
+      const row = search.view?.rows.find(
+        (candidate) => candidate.key === current.key,
+      );
+      if (row === undefined) return current;
+      if (row.hit === current.hit && row.snippet === current.snippet) {
+        return current;
+      }
+      return { key: row.key, hit: row.hit, snippet: row.snippet };
+    });
+  }, [search.view]);
+
   useEffect(() => () => searchController.dispose(), [searchController]);
+  useEffect(() => () => settingsController.dispose(), [settingsController]);
 
   async function addFolder() {
     try {
-      const picked = await open({
-        directory: true,
-        multiple: false,
-        title: t("folders.dialog.addTitle"),
-      });
-      if (!picked || Array.isArray(picked)) return;
+      const picked = await api.pickFolder(t("folders.dialog.addTitle"));
+      if (!picked) return;
       await indexingController.addRoot(picked);
       setView("files");
     } catch {
@@ -281,11 +239,7 @@ function App() {
     setProbing(backend);
     setError(null);
     try {
-      const info = await invoke<{
-        backend: string;
-        device: string;
-        model: string;
-      }>("probe_backend", { backend });
+      const info = await api.probeBackend(backend);
       await indexingController.refresh();
       setNotice({
         key: "settings.backend.noticeReady",
@@ -299,22 +253,55 @@ function App() {
     }
   }
 
-  async function openDocument(hit: SearchHit) {
+  /**
+   * Opens the preview for one row (R50). The snippet comes from the row's
+   * current emission; `get_document` supplies only the surrounding text and
+   * the file metadata, and is never called for a row the user did not open.
+   */
+  async function openPreview(row: ResultRow) {
+    const request = ++previewRequest.current;
+    setPreview({ key: row.key, hit: row.hit, snippet: row.snippet });
+    setSelected(null);
     try {
-      const doc = await invoke<DocumentView | null>("get_document", {
-        id: hit.doc_id,
-      });
+      const doc = await api.getDocument(row.hit.doc_id);
+      if (previewRequest.current !== request) return;
       setSelected(doc);
-      if (!doc) setError("errors.document.notFound");
+      if (doc === null && row.snippet === null) {
+        setError("errors.document.notFound");
+      }
     } catch {
-      setError(OPERATION_ERROR_KEYS.loadPreview);
+      if (previewRequest.current !== request) return;
+      // With a snippet the preview is still complete; only the fallback body
+      // needs the document, so only that case reports the failure (§5.12).
+      if (row.snippet === null) setError(OPERATION_ERROR_KEYS.loadPreview);
     }
   }
 
-  async function openFile() {
-    if (!selected) return;
+  /** Closes the preview, drops any pending reply, and restores focus (R58). */
+  function closePreview() {
+    previewRequest.current += 1;
+    setPreview(null);
+    setSelected(null);
+    // The results list is the control that opened the preview; it is one tab
+    // stop, so focusing it keeps the selected row reachable.
+    document.getElementById("search-results")?.focus();
+  }
+
+  /** R52: the primary action; the shell opens an allowlisted document. */
+  async function openPreviewDocument() {
+    if (preview === null) return;
     try {
-      await invoke("open_document", { id: selected.id });
+      await api.openDocument(preview.hit.doc_id);
+    } catch {
+      setError(OPERATION_ERROR_KEYS.openFile);
+    }
+  }
+
+  /** R52: the secondary action; the shell always reveals the document. */
+  async function revealPreviewDocument() {
+    if (preview === null) return;
+    try {
+      await api.revealDocument(preview.hit.doc_id);
     } catch {
       setError(OPERATION_ERROR_KEYS.openFile);
     }
@@ -323,18 +310,11 @@ function App() {
   const counts = status?.counts;
   const documents = counts?.documents ?? 0;
   const chunks = counts?.chunks ?? 0;
-  const engineName =
-    status?.engine?.backend ??
-    status?.backend_label ??
-    t("common.status.notLoaded");
+  const engineLabel = engineName(i18n, status);
   // The Folders controller owns its own notices and errors; one banner shows
   // whichever arrived last, and dismissing clears both.
   const bannerError = error ?? indexing.error;
   const bannerNotice = notice ?? indexing.notice;
-
-  function pathValue(path: string | null | undefined) {
-    return path ? cleanPath(path) : t("common.status.notFound");
-  }
 
   return (
     <div className="shell">
@@ -377,7 +357,7 @@ function App() {
             <Icon name="bolt" />
             {t("common.inference.label")}
           </div>
-          <div className="backend-card-value">{engineName}</div>
+          <div className="backend-card-value">{engineLabel}</div>
           <div className="backend-card-detail">
             {status?.engine?.detail ?? t("common.status.notLoaded")}
           </div>
@@ -389,10 +369,13 @@ function App() {
       </aside>
 
       <main className="main">
+        {/* R58: every view shares one h1 and one heading order. */}
+        <h1 className="sr-only">{t("window.title")}</h1>
         <header className="topbar">
           <div className="searchbox">
             <Icon name="search" />
             <input
+              id="search-query"
               value={query}
               onChange={(event) =>
                 searchController.setDraft(event.target.value)
@@ -428,9 +411,10 @@ function App() {
         </header>
 
         {bannerError && (
-          <div className="banner error">
+          <div className="banner error" role="alert">
             <span>{t(bannerError)}</span>
             <button
+              type="button"
               onClick={() => {
                 setError(null);
                 indexingController.dismissError();
@@ -441,9 +425,10 @@ function App() {
           </div>
         )}
         {bannerNotice && (
-          <div className="banner notice">
+          <div className="banner notice" role="status">
             <span>{noticeText(i18n, bannerNotice)}</span>
             <button
+              type="button"
               onClick={() => {
                 setNotice(null);
                 indexingController.dismissNotice();
@@ -457,7 +442,7 @@ function App() {
         <div
           ref={contentRef}
           className={
-            selected && view === "search" ? "content with-preview" : "content"
+            preview && view === "search" ? "content with-preview" : "content"
           }
           style={{ "--preview-width": `${previewWidth}px` } as CSSProperties}
         >
@@ -467,7 +452,7 @@ function App() {
                 {!query.trim() && (
                   <div className="hero">
                     <div className="hero-kicker">{t("search.hero.kicker")}</div>
-                    <h1>{t("search.hero.title")}</h1>
+                    <h2>{t("search.hero.title")}</h2>
                     <p>{t("search.hero.body")}</p>
                     <div className="hero-actions">
                       <button className="primary" onClick={addFolder}>
@@ -503,7 +488,8 @@ function App() {
                 {query.trim() && (
                   <SearchView
                     controller={searchController}
-                    onOpenPreview={openDocument}
+                    onOpenPreview={openPreview}
+                    roots={status?.roots ?? []}
                   />
                 )}
               </>
@@ -526,159 +512,20 @@ function App() {
             )}
 
             {view === "settings" && (
-              <div className="page">
-                <div className="page-head">
-                  <div>
-                    <div className="eyebrow">{t("settings.eyebrow")}</div>
-                    <h2>{t("settings.title")}</h2>
-                    <p>{t("settings.description")}</p>
-                  </div>
-                </div>
-
-                <div className="backend-grid">
-                  {BACKENDS.map((backend) => {
-                    const available =
-                      backend.id === "auto" ||
-                      backend.id === "cpu" ||
-                      status?.available_backends.includes(backend.id);
-                    const selected = (status?.backend ?? "auto") === backend.id;
-                    return (
-                      <button
-                        key={backend.id}
-                        className={`backend-option ${selected ? "selected" : ""} ${!available ? "unavailable" : ""}`}
-                        onClick={() => chooseBackend(backend.id)}
-                        disabled={!available || Boolean(probing)}
-                      >
-                        <div className="backend-option-head">
-                          <strong>{t(backend.label)}</strong>
-                          {selected && (
-                            <span className="pill">
-                              {t("settings.backend.active")}
-                            </span>
-                          )}
-                          {!available && (
-                            <span className="pill muted">
-                              {t("settings.backend.unavailable")}
-                            </span>
-                          )}
-                        </div>
-                        <div className="backend-option-detail">
-                          {t(backend.detail)}
-                        </div>
-                        <p>{t(backend.description)}</p>
-                        {probing === backend.id && (
-                          <span className="spinner inline" />
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="settings-grid">
-                  <div className="setting-card">
-                    <div className="panel-heading">
-                      {t("settings.engine.title")}
-                    </div>
-                    {status?.engine ? (
-                      <dl>
-                        <dt>{t("settings.engine.backend")}</dt>
-                        <dd>{status.engine.backend}</dd>
-                        <dt>{t("settings.engine.device")}</dt>
-                        <dd>{status.engine.device}</dd>
-                        <dt>{t("settings.engine.model")}</dt>
-                        <dd>{status.engine.model}</dd>
-                        <dt>{t("settings.engine.shape")}</dt>
-                        <dd>{status.engine.detail}</dd>
-                      </dl>
-                    ) : (
-                      <p className="muted">{t("settings.engine.empty")}</p>
-                    )}
-                  </div>
-                  <div className="setting-card">
-                    <div className="panel-heading">
-                      {t("settings.index.title")}
-                    </div>
-                    <dl>
-                      <dt>{t("settings.index.documents")}</dt>
-                      <dd>{i18n.number(documents)}</dd>
-                      <dt>{t("settings.index.chunks")}</dt>
-                      <dd>{i18n.number(chunks)}</dd>
-                      <dt>{t("settings.index.embeddings")}</dt>
-                      <dd>{i18n.number(counts?.embeddings ?? 0)}</dd>
-                      <dt>{t("settings.index.roots")}</dt>
-                      <dd>{i18n.number(counts?.roots ?? 0)}</dd>
-                    </dl>
-                  </div>
-                  <div className="setting-card">
-                    <div className="panel-heading">
-                      {t("settings.preferences.title")}
-                    </div>
-                    <label className="preference-row">
-                      <span>{t("settings.locale.label")}</span>
-                      <select
-                        value={preference}
-                        onChange={(event) =>
-                          setPreference(event.target.value as LocalePreference)
-                        }
-                      >
-                        {LOCALE_PREFERENCES.map((option) => (
-                          <option
-                            key={option}
-                            value={option}
-                            lang={option === "system" ? undefined : option}
-                          >
-                            {t(LOCALE_OPTIONS[option])}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="preference-row">
-                      <span>{t("settings.theme.label")}</span>
-                      <select
-                        value={theme.preference}
-                        onChange={(event) =>
-                          theme.setPreference(
-                            event.target.value as ThemePreference,
-                          )
-                        }
-                      >
-                        {THEME_PREFERENCES.map((option) => (
-                          <option key={option} value={option}>
-                            {t(THEME_OPTIONS[option])}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  </div>
-                  <div className="setting-card wide">
-                    <div className="panel-heading">
-                      {t("settings.paths.title")}
-                    </div>
-                    <dl>
-                      <dt>{t("settings.paths.embeddingModel")}</dt>
-                      <dd className="path">{pathValue(status?.model_root)}</dd>
-                      <dt>{t("settings.paths.openvinoIr")}</dt>
-                      <dd className="path">{pathValue(status?.npu_model)}</dd>
-                      <dt>{t("settings.paths.pdfium")}</dt>
-                      <dd className="path">{pathValue(status?.pdfium)}</dd>
-                      <dt>{t("settings.paths.database")}</dt>
-                      <dd className="path">{pathValue(status?.db_path)}</dd>
-                    </dl>
-                  </div>
-                </div>
-
-                <div className="callout">
-                  <Icon name="bolt" />
-                  <div>
-                    <strong>{t("settings.backendNotes.title")}</strong>
-                    <p>{t("settings.backendNotes.body")}</p>
-                  </div>
-                </div>
-              </div>
+              <SettingsView
+                controller={settingsController}
+                status={status}
+                preference={preference}
+                onPreference={setPreference}
+                themePreference={theme.preference}
+                onThemePreference={theme.setPreference}
+                probing={probing}
+                onChoosePolicy={(policy) => void chooseBackend(policy)}
+              />
             )}
           </section>
 
-          {selected && view === "search" && (
+          {preview && view === "search" && (
             <aside className="preview">
               <div
                 className="preview-resizer"
@@ -694,37 +541,14 @@ function App() {
                 onKeyDown={onPreviewResizeKey}
                 onDoubleClick={() => commitPreviewWidth(PREVIEW_DEFAULT)}
               />
-              <div className="preview-head">
-                <div>
-                  <div className="preview-kicker">{t("preview.kicker")}</div>
-                  <h3>{selected.title}</h3>
-                  <div className="preview-path">{cleanPath(selected.path)}</div>
-                </div>
-                <button
-                  className="icon-button"
-                  onClick={() => setSelected(null)}
-                  aria-label={t("preview.action.close")}
-                >
-                  <Icon name="x" />
-                </button>
-              </div>
-              <div className="preview-meta">
-                <span>{selected.ext.toUpperCase()}</span>
-                <span>{i18n.bytes(selected.size)}</span>
-                <span>{i18n.date(selected.modified)}</span>
-              </div>
-              <div className="preview-body">
-                <Highlighted
-                  text={selected.content.slice(0, 12000)}
-                  query={query}
-                />
-              </div>
-              <div className="preview-foot">
-                <button className="primary" onClick={openFile}>
-                  {t("preview.action.openFile")}
-                  <Icon name="arrow" />
-                </button>
-              </div>
+              <PreviewPane
+                hit={preview.hit}
+                snippet={preview.snippet}
+                document={selected}
+                onClose={closePreview}
+                onOpen={() => void openPreviewDocument()}
+                onReveal={() => void revealPreviewDocument()}
+              />
             </aside>
           )}
         </div>
@@ -755,7 +579,7 @@ function App() {
             </div>
           )}
           <div className="status-right">
-            <span>{engineName}</span>
+            <span>{engineLabel}</span>
             <span className="status-sep">·</span>
             <span>
               {status?.engine?.detail ?? t("common.status.notAvailable")}

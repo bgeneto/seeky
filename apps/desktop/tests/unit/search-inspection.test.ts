@@ -55,11 +55,11 @@ describe("search view command boundary (SPEC-0014 R18)", () => {
         false,
         `${file}: the v1 search command is retired from the view`,
       );
-      if (file !== "api/tauri.ts") {
+      if (file !== "api/tauri.ts" && file !== "api/window.ts") {
         assert.equal(
           text.includes("@tauri-apps"),
           false,
-          `${file}: only api/tauri.ts may import Tauri (R53)`,
+          `${file}: only the api/ boundary may import Tauri (R53)`,
         );
       }
       for (const match of text.matchAll(

@@ -3,9 +3,13 @@
 // formats copy, logs, or persists (R30). The controller (`controller.ts`)
 // performs the calls; the view (`SearchView.tsx`) renders this state.
 import type {
+  FilterKind,
+  FilterReport,
   MetadataFilter,
   ProvisionCapabilities,
   SearchUpdate,
+  SessionFailure,
+  SessionFailureCause,
   SessionId,
   StageName,
 } from "../api/types.ts";
@@ -16,6 +20,11 @@ import {
   type ResultRow,
   type ResultView,
 } from "./emissions.ts";
+import {
+  emptyFilterDraft,
+  type FilterDraft,
+  type FilterError,
+} from "./filters.ts";
 import { acceptUpdate, newSlot, type SessionSlot } from "./session.ts";
 import {
   DEFAULT_PAGE_SIZE,
@@ -50,20 +59,35 @@ export type SearchState = {
   lastQuery: string | null;
   /** The filters of the last submit, in memory only (R30, §5.8). */
   filters: MetadataFilter | null;
+  /** The filter form; the chips are its view (R37, R40). Never persisted. */
+  filterDraft: FilterDraft;
+  /** Local validation findings from the last filtered submit (R38). */
+  filterErrors: FilterError[];
+  /** A predicate the index cannot serve, named by kind only (R39). */
+  filterUnavailable: FilterKind | null;
   slot: SessionSlot | null;
   /** The last adopted list; rows are the engine's order (R19). */
   view: ResultView | null;
   stage: StageLine | null;
   selection: SelectionState;
   outcome: TerminalOutcome | null;
+  /**
+   * The typed cause of a terminal `Failed` (SPEC-0002 v2.1 §10.4.1), or null.
+   * Only a category: never the `SessionError` text, a path, or content (R27).
+   */
+  failure: SessionFailureCause | null;
   /** A `SearchBusy` transient notice; never a modal (R26). */
   busy: boolean;
   /** The query a failed session may retry (R27). */
   retry: { query: string; filters: MetadataFilter | null } | null;
   /** `false` means only filename/lexical matches were searched (R25). */
   semanticReady: boolean | null;
-  /** What a `SearchBusy` restore returns to, so the prior state is not lost. */
-  resume: { status: SearchStatus; stage: StageLine | null } | null;
+  /** What a `SearchBusy` or rejected filter restores to (R26, R39). */
+  resume: {
+    status: SearchStatus;
+    stage: StageLine | null;
+    filters: MetadataFilter | null;
+  } | null;
 };
 
 /** A status line descriptor the view localizes (never a formatted string). */
@@ -82,6 +106,9 @@ export function initialSearchState(
     draft: "",
     lastQuery: null,
     filters: null,
+    filterDraft: emptyFilterDraft(),
+    filterErrors: [],
+    filterUnavailable: null,
     slot: null,
     view: null,
     stage: null,
@@ -90,6 +117,7 @@ export function initialSearchState(
       page_size: options.pageSize ?? DEFAULT_PAGE_SIZE,
     },
     outcome: null,
+    failure: null,
     busy: false,
     retry: null,
     semanticReady: null,
@@ -132,9 +160,16 @@ export function submitSearch(
     status: "starting",
     stage: null,
     outcome: null,
+    failure: null,
     busy: false,
     retry: null,
-    resume: { status: resumeStatus, stage: state.stage },
+    filterErrors: [],
+    filterUnavailable: null,
+    resume: {
+      status: resumeStatus,
+      stage: state.stage,
+      filters: state.filters,
+    },
   };
 }
 
@@ -197,8 +232,11 @@ export function applySearchUpdate(
     selection,
     status: update.is_final === true ? "settled" : "streaming",
     outcome: update.is_final === true ? "completed" : null,
+    failure: null,
     busy: false,
     retry: null,
+    filterErrors: [],
+    filterUnavailable: null,
     resume: null,
   };
 }
@@ -221,6 +259,7 @@ export function sessionFinished(
       status: "settled",
       slot,
       outcome: "failed",
+      failure: null,
       busy: false,
       retry: query === "" ? null : { query, filters: state.filters },
       resume: null,
@@ -231,8 +270,42 @@ export function sessionFinished(
     status: "settled",
     slot,
     outcome,
+    failure: null,
     busy: false,
     retry: null,
+    resume: null,
+  };
+}
+
+/**
+ * The engine's one terminal `SessionFailure` (SPEC-0002 v2.1 §10.4.1, D-0132),
+ * arriving after the updates the session kept. It keeps the last rendered
+ * list, records only the typed cause, and offers one retry of the same query
+ * (R27). A failure from a session that is no longer active, or a second
+ * terminal message, changes nothing (R21).
+ */
+export function sessionFailed(
+  state: SearchState,
+  failure: SessionFailure,
+): SearchState {
+  if (state.outcome !== null) return state;
+  if (state.status !== "starting" && state.status !== "streaming") return state;
+  const id = Number(failure.session_id);
+  if (!Number.isFinite(id) || id < 0) return state;
+  if (state.slot !== null && state.slot.id !== id) return state;
+  const query = state.lastQuery ?? state.draft.trim();
+  return {
+    ...state,
+    status: "settled",
+    slot: {
+      id,
+      last_sequence: state.slot?.last_sequence ?? null,
+      terminal: true,
+    },
+    outcome: "failed",
+    failure: failure.cause,
+    busy: false,
+    retry: query === "" ? null : { query, filters: state.filters },
     resume: null,
   };
 }
@@ -247,9 +320,57 @@ export function searchBusy(state: SearchState): SearchState {
     ...state,
     status: state.resume?.status ?? (state.view ? "settled" : "idle"),
     stage: state.resume?.stage ?? state.stage,
+    filters: state.resume?.filters ?? state.filters,
     busy: true,
     retry: null,
+    filterUnavailable: null,
     resume: null,
+  };
+}
+
+/**
+ * A filter predicate the index cannot serve (`MetadataUnavailable`, R39):
+ * keep the previous list and its filters, name only the predicate kind, and
+ * offer its removal. The engine's error text never enters the state.
+ */
+export function filterUnavailable(
+  state: SearchState,
+  kind: FilterKind,
+): SearchState {
+  return {
+    ...state,
+    status: state.resume?.status ?? (state.view ? "settled" : "idle"),
+    stage: state.resume?.stage ?? state.stage,
+    filters: state.resume?.filters ?? state.filters,
+    filterUnavailable: kind,
+    filterErrors: [],
+    busy: false,
+    retry: null,
+    resume: null,
+  };
+}
+
+/** Records the local validation findings of a filtered submit (R38). */
+export function setFilterErrors(
+  state: SearchState,
+  errors: readonly FilterError[],
+): SearchState {
+  return { ...state, filterErrors: [...errors], filterUnavailable: null };
+}
+
+/**
+ * Edits the in-memory filter form. No session starts: like a query keystroke,
+ * the user applies the change explicitly (R23, R37).
+ */
+export function setFilterDraft(
+  state: SearchState,
+  draft: FilterDraft,
+): SearchState {
+  return {
+    ...state,
+    filterDraft: draft,
+    filterErrors: [],
+    filterUnavailable: null,
   };
 }
 
@@ -303,9 +424,14 @@ export function leaveSearch(state: SearchState): SearchState {
     slot: null,
     stage: null,
     outcome: null,
+    failure: null,
     busy: false,
     retry: null,
     resume: null,
+    filters: null,
+    filterDraft: emptyFilterDraft(),
+    filterErrors: [],
+    filterUnavailable: null,
     selection: { ...state.selection, selected: null },
   };
 }
@@ -382,6 +508,29 @@ export function statusLine(state: SearchState): StatusLine | null {
   return null;
 }
 
+/**
+ * One cause per terminal failure category (SPEC-0002 v2.1 §10.4.1, R27). A
+ * newer engine's unknown cause was already normalized to `internal`; the raw
+ * wire value never reaches a catalog key.
+ */
+const FAILURE_ERROR_KEYS: Record<SessionFailureCause, MessageKey> = {
+  store: "search.error.sessionFailed.store",
+  generation_unavailable: "search.error.sessionFailed.generationUnavailable",
+  shutdown_timeout: "search.error.sessionFailed.shutdownTimeout",
+  ranking: "search.error.sessionFailed.ranking",
+  internal: "search.error.sessionFailed.internal",
+};
+
+/**
+ * The one localized error key for a failed session (R27). A rejected start
+ * carries no cause and keeps the generic key.
+ */
+export function failureErrorKey(cause: SessionFailureCause | null): MessageKey {
+  return cause === null
+    ? "search.error.sessionFailed"
+    : FAILURE_ERROR_KEYS[cause];
+}
+
 /** The notice/error copy: message keys only, never a typed error or a path. */
 export function noticeKeys(state: SearchState): {
   busy: MessageKey | null;
@@ -390,7 +539,26 @@ export function noticeKeys(state: SearchState): {
 } {
   return {
     busy: state.busy ? "search.notice.busy" : null,
-    error: state.outcome === "failed" ? "search.error.sessionFailed" : null,
+    error: state.outcome === "failed" ? failureErrorKey(state.failure) : null,
     retry: state.retry ? "search.action.retry" : null,
+  };
+}
+
+/** The filter explanation and `FilterReport` hint the view renders (R39, R40). */
+export function filterNotices(state: SearchState): {
+  unavailable: MessageKey | null;
+  filterKind: FilterKind | null;
+  incomplete: boolean;
+  report: FilterReport | null;
+} {
+  const report = state.view?.filter ?? null;
+  return {
+    unavailable:
+      state.filterUnavailable === null
+        ? null
+        : "search.filter.error.unavailable",
+    filterKind: state.filterUnavailable,
+    incomplete: report?.possibly_incomplete === true,
+    report,
   };
 }

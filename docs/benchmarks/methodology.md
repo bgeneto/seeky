@@ -124,7 +124,10 @@ verified before WP-1.8 starts.
 | COCO Captions, Flickr30k *(visual pack)* | Classic text ↔ image retrieval | en | Research terms — internal use only |
 
 Public datasets complement SDC; the **SDC test split is the deciding dataset**
-for product defaults. A candidate that wins SDC but collapses on public sets is
+for product defaults. **Release 1.0 exception
+([ADR-0047](../adr/0047-release-1-0-decides-on-dev.md)):** 1.0 defaults are
+decided and confirmed on the SDC `dev` split, and `test` stays sealed.
+A candidate that wins SDC but collapses on public sets is
 investigated before selection.
 
 ### 2.4 Private corpora
@@ -192,6 +195,14 @@ configurations.
 | **T0 Floor** | 4 cores / 8 threads x86-64 with AVX2, no AVX-512, 8 GB RAM, SATA SSD, no NPU | Must work; budgets relaxed ×2 |
 | **T1 Reference** | 2024–2025 mainstream laptop, 8–12 cores, 16 GB RAM, NVMe, with an NPU (Intel Core Ultra, AMD Ryzen AI, or Snapdragon X class) | **Budgets are defined and verified here, CPU-only**; NPU measured separately |
 | **T2 Workstation** | Development machine (20 threads, 64 GB, Intel NPU, discrete GPU) | Iteration only; never used to claim a budget is met |
+
+**GPU runs (ADR-0050).** The opt-in CUDA pack is measured on T2's NVIDIA GPU
+(or a named reference GPU) and reported per provider, device, and driver:
+parity per component against the CPU reference, indexing passages/s with the
+CPU figure from the same run, batch-1 query p50/p95, S5 interference, cold
+start, peak RSS, peak VRAM, and the pack's download and installed bytes per
+platform. GPU numbers never verify or relax a locked budget; budgets stay
+T1 CPU-only.
 
 Until a physical T1 device is available, "T1-emulated" runs pin the process to
 a documented core subset with a memory cap; reports must label them as such.
@@ -341,7 +352,7 @@ OpenVINO IR can all carry encoders (embedders, rerankers) and decoders.
 | **0 Paper screen** | Eligible and plausible? | Desk research | License file, model card, size, languages, architecture, available formats and export paths, maintenance | Ineligible license (ADR-0022); no Portuguese support; too large for every tier | ≤ 0.5 day per area |
 | **A Quality screen** | Good enough to be worth porting? | Reference runtime (PyTorch/Transformers or vendor code, in `tools/`), reference precision, any T2 machine | Fixed **screening set** from the `dev` split, sized to run in ≤ 1 h per candidate | Primary metric below the leader with non-overlapping 95 % CIs, or a failed hard gate (for example OCR hallucination) | ≤ 2 days |
 | **B Deployment bake-off** | What does it cost as shipped? | `seeky-bench` on T1 CPU-only, plus the NPU or GPU tier where relevant | ≤ 4 finalists per tier × ONNX export (§8.3) × quantization matrix (§8.4) | Parity failure, budget miss, or dominated on the Pareto frontier | ≤ 5 days |
-| **C Confirmation** | Does the winner hold on unseen data? | `seeky-bench` | Top 1–2 variants on SDC `test` + public sets | Not significant or fails Q2 → back to B | ≤ 1 day |
+| **C Confirmation** | Does the winner hold on unseen data? | `seeky-bench` | Top 1–2 variants on SDC `test` + public sets (release 1.0: the full SDC `dev` split + wired public sets, ADR-0047) | Not significant or fails Q2 → back to B | ≤ 1 day |
 
 Rules that keep the funnel fast and honest:
 
@@ -357,7 +368,9 @@ Rules that keep the funnel fast and honest:
 - Stage 0/A runs are independent per candidate (agents in parallel, any T2
   machine); Stage B/C performance runs are serialized on the reference device
   (measurement hygiene, §4).
-- The `test` split is used once, in Stage C.
+- The `test` split is used once, in Stage C. For release 1.0 it is not used
+  at all: Stage C runs on `dev` with predeclared candidates and no tuning, and
+  each report says it has no held-out confirmation (ADR-0047).
 - One command per stage:
   `seeky-bench bakeoff <area> --stage screen|deploy|confirm --candidates <file>`,
   writing `results.json`, `summary.md`, the Pareto table, and the

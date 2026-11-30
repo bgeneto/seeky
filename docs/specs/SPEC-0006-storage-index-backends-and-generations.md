@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (2026-11-27, gate H7; §4.5 amended in v0.3; schema step 4 added in v0.4) |
-| Version | 0.4 |
+| Status | Accepted (2026-11-27, gate H7; §4.5 amended in v0.3; schema step 4 added in v0.4; §4.6 amended in v0.5) |
+| Version | 0.5 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 2 — WP-2.4, WP-2.5, WP-2.13 (storage side; SPEC-0005 owns the manifest and `Embedder` side); Phase 3 — WP-3.7 |
 | Crates touched | `seeky-core` (IDs, index traits, generation and channel types, `IndexError`), `seeky-store` (schema, migrations, writer actor, reader pool, as-built backends, generations, embedding-cache table), `seeky-search` (retrieval through the traits; fusion over N rankings), `seeky-engine` (generation manager, wiring) |
@@ -631,6 +631,7 @@ pub enum IndexError {
     #[error("disk full")]                                              DiskFull,
     #[error("index I/O error: {0:?}")]                                 Io(std::io::ErrorKind),
     #[error("backend {backend} error code {code}")]                    Backend { backend: &'static str, code: i32 },
+    #[error("BM25 parameters are invalid or unsupported for this query")] InvalidBm25Parameters,
 }
 
 // seeky-store (replaces Error::Message(String))
@@ -658,6 +659,12 @@ pub enum StorageEvent { DiskFull, LowDisk { available: u64 }, InstanceInvalid { 
 `EngineError::Storage(#[from] seeky_store::Error)` (SPEC-0002 §4.3) is kept;
 `seeky_store::Error` becomes an alias of `StoreError`. Message texts may change;
 the conditions that produced a PoC error still produce an error.
+
+`IndexError::InvalidBm25Parameters` is the typed refusal for BM25 `k1`/`b`
+that are out of range, or that a backend cannot honor for the query's match
+expression (SPEC-0010-R34). A backend shall never silently substitute its own
+constants for an explicit pair; R12's closed error set is this enum, so the
+variant is listed with the others rather than carried as free text.
 
 ## 5. Behavior details
 
@@ -919,6 +926,7 @@ progressive activation (Q2).
 
 | Version | Date | Change |
 |---|---|---|
+| 0.5 | 2026-11-30 | §4.6 amendment for SPEC-0010-R34: `IndexError::InvalidBm25Parameters` joins the closed error set. It is the typed refusal for BM25 `k1`/`b` that are out of range, or that a backend cannot honor for the query's match expression; a backend never silently substitutes its own constants for an explicit pair. No requirement ID or requirement text changed. |
 | 0.4 | 2026-11-29 | Schema step 4 for [SPEC-0009](SPEC-0009-ocr-asset-pack.md) v0.3 §4.3 (§7.1 A-2, decision log D-0041): the `ocr_files` and `ocr_pages` tables, `user_version` 4, and one forward-only step that creates the two tables and nothing else — no `files` column, no generation, channel, or vector, no backfill, no reindex; a binary that supports at most v3 refuses a v4 store with R6's `SchemaTooNew`, and §6.1 gets `ocr_step_adds_tables_and_leaves_existing_rows_unchanged` and `v3_binary_refuses_a_v4_store`. No requirement ID or requirement text changed. SPEC-0009 A-2 calls this step 3 with `user_version` 3; WP-3.1's job-key migration already owns v3 (SPEC-0007 v0.4 §4.6, `LATEST_SCHEMA = 3`), so the number shifts to 4 and the note in §4.2 records it. |
 | 0.3 | 2026-11-29 | §4.5 command-list amendment (decision log D-0014, authorized for the third Phase 3 pass): `CommitFile { file, passages, jobs_done }` replaces `UpsertFile`, and `CommitEmbeddings { generation, entries, jobs_done }` replaces `PutVectors` + `PutCache`, so each data commit is atomic with its job completions and has one canonical path; `EmbeddedUnit` folds `VectorRecord` + `CacheRecord`. No requirement changes — R8/R9/R10/R16/R17 hold unchanged. §5.1/§5.3 prose updated. |
 | 0.2 | 2026-11-27 | Accepted at gate H7: Q1 drop PoC vectors; Q2 coverage ≥ active over the same `commit_seq` and only with a parity group (R35); Q3 shared, content-addressed component instances under `index/components/<build-key>/` (§4.1, §5.3, §5.5); Q4–Q14 defaults accepted; architecture docs corrected |

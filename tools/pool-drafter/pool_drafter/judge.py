@@ -14,10 +14,10 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from .replies import reply_objects
+
 BRIEF_BEGIN = re.compile(r"<!-- BRIEF (v\d+) BEGIN -->\s*```text\n(.*?)\n```\s*<!-- BRIEF \1 END -->", re.DOTALL)
 _SNAKE = re.compile(r"^[a-z0-9]+(?:_[a-z0-9]+)*$")
-_JSON_OBJECT = re.compile(r"\{.*\}", re.DOTALL)
-_THINK = re.compile(r"<think\b[^>]*>.*?</think>", re.DOTALL | re.IGNORECASE)
 
 
 class JudgmentError(ValueError):
@@ -99,15 +99,16 @@ def _is_grade(value: object) -> bool:
 def parse_judgment(content: str, query: dict, document: Document) -> Judgment:
     """Parse and validate a reply; raise JudgmentError with a fix instruction."""
 
-    text = _THINK.sub("", content or "").strip()
-    match = _JSON_OBJECT.search(text)
-    if match is None:
-        raise JudgmentError("reply with one JSON object only")
-    try:
-        data = json.loads(match.group(0))
-    except json.JSONDecodeError as exc:
-        raise JudgmentError("the reply is not valid JSON; reply with one JSON object only") from exc
-    if not isinstance(data, dict):
+    data = None
+    for candidate in reply_objects(content):
+        try:
+            parsed = json.loads(candidate)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, dict):
+            data = parsed
+            break
+    if data is None:
         raise JudgmentError("reply with one JSON object only")
     grade = data.get("grade")
     if not _is_grade(grade):

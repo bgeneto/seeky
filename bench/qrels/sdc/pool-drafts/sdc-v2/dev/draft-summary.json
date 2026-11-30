@@ -1,0 +1,58 @@
+{
+  "brief": {
+    "llm_prompt_sha256": "018811ed4d42e520f98280af5531cce4d3b683ed9a9f576ced7bb0616013eb75",
+    "version": "v1"
+  },
+  "complete": true,
+  "depth": 20,
+  "drafted_by": "llm:thinkingmachines/Inkling-2-Mini@c9d028302cd0f035fdf8e7e91f089a4ce94d2195",
+  "drafted_pairs": 9288,
+  "endpoint_model_alias": "FUPiA",
+  "grade_counts": {
+    "0": 4143,
+    "1": 4406,
+    "2": 448,
+    "3": 291
+  },
+  "judgment_set_id": "sdc-v2",
+  "missing_pairs": 0,
+  "missing_sample": [],
+  "passage_judgments": 12969,
+  "pool": {
+    "already_judged_pairs": 1582,
+    "pairs_to_draft": 9288,
+    "pool_rows": 17160,
+    "queries_with_targets": 302,
+    "rows_per_system": {
+      "b0-dense-only": 5751,
+      "b0-poc-cpu": 5751,
+      "b0-poc-lexical": 5658
+    },
+    "unique_pairs": 10870
+  },
+  "runs": [
+    {
+      "file": "run.trec",
+      "run_id": "b0-mtime-lexical",
+      "sha256": "6692b378d05b80b7c68a57d19ecc84319392b337f8c06a00e9ee34cb8a915804",
+      "system_id": "b0-poc-lexical"
+    },
+    {
+      "file": "run.trec",
+      "run_id": "b0-mtime-cpu",
+      "sha256": "6b411111324ed697830c6f18c22ce43dbe5342f022a4fc99b0fdbcfc5bfc1d79",
+      "system_id": "b0-poc-cpu"
+    },
+    {
+      "file": "run.trec",
+      "run_id": "b0-mtime-dense-only",
+      "sha256": "7926ca91d96e60d8752a7e0970f03b9463a0362ae87b7adfd9514f478bf9cb7d",
+      "system_id": "b0-dense-only"
+    }
+  ],
+  "schema_version": 1,
+  "split": "dev",
+  "system_fingerprints": [
+    "vllm-0.34.0rc1.dev1178+g555d0e316-4113305e"
+  ]
+}

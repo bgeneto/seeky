@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "area": "lexical",
+  "corpus": "sdc-smoke",
+  "split": "dev",
+  "limit": 100,
+  "candidates": [
+    {
+      "id": "fts5",
+      "revision": "sqlite-3.54.1",
+      "variant": "unicode61-remove_diacritics-2",
+      "new_engine": false,
+      "run_trec": "raw/fts5.trec",
+      "model_bytes": 0,
+      "runtime_bytes": 0,
+      "query_p95_ms": 0.938,
+      "passages_per_second": 10832.1,
+      "integration_cost": "as built; language-neutral",
+      "coverage": "Windows x64 (T2 development host)"
+    },
+    {
+      "id": "fts5-porter",
+      "revision": "sqlite-3.54.1",
+      "variant": "porter-language-en",
+      "new_engine": false,
+      "run_trec": "raw/fts5-porter.trec",
+      "model_bytes": 0,
+      "runtime_bytes": 0,
+      "query_p95_ms": 0.815,
+      "passages_per_second": 18214.5,
+      "integration_cost": "tokenizer variant only; English stemming recorded as language scope",
+      "coverage": "Windows x64 (T2 development host)"
+    }
+  ]
+}

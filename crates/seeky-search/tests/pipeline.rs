@@ -1288,6 +1288,33 @@ fn diversity_floor_reports_shortfall() {
 }
 
 #[test]
+fn diversity_floor_zero_candidate_keeps_the_requested_depth() {
+    // SPEC-0010-R52, R57: the WP-4.9 report's floor-0 candidate fills the
+    // requested depth from the same pool the initial 0.75 floor shortens.
+    let store = long_store();
+    let config = RankingConfig {
+        diversity: DiversityConfig {
+            enabled: true,
+            lambda: 1.0,
+            ..DiversityConfig::floor_zero_candidate()
+        },
+        ..RankingConfig::default()
+    };
+    assert_eq!(config.diversity.min_rel_ratio, 0.0);
+    let outcome = run_ranking_in(
+        &store,
+        "orçamento",
+        None,
+        3,
+        &config,
+        &QueryEnvironment::default(),
+    )
+    .expect("search");
+    assert_eq!(outcome.hits.len(), 3);
+    assert_eq!(outcome.shortfall, None);
+}
+
+#[test]
 fn no_duplicate_documents_or_passages() {
     // SPEC-0010-R9.
     let store = small_store();

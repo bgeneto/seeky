@@ -91,6 +91,66 @@ pub fn derive_capabilities(
     ])
 }
 
+/// Every asset class, in the manifest's order, for the coverage snapshot.
+const ASSET_CLASSES: [AssetClass; 7] = [
+    AssetClass::Runtime,
+    AssetClass::ExecutionProvider,
+    AssetClass::EmbeddingModel,
+    AssetClass::RerankerModel,
+    AssetClass::OcrPack,
+    AssetClass::VisualPack,
+    AssetClass::Notices,
+];
+
+/// How many assets of one class are installed (SPEC-0013-R17, R19).
+///
+/// It carries a class, a count, and a boolean — never a path, an asset file
+/// name, or a user identifier — so the engine can report provisioning coverage
+/// without leaking anything.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ClassCoverage {
+    /// The asset class.
+    pub class: AssetClass,
+    /// Whether at least one asset of this class is installed.
+    pub installed: bool,
+    /// How many assets of this class are installed.
+    pub assets: usize,
+}
+
+/// The provisioner's capability value plus its path-free installed coverage,
+/// in one snapshot the engine consumes (SPEC-0013-R17-R19, R31).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProvisionSnapshot {
+    /// The capability set, identical to [`derive_capabilities`].
+    pub capabilities: ProvisionCapabilities,
+    /// One row per asset class, in manifest order.
+    pub coverage: Vec<ClassCoverage>,
+}
+
+/// Snapshot the capability value and the installed coverage of every class.
+#[must_use]
+pub fn snapshot(metadata: &ProvisionedMetadata, parity: &SemanticParity) -> ProvisionSnapshot {
+    let coverage = ASSET_CLASSES
+        .into_iter()
+        .map(|class| {
+            let assets = metadata
+                .assets
+                .iter()
+                .filter(|asset| asset.class == class)
+                .count();
+            ClassCoverage {
+                class,
+                installed: assets > 0,
+                assets,
+            }
+        })
+        .collect();
+    ProvisionSnapshot {
+        capabilities: derive_capabilities(metadata, parity),
+        coverage,
+    }
+}
+
 /// The capability a failed or missing asset class would block, if any.
 #[must_use]
 pub fn capability_for_class(class: AssetClass) -> Option<CapabilityKind> {
@@ -178,6 +238,37 @@ mod tests {
             &CapabilityState::Unavailable
         );
         assert!(!capabilities.is_ready(CapabilityKind::Npu));
+    }
+
+    // SPEC-0013-R17, R19: the snapshot carries the same capability value and
+    // path-free per-class coverage.
+    #[test]
+    fn snapshot_reports_capabilities_and_path_free_coverage() {
+        let installed = metadata(vec![
+            asset("runtime/onnxruntime/1.22.0", AssetClass::Runtime),
+            asset("embed/example/2026.12", AssetClass::EmbeddingModel),
+        ]);
+        let snap = snapshot(&installed, &SemanticParity::Passed);
+        assert_eq!(
+            snap.capabilities,
+            derive_capabilities(&installed, &SemanticParity::Passed)
+        );
+        let embedding = snap
+            .coverage
+            .iter()
+            .find(|row| row.class == AssetClass::EmbeddingModel)
+            .expect("embedding coverage");
+        assert!(embedding.installed);
+        assert_eq!(embedding.assets, 1);
+        let ocr = snap
+            .coverage
+            .iter()
+            .find(|row| row.class == AssetClass::OcrPack)
+            .expect("ocr coverage");
+        assert!(!ocr.installed);
+        assert_eq!(ocr.assets, 0);
+        let text = format!("{snap:?}");
+        assert!(!text.contains('\\'), "no path separator: {text}");
     }
 
     // SPEC-0013-R17: semantic needs verified assets and a passed parity check.

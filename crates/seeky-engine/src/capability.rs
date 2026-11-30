@@ -19,7 +19,9 @@ use std::sync::{Arc, RwLock};
 use seeky_core::{
     ActiveModelDescriptor, CapabilityKind, CapabilityState, ProvisionCapabilities, SpaceRecipe,
 };
-use seeky_provision::{ProvisionEvent, ProvisionEventSink, Provisioner, SemanticParity};
+use seeky_provision::{
+    ProvisionEvent, ProvisionEventSink, ProvisionSnapshot, Provisioner, SemanticParity,
+};
 use seeky_store::GenerationSnapshot;
 
 /// What an installation can do before any asset exists (SPEC-0013-R17).
@@ -47,6 +49,17 @@ pub trait ProvisionStatusSource: Send + Sync + 'static {
     /// Report parity-on-load for the installed semantic assets
     /// (SPEC-0005-R17, SPEC-0013-R17).
     fn set_semantic_parity(&self, parity: SemanticParity);
+    /// The capability value plus path-free installed coverage (R17-R19).
+    ///
+    /// The default keeps the capability value and reports no coverage, so a
+    /// test double that only knows capabilities stays valid; the real
+    /// [`Provisioner`] overrides it with its installed set.
+    fn snapshot(&self) -> ProvisionSnapshot {
+        ProvisionSnapshot {
+            capabilities: self.capabilities(),
+            coverage: Vec::new(),
+        }
+    }
 }
 
 impl ProvisionStatusSource for Provisioner {
@@ -56,6 +69,10 @@ impl ProvisionStatusSource for Provisioner {
 
     fn set_semantic_parity(&self, parity: SemanticParity) {
         Provisioner::set_semantic_parity(self, parity);
+    }
+
+    fn snapshot(&self) -> ProvisionSnapshot {
+        Provisioner::snapshot(self)
     }
 }
 
@@ -104,6 +121,21 @@ impl ProvisioningLink {
             .ok()
             .and_then(|source| source.as_ref().map(|source| source.capabilities()))
             .unwrap_or_else(lexical_first_capabilities)
+    }
+
+    /// The capability value plus path-free installed coverage, or the
+    /// lexical-first default with no coverage when no provisioner is attached
+    /// (SPEC-0013-R17-R19).
+    #[must_use]
+    pub fn snapshot(&self) -> ProvisionSnapshot {
+        self.source
+            .read()
+            .ok()
+            .and_then(|source| source.as_ref().map(|source| source.snapshot()))
+            .unwrap_or_else(|| ProvisionSnapshot {
+                capabilities: lexical_first_capabilities(),
+                coverage: Vec::new(),
+            })
     }
 
     /// Report parity-on-load to the attached provisioner. A link with no

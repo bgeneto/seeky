@@ -55,6 +55,8 @@ SET_STATES = ("draft", "split_frozen", "frozen")
 RECORD_STATES = ("draft", "verified", "adjudicated", "rejected")
 EXPOSURES = ("unexposed", "exposed", "not-applicable")
 ORIGINS = ("run", "known_target", "manual")
+# SPEC-0004-R24: pool every system's documents and passages through depth 20.
+POOL_DEPTH = 20
 
 SET_MANIFEST_KEYS = {
     "schema_version",
@@ -201,12 +203,17 @@ def _require_str(value: Any, field: str, *, file: str, line: int | None = None) 
 
 
 def _check_keys(
-    value: dict[str, Any], required: set[str], *, file: str, line: int | None = None
+    value: dict[str, Any],
+    required: set[str],
+    *,
+    file: str,
+    line: int | None = None,
+    optional: frozenset[str] = frozenset(),
 ) -> None:
-    if set(value) != required:
+    if set(value) - optional != required:
         _bad(
             f"field mismatch: missing={sorted(required - set(value))} "
-            f"unknown={sorted(set(value) - required)}",
+            f"unknown={sorted(set(value) - required - optional)}",
             file=file,
             line=line,
         )
@@ -262,7 +269,7 @@ def _load_manifest(root: Path) -> dict[str, Any]:
 
 def _check_manifest(manifest: dict[str, Any], root: Path) -> None:
     file = "judgment-set.json"
-    _check_keys(manifest, SET_MANIFEST_KEYS, file=file)
+    _check_keys(manifest, SET_MANIFEST_KEYS, file=file, optional=frozenset({"excluded_queries"}))
     if manifest["schema_version"] != 1:
         _bad("unsupported schema_version", file=file, field="schema_version")
     set_id = _require_str(manifest["judgment_set_id"], "judgment_set_id", file=file)
@@ -835,21 +842,199 @@ def _validate_pools(
                     _bad("pool references an unknown passage", file=row.file, line=row.line, field="passage_id")
 
 
+def _is_pool_row_judged(
+    data: dict[str, Any],
+    document_judged: set[tuple[str, str]],
+    passage_judged: set[tuple[str, str, str]],
+) -> bool:
+    if data["passage_id"] is None:
+        return (data["query_id"], data["document_id"]) in document_judged
+    return (data["query_id"], data["document_id"], data["passage_id"]) in passage_judged
+
+
+def unjudged_pool_rows(
+    rows: Iterable[dict[str, Any]],
+    document_judged: set[tuple[str, str]],
+    passage_judged: set[tuple[str, str, str]],
+) -> list[dict[str, Any]]:
+    """Pool rows that still have no explicit judgment (SPEC-0004-R24, 5.6).
+
+    Absence of a qrels row means unjudged, never an inferred grade 0; the
+    result is a validation output so a report can disclose pooling coverage.
+    """
+
+    return [
+        row
+        for row in rows
+        if not _is_pool_row_judged(row, document_judged, passage_judged)
+    ]
+
+
 def _check_pool_coverage(
     pools: list[_Row],
     document_judged: set[tuple[str, str]],
     passage_judged: set[tuple[str, str, str]],
 ) -> None:
     for row in pools:
-        data = row.data
-        if data["passage_id"] is None:
-            key = (data["query_id"], data["document_id"])
-            if key not in document_judged:
-                _pool("pooled document has no explicit judgment", file=row.file, line=row.line)
+        if _is_pool_row_judged(row.data, document_judged, passage_judged):
+            continue
+        if row.data["passage_id"] is None:
+            _pool("pooled document has no explicit judgment", file=row.file, line=row.line)
         else:
-            key = (data["query_id"], data["document_id"], data["passage_id"])
-            if key not in passage_judged:
-                _pool("pooled passage has no explicit judgment", file=row.file, line=row.line)
+            _pool("pooled passage has no explicit judgment", file=row.file, line=row.line)
+
+
+def validate_pool_rows(
+    rows: Iterable[dict[str, Any]],
+    *,
+    hits: Iterable[dict[str, Any]],
+    known_targets: Iterable[dict[str, Any]] = (),
+    manual_candidates: Iterable[dict[str, Any]] = (),
+    depth: int = POOL_DEPTH,
+    file: str = "pools.draft.jsonl",
+) -> dict[str, int]:
+    """Verify that a pool is exactly the depth-``depth`` union (SPEC-0004-R24).
+
+    ``hits`` holds one record per (query, document, passage) a system returned,
+    with ``system_id``, ``run_id``, ``rank``, and ``corpus_hash``; a hit beyond
+    ``depth`` is outside the union. Known targets and manual candidates must
+    enter the pool even when no run retrieved them, as ``known_target`` and
+    ``manual`` origin rows with null run ids. Every expected row must be
+    present with the ids and rank it was discovered with, and no other row may
+    appear. Repeated discoveries (two systems returning one document) stay
+    separate rows; an exact repeat of one uniqueness key is refused. The pool
+    must use one corpus hash, as SPEC-0004 5.6 requires.
+    """
+
+    if not _is_int(depth) or not 1 <= depth <= POOL_DEPTH:
+        _bad(
+            f"pool depth must be an integer in 1..={POOL_DEPTH}",
+            file=file,
+            field="rank",
+        )
+    corpus_hashes: set[str] = set()
+    expected: dict[tuple[Any, ...], dict[str, Any]] = {}
+
+    def _hash(value: Any, field: str) -> str:
+        if not isinstance(value, str) or not _is_hex(value):
+            _bad(f"{field} must be lowercase SHA-256", file=file, field=field)
+        corpus_hashes.add(value)
+        return value
+
+    def _passage(value: Any, document_id: str) -> str | None:
+        if value is None:
+            return None
+        _require_str(value, "passage_id", file=file)
+        if not value.startswith(document_id + ":p:"):
+            _bad("passage_id does not belong to document_id", file=file, field="passage_id")
+        return value
+
+    def _register(key: tuple[Any, ...], origin: str) -> None:
+        if key in expected:
+            _pool(f"{origin} discovery repeats a pool uniqueness key", file=file, field="origin")
+
+    for hit in hits:
+        for field in ("query_id", "document_id", "system_id", "run_id"):
+            _require_str(hit.get(field), field, file=file)
+        rank = hit.get("rank")
+        if not _is_int(rank) or rank < 1:
+            _bad("a run hit needs an integer rank of 1 or higher", file=file, field="rank")
+        if rank > depth:
+            continue
+        document_id = hit["document_id"]
+        passage_id = _passage(hit.get("passage_id"), document_id)
+        key = (hit["query_id"], document_id, passage_id or "", "run", hit["run_id"])
+        _register(key, "run")
+        expected[key] = {
+            "query_id": hit["query_id"],
+            "document_id": document_id,
+            "passage_id": passage_id,
+            "origin": "run",
+            "run_id": hit["run_id"],
+            "system_id": hit["system_id"],
+            "rank": rank,
+            "corpus_hash": _hash(hit.get("corpus_hash"), "corpus_hash"),
+        }
+    for origin, candidates in (
+        ("known_target", known_targets),
+        ("manual", manual_candidates),
+    ):
+        for candidate in candidates:
+            for field in ("query_id", "document_id"):
+                _require_str(candidate.get(field), field, file=file)
+            document_id = candidate["document_id"]
+            passage_id = _passage(candidate.get("passage_id"), document_id)
+            key = (candidate["query_id"], document_id, passage_id or "", origin, "")
+            _register(key, origin)
+            expected[key] = {
+                "query_id": candidate["query_id"],
+                "document_id": document_id,
+                "passage_id": passage_id,
+                "origin": origin,
+                "run_id": None,
+                "system_id": None,
+                "rank": None,
+                "corpus_hash": _hash(candidate.get("corpus_hash"), "corpus_hash"),
+            }
+
+    counts = {"rows": 0, "run": 0, "known_target": 0, "manual": 0, "systems": 0}
+    seen: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for row in rows:
+        _check_keys(dict(row), POOL_KEYS, file=file)
+        origin = row["origin"]
+        if origin not in ORIGINS:
+            _bad("unknown pool origin", file=file, field="origin")
+        document_id = _require_str(row["document_id"], "document_id", file=file)
+        _require_str(row["query_id"], "query_id", file=file)
+        _passage(row["passage_id"], document_id)
+        if origin == "run":
+            _require_str(row["run_id"], "run_id", file=file)
+            _require_str(row["system_id"], "system_id", file=file)
+            rank = row["rank"]
+            if not _is_int(rank) or not 1 <= rank <= depth:
+                _bad(f"a run pool row needs rank 1..={depth}", file=file, field="rank")
+        elif any(row[key] is not None for key in ("run_id", "system_id", "rank")):
+            _bad(
+                "non-run pool rows need null run_id, system_id, and rank",
+                file=file,
+            )
+        _hash(row["corpus_hash"], "corpus_hash")
+        key = _pool_key(row)
+        if key in seen:
+            _bad("pool rows repeat one uniqueness key", file=file, field="origin")
+        seen[key] = row
+        counts["rows"] += 1
+        counts[origin] += 1
+    if len(corpus_hashes) > 1:
+        _bad("a pool must use one corpus hash across every row", file=file, field="corpus_hash")
+
+    missing = sorted(set(expected) - set(seen), key=repr)
+    if missing:
+        _pool(
+            f"pool is missing a depth-{depth} discovery: {missing[0]!r}",
+            file=file,
+            field="origin",
+        )
+    extra = sorted(set(seen) - set(expected), key=repr)
+    if extra:
+        _pool(
+            f"pool row is not part of the depth-{depth} union: {extra[0]!r}",
+            file=file,
+            field="origin",
+        )
+    for key, row in seen.items():
+        wanted = expected[key]
+        for field in ("system_id", "run_id", "rank"):
+            if row[field] != wanted[field]:
+                _pool(
+                    f"pool row does not preserve its {field}",
+                    file=file,
+                    field=field,
+                )
+    counts["systems"] = len(
+        {row["system_id"] for row in seen.values() if row["origin"] == "run"}
+    )
+    return counts
 
 
 def _eligible_queries(queries: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
@@ -876,6 +1061,14 @@ def _validate_assignment(
     for query in included:
         key = (query["category"], query["language_slice"], query["configuration"])
         strata.setdefault(key, []).append(query["_id"])
+    if manifest.get("excluded_queries"):
+        # A recorded exclusion changes the stratum membership after the v1
+        # split was frozen; the remaining assignment is inherited and listed,
+        # so the derivation below is not re-run (D-0133).
+        for query in included:
+            if query["split"] not in ("dev", "test"):
+                _ineligible("split must be dev or test", file=file, field="split")
+        return
     seed = manifest["split_seed"]
     expected: dict[str, str] = {}
     for key, ids in strata.items():
@@ -910,6 +1103,11 @@ def _validate_minima(
     file: str = "queries.draft.jsonl",
 ) -> None:
     included = _eligible_queries(queries)
+    if manifest.get("excluded_queries"):
+        # A recorded exclusion is a disclosed coverage reduction; the minima
+        # describe the original 360/360 design, so they are not re-failed here
+        # (D-0133/D-0134).
+        return
     if _is_smoke(manifest):
         by_category = {category: 0 for category in CATEGORIES}
         for query in included:
@@ -1094,6 +1292,8 @@ def _summary(
     documents: list[_Row],
     passages: list[_Row],
     pools: list[_Row],
+    *,
+    unjudged: int = 0,
 ) -> dict[str, Any]:
     included = _eligible_queries(queries)
     return {
@@ -1103,6 +1303,7 @@ def _summary(
         "documents": len(documents),
         "passages": len(passages),
         "pools": len(pools),
+        "pool_unjudged": unjudged,
         "splits": {
             split: sum(1 for query in included if query["split"] == split)
             for split in SPLITS
@@ -1164,7 +1365,7 @@ def validate_judgment_set(
         _validate_assignment(queries, manifest, file=aggregate_file)
         _validate_minima(queries, manifest, file=aggregate_file)
         _validate_query_hashes(queries, manifest)
-        _validate_pool_panel(manifest, queries)
+        _validate_pool_panel(manifest, queries, names["pools"])
         actual_counts = {
             split: sum(1 for query in _eligible_queries(queries) if query["split"] == split)
             for split in SPLITS
@@ -1179,25 +1380,60 @@ def validate_judgment_set(
                 _ineligible("a frozen set must omit rejected records", file=row.file, line=row.line)
             _require_eligible(row.data["provenance"], file=row.file, line=row.line)
         _validate_exposure(manifest)
-    return _summary(manifest, queries, names["documents"], names["passages"], names["pools"])
+    unjudged = unjudged_pool_rows(
+        [row.data for row in names["pools"]], document_judged, passage_ids
+    )
+    return _summary(
+        manifest,
+        queries,
+        names["documents"],
+        names["passages"],
+        names["pools"],
+        unjudged=len(unjudged),
+    )
 
 
 def _validate_pool_panel(
-    manifest: dict[str, Any], queries: dict[str, dict[str, Any]]
+    manifest: dict[str, Any],
+    queries: dict[str, dict[str, Any]],
+    pools: list[_Row] | None = None,
 ) -> None:
     smoke = _is_smoke(manifest)
     systems = manifest["test_pool_system_ids"]
+    for system in systems:
+        if system != system.strip() or any(char.isspace() for char in system):
+            _bad(
+                "test_pool_system_ids entries must be single non-blank system ids",
+                file="judgment-set.json",
+                field="test_pool_system_ids",
+            )
     if smoke:
         if systems:
             _bad("sdc-smoke-v1 must not declare test_pool_system_ids", file="judgment-set.json", field="test_pool_system_ids")
         return
-    has_test = any(query["split"] == "test" for query in _eligible_queries(queries))
-    if manifest["state"] == "frozen" and has_test and not systems:
+    eligible = _eligible_queries(queries)
+    test_ids = {query["_id"] for query in eligible if query["split"] == "test"}
+    if manifest["state"] == "frozen" and test_ids and not systems:
         _ineligible(
             "a published set with test queries needs a predeclared test_pool_system_ids panel",
             file="judgment-set.json",
             field="test_pool_system_ids",
         )
+    if pools is None or manifest["state"] == "draft":
+        return
+    pooled = {
+        row.data["system_id"]
+        for row in pools
+        if row.data["origin"] == "run" and row.data["query_id"] in test_ids
+    }
+    if pooled:
+        unpooled = sorted(set(systems) - pooled)
+        if unpooled:
+            _ineligible(
+                "the test pool does not cover the predeclared panel: " + ", ".join(unpooled),
+                file="judgment-set.json",
+                field="test_pool_system_ids",
+            )
 
 
 def _validate_exposure(manifest: dict[str, Any]) -> None:
@@ -1284,7 +1520,7 @@ def publish(draft_dir: Path, output_dir: Path) -> str:
     _validate_assignment(queries, manifest)
     _validate_minima(queries, manifest)
     _validate_query_hashes(queries, manifest)
-    _validate_pool_panel({**manifest, "state": "frozen"}, queries)
+    _validate_pool_panel({**manifest, "state": "frozen"}, queries, names["pools"])
 
     split_rows = _split_query_rows(queries, manifest)
     included_ids = {query["_id"] for rows in split_rows.values() for query in rows}

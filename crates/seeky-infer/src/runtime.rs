@@ -13,7 +13,7 @@ use crate::provider::{
     AssetCache, DiagnosticsLog, HardwareProbe, PlatformProbe, ProviderConfig, ProviderLayer,
     ResilientRunner,
 };
-use crate::reranker::OrtCrossEncoderReranker;
+use crate::reranker::{OrtCrossEncoderReranker, RerankPackLoad};
 use crate::session::{
     OrtFactory, SessionFactory, SessionLimits, SessionRunner, SessionSpec, init_runtime,
     ort_cache_path, provider_candidates,
@@ -181,7 +181,10 @@ impl ModelRegistry {
         let component = manifest
             .text_component()
             .ok_or(InferError::ComponentNotFound { component: "text" })?;
-        verify_component_files(manifest, component, &component.variants[0])?;
+        // SPEC-0005-R4 verifies exactly the variant the request selects,
+        // which is chosen per provider inside the loop; a variant this
+        // process will not load (for example an undeployed GPU pack listed
+        // first) is never stat'ed or hashed.
         self.note_frozen_policy(manifest, component, config.provider_policy);
         let mut last_error: Option<InferError> = None;
         for provider in provider_candidates(config.provider_policy) {
@@ -307,7 +310,6 @@ impl ModelRegistry {
             component = %component.name
         )
         .entered();
-        verify_component_files(manifest, component, &component.variants[0])?;
         self.note_frozen_policy(manifest, component, config.provider_policy);
         let mut last_error: Option<InferError> = None;
         for provider in provider_candidates(config.provider_policy) {
@@ -403,6 +405,38 @@ impl ModelRegistry {
         }))
     }
 
+    /// Look for a reranker pack at `dir` and load it (WP-4.8).
+    ///
+    /// This is the one construction entry point the engine's reranker cache
+    /// uses. A directory without `model.json`, or with a manifest that declares
+    /// no cross-encoder, is a typed no-op ([`RerankPackLoad`]) rather than an
+    /// inference error, so the delivered build (no pack) and a misconfigured
+    /// path both keep the refined ordering instead of failing the search.
+    pub fn load_rerank_pack(
+        &self,
+        dir: &Path,
+        config: &seeky_core::SessionConfig,
+    ) -> Result<RerankPackLoad> {
+        if !dir.join("model.json").is_file() {
+            return Ok(RerankPackLoad::NoManifest);
+        }
+        let manifest = self.inspect_manifest(dir, false)?;
+        let declares_reranker = manifest.manifest().role == seeky_core::ModelRole::Rerank
+            && manifest.manifest().components.iter().any(|component| {
+                component
+                    .io
+                    .outputs
+                    .iter()
+                    .any(|tensor| tensor.role == TensorRole::Logits)
+            });
+        if !declares_reranker {
+            return Ok(RerankPackLoad::NotAReranker);
+        }
+        Ok(RerankPackLoad::Loaded(
+            self.load_reranker(&manifest, config)?,
+        ))
+    }
+
     /// Load a cross-encoder reranker (query-latency pool).
     pub fn load_reranker(
         &self,
@@ -410,7 +444,6 @@ impl ModelRegistry {
         config: &seeky_core::SessionConfig,
     ) -> Result<Arc<dyn CrossEncoderReranker>> {
         let component = rerank_component(manifest)?;
-        verify_component_files(manifest, component, &component.variants[0])?;
         self.note_frozen_policy(manifest, component, config.provider_policy);
         let mut last_error = None;
         for provider in provider_candidates(config.provider_policy) {
@@ -504,7 +537,6 @@ impl ModelRegistry {
         config: &seeky_core::SessionConfig,
     ) -> Result<Arc<dyn SparseEncoder>> {
         let component = sparse_component(manifest)?;
-        verify_component_files(manifest, component, &component.variants[0])?;
         self.note_frozen_policy(manifest, component, config.provider_policy);
         let mut last_error = None;
         for provider in provider_candidates(config.provider_policy) {
@@ -590,8 +622,6 @@ impl ModelRegistry {
             reason: seeky_core::ManifestViolation::DecodeMissing,
             field: "decode",
         })?;
-        verify_component_files(manifest, vision, &vision.variants[0])?;
-        verify_component_files(manifest, decoder, &decoder.variants[0])?;
         self.note_frozen_policy(manifest, vision, config.provider_policy);
         let mut last_error = None;
         for provider in provider_candidates(config.provider_policy) {
@@ -612,6 +642,10 @@ impl ModelRegistry {
                 self.fallback(manifest, vision, provider, FallbackReason::ParityFailed);
                 continue;
             }
+            // SPEC-0005-R4: verify the two selected variants (and their
+            // tokenizer/parity files) before either session exists.
+            verify_component_files(manifest, vision, vision_variant)?;
+            verify_component_files(manifest, decoder, decoder_variant)?;
             let (vision_session, vision_armed) = match self.create_one(
                 manifest,
                 vision,
@@ -2218,6 +2252,47 @@ mod tests {
         );
         // The already-loaded handle keeps its own provider.
         assert_eq!(cpu.descriptor().provider, ProviderKind::Cpu);
+    }
+
+    // SPEC-0005-R4: only the selected component variant is verified.
+    #[test]
+    fn loader_verifies_only_the_selected_variant() {
+        let factory = FakeFactory::new(|spec: &SessionSpec| {
+            Ok(Box::new(FakeRunner::embedding(
+                ProviderKind::Cpu,
+                spec.workload,
+                8,
+            )))
+        });
+        let specs = Arc::clone(&factory.specs);
+        let (registry, _, _) = registry(factory, 512);
+        let dir = TestDir::new("selected-variant");
+        let model_dir = crate::test_support::write_fake_parity_model(&dir, "model");
+        let mut value: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(model_dir.join("model.json")).expect("manifest"),
+        )
+        .expect("value");
+        let cpu = value["components"][0]["variants"][0].clone();
+        let mut gpu = cpu.clone();
+        gpu["variant_id"] = serde_json::json!("fp16-cuda");
+        gpu["precision"] = serde_json::json!("fp16");
+        gpu["providers"] = serde_json::json!(["cuda"]);
+        gpu["files"][0]["path"] = serde_json::json!("text_fp16_cuda.onnx");
+        gpu["files"][1]["path"] = serde_json::json!("text_fp16_cuda.onnx.data");
+        // The GPU pack is not deployed in this fixture, so its files are
+        // deliberately absent; the CPU request never selects it.
+        value["components"][0]["variants"] = serde_json::json!([gpu, cpu]);
+        std::fs::write(
+            model_dir.join("model.json"),
+            serde_json::to_string_pretty(&value).expect("json"),
+        )
+        .expect("write manifest");
+        let manifest = inspect_manifest(&model_dir, false).expect("manifest");
+        let embedder = registry
+            .load_text_embedder(&manifest, &SessionConfig::default())
+            .expect("the selected CPU variant loads");
+        assert_eq!(embedder.descriptor().variant_id, "fp32-cpu");
+        assert_eq!(specs.lock().expect("specs").len(), 2);
     }
 
     // SPEC-0012-R23

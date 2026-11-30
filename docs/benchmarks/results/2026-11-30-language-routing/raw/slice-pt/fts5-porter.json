@@ -1,0 +1,21 @@
+{
+  "analyzer": "{\"tokenizer\":\"porter\"}",
+  "backend": "fts5",
+  "commit_ms": 0.0,
+  "corpus": "sdc-smoke",
+  "derived_index_bytes": 147456,
+  "documents": 180,
+  "indexing_ms": 128.3597,
+  "passages": 2172,
+  "passages_per_second": 16921.1987874699,
+  "queries": 15,
+  "query_p50_ms": 0.5844,
+  "query_p95_ms": 0.6483,
+  "query_p99_ms": 0.9879000000000001,
+  "run": "fts5-porter.trec",
+  "schema_version": 1,
+  "slice": "pt",
+  "split": "dev",
+  "store_bytes": 5027416,
+  "variant": "fts5-porter"
+}

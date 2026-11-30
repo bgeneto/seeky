@@ -65,9 +65,33 @@ impl ChunkPlan {
         max_chunks_per_file: 2_000,
     };
 
-    /// The SPEC-0008 §4.5 provisional defaults.
+    /// The pre-amendment structure recipe (384/48), still the fallback the
+    /// `structure` override starts from. It is **not** the ADR-0033 target:
+    /// SPEC-0008 §4.5 v0.5 moved the target to 256/32 and
+    /// [`Self::ADR_0033_TARGET`] carries it. `seeky-core`'s
+    /// `ChunkRecipe::DEFAULT` still holds 384/48; moving it needs the measured
+    /// report ADR-0033 decision 2 asks for and the engine grid test's update.
     pub const STRUCTURE_DEFAULT: Self = Self {
         strategy: ChunkStrategy::Structure(ChunkRecipe::DEFAULT),
+        heading_header: true,
+        max_chunks_per_file: ChunkRecipe::DEFAULT.max_chunks_per_file,
+    };
+
+    /// The ADR-0033 decision-2 target recipe: structure-aware, anchored
+    /// chunking at `target_tokens = 256`, `overlap_tokens = 32`,
+    /// `min_tokens = 24`, heading path on, 2,000 chunks per file (SPEC-0008
+    /// §4.5 v0.5).
+    ///
+    /// It is the recipe WP-2.10's post-fix measurement and WP-2.6 Stage B/C
+    /// must price; it is deliberately not selected by any profile until that
+    /// report exists, so the deployed path is unchanged.
+    pub const ADR_0033_TARGET: Self = Self {
+        strategy: ChunkStrategy::Structure(ChunkRecipe {
+            target_tokens: 256,
+            overlap_tokens: 32,
+            min_tokens: 24,
+            ..ChunkRecipe::DEFAULT
+        }),
         heading_header: true,
         max_chunks_per_file: ChunkRecipe::DEFAULT.max_chunks_per_file,
     };

@@ -3,14 +3,20 @@
 // hit, and calls no IPC (R54's rule, applied early). The stage narrative is
 // one polite live region, the list is one tab stop, and the empty, busy, and
 // failed states each have one localized message.
-import { useRef, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import type { SearchHit } from "../api/types.ts";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
 import { Icon } from "../components/Icon.tsx";
 import { useI18n } from "../i18n/I18nProvider.tsx";
-import type { I18n, MessageKey } from "../i18n/messages.ts";
+import type { I18n } from "../i18n/messages.ts";
 import { parentPath } from "../lib/paths.ts";
+import type { Root } from "../types.ts";
 import type { SearchController } from "./controller.ts";
-import { stageKey } from "./emissions.ts";
+import { matchTagKeys, stageKey, type ResultRow } from "./emissions.ts";
+import { FilterBar } from "./FilterBar.tsx";
 import { DEFAULT_PAGE_SIZE, type SelectionKey } from "./selection.ts";
 import {
   isEmptyResult,
@@ -23,12 +29,6 @@ import {
 } from "./store.ts";
 import { useSearchState } from "./useSearchState.ts";
 
-const MATCH_TAGS: Record<string, MessageKey> = {
-  semantic: "search.tag.semantic",
-  filename: "search.tag.filename",
-  bm25: "search.tag.bm25",
-};
-
 const PAGE_KEYS: Record<string, SelectionKey> = {
   ArrowDown: "down",
   ArrowUp: "up",
@@ -40,8 +40,13 @@ const PAGE_KEYS: Record<string, SelectionKey> = {
 
 type SearchViewProps = {
   controller: SearchController;
-  /** Enter on a selected hit, or a click, opens its preview. */
-  onOpenPreview: (hit: SearchHit) => void;
+  /**
+   * Enter on the selected row, or a click, opens its preview. The whole row
+   * travels so the preview renders the snippet aligned to that hit (R50).
+   */
+  onOpenPreview: (row: ResultRow) => void;
+  /** The roots the folder filter can scope to. */
+  roots: readonly Root[];
 };
 
 function pageSizeOf(list: HTMLDivElement | null): number {
@@ -74,7 +79,11 @@ function statusText(i18n: I18n, state: SearchState) {
   }
 }
 
-export function SearchView({ controller, onOpenPreview }: SearchViewProps) {
+export function SearchView({
+  controller,
+  onOpenPreview,
+  roots,
+}: SearchViewProps) {
   const { i18n } = useI18n();
   const { t } = i18n;
   const state = useSearchState(controller);
@@ -87,6 +96,34 @@ export function SearchView({ controller, onOpenPreview }: SearchViewProps) {
   );
 
   const listRef = useRef<HTMLDivElement>(null);
+  const retryRef = useRef<HTMLButtonElement>(null);
+
+  // R58: one polite live region, announced once per stage settle and once for
+  // the final count. The visible line may update with every emission, but the
+  // announcement does not, so a screen reader is not flooded.
+  const [announcement, setAnnouncement] = useState<string | null>(null);
+  const lastAnnounced = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (state.status === "starting") {
+      lastAnnounced.current = null;
+      setAnnouncement(null);
+      return;
+    }
+    const stage = state.stage;
+    if (stage === null) return;
+    const key = `${stage.stage}:${stage.is_final ? "final" : "live"}`;
+    if (lastAnnounced.current === key) return;
+    lastAnnounced.current = key;
+    setAnnouncement(statusText(i18n, state));
+  }, [i18n, state]);
+
+  // R59/§5.12: a failed session focuses its one next action, the retry button.
+  useEffect(() => {
+    if (notices.error !== null && notices.retry !== null) {
+      retryRef.current?.focus();
+    }
+  }, [notices.error, notices.retry]);
 
   function move(key: SelectionKey) {
     if (key === "pageUp" || key === "pageDown") {
@@ -109,7 +146,7 @@ export function SearchView({ controller, onOpenPreview }: SearchViewProps) {
       if (row !== null) {
         event.preventDefault();
         controller.select(row.key);
-        onOpenPreview(row.hit);
+        onOpenPreview(row);
       }
       return;
     }
@@ -119,19 +156,27 @@ export function SearchView({ controller, onOpenPreview }: SearchViewProps) {
     }
   }
 
-  function open(rowKey: string, hit: SearchHit) {
+  function open(rowKey: string, row: ResultRow) {
     controller.select(rowKey);
-    onOpenPreview(hit);
+    onOpenPreview(row);
   }
 
   const line = statusText(i18n, state);
 
   return (
     <div className="search-view">
+      {/* R58: one heading order; the list follows the page's h1 and h2. */}
+      <h2 className="sr-only">{t("search.results.label")}</h2>
+      <FilterBar controller={controller} roots={roots} />
+
       {notices.busy !== null && (
         <div className="banner notice" role="status">
           <span>{t(notices.busy)}</span>
-          <button onClick={() => controller.dismissBusy()}>
+          {/* R59/§5.12: the visible next action for a busy engine. */}
+          <button type="button" onClick={() => void controller.submit()}>
+            {t("search.action.retry")}
+          </button>
+          <button type="button" onClick={() => controller.dismissBusy()}>
             {t("common.action.dismiss")}
           </button>
         </div>
@@ -140,17 +185,25 @@ export function SearchView({ controller, onOpenPreview }: SearchViewProps) {
         <div className="banner error" role="alert">
           <span>{t(notices.error)}</span>
           {notices.retry !== null && (
-            <button onClick={() => void controller.retry()}>
+            <button
+              ref={retryRef}
+              type="button"
+              onClick={() => void controller.retry()}
+            >
               {t(notices.retry)}
             </button>
           )}
         </div>
       )}
 
+      {/* R58: the live region announces a stage change and the final count,
+          never every intermediate emission of the same stage. */}
+      <span className="sr-only" role="status" aria-live="polite">
+        {announcement}
+      </span>
+
       <div className="results-head">
-        <span role="status" aria-live="polite">
-          {line}
-        </span>
+        <span>{line}</span>
         {searching && <span className="spinner" />}
       </div>
 
@@ -175,6 +228,7 @@ export function SearchView({ controller, onOpenPreview }: SearchViewProps) {
       {rows.length > 0 && (
         <div
           ref={listRef}
+          id="search-results"
           className="result-list"
           role="listbox"
           aria-label={t("search.results.label")}
@@ -197,7 +251,7 @@ export function SearchView({ controller, onOpenPreview }: SearchViewProps) {
                 role="option"
                 aria-selected={selected}
                 className={selected ? "result selected" : "result"}
-                onClick={() => open(row.key, hit)}
+                onClick={() => open(row.key, row)}
               >
                 <div className="result-icon">
                   <Icon name="file" />
@@ -224,13 +278,11 @@ export function SearchView({ controller, onOpenPreview }: SearchViewProps) {
                       client-side re-slicing (WP-7.7 adds segments). */}
                   <p className="result-snippet">{hit.snippet}</p>
                   <div className="result-tags">
-                    {hit.matched
-                      .filter((kind) => kind in MATCH_TAGS)
-                      .map((kind) => (
-                        <span key={kind} className={`tag ${kind}`}>
-                          {t(MATCH_TAGS[kind])}
-                        </span>
-                      ))}
+                    {matchTagKeys(hit).map((key) => (
+                      <span key={key} className={`tag ${key}`}>
+                        {t(key)}
+                      </span>
+                    ))}
                   </div>
                 </div>
               </div>

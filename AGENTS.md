@@ -74,7 +74,7 @@ docs/
 
 Target layout after Phase 0 (do not create ahead of its work package):
 `crates/seeky-{core,extract,infer,store,search,engine,provision,eval}`,
-`tools/{seeky-bench,model-export,seeky-publish,seeky-notices,seeky-pdfium,sdc-generator}`,
+`tools/{seeky-bench,model-export,seeky-publish,seeky-notices,seeky-pdfium,sdc-generator,sdc-v2}`,
 `apps/desktop`, `bench/`. See
 [`docs/architecture/overview.md`](docs/architecture/overview.md).
 

@@ -374,6 +374,143 @@ pub(crate) fn bm25_filtered(
         .map_err(sqlite_to_store_error)
 }
 
+/// Lexical candidates scored with explicit BM25 `k1`/`b` (SPEC-0010-R34).
+///
+/// Returns `None` when the expression is not the decomposable term form, so the
+/// caller keeps FTS5's built-in `bm25()`. All reads are ordinary SELECTs over
+/// FTS5's auxiliary data (`%_docsize` and `highlight()`), so a `query_only`
+/// reader never writes and the stored table, its build key, and its generation
+/// recipe are untouched.
+pub(crate) fn bm25_filtered_with(
+    conn: &Connection,
+    instance_id: i64,
+    query: &str,
+    parameters: seeky_core::Bm25Parameters,
+    limit: usize,
+    files: Option<&FileSet>,
+) -> Result<Option<Vec<(i64, f64)>>> {
+    if limit == 0 {
+        return Ok(Some(Vec::new()));
+    }
+    let Some(terms) = crate::bm25::terms(query) else {
+        return Ok(None);
+    };
+    let table = lexical_table_name(instance_id);
+
+    // Candidate rows: the same MATCH and file pushdown the built-in path uses.
+    let mut candidate_sql = format!(
+        "SELECT p.id FROM {table}
+         JOIN passages p ON p.id = {table}.rowid
+         JOIN files f ON f.id = p.file_id
+         WHERE {table} MATCH ?"
+    );
+    let mut candidate_values = vec![rusqlite::types::Value::Text(query.to_string())];
+    if !push_file_predicate(files, "f.id", &mut candidate_sql, &mut candidate_values) {
+        return Ok(Some(Vec::new()));
+    }
+    candidate_sql.push_str(" ORDER BY p.id");
+    let candidates: Vec<i64> = {
+        let mut statement = conn
+            .prepare(&candidate_sql)
+            .map_err(sqlite_to_store_error)?;
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(candidate_values.iter()), |row| {
+                row.get(0)
+            })
+            .map_err(sqlite_to_store_error)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sqlite_to_store_error)?
+    };
+    if candidates.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    let candidate_set: std::collections::HashSet<i64> = candidates.iter().copied().collect();
+
+    // Corpus statistics from the FTS5 shadow table: document count and total
+    // tokens. `sz` is a big-endian base-128 varint, so SQL's TOTAL() cannot
+    // decode it; the stream is O(N) and only runs on the opt-in path.
+    let mut lengths = std::collections::HashMap::<i64, u64>::new();
+    let mut documents = 0_u64;
+    let mut total_tokens = 0_u64;
+    {
+        let mut statement = conn
+            .prepare(&format!("SELECT id, sz FROM {table}_docsize"))
+            .map_err(sqlite_to_store_error)?;
+        let mut rows = statement.query([]).map_err(sqlite_to_store_error)?;
+        while let Some(row) = rows.next().map_err(sqlite_to_store_error)? {
+            let id: i64 = row.get(0).map_err(sqlite_to_store_error)?;
+            let value: Vec<u8> = row.get(1).map_err(sqlite_to_store_error)?;
+            let length = crate::bm25::doc_length(&value);
+            documents = documents.saturating_add(1);
+            total_tokens = total_tokens.saturating_add(length);
+            if candidate_set.contains(&id) {
+                lengths.insert(id, length);
+            }
+        }
+    }
+    let average = if documents == 0 {
+        1.0
+    } else {
+        total_tokens as f64 / documents as f64
+    };
+
+    let mut scored: Vec<(i64, f64)> = candidates.iter().map(|id| (*id, 0.0_f64)).collect();
+    for term in &terms {
+        let expression = term.expression();
+        let documents_with_term: u64 = conn
+            .query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE {table} MATCH ?"),
+                [&expression],
+                |row| row.get::<_, i64>(0),
+            )
+            .map(|count| u64::try_from(count).unwrap_or(0))
+            .map_err(sqlite_to_store_error)?;
+        let df = documents_with_term.min(documents.max(1));
+
+        // `highlight()` marks every match in the content; counting the start
+        // marker yields this term's frequency per row.
+        let mut sql = format!(
+            "SELECT p.id, highlight({table}, 0, char(1), char(2))
+             FROM {table}
+             JOIN passages p ON p.id = {table}.rowid
+             WHERE {table} MATCH ?"
+        );
+        let mut values = vec![rusqlite::types::Value::Text(expression.clone())];
+        if !push_file_predicate(files, "p.file_id", &mut sql, &mut values) {
+            continue;
+        }
+        let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(values.iter()), |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(sqlite_to_store_error)?;
+        for row in rows {
+            let (id, marked) = row.map_err(sqlite_to_store_error)?;
+            let frequency = marked.matches('\u{1}').count() as u64;
+            if frequency == 0 {
+                continue;
+            }
+            let length = lengths.get(&id).copied().unwrap_or(0);
+            let value = crate::bm25::score(frequency, df, documents, length, average, parameters);
+            if let Ok(index) = scored.binary_search_by_key(&id, |(row_id, _)| *row_id) {
+                scored[index].1 += value;
+            }
+        }
+    }
+
+    // The trait ranks higher-is-better; FTS5's convention (and the caller) is
+    // lower-is-better, so store the negated score and sort ascending.
+    let mut hits: Vec<(i64, f64)> = scored.into_iter().map(|(id, value)| (id, -value)).collect();
+    hits.sort_by(|left, right| {
+        left.1
+            .total_cmp(&right.1)
+            .then_with(|| left.0.cmp(&right.0))
+    });
+    hits.truncate(limit);
+    Ok(Some(hits))
+}
+
 /// Filename/path candidates as files, optionally filtered before `limit`.
 ///
 /// The as-built order is the PoC's: whole `modified` seconds descending, then

@@ -145,6 +145,11 @@ class JudgmentTests(unittest.TestCase):
         self.assertEqual(judgment.grade, 3)
         self.assertEqual(judgment.subtopic_labels, ())  # labels only for exploratory
 
+    def test_valid_reply_inside_a_think_block_is_parsed(self):
+        reply = ' thinkinghmm\n{"grade": 3, "passages": [{"passage_id": "doc-a:p:b-0001", "grade": 3}], "subtopic_labels": [], "reason": "states it"}\n</think>'
+        judgment = parse_judgment(reply, QUERIES["q1"], self.docs["doc-a"])
+        self.assertEqual(judgment.grade, 3)
+
     def test_invalid_replies_raise_a_correction(self):
         q, d = QUERIES["q1"], self.docs["doc-a"]
         cases = {

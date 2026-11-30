@@ -1,0 +1,120 @@
+{
+  "components": [
+    {
+      "decode": null,
+      "image_preprocessing": null,
+      "io": {
+        "dimension": 384,
+        "inputs": [
+          {
+            "dtype": "i64",
+            "name": "input_ids",
+            "role": "input_ids"
+          },
+          {
+            "dtype": "i64",
+            "name": "attention_mask",
+            "role": "attention_mask"
+          }
+        ],
+        "metric": "cosine",
+        "normalize": true,
+        "output_activation": "none",
+        "outputs": [
+          {
+            "dtype": "f32",
+            "name": "sentence_embedding",
+            "role": "embeddings"
+          }
+        ],
+        "pooling": "in_graph",
+        "truncatable_to": []
+      },
+      "modality": "text",
+      "name": "text",
+      "parity": {
+        "load_check_tolerance": 0.99,
+        "metric": "cosine",
+        "reference_precision": "fp32",
+        "thresholds": {
+          "max_cer_delta_points": null,
+          "max_ndcg10_drop_points": 0.5,
+          "min_cross_modal_recall_at_10": null,
+          "min_kendall_tau_b": null,
+          "min_mean_cosine": 0.99,
+          "min_neighbor_recall_at_100": 0.98
+        },
+        "vectors_file": {
+          "bytes": 200464,
+          "path": "parity_text.jsonl",
+          "sha256": "4677bfcd5a37792c3a1d6cda78d3f4e723253b2e5581a701279bd5e67e4bc537"
+        }
+      },
+      "prompts": {
+        "fixed_transcription_prompt": null,
+        "instruction": null,
+        "passage": null,
+        "query": null
+      },
+      "tokenizer": {
+        "add_special_tokens": true,
+        "bos_id": 2,
+        "eos_id": 1,
+        "files": [
+          {
+            "bytes": 34363442,
+            "path": "tokenizer.json",
+            "sha256": "8bd47075711f75a143d1b78e01a41cc65c1c591b00d3cfeffc23db07adce1392"
+          }
+        ],
+        "max_tokens": 512,
+        "pad_id": 0,
+        "padding_side": "right",
+        "pair_format": null,
+        "revision": "c721113d"
+      },
+      "variants": [
+        {
+          "ep_hints": null,
+          "files": [
+            {
+              "bytes": 130099924,
+              "path": "text_published_mixed.onnx",
+              "sha256": "5f9c543bc1ca125809c7f17e7b0a1a8e9cb7905390aeef0f533c04590982a4f8"
+            }
+          ],
+          "parity_group": "pg-v1-ca5f41703f7a43aa",
+          "precision": "published_mixed",
+          "providers": [
+            "cpu"
+          ],
+          "shape_mode": {
+            "kind": "dynamic"
+          },
+          "variant_id": "text-published_mixed"
+        }
+      ]
+    }
+  ],
+  "default_channel": "text",
+  "id": "bekko-a8m/c721113d",
+  "languages": [
+    "pt",
+    "en"
+  ],
+  "license": {
+    "license_file": "LICENSE.txt",
+    "notice_file": "NOTICE.txt",
+    "spdx": "MIT",
+    "status": "allowed",
+    "upstream_url": "https://huggingface.co/hotchpotch/bekko-embedding-v1-a8m/tree/c721113d59a1d91b447450324f51c4b3332c924a",
+    "use_policy_note": null
+  },
+  "modalities": [
+    "text"
+  ],
+  "revision": "c721113d",
+  "role": "embedding",
+  "schema_version": 1,
+  "space_id": "bekko-a8m/2026.11.r1"
+}

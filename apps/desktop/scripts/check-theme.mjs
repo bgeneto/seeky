@@ -172,6 +172,20 @@ export const TEXT_PAIRS = [
     [...CARD_TEXT, "danger"],
     ["panel"],
   ),
+  ...pairs(
+    "text",
+    "raised panels: stage badge, provider rows, measured values",
+    CARD_TEXT,
+    ["panelRaised"],
+  ),
+  ...TAGS.flatMap(([fg, tint]) =>
+    pairs(
+      "text",
+      "notice banners on the page background",
+      [fg],
+      [["bg", tint]],
+    ),
+  ),
   ...pairs("text", "hovered/selected results and backend options", CARD_TEXT, [
     "hover",
     "selected",

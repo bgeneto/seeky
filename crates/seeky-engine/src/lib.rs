@@ -4,6 +4,7 @@
 //! Responsibilities and allowed dependencies:
 //! `docs/specs/SPEC-0001-workspace-and-crate-boundaries.md` (sections 4.2 and 4.4).
 
+mod analyzer;
 mod capability;
 mod chunker;
 mod config_snapshot;
@@ -13,8 +14,10 @@ mod generations;
 mod indexer;
 pub mod indexing;
 mod provider;
+pub mod rerank;
 mod session;
 
+pub use analyzer::{ANALYZER_POLICY_ENV, resolve_policy};
 pub use capability::{ProvisionStatusSource, ProvisioningLink, lexical_first_capabilities};
 pub use chunker::{PROFILE_ENV, resolve_plan};
 pub use config_snapshot::EngineConfigSnapshot;
@@ -22,20 +25,34 @@ pub use engine::{
     Engine, EngineConfig, EngineError, EngineEvents, ResolvedEngineConfig, pdfium_library_name,
 };
 pub use provider::{MAX_RETAINED_PROVIDER_EVENTS, ProviderSettings};
+pub use rerank::{
+    PackLoad, RegistryRerankLoader, RerankAbsence, RerankFailure, RerankPackConfig,
+    RerankPackLoader, RerankStatus, RerankerCache,
+};
+// The indexing and provider values the desktop's §4.8.1 projections return are
+// re-exported here so the shell names them through `seeky-engine` and never
+// depends on `seeky-core` directly (deny.toml's wrapper matrix).
 pub use seeky_core::{
     Backend, CandidateDepths, CapabilityFailure, CapabilityKind, CapabilityState, Counts,
     DeliveryStage, DepthReport, DocId, DocumentView, EngineInfo, EngineStatus, FileSignature,
     FilterApplication, FilterKind, FilterMode, FilterReport, FilterSupport, FolderFilter,
-    HardwareProfile, HitSnippet, IndexHealth, IndexProgress, IndexSummary, MeasurementTable,
-    MetadataFilter, ModelIdentity, ProviderAvailability, ProviderDiagnostics, ProviderEvent,
+    GovernorMode, GovernorStatus, HardwareProfile, HitSnippet, IndexHealth, IndexProgress,
+    IndexStatus, IndexSummary, MeasurementTable, MetadataFilter, ModelIdentity,
+    PROVIDER_DIAGNOSTICS_SCHEMA_VERSION, ProviderAvailability, ProviderDiagnostics, ProviderEvent,
     ProviderEventSink, ProviderId, ProviderKind, ProviderPolicy, ProviderRefusal, ProviderState,
-    ProvisionCapabilities, QueryCacheConfig, QueryEmbeddingProbe, QueryEmbeddingTiming, Root,
-    RootCoverage, RootId, SearchHit, SearchMode, SearchOptions, SearchOutcome, SearchRequest,
-    SearchResponse, SearchSessionOptions, SearchStage, SearchTelemetry, SearchUpdate, SessionId,
-    StageTiming, Supersession, Workload,
+    ProvisionCapabilities, QueryCacheConfig, QueryEmbeddingProbe, QueryEmbeddingTiming,
+    RankedOutcome, RankingDiagnostics, ReindexScope, Root, RootCoverage, RootId, SearchHit,
+    SearchMode, SearchOptions, SearchOutcome, SearchRequest, SearchResponse, SearchSessionOptions,
+    SearchStage, SearchTelemetry, SearchUpdate, SessionId, StageTiming, Supersession, Workload,
 };
-pub use seeky_provision::{ProvisionEvent, ProvisionEventSink, SemanticParity};
-pub use session::{SearchPoll, SearchSession, SessionError, SessionOutcome};
+pub use seeky_provision::{ProvisionEvent, ProvisionEventSink, ProvisionSnapshot, SemanticParity};
+// WP-3.9: the shell and the engine tests name the analyzer route through
+// `seeky-engine`, so they never depend on `seeky-store` directly.
+pub use seeky_store::{AnalyzerLanguage, AnalyzerPolicy, AnalyzerRouting};
+pub use session::{
+    SearchPoll, SearchSession, SessionError, SessionFailure, SessionFailureCause, SessionMessage,
+    SessionOutcome,
+};
 
 pub type Error = EngineError;
 pub type Result<T> = std::result::Result<T, EngineError>;

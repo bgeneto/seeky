@@ -2,21 +2,29 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029). v0.4 records the OS-native OCR component as a capability identity, not an asset |
-| Version | 0.4 |
+| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029); v0.5 is a maintainer revision (2026-11-30) for [ADR-0042](../adr/0042-pinned-asset-manifest-on-github-releases.md): the manifest is compiled into the app and assets come from GitHub Releases, with no signing key and no bucket |
+| Version | 0.6 |
 | Owner | Maintainer (draft written by an agent under [ADR-0029](../adr/0029-autonomous-agent-operation.md)) |
 | Phase / work packages | Phase 6 — WP-6.1, WP-6.2, WP-6.3, WP-6.4, WP-6.5 (WP-6.6 is the maintainer's clean-VM validation and is out of scope) |
-| Crates touched | `seeky-provision` (manifest, download, verify, install, cache, repair, bundle), `seeky-core` (public types), `seeky-engine` (composition and event forwarding only), new `tools/seeky-publish` (non-shipping publisher, `publish = false`); `apps/desktop/src-tauri` supplies the data directory and the UI channel, and owns no provisioning logic |
-| Governing docs | vision P3, P4; [ADR-0007](../adr/0007-temporary-lfs-model-asset.md), [ADR-0010](../adr/0010-no-account-no-license-key.md), [ADR-0011](../adr/0011-slim-first-run-provisioning.md), [ADR-0016](../adr/0016-cpu-first-npu-ready-execution.md), [ADR-0018](../adr/0018-lexical-first-availability.md), [ADR-0022](../adr/0022-permissive-license-gate.md); [`architecture/distribution-and-provisioning.md`](../architecture/distribution-and-provisioning.md) §1–§13; SPEC-0001 §4.2/§4.4, SPEC-0002 (v1 command surface), SPEC-0005 §4.1, SPEC-0006 §4.1/§4.3 |
+| Crates touched | `seeky-provision` (manifest, download, verify, install, cache, repair, bundle), `seeky-core` (public types), `seeky-engine` (composition and event forwarding only), `tools/seeky-publish` (non-shipping publisher to a GitHub release, `publish = false`); `apps/desktop/src-tauri` supplies the data directory and the UI channel, and owns no provisioning logic |
+| Governing docs | vision P3, P4; [ADR-0007](../adr/0007-temporary-lfs-model-asset.md), [ADR-0010](../adr/0010-no-account-no-license-key.md), [ADR-0011](../adr/0011-slim-first-run-provisioning.md) (superseded by [ADR-0042](../adr/0042-pinned-asset-manifest-on-github-releases.md)), [ADR-0016](../adr/0016-cpu-first-npu-ready-execution.md), [ADR-0018](../adr/0018-lexical-first-availability.md), [ADR-0022](../adr/0022-permissive-license-gate.md); [`architecture/distribution-and-provisioning.md`](../architecture/distribution-and-provisioning.md) §1–§13; SPEC-0001 §4.2/§4.4, SPEC-0002 (v1 command surface), SPEC-0005 §4.1, SPEC-0006 §4.1/§4.3 |
 | Benchmark gates | D1 (installer ≤ 25 MB), D2 (default first-run download ≤ 350 MB, ADR-0037), O3 (CPU OCR pack ≤ 150 MB) — methodology §5.3/§5.4 |
 
 > **Draft.** Written to the [template](_template.md); **not Accepted**. No work
 > package may start until an independent acceptance reviewer records its verdict
 > in the PR ([ADR-0029](../adr/0029-autonomous-agent-operation.md) §4 step 2).
-> **No key, credential, bucket, or release artifact is created by this draft.**
-> Signing-key generation, custody, and the installer certificate are hard stops
-> for the maintainer (AGENTS §4); this spec fixes only the verification contract,
-> the publish *contract*, and the client behaviour.
+> **v0.5 (ADR-0042):** the asset manifest is compiled into the app and pinned
+> by SHA-256; files are content-addressed on a GitHub release of this
+> repository. There is no asset-signing key and no bucket. Publishing that
+> release and merging the manifest stay maintainer actions (AGENTS §4); the
+> installer certificate stays SPEC-0015's.
+
+> **Pending revision (ADR-0050, 2026-11-30).** The opt-in CUDA pack adds a
+> second compile-time origin for NVIDIA archives (`vendor_user_accepted`),
+> archive-plus-member hashing, and a runtime swap to the CUDA-enabled ORT
+> build ([ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md)).
+> Revision v0.7 is owned by lane CU1 in
+> [`agent-briefs.md`](../plans/agent-briefs.md) §10.
 
 ## 1. Problem and goal
 
@@ -25,35 +33,37 @@ account, a key prompt, or a blocking wall. Today the PoC reads ONNX Runtime,
 models, OpenVINO IR, and PDFium from a local Gety installation and bundles a
 118.6 MB OpenVINO model through Git LFS ([ADR-0007](../adr/0007-temporary-lfs-model-asset.md)).
 That is neither distributable nor licensable, and it means a clean machine
-cannot search at all. Phase 6 replaces it with a signed manifest, a verified
-download into an immutable versioned cache, an offline path for air-gapped
+cannot search at all. Phase 6 replaces it with a manifest compiled into the
+app, a hash-verified download into an immutable versioned cache, an offline path for air-gapped
 machines, and an honest capability model so that filename and lexical search are
 available before any asset exists ([ADR-0018](../adr/0018-lexical-first-availability.md)).
 
-The security shape matters as much as the mechanics. The client ships a **public
-key only**; publishing runs in CI with a secret-provided signing key and a
-write-scoped bucket credential that never enters the repository, the binary, or
-a developer machine. Every byte the client installs is hash-verified, and the
-manifest that names those bytes is signature-verified before it is trusted or
-used. A failed update must never destroy a working installation, and a failed
-download must never panic or half-install. The publisher itself is code
-(`tools/seeky-publish`) that WP-6.1 writes and tests against a fake store; the
-key, the bucket, the CI secrets, the installer certificate, and the first real
-publish are **maintainer actions** (R32), not work an agent may perform.
+The security shape matters as much as the mechanics. The client trusts **only
+the manifest bytes compiled into it** (ADR-0042). It fetches no manifest, key,
+or signature at runtime, and it installs no byte whose SHA-256 that manifest
+does not pin. The binary is the root of trust, as it was for the compiled-in
+public key of v0.4. Publishing runs in CI with the job's own GitHub token and
+no other secret. A failed update must never destroy a working installation, and
+a failed download must never panic or half-install. The publisher itself is
+code (`tools/seeky-publish`) that WP-6.1 writes and tests against a fake store.
+Publishing the asset release, merging the manifest, and signing the installer
+are **maintainer actions** (R32), not work an agent may perform.
 
 Done, for the user, means: install, search lexically at once, watch a compact
 progress indicator, and then get semantic results — offline afterwards, and with
 an offline bundle path for machines that never see the network. Done, for the
-engine, means a fault-injection suite proves resume, checksum and signature
-rejection, atomic install, crash consistency, repair, bundle import and removal,
+engine, means a fault-injection suite proves resume, checksum
+rejection, refusal of anything the embedded manifest does not pin, atomic
+install, crash consistency, repair, bundle import and removal,
 capability transitions, and request privacy, all hardware-free.
 
 ## 2. Scope
 
-- **In:** the asset manifest schema v2 and its Ed25519 signing/verification
-  contract; the CI-only publish contract and the repo-hygiene rules that keep
-  keys and credentials out; `seeky-provision` (resumable download, hash and
-  signature verification, atomic install, versioned cache, repair, offline
+- **In:** the asset manifest schema v2 and its compile-time pinning contract
+  (ADR-0042); the CI-only publish contract to a GitHub release and the
+  repo-hygiene rules that keep credentials out; `seeky-provision` (resumable
+  content-addressed download, hash verification, atomic install, versioned
+  cache, repair, offline
   bundle import/removal, free-space checks, typed failures); the non-shipping
   publisher `tools/seeky-publish` with its fake-store tests; the capability
   state machine and per-root semantic coverage; removal of the Gety dependency,
@@ -83,16 +93,16 @@ capability transitions, and request privacy, all hardware-free.
 Status: `Open` → `Implemented (WP-6.x)` → `Verified` (gate passed, report
 linked).
 
-### 3.1 WP-6.1 — manifest v2, signing, CI-only publishing
+### 3.1 WP-6.1 — manifest v2, compile-time pinning, CI-only publishing
 
 | ID | Requirement | Verification | Status |
 |---|---|---|---|
-| SPEC-0013-R1 | The asset manifest shall be JSON with `"schema": 2`, a channel, a `manifest_id`, a generation timestamp, `minimum_app_version`, `signing_key_id`, and an `assets` array where each asset carries an ID, class, version, provider, platform and hardware requirements, licence and notice references, and one or more `files` entries with a relative POSIX path, byte size, SHA-256, and role; the publisher shall emit it in canonical form while the verifier trusts only the signed bytes (§4.1); parsing shall be strict (`deny_unknown_fields`), and shall reject an unknown schema version, an absolute URL or path, any `..` segment, a duplicate asset ID, and a missing `model_json` role for a model asset, with typed errors. | unit `manifest_v2_roundtrips`; unit `manifest_rejects_unknown_schema_and_field`; unit `manifest_rejects_absolute_or_traversal_path`; unit `manifest_rejects_duplicate_asset_id`; property `manifest_parser_never_panics` | Implemented (WP-6.1) |
-| SPEC-0013-R2 | Only `signing_key_id` may be read from the untrusted manifest bytes, and only to select a key from the compile-time trusted set; the signature shall then be verified with Ed25519 (RFC 8032) over the exact bytes of `manifest.json` before the manifest is trusted or used — that is, before any asset is planned, downloaded, or activated — where `manifest.json.sig` contains exactly 128 lowercase hexadecimal characters and nothing else; a missing or malformed signature, an unknown `signing_key_id`, a key that does not verify, or a non-verifying signature shall be refused with `SignatureRejected`, and verification shall be mandatory in every release build. | unit `signature_valid_manifest_is_accepted`; unit `tampered_manifest_is_rejected`; unit `wrong_key_is_rejected`; unit `unknown_signing_key_id_is_signature_rejected`; unit `malformed_signature_file_is_rejected`; unit `verification_precedes_any_use` | Implemented (WP-6.1) |
-| SPEC-0013-R3 | The trusted key set shall be a compile-time constant containing only public keys (ID → 32 bytes); key rotation shall happen only through an app update that adds a new key ID, and there shall be no runtime key fetch; a development override that skips verification shall require an explicit flag, shall be absent from release builds, and shall emit a prominent warning and a diagnostics record. | unit `trusted_keys_are_compile_time_and_public_only`; unit `dev_override_is_absent_in_release_build`; unit `dev_override_warns_and_is_recorded`; inspection `no_runtime_key_fetch` | Implemented (WP-6.1) |
-| SPEC-0013-R4 | The repository, the client binary, and any developer machine shall contain no private signing key, no bucket write credential, and no account token; publishing shall run only in CI from secrets, and `seeky-provision`'s dependency graph shall contain no write-capable object-storage client. | inspection `no_private_key_material_in_repository` (key-pattern scan in CI); inspection `seeky_provision_has_no_publish_credential`; inspection `publish_job_reads_only_ci_secrets` | Open |
-| SPEC-0013-R5 | Publishing shall be implemented by `tools/seeky-publish`, a non-shipping workspace member (`publish = false`, never a dependency of the app) with its own hermetic tests against a fake object store; when it publishes, it shall hash every artifact, upload assets under immutable keys and refuse to overwrite an existing key whose bytes differ, sign the manifest only after every asset is uploaded and re-downloaded and re-hashed successfully, publish `manifest.json.sig` and then `manifest.json` last, and refuse an asset that lacks licence or notice metadata (R25) or whose licence is not ADR-0022-allowed. | tests in `tools/seeky-publish`: `publish_refuses_key_overwrite`; `publish_verifies_by_redownload_before_signing`; `publish_rejects_asset_without_notice`; `publish_orders_manifest_after_assets` (all against the fake store, no network) | Implemented (WP-6.1) |
-| SPEC-0013-R6 | The manifest shall let the client select a default set for a hardware profile — ONNX Runtime CPU, the CPU embedder variant, and the CPU reranker variant — and that set shall fit D2 (≤ 250 MB), the installer payload shall fit D1 (≤ 25 MB), and the CPU OCR pack shall fit O3 (≤ 150 MB); a miss shall be reported in the provisioning report, never hidden. | gates D1, D2, O3 (§6.2); unit `default_set_selection_is_profile_deterministic` | Implemented (WP-6.1) |
+| SPEC-0013-R1 | The asset manifest shall be JSON with `"schema": 2`, a channel, a `manifest_id`, a generation timestamp, `minimum_app_version`, an optional `signing_key_id` (absent in a pinned manifest, ADR-0042), and an `assets` array where each asset carries an ID, class, version, provider, platform and hardware requirements, licence and notice references, and one or more `files` entries with a relative POSIX install path, byte size, SHA-256, and role; the publisher shall emit it in canonical form, and the client shall trust only the bytes compiled into the build (R2, §4.1); parsing shall be strict (`deny_unknown_fields`), and shall reject an unknown schema version, an absolute URL or path, any `..` segment, a duplicate asset ID, a duplicate file SHA-256 with different sizes, and a missing `model_json` role for a model asset, with typed errors. | unit `manifest_v2_roundtrips`; unit `manifest_without_signing_key_id_parses`; unit `manifest_rejects_unknown_schema_and_field`; unit `manifest_rejects_absolute_or_traversal_path`; unit `manifest_rejects_duplicate_asset_id`; property `manifest_parser_never_panics` | Implemented (WP-6.1 rework, ADR-0042) |
+| SPEC-0013-R2 | A release build shall trust exactly one asset manifest per channel: the exact bytes of the committed `crates/seeky-provision/manifests/<channel>.json`, compiled into the binary. The provisioner shall never fetch a manifest, a signature, or a key at runtime, and shall plan, download, install, or activate only files that this manifest names by SHA-256. In a release build, a manifest from any other source (a bundle, a development override, a file on disk) shall be refused with `ManifestRejected` before any of its fields is used. | unit `release_build_trusts_only_the_embedded_manifest`; unit `file_not_pinned_by_the_embedded_manifest_is_refused`; unit `foreign_manifest_is_rejected_in_release`; inspection `no_runtime_manifest_key_or_signature_fetch`; inspection `embedded_manifest_equals_the_committed_file` | Implemented (WP-6.1 rework, ADR-0042) |
+| SPEC-0013-R3 | A development override that names another manifest file or another asset source shall exist in debug builds only, shall require an explicit flag, shall emit a prominent warning, and shall be recorded in diagnostics. The v0.4 Ed25519 verifier may remain in the crate for a future remote catalog, but no release code path shall call it, and re-enabling a runtime-fetched or signed manifest shall require a new ADR. | `dev_override_is_absent_in_release_build` (compilation test); unit `dev_override_warns_and_is_recorded`; inspection `release_path_does_not_call_the_signature_verifier` | Implemented (WP-6.1 rework, ADR-0042) |
+| SPEC-0013-R4 | The repository, the client binary, and any developer machine shall contain no publish credential, private key, or account token; the only write credential shall be the GitHub token of the maintainer-triggered asset publish job, scoped to `contents: write` for that job only, and `seeky-provision`'s dependency graph shall contain no write-capable client. | inspection `no_private_key_material_in_repository` (key-pattern scan in CI); inspection `seeky_provision_has_no_publish_credential`; inspection `publish_job_uses_only_the_job_token` | Implemented (WP-6.1 rework, ADR-0042) |
+| SPEC-0013-R5 | Publishing shall be implemented by `tools/seeky-publish`, a non-shipping workspace member (`publish = false`, never a dependency of the app), behind a release-store trait with a hermetic fake. When it publishes, it shall hash every file and upload each one as an asset named by its lowercase SHA-256 hex to the *draft* GitHub release `assets-<manifest_id>`. It shall refuse to replace an existing asset name, and it shall re-download and re-hash every uploaded file before it writes the manifest. It shall write the manifest last, as the repository file `crates/seeky-provision/manifests/<channel>.json`, for a pull request. It shall refuse an asset that lacks licence or notice metadata (R25) or whose licence is not ADR-0022-allowed. | tests in `tools/seeky-publish`: `publish_refuses_asset_replacement`; `publish_verifies_by_redownload_before_writing_the_manifest`; `publish_rejects_asset_without_notice`; `publish_writes_the_manifest_after_the_assets`; `publish_names_assets_by_sha256` (all against the fake store, no network) | Implemented (WP-6.1 rework, ADR-0042) |
+| SPEC-0013-R6 | The manifest shall let the client select a default set for a hardware profile - ONNX Runtime CPU, the CPU embedder variant, and the CPU reranker variant - and that set shall fit D2 (≤ 350 MB), the installer payload shall fit D1 (≤ 25 MB), and the CPU OCR pack shall fit O3 (≤ 150 MB); a miss shall be reported in the provisioning report, never hidden. | gates D1, D2, O3 (§6.2); unit `default_set_selection_is_profile_deterministic` | Implemented (WP-6.1) |
 | SPEC-0013-R7 | When a manifest's `minimum_app_version` exceeds the running app, or an asset's platform or hardware requirement does not match, the engine shall not download it: an incompatible app version shall refuse the manifest as a whole and keep the current set, while an unmatched asset shall be skipped and reported, without failing the rest of the set. | unit `newer_minimum_app_version_keeps_current_set`; unit `unmatched_platform_asset_is_skipped_not_failed` | Implemented (WP-6.1) |
 
 ### 3.2 WP-6.2 — `seeky-provision`: download, verify, install, cache, repair, bundle
@@ -104,10 +114,10 @@ linked).
 | SPEC-0013-R10 | The provisioner shall install atomically: flush the verified file, rename it into the immutable versioned cache, then replace `provisioned.json` by a temp-file-and-rename atomic write; a crash at any point shall leave the previous set fully usable and no half-installed asset visible, and a torn or unparsable `provisioned.json` shall be ignored and rebuilt from the cache rather than abort startup. | unit `crash_before_rename_leaves_no_install`; unit `crash_after_rename_before_metadata_write_is_recovered`; unit `torn_provisioned_json_is_rebuilt_from_cache`; integration `previous_set_survives_failed_update` | Implemented (WP-6.2) |
 | SPEC-0013-R11 | Installed assets shall live at `<data-dir>/assets/<class>/<asset-id>/<version>/` and be immutable; a superseded version shall be removed only after the new set is verified and activated and no live index generation references it (SPEC-0006 §4.1 ownership), and `provisioned.json.previous` shall be cleared by the same atomic metadata write that permits that removal, so a rollback target is either a complete installed set or `null` and never a path to deleted files. | unit `superseded_version_removed_only_after_verification`; unit `previous_is_cleared_in_the_write_that_permits_removal`; unit `rollback_target_is_never_a_missing_set`; unit `cache_path_is_derived_from_ids_not_manifest_strings`; integration `previous_set_is_reusable_after_failed_update` | Implemented (WP-6.2) |
 | SPEC-0013-R12 | When repair runs, the provisioner shall re-hash every installed asset named by the active set, re-download only the missing or corrupt ones, leave other versions untouched, and report a per-asset outcome; repair shall not interrupt lexical search. | unit `repair_redownloads_corrupt_asset`; unit `repair_skips_valid_assets`; unit `repair_never_touches_other_versions`; integration `search_stays_available_during_repair` | Implemented (WP-6.2) |
-| SPEC-0013-R13 | When the user imports an offline bundle, the provisioner shall verify the bundle's manifest signature and every file hash, reject a bundle whose entry escapes the bundle root (zip-slip) or whose manifest disagrees with the installed set's channel, install the verified files atomically under the same cache rules, and offer removal of bundle-provided assets that the active set does not require. | unit `offline_bundle_import_installs_verified_assets`; unit `tampered_bundle_is_rejected`; unit `bundle_zip_slip_is_rejected`; unit `bundle_removal_keeps_required_assets` | Implemented (WP-6.2) |
+| SPEC-0013-R13 | When the user imports an offline bundle (a ZIP whose entries are named by lowercase SHA-256 hex, §4.7), the provisioner shall install only the entries whose name and computed SHA-256 both equal a file of the embedded manifest. It shall reject an entry that escapes the bundle root (zip-slip) and report every other entry as ignored, without installing it. It shall install the verified files atomically under the same cache rules, and offer removal of bundle-provided assets that the active set does not require. | unit `offline_bundle_import_installs_verified_assets`; unit `tampered_bundle_is_rejected`; unit `bundle_entry_not_in_the_manifest_is_ignored`; unit `bundle_zip_slip_is_rejected`; unit `bundle_removal_keeps_required_assets` | Implemented (WP-6.2 rework, ADR-0042) |
 | SPEC-0013-R14 | Before starting a download, the provisioner shall compute the remaining bytes for the selected set after subtracting already-valid assets and verify free space with a defined margin; insufficient space shall fail with `InsufficientSpace { required_bytes, available_bytes }` before any download begins. | unit `insufficient_space_fails_before_download`; unit `space_check_subtracts_already_valid_assets` | Implemented (WP-6.2) |
-| SPEC-0013-R15 | Every request the provisioner makes shall carry only a manifest-derived relative path and the transport headers a conditional or ranged fetch needs (`Range`, `If-None-Match`, `If-Modified-Since`, a fixed product token without a machine identifier); no request, log record, or error shall contain document content, a file name, a user path, a hardware serial, or an installation identifier. | unit `requests_contain_only_static_fields` (fake transport records URL and headers); unit `user_paths_never_reach_requests_or_logs`; inspection `no_installation_identifier_is_generated`; traffic capture reviewed in WP-6.6 | Implemented (WP-6.2) |
-| SPEC-0013-R16 | The provisioner shall express every failure as a typed error (`Offline`, `ManifestUnavailable`, `ManifestInvalid`, `SignatureRejected`, `ChecksumMismatch`, `UnsupportedPlatform`, `InsufficientSpace`, `VersionMismatch`, `Busy`, `Io`) that names the asset and the actionable next step, and shall never panic on a malformed manifest, bundle, or response. | unit `provision_errors_are_typed_and_actionable`; unit `error_text_contains_no_path_or_content`; fuzz `provision_parser_never_panics` | Implemented (WP-6.2) |
+| SPEC-0013-R15 | Every request the provisioner makes shall be `<source>/<sha256>` for a file the embedded manifest pins, where `<source>` is a compile-time source (§4.8), plus only the transport headers that a ranged fetch needs (`Range`, a fixed product token without a machine identifier). A redirect shall be followed only to an HTTPS URL. No request, log record, or error shall contain document content, a file name, a user path, a hardware serial, or an installation identifier. | unit `requests_contain_only_static_fields` (fake transport records URL and headers); unit `request_url_is_source_plus_sha256`; unit `redirect_to_non_https_is_refused`; unit `user_paths_never_reach_requests_or_logs`; inspection `no_installation_identifier_is_generated`; traffic capture reviewed in WP-6.6 | Implemented (WP-6.2 rework, ADR-0042) |
+| SPEC-0013-R16 | The provisioner shall express every failure as a typed error (`Offline`, `ManifestUnavailable`, `ManifestInvalid`, `ManifestRejected`, `ChecksumMismatch`, `UnsupportedPlatform`, `InsufficientSpace`, `VersionMismatch`, `Busy`, `Io`) that names the asset and the actionable next step, and shall never panic on a malformed manifest, bundle, or response. | unit `provision_errors_are_typed_and_actionable`; unit `error_text_contains_no_path_or_content`; fuzz `provision_parser_never_panics` | Implemented (WP-6.2 rework, ADR-0042) |
 
 ### 3.3 WP-6.3 — capability model, coverage, lexical-first
 
@@ -140,16 +150,16 @@ linked).
 | ID | Requirement | Verification | Status |
 |---|---|---|---|
 | SPEC-0013-R28 | Provisioning reports shall state, per platform and hardware profile, the exact default first-run download bytes by asset class, the installer payload bytes, and the OCR pack bytes, and shall compare them with D1, D2, and O3 without rounding in the client's favour; a miss shall be reported as a miss. | gates D1, D2, O3 (§6.2); unit `download_report_sums_exact_bytes_per_class` | Open |
-| SPEC-0013-R29 | When the app points at a newer manifest, the provisioner shall verify compatibility and hashes before activation, keep the previous set until the new one is verified, roll back to it when activation fails, and never self-update the application binary. | integration `newer_manifest_activates_after_verification`; integration `failed_activation_rolls_back_to_previous_set`; inspection `no_self_update_of_app_binary` | Implemented (WP-6.2) |
+| SPEC-0013-R29 | When an app update embeds a newer manifest than the installed set's, the provisioner shall verify compatibility and hashes before activation, keep the previous set until the new one is verified, roll back to it when activation fails, and never self-update the application binary. | integration `newer_manifest_activates_after_verification`; integration `failed_activation_rolls_back_to_previous_set`; inspection `no_self_update_of_app_binary` | Implemented (WP-6.2) |
 | SPEC-0013-R30 | The engine shall write a machine-readable provisioning record (manifest ID and digest, channel, installed asset IDs and hashes, capability states, and per-stage timings) into the app data directory for the clean-VM validation, containing no document content, user path, host name, or account data. | unit `provisioning_record_is_complete_and_path_free`; unit `provisioning_record_omits_user_identifiers` | Implemented (WP-6.2) |
 | SPEC-0013-R31 | When SPEC-0002 v2 exposes the engine capability surface (WP-4.3), the engine shall publish the provisioner's `ProvisionCapabilities` values there unchanged, without adding a v1/v1.1 field, so that search stages can carry the capability flags the UI needs; until that surface exists this requirement is not implemented and no v1 or v1.1 payload changes. | deferred to WP-4.3: integration `capability_flags_are_reported_on_every_stage` lands with the v2 surface; inspection `v1_v1_1_payload_shapes_unchanged` now | Open |
-| SPEC-0013-R32 | Generating the signing key pair, holding or rotating it, provisioning the bucket, writing CI secrets, signing the installer, and performing the first real publish shall be maintainer actions under ADR-0029 decision 5 (AGENTS §4 hard stops); WP-6.1 and WP-6.2 shall implement and test the publisher against a fake store only, and **no agent-run or unattended job, test, worker, or pipeline step** shall generate a key or write to the real bucket — the CI publish job runs only from maintainer-provisioned secrets and a maintainer trigger, and is the only path to the real bucket. | inspection `publish_job_requires_maintainer_provisioned_secrets`; inspection `publish_job_has_a_maintainer_trigger_only`; inspection `no_key_generation_code_outside_the_documented_ceremony`; all publish tests use the fake store (R5) | Open |
+| SPEC-0013-R32 | Triggering the asset publish workflow, publishing the draft `assets-<manifest_id>` release, merging the manifest pull request, signing the installer, and shipping the app release that embeds a new manifest shall be maintainer actions (AGENTS §4). WP-6.1 and WP-6.2 shall test the publisher against the fake store only, and **no agent-run or unattended job, test, worker, or pipeline step** shall publish a release, merge the manifest, or generate a key. The publish workflow shall run only on a maintainer trigger (`workflow_dispatch`), and it shall create a draft, never a published release. | inspection `publish_job_has_a_maintainer_trigger_only`; inspection `publish_job_creates_a_draft_release`; inspection `no_key_generation_code_in_the_workspace`; all publish tests use the fake store (R5) | Open |
 
 ## 4. Interfaces
 
 Shapes are normative; private helper names are not. Public types live in
 `seeky-core` (dependency limit unchanged, SPEC-0001-R14); the manifest, HTTP,
-hashing, signature-verification, and archive crates are dependencies of
+hashing, archive (and the dormant signature-verification, R3) crates are dependencies of
 `seeky-provision` only (SPEC-0001 §4.4). `seeky-provision` depends on
 `seeky-core` and on no other internal crate; `seeky-engine` composes it with
 `seeky-store`.
@@ -169,7 +179,6 @@ dependency (WP-6.1) does not change and no definition is duplicated.
   "manifest_id": "stable-2026.12.01",
   "generated_at": "2026-12-01T00:00:00Z",
   "minimum_app_version": "0.6.0",
-  "signing_key_id": "k1",
   "assets": [
     {
       "id": "runtime/onnxruntime/1.22.0",
@@ -215,19 +224,22 @@ dependency (WP-6.1) does not change and no definition is duplicated.
 
 Rules:
 
-- The signed artifact is the exact byte sequence of `manifest.json`;
-  canonicalisation is the publisher's job, not the verifier's, so re-formatting
-  requires re-signing. Only `signing_key_id` is read before verification, and
-  only to pick a compile-time key (R2).
+- The trusted artifact is the exact byte sequence of the committed
+  `crates/seeky-provision/manifests/<channel>.json`, compiled into the build
+  (R2, ADR-0042). Canonicalisation is the publisher's job. A pinned manifest
+  has no `signing_key_id`; the field is optional and reserved for a future
+  remote catalog (R3).
 - This schema refines [architecture §5](../architecture/distribution-and-provisioning.md):
   the sketch's per-asset `url`/`size`/single file becomes `files[]` with
   `path`/`bytes` (a model has several files: `model_json`, tokenizer, ONNX,
-  parity, notices), and `manifest_id` and `signing_key_id` are added for
-  identity and rotation. The lower document is corrected in the same change
+  parity, notices), `manifest_id` is added for identity, and the optional
+  `signing_key_id` is reserved (R3). The lower document is corrected in the same change
   (§7 Q1).
-- `path` is relative, POSIX-separated, and resolved against
-  `SEEKY_ASSET_BASE_URL` (the R2 bucket or a development override). Absolute
-  URLs are rejected.
+- `path` is relative and POSIX-separated, and names the file inside its asset
+  directory (R11). It is never part of a URL. A file is fetched as
+  `<source>/<sha256>` from the compile-time sources (§4.8), which by default is
+  the GitHub release `assets-<manifest_id>` of this repository. Absolute URLs
+  are rejected in the manifest.
 - A model asset names its `model.json` with the `model_json` role, whose
   `sha256` is the pin; the file is downloaded and verified like any other and
   parsed by SPEC-0005's schema. The manifest does not embed the model manifest.
@@ -268,7 +280,7 @@ pub struct AssetManifest {
     pub manifest_id: String,
     pub generated_at: String,      // RFC 3339 UTC
     pub minimum_app_version: String,
-    pub signing_key_id: String,
+    pub signing_key_id: Option<String>, // absent in a pinned manifest (ADR-0042)
     pub assets: Vec<AssetEntry>,
 }
 ```
@@ -278,10 +290,10 @@ pub struct AssetManifest {
 ```rust
 pub struct ProvisionConfig {
     pub data_dir: PathBuf,          // -> assets/ below
-    pub base_url: String,           // SEEKY_ASSET_BASE_URL
+    pub sources: Vec<String>,       // compile-time in release (§4.8); file URL = <source>/<sha256>
     pub app_version: String,
     pub channel: String,
-    pub allow_dev_unsigned: bool,   // debug builds only; refused in release
+    pub dev_manifest: Option<PathBuf>, // debug builds only (R3); absent in release
 }
 
 /// Everything that touches the network goes through this trait so tests are
@@ -293,9 +305,9 @@ pub trait HttpTransport: Send + Sync + 'static {
     fn get(&self, url: &str, req: GetRequest) -> Result<GetResponse, TransportError>;
 }
 
-/// `range` is an inclusive `(first, last)` byte range; `if_none_match` carries
-/// the previous `ETag` for a conditional manifest fetch. A server that ignores
-/// either is detected from the response, never assumed.
+/// `range` is an inclusive `(first, last)` byte range. `if_none_match` is unused
+/// since v0.5, because no manifest is fetched. A server that ignores a range is
+/// detected from the response, never assumed (R8).
 pub struct GetRequest { pub range: Option<(u64, u64)>, pub if_none_match: Option<String> }
 
 pub struct GetResponse {
@@ -343,7 +355,7 @@ pub enum CapabilityKind { Filename, Lexical, Semantic, Rerank, Ocr, Visual, Npu 
 pub enum CapabilityState { Unavailable, Provisioning, Ready, Failed(CapabilityFailure) }
 
 pub enum CapabilityFailure {
-    AssetMissing(AssetId), AssetCorrupt(AssetId), SignatureRejected,
+    AssetMissing(AssetId), AssetCorrupt(AssetId), ManifestRejected,
     ParityRejected { provider: ProviderId }, UnsupportedPlatform, RepairRequired(AssetId),
 }
 
@@ -463,15 +475,15 @@ complete installed set or `null` — never a reference to deleted files.
 ### 4.7 Bundle format
 
 ```text
-seeky-assets-<channel>-<YYYY-MM-DD>-<os>-<arch>.zip
-  manifest.json
-  manifest.json.sig
-  <every file at its manifest `path`>
+seeky-assets-<manifest_id>-<os>-<arch>.zip
+  <sha256-hex>          one entry per file, named by its lowercase SHA-256
+  README.txt            optional, ignored by import
 ```
 
-Import verifies the signature, every hash, and every entry's containment inside
-the archive root before installation. A bundle is identified by
-`manifest_id`; removal drops only assets that the active set does not require.
+Import checks every entry's containment inside the archive root, and installs
+an entry only when its name and computed SHA-256 both equal a file of the
+embedded manifest (R13). No signature is needed: the pin is in the binary.
+Removal drops only assets that the active set does not require.
 
 ### 4.8 Configuration keys (defaults; each has an owner)
 
@@ -483,7 +495,8 @@ the archive root before installation. A bundle is identified by
 | `provisioning.retry_base_delay_ms` | `250` (exponential, jittered) | WP-6.2 |
 | `provisioning.free_space_margin_bytes` | `64 MiB` | WP-6.2 |
 | `provisioning.verify_on_load` | `true` (hash re-check of the active set) | WP-6.2 |
-| `provisioning.dev_unsigned` | absent in release; `false` in debug | WP-6.1 |
+| `provisioning.sources` | compile-time in release: `["https://github.com/bgeneto/seeky/releases/download/assets-<manifest_id>"]`; a debug override may replace it (R3) | WP-6.1 |
+| `provisioning.dev_manifest` | absent in release; unset in debug (R3) | WP-6.1 |
 
 ## 5. Behavior details
 
@@ -491,9 +504,9 @@ the archive root before installation. A bundle is identified by
 
 1. Start; filename and lexical capabilities are `Ready` (no asset needed).
 2. Probe the hardware profile (SPEC-0012-R3).
-3. Fetch the channel manifest conditionally; read only `signing_key_id`, select
-   the compile-time key, verify the signature, and only then parse and trust the
-   manifest; on failure keep the current set and report (R2).
+3. Read the channel manifest compiled into the build. There is no network
+   request for it (R2). In a debug build, the R3 override may replace it, with
+   a warning.
 4. Plan: select the smallest compatible set and subtract assets already valid by
    hash.
 5. Check free space; fail early if the margin is not met.
@@ -506,12 +519,12 @@ The UI is never blocked by this sequence.
 
 ### 5.2 Verification order
 
-`signing_key_id` (untrusted bytes, key selection only) → signature over the
-exact bytes → schema → platform → asset hash → `model.json` pin → parity (at
-load, SPEC-0005-R17). Nothing is planned, downloaded, or activated before the
-signature verifies. A failure at any later step is terminal for that asset and
-never for the whole installation, except a signature, unknown-key, or schema
-failure, which rejects the manifest.
+Embedded manifest bytes (trusted by construction, R2) → schema → platform →
+file SHA-256 → `model.json` pin → parity (at load, SPEC-0005-R17). Nothing is
+planned, downloaded, or activated unless the embedded manifest pins it. A
+failure at any later step is terminal for that asset and never for the whole
+installation. A schema failure of the embedded manifest is a build defect,
+which the release build's tests catch before shipping.
 
 ### 5.3 Crash consistency
 
@@ -538,9 +551,9 @@ is read-only, and it validates containment before extracting anything.
 | Condition | Typed error | User action |
 |---|---|---|
 | No network / DNS failure | `Offline` | retry, import a bundle |
-| Manifest 404/5xx | `ManifestUnavailable` | retry later (cached manifest used) |
+| No embedded manifest for the configured channel | `ManifestUnavailable` | none; report (build defect) |
 | Bad schema/field | `ManifestInvalid` | none; report |
-| Signature invalid/missing | `SignatureRejected` | none; report (security) |
+| Manifest from a non-embedded source in a release build | `ManifestRejected` | none; report (security) |
 | Hash mismatch after retry | `ChecksumMismatch { asset, role }` | retry / repair |
 | Platform/driver mismatch | `UnsupportedPlatform` | none; asset skipped |
 | Free space below margin | `InsufficientSpace { required, available }` | free space |
@@ -572,23 +585,23 @@ directory, and a fake clock).
 | `manifest_rejects_absolute_or_traversal_path` | unit | R1 |
 | `manifest_rejects_duplicate_asset_id` | unit | R1 |
 | `manifest_parser_never_panics` | property | R1, R16 |
-| `signature_valid_manifest_is_accepted` | unit | R2 |
-| `tampered_manifest_is_rejected` | unit | R2 |
-| `wrong_key_is_rejected` | unit | R2 |
-| `unknown_signing_key_id_is_signature_rejected` | unit | R2 |
-| `malformed_signature_file_is_rejected` | unit | R2 |
-| `verification_precedes_any_use` | unit | R2 |
-| `trusted_keys_are_compile_time_and_public_only` | unit | R3 |
+| `manifest_without_signing_key_id_parses` | unit | R1 |
+| `release_build_trusts_only_the_embedded_manifest` | unit | R2 |
+| `file_not_pinned_by_the_embedded_manifest_is_refused` | unit | R2 |
+| `foreign_manifest_is_rejected_in_release` | unit | R2 |
+| `no_runtime_manifest_key_or_signature_fetch` | inspection | R2 |
+| `embedded_manifest_equals_the_committed_file` | inspection | R2 |
 | `dev_override_is_absent_in_release_build` | compilation test (`#[cfg(debug_assertions)]`) | R3 |
 | `dev_override_warns_and_is_recorded` | unit | R3 |
-| `no_runtime_key_fetch` | inspection | R3 |
+| `release_path_does_not_call_the_signature_verifier` | inspection | R3 |
 | `no_private_key_material_in_repository` | inspection (CI scan) | R4 |
 | `seeky_provision_has_no_publish_credential` | inspection (crate graph) | R4 |
-| `publish_job_reads_only_ci_secrets` | inspection (workflow) | R4 |
-| `publish_refuses_key_overwrite` | test (fake store) | R5 |
-| `publish_verifies_by_redownload_before_signing` | test (fake store) | R5 |
+| `publish_job_uses_only_the_job_token` | inspection (workflow) | R4 |
+| `publish_refuses_asset_replacement` | test (fake store) | R5 |
+| `publish_verifies_by_redownload_before_writing_the_manifest` | test (fake store) | R5 |
 | `publish_rejects_asset_without_notice` | test (fake store) | R5 |
-| `publish_orders_manifest_after_assets` | test (fake store) | R5 |
+| `publish_writes_the_manifest_after_the_assets` | test (fake store) | R5 |
+| `publish_names_assets_by_sha256` | test (fake store) | R5 |
 | `default_set_selection_is_profile_deterministic` | unit | R6 |
 | `newer_minimum_app_version_keeps_current_set` | unit | R7 |
 | `unmatched_platform_asset_is_skipped_not_failed` | unit | R7 |
@@ -615,11 +628,14 @@ directory, and a fake clock).
 | `search_stays_available_during_repair` | integration | R12, R21 |
 | `offline_bundle_import_installs_verified_assets` | integration | R13 |
 | `tampered_bundle_is_rejected` | fault injection | R13 |
+| `bundle_entry_not_in_the_manifest_is_ignored` | unit | R13 |
 | `bundle_zip_slip_is_rejected` | fault injection | R13 |
 | `bundle_removal_keeps_required_assets` | integration | R13 |
 | `insufficient_space_fails_before_download` | unit | R14 |
 | `space_check_subtracts_already_valid_assets` | unit | R14 |
 | `requests_contain_only_static_fields` | unit | R15 |
+| `request_url_is_source_plus_sha256` | unit | R15 |
+| `redirect_to_non_https_is_refused` | unit | R15 |
 | `user_paths_never_reach_requests_or_logs` | unit | R15 |
 | `no_installation_identifier_is_generated` | inspection | R15 |
 | `provision_errors_are_typed_and_actionable` | unit | R16 |
@@ -703,8 +719,11 @@ the maintainer's validation and is **not** a CI gate.
 ### 6.3 Inspection
 
 - No private key, token, or credential in the repository, in a workflow file, or
-  in the client crate graph; key generation, custody, bucket provisioning, CI
-  secrets, and the first real publish are maintainer actions only (R4, R32).
+  in the client crate graph. The asset publish job uses only its own GitHub
+  token. Publishing the asset release and merging the manifest are maintainer
+  actions only (R4, R32).
+- The release build embeds the committed manifest, and no release code path
+  fetches a manifest, key, or signature or calls the dormant verifier (R2, R3).
 - The publisher lives in `tools/seeky-publish` (a non-shipping workspace member)
   and `seeky-provision` still has no write-capable storage client (R5, R4).
 - No Gety path reference, no bundled IR, no model LFS rule (R22, R23), and
@@ -713,7 +732,7 @@ the maintainer's validation and is **not** a CI gate.
   (R27).
 - No engine crate depends on `tauri`; `seeky-provision` depends only on
   `seeky-core` among internal crates (SPEC-0001 §4.4).
-- The publish workflow's write credential is scoped to the asset bucket only and
+- The publish workflow's `contents: write` token is scoped to that job only and
   is absent from build jobs that produce the client binary.
 - Every dependency of the provisioner **and of the publisher** passes ADR-0022;
   a failing licence stops the work package (Q3).
@@ -725,21 +744,23 @@ the maintainer's validation and is **not** a CI gate.
 | ID | Question / risk | Owner, when | Blocking? |
 |---|---|---|---|
 | Q1 | **Resolved in §4.1:** the manifest carries a hash-pinned `model_json` file reference instead of embedding the full `model.json`. Architecture §5 allows either; pinning avoids two copies of one truth and keeps SPEC-0005's schema the only model schema. The same section records the `files[]`/`bytes` and `manifest_id`/`signing_key_id` refinements of architecture §5 and §7's asset directories; the lower document is corrected with this change. | WP-6.1 | No |
-| Q2 | **Boundary with SPEC-0015 (unwritten):** key generation, custody, rotation ceremony, the installer signing certificate, and the update manifest belong to release packaging. **Recommendation for SPEC-0015:** keep Ed25519 detached signatures over the exact manifest bytes, with this spec owning the client trust set and the publish contract; if SPEC-0015 chooses another container (for example JWS), §4.1 and R2 change together before WP-6.1 starts. | WP-6.1 author, coordinated with SPEC-0015 | No (must be settled before implementation) |
-| Q3 | The verification crate and the HTTP client are not named here; each must pass ADR-0022, and so must every dependency of `tools/seeky-publish` (Ed25519 verification is expected from a permissive crate such as `ed25519-dalek` (BSD-3-Clause) or `ed25519-compact` (Apache-2.0/MIT)). A licence that fails the gate stops the work package; the choice is recorded in the WP-6.1/WP-6.2 PR. | WP-6.1, WP-6.2 | No |
+| Q2 | **Superseded by ADR-0042 (v0.5):** there is no asset-manifest signature; SPEC-0015 v0.5 records the embedded manifest digest instead of a key set. *Historical text:* **Boundary with SPEC-0015 (unwritten):** key generation, custody, rotation ceremony, the installer signing certificate, and the update manifest belong to release packaging. **Recommendation for SPEC-0015:** keep Ed25519 detached signatures over the exact manifest bytes, with this spec owning the client trust set and the publish contract; if SPEC-0015 chooses another container (for example JWS), §4.1 and R2 change together before WP-6.1 starts. | WP-6.1 author, coordinated with SPEC-0015 | No (must be settled before implementation) |
+| Q3 | (v0.5: the Ed25519 crate is dormant, R3, and no longer on the release path.) The verification crate and the HTTP client are not named here; each must pass ADR-0022, and so must every dependency of `tools/seeky-publish` (Ed25519 verification is expected from a permissive crate such as `ed25519-dalek` (BSD-3-Clause) or `ed25519-compact` (Apache-2.0/MIT)). A licence that fails the gate stops the work package; the choice is recorded in the WP-6.1/WP-6.2 PR. | WP-6.1, WP-6.2 | No |
 | Q4 | **Resolved** by [ADR-0037](../adr/0037-d2-default-download-350-mb.md) (2026-11-29): D2 is 350 MB; the smallest parity-passing set plus ORT (≈ 305.6 MB, §6.2) fits it. | maintainer | No |
 | Q5 | `provisioning.max_concurrency` = 3 is a guess until measured against the real CDN; it is benchmark-owned by WP-6.2 and must not be tuned on `test`. | WP-6.2 | No |
-| Q6 | The bundle format is ZIP for tooling simplicity. A future change (for example a signed container) must keep R13's containment and verification rules; if it changes the file format, bump §4.7 and this spec's version. | WP-6.2 / future ADR | No |
+| Q6 | The bundle format is ZIP of hash-named entries (v0.5). A future change (for example a different container) must keep R13's containment and verification rules; if it changes the file format, bump §4.7 and this spec's version. | WP-6.2 / future ADR | No |
 | Q7 | `provisioned.json` rebuild by re-hashing is O(installed bytes); on a multi-GB set it is a startup cost. R6's 3 s covers the semantic cold start, not a rebuild; a rebuild is bounded by the small file count and reported as `Provisioning`. | WP-6.2 | No |
 | Q8 | No locked budget covers hardware-conditional execution-provider libraries (D2 counts the CPU set). This spec reports them separately, as SPEC-0012 §7 Q3 also records; a ceiling needs the budgets ADR. | maintainer / budgets ADR | No |
 | Q9 | **Plan §7 WP-6.5 says "third-party notices view"; this spec delivers the notices data and leaves the view to SPEC-0014 / WP-7.6** (a screen is not engine work). The plan row is corrected to "notices data (view in SPEC-0014/WP-7.6)" with this change. | orchestrator, on merge | No |
-| Q10 | Plan §16 items **proposed** with this revision (the orchestrator adds them on merge): (a) no measured CPU set meets D2 — budget ADR or a smaller selected model; (b) key custody/bucket/CI secrets/first publish remain maintainer actions. | orchestrator, on merge | No |
+| Q10 | Plan §16 items **proposed** with this revision (the orchestrator adds them on merge): (a) no measured CPU set meets D2 — budget ADR or a smaller selected model; (b) (v0.5: replaced by ADR-0042 — the remaining maintainer actions are triggering the publish workflow, publishing the draft asset release, and merging the manifest) key custody/bucket/CI secrets/first publish remain maintainer actions. | orchestrator, on merge | No |
 | Q11 | **Proposed additive SPEC-0002 v1.x row:** `EngineEvents` (SPEC-0002 §4.1) currently has `index_progress`/`index_health` only. This spec avoids amending it by delivering `ProvisionEvent` through a provisioner-owned `ProvisionEventSink` implemented by the shell; adding `provisioning_progress`/`capabilities_changed` to `EngineEvents` is recorded as a proposal for the orchestrator, not assumed here. | orchestrator + SPEC-0002 owner | No |
 
 ## 8. Changelog
 
 | Version | Date | Change |
 |---|---|---|
+| 0.5 | 2026-11-30 | Maintainer revision for [ADR-0042](../adr/0042-pinned-asset-manifest-on-github-releases.md), which supersedes ADR-0011's source and trust. The manifest is compiled into the app; files are content-addressed (`<source>/<sha256>`) on the GitHub release `assets-<manifest_id>`; there is no signing key, bucket, or CI secret beyond the job token. Requirement changes: R1 (`signing_key_id` optional), R2 (embedded manifest only), R3 (debug-only override; dormant verifier), R4, R5 (GitHub release store, draft plus manifest PR), R13 (hash-named bundle), R15 (content-addressed requests, HTTPS-only redirects), R16 (`ManifestRejected` replaces `SignatureRejected`), R29 (a newer manifest arrives with an app update), and R32 (maintainer clicks instead of a key ceremony). Also §1, §2, §4.1, §4.2, §4.3, §4.7, §4.8, §5.1, §5.2, §5.6, §6.1, §6.3, and §7 Q2/Q3/Q6/Q10. R1–R5, R13, R15, and R16 move to Open until the WP-6.1/6.2 rework re-implements them. |
+| 0.6 | 2026-11-30 | Corrects R6's D2 figure from ≤ 250 MB to ≤ 350 MB so the requirement matches [ADR-0037](../adr/0037-d2-default-download-350-mb.md), the header, §6.2, and Q4; no other requirement text changed. |
 | 0.4 | 2026-11-29 | Maintainer decision (ADR-0037, D-0080): D2 is 350 MB in the header, §6.2, and §7 Q4 (resolved); no requirement text changed |
 | 0.4 | 2026-11-29 | Records the OS-native OCR component as a non-downloadable capability identity ([SPEC-0009](SPEC-0009-ocr-asset-pack.md) §7.1 A-4, decision log D-0041): §4.4 adds `OcrCapabilityIdentity` with `OsComponent { api, revision }`, resolved from the capability probe and stored in the resolver/config; §4.1 states that `assets[]` lists redistributed assets only; `AssetClass` and `files[]` stay untouched (no OS or non-redistributed asset variant), R25's licence refusal applies to redistributed manifest assets only, and nothing about the OS component is downloaded, hashed, signed, repaired, or recorded as an installed asset. No requirement ID or requirement text changed. |
 | 0.3 | 2026-11-29 | Delegated acceptance (ADR-0029) after the second review of v0.3: status set to `Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029)`; no requirement text changed. Decision log D-0023–D-0027. |

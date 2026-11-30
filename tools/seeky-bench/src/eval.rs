@@ -48,6 +48,12 @@ pub(crate) fn execute(
     };
     let combined = crate::combined(&snapshot_json, config, &settings)?;
     let config_hash = combined.sha256();
+    // D-0030 (SPEC-0010-R4): the run record names the executed ranking
+    // configuration as its own fields, read from the schema-2 snapshot rather
+    // than folded into the frozen v1 snapshot.
+    let ranking = environment::snapshot_ranking(&snapshot_json).ok_or_else(|| {
+        Failure::report("REPORT_INVALID: the engine config snapshot has no ranking identity")
+    })?;
     let system_id = if input.system_id.trim().is_empty() {
         config_hash.chars().take(8).collect::<String>()
     } else {
@@ -336,7 +342,7 @@ pub(crate) fn execute(
     if let Some(run) = &passage_run {
         artifact_dir.write_run("run.passages.trec", run)?;
     }
-    artifact_dir.write_report("results.json", &report)?;
+    artifact_dir.write_run_record("results.json", &report, ranking.version, &ranking.sha256)?;
     artifact_dir.write_text("summary.md", &seeky_eval::render_markdown(&report))?;
     artifact_dir.write_text("config.snapshot.json", &snapshot_json)?;
     artifact_dir.write_json("environment.json", &report.environment)?;

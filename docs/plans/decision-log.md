@@ -22,7 +22,878 @@ Entry format:
 
 ## Entries
 
-### D-0104 — How the `sdc-v2` depth-20 pool is drafted and which systems enter it (2026-11-29)
+### D-0143 - GPU acceleration enters 1.0 as an opt-in CUDA pack (2026-11-30)
+- By: maintainer (recorded by an agent), ADR-0050
+- Question: should the first release offer NVIDIA GPU acceleration, given
+  ADR-0038 made 1.0 CPU-only and WP-5.7 froze the PoC CUDA path?
+- Options: keep 1.0 CPU-only; opt-in CUDA pack with the same models; also a
+  GPU quality tier with larger models. For the NVIDIA libraries: fetch from
+  NVIDIA after user acceptance; re-host on the Seeky asset release (ADR-0022
+  exception); require a user-installed CUDA.
+- Chosen: opt-in CUDA pack, same models, Windows x64 and Linux x64; NVIDIA
+  libraries fetched directly from NVIDIA, pinned by SHA-256 in the
+  compiled-in manifest, after the user accepts NVIDIA's terms. P1 holds: no GPU
+  is required or default, and budgets stay T1 CPU-only. Precedence: vision
+  §4's "CPU inference everywhere" line, ADR-0038 decisions 1 and 3, ADR-0016
+  decision 3, ADR-0025 items 3 and 8, ADR-0042 decision 3, and ADR-0022's
+  scope are amended by the maintainer through ADR-0050; SPEC-0012 R23/R24 no
+  longer bind and SPEC-0012/0013/0014 get revisions through lane CU1.
+- Revert: a superseding ADR that restores ADR-0038 decision 1, removes the
+  WP-5.8/5.9/6.7/7.11 rows, and puts the freeze back (SPEC-0012 R23/R24).
+- Links: [ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md),
+  plan §7 Phase 5/6/7 and §16 item 11, agent-briefs §10.
+
+### D-0142 - Hardening harnesses land; the fuzz budget is not spent (2026-11-30)
+- By: orchestrator, WP-8.2/WP-8.4, SPEC-0008 R12, ADR-0029
+- Question: how much of the security review can be claimed from one wave, and
+  what happens to the network-root finding?
+- Evidence: PR #131 adds crash injection at three commit boundaries with
+  recovery/integrity checks, idle maintenance, a deterministic watcher-churn
+  soak harness (12 -> 4320 simulated minutes), path-handling tests and a
+  security-review record. The fuzz session ran 808,548 executions in 0.25
+  CPU-hours (0.23 % of the 12 h/family/month budget), with no finding, so R12
+  stays Open. F-1 accepts UNC/device roots and reads them over SMB; F-2 leaves
+  `RelPath` unvalidated; F-3 does not run `quick_check` on open.
+- Chosen: record 8.2/8.4 as In progress with the exact remainders; keep R12
+  Open; queue the 72 h soak in the PERF QUEUE; put F-1's policy (refuse network
+  roots outright vs an explicit opt-in ADR) in the maintainer queue; F-2/F-3
+  need core/store source changes in a later wave.
+- Revert: none; the tests and harness are additive.
+- Links: [security review](../validation/h1-security-review.md),
+  [poc audit](../validation/poc-conformance-audit.md) A15-A17,
+  [PR #131](https://github.com/bgeneto/seeky/pull/131)
+
+### D-0141 - ADR-0046 accepted; the BM25 carrier is the query-time one (2026-11-30)
+- By: acceptance reviewer `llm:deepseek-flash@2026-11-30`, recorded by the orchestrator
+- Question: accept the query-time BM25 carrier over a generation build key.
+- Evidence: `as_built_default_is_byte_identical` (stock path unchanged),
+  `bm25_parameters_reach_the_lexical_query` (configured pair reaches the
+  backend), `non_decomposable_expression_is_typed_not_overridden` (an explicit
+  pair the backend cannot honor is `InvalidBm25Parameters`, never a silent
+  stock fallback), and `bm25_carrier_default_matches_the_length_config` (the
+  duplicated constants cannot desync). SPEC-0006 §4.6 lists the variant (v0.5).
+- Chosen: accept the ADR; no default value changes (1.2/0.75 stay) and no
+  rebuild or migration is needed to tune a value. The first review rejected a
+  silent fallback on the identifier expression, which PR #132 fixed.
+- Revert: remove `search_with_bm25`, `Bm25Parameters` and the one call site; no
+  stored state changes.
+- Links: [ADR-0046](../adr/0046-bm25-parameters-with-the-query.md),
+  [SPEC-0010](../specs/SPEC-0010-ranking-pipeline.md) R34, PR #127, PR #132
+
+### D-0140 - ADR-0048 accepted; the stack is final for 1.0 (2026-11-30)
+- By: acceptance reviewer `llm:deepseek-flash@2026-11-30`, recorded by the orchestrator
+- Question: confirm the 1.0 default retrieval stack on the `dev` split under
+  ADR-0047 decision 4.
+- Evidence: Stage C dev 45.66 weighted nDCG@10 (BM25-only 28.98, dense-only
+  33.34), the identifier repair +11.48 [+7.82, +15.26], no category below -2.0.
+  The reviewer re-verified every number, the corrected Stage A spread
+  (67.54/66.89/63.24) and Stage B ordering (a8m 71.99 vs 66.42/65.54).
+- Chosen: accept ADR-0048 (delegated). The non-Latin slice (n=11, -4.89)
+  remains a disclosed finding with a paired slice bootstrap owed; Q2 is claimed
+  only on categories. No locked budget or default value changed.
+- Revert: supersede ADR-0048; the stack ADRs return to provisional.
+- Links: [ADR-0048](../adr/0048-1-0-default-stack-confirmed-on-dev.md),
+  [Stage C report](../benchmarks/results/2026-11-30-stage-c-dev/report.md),
+  ADR-0047
+
+### D-0140 - Appendix A lists every light-markup variant; no user list (2026-11-30)
+- By: maintainer, SPEC-0008 Appendix A v0.6
+- Question: `.adoc`, `.typ`, `.tex` and many other plain-text formats were
+  never indexed, because Appendix A is an allowlist. Should users add their
+  own extensions instead?
+- Options: a user-defined extension list (plain text only, behind a block
+  list); an extensive fixed list mapped to existing text extractors.
+- Chosen: the extensive fixed list (59 extensions: TeX/Typst/AsciiDoc/Org and
+  other light markup, Markdown/HTML/XML/JSON variants, subtitles, calendar and
+  contact files, TSV). Every entry reuses a line-based extractor, so the binary
+  test, the 25 MB cap, and `Malformed` handling are unchanged. No user list.
+  Excluded on purpose: binaries, archives, media, databases, `env`,
+  `ini`/`cfg`/`conf`/`properties`, `ipynb`, `svg`.
+- Revert: remove the v0.6 rows from Appendix A and `SUPPORTED_EXTENSIONS`.
+- Links: [SPEC-0008](../specs/SPEC-0008-document-extraction.md) Appendix A
+
+### D-0139 - The test pool leaves the 1.0 path; Stage C runs on dev (2026-11-30)
+- By: maintainer, WP-1.7, ADR-0047
+- Question: D-0136 left the `sdc-v2` test pool and every test confirmation
+  waiting on a pooling path that the SPEC-0003-R21 guard refuses.
+- Options: a `pool` purpose plus a test review cycle (D-0136 a); a run under a
+  confirmation that exposes `test` (b); the pool with the first confirmation
+  (c); decide 1.0 on `dev` and keep `test` sealed.
+- Chosen: decide 1.0 on `dev` and keep `test` sealed (ADR-0047). Stage C runs
+  on the full `sdc-v2` `dev` split with predeclared candidates and no tuning;
+  ADR-0030/0031/0034/0035/0043 can be finalized on it. The guard is unchanged,
+  no `pool` purpose is added, and the test pool and `sdc-v2.1` become an
+  optional post-1.0 held-out audit. This resolves D-0136.
+- Revert: supersede ADR-0047 and reopen D-0136's options.
+- Links: [ADR-0047](../adr/0047-release-1-0-decides-on-dev.md), D-0136
+
+### D-0138 - Identifier terms are required, and a short list is not a failed run (2026-11-30)
+- By: orchestrator, WP-4.2/WP-4.7/WP-4.9, SPEC-0010 R15, ADR-0029
+- Question: the analyzer classified identifier queries but the lexical query ORed
+  every key, so exact identifiers were outranked; and the two Q1 candidate arms
+  could not be measured.
+- Evidence: on `sdc-v2` dev, with the same index and config, requiring the
+  identifier tokens raises weighted nDCG@10 by +11.48 points [+7.82, +15.26]
+  (macro +11.21, MRR +12.38, Success@1 +13.72; Recall@100 -0.48
+  [-1.45, 0.00]) and `exact_identifier` by 17.72 points; no category drops more
+  than 2.0. The MMR floor-0 and identifier-emphasis arms each aborted with
+  `INSUFFICIENT_DEPTH` on q-sdc-v1-000195 (92 distinct documents after dedupe),
+  while the default returns 100+ at the same depth.
+- Chosen: keep the identifier repair (a correctness fix with named tests, no
+  config value changed). Keep both candidate defaults (`min_rel_ratio` 0.25,
+  `rrf` k=60), because a candidate without evidence cannot displace a default.
+  Treat the short list as a harness gap: a query with fewer than the metric
+  cutoff legal documents must score with that metric marked unavailable, not
+  abort the whole run; the fix and the re-run are queued for the next wave.
+- Revert: restore the optional `OR` in `query::lexical_query_for`; it is one
+  function and no stored state changes.
+- Links: [SPEC-0010](../specs/SPEC-0010-ranking-and-fusion.md) R15,
+  [`report.md`](../benchmarks/results/2026-11-30-q1-identifier-fix/report.md),
+  [PR #130](https://github.com/bgeneto/seeky/pull/130), D-0131
+
+### D-0137 - The reranker ships constructed but off, and its pack is outside D2 (2026-11-30)
+- By: orchestrator, WP-4.8, SPEC-0010 R44-R49, ADR-0037
+- Question: the cross-encoder construction and cache are ready, but no model may
+  become the default before the Q6/S6 report, and the pack's 195 MB would break
+  the 350 MB D2 set if it were part of it.
+- Evidence: the licence screen admits `hindsight-ai/hs-rerank-1` (MIT, pinned
+  `6bc7caf4…`, 160,582,339 B ONNX) as the primary and
+  `Alibaba-NLP/gte-multilingual-reranker-base` (Apache-2.0) as an export-only
+  reference; `jinaai` (CC-BY-NC) and mmarco (training data) are excluded. The
+  committed WP-0.6 numbers put a 10-pair pass at ≈0.99 s p95, inside S6.
+- Chosen: construct the reranker at open, cache it, fail open, and name no pack
+  by default; the pack is an optional download outside D2 (ADR-0037 decision 2),
+  so ADR-0037/ADR-0040 are unchanged. Adoption waits for Q6 (≥ +3.0 nDCG@10 with
+  a CI excluding zero) and S6 ≤ 1,500 ms at 10 pairs.
+- Revert: delete the pack recipe and the construction module; the ranking
+  config hash and the default path are untouched.
+- Links: [SPEC-0010](../specs/SPEC-0010-ranking-and-fusion.md) R44-R49,
+  [ADR-0037](../adr/0037-d2-default-download-350-mb.md),
+  [PR #129](https://github.com/bgeneto/seeky/pull/129)
+
+### D-0136 - The test pool waits on a non-decisional pooling path (2026-11-30)
+- By: orchestrator, WP-1.7, SPEC-0004 §5.6, ADR-0029 decision 5
+- Question: step 1b needs the depth-20 `test` pool of the predeclared panel
+  (BM25, PoC hybrid, dense-only), but `seeky-bench eval --split test` rejects
+  every invocation that is not `--purpose confirm` with a confirmation manifest
+  (`tools/seeky-bench/src/lib.rs`), and that manifest names a decision, its
+  systems and its gates. Pooling is not a decision.
+- Evidence: `eval --split test` exits with "test split requires --confirmation";
+  `--purpose screen`/`deploy` is rejected; no other command writes `run.trec`.
+  Forcing it would either mark the test split exposed under a false
+  confirmation or need a guard change that agents may not make silently.
+- Chosen: stop the pooling chain and report the exact gate. Options are in the
+  maintainer queue: a `pool` purpose restricted to `test_pool_system_ids`
+  (recommended), a real confirmation that accepts the exposure, or shipping the
+  pool with the first confirmation. Nothing is graded and no test run is made
+  until the maintainer picks one. The dev decisions proceed; each states that
+  its confirming test run is pending `sdc-v2.1`.
+- Revert: delete this entry once the chosen option lands and the chain runs.
+- Links: [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.6,
+  SPEC-0003 test gate, D-0135
+
+### D-0135 - The B0 panel keeps the RRF hybrid and the test pool is a new version (2026-11-30)
+- By: orchestrator, WP-1.7, SPEC-0004 §5.6, maintainer objective
+- Question: after the published `sdc-v2` dev B0, which ranking default stands, and
+  how is the `test` pool published without editing a frozen set?
+- Evidence: dev weighted nDCG@10 (226 evaluated queries) is PoC hybrid 34.19,
+  BM25-only 28.98, dense-only 33.34. PoC vs BM25 is +5.20 points [+2.18, +8.39];
+  dense-only vs BM25 is +4.36 [+0.05, +8.82] and dense-only vs PoC is -0.84
+  [-4.21, +2.70], a tie. Q2 regressions are `exact_identifier` for PoC and
+  `known_item`/`needle_in_haystack` for dense-only.
+- Chosen: keep the RRF hybrid default (a tie keeps the default; the win confirms
+  it) and give the Q2 regressions to the Q1 lane. Publish the depth-20 `test`
+  pool of the predeclared panel (BM25, PoC hybrid, dense-only) as a successor
+  version `sdc-v2.1` (`supersedes: sdc-v2`), never by editing `sdc-v2`; its new
+  judgments follow the same draft/review/adjudicate chain, and an unrepresentable
+  test query is excluded per query, never graded 0 (D-0133).
+- Revert: a later Stage C/test confirmation with a paired CI excluding zero
+  replaces the default and the version; neither is locked by this entry.
+- Links: [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.6,
+  [`report.md`](../benchmarks/results/2026-11-30-sdc-v2-b0/report.md), D-0119,
+  D-0133
+
+### D-0134 - Reviewer-implicit acceptance completes the 2,313 skipped pairs (2026-11-30)
+- By: orchestrator, WP-1.7, SPEC-0004 §5.5, maintainer hard stop
+- Question: the published-pool gate named 2,313 pooled pairs the single pass
+  never decided; a new adjudication pass was forbidden without approval.
+- Evidence: they are exactly two reviewer-implied classes: draft grade-0 pairs
+  of a `reject` query (the reject asserts none answers), and documents a
+  `fix_grades` row does not list or lists with its draft grade (the row lists
+  changes). The reviewer's verdict already covers both; a third model would
+  re-decide what the record states.
+- Chosen: complete the provenance, not the grades: a reject verifies its
+  query's draft zeros; an unlisted or evidence-only `fix_grades` document is
+  verified at its draft grade; passages follow their document. The reviewer
+  identity is recorded as verifier. Self-verification is refused: an
+  evidence-only change the reviewer itself drafted cannot be verified this way,
+  so those 38 queries joined the recorded exclusion (D-0133). The generated
+  draft set's structural minima and split derivation are waived only when
+  `excluded_queries` is recorded, because the exclusion is the disclosed cause.
+- Revert: drop the completion step and re-run the classes through a targeted
+  third-family pass.
+- Links: [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.5,
+  D-0118, D-0133
+
+### D-0133 - The unresolved queries leave sdc-v2 dev (2026-11-30)
+- By: orchestrator, WP-1.7, SPEC-0004 §5.5/§5.6, maintainer hard stop
+- Question: after the single evidence pass, which pooled pairs cannot be
+  represented, and what happens to their queries?
+- Evidence: 5,127 adjudication rows; 11 unjudgeable pairs; 147 adjudicated
+  grade 2/3 rows without a valid pooled evidence citation; 67 exploratory
+  grade 2/3 rows that an adjudication row cannot label; and a growing set of
+  verified documents whose cited evidence passage has no decided positive
+  judgment. The exclusion set converged at **57 dev queries** (of 360), listed
+  with per-query reasons in
+  `bench/qrels/sdc/drafts/sdc-v2-dev.excluded-queries.jsonl`; the assembled
+  draft has **303 dev queries**, and its manifest records the exclusions.
+- Options: grade the unresolved pairs 0 (forbidden), keep re-asking (forbidden
+  by the hard stop), or remove the queries and record them.
+- Chosen: remove the queries from sdc-v2 dev, never grade 0, list every id with
+  its reason, and keep them eligible for a later set. `assemble` records
+  `excluded_queries`; `apply-adjudication` skips their log rows against the
+  filtered pool. The exclusion is auditable and reversible.
+- Revert: re-run the pair(s) in a later set with a correct evidence contract
+  and drop the exclusion rows.
+- Links: [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.5/§5.6,
+  D-0118, D-0122
+
+### D-0132 - The session channel carries a typed terminal failure (2026-11-30)
+- By: acceptance reviewer `llm:deepseek-flash@2026-11-30`, WP-4.3 / SPEC-0002;
+  records the SPEC-0002 v2.1 acceptance and follows D-0103
+- Question: how does a session that fails after admission reach the desktop,
+  given D-0103's recorded gap?
+- Options: (A) leave the gap and record it; (B) add one narrow terminal control
+  message on the existing `start_search` channel.
+- Chosen: (B), [SPEC-0002](../specs/SPEC-0002-engine-api.md) v2.1:
+  `SessionMessage { Update(Box<SearchUpdate>) | Failed(SessionFailure {
+  session_id, cause }) }`, untagged so an update's wire bytes stay the v1
+  `SearchUpdate` (R41); `Failed` is sent exactly once, only for the active
+  session, after the updates it kept; `Completed`/`Cancelled`/`Superseded`
+  send none; the payload is a category only (store, generation_unavailable,
+  shutdown_timeout, ranking, internal; R36). The types are in `seeky-engine`
+  (the §10.4.3 `SessionError` is an engine type), re-exported to the shell;
+  the forwarder moves them unchanged (ADR-0015). R35 stays Open (its named
+  `required_failure_is_typed_and_keeps_earlier_updates` is not the shipped
+  `failed_session_ends_the_channel_with_one_terminal_message`); R46 stays
+  Implemented and gains `failed_outcome_maps_to_one_terminal_message`;
+  SPEC-0014-R27's UI half stays Open (transport unblocked, localized
+  error/retry pending).
+- Revert: delete the post-`Finished` `SessionMessage::Failed` branch and the
+  `Channel<SessionMessage>` type, restore `Channel<SearchUpdate>`, and keep the
+  DTO and unknown-id behavior; the D-0103 gap returns.
+- Links: SPEC-0002 v2.1 §10.4.1/§10.4.5,
+  [PR #118](https://github.com/bgeneto/seeky/pull/118), D-0103,
+  [SPEC-0014](../specs/SPEC-0014-desktop-experience.md) R27
+
+### D-0131 - The default analyzer stays uniform; language routing is available but not adopted (2026-11-30)
+- By: worker, WP-3.9; recorded at the orchestrator level
+- Question: should the lexical index route a per-document-language analyzer
+  (for example English stemming) by default?
+- Evidence: `AnalyzerPolicy::ByDocumentLanguage` is implemented and puts the
+  analyzer in the lexical build key while reusing every vector
+  (`analyzer_change_rebuilds_lexical_only`). On the committed `sdc-smoke` dev
+  slice, the English `porter` route scores nDCG@10 0.4697 against the uniform
+  analyzer's 0.5003 (en −2.49, pt −4.02 points), reproducing the WP-2.7
+  finding.
+- Chosen: keep `AnalyzerPolicy::Uniform` (byte-identical config and goldens).
+  The routing mechanism and `ReadSnapshot::document_languages` stay available
+  for a later ADR-0030 decision; mixed pt/en routing needs the §3(b)/Q15
+  mechanism. Engine selection of a routed policy is a follow-up.
+- Revert: adopt a routed policy only with a bake-off that shows no pt/en loss.
+- Links: [SPEC-0008](../specs/SPEC-0008-document-extraction.md) R16,
+  [WP-3.9 report](../benchmarks/results/2026-11-30-language-routing/),
+  [PR #120](https://github.com/bgeneto/seeky/pull/120)
+
+### D-0130 - Requests never set a reasoning or effort parameter (2026-11-30)
+- By: maintainer directive, recorded by the orchestrator; supersedes D-0124
+- Question: may the pool-drafter send `reasoning_effort` to choose a cheaper,
+  faster adjudicator path?
+- Evidence: the maintainer's directive is that the tool must never send or set
+  reasoning/effort; the parameter also produced empty, truncated replies
+  (`finish_reason: length`, `content_chars: 0`) that read as parser failures.
+- Chosen: remove the option entirely. `OpenAICompatibleClient` has no such
+  field, `adjudicate` has no `--reasoning-effort` flag, the launcher passes
+  none, and a test asserts the request carries no reasoning/effort key. The
+  endpoint's own default governs. `--max-tokens` stays as a response cap.
+- Revert: only a superseding ADR-0029 decision can reintroduce the parameter.
+- Links: D-0124 (superseded), [D-0129](decision-log.md)
+
+### D-0129 - The adjudicator runs at a 32,768-token budget (2026-11-30)
+- By: orchestrator, WP-1.7, SPEC-0004 §5.5
+- Question: after switching the adjudication to `--no-json-mode`, the run
+  failed 44 % of the first 80 pairs with `reply with one JSON object only`.
+  Was the mode wrong, or something else?
+- Evidence: the failure rows now carry a content-free reply shape (commit
+  `0b5bd30`): every failure is `finish_reason: length`,
+  `completion_tokens: 8192`, `content_chars: 0`. The model spent the whole
+  8,192-token budget on reasoning and returned no content, exactly the review
+  failure D-0120 fixed by raising the budget. A single medium-effort probe
+  with `--no-json-mode` answered in 16.5 s with a valid object, so the mode is
+  fine.
+- Options: lower the effort (tried; no token gain), retry blindly (each retry
+  truncates the same way), or raise the budget.
+- Chosen: raise the adjudication budget to 32,768 tokens (the review value);
+  the cache key does not include request parameters, so the run resumes from
+  the 1,567 decisions already cached. Failures are not cached, so the affected
+  pairs are retried once the budget changes.
+- Revert: drop the budget to 8,192 if a cost ceiling requires it; expect the
+  same pairs to fail again.
+- Links: [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.5,
+  [D-0120](decision-log.md), [D-0124](decision-log.md)
+
+### D-0128 - ADR-0044 is accepted as the structured-extraction default (2026-11-30)
+- By: acceptance reviewer `llm:deepseek-flash@2026-11-30`, WP-3.4 / WP-1.8
+- Question: should the structured in-process extractor be the engine's only
+  extraction path, and should the WP-1.8 smoke gate re-baseline for the
+  resulting text change?
+- Options: (A) keep the as-built extractor until PDFium lands; (B) make
+  `InProcessExtraction` the default, remove `AsBuiltExtraction`, and re-baseline
+  the smoke gate under this ADR.
+- Chosen: (B), [ADR-0044](../adr/0044-structured-extraction-default.md),
+  accepted under ADR-0029. `Engine::open` always uses `InProcessExtraction`
+  (PDFium when configured); `SEEKY_CHUNK_PROFILE` selects only the benchmark
+  chunk plan; `AsBuiltExtraction` is removed; classification comes from
+  `seeky_core::SUPPORTED_EXTENSIONS` (SPEC-0007-R40); an empty or image-only
+  file keeps a file row and filename entry with a typed `Skipped` reason
+  (SPEC-0008-R8); the per-chunk token estimate is SPEC-0008-R21 and already
+  wired, and R16 stays wholly Open as the analyzer-change requirement.
+  Evidence: the post-#112 dev run indexes 8,110/9,000 `sdc-s` documents
+  (5,589 as built; +2,521: RTF +634, ODT +629, EPUB +631, EML +627), passages
+  5,829 → 8,344, weighted nDCG@10 0.2504 → 0.3222 (+7.17 points [4.56, 9.90],
+  p = 0.0001), non-Latin 0.2519 → 0.2943; PDF 840 and PNG 50 remain unindexed
+  (PDFium/OCR, WP-3.8). The WP-1.8 lexical golden is baseline 2 (D-0015); the
+  smoke re-baseline is authorized by the `smoke-rebaseline: ADR-0044` line once
+  the maintainer applies the `smoke-rebaseline` label. No locked budget changes
+  (S/I/R/D untouched).
+- Revert: restore `AsBuiltExtraction`, switch `Engine::open` back to it, restore
+  the lexical golden to baseline 1, keep the #112 decoder fix, and authorize the
+  inverse smoke-gate change (a superseding ADR plus its
+  `smoke-rebaseline: ADR-NNNN` line and the maintainer's label); record the
+  evidence in the decision log.
+- Links: [ADR-0044](../adr/0044-structured-extraction-default.md),
+  [PR #111](https://github.com/bgeneto/seeky/pull/111),
+  [extraction-wiring report](../benchmarks/results/2026-11-30-extraction-wiring/report.md),
+  D-0015
+
+### D-0127 - The default pack declares only the deployed graph (2026-11-30)
+- By: worker, WP-2.12; recorded at the delegated acceptance
+- Question: how can the fp32 parity reference stay evidence without shipping
+  in the pack?
+- Options: declare both variants (the 424 MB fp32 graph, and `seeky-infer`
+  preflights `variants[0]`, so it would load the wrong graph); declare and
+  ship only the deployed graph.
+- Chosen: the latter. The pack (`tools/model-export/recipes/bekko-a8m/`)
+  declares only `text_published_mixed.onnx` (130,099,924 B, SHA-256
+  `5f9c543…`); the fp32 reference stays in the bake-off directory as evidence,
+  and the 16-record parity check loads the deployed variant. Revert: declare
+  both after the `variants[0]` preflight defect is fixed.
+- Links: [ADR-0043](../adr/0043-default-text-embedding-model.md) decision 2,
+  [B1 report](../benchmarks/results/2026-11-30-b1/report.md) §3 finding 5
+
+### D-0126 - B1 is blocked on engine wiring and the ranking control (2026-11-30)
+- By: worker, WP-2.12; recorded at the delegated acceptance
+- Question: can the plan's B1 be measured on the current tree?
+- Options: hand-wire another lane's paths, or report the measurable part and
+  keep B1 open.
+- Chosen: report B1-HEAD and keep B1 open. The structured extractor is not
+  wired into `Engine::open` (coverage 62.1 %, identical to B0) and there is no
+  B0-ranking control (`Engine::search_ranked`, SPEC-0010-R58, is Open), so the
+  +5.15 weighted nDCG@10 is pipeline drift, not attributable to the embedder.
+  Revert: re-run B1 after WP-3.4's wiring and R58 land.
+- Links: [B1 report](../benchmarks/results/2026-11-30-b1/report.md),
+  [ADR-0043](../adr/0043-default-text-embedding-model.md) decision 5
+
+### D-0125 - ADR-0043 is accepted as the provisional default text embedder (2026-11-30)
+- By: acceptance reviewer `llm:deepseek-flash@2026-11-30`, WP-2.12 / WP-2.6
+- Question: does a default text embedder exist before WP-2.6 Stage C, and which
+  artifact is it?
+- Options: (A) no default until Stage C on `sdc-v2`; (B) the Stage B compact
+  finalist as a reversible provisional default.
+- Chosen: (B), [ADR-0043](../adr/0043-default-text-embedding-model.md),
+  accepted under ADR-0029: `hotchpotch/bekko-embedding-v1-a8m@c721113d`,
+  deployed as the official `published_mixed` ONNX graph on CPU
+  (`text_published_mixed.onnx`, 130,099,924 B, SHA-256 `5f9c543…`),
+  `space_id = bekko-a8m/2026.11.r1`, one declared variant. Provisional until
+  WP-2.6 Stage C on `sdc-v2`; a significant loss to another finalist or a Q2
+  failure at Stage C, or a significant B1 loss against B0, reverts through a
+  superseding ADR to the winning finalist with a new `space_id` and a new index
+  generation. No locked budget changes (D2 350 MB, ADR-0037); the B1-HEAD
+  +5.15 is pipeline drift, not model-attributable, and the B1 trigger is not
+  yet evaluable against the defined B1.
+- Revert: supersede ADR-0043 with the Stage C winner (or the maintainer's
+  chosen finalist) and rebuild the index generation; the maintainer may also
+  reset the ADR to Proposed (ADR-0029 decision 6).
+- Links: [ADR-0043](../adr/0043-default-text-embedding-model.md),
+  [PR #113](https://github.com/bgeneto/seeky/pull/113),
+  [Stage A/B reports](../benchmarks/results/2026-11-28-embedding-bakeoff/),
+  [B0](../benchmarks/results/2026-11-30-baseline-b0/report.md)/[B1](../benchmarks/results/2026-11-30-b1/report.md) reports
+
+### D-0124 - The adjudicator runs at medium reasoning effort under the provider's rate limit (2026-11-30)
+- By: orchestrator, WP-1.7, SPEC-0004 §5.5
+- Question: after the top-up, real adjudication requests took about 150 s and
+  3,000-8,500 completion tokens each (almost all reasoning) and the run made
+  1-2 pairs/min at 8 workers, while a real request answered HTTP 429 and a
+  tiny probe answered 200. Why, and what should change?
+- Evidence: the gateway is rate-limited by tokens, not by concurrency. A
+  5,114-char pair adjudicated with `reasoning_effort: medium` returned the
+  same verdict in 31 s with 1,318 completion tokens (1,194 reasoning);
+  `reasoning_effort: low` was indistinguishable (32 s, 1,424 tokens). At the
+  default effort the same kind of pair cost ~4,000 tokens and ~150 s.
+- Options: keep the default effort and accept days of runtime; raise
+  concurrency (forbidden here, and it does not lift a token limit); switch
+  the third family (new provenance and cost); or lower the reasoning budget
+  and disclose it.
+- Chosen: `reasoning_effort: medium` for the remaining pairs through a new
+  `--reasoning-effort` option on `pool_drafter adjudicate`. The endpoint
+  default remains for review, and the 1,061 decisions already cached were
+  made at the default effort; the run resumes from them. The final report
+  discloses the mixed effort and the revert rule: if a spot-check shows the
+  medium-effort answers disagreeing with the draft and the reviewer where the
+  default would not, the remaining pairs go back to the default effort.
+- Revert: drop `--reasoning-effort` from the launcher; the cache stays valid
+  because the key does not include the request parameter.
+- Proof: 130 pool-drafter tests, including the request-body test (the field
+  is absent unless configured); the run resumes at 1,061 cached decisions.
+- Links: [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.5,
+  [D-0118](decision-log.md)
+
+### D-0123 - The adjudicator deployment cooldown: keep the model, retry every 15 minutes (2026-11-30)
+- By: orchestrator, WP-1.7, SPEC-0004 §5.5
+- Question: the adjudication stopped producing rows at 1,036/5,127 (last write
+  08:27) although the process was alive and the endpoint answered a tiny
+  request. Why?
+- Evidence: one real adjudication request returned HTTP 429 with
+  `Retry-After: 17110` and "No deployments available for selected model ...
+  All deployments for selected model are in cooldown. Passed model=
+  google_ai/gemini-4-neon". `google_ai/gemini-4-hydrogen` is also cooling
+  down; a tiny request to `google_ai/claude-sonnet` returned 200. The key is
+  valid; the adjudicator model has no live deployment for about 4 h 45 min.
+- Options: wait and retry the same command, switch to another Gemini variant
+  (also down), switch to a costlier family (Claude), or grade the pairs with
+  the draft (forbidden).
+- Chosen: keep the intended third family and retry. The same
+  `run-adjudicate.ps1` command runs every 15 minutes up to 12 h, but only
+  after a cheap probe of the model, so a run never grinds through thousands
+  of 429s; the reply cache resumes at the 1,036 decisions already made and
+  the output log is written only when the pass completes. Switching to
+  Claude was rejected for now: it is a different quality/provenance claim
+  and materially more expensive on the maintainer's topped-up credits, for a
+  temporary outage that the 12 h window covers. If the cooldown outlasts the
+  window, a new entry will record the replacement model and start a fresh
+  log under its own identity.
+- Revert: delete the retry automation and run the command by hand; nothing
+  in the cache or the log depends on the schedule.
+- Links: [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.5,
+  [D-0109](decision-log.md)
+
+### D-0122 - An unjudgeable pair is re-asked once with the document's filename (2026-11-30)
+- By: orchestrator, WP-1.7, SPEC-0004 §5.5
+- Question: the third family returned `unjudgeable` for three pooled pairs
+  of `q-sdc-v1-000405` (`filename_partial`, "Supply Agreement — building
+  maintenance (cópia idêntica 212).pdf"), saying no filename or duplicate
+  metadata was provided. R24 still requires every pooled pair to be judged
+  before freezing, and an unjudgeable pair may never become grade 0.
+- Evidence: the adjudication evidence deliberately omits paths; the three
+  documents are same-titled contracts (`doc-contracts-en-06857`,
+  `-07337`, `-06002`) whose relative paths differ from the query's file. The
+  corpus holds the requested copy (`doc-contracts-en-00212-copy-byte-212`,
+  relative path `.../arquivo/Supply Agreement — building maintenance (cópia
+  idêntica 212).pdf`), which the depth-20 union did not pool; it carries a
+  verified sdc-v1 grade 3. Without the filename the third family cannot tell
+  a sibling from the copy, which is exactly what it said.
+- Options: grade 0 (forbidden), leave them unjudged (blocks R24), re-run the
+  whole adjudication with filenames (invalidates 5,127 cache keys), or re-ask
+  only the unjudgeable pairs with their filename.
+- Chosen: re-ask only the unjudgeable pairs. `adjudicate --retry-unjudgeable`
+  rebuilds those evidences with `document.filename` (the corpus relative
+  path) and nothing else, reuses every other cached decision, and replaces
+  the unjudgeable rows in the log. The prompt, the record schema, and every
+  other evidence message are unchanged, so the cache stays valid. If the
+  second answer is still unjudgeable the row stays unjudgeable and the pair
+  stays unjudged and disclosed, never grade 0.
+- Revert: drop `--retry-unjudgeable`; the three pairs would remain
+  unjudgeable and the set could not be frozen.
+- Proof: 129 pool-drafter tests, including the filename-bearing retry
+  evidence and the row replacement; the retry then runs on the real log.
+- Links: [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.5,
+  R24, [D-0118](decision-log.md)
+
+### D-0121 - A fix_query reply may carry the rewrite's judgments; its pooled pairs are adjudicated (2026-11-30)
+- By: orchestrator, WP-1.7, SPEC-0004 §5.5, ADR-0026
+- Question: five of the review failures were `fix_query carries the rewrite;
+  its judgments are a separate draft`, but the committed prompt tells the
+  reviewer that a `fix_query` is "a rewrite and its full judgments". Which
+  side is wrong?
+- Evidence: the prompt text (`docs/benchmarks/judgment-review-prompt.md`,
+  Step 7) asks for the rewrite's judgments; the tool's validator rejected
+  `document_grades`/`passage_grades` on a `fix_query` row, so the reviewer's
+  answer could never be accepted. `apply-review` already ignores a
+  `fix_query` (it changes nothing and reports the query), and `adjudicate`
+  ignored it too, which would have left every pooled pair of those queries in
+  `state: draft` and blocked publication.
+- Options: change the prompt (v2 plus a redraft of the affected pairs), drop
+  the reviewer's rewrite, apply the rewrite's grades to the old query, or
+  align the validator with prompt v1 and route the pooled pairs to the third
+  family.
+- Chosen: align the validator with prompt v1. A `fix_query` row may carry the
+  grades it was asked for; they are recorded in the log but never applied to
+  the current query. `plan_adjudication` treats a `fix_query` like
+  `needs_adjudication`: every still-draft pooled document becomes a
+  `needs_adjudication` dispute, and the proposed rewrite rides along in
+  `review.proposed_query` as context. The query is never removed (D-0116,
+  D-0118) and every pooled pair gets an explicit grade. No prompt change, so
+  no redraft is needed.
+- Revert: restore the validator error and decide the affected queries some
+  other way; their pooled pairs would again stay draft.
+- Proof: 127 pool-drafter tests, including a `fix_query` reply with grades
+  that parses and a `fix_query` plan that selects the query's draft document
+  and carries the rewrite; the offline chain then applies their decisions.
+- Links: [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.5,
+  [prompt](../benchmarks/judgment-review-prompt.md),
+  [D-0116](decision-log.md), [D-0118](decision-log.md)
+
+### D-0120 - Review and adjudication get a reasoning-sized token budget (2026-11-30)
+- By: orchestrator, WP-1.7, SPEC-0004
+- Question: the restarted review failed 25 of its first 30 queries with
+  `reply with one JSON object only`. Why?
+- Evidence: every failed row stored `finish_reason: length`,
+  `completion_tokens: 8192`, `content_chars: 0`: the reasoning endpoint spent
+  the whole 8,192-token budget before emitting any JSON. Three successful
+  reviews had already reached 8,158 tokens, and the 109 pre-402 reviews had
+  run at the same ceiling, so the budget was the failure, not the prompt or
+  the evidence. The prompt digest, evidence, and cache key are unchanged.
+- Options: shrink the evidence (changes what is reviewed), ask the endpoint
+  to cap reasoning (not exposed), retry blindly at the same budget (each
+  retry deterministically hits the same ceiling), or raise the budget.
+- Chosen: raise the budget. `run-sdc-v2-dev-review.ps1` takes `-MaxTokens`
+  (default 32,768) and `-Timeout` (default 600 s) and passes them to
+  `pool_drafter review`; the adjudication launcher uses 8,192 tokens and
+  600 s because its CLI default of 2,048 was never exercised against a
+  reasoning model. Failed replies are not cached, so a re-run retries exactly
+  those queries; the reviewer prompt stays v1 (no redraft needed).
+- Revert: pass `-MaxTokens 8192` to the launcher if a smaller budget is
+  required again.
+- Links: [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md),
+  [D-0108](decision-log.md), [D-0114](decision-log.md)
+
+### D-0119 - An adjudicated grade 2/3 must cite a positive, decided passage (2026-11-30)
+- By: orchestrator, SPEC-0004 5.5/SPEC-0006
+- Question: the full-chain simulation (every pair adjudicated) failed assembly
+  with `PROVENANCE_INCOMPLETE` on 12 documents; why?
+- Evidence: 12 of 9,288 decided documents carried the drafter's evidence
+  passage ids into the adjudicated row, and those passages were graded 0 (the
+  drafter can cite what it graded 0). The assembler rightly refuses a verified
+  or adjudicated grade 2/3 whose evidence is not a decided positive passage.
+  Example: `q-sdc-v1-000085`/`doc-contracts-en-04232` cited `p:b-0003` graded 0.
+- Options: relax the assembler rule (weakens provenance), adjudicate passages
+  in a new reply schema (prompt v2), or make the apply step pick valid evidence.
+- Chosen: `apply-adjudication`, for an adjudicated grade of 2 or 3, keeps only
+  evidence ids whose passage is graded 1 or higher and otherwise falls back to
+  the document's positive passages, which the same step marks decided; if none
+  exists it raises the typed error. Grades 0 and 1 are unchanged. This is the
+  adjudicator's decision applied to the evidence it already cites, not a new
+  grade by the tool.
+- Proof: with the fix the fully adjudicated simulation assembled 9,288
+  documents and 12,969 passages, all eight `sdc_v2 check` gates pass with
+  `pool_unjudged: 0`, and `judgments publish` (to a temp path) plus strict
+  `judgments validate` both exit 0 (51,340 documents, 69,896 passages). The
+  simulated artifacts were deleted; no judgment of record was written.
+- Revert: only with a different evidence rule in SPEC-0006/SPEC-0004.
+- Links: [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) 5.5,
+  [SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md),
+  [D-0118](decision-log.md)
+
+### D-0118 - Rejected queries are adjudicated pair by pair, never dropped (2026-11-30)
+- By: orchestrator, SPEC-0004 5.5/5.6
+- Question: the dry-run assembly on real data passed every gate except
+  `frozen_pool_has_no_unjudged_candidate` (9,054 draft pairs; publish refuses),
+  so D-0116's "keep the drafts and disclose" cannot publish `sdc-v2`. How do a
+  rejected query's pooled pairs reach an explicit grade?
+- Evidence: the 81 rejects cover 2,665 draft document pairs; 1,497 have a grade
+  above 0. A reviewer that rejects a query implicitly grades every listed
+  document 0 (none of them answers it), which is the correct document-level
+  grade even when the query's true target exists but was not pooled.
+- Chosen: `sdc_v2 filter-review --rejects` writes the dropped rows to a
+  separate log that `apply-review` never sees; `pool_drafter adjudicate
+  --rejects` maps each reject to one `changed_grade` dispute per positive draft
+  pair, with `review_grade: 0` and the reviewer's notes as the reason, and the
+  third family decides. The query keeps its carried v1 judgments, no query is
+  dropped, and every pooled pair ends `verified` or `adjudicated`; a pair the
+  adjudicator calls `unjudgeable` stays unjudged, is disclosed, and publish
+  refuses - the honest outcome.
+- Check on real data (109 reviewed queries): 1,547 disputes - 1,497 from
+  rejects and 50 changed grades - with 1,168 already-zero pairs and 3 accepted
+  queries skipped.
+- Revert: drop the `--rejects` log and publish nothing until a different
+  answerability rule exists.
+- Links: [D-0116](decision-log.md), [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md)
+  5.5/5.6, [ADR-0026](../adr/0026-llm-assisted-judgment-drafting.md)
+
+### D-0117 - The checkout-independent order and identity work is proposed, not implemented (2026-11-30)
+- By: orchestrator, WP-1.7
+- Question: D-0099 (tie order follows the absolute-path `doc_id`) and D-0100
+  (an index is not reconstructible from its record) block attributable
+  cross-rebuild comparisons; what is the rule, and may it be implemented now?
+- Options: implement the cheapest change (root-relative tie-break) immediately,
+  do the full identity change now, or write the decision first.
+- Chosen: [ADR-0041](../adr/0041-checkout-independent-order-and-identity.md) is
+  Proposed with a three-part rule: same-tree/same-commit comparisons until it
+  lands; tie-break by root-relative path before `doc_id`, which needs a
+  SPEC-0002 R18/R41 amendment and a re-captured fixture; then
+  `doc_id = hash(root_key, rel_path)` with a declared root key and a schema
+  bump; in parallel, record manifest hash, generator profile/seed, chunking
+  recipe, and mtime policy in `index.metadata.json`. No engine code changes
+  until a separate reviewer accepts the ADR (ADR-0029).
+- Why not implement now: the order change is a ranking behavior change that
+  freezes a new v1 order and invalidates the current golden; the identity change
+  is a schema bump. Both must be measured as their own before/after, and the
+  sdc-v2 B0 is same-tree, so neither blocks it.
+- Revert: amend the Proposed ADR; nothing is implemented.
+- Links: [ADR-0041](../adr/0041-checkout-independent-order-and-identity.md),
+  [D-0099](decision-log.md), [D-0100](decision-log.md),
+  [SPEC-0002](../specs/SPEC-0002-engine-api.md), [SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md)
+
+### D-0116 - A prompt-v1 reject is not applied to sdc-v2 without whole-corpus evidence (2026-11-30)
+- By: orchestrator, SPEC-0004 5.6/ADR-0026
+- Question: the 109 completed reviews carry 81 `reject` verdicts (74 %), most
+  arguing the query is "unanswerable"; should the log be applied?
+- Evidence: the reviewer sees only the pooled documents and is told it cannot
+  discover missing documents. For the 50 rejected queries that name an
+  identifier (e.g. `CT-2025-01247`), that identifier occurs in exactly one
+  `sdc-s` document, so the "no occurrence anywhere" claim is false; the
+  identifier simply was not pooled, which is a recall failure, not an
+  unanswerable query. No rejected identifier was actually absent from the
+  corpus. The other 31 rejects are `needle_in_haystack` (19),
+  `filename_partial` (6), and six identifier-shaped queries the pattern did not
+  match.
+- Options: apply the log as written (drops ~81 of 302 dev queries and hides
+  recall failures), reject only the new pool rows and keep the query (needs an
+  apply-review rule change), or leave the log unapplied until a third family
+  decides.
+- Chosen: the partial log is not applied and `sdc-v2` stays unpublished. When
+  the review resumes, a reject is kept as a low-confidence dispute: the query
+  keeps its `sdc-v1` judgments, its new pool rows stay unverified (so they are
+  excluded and disclosed), and the per-category reject rate is reported. A
+  reviewer cannot remove a query on pooled-only evidence (ADR-0026).
+- Revert: apply rejects normally once SPEC-0004 defines a whole-corpus
+  answerability check or a v2 reviewer prompt proves absence.
+- Links: [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) 5.5/5.6,
+  [D-0109](decision-log.md), [ADR-0026](../adr/0026-llm-assisted-judgment-drafting.md)
+
+### D-0115 - The reviewer endpoint ran out of credits (HTTP 402) at 109/302 queries (2026-11-30)
+- By: orchestrator, SPEC-0004 R24
+- Question: the prompt-v1 review ended with `complete: false` after the second
+  pass; why?
+- Evidence: the first pass recorded 105 of 302 queries as "HTTP 402"; the
+  resumed pass answered 402 for all 193 remaining requests with 0 attempts.
+  402 is payment required, not a transient or per-reply failure. The reviewer
+  is `opengateway/deepseek-v4.1-flash-ultrafast` behind
+  `SEEKY_DRAFT_BASE_URL`/`SEEKY_DRAFT_API_KEY` (D-0109).
+- Tool change: 401/402/403 now raise `FatalClientError` and abort the review or
+  adjudication run, cancelling queued requests, instead of writing one failure
+  row per query. 429/5xx still retry (D-0108 budget unchanged).
+- Decision: stop. Credits are a money hard stop (AGENTS.md 4), so the
+  15-minute review automation and the finished draft-retry automation are
+  paused; the 109 accepted replies stay in the resumable cache
+  (`review-responses.jsonl`, ignored by git); the partial log is kept outside
+  the repository. Resume with `resume-review.ps1` after a top-up; nothing in
+  the prompt, brief, model identity, or set changes, so the cache is reused.
+- Revert: none; re-enable the automation when the endpoint answers again.
+- Links: [D-0108](decision-log.md), [D-0109](decision-log.md),
+  [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) R24
+
+### D-0114 - Reply parsers read inside a think block, not only outside it (2026-11-30)
+- By: orchestrator, SPEC-0004 R24/ADR-0026
+- Question: the prompt-v1 review failed about 40 % of queries with "reply with
+  one JSON object only" although the reviewer endpoint answered them; why?
+- Cause: the parsers stripped `<think>...</think>` *before* searching for the
+  JSON, and a reasoning reply can carry the only object inside that block, so
+  the strip deleted the answer. A greedy `\{.*\}` also spanned two objects.
+- Options: edit prompt v1 (forbidden; a prompt change is v2 plus a redraft of
+  the affected pairs), tolerate the loss and re-run until it passes (wastes
+  hours and hides a tool defect), or fix the tool's extraction.
+- Chosen: a shared `pool_drafter.replies.reply_objects` yields outermost
+  balanced objects from the think-stripped reply first and the raw reply
+  second. `review` takes the first object that validates as that query's
+  review; `adjudicate` and `judge` take the first decodable object and keep
+  their own validation. Prompt v1, brief v1, cache keys, row shapes, and the
+  already-accepted replies are unchanged; a failed reply was never cached as a
+  review, so the resume launcher retries it under the new parser.
+- Revert: restore `_THINK.sub` + one greedy match only if a future endpoint
+  provably never emits think blocks; the review log keeps its provenance.
+- Links: [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) 5.6,
+  [D-0104](decision-log.md), [D-0109](decision-log.md),
+  [ADR-0026](../adr/0026-llm-assisted-judgment-drafting.md)
+
+### D-0113 - `cancel()` returns false when the worker won the terminal race (2026-11-30)
+- By: orchestrator, WP-4.3/SPEC-0002-R32
+- Question: a slow runner can publish `Completed` between `request_cancel()` and
+  cancel's own `terminate(Cancelled)`, so `cancel()` returned true while the
+  session ended `Completed`; what does "true" mean?
+- Options: leave the test tolerant of either outcome, or make the return value
+  match the published terminal.
+- Chosen: `cancel()` returns `terminate(Cancelled)`'s first-wins result. True
+  now means the session actually transitioned to `Cancelled`; false covers an
+  already-terminal or already-completed session, including the worker winning
+  the race. The call remains non-blocking and idempotent; no update is
+  delivered after it returns. The test asserts `Cancelled` only when true and
+  accepts any terminal otherwise.
+- Revert: only with a different terminal-arbitration design; the R32 contract
+  (true = transitioned) stays.
+- Links: [SPEC-0002](../specs/SPEC-0002-engine-api.md) R32,
+  [D-0111](decision-log.md)
+
+### D-0112 - sdc-v2 is assembled as a split-frozen successor of sdc-v1 (2026-11-30)
+- By: orchestrator, WP-1.7/SPEC-0004 R24
+- Question: `sdc-generator freeze-split` refuses a draft that already carries
+  pool rows, and the draft layout uses `pools.draft.jsonl` rather than the
+  published `pools.dev.jsonl`; how is sdc-v2 built and published?
+- Options: hand-edit the frozen set (rejected), change the generator (spec
+  change), or assemble the successor directly as `split_frozen`.
+- Chosen: `tools/sdc-v2 prepare-review` writes the state-`draft` set that
+  `qrels-drafter apply-review` needs; after the third-family adjudication,
+  `sdc_v2 assemble --state split_frozen` carries sdc-v1's queries and verified
+  judgments, adds only verified/adjudicated pool rows, re-computes the per-split
+  digests and refuses unless they equal sdc-v1's, sets `supersedes: sdc-v1`,
+  `test_exposure: unexposed`, and the v1 panel plus `b0-dense-only`; `check`
+  runs the generator validator; `publish` writes the split-named files
+  (`pools.dev.jsonl`, empty `pools.test.jsonl`); strict `judgments validate`
+  closes. Pooled pairs left unjudged are disclosed by count, never graded 0.
+- Revert: a generator/spec change that supports pooling before freezing can
+  replace the split-frozen path; the assembled rows and report stay.
+- Links: [PR #106](https://github.com/bgeneto/seeky/pull/106),
+  [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) 4.7/5.6,
+  [pool-drafts README](../../bench/qrels/sdc/pool-drafts/README.md)
+
+### D-0111 - The progressive fixtures avoid exact-score ties and accept an already-terminal cancel (2026-11-30)
+- By: orchestrator, WP-4.3
+- Question: on the pinned Ubuntu 24.04 runner,
+  `session_emissions_match_the_committed_fixture` drifts on the beta/gamma
+  equal-score tie (D-0099's path-derived `doc_id`) and
+  `cancel_at_any_boundary_terminates_within_s4` sometimes reaches a completed
+  session before the requested boundary; both are test assumptions, not
+  ranking changes.
+- Options: change production tie-breaking (violates SPEC-0002-R41's frozen v1
+  order), or fix the fixtures/tests and keep D-0099 open for the identity fix.
+- Chosen: the fixture corpus gives beta/gamma different body lengths so no
+  exact-score tie exists; the committed fixture is re-captured. The cancel test
+  treats an already-terminal `Finished(_)` as valid when `cancel()` returned
+  false and only applies the 200 ms bound to an actual cancellation. No
+  production code, v1 payload, score, or order changed; D-0099 remains the real
+  identity fix before cross-rebuild comparisons.
+- Revert: restore the old corpus/cancel assertions only with the path-independent
+  `doc_id` fix and a re-captured fixture.
+- Links: [D-0099](decision-log.md), [SPEC-0002](../specs/SPEC-0002-engine-api.md)
+  R38/R41
+
+### D-0110 - Adjudicated grades use `verified` or `adjudicated` per SPEC-0004 provenance (2026-11-30)
+- By: orchestrator, WP-1.7/SPEC-0004 R24
+- Question: after `apply-review`, a changed grade is the reviewer's own draft, so
+  a third family cannot be a second verifier of the original draft; how should
+  the adjudicator's decision be recorded?
+- Options: force `state: verified` + `adjudicated_by` everywhere (the generator
+  validator rejects it), or follow SPEC-0004's state rules per case.
+- Chosen: follow the schema. A `fix_grades` change (now drafted by the reviewer)
+  is verified by the third family: `state: verified`, `verified_by` appends the
+  adjudicator, `adjudicated_by` stays null, and the log keeps both the draft and
+  review grades. A `needs_adjudication` query (still drafted by the inkling)
+  takes the reviewer as the second participant and becomes `state: adjudicated`
+  with `adjudicated_by: llm:gemini-4-neon@2026-11-30`. Both pass the generator's
+  provenance validator; the applied qrels records the adjudicator in
+  `verified_by`/`adjudicated_by` and the apply run takes `--adjudicated-by`.
+  The fixed seven-key adjudication log row itself has no identity field and the
+  prompt hash lives only in the run summary; adding either needs a
+  SPEC-0004/qrels-drafter schema change and is deferred. `apply-review`
+  overwriting the original `drafted_by` is the cause.
+- Revert: if the log schema gains the identity or `apply-review` preserves the
+  original drafter, the changed rows can become `adjudicated`; the decisions do
+  not change.
+- Links: [PR #108](https://github.com/bgeneto/seeky/pull/108),
+  [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) 4.6/5.5,
+  [D-0109](decision-log.md)
+
+### D-0109 - The sdc-v2 review runs with prompt v1 on DeepSeek v4.1 Flash (2026-11-30)
+- By: orchestrator, WP-1.7/SPEC-0004 R24
+- Question: how is the pool reviewed, with which exact model/identity, and how
+  does the log reach the judgment set?
+- Options: an agentic reviewer with file access (not reusable unattended), or a
+  per-query self-contained prompt on the OpenAI-compatible endpoint.
+- Chosen: `tools/pool-drafter review` builds one self-contained prompt per
+  query from prompt v1 plus the query, its draft grades and the graded passage
+  evidence; the endpoint model is
+  `opengateway/deepseek-v4.1-flash-ultrafast`, recorded as
+  `llm:deepseek-v4.1-flash@2026-11-30` (the run date), at most 16 workers, with
+  a resumable reply cache. It writes only the prompt-v1 log; it never mutates
+  the drafts. The log is applied by `qrels-drafter apply-review`, which needs a
+  state-`draft` set (queries + pool qrels); `tools/sdc-v2 prepare-review` will
+  provide it. Reviewer changes become the reviewer's own drafts and require the
+  third-family adjudication (D-0110); a `fix_query` is reported, not applied.
+- Revert: a new reviewer or prompt version is a new review run over the drafts;
+  the old log stays.
+- Links: [PR #105](https://github.com/bgeneto/seeky/pull/105),
+  [judgment review prompt](../benchmarks/judgment-review-prompt.md),
+  [pool-drafter README](../../tools/pool-drafter/README.md)
+
+### D-0108 - The sdc-v2 launcher allows 600 s per draft request (2026-11-30)
+- By: orchestrator, WP-1.7/SPEC-0004 R24
+- Question: the drafter's default per-request timeout is 180 s while a
+  reasoning reply is ~2,900 tokens and the endpoint can queue 16 of them; a
+  timed-out request is retried and only slows the cache.
+- Options: keep 180 s, or raise the per-request budget for this long job.
+- Chosen: `scripts/run-sdc-v2-dev.ps1` takes `-Timeout` (default 600 s) and
+  passes `--timeout` only in draft mode. The current in-flight run keeps 180 s;
+  every resume uses 600 s. No model, identity, brief, or output changes; the
+  cache is the source of truth.
+- Revert: pass `-Timeout 180` on the next run.
+- Links: [pool-drafter README](../../tools/pool-drafter/README.md), D-0107
+
+### D-0107 - The sdc-v2 draft stays on the `FUPiA`/Inkling-2-Mini backend (2026-11-30)
+- By: orchestrator, WP-1.7/SPEC-0004 R24
+- Question: the `FUPiA` drafter emits about 1,020 reasoning tokens per pair
+  and the endpoint's aggregate draft throughput is roughly 0.04-0.06 pairs/s
+  (a 40-70 h run); should the draft switch to a faster alias?
+- Options: `FUPiA-fast` (faster tiny-request latency), the direct
+  `Inkling-2-Mini` alias, or keep `FUPiA` and run resumably.
+- Chosen: keep `FUPiA`. It and `Inkling-2-Mini` share the same system
+  fingerprint (`vllm-0.34.0rc1.dev1178+g555d0e316-4113305e`), so they are the
+  declared drafter; `FUPiA-fast` has a different fingerprint
+  (`fp_020ef1d3d8`), i.e. a different backend/model, and switching would change
+  the drafter identity and quality. The draft is resumable from
+  `responses.jsonl`; run it in 8 h detached windows and re-launch until complete.
+  The rate and the disclosure go into the morning report.
+- Revert: if the maintainer reconfigures the same model on a faster backend,
+  keep the identity and re-run the remaining pairs from the cache.
+- Links: [pool-drafts README](../../bench/qrels/sdc/pool-drafts/README.md),
+  D-0104
+
+### D-0106 - The shell projects six index/provider/config surfaces through `seeky-engine` (2026-11-30)
+- By: orchestrator, WP-7.4/WP-7.6/WP-7.7
+- Question: how does the shell expose index status/mode, reindex, config
+  snapshot, provider diagnostics and reveal without a direct dependency on the
+  banned `seeky-core` crate, and what do those projections return?
+- Options: add a `seeky-desktop` wrapper to `deny.toml` (a maintainer hard
+  stop), or re-export the needed pure types from `seeky-engine`.
+- Chosen: re-export `GovernorMode`, `GovernorStatus`, `IndexStatus`,
+  `ReindexScope`, and `PROVIDER_DIAGNOSTICS_SCHEMA_VERSION` from `seeky-engine`
+  (additive, no behavior change) and keep the shell's only engine edge.
+  `get_index_status` returns the engine status plus per-root coverage;
+  `set_index_mode` maps `default|full_speed|paused`; `reindex` returns the
+  post-enqueue `IndexStatus` because `JobHandle` has no cross-IPC identity and a
+  blocking `wait()`; `config_snapshot` returns the canonical document plus its
+  SHA-256; `get_provider_diagnostics` returns the engine envelope and the sink
+  forwards one envelope per provider event; `reveal_document` reveals, never
+  opens. `index-event` remains Open: `IndexControl::subscribe()` exists but is
+  not reachable in a form that lets the shell own a forwarder, and no WP names
+  the channel yet.
+- Revert: when `index-event` gets a WP and a shell-reachable forwarder, add it;
+  the re-exports and the six projections stay.
+- Links: [PR #103](https://github.com/bgeneto/seeky/pull/103),
+  [SPEC-0014](../specs/SPEC-0014-desktop-experience.md) 4.8.1,
+  [SPEC-0002](../specs/SPEC-0002-engine-api.md) 10.4.5,
+  [deny.toml](../../deny.toml)
+
+### D-0104 - How the `sdc-v2` depth-20 pool is drafted and which systems enter it (2026-11-29)
 - By: maintainer decision (2026-11-29), recorded by the orchestrator, WP-1.7 / SPEC-0004 R24
 - Question: the B0 reports show 82-89 % of top-20 results unjudged on
   `sdc-v1` dev, so Q1/Q2/Q3 and every ranking decision (WP-2.6 Stage B/C,

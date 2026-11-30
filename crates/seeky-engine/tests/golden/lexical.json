@@ -2,6 +2,7 @@
   "poc_commit": "5943bc61a3354978fe93750af71c1a3a3d16eb44",
   "backend": "lexical-only",
   "seeky_version": "0.1.0",
+  "golden_baseline_version": 2,
   "queries": [
     {
       "query": "renewal",
@@ -65,7 +66,7 @@
           "rank": 1,
           "path": "budget.md",
           "start": 0,
-          "end": 107,
+          "end": 104,
           "page": null,
           "matched": [
             "bm25",
@@ -82,7 +83,7 @@
           "rank": 1,
           "path": "project.md",
           "start": 0,
-          "end": 131,
+          "end": 128,
           "page": null,
           "matched": [
             "bm25"
@@ -114,7 +115,7 @@
           "rank": 1,
           "path": "budget.md",
           "start": 0,
-          "end": 107,
+          "end": 104,
           "page": null,
           "matched": [
             "bm25",
@@ -126,7 +127,7 @@
           "rank": 2,
           "path": "project.md",
           "start": 0,
-          "end": 131,
+          "end": 128,
           "page": null,
           "matched": [
             "bm25"
@@ -154,7 +155,7 @@
           "rank": 1,
           "path": "budget.md",
           "start": 0,
-          "end": 107,
+          "end": 104,
           "page": null,
           "matched": [
             "bm25",
@@ -166,7 +167,7 @@
           "rank": 2,
           "path": "project.md",
           "start": 0,
-          "end": 131,
+          "end": 128,
           "page": null,
           "matched": [
             "bm25",

@@ -1,6 +1,7 @@
 // SPEC-0014-R22, R23, R25-R27: submit, supersede, cancel, busy, and failure
-// over the WP-4.3 shell contract (`start_search` returns on admission; the
-// channel carries only `SearchUpdate`; `is_final` closes the session).
+// over the SPEC-0002 v2.1 session contract (`start_search` returns on
+// admission; the channel carries `SearchUpdate` emissions and one typed
+// terminal `SessionFailure`; `is_final` closes a successful session).
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
@@ -15,6 +16,7 @@ import {
 import {
   SEMANTIC_PENDING,
   fakeSearchApi,
+  makeFailure,
   makeHit,
   makeUpdate,
 } from "./search-fixtures.ts";
@@ -401,6 +403,86 @@ describe("busy and failure (SPEC-0014 R26, R27)", () => {
     await controller.retry();
     assert.equal(fake.calls.length, 3);
     assert.equal(fake.calls[2].request.query, "second");
+  });
+
+  test("a_terminal_failure_keeps_the_list_and_retries_the_same_query", async () => {
+    const fake = fakeSearchApi();
+    const controller = createSearchController(fake.api);
+    controller.setDraft("first");
+    await controller.submit();
+    fake.emit(
+      0,
+      makeUpdate({ session_id: 1, sequence: 0, hits: [makeHit("a", 1)] }),
+    );
+
+    fake.emit(0, makeFailure("generation_unavailable", 1));
+    const state = controller.getState();
+    assert.equal(state.outcome, "failed");
+    assert.equal(state.failure, "generation_unavailable");
+    assert.deepEqual(noticeKeys(state), {
+      busy: null,
+      error: "search.error.sessionFailed.generationUnavailable",
+      retry: "search.action.retry",
+    });
+    assert.deepEqual(
+      controller.rows().map((row) => row.key),
+      ["a:1"],
+    );
+
+    // A second terminal message is not a second error (R21, R27).
+    const failed = controller.getState();
+    fake.emit(0, makeFailure("store", 1));
+    assert.equal(controller.getState(), failed);
+
+    await controller.retry();
+    assert.equal(fake.calls.length, 2);
+    assert.equal(fake.calls[1].request.query, "first");
+    assert.equal(controller.getState().outcome, null);
+    assert.equal(controller.getState().failure, null);
+  });
+
+  test("a_terminal_failure_before_admission_is_adopted", async () => {
+    const fake = fakeSearchApi();
+    fake.holdAdmission();
+    const controller = createSearchController(fake.api);
+    controller.setDraft("needle");
+    const pending = controller.submit();
+    // The failure names the admitted session before the promise settles.
+    fake.emit(0, makeFailure("shutdown_timeout", 42));
+    fake.admit(0, 42);
+    await pending;
+
+    const state = controller.getState();
+    assert.equal(state.outcome, "failed");
+    assert.equal(state.failure, "shutdown_timeout");
+    assert.equal(state.slot?.id, 42);
+    assert.equal(state.slot?.terminal, true);
+    assert.deepEqual(state.retry, { query: "needle", filters: null });
+  });
+
+  test("a_failure_from_an_older_session_is_discarded", async () => {
+    const fake = fakeSearchApi();
+    fake.holdAdmission();
+    const controller = createSearchController(fake.api);
+    controller.setDraft("needle");
+    const pending = controller.submit();
+    fake.emit(
+      0,
+      makeUpdate({ session_id: 42, sequence: 0, hits: [makeHit("a", 1)] }),
+    );
+    // A late failure of a retired session never poisons the active one.
+    fake.emit(0, makeFailure("store", 7));
+
+    const state = controller.getState();
+    assert.equal(state.outcome, null);
+    assert.equal(state.failure, null);
+    assert.deepEqual(
+      controller.rows().map((row) => row.key),
+      ["a:1"],
+    );
+    fake.admit(0, 42);
+    await pending;
+    assert.equal(controller.getState().outcome, null);
   });
 });
 

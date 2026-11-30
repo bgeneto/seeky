@@ -1,21 +1,19 @@
-//! Ed25519 detached-signature verification of the asset manifest
-//! (SPEC-0013-R2, R3).
+//! Dormant Ed25519 detached-signature verification of the asset manifest.
 //!
-//! The client compiles in public keys only. Verification order is fixed:
+//! ADR-0042 pins the manifest by compiling it into the application, so the
+//! release path never calls this module; it remains for a future remote
+//! catalog and for the non-shipping SPEC-0015 release-trust helper. Nothing
+//! here fetches a key or generates one (SPEC-0013-R3).
+//!
+//! The original verification order is preserved for that future use:
 //! `signing_key_id` (untrusted bytes, key selection only) → signature over the
-//! exact bytes of `manifest.json` → schema and field validation. Nothing else
-//! from the untrusted document is read before the signature verifies, and the
-//! resulting [`VerifiedManifest`] is the only way to reach selection or
-//! planning code.
-//!
-//! There is no runtime key fetch and no key generation here: rotating a key is
-//! an application update that extends [`TRUSTED_KEYS`].
+//! exact bytes of `manifest.json` → schema and field validation.
 
 use ed25519_dalek::{Signature, VerifyingKey};
-use seeky_core::AssetManifest;
 use sha2::{Digest, Sha256};
 
-use crate::manifest::{parse_app_version, parse_manifest, version_is_newer};
+use crate::manifest::parse_manifest;
+use crate::trusted::{DevOverrideRecord, VerifiedManifest};
 use crate::{ProvisionError, SignatureRejection};
 
 /// A public key the client trusts, identified by the manifest's
@@ -44,23 +42,6 @@ impl TrustedKey {
 /// replaces the placeholder with the published key's public half, every
 /// signature is rejected — the safe direction, since no one can sign for it.
 pub const TRUSTED_KEYS: &[TrustedKey] = &[TrustedKey::new("k1", [0xa5; 32])];
-
-/// One development-override record kept with a verified manifest
-/// (SPEC-0013-R3).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct DevOverrideRecord;
-
-impl DevOverrideRecord {
-    /// The prominent warning the shell must show and the record must carry.
-    pub const WARNING: &'static str = "SECURITY: manifest signature verification is disabled by \
-         the explicit development override; this build must never be released";
-
-    /// The warning text.
-    #[must_use]
-    pub fn warning(self) -> &'static str {
-        Self::WARNING
-    }
-}
 
 /// Proof that a caller passed the development override flag explicitly
 /// (debug builds only, SPEC-0013-R3).
@@ -153,7 +134,7 @@ impl Verifier {
         }
 
         let manifest = parse_manifest(manifest_bytes)?;
-        if manifest.signing_key_id != key_id {
+        if manifest.signing_key_id.as_deref() != Some(key_id.as_str()) {
             // The key hint and the signed document disagree; the schema cannot
             // produce this after a successful serde parse, so treat it as a
             // rejected signature rather than trusting either value.
@@ -162,12 +143,12 @@ impl Verifier {
             ));
         }
 
-        Ok(VerifiedManifest {
-            sha256: digest(manifest_bytes),
+        Ok(VerifiedManifest::from_parts(
             manifest,
-            signing_key_id: key_id,
-            dev_override: self.dev_unsigned.then_some(DevOverrideRecord),
-        })
+            digest(manifest_bytes),
+            Some(key_id),
+            self.dev_unsigned.then_some(DevOverrideRecord),
+        ))
     }
 
     /// Verify the manifest and refuse it as a whole when it requires a newer
@@ -183,7 +164,7 @@ impl Verifier {
         running_version: &str,
     ) -> Result<VerifiedManifest, ProvisionError> {
         let verified = self.verify_manifest(manifest_bytes, signature_bytes)?;
-        check_app_compatibility(&verified, running_version)?;
+        crate::manifest::check_app_compatibility(&verified, running_version)?;
         Ok(verified)
     }
 
@@ -197,75 +178,6 @@ impl Verifier {
     }
 }
 
-/// A manifest whose signature verified over its exact bytes.
-///
-/// Construction is private to this module: selection and planning accept this
-/// type, so no code path can use an unverified manifest (SPEC-0013-R2).
-#[derive(Clone, Debug)]
-pub struct VerifiedManifest {
-    manifest: AssetManifest,
-    sha256: [u8; 32],
-    signing_key_id: String,
-    dev_override: Option<DevOverrideRecord>,
-}
-
-impl VerifiedManifest {
-    /// The parsed manifest.
-    #[must_use]
-    pub fn manifest(&self) -> &AssetManifest {
-        &self.manifest
-    }
-
-    /// SHA-256 of the exact `manifest.json` bytes that were verified.
-    #[must_use]
-    pub fn sha256(&self) -> [u8; 32] {
-        self.sha256
-    }
-
-    /// The key ID whose signature verified.
-    #[must_use]
-    pub fn signing_key_id(&self) -> &str {
-        &self.signing_key_id
-    }
-
-    /// The development-override record, when the debug override was in force.
-    #[must_use]
-    pub fn dev_override_record(&self) -> Option<DevOverrideRecord> {
-        self.dev_override
-    }
-}
-
-/// Refuse a manifest whose `minimum_app_version` is newer than the running
-/// application (SPEC-0013-R7).
-///
-/// # Errors
-///
-/// `VersionMismatch` when the manifest requires a newer application, or when
-/// either version cannot be compared.
-pub fn check_app_compatibility(
-    manifest: &VerifiedManifest,
-    running_version: &str,
-) -> Result<(), ProvisionError> {
-    let required = &manifest.manifest().minimum_app_version;
-    let required_parsed = parse_app_version(required).ok_or(ProvisionError::ManifestInvalid(
-        crate::ManifestError::InvalidAppVersion {
-            field: "minimum_app_version",
-        },
-    ))?;
-    let running_parsed =
-        parse_app_version(running_version).ok_or_else(|| ProvisionError::VersionMismatch {
-            required: required.clone(),
-            running: running_version.to_owned(),
-        })?;
-    if version_is_newer(&required_parsed, &running_parsed) {
-        return Err(ProvisionError::VersionMismatch {
-            required: required.clone(),
-            running: running_version.to_owned(),
-        });
-    }
-    Ok(())
-}
-
 /// Read only `signing_key_id` from the untrusted bytes.
 ///
 /// The helper struct deliberately ignores every other field, so the verifier
@@ -273,12 +185,16 @@ pub fn check_app_compatibility(
 fn signing_key_id(manifest_bytes: &[u8]) -> Result<String, ProvisionError> {
     #[derive(serde::Deserialize)]
     struct KeyHint {
-        signing_key_id: String,
+        signing_key_id: Option<String>,
     }
 
     let hint: KeyHint = serde_json::from_slice(manifest_bytes)
         .map_err(|_| ProvisionError::signature(SignatureRejection::MalformedKeyHint))?;
-    Ok(hint.signing_key_id)
+    hint.signing_key_id
+        .filter(|key_id| !key_id.trim().is_empty())
+        .ok_or(ProvisionError::signature(
+            SignatureRejection::MalformedKeyHint,
+        ))
 }
 
 /// Decode a signature file: exactly 128 lowercase hex characters, nothing else.
@@ -321,9 +237,8 @@ fn digest(bytes: &[u8]) -> [u8; 32] {
 /// so no test key can ever verify a shipped manifest.
 #[cfg(test)]
 pub(crate) mod test_support {
-    use super::{TRUSTED_KEYS, TrustedKey, VerifiedManifest, Verifier};
+    use super::{TRUSTED_KEYS, TrustedKey, Verifier};
     use ed25519_dalek::{Signer, SigningKey};
-    use seeky_core::AssetManifest;
 
     /// Seed of the default test key pair.
     pub(crate) const TEST_ONLY_SEED: [u8; 32] = [0x42; 32];
@@ -362,15 +277,6 @@ pub(crate) mod test_support {
         signature_with(bytes, &TEST_ONLY_SEED)
     }
 
-    /// Sign and verify `manifest`, returning the `VerifiedManifest` selection
-    /// takes.
-    pub(crate) fn verified(manifest: &AssetManifest) -> VerifiedManifest {
-        let bytes = serde_json::to_vec(manifest).expect("fixture serializes");
-        verifier()
-            .verify_manifest(&bytes, &signature(&bytes))
-            .expect("the fixture signature verifies")
-    }
-
     /// The production key table, so a test can assert it does not contain the
     /// test key.
     pub(crate) fn production_keys() -> &'static [TrustedKey] {
@@ -400,7 +306,7 @@ mod tests {
             .verify_manifest(&bytes, &signed(&bytes))
             .expect("a valid signature is accepted");
         assert_eq!(verified.manifest().manifest_id, "stable-2026.12.01");
-        assert_eq!(verified.signing_key_id(), "k1");
+        assert_eq!(verified.signing_key_id(), Some("k1"));
         assert_eq!(verified.sha256(), digest(&bytes));
         assert!(verified.dev_override_record().is_none());
     }
@@ -446,7 +352,7 @@ mod tests {
     #[test]
     fn unknown_signing_key_id_is_signature_rejected() {
         let mut manifest = sample_manifest();
-        manifest.signing_key_id = "k9".to_owned();
+        manifest.signing_key_id = Some("k9".to_owned());
         let bytes = serde_json::to_vec(&manifest).expect("serialize");
         let verifier = test_support::verifier();
         assert!(matches!(

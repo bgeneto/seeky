@@ -1,10 +1,12 @@
 # pool-drafter (development tooling)
 
 Builds the SPEC-0004 §5.6 depth-20 pool of a set of TREC runs against a
-published SDC judgment set, and drafts a candidate judgment for every pooled
-`(query, document)` pair that has no judgment yet. It is the drafting half of
-`sdc-v2` (SPEC-0004 R24). Nothing here ships; no engine crate imports it;
-standard library only.
+published SDC judgment set, drafts a candidate judgment for every pooled
+`(query, document)` pair that has no judgment yet, verifies those drafts
+with the committed prompt v1 under a **different** model family, and
+adjudicates the disputes that review leaves with a **third** family. It is the
+drafting, reviewing, and adjudicating half of `sdc-v2` (SPEC-0004 R20, R21,
+R24). Nothing here ships; no engine crate imports it; standard library only.
 
 `qrels-drafter` stays offline (ADR-0028, its network-boundary test). This tool
 is the separate hosted drafter that ADR-0028 allows **for synthetic,
@@ -12,7 +14,7 @@ redistributable corpora only**. Never point it at real or private documents.
 
 ## What it writes
 
-Into `--output`:
+Into `--output` for `plan`/`draft`/`emit`:
 
 | File | Content |
 |---|---|
@@ -29,11 +31,29 @@ Every draft carries `drafted_by: llm:<model-id>@<revision>`,
 [`judgment-review-prompt.md`](../../docs/benchmarks/judgment-review-prompt.md)
 (ADR-0026); the drafter never verifies its own drafts.
 
+`review` writes the prompt-v1 log (to `--output`, conventionally
+`bench/qrels/sdc/reviews/<set>.<reviewer>.prompt-v1.jsonl`) and its resumable
+reply cache (`review-responses.jsonl` in `--pool`, or `--cache`). It never
+touches the draft files: `qrels-drafter apply-review` applies the log.
+
 Replies are validated before they are kept (grade 0–3, only listed passage ids,
 grades 1–3 need positive evidence, grade 0 carries none, exploratory 2/3 need
 snake_case subtopic labels). An invalid reply is retried with the specific
 correction, up to three times; a pair that still fails stays missing and is
 retried on the next run.
+
+`adjudicate` writes the adjudication log (conventionally
+`bench/qrels/sdc/reviews/<set>.adjudication-v1.jsonl`) and its resumable reply
+cache (`adjudication-responses.jsonl` in `--pool`, or `--cache`).
+`apply-adjudication` writes a **new** directory:
+
+| Path | Content |
+|---|---|
+| `qrels.draft.documents.jsonl` | the pool's rows with each adjudicated grade and its new provenance |
+| `qrels.draft.passages.jsonl` | the pool's passage rows, with the drafts behind a decided document verified |
+| `queries.draft.jsonl` | the pool's queries, with an adjudicated `needs_adjudication` query decided |
+| `judgment-set.json`, `pools.draft.jsonl` | copied unchanged from the pool |
+| `adjudication-summary.json` | adjudicator, participants, applied pairs, unresolved pairs, state counts |
 
 ## Usage
 
@@ -60,6 +80,13 @@ python -m pool_drafter draft --judgment-set bench/qrels/sdc/sdc-v1 --split dev `
 
 # 3. Rebuild the files from the cache without calling the model.
 python -m pool_drafter emit ... (same arguments as draft, without --base-url)
+
+# 4. Review every draft with prompt v1, offline-side effects only (the log).
+python -m pool_drafter review --judgment-set bench/qrels/sdc/sdc-v1 --split dev `
+  --pool <out> --corpus <sdc-s tree> `
+  --output bench/qrels/sdc/reviews/sdc-v2.<reviewer>.prompt-v1.jsonl `
+  --base-url <OpenAI-compatible URL ending in /v1> --model <endpoint model name> `
+  --reviewed-by llm:<other-model-id>@<YYYY-MM-DD> --workers 4 --limit 10
 ```
 
 - `--run SYSTEM_ID[:RUN_ID]=PATH`: the system id is what the judgment set's
@@ -72,7 +99,156 @@ python -m pool_drafter emit ... (same arguments as draft, without --base-url)
 - `--drafted-by` must name the real model and an immutable revision; the
   endpoint alias (for example a LiteLLM model name) is refused as the revision
   (ADR-0028 decision 2).
-- Exit codes: 0 complete, 3 incomplete (pairs still missing), 2 error.
+- Exit codes: 0 complete, 3 incomplete (pairs or queries still missing), 2 error.
+
+### review
+
+A hosted reviewer has no file access, so each query is **one self-contained
+request**: the prompt v1 text as the system message, and one JSON object with
+the query, its draft document and passage grades, and the text, passages,
+cluster/version facts, and filter booleans of exactly the documents it
+drafted. The request is deterministic and bounded (`--document-chars`,
+`--passage-chars`, `--evidence-chars`), carries no path, and is keyed into the
+cache by its own hash, so a changed draft or corpus re-reviews and an unchanged
+one is skipped.
+
+Consequences of inline evidence, disclosed rather than hidden:
+
+- The reviewer cannot search the corpus outside the pooled documents, so the
+  Step 2 "did the draft miss a relevant document" check is not performed by
+  this pass and `missing_documents` stays empty. A missing judgment is found by
+  the assembly step or a human, not here.
+- `mixed_semantic_metadata` filters are decided from the booleans the tool
+  computes (`extension`, `folder_prefix`, `modified_after`, `modified_before`),
+  not from a path. An unsupported filter key is refused, never silently
+  unchecked.
+
+The reply is validated against the v1 OUTPUT schema and the draft: the verdict
+enum, grades 0–3, `draft_grade` equal to the draft, only ids from that query's
+draft, at least one evidence passage for a 2 or 3 with a positive passage
+grade, snake_case labels for an exploratory 2 or 3, an "accept" only when
+nothing changed and every check is true, and a non-empty `notes`. An invalid
+reply is retried with the correction up to three times.
+
+`--reviewed-by` must be `llm:<model-id>@<pinned revision or YYYY-MM-DD>`; the
+run is refused when that model's family or id is the drafter's (`llm:
+thinkingmachines/Inkling-2-Mini@…` vs `llm:Inkling-2-Mini@…` both count), which
+is ADR-0026's self-verification rule enforced before the first request. Only
+`state: draft` rows are reviewed: a `verified` or `rejected` row is skipped and
+counted, and any other state is refused. The log is not applied here.
+
+### adjudicate
+
+`qrels-drafter apply-review` leaves two kinds of record undecided: a
+`fix_grades` change becomes the reviewer's own draft, and a
+`needs_adjudication` query is untouched. SPEC-0004 §5.5 requires a
+disagreement that enters a frozen set to be adjudicated, so a **third** model,
+outside the Thinking Machines and DeepSeek families, decides exactly those
+records.
+
+```powershell
+$env:PYTHONPATH = "tools/pool-drafter"
+$env:SEEKY_DRAFT_API_KEY = "<key>"          # or SEEKY_DRAFT_BASE_URL for --base-url
+
+# 5. Decide every changed / undecided record with a third model (the log only).
+python -m pool_drafter adjudicate `
+  --judgment-set bench/qrels/sdc/sdc-v1 --split dev `
+  --pool bench/qrels/sdc/drafts/sdc-v2 `
+  --review-log bench/qrels/sdc/reviews/sdc-v2.<reviewer>.prompt-v1.jsonl `
+  --corpus <sdc-s tree> `
+  --output bench/qrels/sdc/reviews/sdc-v2.adjudication-v1.jsonl `
+  --base-url <OpenAI-compatible URL ending in /v1> `
+  --model google_ai/gemini-4-neon `
+  --adjudicated-by llm:gemini-4-neon@<YYYY-MM-DD> `
+  --workers 4            # 1..16; --limit 10 for a trial
+  # --no-json-mode       # vLLM/xgrammar endpoints ("Failed to advance FSM"): send no response_format
+
+# 6. Write the final qrels into a NEW directory (no network, never in place).
+python -m pool_drafter apply-adjudication `
+  --pool bench/qrels/sdc/drafts/sdc-v2 `
+  --adjudication bench/qrels/sdc/reviews/sdc-v2.adjudication-v1.jsonl `
+  --adjudicated-by llm:gemini-4-neon@<YYYY-MM-DD> `
+  --reviewed-by llm:<reviewer-id>@<YYYY-MM-DD> `
+  --output bench/qrels/sdc/drafts/sdc-v2-adjudicated
+```
+
+Dispute selection, from the applied log and the post-apply pool:
+
+| Log verdict | Adjudicated |
+|---|---|
+| `fix_grades` | each `(query, document)` whose `grade` differs from its `draft_grade` (an evidence-only change is not a grade dispute) |
+| `needs_adjudication` | every document of that query still in `state: draft` |
+| `accept`, `fix_query`, `reject` | nothing |
+
+A selected record that is no longer `state: draft`, a changed pair the pool does
+not hold, a pool grade that is neither the draft's nor the reviewer's, or a
+stale `needs_adjudication` query (no draft left) is refused, never guessed.
+
+Each disputed pair is **one self-contained request**: the versioned
+`adjudication-v1` instruction (in `pool_drafter/adjudicate.py`) as the system
+message, and one JSON object with the query, the document text and its
+passages with their current grades, the original draft grade and its reason
+(read from `responses.jsonl` when the pool still has it), the reviewer's grade
+and reason, and the reviewer's `query_checks` and `notes`. The prompt has no
+path and no document the adjudicator may not judge. The reply is one JSON
+object:
+
+```json
+{"query_id": "...", "document_id": "...", "verdict": "adjudicated | unjudgeable",
+ "grade": 2, "reason": "one sentence citing the text"}
+```
+
+`unjudgeable` carries no grade and is never turned into a 0: the pair stays a
+draft. The log row is written in this fixed key order:
+
+```json
+{"query_id": "q-...", "document_id": "doc-...", "draft_grade": 1,
+ "review_grade": 3, "adjudicated_grade": 3, "verdict": "adjudicated",
+ "notes": "the second passage states the flux directly"}
+```
+
+`review_grade` is `null` for a `needs_adjudication` record, and
+`adjudicated_grade` is `null` when `verdict` is `unjudgeable`. Rows are sorted
+by `(query_id, document_id)`. Replies are cached
+(`adjudication-responses.jsonl`), an invalid reply is retried with the
+correction up to three times, and the cache key includes the prompt hash, the
+two grades, and the message, so a changed pool re-asks.
+
+`--adjudicated-by` must be `llm:<model-id>@<YYYY-MM-DD>`, outside the Thinking
+Machines and DeepSeek families (`thinkingmachines`, `inkling`, `deepseek`, …);
+the run is refused before the first request otherwise, and also when the
+adjudicator's family already drafted a disputed record. Exit codes: 0 every
+dispute decided with a grade, 3 some pair is missing or unjudgeable, 2 error.
+
+**Apply and provenance.** `apply-adjudication` copies the pool's
+`judgment-set.json`, `queries.draft.jsonl`, `pools.draft.jsonl`, and the two
+qrels files into a new directory (an existing non-empty directory is refused),
+sets each adjudicated row's `grade`, appends the adjudicator to `verified_by`,
+preserves `drafted_by`, `llm_prompt_sha256`, `evidence_passage_ids`, and
+`subtopic_labels`, and also decides the still-draft passage judgments behind a
+decided document. A grade 0 clears the evidence; a grade 1–3 keeps it and,
+when the pool had none, falls back to the document's existing positive passage
+judgments. A document of a query whose `state` is `rejected` becomes
+`rejected`. `needs_adjudication` queries become decided once every document of
+them is adjudicated.
+
+The provenance rule is constrained by SPEC-0004 §4.6 and the generator's
+validator: `adjudicated_by` is legal only with `state: adjudicated`, which
+needs two distinct reviewers and a `drafted_by` that is not one of them. After
+`apply-review` a `fix_grades` change *is* the reviewer's own draft, so only the
+adjudicator can verify it: such a row is `state: verified` with
+`adjudicated_by: null`, and the two grades live in the adjudication log. For a
+`needs_adjudication` record (drafted by the drafter) `--reviewed-by` records the
+v1 reviewer as the second participant, and the row is `state: adjudicated` with
+`adjudicated_by` set. Both shapes pass the generator's own provenance
+validation (tested).
+
+Known gap, reported rather than hidden: an adjudication log row carries no
+adjudicator identity and no prompt hash (the row schema above is fixed), so
+`apply-adjudication` requires `--adjudicated-by` again and the prompt hash is
+in the run summary. A future row field (`adjudicated_by`,
+`adjudication_prompt_sha256`) would close it; that is a SPEC-0004 change, not a
+tool change.
 
 ## Where the results are
 
@@ -85,6 +261,12 @@ reads the key and endpoint from `SEEKY_DRAFT_API_KEY` and
 the next steps (review, assembly, publication). Decision and system choice:
 decision log D-0104.
 
+`scripts/run-sdc-v2-dev-review.ps1` runs `review` on that pool with the same
+key and endpoint (`-Model`, `-ReviewedBy`, `-Output`, `-Workers`, `-Limit`);
+re-run it to resume. Its log goes to `bench/qrels/sdc/reviews/` and is applied
+only by `qrels-drafter apply-review`, after which the reviewer's own changed
+records still need a second reviewer.
+
 ## Tests
 
 ```powershell
@@ -92,4 +274,13 @@ python -m unittest discover -s tools/pool-drafter/tests
 ```
 
 Hermetic: synthetic fixtures in a temporary directory and a fake model client;
-no network.
+no network. `test_pool_drafter.py` covers pooling and drafting;
+`test_review.py` covers the one-query prompt (its query, its drafts, its
+inline evidence, no paths), the prompt-v1 row shape, the invalid-reply matrix,
+the retry and resume paths, the worker cap, the self-review refusal, and the
+exit codes 0/2/3. `test_adjudicate.py` covers the dispute selection (changed
+grades and `needs_adjudication` only), the third-model prompt (both grades, the
+review evidence, no path), the reply matrix, `unjudgeable` never becoming 0,
+the retry/resume/cap paths, the Thinking Machines and DeepSeek family refusal,
+the apply provenance (including the generator's own validator), the rejected
+query and undecided query paths, and deterministic output.

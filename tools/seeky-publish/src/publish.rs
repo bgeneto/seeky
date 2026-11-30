@@ -1,17 +1,18 @@
 //! The publish contract (SPEC-0013-R5) and its CI-only entry point (R32).
 //!
-//! Order is the contract: hash every artifact, upload immutable keys, verify
-//! each key by re-downloading and re-hashing it, then sign, then publish
-//! `manifest.json.sig`, then `manifest.json` last.
+//! Order is the contract: hash every artifact, upload each one under its
+//! lowercase SHA-256 name to the draft release `assets-<manifest_id>`, verify
+//! every upload by re-downloading and re-hashing it, and only then write the
+//! canonical manifest for a pull request. An existing asset name is never
+//! replaced.
 
 use std::path::{Path, PathBuf};
 
-use ed25519_dalek::{Signer, SigningKey};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use crate::manifest::{self, AssetView, ManifestView};
-use crate::store::{ObjectStore, StoreError, is_contained_key};
+use crate::manifest::{self, ManifestView, ManifestWriter};
+use crate::store::{ReleaseStore, StoreError, is_contained_name};
 
 /// SPDX identifiers ADR-0022 allows in a shipped or published asset.
 const ALLOWED_SPDX: &[&str] = &[
@@ -32,7 +33,7 @@ const FORBIDDEN_SPDX_PREFIXES: &[&str] = &[
     "GPL", "AGPL", "LGPL", "CC-BY-NC", "CC-BY-ND", "CC-BY-SA", "SSPL", "BUSL",
 ];
 
-/// A publish failure. Display never carries a filesystem path.
+/// A publish failure. Display never carries a filesystem path or a credential.
 #[derive(Debug, Error)]
 pub enum PublishError {
     /// The manifest file could not be read.
@@ -43,14 +44,6 @@ pub enum PublishError {
     ManifestInvalid {
         /// Why the manifest was refused.
         reason: &'static str,
-    },
-    /// The manifest names a different signing key than the one supplied.
-    #[error("manifest names signing key `{manifest}` but the supplied key is `{supplied}`")]
-    KeyIdMismatch {
-        /// The manifest's `signing_key_id`.
-        manifest: String,
-        /// The key ID the caller supplied.
-        supplied: String,
     },
     /// An asset lacks licence or notice metadata.
     #[error("asset `{asset}` lacks licence or notice metadata")]
@@ -94,21 +87,24 @@ pub enum PublishError {
         /// The manifest path.
         path: String,
     },
-    /// An immutable key already holds different bytes.
-    #[error("key `{key}` already exists with different bytes")]
+    /// An immutable asset name already holds different bytes.
+    #[error("asset `{name}` already exists with different bytes")]
     KeyOverwriteRefused {
-        /// The immutable object key.
-        key: String,
+        /// The immutable asset name.
+        name: String,
     },
     /// A re-downloaded asset is missing or differs from what was uploaded.
-    #[error("re-downloaded key `{key}` does not match the uploaded bytes")]
+    #[error("re-downloaded asset `{name}` does not match the uploaded bytes")]
     RedownloadMismatch {
-        /// The object key.
-        key: String,
+        /// The asset name.
+        name: String,
     },
-    /// The object store failed.
+    /// The release store failed.
     #[error(transparent)]
     Store(#[from] StoreError),
+    /// The manifest could not be written.
+    #[error("the pinned manifest could not be written")]
+    ManifestWrite,
 }
 
 /// Publish-time policy switches.
@@ -126,10 +122,6 @@ pub struct PublishRequest<'a> {
     pub source_dir: &'a Path,
     /// The manifest document to publish.
     pub manifest_path: &'a Path,
-    /// The key ID the signing key belongs to; must match the manifest.
-    pub signing_key_id: &'a str,
-    /// The signing key, supplied by the caller; this crate never generates one.
-    pub signing_key: &'a SigningKey,
     /// Publish policy.
     pub policy: PublishPolicy,
 }
@@ -137,39 +129,36 @@ pub struct PublishRequest<'a> {
 /// What a successful publish wrote.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PublishOutcome {
-    /// Key of the published manifest (written last).
-    pub manifest_key: String,
-    /// Key of the published detached signature.
-    pub signature_key: String,
-    /// SHA-256 of the exact published manifest bytes.
+    /// The draft release tag: `assets-<manifest_id>`.
+    pub tag: String,
+    /// The repository-relative manifest path the writer used, when known.
+    pub manifest_path: String,
+    /// SHA-256 of the exact canonical manifest bytes.
     pub manifest_sha256: [u8; 32],
     /// Number of assets published.
     pub assets: usize,
     /// Number of artifact files published.
     pub files: usize,
-    /// Immutable keys that already held identical bytes and were reused.
-    pub reused_keys: Vec<String>,
+    /// Asset names that already held identical bytes and were reused.
+    pub reused_names: Vec<String>,
 }
 
-/// Publish `request` through `store` (SPEC-0013-R5).
+/// Publish `request` through `store`, writing the manifest last through
+/// `writer` (SPEC-0013-R5).
 ///
 /// # Errors
 ///
-/// Any [`PublishError`]; nothing is signed or published when an asset fails
-/// validation, hashing, upload, or the re-download check.
+/// Any [`PublishError`]; nothing is uploaded and no manifest is written when an
+/// asset fails validation, hashing, upload, or the re-download check.
 pub fn publish(
-    store: &dyn ObjectStore,
+    store: &dyn ReleaseStore,
+    writer: &dyn ManifestWriter,
     request: &PublishRequest<'_>,
 ) -> Result<PublishOutcome, PublishError> {
     let bytes =
         std::fs::read(request.manifest_path).map_err(|_| PublishError::ManifestUnreadable)?;
     let (document, view) = manifest::parse(&bytes)?;
-    if view.signing_key_id != request.signing_key_id {
-        return Err(PublishError::KeyIdMismatch {
-            manifest: view.signing_key_id,
-            supplied: request.signing_key_id.to_owned(),
-        });
-    }
+    let tag = manifest::release_tag(&view.manifest_id);
 
     // Licence and notice metadata first: refuse before touching the store.
     for asset in &view.assets {
@@ -179,22 +168,26 @@ pub fn publish(
     // Hash every artifact before any upload.
     let artifacts = collect_artifacts(&view, request.source_dir)?;
 
-    // Upload under immutable keys, refusing a differing existing value.
-    let mut reused_keys = Vec::new();
+    store.ensure_draft(&tag)?;
+
+    // Upload under immutable names, refusing a differing existing value.
+    let mut reused_names = Vec::new();
     for artifact in &artifacts {
-        match store.get(&artifact.key)? {
-            Some(existing) if existing == artifact.bytes => reused_keys.push(artifact.key.clone()),
+        match store.get(&tag, &artifact.name)? {
+            Some(existing) if existing == artifact.bytes => {
+                reused_names.push(artifact.name.clone());
+            }
             Some(_) => {
                 return Err(PublishError::KeyOverwriteRefused {
-                    key: artifact.key.clone(),
+                    name: artifact.name.clone(),
                 });
             }
             None => store
-                .put_new(&artifact.key, &artifact.bytes)
+                .upload_new(&tag, &artifact.name, &artifact.bytes)
                 .map_err(|error| {
                     if matches!(error, StoreError::KeyExists) {
                         PublishError::KeyOverwriteRefused {
-                            key: artifact.key.clone(),
+                            name: artifact.name.clone(),
                         }
                     } else {
                         PublishError::Store(error)
@@ -203,41 +196,41 @@ pub fn publish(
         }
     }
 
-    // Verify by re-download and re-hash before signing anything.
+    // Verify every upload by re-downloading and re-hashing it.
     for artifact in &artifacts {
         let downloaded =
             store
-                .get(&artifact.key)?
+                .get(&tag, &artifact.name)?
                 .ok_or_else(|| PublishError::RedownloadMismatch {
-                    key: artifact.key.clone(),
+                    name: artifact.name.clone(),
                 })?;
         if downloaded != artifact.bytes || sha256(&downloaded) != artifact.sha256 {
             return Err(PublishError::RedownloadMismatch {
-                key: artifact.key.clone(),
+                name: artifact.name.clone(),
             });
         }
     }
 
-    // Sign the canonical bytes only after every asset verified.
+    // The manifest is written last, as the file a maintainer merges.
     let canonical = manifest::canonical_bytes(&document);
-    let signature = request.signing_key.sign(&canonical);
-    let signature_key = format!("manifests/{}/manifest.json.sig", view.channel);
-    let manifest_key = format!("manifests/{}/manifest.json", view.channel);
-    store.put(&signature_key, hex(&signature.to_bytes()).as_bytes())?;
-    store.put(&manifest_key, &canonical)?;
+    writer
+        .write(&view.channel, &canonical)
+        .map_err(|_| PublishError::ManifestWrite)?;
 
     Ok(PublishOutcome {
-        manifest_key,
-        signature_key,
+        tag,
+        manifest_path: manifest::RepoManifestWriter::relative_path(&view.channel)
+            .to_string_lossy()
+            .replace('\\', "/"),
         manifest_sha256: sha256(&canonical),
         assets: view.assets.len(),
         files: artifacts.len(),
-        reused_keys,
+        reused_names,
     })
 }
 
 struct Artifact {
-    key: String,
+    name: String,
     bytes: Vec<u8>,
     sha256: [u8; 32],
 }
@@ -246,11 +239,11 @@ fn collect_artifacts(
     view: &ManifestView,
     source_dir: &Path,
 ) -> Result<Vec<Artifact>, PublishError> {
-    let mut artifacts = Vec::new();
+    let mut artifacts: Vec<Artifact> = Vec::new();
     for asset in &view.assets {
         let mut seen = std::collections::HashSet::new();
         for file in &asset.files {
-            if !is_contained_key(&file.path) || !is_lower_hex_64(&file.sha256) {
+            if !is_contained_name(&file.path) || !is_lower_hex_64(&file.sha256) {
                 return Err(PublishError::UnsafeArtifact {
                     asset: asset.id.clone(),
                 });
@@ -272,17 +265,31 @@ fn collect_artifacts(
                     path: file.path.clone(),
                 });
             }
+            let digest = sha256(&bytes);
+            let name = hex(&digest);
+            // Two manifest files with one digest are one release asset.
+            if let Some(existing) = artifacts.iter_mut().find(|item| item.name == name) {
+                if existing.bytes != bytes {
+                    return Err(PublishError::UnsafeArtifact {
+                        asset: asset.id.clone(),
+                    });
+                }
+                continue;
+            }
             artifacts.push(Artifact {
-                key: file.path.clone(),
-                sha256: sha256(&bytes),
+                name,
                 bytes,
+                sha256: digest,
             });
         }
     }
     Ok(artifacts)
 }
 
-fn check_license(asset: &AssetView, policy: PublishPolicy) -> Result<(), PublishError> {
+fn check_license(
+    asset: &crate::manifest::AssetView,
+    policy: PublishPolicy,
+) -> Result<(), PublishError> {
     let license = &asset.license;
     if license.spdx.trim().is_empty()
         || license.license_file.trim().is_empty()
@@ -379,38 +386,54 @@ impl Failure {
     }
 }
 
-/// Run the publisher binary over a local directory store.
+/// Run the publisher binary.
 ///
-/// This entry point exists so the maintainer can exercise the contract
-/// end-to-end; it never generates a key and never contacts a network.
+/// `--store gh` uses the job's GitHub token through `gh`; `--store dir` writes
+/// to `--store-dir` for a local check. No key is ever read or generated.
 ///
 /// # Errors
 ///
 /// A [`Failure`] with a usage (exit code 2) or publish (exit code 1) message.
 pub fn run(args: &[String]) -> Result<PublishOutcome, Failure> {
     let options = Options::parse(args)?;
-    let seed = read_key_file(&options.key_file)?;
-    let signing_key = SigningKey::from_bytes(&seed);
-    let store = crate::LocalDirStore::new(&options.store_dir);
-    publish(
-        &store,
-        &PublishRequest {
-            source_dir: &options.source_dir,
-            manifest_path: &options.manifest,
-            signing_key_id: &options.key_id,
-            signing_key: &signing_key,
-            policy: options.policy,
-        },
-    )
-    .map_err(|error| Failure::publish(error.to_string()))
+    let writer = match options.manifest_out {
+        Some(path) => Box::new(crate::PathManifestWriter::new(path)) as Box<dyn ManifestWriter>,
+        None => Box::new(crate::RepoManifestWriter::new(".")) as Box<dyn ManifestWriter>,
+    };
+    let request = PublishRequest {
+        source_dir: &options.source_dir,
+        manifest_path: &options.manifest,
+        policy: options.policy,
+    };
+    match options.store {
+        StoreKind::Gh => {
+            let store = crate::GhReleaseStore::new(options.repo);
+            publish(&store, writer.as_ref(), &request)
+                .map_err(|error| Failure::publish(error.to_string()))
+        }
+        StoreKind::Dir => {
+            let store_dir = options
+                .store_dir
+                .ok_or_else(|| Failure::usage("`--store dir` needs `--store-dir`"))?;
+            let store = crate::LocalDirStore::new(store_dir);
+            publish(&store, writer.as_ref(), &request)
+                .map_err(|error| Failure::publish(error.to_string()))
+        }
+    }
+}
+
+enum StoreKind {
+    Gh,
+    Dir,
 }
 
 struct Options {
     manifest: PathBuf,
     source_dir: PathBuf,
-    store_dir: PathBuf,
-    key_id: String,
-    key_file: PathBuf,
+    store: StoreKind,
+    store_dir: Option<PathBuf>,
+    manifest_out: Option<PathBuf>,
+    repo: Option<String>,
     policy: PublishPolicy,
 }
 
@@ -418,9 +441,10 @@ impl Options {
     fn parse(args: &[String]) -> Result<Self, Failure> {
         let mut manifest = None;
         let mut source_dir = None;
+        let mut store = StoreKind::Dir;
         let mut store_dir = None;
-        let mut key_id = None;
-        let mut key_file = None;
+        let mut manifest_out = None;
+        let mut repo = None;
         let mut policy = PublishPolicy::default();
         let mut index = 0;
         while index < args.len() {
@@ -431,11 +455,13 @@ impl Options {
                     index += 1;
                     continue;
                 }
-                "--manifest" | "--source-dir" | "--store-dir" | "--key-id" | "--key-file" => {}
+                "--manifest" | "--source-dir" | "--store" | "--store-dir" | "--manifest-out"
+                | "--repo" => {}
                 other => {
                     return Err(Failure::usage(format!(
                         "unknown argument `{other}`; expected --manifest, --source-dir, \
-                         --store-dir, --key-id, --key-file, [--allow-review-required]"
+                         --store gh|dir, --store-dir, --manifest-out, --repo, \
+                         [--allow-review-required]"
                     )));
                 }
             }
@@ -445,9 +471,14 @@ impl Options {
             match flag {
                 "--manifest" => manifest = Some(PathBuf::from(value)),
                 "--source-dir" => source_dir = Some(PathBuf::from(value)),
+                "--store" if value == "gh" => store = StoreKind::Gh,
+                "--store" if value == "dir" => store = StoreKind::Dir,
+                "--store" => {
+                    return Err(Failure::usage("`--store` must be `gh` or `dir`".to_owned()));
+                }
                 "--store-dir" => store_dir = Some(PathBuf::from(value)),
-                "--key-id" => key_id = Some(value.clone()),
-                "--key-file" => key_file = Some(PathBuf::from(value)),
+                "--manifest-out" => manifest_out = Some(PathBuf::from(value)),
+                "--repo" => repo = Some(value.clone()),
                 _ => {}
             }
             index += 2;
@@ -456,35 +487,11 @@ impl Options {
         Ok(Self {
             manifest: manifest.ok_or_else(|| missing("--manifest"))?,
             source_dir: source_dir.ok_or_else(|| missing("--source-dir"))?,
-            store_dir: store_dir.ok_or_else(|| missing("--store-dir"))?,
-            key_id: key_id.ok_or_else(|| missing("--key-id"))?,
-            key_file: key_file.ok_or_else(|| missing("--key-file"))?,
+            store,
+            store_dir,
+            manifest_out,
+            repo,
             policy,
         })
     }
-}
-
-/// Read a 32-byte Ed25519 seed from a file of exactly 64 lowercase hex
-/// characters. The file is a CI secret; it is never logged.
-fn read_key_file(path: &Path) -> Result<[u8; 32], Failure> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|_| Failure::usage("the signing-key file could not be read"))?;
-    let text = text.trim();
-    if !is_lower_hex_64(text) {
-        return Err(Failure::usage(
-            "the signing-key file must contain exactly 64 lowercase hex characters \
-             (a 32-byte Ed25519 seed); this tool never generates a key",
-        ));
-    }
-    let mut seed = [0_u8; 32];
-    for (index, pair) in text.as_bytes().as_chunks::<2>().0.iter().enumerate() {
-        let high = (pair[0] as char)
-            .to_digit(16)
-            .ok_or_else(|| Failure::usage("the signing-key file is not lowercase hexadecimal"))?;
-        let low = (pair[1] as char)
-            .to_digit(16)
-            .ok_or_else(|| Failure::usage("the signing-key file is not lowercase hexadecimal"))?;
-        seed[index] = ((high as u8) << 4) | low as u8;
-    }
-    Ok(seed)
 }

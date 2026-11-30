@@ -36,6 +36,9 @@ tauri-build = { workspace = true }
 anyhow = { workspace = true }
 seeky-engine = { path = "../../../crates/seeky-engine" }
 serde = { workspace = true }
+# `EngineConfigSnapshot` is not `Serialize`; the shell carries its canonical
+# document as a JSON value (SPEC-0014 §4.8.2). Already in the workspace lock.
+serde_json = { workspace = true }
 tauri = { workspace = true }
 tauri-plugin-dialog = { workspace = true }
 tauri-plugin-opener = { workspace = true }

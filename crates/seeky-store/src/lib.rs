@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 
 mod analyzer;
+mod bm25;
 mod db;
 mod error;
 #[cfg(feature = "filename-challenger")]
@@ -35,7 +36,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, RwLock};
 
-pub use analyzer::{AnalyzerError, AnalyzerLanguage, DEFAULT_ANALYZER_CONFIG, LexicalAnalyzer};
+pub use analyzer::{
+    AnalyzerError, AnalyzerLanguage, AnalyzerPolicy, AnalyzerRouting, DEFAULT_ANALYZER_CONFIG,
+    LexicalAnalyzer,
+};
 pub use db::{
     CacheLookup, ChunkInput, EmbedRequest, EmbeddedUnit, FilePassage, FileRecord, FileView,
     PassageRecord, PassageView, UnitKind,
@@ -361,6 +365,55 @@ impl GenerationReaders {
     }
 }
 
+/// A deterministic pin on one published generation set (SPEC-0002-R31,
+/// SPEC-0006-R37).
+///
+/// The pin is separate from any SQLite read transaction. A reader that must
+/// keep one generation alive across several short reads (a progressive search
+/// session, a backfill, a report) takes a lease and opens each
+/// [`ReadSnapshot`] from it with [`Store::read_leased`]; promotion of a new
+/// generation does not change what the lease names, and garbage collection
+/// cannot delete a leased generation until the lease drops. Dropping the lease
+/// releases every generation it pinned, deterministically, from its `Drop`
+/// implementation.
+pub struct GenerationLease {
+    generations: Arc<PublishedSnapshots>,
+    pinned: Vec<seeky_core::GenerationId>,
+    readers: Arc<GenerationReaders>,
+}
+
+impl GenerationLease {
+    /// The snapshot of one channel that this lease pinned.
+    #[must_use]
+    pub fn channel(&self, id: &ChannelId) -> Option<&GenerationSnapshot> {
+        self.generations.channel(id)
+    }
+
+    /// The text channel's pinned generation.
+    #[must_use]
+    pub fn text(&self) -> Option<&GenerationSnapshot> {
+        self.channel(&ChannelId::text())
+    }
+
+    /// Commit sequence pinned by the lease.
+    #[must_use]
+    pub fn commit_seq(&self) -> ChangeSeq {
+        self.generations.commit_seq
+    }
+
+    /// Every generation this lease keeps alive, in channel order.
+    #[must_use]
+    pub fn generations(&self) -> Vec<seeky_core::GenerationId> {
+        self.generations.generations()
+    }
+}
+
+impl Drop for GenerationLease {
+    fn drop(&mut self) {
+        self.readers.release(&self.pinned);
+    }
+}
+
 /// Shared store state.
 pub(crate) struct StoreInner {
     pub(crate) config: StoreConfig,
@@ -549,7 +602,62 @@ impl Store {
         self.writer.clone()
     }
 
+    /// Pin the published generations without opening a SQLite transaction.
+    ///
+    /// A lease keeps a generation alive for as long as it lives, across any
+    /// number of [`Store::read_leased`] snapshots and across a concurrent
+    /// promotion. Dropping it releases the pin deterministically
+    /// (SPEC-0002-R31, SPEC-0006-R37).
+    ///
+    /// # Errors
+    ///
+    /// `Corrupt { Database }` when the published-pointer lock is poisoned.
+    pub fn lease(&self) -> Result<Arc<GenerationLease>> {
+        let published =
+            self.inner
+                .published
+                .read()
+                .map_err(|_| seeky_core::StoreError::Corrupt {
+                    component: seeky_core::StoreComponent::Database,
+                })?;
+        // Pin under the same lock a promotion takes to swap the pointer, so a
+        // generation is never collected between the clone and the pin (R37).
+        let pinned = self.inner.generation_readers.pin(&published);
+        Ok(Arc::new(GenerationLease {
+            generations: Arc::clone(&published),
+            pinned,
+            readers: Arc::clone(&self.inner.generation_readers),
+        }))
+    }
+
+    /// Open one read snapshot of the generations a lease pinned (R11).
+    ///
+    /// The SQLite transaction is the last committed state when the snapshot
+    /// opens; the generation set is the one the lease named. Hydration stays
+    /// authoritative, so a unit the pinned index returns but the newer
+    /// committed state no longer contains is dropped and counted (R11).
+    ///
+    /// # Errors
+    ///
+    /// A typed connection or transaction failure.
+    pub fn read_leased(&self, lease: &Arc<GenerationLease>) -> Result<ReadSnapshot> {
+        let connection = self.inner.readers.acquire()?;
+        connection
+            .execute_batch("BEGIN DEFERRED")
+            .map_err(error::sqlite_to_store_error)?;
+        Ok(ReadSnapshot::new(
+            connection,
+            self.inner.readers.clone(),
+            Arc::clone(lease),
+            self.inner.backend_counts.clone(),
+        ))
+    }
+
     /// Open one read snapshot of the last committed state (R11).
+    ///
+    /// The lease and the SQLite transaction are taken together: the generation
+    /// set the snapshot names is the one committed at its first read, never a
+    /// newer generation paired with an older index or the reverse.
     ///
     /// # Errors
     ///
@@ -557,32 +665,38 @@ impl Store {
     pub fn read(&self) -> Result<ReadSnapshot> {
         let span = tracing::info_span!("store.read");
         let _entered = span.enter();
-        let connection = self.inner.readers.acquire()?;
-        connection
-            .execute_batch("BEGIN DEFERRED")
-            .map_err(error::sqlite_to_store_error)?;
-        // Pin the generations under the same lock a promotion takes to swap the
-        // pointer, so a generation is never collected between the clone and the
-        // pin (SPEC-0006-R37).
-        let (generations, pinned) = {
-            let published =
-                self.inner
-                    .published
-                    .read()
-                    .map_err(|_| seeky_core::StoreError::Corrupt {
-                        component: seeky_core::StoreComponent::Database,
-                    })?;
-            let pinned = self.inner.generation_readers.pin(&published);
-            (published.clone(), pinned)
-        };
-        Ok(ReadSnapshot::new(
-            connection,
-            self.inner.readers.clone(),
-            generations,
-            pinned,
-            self.inner.generation_readers.clone(),
-            self.inner.backend_counts.clone(),
-        ))
+        // A writer publishes after it commits, so a commit that lands between
+        // the lease and the transaction's first read makes the two disagree. In
+        // that case the lease is dropped and the pair is retaken; the retry
+        // loop is bounded in practice because the publisher takes the write
+        // lock the reader releases between attempts.
+        loop {
+            let lease = self.lease()?;
+            let connection = self.inner.readers.acquire()?;
+            if let Err(error) = connection.execute_batch("BEGIN DEFERRED") {
+                self.inner.readers.release(connection);
+                return Err(error::sqlite_to_store_error(error));
+            }
+            match crate::schema::read_commit_seq(&connection) {
+                Ok(committed) if committed == lease.commit_seq().0 => {
+                    return Ok(ReadSnapshot::new(
+                        connection,
+                        self.inner.readers.clone(),
+                        lease,
+                        self.inner.backend_counts.clone(),
+                    ));
+                }
+                Ok(_) => {
+                    let _ = connection.execute_batch("ROLLBACK");
+                    self.inner.readers.release(connection);
+                }
+                Err(error) => {
+                    let _ = connection.execute_batch("ROLLBACK");
+                    self.inner.readers.release(connection);
+                    return Err(error);
+                }
+            }
+        }
     }
 
     /// Per-channel generation status with unit counts and no paths.
@@ -728,6 +842,28 @@ impl Store {
             .ok_or(StoreError::GenerationConflict(
                 GenerationConflict::NoActive(ChannelId::text()),
             ))
+    }
+
+    /// Ensure the text channel serves `routing`'s analyzer (SPEC-0008-R16).
+    ///
+    /// The active generation's recipe is read back and only its `lexical` member
+    /// is replaced, so the call changes nothing else: the embedding space,
+    /// chunking, filename, and vector components stay the same and the rebuild is
+    /// lexical-only, with every vector reused from the embedding cache. Routing
+    /// to [`AnalyzerRouting::DEFAULT`] on an already-neutral generation starts no
+    /// build at all, so the as-built store is byte-identical.
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors; `NotFound(Generation)` when the text channel has no
+    /// active generation, which bootstrap never produces.
+    pub fn ensure_text_analyzer(&self, routing: AnalyzerRouting) -> Result<GenerationId> {
+        let mut recipe = self
+            .read()?
+            .text_generation_recipe()?
+            .ok_or(StoreError::NotFound(EntityKind::Generation))?;
+        recipe.lexical = Some(routing.backend_choice());
+        self.ensure_text_generation(recipe)
     }
 
     /// Replay outbox rows above each external instance's `applied_through`

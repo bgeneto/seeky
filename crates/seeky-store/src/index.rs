@@ -17,9 +17,9 @@ use crate::reader::InstanceRef;
 use crate::{LexicalAnalyzer, Result, StoreError};
 use rusqlite::Connection;
 use seeky_core::{
-    BackendDescriptor, ChannelId, FileId, FileSet, FilenameIndex, FilenameQuery, IndexError,
-    IndexKind, LexicalIndex, LexicalQuery, Metric, Modality, PassageId, QueryVector, Scored,
-    UnitFilter, UnitRef, VectorIndex, VectorSpace,
+    BackendDescriptor, Bm25Parameters, ChannelId, FileId, FileSet, FilenameIndex, FilenameQuery,
+    IndexError, IndexKind, LexicalIndex, LexicalQuery, Metric, Modality, PassageId, QueryVector,
+    Scored, UnitFilter, UnitRef, VectorIndex, VectorSpace,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -233,11 +233,63 @@ impl LexicalIndex for SqliteLexicalIndex {
                 db::bm25_filtered(connection, self.instance_id, &expression, limit, files)
             })
             .map_err(|error| index_error(self.descriptor.backend, IndexKind::Lexical, error))?;
+        Ok(self.collect(rows, limit))
+    }
+
+    fn search_with_bm25(
+        &self,
+        query: &LexicalQuery,
+        bm25: Option<Bm25Parameters>,
+        filter: UnitFilter<'_>,
+        limit: usize,
+    ) -> std::result::Result<Vec<Scored<PassageId>>, IndexError> {
+        // `None` and the as-built pair keep FTS5's own scorer, byte-identical.
+        let Some(parameters) = bm25.filter(|parameters| !parameters.is_default()) else {
+            return self.search(query, filter, limit);
+        };
+        parameters.validate()?;
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let files = files_of(filter);
+        if files.is_some_and(FileSet::is_empty) {
+            return Ok(Vec::new());
+        }
+        let Some(expression) = self.match_expression(&query.text) else {
+            return Ok(Vec::new());
+        };
+        let rows = self
+            .connection
+            .with(|connection| {
+                db::bm25_filtered_with(
+                    connection,
+                    self.instance_id,
+                    &expression,
+                    parameters,
+                    limit,
+                    files,
+                )
+            })
+            .map_err(|error| index_error(self.descriptor.backend, IndexKind::Lexical, error))?;
+        match rows {
+            Some(rows) => Ok(self.collect(rows, limit)),
+            // SPEC-0010-R34: an explicit pair that this backend cannot honor is
+            // a typed failure. Falling back to the stock scorer here would
+            // silently replace the configured k1/b, and the identifier
+            // pipeline's `("a"* OR "b"*) AND ("id")` form reaches this arm.
+            None => Err(IndexError::InvalidBm25Parameters),
+        }
+    }
+}
+
+impl SqliteLexicalIndex {
+    /// Convert `(passage, lower-is-better score)` rows into the trait's ranking.
+    fn collect(&self, rows: Vec<(i64, f64)>, limit: usize) -> Vec<Scored<PassageId>> {
         let mut hits: Vec<Scored<PassageId>> = rows
             .into_iter()
             .map(|(id, score)| Scored {
                 unit: PassageId(id),
-                // `bm25()` is smaller when better; the trait wants higher.
+                // BM25 is smaller when better; the trait wants higher.
                 score: -(score as f32),
             })
             .collect();
@@ -248,7 +300,7 @@ impl LexicalIndex for SqliteLexicalIndex {
                 .then_with(|| left.unit.cmp(&right.unit))
         });
         hits.truncate(limit);
-        Ok(hits)
+        hits
     }
 }
 

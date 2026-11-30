@@ -12,6 +12,207 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- **Opt-in NVIDIA CUDA acceleration pack planned for 1.0 (ADR-0050):** on
+  Windows x64 and Linux x64, users may install a CUDA pack that runs the same
+  default models on an NVIDIA GPU (no reindex, no change in results); the
+  NVIDIA libraries download from NVIDIA after the user accepts its terms.
+  A GPU stays optional and never the default; budgets stay CPU-only. Amends
+  ADR-0038 (1.0 is no longer CPU-only inference; NPU stays deferred) and
+  replaces the WP-5.7 CUDA freeze. New work packages WP-5.8, WP-5.9, WP-6.7,
+  WP-7.11.
+- **Chunking target and Stage C artifacts (WP-2.6/WP-2.10):** a pinned
+  256/32/24 target plan (no default change), the dev-only Stage C driver with
+  its predeclared candidates, and the 384/48 vs 256/32 chunking pair.
+- **Crash, soak and security hardening (WP-8.2/WP-8.4):** crash injection at
+  three commit boundaries with integrity-checked recovery, idle maintenance,
+  a deterministic watcher-churn soak harness, and a security-review record;
+  the fuzz budget is 0.25 CPU-hours, so SPEC-0008-R12 stays open.
+- **OCR default decided (ADR-0049):** PP-OCRv6 tiny (6.2 MB, ONNX Runtime,
+  Apache-2.0) is the provisional CPU OCR model and OCR will be on by default;
+  no GPU OCR pack for 1.0. Implementation is WP-3.8; until it lands, scanned
+  PDF pages stay `ImageOnly` and are findable by file name only.
+- **59 more plain-text formats are indexed (SPEC-0008 v0.6):** TeX/LaTeX,
+  BibTeX, Typst, AsciiDoc, Org, Textile, wiki markup, Texinfo, POD/RDoc,
+  Fountain, NFO, subtitles (srt, vtt, sbv, ass, ssa), calendar and contact
+  files (ics, vcf), TSV, and the Markdown, reStructuredText, HTML, XML,
+  JSON, and JSONL variants (mkd, mdown, mdx, rmd, qmd, xhtml, rss, fb2,
+  json5, ndjson, ...). Binaries, archives, and media stay excluded.
+- **1.0 default stack confirmed on `dev` (ADR-0048):** FTS5 `uniform` +
+  filename + dense `bekko-a8m` + RRF k=60 + dedupe + MMR 0.25 weigh 45.66
+  weighted nDCG@10 on `sdc-v2` dev, with no held-out confirmation by ADR-0047.
+- **BM25 k1/b travel with the query (WP-4.6):** the lexical query can carry
+  explicit parameters, read from `RankingConfig.length`, while the shipped
+  1.2/0.75 path is byte-identical and needs no rebuild.
+- **Analyzer routing (WP-3.9):** `SEEKY_ANALYZER_POLICY` selects a routed
+  analyzer from the indexed document languages (default `uniform`; a mixed
+  pt/en corpus stays uniform).
+- **Release 1.0 decides on `dev` (ADR-0047):** Stage C confirmations run on
+  the full `sdc-v2` `dev` split with predeclared candidates and no tuning; the
+  SDC `test` split stays sealed, and the test pool (`sdc-v2.1`) is no longer
+  on the 1.0 path. Reports state that they have no held-out confirmation.
+- **Identifier searches rank the exact match first (WP-4.2):** an
+  identifier-bearing query now requires its identifier tokens in the lexical
+  query while the context stays optional; on `sdc-v2` dev this lifts weighted
+  nDCG@10 by 11.48 points, with no config default changed.
+- **Reranker construction and cache (WP-4.8):** the engine builds an
+  optional cross-encoder pack at open, caches the instance, and falls back
+  to the fusion order on any failure; no pack is named by default and the
+  pack stays outside the 350 MB default download.
+- **Generation lease (WP-4.3):** a reader pins the published generation set
+  under the promotion lock and each snapshot opens against the leased
+  generation, so a concurrent promotion cannot invalidate a read; dropping
+  the lease releases the pin deterministically.
+- **Provision capability/coverage snapshot (WP-6.2):** the engine exposes a
+  path-free `ProvisionSnapshot` with its capabilities and per-class coverage,
+  and CI builds `seeky-provision --features http` on Linux.
+- **Failed searches recover (SPEC-0014-R27):** a session that terminates
+  `Failed` keeps the last result list, shows one localized error keyed by
+  the typed cause, and offers a retry of the same query; completed,
+  cancelled, and superseded sessions show no error, and raw engine text is
+  never rendered.
+- **Search history is now a required feature (ADR-0045):** the Search view
+  will list previous searches with their date and time and run them again;
+  history is local, never logged or sent, keeps at most 180 days and 1,000
+  entries, is on by default, and can be cleared entry by entry or in full, or
+  turned off. Vision §4/§5 updated; implementation is planned as WP-7.10.
+- **B0 re-baseline on `sdc-v2` (dev):** PoC hybrid 34.19 vs BM25-only 28.98
+  weighted nDCG@10 (+5.20 points [+2.18, +8.39]) and dense-only 33.34
+  (+4.36 vs BM25, a tie with the hybrid), on 226 evaluated queries with
+  0.00-0.33 % unjudged top-20; the report discloses the 38 code-enabled and
+  18 filtered queries it cannot score.
+- **CSP and accessibility closure (WP-7.9):** a strict content security policy
+  (no `unsafe-eval`, no inline script, dev server isolated), the WCAG 2.2 AA
+  baseline (heading outline, polite live region, visible focus, 24 px targets,
+  reduced motion), keyboard/error recovery, and the en/pt + two-theme closure;
+  the manual webview/screen-reader/contrast matrix remains.
+- **`sdc-v2` published (dev pool):** 264 dev / 360 test queries, 38,118
+  document and 49,710 passage judgments, `pool_unjudged: 0`, strict validation
+  passes; 96 dev queries that no pool evidence could represent are excluded
+  with per-query reasons (D-0133) and 2,313 pairs were completed by the
+  reviewer's own verdict (D-0134).
+- **Settings and diagnostics (WP-7.6):** the Settings view shows the schema-2
+  snapshot, provider state and measurements, optional packs, the privacy
+  statement and the code-indexing default (Off, no control) under an
+  `Advanced diagnostics` disclosure, with provider events on a deduped
+  channel; notices, pack size/licence, the code-indexing toggle, a persisted
+  GPU-tier dismissal, the provider list and `set_provider_policy` remain
+  blocked on shell/engine surfaces.
+- **WP-3.1 named suites:** full-speed batch bounds with a fake embedder (R3),
+  replay idempotency and the backoff/exhaustion paths (R10), the disk-full
+  pause/search-continues integration through a one-shot store fail point (R33),
+  and shutdown requeue within budget (R38); no product behavior change.
+- **Session terminal failure:** a search session that fails after admission
+  reports exactly one typed, category-only `Failed` message on the existing
+  `start_search` channel (SPEC-0002 v2.1, D-0132); success, cancel and
+  supersede send none, and the desktop UI half (localized error, retry) is
+  still pending.
+- **Ranked evaluation path (WP-4.1):** `Engine::search_ranked` returns the
+  frozen search outcome plus ranking diagnostics for the evaluation harness;
+  it is additive, is not a shell command, and leaves the v1 snapshot
+  byte-identical. The post-R58 B1 run on `sdc-v1` dev scores weighted nDCG@10
+  34.51 (+5.04 points [2.32, 7.87]) with a `cross_language` Q2 miss.
+- **Language-aware analyzer routing (WP-3.9):** the lexical analyzer is part
+  of the generation recipe and build key, so changing it creates a new text
+  generation while every embedding vector is reused; the default stays the
+  uniform analyzer because the English-stemming screen loses on both slices.
+- **Typed desktop API (WP-7.8):** every command and event goes through one
+  typed client with an injectable transport; component tests with a fake
+  transport cover search, filters and preview, and a dormant WebDriver smoke
+  suite exists behind `SEEKY_E2E=1`.
+- **Default pack pinned:** `crates/seeky-provision/manifests/stable.json` names
+  the `bekko-a8m` pack (`embed/bekko-a8m/c721113d`, 164,668,758 B, MIT) as the
+  default text embedder, with its deployed ONNX graph, tokenizer, parity
+  vectors and model manifest; the D2 gate now reads 350 MB consistently
+  (ADR-0037).
+- **Provisioning (WP-6.1/6.2, ADR-0042):** the asset manifest is compiled
+  into the app and downloads are content-addressed on the GitHub release
+  `assets-<manifest_id>`; offline bundles use hash-named entries, and
+  `tools/seeky-publish` uploads to a draft release with the job token. No key
+  ceremony and no bucket are required.
+- **Preview:** the result preview highlights the hit's snippet from the
+  engine's match ranges (text plus `<mark>`, no HTML injection), aligns it by
+  hit identity across emissions, shows a localized locator, and offers open and
+  show-in-folder as distinct actions.
+- **Indexing:** the structured extractor is the engine's default;
+  `SEEKY_CHUNK_PROFILE` selects only the benchmark chunking plan, the as-built
+  text facade is removed, ODT/RTF/EPUB/EML and the data formats are indexed,
+  empty and image-only files keep a file row with a typed `Empty`/`ImageOnly`
+  job reason, and source files are classified from SPEC-0008 Appendix A. The
+  SPEC-0002 lexical golden is baseline 2 (D-0015).
+- **Default text embedder (provisional):** ADR-0043 names
+  `bekko-embedding-v1-a8m@c721113d` (official `published_mixed` ONNX, CPU) as
+  the default; the offline pack recipe, the emitted `model.json`, its
+  16-record parity-on-load check, and the MIT licence bundle live in
+  `tools/model-export/recipes/bekko-a8m/`. No default is wired into the app on
+  this change (the provisioning manifest is W5's; the engine descriptor is
+  W1's).
+- **B1-HEAD report:** on `sdc-v1` dev the current pipeline plus the default
+  pack scores weighted nDCG@10 0.2947 vs B0's 0.2432 (+5.15 points, 95 % CI
+  [+2.43, +8.04]); the embedder bytes are identical to B0's, so the gain is
+  pipeline drift. The plan's B1 is blocked on WP-3.4's engine wiring and
+  SPEC-0010-R58; S5 (1.524), I3 (≈37.7 min/100k), R1, and R4 miss at this
+  scale.
+- `pool_drafter adjudicate --no-json-mode` drops `response_format` from the
+  request, for vLLM endpoints whose xgrammar constrained decoding fails on
+  Qwen replies (`Failed to advance FSM`); replies are still parsed, validated
+  and re-asked when malformed, and the cache key is unchanged.
+- `pool_drafter adjudicate --reasoning-effort low|medium|high` forwards a
+  gateway reasoning budget; the adjudication launcher uses `medium` because
+  the provider rate-limits tokens and the default effort made a 5,127-pair
+  pass take days (D-0124).
+- WP-7.5 filters (SPEC-0014 R37-R41): extension, modified-date, folder and size
+  predicates are entered as removable chips, validated locally, and sent only
+  on `start_search`; the view shows the engine's `FilterReport` counts and the
+  `possibly_incomplete` hint, and a predicate the index cannot serve can be
+  removed in place. Filters are in memory only and reset when leaving Search.
+- `pool_drafter adjudicate --rejects` (SPEC-0004 5.5/5.6, D-0118): a rejected
+  query's positive pooled pairs become grade-0 disputes for the third family,
+  so the query keeps its carried judgments and every pooled pair still gets an
+  explicit grade before publication. `sdc_v2 filter-review --rejects` writes
+  the dropped rows for this path; apply-review never sees them.
+- ADR-0041 (Proposed): checkout-independent deterministic order and document
+  identity. Same-tree/same-commit comparisons stay mandatory until it lands; a
+  root-relative tie-break, a declared root key for `doc_id` with a schema bump,
+  and an additive index sidecar (manifest hash, generator profile/seed,
+  chunking recipe, mtime policy) are the proposed steps. No code implements it
+  before acceptance (D-0117).
+- `tools/sdc-v2 filter-review` (D-0116): drops review verdicts the pooled
+  evidence cannot justify (default `reject`), keeps the rest byte for byte, and
+  reports the per-verdict counts; the sdc-v2 post-review flow applies the
+  filtered log.
+- SPEC-0004-R24 validators and named tests (WP-1.7): the depth-20 pool union,
+  known/manual candidates, frozen-pool coverage and test-panel precedence are
+  checked by `sdc-generator`, with `pool_unjudged` in `judgments validate`;
+  `test_published_sdc_v2_pool_is_fully_judged` activates when `sdc-v2` is
+  published. R24 moves to Implemented only then.
+- `tools/sdc-v2` (SPEC-0004 4.7/5.6, D-0112): `assemble` builds the sdc-v2
+  successor set from sdc-v1 plus a review-applied pool, `check` runs the
+  generator validator and names the R24 tests, and `prepare-review` writes the
+  state-`draft` set that `qrels-drafter apply-review` requires. 66 hermetic
+  tests, including the real prepare-review → apply-review → validate → assemble
+  chain; verified/adjudicated rows only, unjudged pairs disclosed.
+- Per-platform unsigned release bundles measured (WP-9.4, SPEC-0015):
+  Windows x64 MSI 11.6 MB / NSIS 8.4 MB, macOS arm64/x64 10.1/10.8 MB, Linux
+  deb 12.0 MB all pass D1; the AppImage is 89.9 MB and misses because
+  linuxdeploy bundles the webkit/GTK closure. Recorded, no budget, matrix, or
+  signing change; the AppImage and glibc-floor decisions are maintainer queue
+  items.
+- `tools/pool-drafter adjudicate` and `apply-adjudication` (SPEC-0004 R24,
+  D-0110): third-family decisions for reviewer-changed and
+  `needs_adjudication` records, with `unjudgeable` never becoming grade 0,
+  resumable caches, family refusal, and a provenance-safe apply into a new
+  directory. 106 hermetic tests.
+- `tools/pool-drafter review` (SPEC-0004 R24, D-0109): a per-query,
+  self-contained prompt-v1 review over the pooled drafts, a resumable reply
+  cache, strict verdict/grade validation, a 1..16 worker cap and a
+  family/self-review refusal. It writes only the review log; `qrels-drafter
+  apply-review` applies it. 45 hermetic tests.
+- Shell projections for the Folders/Settings/Preview lanes (WP-7.4/7.6/7.7
+  prerequisites): `get_index_status`, `set_index_mode`, `reindex`,
+  `config_snapshot`, `get_provider_diagnostics` with a `provider-diagnostics`
+  channel, and `reveal_document`; the engine re-exports the pure index types so
+  the shell keeps a single engine edge (no `deny.toml` exception). `index-event`
+  remains Open.
 - `tools/pool-drafter` and the versioned
   [pool judgment brief](docs/benchmarks/pool-judgment-brief.md) v1
   (SPEC-0004 R24 §5.6, ADR-0028): builds the depth-20 pool of TREC runs
@@ -620,7 +821,64 @@ roadmap (§6), with the date.
   JSON and Markdown reports. It depends on no engine, UI, Tauri, or hardware
   code.
 
+### Added
+- `adjudicate --retry-unjudgeable` re-asks only the pairs the third family
+  found unjudgeable, adding the document's relative path to the evidence (the
+  missing input for a filename_partial query), and replaces their log rows
+  without touching any other cached decision (D-0122).
+
+### Changed
+- `seeky-bench eval` writes `ranking_config_version` and
+  `ranking_config_hash` into `results.json` as separate run-record fields
+  (D-0030; the frozen v1 snapshot is untouched).
+
 ### Fixed
+- `seeky-bench eval` and `bakeoff` no longer abort when a query returns fewer
+  hits than the metric cutoff without a post-filter; SPEC-0003 §5.3 scores the
+  returned list, so a legitimate short list (for example after MMR) yields
+  candidate evidence instead of `INSUFFICIENT_DEPTH` (D-0138).
+- Pool-drafter requests never set a reasoning or effort parameter; the option
+  added for the adjudication is removed and the endpoint's default governs
+  (D-0130, supersedes D-0124).
+- `seeky-bench compare` refuses to pair reports whose `system.config_hash`
+  values differ and names both; `--allow-config-change ADR-NNNN` records an
+  intentional re-baseline.
+- `seeky-infer` verifies only the selected component variant, so an
+  undeployed GPU variant listed first no longer blocks a CPU load.
+- `seeky-extract` counts control characters on decoded text, so valid Greek,
+  Cyrillic, Arabic and Hebrew txt/md/html is no longer classified `Binary`;
+  the NUL-ratio guard still runs on the raw bytes and a control or
+  invalid-UTF-8 blob is still rejected.
+- A `fix_query` review reply may carry the rewrite's judgments, as prompt v1
+  asks; the validator no longer rejects them, apply still changes nothing,
+  and the query's still-draft pooled pairs go to the third family with the
+  rewrite as context (D-0121).
+- The review launcher passes a reasoning-sized budget (32,768 tokens, 600 s);
+  at the old 8,192 default the endpoint spent the whole budget on reasoning
+  and returned empty content, failing 25 of the first 30 retried queries
+  (D-0120). The reviewer prompt and cache key are unchanged.
+- `apply-adjudication` replaces a grade-2/3 document's zero-graded evidence
+  passages with positive ones (and decides them) instead of writing a
+  document the assembler must refuse; 12 of 9,288 simulated decisions failed
+  before this, and the fully adjudicated simulation now publishes and
+  strict-validates with zero unjudged pairs (D-0119).
+- A failed review reply now keeps a content-free shape in the resumable cache
+  (`finish_reason`, completion/prompt tokens, content length), so a truncation,
+  an empty answer, or a prose reply is diagnosable without storing any text;
+  successful rows record `finish_reason` too.
+- A 401, 402, or 403 from the model endpoint now raises `FatalClientError` and
+  aborts the review or adjudication run, cancelling queued requests; previously
+  an exhausted account wrote one failure row for every remaining query
+  (D-0115). 429 and 5xx still retry.
+- The `pool-drafter` reply parsers read the answer inside a `think` block as
+  well as outside it, and scan balanced objects instead of one greedy match
+  (D-0114). The prompt-v1 review had failed about 40 % of queries with "reply
+  with one JSON object only" because the strip deleted the only object; prompt
+  v1, brief v1, cache keys, and accepted replies are unchanged.
+- `SearchSession::cancel()` returns the first-wins terminal result: true only
+  when the session actually transitioned to `Cancelled`, false if the worker
+  completed first, closing the slow-runner race (D-0113). No update is
+  delivered after it returns.
 - Deployed manifests now carry a deterministic per-kind parity load check (8
   query + 8 passage records by default) instead of the full 1,100-record
   evidence slice (D-0102): R6 cold start falls from 26.4 s to 2.01 s median on
@@ -751,6 +1009,15 @@ roadmap (§6), with the date.
 
 ### Product decisions
 
+- Asset distribution is simplified (ADR-0042, maintainer decision; supersedes
+  ADR-0011's source and trust). The asset manifest is a committed file compiled
+  into the app, and every file is pinned by SHA-256 and fetched
+  content-addressed from a GitHub release `assets-<manifest_id>` of this
+  repository. There is no asset-signing key, no Cloudflare R2 bucket, and no
+  CI secret beyond the job's GitHub token. Changing an asset now ships with an
+  app update. vision.md, SPEC-0013 v0.5, SPEC-0015 v0.5, and the distribution
+  architecture are revised; SPEC-0013 R1–R5, R13, R15, R16 and SPEC-0015 R29,
+  R31 are Open until the WP-6.1/6.2 and WP-9.1/9.2 rework.
 - The S/I/R/D budgets are locked v1 (ADR-0040): S1–S6, I1–I5, R1–R6, and
   D1/D2 stay at their methodology §5 values; O1–O4 and V1–V5 stay provisional
   until their Stage B, and Q1–Q8 are not locked. Locked means fixed, not met:

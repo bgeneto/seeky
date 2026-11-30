@@ -169,6 +169,10 @@ def build_parser() -> argparse.ArgumentParser:
     screen.add_argument("--cache", required=True)
     screen.add_argument("--seeky-bench", required=True)
     screen.add_argument("--out", required=True)
+    screen.add_argument(
+        "--judgment-set",
+        help="judgment set bakeoff scores the cached runs with (e.g. sdc-v2); omitted means the corpus default",
+    )
     screen.add_argument("--timeout-seconds", type=float, default=DEFAULT_TIMEOUT_SECONDS)
 
     ocr_screen = subcommands.add_parser(
@@ -320,6 +324,7 @@ def _dispatch(args: argparse.Namespace, workspace: Path, deadline: Deadline | No
             seeky_bench=args.seeky_bench,
             out_dir=args.out,
             deadline=deadline,
+            judgment_set=args.judgment_set,
         )
         print(
             json.dumps(

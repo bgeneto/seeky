@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
-| Version | 0.4 |
+| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029); v0.5 is a maintainer revision (2026-11-30) for [ADR-0042](../adr/0042-pinned-asset-manifest-on-github-releases.md): asset trust is the manifest compiled into the build, not an Ed25519 key set |
+| Version | 0.5 |
 | Owner | Maintainer (draft written by an agent under [ADR-0029](../adr/0029-autonomous-agent-operation.md)) |
 | Phase / work packages | Phase 9 — WP-9.1, WP-9.2 (WP-9.3 documentation and WP-9.4 GA gate are out of scope) |
 | Crates touched | `seeky-provision` gains two **additive, non-shipping** release-tooling items and a dev-only example (§4.9) — no existing shape, dependency, or client behavior changes. Packaging: `apps/desktop/src-tauri/tauri.conf.json` and its bundle metadata; new non-shipping tooling `tools/seeky-release/` (stdlib Python, never a workspace member, never imported by a crate); CI `.github/workflows/release.yml`; release records under `releases/` |
@@ -32,8 +32,9 @@ have is the one this repository produced, and the project cannot tell whether
 the build it ships is the build it measured.
 
 The release also sits on a trust boundary that is easy to blur. The client
-verifies **asset** manifests with a compile-time Ed25519 public key
-([SPEC-0013](SPEC-0013-provisioning-and-distribution.md) R2/R3). The
+trusts **asset** files through the manifest compiled into the build, which pins
+every file by SHA-256 ([SPEC-0013](SPEC-0013-provisioning-and-distribution.md)
+R2/R3, [ADR-0042](../adr/0042-pinned-asset-manifest-on-github-releases.md)). The
 **installer** is a different artifact with a different signature — an OS-level
 code signature (Authenticode, Apple Developer ID and notarization) or none at
 all on Linux — and that signature is verified by the operating system, never by
@@ -66,9 +67,10 @@ the privacy principles.
     per-artifact signature state, CI secret separation, and the maintainer-only
     key/certificate actions;
   - the explicit trust boundary with
-    [SPEC-0013](SPEC-0013-provisioning-and-distribution.md): the client verifies
-    Ed25519 asset-manifest signatures; the installer signature is a separate,
-    release-scoped mechanism; no new asset trust root is introduced;
+    [SPEC-0013](SPEC-0013-provisioning-and-distribution.md): the client trusts
+    the asset manifest compiled into the build (ADR-0042); the installer
+    signature is a separate, release-scoped mechanism; no new asset trust root
+    is introduced;
   - release/notice manifest publication that accompanies a release (release
     record, checksums, notes, notices) and the ordering against the asset
     channel manifest;
@@ -87,8 +89,8 @@ the privacy principles.
   - an in-app updater or update check: architecture §10 allows no silent
     self-update unless a **superseding ADR** adds a signed updater, so 1.0 ships
     none (R20);
-  - the asset manifest schema, its signing, the publisher, and the client
-    verification order — [SPEC-0013](SPEC-0013-provisioning-and-distribution.md)
+  - the asset manifest schema, its compile-time pinning, the publisher, and
+    the client verification order — [SPEC-0013](SPEC-0013-provisioning-and-distribution.md)
     §4.1, R2, R5 own them, and this spec must not change them (Q2 there is
     answered in R19);
   - model, runtime, OCR, and visual-pack selection — WP-2.6, WP-4.8, WP-3.8,
@@ -140,19 +142,19 @@ agent tests.
 
 | ID | Requirement | Verification | Status |
 |---|---|---|---|
-| SPEC-0015-R12 | The installer signature shall be a release-scoped mechanism, separate from the asset-manifest signature: the OS verifies the installer (Authenticode, Apple Developer ID and notarization) or the artifact is declared unsigned, while the client verifies asset manifests with the compile-time Ed25519 key of **SPEC-0013-R2/R3**; the release record shall keep the two in separate blocks, and no installer signature, certificate, or public key shall become an asset trust root. | inspection `installer_and_asset_signatures_are_distinct`; unit `release_record_separates_artifact_signature_from_asset_trust` | Implemented (WP-9.1) |
-| SPEC-0015-R13 | The repository, the shipped artifacts, the build logs, and any developer machine shall contain no private signing key, code-signing certificate with its private key, bucket write credential, or account token; signing shall run only in CI from secrets, no automated step shall generate a key or certificate, and key generation, custody, rotation, revocation, certificate acquisition, and the first signed publish shall be maintainer actions. | inspection `no_signing_material_in_repository_or_artifacts` (key-pattern and certificate scan in CI); inspection `signing_job_uses_only_ci_secrets`; inspection `no_key_or_certificate_generation_step`; `[human]` §6.4 items 1–4 | Open |
+| SPEC-0015-R12 | The installer signature shall be a release-scoped mechanism, separate from asset trust: the OS verifies the installer (Authenticode, Apple Developer ID and notarization) or the artifact is declared unsigned, while the client trusts assets only through the manifest compiled into the build (**SPEC-0013-R2/R3**, ADR-0042). The release record shall keep the two in separate blocks, and no installer signature, certificate, or public key shall become an asset trust root. | inspection `installer_and_asset_signatures_are_distinct`; unit `release_record_separates_artifact_signature_from_asset_trust` | Implemented (WP-9.1) |
+| SPEC-0015-R13 | The repository, the shipped artifacts, the build logs, and any developer machine shall contain no private signing key, code-signing certificate with its private key, release write token, or account token; signing shall run only in CI from secrets, no automated step shall generate a key or certificate, and key generation, custody, rotation, revocation, certificate acquisition, and the first signed publish shall be maintainer actions. | inspection `no_signing_material_in_repository_or_artifacts` (key-pattern and certificate scan in CI); inspection `signing_job_uses_only_ci_secrets`; inspection `no_key_or_certificate_generation_step`; `[human]` §6.4 items 1–4 | Open |
 | SPEC-0015-R14 | Every artifact shall carry an explicit signature state — `signed` with kind, public identity, and whether a trusted timestamp is present, or `unsigned` with a reason — and an unknown, absent, or invented state shall fail the release; the default policy shall be `declared`, so an unsigned artifact may ship only when the notes say so, and tightening the policy to `required` needs an ADR. | unit `signature_state_must_be_declared`; unit `unsigned_artifact_requires_a_reason`; unit `unknown_signature_state_fails`; inspection `release_notes_state_signature_status` | Implemented (WP-9.1) |
-| SPEC-0015-R15 | Build jobs that produce the application binary shall hold neither the asset-bucket write credential nor the asset-manifest signing key, and the asset publish job shall hold no installer certificate; no job and no secret scope shall hold both classes, so a compromised build cannot publish assets and a compromised publish cannot sign installers. | inspection `build_jobs_have_no_publish_or_signing_secrets`; inspection `no_job_holds_both_secret_classes` | Open |
+| SPEC-0015-R15 | Build jobs that produce the application binary shall hold neither a release write token nor an installer certificate outside the signing job. The asset publish job (SPEC-0013-R5) shall hold only its own `contents: write` token and no installer certificate. No job and no secret scope shall hold both classes, so a compromised build cannot publish assets and a compromised publish cannot sign installers. | inspection `build_jobs_have_no_publish_or_signing_secrets`; inspection `no_job_holds_both_secret_classes` | Open |
 | SPEC-0015-R16 | Windows timestamping and macOS notarization and stapling shall be recorded as performed or explicitly absent — `[human]` steps backed by certificates, credentials, and an Apple account — the signing certificate's identity and expiry shall be recorded and later than the release date, a certificate with 60 days or fewer of remaining validity at the release date shall be recorded as a checklist warning and one that expires before the release date shall fail, and no artifact shall be described as notarized, timestamped, or signed without the corresponding recorded evidence. | inspection `notarization_and_timestamp_are_recorded_not_assumed`; unit `signature_certificate_expiry_is_recorded_and_current`; unit `certificate_expiry_within_sixty_days_warns`; `[human]` §6.4 items 2–3, 5 | Implemented (WP-9.1) |
 
 ### 3.4 WP-9.1/WP-9.2 — boundaries with provisioning, updates, and packs
 
 | ID | Requirement | Verification | Status |
 |---|---|---|---|
-| SPEC-0015-R17 | The release record's `asset_trust` block shall name the channel, the asset manifest ID the release is published with, that manifest's `signing_key_id`, and the key IDs and public keys of the build-emitted `trusted-keys.json` (§4.9) — the set the shipped build trusts; the checklist shall fail unless `signing_key_id` and the record's `trusted_keys` equal that build artifact, and the artifact shall be produced by the non-shipping `seeky-provision` release-trust helper from the compile-time constant, never from configuration or the network. | unit `record_rejects_trusted_ids_not_in_the_build_artifact`; unit `asset_key_is_in_the_build_trust_set`; integration `trusted_keys_match_the_build_artifact`; integration (Rust) `release_trust_reports_the_compile_time_keys`; inspection `trusted_set_is_compile_time` | Open |
-| SPEC-0015-R18 | An asset manifest published for a release shall declare a `minimum_app_version` no higher than the release version, and the release ordering shall be: application release first, then the channel manifest that requires it — so that no client is offered a manifest it cannot accept and no release advertises an app version that does not exist. | unit `manifest_minimum_app_version_not_above_release`; inspection `manifest_publication_follows_app_release` | Open |
-| SPEC-0015-R19 | This spec shall not change the asset verification contract: the signed artifact remains the exact byte sequence of `manifest.json`, the signature remains detached Ed25519 (RFC 8032) with the client's compile-time key set, and a different container (for example JWS), a per-release key fetched at runtime, or a new trust root shall require a coordinated change to **SPEC-0013 §4.1 and R2/R3** before any implementation. | inspection `manifest_container_and_trust_unchanged` | Open |
+| SPEC-0015-R17 | The release record's `asset_trust` block shall name the channel, the manifest ID, the `minimum_app_version`, and the SHA-256 of the asset manifest embedded in the shipped build, copied from the build-emitted `asset-trust.json` (§4.9). The checklist shall fail unless that digest equals the digest of the committed `crates/seeky-provision/manifests/<channel>.json` at the tag. The artifact shall be produced by the non-shipping `seeky-provision` release-trust helper from the compile-time constant, never from configuration or the network. | unit `record_asset_trust_matches_the_build_artifact`; unit `embedded_manifest_digest_equals_the_committed_file`; integration `asset_trust_matches_the_build_artifact`; integration (Rust) `release_trust_reports_the_embedded_manifest`; inspection `asset_trust_is_compile_time` | Open |
+| SPEC-0015-R18 | The manifest embedded in a release shall declare a `minimum_app_version` no higher than the release version, and the release ordering shall be: the asset release `assets-<manifest_id>` is published first, and then the application release that embeds that manifest. No app version is therefore ever shipped whose pinned files cannot be downloaded. | unit `manifest_minimum_app_version_not_above_release`; inspection `app_release_follows_its_asset_release` | Open |
+| SPEC-0015-R19 | This spec shall not change the asset trust contract: the client trusts only the manifest bytes compiled into the build (SPEC-0013 §4.1 and R2/R3, ADR-0042). A runtime-fetched manifest, a signature container, a runtime key, or any other new trust root shall require a superseding ADR and a coordinated change to SPEC-0013 before any implementation. | inspection `manifest_container_and_trust_unchanged` | Open |
 | SPEC-0015-R20 | A 1.0 release shall contain no in-app updater and no update check: provisioning (SPEC-0013) remains the only network path, the built artifact shall contain no updater plugin, endpoint, or release-manifest fetch, and adding a signed updater shall require a superseding ADR to architecture §10 before implementation. | inspection `no_updater_plugin_or_endpoint`; integration `built_artifact_has_no_update_or_release_manifest_fetch` | Open |
 | SPEC-0015-R21 | Optional packs — the CPU OCR pack and the visual pack of **SPEC-0016**/WP-10.6 — shall never be bundled in an installer and shall stay outside the D1 and D2 accounting; the OCR pack's own download budget remains O3 (SPEC-0013), which is not waived, so a release that offers it shall list it in `opt_in_packs` together with the gates that apply (O1–O4 for OCR; V1–V5 and Q8 for the visual pack). | unit `opt_in_packs_are_listed_separately`; unit `ocr_pack_is_not_counted_in_d1_or_d2_but_keeps_o3`; inspection `installer_contains_no_pack_assets` | Open |
 
@@ -167,9 +169,9 @@ agent tests.
 | SPEC-0015-R26 | The checklist shall require that no unignored advisory affects a shipped Rust crate, that every `deny.toml` ignore has a recorded justification and expiry, and that each **bundled or advertised** native runtime has a recorded review naming its upstream version, review date, and open advisories with a mitigation — PDFium as bundled in the installer, and ONNX Runtime plus any execution-provider library as provisioned assets named by the SPEC-0013 channel manifest rather than by this record — and an unmitigated critical or high advisory shall fail the release. | unit `checklist_blocks_on_open_advisory`; unit `native_runtime_review_is_required`; unit `advertised_provisioned_runtime_is_reviewed`; inspection `deny_ignores_have_justification_and_expiry` | Implemented (WP-9.2) |
 | SPEC-0015-R27 | The release notes shall exist in English and Portuguese, state the version, the supported systems, the signature status of each artifact, and that no account, key, telemetry, or document upload is involved, and shall make no performance or quality claim that does not link a committed report; a missing locale or an unbacked claim shall fail the release. | unit `notes_exist_in_both_locales`; unit `notes_reject_unbacked_claims`; unit `notes_state_privacy_and_signature_status` | Implemented (WP-9.2) |
 | SPEC-0015-R28 | The checklist shall require that every artifact named in the record exists with its recorded bytes and digest, that provenance is complete (R10), and that a rebuild comparison exists (R11); a missing artifact, an incomplete provenance block, an undeclared unsigned artifact, or an undeclared rebuild difference shall fail the release. | unit `checklist_blocks_on_missing_artifact_or_provenance`; unit `checklist_blocks_on_undeclared_signature_or_rebuild_state` | Implemented (WP-9.2) |
-| SPEC-0015-R29 | The checklist shall verify the asset manifest supplied for the release offline by invoking the non-shipping `seeky-provision` release-trust helper (§4.9) with the manifest bytes, its detached signature, and the build's key set before reading any other manifest field; the Python release tool shall not implement Ed25519 and shall not carry a second copy of the verifier, and the checklist shall fail on a `rejected` verdict, an unknown `signing_key_id`, a channel mismatch, or a `minimum_app_version` above the release (R18). | unit `checklist_fails_on_a_manifest_the_helper_rejects`; unit `checklist_blocks_on_manifest_version_or_key_mismatch`; integration `checklist_verifies_manifest_through_the_release_trust_helper`; integration (Rust) `manifest_signature_is_verified_by_the_release_trust_helper`; inspection `python_release_tool_contains_no_signature_implementation` | Implemented (WP-9.2) |
+| SPEC-0015-R29 | The checklist shall verify the asset manifest of the release offline, by invoking the non-shipping `seeky-provision` release-trust helper (§4.9) with the committed manifest file, before reading any other manifest field. The helper reports whether those bytes equal the manifest compiled into the build. The Python release tool shall not carry its own copy of the embedded manifest or of the comparison. The checklist shall fail on a `rejected` verdict, a channel mismatch, or a `minimum_app_version` above the release (R18). | unit `checklist_fails_on_a_manifest_the_helper_rejects`; unit `checklist_blocks_on_manifest_version_or_channel_mismatch`; integration `checklist_verifies_manifest_through_the_release_trust_helper`; integration (Rust) `committed_manifest_is_compared_with_the_embedded_one`; inspection `python_release_tool_has_no_manifest_copy` | Open (v0.5, ADR-0042) |
 | SPEC-0015-R30 | The checklist shall scan the artifacts for secret patterns (private-key blocks, `.env` files, tokens, CI credential names), for an enabled development override, for any telemetry, analytics, crash-upload, or update endpoint, and for personal identifiers or host paths in the record and notes, and shall fail on any hit. | unit `secret_and_privacy_scan_blocks_release`; integration `built_artifact_has_no_telemetry_or_update_endpoint`; inspection `dev_overrides_absent_from_release` | Implemented (WP-9.2) |
-| SPEC-0015-R31 | The release shall commit `release.json`, `checklist.json`, `SHA256SUMS`, `trusted-keys.json`, `notices.md`, and both locale notes files under `releases/<version>/`, with the checklist, trusted keys, notices, and both notes files linked by digest from the record, and a published artifact shall be immutable: an artifact whose bytes differ from the record shall never be re-uploaded under an existing version, and a correction shall be a new version. | unit `release_record_links_record_files_by_digest` (covers every recorded file, both note locales included); unit `notes_digest_mismatch_fails_the_release`; inspection `published_artifacts_are_never_overwritten` | Implemented (WP-9.2) |
+| SPEC-0015-R31 | The release shall commit `release.json`, `checklist.json`, `SHA256SUMS`, `asset-trust.json`, `notices.md`, and both locale notes files under `releases/<version>/`, with the checklist, asset trust, notices, and both notes files linked by digest from the record, and a published artifact shall be immutable: an artifact whose bytes differ from the record shall never be re-uploaded under an existing version, and a correction shall be a new version. | unit `release_record_links_record_files_by_digest` (covers every recorded file, both note locales included); unit `notes_digest_mismatch_fails_the_release`; inspection `published_artifacts_are_never_overwritten` | Open (v0.5: `asset-trust.json` replaces `trusted-keys.json`) |
 | SPEC-0015-R32 | The release tool shall express every failure as a typed code with a one-line actionable message, exit non-zero, never panic on malformed JSON, checksum, or archive input, and never print a host path, user name, or document content. | unit `release_errors_are_typed_and_path_free`; unit `release_tool_never_panics_on_malformed_input` | Implemented (WP-9.2) |
 | SPEC-0015-R33 | No automated pipeline step shall create a public release, upload a release artifact, or publish a release record; the tool shall stop at a verified record and digest list, publication shall be a maintainer action, and the post-publish re-download, re-hash, and signature check shall be recorded as a `[human]` step. | inspection `no_automated_public_release_step`; `[human]` §6.4 items 9–11 | Open |
 | SPEC-0015-R34 | A release shall require green CI at the release commit — formatting, clippy with and without `hw-tests`, hardware-free tests, `cargo deny`, the frontend build, locale parity, and the smoke gate (SPEC-0003-R29–R31) — and the pinned builder image label shall be recorded, so a release is never cut from a tree that a PR check rejected. | inspection `release_requires_green_ci_at_tag`; inspection `builder_images_are_pinned_and_recorded` | Implemented (WP-9.2) |
@@ -189,11 +191,11 @@ bytes.
 
 The one Rust interface this spec adds (§4.9) is the reverse arrangement: a
 **dev-only `cargo` example** in `seeky-provision` plus two additive library
-items it calls, so the Python tool never re-implements Ed25519 and never guesses
-a compile-time constant. Examples are built by `cargo test` but are not
+items it calls, so the Python tool never guesses the compile-time manifest
+the build embeds. Examples are built by `cargo test` but are not
 installed by any bundler, so the helper ships in nothing and is not a product
 CLI (ADR-0008). The addition changes no existing shape; if WP-6.1 does not
-already expose the key report, WP-9.1 adds it in the same PR and records the
+already expose the embedded-manifest report, WP-9.1 adds it in the same PR and records the
 addition in the decision log (§7 Q11).
 
 ### 4.1 Installer matrix (normative)
@@ -253,9 +255,9 @@ second installer doubles the untested surface.
   "asset_trust": {
     "channel": "stable",
     "manifest_id": "stable-2026.12.01",
-    "signing_key_id": "k1",
-    "trusted_keys": { "k1": "<base64 32-byte public key>" },
-    "trusted_keys_sha256": "<64 hex>",
+    "manifest_sha256": "<64 hex, the manifest embedded in the build>",
+    "asset_release": "assets-stable-2026.12.01",
+    "asset_trust_sha256": "<64 hex, the committed asset-trust.json>",
     "minimum_app_version": "0.6.0"
   },
   "artifacts": [
@@ -311,10 +313,10 @@ Rules:
   and digest that the CVE review (R26) refers to; provisioned runtimes
   (ONNX Runtime, execution providers) are reviewed from the SPEC-0013 manifest
   and are never listed here (R26).
-- `asset_trust.trusted_keys` is the build-emitted `trusted-keys.json` content
-  (§4.9), key ID to base64 public key, and `asset_trust.trusted_keys_sha256` is
-  that committed file's digest; the record copies the map verbatim, and the
-  checklist fails if the map, the digest, or the file disagree (R17, R31).
+- `asset_trust.manifest_sha256` comes from the build-emitted `asset-trust.json`
+  (§4.9), and `asset_trust.asset_trust_sha256` is that committed file's digest.
+  The checklist fails if the record, the file, or the committed manifest
+  disagree (R17, R31).
 - `notes` maps each required locale (`en`, `pt`) to `{ "file", "sha256" }`; the
   checklist fails if a locale is missing, a file is absent, or a digest differs
   from the committed file (R7, R27, R31).
@@ -368,7 +370,7 @@ Item IDs are stable (`budget.<gate>`, `quality.<gate>`, `license`, `advisories`,
 `notes`, `artifacts`, `manifest`, `secrets`, `privacy`, `ci`, `rebuild`,
 `pack.<name>`). `budget.D1` is this spec's; `budget.D2` reads SPEC-0013's
 provisioning report and is never recomputed here; `manifest` is **compatibility
-only** (signature, key, channel, minimum app version) and does not carry a
+only** (embedded digest, channel, minimum app version) and does not carry a
 budget. The example above shows the fail path — `budget.D2` is missed today per
 SPEC-0013 §6.2 — because `result` is `pass` only when no item is `fail`; a
 releasable record has none. `status` ∈ `pass | fail | provisional |
@@ -380,18 +382,18 @@ in the checklist record, never in an artifact.
 ### 4.5 `tools/seeky-release` surface
 
 ```text
-python tools/seeky-release/seeky_release.py record   --version <v> --out releases/<v> --artifacts <dir> --trust releases/<v>/trusted-keys.json
-python tools/seeky-release/seeky_release.py check    --version <v> --manifest <manifest.json> --sig <manifest.json.sig> --report <checklist.json>
+python tools/seeky-release/seeky_release.py record   --version <v> --out releases/<v> --artifacts <dir> --trust releases/<v>/asset-trust.json
+python tools/seeky-release/seeky_release.py check    --version <v> --manifest crates/seeky-provision/manifests/<channel>.json --report <checklist.json>
 python tools/seeky-release/seeky_release.py rebuild  --version <v> --first <dir> --second <dir>
 ```
 
 - `record` reads the built artifacts, the bundle configuration, the workspace
-  version, and the build-emitted `trusted-keys.json`; it writes `release.json`
+  version, and the build-emitted `asset-trust.json`; it writes `release.json`
   and `SHA256SUMS`.
 - `check` evaluates every R22–R30 item over committed evidence and writes the
   checklist record; it never writes to the network and never uploads. For the
   `manifest` item it shells out to the release-trust helper (§4.9) and never
-  verifies a signature itself (R29).
+  compares the manifest itself (R29).
 - `rebuild` compares two build outputs and classifies them (R11).
 - Exit codes: `0` pass; `1` a checklist item failed; `2` usage error; `3` an
   input could not be read. Nothing else, so CI and an orchestrator can branch on
@@ -411,7 +413,7 @@ human message):
 | `E_DIGEST_MISMATCH` | bytes do not match the record | rebuild; never edit the record |
 | `E_PROVENANCE_INCOMPLETE` | a provenance field is absent | fix the build job |
 | `E_VERSION_MISMATCH` | version, tag, commit, or minimum app version disagree | fix the single source (R8) |
-| `E_KEY_MISMATCH` | the manifest key is not in the build's trusted set | update the app's trusted set in a release |
+| `E_MANIFEST_MISMATCH` | the committed manifest differs from the one embedded in the build | rebuild from the tagged commit |
 | `E_SIGNATURE_UNDECLARED` | an artifact's signature state is unknown or absent | declare it, or sign it |
 | `E_NOT_REPRODUCIBLE` | an undeclared rebuild difference | declare it with its cause or fix determinism |
 | `E_SECRET_PATTERN` | a secret pattern, endpoint, or identifier was found | remove it; rotate the secret if it was real |
@@ -419,7 +421,7 @@ human message):
 | `E_DIRTY_TREE` | uncommitted changes at release time | commit or discard them |
 | `E_IO` | an input could not be read | check the path and permissions |
 | `E_HELPER_UNAVAILABLE` | the release-trust helper (§4.9) is missing or exits non-zero | build `seeky-provision` in the pinned image and retry |
-| `E_MANIFEST_REJECTED` | the helper rejects the manifest or its signature | fix the manifest or the signing key; never bypass |
+| `E_MANIFEST_REJECTED` | the helper rejects the manifest | fix the manifest and rebuild; never bypass |
 
 No message contains a host path, a user name, or document content (R32).
 
@@ -453,7 +455,7 @@ releases/
     notices.md
     notes.en.md
     notes.pt.md
-    trusted-keys.json     build-emitted, schema 1 (§4.9)
+    asset-trust.json      build-emitted, schema 2 (§4.9)
 tools/seeky-release/
   seeky_release.py
   tests/
@@ -478,29 +480,28 @@ what was published and what proved it.
 | `release.rebuild_mode` | `same_image` (two builds, one pinned image) | WP-9.1 |
 | `release.notarize_macos` | `true`, only when the maintainer has supplied credentials | WP-9.1 |
 | `release.required_locales` | `["en", "pt"]` | WP-9.2 |
-| `release.trusted_keys_file` | `releases/<version>/trusted-keys.json`, build-emitted, never hand-edited | WP-9.1 |
+| `release.asset_trust_file` | `releases/<version>/asset-trust.json`, build-emitted, never hand-edited | WP-9.1 |
 
 ### 4.9 Release-trust helper (non-shipping)
 
-The Python tool cannot call a Rust verifier or read a compile-time constant, so
-the build and the checklist share one small Rust interface instead of a second
-crypto implementation:
+The Python tool cannot read a compile-time constant, so the build and the
+checklist share one small Rust interface instead of a second copy of the
+embedded manifest:
 
 ```text
-cargo run -p seeky-provision --example release_trust --offline -- keys
-cargo run -p seeky-provision --example release_trust --offline -- verify <manifest.json> <manifest.json.sig>
+cargo run -p seeky-provision --example release_trust --offline -- manifest
+cargo run -p seeky-provision --example release_trust --offline -- verify <manifest.json>
 ```
 
-- `keys` prints, as canonical JSON with `"schema": 1`, the key IDs and base64
-  public keys of the compile-time trusted set the client uses (SPEC-0013-R3) —
-  public keys only, no secret, no runtime fetch.
-- `verify` runs SPEC-0013's manifest verification (signature over the exact
-  bytes, then `signing_key_id` selection) and prints
-  `{"verdict":"accepted"|"rejected","reason":"<code>"}`; it reads the key set
-  from the same constant, never from a file or the network.
-- The build job runs `keys` into `releases/<version>/trusted-keys.json`; the
-  record copies it; the checklist compares the two and runs `verify` for the
-  manifest (R17, R29).
+- `manifest` prints, as canonical JSON with `"schema": 2`, the channel,
+  `manifest_id`, `minimum_app_version`, and SHA-256 of the manifest the build
+  embeds (SPEC-0013-R2). It reads no file, needs no secret, and makes no
+  runtime fetch.
+- `verify` compares the given manifest bytes with the embedded bytes and prints
+  `{"verdict":"accepted"|"rejected","reason":"<code>"}`.
+- The build job runs `manifest` into `releases/<version>/asset-trust.json`. The
+  record copies it, and the checklist runs `verify` on the committed manifest
+  (R17, R29).
 - Both entry points are **additive** `pub` items in a `release_tool` module of
   `seeky-provision`, with a doc comment saying they exist for release checks; the
   client never calls them, they add no dependency, and they change no existing
@@ -521,8 +522,8 @@ cargo run -p seeky-provision --example release_trust --offline -- verify <manife
 2. **Build.** One pinned builder image per build entry (OS/architecture), from
    the recorded target list, with `SOURCE_DATE_EPOCH` set from the commit time,
    then a second build of the same commit in the same image for that entry's
-   rebuild comparison; the job also runs the release-trust helper's `keys` mode
-   into `trusted-keys.json` (R10, R11, R17).
+   rebuild comparison; the job also runs the release-trust helper's `manifest`
+   mode into `asset-trust.json` (R10, R11, R17).
 3. **Sign.** The signing job runs in CI with secrets the maintainer provisioned;
    it signs the artifacts, timestamps on Windows, notarizes and staples on
    macOS, and writes the signature state into the future record (R12–R16).
@@ -531,12 +532,13 @@ cargo run -p seeky-provision --example release_trust --offline -- verify <manife
    a build entry, an unknown signature state, or a dirty tree (R1, R7, R9, R10,
    R14).
 5. **Verify.** `check` evaluates every item over committed evidence, invokes the
-   helper's `verify` mode for the supplied manifest and signature, writes
+   helper's `verify` mode for the committed manifest, writes
    `checklist.json`, and exits non-zero on any failure (R22–R30).
 6. **Commit the record.** `releases/<version>/` is committed and pushed with the
-   tag; the record references the checklist, trusted keys, notices, and notes by
+   tag; the record references the checklist, asset trust, notices, and notes by
    digest (R31).
-7. **Publish ([human]).** The maintainer creates the release, uploads exactly
+7. **Publish ([human]).** The asset release `assets-<manifest_id>` that the
+   build embeds is already published (R18). The maintainer creates the release, uploads exactly
    the artifacts in the record, and re-downloads, re-hashes, and verifies the
    signature of each one (§6.4). Publication is never automated (R33).
 
@@ -544,9 +546,10 @@ cargo run -p seeky-provision --example release_trust --offline -- verify <manife
 
 ```text
 ASSET CHAIN (client-enforced, SPEC-0013)
-  bucket manifest.json --Ed25519 detached .sig--> client verifies with the
-    compile-time public key (key id -> 32 bytes) BEFORE planning or downloading
-  each asset file --SHA-256 from the manifest--> verified before install
+  committed manifest.json --compiled into the build--> the only manifest the
+    client trusts; nothing is fetched at runtime (ADR-0042)
+  each asset file <source>/<sha256> --SHA-256 pinned by that manifest-->
+    verified before install
   installer signature is NOT part of this chain and grants no asset trust
 
 INSTALLER CHAIN (OS-enforced, this spec)
@@ -559,16 +562,15 @@ INSTALLER CHAIN (OS-enforced, this spec)
 Consequences, stated so an implementer cannot invert them:
 
 - The client never reads `release.json`, never fetches an update, and never
-  treats an installer signature, certificate, or public key as a
-  manifest-signing key (R12, R20).
-- The release record may *name* the asset key ID for traceability, but the
-  authority for that ID remains the compiled constant (R17).
+  treats an installer signature, certificate, or public key as asset trust
+  (R12, R20).
+- The release record *names* the embedded manifest digest for traceability, but
+  the authority remains the compiled constant (R17).
 - A signed installer does not make its bundled PDFium trusted at runtime: the
   runtime library is loaded only from the app directory by absolute path
-  (SPEC-0013-R24) and assets keep their own hash and signature rules.
-- Key rotation stays an app update (SPEC-0013-R3): a release that adds a new key
-  ID must ship **before** any channel manifest uses it, which is the ordering
-  rule of R18 applied to keys.
+  (SPEC-0013-R24), and assets keep their own hash rules.
+- Changing or revoking an asset is an app update that embeds a new manifest. Its
+  asset release ships **before** the app (R18).
 
 ### 5.3 Reproducibility
 
@@ -643,11 +645,11 @@ the state changes and the notes change with it; the spec needs no revision.
 | an advisory is open or unmitigated | `E_ADVISORY` | update, mitigate, or record an ADR-0029 decision |
 | an artifact's bytes do not match | `E_DIGEST_MISMATCH` | rebuild; never edit the record |
 | an artifact's signature state is unknown | `E_SIGNATURE_UNDECLARED` | declare or sign it |
-| the manifest key is not trusted by the build | `E_KEY_MISMATCH` | ship a release that trusts it first (R18) |
+| the committed manifest differs from the embedded one | `E_MANIFEST_MISMATCH` | rebuild from the tagged commit |
 | a rebuild differs without a declaration | `E_NOT_REPRODUCIBLE` | fix determinism or declare the cause |
 | a secret, endpoint, or identifier is present | `E_SECRET_PATTERN` | remove it and rotate the secret if real |
 | the helper is missing or fails | `E_HELPER_UNAVAILABLE` | build `seeky-provision` in the pinned image |
-| the helper rejects the manifest | `E_MANIFEST_REJECTED` | fix the manifest or the key; never bypass |
+| the helper rejects the manifest | `E_MANIFEST_REJECTED` | fix the manifest and rebuild; never bypass |
 | the tree is dirty or the tag does not match | `E_DIRTY_TREE`, `E_VERSION_MISMATCH` | release from a clean, tagged commit |
 
 The tool never panics, never writes outside the output directory, and never
@@ -671,13 +673,9 @@ prints a host path (R32).
 This spec owns the *procedure* the maintainer follows; the actions themselves
 are `[human]` (§6.4) and no agent performs, automates, or witnesses a secret.
 
-- **Asset-manifest key (Ed25519).** Generated and held by the maintainer outside
-  the repository; CI receives it only in the asset publish job, scoped to that
-  job; the client trusts only public keys compiled into the app (SPEC-0013-R3).
-  Rotation is an app release that adds the new key ID, published before any
-  channel manifest uses it (§5.2); revocation is "stop signing with it and ship
-  a release whose trusted set no longer contains it", and the revoked key ID
-  stays listed in the record's history.
+- **No asset-manifest key** (ADR-0042). Asset trust is the manifest compiled
+  into the build. The asset publish job uses only its own GitHub token, scoped
+  to that job (SPEC-0013-R4).
 - **Installer certificate (Authenticode / Developer ID).** Acquired by the
   maintainer from a CA, stored in the maintainer's secret store or CI secrets
   scoped to the signing job only, never in the repository, the build job, or an
@@ -687,8 +685,9 @@ are `[human]` (§6.4) and no agent performs, automates, or witnesses a secret.
 - **Timestamp and notarization credentials.** Time-stamping uses the CA's
   timestamp authority; notarization uses the Apple credentials of §6.4 item 3.
   Both are recorded per artifact (R16).
-- **Separation.** The two key classes are never combined in one job or one
-  secret scope (R15), so losing one never grants the other.
+- **Separation.** The release write token and the installer secrets are never
+  combined in one job or one secret scope (R15), so losing one never grants the
+  other.
 
 ## 6. Acceptance
 
@@ -756,13 +755,13 @@ or a physical machine.
 | `notarization_and_timestamp_are_recorded_not_assumed` | inspection | R16 |
 | `signature_certificate_expiry_is_recorded_and_current` | unit | R16 |
 | `certificate_expiry_within_sixty_days_warns` | unit | R16 |
-| `record_rejects_trusted_ids_not_in_the_build_artifact` | unit | R17 |
-| `asset_key_is_in_the_build_trust_set` | unit | R17 |
-| `trusted_keys_match_the_build_artifact` | integration | R17 |
-| `release_trust_reports_the_compile_time_keys` | integration (Rust) | R17 |
-| `trusted_set_is_compile_time` | inspection | R17 |
+| `record_asset_trust_matches_the_build_artifact` | unit | R17 |
+| `embedded_manifest_digest_equals_the_committed_file` | unit | R17 |
+| `asset_trust_matches_the_build_artifact` | integration | R17 |
+| `release_trust_reports_the_embedded_manifest` | integration (Rust) | R17 |
+| `asset_trust_is_compile_time` | inspection | R17 |
 | `manifest_minimum_app_version_not_above_release` | unit | R18 |
-| `manifest_publication_follows_app_release` | inspection | R18 |
+| `app_release_follows_its_asset_release` | inspection | R18 |
 | `manifest_container_and_trust_unchanged` | inspection | R19 |
 | `no_updater_plugin_or_endpoint` | inspection | R20 |
 | `built_artifact_has_no_update_or_release_manifest_fetch` | integration | R20, R30 |
@@ -793,10 +792,10 @@ or a physical machine.
 | `checklist_blocks_on_missing_artifact_or_provenance` | unit | R28 |
 | `checklist_blocks_on_undeclared_signature_or_rebuild_state` | unit | R28 |
 | `checklist_fails_on_a_manifest_the_helper_rejects` | unit | R29 |
-| `checklist_blocks_on_manifest_version_or_key_mismatch` | unit | R29 |
+| `checklist_blocks_on_manifest_version_or_channel_mismatch` | unit | R29 |
 | `checklist_verifies_manifest_through_the_release_trust_helper` | integration | R29 |
-| `manifest_signature_is_verified_by_the_release_trust_helper` | integration (Rust) | R29 |
-| `python_release_tool_contains_no_signature_implementation` | inspection | R29 |
+| `committed_manifest_is_compared_with_the_embedded_one` | integration (Rust) | R29 |
+| `python_release_tool_has_no_manifest_copy` | inspection | R29 |
 | `secret_and_privacy_scan_blocks_release` | unit | R30 |
 | `dev_overrides_absent_from_release` | inspection | R30 |
 | `release_record_links_record_files_by_digest` | unit | R31 |
@@ -810,9 +809,8 @@ or a physical machine.
 
 Fixture discipline: a synthetic artifact is a small file tree with a known
 digest; a fake report set carries a config hash and a tier; a fake record is
-built by the tool from synthetic inputs; the Rust helper's signed-manifest test
-uses a throwaway key generated in the test process that is **not** a project key
-and never leaves the fixture. No fixture contains a real certificate, token, or
+built by the tool from synthetic inputs; the Rust helper's tests compare a
+synthetic manifest compiled into a test build with altered copies of it. No fixture contains a real certificate, token, or
 document, and no fixture asserts on a project key's bytes.
 
 ### 6.2 Benchmark gates
@@ -838,17 +836,17 @@ re-open or relax the budget.
 - `tauri.conf.json` lists shipping resources only; no model, IR, corpus, tool, or
   development path (R2, R6, R20).
 - The repository, workflow files, and artifacts contain no private key,
-  certificate bundle with its key, bucket credential, or token; the signing job
+  certificate bundle with its key, or token; the signing job
   reads only CI secrets; no job holds both secret classes (R13, R15).
-- The manifest container and trust set are unchanged from SPEC-0013 §4.1/R2/R3
-  (R19); the trusted keys in the record are the build-emitted `trusted-keys.json`
-  values, the helper reports them from the compile-time constant, and the Python
-  tool contains no signature code (R17, R29, §4.9).
+- The asset trust is unchanged from SPEC-0013 §4.1/R2/R3 (R19). The manifest
+  digest in the record is the build-emitted `asset-trust.json` value, the helper
+  reports it from the compile-time constant, and the Python tool holds no copy
+  of the manifest (R17, R29, §4.9).
 - Every artifact names an existing `builds[]` entry and every build produces at
   least one artifact; every build carries the same `config_hash` (R10).
-- The installer signature and the asset-manifest signature are described and
-  stored separately, and no code path reads an installer signature for asset
-  trust (R12, R19).
+- The installer signature and the asset trust are described and stored
+  separately, and no code path reads an installer signature for asset trust
+  (R12, R19).
 - No updater plugin, endpoint, or release-manifest fetch exists in the shipped
   build (R20).
 - Optional packs are named, never bundled (R21).
@@ -865,17 +863,16 @@ re-open or relax the budget.
 Excluded from agent tests; recorded in the plan §16 Maintainer queue and in the
 release checklist as `[human]` evidence (ADR-0029 decision 5).
 
-1. Generate and hold the asset-manifest Ed25519 key pair; rotate or revoke it
-   (SPEC-0013-R32). No agent generates, reads, or copies it.
+1. Trigger the asset publish workflow, publish the draft `assets-<manifest_id>`
+   release, and merge the manifest pull request (SPEC-0013-R32, ADR-0042). There
+   is no asset-signing key to generate or hold.
 2. Acquire and hold the Windows code-signing certificate and, if used, the
    hardware token or cloud signing identity.
 3. Acquire the Apple Developer ID certificate, notarization credentials, and
    account; record the team identity in the release record.
-4. Write every CI secret (the asset-manifest signing key of SPEC-0013-R32, the
-   asset-bucket write credential **after** SPEC-0013-R32 provisions the bucket,
-   the installer signing secrets, and the notarization credentials) and confirm
-   job-level scoping (R15). The bucket and the assets themselves are not this
-   spec's: SPEC-0013-R32 owns their provisioning.
+4. Write every CI secret (the installer signing secrets and the notarization
+   credentials) and confirm job-level scoping (R15). The asset publish job needs
+   no secret beyond its own GitHub token (SPEC-0013-R4).
 5. Perform notarization and stapling, and confirm the notarized DMG on a clean
    Mac (R16).
 6. Install, first-run, upgrade, and uninstall on the oldest supported OS of each
@@ -914,7 +911,7 @@ release checklist as `[human]` evidence (ADR-0029 decision 5).
 | ID | Conflict | Resolution |
 |---|---|---|
 | C1 | The brief asks for an "update manifest" published with each release, while [`architecture/distribution-and-provisioning.md`](../architecture/distribution-and-provisioning.md) §10 allows no silent self-update of the application binary without a later ADR. A Tauri updater manifest would breach that. | The release publishes a static `release.json` for humans, mirrors, and a future updater, and the app never fetches it (R20, Q8). No updater is added in 1.0; an in-app updater needs a superseding ADR. |
-| C2 | The architecture sketch of the asset manifest (§5) shows per-asset `url`/`size` in one entry, while SPEC-0013 §4.1 refines it to `files[]` with `path`/`bytes` and adds `manifest_id`/`signing_key_id`. | SPEC-0013 §4.1 is the higher, more specific contract and is not restated here; this spec only consumes `manifest_id`, `signing_key_id`, `minimum_app_version`, and the D2 report (R17–R19). SPEC-0013 §4.1 already records the refinement. |
+| C2 | The architecture sketch of the asset manifest (§5) shows per-asset `url`/`size` in one entry, while SPEC-0013 §4.1 refines it to `files[]` with `path`/`bytes` and adds `manifest_id` (and, before v0.5, `signing_key_id`). | SPEC-0013 §4.1 is the higher, more specific contract and is not restated here; this spec only consumes `manifest_id`, the embedded manifest digest (v0.5), `minimum_app_version`, and the D2 report (R17–R19). SPEC-0013 §4.1 already records the refinement. |
 | C3 | The specification index row for SPEC-0013 reads `Not written` on `main` while the draft exists on its branch; WP-6.4/WP-6.1 ordering is stated in the plan. | Not a contract conflict: the index is a shared record the orchestrator updates when SPEC-0013 is accepted and merged, not this spec. Noted so a reader does not infer SPEC-0013 is absent. |
 | C4 | D1's "25 MB" is undefined in the methodology; D1 and D2 are provisional until the budgets ADR. | This spec fixes 25,000,000 bytes for D1 (stricter) and asks the budgets ADR to state the convention once (Q6). No locked budget is changed. |
 
@@ -922,6 +919,7 @@ release checklist as `[human]` evidence (ADR-0029 decision 5).
 
 | Version | Date | Change |
 |---|---|---|
+| 0.5 | 2026-11-30 | Maintainer revision for [ADR-0042](../adr/0042-pinned-asset-manifest-on-github-releases.md): asset trust is the manifest compiled into the build, so there is no asset-manifest key. Requirement changes: R12 and R19 (trust wording), R15 (the release write token replaces the bucket credential and the key), R17 (the embedded manifest digest replaces the key set), R18 (the asset release ships before the app), R29 (the helper compares the committed manifest with the embedded one), and R31 (`asset-trust.json` replaces `trusted-keys.json`). Also §1, §2, §4.2, §4.4, §4.5, §4.7, §4.8, §4.9, §5.1, §5.2, §5.7, §5.9, §6.1, §6.3, §6.4 items 1 and 4, and §7.1 C2. R29 and R31 move to Open until WP-9.1/9.2 rework the helper and the record. |
 | 0.4 (Accepted) | 2026-11-29 | Delegated acceptance ([ADR-0029](../adr/0029-autonomous-agent-operation.md)) at head `2085339` in [PR #51](https://github.com/bgeneto/seeky/pull/51): the status line is `Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029)`; the version, requirements, interfaces, and tests are unchanged from 0.4. |
 | 0.4 | 2026-11-29 | Third-review correction: the `notes` map now carries `{ "file", "sha256" }` for both locales, so every file R31 commits is digest-linked; R7 requires both note locales with digests, R31 says "both notes files" and names `notes_digest_mismatch_fails_the_release`, §4.2 adds the notes rule, and `release_record_links_record_files_by_digest` covers both locales. |
 | 0.3 | 2026-11-29 | Second-review corrections: §6.4 item 7 now matches R3 — the installer makes no request; the first launch (and a later one) makes only SPEC-0013's provisioning requests, with no registration or license check; R31 adds `trusted-keys.json` to the committed release set and links it by digest, and the record gains `asset_trust.trusted_keys_sha256` (§4.2), with the digest test renamed to `release_record_links_record_files_by_digest`. |

@@ -1,0 +1,234 @@
+//! WP-4.8: the engine-owned reranker construction path (ADR-0027).
+//!
+//! Hardware-free: a lexical engine, synthetic corpora, and a fake
+//! [`CrossEncoderReranker`] injected through the cache. The tests name the
+//! engine's construction/cache API, never `seeky-infer` types, and they prove
+//! that a failed reranker keeps the fusion order (SPEC-0010-R48).
+
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use common::{TestDir, lexical_engine};
+use seeky_core::{
+    ActiveModelDescriptor, CancelToken, CrossEncoderReranker, DegradeReason, InferError, Modality,
+    ModelRole, Precision, ProviderKind, RerankOptions, RerankOutcome,
+};
+use seeky_engine::{
+    PackLoad, RerankAbsence, RerankPackConfig, RerankPackLoader, RerankStatus, RerankerCache,
+    SearchMode, SearchOptions, SearchRequest,
+};
+use std::error::Error;
+use std::path::Path;
+use std::sync::Arc;
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+const NEEDLE: &str =
+    "The needle appears in this benchmark document so lexical retrieval can find it. ";
+
+fn write(root: &Path, relative: &str, content: &str) -> Result<(), Box<dyn Error>> {
+    let path = root.join(relative);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, content)?;
+    Ok(())
+}
+
+fn request(query: &str, limit: usize) -> SearchRequest {
+    SearchRequest {
+        query: query.to_string(),
+        limit: Some(limit),
+    }
+}
+
+fn options() -> SearchOptions {
+    SearchOptions {
+        mode: SearchMode::Evaluation,
+        filters: None,
+        telemetry: false,
+    }
+}
+
+fn descriptor() -> ActiveModelDescriptor {
+    ActiveModelDescriptor {
+        role: ModelRole::Rerank,
+        id: "rerank/fixture".into(),
+        revision: "r1".into(),
+        component: "cross_encoder".into(),
+        modality: Modality::Text,
+        variant_id: "int8-cpu".into(),
+        precision: Precision::Int8WeightOnly,
+        provider: ProviderKind::Cpu,
+        dimension: None,
+        space_id: None,
+        parity_group: Some("pg-rerank".into()),
+        tokenizer_revision: Some("tok-v1".into()),
+        preprocessing: "tok-v1".into(),
+        sha256: "c".repeat(64),
+    }
+}
+
+/// A cross-encoder that loads but fails every call, the deployed failure mode
+/// of a corrupt session or a paritied variant.
+struct FailingReranker {
+    descriptor: ActiveModelDescriptor,
+}
+
+impl CrossEncoderReranker for FailingReranker {
+    fn descriptor(&self) -> &ActiveModelDescriptor {
+        &self.descriptor
+    }
+
+    fn score_pairs(
+        &self,
+        _query: &str,
+        _passages: &[&str],
+        _options: RerankOptions,
+        _cancel: &CancelToken,
+    ) -> Result<Vec<f32>, InferError> {
+        Err(InferError::Runtime {
+            provider: ProviderKind::Cpu,
+            code: 7,
+        })
+    }
+}
+
+/// One loader that reports the pack as present and hands back a failing model.
+struct FailingPackLoader;
+
+impl RerankPackLoader for FailingPackLoader {
+    fn load(&self, _dir: &Path) -> Result<PackLoad, InferError> {
+        Ok(PackLoad::Loaded(Arc::new(FailingReranker {
+            descriptor: descriptor(),
+        })))
+    }
+}
+
+/// One loader for a pack that was never installed.
+struct AbsentPackLoader;
+
+impl RerankPackLoader for AbsentPackLoader {
+    fn load(&self, _dir: &Path) -> Result<PackLoad, InferError> {
+        Ok(PackLoad::Absent(RerankAbsence::NoManifest))
+    }
+}
+
+fn hit_order(ranked: &seeky_engine::RankedOutcome) -> Vec<(String, i64)> {
+    ranked
+        .ranking
+        .hits
+        .iter()
+        .map(|hit| (hit.doc_id.clone(), hit.passage_id.0))
+        .collect()
+}
+
+// SPEC-0010-R48: a loaded cross-encoder that fails keeps the fusion order and
+// the search still succeeds.
+#[test]
+fn rerank_failure_keeps_the_fusion_order() -> TestResult {
+    let test_dir = TestDir::new("rerank-fail-open")?;
+    let corpus = test_dir.join("corpus");
+    for index in 0..6 {
+        write(
+            &corpus,
+            &format!("doc-{index}.txt"),
+            &format!("{NEEDLE} body {index} and more words to rank."),
+        )?;
+    }
+    let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    engine.index_path(&corpus)?;
+
+    let baseline = engine.search_ranked(&request("needle appears", 5), &options())?;
+    assert!(
+        matches!(baseline.ranking.rerank, RerankOutcome::Skipped { .. }),
+        "an engine with no reranker skips the reranked emission"
+    );
+    let expected = hit_order(&baseline);
+    assert!(!expected.is_empty(), "the lexical fixture must match");
+
+    // The engine-owned cache constructs the pack once and reports it ready;
+    // the model itself fails at inference time.
+    let mut cache = RerankerCache::new(RerankPackConfig::new(test_dir.join("rerank-pack")));
+    let status = cache.ensure(true, &FailingPackLoader);
+    assert!(status.is_ready(), "the pack loads: {status:?}");
+    engine.set_reranker_for_test(cache.instance());
+
+    let ranked = engine.search_ranked(&request("needle appears", 5), &options())?;
+    assert_eq!(
+        hit_order(&ranked),
+        expected,
+        "a failed rerank keeps the refined ordering"
+    );
+    assert!(
+        matches!(
+            ranked.ranking.rerank,
+            RerankOutcome::Applied {
+                degraded: Some(DegradeReason::RerankerError),
+                ..
+            }
+        ),
+        "the failure is reported as a typed degrade: {:?}",
+        ranked.ranking.rerank
+    );
+
+    // No retry storm: the same cache keeps one instance for every pass.
+    let again = cache.ensure(true, &FailingPackLoader);
+    assert!(again.is_ready());
+    assert_eq!(cache.loads(), 1);
+
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0010-R48: naming a pack the process cannot load (here: the test build
+// has no ONNX Runtime library) is a typed no-op, not an engine failure.
+#[test]
+fn unloadable_pack_keeps_the_refined_ordering() -> TestResult {
+    let test_dir = TestDir::new("rerank-unloadable")?;
+    let corpus = test_dir.join("corpus");
+    write(&corpus, "doc-0.txt", &format!("{NEEDLE} only body"))?;
+    let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    engine.index_path(&corpus)?;
+
+    engine.set_reranker_pack_for_test(Some(test_dir.join("no-such-pack")));
+
+    let ranked = engine.search_ranked(&request("needle", 3), &options())?;
+    assert!(matches!(
+        ranked.ranking.rerank,
+        RerankOutcome::Skipped { .. }
+    ));
+    assert!(!ranked.ranking.hits.is_empty());
+    engine.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0010-R48: a pack that was never installed is a typed no-op, and the
+// engine keeps serving the refined ordering without a model.
+#[test]
+fn absent_pack_keeps_the_refined_ordering() -> TestResult {
+    let test_dir = TestDir::new("rerank-absent")?;
+    let corpus = test_dir.join("corpus");
+    write(&corpus, "doc-0.txt", &format!("{NEEDLE} only body"))?;
+    let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    engine.index_path(&corpus)?;
+
+    let mut cache = RerankerCache::new(RerankPackConfig::new(test_dir.join("rerank-pack")));
+    assert!(matches!(
+        cache.ensure(true, &AbsentPackLoader),
+        RerankStatus::Absent {
+            reason: RerankAbsence::NoManifest
+        }
+    ));
+    engine.set_reranker_for_test(cache.instance());
+
+    let ranked = engine.search_ranked(&request("needle", 3), &options())?;
+    assert!(matches!(
+        ranked.ranking.rerank,
+        RerankOutcome::Skipped { .. }
+    ));
+    assert!(!ranked.ranking.hits.is_empty());
+    engine.shutdown()?;
+    Ok(())
+}

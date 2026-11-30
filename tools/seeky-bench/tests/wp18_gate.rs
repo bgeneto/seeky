@@ -1053,8 +1053,11 @@ fn wp18_allow_config_change_still_enforces_repeat_config_and_threshold() {
 
 /// SPEC-0003-R15/R29: invalid ADR IDs and non-wp1.8 invocations fail before
 /// reading reports.
+/// An invalid ADR identifier is a usage error on both compare paths; the
+/// override itself is valid with `--gate wp1.8` and with a plain comparison
+/// (SPEC-0003-R19 config-hash guard), where the command records it.
 #[test]
-fn wp18_allow_config_change_rejects_invalid_adr_or_missing_gate() {
+fn wp18_allow_config_change_rejects_invalid_adr() {
     let smoke = smoke();
     for bad in ["", "ADR-27", "adr-0027", "wip", "ADR-0027a"] {
         let out = smoke.fixture.work.join("gate-bad-adr");
@@ -1083,7 +1086,7 @@ fn wp18_allow_config_change_rejects_invalid_adr_or_missing_gate() {
     }
 
     let out = smoke.fixture.work.join("compare-no-gate-adr");
-    let err = run_with_paths(
+    run_with_paths(
         &smoke.paths,
         args(&[
             "compare",
@@ -1097,6 +1100,6 @@ fn wp18_allow_config_change_rejects_invalid_adr_or_missing_gate() {
             out.to_str().unwrap(),
         ]),
     )
-    .expect_err("--allow-config-change without --gate wp1.8 must fail");
-    assert_eq!(err.code, 2);
+    .expect("a plain comparison records an explicit config-change override");
+    assert!(out.join("results.json").is_file());
 }

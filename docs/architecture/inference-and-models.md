@@ -64,7 +64,8 @@ defines **how** models run, not **which** ones win.
 | AMD XDNA NPU | VitisAI EP | NPU target | Ryzen AI; quantized models |
 | Apple Neural Engine | CoreML EP | NPU target | macOS |
 | Windows ML-managed EPs | Windows ML | Candidate | May supply OpenVINO/QNN/VitisAI EPs system-wide on Windows 11; evaluated in the NPU bake-off |
-| GPUs (CUDA, DirectML, ROCm, Metal, Vulkan) | — | Not shipped by default | Opt-in pack only when a bake-off justifies it (for example GPU OCR), never a dependency of the default path ([ADR-0016](../adr/0016-cpu-first-npu-ready-execution.md)) |
+| NVIDIA GPU (Windows x64, Linux x64) | CUDA EP | **Opt-in pack (1.0)** | Same deployed graphs as CPU; CUDA-enabled ORT build plus NVIDIA libraries fetched from NVIDIA after the user accepts its terms; per-component parity-on-load against the CPU reference; measured `Auto`; background indexing on AC only ([ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md)) |
+| Other GPUs (DirectML, ROCm, TensorRT, Metal, Vulkan) | — | Not shipped | Opt-in pack only with a new ADR, never a dependency of the default path ([ADR-0016](../adr/0016-cpu-first-npu-ready-execution.md)) |
 
 Selection policy:
 

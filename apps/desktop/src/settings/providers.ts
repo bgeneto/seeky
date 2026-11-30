@@ -1,0 +1,67 @@
+// The provider-policy options (SPEC-0014-R42, R43, §5.11.2):
+// `Auto`, `CPU`, and each validated backend the engine reports as available.
+// A change is dispatched as an intent; the app calls the v1 `probe_backend`
+// boundary, which selects the policy and probes it, so the next session uses
+// it without a restart (SPEC-0012-R12). The options are stable wire names and
+// catalog keys, not engine text.
+import type { MessageKey } from "../i18n/messages.ts";
+
+export type PolicyId = "auto" | "cpu" | "cuda" | "npu";
+
+export type PolicyOption = {
+  id: PolicyId;
+  label: MessageKey;
+  detail: MessageKey;
+  description: MessageKey;
+  available: boolean;
+};
+
+const OPTIONS: readonly Omit<PolicyOption, "available">[] = [
+  {
+    id: "auto",
+    label: "settings.backend.auto.label",
+    detail: "settings.backend.auto.detail",
+    description: "settings.backend.auto.description",
+  },
+  {
+    id: "cpu",
+    label: "settings.backend.cpu.label",
+    detail: "settings.backend.cpu.detail",
+    description: "settings.backend.cpu.description",
+  },
+  {
+    id: "cuda",
+    label: "settings.backend.cuda.label",
+    detail: "settings.backend.cuda.detail",
+    description: "settings.backend.cuda.description",
+  },
+  {
+    id: "npu",
+    label: "settings.backend.npu.label",
+    detail: "settings.backend.npu.detail",
+    description: "settings.backend.npu.description",
+  },
+];
+
+/**
+ * `Auto` and `CPU` are always offered; a provider/backend is offered only
+ * when `get_status` lists it, so the UI never promises a path the engine has
+ * not validated on this machine (ADR-0025 item 2).
+ */
+export function policyOptions(
+  availableBackends: readonly string[] | null | undefined,
+): PolicyOption[] {
+  const available = new Set(availableBackends ?? []);
+  return OPTIONS.map((option) => ({
+    ...option,
+    available:
+      option.id === "auto" || option.id === "cpu" || available.has(option.id),
+  }));
+}
+
+/** The selected option id, from the engine's own backend value (R48). */
+export function selectedPolicy(backend: string | null | undefined): PolicyId {
+  return backend === "cpu" || backend === "cuda" || backend === "npu"
+    ? backend
+    : "auto";
+}

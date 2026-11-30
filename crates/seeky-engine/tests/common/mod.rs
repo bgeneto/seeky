@@ -13,6 +13,12 @@ use std::time::{Duration, UNIX_EPOCH};
 pub type TestResult = Result<(), Box<dyn Error>>;
 
 const POC_COMMIT: &str = "5943bc61a3354978fe93750af71c1a3a3d16eb44";
+/// Versioned-baseline header (SPEC-0002 §5.5 v1.2, D-0015). The extraction
+/// switch of WP-3.4 re-captured the lexical snapshot as baseline 2; the
+/// `hybrid-cpu` snapshot still carries baseline 1 because its capture needs a
+/// local embedder, ONNX Runtime, and PDFium.
+const LEXICAL_BASELINE_VERSION: u32 = 2;
+const HYBRID_BASELINE_VERSION: u32 = 1;
 const QUERIES: &[&str] = &[
     "renewal",
     "written notice",
@@ -55,6 +61,13 @@ impl Mode {
             Self::HybridCpu => 1e-6,
         }
     }
+
+    fn baseline_version(self) -> u32 {
+        match self {
+            Self::Lexical => LEXICAL_BASELINE_VERSION,
+            Self::HybridCpu => HYBRID_BASELINE_VERSION,
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -62,6 +75,8 @@ struct Snapshot {
     poc_commit: String,
     backend: String,
     seeky_version: String,
+    /// SPEC-0002 §5.5 v1.2 / D-0015: a snapshot is a versioned baseline.
+    golden_baseline_version: u32,
     queries: Vec<QuerySnapshot>,
 }
 
@@ -407,12 +422,26 @@ pub fn run_golden(mode: Mode) -> TestResult {
         poc_commit: POC_COMMIT.to_string(),
         backend: mode.backend().to_string(),
         seeky_version: env!("CARGO_PKG_VERSION").to_string(),
+        golden_baseline_version: mode.baseline_version(),
         queries,
     };
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
         .join("golden")
         .join(format!("{}.json", mode.name()));
+    // An authorizing spec re-captures a baseline explicitly (SPEC-0002 §5.5
+    // v1.2, D-0015): `SEEKY_GOLDEN_CAPTURE=1` writes the snapshot this run
+    // produced instead of comparing. It is never set by CI.
+    if std::env::var_os("SEEKY_GOLDEN_CAPTURE").is_some_and(|value| value == "1") {
+        std::fs::write(
+            &path,
+            format!(
+                "{pretty}\n",
+                pretty = serde_json::to_string_pretty(&actual)?
+            ),
+        )?;
+        return Ok(());
+    }
     let json = std::fs::read_to_string(path)?;
     let expected: Snapshot = serde_json::from_str(&json)?;
     compare(mode, &expected, &actual)
@@ -422,6 +451,10 @@ fn compare(mode: Mode, expected: &Snapshot, actual: &Snapshot) -> TestResult {
     assert_eq!(expected.poc_commit, actual.poc_commit);
     assert_eq!(expected.backend, actual.backend);
     assert_eq!(expected.seeky_version, actual.seeky_version);
+    assert_eq!(
+        expected.golden_baseline_version, actual.golden_baseline_version,
+        "a snapshot is compared within one versioned baseline"
+    );
     assert_eq!(expected.queries.len(), actual.queries.len());
     for (expected_query, actual_query) in expected.queries.iter().zip(&actual.queries) {
         assert_eq!(expected_query.query, actual_query.query);

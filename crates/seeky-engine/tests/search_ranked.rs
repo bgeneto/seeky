@@ -1,0 +1,276 @@
+//! SPEC-0010-R58 and R4 acceptance tests for the evaluation-only ranked path.
+//!
+//! Hardware-free: a lexical engine and synthetic corpora only. The tests name
+//! [`Engine::search_ranked`] through `seeky-engine`; the diagnostics types are
+//! re-exported so a consumer never names `seeky-core` directly.
+
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use common::{TestDir, lexical_engine, repo_path};
+use seeky_core::{RankingStage, RerankOutcome, SkipReason};
+use seeky_engine::{RankedOutcome, SearchMode, SearchOptions, SearchRequest};
+use std::error::Error;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+const NEEDLE: &str =
+    "The needle appears in this benchmark document so lexical retrieval can find it. ";
+
+fn write(root: &Path, relative: &str, content: &str) -> Result<PathBuf, Box<dyn Error>> {
+    let path = root.join(relative);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&path, content)?;
+    Ok(path)
+}
+
+fn index_corpus(
+    test_dir: &TestDir,
+    files: &[(&str, &str)],
+) -> Result<(seeky_engine::Engine, PathBuf), Box<dyn Error>> {
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    for (relative, content) in files {
+        write(&corpus, relative, content)?;
+    }
+    let engine = lexical_engine(test_dir, Arc::new(common::NoopEvents))?;
+    engine.index_path(&corpus)?;
+    Ok((engine, corpus))
+}
+
+fn eval_request(query: &str, limit: usize) -> SearchRequest {
+    SearchRequest {
+        query: query.to_string(),
+        limit: Some(limit),
+    }
+}
+
+fn eval_options() -> SearchOptions {
+    SearchOptions {
+        mode: SearchMode::Evaluation,
+        filters: None,
+        telemetry: false,
+    }
+}
+
+/// SPEC-0010-R58: the bench reads signals, dedupe, rerank, stages, and
+/// shortfall from the one evaluation entry point.
+#[test]
+fn bench_reads_ablation_signals_through_search_ranked() -> TestResult {
+    let test_dir = TestDir::new("ranked-bench-reads")?;
+    let files: Vec<(String, String)> = (0..6)
+        .map(|index| (format!("doc-{index}.txt"), format!("{NEEDLE} body {index}")))
+        .collect();
+    let refs: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(name, text)| (name.as_str(), text.as_str()))
+        .collect();
+    let (engine, _corpus) = index_corpus(&test_dir, &refs)?;
+
+    let ranked: RankedOutcome =
+        engine.search_ranked(&eval_request("needle", 4), &eval_options())?;
+
+    // The config provenance is the engine's authoritative ranking config.
+    let config = engine.ranking_config();
+    assert_eq!(ranked.ranking.config_version, config.version);
+    assert_eq!(ranked.ranking.config_hash, config.config_hash());
+    assert_eq!(ranked.ranking.config_hash.len(), 64);
+
+    // Stage events, per-document signals, the dedupe report, and the rerank
+    // outcome are exactly the fields seeky-bench records (SPEC-0010 §4.3).
+    assert!(
+        ranked
+            .ranking
+            .stages
+            .iter()
+            .any(|event| event.stage == RankingStage::Analyze)
+    );
+    assert!(
+        ranked
+            .ranking
+            .stages
+            .iter()
+            .any(|event| event.stage == RankingStage::Retrieve)
+    );
+    assert!(
+        ranked
+            .ranking
+            .stages
+            .iter()
+            .any(|event| event.stage == RankingStage::Fuse)
+    );
+    assert!(
+        ranked
+            .ranking
+            .stages
+            .iter()
+            .any(|event| event.stage == RankingStage::Document)
+    );
+    assert!(!ranked.ranking.signals.is_empty());
+    assert!(ranked.ranking.dedupe.is_some());
+    assert!(matches!(
+        ranked.ranking.rerank,
+        RerankOutcome::Skipped {
+            reason: SkipReason::NoModel
+        }
+    ));
+    assert!(!ranked.ranking.hits.is_empty());
+    assert!(ranked.ranking.hits.iter().all(|hit| hit.score.is_finite()));
+
+    // The frozen v1 response keeps its shape and carries the same hits.
+    let response = serde_json::to_value(&ranked.outcome.response)?;
+    let keys: Vec<&str> = response
+        .as_object()
+        .expect("response object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(keys, vec!["backend", "hits", "semantic_used", "took_ms"]);
+    assert_eq!(
+        ranked.outcome.response.hits.len(),
+        ranked.ranking.hits.len()
+    );
+    assert_eq!(ranked.outcome.depth.requested_hits, 4);
+    assert!(ranked.outcome.filter.is_none());
+
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// SPEC-0010-R58 (inspection): the evaluation method never reaches the shell.
+#[test]
+fn search_ranked_is_not_a_shell_command() -> TestResult {
+    let mut sources = String::new();
+    for relative in ["apps/desktop/src-tauri/src", "apps/desktop/src"] {
+        let dir = repo_path(relative);
+        if !dir.is_dir() {
+            continue;
+        }
+        for entry in std::fs::read_dir(&dir)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                for nested in std::fs::read_dir(&path)? {
+                    let nested = nested?.path();
+                    if matches!(
+                        nested.extension().and_then(|value| value.to_str()),
+                        Some("rs" | "ts" | "tsx")
+                    ) {
+                        sources.push_str(&std::fs::read_to_string(&nested)?);
+                    }
+                }
+                continue;
+            }
+            if matches!(
+                path.extension().and_then(|value| value.to_str()),
+                Some("rs" | "ts" | "tsx")
+            ) {
+                sources.push_str(&std::fs::read_to_string(&path)?);
+            }
+        }
+    }
+    for forbidden in ["search_ranked", "RankedOutcome", "RankingDiagnostics"] {
+        assert!(
+            !sources.contains(forbidden),
+            "{forbidden} leaked into the shell"
+        );
+    }
+    Ok(())
+}
+
+/// SPEC-0010-R58: the diagnostics carry IDs, scores, and counts only — never
+/// the query, a title, a file name, or a path.
+#[test]
+fn ranking_diagnostics_contain_no_content_or_paths() -> TestResult {
+    let test_dir = TestDir::new("ranked-privacy")?;
+    let (engine, corpus) = index_corpus(
+        &test_dir,
+        &[
+            (
+                "sentinel-file-name.txt",
+                "sentinelcontenttoken sentinelbodytoken here",
+            ),
+            (
+                "other-sentinel-name.txt",
+                "sentinelcontenttoken appears again",
+            ),
+        ],
+    )?;
+    let ranked = engine.search_ranked(&eval_request("sentinelcontenttoken", 5), &eval_options())?;
+    assert!(!ranked.ranking.hits.is_empty(), "the sentinel must match");
+
+    let debug = format!("{:?}", ranked.ranking);
+    let json = serde_json::to_string(&ranked.ranking)?;
+    let corpus_text = corpus.to_string_lossy().to_string();
+    for secret in [
+        "sentinelcontenttoken",
+        "sentinelbodytoken",
+        "sentinel-file-name",
+        "other-sentinel-name",
+        corpus_text.as_str(),
+    ] {
+        assert!(!debug.contains(secret), "{secret} leaked into Debug");
+        assert!(!json.contains(secret), "{secret} leaked into JSON");
+    }
+    // A rule identity, not query text, is what the diagnostics may carry.
+    assert!(
+        ranked
+            .ranking
+            .query_rules
+            .iter()
+            .all(|rule| !format!("{rule:?}").contains("sentinelcontenttoken"))
+    );
+    assert_eq!(ranked.ranking.config_hash.len(), 64);
+
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// SPEC-0010-R4: the frozen v1 configuration snapshot fixture is byte-exact
+/// and the declared schema-2 bump preserves every v1-owned search value.
+#[test]
+fn v1_config_snapshot_is_byte_identical() -> TestResult {
+    use sha2::{Digest, Sha256};
+
+    // The fixture is the frozen v1 document (SPEC-0002 §9.5.7, schema 1) with
+    // a pinned `intra_op_threads`; it is never re-captured across the bump.
+    const FROZEN_SHA256: &str = "9a6a48adcfc857efc7e2141e51b44009616633d61afa68b5f926bba254739ca7";
+    let bytes = std::fs::read(repo_path(
+        "crates/seeky-engine/tests/fixtures/config-snapshot-v1.json",
+    ))?;
+    let digest = Sha256::digest(&bytes);
+    assert_eq!(format!("{digest:x}"), FROZEN_SHA256);
+
+    // Canonical: re-serializing the parsed document reproduces the exact bytes.
+    let frozen: serde_json::Value = serde_json::from_slice(&bytes)?;
+    assert_eq!(
+        serde_json::to_string(&frozen)?.as_bytes(),
+        bytes.as_slice(),
+        "the v1 fixture is not canonical"
+    );
+    assert_eq!(frozen["schema_version"], 1);
+    assert!(frozen.get("ranking").is_none());
+
+    // The current build emits the declared schema-2 document, but the v1-owned
+    // limits and filters do not move.
+    let test_dir = TestDir::new("ranked-v1-fixture")?;
+    let (engine, _corpus) = index_corpus(&test_dir, &[("a.txt", NEEDLE)])?;
+    let live: serde_json::Value =
+        serde_json::from_str(&engine.config_snapshot()?.canonical_json())?;
+    assert_eq!(live["schema_version"], 2);
+    assert!(live["ranking"].is_object());
+    for key in [
+        "default_limit",
+        "interactive_max_hits",
+        "evaluation_max_hits",
+        "filters",
+    ] {
+        assert_eq!(live["search"][key], frozen["search"][key], "{key} moved");
+    }
+    engine.shutdown()?;
+    Ok(())
+}

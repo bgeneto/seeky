@@ -58,6 +58,23 @@ export function stageKey(stage: StageName): MessageKey {
   }
 }
 
+/** The match tags the result row renders, from the engine's `matched` list. */
+const MATCH_TAGS: Record<string, MessageKey> = {
+  semantic: "search.tag.semantic",
+  filename: "search.tag.filename",
+  bm25: "search.tag.bm25",
+};
+
+/**
+ * The localized tag keys of one hit. Unknown engine values are dropped rather
+ * than echoed (v1 §4.6); the component renders keys, never raw strings.
+ */
+export function matchTagKeys(hit: SearchHit): MessageKey[] {
+  return hit.matched
+    .filter((kind) => kind in MATCH_TAGS)
+    .map((kind) => MATCH_TAGS[kind]);
+}
+
 /** Aligns a snippet to its hit by `hit_index`, dropping an out-of-range one. */
 function snippetIndex(update: SearchUpdate, hits: readonly SearchHit[]) {
   const byIndex = new Map<number, HitSnippet>();

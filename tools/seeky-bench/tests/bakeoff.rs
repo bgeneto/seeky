@@ -238,6 +238,34 @@ fn bakeoff_screen_writes_pareto_and_summary() {
     assert!(checksums.contains("  results.json\n"));
 }
 
+/// SPEC-0004 5.6: a bake-off can name the judged set, so a Stage C run on
+/// `sdc-v2` does not silently score the inherited set.
+#[test]
+fn bakeoff_screen_accepts_an_explicit_judgment_set() {
+    let fixture = support::build();
+    let (_directory, candidates) = prepare(&fixture);
+    let output = fixture.work.join("bakeoff/judgment-set");
+
+    bakeoff(
+        &fixture,
+        &[
+            "--stage",
+            "screen",
+            "--candidates",
+            candidates.to_str().unwrap(),
+            "--corpus",
+            "tiny",
+            "--judgment-set",
+            "tiny",
+            "--output",
+            output.to_str().unwrap(),
+        ],
+    )
+    .expect("screen with an explicit judgment set");
+
+    assert!(output.join("results.json").is_file());
+}
+
 /// SPEC-0005-R30: Stage A is a cache consumer; a missing run is a data error.
 #[test]
 fn bakeoff_screen_requires_a_cached_run() {

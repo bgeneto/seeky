@@ -1,32 +1,45 @@
-// The typed search client (SPEC-0014-R18, §4.8.1; the single IPC boundary of
-// R53). It speaks only `start_search`, `cancel_search`, `get_capabilities`, and
-// the `capabilities-changed` event, and it is built over an injectable
-// transport so every unit test runs with a fake and no Tauri runtime
+// The one typed IPC client (SPEC-0014-R53, §4.8.1). Every command the desktop
+// issues and every event it listens to is declared here, once. Views, hooks,
+// and pure modules never import a Tauri API: `src/api/tauri.ts` supplies the
+// real transport and `createDesktopApi(fakeTransport)` is the test seam
 // (SPEC-0014 §4.14).
 //
-// The shell contract (WP-4.3, SPEC-0002 §10.4.5):
+// The search surface is exactly the WP-4.3/v2 session contract (R18):
 //   start_search(query, limit, filters, channel) -> SessionId (on admission)
 //   cancel_search(session_id) -> "cancelled" | "already_finished"
 //   get_capabilities() -> ProvisionCapabilities
-// The channel carries only `SearchUpdate`; the terminal outcome is not sent,
-// so a session closes on the update with `is_final: true` (R24) and a local
-// cancel marks it cancelled (R22).
-//
-// This module imports no Tauri API: `src/api/tauri.ts` supplies the real
-// transport, and `createDesktopApi(fakeTransport)` is the test seam.
+// The channel carries the SPEC-0002 v2.1 `SessionMessage` union: the v1
+// `SearchUpdate` emissions, or exactly one typed `SessionFailure` when the
+// active session terminates `Failed` (D-0132). A session otherwise closes on
+// the update with `is_final: true` (R24), and a local cancel marks it
+// cancelled (R22). The retired v1 search command and the v1.1 blocking command
+// are deliberately absent: the desktop never calls either (R18, R39).
 import type {
+  ConfigSnapshotView,
   GovernorMode,
   GovernorStatus,
   IndexEvent,
   IndexStatus,
   IndexStatusView,
+  ProviderDiagnostics,
   ProvisionCapabilities,
   ProvisionEvent,
   SearchUpdate,
+  SessionFailureCause,
   SessionId,
+  SessionMessage,
   StartSearchRequest,
 } from "./types.ts";
-import type { IndexHealth, IndexProgress, Root, Status } from "../types.ts";
+import { sessionFailureCause } from "./types.ts";
+import type {
+  DocumentView,
+  EngineInfo,
+  IndexHealth,
+  IndexProgress,
+  IndexSummary,
+  Root,
+  Status,
+} from "../types.ts";
 
 /** Removes a subscription; safe to call more than once. */
 export type Unsubscribe = () => void;
@@ -45,33 +58,68 @@ export interface DesktopTransport {
   /** Opens a channel whose `onmessage` receives every payload, in order. */
   channel<T>(onMessage: (message: T) => void): SearchChannel<T>;
   listen<T>(event: string, handler: (payload: T) => void): Promise<Unsubscribe>;
+  /**
+   * The native folder dialog (SPEC-0014 §4.5: user-initiated only). It lives
+   * on the transport so a component never imports the dialog plugin.
+   */
+  pickDirectory(title: string): Promise<string | null>;
 }
 
-/** The commands WP-7.3 may call (SPEC-0014-R18, SPEC-0002 §10.4.5). */
+/**
+ * Every command the desktop declares, with its wire name (SPEC-0014 §4.8.1).
+ * `probe_backend` is the v1 backend control, still shipped; WP-7.6 replaces
+ * the surface, not the boundary.
+ */
 export const COMMANDS = {
+  getStatus: "get_status",
+  listRoots: "list_roots",
+  addRoot: "add_root",
+  removeRoot: "remove_root",
+  setRootWatching: "set_root_watching",
+  startIndex: "start_index",
+  cancelIndex: "cancel_index",
+  getDocument: "get_document",
+  probeBackend: "probe_backend",
+  openDocument: "open_document",
+  revealDocument: "reveal_document",
   startSearch: "start_search",
   cancelSearch: "cancel_search",
   getCapabilities: "get_capabilities",
+  configSnapshot: "config_snapshot",
+  getProviderDiagnostics: "get_provider_diagnostics",
 } as const;
 
-/** The capability push channel (SPEC-0014 §4.8.2). */
-export const CAPABILITIES_CHANGED_EVENT = "capabilities-changed";
+/** The events the desktop subscribes to (SPEC-0014 §4.8.2). */
+export const EVENTS = {
+  capabilitiesChanged: "capabilities-changed",
+  indexProgress: "index-progress",
+  indexHealth: "index-health",
+  providerDiagnostics: "provider-diagnostics",
+} as const;
+
+/** The capability push channel, kept as a named export for the search view. */
+export const CAPABILITIES_CHANGED_EVENT = EVENTS.capabilitiesChanged;
 
 /** What `cancel_search` reports (WP-4.3). */
 export type CancelOutcome = "cancelled" | "already_finished";
 
-/** The typed search surface of the desktop API. */
-export interface DesktopApi {
+/** What `probe_backend` reports (the v1 backend control). */
+export type ProbeResult = Pick<EngineInfo, "backend" | "device" | "model">;
+
+/** The search subset the search controller depends on (R18-R30). */
+export interface SearchApi {
   /**
-   * Starts a session and routes every `SearchUpdate` to `onUpdate`. Resolves
-   * with the admitted `SessionId` as soon as the engine admits the call;
-   * updates may arrive before or after this promise settles, so the caller
-   * adopts the id when it is known and otherwise takes it from the first
-   * update.
+   * Starts a session and routes every channel message to `onMessage`: each
+   * `SearchUpdate` emission, and at most one terminal `SessionFailure` when
+   * the active session fails after admission (SPEC-0002 v2.1, D-0132).
+   * Resolves with the admitted `SessionId` as soon as the engine admits the
+   * call; messages may arrive before or after this promise settles, so the
+   * caller adopts the id when it is known and otherwise takes it from the
+   * first update.
    */
   startSearch(
     request: StartSearchRequest,
-    onUpdate: (update: SearchUpdate) => void,
+    onMessage: (message: SessionMessage) => void,
   ): Promise<SessionId>;
   /**
    * Cancels the session its id names. `"already_finished"` is an idempotent
@@ -82,6 +130,54 @@ export interface DesktopApi {
   getCapabilities(): Promise<ProvisionCapabilities>;
   /** Re-read the capability state after the engine announces a change. */
   onCapabilitiesChanged(listener: () => void): Promise<Unsubscribe>;
+}
+
+/** The diagnostics and snapshot subset the settings controller depends on. */
+export interface SettingsApi {
+  /** R42: `EngineConfigSnapshot`, read only when the disclosure opens. */
+  configSnapshot(): Promise<ConfigSnapshotView>;
+  /** R43: the initial provider diagnostics read. */
+  getProviderDiagnostics(): Promise<ProviderDiagnostics>;
+  /** R43: the push; one versioned envelope per provider event. */
+  onProviderDiagnostics(
+    listener: (diagnostics: ProviderDiagnostics) => void,
+  ): Promise<Unsubscribe>;
+  /** R46: the optional-pack state comes from the capability list. */
+  getCapabilities(): Promise<ProvisionCapabilities>;
+  /** R46: a capability transition re-reads the list (§4.8.2). */
+  onCapabilitiesChanged(listener: () => void): Promise<Unsubscribe>;
+}
+
+/** The typed surface the shell renders: one method per declared item. */
+export interface DesktopApi extends SearchApi, SettingsApi, IndexingApi {
+  getStatus(): Promise<Status>;
+  listRoots(): Promise<Root[]>;
+  /** The v1 command keeps taking the path the native dialog returned. */
+  addRoot(path: string): Promise<Root>;
+  removeRoot(id: string): Promise<void>;
+  setRootWatching(id: string, enabled: boolean): Promise<Root>;
+  startIndex(path: string): Promise<IndexSummary>;
+  cancelIndex(): Promise<void>;
+  getDocument(id: string): Promise<DocumentView | null>;
+  probeBackend(backend: string): Promise<ProbeResult>;
+  /**
+   * The preview's primary action (R52): the shell opens an allowlisted
+   * document and reveals everything else. It takes the document id only; the
+   * path is resolved inside the shell from the engine and never crosses the
+   * webview boundary.
+   */
+  openDocument(documentId: string): Promise<void>;
+  /**
+   * The preview's secondary action (R52): the shell always reveals the
+   * document in the system file manager, never opens it.
+   */
+  revealDocument(documentId: string): Promise<void>;
+  /** The native folder dialog; a component only passes the localized title. */
+  pickFolder(title: string): Promise<string | null>;
+  onIndexProgress(
+    listener: (progress: IndexProgress) => void,
+  ): Promise<Unsubscribe>;
+  onIndexHealth(listener: (health: IndexHealth) => void): Promise<Unsubscribe>;
 }
 
 /**
@@ -101,6 +197,37 @@ export function normaliseSessionId(value: unknown): SessionId | null {
 }
 
 /**
+ * Reads one `start_search` channel payload as the SPEC-0002 v2.1
+ * `SessionMessage` union (§10.4.1, D-0132). An emission keeps its exact v1
+ * shape; a failure carries `{ session_id, cause }`, and its cause is
+ * normalized to one of the five categories, so an older client never renders
+ * an unknown wire string. Any other shape is not a session message and is
+ * discarded, leaving the last list and the session untouched.
+ */
+export function parseSessionMessage(value: unknown): SessionMessage | null {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+  const message = value as Record<string, unknown>;
+  if (message.cause !== undefined) {
+    if (typeof message.cause !== "string") return null;
+    const id = message.session_id;
+    if (typeof id !== "number" || !Number.isFinite(id) || id < 0) return null;
+    const cause: SessionFailureCause = sessionFailureCause(message.cause);
+    return { session_id: id, cause };
+  }
+  if (
+    typeof message.stage === "string" &&
+    typeof message.sequence === "number" &&
+    message.response !== null &&
+    typeof message.response === "object"
+  ) {
+    return value as SearchUpdate;
+  }
+  return null;
+}
+
+/**
  * Which failure a rejected `start_search` is (SPEC-0014-R26). The shell
  * contract is a typed `{ kind: "busy" }`; the engine's `EngineError::SearchBusy`
  * display text is also recognized so a plain `String` command error works.
@@ -113,13 +240,57 @@ export function startSearchFailure(error: unknown): "busy" | "failed" {
   return /\bsearch busy\b/i.test(String(error)) ? "busy" : "failed";
 }
 
-/** Builds the typed search API over a transport. */
+/** Builds the typed desktop API over a transport. */
 export function createDesktopApi(transport: DesktopTransport): DesktopApi {
   return {
-    async startSearch(request, onUpdate) {
-      // The channel is created before the call: updates that arrive while the
-      // invocation is still pending are delivered, never buffered by us.
-      const channel = transport.channel<SearchUpdate>(onUpdate);
+    ...createIndexingApi(transport),
+    async getStatus() {
+      return transport.invoke<Status>(COMMANDS.getStatus);
+    },
+    async listRoots() {
+      const roots = await transport.invoke<Root[]>(COMMANDS.listRoots);
+      return Array.isArray(roots) ? roots : [];
+    },
+    async addRoot(path) {
+      return transport.invoke<Root>(COMMANDS.addRoot, { path });
+    },
+    async removeRoot(id) {
+      await transport.invoke<void>(COMMANDS.removeRoot, { id });
+    },
+    async setRootWatching(id, enabled) {
+      return transport.invoke<Root>(COMMANDS.setRootWatching, { id, enabled });
+    },
+    async startIndex(path) {
+      return transport.invoke<IndexSummary>(COMMANDS.startIndex, { path });
+    },
+    async cancelIndex() {
+      await transport.invoke<void>(COMMANDS.cancelIndex);
+    },
+    async getDocument(id) {
+      return transport.invoke<DocumentView | null>(COMMANDS.getDocument, {
+        id,
+      });
+    },
+    async probeBackend(backend) {
+      return transport.invoke<ProbeResult>(COMMANDS.probeBackend, { backend });
+    },
+    async openDocument(documentId) {
+      await transport.invoke<void>(COMMANDS.openDocument, { id: documentId });
+    },
+    async revealDocument(documentId) {
+      await transport.invoke<void>(COMMANDS.revealDocument, { id: documentId });
+    },
+    pickFolder(title) {
+      return transport.pickDirectory(title);
+    },
+    async startSearch(request, onMessage) {
+      // The channel is created before the call: messages that arrive while the
+      // invocation is still pending are delivered, never buffered by us. The
+      // parser is the one place the wire shape becomes a typed message.
+      const channel = transport.channel<unknown>((message) => {
+        const parsed = parseSessionMessage(message);
+        if (parsed !== null) onMessage(parsed);
+      });
       const result = await transport.invoke<unknown>(COMMANDS.startSearch, {
         query: request.query,
         limit: request.limit,
@@ -146,6 +317,26 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
     },
     onCapabilitiesChanged(listener) {
       return transport.listen(CAPABILITIES_CHANGED_EVENT, () => listener());
+    },
+    onIndexProgress(listener) {
+      return transport.listen<IndexProgress>(EVENTS.indexProgress, listener);
+    },
+    onIndexHealth(listener) {
+      return transport.listen<IndexHealth>(EVENTS.indexHealth, listener);
+    },
+    async configSnapshot() {
+      return transport.invoke<ConfigSnapshotView>(COMMANDS.configSnapshot);
+    },
+    async getProviderDiagnostics() {
+      return transport.invoke<ProviderDiagnostics>(
+        COMMANDS.getProviderDiagnostics,
+      );
+    },
+    onProviderDiagnostics(listener) {
+      return transport.listen<ProviderDiagnostics>(
+        EVENTS.providerDiagnostics,
+        listener,
+      );
     },
   };
 }

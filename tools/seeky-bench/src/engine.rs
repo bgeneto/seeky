@@ -148,6 +148,10 @@ impl EngineAdapter {
                 ));
             }
         }
+        // WP-4.8: a release engine reads no path override (SPEC-0013-R22), so
+        // the harness names the provisioned reranker pack here. No pack named is
+        // a typed no-op, and `ranking.rerank.enabled` decides whether it is used.
+        engine.set_reranker_pack_for_test(dev_path("SEEKY_RERANK_DIR"));
         Ok(Self {
             engine,
             ranked: config.ranking.is_some(),
@@ -468,20 +472,34 @@ pub fn hit_document(
     Ok(document.id.clone())
 }
 
-/// The harness fails closed when a capped or post-filtered list is too short.
+/// The harness fails closed only when the depth contract can hide results.
+///
+/// SPEC-0003 §5.3: a response shorter than the metric cutoff is a real result
+/// when the engine was asked for at least that cutoff; the metric is computed
+/// over the documents it returned (a capped first stage does not make the
+/// response fabricated). A post-filter can hide lower-ranked matches only when
+/// the unfiltered response filled the requested depth; a list that was already
+/// short cannot have more hits beyond it.
 #[must_use]
 pub fn depth_is_insufficient(
     depth: &DepthReport,
     filter: Option<&FilterReport>,
     cutoff: usize,
 ) -> bool {
-    if depth.returned_hits >= cutoff {
-        return false;
+    // Fail closed on a malformed or clamped request: the engine never saw the
+    // depth the metric needs.
+    if depth.requested_hits < cutoff {
+        return true;
     }
-    match filter {
-        Some(report) => report.possibly_incomplete,
-        None => depth.candidate_cap_reached,
+    if let Some(report) = filter {
+        if report.mode == seeky_engine::FilterMode::Post
+            && depth.returned_hits >= depth.requested_hits
+            && report.returned < cutoff
+        {
+            return true;
+        }
     }
+    false
 }
 
 /// Aggregate filter mode over the run.
@@ -517,7 +535,7 @@ mod tests {
 
     #[test]
     fn depth_is_insufficient_fails_closed() {
-        // SPEC-0003-R18, R32
+        // SPEC-0003-R18, R32, §5.3
         let mut depth = DepthReport {
             requested_hits: 100,
             returned_hits: 20,
@@ -525,20 +543,34 @@ mod tests {
             candidate_depths: seeky_engine::CandidateDepths::default(),
             candidate_cap_reached: false,
         };
+        // A short list from a request at the cutoff is a real result.
         assert!(!depth_is_insufficient(&depth, None, 100));
+        // A first-stage cap alone does not make the response truncated.
         depth.candidate_cap_reached = true;
+        assert!(!depth_is_insufficient(&depth, None, 100));
+        // A clamped request below the cutoff cannot satisfy the metric.
+        depth.requested_hits = 50;
         assert!(depth_is_insufficient(&depth, None, 100));
+        depth.requested_hits = 100;
+        // A post-filter that starves a full-depth list hides matches.
         let post = FilterReport {
             mode: seeky_engine::FilterMode::Post,
             applications: Vec::new(),
-            examined: 20,
+            examined: 100,
             matched: 5,
             returned: 5,
             possibly_incomplete: true,
         };
-        assert!(depth_is_insufficient(&depth, Some(&post), 100));
-        depth.returned_hits = 100;
         assert!(!depth_is_insufficient(&depth, Some(&post), 100));
+        depth.returned_hits = 100;
+        assert!(depth_is_insufficient(&depth, Some(&post), 100));
+        assert!(!depth_is_insufficient(&depth, Some(&post), 5));
+        // A pushdown filter returns a real short list.
+        let pushdown = FilterReport {
+            mode: seeky_engine::FilterMode::Pushdown,
+            ..post
+        };
+        assert!(!depth_is_insufficient(&depth, Some(&pushdown), 100));
     }
 
     #[test]

@@ -530,3 +530,77 @@ fn v1_index_path_payload_is_unchanged() -> common::TestResult {
 fn data_dir_of(test_dir: &TestDir) -> PathBuf {
     test_dir.join("data")
 }
+
+// SPEC-0007-R38: shutdown returns within its budget, leaves unfinished work as
+// pending jobs, and never loses a committed file; the next session finishes the
+// backlog without duplicating a row.
+#[test]
+fn shutdown_finishes_or_requeues_within_budget() -> common::TestResult {
+    let test_dir = TestDir::new("shutdown-budget")?;
+    let corpus = test_dir.join("corpus");
+    write_documents(&corpus, 300)?;
+    let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    let root = engine.add_root(&corpus)?;
+    for index in 0..300 {
+        engine.submit_index_change_for_test(FileChangeEvent {
+            root_id: root.id.clone(),
+            rel_path: RelPath(format!("document-{index:02}.txt")),
+            kind: ChangeKind::Created,
+            observed_at_ms: seeky_engine::indexing::now_ms(),
+            file_key: None,
+        });
+    }
+    // Stop while the pipeline still has work, not after a fully drained run.
+    let _ = wait_until(|| {
+        let status = engine.index_control().status();
+        status.lanes[0].pending + status.lanes[0].in_flight > 0
+    });
+    let started = Instant::now();
+    engine.shutdown()?;
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "shutdown returns within the budget (took {:?})",
+        started.elapsed()
+    );
+
+    let reopened = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    let _ = reopened
+        .index_control()
+        .wait_for_reconcile(Duration::from_secs(60));
+    let converged = wait_until(|| {
+        let status = reopened.index_control().status();
+        status
+            .coverage
+            .first()
+            .is_some_and(|coverage| coverage.files_total == 300)
+            && status.lanes[0].pending == 0
+            && status.lanes[0].in_flight == 0
+    });
+    assert!(
+        converged,
+        "the replayed backlog converges: {:?}",
+        reopened.index_control().status()
+    );
+    assert_eq!(reopened.index_control().status().lanes[0].failed, 0);
+    reopened.shutdown()?;
+
+    let data_dir = test_dir.join("data");
+    let store = seeky_store::Store::open(
+        seeky_store::StoreConfig::new(data_dir.clone()),
+        Arc::new(seeky_store::VolumeDiskSpace::new(data_dir)),
+    )?;
+    let snapshot = store.read()?;
+    let counts = snapshot.job_counts()?;
+    assert_eq!(counts[0].pending, 0, "{counts:?}");
+    assert_eq!(counts[0].failed, 0, "{counts:?}");
+    assert_eq!(counts[0].done, 300, "one completed fast job per file");
+    let root_id = snapshot.list_roots()?.first().expect("root").id.clone();
+    assert_eq!(
+        snapshot.file_paths_under_root(&root_id)?.len(),
+        300,
+        "every committed file is present exactly once"
+    );
+    drop(snapshot);
+    store.shutdown()?;
+    Ok(())
+}

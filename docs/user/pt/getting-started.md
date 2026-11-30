@@ -109,10 +109,12 @@ texto.
 | Word | `docx` | Parágrafos |
 | Excel | `xlsx`, `xls` | Células das folhas |
 | PowerPoint | `pptx` | Texto dos diapositivos |
-| HTML | `html`, `htm` | Texto legível |
+| HTML | `html`, `htm`, `xhtml`, `xhtm`, `xht`, `shtml`, `shtm` | Texto legível |
 | Texto simples | `txt`, `text`, `log` | Texto |
-| Markdown | `md`, `markdown`, `rst` | Texto |
-| Dados e marcação | `csv`, `json`, `jsonl`, `xml`, `yaml`, `yml`, `toml` | Texto |
+| Markdown | `md`, `markdown`, `mkd`, `mkdn`, `mdown`, `mdwn`, `mkdown`, `markdn`, `mdtxt`, `mdtext`, `mdx`, `rmd`, `qmd`, `livemd`, `rst`, `rest` | Texto |
+| Marcação leve | `adoc`, `asciidoc`, `typ`, `tex`, `latex`, `ltx`, `bib`, `texi`, `texinfo`, `org`, `textile`, `wiki`, `mediawiki`, `creole`, `pod`, `rdoc`, `t2t`, `fountain`, `nfo` | Texto (com a marcação tal como está escrita) |
+| Legendas, calendário, contactos | `srt`, `vtt`, `sbv`, `ass`, `ssa`, `ics`, `vcf` | Texto |
+| Dados e marcação | `csv`, `tsv`, `json`, `json5`, `jsonc`, `jsonld`, `geojson`, `jsonl`, `ndjson`, `xml`, `rss`, `atom`, `opml`, `xlf`, `xliff`, `dita`, `ditamap`, `dbk`, `fb2`, `yaml`, `yml`, `toml` | Texto |
 | Código-fonte | extensões de código comuns (por exemplo `rs`, `py`, `ts`, `go`, `java`) | Texto |
 
 Notas:

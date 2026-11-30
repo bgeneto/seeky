@@ -6,12 +6,14 @@ import { describe, test } from "node:test";
 import {
   applySearchUpdate,
   currentRow,
+  failureErrorKey,
   initialSearchState,
   isEmptyResult,
   noticeKeys,
   resultRows,
   searchBusy,
   selectSearchRow,
+  sessionFailed,
   sessionFinished,
   setCapabilities,
   showSemanticNotice,
@@ -19,7 +21,12 @@ import {
   submitSearch,
   type SearchState,
 } from "../../src/search/store.ts";
-import { SEMANTIC_PENDING, makeHit, makeUpdate } from "./search-fixtures.ts";
+import {
+  SEMANTIC_PENDING,
+  makeFailure,
+  makeHit,
+  makeUpdate,
+} from "./search-fixtures.ts";
 
 function start(session = 1, sequence = 0): SearchState {
   return applySearchUpdate(
@@ -258,6 +265,22 @@ describe("empty and busy states (SPEC-0014 R25, R26)", () => {
 describe("terminal outcomes (SPEC-0014 R27)", () => {
   test("cancelled_and_superseded_are_not_errors", () => {
     const streaming = withHits(["a"]);
+    // A completed session is a final emission, not a terminal error.
+    const completed = applySearchUpdate(
+      streaming,
+      makeUpdate({
+        session_id: 1,
+        sequence: 1,
+        is_final: true,
+        hits: [makeHit("a", 1)],
+      }),
+    );
+    assert.equal(completed.outcome, "completed");
+    assert.deepEqual(noticeKeys(completed), {
+      busy: null,
+      error: null,
+      retry: null,
+    });
     for (const outcome of ["cancelled", "superseded"] as const) {
       const state = sessionFinished(streaming, outcome);
       assert.equal(state.outcome, outcome);
@@ -272,6 +295,49 @@ describe("terminal outcomes (SPEC-0014 R27)", () => {
         ["a:1"],
       );
     }
+  });
+
+  test("a_terminal_failure_keeps_the_cause_and_one_error_key", () => {
+    const state = sessionFailed(
+      withHits(["a", "b"]),
+      makeFailure("ranking", 1),
+    );
+    assert.equal(state.outcome, "failed");
+    assert.equal(state.failure, "ranking");
+    assert.equal(state.status, "settled");
+    assert.equal(state.slot?.terminal, true);
+    assert.deepEqual(
+      resultRows(state).map((row) => row.key),
+      ["a:1", "b:1"],
+    );
+    assert.deepEqual(state.retry, { query: "needle", filters: null });
+    assert.deepEqual(noticeKeys(state), {
+      busy: null,
+      error: "search.error.sessionFailed.ranking",
+      retry: "search.action.retry",
+    });
+
+    // The five causes each select their own key; a rejected start has none.
+    assert.equal(
+      failureErrorKey("generation_unavailable"),
+      "search.error.sessionFailed.generationUnavailable",
+    );
+    assert.equal(
+      failureErrorKey("shutdown_timeout"),
+      "search.error.sessionFailed.shutdownTimeout",
+    );
+    assert.equal(failureErrorKey("store"), "search.error.sessionFailed.store");
+    assert.equal(
+      failureErrorKey("internal"),
+      "search.error.sessionFailed.internal",
+    );
+    assert.equal(failureErrorKey(null), "search.error.sessionFailed");
+
+    // A second terminal message changes nothing (R21).
+    assert.equal(sessionFailed(state, makeFailure("store", 1)), state);
+    // A failure from an older session is discarded.
+    const streaming = withHits(["a"]);
+    assert.equal(sessionFailed(streaming, makeFailure("store", 7)), streaming);
   });
 
   test("failed_outcome_keeps_the_list_and_sets_the_retry", () => {
@@ -304,6 +370,19 @@ describe("terminal outcomes (SPEC-0014 R27)", () => {
     assert.equal(notices.includes("C:"), false);
     assert.equal(notices.includes("doc.pdf"), false);
     for (const key of Object.values(noticeKeys(state))) {
+      if (key !== null) {
+        assert.match(key, /^[a-z][a-z0-9]*(\.[a-z][A-Za-z0-9]*)+$/);
+      }
+    }
+
+    // A terminal failure records only its category; the store never holds the
+    // engine text, and only the category's message key leaves it.
+    const terminal = sessionFailed(withHits(["a"]), makeFailure("internal", 1));
+    assert.equal(terminal.failure, "internal");
+    const terminalNotices = JSON.stringify(noticeKeys(terminal));
+    assert.equal(terminalNotices.includes("stage panic"), false);
+    assert.equal(terminalNotices.includes("private.pdf"), false);
+    for (const key of Object.values(noticeKeys(terminal))) {
       if (key !== null) {
         assert.match(key, /^[a-z][a-z0-9]*(\.[a-z][A-Za-z0-9]*)+$/);
       }

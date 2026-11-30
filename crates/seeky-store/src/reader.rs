@@ -13,9 +13,9 @@ use crate::index::{BackendOpenCounts, GenerationIndexes, SharedConnection};
 use crate::{PublishedSnapshots, Result, StoreError};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use seeky_core::{
-    ChangeSeq, ChannelId, ChunkContext, FileId, FileSet, FilenameIndex, GenerationId, Hydration,
-    IndexKind, LexicalIndex, MetadataFilter, Metric, Modality, PassageId, ResolvedFilter, Root,
-    StoreComponent, UnavailableReason, VectorIndex,
+    ChangeSeq, ChannelId, ChunkContext, FileId, FileSet, FilenameIndex, GenerationId,
+    GenerationRecipe, Hydration, IndexKind, LexicalIndex, MetadataFilter, Metric, Modality,
+    PassageId, ResolvedFilter, Root, StoreComponent, UnavailableReason, VectorIndex,
 };
 
 /// A pool of read-only connections.
@@ -205,12 +205,10 @@ impl GenerationSnapshot {
 pub struct ReadSnapshot {
     connection: SharedConnection,
     pool: std::sync::Arc<ReaderPool>,
-    generations: std::sync::Arc<PublishedSnapshots>,
-    /// Generations this snapshot pins; released on drop so garbage collection
-    /// can tell when no search is inside a retired generation
-    /// (SPEC-0006-R37).
-    pinned: Vec<GenerationId>,
-    readers: std::sync::Arc<crate::GenerationReaders>,
+    /// The lease that pins the generation set for this snapshot's life; the
+    /// snapshot itself owns only the connection, so the pin outlives it when a
+    /// caller holds the lease (SPEC-0002-R31, SPEC-0006-R37).
+    lease: std::sync::Arc<crate::GenerationLease>,
     indexes: GenerationIndexes,
 }
 
@@ -218,20 +216,16 @@ impl ReadSnapshot {
     pub(crate) fn new(
         connection: Connection,
         pool: std::sync::Arc<ReaderPool>,
-        generations: std::sync::Arc<PublishedSnapshots>,
-        pinned: Vec<GenerationId>,
-        readers: std::sync::Arc<crate::GenerationReaders>,
+        lease: std::sync::Arc<crate::GenerationLease>,
         counts: Option<std::sync::Arc<BackendOpenCounts>>,
     ) -> Self {
         let connection = SharedConnection::new(connection);
         let indexes =
-            GenerationIndexes::open(&connection, generations.channel(&ChannelId::text()), counts);
+            GenerationIndexes::open(&connection, lease.channel(&ChannelId::text()), counts);
         Self {
             connection,
             pool,
-            generations,
-            pinned,
-            readers,
+            lease,
             indexes,
         }
     }
@@ -239,6 +233,33 @@ impl ReadSnapshot {
     /// Run one query on this snapshot's transaction.
     fn with<T>(&self, run: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         self.connection.with(run)
+    }
+
+    /// Distinct document language tags of the corpus (`files.language`), sorted.
+    ///
+    /// This is the corpus input a generation-level analyzer route consumes
+    /// (SPEC-0008-R15/R16): it carries language tags only, never a file name or
+    /// path, and an unset language row is not a tag, so it is excluded. An empty
+    /// result means "no language evidence", which routes to the neutral analyzer.
+    ///
+    /// # Errors
+    ///
+    /// A typed store failure.
+    pub fn document_languages(&self) -> Result<Vec<String>> {
+        self.with(|connection| {
+            let mut statement = connection
+                .prepare(
+                    "SELECT DISTINCT language FROM files
+                     WHERE language IS NOT NULL AND language != ''
+                     ORDER BY language",
+                )
+                .map_err(sqlite_to_store_error)?;
+            statement
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(sqlite_to_store_error)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(sqlite_to_store_error)
+        })
     }
 
     /// The lexical backend of the text channel's active generation (R20).
@@ -271,7 +292,7 @@ impl ReadSnapshot {
     /// The published snapshot of one channel.
     #[must_use]
     pub fn channel(&self, id: &ChannelId) -> Option<&GenerationSnapshot> {
-        self.generations.channel(id)
+        self.lease.channel(id)
     }
 
     /// The text channel's active generation.
@@ -289,7 +310,7 @@ impl ReadSnapshot {
     /// Pinned commit sequence of the published snapshots.
     #[must_use]
     pub fn commit_seq(&self) -> ChangeSeq {
-        self.generations.commit_seq
+        self.lease.commit_seq()
     }
 
     /// Files matching every predicate, sorted and deduplicated.
@@ -688,6 +709,37 @@ impl ReadSnapshot {
         })
     }
 
+    /// The active text generation's recipe (SPEC-0006 §4.3).
+    ///
+    /// Analyzer routing (SPEC-0008-R16) rewrites only the recipe's `lexical`
+    /// member, so every other component — embedding space, chunking, filename,
+    /// and vectors — is preserved and the rebuild stays lexical-only.
+    ///
+    /// # Errors
+    ///
+    /// `Corrupt` when the recorded recipe is unreadable; never a fallback that
+    /// could silently change the analyzer.
+    pub fn text_generation_recipe(&self) -> Result<Option<GenerationRecipe>> {
+        let recipe: Option<String> = self.with(|connection| {
+            connection
+                .query_row(
+                    "SELECT recipe FROM generations
+                     WHERE channel_id = 'text' AND state = 'active'",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(sqlite_to_store_error)
+        })?;
+        recipe
+            .map(|recipe| {
+                serde_json::from_str(&recipe).map_err(|_| StoreError::Corrupt {
+                    component: StoreComponent::Database,
+                })
+            })
+            .transpose()
+    }
+
     /// One file's fast-lane integrity fields by absolute path (SPEC-0007-R16).
     ///
     /// # Errors
@@ -775,7 +827,9 @@ impl Drop for ReadSnapshot {
             let _ = connection.execute_batch("ROLLBACK");
             self.pool.release(connection);
         }
-        self.readers.release(&self.pinned);
+        // The generation pin belongs to the lease, which may outlive this
+        // snapshot; it is released when the last lease owner drops
+        // (SPEC-0002-R31).
     }
 }
 

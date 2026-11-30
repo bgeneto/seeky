@@ -22,20 +22,20 @@ use seeky_core::{
     GovernorCeilings, HardwareProfile, HitSnippet, IndexHealth, IndexProgress, IndexSummary,
     MeasurementTable, MetadataFilter, ProviderAvailability, ProviderDiagnostics, ProviderEvent,
     ProviderEventSink, ProviderId, ProviderKind, ProviderPolicy, ProvisionCapabilities,
-    QueryCacheConfig, QueryEmbeddingProbe, QueryEmbeddingTiming, RankingConfig, ReindexScope,
-    ResolvedFilter, Root, RootCoverage, RootId, SearchMode, SearchOptions, SearchOutcome,
-    SearchRequest, SearchResponse, SearchSessionOptions, SearchTelemetry, SearchUpdate,
-    SessionConfig, SessionId, Supersession, TextEmbedder,
+    QueryCacheConfig, QueryEmbeddingProbe, QueryEmbeddingTiming, RankedOutcome, RankingConfig,
+    ReindexScope, ResolvedFilter, Root, RootCoverage, RootId, SearchMode, SearchOptions,
+    SearchOutcome, SearchRequest, SearchResponse, SearchSessionOptions, SearchTelemetry,
+    SearchUpdate, SessionConfig, SessionId, Supersession, TextEmbedder,
 };
 use seeky_infer::{ModelRegistry, OrtRuntimeConfig};
-use seeky_provision::SemanticParity;
+use seeky_provision::{ProvisionSnapshot, SemanticParity};
 use seeky_search::{
     DenseQuery, DenseQuerySource, EmissionObserver, EmissionPayload, ProgressiveOptions,
     QueryEnvironment, RerankWiring, SnippetWiring,
 };
 use seeky_store::{
-    BackendDefaults, GenerationRecipe, ReadSnapshot, Store, StoreConfig, VectorChoice,
-    VolumeDiskSpace, WriteCommand,
+    AnalyzerPolicy, AnalyzerRouting, BackendDefaults, GenerationRecipe, ReadSnapshot, Store,
+    StoreConfig, VectorChoice, VolumeDiskSpace, WriteCommand,
 };
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
@@ -121,6 +121,11 @@ pub struct ResolvedEngineConfig {
     /// extraction reports a typed `Unsupported` error and lexical search keeps
     /// working.
     pub pdfium_dll: Option<PathBuf>,
+    /// Provisioned reranker pack directory (WP-4.8, ADR-0027). A debug build
+    /// may name it with `SEEKY_RERANK_DIR`; a release build never does
+    /// (SPEC-0013-R22). `None` is the delivered default: no cross-encoder, and
+    /// every pass reports `Skipped { reason: NoModel }` (SPEC-0010-R48).
+    pub rerank_dir: Option<PathBuf>,
 }
 
 /// Development path overrides are compiled into debug builds only
@@ -139,6 +144,7 @@ impl EngineConfig {
                 DEV_PATH_OVERRIDES,
                 std::env::var_os("SEEKY_PDFIUM_DLL"),
             ),
+            rerank_dir: dev_path_override(std::env::var_os("SEEKY_RERANK_DIR"), DEV_PATH_OVERRIDES),
             data_dir: self.data_dir.clone(),
         })
     }
@@ -265,10 +271,20 @@ struct Inner {
     /// every session at `Refined` and never fabricates a `Reranked` emission
     /// (SPEC-0002-R40).
     reranker: RwLock<Option<Arc<dyn seeky_core::CrossEncoderReranker>>>,
+    /// The provisioned reranker pack (WP-4.8). `None` is the delivered default,
+    /// and construction runs once at open, never on the search path.
+    rerank_dir: Option<PathBuf>,
+    /// The engine-owned instance cache (WP-4.8). Construction takes the lock
+    /// once at open; a search only clones the installed `Arc`.
+    reranker_cache: Mutex<crate::rerank::RerankerCache>,
     /// Process-local reranker score cache, shared across sessions (R47).
     rerank_cache: seeky_search::RerankCache,
     /// Session admission and accounting (R34).
     sessions: Arc<SessionRegistry>,
+    /// The corpus-language analyzer policy this process serves (WP-3.9).
+    /// [`AnalyzerPolicy::Uniform`] is the shipped default (D-0131); a benchmark
+    /// may override it for the lifetime of the open.
+    analyzer_policy: RwLock<AnalyzerPolicy>,
 }
 
 /// Bounded process-local LRU of query embeddings (SPEC-0002 §10.5.6).
@@ -472,12 +488,36 @@ fn provisioning(state: &Inner) -> Option<Arc<ProvisioningLink>> {
     state.provisioning.read().ok().and_then(|link| link.clone())
 }
 
+/// The analyzer policy this engine serves (WP-3.9); `Uniform` when the lock is
+/// poisoned, because the shipped default never routes.
+fn analyzer_policy(state: &Inner) -> AnalyzerPolicy {
+    state
+        .analyzer_policy
+        .read()
+        .map(|policy| *policy)
+        .unwrap_or(AnalyzerPolicy::Uniform)
+}
+
 /// The current capability value (SPEC-0013-R17, R18).
 ///
 /// Without a provisioner the engine reports the install-time truth: filename
 /// and lexical search are ready, and everything that needs an asset is not.
 fn capabilities_of(state: &Inner) -> ProvisionCapabilities {
     provisioning(state).map_or_else(lexical_first_capabilities, |link| link.capabilities())
+}
+
+/// The capability value plus path-free installed coverage (SPEC-0013-R17-R19).
+///
+/// Without a provisioner the engine reports the install-time capability truth
+/// and no installed coverage: there is no installed set to cover.
+fn provision_snapshot_of(state: &Inner) -> ProvisionSnapshot {
+    provisioning(state).map_or_else(
+        || ProvisionSnapshot {
+            capabilities: lexical_first_capabilities(),
+            coverage: Vec::new(),
+        },
+        |link| link.snapshot(),
+    )
 }
 
 /// Whether the semantic capability is `Ready`. With no provisioner attached
@@ -685,7 +725,7 @@ fn ensure_engine(state: &Inner) -> Result<()> {
     let descriptor = embedder.descriptor().clone();
     *slot = Some(embedder);
     drop(slot);
-    ensure_semantic_generation(&state.store, &descriptor)?;
+    ensure_semantic_generation(&state.store, &descriptor, analyzer_policy(state))?;
     // A restart with a `building` generation resumes it rather than starting
     // over, and fills only what is still missing (SPEC-0006-R38).
     crate::generations::resume_build(&state.store)?;
@@ -695,6 +735,55 @@ fn ensure_engine(state: &Inner) -> Result<()> {
     Ok(())
 }
 
+/// Construct the provisioned reranker once at open (WP-4.8, ADR-0027).
+///
+/// Every outcome is a typed no-op: no pack, a disabled ranking config, a
+/// missing manifest, a non-reranker pack, or a load failure leaves
+/// `reranker = None`, so the pass reports `Skipped { NoModel }` (or a typed
+/// degrade) and keeps its refined ordering (SPEC-0010-R48). A broken pack never
+/// fails the open or a search, and no pack path is logged.
+fn install_reranker(state: &Inner) {
+    let Some(dir) = state.rerank_dir.as_ref() else {
+        return;
+    };
+    install_reranker_pack(state, crate::rerank::RerankPackConfig::new(dir.clone()));
+}
+
+/// Construct one pack through the process provider registry and install it.
+///
+/// Runs at open, or from [`Engine::set_reranker_pack_for_test`] when an internal
+/// tool names the pack: the bench builds the engine in release, where the
+/// development path override is ignored (SPEC-0013-R22).
+fn install_reranker_pack(state: &Inner, pack: crate::rerank::RerankPackConfig) {
+    let Ok(registry) = provider_registry(state) else {
+        return;
+    };
+    let ranking = state
+        .ranking_config
+        .read()
+        .map(|config| config.clone())
+        .unwrap_or_default();
+    let settings = state
+        .provider_settings
+        .read()
+        .map(|settings| settings.clone())
+        .unwrap_or_default();
+    let backend = backend_from_state(state).unwrap_or(Backend::Cpu);
+    let decision = session_decision_for(state, &registry, &settings, backend, "", "");
+    let loader =
+        crate::rerank::RegistryRerankLoader::new(&registry, session_config_for(decision.policy));
+    let instance = {
+        let Ok(mut cache) = state.reranker_cache.lock() else {
+            return;
+        };
+        cache.configure(pack);
+        cache.ensure(ranking.rerank.enabled, &loader).instance()
+    };
+    if let Ok(mut slot) = state.reranker.write() {
+        *slot = instance;
+    }
+}
+
 /// Start the text channel's semantic generation for this model space.
 ///
 /// This is the lexical-only to first-model transition of SPEC-0006 section
@@ -702,17 +791,21 @@ fn ensure_engine(state: &Inner) -> Result<()> {
 fn ensure_semantic_generation(
     store: &Store,
     descriptor: &seeky_core::ActiveModelDescriptor,
+    analyzer_policy: AnalyzerPolicy,
 ) -> Result<()> {
     let Some(space) = descriptor.space_recipe(seeky_store::TEXT_INPUT_RECIPE_VERSION) else {
         return Ok(());
     };
     let defaults = BackendDefaults::default();
+    // The routed policy applies to the same corpus languages here as at open;
+    // `Uniform` renders the as-built recipe unchanged (D-0131).
+    let routing = crate::analyzer::select_routing(store, analyzer_policy)?;
     let recipe = GenerationRecipe {
         format: GenerationRecipe::FORMAT,
         channel: seeky_core::ChannelId::text(),
         space: Some(space),
         chunking_key: Some(seeky_store::TEXT_CHUNKING_KEY.to_string()),
-        lexical: Some(defaults.lexical),
+        lexical: Some(routing.backend_choice()),
         filename: Some(defaults.filename),
         vectors: vec![VectorChoice {
             modality: seeky_core::Modality::Text,
@@ -910,11 +1003,20 @@ impl Engine {
             StoreConfig::new(config.data_dir.clone()),
             Arc::new(VolumeDiskSpace::new(config.data_dir.clone())),
         )?;
+        // WP-3.9: the engine owns the corpus-language policy, reads the store's
+        // document tags, and asks for the routed analyzer. The default is
+        // `Uniform`, whose recipe is unchanged, so this starts no build.
+        let analyzer_policy = crate::analyzer::resolve_policy(
+            std::env::var(crate::analyzer::ANALYZER_POLICY_ENV)
+                .ok()
+                .as_deref(),
+        )?;
+        crate::analyzer::apply(&store, analyzer_policy)?;
         // A test-injected embedder and its semantic generation are in place
         // before the lanes start, so no pending job is claimed against an empty
         // slot (which would defer it with `ModelUnavailable`).
         if let Some(embedder) = &injected_embedder {
-            ensure_semantic_generation(&store, embedder.descriptor())?;
+            ensure_semantic_generation(&store, embedder.descriptor(), analyzer_policy)?;
             // A build that a previous run left behind resumes here (R38).
             crate::generations::resume_build(&store)?;
         }
@@ -957,22 +1059,19 @@ impl Engine {
         let events_bus = Arc::new(EventBus::default());
         let control_channel = Control::new();
         // The benchmark chunking profile is read once, before any file work, so
-        // a mistyped profile fails the open instead of the index (WP-2.10). A
-        // structured plan needs blocks, so it runs behind the hardened seam
-        // with the in-process extractor rather than the as-built text façade.
+        // a mistyped profile fails the open instead of the index (WP-2.10).
         let chunk_plan = crate::chunker::resolve_plan(
             std::env::var(crate::chunker::PROFILE_ENV).ok().as_deref(),
         )?;
-        let extraction: Arc<dyn ExtractionService> = if chunk_plan.is_some() {
-            Arc::new(match config.pdfium_dll.clone() {
-                Some(pdfium) => seeky_extract::InProcessExtraction::with_pdfium(pdfium),
-                None => seeky_extract::InProcessExtraction::new(),
-            })
-        } else {
-            Arc::new(crate::extraction::AsBuiltExtraction::new(
-                config.pdfium_dll.clone(),
-            ))
-        };
+        // The structured extraction path is the engine's default for every
+        // profile: `SEEKY_CHUNK_PROFILE` selects the chunking plan for a
+        // benchmark, never the extractor (SPEC-0008-R2, R6, R8). The hardened
+        // seam adds the deadline, the memory cap, and panic isolation around it
+        // (SPEC-0008-R10).
+        let extraction: Arc<dyn ExtractionService> = Arc::new(match config.pdfium_dll.clone() {
+            Some(pdfium) => seeky_extract::InProcessExtraction::with_pdfium(pdfium),
+            None => seeky_extract::InProcessExtraction::new(),
+        });
         let governor = Governor::new(
             GovernorCeilings::default(),
             Arc::new(crate::indexing::SystemPower),
@@ -1050,8 +1149,15 @@ impl Engine {
             ranking_config: RwLock::new(RankingConfig::default()),
             query_cache: Mutex::new(QueryCache::new()),
             reranker: RwLock::new(None),
+            rerank_dir: config.rerank_dir.clone(),
+            reranker_cache: Mutex::new(crate::rerank::RerankerCache::new(
+                crate::rerank::RerankPackConfig {
+                    dir: config.rerank_dir,
+                },
+            )),
             rerank_cache: seeky_search::RerankCache::new(1024),
             sessions: Arc::new(SessionRegistry::default()),
+            analyzer_policy: RwLock::new(analyzer_policy),
         });
         let engine = Engine {
             inner,
@@ -1063,6 +1169,11 @@ impl Engine {
             .watch_worker
             .lock()
             .map_err(|_| internal!("watch worker lock poisoned"))? = Some(worker);
+
+        // WP-4.8: construct the provisioned cross-encoder once, before any
+        // search can run. Every absence or failure is a typed no-op that keeps
+        // the refined ordering (SPEC-0010-R48).
+        install_reranker(&engine.inner);
 
         let mut watcher_errors = Vec::new();
         let mut has_roots = false;
@@ -1102,6 +1213,31 @@ impl Engine {
         status_of(&self.inner)
     }
 
+    /// The corpus-language analyzer policy this engine serves (WP-3.9).
+    #[must_use]
+    pub fn analyzer_policy(&self) -> AnalyzerPolicy {
+        analyzer_policy(&self.inner)
+    }
+
+    /// Apply a corpus-language analyzer policy now (WP-3.9, SPEC-0008-R16).
+    ///
+    /// Reads the language tags the store records, routes them, and asks the
+    /// store to serve the selected analyzer. Returns the routing that now
+    /// serves. [`AnalyzerPolicy::Uniform`] on an already-neutral generation
+    /// starts no build and leaves the recipe byte-identical (D-0131).
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    #[doc(hidden)]
+    pub fn apply_analyzer_policy(&self, policy: AnalyzerPolicy) -> Result<AnalyzerRouting> {
+        let routing = crate::analyzer::apply(&self.inner.store, policy)?;
+        if let Ok(mut slot) = self.inner.analyzer_policy.write() {
+            *slot = policy;
+        }
+        Ok(routing)
+    }
+
     /// The indexing control surface (SPEC-0007 §4.5), published verbatim on
     /// `Engine` (SPEC-0002-R49).
     ///
@@ -1136,7 +1272,7 @@ impl Engine {
         // A model or space change clears the query-embedding cache
         // (SPEC-0002-R44).
         self.clear_query_cache();
-        ensure_semantic_generation(&self.inner.store, &descriptor)?;
+        ensure_semantic_generation(&self.inner.store, &descriptor, analyzer_policy(&self.inner))?;
         crate::generations::resume_build(&self.inner.store)?;
         Ok(())
     }
@@ -1175,6 +1311,17 @@ impl Engine {
     #[must_use]
     pub fn capabilities(&self) -> ProvisionCapabilities {
         capabilities_of(&self.inner)
+    }
+
+    /// The provisioner's capability value plus path-free installed coverage
+    /// (SPEC-0013-R17-R19). This is the snapshot the engine consumes: its
+    /// `capabilities` half equals [`Engine::capabilities`], and its `coverage`
+    /// half reports which asset classes are installed without a path or a user
+    /// identifier. Per-root semantic coverage stays
+    /// [`Engine::semantic_coverage`].
+    #[must_use]
+    pub fn provision_snapshot(&self) -> ProvisionSnapshot {
+        provision_snapshot_of(&self.inner)
     }
 
     /// Install the shell's provider diagnostics sink (SPEC-0012 §4.3).
@@ -1764,6 +1911,206 @@ impl Engine {
         })
     }
 
+    /// Evaluation-only ablation entry point (SPEC-0010-R58; additive v1.2).
+    ///
+    /// Returns the frozen [`SearchOutcome`] of [`Self::search_with`] plus a
+    /// [`seeky_core::RankingDiagnostics`] assembled from the same pass, so
+    /// `seeky-bench` can read the ablation signals, the dedupe report, the
+    /// rerank outcome, the stage events, and the shortfall without calling a
+    /// stage module. The pass runs the engine's authoritative
+    /// [`RankingConfig`] (the one `set_ranking_config` writes and the session
+    /// path uses); the v1.1 `search`/`search_with` as-built configuration is
+    /// untouched.
+    ///
+    /// This is never a Tauri command and it changes no v1 response shape or
+    /// score. The diagnostics carry IDs, scores, counts, and rule identities
+    /// only — never query text, a title, a file name, or a path (R55, R58).
+    ///
+    /// # Errors
+    ///
+    /// The same typed errors as [`Self::search_with`], plus the typed ranking
+    /// failures of SPEC-0010 §4.4 (invalid config, non-finite backend score,
+    /// cancellation) mapped onto [`EngineError`].
+    pub fn search_ranked(
+        &self,
+        request: &SearchRequest,
+        options: &SearchOptions,
+    ) -> Result<RankedOutcome> {
+        if options.filters.is_some() && options.mode != SearchMode::Evaluation {
+            return Err(EngineError::InvalidInput(
+                "metadata filters require evaluation mode".into(),
+            ));
+        }
+        let limit = match options.mode {
+            SearchMode::Interactive => request.limit.unwrap_or(20).clamp(1, 50),
+            SearchMode::Evaluation => {
+                let Some(limit) = request.limit else {
+                    return Err(EngineError::InvalidInput(
+                        "evaluation search requires an explicit limit".into(),
+                    ));
+                };
+                if !(1..=1000).contains(&limit) {
+                    return Err(EngineError::InvalidInput(
+                        "evaluation limit must be in 1..=1000".into(),
+                    ));
+                }
+                limit
+            }
+        };
+        let started = Instant::now();
+        let _span = tracing::info_span!("search.ranked", limit).entered();
+        // R6/R18: the query counts as interactive work, so indexing never holds
+        // it back and no lock spans a stage.
+        let _query = self.inner.scheduler.query_guard();
+        let ranking = self.ranking_config();
+
+        let semantic_used = ensure_engine(&self.inner).is_ok()
+            && semantic_ready(&self.inner)
+            && self
+                .inner
+                .store
+                .read()
+                .map(|snapshot| {
+                    snapshot.dense_available() && dense_space_matches(&self.inner, &snapshot)
+                })
+                .unwrap_or(false);
+        let mut query_embedding = None;
+        let query_vector = if semantic_used {
+            let embed_started = Instant::now();
+            let embedded = {
+                let embedder = self
+                    .inner
+                    .engine
+                    .lock()
+                    .map_err(|_| internal!("engine lock poisoned"))?
+                    .clone();
+                match embedder {
+                    Some(embedder) => {
+                        let identity = embedder.descriptor().model_identity();
+                        embedder
+                            .embed_query(&request.query)
+                            .map(|vector| (Some(vector.values), Some(identity)))
+                    }
+                    None => Ok((None, None)),
+                }
+            };
+            match embedded {
+                Ok((vector, identity)) => {
+                    if options.telemetry && vector.is_some() {
+                        query_embedding = Some(QueryEmbeddingTiming {
+                            duration_ns: elapsed_ns(embed_started),
+                            cache_hit: false,
+                            model: identity,
+                        });
+                    }
+                    vector
+                }
+                // The v1 fail-open rule: an embedding failure degrades to
+                // lexical-only, it never fails the pass.
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+
+        let filter = match &options.filters {
+            Some(filter) => Some(self.resolve_filter(filter)?),
+            None => None,
+        };
+
+        // The engine owns the reranker and the process-local score cache (WP-4.8
+        // wiring); the default build has no model and reports `NoModel`.
+        let reranker = self
+            .inner
+            .reranker
+            .read()
+            .ok()
+            .and_then(|slot| slot.clone());
+        let outcome = {
+            let snapshot = self.inner.store.read()?;
+            let allowed = filter
+                .as_ref()
+                .map(|filter| snapshot.filter_file_set(filter))
+                .transpose()?;
+            let wiring = RerankWiring {
+                reranker: reranker.as_deref(),
+                cache: Some(&self.inner.rerank_cache),
+                per_pair_ms: None,
+                clock: None,
+            };
+            seeky_search::search_with_ranking_reranked_in(
+                &seeky_search::SearchParameters {
+                    query: &request.query,
+                    query_vector: query_vector.as_deref(),
+                    limit,
+                    candidate_depths: CandidateDepths {
+                        filename: ranking.candidate.filename,
+                        lexical: ranking.candidate.lexical,
+                        dense: ranking.candidate.dense,
+                    },
+                    filter: filter.as_ref(),
+                    filter_support: FilterSupport::FULL,
+                    allowed_files: allowed.as_ref(),
+                    first_stage: seeky_search::FirstStage {
+                        lexical: snapshot.lexical()?,
+                        filename: snapshot.filename()?,
+                        vector: snapshot.vector(seeky_core::Modality::Text)?,
+                    },
+                    hydration: &snapshot,
+                    dedupe_hydration: Some(&snapshot),
+                    telemetry: options.telemetry,
+                },
+                &ranking,
+                None,
+                &QueryEnvironment::default(),
+                &wiring,
+            )
+            .map_err(|error| map_search_error(error.into()))?
+        };
+
+        // SPEC-0010 §4.3: the diagnostics projection drops the query text, the
+        // document groups, duplicate clusters, and every path. Build it before
+        // the outcome's fields are moved into the v1 shape.
+        let ranking_diagnostics = outcome.diagnostics();
+        let result = outcome.into_result();
+        let backend = self
+            .inner
+            .engine
+            .lock()
+            .map_err(|_| internal!("engine lock poisoned"))?
+            .as_ref()
+            .map(|engine| engine.descriptor().provider.label().to_ascii_uppercase())
+            .unwrap_or_else(|| "BM25".to_string());
+        let response = SearchResponse {
+            hits: result.hits,
+            backend,
+            semantic_used: query_vector.is_some(),
+            took_ms: started.elapsed().as_millis() as u64,
+        };
+        let telemetry = if options.telemetry {
+            Some(SearchTelemetry {
+                schema_version: SearchTelemetry::SCHEMA_VERSION,
+                delivery_stage: DeliveryStage::Single,
+                total_ns: elapsed_ns(started),
+                query_embedding,
+                stages: result.stages,
+                results_requested: limit,
+                results_returned: response.hits.len(),
+            })
+        } else {
+            None
+        };
+        Ok(RankedOutcome {
+            outcome: SearchOutcome {
+                response,
+                depth: result.depth,
+                filter: result.filter,
+                telemetry,
+            },
+            ranking: ranking_diagnostics,
+        })
+    }
+
     fn resolve_filter(&self, filter: &MetadataFilter) -> Result<seeky_core::ResolvedFilter> {
         let snapshot = self.inner.store.read()?;
         let folder_root = match &filter.folder {
@@ -1961,6 +2308,26 @@ impl Engine {
     ) {
         if let Ok(mut slot) = self.inner.reranker.write() {
             *slot = reranker;
+        }
+    }
+
+    /// Construct and install a provisioned reranker pack (WP-4.8).
+    ///
+    /// Hidden: internal tooling (`seeky-bench`) builds the engine in release,
+    /// where `SEEKY_RERANK_DIR` is ignored, so it names the pack here instead.
+    /// Every absence and failure is a typed no-op that keeps the refined
+    /// ordering; `None` removes the installed instance.
+    #[doc(hidden)]
+    pub fn set_reranker_pack_for_test(&self, dir: Option<PathBuf>) {
+        match dir {
+            Some(dir) => {
+                install_reranker_pack(&self.inner, crate::rerank::RerankPackConfig::new(dir));
+            }
+            None => {
+                if let Ok(mut slot) = self.inner.reranker.write() {
+                    *slot = None;
+                }
+            }
         }
     }
 
@@ -2164,12 +2531,17 @@ fn run_session_pass(
 ) -> std::result::Result<(), SessionError> {
     let _span =
         tracing::info_span!("search.session", session = state.id().0, limit = job.limit).entered();
-    // One snapshot pins the generation for the session's whole life
-    // (SPEC-0002 §10.5.3). It is a WAL reader: it never blocks the single
-    // writer, and no engine mutex is held while it lives.
+    // A lease pins the generation for the session's whole life; each snapshot
+    // opened from it reads that generation even if a writer promotes another
+    // one mid-session (SPEC-0002 §10.5.3, R31). The lease is released when the
+    // pass ends, so garbage collection can reclaim the generation afterwards.
+    let lease = inner
+        .store
+        .lease()
+        .map_err(|error| SessionError::from_store(&error))?;
     let snapshot = inner
         .store
-        .read()
+        .read_leased(&lease)
         .map_err(|error| SessionError::from_store(&error))?;
     let allowed = match &job.filter {
         Some(filter) => Some(
@@ -2736,14 +3108,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    // SPEC-0013-R24: with no PDFium the facade refuses a PDF with the typed
+    // SPEC-0013-R24: with no PDFium the extractor refuses a PDF with the typed
     // `Unsupported` error, and a non-PDF still extracts.
     #[test]
     fn pdf_extraction_without_pdfium_is_typed_unsupported() {
         let root = scratch_dir("pdfium-absent");
         let path = root.join("sample.pdf");
         std::fs::write(&path, b"%PDF-1.7\n%%EOF").expect("write pdf");
-        let service = crate::extraction::AsBuiltExtraction::new(None);
+        let service = seeky_extract::InProcessExtraction::new();
         let limits = seeky_core::ExtractLimits::for_format(seeky_core::DocumentFormat::Pdf);
         let input = seeky_core::ExtractInput {
             path: &path,

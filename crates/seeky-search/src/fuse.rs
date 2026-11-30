@@ -266,6 +266,34 @@ mod tests {
     }
 
     #[test]
+    fn identifier_emphasis_candidate_down_weights_the_filename_channel() {
+        // SPEC-0010-R15, R42, R57: the WP-4.7 candidate activates the class
+        // table and lowers only the identifier class's filename contribution;
+        // every other class keeps the equal-weight baseline.
+        let filename = ranking(RetrieverKind::Filename, &[1]);
+        let lexical = ranking(RetrieverKind::Lexical, &[2]);
+        let inputs = [filename, lexical];
+        let default = fuse(&inputs, &FusionConfig::default(), QueryClass::Identifier);
+        assert_eq!(order_of(&default), vec![1, 2]);
+        let candidate = FusionConfig::identifier_emphasis_candidate();
+        let emphasized = fuse(&inputs, &candidate, QueryClass::Identifier);
+        assert_eq!(order_of(&emphasized), vec![2, 1]);
+        assert!((score_of(&emphasized, 2) - 1.0 / 61.0).abs() < 1e-12);
+        assert!((score_of(&emphasized, 1) - 0.1 / 61.0).abs() < 1e-12);
+        for class in [
+            QueryClass::Navigational,
+            QueryClass::Conceptual,
+            QueryClass::Mixed,
+        ] {
+            assert_eq!(
+                fuse(&inputs, &candidate, class),
+                fuse(&inputs, &FusionConfig::default(), class),
+                "{class:?}"
+            );
+        }
+    }
+
+    #[test]
     fn convex_normalizes_inside_one_ranking_only() {
         // SPEC-0010-R41: normalization never compares two rankings' scales.
         let mut lexical = ranking(RetrieverKind::Lexical, &[1, 2]);

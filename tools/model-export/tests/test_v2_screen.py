@@ -192,6 +192,42 @@ def test_screen_emits_valid_spec0003_trec_run(tmp_path):
         assert ranks == list(range(1, len(ranks) + 1))
 
 
+def test_screen_forwards_the_judgment_set_to_bakeoff(tmp_path):
+    dataset = _dataset(tmp_path / "dataset")
+    source = _candidates(tmp_path)
+    record = tmp_path / "command.json"
+    summary = run_screen(
+        candidates_path=source,
+        dataset_path=dataset,
+        cache_dir=tmp_path / "cache",
+        seeky_bench="seeky-bench",
+        out_dir=tmp_path / "out-named",
+        deadline=Deadline(120),
+        judgment_set="sdc-v2",
+        bench_command=_fake_bench(record),
+    )
+    recorded = json.loads(record.read_text())
+    index = recorded.index("--judgment-set")
+    assert recorded[index + 1] == "sdc-v2"
+    assert summary["judgment_set"] == "sdc-v2"
+    assert summary["bakeoff_command"][-2:] == ["--judgment-set", "sdc-v2"]
+
+    # Without the flag the command still lets the corpus resolve its default.
+    record = tmp_path / "command-default.json"
+    default = run_screen(
+        candidates_path=source,
+        dataset_path=dataset,
+        cache_dir=tmp_path / "cache",
+        seeky_bench="seeky-bench",
+        out_dir=tmp_path / "out-default",
+        deadline=Deadline(120),
+        bench_command=_fake_bench(record),
+    )
+    assert "--judgment-set" not in json.loads(record.read_text())
+    assert "judgment_set" not in default
+    assert default["bakeoff_command"][-2:] == ["--output", "<out>"]
+
+
 def test_screen_rejects_test_split_candidates(tmp_path):
     path = _candidates(tmp_path, split="test")
     with pytest.raises(ScreenError):

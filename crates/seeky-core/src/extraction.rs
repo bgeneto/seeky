@@ -360,6 +360,302 @@ pub const SUPPORTED_EXTENSIONS: &[ExtensionEntry] = &[
         format: DocumentFormat::Toml,
         class: FileClass::Document,
     },
+    // Appendix A v0.6: light-markup and text-data variants (D-0140).
+    ExtensionEntry {
+        extension: "adoc",
+        format: DocumentFormat::PlainText,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "asciidoc",
+        format: DocumentFormat::PlainText,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "typ",
+        format: DocumentFormat::PlainText,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "tex",
+        format: DocumentFormat::PlainText,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "latex",
+        format: DocumentFormat::PlainText,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "ltx",
+        format: DocumentFormat::PlainText,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "bib",
+        format: DocumentFormat::PlainText,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "texi",
+        format: DocumentFormat::PlainText,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "texinfo",
+        format: DocumentFormat::PlainText,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "org",
+        format: DocumentFormat::PlainText,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "textile",
+        format: DocumentFormat::PlainText,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "wiki",
+        format: DocumentFormat::PlainText,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "mediawiki",
+        format: DocumentFormat::PlainText,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "creole",
+        format: DocumentFormat::PlainText,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "pod",
+        format: DocumentFormat::PlainText,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "rdoc",
+        format: DocumentFormat::PlainText,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "t2t",
+        format: DocumentFormat::PlainText,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "fountain",
+        format: DocumentFormat::PlainText,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "nfo",
+        format: DocumentFormat::PlainText,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "srt",
+        format: DocumentFormat::PlainText,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "vtt",
+        format: DocumentFormat::PlainText,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "sbv",
+        format: DocumentFormat::PlainText,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "ass",
+        format: DocumentFormat::PlainText,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "ssa",
+        format: DocumentFormat::PlainText,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "tsv",
+        format: DocumentFormat::PlainText,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "ics",
+        format: DocumentFormat::PlainText,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "vcf",
+        format: DocumentFormat::PlainText,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "mkd",
+        format: DocumentFormat::Markdown,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "mkdn",
+        format: DocumentFormat::Markdown,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "mdown",
+        format: DocumentFormat::Markdown,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "mdwn",
+        format: DocumentFormat::Markdown,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "mkdown",
+        format: DocumentFormat::Markdown,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "markdn",
+        format: DocumentFormat::Markdown,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "mdtxt",
+        format: DocumentFormat::Markdown,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "mdtext",
+        format: DocumentFormat::Markdown,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "mdx",
+        format: DocumentFormat::Markdown,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "rmd",
+        format: DocumentFormat::Markdown,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "qmd",
+        format: DocumentFormat::Markdown,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "livemd",
+        format: DocumentFormat::Markdown,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "rest",
+        format: DocumentFormat::Rst,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "xhtml",
+        format: DocumentFormat::Html,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "xhtm",
+        format: DocumentFormat::Html,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "xht",
+        format: DocumentFormat::Html,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "shtml",
+        format: DocumentFormat::Html,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "shtm",
+        format: DocumentFormat::Html,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "rss",
+        format: DocumentFormat::Xml,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "atom",
+        format: DocumentFormat::Xml,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "opml",
+        format: DocumentFormat::Xml,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "xlf",
+        format: DocumentFormat::Xml,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "xliff",
+        format: DocumentFormat::Xml,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "dita",
+        format: DocumentFormat::Xml,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "ditamap",
+        format: DocumentFormat::Xml,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "dbk",
+        format: DocumentFormat::Xml,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "fb2",
+        format: DocumentFormat::Xml,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "geojson",
+        format: DocumentFormat::Json,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "json5",
+        format: DocumentFormat::Json,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "jsonc",
+        format: DocumentFormat::Json,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "jsonld",
+        format: DocumentFormat::Json,
+        class: FileClass::Document,
+    },
+    ExtensionEntry {
+        extension: "ndjson",
+        format: DocumentFormat::Jsonl,
+        class: FileClass::Document,
+    },
     ExtensionEntry {
         extension: "c",
         format: DocumentFormat::CodeText,
@@ -1123,6 +1419,92 @@ mod tests {
         assert_eq!(classify_extension("doc"), None);
         assert_eq!(classify_extension("ods"), None);
         assert_eq!(classify_extension(""), None);
+    }
+
+    // SPEC-0008-R6, Appendix A v0.6: light-markup and text-data extensions are
+    // documents routed to an existing text extractor.
+    #[test]
+    fn light_markup_and_text_data_extensions_are_documents() {
+        let expected: &[(&str, DocumentFormat)] = &[
+            ("adoc", DocumentFormat::PlainText),
+            ("asciidoc", DocumentFormat::PlainText),
+            ("typ", DocumentFormat::PlainText),
+            ("tex", DocumentFormat::PlainText),
+            ("latex", DocumentFormat::PlainText),
+            ("ltx", DocumentFormat::PlainText),
+            ("bib", DocumentFormat::PlainText),
+            ("texi", DocumentFormat::PlainText),
+            ("texinfo", DocumentFormat::PlainText),
+            ("org", DocumentFormat::PlainText),
+            ("textile", DocumentFormat::PlainText),
+            ("wiki", DocumentFormat::PlainText),
+            ("mediawiki", DocumentFormat::PlainText),
+            ("creole", DocumentFormat::PlainText),
+            ("pod", DocumentFormat::PlainText),
+            ("rdoc", DocumentFormat::PlainText),
+            ("t2t", DocumentFormat::PlainText),
+            ("fountain", DocumentFormat::PlainText),
+            ("nfo", DocumentFormat::PlainText),
+            ("srt", DocumentFormat::PlainText),
+            ("vtt", DocumentFormat::PlainText),
+            ("sbv", DocumentFormat::PlainText),
+            ("ass", DocumentFormat::PlainText),
+            ("ssa", DocumentFormat::PlainText),
+            ("tsv", DocumentFormat::PlainText),
+            ("ics", DocumentFormat::PlainText),
+            ("vcf", DocumentFormat::PlainText),
+            ("mkd", DocumentFormat::Markdown),
+            ("mkdn", DocumentFormat::Markdown),
+            ("mdown", DocumentFormat::Markdown),
+            ("mdwn", DocumentFormat::Markdown),
+            ("mkdown", DocumentFormat::Markdown),
+            ("markdn", DocumentFormat::Markdown),
+            ("mdtxt", DocumentFormat::Markdown),
+            ("mdtext", DocumentFormat::Markdown),
+            ("mdx", DocumentFormat::Markdown),
+            ("rmd", DocumentFormat::Markdown),
+            ("qmd", DocumentFormat::Markdown),
+            ("xhtml", DocumentFormat::Html),
+            ("xht", DocumentFormat::Html),
+            ("shtml", DocumentFormat::Html),
+            ("shtm", DocumentFormat::Html),
+            ("rss", DocumentFormat::Xml),
+            ("atom", DocumentFormat::Xml),
+            ("opml", DocumentFormat::Xml),
+            ("xlf", DocumentFormat::Xml),
+            ("xliff", DocumentFormat::Xml),
+            ("dita", DocumentFormat::Xml),
+            ("ditamap", DocumentFormat::Xml),
+            ("dbk", DocumentFormat::Xml),
+            ("fb2", DocumentFormat::Xml),
+            ("geojson", DocumentFormat::Json),
+            ("json5", DocumentFormat::Json),
+            ("jsonc", DocumentFormat::Json),
+            ("ndjson", DocumentFormat::Jsonl),
+            ("livemd", DocumentFormat::Markdown),
+            ("xhtm", DocumentFormat::Html),
+            ("jsonld", DocumentFormat::Json),
+            ("rest", DocumentFormat::Rst),
+        ];
+        for (extension, format) in expected {
+            assert_eq!(
+                classify_extension(extension),
+                Some((*format, FileClass::Document)),
+                "extension {extension}"
+            );
+        }
+    }
+
+    // SPEC-0008-R6, SPEC-0007-R40: binaries, archives, and media are outside
+    // Appendix A, so they are never enqueued.
+    #[test]
+    fn binaries_archives_and_media_are_never_classified() {
+        for extension in [
+            "exe", "dll", "so", "dylib", "sys", "msi", "bin", "zip", "7z", "rar", "gz", "tar",
+            "png", "jpg", "gif", "mp3", "mp4", "mkv", "db", "sqlite", "env",
+        ] {
+            assert_eq!(classify_extension(extension), None, "extension {extension}");
+        }
     }
 
     // SPEC-0008-R6: every extension appears exactly once.

@@ -1,21 +1,21 @@
-//! Offline bundle reading and writing (SPEC-0013-R13, §4.7).
+//! Offline bundle reading and writing (SPEC-0013-R13, §4.7; ADR-0042).
 //!
-//! A bundle is a ZIP archive holding `manifest.json`, `manifest.json.sig`, and
-//! every file at its manifest `path`:
+//! A bundle is a ZIP archive whose entries are named by the lowercase SHA-256
+//! hex of their bytes:
 //!
 //! ```text
-//! seeky-assets-<channel>-<YYYY-MM-DD>-<os>-<arch>.zip
-//!   manifest.json
-//!   manifest.json.sig
-//!   <every file at its manifest `path`>
+//! seeky-assets-<manifest_id>-<os>-<arch>.zip
+//!   <sha256-hex>          one entry per file, named by its lowercase SHA-256
+//!   README.txt            optional, ignored by import
 //! ```
 //!
-//! The reader is deliberately small and strict, because it parses an
+//! There is no manifest and no signature in the archive: the pin is in the
+//! binary. The reader is deliberately small and strict, because it parses an
 //! attacker-reachable file: it walks local headers in order, accepts `store`
 //! only (no encryption, no data descriptor, no ZIP64), refuses a name that is
 //! absolute or escapes the archive root *before* extracting anything, and caps
-//! every entry. The manifest's SHA-256 pins remain the security control: an
-//! entry is written only after its digest matches.
+//! every entry. Import installs an entry only when its name and computed
+//! SHA-256 both equal a file of the embedded manifest.
 //!
 //! `zip` is a banned direct dependency outside `seeky-extract`
 //! ([`deny.toml`](../../deny.toml) implements SPEC-0001 §4.4), and a bundle needs
@@ -29,10 +29,6 @@ use std::path::Path;
 use crate::cache::safe_join;
 use crate::{BundleRejection, ProvisionError};
 
-/// The archive's manifest entry.
-pub const MANIFEST_NAME: &str = "manifest.json";
-/// The archive's detached-signature entry.
-pub const SIGNATURE_NAME: &str = "manifest.json.sig";
 /// The largest single entry this reader accepts.
 pub const MAX_ENTRY_BYTES: u64 = 1 << 30;
 /// The largest number of entries this reader accepts.
@@ -263,10 +259,10 @@ pub fn write_bundle(path: &Path, entries: &[BundleEntry]) -> Result<(), Provisio
         .map_err(|error| ProvisionError::io("flushing the offline bundle", &error))
 }
 
-/// The bundle file name for a channel, date, OS, and architecture (§4.7).
+/// The bundle file name for a manifest ID, OS, and architecture (§4.7).
 #[must_use]
-pub fn bundle_file_name(channel: &str, date: &str, os: &str, arch: &str) -> String {
-    format!("seeky-assets-{channel}-{date}-{os}-{arch}.zip")
+pub fn bundle_file_name(manifest_id: &str, os: &str, arch: &str) -> String {
+    format!("seeky-assets-{manifest_id}-{os}-{arch}.zip")
 }
 
 /// CRC-32 (IEEE 802.3), used only so ordinary unzip tools accept the archive.
@@ -294,12 +290,9 @@ mod tests {
 
     fn sample_entries() -> Vec<BundleEntry> {
         vec![
-            BundleEntry::new(MANIFEST_NAME, br#"{"schema":2}"#.to_vec()),
-            BundleEntry::new(SIGNATURE_NAME, b"ab".repeat(64)),
-            BundleEntry::new(
-                "models/embedding/example/2026.12/model.json",
-                b"{}".to_vec(),
-            ),
+            BundleEntry::new("ab".repeat(32), br#"{"schema":2}"#.to_vec()),
+            BundleEntry::new("cd".repeat(32), b"payload".to_vec()),
+            BundleEntry::new("README.txt", b"ignored by import".to_vec()),
         ]
     }
 
@@ -312,7 +305,7 @@ mod tests {
         write_bundle(&path, &entries).expect("write");
         let read = read_bundle(&path).expect("read");
         assert_eq!(read, entries);
-        assert_eq!(read[0].name, MANIFEST_NAME);
+        assert_eq!(read[0].name, "ab".repeat(32));
     }
 
     // SPEC-0013-R13: extraction is refused before anything is written.
@@ -408,8 +401,8 @@ mod tests {
     #[test]
     fn bundle_file_names_follow_the_format() {
         assert_eq!(
-            bundle_file_name("stable", "2026-12-01", "windows", "x86_64"),
-            "seeky-assets-stable-2026-12-01-windows-x86_64.zip"
+            bundle_file_name("stable-2026.12.01", "windows", "x86_64"),
+            "seeky-assets-stable-2026.12.01-windows-x86_64.zip"
         );
     }
 

@@ -8,9 +8,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import en from "./locales/en.json";
-import pt from "./locales/pt.json";
+import en from "./locales/en.json" with { type: "json" };
+import pt from "./locales/pt.json" with { type: "json" };
 import { createI18n, type Catalog, type I18n } from "./messages";
 import {
   createLocaleState,
@@ -19,12 +18,14 @@ import {
   type LocalePreference,
 } from "./locale";
 import { browserStorage, createPreferenceStore } from "../preferences";
+import { setWindowTitle } from "../api/window.ts";
 
 const CATALOGS = { en: en as Catalog, pt: pt as Catalog };
 
 function diagnostic(what: string) {
   // Developer-only; carries a key or parameter name, never user data (§4.1).
-  if (import.meta.env.DEV) console.warn(`[i18n] missing ${what}`);
+  // `import.meta.env` exists under Vite and is undefined under `node --test`.
+  if (import.meta.env?.DEV) console.warn(`[i18n] missing ${what}`);
 }
 
 interface I18nContextValue {
@@ -62,13 +63,9 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     const title = i18n.t("window.title");
     document.documentElement.lang = formattingLocale(i18n.locale);
     document.title = title;
-    try {
-      getCurrentWindow()
-        .setTitle(title)
-        .catch(() => diagnostic("native window title"));
-    } catch {
-      // Not running inside Tauri (for example `vite` in a browser).
-    }
+    // Not running inside Tauri (for example `vite` in a browser, or a test)
+    // rejects; the web title above already applied.
+    setWindowTitle(title).catch(() => diagnostic("native window title"));
   }, [i18n]);
 
   const value = useMemo<I18nContextValue>(

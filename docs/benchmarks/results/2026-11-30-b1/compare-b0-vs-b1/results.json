@@ -1,0 +1,202 @@
+{
+  "schema_version": 1,
+  "run_id": "20261130121446-cmp",
+  "kind": "comparison",
+  "generated_at": "2026-11-30T12:14:46Z",
+  "report": {
+    "work_package": "WP-1.2",
+    "spec": "SPEC-0003",
+    "area": "comparison",
+    "title": "paired comparison",
+    "hypothesis": "",
+    "gate_ids": []
+  },
+  "tool": {
+    "name": "seeky-bench",
+    "version": "0.1.0",
+    "eval_version": "0.1.0"
+  },
+  "commit": {
+    "sha": "cefb408080a89e2c71e0f7020e9cd2192c946c79",
+    "dirty": false
+  },
+  "environment": {
+    "captured_at": "2026-11-30T12:14:46Z",
+    "cpu": {
+      "features": [
+        "avx2"
+      ],
+      "logical_cores": 20,
+      "model": null,
+      "physical_cores": null,
+      "vendor": null
+    },
+    "devices": {
+      "gpu": null,
+      "npu": null
+    },
+    "emulation": null,
+    "memory_bytes": null,
+    "os": {
+      "arch": "x86_64",
+      "build": null,
+      "family": "windows",
+      "version": null
+    },
+    "power": null,
+    "process": {
+      "sampling_interval_ms": 50,
+      "scope": "engine_headless"
+    },
+    "quiet_window": {
+      "heavy_processes": [],
+      "verified": false
+    },
+    "runtime": {
+      "ort_version": null,
+      "rustc": null,
+      "seeky_version": "0.1.0"
+    },
+    "schema_version": 1,
+    "tier": "T2"
+  },
+  "dataset": {
+    "id": "sdc-s",
+    "split": "dev",
+    "configuration": "default",
+    "corpus_hash": "3dbc2e22c47dd221c23688a55df762d4d0ffb41cc9b3b92f28a37f51c5c6c4a4",
+    "fingerprint": "a248e7c541cf704b27df2b6a1a91d6cf508fa5cb7767f10ea2f2ced1228b2660",
+    "judgment_set_id": "sdc-v1",
+    "judgment_set_hash": "64ae5c256bcfb688a0e39e4e1ddd7ef983967f9cf46421f3a76435a5497a0c9b",
+    "query_count": 322,
+    "query_set_sha256": "1c40e0980d68ade433ba34ccbc00364a2fe63474255dbe047358f5fbdfb6503b",
+    "visibility": "public"
+  },
+  "system": {
+    "system_id": "ff833d6a",
+    "config_hash": "ff833d6a32776079c1193b252eb3dbaa6c1e5e9e396d5e04dced6ccc6ac1b3a6",
+    "models": [
+      {
+        "id": "bekko-a8m/c721113d",
+        "task": "embedder",
+        "variant": "text-published_mixed",
+        "sha256": "5f9c543bc1ca125809c7f17e7b0a1a8e9cb7905390aeef0f533c04590982a4f8",
+        "provider": "cpu"
+      }
+    ],
+    "provider": "cpu"
+  },
+  "command": [
+    "seeky-bench",
+    "seeky-bench",
+    "--baseline",
+    "docs\\benchmarks\\results\\2026-11-30-baseline-b0\\quality-cpu-dev\\results.json",
+    "--candidate",
+    "<path>",
+    "--output",
+    "<output>",
+    "--seed",
+    "seeky-eval-v1"
+  ],
+  "quality": null,
+  "performance": null,
+  "comparisons": [
+    {
+      "baseline_system_id": "ff833d6a",
+      "candidate_system_ids": [
+        "b1-bekko-a8m"
+      ],
+      "paired_queries": 322,
+      "seed": "seeky-eval-v1",
+      "metrics": {
+        "collapsible_duplicate_rate_10": {
+          "delta": 0.005771221532091098,
+          "delta_points": 0.5771221532091098,
+          "ci95_low": 0.0012422360248447205,
+          "ci95_high": 0.010395100069013107,
+          "p_value": 0.012698730126987301,
+          "holm_p": 0.012698730126987301,
+          "significance": "significant"
+        },
+        "duplicate_rate_10": {
+          "delta": 0.008566252587991718,
+          "delta_points": 0.8566252587991717,
+          "ci95_low": 0.0029071773636991025,
+          "ci95_high": 0.014397860593512767,
+          "p_value": 0.0034996500349965005,
+          "holm_p": 0.0034996500349965005,
+          "significance": "significant"
+        },
+        "family_recall_10": {
+          "delta": 0.06897984809432146,
+          "delta_points": 6.897984809432146,
+          "ci95_low": 0.03861304447751593,
+          "ci95_high": 0.10078415920060846,
+          "p_value": 0.00009999000099990002,
+          "holm_p": 0.00009999000099990002,
+          "significance": "significant"
+        },
+        "mrr_10": {
+          "delta": 0.041709799861973755,
+          "delta_points": 4.170979986197375,
+          "ci95_low": 0.01247023809523809,
+          "ci95_high": 0.07243092526865817,
+          "p_value": 0.006899310068993101,
+          "holm_p": 0.006899310068993101,
+          "significance": "significant"
+        },
+        "ndcg_10": {
+          "delta": 0.04368077216670233,
+          "delta_points": 4.368077216670233,
+          "ci95_low": 0.018279356922178212,
+          "ci95_high": 0.0706836761031702,
+          "p_value": 0.0013998600139986002,
+          "holm_p": 0.0013998600139986002,
+          "significance": "significant"
+        },
+        "recall_100": {
+          "delta": 0.07333409457415255,
+          "delta_points": 7.333409457415255,
+          "ci95_low": 0.04576163959880754,
+          "ci95_high": 0.1034099290663966,
+          "p_value": 0.00009999000099990002,
+          "holm_p": 0.00009999000099990002,
+          "significance": "significant"
+        },
+        "success_1": {
+          "delta": 0.015527950310559004,
+          "delta_points": 1.5527950310559004,
+          "ci95_low": -0.021739130434782605,
+          "ci95_high": 0.05279503105590061,
+          "p_value": 0.5064493550644935,
+          "holm_p": 0.5064493550644935,
+          "significance": "notsignificant"
+        },
+        "weighted_primary": {
+          "delta": 0.0515331427607818,
+          "delta_points": 5.153314276078181,
+          "ci95_low": 0.024307423618622297,
+          "ci95_high": 0.08035899233717757,
+          "p_value": 0.00039996000399960006,
+          "holm_p": 0.00039996000399960006,
+          "significance": "significant"
+        }
+      }
+    }
+  ],
+  "gates": [],
+  "decision": {
+    "status": "not_applicable",
+    "text": "Comparison evidence only"
+  },
+  "artifacts": {
+    "run": null,
+    "passage_run": null,
+    "config_snapshot": null,
+    "environment": "environment.json",
+    "checksums": "checksums.sha256",
+    "index": null,
+    "exposure": null,
+    "pareto": null
+  }
+}

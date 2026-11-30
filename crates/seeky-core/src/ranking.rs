@@ -155,6 +155,39 @@ impl Default for FusionConfig {
     }
 }
 
+impl FusionConfig {
+    /// The WP-4.7 identifier-emphasis **candidate**, not a default (R42, R57).
+    ///
+    /// The fusion bake-off measured the filename channel as the only
+    /// significant lever: its as-built order is recency plus a boolean
+    /// substring match, so an identifier query's rank-1 lexical exact match
+    /// competes with a filename rank 1 that carries no name-similarity signal
+    /// (`docs/benchmarks/results/2026-11-29-fusion-bakeoff/report.md`).
+    /// This table keeps the ADR-0003 `k` and the lexical and dense channels at
+    /// their baseline weight and down-weights **only** the filename channel for
+    /// the identifier class to the report's measured 0.1 row. Every other class
+    /// stays at the equal-weight baseline, so the candidate changes exactly one
+    /// thing an ablation can attribute.
+    ///
+    /// The default stays `rrf` with equal weights until a report and, if this
+    /// candidate wins, an ADR superseding ADR-0003 (R42). This constructor only
+    /// gives the measurement one reproducible value to run.
+    #[must_use]
+    pub fn identifier_emphasis_candidate() -> Self {
+        Self {
+            kind: FusionKind::QueryClassWeighted,
+            class_weights: ClassWeights {
+                identifier: FusionWeights {
+                    filename: 0.1,
+                    ..FusionWeights::default()
+                },
+                ..ClassWeights::default()
+            },
+            ..Self::default()
+        }
+    }
+}
+
 /// Weights per retriever kind; the visual channel gets its own slot.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FusionWeights {
@@ -309,9 +342,9 @@ impl Default for DedupeConfig {
 pub struct LengthConfig {
     /// BM25 `k1` of the generation's analyzer family.
     ///
-    /// R34 requires it to reach the lexical backend with the query; the
-    /// SPEC-0006 `LexicalQuery` carries text only, so the hand-off is the
-    /// follow-up named in the WP-4.6 report and the value is inert today.
+    /// R34 delivers it to the lexical backend with the query as
+    /// [`crate::Bm25Parameters`]; the as-built pair keeps the stock scorer, and
+    /// an explicit pair this backend cannot honor is a typed failure.
     pub bm25_k1: f64,
     /// BM25 `b` of the generation's analyzer family; see [`Self::bm25_k1`].
     pub bm25_b: f64,
@@ -421,6 +454,27 @@ impl Default for DiversityConfig {
             min_rel_ratio: 0.25,
             passages_per_document: 3,
             fallback_similarity: SimilarityFallback::JaccardShingles,
+        }
+    }
+}
+
+impl DiversityConfig {
+    /// The WP-4.9 **candidate**: λ 0.8 with the relevance floor removed.
+    ///
+    /// The diversity report measured the initial `min_rel_ratio = 0.25` at a
+    /// 1.56-point exploratory cost (above Q7's 1.0-point limit) and the same
+    /// arm with the floor at 0.0 at 0.87 points, with distinct relevant@10
+    /// moving in the right direction
+    /// (`docs/benchmarks/results/2026-11-29-mmr/report.md` §4–§5). This
+    /// constructor is the reproducible value the next report runs; it is **not**
+    /// a default change (R57): [`DiversityConfig::default`] keeps the §4.2
+    /// initial 0.25 until that report and, where a rule is set, an ADR says
+    /// otherwise.
+    #[must_use]
+    pub fn floor_zero_candidate() -> Self {
+        Self {
+            min_rel_ratio: 0.0,
+            ..Self::default()
         }
     }
 }
@@ -1913,6 +1967,15 @@ mod tests {
     }
 
     #[test]
+    fn bm25_carrier_default_matches_the_length_config() {
+        // SPEC-0010-R34: the carrier's as-built constants cannot desync from
+        // the config default.
+        let config = LengthConfig::default();
+        assert_eq!(crate::Bm25Parameters::FTS5_DEFAULT.k1, config.bm25_k1);
+        assert_eq!(crate::Bm25Parameters::FTS5_DEFAULT.b, config.bm25_b);
+    }
+
+    #[test]
     fn defaults_match_the_spec_initial_values() {
         // SPEC-0010 §4.2, "Initial value" column.
         let config = RankingConfig::default();
@@ -2020,6 +2083,70 @@ mod tests {
                 .iter()
                 .all(|bucket| bucket.factor == 1.0)
         );
+    }
+
+    #[test]
+    fn mmr_floor_zero_candidate_is_expressed_by_config_not_the_default() {
+        // SPEC-0010-R52, R57: the WP-4.9 report's floor-0 arm is a selectable
+        // value, and the default keeps the §4.2 initial 0.25.
+        let default = DiversityConfig::default();
+        assert_eq!(default.min_rel_ratio, 0.25);
+        let candidate = DiversityConfig::floor_zero_candidate();
+        assert_eq!(candidate.min_rel_ratio, 0.0);
+        assert_eq!(candidate.lambda, default.lambda);
+        assert_eq!(
+            candidate.passages_per_document,
+            default.passages_per_document
+        );
+        assert_eq!(candidate.fallback_similarity, default.fallback_similarity);
+        // A zero floor is inside the documented `[0, 1]` range (R3).
+        let config = RankingConfig {
+            diversity: candidate,
+            ..RankingConfig::default()
+        };
+        config.validate().expect("the floor-0 candidate is valid");
+        // The value is observable in the canonical config the run record
+        // carries (R4), and the default row still says 0.25 (R57).
+        assert!(config.canonical_json().contains("\"min_rel_ratio\":0"));
+        assert!(
+            RankingConfig::default()
+                .canonical_json()
+                .contains("\"min_rel_ratio\":0.25")
+        );
+    }
+
+    #[test]
+    fn identifier_emphasis_candidate_is_selectable_and_not_the_default() {
+        // SPEC-0010-R15, R42, R57: the WP-4.7 candidate activates the class
+        // table and down-weights only the filename channel of the identifier
+        // class; the ADR-0003 default is untouched.
+        let default = FusionConfig::default();
+        assert_eq!(default.kind, FusionKind::Rrf);
+        assert_eq!(default.weights, FusionWeights::default());
+        assert_eq!(default.class_weights.identifier, FusionWeights::default());
+        let candidate = FusionConfig::identifier_emphasis_candidate();
+        assert_eq!(candidate.kind, FusionKind::QueryClassWeighted);
+        assert_eq!(candidate.k, default.k);
+        assert_eq!(candidate.weights, default.weights);
+        assert_eq!(candidate.class_weights.identifier.filename, 0.1);
+        assert_eq!(candidate.class_weights.identifier.lexical, 1.0);
+        assert_eq!(candidate.class_weights.identifier.dense, 1.0);
+        // Every other class keeps the equal-weight baseline.
+        assert_eq!(
+            candidate.class_weights.navigational,
+            FusionWeights::default()
+        );
+        assert_eq!(candidate.class_weights.conceptual, FusionWeights::default());
+        assert_eq!(candidate.class_weights.mixed, FusionWeights::default());
+        let config = RankingConfig {
+            fusion: candidate,
+            ..RankingConfig::default()
+        };
+        config
+            .validate()
+            .expect("the identifier candidate is valid");
+        assert_eq!(RankingConfig::default().fusion.kind, FusionKind::Rrf);
+        assert_ne!(config.config_hash(), RankingConfig::default().config_hash());
     }
 
     #[test]

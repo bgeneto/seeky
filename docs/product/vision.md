@@ -102,10 +102,19 @@ Derived principles (equally binding):
 - Query-aware extractive snippets with highlights (the "pruner" of a search
   engine: it selects original text for a human, never rewrites it).
 - Metadata filters: folder, extension/type, modified date, size.
+- Local search history: past queries with the date and time of each search,
+  kept on the device and bounded in size ([ADR-0045](../adr/0045-local-search-history.md)).
 - Embedded storage only (SQLite + embedded lexical/vector indexes).
-- CPU inference everywhere (1.0 ships CPU-only; [ADR-0038](../adr/0038-release-1-0-cpu-only-npu-deferred.md)).
-- Slim installer; first-run download of models/runtimes from the `seeky`
-  Cloudflare R2 bucket; fully offline afterward ([ADR-0011](../adr/0011-slim-first-run-provisioning.md)).
+- CPU inference everywhere, plus an **opt-in NVIDIA CUDA acceleration pack**
+  (Windows x64 and Linux x64) that runs the same default models faster when
+  the user installs it; never required, never the default, never a change in
+  results ([ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md);
+  NPU stays deferred, [ADR-0038](../adr/0038-release-1-0-cpu-only-npu-deferred.md)).
+- Slim installer; first-run download of models/runtimes from the project's
+  GitHub Releases, pinned by SHA-256 hashes compiled into the app (the opt-in
+  CUDA pack's NVIDIA libraries come pinned the same way from NVIDIA's own
+  download site, after the user accepts NVIDIA's terms; ADR-0050); fully offline
+  afterward ([ADR-0042](../adr/0042-pinned-asset-manifest-on-github-releases.md)).
 - Light and dark themes; English and Portuguese UI ([ADR-0012](../adr/0012-two-themes-minimal-ui-en-pt.md)).
 - Windows first; macOS and Linux as cross-platform targets before 1.0 GA.
 
@@ -115,8 +124,9 @@ Derived principles (equally binding):
 - Search inside archives (zip, 7z), network drives, removable-drive indexes.
 - NPU acceleration through ONNX Runtime execution providers (the engine stays
   NPU-ready under P2; [ADR-0038](../adr/0038-release-1-0-cpu-only-npu-deferred.md)).
-- Saved searches; search history beyond a small local recent-queries list.
-- Other opt-in GPU asset packs (for example faster initial indexing).
+- Saved searches.
+- Other opt-in GPU asset packs (larger GPU-only models, other GPU vendors or
+  APIs); the 1.0 CUDA pack accelerates the default models only (ADR-0050).
 
 ### Out of scope (permanently, unless this document changes)
 
@@ -138,7 +148,7 @@ Derived principles (equally binding):
 - A small installer (budget in [`../benchmarks/methodology.md`](../benchmarks/methodology.md)).
 - On first launch, filename and lexical search work immediately.
 - Inference runtimes, the default embedding model, and the reranker are
-  downloaded in the background from public, signed, checksummed assets; semantic
+  downloaded in the background from public, hash-pinned assets; semantic
   search activates when they are verified and as background embedding coverage
   grows.
 - OCR is an optional asset pack.
@@ -151,6 +161,9 @@ Derived principles (equally binding):
   status, coverage, pause/resume), **Settings** (language, theme, indexing
   options, notices, advanced diagnostics).
 - Progressive results; keyboard-first; cancel stale queries instantly.
+- Search history is mandatory: the Search surface lists previous searches with
+  the date and time of each, and selecting one runs it again
+  ([ADR-0045](../adr/0045-local-search-history.md)).
 - Exactly two themes (light/dark), OS default, optional override, accessible
   contrast and focus states.
 - English and Portuguese catalogs from day one; OS locale detection; regional
@@ -167,6 +180,9 @@ Derived principles (equally binding):
 - Logs are local, rotating, and redacted (no document text; paths hashed or
   truncated by default).
 - No document content is ever included in network requests.
+- Search history stays on the device, is never logged or transmitted, keeps
+  at most 180 days and 1,000 entries, and the user can delete entries, clear
+  it, or turn it off ([ADR-0045](../adr/0045-local-search-history.md)).
 
 ## 6. Quality priorities
 
