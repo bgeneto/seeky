@@ -5,7 +5,7 @@ use crate::Result;
 use seeky_core::{
     ActiveModelDescriptor, ArtifactFile, AssetKind, ComponentSpec, InferError, LicenseInfo,
     LicenseStatus, MODEL_MANIFEST_SCHEMA_VERSION, ManifestViolation, Modality, ModelManifest,
-    ModelRole, ModelVariant, PaddingSide, ProviderKind, SessionConfig,
+    ModelRole, ModelVariant, OcrComponentSpec, PaddingSide, ProviderKind, SessionConfig,
 };
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -315,6 +315,134 @@ pub fn validate_manifest(manifest: &ModelManifest, dir: &Path) -> Result<()> {
     {
         return Err(violation(ManifestViolation::RoleInvariant, "components"));
     }
+    validate_ocr_family(manifest)?;
+    Ok(())
+}
+
+/// SPEC-0009-R2: a detection + recognition manifest names exactly one
+/// detector and (for `ocr-rec`) exactly one recognizer, so one family loads.
+fn validate_ocr_family(manifest: &ModelManifest) -> Result<()> {
+    let detectors = manifest
+        .components
+        .iter()
+        .filter(|component| matches!(component.ocr, Some(OcrComponentSpec::DbDetector(_))))
+        .count();
+    let recognizers = manifest
+        .components
+        .iter()
+        .filter(|component| matches!(component.ocr, Some(OcrComponentSpec::CtcRecognizer(_))))
+        .count();
+    let valid = match manifest.role {
+        ModelRole::OcrRecognize => {
+            detectors == 1 && recognizers == 1 && manifest.components.len() == 2
+        }
+        ModelRole::OcrDetect => detectors == 1 && manifest.components.len() == 1,
+        _ => detectors == 0 && recognizers == 0,
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(violation(
+            ManifestViolation::RoleInvariant,
+            "components.ocr",
+        ))
+    }
+}
+
+fn require_tensor(
+    tensors: &[seeky_core::TensorSpec],
+    role: seeky_core::TensorRole,
+    field: &'static str,
+) -> Result<()> {
+    if tensors.iter().any(|tensor| tensor.role == role) {
+        Ok(())
+    } else {
+        Err(violation(ManifestViolation::IoSpec, field))
+    }
+}
+
+fn unit_interval(value: f32) -> bool {
+    value.is_finite() && (0.0..=1.0).contains(&value)
+}
+
+/// The OCR recipe of one `ocr-det`/`ocr-rec` component (SPEC-0009-R2, P8).
+fn validate_ocr_component(
+    manifest: &ModelManifest,
+    component: &ComponentSpec,
+    dir: &Path,
+) -> Result<()> {
+    let is_ocr_role = matches!(
+        manifest.role,
+        ModelRole::OcrDetect | ModelRole::OcrRecognize
+    );
+    let Some(ocr) = &component.ocr else {
+        if is_ocr_role {
+            return Err(violation(ManifestViolation::RoleInvariant, "ocr"));
+        }
+        return Ok(());
+    };
+    if !is_ocr_role {
+        return Err(violation(ManifestViolation::RoleInvariant, "ocr"));
+    }
+    let preprocessing = component
+        .image_preprocessing
+        .as_ref()
+        .filter(|_| component.modality == Modality::Image)
+        .ok_or_else(|| violation(ManifestViolation::ModalityInvariant, "image_preprocessing"))?;
+    require_tensor(
+        &component.io.inputs,
+        seeky_core::TensorRole::PixelValues,
+        "components.io.inputs",
+    )?;
+    let numeric = |field| violation(ManifestViolation::NumericInvariant, field);
+    match ocr {
+        OcrComponentSpec::DbDetector(spec) => {
+            require_tensor(
+                &component.io.outputs,
+                seeky_core::TensorRole::Boxes,
+                "components.io.outputs",
+            )?;
+            if !matches!(
+                preprocessing.resize_policy,
+                seeky_core::ResizePolicy::ShortestEdge | seeky_core::ResizePolicy::LongestEdge
+            ) {
+                return Err(numeric("image_preprocessing.resize_policy"));
+            }
+            if spec.size_multiple == 0
+                || spec.page_min_side == 0
+                || spec.page_max_side < spec.page_min_side
+                || spec.max_candidates == 0
+            {
+                return Err(numeric("ocr.page"));
+            }
+            if !unit_interval(spec.binarize_threshold) || !unit_interval(spec.box_threshold) {
+                return Err(numeric("ocr.threshold"));
+            }
+            for value in [
+                spec.unclip_ratio,
+                spec.min_box_side,
+                spec.rotate_tall_crop_ratio,
+            ] {
+                if !value.is_finite() || value < 0.0 {
+                    return Err(numeric("ocr.geometry"));
+                }
+            }
+            if spec.unclip_ratio <= 0.0 || spec.rotate_tall_crop_ratio <= 0.0 {
+                return Err(numeric("ocr.geometry"));
+            }
+        }
+        OcrComponentSpec::CtcRecognizer(spec) => {
+            require_tensor(
+                &component.io.outputs,
+                seeky_core::TensorRole::RecognitionLogits,
+                "components.io.outputs",
+            )?;
+            validate_artifact(&spec.dictionary, dir, AssetKind::Tokenizer)?;
+            if !unit_interval(spec.min_line_score) {
+                return Err(numeric("ocr.min_line_score"));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -449,6 +577,8 @@ fn validate_component(
             ));
         }
     }
+
+    validate_ocr_component(manifest, component, dir)?;
 
     if let Some(thresholds) = Some(&component.parity.thresholds) {
         for value in [
@@ -767,6 +897,14 @@ pub fn verify_component_files(
                 manifest.assets(),
             )?;
         }
+    }
+    if let Some(seeky_core::OcrComponentSpec::CtcRecognizer(spec)) = &component.ocr {
+        verify_artifact(
+            manifest.dir(),
+            &spec.dictionary,
+            AssetKind::Tokenizer,
+            manifest.assets(),
+        )?;
     }
     verify_artifact(
         manifest.dir(),

@@ -299,6 +299,67 @@ pub struct GreedyDecodeSpec {
     pub cancel_check_interval: u32,
 }
 
+/// DB text-detection post-processing recipe of an `ocr-det` component
+/// (SPEC-0009-R2, R9; WP-3.8).
+///
+/// The component's [`ImagePreprocessingSpec`] supplies normalization (rescale,
+/// mean, std, color order, layout) and the detector's limit side: `width` is
+/// the limit side length, `resize_policy` `shortest_edge` scales a page whose
+/// shortest edge is below it up to it, and `longest_edge` scales a page whose
+/// longest edge is above it down to it. Every number here comes from the
+/// vendor recipe; none is compiled into the engine (P8).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DbDetectorSpec {
+    /// A page whose longest side exceeds this is first scaled down to it.
+    pub page_max_side: u32,
+    /// A page whose shortest side is below this is first scaled up to it.
+    pub page_min_side: u32,
+    /// Every resized side is rounded to a multiple of this (network stride).
+    pub size_multiple: u32,
+    /// Probability above which a map pixel is text.
+    pub binarize_threshold: f32,
+    /// Minimum mean probability inside a candidate box.
+    pub box_threshold: f32,
+    /// Box expansion: offset distance = area * ratio / perimeter.
+    pub unclip_ratio: f32,
+    /// At most this many connected regions become boxes.
+    pub max_candidates: u32,
+    /// Boxes whose short side is below this (map pixels) are dropped.
+    pub min_box_side: f32,
+    /// Dilate the binary map with a 2x2 kernel before region extraction.
+    pub dilate: bool,
+    /// Boxes whose top edges differ by less than this (pixels) share a line.
+    pub line_y_tolerance: u32,
+    /// A crop at least this many times taller than wide is rotated 90 degrees.
+    pub rotate_tall_crop_ratio: f32,
+}
+
+/// CTC recognition recipe of an `ocr-rec` component (SPEC-0009-R2, R9).
+///
+/// The component's [`ImagePreprocessingSpec`] supplies the line height
+/// (`height`), the minimum padded width (`width`), and normalization.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CtcRecognizerSpec {
+    /// UTF-8 character dictionary, one entry per line, in class order.
+    pub dictionary: ArtifactFile,
+    /// Class index of the CTC blank (the dictionary starts after it).
+    pub blank_index: u32,
+    /// Whether a space class follows the dictionary entries.
+    pub append_space: bool,
+    /// Lines whose mean character confidence is below this are dropped.
+    pub min_line_score: f32,
+}
+
+/// OCR recipe carried by an `ocr-det`/`ocr-rec` component (SPEC-0009-R2).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum OcrComponentSpec {
+    DbDetector(DbDetectorSpec),
+    CtcRecognizer(CtcRecognizerSpec),
+}
+
 /// One component (text encoder, vision encoder, decoder, ...).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -310,6 +371,10 @@ pub struct ComponentSpec {
     pub prompts: Option<PromptTemplates>,
     pub image_preprocessing: Option<ImagePreprocessingSpec>,
     pub decode: Option<GreedyDecodeSpec>,
+    /// OCR detection/recognition recipe; only `ocr-det`/`ocr-rec` manifests
+    /// carry it (additive, SPEC-0009 WP-3.8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocr: Option<OcrComponentSpec>,
     pub variants: Vec<ModelVariant>,
     pub parity: ParitySpec,
 }
@@ -835,14 +900,85 @@ pub trait OcrTranscriber: Send + Sync {
     ) -> Result<OcrTranscription, InferError>;
 }
 
-/// High-level OCR trait slot implemented in SPEC-0009.
+/// One transcribed line of a page (SPEC-0009 §4.1).
+#[derive(Clone, Debug, PartialEq)]
+pub struct OcrLine {
+    pub text: String,
+    pub confidence: Option<f32>,
+}
+
+/// Verbatim transcription of one page (SPEC-0009-R8).
+#[derive(Clone, Debug, PartialEq)]
+pub struct OcrPageText {
+    /// Lines joined with `\n`; NFC is applied by the caller's normalizer.
+    pub text: String,
+    /// Lines in the reading order the engine produced.
+    pub lines: Vec<OcrLine>,
+    /// Mean line confidence; `None` when the engine scores nothing.
+    pub mean_confidence: Option<f32>,
+}
+
+/// OCR tier (SPEC-0009-R1): the CPU default or the optional GPU pack.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
+pub enum OcrTier {
+    #[default]
+    CpuDefault,
+    GpuPack,
+}
+
+/// The only entry point through which the engine obtains transcribed text
+/// (SPEC-0009-R7, R8; SPEC-0005 v1.1 amendment A-1).
+///
+/// No member accepts a prompt, temperature, or sampling parameter.
 pub trait OcrEngine: Send + Sync {
-    fn descriptor(&self) -> &ActiveModelDescriptor;
+    /// Identity for provenance and reporting (R19): the model id and upstream
+    /// revision of an asset, or the API name and revision of an OS component.
+    fn identity(&self) -> &crate::OcrCapabilityIdentity;
+
+    /// Model facts, only for a redistributed model-backed engine; the OS
+    /// component returns `None` rather than fabricating them (R7).
+    fn descriptor(&self) -> Option<&ActiveModelDescriptor> {
+        None
+    }
+
+    /// Tier of this engine (default: the CPU default tier).
+    fn tier(&self) -> OcrTier {
+        OcrTier::CpuDefault
+    }
+
+    /// Declared languages; empty means "not declared" (R15).
+    fn supported_languages(&self) -> &[String] {
+        &[]
+    }
+
+    /// Transcribe one page: its text, lines, and mean confidence (R8).
+    ///
+    /// # Errors
+    ///
+    /// A typed [`InferError`]: malformed image input, a runtime failure, or
+    /// cancellation. Never carries page content.
+    fn recognize_page_detailed(
+        &self,
+        image: ImageInput<'_>,
+        cancel: &CancelToken,
+    ) -> Result<OcrPageText, InferError>;
+
+    /// Page text only; a provided method so the two forms cannot diverge (R8).
+    ///
+    /// # Errors
+    ///
+    /// Exactly those of [`OcrEngine::recognize_page_detailed`].
     fn recognize_page(
         &self,
         image: ImageInput<'_>,
         cancel: &CancelToken,
-    ) -> Result<String, InferError>;
+    ) -> Result<String, InferError> {
+        self.recognize_page_detailed(image, cancel)
+            .map(|page| page.text)
+    }
+
+    /// Release sessions under memory pressure (default: no-op).
+    fn unload(&self) {}
 }
 
 /// Why a manifest failed validation.

@@ -9,6 +9,7 @@ mod extraction;
 mod indexing;
 mod infer;
 mod notice;
+mod ocr;
 mod provider;
 mod provision;
 mod ranking;
@@ -39,20 +40,22 @@ pub use indexing::{
 };
 pub use infer::{
     ActiveModelDescriptor, ArtifactFile, AssetKind, CancelToken, ChannelId, ColorSpace,
-    ComponentIo, ComponentSpec, CrossEncoderReranker, EncodedImageFormat, EpHints, EpSupplier,
-    FallbackReason, GovernorHint, GreedyDecodeSpec, GreedyStrategy, ImageErrorReason, ImageInput,
-    ImageLayout, ImagePreprocessingSpec, InferError, InferEvent, InferEventSink, Interpolation,
-    LicenseInfo, LicenseStatus, MODEL_MANIFEST_SCHEMA_VERSION, ManifestViolation, Metric, Modality,
-    ModelManifest, ModelRole, ModelVariant, NoopEventSink, OcrEngine, OcrTranscriber,
-    OcrTranscription, OutputActivation, PaddingSide, PairFormat, ParityMetric, ParitySpec,
-    ParityThresholds, PoolingMode, Precision, PromptTemplates, ProviderId, ProviderKind,
-    ProviderPolicy, RerankOptions, ResizePolicy, SessionConfig, ShapeMode, SpaceRecipe,
-    SparseEncoder, SparseVector, TaggedVector, TensorDtype, TensorRole, TensorSpec, TextEmbedder,
-    TokenizerErrorKind, TokenizerSpec, VisionEmbedder, Workload,
+    ComponentIo, ComponentSpec, CrossEncoderReranker, CtcRecognizerSpec, DbDetectorSpec,
+    EncodedImageFormat, EpHints, EpSupplier, FallbackReason, GovernorHint, GreedyDecodeSpec,
+    GreedyStrategy, ImageErrorReason, ImageInput, ImageLayout, ImagePreprocessingSpec, InferError,
+    InferEvent, InferEventSink, Interpolation, LicenseInfo, LicenseStatus,
+    MODEL_MANIFEST_SCHEMA_VERSION, ManifestViolation, Metric, Modality, ModelManifest, ModelRole,
+    ModelVariant, NoopEventSink, OcrComponentSpec, OcrEngine, OcrLine, OcrPageText, OcrTier,
+    OcrTranscriber, OcrTranscription, OutputActivation, PaddingSide, PairFormat, ParityMetric,
+    ParitySpec, ParityThresholds, PoolingMode, Precision, PromptTemplates, ProviderId,
+    ProviderKind, ProviderPolicy, RerankOptions, ResizePolicy, SessionConfig, ShapeMode,
+    SpaceRecipe, SparseEncoder, SparseVector, TaggedVector, TensorDtype, TensorRole, TensorSpec,
+    TextEmbedder, TokenizerErrorKind, TokenizerSpec, VisionEmbedder, Workload,
 };
 pub use notice::{
     DependencyLicense, NoticeEntry, NoticeKind, THIRD_PARTY_NOTICES_FORMAT, ThirdPartyNotices,
 };
+pub use ocr::OcrCapabilityIdentity;
 pub use provider::{
     Arch, CpuInfo, EnergySample, GpuInfo, GpuVendor, HardwareProfile, MEASUREMENT_SCHEMA_VERSION,
     MeasurementTable, NoopProviderEventSink, NpuInfo, NpuVendor, Os,

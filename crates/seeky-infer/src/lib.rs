@@ -10,6 +10,7 @@
 mod embedder;
 mod manifest;
 mod ocr;
+mod ocr_detrec;
 mod provider;
 mod reranker;
 mod runtime;
@@ -35,6 +36,7 @@ mod test_support;
 
 pub use manifest::ValidatedManifest;
 pub use manifest::{AssetLoader, RealAssets};
+pub use ocr_detrec::dev_ocr_dir_override;
 pub use reranker::RerankPackLoad;
 pub use runtime::describe_model;
 pub use runtime::{ModelRegistry, OrtRuntimeConfig};

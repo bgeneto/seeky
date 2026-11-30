@@ -9,6 +9,7 @@ use crate::manifest::{
     variant_digest, verify_component_files,
 };
 use crate::ocr::OrtOcrTranscriber;
+use crate::ocr_detrec::{CharacterTable, DetRecOcrEngine, OcrStage};
 use crate::provider::{
     AssetCache, DiagnosticsLog, HardwareProbe, PlatformProbe, ProviderConfig, ProviderLayer,
     ResilientRunner,
@@ -24,9 +25,9 @@ use crate::vision::OrtVisionEmbedder;
 use seeky_core::{
     ActiveModelDescriptor, AssetKind, ComponentSpec, CrossEncoderReranker, EpSupplier,
     FallbackReason, HardwareProfile, InferError, InferEvent, InferEventSink, Modality, ModelRole,
-    ModelVariant, OcrTranscriber, ProviderAvailability, ProviderDiagnostics, ProviderEvent,
-    ProviderEventSink, ProviderId, ProviderKind, SparseEncoder, TensorRole, TextEmbedder,
-    TokenizerSpec, VisionEmbedder, Workload,
+    ModelVariant, OcrComponentSpec, OcrEngine, OcrTranscriber, ProviderAvailability,
+    ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId, ProviderKind, SparseEncoder,
+    TensorRole, TextEmbedder, TokenizerSpec, VisionEmbedder, Workload,
 };
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -712,6 +713,133 @@ impl ModelRegistry {
             self.selected(manifest, decoder, provider, Workload::Query);
             self.mark_verified(manifest, decoder, decoder_variant, provider);
             return Ok(Arc::new(transcriber));
+        }
+        Err(last_error.unwrap_or(InferError::NoCompatibleVariant {
+            provider: ProviderKind::Cpu,
+        }))
+    }
+
+    /// Load a detection + recognition OCR engine from an `ocr-rec` manifest
+    /// (SPEC-0009-R2, R7): exactly the one detector and one recognizer the
+    /// manifest names, on indexing-workload sessions.
+    pub fn load_ocr_engine(
+        &self,
+        manifest: &ValidatedManifest,
+        config: &seeky_core::SessionConfig,
+    ) -> Result<Arc<dyn OcrEngine>> {
+        if manifest.manifest().role != ModelRole::OcrRecognize {
+            return Err(InferError::ManifestInvalid {
+                reason: seeky_core::ManifestViolation::RoleInvariant,
+                field: "role",
+            });
+        }
+        let find = |detector: bool| {
+            manifest.manifest().components.iter().find(|component| {
+                matches!(
+                    (&component.ocr, detector),
+                    (Some(OcrComponentSpec::DbDetector(_)), true)
+                        | (Some(OcrComponentSpec::CtcRecognizer(_)), false)
+                )
+            })
+        };
+        let det = find(true).ok_or(InferError::ComponentNotFound { component: "det" })?;
+        let rec = find(false).ok_or(InferError::ComponentNotFound { component: "rec" })?;
+        let (Some(OcrComponentSpec::DbDetector(det_spec)), Some(det_pre)) =
+            (&det.ocr, &det.image_preprocessing)
+        else {
+            return Err(InferError::ComponentNotFound { component: "det" });
+        };
+        let (Some(OcrComponentSpec::CtcRecognizer(rec_spec)), Some(rec_pre)) =
+            (&rec.ocr, &rec.image_preprocessing)
+        else {
+            return Err(InferError::ComponentNotFound { component: "rec" });
+        };
+        self.note_frozen_policy(manifest, rec, config.provider_policy);
+        let mut last_error = None;
+        for provider in provider_candidates(config.provider_policy) {
+            if provider.frozen_refusal().is_some() {
+                continue;
+            }
+            let (Some(det_variant), Some(rec_variant)) =
+                (select_variant(det, provider), select_variant(rec, provider))
+            else {
+                continue;
+            };
+            if provider != ProviderKind::Cpu
+                && (self.parity_refused(manifest, det_variant, provider)
+                    || self.parity_refused(manifest, rec_variant, provider))
+            {
+                self.fallback(manifest, rec, provider, FallbackReason::ParityFailed);
+                continue;
+            }
+            // SPEC-0005-R4: verify both variants and the dictionary first.
+            verify_component_files(manifest, det, det_variant)?;
+            verify_component_files(manifest, rec, rec_variant)?;
+            let dictionary = manifest
+                .assets()
+                .read(&manifest.asset_path(&rec_spec.dictionary.path))
+                .map_err(|error| InferError::Io(error.kind()))?;
+            let table = CharacterTable::from_dictionary(&dictionary, rec_spec)?;
+            let mut sessions = Vec::with_capacity(2);
+            let mut failed = None;
+            for (component, variant) in [(det, det_variant), (rec, rec_variant)] {
+                match self.create_one(
+                    manifest,
+                    component,
+                    variant,
+                    provider,
+                    config,
+                    Workload::Indexing,
+                ) {
+                    Ok(created) => sessions.push(created),
+                    Err(error) if provider != ProviderKind::Cpu => {
+                        self.fallback(manifest, component, provider, FallbackReason::LoadFailed);
+                        failed = Some(error);
+                        break;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            if let Some(error) = failed {
+                last_error = Some(error);
+                continue;
+            }
+            let (rec_session, rec_armed) = sessions
+                .pop()
+                .ok_or(InferError::ComponentNotFound { component: "rec" })?;
+            let (det_session, det_armed) = sessions
+                .pop()
+                .ok_or(InferError::ComponentNotFound { component: "det" })?;
+            let descriptor = self.descriptor(manifest, rec, rec_variant, provider, config)?;
+            let engine = DetRecOcrEngine::new(
+                seeky_core::OcrCapabilityIdentity::Asset {
+                    asset_id: manifest.manifest().id.clone(),
+                    revision: manifest.manifest().revision.clone(),
+                },
+                descriptor,
+                manifest.manifest().languages.clone(),
+                OcrStage {
+                    io: det.io.clone(),
+                    preprocessing: det_pre.clone(),
+                    session: det_session,
+                },
+                det_spec.clone(),
+                OcrStage {
+                    io: rec.io.clone(),
+                    preprocessing: rec_pre.clone(),
+                    session: rec_session,
+                },
+                rec_spec.clone(),
+                table,
+            );
+            // OCR parity-on-load (exact text on the manifest's parity pages)
+            // arrives with the provisioning slice; v1 verifies hashes and
+            // records the load, as the transcriber does.
+            det_armed.store(true, Ordering::SeqCst);
+            rec_armed.store(true, Ordering::SeqCst);
+            self.selected(manifest, rec, provider, Workload::Indexing);
+            self.mark_verified(manifest, rec, rec_variant, provider);
+            return Ok(Arc::new(engine));
         }
         Err(last_error.unwrap_or(InferError::NoCompatibleVariant {
             provider: ProviderKind::Cpu,
