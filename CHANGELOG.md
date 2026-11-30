@@ -12,6 +12,10 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Settings commands for notices, optional-pack size and licence, source-code
+  indexing, the provider policy, the CUDA offer dismissal, and whether the
+  GPU may be used for background indexing. The Settings screen does not show
+  the new controls yet.
 - **Pool-completeness diagnostics in `seeky-eval` / `seeky-bench` (SPEC-0003-R34, D-0105):**
   added `condensed_ndcg_<k>` (judged-only condensed-list nDCG@k) and
   `unjudged_rate_<k>` as disclosed secondary metrics in `MetricSelection::default()`
@@ -863,6 +867,12 @@ roadmap (§6), with the date.
 - `seeky-bench eval` writes `ranking_config_version` and
   `ranking_config_hash` into `results.json` as separate run-record fields
   (D-0030; the frozen v1 snapshot is untouched).
+
+### Added
+- Settings commands for notices, optional-pack size and licence, source-code
+  indexing, the provider policy, the CUDA offer dismissal, and whether the
+  GPU may be used for background indexing. The Settings screen does not show
+  the new controls yet.
 
 ### Fixed
 - A well-formed file of 20-39 characters is reported as empty, not corrupt.
