@@ -92,6 +92,8 @@ const METHOD_BY_COMMAND: Record<
   start_search: "startSearch",
   cancel_search: "cancelSearch",
   get_capabilities: "getCapabilities",
+  config_snapshot: "configSnapshot",
+  get_provider_diagnostics: "getProviderDiagnostics",
 };
 
 const PURE_MODULES = [
@@ -102,6 +104,12 @@ const PURE_MODULES = [
   "preview/segments.ts",
   "preview/locator.ts",
   "app/viewModel.ts",
+  "settings/diagnostics.ts",
+  "settings/packs.ts",
+  "settings/codeIndexing.ts",
+  "settings/providers.ts",
+  "settings/status.ts",
+  "settings/controller.ts",
 ];
 
 const COMPONENTS = [
@@ -109,6 +117,7 @@ const COMPONENTS = [
   "search/SearchView.tsx",
   "search/FilterBar.tsx",
   "preview/PreviewPane.tsx",
+  "settings/SettingsView.tsx",
   "components/Icon.tsx",
 ];
 
