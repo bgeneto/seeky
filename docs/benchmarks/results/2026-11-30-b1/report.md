@@ -284,3 +284,93 @@ and identical quality blocks.
   variant with its SHA-256.
 - Environment: Windows 11 Pro 10.0.26200, Intel Core Ultra 7 265KF, 20 threads,
   63.7 GiB, ONNX Runtime 1.22.0 CPU provider, `seeky-bench` 0.1.0 release.
+
+## 6. Post-R58 rerun (WP-4.1, SPEC-0010-R58)
+
+`Engine::search_ranked` now exposes the evaluation-only
+`RankedOutcome`/`RankingDiagnostics` of SPEC-0010 §4.3 without changing any v1
+payload or the schema-2 configuration snapshot. The surface is proven by the
+engine tests named in §6.1 (`bench_reads_ablation_signals_through_search_ranked`,
+`search_ranked_is_not_a_shell_command`,
+`ranking_diagnostics_contain_no_content_or_paths`) and the frozen v1 snapshot
+fixture, **not** by the table below.
+
+The table is the B1 rerun §4 asked for, now that WP-3.4's structured extractor
+is the engine default: a fresh index at this commit over the same `sdc-s`
+corpus and `sdc-v1` dev judgments, with the same `b0-poc-cpu` configuration and
+an identical search config hash (`92af5e18…`). B1-HEAD reused an index built
+before that extractor landed (5,589 documents / 5,829 chunks); this index covers
+8,110 documents / 8,344 chunks. The deltas are cross-commit drift, not an R58
+ranking effect. The B1 index could not be reused because its sidecar stores
+absolute paths from another checkout; the model pack and corpus content hash
+are unchanged.
+
+| Field | B1-HEAD | post-R58 |
+|---|---|---|
+| Commit | `117143cd…` | `95245e6…` |
+| Index | 5,589 docs / 5,829 chunks | 8,110 docs / 8,344 chunks |
+| Config hash | `92af5e18…` | `92af5e18…` (identical) |
+| Corpus / judgments | `sdc-s` `3dbc2e22…` / `sdc-v1` | same |
+| Queries | 322 dev | 322 dev |
+| System | `b1-bekko-a8m` | `post-r58` |
+| Model | `bekko-a8m/c721113d`, `text-published_mixed` | same artifact |
+
+The numbers are `summarize.py`'s output over the committed
+[`post-r58/results.json`](post-r58/results.json) and
+[`post-r58-compare/results.json`](post-r58-compare/results.json):
+
+```text
+## post-R58
+
+| Metric | B1-HEAD | post-R58 | Δ (points) |
+|---|---:|---:|---:|
+| Weighted nDCG@10 | 29.47 | 34.51 | +5.04 |
+| pt | 31.19 | 36.46 | +5.26 |
+| en | 34.70 | 42.89 | +8.19 |
+| cross-lingual | 2.65 | 0.19 | -2.46 |
+| other | 40.05 | 44.71 | +4.66 |
+| Recall@100 | 45.19 | 58.47 | +13.28 |
+| MRR@10 | 32.54 | 36.23 | +3.69 |
+| Success@1 | 25.78 | 27.33 | +1.55 |
+| duplicate_rate_10 | 7.04 | 9.24 | +2.21 |
+| family_recall_10 | 27.48 | 34.65 | +7.17 |
+
+| Category | n | B1-HEAD nDCG@10 | post-R58 nDCG@10 | Δ (points) |
+|---|---:|---:|---:|---:|
+| conceptual | 37 | 36.10 | 36.46 | +0.36 |
+| cross_language | 34 | 2.65 | 0.19 | -2.46 |
+| exact_identifier | 40 | 30.04 | 28.72 | -1.32 |
+| exploratory | 35 | 59.72 | 60.20 | +0.47 |
+| filename_partial | 40 | 7.79 | 11.73 | +3.94 |
+| known_item | 44 | 22.45 | 28.16 | +5.71 |
+| mixed_semantic_metadata | 42 | 42.16 | 69.16 | +26.99 |
+| needle_in_haystack | 50 | 44.53 | 50.25 | +5.71 |
+
+Paired post-R58 vs B1-HEAD, same corpus and configuration:
+
+| Metric | Δ (points) | 95 % CI (points) | p | Holm p | Verdict |
+|---|---:|---|---:|---:|---|
+| collapsible_duplicate_rate_10 | +0.456 | [-0.26, +1.17] | 0.215 | 0.215 | notsignificant |
+| duplicate_rate_10 | +2.206 | [+1.20, +3.19] | 9.999e-05 | 9.999e-05 | significant |
+| family_recall_10 | +7.170 | [+3.44, +11.04] | 9.999e-05 | 9.999e-05 | significant |
+| mrr_10 | +3.687 | [+0.56, +6.82] | 0.0189 | 0.0189 | significant |
+| ndcg_10 | +5.346 | [+2.66, +8.16] | 9.999e-05 | 9.999e-05 | significant |
+| recall_100 | +13.279 | [+9.56, +17.09] | 9.999e-05 | 9.999e-05 | significant |
+| success_1 | +1.553 | [-2.17, +5.28] | 0.5204 | 0.5204 | notsignificant |
+| weighted_primary | +5.037 | [+2.32, +7.87] | 9.999e-05 | 9.999e-05 | significant |
+```
+
+- **What is attributable to this lane:** nothing in the table. `search_ranked`
+  is a new read path over the same pipeline; the engine goldens and the WP-1.8
+  smoke gate are unchanged and are not re-baselined.
+- **What is not:** the weight gain is extraction coverage (structured extractor
+  default, 62.1 % → 90.1 % of the 9,000 non-code documents) plus the
+  declared-mtime corpus. The `mixed_semantic_metadata` +26.99 is the
+  date-filter category becoming fully answerable on the wider index.
+- **Q2 still does not pass:** `cross_language` drops 2.46 points (limit 2.0),
+  so the current default still cannot claim Q2 against B1-HEAD.
+- **Duplicates:** `duplicate_rate_10` rises 2.21 points, but the Q4 metric
+  (`collapsible_duplicate_rate_10`) moves +0.46 with a CI that includes zero.
+- **Still pending:** Stage C on `sdc-v2` (not published), a B0-control run that
+  isolates the ranking config, and the perf series (not rerun; this section
+  reports quality only).

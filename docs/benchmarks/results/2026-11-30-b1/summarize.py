@@ -120,6 +120,52 @@ def performance(perf: dict) -> None:
     )
 
 
+def quality_row(run: dict, key: str | None) -> float | None:
+    if key is None:
+        return run["quality"]["weighted_primary"]
+    groups = run["quality"]["slices"]["language"]["groups"]
+    return groups.get(key, {}).get("metrics", {}).get("ndcg_10")
+
+
+def post_r58(previous: dict, current: dict) -> None:
+    """B1-HEAD vs the post-R58 run on the same index and configuration."""
+    print("| Metric | B1-HEAD | post-R58 | \u0394 (points) |")
+    print("|---|---:|---:|---:|")
+    for label, key in (
+        ("Weighted nDCG@10", None),
+        ("pt", "pt"),
+        ("en", "en"),
+        ("cross-lingual", "cross_lingual"),
+        ("other", "other"),
+    ):
+        before = quality_row(previous, key)
+        after = quality_row(current, key)
+        delta = (after - before) * 100
+        print(f"| {label} | {pct(before)} | {pct(after)} | {delta:+.2f} |")
+    for label, key in (
+        ("Recall@100", "recall_100"),
+        ("MRR@10", "mrr_10"),
+        ("Success@1", "success_1"),
+        ("duplicate_rate_10", "duplicate_rate_10"),
+        ("family_recall_10", "family_recall_10"),
+    ):
+        before = previous["quality"]["macro"][key]
+        after = current["quality"]["macro"][key]
+        delta = (after - before) * 100
+        print(f"| {label} | {pct(before)} | {pct(after)} | {delta:+.2f} |")
+    print()
+    print("| Category | n | B1-HEAD nDCG@10 | post-R58 nDCG@10 | \u0394 (points) |")
+    print("|---|---:|---:|---:|---:|")
+    for name, candidate in current["quality"]["categories"].items():
+        base = previous["quality"]["categories"].get(name)
+        before = base["metrics"]["ndcg_10"] if base else 0.0
+        after = candidate["metrics"]["ndcg_10"]
+        print(
+            f"| {name} | {candidate['query_count']} | {pct(before)} | "
+            f"{pct(after)} | {(after - before) * 100:+.2f} |"
+        )
+
+
 def main() -> None:
     b0 = load(B0 / "quality-cpu-dev" / "results.json")
     b1 = load(HERE / "quality-dev" / "results.json")
@@ -132,6 +178,18 @@ def main() -> None:
     paired(compare)
     print()
     performance(perf)
+    post_path = HERE / "post-r58" / "results.json"
+    if post_path.is_file():
+        print()
+        print("## post-R58")
+        print()
+        post_r58(b1, load(post_path))
+        compare_path = HERE / "post-r58-compare" / "results.json"
+        if compare_path.is_file():
+            print()
+            print("Paired post-R58 vs B1-HEAD, same corpus and configuration:")
+            print()
+            paired(load(compare_path))
 
 
 if __name__ == "__main__":
