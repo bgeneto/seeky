@@ -599,6 +599,15 @@ impl Provisioner {
         self.state().capabilities.clone()
     }
 
+    /// The capability value and path-free installed coverage in one snapshot
+    /// (SPEC-0013-R17-R19). The engine reads this instead of composing the two
+    /// halves itself, so the provisioner stays the single source of truth.
+    #[must_use]
+    pub fn snapshot(&self) -> crate::ProvisionSnapshot {
+        let state = self.state();
+        crate::capability::snapshot(&state.metadata, &state.parity)
+    }
+
     /// The active installed set.
     #[must_use]
     pub fn installed_set(&self) -> InstalledSet {

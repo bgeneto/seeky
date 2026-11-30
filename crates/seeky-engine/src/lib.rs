@@ -38,7 +38,7 @@ pub use seeky_core::{
     SearchMode, SearchOptions, SearchOutcome, SearchRequest, SearchResponse, SearchSessionOptions,
     SearchStage, SearchTelemetry, SearchUpdate, SessionId, StageTiming, Supersession, Workload,
 };
-pub use seeky_provision::{ProvisionEvent, ProvisionEventSink, SemanticParity};
+pub use seeky_provision::{ProvisionEvent, ProvisionEventSink, ProvisionSnapshot, SemanticParity};
 pub use session::{
     SearchPoll, SearchSession, SessionError, SessionFailure, SessionFailureCause, SessionMessage,
     SessionOutcome,

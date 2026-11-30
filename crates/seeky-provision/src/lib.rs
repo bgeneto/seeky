@@ -62,7 +62,8 @@ pub use cache::{
     ProvisionedMetadata,
 };
 pub use capability::{
-    SemanticParity, capability_for_class, derive_capabilities, keeps_lexical_search,
+    ClassCoverage, ProvisionSnapshot, SemanticParity, capability_for_class, derive_capabilities,
+    keeps_lexical_search, snapshot,
 };
 pub use error::{
     BundleRejection, ManifestError, ManifestRejection, ProvisionError, ProvisionErrorKind,
