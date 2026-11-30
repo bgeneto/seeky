@@ -55,6 +55,12 @@ coverage/
 .tmp/
 temp/
 
+# Pool-drafter working state: the committed logs and draft sets are the record,
+# these are resumable reply caches and intermediate assemblies.
+bench/qrels/sdc/pool-drafts/*/*/review-responses.jsonl
+bench/qrels/sdc/pool-drafts/*/*/adjudication-responses.jsonl
+bench/qrels/sdc/drafts/
+
 # OS-generated archives
 *.zip
 *.7z
