@@ -22,6 +22,29 @@ Entry format:
 
 ## Entries
 
+### D-0129 - The adjudicator runs at a 32,768-token budget (2026-11-30)
+- By: orchestrator, WP-1.7, SPEC-0004 §5.5
+- Question: after switching the adjudication to `--no-json-mode`, the run
+  failed 44 % of the first 80 pairs with `reply with one JSON object only`.
+  Was the mode wrong, or something else?
+- Evidence: the failure rows now carry a content-free reply shape (commit
+  `0b5bd30`): every failure is `finish_reason: length`,
+  `completion_tokens: 8192`, `content_chars: 0`. The model spent the whole
+  8,192-token budget on reasoning and returned no content, exactly the review
+  failure D-0120 fixed by raising the budget. A single medium-effort probe
+  with `--no-json-mode` answered in 16.5 s with a valid object, so the mode is
+  fine.
+- Options: lower the effort (tried; no token gain), retry blindly (each retry
+  truncates the same way), or raise the budget.
+- Chosen: raise the adjudication budget to 32,768 tokens (the review value);
+  the cache key does not include request parameters, so the run resumes from
+  the 1,567 decisions already cached. Failures are not cached, so the affected
+  pairs are retried once the budget changes.
+- Revert: drop the budget to 8,192 if a cost ceiling requires it; expect the
+  same pairs to fail again.
+- Links: [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.5,
+  [D-0120](decision-log.md), [D-0124](decision-log.md)
+
 ### D-0128 - ADR-0044 is accepted as the structured-extraction default (2026-11-30)
 - By: acceptance reviewer `llm:deepseek-flash@2026-11-30`, WP-3.4 / WP-1.8
 - Question: should the structured in-process extractor be the engine's only
