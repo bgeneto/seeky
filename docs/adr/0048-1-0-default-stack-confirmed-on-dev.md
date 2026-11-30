@@ -68,3 +68,28 @@ owed before Q2 is called met on languages.
 
 Supersede this ADR; the underlying stack ADRs return to their provisional
 wording. No stored state or index format changes are involved.
+
+## Erratum (2026-11-30)
+
+The non-Latin slice now has its paired bootstrap over the same B0 and Stage C
+runs: **−4.89 points [−35.90, +25.60]** (n = 11, 10,000 resamples, fixed seed
+`0x5eed_0000_0000_0001`). The interval includes zero, so the slice is a tie,
+not a confirmed regression; Q2 is met on the old index's language slices with
+the small n disclosed. The decision above is unchanged.
+
+The 45.66 measurement was the frozen v1 `search_with` path on the old
+5,589-document index, not the progressive default the desktop uses. The Q1
+re-run measured the progressive default at 51.69 before ADR-0051 and **53.43**
+after it (MMR off); the identifier-emphasis candidate measured 58.30 but is
+**not adopted** (ADR-0035 decision 3's conditions and the Q2 blocker). The new
+structured-extractor index (8,110 documents) also has a cross-lingual
+regression (45.07 → 24.63, −20.44 [−31.37, −11.09] on the same v1 path); Q2
+is **not** met on that index until the follow-up in the Q1 report is resolved.
+The decision's MMR default is superseded by
+[ADR-0051](0051-progressive-ranking-default.md): `diversity.enabled = false`
+(the 0.25 floor remains the value when MMR is explicitly enabled); the
+embedder decision above stands and the fusion candidate remains unselected.
+The earlier note that the candidates were unselected because their runs were
+refused is superseded: the re-run completed; the fusion candidate is measured
+at 58.30 and remains unselected for the ADR-0035/blocker reasons above, not
+because it lost.

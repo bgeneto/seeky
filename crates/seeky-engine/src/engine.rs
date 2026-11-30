@@ -90,12 +90,12 @@ pub enum EngineError {
     #[error("search busy")]
     SearchBusy,
     /// A UNC or device path was given as a root; reading it would move
-    /// document content over the network (ADR-0051, P3). Carries no path.
+    /// document content over the network (ADR-0052, P3). Carries no path.
     #[error("network folder refused")]
     NetworkRoot,
 }
 
-/// ADR-0051 §1: whether `path` starts with a UNC or device prefix. Only the
+/// ADR-0052 §1: whether `path` starts with a UNC or device prefix. Only the
 /// `C:` and `\\?\C:` disk forms (and prefix-less paths) are local.
 fn is_network_root(path: &Path) -> bool {
     use std::path::{Component, Prefix};
@@ -107,7 +107,7 @@ fn is_network_root(path: &Path) -> bool {
     }
 }
 
-/// ADR-0051 §2: refuse a network root before it reaches the file system, then
+/// ADR-0052 §2: refuse a network root before it reaches the file system, then
 /// canonicalize and refuse a local path that resolves to a share.
 fn canonical_local_root(path: &Path) -> Result<PathBuf> {
     if is_network_root(path) {

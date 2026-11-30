@@ -5,7 +5,7 @@
 //! directory. The traversal and UNC findings of the review are about paths the
 //! engine currently accepts and are recorded in
 //! `docs/validation/h1-security-review.md`; the UNC finding (F-1) is closed by
-//! ADR-0051 and its refusal tests live at the end of this file.
+//! ADR-0052 and its refusal tests live at the end of this file.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
@@ -247,7 +247,7 @@ fn watcher_events_cannot_escape_the_root() -> common::TestResult {
 }
 
 /// UNC and device paths the engine must refuse before touching them
-/// (ADR-0051, D-0147, H1 finding F-1). The `.invalid` host can never resolve,
+/// (ADR-0052, D-0147, H1 finding F-1). The `.invalid` host can never resolve,
 /// so even a regression fails without reaching a real server.
 #[cfg(windows)]
 const UNC_ROOTS: &[&str] = &[
@@ -275,7 +275,7 @@ fn assert_network_root_refused(
     }
 }
 
-// ADR-0051 §1-3: a UNC root is refused with a typed error and nothing is
+// ADR-0052 §1-3: a UNC root is refused with a typed error and nothing is
 // registered.
 #[cfg(windows)]
 #[test]
@@ -290,7 +290,7 @@ fn unc_root_is_refused() -> common::TestResult {
     Ok(())
 }
 
-// ADR-0051 §1: device namespaces and non-disk verbatim paths are refused too.
+// ADR-0052 §1: device namespaces and non-disk verbatim paths are refused too.
 #[cfg(windows)]
 #[test]
 fn device_root_is_refused() -> common::TestResult {
@@ -304,7 +304,7 @@ fn device_root_is_refused() -> common::TestResult {
     Ok(())
 }
 
-// ADR-0051 §2: `index_path` applies the same refusal as `add_root`.
+// ADR-0052 §2: `index_path` applies the same refusal as `add_root`.
 #[cfg(windows)]
 #[test]
 fn index_path_refuses_a_network_root() -> common::TestResult {
@@ -318,7 +318,7 @@ fn index_path_refuses_a_network_root() -> common::TestResult {
     Ok(())
 }
 
-// ADR-0051 §1: a local folder, given plainly or (on Windows) in its verbatim
+// ADR-0052 §1: a local folder, given plainly or (on Windows) in its verbatim
 // `\?\C:` form, is still accepted.
 #[test]
 fn local_root_still_accepted() -> common::TestResult {

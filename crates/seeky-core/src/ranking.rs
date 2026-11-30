@@ -449,7 +449,13 @@ pub struct DiversityConfig {
 impl Default for DiversityConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
+            // ADR-0051: MMR is off in the 1.0 progressive default. The Q1
+            // re-run on `sdc-v2` dev measured the old 0.25 floor 1.74 points
+            // below off (95 % CI [0.82, 2.83]) and 12.63 points below off on
+            // the mixed category; floor 0 is identical to off. Keeping the
+            // mechanism available behind the config costs nothing and leaves
+            // WP-4.9 reversible.
+            enabled: false,
             lambda: 0.8,
             min_rel_ratio: 0.25,
             passages_per_document: 3,
@@ -466,13 +472,14 @@ impl DiversityConfig {
     /// arm with the floor at 0.0 at 0.87 points, with distinct relevant@10
     /// moving in the right direction
     /// (`docs/benchmarks/results/2026-11-29-mmr/report.md` §4–§5). This
-    /// constructor is the reproducible value the next report runs; it is **not**
-    /// a default change (R57): [`DiversityConfig::default`] keeps the §4.2
-    /// initial 0.25 until that report and, where a rule is set, an ADR says
-    /// otherwise.
+    /// constructor is the reproducible value the report runs. The Q1 re-run
+    /// found floor 0 identical to MMR off (ADR-0051), so the 1.0 default keeps
+    /// `enabled = false`; when diversity is enabled, the §4.2 value 0.25 is
+    /// still the default floor.
     #[must_use]
     pub fn floor_zero_candidate() -> Self {
         Self {
+            enabled: true,
             min_rel_ratio: 0.0,
             ..Self::default()
         }
@@ -1958,7 +1965,7 @@ mod tests {
     /// A committed constant is the platform-independence check of R4 and the
     /// guard of R57: changing any default changes this hash and fails here.
     const DEFAULT_CONFIG_HASH: &str =
-        "7a461a3465d0bacd62d4d761d535e2a802947afddb7433abee3033640ca019a0";
+        "0365e03e1321d1aef792846ab09367a4a5734d583bb0f061fca598804cbae42e";
 
     fn mutated(apply: impl FnOnce(&mut RankingConfig)) -> RankingConfig {
         let mut config = RankingConfig::default();
@@ -2039,7 +2046,8 @@ mod tests {
         // R44: the configured depth keeps the ADR-0027 ten-pair floor.
         assert!(config.rerank.max_pairs >= RERANK_PAIR_FLOOR);
         assert!(config.rerank.documents * config.rerank.passages_per_document >= RERANK_PAIR_FLOOR);
-        assert!(config.diversity.enabled);
+        // ADR-0051: MMR is off in the 1.0 progressive default.
+        assert!(!config.diversity.enabled);
         assert_eq!(config.diversity.lambda, 0.8);
         assert_eq!(config.diversity.min_rel_ratio, 0.25);
         assert_eq!(config.diversity.passages_per_document, 3);

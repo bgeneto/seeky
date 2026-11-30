@@ -1,4 +1,4 @@
-# ADR-0051 — Network (UNC and device) roots are refused
+# ADR-0052 — Network (UNC and device) roots are refused
 
 - **Status:** Accepted (maintainer decision, 2026-11-30)
 - **Date:** 2026-11-30

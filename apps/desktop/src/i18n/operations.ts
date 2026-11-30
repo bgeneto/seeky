@@ -18,7 +18,7 @@ export const OPERATION_ERROR_KEYS = {
 export type Operation = keyof typeof OPERATION_ERROR_KEYS;
 
 /** The shell's stable `add_root`/`start_index` code for a refused network
- * (UNC or device) folder (ADR-0051). */
+ * (UNC or device) folder (ADR-0052). */
 export const NETWORK_ROOT_ERROR = "network-root-refused";
 
 /** A rejected `add_root` gets its own message when the engine refused a

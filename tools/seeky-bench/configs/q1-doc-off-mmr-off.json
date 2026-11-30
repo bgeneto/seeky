@@ -1,0 +1,7 @@
+{
+  "backend": "cpu",
+  "name": "q1-doc-off-mmr-off",
+  "ranking": "q1-doc-off-mmr-off.ranking.json",
+  "schema_version": 1,
+  "semantic": true
+}

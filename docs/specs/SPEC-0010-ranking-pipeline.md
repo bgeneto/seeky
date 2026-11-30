@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
-| Version | 0.2 |
+| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29 for v0.2; llm:deepseek-flash@2026-11-30 for v0.3, ADR-0029) |
+| Version | 0.3 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 4 — WP-4.1, WP-4.2, WP-4.4, WP-4.5, WP-4.6, WP-4.7, WP-4.8, WP-4.9 |
 | Crates touched | `seeky-core` (`RankingConfig` and its sub-configs, ranking-diagnostics types, `RankingStage`, `RankingConfigError` — data only, `std`/`serde`/`thiserror`); `seeky-search` (stage modules, `RankingError`, fusion, document layer, dedupe, rerank orchestration, diversity, `RankingOutcome`); `seeky-engine` (wiring, `search_ranked`, outcome assembly); no schema change (SPEC-0006 owns storage) |
@@ -261,7 +261,7 @@ pub struct RankingCandidateDepths {      // distinct from SPEC-0002 CandidateDep
 | `rerank.skip_margin` | unset → never skip until tuned | — | WP-4.8 report |
 | `rerank.cache_capacity` | 1024 | — | WP-1.6 report (S6) |
 | `rerank.latency_budget_ms` | S6 remainder, computed at runtime | — | WP-4.8 report |
-| `diversity.enabled` | true | false | WP-4.9 report (gate Q7) |
+| `diversity.enabled` | false (ADR-0051; Q1 report) | false | WP-4.9 report (gate Q7), ADR-0051 |
 | `diversity.lambda` | 0.8 | — | WP-4.9 report |
 | `diversity.min_rel_ratio` | 0.25 (provisional; see §7 Q4) | — | WP-4.9 report |
 | `diversity.passages_per_document` | 3 | — | WP-4.9 report |
@@ -773,11 +773,11 @@ and the WP-4.7/4.8/4.9 reports for the mechanism they own.
 
 | Gate | Dataset/split | Tier | Threshold | Baseline report |
 |---|---|---|---|---|
-| Q1 (default pipeline beats BM25-only, B0, and the best single retriever; weighted nDCG@10) | `sdc-test` | T1 CPU-only | statistical significance (methodology §6) | B0, B3 |
-| Q2 (no language slice or category regresses > 2.0 nDCG@10 vs the current default; every routing rule and every ablation reported per category) | `sdc-test` | T1 CPU-only | ≤ 2.0 points | B3 |
-| Q4 (collapsible duplicate rate@10 on the duplicate-heavy slice, with family Recall@10 not lower than dedupe off; ADR-0036, SPEC-0003-R33) | `sdc-test` duplicate slice | T1 CPU-only | ≤ 5 % | B3 |
-| Q6 (reranker adds ≥ 3.0 nDCG@10 within S6, else NPU-only or off) | `sdc-test` | T1 CPU-only | ≥ 3.0, significant | WP-4.8 |
-| Q7 (diversity costs ≤ 1.0 nDCG@10 while improving distinct relevant@10) | `sdc-test` exploratory slice | T1 CPU-only | ≤ 1.0 cost | WP-4.9 |
+| Q1 (default pipeline beats BM25-only, B0, and the best single retriever; weighted nDCG@10) | `sdc-v2` dev (ADR-0047) | T1 CPU-only | statistical significance (methodology §6) | B0, B3 |
+| Q2 (no language slice or category regresses > 2.0 nDCG@10 vs the current default; every routing rule and every ablation reported per category) | `sdc-v2` dev (ADR-0047) | T1 CPU-only | ≤ 2.0 points | B3 |
+| Q4 (collapsible duplicate rate@10 on the duplicate-heavy slice, with family Recall@10 not lower than dedupe off; ADR-0036, SPEC-0003-R33) | `sdc-v2` dev duplicate slice | T1 CPU-only | ≤ 5 % | B3 |
+| Q6 (reranker adds ≥ 3.0 nDCG@10 within S6, else NPU-only or off) | `sdc-v2` dev | T1 CPU-only | ≥ 3.0, significant | WP-4.8 |
+| Q7 (diversity costs ≤ 1.0 nDCG@10 while improving distinct relevant@10) | `sdc-v2` dev exploratory slice | T1 CPU-only | ≤ 1.0 cost | WP-4.9 |
 | S1 (Instant: analysis, filename, lexical, grouping) | `sdc-m` | T1 CPU-only | ≤ 30 ms p95 | B0 |
 | S2 (Hybrid: + dense, fusion, document layer) | `sdc-m` | T1 CPU-only | ≤ 120 ms p95 | B0 |
 | S3 (Refined: + diversity; snippets per SPEC-0011) | `sdc-m` | T1 CPU-only | ≤ 400 ms p95 | B0 |
@@ -870,3 +870,4 @@ Cross-spec positions this draft takes, stated so a reviewer can check them:
 | 0.2 | 2026-11-29 | First-review revision: `RankingConfig` moved to `seeky-core` (no reverse re-export); frozen v1 `EngineConfigSnapshot` kept and the ranking version/hash moved to the run record; added the evaluation-only `search_ranked`/`RankingDiagnostics` data path for `seeky-bench` (R58); per-emission stage order with `Reaggregate` and `Snippets`; determinism qualified to fixed component outcomes (R7); exact document-signal normalization formulas (R24/§5.4); `RankingCandidateDepths` with `0 = disabled` and `visual` (R3); dense calibration moved inside the dense retriever before ranking (R35); length corrections off by default (R38); quoted-phrase guarantee scoped to the filtered candidate set (R14); plus the review's non-blocking corrections (error type, version bump on shape change, telemetry stage mapping, config observability, path/ratio rules, vector-hydration skip, S6-over-floor precedence, fallback-similarity key) |
 | 0.2 | 2026-11-29 | Delegated acceptance (ADR-0029) after the re-review of v0.2: status set to `Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029)`; the SPEC-0008 reference now links the accepted document (rebase onto `f760a91`); no requirement text changed. Decision log D-0029–D-0033. |
 | 0.2 | 2026-11-29 | Maintainer decision (ADR-0036, D-0077): the §6 Q4 row and risk R-b now use the collapsible duplicate rate and family Recall@10 of SPEC-0003-R33; R29 and every requirement text are unchanged. |
+| 0.3 | 2026-11-30 | ADR-0051 (Q1 re-run on `sdc-v2` dev): `diversity.enabled` initial value is **false**. The 0.25 floor lost 1.74 points overall [0.82, 2.83] and 12.6 in `mixed_semantic_metadata`; floor 0 tied off; duplicate rate did not improve. `fusion.kind` stays `rrf` (ADR-0003/ADR-0035); the identifier-emphasis candidate measured +4.87 but is not adopted because ADR-0035 decision 3's conditions and the new-index cross-lingual blocker remain open. R42/R51-R54 are unchanged. |

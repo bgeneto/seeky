@@ -115,7 +115,7 @@ describe("folders roots (SPEC-0014-R31)", () => {
   });
 
   test("network_root_refusal_shows_a_localized_message", async () => {
-    // ADR-0051 §3: the shell's stable code becomes its own localized
+    // ADR-0052 §3: the shell's stable code becomes its own localized
     // message; any other failure keeps the generic add-folder message.
     const fake = fakeIndexingApi();
     const controller = createIndexingController(fake.api);

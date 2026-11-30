@@ -41,7 +41,7 @@ fn add_root(state: State<'_, Engine>, path: String) -> Result<Root, String> {
     state.add_root(Path::new(&path)).map_err(root_command_error)
 }
 
-/// ADR-0051: the stable command error for a refused network root. The
+/// ADR-0052: the stable command error for a refused network root. The
 /// frontend maps it to a localized message and never shows it.
 const NETWORK_ROOT_ERROR: &str = "network-root-refused";
 
@@ -209,7 +209,7 @@ fn ensure_document_exists(path: &Path) -> Result<(), String> {
 }
 
 /// Strips the `\\?\` verbatim prefix from a local disk path (`\\?\C:\…`) so
-/// the opener receives a plain path. Network roots are refused (ADR-0051), so
+/// the opener receives a plain path. Network roots are refused (ADR-0052), so
 /// no path is rewritten into a UNC form; any other prefix passes unchanged.
 fn openable_path(path: &Path) -> PathBuf {
     use std::path::{Component, Prefix};
@@ -377,7 +377,7 @@ mod tests {
         assert_eq!(shown.shows.get(), 0);
     }
 
-    /// ADR-0051 §3: a refused network root reaches the webview as a stable
+    /// ADR-0052 §3: a refused network root reaches the webview as a stable
     /// code it localizes; other engine errors keep their `Display` text.
     #[test]
     fn network_root_maps_to_a_stable_command_error() {
@@ -391,7 +391,7 @@ mod tests {
         );
     }
 
-    /// ADR-0051: only the `\\?\C:` verbatim-disk prefix is stripped; a UNC or
+    /// ADR-0052: only the `\\?\C:` verbatim-disk prefix is stripped; a UNC or
     /// device path is never rewritten into a network path.
     #[cfg(windows)]
     #[test]

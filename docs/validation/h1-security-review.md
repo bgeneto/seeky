@@ -121,12 +121,12 @@ advisories ok, bans ok, licenses ok, sources ok
 | Registered roots are canonical, absolute, and free of `..` | `registered_roots_are_canonical` (`crates/seeky-engine/tests/path_handling.rs`); `Engine::add_root`/`index_path` call `std::fs::canonicalize` | **Pass** |
 | The walker does not follow directory symlinks | `scan_root` uses `WalkDir::follow_links(false)`; `symlinked_directory_outside_the_root_is_not_indexed` indexes one inside file and returns no hit for an outside file behind a link | **Pass** |
 | A watcher-supplied root-relative path cannot escape the root | `RelPath::is_safe_root_relative` rejects empty, `.`/`..`, leading-separator, backslash, and drive/UNC forms; `ingest_change` refuses them (`rel_path_rejects_every_root_escape_form`, `watcher_events_cannot_escape_the_root`) | **Pass** (F-2 closed, `dabf7f5`) |
-| Network (UNC/device) roots are refused | `add_root`/`index_path` canonicalize whatever path the caller gives; no `Component::Prefix` check exists; the shell even converts `\\?\UNC\…` back to `\\server\share` for opening (`apps/desktop/src-tauri/src/lib.rs`) | **Finding F-1**, closed by ADR-0051 |
+| Network (UNC/device) roots are refused | `add_root`/`index_path` canonicalize whatever path the caller gives; no `Component::Prefix` check exists; the shell even converts `\\?\UNC\…` back to `\\server\share` for opening (`apps/desktop/src-tauri/src/lib.rs`) | **Finding F-1**, closed by ADR-0052 |
 
 ### Finding F-1 - a UNC root makes the engine read document content over the network (Medium, privacy)
 
 **Status: Closed** (2026-11-30, D-0147,
-[ADR-0051](../adr/0051-network-roots-are-refused.md)). `add_root` and
+[ADR-0052](../adr/0052-network-roots-are-refused.md)). `add_root` and
 `index_path` refuse a UNC, verbatim-UNC, device, or non-disk verbatim prefix
 before canonicalizing, and refuse a canonical path that resolves to a share,
 with `EngineError::NetworkRoot`; the shell shows a localized message
@@ -137,7 +137,7 @@ into UNC form. Tests: `unc_root_is_refused`, `device_root_is_refused`,
 `network_root_maps_to_a_stable_command_error`,
 `openable_path_strips_only_the_verbatim_disk_prefix`, and
 `network_root_refusal_shows_a_localized_message`. Known limit: a share mapped
-to a drive letter is not detected (ADR-0051).
+to a drive letter is not detected (ADR-0052).
 
 **Evidence.** `Engine::add_root` canonicalizes the path and registers it
 without inspecting its prefix (`crates/seeky-engine/src/engine.rs`, `add_root`
@@ -279,7 +279,7 @@ fixed by the atomic `RemovePath` and the `StaleJob` guard. The real wall-clock
 
 | ID | Area | Severity | State |
 |---|---|---|---|
-| F-1 | UNC/network roots are accepted and read over the network | Medium (privacy) | **Closed**: ADR-0051 (D-0147); `add_root`/`index_path` refuse UNC/device prefixes before canonicalizing with `EngineError::NetworkRoot` (`unc_root_is_refused`, `device_root_is_refused`, `index_path_refuses_a_network_root`, `local_root_still_accepted`); mapped drive letters are a known limit |
+| F-1 | UNC/network roots are accepted and read over the network | Medium (privacy) | **Closed**: ADR-0052 (D-0147); `add_root`/`index_path` refuse UNC/device prefixes before canonicalizing with `EngineError::NetworkRoot` (`unc_root_is_refused`, `device_root_is_refused`, `index_path_refuses_a_network_root`, `local_root_still_accepted`); mapped drive letters are a known limit |
 | F-2 | `RelPath` is unvalidated against `..`/absolute forms | Low (defense in depth) | **Closed**: `RelPath::is_safe_root_relative` rejects empty, `.`/`..`, leading-separator, backslash, and drive/UNC forms; `ingest_change` refuses them with `IndexerError::InvalidRelPath` (`rel_path_rejects_every_root_escape_form`, `watcher_events_cannot_escape_the_root`) |
 | F-3 | `Store::open` does not run `quick_check` | Medium (reliability) | **Closed**: `Store::open` runs `PRAGMA quick_check(1)` on an existing database before schema inspection and maps a non-`ok` result to `StoreError::Corrupt { Database }` (`open_refuses_a_truncated_database`) |
 | R-1 | `style-src 'unsafe-inline'` residual | Low (documented) | Accepted residual, SPEC-0014 §7 item 10 |

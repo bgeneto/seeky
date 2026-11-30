@@ -152,11 +152,11 @@ pub enum EngineError {
     #[error("watcher error: {0}")]        Watcher(String),
     #[error("io error: {0}")]             Io(#[from] std::io::Error),
     #[error("internal error: {0}")]       Internal(String), // poisoned lock, joined thread panic
-    #[error("network folder refused")]    NetworkRoot, // ADR-0051; carries no path
+    #[error("network folder refused")]    NetworkRoot, // ADR-0052; carries no path
 }
 ```
 
-`NetworkRoot` (v0.11, ADR-0051) is returned only by `add_root` and
+`NetworkRoot` (v0.11, ADR-0052) is returned only by `add_root` and
 `index_path`, for a path whose first component is a UNC, verbatim-UNC, device,
 or non-disk verbatim prefix (checked before canonicalization), or whose
 canonical form is one. `MetadataUnavailable` and `SearchBusy` are listed in
@@ -311,7 +311,7 @@ behavior. Index and search timings must not be claimed better or worse.
 
 | Version | Date | Change |
 |---|---|---|
-| 0.11 | 2026-11-30 | §4.3 lists `EngineError::NetworkRoot` (maintainer decision D-0147, [ADR-0051](../adr/0051-network-roots-are-refused.md)): `add_root` and `index_path` refuse UNC and device roots before canonicalizing; the shell maps it to a stable code the UI localizes. Additive variant; no requirement ID changes. |
+| 0.11 | 2026-11-30 | §4.3 lists `EngineError::NetworkRoot` (maintainer decision D-0147, [ADR-0052](../adr/0052-network-roots-are-refused.md)): `add_root` and `index_path` refuse UNC and device roots before canonicalizing; the shell maps it to a stable code the UI localizes. Additive variant; no requirement ID changes. |
 | 0.10 | 2026-11-30 | API v2.1: `start_search`'s channel carries `SessionMessage` (`Update` or one typed `Failed`), defined in `seeky-engine` with a category-only payload and untagged serialization so an update's wire bytes are unchanged; §10.4.1/§10.4.5. R35 stays Open (its named failure test is not yet the shipped one); R46's verification list gains the shell terminal test. |
 | 0.1 | 2026-11-27 | Initial draft of API v1 |
 | 0.2 | 2026-11-27 | Accepted; open allowlist decided: source files are never opened directly (ADR-0024) |
