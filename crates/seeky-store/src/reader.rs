@@ -205,12 +205,10 @@ impl GenerationSnapshot {
 pub struct ReadSnapshot {
     connection: SharedConnection,
     pool: std::sync::Arc<ReaderPool>,
-    generations: std::sync::Arc<PublishedSnapshots>,
-    /// Generations this snapshot pins; released on drop so garbage collection
-    /// can tell when no search is inside a retired generation
-    /// (SPEC-0006-R37).
-    pinned: Vec<GenerationId>,
-    readers: std::sync::Arc<crate::GenerationReaders>,
+    /// The lease that pins the generation set for this snapshot's life; the
+    /// snapshot itself owns only the connection, so the pin outlives it when a
+    /// caller holds the lease (SPEC-0002-R31, SPEC-0006-R37).
+    lease: std::sync::Arc<crate::GenerationLease>,
     indexes: GenerationIndexes,
 }
 
@@ -218,20 +216,16 @@ impl ReadSnapshot {
     pub(crate) fn new(
         connection: Connection,
         pool: std::sync::Arc<ReaderPool>,
-        generations: std::sync::Arc<PublishedSnapshots>,
-        pinned: Vec<GenerationId>,
-        readers: std::sync::Arc<crate::GenerationReaders>,
+        lease: std::sync::Arc<crate::GenerationLease>,
         counts: Option<std::sync::Arc<BackendOpenCounts>>,
     ) -> Self {
         let connection = SharedConnection::new(connection);
         let indexes =
-            GenerationIndexes::open(&connection, generations.channel(&ChannelId::text()), counts);
+            GenerationIndexes::open(&connection, lease.channel(&ChannelId::text()), counts);
         Self {
             connection,
             pool,
-            generations,
-            pinned,
-            readers,
+            lease,
             indexes,
         }
     }
@@ -298,7 +292,7 @@ impl ReadSnapshot {
     /// The published snapshot of one channel.
     #[must_use]
     pub fn channel(&self, id: &ChannelId) -> Option<&GenerationSnapshot> {
-        self.generations.channel(id)
+        self.lease.channel(id)
     }
 
     /// The text channel's active generation.
@@ -316,7 +310,7 @@ impl ReadSnapshot {
     /// Pinned commit sequence of the published snapshots.
     #[must_use]
     pub fn commit_seq(&self) -> ChangeSeq {
-        self.generations.commit_seq
+        self.lease.commit_seq()
     }
 
     /// Files matching every predicate, sorted and deduplicated.
@@ -802,7 +796,9 @@ impl Drop for ReadSnapshot {
             let _ = connection.execute_batch("ROLLBACK");
             self.pool.release(connection);
         }
-        self.readers.release(&self.pinned);
+        // The generation pin belongs to the lease, which may outlive this
+        // snapshot; it is released when the last lease owner drops
+        // (SPEC-0002-R31).
     }
 }
 

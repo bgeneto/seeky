@@ -2361,12 +2361,17 @@ fn run_session_pass(
 ) -> std::result::Result<(), SessionError> {
     let _span =
         tracing::info_span!("search.session", session = state.id().0, limit = job.limit).entered();
-    // One snapshot pins the generation for the session's whole life
-    // (SPEC-0002 §10.5.3). It is a WAL reader: it never blocks the single
-    // writer, and no engine mutex is held while it lives.
+    // A lease pins the generation for the session's whole life; each snapshot
+    // opened from it reads that generation even if a writer promotes another
+    // one mid-session (SPEC-0002 §10.5.3, R31). The lease is released when the
+    // pass ends, so garbage collection can reclaim the generation afterwards.
+    let lease = inner
+        .store
+        .lease()
+        .map_err(|error| SessionError::from_store(&error))?;
     let snapshot = inner
         .store
-        .read()
+        .read_leased(&lease)
         .map_err(|error| SessionError::from_store(&error))?;
     let allowed = match &job.filter {
         Some(filter) => Some(

@@ -973,6 +973,95 @@ fn gc_waits_for_snapshot_release() -> TestResult {
     Ok(())
 }
 
+// SPEC-0002-R31, SPEC-0006-R37
+#[test]
+fn pinned_lease_survives_a_concurrent_generation_switch() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let corpus = seed(
+        &test_dir,
+        &[("alpha.txt", "alpha beta")],
+        semantic_recipe(4),
+    )?;
+    let first = active_of(&corpus.store, "text");
+    embed_all(&corpus.store, first, &corpus.units(), 4, "pg-test")?;
+
+    // A lease pins the generation without opening a SQLite transaction.
+    let lease = corpus.store.lease()?;
+    assert_eq!(
+        lease.text().expect("text").generation,
+        first,
+        "the lease names the generation in force when it was taken"
+    );
+
+    // A writer builds and promotes another generation while the lease lives.
+    let second = begin(&corpus.store, recipe_in_space("test/space-b", 4));
+    embed_all(&corpus.store, second, &corpus.units(), 4, "pg-test")?;
+    promote(&corpus.store, second)?;
+    assert_eq!(
+        corpus.store.read()?.text().expect("text").generation,
+        second,
+        "a fresh read follows the promoted generation"
+    );
+
+    // The leased reader keeps reading the generation it pinned, through a new
+    // snapshot opened after the switch.
+    let snapshot = corpus.store.read_leased(&lease)?;
+    assert_eq!(
+        snapshot.text().expect("text").generation,
+        first,
+        "a leased reader survives a concurrent generation switch"
+    );
+    assert_eq!(lexical_ids(&snapshot, "\"alpha\"*", 10)?.len(), 1);
+    drop(snapshot);
+    drop(lease);
+    corpus.store.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0006-R37
+#[test]
+fn dropped_lease_allows_reclamation() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let corpus = seed(
+        &test_dir,
+        &[("alpha.txt", "alpha beta")],
+        semantic_recipe(4),
+    )?;
+    let first = active_of(&corpus.store, "text");
+    embed_all(&corpus.store, first, &corpus.units(), 4, "pg-test")?;
+    let first_dir = test_dir
+        .data_dir()
+        .join("index")
+        .join(format!("gen-{}", first.0));
+
+    // The lease alone — no open read snapshot — pins the generation.
+    let lease = corpus.store.lease()?;
+    assert_eq!(lease.text().expect("text").generation, first);
+    let second = begin(&corpus.store, recipe_in_space("test/space-b", 4));
+    embed_all(&corpus.store, second, &corpus.units(), 4, "pg-test")?;
+    promote(&corpus.store, second)?;
+    assert_eq!(generation_state(&corpus.store, &test_dir, first), "retired");
+
+    collect(&corpus.store)?;
+    assert_eq!(
+        generation_state(&corpus.store, &test_dir, first),
+        "retired",
+        "a leased generation is not collected"
+    );
+    assert!(first_dir.exists(), "its directory survives");
+
+    drop(lease);
+    collect(&corpus.store)?;
+    assert_eq!(
+        generation_state(&corpus.store, &test_dir, first),
+        "collected",
+        "dropping the lease releases the generation for reclamation"
+    );
+    assert!(!first_dir.exists(), "its directory is removed");
+    corpus.store.shutdown()?;
+    Ok(())
+}
+
 // SPEC-0006-R37
 #[test]
 fn gc_keeps_shared_and_retained_components() -> TestResult {
