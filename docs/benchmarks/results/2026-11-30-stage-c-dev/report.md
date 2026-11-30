@@ -20,6 +20,13 @@ This report has **no held-out confirmation**: release 1.0 decides on the
 | Dense-only, `bekko-a8m` (B0) | 33.34 | embedding control |
 | **Default stack, `bekko-a8m`** | **45.66** | this run |
 
+**Path and index note:** this table is the frozen v1 `search_with` path on the
+old 5,589-document index. It is not the app's progressive default. The Q1
+re-run measured that default at 51.69 before ADR-0051 and 53.43 after it
+(rrf + MMR off) on the new 8,110-document index; the new index also has a cross-lingual regression
+recorded in [`2026-11-30-q1-candidates/report.md`](../2026-11-30-q1-candidates/report.md).
+The 45.66 number remains the reproducible v1 reference, not the 1.0 Q2 claim.
+
 ## 2. Per-category nDCG@10 (default stack)
 
 | Category | n | nDCG@10 |
@@ -35,11 +42,12 @@ This report has **no held-out confirmation**: release 1.0 decides on the
 
 Q2 also covers the language slices (methodology §5.5). Against B0 the same
 stack moves `pt` +15.03, `en` +12.88, `other` +11.39 and cross-lingual 0.00,
-while the **non-Latin slice (n = 11) falls 4.89 points** (47.99 → 43.10). This
-run does not produce a paired CI for an 11-query slice, so the fall is
-**disclosed as a finding, not claimed as a regression**; it needs a paired
-slice bootstrap before Q2 can be called met on languages. The category bound
-(no category below −2.0) is met.
+while the **non-Latin slice (n = 11) falls 4.89 points** (47.99 → 43.10). A
+paired slice bootstrap over the same two runs (10,000 resamples, fixed seed
+`0x5eed_0000_0000_0001`) gives **−4.89 points [−35.90, +25.60]**: the interval
+includes zero, so this is a tie, not a confirmed regression. Q2 is therefore
+met on the language slices as measured, with the small n disclosed. The
+category bound (no category below −2.0) is met.
 
 ## 3. The embedder choice
 
@@ -66,11 +74,14 @@ was.
 
 ## 4. Decision
 
-The 1.0 default stack is confirmed on `dev` as measured above: lexical FTS5
+The v1 reference stack is confirmed on `dev` as measured above: lexical FTS5
 with the `uniform` analyzer (D-0131), the filename channel, the dense channel
-with `bekko-a8m`, RRF k=60 (ADR-0035), dedupe, and MMR lambda 0.8 /
-`min_rel_ratio` 0.25. No value changes in this run. ADR-0048 records the
-confirmation; the held-out confirmation does not exist by design (ADR-0047).
+with `bekko-a8m`, RRF k=60 (ADR-0035). The app's progressive default is
+measured in [`2026-11-30-q1-candidates/report.md`](../2026-11-30-q1-candidates/report.md)
+and set by [ADR-0051](../../adr/0051-progressive-ranking-default.md)
+(rrf + MMR off; the identifier-emphasis candidate is measured but not adopted); the 45.66 v1 number is not that default.
+ADR-0048 records the confirmation; the held-out confirmation does not exist by
+design (ADR-0047).
 
 ## 5. Reproduction
 

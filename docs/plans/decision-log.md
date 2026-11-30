@@ -22,6 +22,13 @@ Entry format:
 
 ## Entries
 
+### D-0150 - MMR off; the identifier-emphasis fusion candidate deferred (2026-11-30)
+- By: orchestrator, WP-4.9/WP-4.7; acceptance `llm:deepseek-flash@2026-11-30` (ADR-0029)
+- Options: keep MMR `min_rel_ratio` 0.25; turn MMR off; adopt floor 0; adopt the identifier-emphasis fusion; adopt fusion + MMR off.
+- Chosen: **MMR off** ([ADR-0051](../adr/0051-progressive-ranking-default.md)), because the Q1 re-run on `sdc-v2` dev measured the 0.25 floor 1.74 points below off (paired 95 % CI [0.82, 2.83]) and 12.63 below off in `mixed_semantic_metadata`; floor 0 is byte-identical to off and the duplicate rate does not improve. The identifier-emphasis fusion candidate (56.56 at the old floor, 58.30 with MMR off) is measured but **not adopted**: ADR-0035 decision 3's single-retriever, second-`dev`-set, and S2 conditions are not demonstrated on the new index, and the new-index cross-lingual regression (45.07 → 24.63, −20.44 [−31.37, −11.09]) is an open Q2 blocker. `rrf` stays the fusion default. The schema-2 config hash moves to `0365e03e…`; the next PR needs `smoke-rebaseline: ADR-0051` and the maintainer label.
+- Revert: supersede ADR-0051 and set `DiversityConfig::default().enabled = true`; no stored state changes.
+- Links: [ADR-0051](../adr/0051-progressive-ranking-default.md), [Q1 report](../benchmarks/results/2026-11-30-q1-candidates/report.md), [SPEC-0010](../specs/SPEC-0010-ranking-pipeline.md) v0.3, plan §15.3 WP-4.9.
+
 ### D-0149 — OCR lines are recognized independently (2026-11-30)
 - By: WP-3.8 slice 1 author, recorded by the wave N orchestrator
 - Question: may a line's text depend on the other lines in the same recognition batch?

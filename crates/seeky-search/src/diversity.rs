@@ -753,6 +753,7 @@ mod tests {
         ];
         let texts = BTreeMap::new();
         let default = DiversityConfig {
+            enabled: true,
             fallback_similarity: SimilarityFallback::NoPenalty,
             ..DiversityConfig::default()
         };

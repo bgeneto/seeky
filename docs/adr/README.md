@@ -57,7 +57,7 @@ Template: [`_template.md`](_template.md).
 | [0032](0032-release-builds-unwind-for-extraction-isolation.md) | Release builds unwind so extraction panics stay contained | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
 | [0033](0033-chunking-recipe-and-context-header.md) | Chunking recipe and the context header | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
 | [0034](0034-dense-vector-index-and-quantization.md) | Dense-vector index backend and quantization | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) — confirmed for 1.0 on dev by [0048](0048-1-0-default-stack-confirmed-on-dev.md) |
-| [0035](0035-fusion-default.md) | Fusion default after the WP-4.7 bake-off | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) — confirmed for 1.0 on dev by [0048](0048-1-0-default-stack-confirmed-on-dev.md) |
+| [0035](0035-fusion-default.md) | Fusion default after the WP-4.7 bake-off | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) — confirmed for 1.0 on dev by [0048](0048-1-0-default-stack-confirmed-on-dev.md); the identifier-emphasis candidate remains unselected |
 | [0036](0036-q4-gate-counts-collapsible-duplicates.md) | Gate Q4 counts only collapsible duplicates and family recall | Accepted (maintainer decision, 2026-11-29) |
 | [0037](0037-d2-default-download-350-mb.md) | Default first-run download budget D2 is 350 MB | Accepted (maintainer decision, 2026-11-29; amended by 0049) |
 | [0038](0038-release-1-0-cpu-only-npu-deferred.md) | Release 1.0 ships CPU-only; NPU acceleration is deferred | Accepted (maintainer decision, 2026-11-29; amended by 0050) |
@@ -73,3 +73,4 @@ Template: [`_template.md`](_template.md).
 | [0048](0048-1-0-default-stack-confirmed-on-dev.md) | The 1.0 default retrieval stack is confirmed on dev | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) |
 | [0049](0049-cpu-ocr-default-ppocrv6-tiny.md) | CPU OCR default: PP-OCRv6 tiny, on by default (provisional) | Accepted (maintainer decision, 2026-11-30) |
 | [0050](0050-opt-in-cuda-acceleration-pack-in-1-0.md) | Release 1.0 offers an opt-in NVIDIA CUDA acceleration pack (amends 0016, 0022, 0025, 0038, 0042) | Accepted (maintainer decision, 2026-11-30) |
+| [0051](0051-progressive-ranking-default.md) | MMR is off in the 1.0 progressive default (supersedes the MMR part of 0048/SPEC-0010; the fusion candidate remains unselected) | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) |

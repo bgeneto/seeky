@@ -835,6 +835,21 @@ roadmap (§6), with the date.
   without touching any other cached decision (D-0122).
 
 ### Changed
+- The 1.0 progressive ranking default turns **MMR off** (ADR-0051): **53.43**
+  weighted nDCG@10 on `sdc-v2` dev against 51.69 for the old default
+  (+1.74 [0.82, 2.83]), removing a 12.63-point `mixed_semantic_metadata`
+  loss; the duplicate rate does not improve and floor 0 ties off. The frozen
+  v1 path is unchanged.
+- The identifier-emphasis fusion candidate (**58.30**, `exact_identifier`
+  +21.2) is recorded but **not adopted**: ADR-0035 decision 3's
+  single-retriever/second-set/S2 conditions and the cross-lingual blocker
+  remain open. `rrf` stays the default.
+- The new structured-extractor index (8,110 documents) regresses the
+  cross-lingual slice (45.07 → 24.63, −20.44 [−31.37, −11.09] on the same v1
+  path); the 1,200/200 character window is not the cause, so the added document
+  set is. Q2 is not met on that index until a cross-lingual retrieval route or
+  language prior is measured (Q1 report). The 256/32 chunking target loses to
+  384/48, so the chunking default stays.
 - `seeky-bench eval` writes `ranking_config_version` and
   `ranking_config_hash` into `results.json` as separate run-record fields
   (D-0030; the frozen v1 snapshot is untouched).

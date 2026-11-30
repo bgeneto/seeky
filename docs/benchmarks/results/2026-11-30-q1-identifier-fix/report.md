@@ -74,3 +74,15 @@ seeky-bench eval  --corpus sdc-s --split dev --config tools\seeky-bench\configs\
 seeky-bench compare --baseline <B0 results.json> --candidate <results.json> --output <dir> --seed seeky-eval-v1
 ```
 
+## 6. Follow-up (2026-11-30)
+
+The short-list guard that refused the two candidate arms was fixed in
+`e804690` (SPEC-0003 §5.3), and the re-run is in
+[`2026-11-30-q1-candidates/report.md`](../2026-11-30-q1-candidates/report.md).
+On the new index, MMR 0.25 lost 1.74 points to off; the identifier-emphasis
+fusion gained 4.87 but is **not adopted** (ADR-0035 decision 3's conditions
+and the cross-lingual blocker). [ADR-0051](../../adr/0051-progressive-ranking-default.md)
+sets the 1.0 progressive default to **rrf + MMR off**. The same report records
+the new-index cross-lingual regression that the 1.0 Q2 gate still has to
+resolve.
+
