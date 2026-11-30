@@ -35,7 +35,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, RwLock};
 
-pub use analyzer::{AnalyzerError, AnalyzerLanguage, DEFAULT_ANALYZER_CONFIG, LexicalAnalyzer};
+pub use analyzer::{
+    AnalyzerError, AnalyzerLanguage, AnalyzerPolicy, AnalyzerRouting, DEFAULT_ANALYZER_CONFIG,
+    LexicalAnalyzer,
+};
 pub use db::{
     CacheLookup, ChunkInput, EmbedRequest, EmbeddedUnit, FilePassage, FileRecord, FileView,
     PassageRecord, PassageView, UnitKind,
