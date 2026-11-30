@@ -12,6 +12,11 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- **Default pack pinned:** `crates/seeky-provision/manifests/stable.json` names
+  the `bekko-a8m` pack (`embed/bekko-a8m/c721113d`, 164,668,758 B, MIT) as the
+  default text embedder, with its deployed ONNX graph, tokenizer, parity
+  vectors and model manifest; the D2 gate now reads 350 MB consistently
+  (ADR-0037).
 - **Provisioning (WP-6.1/6.2, ADR-0042):** the asset manifest is compiled
   into the app and downloads are content-addressed on the GitHub release
   `assets-<manifest_id>`; offline bundles use hash-named entries, and
