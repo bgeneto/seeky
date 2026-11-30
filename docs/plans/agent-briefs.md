@@ -2113,3 +2113,184 @@ reach:
 The run never marks a requirement Verified without its committed benchmark
 report, never selects a model outside a bake-off, and never starts a work
 package whose plan dependencies are not done.
+
+## 9. Integration sprint (maintainer directive, 2026-11-30)
+
+The maintainer's assessment: many v2 components are built and measured, but
+the desktop app still runs most of the PoC path. On `main` at `1282370`:
+
+- the structured extractor (`seeky_extract::InProcessExtraction`, WP-3.4) runs
+  only when `SEEKY_CHUNK_PROFILE` is set for a benchmark; the default open
+  path uses `AsBuiltExtraction`, which indexed 5,589 of 9,000 `sdc-s`
+  documents in B0;
+- no embedding model is named anywhere in the engine or shell; a build finds
+  a model only through the dev override `SEEKY_MODEL_DIR`, so a user gets
+  lexical and filename search only;
+- the WP-2.6 recommendation (`bekko-a8m`, MIT, best deployed nDCG and the
+  lowest RSS and size of the Stage B finalists) has no ADR, because Stage C
+  waits on `sdc-v2`;
+- SPEC-0014 v2 filters (R37-R41) and preview highlights and locators
+  (R49-R52) are Open.
+
+This section overrides the ordering of plan §16 "Next" until its exit check
+passes. It changes no rule in AGENTS.md.
+
+### Sprint rules (orchestrator)
+
+1. **Every merged PR changes what the app does** under `npm run tauri dev` or
+   in a release build, or is a direct prerequisite of a PR in this sprint
+   that does. State the user-visible change in the first line of the PR body.
+2. **No new bake-offs, screens, or measurement tooling** in this sprint: not
+   WP-2.7/2.8 Stage B, not the WP-2.11 GPU tier, not ADR-0041, not new
+   agreement or analysis scripts. The W1 and W2 proofs are the only
+   benchmark work.
+3. **`sdc-v2` runs as a background chain**: finish adjudicate, assemble,
+   check, publish, and validate with the existing tools. Change pool or
+   review tooling only when a step fails, and then only to fix that failure.
+4. **Records stay in the same commit as the work** (AGENTS.md §4 step 8), but
+   a decision-log entry is written only for a real choice between options,
+   not for routine progress. The morning report is at most 15 lines.
+5. **Reversible over perfect.** A provisional default backed by the
+   dev-split evidence already committed is preferred to waiting for a test
+   split, provided its ADR names what would revert it (AGENTS.md §4,
+   "Decide, record, continue").
+
+Lanes W1, W2 and W4 run in parallel (their paths do not overlap except the
+engine's default-model descriptor, where W1 merges first). W3 starts after
+W1 and W2 merge.
+
+### Lane W1: WP-3.4 engine wiring, the structured extractor by default
+
+```text
+TASK: make the structured extraction path the engine's default and finish
+WP-3.4's engine half against the Accepted SPEC-0008: R6 (document/code
+classification on the engine side, with SPEC-0007-R40), R8 (empty and
+image-only documents keep a file row and filename entry with a typed reason),
+and R16 (tokenizer estimate wired with the engine). Read SPEC-0008 fully.
+BRANCH: wp/3.4-engine-wiring.
+
+READ: SPEC-0008, SPEC-0007 R15 and R40, SPEC-0002 (golden rules), decision
+log D-0015 (golden snapshots are versioned baselines), the B0 report
+docs/benchmarks/results/2026-11-30-baseline-b0/report.md, AGENTS.md §6.
+
+OWNED PATHS: crates/seeky-engine/src/** (the open path in engine.rs,
+extraction.rs, chunker.rs), crates/seeky-engine/tests/**, the engine and
+SPEC-0002 golden fixtures, docs/benchmarks/results/2026-11-30-extraction-wiring/.
+Do NOT touch crates/seeky-extract (bugs found there are reported, not fixed),
+the UI, CI, deny.toml, the plan, CHANGELOG, or the indexes.
+
+MUST: `Engine::open` uses `InProcessExtraction` (with PDFium when configured)
+whatever `SEEKY_CHUNK_PROFILE` says; the variable keeps selecting only the
+chunking plan for benchmarks. `AsBuiltExtraction` is removed, or kept only
+behind a test seam. Every Appendix A document format that the as-built path
+skipped is now indexed. Goldens are re-captured as a new versioned baseline
+per D-0015, with the diff explained in the PR.
+
+TESTS FIRST (`// SPEC-0008-Rn`): an integration test that indexes one fixture
+per Appendix A document format through `Engine` and finds each by a word it
+contains; `empty_and_image_only_documents_keep_a_filename_entry` (R8); the
+R6/R40 classification test through the engine; the existing smoke gate.
+
+PROVE: one `sdc-s` index run, before and after: documents indexed out of
+9,000 per format, passages, index time, and the `sdc-v1` dev weighted
+nDCG@10 of the lexical config with 95 % CIs. Label the numbers "dev machine"
+(T1-emulated is not required for this proof).
+
+Green: AGENTS.md §5 Rust checks. The smoke gate may change only through the
+`smoke-rebaseline` label, with the re-baseline explained.
+
+STOP: a change is needed in crates/seeky-extract or crates/seeky-store; any
+format loses coverage; a golden changes for a reason other than the
+extractor switch.
+Report: PR link, the per-format coverage table, the golden diff summary, and
+proposed records (plan 3.4 row, SPEC-0008 statuses, CHANGELOG line).
+```
+
+### Lane W2: provisional default embedder and the B1 report (WP-2.12, part)
+
+```text
+TASK: give the engine a default text embedder and measure it. Write a
+Proposed ADR "Default text embedding model (provisional)" with the next free
+number: `bekko-embedding-v1-a8m` at the revision pinned in
+docs/benchmarks/candidates.md, the official ONNX variant that passed WP-2.6
+Stage B parity, CPU provider. The ADR cites the WP-2.6 Stage A and B
+reports, says it is provisional until WP-2.6 Stage C runs on `sdc-v2`, and
+names the revert rule: Stage C picks another finalist outside the confidence
+interval, or the B1 report below shows a loss against B0. An acceptance
+reviewer accepts it under ADR-0029 before the default is merged.
+BRANCH: wp/2.12-default-embedder.
+
+READ: the WP-2.6 reports in docs/benchmarks/results/, ADR-0019, ADR-0022,
+ADR-0027, SPEC-0005 (manifest), SPEC-0013 (provisioning; R22 dev overrides),
+tools/model-export/README.md, methodology §5 and §8.
+
+OWNED PATHS: the new ADR file, tools/model-export/** (the bekko-a8m recipe
+and parity vectors only), crates/seeky-provision/** (the catalog entry and
+the default-pack descriptor), the default-model descriptor in
+crates/seeky-engine/src/** (rebase on W1 first), and
+docs/benchmarks/results/2026-11-30-b1/. No model weights in git.
+
+MUST: a `model.json` manifest for bekko-a8m produced by tools/model-export,
+with parity vectors; the provisioning catalog names it as the default text
+embedder pack; a dev build with `SEEKY_MODEL_DIR` pointing at the exported
+pack returns semantic results in the app. Publishing the pack (signing key,
+bucket, manifest upload) is a hard stop: queue it in plan §16, do not do it.
+
+PROVE: the B1 report from docs/benchmarks/_report-template.md on `sdc-v1` dev
+(and on `sdc-v2` dev if it is published before the run): B0 versus the
+structured extractor plus bekko-a8m with RRF fusion; weighted nDCG@10 with
+95 % CIs per category, p95 search latency, RSS, and index throughput. A tie
+is reported as a tie.
+
+STOP: the licence or revision in candidates.md does not match the files;
+parity fails; B1 regresses Portuguese outside the CI.
+Report: PR link, the ADR text, the B1 table, the queued publishing item, and
+proposed records (plan 2.6 and 2.12 rows, ADR index, CHANGELOG line).
+```
+
+### Lane W3: semantic lane with the deployed model (after W1 and W2)
+
+```text
+TASK: close the parts of WP-3.2, WP-3.3 and WP-3.7 that wait on a deployed
+embedder, now that the provisional ADR names one: the `sdc-s` reruns with
+bekko-a8m (S5 indexing throughput, R3/R4, the WP-3.3 cache and rename
+checks, the WP-3.7 generation build). Fix what the runs break; do not
+redesign. The orchestrator writes the final brief (owned paths, green
+commands) from the W1 and W2 reports and the original WP-3.2/3.7 briefs.
+```
+
+### Lane W4: desktop filters, then preview highlights (WP-7.5, then WP-7.7)
+
+```text
+TASK: implement SPEC-0014 v2 R37-R41 (filter chips mapped to
+`MetadataFilter`, local validation, session path only, the `FilterReport`
+display, keyboard rules), then R49-R52 (highlight segments from
+`HitSnippet.highlights`, snippet-to-hit alignment, localized locator labels,
+`open_document` versus `reveal_document`). One PR per work package, in that
+order. BRANCHES: wp/7.5-filters, then wp/7.7-preview.
+
+READ: SPEC-0014 v2 (all), SPEC-0002 (filter and snippet types), ADR-0012,
+the merged WP-7.3 session client in apps/desktop/src/api/.
+
+OWNED PATHS: apps/desktop/src/** and the en/pt catalogs. Do NOT touch
+apps/desktop/src-tauri or any crate: if an engine or shell field the spec
+needs is missing, stop and report the exact field.
+
+TESTS FIRST (`// SPEC-0014-Rn`): unit tests with the fake transport for
+validation, chip removal, the session-path rule, segment rendering, and
+alignment across emissions. Manual check in both themes and both locales,
+with screenshots in the PR.
+
+Green: AGENTS.md §5 frontend checks (build, format:check, i18n:check,
+test:unit).
+Report: PR links, the requirement-to-test table, screenshots, and proposed
+records.
+```
+
+### Exit check (maintainer, manual)
+
+The sprint ends when the maintainer runs the dev build on a folder of mixed
+real documents and sees: every Appendix A document format indexed, semantic
+hits for a paraphrased Portuguese query and an English one, filter chips that
+narrow the results, and highlighted snippets. Until the pack is published,
+the model is supplied through `SEEKY_MODEL_DIR`.
