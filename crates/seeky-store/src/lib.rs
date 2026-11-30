@@ -17,6 +17,7 @@ mod error;
 #[cfg(feature = "filename-challenger")]
 mod filename_challenger;
 mod generations;
+mod history;
 mod index;
 pub mod jobs;
 mod reader;
@@ -49,6 +50,15 @@ pub use filename_challenger::{
     DEFAULT_MAX_DISTANCE, FilenameDocument, FstFilenameBuilder, FstFilenameIndex,
     Fts5FilenameBuilder, Fts5FilenameIndex, TrigramFilenameBuilder, TrigramFilenameIndex,
     filename_query_terms, fold,
+};
+pub use history::{
+    HISTORY_ENABLED_KEY, RecordedHistory, SEARCH_HISTORY_MAX_AGE, SEARCH_HISTORY_MAX_ENTRIES,
+    StoredHistoryRow, canonical_history_filter, clear_history, clear_history_test_hooks,
+    decode_history_filter, delete_history, delete_history_secure_delete_sample,
+    empty_history_filter_json, fail_next_history_open_for_test, fail_next_history_write_for_test,
+    history_columns, history_enabled, history_now_ms, history_secure_delete_probe, history_setting,
+    list_history, record_history, set_history_clock_for_test, set_history_enabled,
+    set_history_setting_for_test,
 };
 pub use index::{
     BackendOpenCounts, ExactF32VectorIndex, IndexBackends, SqlFilenameIndex, SqliteLexicalIndex,
@@ -430,6 +440,8 @@ pub(crate) struct StoreInner {
     pub(crate) external: Option<Arc<dyn ExternalIndexApplier>>,
     pub(crate) backend_counts: Option<Arc<index::BackendOpenCounts>>,
     pub(crate) hooks: TestHooks,
+    /// Set when a history deletion must truncate the WAL on writer exit.
+    pub(crate) history_deleted: Arc<AtomicBool>,
 }
 
 impl StoreInner {
@@ -452,12 +464,22 @@ pub(crate) enum StoreMessage {
         Box<WriteCommand>,
         std::sync::mpsc::Sender<Result<ChangeSeq>>,
     ),
+    /// One history transaction on the writer connection, never batched with an
+    /// index command (SPEC-0002-R55, R59).
+    History {
+        request: history::HistoryRequest,
+        reply: std::sync::mpsc::Sender<Result<history::HistoryEffect>>,
+    },
     Shutdown,
 }
 
 /// The store. `Clone + Send + Sync`; cheap to clone.
 #[derive(Clone)]
 pub struct Store {
+    /// Drops before the writer sender so the registry does not keep the writer
+    /// thread alive (the thread holds `StoreInner`, never this guard).
+    #[allow(dead_code)]
+    registry_guard: Arc<history::RegistryGuard>,
     inner: Arc<StoreInner>,
     writer: WriterHandle,
     writer_thread: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
@@ -545,6 +567,9 @@ impl Store {
                 return Err(seeky_core::StoreError::UnrecognizedSchema);
             }
         }
+        // Retention finishes before the writer, readers, and watchers exist
+        // (SPEC-0002-R54, R59). A failure aborts open.
+        history::retain_on_open(&connection)?;
 
         let commit_seq = schema::read_commit_seq(&connection)?;
         let _ = generations::verify_instances(&connection, &index_dir, commit_seq)?;
@@ -572,7 +597,7 @@ impl Store {
         let (sender, receiver) = std::sync::mpsc::sync_channel(config.writer_queue.max(1));
         let inner = Arc::new(StoreInner {
             readers: Arc::new(reader::ReaderPool::new(
-                db_path,
+                db_path.clone(),
                 config.reader_pool_size.max(1),
             )),
             data_dir: config.data_dir.clone(),
@@ -587,8 +612,10 @@ impl Store {
             external: hooks.external.clone(),
             backend_counts,
             hooks,
+            history_deleted: Arc::new(AtomicBool::new(false)),
         });
         let writer = WriterHandle { sender, paused };
+        let registry_guard = history::install(&inner, &writer, &db_path);
         let state = writer::writer_state(connection, commit_seq, fail_sqlite_full);
         let thread_inner = inner.clone();
         let handle = std::thread::Builder::new()
@@ -596,6 +623,7 @@ impl Store {
             .spawn(move || writer::run_writer(&thread_inner, &receiver, state))
             .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
         Ok(Self {
+            registry_guard,
             inner,
             writer,
             writer_thread: Arc::new(Mutex::new(Some(handle))),

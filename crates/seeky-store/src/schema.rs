@@ -10,8 +10,14 @@ use crate::{Result, StoreError, now_secs};
 use rusqlite::{Connection, OptionalExtension, params};
 use seeky_core::{ChannelId, GenerationId, GenerationRecipe, GenerationState};
 
+/// `user_version` at which `search_history` exists (SPEC-0002 §11.4.3).
+///
+/// The step is the next version after the job-key schema. Tests compute the
+/// predecessor from [`LATEST_SCHEMA`] instead of hard-coding 4 or 5.
+pub(crate) const HISTORY_SCHEMA: u32 = 4;
+
 /// Newest schema version this build writes.
-pub(crate) const LATEST_SCHEMA: u32 = 3;
+pub(crate) const LATEST_SCHEMA: u32 = HISTORY_SCHEMA;
 
 /// Logical version of the PoC schema (the file itself carries `user_version` 0).
 pub(crate) const POC_SCHEMA: u32 = 1;
@@ -216,6 +222,18 @@ CREATE TABLE models (
 ) WITHOUT ROWID;
 
 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+"#;
+
+/// Search-history table (SPEC-0002-R50). No foreign key, no generation column.
+pub(crate) const SCHEMA_SEARCH_HISTORY: &str = r#"
+CREATE TABLE IF NOT EXISTS search_history (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  query TEXT NOT NULL,
+  filters_json TEXT NOT NULL,
+  recorded_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_search_history_recorded_at
+  ON search_history(recorded_at_ms, id);
 "#;
 
 /// Tables that identify a PoC database (`chunks_fts` shadow tables ignored).
@@ -496,6 +514,7 @@ pub(crate) fn create_latest_schema(
         conn.execute_batch(SCHEMA_V2)
             .map_err(sqlite_to_store_error)?;
         migrate_v2_to_v3(conn)?;
+        migrate_v3_to_v4(conn)?;
         set_user_version(conn, LATEST_SCHEMA)?;
         bootstrap(conn, defaults)?;
         Ok(())
@@ -535,7 +554,20 @@ pub(crate) const MIGRATIONS: &[MigrationStep] = &[
         to: 3,
         apply: migrate_v2_to_v3,
     },
+    MigrationStep {
+        from: 3,
+        to: HISTORY_SCHEMA,
+        apply: migrate_v3_to_v4,
+    },
 ];
+
+/// Migration v3 → v4: the `search_history` table and its index, and nothing
+/// else (SPEC-0002-R50). The caller owns the `IMMEDIATE` transaction and the
+/// `user_version` write.
+fn migrate_v3_to_v4(conn: &Connection) -> Result<()> {
+    conn.execute_batch(SCHEMA_SEARCH_HISTORY)
+        .map_err(sqlite_to_store_error)
+}
 
 /// Migrate to the newest version, one transaction per step.
 ///

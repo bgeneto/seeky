@@ -18,7 +18,7 @@ use seeky_core::{
     GenerationState, IndexError, IndexKind, JobErrorKind, JobId, JobOutcome, Modality, NewJob,
     RootId, StoreComponent,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -216,38 +216,72 @@ pub(crate) fn run_writer(
     receiver: &Receiver<StoreMessage>,
     mut state: WriterState,
 ) {
+    let mut deferred = VecDeque::new();
     loop {
-        let first = match receiver.recv() {
-            Ok(StoreMessage::Command(command, reply)) => InFlight {
-                command: *command,
-                reply,
-            },
-            Ok(StoreMessage::Shutdown) => return,
-            Err(_) => return,
+        let message = if let Some(message) = deferred.pop_front() {
+            message
+        } else {
+            match receiver.recv() {
+                Ok(message) => message,
+                Err(_) => {
+                    checkpoint_if_history_deleted(inner, &state.conn);
+                    return;
+                }
+            }
         };
-        let (batch, shutdown) = next_batch(
-            receiver,
-            first,
-            inner.config.max_batch_units,
-            inner.config.max_batch_ms,
-            &system_clock,
-        );
-        process_batch(inner, &mut state, batch);
-        if shutdown {
-            loop {
-                match receiver.try_recv() {
-                    Ok(StoreMessage::Command(command, reply)) => process_batch(
-                        inner,
-                        &mut state,
-                        vec![InFlight {
-                            command: *command,
-                            reply,
-                        }],
-                    ),
-                    Ok(StoreMessage::Shutdown) | Err(_) => return,
+        match message {
+            StoreMessage::Shutdown => {
+                checkpoint_if_history_deleted(inner, &state.conn);
+                return;
+            }
+            StoreMessage::History { request, reply } => {
+                let result = crate::history::execute(&state.conn, request);
+                let _ = reply.send(result);
+            }
+            StoreMessage::Command(command, reply) => {
+                let first = InFlight {
+                    command: *command,
+                    reply,
+                };
+                let (batch, shutdown) = next_batch(
+                    receiver,
+                    first,
+                    inner.config.max_batch_units,
+                    inner.config.max_batch_ms,
+                    &system_clock,
+                    &mut deferred,
+                );
+                process_batch(inner, &mut state, batch);
+                if shutdown {
+                    loop {
+                        match receiver.try_recv() {
+                            Ok(StoreMessage::Command(command, reply)) => process_batch(
+                                inner,
+                                &mut state,
+                                vec![InFlight {
+                                    command: *command,
+                                    reply,
+                                }],
+                            ),
+                            Ok(StoreMessage::History { request, reply }) => {
+                                let result = crate::history::execute(&state.conn, request);
+                                let _ = reply.send(result);
+                            }
+                            Ok(StoreMessage::Shutdown) | Err(_) => {
+                                checkpoint_if_history_deleted(inner, &state.conn);
+                                return;
+                            }
+                        }
+                    }
                 }
             }
         }
+    }
+}
+
+fn checkpoint_if_history_deleted(inner: &StoreInner, conn: &Connection) {
+    if inner.history_deleted.load(Ordering::SeqCst) {
+        crate::history::checkpoint_truncate(conn);
     }
 }
 
@@ -274,6 +308,7 @@ pub(crate) fn next_batch(
     max_units: usize,
     max_ms: u64,
     clock: &dyn Fn() -> u64,
+    deferred: &mut VecDeque<StoreMessage>,
 ) -> (Vec<InFlight>, bool) {
     let mut units = first.command.units();
     let mut batch = vec![first];
@@ -296,6 +331,11 @@ pub(crate) fn next_batch(
                 });
             }
             Ok(StoreMessage::Shutdown) => return (batch, true),
+            Ok(message) => {
+                // A history transaction is not part of an index batch.
+                deferred.push_back(message);
+                break;
+            }
             Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
         }
     }
@@ -1196,6 +1236,7 @@ pub(crate) fn writer_state(
 mod tests {
     use super::*;
     use seeky_core::FileId;
+    use std::collections::VecDeque;
     use std::path::PathBuf;
     use std::sync::mpsc::channel;
 
@@ -1248,10 +1289,11 @@ mod tests {
                 command: *command,
                 reply,
             },
-            StoreMessage::Shutdown => unreachable!(),
+            _ => unreachable!(),
         };
         let clock = || 1_000u64;
-        let (batch, shutdown) = next_batch(&receiver, first, 4, 500, &clock);
+        let mut deferred = VecDeque::new();
+        let (batch, shutdown) = next_batch(&receiver, first, 4, 500, &clock, &mut deferred);
         assert!(!shutdown);
         assert_eq!(batch.len(), 2, "two 2-unit commands fill the 4-unit cap");
 
@@ -1267,7 +1309,7 @@ mod tests {
                 command: *command,
                 reply,
             },
-            StoreMessage::Shutdown => unreachable!(),
+            _ => unreachable!(),
         };
         let ticks = std::cell::Cell::new(0u64);
         let clock = || {
@@ -1275,7 +1317,8 @@ mod tests {
             ticks.set(value + 1);
             if value == 0 { 1_000 } else { 1_600 }
         };
-        let (batch, shutdown) = next_batch(&receiver, first, 100, 500, &clock);
+        let mut deferred = VecDeque::new();
+        let (batch, shutdown) = next_batch(&receiver, first, 100, 500, &clock, &mut deferred);
         assert!(!shutdown);
         assert_eq!(batch.len(), 1, "the time bound ends the batch");
 
@@ -1289,10 +1332,11 @@ mod tests {
                 command: *command,
                 reply,
             },
-            StoreMessage::Shutdown => unreachable!(),
+            _ => unreachable!(),
         };
         let clock = || 0u64;
-        let (batch, _) = next_batch(&receiver, first, 2, 500, &clock);
+        let mut deferred = VecDeque::new();
+        let (batch, _) = next_batch(&receiver, first, 2, 500, &clock, &mut deferred);
         assert_eq!(batch.len(), 1);
     }
 
