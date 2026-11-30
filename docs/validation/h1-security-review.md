@@ -120,7 +120,7 @@ advisories ok, bans ok, licenses ok, sources ok
 |---|---|---|
 | Registered roots are canonical, absolute, and free of `..` | `registered_roots_are_canonical` (`crates/seeky-engine/tests/path_handling.rs`); `Engine::add_root`/`index_path` call `std::fs::canonicalize` | **Pass** |
 | The walker does not follow directory symlinks | `scan_root` uses `WalkDir::follow_links(false)`; `symlinked_directory_outside_the_root_is_not_indexed` indexes one inside file and returns no hit for an outside file behind a link | **Pass** |
-| A watcher-supplied root-relative path cannot escape the root | `RelPath` is an unvalidated string (`crates/seeky-core/src/indexing.rs`); `process_watch_batch` keeps a path outside the root in absolute form (`crates/seeky-engine/src/engine.rs`), and `prepare_file` joins it to the root (`root.join(rel_path)` replaces the base for an absolute path) | **Finding F-2** |
+| A watcher-supplied root-relative path cannot escape the root | `RelPath::is_safe_root_relative` rejects empty, `.`/`..`, leading-separator, backslash, and drive/UNC forms; `ingest_change` refuses them (`rel_path_rejects_every_root_escape_form`, `watcher_events_cannot_escape_the_root`) | **Pass** (F-2 closed, `dabf7f5`) |
 | Network (UNC/device) roots are refused | `add_root`/`index_path` canonicalize whatever path the caller gives; no `Component::Prefix` check exists; the shell even converts `\\?\UNC\…` back to `\\server\share` for opening (`apps/desktop/src-tauri/src/lib.rs`) | **Finding F-1**, closed by ADR-0051 |
 
 ### Finding F-1 - a UNC root makes the engine read document content over the network (Medium, privacy)
@@ -162,6 +162,8 @@ owner.
 
 ### Finding F-2 - a root-relative path is not validated against `..` or an absolute form (Low, defense in depth)
 
+**Status.** Closed (`dabf7f5`). The notes below are the original finding.
+
 **Evidence.** `RelPath` wraps a `String` with no validation
 (`crates/seeky-core/src/indexing.rs`). The only production producer is the OS
 watcher, whose event paths are rooted at the watched directory, and
@@ -181,6 +183,8 @@ typed `Skipped` reason. A validation constructor in `seeky-core` plus one check
 in `process_watch_batch` is enough. Proposed for the engine owner.
 
 ### Finding F-3 - no integrity check on store open (Medium, reliability)
+
+**Status.** Closed (`dabf7f5`). `Store::open` runs `PRAGMA quick_check(1)` on an existing database. The notes below are the original finding.
 
 `Store::open` validates the header (`PRAGMA user_version`), inspects the schema,
 and verifies index instances, but it does not run `PRAGMA quick_check`.

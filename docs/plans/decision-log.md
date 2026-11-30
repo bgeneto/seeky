@@ -22,6 +22,14 @@ Entry format:
 
 ## Entries
 
+### D-0149 — OCR lines are recognized independently (2026-11-30)
+- By: WP-3.8 slice 1 author, recorded by the wave N orchestrator
+- Question: may a line's text depend on the other lines in the same recognition batch?
+- Options: batch lines the way the reference runtime does (a line's padding, and therefore its text, depends on its neighbours); recognize each line on its own.
+- Chosen: recognize each line on its own. SPEC-0009-R9 requires identical text and line order for the same pixels, and a neighbour-dependent batch breaks that. Parity holds against the reference runtime at batch size 1. A later batch size is allowed only as a measured Stage B change that keeps that parity.
+- Revert: a superseding measurement plus an ADR if a batched decoder is adopted.
+- Links: [PR #133](https://github.com/bgeneto/seeky/pull/133), [SPEC-0009](../specs/SPEC-0009-ocr-asset-pack.md) R9, [ADR-0049](../adr/0049-cpu-ocr-default-ppocrv6-tiny.md)
+
 ### D-0148 — R63 is not a maintainer hard stop (2026-11-30)
 - By: maintainer, WP-7.6, SPEC-0014-R63
 - Question: does SPEC-0014-R63 (the "Index source code" control) still wait
