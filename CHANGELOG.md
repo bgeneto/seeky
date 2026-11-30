@@ -12,6 +12,11 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- **Ranked evaluation path (WP-4.1):** `Engine::search_ranked` returns the
+  frozen search outcome plus ranking diagnostics for the evaluation harness;
+  it is additive, is not a shell command, and leaves the v1 snapshot
+  byte-identical. The post-R58 B1 run on `sdc-v1` dev scores weighted nDCG@10
+  34.51 (+5.04 points [2.32, 7.87]) with a `cross_language` Q2 miss.
 - **Language-aware analyzer routing (WP-3.9):** the lexical analyzer is part
   of the generation recipe and build key, so changing it creates a new text
   generation while every embedding vector is reused; the default stays the
