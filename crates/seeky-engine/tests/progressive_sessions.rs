@@ -9,6 +9,8 @@
 mod common;
 
 use common::{NoopEvents, TestDir, lexical_engine};
+use proptest::prelude::*;
+use proptest::test_runner::{Config as ProptestConfig, RngSeed, TestRunner};
 use seeky_core::{
     ActiveModelDescriptor, CancelToken, CrossEncoderReranker, Emission, GovernorHint, InferError,
     Modality, ModelRole, Precision, ProviderKind, RankingConfig, RerankOptions, TaggedVector,
@@ -16,7 +18,7 @@ use seeky_core::{
 };
 use seeky_engine::{
     Engine, EngineConfig, EngineError, SearchHit, SearchPoll, SearchRequest, SearchSession,
-    SearchSessionOptions, SearchUpdate, SessionId, SessionOutcome, Supersession,
+    SearchSessionOptions, SearchUpdate, SessionId, SessionMessage, SessionOutcome, Supersession,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -95,6 +97,26 @@ fn drain(session: &SearchSession) -> (Vec<SearchUpdate>, Arc<SessionOutcome>) {
             SearchPoll::Update(update) => updates.push(*update),
             SearchPoll::Timeout => {}
             SearchPoll::Finished(outcome) => return (updates, outcome),
+        }
+    }
+}
+
+/// Drain a session as the shell's channel forwarder does (SPEC-0002 §10.4.5,
+/// D-0103): every update, then the one terminal control message of a failure.
+fn drain_messages(session: &SearchSession) -> (Vec<SessionMessage>, Arc<SessionOutcome>) {
+    let deadline = Instant::now() + DEADLINE;
+    let mut messages = Vec::new();
+    loop {
+        assert!(Instant::now() < deadline, "session did not finish in time");
+        match session.next_timeout(Duration::from_millis(50)) {
+            SearchPoll::Update(update) => messages.push(SessionMessage::Update(update)),
+            SearchPoll::Timeout => {}
+            SearchPoll::Finished(outcome) => {
+                if let Some(failure) = SessionMessage::terminal(session.id(), &outcome) {
+                    messages.push(failure);
+                }
+                return (messages, outcome);
+            }
         }
     }
 }
@@ -1061,6 +1083,74 @@ fn stage_panic_terminates_without_poisoning_the_engine() -> TestResult {
     }
     // The engine stays usable.
     assert!(engine.search(&request("needle", Some(5))).is_ok());
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// SPEC-0002-R35, D-0103: a failure after admission ends the channel with
+/// exactly one typed control message, after the updates it kept, so the
+/// desktop can keep its last list and offer a retry (SPEC-0014-R27).
+#[test]
+fn failed_session_ends_the_channel_with_one_terminal_message() -> TestResult {
+    let test_dir = TestDir::new("terminal-message")?;
+    let files: Vec<(String, String)> = (0..12)
+        .map(|index| (format!("doc-{index}.txt"), format!("{NEEDLE} {index}")))
+        .collect();
+    let refs: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(name, text)| (name.as_str(), text.as_str()))
+        .collect();
+    let (engine, _root) = corpus(&test_dir, &refs)?;
+    let mut config = RankingConfig::default();
+    config.rerank.enabled = true;
+    engine.set_ranking_config(config)?;
+    engine.set_reranker_for_test(Some(Arc::new(PanickingReranker::new())));
+    let session = engine.start_search(&request("needle", None), &interactive())?;
+    let id = session.id();
+    let (messages, outcome) = drain_messages(&session);
+
+    assert!(
+        matches!(*outcome, SessionOutcome::Failed { .. }),
+        "{outcome:?}"
+    );
+    let failures: Vec<&SessionMessage> = messages
+        .iter()
+        .filter(|message| matches!(message, SessionMessage::Failed(_)))
+        .collect();
+    assert_eq!(failures.len(), 1, "exactly one control message");
+    assert!(
+        matches!(messages.last(), Some(SessionMessage::Failed(_))),
+        "the control message follows every accepted update"
+    );
+    let Some(SessionMessage::Failed(failure)) = messages.last() else {
+        unreachable!("asserted above");
+    };
+    assert_eq!(failure.session_id, id, "identity is preserved");
+    assert_eq!(
+        failure.cause,
+        seeky_engine::SessionFailureCause::Internal,
+        "the stage panic is typed, not a message"
+    );
+    assert!(
+        messages
+            .iter()
+            .filter(|message| matches!(message, SessionMessage::Update(_)))
+            .count()
+            > 0,
+        "the earlier emissions stay valid (R35)"
+    );
+    // A success or cancel never carries one; only the failure path does.
+    assert!(
+        SessionMessage::terminal(
+            id,
+            &SessionOutcome::Completed {
+                last_stage: Emission::Refined,
+                emissions: 1,
+                total_ns: 0,
+            }
+        )
+        .is_none()
+    );
     engine.shutdown()?;
     Ok(())
 }
@@ -2240,38 +2330,82 @@ fn emissions_never_regress_or_repeat() -> TestResult {
     Ok(())
 }
 
-/// SPEC-0002-R32: an observable terminal, whatever boundary the cancel hit.
+/// SPEC-0002-R32, R35, D-0103: whatever boundary a cancel hits, the session
+/// ends with one observable terminal and never an update after it; a cancel
+/// never invents a failure control message.
+///
+/// This replaces the deterministic loop over `0..3`: the engine is opened once
+/// and a `TestRunner` with a fixed seed draws the boundary and the query.
 #[test]
-fn cancel_at_any_boundary_terminates_within_s4() -> TestResult {
+fn cancel_at_any_boundary_terminates_with_no_later_update() -> TestResult {
     let test_dir = TestDir::new("cancel-boundaries")?;
     let (engine, _root) = corpus(
         &test_dir,
         &[("a.txt", NEEDLE), ("b.txt", NEEDLE), ("c.txt", NEEDLE)],
     )?;
-    for boundary in 0..3 {
-        let session = engine.start_search(&request("needle", None), &interactive())?;
-        for _ in 0..boundary {
-            match session.next_timeout(DEADLINE) {
-                SearchPoll::Update(_) => {}
-                SearchPoll::Finished(_) | SearchPoll::Timeout => break,
+    let config = ProptestConfig {
+        cases: 16,
+        rng_seed: RngSeed::Fixed(0x4b_2e_91_07_c5_3a_88_14),
+        ..ProptestConfig::default()
+    };
+    TestRunner::new(config)
+        .run(&(0usize..4, 0usize..3), |(boundary, query)| {
+            let query = ["needle", "zzyzx", "needle b"][query];
+            let session = engine
+                .start_search(&request(query, None), &interactive())
+                .expect("the engine admits the session");
+            for _ in 0..boundary {
+                match session.next_timeout(DEADLINE) {
+                    SearchPoll::Update(_) => {}
+                    SearchPoll::Finished(_) | SearchPoll::Timeout => break,
+                }
             }
-        }
-        let started = Instant::now();
-        let cancelled = session.cancel();
-        match session.next_timeout(Duration::from_millis(200)) {
-            SearchPoll::Finished(outcome) if cancelled => {
-                assert!(matches!(*outcome, SessionOutcome::Cancelled { .. }));
+            let cancelled = session.cancel();
+            if cancelled {
+                // R32: cancel publishes the terminal itself, without waiting
+                // for the worker; this replaces the old 200 ms observation.
+                prop_assert!(
+                    matches!(
+                        session.next_timeout(Duration::ZERO),
+                        SearchPoll::Finished(_)
+                    ),
+                    "cancel is observable at once"
+                );
             }
-            // On a fast runner the session may have completed before the
-            // requested boundary; cancel is a no-op and Completed is a valid
-            // terminal. This is a logic assertion, not an S4 wall-clock gate.
-            SearchPoll::Finished(_) => {}
-            other => panic!("no terminal at boundary {boundary}: {other:?}"),
-        }
-        if cancelled {
-            assert!(started.elapsed() < Duration::from_millis(200));
-        }
-    }
+            let (messages, outcome) = drain_messages(&session);
+
+            // Cancellation drains the hand-off and completes; a failure is
+            // never synthesized for it (SPEC-0002-R35, D-0103).
+            prop_assert!(
+                messages
+                    .iter()
+                    .all(|message| matches!(message, SessionMessage::Update(_))),
+                "a cancel never sends a failure control message: {outcome:?}"
+            );
+            prop_assert!(
+                matches!(
+                    *outcome,
+                    SessionOutcome::Cancelled { .. } | SessionOutcome::Completed { .. }
+                ),
+                "unexpected terminal: {outcome:?}"
+            );
+            if cancelled {
+                prop_assert!(
+                    matches!(*outcome, SessionOutcome::Cancelled { .. }),
+                    "a fresh cancel transitions: {outcome:?}"
+                );
+            }
+            // The terminal repeats on every later poll; no update follows it.
+            prop_assert!(
+                matches!(
+                    session.next_timeout(Duration::ZERO),
+                    SearchPoll::Finished(_)
+                ),
+                "no update follows the terminal outcome"
+            );
+            Ok(())
+        })
+        .unwrap();
     engine.shutdown()?;
     Ok(())
 }

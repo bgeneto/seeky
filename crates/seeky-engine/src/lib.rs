@@ -39,7 +39,10 @@ pub use seeky_core::{
     SearchUpdate, SessionId, StageTiming, Supersession, Workload,
 };
 pub use seeky_provision::{ProvisionEvent, ProvisionEventSink, SemanticParity};
-pub use session::{SearchPoll, SearchSession, SessionError, SessionOutcome};
+pub use session::{
+    SearchPoll, SearchSession, SessionError, SessionFailure, SessionFailureCause, SessionMessage,
+    SessionOutcome,
+};
 
 pub type Error = EngineError;
 pub type Result<T> = std::result::Result<T, EngineError>;

@@ -6,6 +6,11 @@
 //! [`SearchSession::next`]/[`SearchSession::next_timeout`], and
 //! [`SearchSession::cancel`] makes it terminal without waiting for the worker.
 //!
+//! The pull handle is the only session primitive. A push transport (the
+//! desktop's Tauri channel) projects the same stream onto [`SessionMessage`]:
+//! each update unchanged, and, only when the pass fails after admission, one
+//! typed [`SessionFailure`] after the updates it kept (D-0103).
+//!
 //! The hand-off is a bounded queue of two undelivered updates per session
 //! (SPEC-0002-R31): a stalled consumer blocks only its own worker, and only
 //! after the pass has dropped every engine lock. Admission is capped at four
@@ -15,6 +20,7 @@
 
 use crate::EngineError;
 use seeky_core::{Emission, SearchUpdate, SessionId, StoreComponent, StoreError};
+use serde::Serialize;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
@@ -115,6 +121,95 @@ pub enum SessionOutcome {
         /// Typed cause.
         error: SessionError,
     },
+}
+
+/// One message of a session's channel transport (SPEC-0002 §10.4.5, D-0103).
+///
+/// The pull handle reports the terminal outcome as
+/// [`SearchPoll::Finished`]; a push transport such as the shell's channel has
+/// no place for it. A session that fails **after** admission therefore ends its
+/// channel with one typed [`SessionFailure`] control message, so the failure is
+/// observable instead of looking like a stalled stream.
+///
+/// A successful session sends no control message (`is_final` already closes
+/// it), and neither do cancellation and supersession, which are the caller's own
+/// transitions (SPEC-0002-R32, R33). The message is process-local and carries no
+/// path, query, document text, or user identity (SPEC-0002-R36).
+///
+/// Serialized **untagged**, so an update's wire form is exactly
+/// [`SearchUpdate`], unchanged (SPEC-0002-R41).
+///
+/// The update stays boxed: [`SearchPoll::Update`] already hands one out, so
+/// wrapping it costs no allocation, and the enum itself stays pointer-sized.
+#[derive(Clone, Debug, Serialize)]
+#[serde(untagged)]
+pub enum SessionMessage {
+    /// One emission, unchanged.
+    Update(Box<SearchUpdate>),
+    /// The one terminal control message of a failed session.
+    Failed(SessionFailure),
+}
+
+impl SessionMessage {
+    /// The terminal control message of `outcome`, if the session failed.
+    ///
+    /// `Completed`, `Cancelled`, and `Superseded` are not failures and produce
+    /// no message; a forwarder calls this once, on `Finished`, so a session can
+    /// never report the failure twice or after a success or cancel (R35).
+    #[must_use]
+    pub fn terminal(session_id: SessionId, outcome: &SessionOutcome) -> Option<Self> {
+        match outcome {
+            SessionOutcome::Failed { error, .. } => Some(Self::Failed(SessionFailure {
+                session_id,
+                cause: SessionFailureCause::from(error),
+            })),
+            SessionOutcome::Completed { .. }
+            | SessionOutcome::Cancelled { .. }
+            | SessionOutcome::Superseded { .. } => None,
+        }
+    }
+}
+
+/// The typed terminal failure a session reports on its channel (D-0103).
+///
+/// It is a category, never the [`SessionError`] itself: the error's message can
+/// carry a store component or a ranking detail, and the desktop must never
+/// display either (SPEC-0014-R27). The session id keeps a racing control message
+/// attributable to the session that produced it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct SessionFailure {
+    /// The session that failed.
+    pub session_id: SessionId,
+    /// Category of the failure; never a message, path, query, or content.
+    pub cause: SessionFailureCause,
+}
+
+/// Category of a [`SessionFailure`] (SPEC-0002 §10.4.3).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionFailureCause {
+    /// A store read failed.
+    Store,
+    /// The pinned generation is no longer available.
+    GenerationUnavailable,
+    /// A worker was still inside a model call at the shutdown deadline.
+    ShutdownTimeout,
+    /// The ranking pipeline returned a typed failure.
+    Ranking,
+    /// A stage panicked; the engine stays usable.
+    Internal,
+}
+
+impl From<&SessionError> for SessionFailureCause {
+    fn from(error: &SessionError) -> Self {
+        match error {
+            SessionError::Store { .. } => Self::Store,
+            SessionError::GenerationUnavailable => Self::GenerationUnavailable,
+            SessionError::ShutdownTimeout => Self::ShutdownTimeout,
+            SessionError::Ranking(_) => Self::Ranking,
+            SessionError::Internal(_) => Self::Internal,
+        }
+    }
 }
 
 /// One poll result (SPEC-0002 §10.4.2).
@@ -583,10 +678,16 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+    use proptest::prelude::*;
+    use proptest::test_runner::{Config as ProptestConfig, RngSeed};
 
     fn update(stage: Emission, sequence: u32) -> SearchUpdate {
+        update_for(SessionId(1), stage, sequence)
+    }
+
+    fn update_for(session_id: SessionId, stage: Emission, sequence: u32) -> SearchUpdate {
         SearchUpdate {
-            session_id: SessionId(1),
+            session_id,
             stage,
             sequence,
             is_final: false,
@@ -606,6 +707,35 @@ mod tests {
             config_version: 2,
             config_hash: String::new(),
         }
+    }
+
+    /// The messages a channel forwarder would send: every update, then the one
+    /// terminal control message of a failed session (D-0103).
+    fn drain_messages(session: &SearchSession) -> Vec<SessionMessage> {
+        let mut messages = Vec::new();
+        loop {
+            match session.next_timeout(Duration::from_millis(10)) {
+                SearchPoll::Update(update) => messages.push(SessionMessage::Update(update)),
+                SearchPoll::Timeout => break,
+                SearchPoll::Finished(outcome) => {
+                    if let Some(message) = SessionMessage::terminal(session.id(), &outcome) {
+                        messages.push(message);
+                    }
+                    break;
+                }
+            }
+        }
+        messages
+    }
+
+    fn failures(messages: &[SessionMessage]) -> Vec<SessionFailure> {
+        messages
+            .iter()
+            .filter_map(|message| match message {
+                SessionMessage::Failed(failure) => Some(*failure),
+                SessionMessage::Update(_) => None,
+            })
+            .collect()
     }
 
     /// SPEC-0002-R31: at most two undelivered updates per session.
@@ -695,6 +825,417 @@ mod tests {
                 other => panic!("expected Superseded, got {other:?}"),
             },
             other => panic!("expected Finished, got {other:?}"),
+        }
+    }
+
+    /// SPEC-0002-R35, D-0103: a post-admission failure ends the channel with
+    /// exactly one typed control message, after the updates it kept.
+    #[test]
+    fn failed_session_ends_the_channel_with_one_terminal_message() {
+        let registry = Arc::new(SessionRegistry::default());
+        let state = SessionState::new(SessionId(2), Arc::clone(&registry));
+        let session = SearchSession::new(Arc::clone(&state));
+        assert!(state.push(update_for(SessionId(2), Emission::Instant, 0)));
+        state.worker_finished(false, Some(SessionError::GenerationUnavailable));
+
+        let messages = drain_messages(&session);
+        assert!(
+            matches!(messages.first(), Some(SessionMessage::Update(update)) if update.sequence == 0)
+        );
+        let failures = failures(&messages);
+        assert_eq!(failures.len(), 1, "exactly one control message");
+        assert!(matches!(messages.last(), Some(SessionMessage::Failed(_))));
+        assert_eq!(
+            failures[0].session_id,
+            SessionId(2),
+            "identity is preserved"
+        );
+        assert_eq!(
+            failures[0].cause,
+            SessionFailureCause::GenerationUnavailable
+        );
+
+        // `Finished` repeats, and re-deriving the message never adds a second
+        // one: the outcome is created once (R35).
+        let SearchPoll::Finished(outcome) = session.next() else {
+            panic!("no terminal outcome");
+        };
+        assert!(SessionMessage::terminal(session.id(), &outcome).is_some());
+        assert_eq!(
+            drain_messages(&session).len(),
+            1,
+            "no message after Finished"
+        );
+    }
+
+    /// D-0103: a successful, cancelled, or superseded session sends no control
+    /// message; those outcomes are already visible to the caller.
+    #[test]
+    fn completed_cancelled_and_superseded_send_no_terminal_message() {
+        for (label, finish) in [("completed", 0u8), ("cancelled", 1), ("superseded", 2)] {
+            let registry = Arc::new(SessionRegistry::default());
+            let state = SessionState::new(SessionId(20), Arc::clone(&registry));
+            let session = SearchSession::new(Arc::clone(&state));
+            assert!(
+                state.push(update_for(SessionId(20), Emission::Instant, 0)),
+                "{label}"
+            );
+            match finish {
+                0 => state.worker_finished(true, None),
+                1 => {
+                    let _ = session.cancel();
+                }
+                _ => {
+                    let _ = state.supersede(SessionId(21));
+                }
+            }
+            let messages = drain_messages(&session);
+            assert!(
+                failures(&messages).is_empty(),
+                "{label} sends no control message"
+            );
+            // Cancellation and supersession drain the hand-off; completion
+            // delivers the updates it produced.
+            let expected = usize::from(finish == 0);
+            assert_eq!(messages.len(), expected, "{label}: only its updates");
+        }
+    }
+
+    /// SPEC-0002-R36, D-0103: the control message is a category and a session
+    /// id — never an error message, a component label, a path, or content — and
+    /// an update's wire form is unchanged by the untagged union (R41).
+    #[test]
+    fn terminal_message_is_a_path_free_category() {
+        let outcome = SessionOutcome::Failed {
+            last_stage: Some(Emission::Hybrid),
+            emissions: 2,
+            error: SessionError::Store {
+                component: StoreComponent::Database,
+            },
+        };
+        let message = SessionMessage::terminal(SessionId(7), &outcome).expect("a failure");
+        let value = serde_json::to_value(&message).unwrap();
+        assert_eq!(value["session_id"], serde_json::json!(7));
+        assert_eq!(value["cause"], serde_json::json!("store"));
+        let object = value.as_object().expect("an object");
+        let mut keys: Vec<&String> = object.keys().collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["cause", "session_id"], "no error text or component");
+
+        let update = update_for(SessionId(7), Emission::Refined, 3);
+        assert_eq!(
+            serde_json::to_value(SessionMessage::Update(Box::new(update.clone()))).unwrap(),
+            serde_json::to_value(&update).unwrap(),
+            "an update keeps its exact wire form"
+        );
+
+        for (error, cause) in [
+            (
+                SessionError::GenerationUnavailable,
+                SessionFailureCause::GenerationUnavailable,
+            ),
+            (
+                SessionError::ShutdownTimeout,
+                SessionFailureCause::ShutdownTimeout,
+            ),
+            (
+                SessionError::Internal("stage panic"),
+                SessionFailureCause::Internal,
+            ),
+            (
+                SessionError::Ranking(seeky_search::RankingError::NonFiniteScore {
+                    retriever: "test",
+                }),
+                SessionFailureCause::Ranking,
+            ),
+        ] {
+            let outcome = SessionOutcome::Failed {
+                last_stage: None,
+                emissions: 0,
+                error,
+            };
+            let message = SessionMessage::terminal(SessionId(7), &outcome).expect("a failure");
+            assert_eq!(failures(std::slice::from_ref(&message))[0].cause, cause);
+        }
+    }
+
+    /// One step of a randomized session lifecycle: the worker's emissions and
+    /// terminal paths interleaved with the caller's polls, cancel, and
+    /// supersession.
+    #[derive(Clone, Copy, Debug)]
+    enum Step {
+        Emit,
+        Poll,
+        Cancel,
+        Supersede,
+        Complete,
+        Fail(u8),
+        ShutdownCancel,
+        ShutdownTimeout,
+    }
+
+    fn step_strategy() -> impl Strategy<Value = Step> {
+        prop_oneof![
+            5 => Just(Step::Emit),
+            3 => Just(Step::Poll),
+            2 => Just(Step::Cancel),
+            1 => Just(Step::Supersede),
+            1 => Just(Step::Complete),
+            1 => (0u8..4).prop_map(Step::Fail),
+            1 => Just(Step::ShutdownCancel),
+            1 => Just(Step::ShutdownTimeout),
+        ]
+    }
+
+    fn terminal_step_strategy() -> impl Strategy<Value = Step> {
+        prop_oneof![
+            Just(Step::Cancel),
+            Just(Step::Supersede),
+            Just(Step::Complete),
+            Just(Step::ShutdownCancel),
+        ]
+    }
+
+    fn cause(index: u8) -> SessionError {
+        match index {
+            0 => SessionError::Store {
+                component: StoreComponent::Database,
+            },
+            1 => SessionError::GenerationUnavailable,
+            2 => SessionError::ShutdownTimeout,
+            _ => SessionError::Internal("stage panic"),
+        }
+    }
+
+    /// One executed op sequence.
+    struct Run {
+        delivered: Vec<SearchUpdate>,
+        pushes: u32,
+        outcome: Arc<SessionOutcome>,
+    }
+
+    const SESSION: SessionId = SessionId(4_242);
+    const SUPERSEDER: SessionId = SessionId(4_243);
+    const EMISSION_ORDER: [Emission; 4] = [
+        Emission::Instant,
+        Emission::Hybrid,
+        Emission::Refined,
+        Emission::Reranked,
+    ];
+
+    fn proptest_config() -> ProptestConfig {
+        ProptestConfig {
+            cases: 96,
+            // A fixed seed: the same op sequences on every run (AGENTS §6).
+            rng_seed: RngSeed::Fixed(0x5e_3a_7c_11_02_9d_44_b8),
+            ..ProptestConfig::default()
+        }
+    }
+
+    /// Take one message for the consumer; `Some` is the terminal outcome.
+    fn poll_once(
+        session: &SearchSession,
+        delivered: &mut Vec<SearchUpdate>,
+        pending: &mut usize,
+    ) -> Option<Arc<SessionOutcome>> {
+        match session.next_timeout(Duration::ZERO) {
+            SearchPoll::Update(update) => {
+                *pending = pending.saturating_sub(1);
+                delivered.push(*update);
+                None
+            }
+            SearchPoll::Timeout => None,
+            SearchPoll::Finished(outcome) => Some(outcome),
+        }
+    }
+
+    /// Execute one randomized lifecycle on a fresh session.
+    fn run(steps: &[Step]) -> (SearchSession, Run) {
+        let registry = Arc::new(SessionRegistry::default());
+        let state = SessionState::new(SESSION, Arc::clone(&registry));
+        registry.admit(SESSION, true, &state).expect("admitted");
+        let session = SearchSession::new(Arc::clone(&state));
+        let mut delivered = Vec::new();
+        let mut pushes = 0u32;
+        let mut pending = 0usize;
+        let mut stage = 0usize;
+        for step in steps {
+            match step {
+                Step::Emit => {
+                    if pending == HANDOFF_CAPACITY {
+                        assert!(
+                            poll_once(&session, &mut delivered, &mut pending).is_none(),
+                            "a full hand-off still yields its queue"
+                        );
+                    }
+                    let update = update_for(SESSION, EMISSION_ORDER[stage.min(3)], pushes);
+                    if state.push(update) {
+                        pushes += 1;
+                        pending += 1;
+                        stage += 1;
+                    }
+                }
+                Step::Poll => {
+                    let _ = poll_once(&session, &mut delivered, &mut pending);
+                }
+                Step::Cancel => {
+                    let _ = session.cancel();
+                    pending = 0;
+                }
+                Step::Supersede => {
+                    let _ = state.supersede(SUPERSEDER);
+                    pending = 0;
+                }
+                Step::Complete => state.worker_finished(true, None),
+                Step::Fail(index) => state.worker_finished(false, Some(cause(*index))),
+                Step::ShutdownCancel => {
+                    state.begin_shutdown();
+                    state.worker_cancelled();
+                    pending = 0;
+                }
+                Step::ShutdownTimeout => {
+                    state.begin_shutdown();
+                    state.shutdown_timed_out();
+                    pending = 0;
+                }
+            }
+        }
+        // A pass that has no terminal yet ends normally, as its worker would.
+        let outcome = loop {
+            match session.next_timeout(Duration::ZERO) {
+                SearchPoll::Update(update) => {
+                    pending = pending.saturating_sub(1);
+                    delivered.push(*update);
+                }
+                SearchPoll::Finished(outcome) => break outcome,
+                SearchPoll::Timeout => state.worker_finished(true, None),
+            }
+        };
+        assert_eq!(pending, 0, "every queued update is delivered or discarded");
+        assert_eq!(
+            registry.visible(),
+            0,
+            "a terminal session releases its slot"
+        );
+        assert_eq!(registry.active_interactive(), None);
+        (
+            session,
+            Run {
+                delivered,
+                pushes,
+                outcome,
+            },
+        )
+    }
+
+    /// The invariants every lifecycle interleaving must preserve.
+    fn assert_lifecycle(session: &SearchSession, run: &Run) {
+        // Exactly one terminal outcome, created once and repeated afterwards.
+        let SearchPoll::Finished(again) = session.next_timeout(Duration::ZERO) else {
+            panic!("no terminal outcome");
+        };
+        assert!(
+            Arc::ptr_eq(&run.outcome, &again),
+            "the terminal outcome is created once"
+        );
+        assert!(
+            matches!(
+                session.next_timeout(Duration::ZERO),
+                SearchPoll::Finished(_)
+            ),
+            "no update after the terminal outcome"
+        );
+
+        // At most one control message, only for a failure, and always last.
+        let mut messages: Vec<SessionMessage> = run
+            .delivered
+            .iter()
+            .cloned()
+            .map(|update| SessionMessage::Update(Box::new(update)))
+            .collect();
+        if let Some(message) = SessionMessage::terminal(session.id(), &run.outcome) {
+            messages.push(message);
+        }
+        let failures = failures(&messages);
+        assert_eq!(
+            failures.len(),
+            usize::from(matches!(*run.outcome, SessionOutcome::Failed { .. })),
+            "one control message, and only for a failure"
+        );
+        if let Some(failure) = failures.first() {
+            assert!(
+                matches!(messages.last(), Some(SessionMessage::Failed(_))),
+                "the control message follows every update"
+            );
+            assert_eq!(failure.session_id, session.id(), "identity is preserved");
+        }
+
+        // Identity: one session, gap-free sequences, non-decreasing stages.
+        for (index, update) in run.delivered.iter().enumerate() {
+            assert_eq!(update.session_id, session.id(), "identity is preserved");
+            assert_eq!(
+                update.sequence, index as u32,
+                "sequence is a gap-free prefix"
+            );
+            if index > 0 {
+                assert!(
+                    run.delivered[index - 1].stage <= update.stage,
+                    "emissions never regress"
+                );
+            }
+        }
+
+        // Accounting: the outcome counts every successful push exactly once.
+        let reported = match &*run.outcome {
+            SessionOutcome::Completed { emissions, .. }
+            | SessionOutcome::Cancelled { emissions, .. }
+            | SessionOutcome::Superseded { emissions, .. }
+            | SessionOutcome::Failed { emissions, .. } => *emissions,
+        };
+        assert_eq!(
+            reported, run.pushes,
+            "every successful push is counted once"
+        );
+        assert!(
+            run.delivered.len() as u32 <= run.pushes,
+            "a terminal outcome never invents an update"
+        );
+    }
+
+    proptest! {
+        #![proptest_config(proptest_config())]
+
+        /// SPEC-0002-R28, R35, D-0103: every interleaving of emissions, polls,
+        /// cancellation, supersession, completion, shutdown, and failure ends
+        /// with exactly one terminal outcome and at most one control message.
+        #[test]
+        fn lifecycle_interleavings_keep_one_terminal_outcome(
+            steps in prop::collection::vec(step_strategy(), 0..24),
+        ) {
+            let (session, run) = run(&steps);
+            assert_lifecycle(&session, &run);
+        }
+
+        /// SPEC-0002-R35, D-0103: a failure that arrives after a terminal
+        /// success or cancel changes nothing and adds no control message.
+        #[test]
+        fn failure_after_a_terminal_outcome_adds_no_message(
+            prefix in prop::collection::vec(terminal_step_strategy(), 1..6),
+            failure in 0u8..4,
+        ) {
+            let mut steps = prefix;
+            steps.push(Step::Fail(failure));
+            let (session, run) = run(&steps);
+            prop_assert!(
+                !matches!(*run.outcome, SessionOutcome::Failed { .. }),
+                "a terminal outcome is never replaced: {:?}",
+                run.outcome
+            );
+            prop_assert!(
+                SessionMessage::terminal(session.id(), &run.outcome).is_none(),
+                "no control message after a success or cancel"
+            );
+            assert_lifecycle(&session, &run);
         }
     }
 }

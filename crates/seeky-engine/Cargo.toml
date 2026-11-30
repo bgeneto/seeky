@@ -20,6 +20,7 @@ seeky-infer = { path = "../seeky-infer" }
 seeky-provision = { path = "../seeky-provision" }
 seeky-search = { path = "../seeky-search" }
 seeky-store = { path = "../seeky-store" }
+serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
@@ -27,7 +28,7 @@ tracing.workspace = true
 walkdir.workspace = true
 
 [dev-dependencies]
-serde.workspace = true
+proptest.workspace = true
 serde_json.workspace = true
 tracing-subscriber.workspace = true
 
