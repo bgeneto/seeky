@@ -88,6 +88,39 @@ fn unknown_or_conflicting_flags_fail_before_engine_open() {
     assert!(!data.exists());
 }
 
+/// WP-1.7: only `eval` honors a ranking document; perf measures the frozen
+/// path and must refuse it instead of recording a hash it did not run.
+#[test]
+fn perf_rejects_a_ranking_config() {
+    let fixture = support::build();
+    let config = fixture.config("ranked.json");
+    support::write(
+        &config,
+        r#"{"schema_version":1,"name":"ranked","backend":"cpu","semantic":false,"ranking":{"version":2}}"#,
+    );
+    let output = binary()
+        .env("SEEKY_BENCH_ROOT", &fixture.root)
+        .args(args(&[
+            "perf",
+            "--corpus",
+            "tiny",
+            "--config",
+            config.to_str().unwrap(),
+            "--data-dir",
+            fixture.data_dir("ranked-perf").to_str().unwrap(),
+            "--output",
+            fixture.output("ranked-perf").to_str().unwrap(),
+        ]))
+        .output()
+        .expect("run");
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("honored by `eval` only"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 /// SPEC-0003-R15
 #[test]
 fn corpus_unknown_id_is_rejected() {
