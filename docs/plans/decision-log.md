@@ -22,6 +22,35 @@ Entry format:
 
 ## Entries
 
+### D-0123 - The adjudicator deployment cooldown: keep the model, retry every 15 minutes (2026-11-30)
+- By: orchestrator, WP-1.7, SPEC-0004 §5.5
+- Question: the adjudication stopped producing rows at 1,036/5,127 (last write
+  08:27) although the process was alive and the endpoint answered a tiny
+  request. Why?
+- Evidence: one real adjudication request returned HTTP 429 with
+  `Retry-After: 17110` and "No deployments available for selected model ...
+  All deployments for selected model are in cooldown. Passed model=
+  google_ai/gemini-4-neon". `google_ai/gemini-4-hydrogen` is also cooling
+  down; a tiny request to `google_ai/claude-sonnet` returned 200. The key is
+  valid; the adjudicator model has no live deployment for about 4 h 45 min.
+- Options: wait and retry the same command, switch to another Gemini variant
+  (also down), switch to a costlier family (Claude), or grade the pairs with
+  the draft (forbidden).
+- Chosen: keep the intended third family and retry. The same
+  `run-adjudicate.ps1` command runs every 15 minutes up to 12 h, but only
+  after a cheap probe of the model, so a run never grinds through thousands
+  of 429s; the reply cache resumes at the 1,036 decisions already made and
+  the output log is written only when the pass completes. Switching to
+  Claude was rejected for now: it is a different quality/provenance claim
+  and materially more expensive on the maintainer's topped-up credits, for a
+  temporary outage that the 12 h window covers. If the cooldown outlasts the
+  window, a new entry will record the replacement model and start a fresh
+  log under its own identity.
+- Revert: delete the retry automation and run the command by hand; nothing
+  in the cache or the log depends on the schedule.
+- Links: [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.5,
+  [D-0109](decision-log.md)
+
 ### D-0122 - An unjudgeable pair is re-asked once with the document's filename (2026-11-30)
 - By: orchestrator, WP-1.7, SPEC-0004 §5.5
 - Question: the third family returned `unjudgeable` for three pooled pairs
