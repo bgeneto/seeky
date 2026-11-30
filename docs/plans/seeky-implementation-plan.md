@@ -695,10 +695,10 @@ Rules:
   one corpus document, so the "unanswerable" claim is false (the target was
   simply not pooled). Rejects are not applied without whole-corpus evidence
   (D-0116); the new pool rows stay unverified and disclosed.
-- **Tooling on main:** prompt-v1 review (115 tests, incl. the think-block
-  parser and fatal-402 abort), third-family adjudication, sdc-v2
-  prepare/assemble/check (66 tests), R24 validators (118 tests); publication
-  and B0 runners syntax-verified.
+- **Tooling on main:** prompt-v1 review (116 tests, incl. the think-block
+  parser, the fatal-402 abort, and the CLI line), third-family adjudication,
+  `sdc-v2 filter-review` (D-0116), sdc-v2 prepare/assemble/check (73 tests),
+  R24 validators (118 tests); publication and B0 runners syntax-verified.
 - **Failures:** Ubuntu 26.04 lost the Tauri apt packages (pinned 24.04); an
   inherited progressive-fixture tie and cancel race (fixed); the review
   endpoint exhausted its credits (402, queue item); AppImage misses D1 at
