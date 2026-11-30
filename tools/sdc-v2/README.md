@@ -18,9 +18,17 @@ but not the state-`draft` *set* that `qrels-drafter apply-review` requires, so
 this tool builds that working set too. Full pipeline:
 
 ```text
-pool-drafter ──► sdc_v2 prepare-review ──► qrels_drafter apply-review
-             ──► sdc_v2 assemble ──► sdc_v2 check ──► sdc_generator publish
+pool-drafter ──► sdc_v2 prepare-review ──► sdc_v2 filter-review
+             ──► qrels_drafter apply-review ──► sdc_v2 assemble
+             ──► sdc_v2 check ──► sdc_generator publish
 ```
+
+`filter-review` implements D-0116: a reviewer sees only pooled documents, so a
+`reject` verdict ("the query is unanswerable") cannot be justified from that
+evidence. It writes the log minus the dropped verdicts (byte for byte, default
+`reject`), reports the per-verdict counts, and leaves those queries with their
+carried judgments and their new pool rows unverified. Apply the filtered log
+with `qrels_drafter apply-review`; the dropped rate is disclosed in the report.
 
 Standard library only, offline, never imported by an engine crate, never ships.
 
@@ -40,7 +48,13 @@ python -m sdc_v2 prepare-review `
   --corpus <sdc-s tree> --review bench/qrels/sdc/reviews/<log>.jsonl `
   --reviewer llm:<model-id>@<immutable-revision>
 
-# 1. Assemble the draft set (SPEC-0004 4.7 draft layout, quarantined).
+# 1. Drop review verdicts the pooled evidence cannot justify (D-0116).
+python -m sdc_v2 filter-review `
+  --review bench/qrels/sdc/reviews/<log>.jsonl `
+  --output bench/qrels/sdc/drafts/<log>-filtered.jsonl `
+  --report bench/qrels/sdc/drafts/<log>-filter.json
+
+# 2. Assemble the draft set (SPEC-0004 4.7 draft layout, quarantined).
 python -m sdc_v2 assemble `
   --v1 bench/qrels/sdc/sdc-v1 `
   --pool bench/qrels/sdc/drafts/sdc-v2-review `
@@ -48,7 +62,7 @@ python -m sdc_v2 assemble `
   --corpus <sdc-s tree> `
   --report <out>/sdc-v2-assembly-report.json
 
-# 2. Validate it and read the gates (read-only; runs the generator validator).
+# 3. Validate it and read the gates (read-only; runs the generator validator).
 python -m sdc_v2 check `
   --set bench/qrels/sdc/drafts/sdc-v2 `
   --corpus <sdc-s tree>

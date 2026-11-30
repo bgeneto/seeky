@@ -14,7 +14,8 @@ from pathlib import Path
 
 from . import TOOL_ID
 from .assemble import DENSE_ONLY_SYSTEM_ID, Options, assemble
-from .check import DEFAULT_GENERATOR, check, format_report
+from .check import DEFAULT_GENERATOR, check, format_report as format_check
+from .filter_review import FilterOptions, filter_review, format_report as format_filter
 from .errors import INTERNAL_ERROR, AssemblyError
 from .prepare import PrepareOptions, format_report as format_prepare, prepare_review
 
@@ -105,6 +106,25 @@ def _prepare_parser(sub: argparse._SubParsersAction) -> None:
     parser.set_defaults(command="prepare-review")
 
 
+def _filter_parser(sub: argparse._SubParsersAction) -> None:
+    parser = sub.add_parser(
+        "filter-review",
+        help="drop unjustified review verdicts before apply-review (D-0116)",
+    )
+    parser.add_argument("--review", required=True, type=Path, help="prompt-v1 review log")
+    parser.add_argument("--output", required=True, type=Path, help="filtered log to write")
+    parser.add_argument(
+        "--drop",
+        action="append",
+        choices=("accept", "fix_grades", "fix_query", "needs_adjudication", "reject"),
+        default=None,
+        help="verdict to drop (repeatable; default: reject)",
+    )
+    parser.add_argument("--report", type=Path, default=None, help="write the JSON filter report here")
+    parser.add_argument("--force", action="store_true", help="replace an existing output")
+    parser.set_defaults(command="filter-review")
+
+
 def _check_parser(sub: argparse._SubParsersAction) -> None:
     parser = sub.add_parser(
         "check", help="run judgments validate and report the SPEC-0004 gates (read-only)"
@@ -135,6 +155,7 @@ def build_parser() -> argparse.ArgumentParser:
     _assemble_parser(sub)
     _prepare_parser(sub)
     _check_parser(sub)
+    _filter_parser(sub)
     return parser
 
 
@@ -163,6 +184,17 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(report, sort_keys=True, indent=2))
             else:
                 print(format_prepare(report))
+            return 0
+        if args.command == "filter-review":
+            options = FilterOptions(
+                review=Path(args.review),
+                output=Path(args.output),
+                drop=tuple(args.drop) if args.drop else ("reject",),
+                report=args.report,
+                force=args.force,
+            )
+            report = filter_review(options)
+            print(format_filter(report))
             return 0
         if args.command == "assemble":
             options = Options(
@@ -194,7 +226,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.json:
             print(json.dumps(report, sort_keys=True, indent=2))
         else:
-            print(format_report(report))
+            print(format_check(report))
         return code
     except AssemblyError as error:
         print(error.as_json(), file=sys.stderr)
