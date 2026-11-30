@@ -160,7 +160,8 @@ $workspace = "$env:LOCALAPPDATA\seeky-dev\wp06\wp22"
 & $python -m seeky_model_export.cli --workspace $workspace parity --model-dir $workspace\models\example `
     --dataset .\parity.dev.json
 & $python -m seeky_model_export.cli --workspace $workspace emit-manifest --model-dir $workspace\models\example `
-    --parity-report $workspace\models\example\parity.json --license-dir .\license --out $workspace\models\example-manifest
+    --parity-report $workspace\models\example\parity.json --license-dir .\license --out $workspace\models\example-manifest `
+    --load-check-records 16
 & $python -m seeky_model_export.cli --workspace $workspace screen --candidates .\candidates.json `
     --dataset .\sdc-dev --cache $workspace\cache --seeky-bench <repo>\target\debug\seeky-bench.exe --out $workspace\stage-a
 ```
@@ -175,6 +176,30 @@ structured reasons; an NPU probe runs in an isolated child, so a native crash is
 recorded and CPU parity evidence survives. `emit-manifest` writes the canonical
 `model.json` plus `parity_<component>.jsonl`, tokenizer files, variants, and
 license files; two emissions over the same inputs are byte-identical.
+
+### Load-check fixture size
+
+`seeky-infer` encodes **every** record of the manifest's parity file before it
+can answer a semantic query, so the deployed parity file is a fixed load-check
+subset, not the full parity slice. `emit-manifest --load-check-records N`
+(default 16) splits `N` evenly across every workload kind the fixture declares
+(`query`/`passage` for an embedder, `pair` for a reranker, the row's own kind
+for other roles) and copies each kind's first records in the file's stored
+order into `parity_<variant>.jsonl`. The first kind of an odd remainder takes
+the extra record, and a kind that runs short donates its surplus to the kinds
+that still have rows, so the file always carries exactly `N` records. The
+selection never depends on the clock, a random seed, or a content hash, so the
+same inputs emit the same bytes.
+
+`N` must be at least 1 and must not exceed the fixture's rows. A count too
+small to give every kind at least one record is refused, never deployed with a
+workload silently unchecked; a smaller fixture is likewise requested
+explicitly instead of silently weakening the check. The full `parity.json`
+report and the full `parity-<component>.jsonl` stay in the model directory
+untouched as bake-off evidence (the report's `vectors.item_count` keeps the
+full count). The manifest records the subset's real `bytes` and `sha256`; the
+B0 measurement of the effect lives in
+[`docs/benchmarks/results/2026-11-30-baseline-b0/r6-parity-fixture.md`](../../docs/benchmarks/results/2026-11-30-baseline-b0/r6-parity-fixture.md).
 
 ### Candidate specification
 

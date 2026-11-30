@@ -5,6 +5,16 @@ set ``seeky-infer`` loads: ``model.json``, one parity vector file per component,
 the declared tokenizer files, the deployment variants, the license files, and
 the offline export provenance. The JSON is canonical (sorted keys, no
 timestamps), so two emissions over the same inputs are byte-identical.
+
+The manifest's parity file is a fixed-size **load-check subset** of the full
+``parity-<component>.jsonl`` evidence (``DEFAULT_LOAD_CHECK_RECORDS`` records),
+because ``seeky-infer`` encodes every record parity-on-load before it can answer
+a semantic query (B0 report section 3 item 2). ``N`` is split evenly across
+every workload kind the fixture declares (query/passage, pair, image, ...), and
+each kind contributes its first records in the fixture's stored order -- never
+sampled by clock or hashed index. A kind that would go unchecked fails the
+emission. The full ``parity.json`` report and full ``parity-<component>.jsonl``
+stay in the model directory untouched as bake-off evidence.
 """
 
 from __future__ import annotations
@@ -35,6 +45,11 @@ ALLOWED_SPDX = (
 )
 FORBIDDEN_SPDX_PREFIXES = ("GPL", "AGPL", "LGPL", "CC-BY-NC", "CC-BY-ND", "CC-BY-SA")
 FORBIDDEN_SPDX = ("research-only", "proprietary", "")
+#: Parity records the deployed manifest carries for the parity-on-load check.
+#: Sixteen keeps the check meaningful without the full 1,100-record evidence
+#: cost; the per-kind split gives eight query and eight passage records for a
+#: text embedding fixture, so both prompt paths stay verified.
+DEFAULT_LOAD_CHECK_RECORDS = 16
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _IDENTIFIER = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}$")
 
@@ -160,6 +175,104 @@ def _parity_group(parity: dict[str, Any], component_name: str, graph: str, preci
     return None
 
 
+def _validate_load_check_records(count: Any) -> int:
+    if isinstance(count, bool) or not isinstance(count, int):
+        raise ManifestError("load check record count must be an integer")
+    if count < 1:
+        raise ManifestError("load check record count must be at least 1")
+    return count
+
+
+def _write_load_check_subset(
+    source: Path, destination: Path, count: int, component: str
+) -> None:
+    """Copy a deterministic per-kind sample of one parity fixture.
+
+    The manifest's check must exercise every workload the fixture declares, so
+    ``count`` is split evenly across the kinds present, in the fixture's stored
+    order (the file is sorted by id, never sampled by clock or randomness). The
+    first kind of an odd remainder takes the extra record, and a surplus from a
+    kind that runs short flows to the kinds that still have rows. When a kind
+    would end up with no record -- ``count`` smaller than the number of kinds --
+    the emission fails closed instead of deploying a check that skips it. The
+    selected rows keep the fixture's stored order, and ``count`` must not exceed
+    the file's rows: a shorter fixture would silently weaken the check.
+    """
+    rows: list[tuple[str, str]] = []
+    try:
+        with source.open("r", encoding="utf-8", newline="") as handle:
+            for line in handle:
+                record = line.strip()
+                if not record:
+                    continue
+                try:
+                    parsed = json.loads(record)
+                except json.JSONDecodeError as error:
+                    raise ManifestError(
+                        f"parity record {len(rows) + 1} of {component} is not valid JSON"
+                    ) from error
+                if not isinstance(parsed, dict):
+                    raise ManifestError(
+                        f"parity record {len(rows) + 1} of {component} is not an object"
+                    )
+                kind = parsed.get("kind")
+                if not isinstance(kind, str) or not kind:
+                    raise ManifestError(
+                        f"parity record {len(rows) + 1} of {component} has no kind"
+                    )
+                rows.append((kind, record))
+    except (OSError, UnicodeError) as error:
+        raise ManifestError(f"parity vectors for {component} cannot be read") from error
+    if not rows:
+        raise ManifestError(f"parity vectors for {component} are empty")
+    if count > len(rows):
+        raise ManifestError(
+            f"load check records {count} exceed the {len(rows)} parity records of {component}"
+        )
+
+    kinds: list[str] = []
+    available: dict[str, int] = {}
+    for kind, _ in rows:
+        if kind not in available:
+            kinds.append(kind)
+            available[kind] = 0
+        available[kind] += 1
+    base, remainder = divmod(count, len(kinds))
+    quotas = {
+        kind: min(base + (1 if position < remainder else 0), available[kind])
+        for position, kind in enumerate(kinds)
+    }
+    leftover = count - sum(quotas.values())
+    while leftover > 0:
+        for kind in kinds:
+            if leftover == 0:
+                break
+            if quotas[kind] < available[kind]:
+                quotas[kind] += 1
+                leftover -= 1
+    uncovered = [kind for kind in kinds if quotas[kind] == 0]
+    if uncovered:
+        raise ManifestError(
+            f"load check records {count} cannot cover the {len(kinds)} parity kinds of "
+            f"{component} ({', '.join(kinds)}); request at least {len(kinds)}"
+        )
+
+    selected: list[str] = []
+    taken = dict.fromkeys(kinds, 0)
+    for kind, record in rows:
+        if taken[kind] < quotas[kind]:
+            selected.append(record)
+            taken[kind] += 1
+    text = "\n".join(selected) + "\n"
+    temporary = destination.with_name(destination.name + ".tmp")
+    try:
+        temporary.write_text(text, encoding="utf-8", newline="\n")
+        temporary.replace(destination)
+    except OSError as error:
+        temporary.unlink(missing_ok=True)
+        raise ManifestError(f"parity vectors for {component} cannot be written") from error
+
+
 def build_manifest(
     *,
     model_dir: Path,
@@ -168,8 +281,10 @@ def build_manifest(
     license_dir: Path,
     out_dir: Path,
     deadline: Deadline,
+    load_check_records: int = DEFAULT_LOAD_CHECK_RECORDS,
 ) -> dict[str, Any]:
     """Construct the manifest and copy every referenced artifact into ``out_dir``."""
+    load_check_records = _validate_load_check_records(load_check_records)
     spec = load_model_spec(model_dir)
     deadline.check("emit-manifest:plan")
     provenance = provenance_summary(model_dir)
@@ -247,7 +362,9 @@ def build_manifest(
             raise ManifestError(f"parity vectors for {component.name} are missing")
         vectors_name = f"parity_{entry['name']}.jsonl"
         if vectors_name not in vectors_copied:
-            shutil.copyfile(vectors_source, out_dir / vectors_name)
+            _write_load_check_subset(
+                vectors_source, out_dir / vectors_name, load_check_records, component.name
+            )
             vectors_copied.add(vectors_name)
         components.append(
             {
@@ -313,10 +430,12 @@ def emit_manifest(
     license_dir: str | Path,
     out_dir: Path,
     deadline: Deadline,
+    load_check_records: int = DEFAULT_LOAD_CHECK_RECORDS,
 ) -> dict[str, Any]:
     """Write the complete, self-contained model directory atomically."""
     model_dir = Path(model_dir)
     out = Path(out_dir)
+    load_check_records = _validate_load_check_records(load_check_records)
     parity = _load_parity(parity_path, model_dir)
     if parity.get("status") != "ok":
         raise ManifestError("parity report is not successful")
@@ -333,6 +452,7 @@ def emit_manifest(
             license_dir=Path(license_dir),
             out_dir=temporary,
             deadline=deadline,
+            load_check_records=load_check_records,
         )
         shutil.copyfile(model_dir / "export-provenance.json", temporary / "export-provenance.json")
         validate_manifest(manifest, temporary)
@@ -469,6 +589,7 @@ def _validate_artifact(artifact: Any, directory: Path) -> None:
 
 __all__ = [
     "ALLOWED_SPDX",
+    "DEFAULT_LOAD_CHECK_RECORDS",
     "ManifestError",
     "build_manifest",
     "emit_manifest",
