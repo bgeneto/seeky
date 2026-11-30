@@ -18,7 +18,10 @@ confirmation template, the driver, and the evidence checklists.
   [`bekko-a8m`](../../../adr/0043-default-text-embedding-model.md) still leads
   the other compact finalists on unseen `sdc-v2` `test` data, or whether the
   ADR-0043 revert rule fires. The three compact finalists are `bekko-a8m`
-  (baseline/provisional default), `bekko-a25m`, and `granite-97m-r2`.
+  (baseline/provisional default), `bekko-a25m`, and `granite-97m-r2`. This
+  confirmation decides the **embedder**, not Q1: Q1 compares the default
+  pipeline against BM25-only and the PoC, needs the pipeline panel, and is not
+  claimed here.
 - **WP-2.10 Stage B/C** asks whether structure-aware chunking at
   `256/32/24` (SPEC-0008 §4.5 v0.5, ADR-0033 decision 2) beats, ties, or loses
   to the deployed 1,200/200 character window and to `384/48` in a dense space.

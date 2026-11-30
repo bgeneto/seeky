@@ -173,7 +173,8 @@ Proposed sentence for the new ADR, so the rule is unambiguous:
 | 2.6 | Done | Stage 0/A/B as recorded plus Stage C on `sdc-v2` `test`:
 <confirmation id>, <N> queries, the three compact finalists, report and raw
 runs in [`benchmarks/results/2026-11-30-embedding-stage-c/`](../benchmarks/results/2026-11-30-embedding-stage-c/report.md);
-ADR-XXXX (supersedes ADR-0043). | Q1/Q2 <result>; `bekko-a8m` <confirmed /
+ADR-XXXX (supersedes ADR-0043). | Q2 <result> (the relative slice/category
+rule; Q1 is the pipeline panel's gate and is not claimed here); `bekko-a8m` <confirmed /
 superseded by X>; mid tier remains unresolved and is a new bake-off; the
 execution depends on the `bakeoff --judgment-set` selector (the WP-2.2 harness
 gap recorded in the Stage C README). No requirement is Verified beyond what the

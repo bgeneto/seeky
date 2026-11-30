@@ -11,7 +11,7 @@
 |---|---|
 | Work package / spec | WP-2.6 Stage C, WP-2.10 Stage B/C / SPEC-0005 R30, SPEC-0008 §5.7, SPEC-0003-R21 |
 | Hypothesis | The provisional default `bekko-a8m` holds its Stage B lead over `bekko-a25m` and `granite-97m-r2` on unseen `sdc-v2` test data, Q2 included; structure-aware 256/32 chunking is at least a quality tie with the deployed 1,200/200 window in a dense space. |
-| Gate(s) | Q1, Q2 on `sdc-v2` test; Stage C significant-loss rule of [ADR-0043](../../../adr/0043-default-text-embedding-model.md) decision 5; ADR-0033 quality/cost criteria (see the evidence file) |
+| Gate(s) | Q2 (language slice and query category, relative to the baseline) and the Stage C significant-loss rule of [ADR-0043](../../../adr/0043-default-text-embedding-model.md) decision 5; ADR-0033 quality/cost criteria (see the evidence file). Q1 is the separate pipeline panel's gate and is **not** claimed by this embedder confirmation. |
 | Decision | `TBD` — confirm `bekko-a8m`, or supersede ADR-0043 with the winning finalist; and 256/32 / 384/48 / reject for ADR-0033 |
 | Commit | `TBD` (the queue records the commit and the clean-tree state; a dirty tree fails the guard) |
 | Config hash | `TBD` — per system in `results.json`; the run config is [`configs/stage-c-cpu.json`](configs/stage-c-cpu.json), byte-equivalent to `b0-poc-cpu` |
