@@ -846,6 +846,9 @@ roadmap (§6), with the date.
   without touching any other cached decision (D-0122).
 
 ### Changed
+- The `publish-assets` workflow rebuilds the pack files on the runner from
+  committed `pack.json` recipes at pinned upstream revisions and refuses any
+  byte the manifest does not pin; its `source_dir` input is gone (D-0156).
 - **CI PR turnaround:** temporarily gated `Hardware-free tests` (Windows and
   Ubuntu) and `Fuzz smoke (per parser family)` off `pull_request` runs in
   `.github/workflows/ci.yml`; both still run on `push` to `main` and
