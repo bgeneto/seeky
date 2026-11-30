@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Draft (v0.7 revision for [ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md); v0.6 R1–R32 remain Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029; v0.5/v0.6 maintainer revisions for ADR-0042/ADR-0037); awaiting acceptance review before WP-6.7 starts) |
+| Status | Accepted (delegated: llm:gemini-4-neon@2026-11-30, ADR-0029; v0.7 revision for [ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md); v0.6 R1–R32 Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029; v0.5/v0.6 maintainer revisions for ADR-0042/ADR-0037)) |
 | Version | 0.7 |
 | Owner | Maintainer (v0.7 revision written by an agent under [ADR-0029](../adr/0029-autonomous-agent-operation.md)) |
 | Phase / work packages | Phase 6 — WP-6.1, WP-6.2, WP-6.3, WP-6.4, WP-6.5, WP-6.7 (WP-6.6 is the maintainer's clean-VM validation and is out of scope) |
@@ -10,17 +10,14 @@
 | Governing docs | vision P3, P4; [ADR-0007](../adr/0007-temporary-lfs-model-asset.md), [ADR-0010](../adr/0010-no-account-no-license-key.md), [ADR-0011](../adr/0011-slim-first-run-provisioning.md) (superseded by [ADR-0042](../adr/0042-pinned-asset-manifest-on-github-releases.md)), [ADR-0016](../adr/0016-cpu-first-npu-ready-execution.md), [ADR-0018](../adr/0018-lexical-first-availability.md), [ADR-0022](../adr/0022-permissive-license-gate.md), [ADR-0037](../adr/0037-d2-default-download-350-mb.md), [ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md); [`architecture/distribution-and-provisioning.md`](../architecture/distribution-and-provisioning.md) §1–§13; SPEC-0001 §4.2/§4.4, SPEC-0002 (v1 command surface), SPEC-0005 §4.1, SPEC-0006 §4.1/§4.3, [SPEC-0012](SPEC-0012-execution-providers-and-npu.md) v0.5 |
 | Benchmark gates | D1 (installer ≤ 25 MB), D2 (default first-run download ≤ 350 MB, ADR-0037), O3 (CPU OCR pack ≤ 150 MB) — methodology §5.3/§5.4; CUDA pack download and installed sizes reported per platform outside D2 (ADR-0050 decision 8) |
 
-> **Draft (v0.7, ADR-0050).** Written to the [template](_template.md). The v0.6
+> **Accepted (v0.7, ADR-0050; delegated: llm:gemini-4-neon@2026-11-30, ADR-0029).** Written to the [template](_template.md). The v0.6
 > baseline (R1–R32, ADR-0042 compiled-in manifest on GitHub Releases) remains
 > Accepted; v0.7 adds §3.7 (R33–R38) and §4.9 for the opt-in NVIDIA CUDA
 > acceleration pack (WP-6.7): the `vendor_user_accepted` licence status, the
 > second compile-time NVIDIA origin, archive-plus-member SHA-256 pinning and
 > contained extraction (`.zip`/`.tar.xz`), local terms acceptance before any
 > request, atomic pack install/removal, the CUDA-enabled ORT build as a Seeky
-> runtime asset, and publisher refusal of `vendor_user_accepted` files. No
-> WP-6.7 code may be written until an independent acceptance reviewer records
-> its verdict in the PR ([ADR-0029](../adr/0029-autonomous-agent-operation.md)
-> §4 step 2).
+> runtime asset, and publisher refusal of `vendor_user_accepted` files.
 
 ## 1. Problem and goal
 

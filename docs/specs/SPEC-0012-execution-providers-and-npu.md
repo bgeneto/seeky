@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Draft (v0.5 revision for [ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md); v0.4 R1–R14 and R25–R30 base remain Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029); awaiting acceptance review before WP-5.8 starts) |
+| Status | Accepted (delegated: llm:gemini-4-neon@2026-11-30, ADR-0029; v0.5 revision for [ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md); v0.4 R1–R14 and R25–R30 base Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029)) |
 | Version | 0.5 |
 | Owner | Maintainer (v0.5 revision written by an agent under [ADR-0029](../adr/0029-autonomous-agent-operation.md)) |
 | Phase / work packages | Phase 5 — WP-5.1, WP-5.2, WP-5.3, WP-5.4, WP-5.5, WP-5.6, WP-5.7 (superseded by WP-5.8), WP-5.8, WP-5.9 |
@@ -10,12 +10,10 @@
 | Governing docs | vision P1, P2, P4, P8; [ADR-0016](../adr/0016-cpu-first-npu-ready-execution.md), [ADR-0019](../adr/0019-single-inference-engine.md), [ADR-0022](../adr/0022-permissive-license-gate.md), [ADR-0025](../adr/0025-automatic-provider-opt-in-gpu-tier-full-speed.md), [ADR-0038](../adr/0038-release-1-0-cpu-only-npu-deferred.md), [ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md); [`architecture/inference-and-models.md`](../architecture/inference-and-models.md) §2–§3, §7; [`architecture/overview.md`](../architecture/overview.md) §4; [SPEC-0005](SPEC-0005-model-manifest-and-ort-adapter.md) §4.1–§4.4, [SPEC-0006](SPEC-0006-storage-index-backends-and-generations.md) §4.3 |
 | Benchmark gates | R3, R6, S5 (methodology §5); NPU vector parity (SPEC-0005 §4.1 thresholds, kill criterion K3); new-engine margin for the native OpenVINO path (methodology §8.6); CUDA 1.0 pack gate (ADR-0050 decision 9, WP-5.9: embedder parity, ≥ 2.0× T2 CPU indexing throughput with 95 % CI, S5 ≤ 1.5, R6 ≤ 3 s warm cache, peak RSS and peak VRAM reported) |
 
-> **Draft (v0.5, ADR-0050).** Written to the [template](_template.md). The v0.4
+> **Accepted (v0.5, ADR-0050; delegated: llm:gemini-4-neon@2026-11-30, ADR-0029).** Written to the [template](_template.md). The v0.4
 > provider-layer baseline (R1–R14, R25–R30) remains Accepted; v0.5 supersedes
 > R23/R24, amends R9, R10, and R30, and adds R31–R38 for the opt-in NVIDIA CUDA
-> acceleration pack (WP-5.8, WP-5.9). No WP-5.8 code may be written until an
-> independent acceptance reviewer records its verdict in the PR
-> ([ADR-0029](../adr/0029-autonomous-agent-operation.md) §4 step 2).
+> acceleration pack (WP-5.8, WP-5.9).
 
 ## 1. Problem and goal
 

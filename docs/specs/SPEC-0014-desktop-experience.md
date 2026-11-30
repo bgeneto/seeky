@@ -2,20 +2,18 @@
 
 | Field | Value |
 |---|---|
-| Status | Draft (v0.5 CUDA revision for [ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md) / WP-7.11; v1 R1–R17 Accepted 2026-11-27 and v2 R18–R64 Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) remain unchanged; awaiting acceptance review before WP-7.11 starts) |
+| Status | Accepted (delegated: llm:gemini-4-neon@2026-11-30, ADR-0029; v0.5 CUDA revision for [ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md) / WP-7.11; v1 R1–R17 Accepted 2026-11-27 and v2 R18–R64 Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) remain unchanged) |
 | Version | 0.5 (adds WP-7.11 opt-in CUDA acceleration pack in Settings: R65–R71, §2.2, §3.2, §4.16, §5.13, §6.1 v0.5 tests, §7.5; v1 R1–R17 and v2 R18–R64 unchanged) |
 | Owner | Maintainer (v0.5 revision written by an agent under [ADR-0029](../adr/0029-autonomous-agent-operation.md)) |
-| Phase / work packages | Phase 7 — WP-7.1, WP-7.2 (v1, implemented); WP-7.3–WP-7.9 (v2); WP-7.11 (CUDA pack in Settings, this draft) |
+| Phase / work packages | Phase 7 — WP-7.1, WP-7.2 (v1, implemented); WP-7.3–WP-7.9 (v2); WP-7.11 (CUDA pack in Settings) |
 | Crates touched | `seeky-desktop` only (`apps/desktop` React UI, its typed frontend API, the Tauri shell command set and capability file); no engine crate, no engine API, no SPEC-0002 payload |
 | Governing docs | [vision](../product/vision.md) §2 P1–P8, §5.2–§5.3, §6; [ADR-0006](../adr/0006-narrow-webview-capabilities.md); [ADR-0012](../adr/0012-two-themes-minimal-ui-en-pt.md); [ADR-0015](../adr/0015-engine-first-architecture.md); [ADR-0018](../adr/0018-lexical-first-availability.md); [ADR-0021](../adr/0021-no-generative-models-in-product.md); [ADR-0022](../adr/0022-permissive-license-gate.md); [ADR-0023](../adr/0023-multimodal-ready-engine.md); [ADR-0024](../adr/0024-source-code-indexing-opt-in.md); [ADR-0025](../adr/0025-automatic-provider-opt-in-gpu-tier-full-speed.md); [ADR-0027](../adr/0027-progressive-reranking-budget.md); [ADR-0029](../adr/0029-autonomous-agent-operation.md); [ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md); [architecture overview](../architecture/overview.md) §3, §6; [SPEC-0002](SPEC-0002-engine-api.md) §4.3–§4.4, §5.4, §9.4.3–§9.4.5, §10 (v2); [SPEC-0007](SPEC-0007-indexing-pipeline.md) §4.4–§4.5; [SPEC-0011](SPEC-0011-snippet-engine.md) §4.1, §5.5; [SPEC-0012](SPEC-0012-execution-providers-and-npu.md) v0.5 §4.2–§4.3; [SPEC-0013](SPEC-0013-provisioning-and-distribution.md) v0.7 §4.3–§4.5; [SPEC-0008](SPEC-0008-document-extraction.md) §4 (locators, code-indexing setting) |
 | Benchmark gates | None locked and none claimed. No retrieval, indexing, inference, provisioning, or asset-size behavior changes. v2 records UI-side timings as diagnostics for its own report (§6.2); it claims no S*/I*/R*/D*/O*/V*/Q* row |
 
-> **Draft (v0.5, ADR-0050).** Written to the [template](_template.md). v1
+> **Accepted (v0.5, ADR-0050; delegated: llm:gemini-4-neon@2026-11-30, ADR-0029).** Written to the [template](_template.md). v1
 > (R1–R17) and v2 (R18–R64) remain Accepted; v0.5 adds §2.2, §3.2 (R65–R71),
 > §4.16, §5.13, §6.1 v0.5 component tests, and §7.5 for WP-7.11 (opt-in NVIDIA
-> CUDA acceleration pack in Settings). No WP-7.11 code may be written until an
-> independent acceptance reviewer records its verdict in the PR
-> ([ADR-0029](../adr/0029-autonomous-agent-operation.md) §4 step 2).
+> CUDA acceleration pack in Settings).
 
 ## 1. Problem and goal
 
