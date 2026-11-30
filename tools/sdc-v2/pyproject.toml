@@ -1,0 +1,13 @@
+[project]
+name = "sdc-v2"
+version = "0.1.0"
+description = "Assembly of the sdc-v2 judgment set from sdc-v1 plus a reviewed pool (development only)"
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+authors = [{ name = "Seeky contributors" }]
+dependencies = []
+
+# Intentionally no build-system: the tool is used from the repository with
+# PYTHONPATH=tools/sdc-v2. Standard library only; it never ships and is never
+# imported by an engine crate.
