@@ -678,13 +678,14 @@ Rules:
 
 ### Morning report (2026-11-30, in progress - final after the sdc-v2 B0)
 
-- **Review:** complete, 302/302 (`llm:deepseek-v4.1-flash`, prompt v1); accept 8, fix_grades 96, fix_query 36, needs_adjudication 6, reject 156; 47.63 % of 7,945 compared pairs changed; four categories below 70 % agreement.
-- **Adjudication:** 3,687/5,127 decided by `llm:gemini-4-neon`, 0 failures; removing the reasoning/effort parameter (D-0130, supersedes D-0124) raised throughput from ~5 to ~40-70 pairs/min and ended the 8,192-token truncations that had read as parse errors.
-- **sdc-v2:** not published yet; the post-adjudication chain is one precondition-checked script (apply -> assemble -> check -> publish -> strict validate) validated offline at 8/8 gates.
-- **Sprint wave 1 (main):** #116 pinned pack + D2 350 MB correction, #117 bench config-hash/variant/run-record fixes, #119 typed desktop API + WP-7.8 tests, #120 analyzer routing (Uniform kept), #121 `search_ranked` + post-R58 B1; ADR-0043/0044 accepted; WP-3.4/7.5/7.7 merged.
-- **Open:** #118 (WP-4.3 terminal outcome) passes CI and awaits the SPEC-0002 v2.1 re-review; its transport is the UI half of R27's blocker.
-- **Failure:** the WP-3.4 cleanup emptied `bench/corpora/sdc/sdc-s`; rebuilt deterministically, corpus hash `3dbc2e22...` re-verified, W1 confirmed and stopped.
-- **Next:** finish adjudication -> publish/validate -> B0 dev runs (PoC vs BM25 vs dense-only, paired CIs, Q2/Q3, unjudged disclosure) -> R24 Implemented; then wave 3 (7.6, 7.9, R27 UI, WP-3.1 leftovers).
+- **Review:** complete, 302/302 (`llm:deepseek-v4.1-flash`, prompt v1); 47.63 % of 7,945 compared pairs changed; four categories below 70 % agreement.
+- **Adjudication:** 5,127 rows by `llm:gemini-4-neon` (5,116 adjudicated, 11 unjudgeable); one evidence pass filled validated `evidence_passage_ids` for 318 grade 2/3 pairs.
+- **sdc-v2:** not published. 57 dev queries (158 pairs) were excluded and recorded (D-0133, `bench/qrels/sdc/reviews/sdc-v2-dev.excluded-queries.jsonl`); the assembled draft has 303 dev queries.
+- **Gate that stops publication:** `frozen_pool_has_no_unjudged_candidate`, 2,313 pooled pairs across 192 queries (153 reject-derived, 39 `fix_grades`). The plan skips reject-derived grade-0 drafts and unlisted documents, so they were never decided; no new adjudication pass was started.
+- **Second blocker:** `judgments validate --allow-draft` rejects the filtered set for an odd split stratum (31), a balance rule that a recorded exclusion changes.
+- **Sprint wave 1/3:** #116 pinned pack, #117 bench/infer fixes, #118 terminal outcome + SPEC-0002 v2.1, #119 WP-7.8, #120 analyzer routing, #121 `search_ranked`, #122 WP-7.6, #123 WP-3.1 suites, #124 WP-7.9 (in CI); ADR-0043/0044 accepted.
+- **Failure:** WP-3.4's cleanup emptied `bench/corpora/sdc/sdc-s`; rebuilt deterministically, hash `3dbc2e22...` re-verified.
+- **Next (needs approval):** finish the 2,313 unjudged pairs by the two implicit-acceptance rules (a rejected query verifies its draft zeros; an unlisted document in a `fix_grades` row is accepted) or by a targeted third-family pass; then publish and run B0.
 
 Kept current by the commit that completes or changes an action: remove
 finished items and add the next ones, so this list never points at done work.
