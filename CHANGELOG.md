@@ -835,6 +835,15 @@ roadmap (§6), with the date.
 
 ### Product decisions
 
+- Asset distribution is simplified (ADR-0042, maintainer decision; supersedes
+  ADR-0011's source and trust). The asset manifest is a committed file compiled
+  into the app, and every file is pinned by SHA-256 and fetched
+  content-addressed from a GitHub release `assets-<manifest_id>` of this
+  repository. There is no asset-signing key, no Cloudflare R2 bucket, and no
+  CI secret beyond the job's GitHub token. Changing an asset now ships with an
+  app update. vision.md, SPEC-0013 v0.5, SPEC-0015 v0.5, and the distribution
+  architecture are revised; SPEC-0013 R1–R5, R13, R15, R16 and SPEC-0015 R29,
+  R31 are Open until the WP-6.1/6.2 and WP-9.1/9.2 rework.
 - The S/I/R/D budgets are locked v1 (ADR-0040): S1–S6, I1–I5, R1–R6, and
   D1/D2 stay at their methodology §5 values; O1–O4 and V1–V5 stay provisional
   until their Stage B, and Q1–Q8 are not locked. Locked means fixed, not met:

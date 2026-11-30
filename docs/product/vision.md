@@ -104,8 +104,9 @@ Derived principles (equally binding):
 - Metadata filters: folder, extension/type, modified date, size.
 - Embedded storage only (SQLite + embedded lexical/vector indexes).
 - CPU inference everywhere (1.0 ships CPU-only; [ADR-0038](../adr/0038-release-1-0-cpu-only-npu-deferred.md)).
-- Slim installer; first-run download of models/runtimes from the `seeky`
-  Cloudflare R2 bucket; fully offline afterward ([ADR-0011](../adr/0011-slim-first-run-provisioning.md)).
+- Slim installer; first-run download of models/runtimes from the project's
+  GitHub Releases, pinned by SHA-256 hashes compiled into the app; fully offline
+  afterward ([ADR-0042](../adr/0042-pinned-asset-manifest-on-github-releases.md)).
 - Light and dark themes; English and Portuguese UI ([ADR-0012](../adr/0012-two-themes-minimal-ui-en-pt.md)).
 - Windows first; macOS and Linux as cross-platform targets before 1.0 GA.
 
@@ -138,7 +139,7 @@ Derived principles (equally binding):
 - A small installer (budget in [`../benchmarks/methodology.md`](../benchmarks/methodology.md)).
 - On first launch, filename and lexical search work immediately.
 - Inference runtimes, the default embedding model, and the reranker are
-  downloaded in the background from public, signed, checksummed assets; semantic
+  downloaded in the background from public, hash-pinned assets; semantic
   search activates when they are verified and as background embedding coverage
   grows.
 - OCR is an optional asset pack.

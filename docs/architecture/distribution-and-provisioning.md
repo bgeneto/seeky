@@ -3,34 +3,37 @@
 | Field | Value |
 |---|---|
 | Status | Accepted target contract |
-| Date | 2026-11-27 (v2) |
-| Governs | Installer contents, asset bucket, manifest, download/verify/install, offline use, updates |
-| Related | [ADR-0011](../adr/0011-slim-first-run-provisioning.md), [ADR-0018](../adr/0018-lexical-first-availability.md), [ADR-0016](../adr/0016-cpu-first-npu-ready-execution.md), [ADR-0022](../adr/0022-permissive-license-gate.md) |
+| Date | 2026-11-30 (v3, [ADR-0042](../adr/0042-pinned-asset-manifest-on-github-releases.md)) |
+| Governs | Installer contents, asset hosting, manifest, download/verify/install, offline use, updates |
+| Related | [ADR-0042](../adr/0042-pinned-asset-manifest-on-github-releases.md) (supersedes [ADR-0011](../adr/0011-slim-first-run-provisioning.md)), [ADR-0018](../adr/0018-lexical-first-availability.md), [ADR-0016](../adr/0016-cpu-first-npu-ready-execution.md), [ADR-0022](../adr/0022-permissive-license-gate.md) |
 
 ## 1. Decision summary
 
 - The installer is small and contains the app plus the Tier-0 dependencies that
   lexical search needs (for example PDFium), within the installer budget.
 - Inference runtimes, models, tokenizers, and optional packs (OCR) are
-  downloaded from the public `seeky` Cloudflare R2 bucket, verified, and cached.
+  downloaded from a public GitHub release of this repository, verified against
+  SHA-256 hashes compiled into the app, and cached (ADR-0042).
 - **Search works before provisioning completes** (filename + lexical); semantic
   stages activate as assets verify ([ADR-0018](../adr/0018-lexical-first-availability.md)).
 - No account, license key, or credentials; downloads carry no user data.
 - After provisioning, Seeky runs fully offline.
 
-## 2. Bucket and endpoints
+## 2. Hosting and endpoints
 
 | Item | Value |
 |---|---|
-| Provider | Cloudflare R2 |
-| Bucket | `seeky` (R2 identifiers are lowercase; product name Seeky) |
-| Access | Public, read-only, immutable versioned keys |
+| Provider | GitHub Releases of this repository |
+| Release | `assets-<manifest_id>`, one per manifest, never edited after publication |
+| Asset name | the file's lowercase SHA-256 hex (content-addressed) |
+| Access | Public, read-only |
 | Client credentials | None embedded |
-| Transport | HTTPS only, plus per-file SHA-256 and manifest signature |
-| Base URL | Build-time `SEEKY_ASSET_BASE_URL`, overridable for development/testing |
+| Transport | HTTPS only (redirects only to HTTPS), plus per-file SHA-256 pinned in the binary |
+| Sources | Compile-time list, default `https://github.com/bgeneto/seeky/releases/download/assets-<manifest_id>`; debug builds may override |
 
-A production build uses a Cloudflare custom domain in front of the bucket.
-Public listing is unnecessary; clients fetch only manifest-referenced keys.
+The client fetches only `<source>/<sha256>` for files that the embedded
+manifest pins. Because the hash is the identity, a mirror can be added without
+changing trust.
 
 ## 3. Asset classes
 
@@ -46,12 +49,14 @@ Public listing is unnecessary; clients fetch only manifest-referenced keys.
 
 GPU runtimes are not part of the default asset set ([ADR-0016](../adr/0016-cpu-first-npu-ready-execution.md)).
 
-## 4. Object layout
+## 4. Install layout
+
+Hosted files are flat and named by SHA-256 (§2). The tree below is the
+manifest's `path` namespace, the names files take inside the asset cache. It is
+not a URL layout. The manifest itself is a repository file,
+`crates/seeky-provision/manifests/<channel>.json`, compiled into the app.
 
 ```text
-channels/
-  stable/manifest.json            (+ manifest.json.sig)
-  beta/manifest.json              (+ manifest.json.sig)
 runtimes/
   onnxruntime/<version>/<os>-<arch>/...
   ep-openvino/<version>/<os>-<arch>/...
@@ -65,16 +70,19 @@ models/
 licenses/
   <asset-id>/LICENSE.txt
   <asset-id>/NOTICE.txt
-offline/
-  seeky-assets-<channel>-<date>-<os>-<arch>.zip   (air-gapped bundle, signed)
 ```
 
-Keys are immutable once published; a new revision gets a new path.
+Offline bundle: `seeky-assets-<manifest_id>-<os>-<arch>.zip`, a ZIP of files
+named by SHA-256. It is verified against the embedded manifest and needs no
+signature. Published files are immutable; a new revision gets a new manifest
+and a new release.
 
 ## 5. Manifest
 
-A small JSON document validated against a Rust serde schema; Ed25519-signed
-(detached signature) with the public key compiled into the app.
+A small JSON document validated against a Rust serde schema. It is committed
+to the repository and compiled into the app, which trusts only those bytes. No
+manifest, key, or signature is fetched at runtime (ADR-0042). SPEC-0013 §4.1 is
+the normative schema; the sketch below predates its `files[]` refinement.
 
 Required fields:
 
@@ -113,15 +121,14 @@ Required fields:
 
 1. App starts; lexical/filename search is available immediately.
 2. Detect OS, architecture, CPU features, NPU vendor/driver, RAM, free disk.
-3. Fetch the channel manifest (conditional request, cached copy if valid);
-   verify signature.
+3. Read the channel manifest compiled into the app (no network request).
 4. Select the **smallest compatible set**: ORT CPU + embedder CPU variant +
    reranker CPU variant; NPU runtime/variants only when a supported NPU and
    driver are present.
 5. Skip assets already present with valid hashes.
 6. Download to temporary files: HTTP range resume, bounded retries with
    exponential backoff, measured concurrency limit, progress in bytes.
-7. Verify SHA-256 and (for the manifest) the signature; reject anything else.
+7. Verify each file's SHA-256 against the embedded manifest; reject anything else.
 8. Atomically move into the immutable versioned asset cache; write
    `provisioned.json`.
 9. Load models, run parity vectors, enable semantic stages; background
@@ -153,13 +160,14 @@ import**.
 ## 8. Security
 
 - HTTPS only; reject redirects to non-HTTPS.
-- Verify every file hash before use; verify the manifest signature always in
-  release builds.
+- Verify every file hash before use against the manifest compiled into the
+  app; never fetch a manifest, key, or signature at runtime.
 - Reject path traversal and absolute paths in manifest keys.
 - Load native libraries only from the app-controlled asset cache, by absolute
   path; never from `PATH` or user-selected directories.
-- No write credentials in the client; publishing uses a separate CI-only
-  credential and signing key (key management documented in the release spec).
+- No write credentials in the client. Publishing runs in a maintainer-triggered
+  CI job with only its own GitHub token; it uploads to a draft release, and the
+  maintainer publishes the release and merges the manifest.
 - Release checklist includes runtime CVE review and license review.
 
 ## 9. Licensing and attribution
@@ -171,7 +179,8 @@ import**.
 
 ## 10. Updates
 
-- App updates may point to a newer manifest; asset revisions are new IDs.
+- An app update embeds a newer manifest; asset revisions are new IDs and a new
+  `assets-<manifest_id>` release, published before the app (ADR-0042).
 - Compatibility is verified before activation; rollback keeps the previous set.
 - A new embedding recipe triggers a background index generation build; the old
   generation serves until promotion ([indexing](indexing.md)).
@@ -183,8 +192,8 @@ import**.
 | Failure | Behavior |
 |---|---|
 | Network offline | Lexical search works; retry and offline import offered |
-| Manifest unavailable | Use cached valid manifest; otherwise retry later |
-| Manifest signature invalid | Refuse; security error surfaced; keep current assets |
+| Asset source unavailable | Keep current assets; retry later or import a bundle |
+| Manifest from a non-embedded source (release build) | Refuse; security error surfaced; keep current assets |
 | Checksum mismatch | Delete temp file, retry once, then report the asset |
 | Disk full | Stop before partial install; show required vs free space |
 | Unsupported or failing NPU | Use CPU variants; NPU hidden in diagnostics |
@@ -197,7 +206,8 @@ The PoC read CPU/CUDA models, ORT, OpenVINO, and PDFium from a local Gety
 installation and bundled an OpenVINO IR via Git LFS. Migration (provisioning
 phase of the plan):
 
-1. Define the manifest schema and signing flow (spec). **Done** (WP-6.1).
+1. Define the manifest schema and signing flow (spec). **Done** (WP-6.1);
+   re-done for compile-time pinning by ADR-0042 (SPEC-0013 v0.5).
 2. Export, benchmark, and publish the selected models and runtimes.
 3. Replace Gety path discovery with the asset resolver; remove env-var paths
    except development overrides. **Path discovery and the release-build
@@ -225,7 +235,7 @@ asset resolver or `SEEKY_DEV_MODEL_DIR`.
   once, provisions, and searches semantically.
 - No account, key, or credential is ever requested.
 - Interrupted downloads resume or restart without corrupting the cache.
-- Hash and signature failures are rejected and reported.
+- Hash failures and foreign manifests are rejected and reported.
 - The app works offline after provisioning; offline bundle import works.
 - A failed update leaves the previous verified assets usable.
 - No document content or identifying data appears in any request.

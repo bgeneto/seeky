@@ -33,7 +33,7 @@ Template: [`_template.md`](_template.md).
 | [0008](0008-no-sidecar-no-http-api.md) | No sidecar service or HTTP API | Accepted |
 | [0009](0009-mit-license.md) | MIT license for Seeky source | Accepted |
 | [0010](0010-no-account-no-license-key.md) | No account, activation, or license key | Accepted |
-| [0011](0011-slim-first-run-provisioning.md) | Slim first-run provisioning from Cloudflare R2 | Accepted (amended by 0018) |
+| [0011](0011-slim-first-run-provisioning.md) | Slim first-run provisioning from Cloudflare R2 | Superseded by 0042 (amended by 0018) |
 | [0012](0012-two-themes-minimal-ui-en-pt.md) | Two themes, minimal UI, English/Portuguese UI | Accepted |
 | [0013](0013-hierarchical-multilingual-retrieval.md) | SOTA multilingual hierarchical retrieval | Accepted |
 | [0014](0014-multilingual-model-backend-policy.md) | Multilingual model and backend policy | Superseded by 0016, 0019 |
@@ -64,3 +64,4 @@ Template: [`_template.md`](_template.md).
 | [0039](0039-config-snapshot-v2-rebaseline.md) | The v2 config-snapshot schema re-baselines the WP-1.8 smoke gate | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) |
 | [0040](0040-locked-budgets-v1.md) | Locked budgets v1 (S/I/R/D; O/V provisional) | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) |
 | [0041](0041-checkout-independent-order-and-identity.md) | Checkout-independent deterministic order and document identity | Proposed |
+| [0042](0042-pinned-asset-manifest-on-github-releases.md) | Pinned asset manifest, assets on GitHub Releases | Accepted (maintainer decision, 2026-11-30) |

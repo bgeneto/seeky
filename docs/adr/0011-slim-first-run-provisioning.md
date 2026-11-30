@@ -1,6 +1,6 @@
 # ADR-0011 — Slim first-run provisioning from Cloudflare R2
 
-- **Status:** Accepted (amended by [ADR-0018](0018-lexical-first-availability.md))
+- **Status:** Superseded by [ADR-0042](0042-pinned-asset-manifest-on-github-releases.md) (amended by [ADR-0018](0018-lexical-first-availability.md))
 - **Date:** 2026-11-26
 
 ## Decision
