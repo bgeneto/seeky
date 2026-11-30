@@ -4,8 +4,9 @@
 //!
 //! WP-6.1 covers the manifest v2 schema, the manifest compiled into the build
 //! (ADR-0042: no runtime manifest, key, or signature fetch), the
-//! compatibility/default-set rules, and the byte budgets. WP-6.2 adds the
-//! download, install, cache, repair, and
+//! compatibility/default-set rules, and the byte budgets. WP-2.12 pins the
+//! provisional default text embedder pack (ADR-0043) in the committed manifest.
+//! WP-6.2 adds the download, install, cache, repair, and
 //! bundle lanes, the capability value the engine exposes, and the provisioning
 //! record. WP-6.5 adds the ADR-0022 licence gate for assets and dependencies
 //! (SPEC-0013-R25) and the deterministic third-party notices document
@@ -96,7 +97,7 @@ pub use transport::{
 };
 pub use trusted::{
     BuildKind, DEFAULT_CHANNEL, DevOverrideRecord, ManifestSource, VerifiedManifest,
-    embedded_manifest_bytes,
+    embedded_manifest_bytes, load_trusted_manifest,
 };
 
 #[cfg(feature = "http")]
