@@ -22,6 +22,59 @@ Entry format:
 
 ## Entries
 
+### D-0127 - The default pack declares only the deployed graph (2026-11-30)
+- By: worker, WP-2.12; recorded at the delegated acceptance
+- Question: how can the fp32 parity reference stay evidence without shipping
+  in the pack?
+- Options: declare both variants (the 424 MB fp32 graph, and `seeky-infer`
+  preflights `variants[0]`, so it would load the wrong graph); declare and
+  ship only the deployed graph.
+- Chosen: the latter. The pack (`tools/model-export/recipes/bekko-a8m/`)
+  declares only `text_published_mixed.onnx` (130,099,924 B, SHA-256
+  `5f9c543…`); the fp32 reference stays in the bake-off directory as evidence,
+  and the 16-record parity check loads the deployed variant. Revert: declare
+  both after the `variants[0]` preflight defect is fixed.
+- Links: [ADR-0043](../adr/0043-default-text-embedding-model.md) decision 2,
+  [B1 report](../benchmarks/results/2026-11-30-b1/report.md) §3 finding 5
+
+### D-0126 - B1 is blocked on engine wiring and the ranking control (2026-11-30)
+- By: worker, WP-2.12; recorded at the delegated acceptance
+- Question: can the plan's B1 be measured on the current tree?
+- Options: hand-wire another lane's paths, or report the measurable part and
+  keep B1 open.
+- Chosen: report B1-HEAD and keep B1 open. The structured extractor is not
+  wired into `Engine::open` (coverage 62.1 %, identical to B0) and there is no
+  B0-ranking control (`Engine::search_ranked`, SPEC-0010-R58, is Open), so the
+  +5.15 weighted nDCG@10 is pipeline drift, not attributable to the embedder.
+  Revert: re-run B1 after WP-3.4's wiring and R58 land.
+- Links: [B1 report](../benchmarks/results/2026-11-30-b1/report.md),
+  [ADR-0043](../adr/0043-default-text-embedding-model.md) decision 5
+
+### D-0125 - ADR-0043 is accepted as the provisional default text embedder (2026-11-30)
+- By: acceptance reviewer `llm:deepseek-flash@2026-11-30`, WP-2.12 / WP-2.6
+- Question: does a default text embedder exist before WP-2.6 Stage C, and which
+  artifact is it?
+- Options: (A) no default until Stage C on `sdc-v2`; (B) the Stage B compact
+  finalist as a reversible provisional default.
+- Chosen: (B), [ADR-0043](../adr/0043-default-text-embedding-model.md),
+  accepted under ADR-0029: `hotchpotch/bekko-embedding-v1-a8m@c721113d`,
+  deployed as the official `published_mixed` ONNX graph on CPU
+  (`text_published_mixed.onnx`, 130,099,924 B, SHA-256 `5f9c543…`),
+  `space_id = bekko-a8m/2026.11.r1`, one declared variant. Provisional until
+  WP-2.6 Stage C on `sdc-v2`; a significant loss to another finalist or a Q2
+  failure at Stage C, or a significant B1 loss against B0, reverts through a
+  superseding ADR to the winning finalist with a new `space_id` and a new index
+  generation. No locked budget changes (D2 350 MB, ADR-0037); the B1-HEAD
+  +5.15 is pipeline drift, not model-attributable, and the B1 trigger is not
+  yet evaluable against the defined B1.
+- Revert: supersede ADR-0043 with the Stage C winner (or the maintainer's
+  chosen finalist) and rebuild the index generation; the maintainer may also
+  reset the ADR to Proposed (ADR-0029 decision 6).
+- Links: [ADR-0043](../adr/0043-default-text-embedding-model.md),
+  [PR #113](https://github.com/bgeneto/seeky/pull/113),
+  [Stage A/B reports](../benchmarks/results/2026-11-28-embedding-bakeoff/),
+  [B0](../benchmarks/results/2026-11-30-baseline-b0/report.md)/[B1](../benchmarks/results/2026-11-30-b1/report.md) reports
+
 ### D-0124 - The adjudicator runs at medium reasoning effort under the provider's rate limit (2026-11-30)
 - By: orchestrator, WP-1.7, SPEC-0004 §5.5
 - Question: after the top-up, real adjudication requests took about 150 s and

@@ -1,7 +1,6 @@
 # ADR-0043 — Default text embedding model (provisional)
 
-- **Status:** Proposed (acceptance reviewer required before the default is
-  merged: [ADR-0029](0029-autonomous-agent-operation.md) §4 step 2)
+- **Status:** Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029)
 - **Date:** 2026-11-30
 - **Related:** WP-2.12 (this decision), WP-2.6 (embedding bake-off);
   [ADR-0019](0019-single-inference-engine.md) (ONNX Runtime, manifest,

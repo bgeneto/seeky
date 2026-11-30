@@ -12,6 +12,19 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- **Default text embedder (provisional):** ADR-0043 names
+  `bekko-embedding-v1-a8m@c721113d` (official `published_mixed` ONNX, CPU) as
+  the default; the offline pack recipe, the emitted `model.json`, its
+  16-record parity-on-load check, and the MIT licence bundle live in
+  `tools/model-export/recipes/bekko-a8m/`. No default is wired into the app on
+  this change (the provisioning manifest is W5's; the engine descriptor is
+  W1's).
+- **B1-HEAD report:** on `sdc-v1` dev the current pipeline plus the default
+  pack scores weighted nDCG@10 0.2947 vs B0's 0.2432 (+5.15 points, 95 % CI
+  [+2.43, +8.04]); the embedder bytes are identical to B0's, so the gain is
+  pipeline drift. The plan's B1 is blocked on WP-3.4's engine wiring and
+  SPEC-0010-R58; S5 (1.524), I3 (≈37.7 min/100k), R1, and R4 miss at this
+  scale.
 - `pool_drafter adjudicate --reasoning-effort low|medium|high` forwards a
   gateway reasoning budget; the adjudication launcher uses `medium` because
   the provider rate-limits tokens and the default effort made a 5,127-pair

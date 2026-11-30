@@ -65,3 +65,4 @@ Template: [`_template.md`](_template.md).
 | [0040](0040-locked-budgets-v1.md) | Locked budgets v1 (S/I/R/D; O/V provisional) | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) |
 | [0041](0041-checkout-independent-order-and-identity.md) | Checkout-independent deterministic order and document identity | Proposed |
 | [0042](0042-pinned-asset-manifest-on-github-releases.md) | Pinned asset manifest, assets on GitHub Releases | Accepted (maintainer decision, 2026-11-30) |
+| [0043](0043-default-text-embedding-model.md) | Default text embedding model (provisional) | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) |
