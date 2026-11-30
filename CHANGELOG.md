@@ -684,6 +684,10 @@ roadmap (§6), with the date.
   without touching any other cached decision (D-0122).
 
 ### Fixed
+- `seeky-extract` counts control characters on decoded text, so valid Greek,
+  Cyrillic, Arabic and Hebrew txt/md/html is no longer classified `Binary`;
+  the NUL-ratio guard still runs on the raw bytes and a control or
+  invalid-UTF-8 blob is still rejected.
 - A `fix_query` review reply may carry the rewrite's judgments, as prompt v1
   asks; the validator no longer rejects them, apply still changes nothing,
   and the query's still-draft pooled pairs go to the third family with the
