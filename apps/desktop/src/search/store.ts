@@ -3,6 +3,8 @@
 // formats copy, logs, or persists (R30). The controller (`controller.ts`)
 // performs the calls; the view (`SearchView.tsx`) renders this state.
 import type {
+  FilterKind,
+  FilterReport,
   MetadataFilter,
   ProvisionCapabilities,
   SearchUpdate,
@@ -16,6 +18,11 @@ import {
   type ResultRow,
   type ResultView,
 } from "./emissions.ts";
+import {
+  emptyFilterDraft,
+  type FilterDraft,
+  type FilterError,
+} from "./filters.ts";
 import { acceptUpdate, newSlot, type SessionSlot } from "./session.ts";
 import {
   DEFAULT_PAGE_SIZE,
@@ -50,6 +57,12 @@ export type SearchState = {
   lastQuery: string | null;
   /** The filters of the last submit, in memory only (R30, §5.8). */
   filters: MetadataFilter | null;
+  /** The filter form; the chips are its view (R37, R40). Never persisted. */
+  filterDraft: FilterDraft;
+  /** Local validation findings from the last filtered submit (R38). */
+  filterErrors: FilterError[];
+  /** A predicate the index cannot serve, named by kind only (R39). */
+  filterUnavailable: FilterKind | null;
   slot: SessionSlot | null;
   /** The last adopted list; rows are the engine's order (R19). */
   view: ResultView | null;
@@ -62,8 +75,12 @@ export type SearchState = {
   retry: { query: string; filters: MetadataFilter | null } | null;
   /** `false` means only filename/lexical matches were searched (R25). */
   semanticReady: boolean | null;
-  /** What a `SearchBusy` restore returns to, so the prior state is not lost. */
-  resume: { status: SearchStatus; stage: StageLine | null } | null;
+  /** What a `SearchBusy` or rejected filter restores to (R26, R39). */
+  resume: {
+    status: SearchStatus;
+    stage: StageLine | null;
+    filters: MetadataFilter | null;
+  } | null;
 };
 
 /** A status line descriptor the view localizes (never a formatted string). */
@@ -82,6 +99,9 @@ export function initialSearchState(
     draft: "",
     lastQuery: null,
     filters: null,
+    filterDraft: emptyFilterDraft(),
+    filterErrors: [],
+    filterUnavailable: null,
     slot: null,
     view: null,
     stage: null,
@@ -134,7 +154,13 @@ export function submitSearch(
     outcome: null,
     busy: false,
     retry: null,
-    resume: { status: resumeStatus, stage: state.stage },
+    filterErrors: [],
+    filterUnavailable: null,
+    resume: {
+      status: resumeStatus,
+      stage: state.stage,
+      filters: state.filters,
+    },
   };
 }
 
@@ -199,6 +225,8 @@ export function applySearchUpdate(
     outcome: update.is_final === true ? "completed" : null,
     busy: false,
     retry: null,
+    filterErrors: [],
+    filterUnavailable: null,
     resume: null,
   };
 }
@@ -247,9 +275,57 @@ export function searchBusy(state: SearchState): SearchState {
     ...state,
     status: state.resume?.status ?? (state.view ? "settled" : "idle"),
     stage: state.resume?.stage ?? state.stage,
+    filters: state.resume?.filters ?? state.filters,
     busy: true,
     retry: null,
+    filterUnavailable: null,
     resume: null,
+  };
+}
+
+/**
+ * A filter predicate the index cannot serve (`MetadataUnavailable`, R39):
+ * keep the previous list and its filters, name only the predicate kind, and
+ * offer its removal. The engine's error text never enters the state.
+ */
+export function filterUnavailable(
+  state: SearchState,
+  kind: FilterKind,
+): SearchState {
+  return {
+    ...state,
+    status: state.resume?.status ?? (state.view ? "settled" : "idle"),
+    stage: state.resume?.stage ?? state.stage,
+    filters: state.resume?.filters ?? state.filters,
+    filterUnavailable: kind,
+    filterErrors: [],
+    busy: false,
+    retry: null,
+    resume: null,
+  };
+}
+
+/** Records the local validation findings of a filtered submit (R38). */
+export function setFilterErrors(
+  state: SearchState,
+  errors: readonly FilterError[],
+): SearchState {
+  return { ...state, filterErrors: [...errors], filterUnavailable: null };
+}
+
+/**
+ * Edits the in-memory filter form. No session starts: like a query keystroke,
+ * the user applies the change explicitly (R23, R37).
+ */
+export function setFilterDraft(
+  state: SearchState,
+  draft: FilterDraft,
+): SearchState {
+  return {
+    ...state,
+    filterDraft: draft,
+    filterErrors: [],
+    filterUnavailable: null,
   };
 }
 
@@ -306,6 +382,10 @@ export function leaveSearch(state: SearchState): SearchState {
     busy: false,
     retry: null,
     resume: null,
+    filters: null,
+    filterDraft: emptyFilterDraft(),
+    filterErrors: [],
+    filterUnavailable: null,
     selection: { ...state.selection, selected: null },
   };
 }
@@ -392,5 +472,24 @@ export function noticeKeys(state: SearchState): {
     busy: state.busy ? "search.notice.busy" : null,
     error: state.outcome === "failed" ? "search.error.sessionFailed" : null,
     retry: state.retry ? "search.action.retry" : null,
+  };
+}
+
+/** The filter explanation and `FilterReport` hint the view renders (R39, R40). */
+export function filterNotices(state: SearchState): {
+  unavailable: MessageKey | null;
+  filterKind: FilterKind | null;
+  incomplete: boolean;
+  report: FilterReport | null;
+} {
+  const report = state.view?.filter ?? null;
+  return {
+    unavailable:
+      state.filterUnavailable === null
+        ? null
+        : "search.filter.error.unavailable",
+    filterKind: state.filterUnavailable,
+    incomplete: report?.possibly_incomplete === true,
+    report,
   };
 }
