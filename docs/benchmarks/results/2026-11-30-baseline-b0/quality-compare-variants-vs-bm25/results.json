@@ -1,0 +1,282 @@
+{
+  "schema_version": 1,
+  "run_id": "20261130011345-cmp",
+  "kind": "comparison",
+  "generated_at": "2026-11-30T01:13:45Z",
+  "report": {
+    "work_package": "WP-1.7",
+    "spec": "SPEC-0010",
+    "area": "comparison",
+    "title": "paired comparison",
+    "hypothesis": "",
+    "gate_ids": []
+  },
+  "tool": {
+    "name": "seeky-bench",
+    "version": "0.1.0",
+    "eval_version": "0.1.0"
+  },
+  "commit": {
+    "sha": "53dc54a81b5955984c462fe56fa4d1369db91341",
+    "dirty": true
+  },
+  "environment": {
+    "captured_at": "2026-11-30T01:13:45Z",
+    "cpu": {
+      "features": [
+        "avx2"
+      ],
+      "logical_cores": 20,
+      "model": null,
+      "physical_cores": null,
+      "vendor": null
+    },
+    "devices": {
+      "gpu": null,
+      "npu": null
+    },
+    "emulation": null,
+    "memory_bytes": null,
+    "os": {
+      "arch": "x86_64",
+      "build": null,
+      "family": "windows",
+      "version": null
+    },
+    "power": null,
+    "process": {
+      "sampling_interval_ms": 50,
+      "scope": "engine_headless"
+    },
+    "quiet_window": {
+      "heavy_processes": [],
+      "verified": false
+    },
+    "runtime": {
+      "ort_version": null,
+      "rustc": null,
+      "seeky_version": "0.1.0"
+    },
+    "schema_version": 1,
+    "tier": "T2"
+  },
+  "dataset": {
+    "id": "sdc-s",
+    "split": "dev",
+    "configuration": "default",
+    "corpus_hash": "3dbc2e22c47dd221c23688a55df762d4d0ffb41cc9b3b92f28a37f51c5c6c4a4",
+    "fingerprint": "a248e7c541cf704b27df2b6a1a91d6cf508fa5cb7767f10ea2f2ced1228b2660",
+    "judgment_set_id": "sdc-v1",
+    "judgment_set_hash": "64ae5c256bcfb688a0e39e4e1ddd7ef983967f9cf46421f3a76435a5497a0c9b",
+    "query_count": 322,
+    "query_set_sha256": "1c40e0980d68ade433ba34ccbc00364a2fe63474255dbe047358f5fbdfb6503b",
+    "visibility": "public"
+  },
+  "system": {
+    "system_id": "ebd070f1",
+    "config_hash": "ebd070f13a11d8b018d1697c2a0a65340112286963d718e66ba36c88abce3346",
+    "models": [],
+    "provider": "cpu"
+  },
+  "command": [
+    "seeky-bench",
+    "seeky-bench",
+    "--baseline",
+    "docs\\benchmarks\\results\\2026-11-30-baseline-b0\\quality-bm25-rebaseline-dev\\results.json",
+    "--candidate",
+    "docs\\benchmarks\\results\\2026-11-30-baseline-b0\\quality-dense-only-dev\\results.json",
+    "--candidate",
+    "docs\\benchmarks\\results\\2026-11-30-baseline-b0\\quality-filename-only-dev\\results.json",
+    "--output",
+    "<output>",
+    "--seed",
+    "seeky-eval-v1",
+    "--work-package",
+    "WP-1.7",
+    "--spec",
+    "SPEC-0010"
+  ],
+  "quality": null,
+  "performance": null,
+  "comparisons": [
+    {
+      "baseline_system_id": "ebd070f1",
+      "candidate_system_ids": [
+        "51a7794c"
+      ],
+      "paired_queries": 322,
+      "seed": "seeky-eval-v1",
+      "metrics": {
+        "collapsible_duplicate_rate_10": {
+          "delta": 0.01925465838509315,
+          "delta_points": 1.9254658385093149,
+          "ci95_low": 0.012111801242236018,
+          "ci95_high": 0.026708074534161456,
+          "p_value": 0.00009999000099990002,
+          "holm_p": 0.00019998000199980003,
+          "significance": "significant"
+        },
+        "duplicate_rate_10": {
+          "delta": -0.03602484472049686,
+          "delta_points": -3.6024844720496856,
+          "ci95_low": -0.0487577639751552,
+          "ci95_high": -0.023602484472049667,
+          "p_value": 0.00009999000099990002,
+          "holm_p": 0.00019998000199980003,
+          "significance": "significant"
+        },
+        "family_recall_10": {
+          "delta": -0.10906448342975975,
+          "delta_points": -10.906448342975974,
+          "ci95_low": -0.15033883248168126,
+          "ci95_high": -0.06969569306617918,
+          "p_value": 0.00009999000099990002,
+          "holm_p": 0.00019998000199980003,
+          "significance": "significant"
+        },
+        "mrr_10": {
+          "delta": -0.04106033717834959,
+          "delta_points": -4.106033717834959,
+          "ci95_low": -0.08755382406585824,
+          "ci95_high": 0.006040218623681348,
+          "p_value": 0.07989201079892011,
+          "holm_p": 0.07989201079892011,
+          "significance": "notsignificant"
+        },
+        "ndcg_10": {
+          "delta": -0.047470151790962534,
+          "delta_points": -4.747015179096254,
+          "ci95_low": -0.09031885249226364,
+          "ci95_high": -0.0030845125061441108,
+          "p_value": 0.029697030296970302,
+          "holm_p": 0.029697030296970302,
+          "significance": "significant"
+        },
+        "recall_100": {
+          "delta": -0.022753030379918385,
+          "delta_points": -2.2753030379918386,
+          "ci95_low": -0.052062015973215095,
+          "ci95_high": 0.0052506797725395135,
+          "p_value": 0.1207879212078792,
+          "holm_p": 0.1207879212078792,
+          "significance": "notsignificant"
+        },
+        "success_1": {
+          "delta": -0.015527950310559008,
+          "delta_points": -1.5527950310559007,
+          "ci95_low": -0.06521739130434781,
+          "ci95_high": 0.03416149068322981,
+          "p_value": 0.6232376762323768,
+          "holm_p": 0.6232376762323768,
+          "significance": "notsignificant"
+        },
+        "weighted_primary": {
+          "delta": -0.01846226095131212,
+          "delta_points": -1.846226095131212,
+          "ci95_low": -0.06105740459583724,
+          "ci95_high": 0.023410446073546854,
+          "p_value": 0.41385861413858616,
+          "holm_p": 0.41385861413858616,
+          "significance": "notsignificant"
+        }
+      }
+    },
+    {
+      "baseline_system_id": "ebd070f1",
+      "candidate_system_ids": [
+        "a9bc2b73"
+      ],
+      "paired_queries": 322,
+      "seed": "seeky-eval-v1",
+      "metrics": {
+        "collapsible_duplicate_rate_10": {
+          "delta": -0.0012422360248447205,
+          "delta_points": -0.12422360248447205,
+          "ci95_low": -0.00838509316770186,
+          "ci95_high": 0.005900621118012423,
+          "p_value": 0.7923207679232077,
+          "holm_p": 0.7923207679232077,
+          "significance": "notsignificant"
+        },
+        "duplicate_rate_10": {
+          "delta": 0.03913043478260862,
+          "delta_points": 3.913043478260862,
+          "ci95_low": 0.028260869565217363,
+          "ci95_high": 0.049999999999999906,
+          "p_value": 0.00009999000099990002,
+          "holm_p": 0.00019998000199980003,
+          "significance": "significant"
+        },
+        "family_recall_10": {
+          "delta": -0.24426784564929663,
+          "delta_points": -24.42678456492966,
+          "ci95_low": -0.2907349281472723,
+          "ci95_high": -0.1984446361374351,
+          "p_value": 0.00009999000099990002,
+          "holm_p": 0.00019998000199980003,
+          "significance": "significant"
+        },
+        "mrr_10": {
+          "delta": -0.2626244700778865,
+          "delta_points": -26.262447007788648,
+          "ci95_low": -0.30496860519570174,
+          "ci95_high": -0.22036629325643323,
+          "p_value": 0.00009999000099990002,
+          "holm_p": 0.00019998000199980003,
+          "significance": "significant"
+        },
+        "ndcg_10": {
+          "delta": -0.24378480504315087,
+          "delta_points": -24.378480504315085,
+          "ci95_low": -0.2827149120039709,
+          "ci95_high": -0.20430407946984927,
+          "p_value": 0.00009999000099990002,
+          "holm_p": 0.00019998000199980003,
+          "significance": "significant"
+        },
+        "recall_100": {
+          "delta": -0.33938136230168836,
+          "delta_points": -33.93813623016884,
+          "ci95_low": -0.3866011659965431,
+          "ci95_high": -0.2920590019185508,
+          "p_value": 0.00009999000099990002,
+          "holm_p": 0.00019998000199980003,
+          "significance": "significant"
+        },
+        "success_1": {
+          "delta": -0.1956521739130437,
+          "delta_points": -19.565217391304373,
+          "ci95_low": -0.239130434782609,
+          "ci95_high": -0.1521739130434784,
+          "p_value": 0.00009999000099990002,
+          "holm_p": 0.00019998000199980003,
+          "significance": "significant"
+        },
+        "weighted_primary": {
+          "delta": -0.2232445770562903,
+          "delta_points": -22.32445770562903,
+          "ci95_low": -0.2614794477247268,
+          "ci95_high": -0.18638264797216203,
+          "p_value": 0.00009999000099990002,
+          "holm_p": 0.00019998000199980003,
+          "significance": "significant"
+        }
+      }
+    }
+  ],
+  "gates": [],
+  "decision": {
+    "status": "not_applicable",
+    "text": "Comparison evidence only"
+  },
+  "artifacts": {
+    "run": null,
+    "passage_run": null,
+    "config_snapshot": null,
+    "environment": "environment.json",
+    "checksums": "checksums.sha256",
+    "index": null,
+    "exposure": null,
+    "pareto": null
+  }
+}
