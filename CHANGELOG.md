@@ -12,6 +12,13 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- **Settings and diagnostics (WP-7.6):** the Settings view shows the schema-2
+  snapshot, provider state and measurements, optional packs, the privacy
+  statement and the code-indexing default (Off, no control) under an
+  `Advanced diagnostics` disclosure, with provider events on a deduped
+  channel; notices, pack size/licence, the code-indexing toggle, a persisted
+  GPU-tier dismissal, the provider list and `set_provider_policy` remain
+  blocked on shell/engine surfaces.
 - **WP-3.1 named suites:** full-speed batch bounds with a fake embedder (R3),
   replay idempotency and the backoff/exhaustion paths (R10), the disk-full
   pause/search-continues integration through a one-shot store fail point (R33),
