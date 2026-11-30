@@ -13,6 +13,7 @@ mod generations;
 mod indexer;
 pub mod indexing;
 mod provider;
+pub mod rerank;
 mod session;
 
 pub use capability::{ProvisionStatusSource, ProvisioningLink, lexical_first_capabilities};
@@ -22,6 +23,10 @@ pub use engine::{
     Engine, EngineConfig, EngineError, EngineEvents, ResolvedEngineConfig, pdfium_library_name,
 };
 pub use provider::{MAX_RETAINED_PROVIDER_EVENTS, ProviderSettings};
+pub use rerank::{
+    PackLoad, RegistryRerankLoader, RerankAbsence, RerankFailure, RerankPackConfig,
+    RerankPackLoader, RerankStatus, RerankerCache,
+};
 // The indexing and provider values the desktop's §4.8.1 projections return are
 // re-exported here so the shell names them through `seeky-engine` and never
 // depends on `seeky-core` directly (deny.toml's wrapper matrix).

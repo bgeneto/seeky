@@ -121,6 +121,11 @@ pub struct ResolvedEngineConfig {
     /// extraction reports a typed `Unsupported` error and lexical search keeps
     /// working.
     pub pdfium_dll: Option<PathBuf>,
+    /// Provisioned reranker pack directory (WP-4.8, ADR-0027). A debug build
+    /// may name it with `SEEKY_RERANK_DIR`; a release build never does
+    /// (SPEC-0013-R22). `None` is the delivered default: no cross-encoder, and
+    /// every pass reports `Skipped { reason: NoModel }` (SPEC-0010-R48).
+    pub rerank_dir: Option<PathBuf>,
 }
 
 /// Development path overrides are compiled into debug builds only
@@ -139,6 +144,7 @@ impl EngineConfig {
                 DEV_PATH_OVERRIDES,
                 std::env::var_os("SEEKY_PDFIUM_DLL"),
             ),
+            rerank_dir: dev_path_override(std::env::var_os("SEEKY_RERANK_DIR"), DEV_PATH_OVERRIDES),
             data_dir: self.data_dir.clone(),
         })
     }
@@ -265,6 +271,12 @@ struct Inner {
     /// every session at `Refined` and never fabricates a `Reranked` emission
     /// (SPEC-0002-R40).
     reranker: RwLock<Option<Arc<dyn seeky_core::CrossEncoderReranker>>>,
+    /// The provisioned reranker pack (WP-4.8). `None` is the delivered default,
+    /// and construction runs once at open, never on the search path.
+    rerank_dir: Option<PathBuf>,
+    /// The engine-owned instance cache (WP-4.8). Construction takes the lock
+    /// once at open; a search only clones the installed `Arc`.
+    reranker_cache: Mutex<crate::rerank::RerankerCache>,
     /// Process-local reranker score cache, shared across sessions (R47).
     rerank_cache: seeky_search::RerankCache,
     /// Session admission and accounting (R34).
@@ -709,6 +721,55 @@ fn ensure_engine(state: &Inner) -> Result<()> {
     Ok(())
 }
 
+/// Construct the provisioned reranker once at open (WP-4.8, ADR-0027).
+///
+/// Every outcome is a typed no-op: no pack, a disabled ranking config, a
+/// missing manifest, a non-reranker pack, or a load failure leaves
+/// `reranker = None`, so the pass reports `Skipped { NoModel }` (or a typed
+/// degrade) and keeps its refined ordering (SPEC-0010-R48). A broken pack never
+/// fails the open or a search, and no pack path is logged.
+fn install_reranker(state: &Inner) {
+    let Some(dir) = state.rerank_dir.as_ref() else {
+        return;
+    };
+    install_reranker_pack(state, crate::rerank::RerankPackConfig::new(dir.clone()));
+}
+
+/// Construct one pack through the process provider registry and install it.
+///
+/// Runs at open, or from [`Engine::set_reranker_pack_for_test`] when an internal
+/// tool names the pack: the bench builds the engine in release, where the
+/// development path override is ignored (SPEC-0013-R22).
+fn install_reranker_pack(state: &Inner, pack: crate::rerank::RerankPackConfig) {
+    let Ok(registry) = provider_registry(state) else {
+        return;
+    };
+    let ranking = state
+        .ranking_config
+        .read()
+        .map(|config| config.clone())
+        .unwrap_or_default();
+    let settings = state
+        .provider_settings
+        .read()
+        .map(|settings| settings.clone())
+        .unwrap_or_default();
+    let backend = backend_from_state(state).unwrap_or(Backend::Cpu);
+    let decision = session_decision_for(state, &registry, &settings, backend, "", "");
+    let loader =
+        crate::rerank::RegistryRerankLoader::new(&registry, session_config_for(decision.policy));
+    let instance = {
+        let Ok(mut cache) = state.reranker_cache.lock() else {
+            return;
+        };
+        cache.configure(pack);
+        cache.ensure(ranking.rerank.enabled, &loader).instance()
+    };
+    if let Ok(mut slot) = state.reranker.write() {
+        *slot = instance;
+    }
+}
+
 /// Start the text channel's semantic generation for this model space.
 ///
 /// This is the lexical-only to first-model transition of SPEC-0006 section
@@ -1061,6 +1122,12 @@ impl Engine {
             ranking_config: RwLock::new(RankingConfig::default()),
             query_cache: Mutex::new(QueryCache::new()),
             reranker: RwLock::new(None),
+            rerank_dir: config.rerank_dir.clone(),
+            reranker_cache: Mutex::new(crate::rerank::RerankerCache::new(
+                crate::rerank::RerankPackConfig {
+                    dir: config.rerank_dir,
+                },
+            )),
             rerank_cache: seeky_search::RerankCache::new(1024),
             sessions: Arc::new(SessionRegistry::default()),
         });
@@ -1074,6 +1141,11 @@ impl Engine {
             .watch_worker
             .lock()
             .map_err(|_| internal!("watch worker lock poisoned"))? = Some(worker);
+
+        // WP-4.8: construct the provisioned cross-encoder once, before any
+        // search can run. Every absence or failure is a typed no-op that keeps
+        // the refined ordering (SPEC-0010-R48).
+        install_reranker(&engine.inner);
 
         let mut watcher_errors = Vec::new();
         let mut has_roots = false;
@@ -2183,6 +2255,26 @@ impl Engine {
     ) {
         if let Ok(mut slot) = self.inner.reranker.write() {
             *slot = reranker;
+        }
+    }
+
+    /// Construct and install a provisioned reranker pack (WP-4.8).
+    ///
+    /// Hidden: internal tooling (`seeky-bench`) builds the engine in release,
+    /// where `SEEKY_RERANK_DIR` is ignored, so it names the pack here instead.
+    /// Every absence and failure is a typed no-op that keeps the refined
+    /// ordering; `None` removes the installed instance.
+    #[doc(hidden)]
+    pub fn set_reranker_pack_for_test(&self, dir: Option<PathBuf>) {
+        match dir {
+            Some(dir) => {
+                install_reranker_pack(&self.inner, crate::rerank::RerankPackConfig::new(dir));
+            }
+            None => {
+                if let Ok(mut slot) = self.inner.reranker.write() {
+                    *slot = None;
+                }
+            }
         }
     }
 
