@@ -1,0 +1,396 @@
+// The progressive search store (SPEC-0014-R19-R27, §5.6-§5.7). A pure
+// reducer: intents in, a new state out. It never calls IPC, reads a clock,
+// formats copy, logs, or persists (R30). The controller (`controller.ts`)
+// performs the calls; the view (`SearchView.tsx`) renders this state.
+import type {
+  MetadataFilter,
+  ProvisionCapabilities,
+  SearchUpdate,
+  SessionId,
+  StageName,
+} from "../api/types.ts";
+import type { MessageKey } from "../i18n/messages.ts";
+import {
+  applyUpdate,
+  stageName,
+  type ResultRow,
+  type ResultView,
+} from "./emissions.ts";
+import { acceptUpdate, newSlot, type SessionSlot } from "./session.ts";
+import {
+  DEFAULT_PAGE_SIZE,
+  moveSelection,
+  reconcileSelection,
+  selectedRow,
+  type SelectionKey,
+  type SelectionState,
+} from "./selection.ts";
+
+/** Where one search sits in the §5.6 lifecycle. */
+export type SearchStatus = "idle" | "starting" | "streaming" | "settled";
+
+/** How the session ended; `null` while it runs. */
+export type TerminalOutcome =
+  "completed" | "cancelled" | "superseded" | "failed";
+
+/** The stage narrative of the active session (R24). */
+export type StageLine = {
+  stage: StageName;
+  sequence: number;
+  took_ms: number;
+  is_final: boolean;
+};
+
+/** Everything the search view renders. */
+export type SearchState = {
+  status: SearchStatus;
+  /** The in-memory query input; never persisted (R30). */
+  draft: string;
+  /** The query of the last submit, kept only to offer a retry (R27). */
+  lastQuery: string | null;
+  /** The filters of the last submit, in memory only (R30, §5.8). */
+  filters: MetadataFilter | null;
+  slot: SessionSlot | null;
+  /** The last adopted list; rows are the engine's order (R19). */
+  view: ResultView | null;
+  stage: StageLine | null;
+  selection: SelectionState;
+  outcome: TerminalOutcome | null;
+  /** A `SearchBusy` transient notice; never a modal (R26). */
+  busy: boolean;
+  /** The query a failed session may retry (R27). */
+  retry: { query: string; filters: MetadataFilter | null } | null;
+  /** `false` means only filename/lexical matches were searched (R25). */
+  semanticReady: boolean | null;
+  /** What a `SearchBusy` restore returns to, so the prior state is not lost. */
+  resume: { status: SearchStatus; stage: StageLine | null } | null;
+};
+
+/** A status line descriptor the view localizes (never a formatted string). */
+export type StatusLine =
+  | { key: "search.status.searching" }
+  | { key: "search.status.searchingStage"; stage: StageName }
+  | { key: "search.results.count"; count: number; elapsedMs: number }
+  | { key: "search.status.noResultsYet" };
+
+/** The empty state of a fresh search view. */
+export function initialSearchState(
+  options: { pageSize?: number } = {},
+): SearchState {
+  return {
+    status: "idle",
+    draft: "",
+    lastQuery: null,
+    filters: null,
+    slot: null,
+    view: null,
+    stage: null,
+    selection: {
+      selected: null,
+      page_size: options.pageSize ?? DEFAULT_PAGE_SIZE,
+    },
+    outcome: null,
+    busy: false,
+    retry: null,
+    semanticReady: null,
+    resume: null,
+  };
+}
+
+/** A keystroke: it changes the draft and starts no session (R23). */
+export function setDraft(state: SearchState, draft: string): SearchState {
+  return state.draft === draft ? state : { ...state, draft };
+}
+
+/**
+ * An explicit submit: keep the rendered list and the slot until the new
+ * session's first non-empty or final update replaces it (R22, R25). The
+ * engine supersedes the previous session; the UI shows no flash and no error.
+ */
+export function submitSearch(
+  state: SearchState,
+  query: string,
+  filters: MetadataFilter | null = state.filters,
+): SearchState {
+  const text = query.trim();
+  if (text === "") return state;
+  // Where a `SearchBusy` (which cancels nothing) returns to.
+  const resumeStatus: SearchStatus = state.slot
+    ? state.slot.terminal
+      ? state.view
+        ? "settled"
+        : "idle"
+      : "streaming"
+    : state.view
+      ? "settled"
+      : "idle";
+  return {
+    ...state,
+    draft: query,
+    lastQuery: text,
+    filters,
+    status: "starting",
+    stage: null,
+    outcome: null,
+    busy: false,
+    retry: null,
+    resume: { status: resumeStatus, stage: state.stage },
+  };
+}
+
+/**
+ * The admitted session id, when the shell returns it. Adopting it early lets
+ * Escape cancel before the first update; an id already adopted from an update
+ * wins, and a lower id is stale (R21).
+ */
+export function sessionStarted(state: SearchState, id: SessionId): SearchState {
+  if (state.outcome !== null) return state;
+  if (state.status !== "starting" && state.status !== "streaming") return state;
+  if (!Number.isFinite(id)) return state;
+  if (state.slot !== null) {
+    if (state.slot.id >= id) return state;
+  }
+  return { ...state, slot: newSlot(id) };
+}
+
+/**
+ * Applies one emission of the active session. Updates from an older session,
+ * a non-increasing sequence, or after a terminal outcome are discarded without
+ * touching the list, the counters, the selection, or the focus (R21).
+ */
+export function applySearchUpdate(
+  state: SearchState,
+  update: SearchUpdate,
+): SearchState {
+  if (state.outcome !== null) return state;
+  if (state.status !== "starting" && state.status !== "streaming") return state;
+  const id = Number(update?.session_id);
+  if (!Number.isFinite(id)) return state;
+  if (state.slot !== null && id < state.slot.id) return state;
+  const base =
+    state.slot === null || id > state.slot.id ? newSlot(id) : state.slot;
+  const accepted = acceptUpdate(base, update);
+  if (!accepted.applied) return state;
+  const slot = accepted.slot;
+
+  const hits = Array.isArray(update.response?.hits) ? update.response.hits : [];
+  const adopt = update.is_final === true || hits.length > 0;
+  const view = adopt ? applyUpdate(state.view, update) : state.view;
+  const selection = adopt
+    ? reconcileSelection(
+        state.selection,
+        view?.rows ?? [],
+        state.view?.rows ?? [],
+      )
+    : state.selection;
+  const stage: StageLine = {
+    stage: stageName(update.stage),
+    sequence: Number(update.sequence) || 0,
+    took_ms: Number(update.response?.took_ms) || 0,
+    is_final: update.is_final === true,
+  };
+  return {
+    ...state,
+    slot,
+    view,
+    stage,
+    selection,
+    status: update.is_final === true ? "settled" : "streaming",
+    outcome: update.is_final === true ? "completed" : null,
+    busy: false,
+    retry: null,
+    resume: null,
+  };
+}
+
+/**
+ * Records how the session ended. `cancelled` and `superseded` are not errors
+ * (R27); `failed` keeps the last list and offers one retry; the typed
+ * `SessionError` text never enters this state.
+ */
+export function sessionFinished(
+  state: SearchState,
+  outcome: TerminalOutcome,
+): SearchState {
+  if (state.outcome !== null) return state;
+  const slot = state.slot === null ? null : { ...state.slot, terminal: true };
+  if (outcome === "failed") {
+    const query = state.lastQuery ?? state.draft.trim();
+    return {
+      ...state,
+      status: "settled",
+      slot,
+      outcome: "failed",
+      busy: false,
+      retry: query === "" ? null : { query, filters: state.filters },
+      resume: null,
+    };
+  }
+  return {
+    ...state,
+    status: "settled",
+    slot,
+    outcome,
+    busy: false,
+    retry: null,
+    resume: null,
+  };
+}
+
+/**
+ * `start_search` returned `SearchBusy`: no session started, the previous list
+ * stays, and the transient notice is the only change (R26). The next explicit
+ * submit is the retry path; nothing here retries.
+ */
+export function searchBusy(state: SearchState): SearchState {
+  return {
+    ...state,
+    status: state.resume?.status ?? (state.view ? "settled" : "idle"),
+    stage: state.resume?.stage ?? state.stage,
+    busy: true,
+    retry: null,
+    resume: null,
+  };
+}
+
+/** Dismisses the transient busy notice. */
+export function dismissBusy(state: SearchState): SearchState {
+  return state.busy ? { ...state, busy: false } : state;
+}
+
+/** Selects one row by identity (a pointer click or Enter). */
+export function selectSearchRow(
+  state: SearchState,
+  key: string | null,
+): SearchState {
+  if (key === null) {
+    return state.selection.selected === null
+      ? state
+      : { ...state, selection: { ...state.selection, selected: null } };
+  }
+  const rows = state.view?.rows ?? [];
+  if (!rows.some((row) => row.key === key)) return state;
+  if (state.selection.selected === key) return state;
+  return { ...state, selection: { ...state.selection, selected: key } };
+}
+
+/** Roving-focus movement over the rendered list (R28). */
+export function moveSearchSelection(
+  state: SearchState,
+  key: SelectionKey,
+): SearchState {
+  const rows = state.view?.rows ?? [];
+  const selection = moveSelection(state.selection, rows, key);
+  return selection === state.selection ? state : { ...state, selection };
+}
+
+/** The number of rows one PageUp/PageDown step moves. */
+export function setPageSize(state: SearchState, size: number): SearchState {
+  const pageSize = Math.trunc(Number(size));
+  if (!Number.isFinite(pageSize) || pageSize < 1) return state;
+  if (pageSize === state.selection.page_size) return state;
+  return { ...state, selection: { ...state.selection, page_size: pageSize } };
+}
+
+/**
+ * Leaves the view: drops the slot and any transient state; the engine session
+ * is cancelled by the controller. The rendered list is kept in memory only.
+ */
+export function leaveSearch(state: SearchState): SearchState {
+  return {
+    ...state,
+    status: "idle",
+    slot: null,
+    stage: null,
+    outcome: null,
+    busy: false,
+    retry: null,
+    resume: null,
+    selection: { ...state.selection, selected: null },
+  };
+}
+
+/** Applies a `get_capabilities` read; an absent semantic entry is unknown. */
+export function setCapabilities(
+  state: SearchState,
+  capabilities: ProvisionCapabilities,
+): SearchState {
+  const ready = semanticReady(capabilities);
+  return ready === state.semanticReady
+    ? state
+    : { ...state, semanticReady: ready };
+}
+
+/** Whether the semantic channel is usable, from `get_capabilities` (R18). */
+export function semanticReady(
+  capabilities: ProvisionCapabilities,
+): boolean | null {
+  if (!Array.isArray(capabilities) || capabilities.length === 0) return null;
+  const entry = capabilities.find(
+    (pair) => Array.isArray(pair) && pair[0] === "semantic",
+  );
+  if (!entry) return null;
+  return entry[1] === "ready";
+}
+
+/** The rendered rows, in the engine's order (R19). */
+export function resultRows(state: SearchState): ResultRow[] {
+  return state.view?.rows ?? [];
+}
+
+/** The selected row, or null. */
+export function currentRow(state: SearchState): ResultRow | null {
+  return selectedRow(state.selection, resultRows(state));
+}
+
+/** Whether a session is in flight (the list may still grow). */
+export function isSearching(state: SearchState): boolean {
+  return state.status === "starting" || state.status === "streaming";
+}
+
+/** Whether the final emission had no hits (the empty state, R25). */
+export function isEmptyResult(state: SearchState): boolean {
+  return (
+    state.status === "settled" &&
+    state.outcome === "completed" &&
+    (state.view?.rows.length ?? 0) === 0
+  );
+}
+
+/** Whether the semantic-only explanation is due (once, after an empty final). */
+export function showSemanticNotice(state: SearchState): boolean {
+  return isEmptyResult(state) && state.semanticReady === false;
+}
+
+/** The localized status line, as a descriptor the view formats (R24). */
+export function statusLine(state: SearchState): StatusLine | null {
+  const stage = state.stage;
+  if (stage !== null && !stage.is_final) {
+    return { key: "search.status.searchingStage", stage: stage.stage };
+  }
+  if (stage !== null && stage.is_final) {
+    return {
+      key: "search.results.count",
+      count: state.view?.rows.length ?? 0,
+      elapsedMs: Math.max(0, Math.round(stage.took_ms)),
+    };
+  }
+  if (state.status === "starting") return { key: "search.status.searching" };
+  if (state.status === "idle" && state.draft.trim() !== "") {
+    return { key: "search.status.noResultsYet" };
+  }
+  return null;
+}
+
+/** The notice/error copy: message keys only, never a typed error or a path. */
+export function noticeKeys(state: SearchState): {
+  busy: MessageKey | null;
+  error: MessageKey | null;
+  retry: MessageKey | null;
+} {
+  return {
+    busy: state.busy ? "search.notice.busy" : null,
+    error: state.outcome === "failed" ? "search.error.sessionFailed" : null,
+    retry: state.retry ? "search.action.retry" : null,
+  };
+}

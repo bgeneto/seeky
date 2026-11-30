@@ -1,0 +1,41 @@
+// Inline, decorative icons. One path per name; always `aria-hidden` because
+// every icon sits beside a localized label or inside a named control.
+export type IconName =
+  | "search"
+  | "folder"
+  | "sliders"
+  | "database"
+  | "bolt"
+  | "file"
+  | "x"
+  | "arrow";
+
+const PATHS: Record<IconName, string> = {
+  search: "M11 19a8 8 0 1 1 0-16 8 8 0 0 1 0 16Zm10 2-4.35-4.35",
+  folder:
+    "M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z",
+  sliders:
+    "M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6",
+  database:
+    "M12 2c4.97 0 9 1.79 9 4s-4.03 4-9 4-9-1.79-9-4 4.03-4 9-4Z M3 6v6c0 2.21 4.03 4 9 4s9-1.79 9-4V6 M3 12v6c0 2.21 4.03 4 9 4s9-1.79 9-4v-6",
+  bolt: "M13 2 3 14h7l-1 8 10-12h-7l1-8Z",
+  file: "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6Z M14 2v6h6",
+  x: "M18 6 6 18M6 6l12 12",
+  arrow: "M5 12h14M12 5l7 7-7 7",
+};
+
+export function Icon({ name }: { name: IconName }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d={PATHS[name]} />
+    </svg>
+  );
+}

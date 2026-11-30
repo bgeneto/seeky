@@ -1,0 +1,243 @@
+// The progressive search view (SPEC-0014 §5.6-§5.7, R18-R30). It renders the
+// store's view model and dispatches intents; it formats no scores, sorts no
+// hit, and calls no IPC (R54's rule, applied early). The stage narrative is
+// one polite live region, the list is one tab stop, and the empty, busy, and
+// failed states each have one localized message.
+import { useRef, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import type { SearchHit } from "../api/types.ts";
+import { Icon } from "../components/Icon.tsx";
+import { useI18n } from "../i18n/I18nProvider.tsx";
+import type { I18n, MessageKey } from "../i18n/messages.ts";
+import { parentPath } from "../lib/paths.ts";
+import type { SearchController } from "./controller.ts";
+import { stageKey } from "./emissions.ts";
+import { DEFAULT_PAGE_SIZE, type SelectionKey } from "./selection.ts";
+import {
+  isEmptyResult,
+  isSearching,
+  noticeKeys,
+  resultRows,
+  showSemanticNotice,
+  statusLine,
+  type SearchState,
+} from "./store.ts";
+import { useSearchState } from "./useSearchState.ts";
+
+const MATCH_TAGS: Record<string, MessageKey> = {
+  semantic: "search.tag.semantic",
+  filename: "search.tag.filename",
+  bm25: "search.tag.bm25",
+};
+
+const PAGE_KEYS: Record<string, SelectionKey> = {
+  ArrowDown: "down",
+  ArrowUp: "up",
+  Home: "home",
+  End: "end",
+  PageDown: "pageDown",
+  PageUp: "pageUp",
+};
+
+type SearchViewProps = {
+  controller: SearchController;
+  /** Enter on a selected hit, or a click, opens its preview. */
+  onOpenPreview: (hit: SearchHit) => void;
+};
+
+function pageSizeOf(list: HTMLDivElement | null): number {
+  const first = list?.querySelector<HTMLElement>("[role='option']");
+  if (!list || !first) return DEFAULT_PAGE_SIZE;
+  const row = first.getBoundingClientRect().height + 8; // + .result-list gap
+  if (row <= 0) return DEFAULT_PAGE_SIZE;
+  return Math.max(1, Math.floor(list.clientHeight / row));
+}
+
+function statusText(i18n: I18n, state: SearchState) {
+  const line = statusLine(state);
+  if (line === null) return null;
+  switch (line.key) {
+    case "search.status.searchingStage":
+      return `${i18n.t(line.key, {
+        stage: i18n.t(stageKey(line.stage)),
+      })} · ${i18n.t("search.status.elapsed", {
+        elapsedMs: i18n.number(state.stage?.took_ms ?? 0, {
+          useGrouping: false,
+        }),
+      })}`;
+    case "search.results.count":
+      return i18n.t(line.key, {
+        count: line.count,
+        elapsedMs: i18n.number(line.elapsedMs, { useGrouping: false }),
+      });
+    default:
+      return i18n.t(line.key);
+  }
+}
+
+export function SearchView({ controller, onOpenPreview }: SearchViewProps) {
+  const { i18n } = useI18n();
+  const { t } = i18n;
+  const state = useSearchState(controller);
+  const rows = resultRows(state);
+  const searching = isSearching(state);
+  const empty = isEmptyResult(state);
+  const notices = noticeKeys(state);
+  const selectedIndex = rows.findIndex(
+    (row) => row.key === state.selection.selected,
+  );
+
+  const listRef = useRef<HTMLDivElement>(null);
+
+  function move(key: SelectionKey) {
+    if (key === "pageUp" || key === "pageDown") {
+      controller.setPageSize(pageSizeOf(listRef.current));
+    }
+    controller.move(key);
+  }
+
+  function onListKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    // The list is one tab stop with roving focus (R28): the container keeps
+    // DOM focus and `aria-activedescendant` names the selected option.
+    const key = PAGE_KEYS[event.key];
+    if (key !== undefined) {
+      event.preventDefault();
+      move(key);
+      return;
+    }
+    if (event.key === "Enter") {
+      const row = controller.selectedRow();
+      if (row !== null) {
+        event.preventDefault();
+        controller.select(row.key);
+        onOpenPreview(row.hit);
+      }
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      void controller.escape();
+    }
+  }
+
+  function open(rowKey: string, hit: SearchHit) {
+    controller.select(rowKey);
+    onOpenPreview(hit);
+  }
+
+  const line = statusText(i18n, state);
+
+  return (
+    <div className="search-view">
+      {notices.busy !== null && (
+        <div className="banner notice" role="status">
+          <span>{t(notices.busy)}</span>
+          <button onClick={() => controller.dismissBusy()}>
+            {t("common.action.dismiss")}
+          </button>
+        </div>
+      )}
+      {notices.error !== null && (
+        <div className="banner error" role="alert">
+          <span>{t(notices.error)}</span>
+          {notices.retry !== null && (
+            <button onClick={() => void controller.retry()}>
+              {t(notices.retry)}
+            </button>
+          )}
+        </div>
+      )}
+
+      <div className="results-head">
+        <span role="status" aria-live="polite">
+          {line}
+        </span>
+        {searching && <span className="spinner" />}
+      </div>
+
+      {searching && rows.length === 0 && (
+        <div className="empty-state" aria-busy="true">
+          <span className="spinner" />
+          <p>{t("search.status.searching")}</p>
+        </div>
+      )}
+
+      {empty && (
+        <div className="empty-state">
+          <Icon name="search" />
+          <h3>{t("search.empty.title")}</h3>
+          <p>{t("search.empty.body")}</p>
+          {showSemanticNotice(state) && (
+            <p>{t("search.status.semanticPending")}</p>
+          )}
+        </div>
+      )}
+
+      {rows.length > 0 && (
+        <div
+          ref={listRef}
+          className="result-list"
+          role="listbox"
+          aria-label={t("search.results.label")}
+          aria-busy={searching}
+          aria-activedescendant={
+            selectedIndex >= 0 ? `search-row-${selectedIndex}` : undefined
+          }
+          tabIndex={0}
+          onKeyDown={onListKeyDown}
+        >
+          {rows.map((row, index) => {
+            const hit = row.hit;
+            const selected = row.key === state.selection.selected;
+            return (
+              // The key is the hit identity, so a reorder moves the node
+              // instead of remounting it (R20, R29).
+              <div
+                key={row.key}
+                id={`search-row-${index}`}
+                role="option"
+                aria-selected={selected}
+                className={selected ? "result selected" : "result"}
+                onClick={() => open(row.key, hit)}
+              >
+                <div className="result-icon">
+                  <Icon name="file" />
+                </div>
+                <div className="result-body">
+                  <div className="result-title-row">
+                    <span className="result-title">{hit.title}</span>
+                    <span className="score">
+                      {i18n.number(hit.score, {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      })}
+                    </span>
+                  </div>
+                  <div className="result-path">
+                    {parentPath(hit.path)} · {hit.ext.toUpperCase()}
+                    {hit.page
+                      ? ` · ${t("search.result.page", {
+                          page: i18n.number(hit.page, { useGrouping: false }),
+                        })}`
+                      : ""}
+                  </div>
+                  {/* The engine's snippet is plain text: no markup, no
+                      client-side re-slicing (WP-7.7 adds segments). */}
+                  <p className="result-snippet">{hit.snippet}</p>
+                  <div className="result-tags">
+                    {hit.matched
+                      .filter((kind) => kind in MATCH_TAGS)
+                      .map((kind) => (
+                        <span key={kind} className={`tag ${kind}`}>
+                          {t(MATCH_TAGS[kind])}
+                        </span>
+                      ))}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

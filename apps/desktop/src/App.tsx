@@ -11,6 +11,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import "./App.css";
+import { createDesktopApi } from "./api/desktop.ts";
+import { tauriTransport } from "./api/tauri.ts";
+import { Icon } from "./components/Icon.tsx";
 import { useI18n } from "./i18n/I18nProvider";
 import { LOCALE_PREFERENCES, type LocalePreference } from "./i18n/locale";
 import type { I18n, MessageKey, MessageValues } from "./i18n/messages";
@@ -24,7 +27,12 @@ import {
   maxPreviewWidth,
   parsePreviewWidth,
 } from "./layout/previewWidth";
+import { basename, cleanPath } from "./lib/paths.ts";
 import { browserStorage, createPreferenceStore } from "./preferences";
+import { createSearchController } from "./search/controller.ts";
+import { SearchView } from "./search/SearchView.tsx";
+import { isSearching } from "./search/store.ts";
+import { useSearchState } from "./search/useSearchState.ts";
 import { THEME_PREFERENCES, type ThemePreference } from "./theme/theme";
 import { useTheme } from "./theme/ThemeProvider";
 import type {
@@ -34,7 +42,6 @@ import type {
   IndexSummary,
   Root,
   SearchHit,
-  SearchResponse,
   Status,
 } from "./types";
 
@@ -86,12 +93,6 @@ const SUPPORTED_TYPES: readonly [MessageKey, MessageKey][] = [
   ["folders.supported.code.label", "folders.supported.code"],
 ];
 
-const MATCH_TAGS: Record<string, MessageKey> = {
-  semantic: "search.tag.semantic",
-  filename: "search.tag.filename",
-  bm25: "search.tag.bm25",
-};
-
 const LOCALE_OPTIONS: Record<LocalePreference, MessageKey> = {
   system: "settings.locale.option.system",
   en: "settings.locale.option.en",
@@ -105,23 +106,6 @@ const THEME_OPTIONS: Record<ThemePreference, MessageKey> = {
 };
 
 const layoutStore = createPreferenceStore(browserStorage);
-
-function basename(path: string) {
-  const parts = path.split(/[\\/]/);
-  return parts[parts.length - 1] || path;
-}
-
-function parentPath(path: string) {
-  const parts = path.split(/[\\/]/);
-  parts.pop();
-  return parts.slice(-2).join("\\");
-}
-
-function cleanPath(path: string) {
-  if (path.startsWith("\\\\?\\UNC\\")) return "\\\\" + path.slice(8);
-  if (path.startsWith("\\\\?\\")) return path.slice(4);
-  return path;
-}
 
 function formatWhen(i18n: I18n, timestamp: number | null | undefined) {
   // Only a missing timestamp is "never"; epoch zero is a valid time (§4.2).
@@ -188,56 +172,12 @@ function Highlighted({ text, query }: { text: string; query: string }) {
   );
 }
 
-function Icon({
-  name,
-}: {
-  name:
-    | "search"
-    | "folder"
-    | "sliders"
-    | "database"
-    | "bolt"
-    | "file"
-    | "x"
-    | "arrow";
-}) {
-  const paths: Record<string, string> = {
-    search: "M11 19a8 8 0 1 1 0-16 8 8 0 0 1 0 16Zm10 2-4.35-4.35",
-    folder:
-      "M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z",
-    sliders:
-      "M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6",
-    database:
-      "M12 2c4.97 0 9 1.79 9 4s-4.03 4-9 4-9-1.79-9-4 4.03-4 9-4Z M3 6v6c0 2.21 4.03 4 9 4s9-1.79 9-4V6 M3 12v6c0 2.21 4.03 4 9 4s9-1.79 9-4v-6",
-    bolt: "M13 2 3 14h7l-1 8 10-12h-7l1-8Z",
-    file: "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6Z M14 2v6h6",
-    x: "M18 6 6 18M6 6l12 12",
-    arrow: "M5 12h14M12 5l7 7-7 7",
-  };
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d={paths[name]} />
-    </svg>
-  );
-}
-
 function App() {
   const { i18n, preference, setPreference } = useI18n();
   const theme = useTheme();
   const { t } = i18n;
   const [status, setStatus] = useState<Status | null>(null);
   const [view, setView] = useState<View>("search");
-  const [query, setQuery] = useState("");
-  const [response, setResponse] = useState<SearchResponse | null>(null);
-  const [searching, setSearching] = useState(false);
   // Raw IPC errors are diagnostic data; the UI shows an operation message (R8).
   const [error, setError] = useState<MessageKey | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -245,11 +185,20 @@ function App() {
   const [progress, setProgress] = useState<IndexProgress | null>(null);
   const [indexing, setIndexing] = useState<string | null>(null);
   const [probing, setProbing] = useState<string | null>(null);
-  const searchSeq = useRef(0);
   const contentRef = useRef<HTMLDivElement>(null);
   const [previewWidth, setPreviewWidth] = useState(() =>
     parsePreviewWidth(layoutStore.read(PREVIEW_WIDTH_KEY)),
   );
+
+  // The search view runs over the typed session client (SPEC-0014-R18-R30).
+  const searchApi = useMemo(() => createDesktopApi(tauriTransport()), []);
+  const searchController = useMemo(
+    () => createSearchController(searchApi),
+    [searchApi],
+  );
+  const search = useSearchState(searchController);
+  const query = search.draft;
+  const searching = isSearching(search);
 
   function contentWidth() {
     return contentRef.current?.getBoundingClientRect().width ?? 0;
@@ -333,39 +282,18 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (view !== "search") setSelected(null);
-  }, [view]);
+    void searchController.refreshCapabilities();
+  }, [searchController]);
 
   useEffect(() => {
-    const trimmed = query.trim();
-    if (!trimmed) {
-      setResponse(null);
-      setSearching(false);
-      return;
+    if (view !== "search") {
+      setSelected(null);
+      // Leaving the view cancels the session and drops the slot (§5.6).
+      searchController.leave();
     }
-    const seq = ++searchSeq.current;
-    setSearching(true);
-    const timer = window.setTimeout(async () => {
-      try {
-        const result = await invoke<SearchResponse>("search_documents", {
-          query: trimmed,
-          limit: 24,
-        });
-        if (seq === searchSeq.current) {
-          setResponse(result);
-          setError(null);
-        }
-      } catch {
-        if (seq === searchSeq.current) {
-          setError(OPERATION_ERROR_KEYS.search);
-          setResponse(null);
-        }
-      } finally {
-        if (seq === searchSeq.current) setSearching(false);
-      }
-    }, 240);
-    return () => window.clearTimeout(timer);
-  }, [query]);
+  }, [view, searchController]);
+
+  useEffect(() => () => searchController.dispose(), [searchController]);
 
   async function addFolder() {
     try {
@@ -580,7 +508,18 @@ function App() {
             <Icon name="search" />
             <input
               value={query}
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) =>
+                searchController.setDraft(event.target.value)
+              }
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  void searchController.submit();
+                } else if (event.key === "Escape") {
+                  event.preventDefault();
+                  void searchController.escape();
+                }
+              }}
               placeholder={t("search.input.placeholder")}
               spellCheck={false}
               autoFocus
@@ -589,7 +528,7 @@ function App() {
             {query && !searching && (
               <button
                 className="clear"
-                onClick={() => setQuery("")}
+                onClick={() => void searchController.clear()}
                 aria-label={t("search.input.action.clear")}
               >
                 <Icon name="x" />
@@ -666,92 +605,11 @@ function App() {
                 )}
 
                 {query.trim() && (
-                  <div className="results-head">
-                    <span>
-                      {searching
-                        ? t("search.status.searching")
-                        : response
-                          ? t("search.results.count", {
-                              count: response.hits.length,
-                              elapsedMs: Math.max(
-                                0,
-                                Math.round(response.took_ms),
-                              ),
-                            })
-                          : t("search.status.noResultsYet")}
-                    </span>
-                    {response && (
-                      <span className="result-meta">
-                        {response.semantic_used
-                          ? t("search.mode.hybrid")
-                          : t("search.mode.lexical")}{" "}
-                        · {response.backend}
-                      </span>
-                    )}
-                  </div>
+                  <SearchView
+                    controller={searchController}
+                    onOpenPreview={openDocument}
+                  />
                 )}
-
-                {query.trim() &&
-                  response &&
-                  response.hits.length === 0 &&
-                  !searching && (
-                    <div className="empty-state">
-                      <Icon name="search" />
-                      <h3>{t("search.empty.title")}</h3>
-                      <p>{t("search.empty.body")}</p>
-                    </div>
-                  )}
-
-                <div className="result-list">
-                  {response?.hits.map((hit) => (
-                    <button
-                      key={hit.chunk_id}
-                      className={
-                        selected?.id === hit.doc_id
-                          ? "result selected"
-                          : "result"
-                      }
-                      onClick={() => openDocument(hit)}
-                    >
-                      <div className="result-icon">
-                        <Icon name="file" />
-                      </div>
-                      <div className="result-body">
-                        <div className="result-title-row">
-                          <span className="result-title">{hit.title}</span>
-                          <span className="score">
-                            {i18n.number(hit.score, {
-                              minimumFractionDigits: 2,
-                              maximumFractionDigits: 2,
-                            })}
-                          </span>
-                        </div>
-                        <div className="result-path">
-                          {parentPath(hit.path)} · {hit.ext.toUpperCase()}
-                          {hit.page
-                            ? ` · ${t("search.result.page", {
-                                page: i18n.number(hit.page, {
-                                  useGrouping: false,
-                                }),
-                              })}`
-                            : ""}
-                        </div>
-                        <p className="result-snippet">
-                          <Highlighted text={hit.snippet} query={query} />
-                        </p>
-                        <div className="result-tags">
-                          {hit.matched
-                            .filter((kind) => kind in MATCH_TAGS)
-                            .map((kind) => (
-                              <span key={kind} className={`tag ${kind}`}>
-                                {t(MATCH_TAGS[kind])}
-                              </span>
-                            ))}
-                        </div>
-                      </div>
-                    </button>
-                  ))}
-                </div>
               </>
             )}
 
