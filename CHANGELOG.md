@@ -12,6 +12,11 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- **CSP and accessibility closure (WP-7.9):** a strict content security policy
+  (no `unsafe-eval`, no inline script, dev server isolated), the WCAG 2.2 AA
+  baseline (heading outline, polite live region, visible focus, 24 px targets,
+  reduced motion), keyboard/error recovery, and the en/pt + two-theme closure;
+  the manual webview/screen-reader/contrast matrix remains.
 - **`sdc-v2` published (dev pool):** 264 dev / 360 test queries, 38,118
   document and 49,710 passage judgments, `pool_unjudged: 0`, strict validation
   passes; 96 dev queries that no pool evidence could represent are excluded
