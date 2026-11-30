@@ -552,6 +552,7 @@ def build_evidence(
     base_set_id: str,
     split: str,
     limits: ReviewLimits,
+    include_filename: bool = False,
 ) -> DisputeEvidence:
     """One self-contained request for one disputed pair (deterministic and bounded)."""
 
@@ -585,6 +586,14 @@ def build_evidence(
         "document": {
             "document_id": document.document_id,
             "title": document.title,
+            # A filename_partial query names the file; without its relative
+            # path a third family cannot tell a same-titled sibling from the
+            # requested copy (D-0122). Only the unjudgeable retry asks for it.
+            **(
+                {"filename": meta.get("relative_path")}
+                if include_filename and meta.get("relative_path")
+                else {}
+            ),
             "format": meta.get("format"),
             "languages": meta.get("languages"),
             "modified_at": meta.get("modified_at"),
@@ -828,6 +837,30 @@ def run_adjudications(
             if progress is not None and (done % 10 == 0 or done == len(futures)):
                 print(f"adjudicated {done}/{len(futures)} (failed {counts['failed']})", file=progress, flush=True)
     return {"cached": len(evidences) - len(todo), "requested": len(todo), "ok": counts["ok"], "failed": counts["failed"]}
+
+
+def merge_log_rows(log_path: Path, decisions: dict[tuple[str, str], dict]) -> dict:
+    """Replace the re-adjudicated pairs' rows and rewrite the log in pair order."""
+
+    rows = load_adjudication_rows(log_path)
+    merged = []
+    replaced = 0
+    for row in rows:
+        key = (row["query_id"], row["document_id"])
+        if key in decisions:
+            merged.append(canonical_row(decisions[key]))
+            replaced += 1
+        else:
+            merged.append(row)
+    merged.sort(key=lambda row: (row["query_id"], row["document_id"]))
+    text = "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in merged)
+    temporary = log_path.with_name(log_path.name + ".tmp")
+    temporary.write_text(text, encoding="utf-8", newline="\n")
+    temporary.replace(log_path)
+    return {
+        "replaced": replaced,
+        "unjudgeable": sum(1 for row in merged if row["verdict"] == "unjudgeable"),
+    }
 
 
 def write_log(

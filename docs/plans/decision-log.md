@@ -22,6 +22,38 @@ Entry format:
 
 ## Entries
 
+### D-0122 - An unjudgeable pair is re-asked once with the document's filename (2026-11-30)
+- By: orchestrator, WP-1.7, SPEC-0004 §5.5
+- Question: the third family returned `unjudgeable` for three pooled pairs
+  of `q-sdc-v1-000405` (`filename_partial`, "Supply Agreement — building
+  maintenance (cópia idêntica 212).pdf"), saying no filename or duplicate
+  metadata was provided. R24 still requires every pooled pair to be judged
+  before freezing, and an unjudgeable pair may never become grade 0.
+- Evidence: the adjudication evidence deliberately omits paths; the three
+  documents are same-titled contracts (`doc-contracts-en-06857`,
+  `-07337`, `-06002`) whose relative paths differ from the query's file. The
+  corpus holds the requested copy (`doc-contracts-en-00212-copy-byte-212`,
+  relative path `.../arquivo/Supply Agreement — building maintenance (cópia
+  idêntica 212).pdf`), which the depth-20 union did not pool; it carries a
+  verified sdc-v1 grade 3. Without the filename the third family cannot tell
+  a sibling from the copy, which is exactly what it said.
+- Options: grade 0 (forbidden), leave them unjudged (blocks R24), re-run the
+  whole adjudication with filenames (invalidates 5,127 cache keys), or re-ask
+  only the unjudgeable pairs with their filename.
+- Chosen: re-ask only the unjudgeable pairs. `adjudicate --retry-unjudgeable`
+  rebuilds those evidences with `document.filename` (the corpus relative
+  path) and nothing else, reuses every other cached decision, and replaces
+  the unjudgeable rows in the log. The prompt, the record schema, and every
+  other evidence message are unchanged, so the cache stays valid. If the
+  second answer is still unjudgeable the row stays unjudgeable and the pair
+  stays unjudged and disclosed, never grade 0.
+- Revert: drop `--retry-unjudgeable`; the three pairs would remain
+  unjudgeable and the set could not be frozen.
+- Proof: 129 pool-drafter tests, including the filename-bearing retry
+  evidence and the row replacement; the retry then runs on the real log.
+- Links: [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.5,
+  R24, [D-0118](decision-log.md)
+
 ### D-0121 - A fix_query reply may carry the rewrite's judgments; its pooled pairs are adjudicated (2026-11-30)
 - By: orchestrator, WP-1.7, SPEC-0004 §5.5, ADR-0026
 - Question: five of the review failures were `fix_query carries the rewrite;

@@ -668,6 +668,12 @@ roadmap (§6), with the date.
   JSON and Markdown reports. It depends on no engine, UI, Tauri, or hardware
   code.
 
+### Added
+- `adjudicate --retry-unjudgeable` re-asks only the pairs the third family
+  found unjudgeable, adding the document's relative path to the evidence (the
+  missing input for a filename_partial query), and replaces their log rows
+  without touching any other cached decision (D-0122).
+
 ### Fixed
 - A `fix_query` review reply may carry the rewrite's judgments, as prompt v1
   asks; the validator no longer rejects them, apply still changes nothing,

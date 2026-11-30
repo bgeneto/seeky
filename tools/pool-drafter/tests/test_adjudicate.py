@@ -37,6 +37,7 @@ from pool_drafter.adjudicate import (  # noqa: E402
     load_adjudication_prompt,
     load_adjudication_rows,
     load_draft_reasons,
+    merge_log_rows,
     parse_adjudication_reply,
     plan_adjudication,
     run_adjudications,
@@ -388,6 +389,34 @@ class PromptTests(AdjudicationFixture):
         self.assertEqual(payload["draft"]["grade"], 0)
         self.assertIn("cannot choose", payload["review"]["notes"])
         self.assertFalse(payload["review"]["query_checks"]["unique_target"])
+
+    def test_retry_evidence_carries_the_filename_only_when_asked(self):
+        # D-0122: a filename_partial query needs the document's relative path,
+        # which the normal evidence deliberately omits.
+        dispute = self.plan().disputes[2]
+        kwargs = dict(
+            dispute=dispute, query=QUERIES["q3"], document=self.documents["doc-a"],
+            passage_rows=[row for row in self.rows("qrels.draft.passages.jsonl")
+                          if row["query_id"] == "q3" and row["document_id"] == "doc-a"],
+            set_id="sdc-v2", base_set_id="sdc-v1", split="dev", limits=ReviewLimits(),
+        )
+        self.assertNotIn("filename", json.loads(build_evidence(**kwargs).message)["document"])
+        payload = json.loads(build_evidence(**kwargs, include_filename=True).message)
+        self.assertEqual(payload["document"]["filename"], "files/documents/secret/doc-a.txt")
+
+    def test_merging_a_retry_replaces_the_unjudgeable_row(self):
+        path = self.root / "merged-adjudication.jsonl"
+
+        def row(document_id, verdict, grade):
+            return {"query_id": "q2", "document_id": document_id, "draft_grade": 1,
+                    "review_grade": None, "adjudicated_grade": grade, "verdict": verdict,
+                    "notes": "decided"}
+
+        write_jsonl(path, [row("doc-c", "unjudgeable", None), row("doc-d", "adjudicated", 0)])
+        result = merge_log_rows(path, {("q2", "doc-c"): row("doc-c", "adjudicated", 2)})
+        self.assertEqual(result, {"replaced": 1, "unjudgeable": 0})
+        rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([row["adjudicated_grade"] for row in rows], [2, 0])
 
     def test_prompt_sends_no_path_and_is_deterministic(self):
         first, second = self.evidence("q3", "doc-a"), self.evidence("q3", "doc-a")

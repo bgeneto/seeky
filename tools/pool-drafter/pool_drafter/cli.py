@@ -15,15 +15,20 @@ from pathlib import Path
 from .adjudicate import (
     MAX_WORKERS as ADJUDICATION_MAX_WORKERS,
     CACHE as ADJUDICATION_CACHE,
+    ADJUDICATION_VERDICTS,
     AdjudicationContext,
     AdjudicationError,
     apply_adjudication,
     build_evidence as build_adjudication_evidence,
+    cache_key as adjudication_cache_key,
     check_adjudicator,
     check_reviewed_by,
     check_self_adjudication,
     load_adjudication_prompt,
+    load_adjudication_rows,
+    load_cache as load_adjudication_cache,
     load_draft_reasons,
+    merge_log_rows,
     plan_adjudication,
     run_adjudications,
     write_log as write_adjudication_log,
@@ -255,6 +260,12 @@ def _adjudication_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--passage-chars", type=int, default=1200, help="per-passage text sent to the adjudicator")
     parser.add_argument("--max-tokens", type=int, default=2048)
     parser.add_argument("--timeout", type=float, default=300.0)
+    parser.add_argument(
+        "--retry-unjudgeable",
+        action="store_true",
+        help="re-ask pairs the third family found unjudgeable, with the document's "
+             "relative path in the evidence (a filename_partial query needs it)",
+    )
 
 
 def _adjudicate(args) -> int:
@@ -329,6 +340,59 @@ def _adjudicate(args) -> int:
     stats = run_adjudications(context, evidences, cache, workers=args.workers, progress=sys.stderr)
     print(json.dumps(stats, sort_keys=True), file=sys.stderr)
     written = write_adjudication_log(context, evidences, cache, args.output)
+    retry = None
+    if args.retry_unjudgeable and written["unjudgeable_pairs"]:
+        # The third family said the evidence was insufficient. A
+        # filename_partial query names the file, so re-ask only those pairs
+        # with the document's relative path added; everything else is reused.
+        wanted = {tuple(item.split("/", 1)) for item in written["unjudgeable_pairs"]}
+        retry_evidences = [
+            build_adjudication_evidence(
+                dispute=dispute,
+                query=queries[dispute.query_id],
+                document=documents[dispute.document_id],
+                passage_rows=[
+                    row for row in passage_rows
+                    if row.get("query_id") == dispute.query_id
+                    and row.get("document_id") == dispute.document_id
+                ],
+                set_id=set_id,
+                base_set_id=base_set_id,
+                split=args.split,
+                limits=limits,
+                include_filename=True,
+            )
+            for dispute in plan.disputes
+            if (dispute.query_id, dispute.document_id) in wanted
+        ]
+        retry_cache = cache.with_name(cache.name.replace(".jsonl", ".retry.jsonl"))
+        run_adjudications(
+            context, retry_evidences, retry_cache, workers=args.workers, progress=sys.stderr
+        )
+        retry_map = load_adjudication_cache(retry_cache)
+        decisions = {}
+        for evidence in retry_evidences:
+            entry = retry_map.get(adjudication_cache_key(context, evidence))
+            if entry is not None and "adjudication" in entry:
+                pair = (evidence.dispute.query_id, evidence.dispute.document_id)
+                decisions[pair] = entry["adjudication"]
+        retry = merge_log_rows(args.output, decisions)
+        merged = load_adjudication_rows(args.output)
+        counts = {verdict: 0 for verdict in ADJUDICATION_VERDICTS}
+        for row in merged:
+            counts[row["verdict"]] += 1
+        written.update(
+            {
+                "adjudicated_pairs": len(merged),
+                "verdict_counts": counts,
+                "unjudgeable_pairs": [
+                    row["query_id"] + "/" + row["document_id"]
+                    for row in merged
+                    if row["verdict"] == "unjudgeable"
+                ],
+            }
+        )
+        written["complete"] = not written["missing_pairs"] and not written["unjudgeable_pairs"]
     summary.update(
         {
             "adjudicated_pairs": written["adjudicated_pairs"],
@@ -341,6 +405,8 @@ def _adjudicate(args) -> int:
             "system_fingerprints": written["system_fingerprints"],
         }
     )
+    if retry is not None:
+        summary["retry_unjudgeable"] = retry
     print(
         json.dumps(
             {k: summary[k] for k in (
