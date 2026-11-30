@@ -1,0 +1,8 @@
+{
+  "spdx": "MIT",
+  "status": "allowed",
+  "license_file": "LICENSE.txt",
+  "notice_file": "NOTICE.txt",
+  "upstream_url": "https://huggingface.co/hindsight-ai/hs-rerank-1/tree/6bc7caf42bfcd5873ed76309cd0785cb1f550f51",
+  "use_policy_note": null
+}

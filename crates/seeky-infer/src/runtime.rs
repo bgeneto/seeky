@@ -13,7 +13,7 @@ use crate::provider::{
     AssetCache, DiagnosticsLog, HardwareProbe, PlatformProbe, ProviderConfig, ProviderLayer,
     ResilientRunner,
 };
-use crate::reranker::OrtCrossEncoderReranker;
+use crate::reranker::{OrtCrossEncoderReranker, RerankPackLoad};
 use crate::session::{
     OrtFactory, SessionFactory, SessionLimits, SessionRunner, SessionSpec, init_runtime,
     ort_cache_path, provider_candidates,
@@ -403,6 +403,38 @@ impl ModelRegistry {
         Err(last_error.unwrap_or(InferError::NoCompatibleVariant {
             provider: ProviderKind::Cpu,
         }))
+    }
+
+    /// Look for a reranker pack at `dir` and load it (WP-4.8).
+    ///
+    /// This is the one construction entry point the engine's reranker cache
+    /// uses. A directory without `model.json`, or with a manifest that declares
+    /// no cross-encoder, is a typed no-op ([`RerankPackLoad`]) rather than an
+    /// inference error, so the delivered build (no pack) and a misconfigured
+    /// path both keep the refined ordering instead of failing the search.
+    pub fn load_rerank_pack(
+        &self,
+        dir: &Path,
+        config: &seeky_core::SessionConfig,
+    ) -> Result<RerankPackLoad> {
+        if !dir.join("model.json").is_file() {
+            return Ok(RerankPackLoad::NoManifest);
+        }
+        let manifest = self.inspect_manifest(dir, false)?;
+        let declares_reranker = manifest.manifest().role == seeky_core::ModelRole::Rerank
+            && manifest.manifest().components.iter().any(|component| {
+                component
+                    .io
+                    .outputs
+                    .iter()
+                    .any(|tensor| tensor.role == TensorRole::Logits)
+            });
+        if !declares_reranker {
+            return Ok(RerankPackLoad::NotAReranker);
+        }
+        Ok(RerankPackLoad::Loaded(
+            self.load_reranker(&manifest, config)?,
+        ))
     }
 
     /// Load a cross-encoder reranker (query-latency pool).

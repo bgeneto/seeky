@@ -35,6 +35,7 @@ mod test_support;
 
 pub use manifest::ValidatedManifest;
 pub use manifest::{AssetLoader, RealAssets};
+pub use reranker::RerankPackLoad;
 pub use runtime::describe_model;
 pub use runtime::{ModelRegistry, OrtRuntimeConfig};
 
