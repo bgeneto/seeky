@@ -9,11 +9,20 @@ use seeky_eval::{EvaluationConfiguration, Split};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Ranking-config shape this harness can name (SPEC-0010 §4.2, R4).
+///
+/// Mirrors `seeky_core::RANKING_CONFIG_VERSION`; the harness has no direct
+/// `seeky-core` dependency (deny.toml's crate matrix), so the shape is checked
+/// here and the ranges by `Engine::set_ranking_config`. Bumping the engine
+/// constant must bump this one, which fails loudly instead of loading a
+/// future shape with fields this build would ignore.
+pub const RANKING_CONFIG_VERSION: u32 = 2;
+
 /// Harness run configuration loaded from `--config`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RunConfig {
     /// Config file name.
     pub name: String,
@@ -21,6 +30,14 @@ pub struct RunConfig {
     pub backend: String,
     /// Whether the semantic channel is enabled.
     pub semantic: bool,
+    /// Optional ranking configuration of an ablation variant (WP-1.7).
+    ///
+    /// A compact `RankingConfig` JSON document. `None` keeps the frozen
+    /// as-built path. `Some` makes `eval` open a progressive session with this
+    /// configuration, so candidate depths and every other knob are the
+    /// variant's own (SPEC-0010 §4.2, R2, R3). The document is validated for
+    /// shape here and for every range by the engine before any search.
+    pub ranking: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -32,6 +49,23 @@ struct ConfigFile {
     backend: String,
     #[serde(default = "default_true")]
     semantic: bool,
+    #[serde(default)]
+    ranking: Option<RankingSource>,
+}
+
+/// Where a run configuration's `RankingConfig` comes from.
+///
+/// Either an inline object or a path to a JSON document, resolved relative to
+/// the run configuration file. Both forms deserialize to the same document;
+/// the harness checks its shape, and `Engine::set_ranking_config` validates
+/// every range before the first search.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum RankingSource {
+    /// Path to a `RankingConfig` JSON document.
+    Path(String),
+    /// Inline `RankingConfig` object.
+    Inline(Value),
 }
 
 fn default_backend() -> String {
@@ -59,11 +93,56 @@ pub fn load_run_config(path: &Path) -> Result<RunConfig> {
             "--config backend must be auto, cpu, cuda, or npu",
         ));
     }
+    let ranking = file
+        .ranking
+        .map(|source| load_ranking(source, path))
+        .transpose()?;
     Ok(RunConfig {
         name: file.name,
         backend: file.backend,
         semantic: file.semantic,
+        ranking,
     })
+}
+
+/// Resolve and validate one `ranking` source before any engine work.
+///
+/// Only the JSON shape and the config-shape version are checked here; the
+/// engine's `set_ranking_config` validates every documented range before the
+/// first search. The returned document is compact so an inline object and a
+/// file path yield the same bytes.
+fn load_ranking(source: RankingSource, config_path: &Path) -> Result<String> {
+    let value = match source {
+        RankingSource::Inline(value) => value,
+        RankingSource::Path(relative) => {
+            let path = if Path::new(&relative).is_absolute() {
+                PathBuf::from(&relative)
+            } else {
+                config_path
+                    .parent()
+                    .unwrap_or_else(|| Path::new("."))
+                    .join(&relative)
+            };
+            let text = std::fs::read_to_string(&path).map_err(|error| {
+                Failure::usage(format!("cannot read --config ranking document: {error}"))
+            })?;
+            serde_json::from_str(&text).map_err(|error| {
+                Failure::usage(format!("invalid --config ranking JSON: {error}"))
+            })?
+        }
+    };
+    if !value.is_object() {
+        return Err(Failure::usage(
+            "--config ranking must be a JSON object or a path to one",
+        ));
+    }
+    let version = value.get("version").and_then(Value::as_u64).unwrap_or(0);
+    if version != u64::from(RANKING_CONFIG_VERSION) {
+        return Err(Failure::usage(format!(
+            "--config ranking version must be {RANKING_CONFIG_VERSION}"
+        )));
+    }
+    Ok(value.to_string())
 }
 
 /// Evaluation settings that are merged into the combined configuration hash.
@@ -431,6 +510,7 @@ mod tests {
                 name: "default".into(),
                 backend: "auto".into(),
                 semantic: false,
+                ranking: None,
             },
             &settings,
         )
@@ -441,6 +521,7 @@ mod tests {
                 name: "default".into(),
                 backend: "auto".into(),
                 semantic: false,
+                ranking: None,
             },
             &settings,
         )
@@ -452,6 +533,7 @@ mod tests {
                 name: "default".into(),
                 backend: "auto".into(),
                 semantic: true,
+                ranking: None,
             },
             &settings,
         )
@@ -459,6 +541,155 @@ mod tests {
         assert_ne!(first.sha256(), changed.sha256());
         assert!(!first.canonical_json().contains(": "));
         assert!(!first.canonical_json().contains('\n'));
+    }
+
+    /// The committed dense-only ranking document, as a JSON value.
+    fn base_ranking() -> Value {
+        let text = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("configs/b0-dense-only.json"),
+        )
+        .expect("committed config");
+        let mut value: Value = serde_json::from_str(&text).expect("config JSON");
+        value.get_mut("ranking").expect("ranking").take()
+    }
+
+    // SPEC-0010-R4, WP-1.7: the run config carries an optional ranking config,
+    // inline or as a document path; both normalize to the same document.
+    #[test]
+    fn ranking_config_is_accepted_inline_and_from_a_path() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let ranking = base_ranking();
+        let run_path = directory.path().join("run.json");
+        std::fs::write(
+            &run_path,
+            format!(
+                r#"{{"schema_version":1,"name":"inline","backend":"cpu","semantic":false,"ranking":{ranking}}}"#
+            ),
+        )
+        .expect("write inline config");
+        let inline = load_run_config(&run_path).expect("inline ranking");
+        let inline_document = inline.ranking.expect("inline document");
+        assert_eq!(
+            serde_json::from_str::<Value>(&inline_document).expect("document"),
+            ranking
+        );
+
+        let ranking_path = directory.path().join("ranking.json");
+        std::fs::write(&ranking_path, ranking.to_string()).expect("write ranking doc");
+        let relative_run = directory.path().join("relative.json");
+        std::fs::write(
+            &relative_run,
+            r#"{"schema_version":1,"name":"path","backend":"cpu","semantic":false,"ranking":"ranking.json"}"#,
+        )
+        .expect("write path config");
+        let from_path = load_run_config(&relative_run).expect("path ranking");
+        assert_eq!(from_path.ranking.as_deref(), Some(inline_document.as_str()));
+    }
+
+    #[test]
+    fn malformed_ranking_config_is_rejected_before_open() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+
+        let missing = directory.path().join("missing.json");
+        std::fs::write(
+            &missing,
+            r#"{"schema_version":1,"name":"missing","backend":"cpu","semantic":false,"ranking":"absent.json"}"#,
+        )
+        .expect("write missing config");
+        let failure = load_run_config(&missing).expect_err("missing ranking document");
+        assert_eq!(failure.code, 2);
+        assert!(
+            failure.message.contains("ranking document"),
+            "{}",
+            failure.message
+        );
+
+        let broken_doc = directory.path().join("broken.json");
+        std::fs::write(&broken_doc, "{not json").expect("write broken ranking");
+        let broken_run = directory.path().join("broken-run.json");
+        std::fs::write(
+            &broken_run,
+            r#"{"schema_version":1,"name":"broken","backend":"cpu","semantic":false,"ranking":"broken.json"}"#,
+        )
+        .expect("write broken config");
+        let failure = load_run_config(&broken_run).expect_err("broken ranking JSON");
+        assert_eq!(failure.code, 2);
+        assert!(
+            failure.message.contains("ranking JSON"),
+            "{}",
+            failure.message
+        );
+
+        let scalar = directory.path().join("scalar.json");
+        std::fs::write(
+            &scalar,
+            r#"{"schema_version":1,"name":"scalar","backend":"cpu","semantic":false,"ranking":5}"#,
+        )
+        .expect("write scalar config");
+        let failure = load_run_config(&scalar).expect_err("non-object ranking");
+        assert_eq!(failure.code, 2);
+        assert!(
+            failure.message.contains("JSON object"),
+            "{}",
+            failure.message
+        );
+    }
+
+    #[test]
+    fn ranking_version_mismatch_is_rejected() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let mut ranking = base_ranking();
+        ranking["version"] = json!(RANKING_CONFIG_VERSION + 1);
+        let run_path = directory.path().join("future.json");
+        std::fs::write(
+            &run_path,
+            format!(
+                r#"{{"schema_version":1,"name":"future","backend":"cpu","semantic":false,"ranking":{ranking}}}"#
+            ),
+        )
+        .expect("write future config");
+        let failure = load_run_config(&run_path).expect_err("version mismatch");
+        assert_eq!(failure.code, 2);
+        assert!(
+            failure.message.contains("ranking version"),
+            "{}",
+            failure.message
+        );
+    }
+
+    // WP-1.7: the committed B0 variant configs keep the PoC backend and model
+    // channel and differ only in the retriever mix, so their digests differ.
+    #[test]
+    fn committed_b0_variant_configs_validate() {
+        let configs = Path::new(env!("CARGO_MANIFEST_DIR")).join("configs");
+        let dense =
+            load_run_config(&configs.join("b0-dense-only.json")).expect("dense-only config");
+        let filename =
+            load_run_config(&configs.join("b0-filename-only.json")).expect("filename-only config");
+        for config in [&dense, &filename] {
+            assert_eq!(config.backend, "cpu");
+            assert!(config.semantic);
+        }
+        let dense: Value = serde_json::from_str(dense.ranking.as_deref().expect("dense ranking"))
+            .expect("dense document");
+        let filename: Value =
+            serde_json::from_str(filename.ranking.as_deref().expect("filename ranking"))
+                .expect("filename document");
+        assert_eq!(dense["candidate"]["filename"], json!(0));
+        assert_eq!(dense["candidate"]["lexical"], json!(0));
+        assert_eq!(dense["candidate"]["dense"], json!(200));
+        assert_eq!(filename["candidate"]["filename"], json!(200));
+        assert_eq!(filename["candidate"]["lexical"], json!(0));
+        assert_eq!(filename["candidate"]["dense"], json!(0));
+        // The as-built path's optional stages stay off, so the retriever mix is
+        // the only difference from the B0 baseline (SPEC-0010-R1).
+        for ranking in [&dense, &filename] {
+            assert_eq!(ranking["document"]["enabled"], json!(false));
+            assert_eq!(ranking["dedupe"]["enabled"], json!(false));
+            assert_eq!(ranking["rerank"]["enabled"], json!(false));
+            assert_eq!(ranking["diversity"]["enabled"], json!(false));
+        }
+        assert_ne!(dense, filename);
     }
 
     use crate::DEFAULT_SEED;

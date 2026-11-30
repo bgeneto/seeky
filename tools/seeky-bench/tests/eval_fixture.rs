@@ -9,7 +9,8 @@ use seeky_bench::engine::EngineAdapter;
 use seeky_bench::environment::{self, EvaluationSettings, RunConfig};
 use seeky_bench::{DEFAULT_LIMIT, DEFAULT_METRICS, DEFAULT_SEED, Failure, run_with_paths};
 use serde_json::Value;
-use std::path::Path;
+use serde_json::json;
+use std::path::{Path, PathBuf};
 
 fn args(values: &[&str]) -> Vec<String> {
     values.iter().map(|value| (*value).to_string()).collect()
@@ -355,6 +356,168 @@ fn environment_capture_contains_no_user_or_private_path() {
     assert_eq!(value["devices"]["npu"], Value::Null);
 }
 
+/// The committed B0 variant's ranking document, as a JSON value.
+fn b0_ranking(name: &str) -> Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("configs")
+        .join(name);
+    let text = std::fs::read_to_string(path).expect("committed config");
+    let mut value: Value = serde_json::from_str(&text).expect("config JSON");
+    value.get_mut("ranking").expect("ranking").take()
+}
+
+/// The fixture runs a lexical engine, so its variant keeps the lexical
+/// retriever and disables dense; every other knob mirrors the B0 as-built path.
+fn lexical_only_ranking() -> Value {
+    let mut ranking = b0_ranking("b0-dense-only.json");
+    ranking["candidate"]["filename"] = json!(0);
+    ranking["candidate"]["lexical"] = json!(200);
+    ranking["candidate"]["dense"] = json!(0);
+    ranking
+}
+
+/// Write a run config with an inline ranking document.
+fn ranking_config_file(
+    fixture: &support::Fixture,
+    name: &str,
+    semantic: bool,
+    ranking: &Value,
+) -> PathBuf {
+    let path = fixture.config(name);
+    std::fs::write(
+        &path,
+        format!(
+            r#"{{"schema_version":1,"name":"{name}","backend":"cpu","semantic":{semantic},"ranking":{ranking}}}"#
+        ),
+    )
+    .unwrap();
+    path
+}
+
+/// SPEC-0010-R4, WP-1.7: the schema-2 snapshot embeds the ranking document and
+/// its digest, so a variant and the as-built baseline cannot share one combined
+/// `config_hash`.
+#[test]
+fn ranking_config_is_carried_into_the_combined_hash() {
+    let fixture = support::build();
+    let data = fixture.data_dir("ranking-hash");
+    let ranking = lexical_only_ranking();
+    let config_path = ranking_config_file(&fixture, "lexical-only.json", false, &ranking);
+    index(
+        &fixture,
+        &data,
+        &config_path,
+        &fixture.output("ranking-hash-index"),
+    );
+
+    let config = environment::load_run_config(&config_path).expect("ranked run config");
+    assert!(config.ranking.is_some());
+    let adapter = EngineAdapter::open(&data, &config).expect("open");
+    let applied = adapter.engine().ranking_config();
+    assert_eq!(applied.candidate.lexical, 200);
+    assert_eq!(applied.candidate.filename, 0);
+    assert_eq!(applied.candidate.dense, 0);
+    let snapshot = adapter
+        .engine()
+        .config_snapshot()
+        .expect("snapshot")
+        .canonical_json();
+    adapter.shutdown().unwrap();
+
+    let value: Value = serde_json::from_str(&snapshot).unwrap();
+    assert_eq!(value["schema_version"].as_u64(), Some(2));
+    assert_eq!(value["ranking"]["sha256"], applied.config_hash());
+    assert_eq!(
+        value["ranking"]["version"].as_u64(),
+        Some(u64::from(applied.version))
+    );
+    assert_eq!(
+        value["ranking"]["config"],
+        serde_json::from_str::<Value>(&applied.canonical_json()).unwrap()
+    );
+
+    let settings = EvaluationSettings {
+        split: seeky_eval::Split::Dev,
+        configuration: seeky_eval::EvaluationConfiguration::Default,
+        limit: DEFAULT_LIMIT,
+        metrics: DEFAULT_METRICS.iter().map(|id| (*id).to_string()).collect(),
+        seed: DEFAULT_SEED.to_string(),
+    };
+    let ranked = environment::combined_config(&snapshot, &config, &settings)
+        .unwrap()
+        .sha256();
+    let baseline = environment::combined_config(
+        &snapshot,
+        &RunConfig {
+            name: "baseline".into(),
+            backend: "cpu".into(),
+            semantic: false,
+            ranking: None,
+        },
+        &settings,
+    )
+    .unwrap()
+    .sha256();
+    assert_ne!(ranked, baseline);
+}
+
+/// SPEC-0010-R4, R58 groundwork, WP-1.7: an eval with a ranking document runs
+/// the session path, and the recorded system hash carries the variant digest.
+#[test]
+fn eval_records_the_ranking_variant_digest() {
+    let fixture = support::build();
+    let data = fixture.data_dir("ranking-eval");
+    let ranking = lexical_only_ranking();
+    let config_path = ranking_config_file(&fixture, "lexical-eval.json", false, &ranking);
+    index(
+        &fixture,
+        &data,
+        &config_path,
+        &fixture.output("ranking-eval-index"),
+    );
+    let output = fixture.output("ranking-eval");
+    eval(&fixture, &data, &config_path, &output, None);
+
+    let results = read_json(&output.join("results.json"));
+    let snapshot = std::fs::read_to_string(output.join("config.snapshot.json")).unwrap();
+    let value: Value = serde_json::from_str(&snapshot).unwrap();
+    let digest = value["ranking"]["sha256"].as_str().expect("ranking digest");
+    assert_eq!(digest.len(), 64);
+    let config = environment::load_run_config(&config_path).unwrap();
+    let expected = environment::combined_config(
+        &snapshot,
+        &config,
+        &EvaluationSettings {
+            split: seeky_eval::Split::Dev,
+            configuration: seeky_eval::EvaluationConfiguration::Default,
+            limit: DEFAULT_LIMIT,
+            metrics: DEFAULT_METRICS.iter().map(|id| (*id).to_string()).collect(),
+            seed: DEFAULT_SEED.to_string(),
+        },
+    )
+    .unwrap()
+    .sha256();
+    assert_eq!(results["system"]["config_hash"], expected);
+    let trec = std::fs::read_to_string(output.join("run.trec")).unwrap();
+    assert!(!trec.trim().is_empty(), "the ranked run returned no rows");
+}
+
+/// SPEC-0010-R3: an out-of-range ranking value stops the run before a query.
+#[test]
+fn out_of_range_ranking_config_fails_before_search() {
+    let fixture = support::build();
+    let data = fixture.data_dir("ranking-range");
+    let mut ranking = lexical_only_ranking();
+    ranking["fusion"]["k"] = json!(0.0);
+    let config_path = ranking_config_file(&fixture, "lexical-bad.json", false, &ranking);
+    let config = environment::load_run_config(&config_path).expect("shape loads");
+    let Err(failure) = EngineAdapter::open(&data, &config) else {
+        panic!("an out-of-range fusion.k must be rejected");
+    };
+    assert_eq!(failure.code, 2);
+    assert!(failure.message.contains("fusion.k"), "{}", failure.message);
+}
+
 /// SPEC-0003-R16
 #[test]
 fn semantic_changes_change_config_hash() {
@@ -386,6 +549,7 @@ fn semantic_changes_change_config_hash() {
             name: "other".into(),
             backend: "cpu".into(),
             semantic: false,
+            ranking: None,
         },
         &settings,
     )

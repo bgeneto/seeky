@@ -132,20 +132,20 @@ pub(crate) fn execute(
             ),
             None => None,
         };
-        let outcome = adapter
-            .engine()
-            .search_with(
-                &SearchRequest {
-                    query: query.text.clone(),
-                    limit: Some(input.limit),
-                },
-                &SearchOptions {
-                    mode: SearchMode::Evaluation,
-                    filters: filter,
-                    telemetry: false,
-                },
-            )
-            .map_err(|error| Failure::engine(error.to_string()))?;
+        // A variant config runs the progressive session (the only path that
+        // reads `RankingConfig`); a config without one keeps the frozen v1.1
+        // `search_with` path and its baseline numbers.
+        let outcome = adapter.search_for_eval(
+            &SearchRequest {
+                query: query.text.clone(),
+                limit: Some(input.limit),
+            },
+            &SearchOptions {
+                mode: SearchMode::Evaluation,
+                filters: filter,
+                telemetry: false,
+            },
+        )?;
         if let Some(report) = &outcome.filter {
             saw_filter = true;
             if report.mode == seeky_engine::FilterMode::Post {
