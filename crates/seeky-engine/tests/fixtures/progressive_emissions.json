@@ -29,7 +29,7 @@
           "start": 0
         },
         {
-          "end": 91,
+          "end": 108,
           "ext": "txt",
           "file": "gamma.txt",
           "matched": [
@@ -75,7 +75,7 @@
           "start": 0
         },
         {
-          "end": 91,
+          "end": 108,
           "ext": "txt",
           "file": "gamma.txt",
           "matched": [
@@ -121,7 +121,7 @@
           "start": 0
         },
         {
-          "end": 91,
+          "end": 108,
           "ext": "txt",
           "file": "gamma.txt",
           "matched": [
@@ -129,7 +129,7 @@
           ],
           "page": null,
           "score": 0.484,
-          "snippet": "The needle appears in this benchmark document so lexical retrieval can find it.  gamma body",
+          "snippet": "The needle appears in this benchmark document so lexical retrieval can find it.  gamma body with extra words",
           "start": 0
         }
       ],
@@ -180,7 +180,7 @@
           "trailing_truncated": false
         },
         {
-          "end_utf8": 91,
+          "end_utf8": 108,
           "highlights": [
             {
               "end_utf8": 10,

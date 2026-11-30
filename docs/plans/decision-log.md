@@ -22,6 +22,27 @@ Entry format:
 
 ## Entries
 
+### D-0111 - The progressive fixtures avoid exact-score ties and accept an already-terminal cancel (2026-11-30)
+- By: orchestrator, WP-4.3
+- Question: on the pinned Ubuntu 24.04 runner,
+  `session_emissions_match_the_committed_fixture` drifts on the beta/gamma
+  equal-score tie (D-0099's path-derived `doc_id`) and
+  `cancel_at_any_boundary_terminates_within_s4` sometimes reaches a completed
+  session before the requested boundary; both are test assumptions, not
+  ranking changes.
+- Options: change production tie-breaking (violates SPEC-0002-R41's frozen v1
+  order), or fix the fixtures/tests and keep D-0099 open for the identity fix.
+- Chosen: the fixture corpus gives beta/gamma different body lengths so no
+  exact-score tie exists; the committed fixture is re-captured. The cancel test
+  treats an already-terminal `Finished(_)` as valid when `cancel()` returned
+  false and only applies the 200 ms bound to an actual cancellation. No
+  production code, v1 payload, score, or order changed; D-0099 remains the real
+  identity fix before cross-rebuild comparisons.
+- Revert: restore the old corpus/cancel assertions only with the path-independent
+  `doc_id` fix and a re-captured fixture.
+- Links: [D-0099](decision-log.md), [SPEC-0002](../specs/SPEC-0002-engine-api.md)
+  R38/R41
+
 ### D-0110 - Adjudicated grades use `verified` or `adjudicated` per SPEC-0004 provenance (2026-11-30)
 - By: orchestrator, WP-1.7/SPEC-0004 R24
 - Question: after `apply-review`, a changed grade is the reviewer's own draft, so
