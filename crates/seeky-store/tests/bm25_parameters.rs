@@ -179,3 +179,66 @@ fn k1_zero_and_invalid_parameters_are_typed() -> common::TestResult {
     store.shutdown()?;
     Ok(())
 }
+
+// SPEC-0010-R34: an expression the custom scorer cannot decompose must never
+// silently run the stock scorer when an explicit pair was configured. The
+// identifier pipeline emits this shape: `("a"* OR "b"*) AND ("id")`.
+#[test]
+fn non_decomposable_expression_is_typed_not_overridden() -> common::TestResult {
+    let test_dir = TestDir::new()?;
+    let store = common::open(&test_dir)?;
+    store.ensure_text_generation(common::lexical_recipe(
+        seeky_store::LexicalAnalyzer::DEFAULT,
+    ))?;
+    let root = common::add_root(&store, test_dir.path())?;
+    common::write_file(
+        &store,
+        &root,
+        &test_dir.join("corpus/renewal.txt"),
+        "renewal",
+        "renewal contract",
+    )?;
+    common::write_file(
+        &store,
+        &root,
+        &test_dir.join("corpus/budget.txt"),
+        "budget",
+        "budget contract",
+    )?;
+
+    let snapshot = store.read()?;
+    let index = snapshot.lexical()?.expect("a lexical index");
+    let query = LexicalQuery {
+        text: "(\"renewal\"* OR \"budget\"*) AND (\"contract\")".to_string(),
+    };
+    let stock = index.search(&query, UnitFilter::All, 10)?;
+    assert!(!stock.is_empty(), "the expression matches the fixture");
+
+    // The as-built pair is the stock path, byte-for-byte.
+    let as_built = index.search_with_bm25(
+        &query,
+        Some(Bm25Parameters::FTS5_DEFAULT),
+        UnitFilter::All,
+        10,
+    )?;
+    assert_eq!(as_built.len(), stock.len());
+    for (as_built, stock) in as_built.iter().zip(&stock) {
+        assert_eq!(as_built.unit, stock.unit);
+        assert_eq!(as_built.score.to_bits(), stock.score.to_bits());
+    }
+
+    // An explicit non-default pair cannot be honored for this form: typed
+    // refusal, never the stock scorer with the configured values replaced.
+    let error = index
+        .search_with_bm25(
+            &query,
+            Some(Bm25Parameters { k1: 0.9, b: 0.4 }),
+            UnitFilter::All,
+            10,
+        )
+        .expect_err("a non-decomposable expression must be typed");
+    assert!(matches!(error, IndexError::InvalidBm25Parameters));
+    drop(snapshot);
+    store.shutdown()?;
+    Ok(())
+}
