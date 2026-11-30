@@ -455,6 +455,39 @@ describe("filter chips and the FilterReport (SPEC-0014-R40)", () => {
     assert.equal(filterModeKey("post"), "search.filter.mode.post");
   });
 
+  test("removing_a_chip_re_runs_the_active_filtered_search", async () => {
+    const fake = fakeSearchApi();
+    const controller = createSearchController(fake.api);
+    controller.setDraft("needle");
+    controller.setFilterDraft(
+      draft({
+        extensions: ["pdf"],
+        modifiedAfter: "2024-01-01",
+        modifiedBefore: "2024-01-31",
+      }),
+    );
+    await controller.applyFilters();
+    fake.emit(
+      0,
+      makeUpdate({ sequence: 0, is_final: true, hits: [makeHit("a", 1)] }),
+    );
+
+    const chip = filterChips(controller.getState().filterDraft).find(
+      (candidate) => candidate.kind === "extension",
+    );
+    assert.ok(chip);
+    if (chip === undefined) return;
+    await controller.removeFilterChip(chip);
+
+    assert.equal(fake.calls.length, 2);
+    assert.deepEqual(fake.calls[1].request.filters?.extensions, []);
+    assert.equal(
+      fake.calls[1].request.filters?.modified_after_ns,
+      1704067200000000000,
+    );
+    assert.deepEqual(controller.getState().filterDraft.extensions, []);
+  });
+
   test("possibly_incomplete_shows_a_hint", async () => {
     const fake = fakeSearchApi();
     const controller = createSearchController(fake.api);
