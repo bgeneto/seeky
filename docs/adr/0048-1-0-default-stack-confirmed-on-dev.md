@@ -32,11 +32,18 @@ and MMR with lambda 0.8 / `min_rel_ratio` 0.25.
 Evidence on `sdc-v2` dev (226 evaluated queries): the stack weights 45.66
 nDCG@10 against 28.98 for BM25-only and 33.34 for dense-only; the identifier
 repair alone is +11.48 [+7.82, +15.26] on the same index, and no category
-regresses by more than 2.0 points. The three Stage A finalists were within 1.3
-macro points and all passed ORT parity in Stage B; `bekko-a8m` was the deployed
-choice on nDCG, RSS and size. The two challengers were not re-run on `dev`
-(their deployed packs were not retained), so their evidence is a tie and a tie
-keeps the current default.
+regresses by more than 2.0 points. The Stage A compact spread was 67.54 /
+66.89 / 63.24 (`a25m` / `a8m` / `granite-97m-r2`); Stage B put all three
+through ORT parity and measured `bekko-a8m` ahead on `beir-scifact` (71.99 vs
+66.42 and 65.54), with the lowest peak RSS and the smallest pack, so
+`bekko-a8m` was the deployed choice. The two challengers were not re-run on
+`dev` (their deployed packs were not retained); no challenger `dev` evidence
+exists, so the default stands.
+Q2's category bound is met. The language slices are disclosed: `pt` +15.03,
+`en` +12.88, `other` +11.39, cross-lingual 0.00, and the **non-Latin slice
+(n = 11) −4.89 points**; with 11 queries there is no paired CI, so it is a
+recorded finding, not a claimed regression, and a paired slice bootstrap is
+owed before Q2 is called met on languages.
 
 ## Consequences
 
