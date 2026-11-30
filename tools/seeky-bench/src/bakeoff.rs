@@ -644,6 +644,11 @@ fn run_engine_system(
         ));
     }
     let config = environment::load_run_config(&input.config_path)?;
+    if config.ranking.is_some() {
+        // Bake-offs measure the frozen search path; a ranking variant belongs
+        // to `eval` and is refused rather than silently ignored.
+        return Err(Failure::usage("--config ranking is honored by `eval` only"));
+    }
     let started = Instant::now();
     let adapter = EngineAdapter::open(&input.data_dir, &config)?;
     let load_ms = started.elapsed().as_secs_f64() * 1000.0;

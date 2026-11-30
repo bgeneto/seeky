@@ -6,7 +6,8 @@ use crate::environment::RunConfig;
 use crate::{Failure, Result};
 use seeky_engine::{
     Backend, DepthReport, Engine, EngineConfig, EngineEvents, FilterReport, FolderFilter,
-    IndexHealth, IndexProgress, MetadataFilter,
+    IndexHealth, IndexProgress, MetadataFilter, SearchOptions, SearchOutcome, SearchPoll,
+    SearchRequest, SearchSessionOptions, SessionOutcome, Supersession,
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -86,6 +87,8 @@ impl EngineEvents for NoopEvents {
 /// Engine facade used by the harness.
 pub struct EngineAdapter {
     engine: Engine,
+    /// Whether the run carries an explicit `RankingConfig` (WP-1.7).
+    ranked: bool,
 }
 
 impl EngineAdapter {
@@ -127,12 +130,99 @@ impl EngineAdapter {
                 .set_backend(backend)
                 .map_err(|error| Failure::engine(error.to_string()))?;
         }
-        Ok(Self { engine })
+        // The ranking configuration is applied before the snapshot is taken
+        // and before any search, so the schema-2 `ranking` object (version and
+        // digest) names the variant the run actually executes
+        // (SPEC-0010-R4, SPEC-0002-R42/R43). The engine validates every range;
+        // a rejection stops the run before a query is issued.
+        if let Some(document) = &config.ranking {
+            let supported = engine.ranking_config().version;
+            let ranking = serde_json::from_str(document)
+                .map_err(|error| Failure::usage(format!("invalid --config ranking: {error}")))?;
+            engine
+                .set_ranking_config(ranking)
+                .map_err(|error| Failure::usage(format!("invalid --config ranking: {error}")))?;
+            if engine.ranking_config().version != supported {
+                return Err(Failure::usage(
+                    "--config ranking version does not match this build",
+                ));
+            }
+        }
+        Ok(Self {
+            engine,
+            ranked: config.ranking.is_some(),
+        })
     }
 
     /// The underlying engine.
     pub fn engine(&self) -> &Engine {
         &self.engine
+    }
+
+    /// Run one evaluation query.
+    ///
+    /// A run without an explicit `RankingConfig` keeps the frozen as-built
+    /// `search_with` path. A run with one drains a progressive session, the
+    /// only engine path that reads `RankingConfig` (SPEC-0002 v2; WP-4.3), so
+    /// the candidate depths and stage switches the run record names are the
+    /// ones that produced the ranking. The final emission is the complete
+    /// ordered list, and its `config_hash` must equal the configured digest:
+    /// a mismatch fails the run instead of producing a silent comparison.
+    pub fn search_for_eval(
+        &self,
+        request: &SearchRequest,
+        options: &SearchOptions,
+    ) -> Result<SearchOutcome> {
+        if !self.ranked {
+            return self
+                .engine
+                .search_with(request, options)
+                .map_err(|error| Failure::engine(error.to_string()));
+        }
+        let expected = self.engine.ranking_config();
+        let session = self
+            .engine
+            .start_search(
+                request,
+                &SearchSessionOptions {
+                    search: options.clone(),
+                    supersession: Supersession::None,
+                    stop_after: None,
+                },
+            )
+            .map_err(|error| Failure::engine(error.to_string()))?;
+        let mut last = None;
+        loop {
+            match session.next() {
+                SearchPoll::Update(update) => last = Some(update),
+                SearchPoll::Timeout => {}
+                SearchPoll::Finished(outcome) => match &*outcome {
+                    SessionOutcome::Completed { .. } => break,
+                    SessionOutcome::Failed { error, .. } => {
+                        return Err(Failure::engine(format!("ranked search failed: {error}")));
+                    }
+                    SessionOutcome::Cancelled { .. } => {
+                        return Err(Failure::engine("ranked search was cancelled"));
+                    }
+                    SessionOutcome::Superseded { .. } => {
+                        return Err(Failure::engine("ranked search was superseded"));
+                    }
+                },
+            }
+        }
+        let update = last.ok_or_else(|| Failure::engine("ranked search produced no emission"))?;
+        let digest = expected.config_hash();
+        if update.config_hash != digest || update.config_version != expected.version {
+            return Err(Failure::engine(
+                "ranking config provenance mismatch: the session did not run the configured variant",
+            ));
+        }
+        Ok(SearchOutcome {
+            response: update.response,
+            depth: update.depth,
+            filter: update.filter,
+            telemetry: update.telemetry,
+        })
     }
 
     /// Add every corpus root with watching disabled, then index it.

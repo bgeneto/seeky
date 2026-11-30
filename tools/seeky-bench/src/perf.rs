@@ -251,6 +251,12 @@ pub(crate) fn run(
     options: &PerfOptions,
     command: &[String],
 ) -> Result<()> {
+    if config.ranking.is_some() {
+        // `perf` measures the frozen search path; a ranking variant is an
+        // `eval` concern and refusing it here avoids a silent mismatch between
+        // the recorded hash and the measured behavior.
+        return Err(Failure::usage("--config ranking is honored by `eval` only"));
+    }
     let sidecar = engine::sidecar_path(data_dir);
     if !sidecar.is_file() {
         return Err(Failure::engine(
