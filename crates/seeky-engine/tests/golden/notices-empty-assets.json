@@ -1,0 +1,15 @@
+{
+  "assets": [],
+  "dependencies": [
+    {
+      "kind": "dependency",
+      "name": "serde",
+      "spdx": "MIT",
+      "status": "allowed",
+      "upstream_url": null,
+      "version": "1.0.0"
+    }
+  ],
+  "format": 1,
+  "manifest_id": "stable-2026.12.01"
+}
