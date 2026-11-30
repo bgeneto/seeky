@@ -707,13 +707,15 @@ finished items and add the next ones, so this list never points at done work.
 
 ### After the Q1 re-run (2026-11-30)
 
-- **Cross-lingual route (Q2 blocker):** the new 8,110-document index regresses
-  the `sdc-v2` dev cross-lingual slice from 45.07 to 24.63
-  (−20.44 [−31.37, −11.09]) against the old index on the same v1 path; the
-  1,200/200 character window is identical, so the added document set is the
-  cause. Add a measured cross-lingual route (dense-priority class or a
-  language prior) before Q2 is called met. Evidence:
-  [`2026-11-30-q1-candidates/report.md`](../benchmarks/results/2026-11-30-q1-candidates/report.md).
+- **New-index dev pool refresh (Q2 blocker, D-0151):** the apparent
+  `sdc-v2` dev `cross_language` drop on the 8,110-document index
+  (45.07 → 24.63, −20.44 [−31.37, −11.09]) is **pooling bias**, not a retrieval
+  regression: 87/210 top-10 results (41.4%) are newly extracted `.epub`/`.odt`/
+  `.rtf`/`.eml` documents unjudged in `sdc-v2` (linear-gain condensed nDCG@10 is
+  45.07 old vs 44.96 new v1). Refresh/extend the `dev` judgment pool on the
+  8,110-document index (ADR-0026) and re-evaluate same-index Q1/Q2 before
+  deciding whether a cross-lingual route is needed. Evidence:
+  [`2026-11-30-q1-candidates/report.md`](../benchmarks/results/2026-11-30-q1-candidates/report.md) §6.1.
 - **Chunking pair:** the 256/32 control is measured (49.72 / cross 16.36 vs
   384/48's 52.62 / 24.63); the ADR-0033 target does not win, so 384/48 stays
   and the pair is closed. The 1,200/200 control ties 384/48 and neither is the

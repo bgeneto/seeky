@@ -158,6 +158,39 @@ documents are. Q2 is **not met** on the new index until a cross-lingual
 retrieval route or a document/language prior is measured; the 45.66 Stage C
 number is the old index and cannot be used for the 1.0 Q2 claim.
 
+### 6.1 Erratum (2026-11-30): root cause is `sdc-v2` pooling bias, not a retrieval regression
+
+Direct inspection of the saved `run.trec` files (`stage-c-v1` vs
+`structure-384-48` and `q1-mmr-off`), `bench/qrels/sdc/sdc-v2/qrels.dev.documents.jsonl`,
+and `bench/corpora/sdc/sdc-s/corpus.jsonl` shows that the −20.44 drop in
+`cross_language` is caused by **judgment-pool incompleteness**, not a retrieval
+regression (decision log `D-0151`):
+
+- `sdc-v2` was pooled from runs on the old 5,589-document index, which did not
+  extract `.epub`, `.odt`, `.rtf`, or `.eml` files.
+- On the 21 `cross_language` queries (210 top-10 slots), the old index has
+  **0 unjudged** top-10 results (`0.0%`), whereas the new 8,110-document index
+  (`structure-384-48`) has **87 unjudged** top-10 results (**`41.4%`**):
+  `epub` (31), `odt` (28), `rtf` (15), `eml` (10), `pptx` (2), `md` (1).
+  Spot-checking `corpus.jsonl` confirms these newly indexed files contain direct
+  answers to the queries (e.g., `q-sdc-v1-000951`, `q-sdc-v1-000969`).
+- Standard nDCG@10 scores all 87 unjudged documents as grade `0`. On
+  **condensed-list nDCG@10** (linear gain, judged documents only; SPEC-0003-R34),
+  the new index ties or beats the old index across every category:
+
+| Category | n | Old std | New v1 std | Old cond | New v1 cond | New prog cond | Old unj@10 | New v1 unj@10 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `cross_language` | 21 | 45.07 | 24.63 | **45.07** | **44.96** | **44.31** | 0.0% | **41.4%** |
+| `exploratory` | 7 | 64.30 | 56.99 | 64.30 | 65.43 | 64.79 | 0.0% | 18.6% |
+| `filename_partial` | 28 | 14.00 | 15.34 | 14.00 | 26.02 | 21.79 | 0.0% | 46.1% |
+| `known_item` | 41 | 50.43 | 66.79 | 50.60 | 71.16 | 73.71 | 6.6% | 36.6% |
+
+The Q2 blocker on the new 8,110-document index is therefore a **stale judgment
+pool**, not a cross-lingual ranking defect. Tuning retrieval against stale
+`sdc-v2` qrels would wrongly penalize valid `.epub`/`.odt`/`.rtf`/`.eml`
+documents. The required fix is to refresh/extend the `dev` judgment pool on the
+8,110-document index (ADR-0026) and re-evaluate Q1/Q2 on the refreshed pool.
+
 ## 7. Chunking controls (WP-2.10)
 
 | Arm | Profile | Weighted nDCG@10 | cross-lingual | pt | en | other |
