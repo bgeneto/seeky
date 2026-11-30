@@ -28,7 +28,7 @@ from .adjudicate import (
     run_adjudications,
     write_log as write_adjudication_log,
 )
-from .client import OpenAICompatibleClient
+from .client import FatalClientError, OpenAICompatibleClient
 from .draft import (
     DraftContext,
     DraftError,
@@ -431,6 +431,10 @@ def main(argv: list[str] | None = None) -> int:
         summary = emit(context, pool, pool.targets, args.output, args.new_set_id, run_files, args.split, args.depth)
         print(json.dumps({k: summary[k] for k in ("drafted_pairs", "missing_pairs", "grade_counts", "complete")}, sort_keys=True))
         return 0 if summary["complete"] else 3
+    except FatalClientError as exc:
+        # Auth or payment refused the run itself; one clean line, no traceback.
+        print(f"pool-drafter: {exc}", file=sys.stderr)
+        return 2
     except (PoolError, DraftError, OSError, ValueError) as exc:
         print(f"pool-drafter: {exc}", file=sys.stderr)
         return 2

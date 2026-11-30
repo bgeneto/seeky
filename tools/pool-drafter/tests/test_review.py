@@ -582,6 +582,31 @@ class RunTests(ReviewFixture):
         self.assertLessEqual(client.calls, 2)
         self.assertFalse(self.cache_path().exists())
 
+    def test_cli_exits_two_with_one_clean_line_on_a_fatal_endpoint(self):
+        args = [
+            "review",
+            "--judgment-set", str(self.root / "sdc-v1"),
+            "--split", "dev",
+            "--pool", str(self.root / "pool"),
+            "--corpus", str(self.root / "corpus"),
+            "--output", str(self.root / "reviews" / "out.jsonl"),
+            "--model", "FUPiA",
+            "--reviewed-by", REVIEWER,
+            "--base-url", "https://example.invalid/v1",
+        ]
+        client = FatalClient()
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, {"SEEKY_DRAFT_API_KEY": "sk-test-SECRET"}), \
+                mock.patch.object(cli, "OpenAICompatibleClient", lambda *a, **k: client), \
+                contextlib.redirect_stderr(err):
+            code = cli.main(args)
+        self.assertEqual(code, 2)
+        self.assertIn("HTTP 402", err.getvalue())
+        self.assertNotIn("Traceback", err.getvalue())
+        self.assertNotIn("sk-test-SECRET", err.getvalue())
+        self.assertGreaterEqual(client.calls, 1)
+        self.assertLessEqual(client.calls, 2)
+
     def test_workers_above_the_cap_are_refused(self):
         with self.assertRaises(ReviewError):
             run_reviews(self.context, [self.evidence("q1")], self.cache_path(), workers=17)
