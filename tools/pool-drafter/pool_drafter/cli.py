@@ -1,5 +1,7 @@
 """Command line: ``plan`` (offline), ``draft`` (calls the model), ``emit``,
-``review`` (calls a different model for prompt-v1 verification)."""
+``review`` (calls a different model for prompt-v1 verification), and
+``adjudicate``/``apply-adjudication`` (the third model decides the review's
+disputes and writes a new qrels directory)."""
 
 from __future__ import annotations
 
@@ -10,6 +12,22 @@ import os
 import sys
 from pathlib import Path
 
+from .adjudicate import (
+    MAX_WORKERS as ADJUDICATION_MAX_WORKERS,
+    CACHE as ADJUDICATION_CACHE,
+    AdjudicationContext,
+    AdjudicationError,
+    apply_adjudication,
+    build_evidence as build_adjudication_evidence,
+    check_adjudicator,
+    check_reviewed_by,
+    check_self_adjudication,
+    load_adjudication_prompt,
+    load_draft_reasons,
+    plan_adjudication,
+    run_adjudications,
+    write_log as write_adjudication_log,
+)
 from .client import OpenAICompatibleClient
 from .draft import (
     DraftContext,
@@ -205,6 +223,157 @@ def _review(args) -> int:
     return 0 if summary["complete"] else 3
 
 
+def _adjudication_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--judgment-set", required=True, type=Path, help="published set whose queries and split are used, e.g. bench/qrels/sdc/sdc-v1")
+    parser.add_argument("--split", choices=("dev", "test"), default="dev")
+    parser.add_argument("--pool", required=True, type=Path, help="post-apply pool/draft directory holding qrels.draft.*.jsonl")
+    parser.add_argument("--review-log", required=True, type=Path, help="the applied prompt-v1 log, e.g. bench/qrels/sdc/reviews/<set>.<reviewer>.prompt-v1.jsonl")
+    parser.add_argument("--corpus", required=True, type=Path, help="generated SDC tree with manifest.json, corpus.jsonl, passages.jsonl")
+    parser.add_argument("--output", required=True, type=Path, help="adjudication log, e.g. bench/qrels/sdc/reviews/<set>.adjudication-v1.jsonl")
+    parser.add_argument("--model", default="google_ai/gemini-4-neon", help="model name the endpoint expects (may be an alias)")
+    parser.add_argument("--adjudicated-by", required=True, help="llm:<model-id>@<YYYY-MM-DD>; outside the Thinking Machines and DeepSeek families")
+    parser.add_argument("--reviewed-by", help="the v1 reviewer identity, recorded as the second participant when it is given")
+    parser.add_argument("--base-url", help=f"OpenAI-compatible base URL ending in /v1 (or {URL_ENV})")
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        choices=range(1, ADJUDICATION_MAX_WORKERS + 1),
+        metavar=f"1..{ADJUDICATION_MAX_WORKERS}",
+        help="concurrent requests; the default is one dispute at a time",
+    )
+    parser.add_argument("--limit", type=int, help="adjudicate only the first N disputed pairs (trial run)")
+    parser.add_argument("--cache", type=Path, help=f"resumable reply cache (default: <pool>/{ADJUDICATION_CACHE})")
+    parser.add_argument("--document-chars", type=int, default=6000, help="document text sent to the adjudicator")
+    parser.add_argument("--passage-chars", type=int, default=1200, help="per-passage text sent to the adjudicator")
+    parser.add_argument("--max-tokens", type=int, default=2048)
+    parser.add_argument("--timeout", type=float, default=300.0)
+
+
+def _adjudicate(args) -> int:
+    """Decide the prompt-v1 review's disputes with a third model; apply nothing."""
+
+    check_adjudicator(args.adjudicated_by, args.model)
+    manifest = json.loads((args.judgment_set / "judgment-set.json").read_text(encoding="utf-8"))
+    observed = corpus_hash(args.corpus)
+    if observed not in manifest["compatible_corpus_hashes"]:
+        raise AdjudicationError(f"corpus hash {observed[:12]}... is not compatible with {manifest['judgment_set_id']}")
+    queries = {row["_id"]: row for row in load_jsonl(args.judgment_set / f"queries.{args.split}.jsonl")}
+    document_rows, passage_rows = load_draft_rows(args.pool)
+    plan = plan_adjudication(
+        document_rows,
+        passage_rows,
+        load_jsonl(args.review_log),
+        queries,
+        load_draft_reasons(args.pool),
+    )
+    base_set_id = manifest["judgment_set_id"]
+    set_id = plan.set_id or base_set_id
+    summary = {
+        "judgment_set_id": set_id,
+        "base_set_id": base_set_id,
+        "split": args.split,
+        "disputed_pairs": len(plan.disputes),
+        "changed_grade_pairs": sum(1 for dispute in plan.disputes if dispute.kind == "changed_grade"),
+        "needs_adjudication_pairs": sum(1 for dispute in plan.disputes if dispute.kind == "needs_adjudication"),
+        "already_decided_documents": plan.decided_documents,
+        "skipped_verdicts": plan.skipped_verdicts,
+        "already_handled_by": list(plan.drafted_by),
+        "adjudicated_pairs": 0,
+        "missing_pairs": 0,
+        "complete": not plan.disputes,
+    }
+    if not plan.disputes:
+        print(json.dumps(summary, sort_keys=True))
+        return 0
+    # ADR-0026: the adjudicator never decides a record its own family already handled.
+    check_self_adjudication(args.adjudicated_by, plan.drafted_by)
+    key = os.environ.get(KEY_ENV)
+    url = args.base_url or os.environ.get(URL_ENV)
+    if not key or not url:
+        raise AdjudicationError(f"set {KEY_ENV} and --base-url (or {URL_ENV}); the key is never read from the command line")
+    documents, _ = load_review_documents(
+        args.corpus, {dispute.document_id for dispute in plan.disputes}
+    )
+    limits = ReviewLimits(args.document_chars, args.passage_chars)
+    evidences = [
+        build_adjudication_evidence(
+            dispute=dispute,
+            query=queries[dispute.query_id],
+            document=documents[dispute.document_id],
+            passage_rows=[row for row in passage_rows if row.get("query_id") == dispute.query_id and row.get("document_id") == dispute.document_id],
+            set_id=set_id,
+            base_set_id=base_set_id,
+            split=args.split,
+            limits=limits,
+        )
+        for dispute in plan.disputes
+    ]
+    if args.limit is not None:
+        if args.limit < 1:
+            raise AdjudicationError("--limit must be 1 or higher")
+        evidences = evidences[: args.limit]
+    client = OpenAICompatibleClient(url, args.model, key, max_tokens=args.max_tokens, timeout=args.timeout)
+    context = AdjudicationContext(
+        load_adjudication_prompt(), client, args.model, args.adjudicated_by, set_id, base_set_id, args.split
+    )
+    cache = args.cache or (args.pool / ADJUDICATION_CACHE)
+    stats = run_adjudications(context, evidences, cache, workers=args.workers, progress=sys.stderr)
+    print(json.dumps(stats, sort_keys=True), file=sys.stderr)
+    written = write_adjudication_log(context, evidences, cache, args.output)
+    summary.update(
+        {
+            "adjudicated_pairs": written["adjudicated_pairs"],
+            "missing_pairs": written["missing_pairs"],
+            "unjudgeable_pairs": written["unjudgeable_pairs"],
+            "verdict_counts": written["verdict_counts"],
+            "complete": written["complete"],
+            "prompt_version": written["prompt_version"],
+            "prompt_sha256": written["prompt_sha256"],
+            "system_fingerprints": written["system_fingerprints"],
+        }
+    )
+    print(
+        json.dumps(
+            {k: summary[k] for k in (
+                "adjudicated_pairs", "missing_pairs", "verdict_counts", "complete",
+                "changed_grade_pairs", "needs_adjudication_pairs", "prompt_version",
+                "prompt_sha256", "system_fingerprints",
+            )},
+            sort_keys=True,
+        )
+    )
+    return 0 if summary["complete"] else 3
+
+
+def _apply_adjudication_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--pool", required=True, type=Path, help="post-apply pool/draft directory the adjudication was made for (read-only)")
+    parser.add_argument("--adjudication", required=True, type=Path, help="adjudication-v1 log to apply")
+    parser.add_argument("--output", required=True, type=Path, help="new, empty directory for the adjudicated qrels")
+    parser.add_argument("--adjudicated-by", required=True, help="the llm:<model-id>@<YYYY-MM-DD> that wrote the log")
+    parser.add_argument("--reviewed-by", help="the v1 reviewer identity: with it the record is state=adjudicated, without it state=verified")
+
+
+def _apply_adjudication(args) -> int:
+    check_adjudicator(args.adjudicated_by)
+    if args.reviewed_by:
+        check_reviewed_by(args.reviewed_by)
+    summary = apply_adjudication(
+        args.pool,
+        args.adjudication,
+        args.output,
+        args.adjudicated_by,
+        args.reviewed_by,
+    )
+    print(
+        json.dumps(
+            {k: summary[k] for k in ("applied_pairs", "complete", "state_counts")},
+            sort_keys=True,
+        )
+    )
+    return 0 if summary["complete"] else 3
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="pool-drafter", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -230,11 +399,25 @@ def main(argv: list[str] | None = None) -> int:
     _draft_args(emit_cmd)
     review = sub.add_parser("review", help="verify the pool's draft judgments with prompt v1 and write the review log")
     _review_args(review)
+    adjudicate = sub.add_parser(
+        "adjudicate",
+        help="decide the review's changed grades and needs_adjudication queries with a third model",
+    )
+    _adjudication_args(adjudicate)
+    apply_adjudication_cmd = sub.add_parser(
+        "apply-adjudication",
+        help="write a new qrels directory with the adjudicated grades (no network, never in place)",
+    )
+    _apply_adjudication_args(apply_adjudication_cmd)
     args = parser.parse_args(argv)
 
     try:
         if args.command == "review":
             return _review(args)
+        if args.command == "adjudicate":
+            return _adjudicate(args)
+        if args.command == "apply-adjudication":
+            return _apply_adjudication(args)
         _manifest, queries, pool, run_files = _prepare(args)
         if args.command == "plan":
             print(json.dumps(pool.summary(), indent=2, sort_keys=True))

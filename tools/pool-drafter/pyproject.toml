@@ -1,7 +1,7 @@
 [project]
 name = "pool-drafter"
-version = "0.2.0"
-description = "Depth-20 pool drafting for SDC judgment sets (development only)"
+version = "0.3.0"
+description = "Depth-20 pool drafting, review, and adjudication for SDC judgment sets (development only)"
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "MIT" }
