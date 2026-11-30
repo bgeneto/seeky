@@ -34,8 +34,10 @@ roadmap (§6), with the date.
   the fuzz budget is 0.25 CPU-hours, so SPEC-0008-R12 stays open.
 - **OCR default decided (ADR-0049):** PP-OCRv6 tiny (6.2 MB, ONNX Runtime,
   Apache-2.0) is the provisional CPU OCR model and OCR will be on by default;
-  no GPU OCR pack for 1.0. Implementation is WP-3.8; until it lands, scanned
-  PDF pages stay `ImageOnly` and are findable by file name only.
+  no GPU OCR pack for 1.0. The det+rec engine is in `seeky-infer`
+  ([PR #133](https://github.com/bgeneto/seeky/pull/133)); it is not wired into
+  indexing yet, so scanned PDF pages stay `ImageOnly` and are findable by
+  file name only.
 - **59 more plain-text formats are indexed (SPEC-0008 v0.6):** TeX/LaTeX,
   BibTeX, Typst, AsciiDoc, Org, Textile, wiki markup, Texinfo, POD/RDoc,
   Fountain, NFO, subtitles (srt, vtt, sbv, ass, ssa), calendar and contact
