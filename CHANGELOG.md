@@ -654,6 +654,11 @@ roadmap (§6), with the date.
   code.
 
 ### Fixed
+- The `pool-drafter` reply parsers read the answer inside a `think` block as
+  well as outside it, and scan balanced objects instead of one greedy match
+  (D-0114). The prompt-v1 review had failed about 40 % of queries with "reply
+  with one JSON object only" because the strip deleted the only object; prompt
+  v1, brief v1, cache keys, and accepted replies are unchanged.
 - `SearchSession::cancel()` returns the first-wins terminal result: true only
   when the session actually transitioned to `Cancelled`, false if the worker
   completed first, closing the slow-runner race (D-0113). No update is

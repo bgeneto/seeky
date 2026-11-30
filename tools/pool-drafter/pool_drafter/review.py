@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .client import ChatClient, ClientError
+from .replies import reply_objects
 
 PROMPT_VERSION = "v1"
 VERDICTS = ("accept", "fix_grades", "fix_query", "reject", "needs_adjudication")
@@ -53,8 +54,6 @@ MAX_WORKERS = 16  # the same ceiling as the drafter: more requests only queue
 KNOWN_FILTERS = ("extensions", "folder_prefix", "modified_after", "modified_before")
 _LLM_ID = re.compile(r"^llm:[^@\s]+@\S+$")
 _SNAKE = re.compile(r"^[a-z0-9]+(?:_[a-z0-9]+)*$")
-_JSON_OBJECT = re.compile(r"\{.*\}", re.DOTALL)
-_THINK = re.compile(r"<think\b[^>]*>.*?</think>", re.DOTALL | re.IGNORECASE)
 
 
 class ReviewError(ValueError):
@@ -507,18 +506,40 @@ def _draft_grade(value: object, expected: int, where: str) -> int:
 
 
 def parse_review_reply(content: str, evidence: QueryEvidence) -> dict:
-    """Parse and validate one reply; raise ReviewError with a correction."""
+    """Parse and validate one reply; raise ReviewError with a correction.
 
-    text = _THINK.sub("", content or "").strip()
-    match = _JSON_OBJECT.search(text)
-    if match is None:
-        raise ReviewError("reply with one JSON object only")
-    try:
-        data = json.loads(match.group(0))
-    except json.JSONDecodeError as exc:
-        raise ReviewError("the reply is not valid JSON; reply with one JSON object only") from exc
-    if not isinstance(data, dict):
-        raise ReviewError("reply with one JSON object only")
+    A reasoning endpoint sometimes wraps the answer in a think block, adds a
+    sentence around it, or emits an example object before the answer. The scan
+    reads the raw reply and the think-stripped reply, and takes the first
+    outermost object that validates as this query's review; strict validation
+    means an example or a stale object cannot be applied by accident.
+    """
+
+    if not (content or "").strip():
+        raise ReviewError("the reply is empty; reply with one JSON object only")
+    first_error: ReviewError | None = None
+    for candidate in reply_objects(content):
+        try:
+            data = json.loads(candidate)
+        except json.JSONDecodeError:
+            if first_error is None:
+                first_error = ReviewError(
+                    "the reply is not valid JSON; reply with one JSON object only"
+                )
+            continue
+        if not isinstance(data, dict):
+            continue
+        try:
+            return _validate_review(data, evidence)
+        except ReviewError as exc:
+            if first_error is None:
+                first_error = exc
+    if first_error is not None:
+        raise first_error
+    raise ReviewError("reply with one JSON object only")
+
+
+def _validate_review(data: dict, evidence: QueryEvidence) -> dict:
     query_id = data.get("query_id")
     if query_id != evidence.query_id:
         raise ReviewError(f"query_id must be {evidence.query_id!r}")

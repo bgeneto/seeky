@@ -517,6 +517,12 @@ class ReplyTests(AdjudicationFixture):
             parse_adjudication_reply(content, self.evidence("q3", "doc-a"))["adjudicated_grade"], 3
         )
 
+    def test_json_inside_a_think_block_is_parsed(self):
+        content = " thinkingweighing both\n" + reply("q3", "doc-a", grade=3) + "\n</think>"
+        self.assertEqual(
+            parse_adjudication_reply(content, self.evidence("q3", "doc-a"))["adjudicated_grade"], 3
+        )
+
     def test_invalid_replies_raise_a_specific_correction(self):
         good = {"query_id": "q3", "document_id": "doc-a", "verdict": "adjudicated", "grade": 3,
                 "reason": "the passage states it"}

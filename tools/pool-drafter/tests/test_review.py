@@ -366,6 +366,24 @@ class ReplyTests(ReviewFixture):
         reply = " thinkingchecking</think>Here it is: " + accept_reply("q1")
         self.assertEqual(parse_review_reply(reply, self.evidence("q1"))["verdict"], "accept")
 
+    def test_json_inside_a_think_block_is_parsed(self):
+        # A reasoning endpoint can leave the answer inside the think block;
+        # stripping the block first used to delete the only object.
+        reply = " thinkingweighing every draft against the text\n" + accept_reply("q1") + "\n</think>"
+        self.assertEqual(parse_review_reply(reply, self.evidence("q1"))["verdict"], "accept")
+
+    def test_an_example_object_before_the_answer_is_skipped(self):
+        example = json.dumps({**json.loads(accept_reply("q1")), "query_id": "q2"})
+        reply = example + "\nthe answer is\n" + accept_reply("q1")
+        self.assertEqual(parse_review_reply(reply, self.evidence("q1"))["verdict"], "accept")
+
+    def test_empty_and_truncated_replies_ask_for_one_object(self):
+        evidence = self.evidence("q1")
+        for reply in ("", "   ", '{"query_id": "q1", "verdict": "acc'):
+            with self.subTest(reply=reply):
+                with self.assertRaises(ReviewError):
+                    parse_review_reply(reply, evidence)
+
     def test_invalid_replies_raise_a_specific_correction(self):
         good_doc = {"document_id": "doc-a", "draft_grade": 2, "grade": 3,
                     "evidence_passage_ids": ["doc-a:p:b-0001"], "subtopic_labels": [], "reason": "states it"}

@@ -42,6 +42,7 @@ from pathlib import Path
 from .client import ChatClient, ClientError
 from .draft import load_jsonl
 from .review import DECIDED_STATES, ReviewDocument, ReviewLimits, filter_facts
+from .replies import reply_objects
 
 PROMPT_VERSION = "adjudication-v1"
 DISPUTE_KINDS = ("changed_grade", "needs_adjudication")
@@ -64,8 +65,6 @@ PROVENANCE_STATES = ("draft", "verified", "adjudicated", "rejected")
 BANNED_FAMILIES = ("thinkingmachines", "thinking-machines", "thinking machines", "inkling", "deepseek")
 _ADJUDICATOR = re.compile(r"^llm:[^@\s]+@\d{4}-\d{2}-\d{2}$")
 _REVIEWER = re.compile(r"^llm:[^@\s]+@\S+$")
-_JSON_OBJECT = re.compile(r"\{.*\}", re.DOTALL)
-_THINK = re.compile(r"<think\b[^>]*>.*?</think>", re.DOTALL | re.IGNORECASE)
 
 ADJUDICATION_PROMPT = """ROLE
 You are the third, independent relevance assessor for the Seeky Desktop Corpus
@@ -550,15 +549,16 @@ def parse_adjudication_reply(content: str, evidence: DisputeEvidence) -> dict:
     """Parse and validate one reply; raise AdjudicationError with a correction."""
 
     dispute = evidence.dispute
-    text = _THINK.sub("", content or "").strip()
-    match = _JSON_OBJECT.search(text)
-    if match is None:
-        raise AdjudicationError("reply with one JSON object only")
-    try:
-        data = json.loads(match.group(0))
-    except json.JSONDecodeError as exc:
-        raise AdjudicationError("the reply is not valid JSON; reply with one JSON object only") from exc
-    if not isinstance(data, dict):
+    data = None
+    for candidate in reply_objects(content):
+        try:
+            parsed = json.loads(candidate)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, dict):
+            data = parsed
+            break
+    if data is None:
         raise AdjudicationError("reply with one JSON object only")
     if data.get("query_id") != dispute.query_id:
         raise AdjudicationError(f"query_id must be {dispute.query_id!r}")

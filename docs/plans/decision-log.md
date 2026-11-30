@@ -22,6 +22,29 @@ Entry format:
 
 ## Entries
 
+### D-0114 - Reply parsers read inside a think block, not only outside it (2026-11-30)
+- By: orchestrator, SPEC-0004 R24/ADR-0026
+- Question: the prompt-v1 review failed about 40 % of queries with "reply with
+  one JSON object only" although the reviewer endpoint answered them; why?
+- Cause: the parsers stripped `<think>...</think>` *before* searching for the
+  JSON, and a reasoning reply can carry the only object inside that block, so
+  the strip deleted the answer. A greedy `\{.*\}` also spanned two objects.
+- Options: edit prompt v1 (forbidden; a prompt change is v2 plus a redraft of
+  the affected pairs), tolerate the loss and re-run until it passes (wastes
+  hours and hides a tool defect), or fix the tool's extraction.
+- Chosen: a shared `pool_drafter.replies.reply_objects` yields outermost
+  balanced objects from the think-stripped reply first and the raw reply
+  second. `review` takes the first object that validates as that query's
+  review; `adjudicate` and `judge` take the first decodable object and keep
+  their own validation. Prompt v1, brief v1, cache keys, row shapes, and the
+  already-accepted replies are unchanged; a failed reply was never cached as a
+  review, so the resume launcher retries it under the new parser.
+- Revert: restore `_THINK.sub` + one greedy match only if a future endpoint
+  provably never emits think blocks; the review log keeps its provenance.
+- Links: [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) 5.6,
+  [D-0104](decision-log.md), [D-0109](decision-log.md),
+  [ADR-0026](../adr/0026-llm-assisted-judgment-drafting.md)
+
 ### D-0113 - `cancel()` returns false when the worker won the terminal race (2026-11-30)
 - By: orchestrator, WP-4.3/SPEC-0002-R32
 - Question: a slow runner can publish `Completed` between `request_cancel()` and
