@@ -187,6 +187,11 @@ function App({ api }: { api: DesktopApi }) {
     void searchController.refreshCapabilities();
   }, [searchController]);
 
+  // R59/§5.12: a SearchBusy notice sends focus back to the query input.
+  useEffect(() => {
+    if (search.busy) document.getElementById("search-query")?.focus();
+  }, [search.busy]);
+
   useEffect(() => {
     if (view !== "search") {
       setSelected(null);
@@ -337,11 +342,14 @@ function App({ api }: { api: DesktopApi }) {
     }
   }
 
-  /** Closes the preview and drops any pending document reply. */
+  /** Closes the preview, drops any pending reply, and restores focus (R58). */
   function closePreview() {
     previewRequest.current += 1;
     setPreview(null);
     setSelected(null);
+    // The results list is the control that opened the preview; it is one tab
+    // stop, so focusing it keeps the selected row reachable.
+    document.getElementById("search-results")?.focus();
   }
 
   /** R52: the primary action; the shell opens an allowlisted document. */
@@ -424,10 +432,13 @@ function App({ api }: { api: DesktopApi }) {
       </aside>
 
       <main className="main">
+        {/* R58: every view shares one h1 and one heading order. */}
+        <h1 className="sr-only">{t("window.title")}</h1>
         <header className="topbar">
           <div className="searchbox">
             <Icon name="search" />
             <input
+              id="search-query"
               value={query}
               onChange={(event) =>
                 searchController.setDraft(event.target.value)
@@ -463,17 +474,17 @@ function App({ api }: { api: DesktopApi }) {
         </header>
 
         {error && (
-          <div className="banner error">
+          <div className="banner error" role="alert">
             <span>{t(error)}</span>
-            <button onClick={() => setError(null)}>
+            <button type="button" onClick={() => setError(null)}>
               {t("common.action.dismiss")}
             </button>
           </div>
         )}
         {notice && (
-          <div className="banner notice">
+          <div className="banner notice" role="status">
             <span>{noticeText(i18n, notice)}</span>
-            <button onClick={() => setNotice(null)}>
+            <button type="button" onClick={() => setNotice(null)}>
               {t("common.action.dismiss")}
             </button>
           </div>
@@ -492,7 +503,7 @@ function App({ api }: { api: DesktopApi }) {
                 {!query.trim() && (
                   <div className="hero">
                     <div className="hero-kicker">{t("search.hero.kicker")}</div>
-                    <h1>{t("search.hero.title")}</h1>
+                    <h2>{t("search.hero.title")}</h2>
                     <p>{t("search.hero.body")}</p>
                     <div className="hero-actions">
                       <button className="primary" onClick={addFolder}>

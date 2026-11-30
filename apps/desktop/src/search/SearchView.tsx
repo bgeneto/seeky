@@ -3,7 +3,12 @@
 // hit, and calls no IPC (R54's rule, applied early). The stage narrative is
 // one polite live region, the list is one tab stop, and the empty, busy, and
 // failed states each have one localized message.
-import { useRef, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
 import { Icon } from "../components/Icon.tsx";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import type { I18n } from "../i18n/messages.ts";
@@ -91,6 +96,34 @@ export function SearchView({
   );
 
   const listRef = useRef<HTMLDivElement>(null);
+  const retryRef = useRef<HTMLButtonElement>(null);
+
+  // R58: one polite live region, announced once per stage settle and once for
+  // the final count. The visible line may update with every emission, but the
+  // announcement does not, so a screen reader is not flooded.
+  const [announcement, setAnnouncement] = useState<string | null>(null);
+  const lastAnnounced = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (state.status === "starting") {
+      lastAnnounced.current = null;
+      setAnnouncement(null);
+      return;
+    }
+    const stage = state.stage;
+    if (stage === null) return;
+    const key = `${stage.stage}:${stage.is_final ? "final" : "live"}`;
+    if (lastAnnounced.current === key) return;
+    lastAnnounced.current = key;
+    setAnnouncement(statusText(i18n, state));
+  }, [i18n, state]);
+
+  // R59/§5.12: a failed session focuses its one next action, the retry button.
+  useEffect(() => {
+    if (notices.error !== null && notices.retry !== null) {
+      retryRef.current?.focus();
+    }
+  }, [notices.error, notices.retry]);
 
   function move(key: SelectionKey) {
     if (key === "pageUp" || key === "pageDown") {
@@ -132,12 +165,18 @@ export function SearchView({
 
   return (
     <div className="search-view">
+      {/* R58: one heading order; the list follows the page's h1 and h2. */}
+      <h2 className="sr-only">{t("search.results.label")}</h2>
       <FilterBar controller={controller} roots={roots} />
 
       {notices.busy !== null && (
         <div className="banner notice" role="status">
           <span>{t(notices.busy)}</span>
-          <button onClick={() => controller.dismissBusy()}>
+          {/* R59/§5.12: the visible next action for a busy engine. */}
+          <button type="button" onClick={() => void controller.submit()}>
+            {t("search.action.retry")}
+          </button>
+          <button type="button" onClick={() => controller.dismissBusy()}>
             {t("common.action.dismiss")}
           </button>
         </div>
@@ -146,17 +185,25 @@ export function SearchView({
         <div className="banner error" role="alert">
           <span>{t(notices.error)}</span>
           {notices.retry !== null && (
-            <button onClick={() => void controller.retry()}>
+            <button
+              ref={retryRef}
+              type="button"
+              onClick={() => void controller.retry()}
+            >
               {t(notices.retry)}
             </button>
           )}
         </div>
       )}
 
+      {/* R58: the live region announces a stage change and the final count,
+          never every intermediate emission of the same stage. */}
+      <span className="sr-only" role="status" aria-live="polite">
+        {announcement}
+      </span>
+
       <div className="results-head">
-        <span role="status" aria-live="polite">
-          {line}
-        </span>
+        <span>{line}</span>
         {searching && <span className="spinner" />}
       </div>
 
@@ -181,6 +228,7 @@ export function SearchView({
       {rows.length > 0 && (
         <div
           ref={listRef}
+          id="search-results"
           className="result-list"
           role="listbox"
           aria-label={t("search.results.label")}

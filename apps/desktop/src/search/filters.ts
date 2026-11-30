@@ -16,6 +16,34 @@ import type { I18n, MessageKey } from "../i18n/messages.ts";
 export type FilterError =
   "empty" | "dateOrder" | "sizeOrder" | "extensionGrammar" | "folderPrefix";
 
+/** Every validation finding, for exhaustive recovery tests (R59). */
+export const FILTER_ERRORS: readonly FilterError[] = [
+  "empty",
+  "dateOrder",
+  "sizeOrder",
+  "extensionGrammar",
+  "folderPrefix",
+];
+
+/** The control that caused a validation finding; focus returns to it (R59). */
+export type FilterErrorControl =
+  "extension" | "modifiedAfter" | "sizeMin" | "folderPrefix";
+
+export function filterErrorControl(error: FilterError): FilterErrorControl {
+  switch (error) {
+    case "empty":
+      return "extension";
+    case "extensionGrammar":
+      return "extension";
+    case "dateOrder":
+      return "modifiedAfter";
+    case "sizeOrder":
+      return "sizeMin";
+    case "folderPrefix":
+      return "folderPrefix";
+  }
+}
+
 /** Binary size units the user can pick (R38, §5.8.3). */
 export const SIZE_UNITS = ["KB", "MB", "GB"] as const;
 export type SizeUnit = (typeof SIZE_UNITS)[number];

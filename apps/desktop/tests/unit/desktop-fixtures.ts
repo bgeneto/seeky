@@ -167,6 +167,9 @@ export function fakeDesktopTransport(options: FakeTransportOptions = {}) {
           options.configSnapshot ??
           defaultConfigSnapshot()) as T;
       }
+      if (command === "get_document") {
+        return (replies.get(command) ?? null) as T;
+      }
       return replies.get(command) as T;
     },
     channel<T>(onMessage: (message: T) => void): SearchChannel<T> {

@@ -16,6 +16,8 @@ export const NAMESPACES = new Set([
   "indexing",
   "status",
   "errors",
+  "provisioning",
+  "notices",
 ]);
 export const PLURAL_CATEGORIES = ["one", "other"];
 const PLACEHOLDER = /\{([a-z][A-Za-z0-9]*)\}/g;
