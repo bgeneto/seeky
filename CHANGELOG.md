@@ -12,6 +12,11 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- `tools/pool-drafter review` (SPEC-0004 R24, D-0109): a per-query,
+  self-contained prompt-v1 review over the pooled drafts, a resumable reply
+  cache, strict verdict/grade validation, a 1..16 worker cap and a
+  family/self-review refusal. It writes only the review log; `qrels-drafter
+  apply-review` applies it. 45 hermetic tests.
 - Shell projections for the Folders/Settings/Preview lanes (WP-7.4/7.6/7.7
   prerequisites): `get_index_status`, `set_index_mode`, `reindex`,
   `config_snapshot`, `get_provider_diagnostics` with a `provider-diagnostics`

@@ -22,6 +22,28 @@ Entry format:
 
 ## Entries
 
+### D-0109 - The sdc-v2 review runs with prompt v1 on DeepSeek v4.1 Flash (2026-11-30)
+- By: orchestrator, WP-1.7/SPEC-0004 R24
+- Question: how is the pool reviewed, with which exact model/identity, and how
+  does the log reach the judgment set?
+- Options: an agentic reviewer with file access (not reusable unattended), or a
+  per-query self-contained prompt on the OpenAI-compatible endpoint.
+- Chosen: `tools/pool-drafter review` builds one self-contained prompt per
+  query from prompt v1 plus the query, its draft grades and the graded passage
+  evidence; the endpoint model is
+  `opengateway/deepseek-v4.1-flash-ultrafast`, recorded as
+  `llm:deepseek-v4.1-flash@2026-11-30` (the run date), at most 16 workers, with
+  a resumable reply cache. It writes only the prompt-v1 log; it never mutates
+  the drafts. The log is applied by `qrels-drafter apply-review`, which needs a
+  state-`draft` set (queries + pool qrels); `tools/sdc-v2 prepare-review` will
+  provide it. Reviewer changes become the reviewer's own drafts and require the
+  third-family adjudication (D-0110); a `fix_query` is reported, not applied.
+- Revert: a new reviewer or prompt version is a new review run over the drafts;
+  the old log stays.
+- Links: [PR #105](https://github.com/bgeneto/seeky/pull/105),
+  [judgment review prompt](../benchmarks/judgment-review-prompt.md),
+  [pool-drafter README](../../tools/pool-drafter/README.md)
+
 ### D-0108 - The sdc-v2 launcher allows 600 s per draft request (2026-11-30)
 - By: orchestrator, WP-1.7/SPEC-0004 R24
 - Question: the drafter's default per-request timeout is 180 s while a
