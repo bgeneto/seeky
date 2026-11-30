@@ -510,6 +510,13 @@ def _apply_adjudication_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--output", required=True, type=Path, help="new, empty directory for the adjudicated qrels")
     parser.add_argument("--adjudicated-by", required=True, help="the llm:<model-id>@<YYYY-MM-DD> that wrote the log")
     parser.add_argument("--reviewed-by", help="the v1 reviewer identity: with it the record is state=adjudicated, without it state=verified")
+    parser.add_argument(
+        "--exclude-queries",
+        type=Path,
+        default=None,
+        metavar="JSONL",
+        help="recorded dev-query exclusions ({query_id, reason}); their log rows are skipped because the filtered pool omits them",
+    )
 
 
 def _apply_adjudication(args) -> int:
@@ -522,6 +529,7 @@ def _apply_adjudication(args) -> int:
         args.output,
         args.adjudicated_by,
         args.reviewed_by,
+        args.exclude_queries,
     )
     print(
         json.dumps(

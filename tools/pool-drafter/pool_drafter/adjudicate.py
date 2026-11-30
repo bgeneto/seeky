@@ -1096,6 +1096,7 @@ def apply_adjudication(
     output_dir: Path,
     adjudicated_by: str,
     reviewed_by: str | None = None,
+    exclude_queries: Path | None = None,
 ) -> dict:
     """Write a new qrels directory with the adjudicated grades; never touch the pool."""
 
@@ -1118,6 +1119,18 @@ def apply_adjudication(
     entries = load_adjudication_rows(adjudication_path)
     by_key = {(row["query_id"], row["document_id"]): row for row in entries}
     unknown = sorted(set(by_key) - set(documents))
+    excluded_queries: set[str] = set()
+    if exclude_queries is not None:
+        try:
+            excluded_rows = [
+                json.loads(line)
+                for line in exclude_queries.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+        except OSError as exc:
+            raise AdjudicationError(f"cannot read {exclude_queries}: {exc}") from exc
+        excluded_queries = {row["query_id"] for row in excluded_rows if isinstance(row, dict)}
+        unknown = [pair for pair in unknown if pair[0] not in excluded_queries]
     if unknown:
         sample = [f"{query}/{document}" for query, document in unknown[:5]]
         raise AdjudicationError(f"the adjudication log names pairs the pool does not hold: {sample}")
