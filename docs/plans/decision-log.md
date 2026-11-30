@@ -22,6 +22,72 @@ Entry format:
 
 ## Entries
 
+### D-0100 — The B0 index provenance is not reconstructible from the record (2026-11-30)
+- By: orchestrator, WP-1.7
+- Question: why does the same corpus manifest produce a different BM25 baseline
+  (0.2380 vs 0.2264) after the schema-2 index rebuild, although the B0 binary on
+  the current tree reproduces the rebuilt numbers exactly?
+- Options: treat the difference as ranking drift, or record an index-provenance
+  gap.
+- Chosen: record the gap. The SDC manifest `corpus_hash` is shared by several
+  generated trees, and `index.metadata.json` stores no chunker profile or tree
+  identity, so a past index cannot be reconstructed from its record. The
+  schema-2 bump also makes the schema-1 B0 indexes unusable (`INDEX_INCOMPATIBLE`),
+  so every post-WP-4.3 comparison necessarily rebuilds. The variant report uses
+  same-index re-baselines for attributable comparisons and labels the B0 series
+  as a cross-collection reference. Follow-up: content-address the corpus hash,
+  record the chunker/profile and generation recipe in the sidecar, and pin the
+  tree (or a tree digest) before the next B0 comparison. No default or budget
+  change; the recorded B0 numbers stand as measured.
+- Revert: re-run B0 from a pinned, content-addressed tree after the sidecar
+  change; the provenance rule stays.
+- Links: [variants report](../benchmarks/results/2026-11-30-baseline-b0/quality-variants.md),
+  [B0 performance](../benchmarks/results/2026-11-30-baseline-b0/report.md),
+  [B0 quality](../benchmarks/results/2026-11-30-baseline-b0/quality-dev.md),
+  D-0099
+
+### D-0099 — Equal-score order depends on the checkout path through `doc_id` (2026-11-30)
+- By: orchestrator, WP-1.7
+- Question: why did the mtime re-run move tie-heavy categories (exact_identifier,
+  known_item) when every document's bytes and judgments were unchanged?
+- Options: accept it as noise, or record it as a reproducibility defect.
+- Chosen: record it. `files.doc_id` is `hash_key` over the **absolute** path
+  (`crates/seeky-store/src/writer.rs`), and equal fused scores are broken by
+  `doc_id` ascending (`crates/seeky-search/src/outcome.rs`). Rebuilding the same
+  corpus from another checkout changes the tie order; in the mtime run the churn
+  accounts for -3.3 (BM25-only) and -0.7 (PoC) weighted points while Recall@100
+  is unchanged. The overall before/after is therefore a mixture; the isolated
+  date fix is +5.94 / +5.81 on the rebuilt identities, and no quality gate is
+  claimed from either number. Follow-up: make document identity independent of
+  the absolute checkout path (root-relative identity) or stop using `doc_id` as
+  the final tie-break, and add slice-level paired CIs before Q2 is decided on
+  point deltas. Owner: WP-2.4/WP-4.4 follow-up; the B0 tie on the original index
+  stands as the reference.
+- Revert: re-run Q1/Q2 after the identity/tie-break fix; the recorded numbers
+  stay as measured.
+- Links: [mtime report](../benchmarks/results/2026-11-30-baseline-b0/quality-mtime.md),
+  [B0 quality](../benchmarks/results/2026-11-30-baseline-b0/quality-dev.md)
+
+### D-0098 — Phase 7 uses the plan/SPEC-0002 work-package numbering (2026-11-30)
+- By: orchestrator, SPEC-0014 v2
+- Question: the drafting brief assigned filters to WP-7.4, preview to 7.5,
+  provisioning to 7.6 and settings to 7.7, while plan §7 and accepted SPEC-0002
+  §10.3 assign 7.4 folders, 7.5 filters, 7.6 settings and 7.7 preview. Which
+  numbering governs?
+- Options: the brief or the binding documents.
+- Chosen: the binding documents. SPEC-0014 v2 maps R31-R36 to WP-7.4 (roots,
+  coverage, first-run/lane status), R37-R41 to WP-7.5 (filters), R42-R48 to
+  WP-7.6 (settings, providers, notices, packs), R49-R52 to WP-7.7 (preview), and
+  the plan §15.3 rows follow. Provisioning is split: progress/first-run in 7.4,
+  notices/pack actions in 7.6, both consistent with ADR-0018 and SPEC-0013-R26.
+  The brief's mapping is rejected; any future worker brief must use the table in
+  SPEC-0014 v2 §2.1.
+- Revert: only by amending the plan and SPEC-0002 §10.3 together, with a new
+  decision log entry.
+- Links: [SPEC-0014](../specs/SPEC-0014-desktop-experience.md) §2.1,
+  [SPEC-0002](../specs/SPEC-0002-engine-api.md) §10.3,
+  [plan](../plans/seeky-implementation-plan.md) §7
+
 ### D-0097 — S/I/R/D budgets are locked v1; O/V stay provisional (2026-11-30)
 - By: orchestrator; accepted by the delegated reviewer under ADR-0029
   (llm:deepseek-flash@2026-11-30)
@@ -46,44 +112,60 @@ Entry format:
   [B0 quality](../benchmarks/results/2026-11-30-baseline-b0/quality-dev.md),
   D-0092, D-0094
 
-### D-0096 — The B0 variant set waits for `search_ranked`, not a hand-wired harness (2026-11-30)
+### D-0096 - The B0 variants run through the ranking config, not a hand-wired harness (2026-11-30)
 - By: orchestrator, WP-1.7
-- Question: should dense-only, filename-only and the Gety 0.2/0.8 reference
-  be approximated by editing the bench or the engine config now?
-- Options: hand-wire a ranking config in the harness, or wait for the
-  evaluation entry point.
-- Chosen: wait. `RankingConfig` already models zero candidate depths, but
-  `Engine::search_with` rebuilds `baseline_config` from hardcoded depths and
-  `SearchOptions` has no ranking field; the missing API is
-  `Engine::search_ranked` (SPEC-0010-R58, Open) plus the v2 snapshot's ranking
-  hash (WP-4.3). Hand-wiring would also risk two variants sharing one
-  `config_hash`, a silent comparison bug. Gety's raw-score
-  `0.2*(-bm25) + 0.8*cosine` is also outside the closed `FusionKind` set
-  (`Convex` min-max normalises first), so even after `search_ranked` it needs a
-  spec change or the honest label "Convex 0.2/0.8, not Gety".
-- Revert: run the three variants when WP-4.3's `search_ranked` and ranking hash
-  land; no harness edit is lost.
-- Links: [quality half](../benchmarks/results/2026-11-30-baseline-b0/quality-dev.md),
+- Question: how should dense-only, filename-only and the Gety 0.2/0.8 reference
+  be evaluated when `Engine::search_with` rebuilds `baseline_config` from
+  hardcoded depths and `SearchOptions` has no ranking field?
+- Options: hand-wire the frozen path, or use the WP-4.3 ranking config through
+  the session API.
+- Chosen: `tools/seeky-bench` gained an optional `ranking` document, applied by
+  `Engine::set_ranking_config` before any query; a ranked `eval` drains the
+  WP-4.3 session (the only engine path that reads the config) and aborts unless
+  the final update's `config_hash`/`config_version` matches. `perf` and
+  `bakeoff` refuse a ranking config rather than silently measuring the frozen
+  path, and a lexical control reproduced the frozen v1 path 279/279
+  row-for-row and score-for-score. Results on `sdc-v1` dev, same rebuilt index:
+
+  | System | Weighted nDCG@10 | Paired vs PoC | Notes |
+  |---|---:|---|---|
+  | BM25 re-baseline | 0.2380 | tie (-0.65 [-4.14, +3.01]) | 279/279 identical to the frozen path via the lexical control |
+  | PoC re-baseline | 0.2445 | - | schema-2 index |
+  | Dense-only | 0.2195 | inconclusive (-2.50 [-4.80, -0.16]) | significant macro/MRR/Recall/Success losses, +19.69 cross-lingual vs PoC |
+  | Filename-only | 0.0147 | significant loss (-22.97 [-26.95, -18.98]) | not viable; 97.76 % unjudged, 0.0000 on filename_partial |
+
+  Gety's raw-score `0.2*(-bm25) + 0.8*cosine` is outside the closed
+  `FusionKind` set (`Convex` min-max normalises first), so it needs a new
+  fusion kind plus an ADR and was not faked. No default or budget changes.
+- Revert: the harness change is additive and off by default; the measured
+  numbers stand as recorded.
+- Links: [variants report](../benchmarks/results/2026-11-30-baseline-b0/quality-variants.md),
   [SPEC-0010](../specs/SPEC-0010-ranking-pipeline.md),
-  [PR #96](https://github.com/bgeneto/seeky/pull/96)
+  [PR #99](https://github.com/bgeneto/seeky/pull/99)
 
 ### D-0095 — The SDC generator must materialize the declared `modified_at` (2026-11-30)
 - By: orchestrator, WP-1.7 / WP-3.4
 - Question: why do all 42 `mixed_semantic_metadata` queries return zero
   documents in both B0 systems although the corpus declares matching dates?
 - Options: change the queries, change the filter, or fix the generated corpus.
-- Chosen: fix the generator. `tools/sdc-generator` writes `metadata.modified_at`
-  to `corpus.jsonl` but never calls `os.utime`, so every rendered file carries
-  its generation mtime; the index stores those mtimes and the date predicate
-  excludes everything by construction. The generator will set each file's mtime
-  from the declared value; the corpus hash and frozen qrels stay valid, but the
-  index must be rebuilt (`file_key`/`modified_ns` change). Until then the
-  category is unmeasurable, not a regression, and the quality report says so.
+- Chosen: fix the generator. `tools/sdc-generator` now stamps each rendered
+  file with its declared `modified_at` (`os.utime`, integer epoch ns from the
+  seed, never a clock); the corpus hash and frozen qrels are unchanged, but the
+  index must be rebuilt (`file_key`/`modified_ns` change). Evidence
+  ([`quality-mtime.md`](../benchmarks/results/2026-11-30-baseline-b0/quality-mtime.md)):
+  `mixed_semantic_metadata` nDCG@10 0.0000 -> 0.4243 (BM25-only) and 0.4177
+  (PoC); 18 of 42 queries still return nothing, exclusively because their
+  matching documents are odt/rtf/eml/epub/pdf (WP-3.4 extraction). On the same
+  rebuilt identities the isolated date fix is +5.94 / +5.81 weighted points;
+  the larger before/after mix also contains checkout-path tie churn (D-0099),
+  so no quality gate is claimed from it.
 - Revert: a future corpus version that stores a different declared time is a
   normal SPEC-0004 amendment, not a workaround here.
-- Links: [quality half](../benchmarks/results/2026-11-30-baseline-b0/quality-dev.md),
+- Links: [mtime report](../benchmarks/results/2026-11-30-baseline-b0/quality-mtime.md),
+  [B0 quality](../benchmarks/results/2026-11-30-baseline-b0/quality-dev.md),
   [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md),
-  [sdc-generator](../../tools/sdc-generator/README.md)
+  [sdc-generator](../../tools/sdc-generator/README.md),
+  [PR #98](https://github.com/bgeneto/seeky/pull/98)
 
 ### D-0094 — The B0 quality half is a tie on the primary metric (2026-11-30)
 - By: orchestrator, WP-1.7

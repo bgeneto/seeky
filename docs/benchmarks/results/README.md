@@ -18,5 +18,7 @@ Rules:
   instead of being committed.
 - Reports that change a default are cited by an ADR in [`../../adr/`](../../adr/README.md).
 
-The first planned report is the **B0 baseline** of the as-built PoC (plan
-work package WP-1.7).
+The B0 baseline series (plan work package WP-1.7) is in
+[`2026-11-30-baseline-b0/`](2026-11-30-baseline-b0/report.md): the T1-emulated
+performance baseline, the `sdc-v1` quality half, the SDC mtime addendum, and the
+dense-only/filename-only variants.

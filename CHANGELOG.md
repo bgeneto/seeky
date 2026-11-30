@@ -12,6 +12,12 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- B0 quality variants (WP-1.7, SPEC-0010): dense-only 0.2195 and filename-only
+  0.0147 weighted nDCG@10 on the same schema-2 rebuilt index (BM25 0.2380, PoC
+  0.2445). Dense-only is a tie with BM25 and inconclusive against the PoC on the
+  weighted primary, with significant macro/MRR/Recall losses and +19.69
+  cross-lingual points; filename-only is not viable; the Gety 0.2/0.8 raw-score
+  reference is not expressible in the closed fusion set and was not faked.
 - B0 quality baseline (WP-1.7, SPEC-0003) on `sdc-v1` dev: PoC hybrid 0.2432 vs
   BM25-only 0.2264 weighted nDCG@10 — a tie (+1.67 points, 95% CI
   [-2.11, +5.31]); 81.9-89.4% of top-20 results are unjudged, the date-filtered
@@ -593,6 +599,13 @@ roadmap (§6), with the date.
   code.
 
 ### Fixed
+- SDC generated files now carry their declared `metadata.modified_at` instead of
+  the generation clock (D-0095): the 42 date-filtered `mixed_semantic_metadata`
+  queries go from 0.0000 to 0.4243 (BM25-only) / 0.4177 (PoC) nDCG@10, and 18 of
+  42 remain empty only because their documents are odt/rtf/eml/epub/pdf (WP-3.4).
+  The corpus hash and qrels are unchanged; existing SDC indexes must be rebuilt.
+  The re-run also exposed that equal-score order depends on the checkout path
+  through `doc_id` (D-0099), so tie-heavy category deltas are not yet stable.
 - The store's filename channel orders by whole-second modified time, then
   title and id, as the PoC did; nanosecond ordering reordered files written in
   the same second and moved RRF ranks, dropping the WP-1.8 smoke gate by 1.95
