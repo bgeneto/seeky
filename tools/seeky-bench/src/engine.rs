@@ -491,13 +491,12 @@ pub fn depth_is_insufficient(
     if depth.requested_hits < cutoff {
         return true;
     }
-    if let Some(report) = filter {
-        if report.mode == seeky_engine::FilterMode::Post
-            && depth.returned_hits >= depth.requested_hits
-            && report.returned < cutoff
-        {
-            return true;
-        }
+    if let Some(report) = filter
+        && report.mode == seeky_engine::FilterMode::Post
+        && depth.returned_hits >= depth.requested_hits
+        && report.returned < cutoff
+    {
+        return true;
     }
     false
 }
