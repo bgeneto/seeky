@@ -720,7 +720,17 @@ roadmap (§6), with the date.
   missing input for a filename_partial query), and replaces their log rows
   without touching any other cached decision (D-0122).
 
+### Changed
+- `seeky-bench eval` writes `ranking_config_version` and
+  `ranking_config_hash` into `results.json` as separate run-record fields
+  (D-0030; the frozen v1 snapshot is untouched).
+
 ### Fixed
+- `seeky-bench compare` refuses to pair reports whose `system.config_hash`
+  values differ and names both; `--allow-config-change ADR-NNNN` records an
+  intentional re-baseline.
+- `seeky-infer` verifies only the selected component variant, so an
+  undeployed GPU variant listed first no longer blocks a CPU load.
 - `seeky-extract` counts control characters on decoded text, so valid Greek,
   Cyrillic, Arabic and Hebrew txt/md/html is no longer classified `Binary`;
   the NUL-ratio guard still runs on the raw bytes and a control or
