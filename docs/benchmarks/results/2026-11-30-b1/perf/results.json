@@ -1,0 +1,289 @@
+{
+  "schema_version": 1,
+  "run_id": "20261130124329-perf",
+  "kind": "performance",
+  "generated_at": "2026-11-30T12:43:29Z",
+  "report": {
+    "work_package": "WP-2.12",
+    "spec": "SPEC-0003",
+    "area": "sdc-s",
+    "title": "perf sdc-s T1-emulated",
+    "hypothesis": "",
+    "gate_ids": []
+  },
+  "tool": {
+    "name": "seeky-bench",
+    "version": "0.1.0",
+    "eval_version": "0.1.0"
+  },
+  "commit": {
+    "sha": "117143cd880fc960dedbdedf6653bc3679437c3b",
+    "dirty": false
+  },
+  "environment": {
+    "captured_at": "2026-11-30T12:36:01Z",
+    "cpu": {
+      "features": [
+        "avx2"
+      ],
+      "logical_cores": 20,
+      "model": null,
+      "physical_cores": null,
+      "vendor": null
+    },
+    "devices": {
+      "gpu": null,
+      "npu": null
+    },
+    "emulation": {
+      "logical_cpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "memory_limit_bytes": 12884901888
+    },
+    "memory_bytes": 68398948352,
+    "os": {
+      "arch": "x86_64",
+      "build": null,
+      "family": "windows",
+      "version": null
+    },
+    "power": null,
+    "process": {
+      "sampling_interval_ms": 50,
+      "scope": "engine_headless"
+    },
+    "quiet_window": {
+      "heavy_processes": [
+        "node",
+        "python"
+      ],
+      "verified": false
+    },
+    "runtime": {
+      "ort_version": null,
+      "rustc": null,
+      "seeky_version": "0.1.0"
+    },
+    "schema_version": 1,
+    "tier": "T1-emulated"
+  },
+  "dataset": {
+    "id": "sdc-s",
+    "split": "dev",
+    "configuration": "default",
+    "corpus_hash": "3dbc2e22c47dd221c23688a55df762d4d0ffb41cc9b3b92f28a37f51c5c6c4a4",
+    "fingerprint": "9fbb6f6b65acd3f314e17ac5ea03dada1fa9d211fa3a0bf279da982fad187368",
+    "judgment_set_id": "dev-queries-only",
+    "judgment_set_hash": "6efee5620aeb83b2573c776636a5defb8c5f88a7a09a14039b06eacbc4ec6887",
+    "query_count": 486,
+    "query_set_sha256": "6cd2308e25598a11a3a936eb92c1e28631737d936a4c6dbf2c2d14ab545684e4",
+    "visibility": "public"
+  },
+  "system": {
+    "system_id": "92af5e18",
+    "config_hash": "92af5e1885fb5f8db3296460098f311846b757a53023e1981e89ac00c9f331e8",
+    "models": [
+      {
+        "id": "bekko-a8m/c721113d",
+        "task": "embedder",
+        "variant": "text-published_mixed",
+        "sha256": "5f9c543bc1ca125809c7f17e7b0a1a8e9cb7905390aeef0f533c04590982a4f8",
+        "provider": "cpu"
+      }
+    ],
+    "provider": "cpu"
+  },
+  "command": [
+    "seeky-bench",
+    "--corpus",
+    "sdc-s",
+    "--config",
+    "tools\\seeky-bench\\configs\\b0-poc-cpu.json",
+    "--data-dir",
+    "<data-dir>",
+    "--output",
+    "<output>",
+    "--suite",
+    "all",
+    "--stage",
+    "single",
+    "--repetitions",
+    "30",
+    "--tier",
+    "T1-emulated",
+    "--cpus",
+    "0-7",
+    "--memory-limit",
+    "12884901888",
+    "--work-package",
+    "WP-2.12",
+    "--spec",
+    "SPEC-0003",
+    "--queries",
+    "50",
+    "--queries-file",
+    "bench\\qrels\\sdc\\drafts\\sdc-v1\\queries.draft.jsonl"
+  ],
+  "quality": null,
+  "performance": {
+    "tier": "T1-emulated",
+    "qualifies_for_budget": false,
+    "search": [
+      {
+        "stage": "single",
+        "condition": "warm_idle",
+        "queries": 1500,
+        "repetitions": 30,
+        "latency_ms": {
+          "p50": 27.2782,
+          "p95": 53.390665,
+          "p99": 97.992633,
+          "ci95": {
+            "p50": [
+              26.97715,
+              27.57535
+            ],
+            "p95": [
+              50.99559999999999,
+              55.633705
+            ],
+            "p99": [
+              77.6498,
+              112.57517042499997
+            ]
+          }
+        }
+      },
+      {
+        "stage": "single",
+        "condition": "warm_indexing",
+        "queries": 1500,
+        "repetitions": 30,
+        "latency_ms": {
+          "p50": 45.83235,
+          "p95": 62.868759999999995,
+          "p99": 71.372194,
+          "ci95": {
+            "p50": [
+              45.262299999999996,
+              46.27625
+            ],
+            "p95": [
+              61.795109999999994,
+              63.77741
+            ],
+            "p99": [
+              68.4641,
+              72.731005
+            ]
+          }
+        }
+      }
+    ],
+    "query_embedding": {
+      "batch": 1,
+      "samples": 1500,
+      "latency_ms": {
+        "p50": 0.7242,
+        "p95": 1.1438199999999998,
+        "p99": 2.108839,
+        "ci95": {
+          "p50": [
+            0.7191,
+            0.7284
+          ],
+          "p95": [
+            1.1242,
+            1.1648
+          ],
+          "p99": [
+            1.7288329999999998,
+            7.966592999999999
+          ]
+        }
+      }
+    },
+    "indexing": {
+      "files_per_s": 42.40304585577399,
+      "extract_mb_per_s": 0.15011448680127149,
+      "passages_per_s": 44.223895919360636,
+      "provider": "cpu",
+      "samples": 1
+    },
+    "time_to_searchable": {
+      "lexical_ms": {
+        "samples": 5,
+        "p50": 163.8685,
+        "p95": 270.90767999999997
+      },
+      "semantic_ms": {
+        "samples": 5,
+        "p50": 188.2594,
+        "p95": 298.33664
+      }
+    },
+    "interference_ratio": {
+      "value": 1.524064180197538,
+      "idle_p95_ms": 41.250730000000004,
+      "indexing_p95_ms": 62.868759999999995,
+      "ci95": [
+        1.4840233538192695,
+        1.5610702912823204
+      ]
+    },
+    "resources": {
+      "idle_rss_bytes": 785915904,
+      "peak_rss_bytes": 958935040,
+      "page_cache_bytes": null,
+      "index_bytes": 467585720,
+      "disk_bytes_per_1k_passages": 80217141.87682278,
+      "scope": "engine_headless",
+      "sampling_interval_ms": 50
+    },
+    "startup": {
+      "cold": true,
+      "os_cache": "uncontrolled",
+      "instant_capable_ms": 1821.3973,
+      "semantic_capable_ms": 1822.9894
+    },
+    "distribution": null,
+    "ocr": null,
+    "visual": null,
+    "energy": null,
+    "warnings": [
+      "startup.os_cache uncontrolled: the OS page cache was not flushed",
+      "indexing.samples is 1: one bulk run; extraction and embedding share one timed pass",
+      "time_to_searchable measures a single changed file indexed explicitly (watching off, no debounce)",
+      "resources.page_cache_bytes unavailable: the OS exposes no per-index page-cache figure to the harness",
+      "distribution unavailable: no installer package is part of this run",
+      "ocr unavailable: no OCR pack is installed",
+      "visual unavailable: no visual pack is installed",
+      "energy unavailable: energy is not measurable by the harness",
+      "not budget-eligible: quiet window not verified (exploratory run)"
+    ]
+  },
+  "comparisons": [],
+  "gates": [],
+  "decision": {
+    "status": "not_applicable",
+    "text": "Not budget-eligible: 1 reason(s) listed in performance.warnings"
+  },
+  "artifacts": {
+    "run": null,
+    "passage_run": null,
+    "config_snapshot": "config.snapshot.json",
+    "environment": "environment.json",
+    "checksums": "checksums.sha256",
+    "index": null,
+    "exposure": null,
+    "pareto": null
+  }
+}
