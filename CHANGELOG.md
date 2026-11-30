@@ -12,6 +12,12 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Shell projections for the Folders/Settings/Preview lanes (WP-7.4/7.6/7.7
+  prerequisites): `get_index_status`, `set_index_mode`, `reindex`,
+  `config_snapshot`, `get_provider_diagnostics` with a `provider-diagnostics`
+  channel, and `reveal_document`; the engine re-exports the pure index types so
+  the shell keeps a single engine edge (no `deny.toml` exception). `index-event`
+  remains Open.
 - `tools/pool-drafter` and the versioned
   [pool judgment brief](docs/benchmarks/pool-judgment-brief.md) v1
   (SPEC-0004 R24 §5.6, ADR-0028): builds the depth-20 pool of TREC runs

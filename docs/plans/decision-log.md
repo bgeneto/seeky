@@ -22,7 +22,33 @@ Entry format:
 
 ## Entries
 
-### D-0104 — How the `sdc-v2` depth-20 pool is drafted and which systems enter it (2026-11-29)
+### D-0106 - The shell projects six index/provider/config surfaces through `seeky-engine` (2026-11-30)
+- By: orchestrator, WP-7.4/WP-7.6/WP-7.7
+- Question: how does the shell expose index status/mode, reindex, config
+  snapshot, provider diagnostics and reveal without a direct dependency on the
+  banned `seeky-core` crate, and what do those projections return?
+- Options: add a `seeky-desktop` wrapper to `deny.toml` (a maintainer hard
+  stop), or re-export the needed pure types from `seeky-engine`.
+- Chosen: re-export `GovernorMode`, `GovernorStatus`, `IndexStatus`,
+  `ReindexScope`, and `PROVIDER_DIAGNOSTICS_SCHEMA_VERSION` from `seeky-engine`
+  (additive, no behavior change) and keep the shell's only engine edge.
+  `get_index_status` returns the engine status plus per-root coverage;
+  `set_index_mode` maps `default|full_speed|paused`; `reindex` returns the
+  post-enqueue `IndexStatus` because `JobHandle` has no cross-IPC identity and a
+  blocking `wait()`; `config_snapshot` returns the canonical document plus its
+  SHA-256; `get_provider_diagnostics` returns the engine envelope and the sink
+  forwards one envelope per provider event; `reveal_document` reveals, never
+  opens. `index-event` remains Open: `IndexControl::subscribe()` exists but is
+  not reachable in a form that lets the shell own a forwarder, and no WP names
+  the channel yet.
+- Revert: when `index-event` gets a WP and a shell-reachable forwarder, add it;
+  the re-exports and the six projections stay.
+- Links: [PR #103](https://github.com/bgeneto/seeky/pull/103),
+  [SPEC-0014](../specs/SPEC-0014-desktop-experience.md) 4.8.1,
+  [SPEC-0002](../specs/SPEC-0002-engine-api.md) 10.4.5,
+  [deny.toml](../../deny.toml)
+
+### D-0104 - How the `sdc-v2` depth-20 pool is drafted and which systems enter it (2026-11-29)
 - By: maintainer decision (2026-11-29), recorded by the orchestrator, WP-1.7 / SPEC-0004 R24
 - Question: the B0 reports show 82-89 % of top-20 results unjudged on
   `sdc-v1` dev, so Q1/Q2/Q3 and every ranking decision (WP-2.6 Stage B/C,
