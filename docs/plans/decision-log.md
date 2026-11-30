@@ -22,6 +22,25 @@ Entry format:
 
 ## Entries
 
+### D-0131 - The default analyzer stays uniform; language routing is available but not adopted (2026-11-30)
+- By: worker, WP-3.9; recorded at the orchestrator level
+- Question: should the lexical index route a per-document-language analyzer
+  (for example English stemming) by default?
+- Evidence: `AnalyzerPolicy::ByDocumentLanguage` is implemented and puts the
+  analyzer in the lexical build key while reusing every vector
+  (`analyzer_change_rebuilds_lexical_only`). On the committed `sdc-smoke` dev
+  slice, the English `porter` route scores nDCG@10 0.4697 against the uniform
+  analyzer's 0.5003 (en −2.49, pt −4.02 points), reproducing the WP-2.7
+  finding.
+- Chosen: keep `AnalyzerPolicy::Uniform` (byte-identical config and goldens).
+  The routing mechanism and `ReadSnapshot::document_languages` stay available
+  for a later ADR-0030 decision; mixed pt/en routing needs the §3(b)/Q15
+  mechanism. Engine selection of a routed policy is a follow-up.
+- Revert: adopt a routed policy only with a bake-off that shows no pt/en loss.
+- Links: [SPEC-0008](../specs/SPEC-0008-document-extraction.md) R16,
+  [WP-3.9 report](../benchmarks/results/2026-11-30-language-routing/),
+  [PR #120](https://github.com/bgeneto/seeky/pull/120)
+
 ### D-0130 - Requests never set a reasoning or effort parameter (2026-11-30)
 - By: maintainer directive, recorded by the orchestrator; supersedes D-0124
 - Question: may the pool-drafter send `reasoning_effort` to choose a cheaper,

@@ -12,6 +12,14 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- **Language-aware analyzer routing (WP-3.9):** the lexical analyzer is part
+  of the generation recipe and build key, so changing it creates a new text
+  generation while every embedding vector is reused; the default stays the
+  uniform analyzer because the English-stemming screen loses on both slices.
+- **Typed desktop API (WP-7.8):** every command and event goes through one
+  typed client with an injectable transport; component tests with a fake
+  transport cover search, filters and preview, and a dormant WebDriver smoke
+  suite exists behind `SEEKY_E2E=1`.
 - **Default pack pinned:** `crates/seeky-provision/manifests/stable.json` names
   the `bekko-a8m` pack (`embed/bekko-a8m/c721113d`, 164,668,758 B, MIT) as the
   default text embedder, with its deployed ONNX graph, tokenizer, parity
