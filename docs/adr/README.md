@@ -59,7 +59,7 @@ Template: [`_template.md`](_template.md).
 | [0034](0034-dense-vector-index-and-quantization.md) | Dense-vector index backend and quantization | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) — confirmed for 1.0 on dev by [0048](0048-1-0-default-stack-confirmed-on-dev.md) |
 | [0035](0035-fusion-default.md) | Fusion default after the WP-4.7 bake-off | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) — confirmed for 1.0 on dev by [0048](0048-1-0-default-stack-confirmed-on-dev.md) |
 | [0036](0036-q4-gate-counts-collapsible-duplicates.md) | Gate Q4 counts only collapsible duplicates and family recall | Accepted (maintainer decision, 2026-11-29) |
-| [0037](0037-d2-default-download-350-mb.md) | Default first-run download budget D2 is 350 MB | Accepted (maintainer decision, 2026-11-29) |
+| [0037](0037-d2-default-download-350-mb.md) | Default first-run download budget D2 is 350 MB | Accepted (maintainer decision, 2026-11-29; amended by 0049) |
 | [0038](0038-release-1-0-cpu-only-npu-deferred.md) | Release 1.0 ships CPU-only; NPU acceleration is deferred | Accepted (maintainer decision, 2026-11-29) |
 | [0039](0039-config-snapshot-v2-rebaseline.md) | The v2 config-snapshot schema re-baselines the WP-1.8 smoke gate | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) |
 | [0040](0040-locked-budgets-v1.md) | Locked budgets v1 (S/I/R/D; O/V provisional) | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) |
@@ -71,3 +71,4 @@ Template: [`_template.md`](_template.md).
 | [0046](0046-bm25-parameters-with-the-query.md) | BM25 k1/b travel with the lexical query | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) |
 | [0047](0047-release-1-0-decides-on-dev.md) | Release 1.0 decides on `dev`; the SDC `test` split stays sealed | Accepted (maintainer decision, 2026-11-30) |
 | [0048](0048-1-0-default-stack-confirmed-on-dev.md) | The 1.0 default retrieval stack is confirmed on dev | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) |
+| [0049](0049-cpu-ocr-default-ppocrv6-tiny.md) | CPU OCR default: PP-OCRv6 tiny, on by default (provisional) | Accepted (maintainer decision, 2026-11-30) |
