@@ -2,10 +2,14 @@
 //!
 //! Three command bodies live here. `start_search` validates, admits, and
 //! registers one engine session and then runs the **one declared §4.4 v2
-//! transport exception**: a blocking forwarder that moves every `SearchUpdate`
-//! in order onto the Tauri channel and stops on `Finished`. `cancel_search`
-//! cancels the session its id names through the shell registry, and
-//! `get_capabilities` is one `Engine::capabilities` call.
+//! transport exception**: a blocking forwarder that moves every
+//! [`SessionMessage`] in order onto the Tauri channel and stops on `Finished`.
+//! `cancel_search` cancels the session its id names through the shell registry,
+//! and `get_capabilities` is one `Engine::capabilities` call.
+//!
+//! The channel carries an update unchanged and, when a session fails after
+//! admission, the engine's one typed terminal control message (D-0103), so the
+//! desktop can leave its last list rendered and offer a retry (SPEC-0014-R27).
 //!
 //! The shell keeps no search, ranking, filtering, or snippet logic (ADR-0015,
 //! SPEC-0002-R46): the forwarder compares session ids and hands the payload to
@@ -14,7 +18,7 @@
 
 use seeky_engine::{
     Engine, EngineError, FolderFilter, MetadataFilter, SearchMode, SearchOptions, SearchPoll,
-    SearchRequest, SearchSession, SearchSessionOptions, SearchUpdate, SessionId, SessionOutcome,
+    SearchRequest, SearchSession, SearchSessionOptions, SessionId, SessionMessage, SessionOutcome,
     Supersession,
 };
 use serde::Deserialize;
@@ -226,15 +230,20 @@ pub(crate) fn begin(
     Ok(session)
 }
 
-/// The §4.4 v2 transport exception: move every update to `sink`, then stop.
+/// The §4.4 v2 transport exception: move every message to `sink`, then stop.
 ///
 /// It only compares session ids (R46) and never inspects a hit, a score, a
-/// stage list, a filter report, or a snippet. Returns the terminal outcome, so
-/// a test can assert which outcome ended the stream.
+/// stage list, a filter report, a snippet, or a failure category. The one
+/// terminal control message of a failed session is the engine's typed value
+/// (`SessionMessage::terminal`, D-0103); the forwarder sends it unchanged so a
+/// post-admission failure is observable instead of looking like a stall.
+///
+/// Returns the terminal outcome, so a test can assert which outcome ended the
+/// stream.
 fn forward(
     registry: &SessionRegistry,
     session: &SearchSession,
-    mut sink: impl FnMut(SearchUpdate) -> bool,
+    mut sink: impl FnMut(SessionMessage) -> bool,
 ) -> Arc<SessionOutcome> {
     let id = session.id();
     loop {
@@ -245,7 +254,7 @@ fn forward(
                 if update.session_id != id || !registry.is_active(update.session_id) {
                     continue;
                 }
-                if !sink(*update) {
+                if !sink(SessionMessage::Update(update)) {
                     // The receiver is gone (the webview was replaced or
                     // closed). Cancelling releases the worker and its
                     // admission slot instead of leaving it blocked on the
@@ -255,6 +264,14 @@ fn forward(
             }
             SearchPoll::Timeout => {}
             SearchPoll::Finished(outcome) => {
+                // Only the active session reports a terminal failure: a
+                // superseded session's control message belongs to a query the
+                // UI already closed.
+                if registry.is_active(id)
+                    && let Some(message) = SessionMessage::terminal(id, &outcome)
+                {
+                    let _ = sink(message);
+                }
                 registry.retire(id);
                 return outcome;
             }
@@ -270,7 +287,7 @@ fn forward(
 pub(crate) fn spawn_forwarder(
     registry: Arc<SessionRegistry>,
     session: Arc<SearchSession>,
-    sink: impl FnMut(SearchUpdate) -> bool + Send + 'static,
+    sink: impl FnMut(SessionMessage) -> bool + Send + 'static,
 ) -> Result<(), SessionCommandError> {
     // Clones used only when the thread cannot start: the command has already
     // returned no id, so nothing could ever poll or cancel that session, and a
@@ -294,7 +311,9 @@ pub(crate) fn spawn_forwarder(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use seeky_engine::{EngineConfig, EngineEvents, IndexHealth, IndexProgress};
+    use seeky_engine::{
+        EngineConfig, EngineEvents, IndexHealth, IndexProgress, SearchUpdate, SessionError,
+    };
     use std::cell::RefCell;
     use std::path::{Path, PathBuf};
     use std::rc::Rc;
@@ -371,23 +390,42 @@ mod tests {
         }
     }
 
-    /// Run the forwarder to `Finished`, collecting what reached the sink.
-    fn forward_collect(
+    /// Run the forwarder to `Finished`, collecting every message it sent.
+    fn forward_collect_messages(
         registry: &SessionRegistry,
         session: &SearchSession,
-    ) -> (Vec<SearchUpdate>, Arc<SessionOutcome>) {
+    ) -> (Vec<SessionMessage>, Arc<SessionOutcome>) {
         let collected = Rc::new(RefCell::new(Vec::new()));
         let sink = {
             let collected = Rc::clone(&collected);
-            move |update: SearchUpdate| {
-                collected.borrow_mut().push(update);
+            move |message: SessionMessage| {
+                collected.borrow_mut().push(message);
                 true
             }
         };
         let outcome = forward(registry, session, sink);
-        let updates = Rc::try_unwrap(collected)
+        let messages = Rc::try_unwrap(collected)
             .expect("the sink is dropped")
             .into_inner();
+        (messages, outcome)
+    }
+
+    /// The updates of a stream; every existing scenario is non-failing, so a
+    /// terminal control message here would be a defect.
+    fn forward_collect(
+        registry: &SessionRegistry,
+        session: &SearchSession,
+    ) -> (Vec<SearchUpdate>, Arc<SessionOutcome>) {
+        let (messages, outcome) = forward_collect_messages(registry, session);
+        let mut updates = Vec::new();
+        for message in messages {
+            match message {
+                SessionMessage::Update(update) => updates.push(*update),
+                SessionMessage::Failed(failure) => {
+                    panic!("unexpected terminal failure message: {failure:?}")
+                }
+            }
+        }
         (updates, outcome)
     }
 
@@ -465,6 +503,91 @@ mod tests {
         assert!(Arc::ptr_eq(&outcome, &again), "the outcome is created once");
         assert_eq!(updates.len(), 3);
         engine.shutdown().expect("shutdown");
+    }
+
+    /// SPEC-0002-R35, D-0103: a successful forwarder sends no control message;
+    /// the stream ends on the update with `is_final`.
+    #[test]
+    fn successful_forwarder_sends_no_terminal_message() {
+        let scratch = Scratch::new("forward-success");
+        let engine = engine_with_corpus(&scratch);
+        let registry = SessionRegistry::default();
+        let session = begin(
+            &engine,
+            &registry,
+            &request("needle"),
+            &session_options(None),
+        )
+        .expect("start");
+        let (messages, outcome) = forward_collect_messages(&registry, &session);
+
+        assert!(
+            matches!(*outcome, SessionOutcome::Completed { .. }),
+            "{outcome:?}"
+        );
+        assert!(
+            messages
+                .iter()
+                .all(|message| matches!(message, SessionMessage::Update(_))),
+            "a completed session sends no control message"
+        );
+        let last = messages.last().expect("the stream is not empty");
+        assert!(
+            matches!(last, SessionMessage::Update(update) if update.is_final),
+            "is_final already closes the stream"
+        );
+        engine.shutdown().expect("shutdown");
+    }
+
+    /// SPEC-0002-R32, D-0103: cancellation is the caller's own terminal, so the
+    /// forwarder sends no control message for it.
+    #[test]
+    fn cancelled_forwarder_sends_no_terminal_message() {
+        let scratch = Scratch::new("forward-cancel-message");
+        let engine = engine_with_corpus(&scratch);
+        let registry = SessionRegistry::default();
+        let session = begin(
+            &engine,
+            &registry,
+            &request("needle"),
+            &session_options(None),
+        )
+        .expect("start");
+        let id = session.id();
+        registry.cancel(id).expect("cancel");
+        let (messages, outcome) = forward_collect_messages(&registry, &session);
+
+        assert!(
+            matches!(*outcome, SessionOutcome::Cancelled { .. }),
+            "{outcome:?}"
+        );
+        assert!(messages.is_empty(), "cancellation drains the stream");
+        engine.shutdown().expect("shutdown");
+    }
+
+    /// SPEC-0002-R35, D-0103: a post-admission failure maps to exactly one
+    /// typed control message that carries the session id and a category, never
+    /// the error text a store or ranking failure can hold (SPEC-0014-R27).
+    #[test]
+    fn failed_outcome_maps_to_one_terminal_message() {
+        let id = SessionId(9);
+        let failed = SessionOutcome::Failed {
+            last_stage: None,
+            emissions: 0,
+            error: SessionError::Internal("stage panic"),
+        };
+        let message = SessionMessage::terminal(id, &failed).expect("a failure ends the channel");
+        match message {
+            SessionMessage::Failed(failure) => {
+                assert_eq!(failure.session_id, id, "identity is preserved");
+                assert_eq!(
+                    failure.cause,
+                    seeky_engine::SessionFailureCause::Internal,
+                    "the category is typed, not the error text"
+                );
+            }
+            SessionMessage::Update(_) => panic!("a failure is not an update"),
+        }
     }
 
     /// SPEC-0002-R46, R32: cancelling through the registry cancels once,
@@ -706,11 +829,11 @@ mod tests {
         let collected = Arc::new(Mutex::new(Vec::new()));
         let sink = {
             let collected = Arc::clone(&collected);
-            move |update: SearchUpdate| {
+            move |message: SessionMessage| {
                 collected
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(update);
+                    .push(message);
                 true
             }
         };
@@ -721,11 +844,23 @@ mod tests {
             assert!(Instant::now() < deadline, "the forwarder did not retire");
             std::thread::yield_now();
         }
-        let updates = collected
+        let messages = collected
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let updates: Vec<SearchUpdate> = messages
+            .iter()
+            .filter_map(|message| match message {
+                SessionMessage::Update(update) => Some((**update).clone()),
+                SessionMessage::Failed(_) => None,
+            })
+            .collect();
         assert_eq!(stages(&updates), ["Instant", "Hybrid", "Refined"]);
-        drop(updates);
+        assert_eq!(
+            messages.len(),
+            updates.len(),
+            "no control message on success"
+        );
+        drop(messages);
         engine.shutdown().expect("shutdown");
     }
 
