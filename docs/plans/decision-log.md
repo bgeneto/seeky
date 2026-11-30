@@ -22,6 +22,29 @@ Entry format:
 
 ## Entries
 
+### D-0133 - The unresolved queries leave sdc-v2 dev (2026-11-30)
+- By: orchestrator, WP-1.7, SPEC-0004 §5.5/§5.6, maintainer hard stop
+- Question: after the single evidence pass, which pooled pairs cannot be
+  represented, and what happens to their queries?
+- Evidence: 5,127 adjudication rows; 11 unjudgeable pairs; 147 adjudicated
+  grade 2/3 rows without a valid pooled evidence citation; 67 exploratory
+  grade 2/3 rows that an adjudication row cannot label; and a growing set of
+  verified documents whose cited evidence passage has no decided positive
+  judgment. The exclusion set converged at **57 dev queries** (of 360), listed
+  with per-query reasons in
+  `bench/qrels/sdc/drafts/sdc-v2-dev.excluded-queries.jsonl`; the assembled
+  draft has **303 dev queries**, and its manifest records the exclusions.
+- Options: grade the unresolved pairs 0 (forbidden), keep re-asking (forbidden
+  by the hard stop), or remove the queries and record them.
+- Chosen: remove the queries from sdc-v2 dev, never grade 0, list every id with
+  its reason, and keep them eligible for a later set. `assemble` records
+  `excluded_queries`; `apply-adjudication` skips their log rows against the
+  filtered pool. The exclusion is auditable and reversible.
+- Revert: re-run the pair(s) in a later set with a correct evidence contract
+  and drop the exclusion rows.
+- Links: [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.5/§5.6,
+  D-0118, D-0122
+
 ### D-0132 - The session channel carries a typed terminal failure (2026-11-30)
 - By: acceptance reviewer `llm:deepseek-flash@2026-11-30`, WP-4.3 / SPEC-0002;
   records the SPEC-0002 v2.1 acceptance and follows D-0103

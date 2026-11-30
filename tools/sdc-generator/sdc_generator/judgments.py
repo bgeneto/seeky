@@ -203,12 +203,17 @@ def _require_str(value: Any, field: str, *, file: str, line: int | None = None) 
 
 
 def _check_keys(
-    value: dict[str, Any], required: set[str], *, file: str, line: int | None = None
+    value: dict[str, Any],
+    required: set[str],
+    *,
+    file: str,
+    line: int | None = None,
+    optional: frozenset[str] = frozenset(),
 ) -> None:
-    if set(value) != required:
+    if set(value) - optional != required:
         _bad(
             f"field mismatch: missing={sorted(required - set(value))} "
-            f"unknown={sorted(set(value) - required)}",
+            f"unknown={sorted(set(value) - required - optional)}",
             file=file,
             line=line,
         )
@@ -264,7 +269,7 @@ def _load_manifest(root: Path) -> dict[str, Any]:
 
 def _check_manifest(manifest: dict[str, Any], root: Path) -> None:
     file = "judgment-set.json"
-    _check_keys(manifest, SET_MANIFEST_KEYS, file=file)
+    _check_keys(manifest, SET_MANIFEST_KEYS, file=file, optional=frozenset({"excluded_queries"}))
     if manifest["schema_version"] != 1:
         _bad("unsupported schema_version", file=file, field="schema_version")
     set_id = _require_str(manifest["judgment_set_id"], "judgment_set_id", file=file)
