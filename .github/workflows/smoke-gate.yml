@@ -62,7 +62,7 @@ env:
 jobs:
   smoke-gate:
     name: WP-1.8 smoke gate (sdc-smoke-v1, lexical, hardware-free)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - name: Check out the candidate (PR head)
