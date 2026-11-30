@@ -4618,6 +4618,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "seeky-engine",
+ "serde",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
