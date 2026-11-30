@@ -91,7 +91,7 @@ def main() -> int:
     add("")
     add("```powershell")
     add("seeky-bench index --corpus sdc-s --config <system>.json --data-dir <dir> --output <dir> --fresh")
-    add("seeky-bench eval --corpus sdc-s --split dev --config <system>.json --data-dir <dir> ")
+    add("seeky-bench eval --corpus sdc-s --split dev --config <system>.json --data-dir <dir>")
     add("  --output <dir> --judgment-set sdc-v2 --work-package WP-1.7 --spec SPEC-0003 --limit 100")
     add("seeky-bench compare --baseline <results.json> --candidate <results.json> --output <dir>")
     add("```")

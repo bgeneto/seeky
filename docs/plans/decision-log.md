@@ -22,6 +22,27 @@ Entry format:
 
 ## Entries
 
+### D-0136 - The test pool waits on a non-decisional pooling path (2026-11-30)
+- By: orchestrator, WP-1.7, SPEC-0004 §5.6, ADR-0029 decision 5
+- Question: step 1b needs the depth-20 `test` pool of the predeclared panel
+  (BM25, PoC hybrid, dense-only), but `seeky-bench eval --split test` rejects
+  every invocation that is not `--purpose confirm` with a confirmation manifest
+  (`tools/seeky-bench/src/lib.rs`), and that manifest names a decision, its
+  systems and its gates. Pooling is not a decision.
+- Evidence: `eval --split test` exits with "test split requires --confirmation";
+  `--purpose screen`/`deploy` is rejected; no other command writes `run.trec`.
+  Forcing it would either mark the test split exposed under a false
+  confirmation or need a guard change that agents may not make silently.
+- Chosen: stop the pooling chain and report the exact gate. Options are in the
+  maintainer queue: a `pool` purpose restricted to `test_pool_system_ids`
+  (recommended), a real confirmation that accepts the exposure, or shipping the
+  pool with the first confirmation. Nothing is graded and no test run is made
+  until the maintainer picks one. The dev decisions proceed; each states that
+  its confirming test run is pending `sdc-v2.1`.
+- Revert: delete this entry once the chosen option lands and the chain runs.
+- Links: [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.6,
+  SPEC-0003 test gate, D-0135
+
 ### D-0135 - The B0 panel keeps the RRF hybrid and the test pool is a new version (2026-11-30)
 - By: orchestrator, WP-1.7, SPEC-0004 §5.6, maintainer objective
 - Question: after the published `sdc-v2` dev B0, which ranking default stands, and

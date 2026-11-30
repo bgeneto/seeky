@@ -20,7 +20,7 @@ open); every delta below is same-tree, same-commit.
 
 ```powershell
 seeky-bench index --corpus sdc-s --config <system>.json --data-dir <dir> --output <dir> --fresh
-seeky-bench eval --corpus sdc-s --split dev --config <system>.json --data-dir <dir> 
+seeky-bench eval --corpus sdc-s --split dev --config <system>.json --data-dir <dir>
   --output <dir> --judgment-set sdc-v2 --work-package WP-1.7 --spec SPEC-0003 --limit 100
 seeky-bench compare --baseline <results.json> --candidate <results.json> --output <dir>
 ```
@@ -127,7 +127,7 @@ The evaluated population is **226 of 264** dev queries. The 38 `code_search` que
 
 **18 filtered queries return no document** (the evaluator's `queries without results`), the known WP-3.4 metadata gap: they are scored 0 inside `mixed_semantic_metadata`, so that category's absolute number understates the engine. Every other system shares the same population.
 
-PoC hybrid beats BM25-only by **+5.20 points** weighted nDCG@10 [+2.18, +8.39], so the hybrid is the B0 ranking default; dense-only is **+4.36** [+0.05, +8.82] against BM25 and -0.84 against PoC, a tie, so it does not replace the hybrid.
+PoC hybrid beats BM25-only by **+5.20 points** weighted nDCG@10 [+2.18, +8.39], so the RRF hybrid keeps the ranking default; dense-only is **+4.36** [+0.05, +8.82] against BM25 and -0.84 against PoC, a tie, so it does not replace the hybrid.
 
 The Q2 flags are the Q1 lane's targets: PoC loses `exact_identifier` to BM25-only while gaining `exploratory` and `conceptual`; dense-only loses `known_item` and `needle_in_haystack` to both. No Q3 gate is claimed: no system reaches Recall@100 0.95 on the known-item, identifier or needle slice, so candidate coverage, not fusion, is the constraint.
 
