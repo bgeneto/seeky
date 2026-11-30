@@ -676,6 +676,28 @@ Rules:
 
 ## 16. Immediate next actions
 
+### Morning report (2026-11-30, in progress — final after the sdc-v2 B0)
+
+- **Finished overnight:** the B0 performance baseline (T1-emulated, quiet window,
+  R4 fixed, R6 26.4 s -> 2.01 s via the 16-record per-kind load check), the B0
+  quality half and variants, the SDC mtime fix with the date-filtered category
+  measurable, the budgets ADR-0040, SPEC-0014 v2 acceptance and the WP-7.3 UI,
+  the six shell projections, the WP-9.4 per-platform D1 evidence, the 24.04 CI
+  pin and the progressive-session flake fixes.
+- **Draft:** 7,151 / 9,288 unjudged pairs (226 / 302 queries) at 02:11, still
+  running; the pool directory is not committed yet.
+- **Tooling on main:** prompt-v1 review (106 tests), third-family adjudication
+  (106 tests), sdc-v2 prepare/assemble/check (66 tests), R24 validators
+  (118 tests); publication and B0 scripts syntax-verified.
+- **Failures:** Ubuntu 26.04 lost the Tauri apt packages (pinned 24.04); an
+  inherited progressive-fixture tie and cancel race (fixed); AppImage misses D1
+  at 89.9 MB (maintainer queue); no endpoint failures.
+- **Decisions added:** D-0101 to D-0113 (R4 scope, R6 subset, R46 gap, pool
+  backend/launch, review model, adjudication provenance, fixture/cancel, the
+  split-frozen assembly, the cancel return value).
+- **Next:** draft completion, review, adjudication, publish sdc-v2, B0 on
+  sdc-v2 dev, then the final report and WP-1.7 row.
+
 Kept current by the commit that completes or changes an action: remove
 finished items and add the next ones, so this list never points at done work.
 
