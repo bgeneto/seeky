@@ -1,0 +1,17 @@
+{
+  "en-lines": {
+    "truth": "Seeky indexes scanned pages on the CPU.\nThe quick brown fox jumps over the lazy dog.\nInvoice 2026-118: total due 4,250.75 EUR",
+    "reference": "Seeky indexes scanned pages on the CPU.\nThe quick brown fox jumps over the lazy dog.\nInvoice 2026-118: total due 4,250.75 EUR",
+    "reference_line_by_line": "Seeky indexes scanned pages on the CPU.\nThe quick brown fox jumps over the lazy dog.\nInvoice 2026-118: total due 4,250.75 EUR"
+  },
+  "pt-lines": {
+    "truth": "A ação de manutenção começa às nove horas.\nRelatório anual: a produção cresceu 12%.\nCoração, pão e informação não são iguais.",
+    "reference": "A ação de manutenção começa às nove horas.\nRelatório anual: a produção cresceu 12%.\nCoração, pão e informação não são iguais.",
+    "reference_line_by_line": "A ação de manutenção começa às nove horas.\nRelatório anual: a produção cresceu 12%\nCoração, pão e informação não são iguais."
+  },
+  "blank": {
+    "truth": "",
+    "reference": "",
+    "reference_line_by_line": ""
+  }
+}

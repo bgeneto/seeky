@@ -56,7 +56,7 @@ pub(crate) struct ImageTensor {
 }
 
 /// Decode one image input into an RGB8 buffer.
-fn decode(image: ImageInput<'_>) -> Result<image::RgbImage> {
+pub(crate) fn decode(image: ImageInput<'_>) -> Result<image::RgbImage> {
     let (width, height, pixels) = match image {
         ImageInput::Encoded { format, bytes } => {
             if bytes.is_empty() {
@@ -119,7 +119,7 @@ fn decode(image: ImageInput<'_>) -> Result<image::RgbImage> {
     })
 }
 
-fn check_pixel_budget(width: u32, height: u32) -> Result<()> {
+pub(crate) fn check_pixel_budget(width: u32, height: u32) -> Result<()> {
     let pixels = u64::from(width).saturating_mul(u64::from(height));
     if pixels == 0 {
         return Err(InferError::InvalidImage {
