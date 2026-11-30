@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import os
 import shutil
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Callable
 
 from . import GENERATOR_VERSION
 from .canonical import Document, sort_key_truth
-from .errors import PROFILE_INVALID, SdcError
+from .derive import parse_iso_utc
+from .errors import IO_ERROR, PROFILE_INVALID, SdcError
 from .jsonio import (
     canonical_json_sha256,
     load_json_file,
@@ -46,6 +48,36 @@ SIDECARS = (
 )
 DEFAULT_ROOTS = ["files/documents"]
 CODE_ENABLED_ROOTS = ["files/documents", "files/code"]
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+def _epoch_ns(modified_at: str) -> int:
+    """Return the declared UTC instant as integer epoch nanoseconds."""
+
+    delta = parse_iso_utc(modified_at) - _EPOCH
+    seconds = delta.days * 86_400 + delta.seconds
+    return (seconds * 1_000_000 + delta.microseconds) * 1_000
+
+
+def materialize_modified_at(path: Path, modified_at: str) -> None:
+    """Stamp the declared instant on a rendered file (SPEC-0004-R4, D-0095).
+
+    The engine indexes the filesystem mtime for date filters, so the declared
+    ``metadata.modified_at`` must be the file's date; otherwise every
+    date-windowed query is unanswerable. The value derives from the seed, never
+    from a clock, so a rebuild is repeatable. Access and modification times are
+    set to the same instant.
+    """
+
+    stamp = _epoch_ns(modified_at)
+    try:
+        os.utime(path, ns=(stamp, stamp))
+    except OSError as exc:
+        raise SdcError(
+            IO_ERROR,
+            f"cannot set the declared mtime: {exc}",
+            file=path.name,
+        ) from exc
 
 
 def source_set_sha256(source_sets: dict[str, SourceSet]) -> str:
@@ -230,7 +262,9 @@ def _build_into(
     files: list[dict[str, Any]] = []
     for document in sorted(plan.documents, key=lambda doc: doc.relative_path):
         data = rendered[document.doc_id]
-        write_bytes(destination / Path(document.relative_path), data)
+        path = destination / Path(document.relative_path)
+        write_bytes(path, data)
+        materialize_modified_at(path, document.modified_at)
 
     documents_by_id = {document.doc_id: document for document in plan.documents}
     for document in sorted(plan.documents, key=lambda doc: doc.doc_id):

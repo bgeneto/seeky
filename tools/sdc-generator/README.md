@@ -63,6 +63,15 @@ Paths in diagnostics are repository- or cache-relative.
 the committed `sdc-smoke` tree. `sdc-s` and `sdc-m` are generated on demand and
 are not committed. See [its README](../../bench/corpora/sdc/README.md).
 
+Rendered files carry their declared date: after writing each file the builder
+stamps the file's mtime with the row's `metadata.modified_at` (`os.utime`,
+whole UTC seconds derived from the seed, so a rebuild is repeatable). The
+engine indexes the filesystem mtime for date filters, so a corpus generated
+before this behavior (or one whose files were copied without preserving
+mtimes) makes every date-windowed query unanswerable. Fixing it changes no file
+content and no `corpus_hash`, but it does change `file_key`/`modified_ns`, so
+any existing index built from that tree must be rebuilt.
+
 ## Judgment sets
 
 Draft and split-frozen sets live below `bench/qrels/sdc/drafts/<set-id>/` and
@@ -110,6 +119,9 @@ provenance value. Its only required content is pseudonymous IDs and roles.
 - PDFs use base-14 Helvetica by name, fixed object order, and a seeded `/ID`.
   No current-date fields.
 - Timestamps are whole UTC seconds inside the profile's closed interval.
+- Every rendered file's filesystem mtime is set to its declared
+  `metadata.modified_at` (SPEC-0004-R4, decision log D-0095); `verify` cannot
+  check it because a git checkout does not preserve mtimes.
 - Output paths are POSIX-relative; no absolute path enters the corpus.
 
 ## Renderer coverage and gaps
