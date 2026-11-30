@@ -38,16 +38,16 @@ Template: [`_template.md`](_template.md).
 | [0013](0013-hierarchical-multilingual-retrieval.md) | SOTA multilingual hierarchical retrieval | Accepted |
 | [0014](0014-multilingual-model-backend-policy.md) | Multilingual model and backend policy | Superseded by 0016, 0019 |
 | [0015](0015-engine-first-architecture.md) | Engine-first architecture: UI-independent Rust engine | Accepted |
-| [0016](0016-cpu-first-npu-ready-execution.md) | CPU-first, NPU-ready, GPU-optional execution | Accepted (amended by 0025, 0050) |
+| [0016](0016-cpu-first-npu-ready-execution.md) | CPU-first, NPU-ready, GPU-optional execution | Accepted (amended by 0025, 0053) |
 | [0017](0017-spec-and-benchmark-driven-development.md) | Spec-Driven + Benchmark-Driven Development | Accepted |
 | [0018](0018-lexical-first-availability.md) | Lexical-first availability before model provisioning | Accepted |
 | [0019](0019-single-inference-engine.md) | ONNX Runtime as the single inference engine, with a validation gate | Accepted |
 | [0020](0020-pluggable-index-backends.md) | Pluggable lexical/vector index backends; SQLite as metadata source of truth | Accepted |
 | [0021](0021-no-generative-models-in-product.md) | No generative models in the shipped product | Accepted (amended by 0026, 0028) |
-| [0022](0022-permissive-license-gate.md) | Permissive-license gate for code, models, and data | Accepted (amended by 0050) |
+| [0022](0022-permissive-license-gate.md) | Permissive-license gate for code, models, and data | Accepted (amended by 0053) |
 | [0023](0023-multimodal-ready-engine.md) | Multimodal-ready engine; visual retrieval as an optional, gated pack | Accepted |
 | [0024](0024-source-code-indexing-opt-in.md) | Source-code indexing is opt-in; source files are never opened directly | Accepted |
-| [0025](0025-automatic-provider-opt-in-gpu-tier-full-speed.md) | Automatic provider selection, opt-in GPU quality tier, and full-speed indexing (amends 0016) | Accepted (amended by 0050) |
+| [0025](0025-automatic-provider-opt-in-gpu-tier-full-speed.md) | Automatic provider selection, opt-in GPU quality tier, and full-speed indexing (amends 0016) | Accepted (amended by 0053) |
 | [0026](0026-model-verified-evaluation-judgments.md) | Model-verified evaluation judgments (amends 0021) | Accepted (amended by 0028) |
 | [0027](0027-progressive-reranking-budget.md) | Progressive reranking with its own latency budget | Accepted |
 | [0028](0028-hosted-drafting-for-synthetic-corpora.md) | Hosted-model drafting of evaluation data for synthetic corpora (amends 0021, 0026) | Accepted |
@@ -60,11 +60,11 @@ Template: [`_template.md`](_template.md).
 | [0035](0035-fusion-default.md) | Fusion default after the WP-4.7 bake-off | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) — confirmed for 1.0 on dev by [0048](0048-1-0-default-stack-confirmed-on-dev.md); the identifier-emphasis candidate remains unselected |
 | [0036](0036-q4-gate-counts-collapsible-duplicates.md) | Gate Q4 counts only collapsible duplicates and family recall | Accepted (maintainer decision, 2026-11-29) |
 | [0037](0037-d2-default-download-350-mb.md) | Default first-run download budget D2 is 350 MB | Accepted (maintainer decision, 2026-11-29; amended by 0049) |
-| [0038](0038-release-1-0-cpu-only-npu-deferred.md) | Release 1.0 ships CPU-only; NPU acceleration is deferred | Accepted (maintainer decision, 2026-11-29; amended by 0050) |
+| [0038](0038-release-1-0-cpu-only-npu-deferred.md) | Release 1.0 ships CPU-only; NPU acceleration is deferred | Accepted (maintainer decision, 2026-11-29; amended by 0053) |
 | [0039](0039-config-snapshot-v2-rebaseline.md) | The v2 config-snapshot schema re-baselines the WP-1.8 smoke gate | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) |
 | [0040](0040-locked-budgets-v1.md) | Locked budgets v1 (S/I/R/D; O/V provisional) | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) |
 | [0041](0041-checkout-independent-order-and-identity.md) | Checkout-independent deterministic order and document identity | Proposed |
-| [0042](0042-pinned-asset-manifest-on-github-releases.md) | Pinned asset manifest, assets on GitHub Releases | Accepted (maintainer decision, 2026-11-30; amended by 0050) |
+| [0042](0042-pinned-asset-manifest-on-github-releases.md) | Pinned asset manifest, assets on GitHub Releases | Accepted (maintainer decision, 2026-11-30; amended by 0053) |
 | [0043](0043-default-text-embedding-model.md) | Default text embedding model (provisional) | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) — confirmed for 1.0 on dev by [0048](0048-1-0-default-stack-confirmed-on-dev.md) |
 | [0044](0044-structured-extraction-default.md) | Structured extraction is the engine's default | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) |
 | [0045](0045-local-search-history.md) | Local search history is a required UI feature | Accepted (maintainer decision, 2026-11-30) |
@@ -72,6 +72,7 @@ Template: [`_template.md`](_template.md).
 | [0047](0047-release-1-0-decides-on-dev.md) | Release 1.0 decides on `dev`; the SDC `test` split stays sealed | Accepted (maintainer decision, 2026-11-30) |
 | [0048](0048-1-0-default-stack-confirmed-on-dev.md) | The 1.0 default retrieval stack is confirmed on dev | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) |
 | [0049](0049-cpu-ocr-default-ppocrv6-tiny.md) | CPU OCR default: PP-OCRv6 tiny, on by default (provisional) | Accepted (maintainer decision, 2026-11-30) |
-| [0050](0050-opt-in-cuda-acceleration-pack-in-1-0.md) | Release 1.0 offers an opt-in NVIDIA CUDA acceleration pack (amends 0016, 0022, 0025, 0038, 0042) | Accepted (maintainer decision, 2026-11-30) |
+| [0050](0050-opt-in-cuda-acceleration-pack-in-1-0.md) | Release 1.0 offers an opt-in NVIDIA CUDA acceleration pack (amends 0016, 0022, 0025, 0038, 0042) | Superseded by 0053 |
+| [0053](0053-webgpu-replaces-cuda.md) | WebGPU replaces CUDA as the 1.0 GPU acceleration path (supersedes 0050) | Accepted (maintainer direction, 2026-11-30) |
 | [0051](0051-progressive-ranking-default.md) | MMR is off in the 1.0 progressive default (supersedes the MMR part of 0048/SPEC-0010; the fusion candidate remains unselected) | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) |
 | [0052](0052-network-roots-are-refused.md) | Network (UNC and device) roots are refused | Accepted (maintainer decision, 2026-11-30) |

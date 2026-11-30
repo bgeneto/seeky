@@ -133,7 +133,7 @@ fn precision_label(precision: Precision) -> &'static str {
 fn provider_label(provider: ProviderKind) -> &'static str {
     match provider {
         ProviderKind::Cpu => "cpu",
-        ProviderKind::Cuda => "cuda",
+        ProviderKind::WebGpu => "webgpu",
         ProviderKind::OpenVino => "openvino",
         ProviderKind::CoreMl => "coreml",
         ProviderKind::Qnn => "qnn",
@@ -635,7 +635,8 @@ fn provider_change_in_parity_group_keeps_generation() -> common::TestResult {
     let active = active_of(&engine);
 
     // The same space, another provider and precision: parity-passing variants.
-    let accelerated = FakeEmbedder::descriptor("fake/parity", ProviderKind::Cuda, Precision::Fp16);
+    let accelerated =
+        FakeEmbedder::descriptor("fake/parity", ProviderKind::WebGpu, Precision::Fp16);
     engine.install_embedder_for_test(Arc::new(FakeEmbedder::new(recorder, accelerated)))?;
     assert_eq!(
         active_of(&engine),

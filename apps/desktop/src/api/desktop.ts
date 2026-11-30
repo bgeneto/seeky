@@ -93,8 +93,8 @@ export const COMMANDS = {
   getNotices: "get_notices",
   getCodeIndexing: "get_code_indexing",
   setCodeIndexing: "set_code_indexing",
-  dismissCudaPackOffer: "dismiss_cuda_pack_offer",
-  resetCudaPackOffer: "reset_cuda_pack_offer",
+  dismissWebgpuPackOffer: "dismiss_webgpu_pack_offer",
+  resetWebgpuPackOffer: "reset_webgpu_pack_offer",
   setProviderPolicy: "set_provider_policy",
 } as const;
 
@@ -141,8 +141,8 @@ export interface SearchApi {
   onCapabilitiesChanged(listener: () => void): Promise<Unsubscribe>;
 }
 
-/** `auto`, `cpu`, or `cuda` (SPEC-0012-R12). Other names are not this command. */
-export type ProviderPolicyName = "auto" | "cpu" | "cuda";
+/** `auto`, `cpu`, or `webgpu` (SPEC-0012-R12). Other names are not this command. */
+export type ProviderPolicyName = "auto" | "cpu" | "webgpu";
 
 /** The diagnostics and snapshot subset the settings controller depends on. */
 export interface SettingsApi {
@@ -166,10 +166,10 @@ export interface SettingsApi {
   /** R63: persist the setting. The reply is the engine's value. */
   setCodeIndexing(enabled: boolean): Promise<boolean>;
   /** R62: persist dismissal of the GPU-tier offer. Nothing is downloaded. */
-  dismissCudaPackOffer(): Promise<boolean>;
+  dismissWebgpuPackOffer(): Promise<boolean>;
   /** R62: clear the dismissal so the engine may raise the offer again. */
-  resetCudaPackOffer(): Promise<boolean>;
-  /** R43: policy for new sessions. Does not register a CUDA provider. */
+  resetWebgpuPackOffer(): Promise<boolean>;
+  /** R43: policy for new sessions. Does not register a WebGPU provider. */
   setProviderPolicy(policy: ProviderPolicyName): Promise<ProviderPolicyView>;
   /** R46: a capability transition re-reads the projection (§4.8.2). */
   onCapabilitiesChanged(listener: () => void): Promise<Unsubscribe>;
@@ -383,15 +383,15 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
       }
       return value;
     },
-    async dismissCudaPackOffer() {
+    async dismissWebgpuPackOffer() {
       const value = await transport.invoke<unknown>(
-        COMMANDS.dismissCudaPackOffer,
+        COMMANDS.dismissWebgpuPackOffer,
       );
       return value === true;
     },
-    async resetCudaPackOffer() {
+    async resetWebgpuPackOffer() {
       const value = await transport.invoke<unknown>(
-        COMMANDS.resetCudaPackOffer,
+        COMMANDS.resetWebgpuPackOffer,
       );
       return value === true;
     },
@@ -405,7 +405,7 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
         typeof view === "object" &&
         (view.policy === "auto" ||
           view.policy === "cpu" ||
-          view.policy === "cuda")
+          view.policy === "webgpu")
       ) {
         return { policy: view.policy };
       }

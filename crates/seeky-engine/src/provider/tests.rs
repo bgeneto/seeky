@@ -173,7 +173,7 @@ fn provider_settings_defaults_follow_the_spec() {
     // SPEC-0012-R9: the background-GPU switch defaults on. SPEC-0012-R10: the
     // CUDA offer has not been dismissed.
     assert!(settings.use_gpu_for_background_indexing);
-    assert!(!settings.cuda_offer_dismissed);
+    assert!(!settings.webgpu_offer_dismissed);
 }
 
 // SPEC-0012 §4.5: every key is read from the settings store.
@@ -189,7 +189,7 @@ fn provider_settings_read_every_key() {
         (KEY_COMPILED_CACHE_ENABLED, "true"),
         (KEY_ENERGY_REPORTING, "0"),
         (KEY_USE_GPU_FOR_BACKGROUND_INDEXING, "false"),
-        (KEY_CUDA_OFFER_DISMISSED, "1"),
+        (KEY_WEBGPU_OFFER_DISMISSED, "1"),
     ]);
     assert_eq!(
         settings.policy,
@@ -203,7 +203,7 @@ fn provider_settings_read_every_key() {
     assert!(settings.compiled_cache_enabled);
     assert!(!settings.energy_reporting);
     assert!(!settings.use_gpu_for_background_indexing);
-    assert!(settings.cuda_offer_dismissed);
+    assert!(settings.webgpu_offer_dismissed);
 }
 
 // SPEC-0012 §4.5: a persisted value this build cannot parse never bricks
@@ -251,8 +251,8 @@ fn provider_policy_names_parse() {
         Some(ProviderPolicy::Explicit(ProviderKind::CoreMl))
     );
     assert_eq!(
-        parse_policy("cuda"),
-        Some(ProviderPolicy::Explicit(ProviderKind::Cuda))
+        parse_policy("webgpu"),
+        Some(ProviderPolicy::Explicit(ProviderKind::WebGpu))
     );
     assert_eq!(parse_policy("bogus"), None);
 }

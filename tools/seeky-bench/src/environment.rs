@@ -26,7 +26,7 @@ pub const RANKING_CONFIG_VERSION: u32 = 2;
 pub struct RunConfig {
     /// Config file name.
     pub name: String,
-    /// Execution provider preference (`auto`, `cpu`, `cuda`, `npu`).
+    /// Execution provider preference (`auto`, `cpu`, `webgpu`, `npu`).
     pub backend: String,
     /// Whether the semantic channel is enabled.
     pub semantic: bool,
@@ -88,9 +88,12 @@ pub fn load_run_config(path: &Path) -> Result<RunConfig> {
     if file.name.trim().is_empty() {
         return Err(Failure::usage("--config name must be nonempty"));
     }
-    if !matches!(file.backend.as_str(), "auto" | "cpu" | "cuda" | "npu") {
+    if !matches!(
+        file.backend.as_str(),
+        "auto" | "cpu" | "webgpu" | "gpu" | "npu"
+    ) {
         return Err(Failure::usage(
-            "--config backend must be auto, cpu, cuda, or npu",
+            "--config backend must be auto, cpu, webgpu, or npu",
         ));
     }
     let ranking = file

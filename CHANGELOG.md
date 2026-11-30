@@ -11,6 +11,21 @@ roadmap (§6), with the date.
 
 ## Unreleased
 
+### Changed
+- **WebGPU replaces CUDA as the 1.0 GPU acceleration path (ADR-0053).** The
+  opt-in pack now runs the same deployed models through ONNX Runtime's native
+  WebGPU execution provider on Windows x64 (D3D12), Linux x64 (Vulkan), and
+  macOS arm64 (Metal). The MIT plugin and ONNX Runtime 1.32.x are normal Seeky
+  assets; there is no NVIDIA origin, vendor terms acceptance, or CUDA download.
+  The provider selector offers `WebGPU`, `Auto` still requires parity and a
+  measured win, and CPU remains the default and fallback. The CUDA provider,
+  `cuda-poc` feature, freeze refusal, pack, offer, and Settings strings are
+  removed. First validation: parity mean cosine 0.999867 on the deployed Bekko
+  graph and identical `sdc-smoke dev` ranking quality; the 2× indexing gate is
+  not yet measured ([report](docs/benchmarks/results/2026-11-30-webgpu-bekko/summary.md)).
+  New work packages WP-5.10, WP-5.11, WP-6.8, WP-7.12; WP-5.8/5.9/6.7/7.11
+  cancelled.
+
 ### Added
 - Settings commands for notices, optional-pack size and licence, source-code
   indexing, the provider policy, the CUDA offer dismissal, and whether the

@@ -23,8 +23,8 @@ pub(crate) use probe::{HardwareProbe, PlatformProbe, ProbeBudget, detect_hardwar
 pub(crate) use router::ResilientRunner;
 
 use seeky_core::{
-    GpuInfo, GpuVendor, HardwareProfile, MeasurementTable, ProviderAvailability,
-    ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId, ProviderKind, ProviderState,
+    GpuInfo, HardwareProfile, MeasurementTable, ProviderAvailability, ProviderDiagnostics,
+    ProviderEvent, ProviderEventSink, ProviderId, ProviderKind, ProviderRefusal, ProviderState,
     Selection, SelectionInputs, Workload, WorkloadMeasurement, select_with,
 };
 use std::path::{Path, PathBuf};
@@ -158,6 +158,9 @@ pub(crate) struct ProviderConfig {
     /// Explicit EP-library development override, never read from the
     /// environment here (§5.13).
     pub(crate) ep_library_override: Option<PathBuf>,
+    /// Absolute WebGPU plugin path when the opt-in pack is installed
+    /// (SPEC-0012-R39); `None` means not provisioned.
+    pub(crate) webgpu_library: Option<PathBuf>,
     /// `providers.compiled_cache_enabled`; off until WP-5.2 owns compiles.
     pub(crate) compiled_cache_enabled: bool,
     /// ONNX Runtime version, part of SPEC-0005-R17's tuple.
@@ -177,6 +180,7 @@ impl ProviderConfig {
             probe: ProbeBudget::default(),
             max_measurement: Duration::from_millis(2_000),
             ep_library_override: None,
+            webgpu_library: None,
             // SPEC-0012 §4.5's default is `true`, owned by WP-5.2; WP-5.1 ships
             // no EP compile, so the compiled cache stays off here.
             compiled_cache_enabled: false,
@@ -197,15 +201,8 @@ struct GpuTierState {
 
 impl GpuTierState {
     /// Whether a live offer is recorded.
-    ///
-    /// An offer naming a frozen provider is stale state from before the CUDA
-    /// freeze; it is ignored so it can never resurrect an unusable tier
-    /// (SPEC-0012-R23).
     fn is_offered(&self) -> bool {
-        self.offered
-            && self
-                .provider
-                .is_none_or(|id| id.kind.frozen_refusal().is_none())
+        self.offered && self.provider.is_none_or(|id| id.kind != ProviderKind::Cpu)
     }
 }
 
@@ -292,6 +289,11 @@ impl ProviderLayer {
     /// The asset cache this layer writes into.
     pub(crate) fn cache(&self) -> &AssetCache {
         &self.cache
+    }
+
+    /// The configured WebGPU plugin, if the opt-in pack is installed.
+    pub(crate) fn webgpu_library(&self) -> Option<&Path> {
+        self.config.webgpu_library.as_deref()
     }
 
     /// Detected profile, if detection has run.
@@ -405,6 +407,10 @@ impl ProviderLayer {
 
     /// Offer the GPU tier at most once; the offer persists until reset (R10).
     pub(crate) fn offer_gpu_tier(&self) -> Option<ProviderId> {
+        // An installed pack means the opt-in already happened; no second offer.
+        if self.config.webgpu_library.is_some() {
+            return None;
+        }
         let profile = self.profile()?;
         let gpu = profile.discrete_gpu()?;
         let provider = gpu_provider(gpu)?;
@@ -436,10 +442,12 @@ impl ProviderLayer {
 
     /// Resolve an EP library under the configured policy (R2).
     pub(crate) fn resolve_library(&self, id: ProviderId) -> Result<PathBuf, ProviderError> {
-        // A frozen provider never resolves or loads a runtime, even when a stale
-        // library or a development override names one (SPEC-0012-R23).
-        if id.kind.frozen_refusal().is_some() {
-            return Err(ProviderError::Library);
+        if id.kind == ProviderKind::WebGpu {
+            return self
+                .config
+                .webgpu_library
+                .clone()
+                .ok_or(ProviderError::Library);
         }
         self.cache.resolve_library(
             id,
@@ -454,11 +462,6 @@ impl ProviderLayer {
         loader: &dyn EpLoader,
         profile: &HardwareProfile,
     ) -> Result<ProviderState, ProviderError> {
-        // The freeze is reported before licence, library, or probe state: a
-        // frozen provider is never a candidate (SPEC-0012-R23).
-        if loader.id().kind.frozen_refusal().is_some() {
-            return Err(ProviderError::Library);
-        }
         ep_licence_gate(loader.licence(), false)?;
         let library = self.resolve_library(loader.id())?;
         if !library.is_file() {
@@ -479,17 +482,6 @@ impl ProviderLayer {
         let mut availability = Vec::with_capacity(loaders.len() + 1);
         for loader in loaders {
             let id = loader.id();
-            if let Some(reason) = id.kind.frozen_refusal() {
-                // Registered but frozen: reported refused, never probed or
-                // measured, and it never contributes library bytes (R23).
-                availability.push(ProviderAvailability {
-                    id,
-                    state: ProviderState::Refused(reason),
-                    driver_version: None,
-                    library_bytes: 0,
-                });
-                continue;
-            }
             let library_bytes = self.resolve_library(id).map_or(0, |path| {
                 std::fs::metadata(&path).map_or(0, |metadata| metadata.len())
             });
@@ -516,23 +508,67 @@ impl ProviderLayer {
 
 /// The provider a capable discrete GPU belongs to, for the tier offer (R10).
 ///
-/// `None` when no provider may serve that GPU in this build: an NVIDIA GPU would
-/// mean the frozen CUDA provider, and 1.0 offers no CUDA tier (SPEC-0012-R23,
-/// ADR-0038 item 5).
+/// WebGPU is vendor-neutral: any discrete GPU on a supported platform can be
+/// offered the same opt-in pack (ADR-0051).
 fn gpu_provider(gpu: &GpuInfo) -> Option<ProviderId> {
-    let kind = match gpu.vendor {
-        GpuVendor::Nvidia => return None,
-        GpuVendor::Intel => ProviderKind::OpenVino,
-        GpuVendor::Amd => ProviderKind::VitisAi,
-        GpuVendor::Apple => ProviderKind::CoreMl,
-        GpuVendor::Qualcomm => ProviderKind::Qnn,
-        GpuVendor::Other => ProviderKind::OpenVino,
-    };
+    if !crate::webgpu::supported_here() {
+        return None;
+    }
+    let _ = gpu.vendor;
     Some(ProviderId {
-        kind,
+        kind: ProviderKind::WebGpu,
         supplier: seeky_core::EpSupplier::Native,
         device_index: gpu.device_index,
     })
+}
+
+/// The WebGPU provider as the availability layer sees it (SPEC-0012-R39).
+///
+/// Registration and device attachment happen when the first WebGPU session is
+/// created (`crate::webgpu::configure`); this loader only reports whether the
+/// platform, GPU, and plugin are present, so detection never loads a runtime.
+pub(crate) struct WebGpuLoader {
+    pub(crate) library: Option<PathBuf>,
+}
+
+impl EpLoader for WebGpuLoader {
+    fn id(&self) -> ProviderId {
+        ProviderId {
+            kind: ProviderKind::WebGpu,
+            supplier: seeky_core::EpSupplier::Native,
+            device_index: 0,
+        }
+    }
+
+    fn probe(&self, profile: &HardwareProfile) -> ProviderState {
+        if let Some(reason) =
+            crate::webgpu::refusal(profile.os, profile.arch, !profile.gpus.is_empty())
+        {
+            return ProviderState::Refused(reason);
+        }
+        let Some(library) = &self.library else {
+            return ProviderState::Refused(ProviderRefusal::NotProvisioned);
+        };
+        if !library.is_file() {
+            return ProviderState::Refused(ProviderRefusal::NotProvisioned);
+        }
+        ProviderState::Provisioned
+    }
+
+    fn licence(&self) -> EpLicence {
+        // ONNX Runtime and the WebGPU plugin are MIT (ADR-0022 allowed).
+        EpLicence::Allowed
+    }
+
+    fn compiled_cache_dir(&self, _key: &CompiledCacheKey) -> Option<PathBuf> {
+        None
+    }
+
+    fn register(&self, _session: &mut crate::session::SessionBuilder) -> Result<(), ProviderError> {
+        // The plugin API attaches devices instead of appending a provider by
+        // name; session creation owns that step (R39).
+        Err(ProviderError::Library)
+    }
 }
 
 fn load_gpu_tier(path: &Path) -> GpuTierState {

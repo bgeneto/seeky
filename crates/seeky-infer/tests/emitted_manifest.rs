@@ -75,6 +75,7 @@ fn emitted_manifest_loads_in_seeky_infer() {
         OrtRuntimeConfig {
             ort_library_path: library,
             cache_dir: cache.clone(),
+            webgpu_library_path: None,
         },
         Arc::new(NoopEventSink),
     )

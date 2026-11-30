@@ -68,7 +68,7 @@ checks on every pull request. Formatting rules live in `rustfmt.toml` and
 pushes would skip uploading LFS objects.
 
 `cargo test --workspace` is hardware-free. Tests that need local models,
-PDFium, CUDA, or an NPU run with
+PDFium, WebGPU, or an NPU run with
 `cargo test --workspace --features hw-tests -- --test-threads=1` on a machine
 that has them. The full command list is in [`AGENTS.md`](AGENTS.md#5-commands).
 

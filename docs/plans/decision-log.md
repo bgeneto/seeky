@@ -22,7 +22,69 @@ Entry format:
 
 ## Entries
 
-### D-0156 — The publish-assets runner rebuilds the files from pack recipes (2026-11-30)
+### D-0159 — CUDA is removed and WebGPU is the only 1.0 GPU path (2026-11-30)
+- By: `llm:deepseek-v4.1-flash`, ADR-0053, SPEC-0012 v0.6, SPEC-0013 v0.8, SPEC-0014 v0.6
+- Question: should 1.0 keep the accepted but unimplemented CUDA pack, add
+  WebGPU beside it, or replace CUDA with WebGPU?
+- Options: (A) keep ADR-0050's CUDA pack; (B) ship CUDA and WebGPU; (C) replace
+  CUDA with the native WebGPU EP and remove every CUDA path.
+- Evidence: the WP-5.8/5.9/6.7/7.11 branches are at `origin/main` (no CUDA
+  implementation). A probe on the RTX 3090 workstation ran the deployed Bekko
+  A8M graph on ORT 1.32.0 + WebGPU 0.6.0 with min cosine 0.999770 (threshold
+  0.99), 221 WebGPU nodes including all 25 MatMul, and 512-token p95 4.21 ms
+  vs 21.83 ms CPU. The plugin archive is 18.1 MB Windows x64 / 7.2 MB Linux
+  x64 and MIT; the CUDA stack is 1.5–2.5 GB and proprietary.
+- Chosen: (C). It reaches NVIDIA, AMD, Intel, and Apple GPUs through one
+  provider, needs no vendor origin or terms acceptance, and removes the
+  unimplemented CUDA surface instead of freezing it again. The maintainer
+  directed the replacement in session on 2026-11-30.
+- Revert: restore ADR-0050 and SPEC-0012 v0.5, re-add `ProviderKind::Cuda`,
+  `Backend::Cuda`, and the CUDA pack rows; no data migration is needed because
+  no CUDA vectors or indices exist.
+- Links: [ADR-0053](../adr/0053-webgpu-replaces-cuda.md), SPEC-0012 v0.6,
+  SPEC-0013 v0.8, SPEC-0014 v0.6, plan WP-5.10/5.11/6.8/7.12.
+
+### D-0158 — ONNX Runtime 1.32 and `ort` 2.0.0-rc.15 are the WebGPU runtime pair (2026-11-30)
+- By: `llm:deepseek-v4.1-flash`, ADR-0053, SPEC-0012-R39
+- Question: which ONNX Runtime and Rust binding make the native WebGPU plugin
+  loadable while keeping the CPU path and Cargo.lock coherent?
+- Options: (A) stay on ORT 1.22 / `ort` rc.10 and use the legacy provider-name
+  call; (B) upgrade to ORT 1.32 / `ort` rc.15 and register the plugin through
+  the EP-plugin API (`Environment::register_ep_library` +
+  `SessionBuilder::with_devices`); (C) keep ORT 1.22 and add a raw FFI shim.
+- Evidence: `ort` rc.15 exposes the plugin API and binds ORT 1.31 (API-31);
+  ORT's C API is backward compatible, and a standalone probe loaded the 1.32
+  runtime with those bindings, registered WebGPU 0.6.0, and reproduced the
+  deployed graph's vectors at cosine 0.999999999999. The legacy call in (A)
+  cannot see a plugin EP.
+- Chosen: (B). It is the supported path, removes the raw-FFI shim, and keeps
+  one runtime for CPU and WebGPU. SPEC-0012-R39 requires a `hw-tests` build
+  check that the 1.32 CPU provider matches the previous CPU reference.
+- Revert: pin ORT 1.22 and `ort` rc.10 and drop the WebGPU pack; the CPU-only
+  product is unchanged by the revert.
+- Links: ADR-0053 decision 5, SPEC-0012-R39, `Cargo.toml`, benchmark report.
+
+### D-0157 — The WebGPU plugin is a normal MIT asset; the CUDA vendor-acceptance class is not used in 1.0 (2026-11-30)
+- By: `llm:deepseek-v4.1-flash`, ADR-0053, SPEC-0013 v0.8, SPEC-0014 v0.6
+- Question: does the WebGPU pack need ADR-0050's second vendor origin and
+  `vendor_user_accepted` terms flow?
+- Options: (A) keep the vendor-origin machinery for the plugin; (B) publish
+  the MIT plugin (and its DXC/Agility files) as a normal `allowed` Seeky asset
+  on the pinned release and remove the unused vendor-acceptance class from the
+  1.0 surface.
+- Evidence: ONNX Runtime and `onnxruntime-ep-webgpu` 0.6.0 are MIT
+  (`License-Expression: MIT` in the package metadata); the plugin archive is
+  small; no NVIDIA file is involved. ADR-0022 allows MIT assets without an
+  exception. Keeping the acceptance flow would show users terms for a vendor
+  that is not involved.
+- Chosen: (B). `vendor_user_accepted` remains documented only as a historical
+  ADR-0050 concept; no 1.0 asset uses it. The pack row still shows size and
+  SPDX licence, as every optional pack does.
+- Revert: reintroduce a vendor-fetched pack under a new ADR with the ADR-0022
+  exception and acceptance record; no current asset depends on the class.
+- Links: ADR-0053 decisions 9–10, SPEC-0013 v0.8, SPEC-0014 v0.6.
+
+### D-0156 - The publish-assets runner rebuilds the files from pack recipes (2026-11-30)
 - By: `llm:claude-opus-5-5`, WP-6.1/WP-2.12, SPEC-0013-R32, ADR-0042
 - Question: how does the `publish-assets` workflow get the files a manifest
   names, when a hosted runner's checkout holds no weights (D-0146)?

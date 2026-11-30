@@ -220,7 +220,7 @@ describe("provider policy and diagnostics (SPEC-0014 R43)", () => {
       [
         ["auto", true],
         ["cpu", true],
-        ["cuda", false],
+        ["webgpu", false],
         ["npu", false],
       ],
     );
@@ -320,7 +320,7 @@ describe("GPU tier offer (SPEC-0014 R44)", () => {
       .click(screen.getByRole("button", { name: "Dismiss" }));
     await settle();
     assert.equal(
-      fake.commands().filter((name) => name === "dismiss_cuda_pack_offer")
+      fake.commands().filter((name) => name === "dismiss_webgpu_pack_offer")
         .length,
       1,
     );
@@ -339,7 +339,8 @@ describe("GPU tier offer (SPEC-0014 R44)", () => {
       .click(screen.getByRole("button", { name: "Reset offer" }));
     await settle();
     assert.equal(
-      fake.commands().filter((name) => name === "reset_cuda_pack_offer").length,
+      fake.commands().filter((name) => name === "reset_webgpu_pack_offer")
+        .length,
       1,
     );
     act(() => {

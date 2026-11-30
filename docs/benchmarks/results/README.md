@@ -22,3 +22,9 @@ The B0 baseline series (plan work package WP-1.7) is in
 [`2026-11-30-baseline-b0/`](2026-11-30-baseline-b0/report.md): the T1-emulated
 performance baseline, the `sdc-v1` quality half, the SDC mtime addendum, and the
 dense-only/filename-only variants.
+
+The first WebGPU validation (ADR-0053) is in
+[`2026-11-30-webgpu-bekko/`](2026-11-30-webgpu-bekko/summary.md): model-level
+CPU/Vulkan/D3D12 timings and parity for the deployed Bekko A8M graph, the
+product-path `hw-tests` check, and an `sdc-smoke dev` CPU-vs-WebGPU smoke
+evaluation with identical ranking quality. It is **not** the WP-5.11 gate.

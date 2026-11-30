@@ -334,8 +334,8 @@ pub fn run() {
             projections::get_code_indexing,
             projections::set_code_indexing,
             projections::set_provider_policy,
-            projections::dismiss_cuda_pack_offer,
-            projections::reset_cuda_pack_offer,
+            projections::dismiss_webgpu_pack_offer,
+            projections::reset_webgpu_pack_offer,
             projections::set_use_gpu_for_background_indexing
         ])
         .run(tauri::generate_context!())
@@ -471,8 +471,8 @@ mod tests {
             "get_code_indexing",
             "set_code_indexing",
             "set_provider_policy",
-            "dismiss_cuda_pack_offer",
-            "reset_cuda_pack_offer",
+            "dismiss_webgpu_pack_offer",
+            "reset_webgpu_pack_offer",
             "set_use_gpu_for_background_indexing",
             "get_capabilities",
             "get_provider_diagnostics",

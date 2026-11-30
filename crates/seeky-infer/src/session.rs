@@ -6,6 +6,7 @@
 
 use crate::Result;
 use half::f16;
+use ort::environment::Environment;
 use ort::session::{Session, builder::GraphOptimizationLevel};
 use ort::value::Tensor;
 use seeky_core::{
@@ -119,11 +120,36 @@ impl SessionFactory for OrtFactory {
     }
 }
 
+/// Process-wide ORT runtime: the loaded library path, its environment, and the
+/// optional WebGPU plugin library (SPEC-0005-R6, SPEC-0012-R39).
+pub(crate) struct OrtRuntime {
+    path: PathBuf,
+    environment: Environment,
+    webgpu_library: Option<PathBuf>,
+}
+
+impl OrtRuntime {
+    /// The process environment used to create sessions.
+    pub(crate) fn environment(&self) -> &Environment {
+        &self.environment
+    }
+
+    /// The configured WebGPU plugin, if any.
+    pub(crate) fn webgpu_library(&self) -> Option<&Path> {
+        self.webgpu_library.as_deref()
+    }
+}
+
 /// Process-wide ORT initialization, by explicit absolute path (R6).
-static ORT_PATH: OnceLock<PathBuf> = OnceLock::new();
+static ORT_RUNTIME: OnceLock<OrtRuntime> = OnceLock::new();
 
 /// Initialize ONNX Runtime from an explicit path; idempotent for the same path.
-pub(crate) fn init_runtime(path: &Path) -> Result<()> {
+///
+/// `webgpu_library` is the absolute path of the WebGPU EP plugin inside the
+/// asset cache. It is recorded but not loaded here: a missing or broken plugin
+/// must leave CPU search working, so registration happens on the first WebGPU
+/// session and a failure becomes a typed provider fallback (SPEC-0012-R7).
+pub(crate) fn init_runtime(path: &Path, webgpu_library: Option<&Path>) -> Result<()> {
     if !path.is_file() {
         return Err(InferError::MissingAsset {
             kind: seeky_core::AssetKind::Runtime,
@@ -132,18 +158,30 @@ pub(crate) fn init_runtime(path: &Path) -> Result<()> {
     let canonical = path
         .canonicalize()
         .map_err(|error| InferError::Io(error.kind()))?;
-    if let Some(existing) = ORT_PATH.get() {
-        return if existing == &canonical {
+    if let Some(existing) = ORT_RUNTIME.get() {
+        return if existing.path == canonical {
             Ok(())
         } else {
             Err(InferError::Io(std::io::ErrorKind::AlreadyExists))
         };
     }
-    ort::init_from(canonical.to_string_lossy().to_string())
-        .commit()
+    let environment = ort::init_from(canonical.to_string_lossy().to_string())
+        .map_err(|_| runtime_error(-1))?
+        .build()
         .map_err(|_| runtime_error(-1))?;
-    let _ = ORT_PATH.set(canonical);
+    let _ = ORT_RUNTIME.set(OrtRuntime {
+        path: canonical,
+        environment,
+        webgpu_library: webgpu_library.map(Path::to_path_buf),
+    });
     Ok(())
+}
+
+/// The process runtime, once [`init_runtime`] has succeeded.
+pub(crate) fn runtime() -> Result<&'static OrtRuntime> {
+    ORT_RUNTIME.get().ok_or(InferError::MissingAsset {
+        kind: seeky_core::AssetKind::Runtime,
+    })
 }
 
 /// Real ONNX Runtime session.
@@ -159,20 +197,8 @@ impl OrtSessionRunner {
                 kind: seeky_core::AssetKind::ModelWeights,
             });
         }
-        if spec.provider != ProviderKind::Cpu {
-            // WP-2.1 ships the CPU EP only; Phase 5 registers accelerator EPs
-            // by explicit path (ADR-0025, SPEC-0012). Fail closed so the
-            // caller can fall back to CPU with an event.
-            return Err(InferError::ProviderUnavailable {
-                provider: spec.provider,
-            });
-        }
-        if ORT_PATH.get().is_none() {
-            return Err(InferError::MissingAsset {
-                kind: seeky_core::AssetKind::Runtime,
-            });
-        }
-        let mut builder = Session::builder().map_err(|_| runtime_error(-1))?;
+        let runtime = runtime()?;
+        let mut builder = Session::builder(runtime.environment()).map_err(|_| runtime_error(-1))?;
         builder = builder
             .with_intra_threads(spec.intra_op_threads.max(1))
             .map_err(|_| runtime_error(-1))?;
@@ -191,6 +217,23 @@ impl OrtSessionRunner {
             builder = builder
                 .with_optimized_model_path(cache_path)
                 .map_err(|_| runtime_error(-1))?;
+        }
+        match spec.provider {
+            ProviderKind::Cpu => {}
+            ProviderKind::WebGpu => {
+                let library = runtime
+                    .webgpu_library()
+                    .ok_or(InferError::ProviderUnavailable {
+                        provider: ProviderKind::WebGpu,
+                    })?;
+                builder = crate::webgpu::configure(builder, runtime.environment(), library, 0)?;
+            }
+            other => {
+                // NPU provider kinds are registered by their own work
+                // packages; until then they fail closed so the caller falls
+                // back to CPU with an event (SPEC-0012-R7).
+                return Err(InferError::ProviderUnavailable { provider: other });
+            }
         }
         let session = builder
             .commit_from_file(&spec.file)
@@ -317,39 +360,17 @@ fn extract_tensor(
 
 /// Candidate provider order for a policy (SPEC-0005 §5.5 step 1).
 ///
-/// The default build never names the frozen CUDA provider as a candidate under
-/// any policy (SPEC-0012-R23): a policy that requests it yields the CPU
-/// baseline, so the provider loop never registers, probes, or loads it. The PoC
-/// candidate order exists only with the non-default `cuda-poc` developer
-/// feature (R24).
+/// `Auto` is resolved by the engine's measured selection before it reaches a
+/// session; this layer receives an explicit provider or CPU. Every explicit
+/// accelerator kind keeps CPU as the last candidate so a refused or failed
+/// provider still serves the call (SPEC-0012-R7, R8).
 #[must_use]
 pub(crate) fn provider_candidates(policy: ProviderPolicy) -> Vec<ProviderKind> {
     match policy {
         ProviderPolicy::Auto | ProviderPolicy::Explicit(ProviderKind::Cpu) => {
             vec![ProviderKind::Cpu]
         }
-        ProviderPolicy::Explicit(kind) => {
-            if kind.frozen_refusal().is_some() {
-                frozen_candidates()
-            } else {
-                vec![kind, ProviderKind::Cpu]
-            }
-        }
-    }
-}
-
-/// Candidate order for a policy that names a frozen provider.
-///
-/// CPU only in every default and release build; the PoC order is restored only
-/// by the debug-only `cuda-poc` feature (SPEC-0012-R24).
-fn frozen_candidates() -> Vec<ProviderKind> {
-    #[cfg(feature = "cuda-poc")]
-    {
-        crate::cuda_poc::candidates()
-    }
-    #[cfg(not(feature = "cuda-poc"))]
-    {
-        vec![ProviderKind::Cpu]
+        ProviderPolicy::Explicit(kind) => vec![kind, ProviderKind::Cpu],
     }
 }
 
@@ -428,9 +449,9 @@ pub(crate) fn select_batch_bucket(batch_sizes: &[u32], batch_size: usize) -> Opt
 mod tests {
     use super::*;
 
-    // SPEC-0005-R16, SPEC-0012-R23
+    // SPEC-0005-R16, SPEC-0012-R39
     #[test]
-    fn auto_provider_resolves_to_cpu_in_v1() {
+    fn auto_provider_resolves_to_cpu_and_explicit_keeps_cpu_fallback() {
         assert_eq!(
             provider_candidates(ProviderPolicy::Auto),
             vec![ProviderKind::Cpu]
@@ -443,17 +464,10 @@ mod tests {
             provider_candidates(ProviderPolicy::Explicit(ProviderKind::OpenVino)),
             vec![ProviderKind::OpenVino, ProviderKind::Cpu]
         );
-        // CUDA is frozen: it is never a candidate in a default build.
-        let cuda = provider_candidates(ProviderPolicy::Explicit(ProviderKind::Cuda));
-        assert_eq!(cuda.last(), Some(&ProviderKind::Cpu));
-        #[cfg(not(feature = "cuda-poc"))]
         assert_eq!(
-            cuda,
-            vec![ProviderKind::Cpu],
-            "the default build never registers or probes CUDA"
+            provider_candidates(ProviderPolicy::Explicit(ProviderKind::WebGpu)),
+            vec![ProviderKind::WebGpu, ProviderKind::Cpu]
         );
-        #[cfg(feature = "cuda-poc")]
-        assert_eq!(cuda, vec![ProviderKind::Cuda, ProviderKind::Cpu]);
     }
 
     // SPEC-0005-R18
@@ -519,7 +533,7 @@ mod tests {
         let missing = std::env::temp_dir().join("seeky-missing-ort-library-xyz.dll");
         let _ = std::fs::remove_file(&missing);
         assert!(matches!(
-            init_runtime(&missing),
+            init_runtime(&missing, None),
             Err(InferError::MissingAsset {
                 kind: seeky_core::AssetKind::Runtime
             })

@@ -183,7 +183,7 @@ is a design invariant of the indexing pipeline
 |---|---|---|
 | Language | System default, English, Português | Applies immediately; system default follows the OS |
 | Theme | System default, Light, Dark | Exactly two themes; system default follows the OS |
-| Backend | Auto, CPU, CUDA, NPU | Auto uses the CPU. NPU and CUDA are only used when chosen explicitly and are never required |
+| Backend | Auto, CPU, WebGPU, NPU | Auto uses the CPU until a provider is validated and measured faster. WebGPU and NPU are only used when chosen explicitly, and neither is required |
 
 The **Active engine**, **Index**, and **Model paths** panels show what is loaded
 and where the model, runtime, PDFium, and database files were found. This is the

@@ -273,6 +273,10 @@ pub struct ResolvedEngineConfig {
     /// ONNX Runtime library; a debug build may name it with `SEEKY_ORT_LIB`, a
     /// release build never does (SPEC-0013-R22). Never loaded from `PATH`.
     pub ort_lib: Option<PathBuf>,
+    /// WebGPU EP plugin library; a debug build may name it with
+    /// `SEEKY_WEBGPU_LIB`, a release build resolves it from the installed pack
+    /// (SPEC-0012-R39). Never loaded from `PATH`.
+    pub webgpu_lib: Option<PathBuf>,
     /// Graph-optimization cache root (`<data-dir>/cache/ort/`).
     pub cache_dir: PathBuf,
     /// PDFium bundled with the installer, resolved from the application
@@ -297,6 +301,7 @@ impl EngineConfig {
             db_path: self.data_dir.join("seeky.db"),
             model_dir: dev_path_override(std::env::var_os("SEEKY_MODEL_DIR"), DEV_PATH_OVERRIDES),
             ort_lib: dev_path_override(std::env::var_os("SEEKY_ORT_LIB"), DEV_PATH_OVERRIDES),
+            webgpu_lib: dev_path_override(std::env::var_os("SEEKY_WEBGPU_LIB"), DEV_PATH_OVERRIDES),
             cache_dir: self.data_dir.join("cache").join("ort"),
             pdfium_dll: resolve_pdfium(
                 self.resource_dir.as_deref(),
@@ -390,6 +395,7 @@ struct Inner {
     cancel_index: Arc<AtomicBool>,
     model_dir: Option<PathBuf>,
     ort_lib: Option<PathBuf>,
+    webgpu_lib: Option<PathBuf>,
     cache_dir: PathBuf,
     pdfium_dll: Option<PathBuf>,
     db_path: PathBuf,
@@ -633,7 +639,7 @@ fn session_config_for(policy: ProviderPolicy) -> SessionConfig {
 fn provider_id(backend: Backend) -> ProviderId {
     let kind = match backend {
         Backend::Auto | Backend::Cpu => ProviderKind::Cpu,
-        Backend::Cuda => ProviderKind::Cuda,
+        Backend::WebGpu => ProviderKind::WebGpu,
         Backend::Npu => ProviderKind::OpenVino,
     };
     ProviderId {
@@ -739,6 +745,7 @@ fn provider_registry(state: &Inner) -> Result<Arc<ModelRegistry>> {
         OrtRuntimeConfig {
             ort_library_path: ort_lib.clone(),
             cache_dir: state.cache_dir.clone(),
+            webgpu_library_path: state.webgpu_lib.clone(),
         },
         Arc::new(seeky_core::NoopEventSink),
     )?);
@@ -1097,6 +1104,7 @@ impl Engine {
         let mut resolved = config.resolve()?;
         resolved.model_dir = None;
         resolved.ort_lib = None;
+        resolved.webgpu_lib = None;
         resolved.pdfium_dll = None;
         Self::open_resolved(resolved, events, true, None)
     }
@@ -1140,9 +1148,24 @@ impl Engine {
         model_dir: Option<PathBuf>,
         ort_lib: Option<PathBuf>,
     ) -> Result<Engine> {
+        Self::open_with_provider_paths_for_test(config, events, model_dir, ort_lib, None)
+    }
+
+    /// Override manifest, ORT, and WebGPU plugin paths without touching the
+    /// process environment (used by `seeky-bench` and the hardware lanes).
+    #[doc(hidden)]
+    #[allow(clippy::needless_pass_by_value)] // mirrors `open`
+    pub fn open_with_provider_paths_for_test(
+        config: EngineConfig,
+        events: Arc<dyn EngineEvents>,
+        model_dir: Option<PathBuf>,
+        ort_lib: Option<PathBuf>,
+        webgpu_lib: Option<PathBuf>,
+    ) -> Result<Engine> {
         let mut resolved = config.resolve()?;
         resolved.model_dir = model_dir;
         resolved.ort_lib = ort_lib;
+        resolved.webgpu_lib = webgpu_lib;
         Self::open_resolved(resolved, events, false, None)
     }
 
@@ -1292,6 +1315,7 @@ impl Engine {
             cancel_index: Arc::new(AtomicBool::new(false)),
             model_dir: config.model_dir,
             ort_lib: config.ort_lib,
+            webgpu_lib: config.webgpu_lib,
             cache_dir: config.cache_dir,
             pdfium_dll: config.pdfium_dll,
             db_path: config.db_path,
@@ -1631,13 +1655,13 @@ impl Engine {
         Ok(enabled)
     }
 
-    /// Whether the user dismissed the CUDA pack offer (SPEC-0012-R10, SPEC-0014-R69).
+    /// Whether the user dismissed the WebGPU pack offer (SPEC-0012-R10, SPEC-0014-R69).
     #[must_use]
-    pub fn cuda_offer_dismissed(&self) -> bool {
-        self.provider_settings().cuda_offer_dismissed
+    pub fn webgpu_offer_dismissed(&self) -> bool {
+        self.provider_settings().webgpu_offer_dismissed
     }
 
-    /// Persist dismissal of the CUDA pack offer so it is not raised again
+    /// Persist dismissal of the WebGPU pack offer so it is not raised again
     /// (SPEC-0014-R69, SPEC-0012-R10).
     ///
     /// Does not download, install, or reindex. The post-1.0 quality-tier
@@ -1646,25 +1670,25 @@ impl Engine {
     /// # Errors
     ///
     /// A typed store write failure.
-    pub fn dismiss_cuda_pack_offer(&self) -> Result<()> {
+    pub fn dismiss_webgpu_pack_offer(&self) -> Result<()> {
         self.write_provider_flag(
-            crate::provider::KEY_CUDA_OFFER_DISMISSED,
+            crate::provider::KEY_WEBGPU_OFFER_DISMISSED,
             true,
-            |settings| settings.cuda_offer_dismissed = true,
+            |settings| settings.webgpu_offer_dismissed = true,
         )
     }
 
-    /// Clear the CUDA offer dismissal so the offer may be raised again
+    /// Clear the WebGPU offer dismissal so the offer may be raised again
     /// (SPEC-0012-R10).
     ///
     /// # Errors
     ///
     /// A typed store write failure.
-    pub fn reset_cuda_pack_offer(&self) -> Result<()> {
+    pub fn reset_webgpu_pack_offer(&self) -> Result<()> {
         self.write_provider_flag(
-            crate::provider::KEY_CUDA_OFFER_DISMISSED,
+            crate::provider::KEY_WEBGPU_OFFER_DISMISSED,
             false,
-            |settings| settings.cuda_offer_dismissed = false,
+            |settings| settings.webgpu_offer_dismissed = false,
         )
     }
 

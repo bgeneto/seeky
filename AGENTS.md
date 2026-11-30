@@ -226,7 +226,7 @@ cargo fmt --all --check                        # rustfmt (cargo fmt --all fixes)
 cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy --workspace --all-targets --features hw-tests -- -D warnings
 cargo test --workspace                         # hardware-free by default
-cargo test --workspace --features hw-tests -- --test-threads=1   # needs local models/PDFium/CUDA/NPU
+cargo test --workspace --features hw-tests -- --test-threads=1   # needs local models/PDFium/WebGPU/NPU
 cargo deny check                               # bans, licenses, advisories, sources
 
 cd apps\desktop
@@ -318,7 +318,7 @@ invariants, golden for ranked output and extraction blocks, fuzz for parsers
   temporary directory; no user or home paths; fixed seeds; no sleeps as
   synchronization; no dependence on test order; safe under parallel
   `cargo test`.
-- **Hardware-free by default**: anything needing local models, PDFium, CUDA,
+- **Hardware-free by default**: anything needing local models, PDFium, WebGPU,
   or an NPU goes behind `hw-tests` (§5), and its logic also gets a
   hardware-free test where possible (for example with a fake `Embedder`).
 - **Fixtures**: small, synthetic or redistributable (ADR-0022), committed

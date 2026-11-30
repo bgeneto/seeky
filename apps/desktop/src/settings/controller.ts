@@ -103,7 +103,7 @@ export function initialSettingsState(): SettingsState {
 }
 
 function isPolicyName(policy: string): policy is ProviderPolicyName {
-  return policy === "auto" || policy === "cpu" || policy === "cuda";
+  return policy === "auto" || policy === "cpu" || policy === "webgpu";
 }
 
 /** Builds the controller over the typed client; tests pass the fake. */
@@ -259,7 +259,7 @@ export function createSettingsController(api: SettingsApi): SettingsController {
     // Hide immediately so one session shows the offer once (R44), then persist
     // (R62). A failed write puts the offer back; nothing is downloaded.
     publish({ ...state, offer: null, offerDismissed: true, offerError: null });
-    void api.dismissCudaPackOffer().catch(() => {
+    void api.dismissWebgpuPackOffer().catch(() => {
       if (disposed) return;
       publish({
         ...state,
@@ -273,7 +273,7 @@ export function createSettingsController(api: SettingsApi): SettingsController {
   function resetGpuOffer() {
     if (disposed) return;
     void api
-      .resetCudaPackOffer()
+      .resetWebgpuPackOffer()
       .then((stillDismissed) => {
         if (disposed) return;
         publish({

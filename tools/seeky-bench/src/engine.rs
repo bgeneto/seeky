@@ -113,11 +113,12 @@ impl EngineAdapter {
             // release build of the engine ignores path overrides
             // (SPEC-0013-R22), so the harness passes its documented development
             // inputs explicitly instead of relying on the engine to read them.
-            Engine::open_with_paths_for_test(
+            Engine::open_with_provider_paths_for_test(
                 engine_config,
                 events,
                 dev_path("SEEKY_MODEL_DIR"),
                 dev_path("SEEKY_ORT_LIB"),
+                dev_path("SEEKY_WEBGPU_LIB"),
             )
         } else {
             Engine::open_lexical(engine_config, events)

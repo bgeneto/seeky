@@ -43,16 +43,16 @@ changing trust.
 | Embedding model | Selected multilingual embedder (CPU int8 variant + NPU variants) | First run |
 | Reranker | Selected cross-encoder (CPU int8; NPU variant) | First run, after the embedder |
 | OCR pack (CPU) | OCR models selected by the OCR bake-off (for example detection + recognition, or a small transcription model) | When the user enables OCR |
-| CUDA acceleration pack (opt-in, ADR-0050) | CUDA-enabled ONNX Runtime build (MIT, Seeky asset release) that replaces the CPU runtime for the process, plus NVIDIA CUDA runtime, cuBLAS/cuBLASLt, cuFFT, and cuDNN members extracted from NVIDIA's redistributable archives downloaded from `developer.download.nvidia.com`, each archive and member pinned by SHA-256 in the compiled-in manifest; licence status `vendor_user_accepted`; roughly 1.5–2.5 GB, reported, outside D2 | Only after the user chooses it in Settings and accepts NVIDIA's terms, on Windows x64 or Linux x64 with an NVIDIA GPU; removable without a reindex |
+| WebGPU acceleration pack (opt-in, ADR-0053) | MIT ONNX Runtime WebGPU EP plugin (`onnxruntime_providers_webgpu`), plus DXC and optional Agility files on Windows; the standard ONNX Runtime 1.32.x core is a normal `Runtime` asset, not part of the pack; each file pinned by SHA-256 in the compiled-in manifest; licence status `allowed`; download ~18 MB Windows x64 / ~7 MB Linux x64, installed size reported, outside D2 | When the user chooses it in Settings, on Windows x64, Linux x64, or macOS arm64 with a supported GPU; removable without a reindex, effective next start |
 | GPU OCR pack (opt-in) | Higher-accuracy OCR model and an ONNX Runtime GPU execution provider, only if the OCR bake-off justifies it (ADR-0016) | Only on explicit user opt-in with a supported GPU |
 | Visual pack | Vision encoder selected by the visual bake-off, plus the visual channel's text encoder in a specialized design ([ADR-0023](../adr/0023-multimodal-ready-engine.md)); outside D2 | When the user enables image search |
 | Notices | LICENSE/NOTICE per asset | With each asset |
 
 GPU runtimes are not part of the default asset set ([ADR-0016](../adr/0016-cpu-first-npu-ready-execution.md)).
-The CUDA pack is the only asset fetched from an origin other than the
-project's GitHub Releases: Seeky never re-hosts NVIDIA files, and the second
-origin is a compile-time constant limited to `vendor_user_accepted` archives
-([ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md)).
+The WebGPU pack is fetched from the project's GitHub Releases like every other
+asset; there is no second vendor origin and no vendor terms acceptance in 1.0
+([ADR-0053](../adr/0053-webgpu-replaces-cuda.md)). CUDA and NVIDIA files are
+not part of the product.
 
 ## 4. Install layout
 

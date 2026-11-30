@@ -1,6 +1,6 @@
 # ADR-0050 — Release 1.0 offers an opt-in NVIDIA CUDA acceleration pack
 
-- **Status:** Accepted (maintainer decision, 2026-11-30)
+- **Status:** Superseded by [ADR-0053](0053-webgpu-replaces-cuda.md) (2026-11-30)
 - **Date:** 2026-11-30
 - **Amends:** [ADR-0038](0038-release-1-0-cpu-only-npu-deferred.md) decision 1
   (1.0 is no longer CPU-only inference; NPU stays deferred) and decision 3 (WP-5.7);

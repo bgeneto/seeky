@@ -18,16 +18,7 @@ mod session;
 mod sparse;
 mod tokens;
 mod vision;
-
-/// The only place the frozen CUDA provider kind is named (SPEC-0012-R23, R24):
-/// a debug-only developer probe that is absent from the default build.
-#[cfg(feature = "cuda-poc")]
-mod cuda_poc;
-
-#[cfg(all(feature = "cuda-poc", not(debug_assertions)))]
-compile_error!(
-    "`cuda-poc` is a debug-only developer feature and is absent from release builds (SPEC-0012-R24)"
-);
+mod webgpu;
 
 #[cfg(test)]
 mod fake;

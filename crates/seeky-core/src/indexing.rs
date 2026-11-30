@@ -707,7 +707,7 @@ impl ProviderIdentity {
     /// Whether this identity is a discrete GPU.
     #[must_use]
     pub fn is_discrete_gpu(&self) -> bool {
-        matches!(self.kind, ProviderKind::Cuda)
+        matches!(self.kind, ProviderKind::WebGpu)
     }
 }
 
@@ -1244,13 +1244,13 @@ mod tests {
         }
     }
 
-    // SPEC-0007-R2: a discrete-GPU identity is the CUDA provider.
+    // SPEC-0007-R2: a discrete-GPU identity is the WebGPU provider.
     #[test]
     fn provider_identity_reports_discrete_gpu() {
         assert!(!ProviderIdentity::cpu().is_discrete_gpu());
         assert!(
             ProviderIdentity {
-                kind: ProviderKind::Cuda,
+                kind: ProviderKind::WebGpu,
                 device: Some("0".into()),
                 ep: None,
             }

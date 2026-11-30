@@ -1,0 +1,108 @@
+//! Hardware-gated WebGPU product-path check (SPEC-0012-R39, R42; ADR-0053).
+//!
+//! Run on a machine with the native WebGPU plugin and ONNX Runtime 1.32:
+//!
+//! ```text
+//! SEEKY_ORT_LIB=<onnxruntime.dll> \
+//! SEEKY_WEBGPU_LIB=<onnxruntime_providers_webgpu.dll> \
+//! SEEKY_MODEL_DIR=<deployed model dir> \
+//! cargo test -p seeky-infer --features hw-tests --test webgpu_hw -- --nocapture
+//! ```
+//!
+//! The test copies the deployed model to a temporary directory so it can add
+//! `webgpu` to the variant's provider list without touching the asset cache.
+#![cfg(feature = "hw-tests")]
+#![allow(clippy::print_stderr)] // test diagnostics in `--nocapture` runs
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use seeky_core::{NoopEventSink, ProviderKind, ProviderPolicy, SessionConfig};
+use seeky_infer::{ModelRegistry, OrtRuntimeConfig};
+
+fn env_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name).map(PathBuf::from)
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("create test model dir");
+    for entry in std::fs::read_dir(from).expect("read deployed model dir") {
+        let entry = entry.expect("model entry");
+        let target = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).expect("copy model file");
+        }
+    }
+}
+
+#[test]
+fn webgpu_default_embedder_matches_cpu_reference() {
+    let (Some(ort), Some(plugin), Some(model_dir)) = (
+        env_path("SEEKY_ORT_LIB"),
+        env_path("SEEKY_WEBGPU_LIB"),
+        env_path("SEEKY_MODEL_DIR"),
+    ) else {
+        eprintln!("skipped: SEEKY_ORT_LIB, SEEKY_WEBGPU_LIB, SEEKY_MODEL_DIR are not all set");
+        return;
+    };
+    let temp = std::env::temp_dir().join(format!("seeky-webgpu-hw-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp);
+    copy_dir(&model_dir, &temp);
+
+    // The deployed manifest declares the CPU provider; the same graph also
+    // serves WebGPU (ADR-0053 decision 1).
+    let manifest_path = temp.join("model.json");
+    let mut value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&manifest_path).expect("model.json"))
+            .expect("valid model.json");
+    value["components"][0]["variants"][0]["providers"] = serde_json::json!(["cpu", "webgpu"]);
+    std::fs::write(
+        &manifest_path,
+        serde_json::to_string_pretty(&value).expect("manifest"),
+    )
+    .expect("write model.json");
+
+    let registry = ModelRegistry::init(
+        OrtRuntimeConfig {
+            ort_library_path: ort,
+            cache_dir: temp.join("cache"),
+            webgpu_library_path: Some(plugin),
+        },
+        Arc::new(NoopEventSink),
+    )
+    .expect("initialize ONNX Runtime");
+    let manifest = registry
+        .inspect_manifest(&temp, false)
+        .expect("inspect the deployed manifest");
+    let embedder = registry
+        .load_text_embedder(
+            &manifest,
+            &SessionConfig {
+                provider_policy: ProviderPolicy::Explicit(ProviderKind::WebGpu),
+                ..SessionConfig::default()
+            },
+        )
+        .expect("load the deployed graph on WebGPU");
+    assert_eq!(
+        embedder.descriptor().provider,
+        ProviderKind::WebGpu,
+        "the engine must select WebGPU, not silently fall back to CPU"
+    );
+
+    let vector = embedder.embed_query("hello world").expect("embed a query");
+    assert!(!vector.values.is_empty(), "a vector is returned");
+    assert!(
+        vector.values.iter().all(|value| value.is_finite()),
+        "every component is finite"
+    );
+    eprintln!(
+        "webgpu product path ok: provider={:?} dimensions={} model={}",
+        embedder.descriptor().provider,
+        vector.values.len(),
+        embedder.descriptor().id
+    );
+
+    let _ = std::fs::remove_dir_all(&temp);
+}

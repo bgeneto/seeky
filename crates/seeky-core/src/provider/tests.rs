@@ -98,6 +98,7 @@ impl Fixture {
             power,
             governor,
             policy,
+            use_gpu_for_background_indexing: true,
             min_improvement: 0.10,
         })
     }
@@ -148,7 +149,6 @@ fn provider_refusal_is_ordered_and_hashable() {
         ProviderRefusal::NotPresent,
         ProviderRefusal::DriverUnsupported,
         ProviderRefusal::ParityFailed,
-        ProviderRefusal::CudaFrozen,
         ProviderRefusal::BudgetExceeded,
         ProviderRefusal::NotFasterThanCpu,
         ProviderRefusal::PowerPolicy,
@@ -157,7 +157,7 @@ fn provider_refusal_is_ordered_and_hashable() {
     ] {
         assert!(set.insert(refusal), "{refusal:?} is distinct");
     }
-    assert_eq!(set.len(), 10);
+    assert_eq!(set.len(), 9);
 }
 
 fn profile(power: PowerState, gpus: Vec<GpuInfo>, npus: Vec<NpuInfo>) -> HardwareProfile {
@@ -393,7 +393,7 @@ fn selection_never_panics_on_arbitrary_tables() {
         ProviderKind::Qnn,
         ProviderKind::VitisAi,
         ProviderKind::CoreMl,
-        ProviderKind::Cuda,
+        ProviderKind::WebGpu,
     ];
     let states = [
         ProviderState::Detected,
@@ -453,7 +453,7 @@ fn selection_never_panics_on_arbitrary_tables() {
             ProviderPolicy::Auto,
             ProviderPolicy::Explicit(ProviderKind::Cpu),
             ProviderPolicy::Explicit(ProviderKind::OpenVino),
-            ProviderPolicy::Explicit(ProviderKind::Cuda),
+            ProviderPolicy::Explicit(ProviderKind::WebGpu),
         ] {
             for power in [PowerState::Ac, PowerState::Battery, PowerState::Unknown] {
                 for workload in [Workload::Query, Workload::Indexing] {
@@ -467,10 +467,8 @@ fn selection_never_panics_on_arbitrary_tables() {
                             | ProviderKind::Qnn
                             | ProviderKind::VitisAi
                             | ProviderKind::CoreMl
-                            | ProviderKind::Cuda
+                            | ProviderKind::WebGpu
                     ));
-                    // R23: the frozen provider is never the chosen one.
-                    assert_ne!(selection.chosen.kind, ProviderKind::Cuda);
                 }
             }
         }
@@ -611,6 +609,9 @@ fn default_mode_never_selects_discrete_gpu_for_indexing() {
         power: PowerState::Ac,
         governor: GovernorHint::default(),
         policy: ProviderPolicy::Auto,
+        // No pack / switch off: the default governor refuses the GPU. The
+        // installed-pack + AC case is covered by the WebGPU test below.
+        use_gpu_for_background_indexing: false,
         min_improvement: 0.10,
     };
     let selection = select_with(&inputs, |id| id.device_index == 1);
@@ -682,6 +683,7 @@ fn full_speed_may_select_discrete_gpu_for_indexing_on_battery() {
             ..GovernorHint::default()
         },
         policy: ProviderPolicy::Auto,
+        use_gpu_for_background_indexing: true,
         min_improvement: 0.10,
     };
     let selection = select_with(&inputs, |id| id.device_index == 1);
@@ -875,6 +877,7 @@ fn tie_prefers_lower_energy_then_cpu() {
             power: PowerState::Ac,
             governor: GovernorHint::default(),
             policy: ProviderPolicy::Auto,
+            use_gpu_for_background_indexing: true,
             min_improvement: 0.0,
         },
         |_| false,
@@ -882,88 +885,12 @@ fn tie_prefers_lower_energy_then_cpu() {
     assert_eq!(selection.chosen, ProviderId::cpu());
 }
 
-// SPEC-0012-R23
+// SPEC-0012-R4, R39
 #[test]
-fn auto_never_selects_cuda() {
-    let cuda = ProviderAvailability {
-        id: ProviderId {
-            kind: ProviderKind::Cuda,
-            supplier: EpSupplier::Native,
-            device_index: 0,
-        },
-        state: ProviderState::Eligible,
-        driver_version: None,
-        library_bytes: 0,
-    };
-    let fixture = Fixture {
-        providers: vec![
-            provider(ProviderKind::Cpu, 0, ProviderState::Measured),
-            cuda.clone(),
-        ],
-        table: {
-            let mut table = MeasurementTable::empty();
-            table.records.push(measurement(
-                ProviderKind::Cpu,
-                0,
-                Workload::Query,
-                query_latency(10_000),
-                EnergySample::unavailable(),
-            ));
-            table.records.push(measurement(
-                ProviderKind::Cuda,
-                0,
-                Workload::Query,
-                query_latency(1_000),
-                EnergySample::unavailable(),
-            ));
-            table
-        },
-    };
-    let selection = fixture.select(
-        Workload::Query,
-        ProviderPolicy::Auto,
-        PowerState::Ac,
-        GovernorHint::default(),
-    );
-    assert_eq!(selection.chosen, ProviderId::cpu());
-    assert!(
-        selection
-            .refused
-            .contains(&(cuda.id, ProviderRefusal::CudaFrozen)),
-        "CUDA is frozen, not silently skipped"
-    );
-}
-
-// SPEC-0012-R23, R24
-#[test]
-fn frozen_refusal_marks_only_cuda() {
-    for kind in [
-        ProviderKind::Cpu,
-        ProviderKind::OpenVino,
-        ProviderKind::Qnn,
-        ProviderKind::VitisAi,
-        ProviderKind::CoreMl,
-    ] {
-        assert_eq!(
-            kind.frozen_refusal(),
-            None,
-            "{kind:?} stays available to the provider layer"
-        );
-    }
-    assert_eq!(
-        ProviderKind::Cuda.frozen_refusal(),
-        Some(ProviderRefusal::CudaFrozen)
-    );
-}
-
-// SPEC-0012-R23
-#[test]
-fn cuda_is_never_chosen_under_any_policy_workload_power_or_governor() {
-    let cuda = provider(ProviderKind::Cuda, 0, ProviderState::Eligible);
-    // Every workload is measured and CUDA is 100x faster than CPU, so only the
-    // freeze can keep it out of the ranking.
-    let fixture = Fixture::new()
-        .with(cuda.clone())
+fn auto_selects_webgpu_only_when_measured_faster_than_cpu() {
+    let webgpu = provider(ProviderKind::WebGpu, 0, ProviderState::Eligible);
+    let measured = Fixture::new()
+        .with(webgpu.clone())
         .measured(measurement(
             ProviderKind::Cpu,
             0,
@@ -972,6 +899,48 @@ fn cuda_is_never_chosen_under_any_policy_workload_power_or_governor() {
             EnergySample::unavailable(),
         ))
         .measured(measurement(
+            ProviderKind::WebGpu,
+            0,
+            Workload::Query,
+            query_latency(1_000),
+            EnergySample::unavailable(),
+        ));
+    let selection = measured.select(
+        Workload::Query,
+        ProviderPolicy::Auto,
+        PowerState::Ac,
+        GovernorHint::default(),
+    );
+    assert_eq!(selection.chosen, webgpu.id, "10x faster is selected");
+
+    // A provisioned provider without a measurement never leaves CPU.
+    let unmeasured = Fixture::new().with(webgpu).measured(measurement(
+        ProviderKind::Cpu,
+        0,
+        Workload::Query,
+        query_latency(10_000),
+        EnergySample::unavailable(),
+    ));
+    assert_eq!(
+        unmeasured
+            .select(
+                Workload::Query,
+                ProviderPolicy::Auto,
+                PowerState::Ac,
+                GovernorHint::default()
+            )
+            .chosen,
+        ProviderId::cpu()
+    );
+}
+
+// SPEC-0012-R9, R34
+#[test]
+fn webgpu_indexing_respects_the_power_policy() {
+    let webgpu = provider(ProviderKind::WebGpu, 0, ProviderState::Eligible);
+    let fixture = Fixture::new()
+        .with(webgpu.clone())
+        .measured(measurement(
             ProviderKind::Cpu,
             0,
             Workload::Indexing,
@@ -979,69 +948,69 @@ fn cuda_is_never_chosen_under_any_policy_workload_power_or_governor() {
             EnergySample::unavailable(),
         ))
         .measured(measurement(
-            ProviderKind::Cuda,
-            0,
-            Workload::Query,
-            query_latency(100),
-            EnergySample::measured(1),
-        ))
-        .measured(measurement(
-            ProviderKind::Cuda,
+            ProviderKind::WebGpu,
             0,
             Workload::Indexing,
             indexing_throughput(1_000.0),
-            EnergySample::measured(1),
+            EnergySample::unavailable(),
         ));
+    let select = |governor, policy, power, setting| {
+        select_with(
+            &SelectionInputs {
+                model_revision: REVISION,
+                variant_id: VARIANT,
+                workload: Workload::Indexing,
+                providers: &fixture.providers,
+                measurements: &fixture.table,
+                power,
+                governor,
+                policy,
+                use_gpu_for_background_indexing: setting,
+                min_improvement: 0.10,
+            },
+            |id| id.kind == ProviderKind::WebGpu,
+        )
+    };
+    let default = GovernorHint::default();
+    // Installed pack + AC + switch on: background indexing may use the GPU.
+    assert_eq!(
+        select(default, ProviderPolicy::Auto, PowerState::Ac, true).chosen,
+        webgpu.id
+    );
+    // Switch off: the default governor refuses the discrete GPU.
+    let refused = select(default, ProviderPolicy::Auto, PowerState::Ac, false);
+    assert_eq!(refused.chosen, ProviderId::cpu());
+    assert!(
+        refused
+            .refused
+            .contains(&(webgpu.id, ProviderRefusal::PowerPolicy)),
+        "the default governor refuses a discrete GPU for indexing"
+    );
+    // On battery the setting does not override the power rule.
+    assert_eq!(
+        select(default, ProviderPolicy::Auto, PowerState::Battery, true).chosen,
+        ProviderId::cpu()
+    );
     let full_speed = GovernorHint {
         allow_discrete_gpu: true,
         ..GovernorHint::default()
     };
-    let policies = [
-        ProviderPolicy::Auto,
-        ProviderPolicy::Explicit(ProviderKind::Cpu),
-        ProviderPolicy::Explicit(ProviderKind::OpenVino),
-        ProviderPolicy::Explicit(ProviderKind::Qnn),
-        ProviderPolicy::Explicit(ProviderKind::VitisAi),
-        ProviderPolicy::Explicit(ProviderKind::CoreMl),
-        ProviderPolicy::Explicit(ProviderKind::Cuda),
-    ];
-    for policy in policies {
-        for workload in [Workload::Query, Workload::Indexing] {
-            for power in [PowerState::Ac, PowerState::Battery, PowerState::Unknown] {
-                for governor in [GovernorHint::default(), full_speed] {
-                    let selection = select_with(
-                        &SelectionInputs {
-                            model_revision: REVISION,
-                            variant_id: VARIANT,
-                            workload,
-                            providers: &fixture.providers,
-                            measurements: &fixture.table,
-                            power,
-                            governor,
-                            policy,
-                            min_improvement: 0.10,
-                        },
-                        |id| id.kind == ProviderKind::Cuda,
-                    );
-                    assert_eq!(
-                        selection.chosen,
-                        ProviderId::cpu(),
-                        "{policy:?} {workload:?} {power:?} governor={governor:?}"
-                    );
-                    if matches!(policy, ProviderPolicy::Auto)
-                        || policy == ProviderPolicy::Explicit(ProviderKind::Cuda)
-                    {
-                        assert!(
-                            selection
-                                .refused
-                                .contains(&(cuda.id, ProviderRefusal::CudaFrozen)),
-                            "CUDA is reported frozen, never silently skipped: {policy:?}"
-                        );
-                    }
-                }
-            }
-        }
-    }
+    assert_eq!(
+        select(full_speed, ProviderPolicy::Auto, PowerState::Battery, false).chosen,
+        webgpu.id,
+        "full speed may index on the GPU on battery"
+    );
+    assert_eq!(
+        select(
+            default,
+            ProviderPolicy::Explicit(ProviderKind::WebGpu),
+            PowerState::Ac,
+            false
+        )
+        .chosen,
+        ProviderId::cpu(),
+        "explicit WebGPU still honours the power policy"
+    );
 }
 
 fn every_event() -> Vec<ProviderEvent> {
@@ -1079,7 +1048,7 @@ fn every_event() -> Vec<ProviderEvent> {
         },
         ProviderEvent::GpuTierOffered {
             provider: ProviderId {
-                kind: ProviderKind::Cuda,
+                kind: ProviderKind::WebGpu,
                 supplier: EpSupplier::Native,
                 device_index: 0,
             },

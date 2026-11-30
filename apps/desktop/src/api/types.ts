@@ -441,7 +441,7 @@ export const PROVIDER_DIAGNOSTICS_SCHEMA_VERSION = 1;
 
 /** Execution-provider identity (SPEC-0012 §4.1), serialized by `label()`. */
 export type ProviderKind =
-  "cpu" | "openvino" | "qnn" | "vitisai" | "coreml" | "cuda";
+  "cpu" | "openvino" | "qnn" | "vitisai" | "coreml" | "webgpu";
 
 /** Who supplies the execution provider (SPEC-0012 §4.1). */
 export type EpSupplier = "native" | "windows_ml";
@@ -459,7 +459,6 @@ export type ProviderRefusal =
   | "not_present"
   | "driver_unsupported"
   | "parity_failed"
-  | "cuda_frozen"
   | "budget_exceeded"
   | "not_faster_than_cpu"
   | "power_policy"
@@ -553,9 +552,9 @@ export type ProviderDiagnostics = {
   providers?: ProviderAvailability[];
 };
 
-/** `set_provider_policy` reply. `auto`, `cpu`, or `cuda`. */
+/** `set_provider_policy` reply. `auto`, `cpu`, or `webgpu`. */
 export type ProviderPolicyView = {
-  policy: "auto" | "cpu" | "cuda";
+  policy: "auto" | "cpu" | "webgpu";
 };
 
 /**

@@ -37,7 +37,11 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 notify = "9"
 openvino = { version = "0.11.2", features = ["runtime-linking"] }
 openvino-sys = { version = "0.11.2", features = ["runtime-linking"] }
-ort = { version = "=2.0.0-rc.10", default-features = false, features = ["load-dynamic", "ndarray", "std", "half"] }
+# ONNX Runtime 1.31 C API bindings (api-31). The runtime itself is pinned in
+# the asset manifest at 1.32.x; the C API is backward compatible, so the 1.31
+# bindings load the newer runtime. The EP-plugin API (api-22) is what registers
+# the native WebGPU execution provider (SPEC-0012 R39+).
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic", "ndarray", "std", "half", "api-31"] }
 pdfium-render = { version = "0.9.6", default-features = false, features = ["pdfium_7881", "image_latest", "thread_safe"] }
 # Randomized property tests for session/ranking invariants (AGENTS §6). MIT
 # (ADR-0022 allowed); dev-dependency only, never in a shipped artifact.

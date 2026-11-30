@@ -71,8 +71,8 @@ const COMMAND_INVENTORY = new Set([
   "get_notices",
   "get_code_indexing",
   "set_code_indexing",
-  "dismiss_cuda_pack_offer",
-  "reset_cuda_pack_offer",
+  "dismiss_webgpu_pack_offer",
+  "reset_webgpu_pack_offer",
   "set_provider_policy",
 ]);
 
@@ -103,8 +103,8 @@ const METHOD_BY_COMMAND: Record<
   get_notices: "getNotices",
   get_code_indexing: "getCodeIndexing",
   set_code_indexing: "setCodeIndexing",
-  dismiss_cuda_pack_offer: "dismissCudaPackOffer",
-  reset_cuda_pack_offer: "resetCudaPackOffer",
+  dismiss_webgpu_pack_offer: "dismissWebgpuPackOffer",
+  reset_webgpu_pack_offer: "resetWebgpuPackOffer",
   set_provider_policy: "setProviderPolicy",
 };
 
@@ -273,8 +273,8 @@ describe("one typed IPC module (SPEC-0014 R53)", () => {
     });
     fake.setReply("get_code_indexing", false);
     fake.setReply("set_code_indexing", true);
-    fake.setReply("dismiss_cuda_pack_offer", true);
-    fake.setReply("reset_cuda_pack_offer", false);
+    fake.setReply("dismiss_webgpu_pack_offer", true);
+    fake.setReply("reset_webgpu_pack_offer", false);
     fake.setReply("set_provider_policy", { policy: "cpu" });
     const api = createDesktopApi(fake.transport);
 
@@ -283,8 +283,8 @@ describe("one typed IPC module (SPEC-0014 R53)", () => {
     assert.equal((await api.getNotices()).manifest_id, "stable-2026.12.01");
     assert.equal(await api.getCodeIndexing(), false);
     assert.equal(await api.setCodeIndexing(true), true);
-    assert.equal(await api.dismissCudaPackOffer(), true);
-    assert.equal(await api.resetCudaPackOffer(), false);
+    assert.equal(await api.dismissWebgpuPackOffer(), true);
+    assert.equal(await api.resetWebgpuPackOffer(), false);
     assert.deepEqual(await api.setProviderPolicy("cpu"), { policy: "cpu" });
     assert.deepEqual(
       fake.invocations.map((call) => call.command),
@@ -294,8 +294,8 @@ describe("one typed IPC module (SPEC-0014 R53)", () => {
         "get_notices",
         "get_code_indexing",
         "set_code_indexing",
-        "dismiss_cuda_pack_offer",
-        "reset_cuda_pack_offer",
+        "dismiss_webgpu_pack_offer",
+        "reset_webgpu_pack_offer",
         "set_provider_policy",
       ],
     );

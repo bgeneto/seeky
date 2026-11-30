@@ -141,12 +141,14 @@ drive), or the operating system denied a watch handle.
 
 ## A selected backend is unavailable
 
-**Symptom.** Choosing CUDA or NPU reports an error or "unavailable".
+**Symptom.** Choosing WebGPU or NPU reports an error or "unavailable".
 
-**Cause.** The machine lacks the hardware, driver, or runtime for that backend.
+**Cause.** The machine lacks the hardware, driver, or runtime for that backend,
+or the optional WebGPU pack is not installed.
 
 **What to do.** Choose **Auto** or **CPU**. Auto uses the CPU by design; NPU and
-GPU acceleration are optional and never required. Switching backends does not
+GPU acceleration are optional and never required. On Linux, WebGPU also needs
+the system Vulkan loader (`libvulkan.so.1`). Switching backends does not
 re-embed the index, but vectors produced on different backends must come from the
 same model space. If you change the model rather than the backend, expect a
 semantic rebuild.
