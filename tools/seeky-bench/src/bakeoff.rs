@@ -217,6 +217,7 @@ pub fn command(paths: &BenchPaths, args: &[String]) -> Result<()> {
             "--corpus",
             "--output",
             "--split",
+            "--judgment-set",
             "--confirmation",
             "--tier",
             "--config",
@@ -232,6 +233,10 @@ pub fn command(paths: &BenchPaths, args: &[String]) -> Result<()> {
     let candidates_path = PathBuf::from(parsed.required("--candidates")?);
     let output = PathBuf::from(parsed.required("--output")?);
     let split = parsed.value("--split").unwrap_or("dev").to_string();
+    // SPEC-0004 5.6: the run may name the judged set explicitly, so a bake-off
+    // on `sdc-v2` does not silently score the newest inherited set.
+    let judgment_set = parsed.value("--judgment-set").map(str::to_string);
+    let judgment_set = judgment_set.as_deref();
     // SPEC-0003-R21: the test split is used once, in Stage C, and only with a
     // predeclared confirmation. Check it before any document field.
     if split == "test" && stage != "confirm" {
@@ -276,7 +281,15 @@ pub fn command(paths: &BenchPaths, args: &[String]) -> Result<()> {
 
     match stage.as_str() {
         "confirm" => command_confirm(
-            paths, &parsed, area, &corpus_id, &split, &document, &output, args,
+            paths,
+            &parsed,
+            area,
+            &corpus_id,
+            &split,
+            &document,
+            &output,
+            judgment_set,
+            args,
         ),
         "deploy" => command_deploy(
             paths,
@@ -288,6 +301,7 @@ pub fn command(paths: &BenchPaths, args: &[String]) -> Result<()> {
             &candidates_path,
             &output,
             limit,
+            judgment_set,
             args,
         ),
         _ => command_screen(
@@ -298,6 +312,7 @@ pub fn command(paths: &BenchPaths, args: &[String]) -> Result<()> {
             &candidates_path,
             &output,
             limit,
+            judgment_set,
             args,
         ),
     }
@@ -316,6 +331,7 @@ fn command_screen(
     candidates_path: &Path,
     output: &Path,
     limit: usize,
+    judgment_set: Option<&str>,
     args: &[String],
 ) -> Result<()> {
     let corpus = corpus::resolve(paths, corpus_id, false)?;
@@ -323,7 +339,7 @@ fn command_screen(
         &corpus,
         Split::Dev,
         corpus.evaluation_configuration(false),
-        None,
+        judgment_set,
     )?;
     let selection = MetricSelection::from_ids(&DEFAULT_METRICS)
         .map_err(|error| Failure::report(error.to_string()))?;
@@ -401,6 +417,7 @@ fn command_deploy(
     candidates_path: &Path,
     output: &Path,
     limit: usize,
+    judgment_set: Option<&str>,
     args: &[String],
 ) -> Result<()> {
     if split != "dev" {
@@ -412,7 +429,7 @@ fn command_deploy(
         &corpus,
         Split::Dev,
         corpus.evaluation_configuration(false),
-        None,
+        judgment_set,
     )?;
     let base = candidates_path.parent().unwrap_or_else(|| Path::new("."));
     let mut results = Vec::new();
@@ -511,6 +528,7 @@ fn command_confirm(
     split: &str,
     document: &CandidatesFile,
     output: &Path,
+    judgment_set: Option<&str>,
     args: &[String],
 ) -> Result<()> {
     if split != "test" {
@@ -538,7 +556,7 @@ fn command_confirm(
         &corpus,
         Split::Test,
         corpus.evaluation_configuration(false),
-        None,
+        judgment_set,
     )?;
     let measurement = run_engine_system(
         paths,
