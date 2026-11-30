@@ -957,22 +957,19 @@ impl Engine {
         let events_bus = Arc::new(EventBus::default());
         let control_channel = Control::new();
         // The benchmark chunking profile is read once, before any file work, so
-        // a mistyped profile fails the open instead of the index (WP-2.10). A
-        // structured plan needs blocks, so it runs behind the hardened seam
-        // with the in-process extractor rather than the as-built text façade.
+        // a mistyped profile fails the open instead of the index (WP-2.10).
         let chunk_plan = crate::chunker::resolve_plan(
             std::env::var(crate::chunker::PROFILE_ENV).ok().as_deref(),
         )?;
-        let extraction: Arc<dyn ExtractionService> = if chunk_plan.is_some() {
-            Arc::new(match config.pdfium_dll.clone() {
-                Some(pdfium) => seeky_extract::InProcessExtraction::with_pdfium(pdfium),
-                None => seeky_extract::InProcessExtraction::new(),
-            })
-        } else {
-            Arc::new(crate::extraction::AsBuiltExtraction::new(
-                config.pdfium_dll.clone(),
-            ))
-        };
+        // The structured extraction path is the engine's default for every
+        // profile: `SEEKY_CHUNK_PROFILE` selects the chunking plan for a
+        // benchmark, never the extractor (SPEC-0008-R2, R6, R8). The hardened
+        // seam adds the deadline, the memory cap, and panic isolation around it
+        // (SPEC-0008-R10).
+        let extraction: Arc<dyn ExtractionService> = Arc::new(match config.pdfium_dll.clone() {
+            Some(pdfium) => seeky_extract::InProcessExtraction::with_pdfium(pdfium),
+            None => seeky_extract::InProcessExtraction::new(),
+        });
         let governor = Governor::new(
             GovernorCeilings::default(),
             Arc::new(crate::indexing::SystemPower),
@@ -2736,14 +2733,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    // SPEC-0013-R24: with no PDFium the facade refuses a PDF with the typed
+    // SPEC-0013-R24: with no PDFium the extractor refuses a PDF with the typed
     // `Unsupported` error, and a non-PDF still extracts.
     #[test]
     fn pdf_extraction_without_pdfium_is_typed_unsupported() {
         let root = scratch_dir("pdfium-absent");
         let path = root.join("sample.pdf");
         std::fs::write(&path, b"%PDF-1.7\n%%EOF").expect("write pdf");
-        let service = crate::extraction::AsBuiltExtraction::new(None);
+        let service = seeky_extract::InProcessExtraction::new();
         let limits = seeky_core::ExtractLimits::for_format(seeky_core::DocumentFormat::Pdf);
         let input = seeky_core::ExtractInput {
             path: &path,

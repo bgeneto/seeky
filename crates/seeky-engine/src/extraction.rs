@@ -27,14 +27,13 @@
 //!   profile sets `panic = "abort"` (SPEC-0001-R8), where a panic aborts the
 //!   process instead, and that is the second half of the Q2 evidence.
 //!
-//! # Why the pipeline still calls the v1 façade
+//! # The extraction the pipeline runs
 //!
-//! The engine's text path is the as-built facade until WP-3.4's engine wiring
-//! lands (the golden re-capture of D-0015 rides with it). [`AsBuiltExtraction`]
-//! adapts that facade to the seam so the deadline, the memory cap, and the panic
-//! boundary apply to production *now* without changing one byte of extracted
-//! text; switching the adapter for `InProcessExtraction` is then a one-line
-//! change.
+//! The pipeline always runs the structured in-process extractor
+//! ([`seeky_extract::InProcessExtraction`], with PDFium when the installer
+//! resolves one) behind this seam, whatever `SEEKY_CHUNK_PROFILE` says: that
+//! variable selects the benchmark chunking plan only (SPEC-0008-R2, R6, R8).
+//! The as-built single-text facade was retired with WP-3.4's engine wiring.
 
 use crate::indexing::{Clock, MemoryGauge};
 use seeky_core::{
@@ -42,7 +41,7 @@ use seeky_core::{
     ExtractionService, FileClass, JobErrorKind, ParseStage,
 };
 use std::panic::AssertUnwindSafe;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc;
 
@@ -202,94 +201,9 @@ pub fn job_error_kind(error: ExtractError) -> JobErrorKind {
     }
 }
 
-/// The as-built text facade behind the extraction seam.
-///
-/// It exists only so the deadline, memory cap, and panic boundary reach the
-/// production path before WP-3.4's engine wiring replaces it with
-/// `seeky_extract::InProcessExtraction` (whose structured blocks also require the
-/// SPEC-0007/0002 golden re-capture of D-0015).
-pub struct AsBuiltExtraction {
-    pdfium: Option<PathBuf>,
-}
-
-impl AsBuiltExtraction {
-    /// The facade bound to one PDFium library, or to none.
-    ///
-    /// With no library a PDF request is refused with the typed
-    /// `ExtractError::Unsupported` (SPEC-0013-R24): the installer ships PDFium
-    /// from the application directory, and a build without it keeps filename
-    /// and lexical search working.
-    #[must_use]
-    pub fn new(pdfium: Option<PathBuf>) -> Self {
-        Self { pdfium }
-    }
-}
-
-impl ExtractionService for AsBuiltExtraction {
-    fn extract(
-        &self,
-        input: &ExtractInput<'_>,
-        limits: &ExtractLimits,
-        cancel: &CancelToken,
-    ) -> Result<ExtractedDocument, ExtractError> {
-        if cancel.is_cancelled() {
-            return Err(ExtractError::Cancelled);
-        }
-        // The class gate is the ingress gate's (SPEC-0007-R40); the seam only
-        // carries the class to a transport that needs it.
-        // The facade has no per-format cap of its own; the seam applies it before
-        // the parser opens the file (R7).
-        let bytes = std::fs::metadata(input.path)
-            .map(|metadata| metadata.len())
-            .map_err(|error| ExtractError::Io { kind: error.kind() })?;
-        if bytes > limits.max_input_bytes {
-            return Err(ExtractError::TooLarge {
-                limit_bytes: limits.max_input_bytes,
-            });
-        }
-        let text = match self.pdfium.as_deref() {
-            Some(pdfium) => seeky_extract::extract(input.path, pdfium),
-            // The installer ships PDFium, but a build or profile without it must
-            // still refuse a PDF with the typed error the pipeline already
-            // records, never a panic and never a silent empty document.
-            None if input.format == DocumentFormat::Pdf => {
-                return Err(ExtractError::Unsupported {
-                    format: DocumentFormat::Pdf,
-                });
-            }
-            // The v1 facade only opens PDFium for a PDF, so an empty path is
-            // never used by another format's extractor.
-            None => seeky_extract::extract(input.path, Path::new("")),
-        }
-        .map_err(|error| {
-            // The facade's only typed distinction is a message string; the
-            // adapter keeps the binary case and folds every other parse or open
-            // failure into `Malformed`. It never copies the message, so no path
-            // or text leaves this function (R9).
-            if error.to_string().contains("binary file skipped") {
-                ExtractError::Binary
-            } else {
-                ExtractError::Malformed {
-                    format: input.format,
-                    stage: ParseStage::Parse,
-                }
-            }
-        })?;
-        if text.trim().is_empty() {
-            return Err(ExtractError::Empty);
-        }
-        let chars = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
-        if chars > limits.max_chars {
-            return Err(ExtractError::TooManyChars {
-                limit_chars: limits.max_chars,
-                observed_chars: chars,
-            });
-        }
-        Ok(from_text(input.format, text, bytes))
-    }
-}
-
-/// One flat document from the facade's single text blob.
+/// One flat document from a text blob, for the hardening tests' scripted
+/// extractor.
+#[cfg(test)]
 fn from_text(format: DocumentFormat, text: String, bytes: u64) -> ExtractedDocument {
     let chars = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
     let span = seeky_core::TextSpan {
@@ -377,6 +291,7 @@ pub fn class_of(path: &Path) -> Option<(DocumentFormat, FileClass)> {
 mod tests {
     use super::*;
     use crate::indexing::FakeClock;
+    use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     /// A gauge a test can move, standing in for the process's resident bytes.
@@ -719,10 +634,10 @@ mod tests {
     // SPEC-0008-R10 + R7: the seam refuses an oversized file before the parser
     // opens it, and a cancelled job never reaches the parser.
     #[test]
-    fn as_built_facade_is_capped_and_typed() {
+    fn in_process_extraction_is_capped_and_typed() {
         let scratch = Scratch::new("facade");
         let path = scratch.write("renewal.txt", "the renewal contract is unsigned\n");
-        let service = AsBuiltExtraction::new(Some(PathBuf::from("pdfium")));
+        let service = seeky_extract::InProcessExtraction::new();
         let tight = ExtractLimits {
             max_input_bytes: 4,
             ..ExtractLimits::for_format(DocumentFormat::PlainText)

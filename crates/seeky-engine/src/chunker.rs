@@ -7,11 +7,11 @@
 //! opens and refuses to run on a profile it cannot read, so a mistyped
 //! benchmark never silently measures the default.
 //!
-//! A profile also selects the extraction the pipeline runs behind the hardened
-//! seam: the as-built façade produces text only, while a structured plan needs
-//! blocks, locators, and headings, so the engine wraps the SPEC-0008 in-process
-//! extractor instead (see [`crate::extraction`]). The seam, its deadline, its
-//! memory cap, and its panic boundary are the same either way.
+//! A profile selects only the chunking plan. The extraction is always the
+//! SPEC-0008 structured in-process extractor behind the hardened seam; the
+//! retired as-built text façade produced text only and is gone (WP-3.4). The
+//! seam, its deadline, its memory cap, and its panic boundary are the same with
+//! or without a profile.
 //!
 //! The heading path is a property of the extractor's chunks
 //! (`seeky_extract::Chunk::heading_path`) and of the embedding-input format

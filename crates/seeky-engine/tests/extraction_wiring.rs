@@ -1,0 +1,436 @@
+//! Engine-level extraction wiring (WP-3.4, SPEC-0008 R2, R6, R8):
+//!
+//! - every Appendix A document format reaches its extractor through `Engine`
+//!   and is findable by a word it contains (R2, SPEC-0007-R15);
+//! - an `Empty` or `ImageOnly` document keeps a file row and a typed reason
+//!   (R8);
+//! - source files are classified from Appendix A and stay out of the index
+//!   while `index.code_indexing` is off (R6, SPEC-0007-R40);
+//! - the fast-lane commit carries the versioned token estimate (WP-3.4's
+//!   remaining R16 wiring in the plan's sense).
+//!
+//! PDF fixtures need PDFium; the PDF branch runs under `hw-tests` with
+//! `SEEKY_PDFIUM_DLL` set, exactly like `format_goldens` in `seeky-extract`.
+
+mod common;
+
+use common::{TestDir, lexical_engine};
+use seeky_core::{
+    DocumentFormat, FileClass, GenerationId, IndexSummary, Lane, SearchRequest, classify_extension,
+    supported_formats,
+};
+use seeky_store::{Store, StoreConfig, VolumeDiskSpace};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+struct Fixture {
+    name: &'static str,
+    marker: &'static str,
+    format: DocumentFormat,
+    needs_pdfium: bool,
+}
+
+const FIXTURES: &[Fixture] = &[
+    Fixture {
+        name: "plain.txt",
+        marker: "plainmarmot",
+        format: DocumentFormat::PlainText,
+        needs_pdfium: false,
+    },
+    Fixture {
+        name: "service.log",
+        marker: "logmarmot",
+        format: DocumentFormat::Log,
+        needs_pdfium: false,
+    },
+    Fixture {
+        name: "notes.md",
+        marker: "markdownmarmot",
+        format: DocumentFormat::Markdown,
+        needs_pdfium: false,
+    },
+    Fixture {
+        name: "notes.rst",
+        marker: "rstmarmot",
+        format: DocumentFormat::Rst,
+        needs_pdfium: false,
+    },
+    Fixture {
+        name: "page.html",
+        marker: "htmlmarmot",
+        format: DocumentFormat::Html,
+        needs_pdfium: false,
+    },
+    Fixture {
+        name: "sample.docx",
+        marker: "docxmarmot",
+        format: DocumentFormat::Docx,
+        needs_pdfium: false,
+    },
+    Fixture {
+        name: "budget.xlsx",
+        marker: "xlsxmarmot",
+        format: DocumentFormat::Xlsx,
+        needs_pdfium: false,
+    },
+    Fixture {
+        name: "legacy.xls",
+        marker: "xlsmarmot",
+        format: DocumentFormat::Xls,
+        needs_pdfium: false,
+    },
+    Fixture {
+        name: "deck.pptx",
+        marker: "pptxmarmot",
+        format: DocumentFormat::Pptx,
+        needs_pdfium: false,
+    },
+    Fixture {
+        name: "sample.odt",
+        marker: "odtmarmot",
+        format: DocumentFormat::Odt,
+        needs_pdfium: false,
+    },
+    Fixture {
+        name: "note.rtf",
+        marker: "rtfmarmot",
+        format: DocumentFormat::Rtf,
+        needs_pdfium: false,
+    },
+    Fixture {
+        name: "book.epub",
+        marker: "epubmarmot",
+        format: DocumentFormat::Epub,
+        needs_pdfium: false,
+    },
+    Fixture {
+        name: "note.eml",
+        marker: "emlmarmot",
+        format: DocumentFormat::Eml,
+        needs_pdfium: false,
+    },
+    Fixture {
+        name: "mail.mbox",
+        marker: "mboxmarmot",
+        format: DocumentFormat::Mbox,
+        needs_pdfium: false,
+    },
+    Fixture {
+        name: "budget.csv",
+        marker: "csvmarmot",
+        format: DocumentFormat::Csv,
+        needs_pdfium: false,
+    },
+    Fixture {
+        name: "data.json",
+        marker: "jsonmarmot",
+        format: DocumentFormat::Json,
+        needs_pdfium: false,
+    },
+    Fixture {
+        name: "data.jsonl",
+        marker: "jsonlmarmot",
+        format: DocumentFormat::Jsonl,
+        needs_pdfium: false,
+    },
+    Fixture {
+        name: "data.xml",
+        marker: "xmlmarmot",
+        format: DocumentFormat::Xml,
+        needs_pdfium: false,
+    },
+    Fixture {
+        name: "config.yaml",
+        marker: "yamlmarmot",
+        format: DocumentFormat::Yaml,
+        needs_pdfium: false,
+    },
+    Fixture {
+        name: "config.toml",
+        marker: "tomlmarmot",
+        format: DocumentFormat::Toml,
+        needs_pdfium: false,
+    },
+    Fixture {
+        name: "sample.pdf",
+        marker: "pdfmarmot",
+        format: DocumentFormat::Pdf,
+        needs_pdfium: true,
+    },
+];
+
+fn fixtures_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("formats")
+}
+
+fn pdfium_available() -> bool {
+    std::env::var_os("SEEKY_PDFIUM_DLL")
+        .map(PathBuf::from)
+        .is_some_and(|path| path.is_file())
+}
+
+fn copy_corpus(corpus: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(corpus)?;
+    for fixture in FIXTURES {
+        std::fs::copy(fixtures_dir().join(fixture.name), corpus.join(fixture.name))?;
+    }
+    Ok(())
+}
+
+fn open_store(test_dir: &TestDir) -> seeky_store::Result<Store> {
+    let dir = test_dir.join("data");
+    Store::open(
+        StoreConfig::new(dir.clone()),
+        Arc::new(VolumeDiskSpace::new(dir)),
+    )
+}
+
+// SPEC-0008-R2, SPEC-0007-R15: every Appendix A document format is indexed
+// through Engine and found by a word its text contains. The PDF branch needs
+// PDFium and is exercised under `hw-tests`.
+#[test]
+fn every_document_format_indexes_and_is_findable() -> common::TestResult {
+    // The fixture table covers Appendix A exactly: no document format is
+    // silently untested, and CodeText is the only exempt format.
+    assert_fixture_table_covers_appendix_a();
+
+    let test_dir = TestDir::new("extraction-wiring")?;
+    let corpus = test_dir.join("corpus");
+    copy_corpus(&corpus)?;
+    let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    let summary = engine.index_path(&corpus)?;
+    let pdfium = pdfium_available();
+    let mut missing = Vec::new();
+    for fixture in FIXTURES {
+        if fixture.needs_pdfium && !pdfium {
+            continue;
+        }
+        let response = engine.search(&SearchRequest {
+            query: fixture.marker.to_string(),
+            limit: Some(10),
+        })?;
+        if !response
+            .hits
+            .iter()
+            .any(|hit| hit.path.ends_with(fixture.name))
+        {
+            missing.push(format!("{} ({:?})", fixture.name, fixture.format));
+        }
+    }
+    assert!(missing.is_empty(), "not findable: {missing:?}; {summary:?}");
+    engine.shutdown()?;
+
+    // When PDFium is absent the PDF is a typed `Unsupported` skip, never a
+    // panic and never a wrong parser (SPEC-0008-R3, SPEC-0013-R24).
+    if !pdfium {
+        let store = open_store(&test_dir)?;
+        let snapshot = store.read()?;
+        let root = snapshot
+            .list_roots()?
+            .into_iter()
+            .next()
+            .ok_or("root row")?;
+        let job = snapshot.job_row(&root.id, "sample.pdf", Lane::Fast, GenerationId(0))?;
+        let job = job.ok_or("the PDF job row")?;
+        assert_eq!(job.state, seeky_core::JobState::Skipped);
+        assert_eq!(job.last_error, Some(seeky_core::JobErrorKind::Unsupported));
+        store.shutdown()?;
+    }
+    Ok(())
+}
+
+fn assert_fixture_table_covers_appendix_a() {
+    let covered: Vec<DocumentFormat> = FIXTURES.iter().map(|fixture| fixture.format).collect();
+    for format in supported_formats() {
+        if format == DocumentFormat::CodeText {
+            continue;
+        }
+        assert!(
+            covered.contains(&format),
+            "Appendix A document format {format:?} has no engine fixture"
+        );
+    }
+    // Every fixture's extension maps to the format the fixture claims.
+    for fixture in FIXTURES {
+        let extension = Path::new(fixture.name)
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .expect("fixture extension");
+        let (format, class) = classify_extension(extension).expect("Appendix A extension");
+        assert_eq!(format, fixture.format, "{}", fixture.name);
+        assert_eq!(class, FileClass::Document, "{}", fixture.name);
+    }
+}
+
+// SPEC-0008-R8: an empty file and an image-only document keep a file row and a
+// filename entry, and the job records the typed reason instead of dropping the
+// path.
+#[test]
+fn empty_and_image_only_documents_keep_a_filename_entry() -> common::TestResult {
+    let test_dir = TestDir::new("extraction-empty")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    std::fs::write(corpus.join("blank.txt"), b"")?;
+    std::fs::write(
+        corpus.join("image-only.html"),
+        "<html><body><img src=\"scan.png\" alt=\"\"></body></html>",
+    )?;
+    std::fs::write(
+        corpus.join("notes.txt"),
+        "The annual maintenance budget is approved for twelve months.\n",
+    )?;
+    let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    let summary: IndexSummary = engine.index_path(&corpus)?;
+    assert!(
+        summary.files >= 1,
+        "the document still indexes: {summary:?}"
+    );
+    engine.shutdown()?;
+
+    let store = open_store(&test_dir)?;
+    let snapshot = store.read()?;
+    let root = snapshot
+        .list_roots()?
+        .into_iter()
+        .next()
+        .ok_or("root row")?;
+    for (name, reason) in [
+        ("blank.txt", seeky_core::JobErrorKind::Empty),
+        ("image-only.html", seeky_core::JobErrorKind::ImageOnly),
+    ] {
+        let path = std::fs::canonicalize(corpus.join(name))?;
+        let file = snapshot
+            .file_ids_under_path(&root.id, &path)?
+            .first()
+            .copied()
+            .unwrap_or_else(|| panic!("{name} kept its file row"));
+        // The filename component reads this row (title/path), so the entry is
+        // present even when no passage exists.
+        let title = snapshot
+            .hydrate_files(&[file])?
+            .units
+            .first()
+            .ok_or("hydrated file")?
+            .title
+            .clone();
+        assert!(
+            !title.is_empty(),
+            "{name} has a title for the filename index"
+        );
+        assert!(
+            snapshot.passages_for_file(file)?.is_empty(),
+            "{name} must produce no passage"
+        );
+        let job = snapshot
+            .job_row(&root.id, name, Lane::Fast, GenerationId(0))?
+            .ok_or("the skipped job row")?;
+        assert_eq!(job.state, seeky_core::JobState::Skipped, "{name}");
+        assert_eq!(job.last_error, Some(reason), "{name}");
+    }
+    store.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0008-R6, SPEC-0007-R40: a source file is classified from Appendix A and
+// produces no job, passage, or hit while `index.code_indexing` is off.
+#[test]
+fn code_files_are_not_indexed_when_the_setting_is_off() -> common::TestResult {
+    // The engine's class table is Appendix A's, not a second list: every
+    // extension classifies exactly as `seeky_core` records it.
+    for entry in seeky_core::SUPPORTED_EXTENSIONS {
+        let expected = match entry.class {
+            FileClass::Document => seeky_engine::indexing::FileClass::Document,
+            FileClass::Code => seeky_engine::indexing::FileClass::Code,
+        };
+        assert_eq!(
+            seeky_engine::indexing::class_of_ext(entry.extension),
+            Some(expected),
+            "{}",
+            entry.extension
+        );
+    }
+
+    let test_dir = TestDir::new("extraction-code")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    std::fs::write(
+        corpus.join("renewal.txt"),
+        "The annual maintenance budget is approved for twelve months.\n",
+    )?;
+    std::fs::write(
+        corpus.join("main.rs"),
+        "fn main() { let coderustmarmot = 42; println!(\"{coderustmarmot}\"); }\n",
+    )?;
+    let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    let summary = engine.index_path(&corpus)?;
+    assert_eq!(
+        summary.files, 1,
+        "only the document is accepted: {summary:?}"
+    );
+    let by_words = engine.search(&SearchRequest {
+        query: "coderustmarmot".into(),
+        limit: Some(10),
+    })?;
+    assert!(
+        by_words.hits.is_empty(),
+        "a source file was indexed with the setting off: {by_words:?}"
+    );
+    let document = engine.search(&SearchRequest {
+        query: "maintenance".into(),
+        limit: Some(10),
+    })?;
+    assert!(
+        document
+            .hits
+            .iter()
+            .any(|hit| hit.path.ends_with("renewal.txt")),
+        "the document is still indexed: {document:?}"
+    );
+    engine.shutdown()?;
+    Ok(())
+}
+
+// WP-3.4 (plan §15.3, R16's token-estimate wiring): the fast-lane commit stores
+// the versioned estimator's count for each passage.
+#[test]
+fn passages_carry_the_versioned_token_estimate() -> common::TestResult {
+    let test_dir = TestDir::new("extraction-token-estimate")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    std::fs::write(
+        corpus.join("renewal.txt"),
+        ("The annual maintenance budget is approved for twelve months. ".repeat(80)).as_str(),
+    )?;
+    let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    engine.index_path(&corpus)?;
+    engine.shutdown()?;
+
+    let store = open_store(&test_dir)?;
+    let snapshot = store.read()?;
+    let root = snapshot
+        .list_roots()?
+        .into_iter()
+        .next()
+        .ok_or("root row")?;
+    let path = std::fs::canonicalize(corpus.join("renewal.txt"))?;
+    let file = snapshot
+        .file_ids_under_path(&root.id, &path)?
+        .first()
+        .copied()
+        .ok_or("file row")?;
+    let passages = snapshot.passages_for_file(file)?;
+    assert!(!passages.is_empty());
+    for passage in passages {
+        assert_eq!(
+            passage.token_len,
+            Some(seeky_extract::estimate_tokens(&passage.text)),
+            "{:?}",
+            passage.text
+        );
+    }
+    store.shutdown()?;
+    Ok(())
+}
