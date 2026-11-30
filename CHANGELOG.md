@@ -12,6 +12,10 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- **Crash, soak and security hardening (WP-8.2/WP-8.4):** crash injection at
+  three commit boundaries with integrity-checked recovery, idle maintenance,
+  a deterministic watcher-churn soak harness, and a security-review record;
+  the fuzz budget is 0.25 CPU-hours, so SPEC-0008-R12 stays open.
 - **OCR default decided (ADR-0049):** PP-OCRv6 tiny (6.2 MB, ONNX Runtime,
   Apache-2.0) is the provisional CPU OCR model and OCR will be on by default;
   no GPU OCR pack for 1.0. Implementation is WP-3.8; until it lands, scanned

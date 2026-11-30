@@ -22,6 +22,26 @@ Entry format:
 
 ## Entries
 
+### D-0142 - Hardening harnesses land; the fuzz budget is not spent (2026-11-30)
+- By: orchestrator, WP-8.2/WP-8.4, SPEC-0008 R12, ADR-0029
+- Question: how much of the security review can be claimed from one wave, and
+  what happens to the network-root finding?
+- Evidence: PR #131 adds crash injection at three commit boundaries with
+  recovery/integrity checks, idle maintenance, a deterministic watcher-churn
+  soak harness (12 -> 4320 simulated minutes), path-handling tests and a
+  security-review record. The fuzz session ran 808,548 executions in 0.25
+  CPU-hours (0.23 % of the 12 h/family/month budget), with no finding, so R12
+  stays Open. F-1 accepts UNC/device roots and reads them over SMB; F-2 leaves
+  `RelPath` unvalidated; F-3 does not run `quick_check` on open.
+- Chosen: record 8.2/8.4 as In progress with the exact remainders; keep R12
+  Open; queue the 72 h soak in the PERF QUEUE; put F-1's policy (refuse network
+  roots outright vs an explicit opt-in ADR) in the maintainer queue; F-2/F-3
+  need core/store source changes in a later wave.
+- Revert: none; the tests and harness are additive.
+- Links: [security review](../validation/h1-security-review.md),
+  [poc audit](../validation/poc-conformance-audit.md) A15-A17,
+  [PR #131](https://github.com/bgeneto/seeky/pull/131)
+
 ### D-0141 - ADR-0046 accepted; the BM25 carrier is the query-time one (2026-11-30)
 - By: acceptance reviewer `llm:deepseek-flash@2026-11-30`, recorded by the orchestrator
 - Question: accept the query-time BM25 carrier over a generation build key.
