@@ -30,7 +30,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 
-from .client import ChatClient, ClientError
+from .client import ChatClient, ClientError, FatalClientError
 from .replies import reply_objects
 
 PROMPT_VERSION = "v1"
@@ -815,6 +815,10 @@ def run_reviews(
         key, evidence = item
         try:
             result = review_query(context, evidence)
+        except FatalClientError:
+            # The endpoint refused the run (auth or credits); every remaining
+            # request would fail the same way. Record nothing and stop.
+            raise
         except ClientError as exc:
             result = {"query_id": evidence.query_id, "error": str(exc), "attempts": 0}
         result["key"] = key
@@ -827,7 +831,11 @@ def run_reviews(
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         futures = [pool.submit(work, item) for item in todo]
         for done, future in enumerate(as_completed(futures), 1):
-            result = future.result()
+            try:
+                result = future.result()
+            except FatalClientError:
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
             counts["ok" if "review" in result else "failed"] += 1
             if progress is not None and (done % 10 == 0 or done == len(futures)):
                 print(f"reviewed {done}/{len(futures)} (failed {counts['failed']})", file=progress, flush=True)

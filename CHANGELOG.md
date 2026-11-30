@@ -654,6 +654,10 @@ roadmap (§6), with the date.
   code.
 
 ### Fixed
+- A 401, 402, or 403 from the model endpoint now raises `FatalClientError` and
+  aborts the review or adjudication run, cancelling queued requests; previously
+  an exhausted account wrote one failure row for every remaining query
+  (D-0115). 429 and 5xx still retry.
 - The `pool-drafter` reply parsers read the answer inside a `think` block as
   well as outside it, and scan balanced objects instead of one greedy match
   (D-0114). The prompt-v1 review had failed about 40 % of queries with "reply

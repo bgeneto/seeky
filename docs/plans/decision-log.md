@@ -22,6 +22,55 @@ Entry format:
 
 ## Entries
 
+### D-0116 - A prompt-v1 reject is not applied to sdc-v2 without whole-corpus evidence (2026-11-30)
+- By: orchestrator, SPEC-0004 5.6/ADR-0026
+- Question: the 109 completed reviews carry 81 `reject` verdicts (74 %), most
+  arguing the query is "unanswerable"; should the log be applied?
+- Evidence: the reviewer sees only the pooled documents and is told it cannot
+  discover missing documents. For the 50 rejected queries that name an
+  identifier (e.g. `CT-2025-01247`), that identifier occurs in exactly one
+  `sdc-s` document, so the "no occurrence anywhere" claim is false; the
+  identifier simply was not pooled, which is a recall failure, not an
+  unanswerable query. No rejected identifier was actually absent from the
+  corpus. The other 31 rejects are `needle_in_haystack` (19),
+  `filename_partial` (6), and six identifier-shaped queries the pattern did not
+  match.
+- Options: apply the log as written (drops ~81 of 302 dev queries and hides
+  recall failures), reject only the new pool rows and keep the query (needs an
+  apply-review rule change), or leave the log unapplied until a third family
+  decides.
+- Chosen: the partial log is not applied and `sdc-v2` stays unpublished. When
+  the review resumes, a reject is kept as a low-confidence dispute: the query
+  keeps its `sdc-v1` judgments, its new pool rows stay unverified (so they are
+  excluded and disclosed), and the per-category reject rate is reported. A
+  reviewer cannot remove a query on pooled-only evidence (ADR-0026).
+- Revert: apply rejects normally once SPEC-0004 defines a whole-corpus
+  answerability check or a v2 reviewer prompt proves absence.
+- Links: [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) 5.5/5.6,
+  [D-0109](decision-log.md), [ADR-0026](../adr/0026-llm-assisted-judgment-drafting.md)
+
+### D-0115 - The reviewer endpoint ran out of credits (HTTP 402) at 109/302 queries (2026-11-30)
+- By: orchestrator, SPEC-0004 R24
+- Question: the prompt-v1 review ended with `complete: false` after the second
+  pass; why?
+- Evidence: the first pass recorded 105 of 302 queries as "HTTP 402"; the
+  resumed pass answered 402 for all 193 remaining requests with 0 attempts.
+  402 is payment required, not a transient or per-reply failure. The reviewer
+  is `opengateway/deepseek-v4.1-flash-ultrafast` behind
+  `SEEKY_DRAFT_BASE_URL`/`SEEKY_DRAFT_API_KEY` (D-0109).
+- Tool change: 401/402/403 now raise `FatalClientError` and abort the review or
+  adjudication run, cancelling queued requests, instead of writing one failure
+  row per query. 429/5xx still retry (D-0108 budget unchanged).
+- Decision: stop. Credits are a money hard stop (AGENTS.md 4), so the
+  15-minute review automation and the finished draft-retry automation are
+  paused; the 109 accepted replies stay in the resumable cache
+  (`review-responses.jsonl`, ignored by git); the partial log is kept outside
+  the repository. Resume with `resume-review.ps1` after a top-up; nothing in
+  the prompt, brief, model identity, or set changes, so the cache is reused.
+- Revert: none; re-enable the automation when the endpoint answers again.
+- Links: [D-0108](decision-log.md), [D-0109](decision-log.md),
+  [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) R24
+
 ### D-0114 - Reply parsers read inside a think block, not only outside it (2026-11-30)
 - By: orchestrator, SPEC-0004 R24/ADR-0026
 - Question: the prompt-v1 review failed about 40 % of queries with "reply with

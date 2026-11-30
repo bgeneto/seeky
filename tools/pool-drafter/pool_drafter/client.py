@@ -17,9 +17,20 @@ from typing import Protocol
 
 RETRY_STATUS = {408, 409, 425, 429, 500, 502, 503, 504}
 
+# Auth and payment refusals: the same answer for every queued request.
+FATAL_STATUS = {401, 402, 403}
+
 
 class ClientError(RuntimeError):
     pass
+
+
+class FatalClientError(ClientError):
+    """The endpoint refused the run itself (auth or payment), not one reply.
+
+    A 401, 402, or 403 will answer the same way for every remaining request, so
+    the runner stops instead of recording one failure per queued item.
+    """
 
 
 @dataclass(frozen=True)
@@ -71,6 +82,10 @@ class OpenAICompatibleClient:
                     payload = json.loads(response.read().decode("utf-8"))
                 break
             except urllib.error.HTTPError as exc:
+                if exc.code in FATAL_STATUS:
+                    raise FatalClientError(
+                        f"the model endpoint answered HTTP {exc.code}; check the key and its credits"
+                    ) from None
                 if exc.code == 400 and self.json_mode:
                     # Some backends reject response_format; retry once without it.
                     self.json_mode = False

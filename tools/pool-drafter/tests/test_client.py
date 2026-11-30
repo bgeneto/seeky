@@ -1,0 +1,69 @@
+"""The client's fatal-status contract (auth and payment never retry)."""
+
+import io
+import json
+import sys
+import unittest
+import urllib.error
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from pool_drafter.client import (  # noqa: E402
+    ClientError,
+    Completion,
+    FatalClientError,
+    OpenAICompatibleClient,
+)
+
+
+class _Response(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def completion_payload(content: str = '{"ok": true}') -> bytes:
+    return json.dumps(
+        {
+            "choices": [{"message": {"content": content}, "finish_reason": "stop"}],
+            "system_fingerprint": "fp-test",
+            "usage": {"completion_tokens": 1},
+        }
+    ).encode("utf-8")
+
+
+class FatalStatusTests(unittest.TestCase):
+    def test_auth_and_payment_statuses_abort_without_retry(self):
+        # 401/403 mean the key was refused, 402 that its credits are gone; every
+        # remaining request would answer the same way, so the run must stop.
+        for code in (401, 402, 403):
+            with self.subTest(code=code):
+                client = OpenAICompatibleClient("https://example.invalid/v1", "m", "k")
+                error = urllib.error.HTTPError(
+                    "https://example.invalid/v1/chat/completions", code, "refused", {}, None
+                )
+                with mock.patch("urllib.request.urlopen", side_effect=error) as opened:
+                    with self.assertRaises(FatalClientError):
+                        client.complete([{"role": "user", "content": "x"}])
+                self.assertEqual(opened.call_count, 1)
+
+    def test_a_fatal_error_is_still_a_client_error(self):
+        self.assertTrue(issubclass(FatalClientError, ClientError))
+
+    def test_a_plain_reply_is_parsed(self):
+        client = OpenAICompatibleClient("https://example.invalid/v1", "m", "k")
+        with mock.patch(
+            "urllib.request.urlopen", return_value=_Response(completion_payload())
+        ):
+            result = client.complete([{"role": "user", "content": "x"}])
+        self.assertIsInstance(result, Completion)
+        self.assertEqual(result.content, '{"ok": true}')
+        self.assertEqual(result.fingerprint, "fp-test")
+
+
+if __name__ == "__main__":
+    unittest.main()

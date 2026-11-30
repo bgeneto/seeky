@@ -684,24 +684,42 @@ Rules:
   measurable, the budgets ADR-0040, SPEC-0014 v2 acceptance and the WP-7.3 UI,
   the six shell projections, the WP-9.4 per-platform D1 evidence, the 24.04 CI
   pin and the progressive-session flake fixes.
-- **Draft:** 7,151 / 9,288 unjudged pairs (226 / 302 queries) at 02:11, still
-  running; the pool directory is not committed yet.
-- **Tooling on main:** prompt-v1 review (106 tests), third-family adjudication
-  (106 tests), sdc-v2 prepare/assemble/check (66 tests), R24 validators
-  (118 tests); publication and B0 scripts syntax-verified.
+- **Draft:** complete 2026-11-30 03:29: 9,288 pairs, 0 missing, grades
+  0:4143 1:4406 2:448 3:291, committed (`4165d03`).
+- **Review stopped at 109/302:** the reviewer endpoint answered HTTP 402
+  (payment required) from roughly query 105 onward, and all 193 retries got
+  402. Credits are a money hard stop, so the review and draft automations are
+  paused and the partial log is not applied (D-0115).
+- **Reviewer quality finding:** those 109 reviews hold 81 `reject` verdicts,
+  and for the 50 rejected identifier queries the identifier exists in exactly
+  one corpus document, so the "unanswerable" claim is false (the target was
+  simply not pooled). Rejects are not applied without whole-corpus evidence
+  (D-0116); the new pool rows stay unverified and disclosed.
+- **Tooling on main:** prompt-v1 review (115 tests, incl. the think-block
+  parser and fatal-402 abort), third-family adjudication, sdc-v2
+  prepare/assemble/check (66 tests), R24 validators (118 tests); publication
+  and B0 runners syntax-verified.
 - **Failures:** Ubuntu 26.04 lost the Tauri apt packages (pinned 24.04); an
-  inherited progressive-fixture tie and cancel race (fixed); AppImage misses D1
-  at 89.9 MB (maintainer queue); no endpoint failures.
-- **Decisions added:** D-0101 to D-0113 (R4 scope, R6 subset, R46 gap, pool
+  inherited progressive-fixture tie and cancel race (fixed); the review
+  endpoint exhausted its credits (402, queue item); AppImage misses D1 at
+  89.9 MB (queue item).
+- **Decisions added:** D-0101 to D-0116 (R4 scope, R6 subset, R46 gap, pool
   backend/launch, review model, adjudication provenance, fixture/cancel, the
-  split-frozen assembly, the cancel return value).
-- **Next:** draft completion, review, adjudication, publish sdc-v2, B0 on
-  sdc-v2 dev, then the final report and WP-1.7 row.
+  split-frozen assembly, the cancel return value, the reply parser, the 402
+  stop, and the reject policy).
+- **Next:** top up the reviewer endpoint (or supply another non-drafter key),
+  finish the review, adjudicate the changed grades and the rejects, assemble
+  and publish sdc-v2, then the B0 re-baseline and the final report.
 
 Kept current by the commit that completes or changes an action: remove
 finished items and add the next ones, so this list never points at done work.
 
 ### Maintainer queue (ADR-0029)
+
+| Item | Options | Recommendation | Unblocks |
+|---|---|---|---|
+| sdc-v2 review stopped at 109/302: the reviewer endpoint answers HTTP 402 (payment required) | add credits to the key behind `SEEKY_DRAFT_BASE_URL`, or supply another non-drafter-family reviewer key/base URL (the reviewer identity must stay recorded) | top up the same endpoint: the 109 accepted replies are cached and the run resumes without rework (D-0115) | sdc-v2 publication, WP-4.7 on sdc-v2, the B0 re-baseline |
+| sdc-v2 review rejects: 81 of 109 verdicts reject queries as "unanswerable", but the rejected identifier exists in the corpus (only unpooled) | apply rejects (hides recall failures), keep the drafts and disclose (D-0116), or add whole-corpus answerability evidence to SPEC-0004 and adjudicate rejects | keep the drafts, publish the carried v1 judgments, disclose the reject rate; a v2 reviewer prompt or an adjudication path is a later decision | reviewer coverage of all 302 queries |
 
 Only the hard stops of ADR-0029 decision 5 wait here; agents keep working on
 everything else. Each item gives the question, the options, a

@@ -709,6 +709,9 @@ def run_adjudications(
         key, evidence = item
         try:
             result = adjudicate_pair(context, evidence)
+        except FatalClientError:
+            # Auth or credits: every remaining dispute would fail identically.
+            raise
         except ClientError as exc:
             result = {
                 "query_id": evidence.dispute.query_id,
@@ -726,7 +729,11 @@ def run_adjudications(
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         futures = [pool.submit(work, item) for item in todo]
         for done, future in enumerate(as_completed(futures), 1):
-            result = future.result()
+            try:
+                result = future.result()
+            except FatalClientError:
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
             counts["ok" if "adjudication" in result else "failed"] += 1
             if progress is not None and (done % 10 == 0 or done == len(futures)):
                 print(f"adjudicated {done}/{len(futures)} (failed {counts['failed']})", file=progress, flush=True)

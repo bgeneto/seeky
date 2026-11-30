@@ -19,7 +19,7 @@ REPO_ROOT = TOOL_ROOT.parents[1]
 sys.path.insert(0, str(TOOL_ROOT))
 
 from pool_drafter import cli  # noqa: E402
-from pool_drafter.client import Completion  # noqa: E402
+from pool_drafter.client import Completion, FatalClientError  # noqa: E402
 from pool_drafter.review import (  # noqa: E402
     CACHE,
     DOCUMENT_GRADE_KEYS,
@@ -109,6 +109,17 @@ def accept_reply(query_id: str) -> str:
             "notes": "checked every draft judgment against the text; no change",
         }
     )
+
+
+class FatalClient:
+    """Refuses the run on the first request, like an exhausted account."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def complete(self, messages):
+        self.calls += 1
+        raise FatalClientError("the model endpoint answered HTTP 402; check the key and its credits")
 
 
 class FakeClient:
@@ -555,6 +566,21 @@ class RunTests(ReviewFixture):
         context = ReviewContext(self.prompt, client, "FUPiA", REVIEWER, "sdc-v2", "sdc-v1", "dev")
         stats = run_reviews(context, [changed], self.cache_path(), workers=1)
         self.assertEqual((stats["cached"], stats["requested"]), (0, 1))
+
+    def test_a_fatal_endpoint_error_stops_the_run_instead_of_recording_failures(self):
+        client = FatalClient()
+        context = ReviewContext(self.prompt, client, "FUPiA", REVIEWER, "sdc-v2", "sdc-v1", "dev")
+        with self.assertRaises(FatalClientError):
+            run_reviews(
+                context,
+                [self.evidence(qid) for qid in ("q1", "q2", "q3", "q4", "q5")],
+                self.cache_path(),
+                workers=1,
+            )
+        # One worker may already be inside the second request; the rest are
+        # cancelled, and no per-query failure row is written.
+        self.assertLessEqual(client.calls, 2)
+        self.assertFalse(self.cache_path().exists())
 
     def test_workers_above_the_cap_are_refused(self):
         with self.assertRaises(ReviewError):
