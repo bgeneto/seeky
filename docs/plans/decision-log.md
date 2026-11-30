@@ -22,6 +22,24 @@ Entry format:
 
 ## Entries
 
+### D-0113 - `cancel()` returns false when the worker won the terminal race (2026-11-30)
+- By: orchestrator, WP-4.3/SPEC-0002-R32
+- Question: a slow runner can publish `Completed` between `request_cancel()` and
+  cancel's own `terminate(Cancelled)`, so `cancel()` returned true while the
+  session ended `Completed`; what does "true" mean?
+- Options: leave the test tolerant of either outcome, or make the return value
+  match the published terminal.
+- Chosen: `cancel()` returns `terminate(Cancelled)`'s first-wins result. True
+  now means the session actually transitioned to `Cancelled`; false covers an
+  already-terminal or already-completed session, including the worker winning
+  the race. The call remains non-blocking and idempotent; no update is
+  delivered after it returns. The test asserts `Cancelled` only when true and
+  accepts any terminal otherwise.
+- Revert: only with a different terminal-arbitration design; the R32 contract
+  (true = transitioned) stays.
+- Links: [SPEC-0002](../specs/SPEC-0002-engine-api.md) R32,
+  [D-0111](decision-log.md)
+
 ### D-0112 - sdc-v2 is assembled as a split-frozen successor of sdc-v1 (2026-11-30)
 - By: orchestrator, WP-1.7/SPEC-0004 R24
 - Question: `sdc-generator freeze-split` refuses a draft that already carries

@@ -12,6 +12,11 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- SPEC-0004-R24 validators and named tests (WP-1.7): the depth-20 pool union,
+  known/manual candidates, frozen-pool coverage and test-panel precedence are
+  checked by `sdc-generator`, with `pool_unjudged` in `judgments validate`;
+  `test_published_sdc_v2_pool_is_fully_judged` activates when `sdc-v2` is
+  published. R24 moves to Implemented only then.
 - `tools/sdc-v2` (SPEC-0004 4.7/5.6, D-0112): `assemble` builds the sdc-v2
   successor set from sdc-v1 plus a review-applied pool, `check` runs the
   generator validator and names the R24 tests, and `prepare-review` writes the
@@ -649,6 +654,10 @@ roadmap (§6), with the date.
   code.
 
 ### Fixed
+- `SearchSession::cancel()` returns the first-wins terminal result: true only
+  when the session actually transitioned to `Cancelled`, false if the worker
+  completed first, closing the slow-runner race (D-0113). No update is
+  delivered after it returns.
 - Deployed manifests now carry a deterministic per-kind parity load check (8
   query + 8 passage records by default) instead of the full 1,100-record
   evidence slice (D-0102): R6 cold start falls from 26.4 s to 2.01 s median on

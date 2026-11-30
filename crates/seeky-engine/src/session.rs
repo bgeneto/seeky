@@ -414,15 +414,19 @@ impl SearchSession {
         if !self.inner.request_cancel() {
             return false;
         }
-        let shared = self.inner.lock();
-        let (emissions, last_stage) = (shared.emissions, shared.last_stage);
-        drop(shared);
+        let (emissions, last_stage) = {
+            let shared = self.inner.lock();
+            (shared.emissions, shared.last_stage)
+        };
+        // `terminate` is first-wins: if the worker completed between the
+        // request and this publish, the session is already terminal and cancel
+        // did not transition it (SPEC-0002-R32). Returning the publish result
+        // keeps "true means Cancelled" true under that race.
         self.inner.terminate(SessionOutcome::Cancelled {
             last_stage,
             emissions,
             total_ns: self.inner.elapsed_ns(),
-        });
-        true
+        })
     }
 }
 
