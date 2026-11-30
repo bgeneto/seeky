@@ -22,6 +22,19 @@ Entry format:
 
 ## Entries
 
+### D-0108 - The sdc-v2 launcher allows 600 s per draft request (2026-11-30)
+- By: orchestrator, WP-1.7/SPEC-0004 R24
+- Question: the drafter's default per-request timeout is 180 s while a
+  reasoning reply is ~2,900 tokens and the endpoint can queue 16 of them; a
+  timed-out request is retried and only slows the cache.
+- Options: keep 180 s, or raise the per-request budget for this long job.
+- Chosen: `scripts/run-sdc-v2-dev.ps1` takes `-Timeout` (default 600 s) and
+  passes `--timeout` only in draft mode. The current in-flight run keeps 180 s;
+  every resume uses 600 s. No model, identity, brief, or output changes; the
+  cache is the source of truth.
+- Revert: pass `-Timeout 180` on the next run.
+- Links: [pool-drafter README](../../tools/pool-drafter/README.md), D-0107
+
 ### D-0107 - The sdc-v2 draft stays on the `FUPiA`/Inkling-2-Mini backend (2026-11-30)
 - By: orchestrator, WP-1.7/SPEC-0004 R24
 - Question: the `FUPiA` drafter emits about 1,020 reasoning tokens per pair

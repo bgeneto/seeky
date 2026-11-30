@@ -12,7 +12,8 @@
 param(
     [ValidateSet("draft", "emit", "plan")][string]$Mode = "draft",
     [int]$Limit = 0,
-    [ValidateRange(1, 16)][int]$Workers = 16
+    [ValidateRange(1, 16)][int]$Workers = 16,
+    [int]$Timeout = 600
 )
 
 $ErrorActionPreference = "Stop"
@@ -39,7 +40,7 @@ if ($Mode -ne "plan") {
     )
 }
 if ($Mode -eq "draft") {
-    $arguments += @("--workers", "$Workers")
+    $arguments += @("--workers", "$Workers", "--timeout", "$Timeout")
     if ($Limit -gt 0) { $arguments += @("--limit", "$Limit") }
 }
 & python @arguments
