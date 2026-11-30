@@ -12,6 +12,13 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- **Generation lease (WP-4.3):** a reader pins the published generation set
+  under the promotion lock and each snapshot opens against the leased
+  generation, so a concurrent promotion cannot invalidate a read; dropping
+  the lease releases the pin deterministically.
+- **Provision capability/coverage snapshot (WP-6.2):** the engine exposes a
+  path-free `ProvisionSnapshot` with its capabilities and per-class coverage,
+  and CI builds `seeky-provision --features http` on Linux.
 - **Failed searches recover (SPEC-0014-R27):** a session that terminates
   `Failed` keeps the last result list, shows one localized error keyed by
   the typed cause, and offers a retry of the same query; completed,
