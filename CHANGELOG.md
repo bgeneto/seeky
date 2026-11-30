@@ -12,6 +12,12 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- **Indexing:** the structured extractor is the engine's default;
+  `SEEKY_CHUNK_PROFILE` selects only the benchmark chunking plan, the as-built
+  text facade is removed, ODT/RTF/EPUB/EML and the data formats are indexed,
+  empty and image-only files keep a file row with a typed `Empty`/`ImageOnly`
+  job reason, and source files are classified from SPEC-0008 Appendix A. The
+  SPEC-0002 lexical golden is baseline 2 (D-0015).
 - **Default text embedder (provisional):** ADR-0043 names
   `bekko-embedding-v1-a8m@c721113d` (official `published_mixed` ONNX, CPU) as
   the default; the offline pack recipe, the emitted `model.json`, its
