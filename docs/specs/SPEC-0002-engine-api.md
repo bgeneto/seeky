@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| Status | Implemented (v1, v1.1; §5.5 amended in v1.2); v2 Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
-| Version | 0.9 (API v1; v1.1 evaluation extension implemented by WP-1.2; §5.5 golden-baseline clause added 2026-11-29; API v2 progressive search accepted for WP-4.3) |
+| Status | Implemented (v1, v1.1; §5.5 amended in v1.2); v2 Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029); API v2.1 terminal-failure transport proposed for WP-4.3 (ADR-0029 review pending) |
+| Version | 0.10 (API v1; v1.1 evaluation extension implemented by WP-1.2; §5.5 golden-baseline clause added 2026-11-29; API v2 progressive search accepted for WP-4.3; API v2.1 adds the terminal-failure transport) |
 | Owner | Maintainer |
 | Phase / work packages | Phase 0 — WP-0.2, WP-0.3; Phase 1 — prerequisite for WP-1.2, WP-1.6, and B0 (SPEC-0003 H1); Phase 4 — WP-4.3, and the API prerequisite for WP-7.3–WP-7.5, WP-7.7 |
 | Crates touched | `seeky-core`, `seeky-extract`, `seeky-infer`, `seeky-store`, `seeky-search`, `seeky-engine`, `seeky-desktop`; v1.1 adds no crate and no shell change; v2 adds session and update types to `seeky-core`, a progressive emission seam to `seeky-search`, session runner and config plumbing to `seeky-engine`, and three shell commands |
@@ -303,6 +303,7 @@ behavior. Index and search timings must not be claimed better or worse.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.10 | 2026-11-30 | API v2.1: `start_search`'s channel carries `SessionMessage` (`Update` or one typed `Failed`), with a category-only payload and untagged serialization so an update's wire bytes are unchanged; §10.4.1/§10.4.5. R35 stays Open (its named failure test is not yet the shipped one); R46's transport note is satisfied by the WP-4.3 tests. |
 | 0.1 | 2026-11-27 | Initial draft of API v1 |
 | 0.2 | 2026-11-27 | Accepted; open allowlist decided: source files are never opened directly (ADR-0024) |
 | 0.2 | 2026-11-27 | WP-0.2 implemented R2-R4, the engine halves of R1/R6, and R9-R16; R5, R7, R8, and the shell halves of R1/R6 remain for WP-0.3 |
@@ -1154,6 +1155,27 @@ Dependency map for the consuming specs and phases:
 `Highlight`, `SnippetStrategy`, and `ProvisionCapabilities` are reused
 unchanged. The following are new.
 
+`start_search`'s channel carries `SessionMessage` (API v2.1, D-0103): the v1
+updates, or exactly one terminal failure after the updates the session kept.
+
+```rust
+/// What start_search's channel carries. Untagged: an Update's wire bytes are
+/// the v1 SearchUpdate bytes, so no client sees a new shape for a success.
+#[derive(Clone, Debug, Serialize)]
+#[serde(untagged)]
+pub enum SessionMessage {
+    Update(Box<SearchUpdate>),
+    Failed(SessionFailure),
+}
+
+/// Category only: never error text, a path, or document content.
+#[derive(Clone, Debug, Serialize)]
+pub struct SessionFailure {
+    pub session_id: SessionId,
+    pub cause: SessionFailureCause, // store | generation_unavailable | shutdown_timeout | ranking | internal
+}
+```
+
 ```rust
 /// Process-local, opaque, monotonic. Never derived from content or user data.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize)]
@@ -1374,9 +1396,11 @@ or error changes.
 
 Each body is a call plus error mapping and, for `start_search`, the forwarding
 loop that is the single declared §4.4 v2 transport exception; it only moves
-updates and never inspects or ranks them. The channel is
-`tauri::ipc::Channel<SearchUpdate>` (architecture §6); the shell never touches
-the engine's worker or store.
+messages and never inspects or ranks them. The channel is
+`tauri::ipc::Channel<SessionMessage>` (architecture §6; API v2.1 adds the
+`Failed` variant, sent exactly once for the active session when it terminates
+as `Failed`, with a category-only payload); the shell never touches the
+engine's worker or store.
 
 #### 10.4.6 Configuration snapshot v2
 
