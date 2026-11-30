@@ -16,13 +16,107 @@
 
 use std::sync::{Arc, RwLock};
 
+use std::collections::HashSet;
+
 use seeky_core::{
-    ActiveModelDescriptor, CapabilityKind, CapabilityState, ProvisionCapabilities, SpaceRecipe,
+    ActiveModelDescriptor, AssetClass, AssetEntry, CapabilityKind, CapabilityState,
+    DependencyLicense, ProvisionCapabilities, SpaceRecipe, ThirdPartyNotices,
 };
 use seeky_provision::{
-    ProvisionEvent, ProvisionEventSink, ProvisionSnapshot, Provisioner, SemanticParity,
+    LicenseGate, NoticesError, ProvisionEvent, ProvisionEventSink, ProvisionSnapshot, Provisioner,
+    SemanticParity, build_notices, embedded_manifest_bytes, parse_manifest,
 };
 use seeky_store::GenerationSnapshot;
+
+/// One optional pack the settings surface may offer (SPEC-0014-R46).
+///
+/// The value is path-free: an asset identifier, the capability kind, the
+/// manifest's download size, and the SPDX licence. `license_file` and
+/// `notice_file` stay in the manifest. A pack that the installed build's
+/// manifest does not name is absent, not rendered as unavailable.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OptionalPack {
+    /// Manifest asset identifier. Not a filesystem path (SPEC-0013-R11).
+    pub id: String,
+    /// `"ocr"` or `"visual"`.
+    pub kind: String,
+    /// Sum of the manifest file sizes, in bytes. Nothing is downloaded.
+    pub bytes: u64,
+    /// SPDX licence expression from the manifest. Not a path.
+    pub spdx: String,
+    /// Whether the provisioner reports the asset installed. Default is off.
+    pub installed: bool,
+}
+
+/// Optional packs named by a manifest (SPEC-0014-R46).
+///
+/// Only `ocr-pack` and `visual-pack` are settings packs. Every other class is
+/// ignored. The list is ordered by kind, then asset id. An asset whose sizes
+/// overflow `u64` is omitted rather than wrapping.
+#[must_use]
+pub fn optional_packs_of(assets: &[AssetEntry], installed: &HashSet<String>) -> Vec<OptionalPack> {
+    let mut packs = Vec::new();
+    for asset in assets {
+        let kind = match asset.class {
+            AssetClass::OcrPack => "ocr",
+            AssetClass::VisualPack => "visual",
+            _ => continue,
+        };
+        let Some(bytes) = asset.total_bytes() else {
+            continue;
+        };
+        packs.push(OptionalPack {
+            id: asset.id.to_string(),
+            kind: kind.to_owned(),
+            bytes,
+            spdx: asset.license.spdx.clone(),
+            installed: installed.contains(asset.id.as_str()),
+        });
+    }
+    packs.sort_by(|left, right| {
+        left.kind
+            .cmp(&right.kind)
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    packs
+}
+
+/// Optional packs of the manifest compiled into this build.
+///
+/// Reads the embedded bytes only. It does not open a socket and does not
+/// change the OCR capability (ADR-0049).
+#[must_use]
+pub fn optional_packs_from_embedded() -> Vec<OptionalPack> {
+    let Some(bytes) = embedded_manifest_bytes(seeky_provision::DEFAULT_CHANNEL) else {
+        return Vec::new();
+    };
+    let Ok(manifest) = parse_manifest(bytes) else {
+        return Vec::new();
+    };
+    optional_packs_of(&manifest.assets, &HashSet::new())
+}
+
+/// Notices for the embedded manifest when no provisioner is attached.
+///
+/// Installed assets are empty: nothing has been provisioned. `dependencies`
+/// are the compiled-in licences the caller supplies. The document is the same
+/// builder `Provisioner::notices` uses (SPEC-0013-R26).
+///
+/// # Errors
+///
+/// [`NoticesError::NoVerifiedManifest`] when this build has no embedded
+/// manifest, and [`NoticesError::Violation`] when a dependency fails the
+/// ADR-0022 gate.
+pub fn notices_from_embedded(
+    dependencies: &[DependencyLicense],
+) -> Result<ThirdPartyNotices, NoticesError> {
+    let bytes = embedded_manifest_bytes(seeky_provision::DEFAULT_CHANNEL)
+        .ok_or(NoticesError::NoVerifiedManifest)?;
+    let manifest = parse_manifest(bytes).map_err(|_| NoticesError::NoVerifiedManifest)?;
+    build_notices(&manifest.manifest_id, &[], dependencies, LicenseGate::new())
+        .map_err(NoticesError::from)
+}
 
 /// What an installation can do before any asset exists (SPEC-0013-R17).
 ///
@@ -60,6 +154,26 @@ pub trait ProvisionStatusSource: Send + Sync + 'static {
             coverage: Vec::new(),
         }
     }
+
+    /// The deterministic notices document (SPEC-0013-R26).
+    ///
+    /// The default is "no manifest", so a test double that only knows
+    /// capabilities stays valid. [`Provisioner`] forwards to
+    /// [`Provisioner::notices`].
+    fn notices(
+        &self,
+        _dependencies: &[DependencyLicense],
+    ) -> Result<ThirdPartyNotices, NoticesError> {
+        Err(NoticesError::NoVerifiedManifest)
+    }
+
+    /// Optional packs with size and licence (SPEC-0014-R46).
+    ///
+    /// The default is an empty list: a pack the source does not name is not
+    /// invented. Nothing is downloaded.
+    fn optional_packs(&self) -> Vec<OptionalPack> {
+        Vec::new()
+    }
 }
 
 impl ProvisionStatusSource for Provisioner {
@@ -73,6 +187,28 @@ impl ProvisionStatusSource for Provisioner {
 
     fn snapshot(&self) -> ProvisionSnapshot {
         Provisioner::snapshot(self)
+    }
+
+    fn notices(
+        &self,
+        dependencies: &[DependencyLicense],
+    ) -> Result<ThirdPartyNotices, NoticesError> {
+        // SPEC-0013-R26: the engine forwards the provisioner's document. The
+        // licence gate is the provisioner's own (R25). No download.
+        Provisioner::notices(self, dependencies, self.license_gate())
+    }
+
+    fn optional_packs(&self) -> Vec<OptionalPack> {
+        let Some(verified) = self.manifest() else {
+            return Vec::new();
+        };
+        let installed = self
+            .installed_set()
+            .assets
+            .iter()
+            .map(|asset| asset.id.as_str().to_owned())
+            .collect();
+        optional_packs_of(&verified.manifest().assets, &installed)
     }
 }
 
@@ -121,6 +257,41 @@ impl ProvisioningLink {
             .ok()
             .and_then(|source| source.as_ref().map(|source| source.capabilities()))
             .unwrap_or_else(lexical_first_capabilities)
+    }
+
+    /// The attached source's notices document (SPEC-0013-R26).
+    ///
+    /// `NoVerifiedManifest` when nothing is attached or the source has not
+    /// loaded a manifest. The engine then uses the embedded manifest.
+    pub fn notices(
+        &self,
+        dependencies: &[DependencyLicense],
+    ) -> Result<ThirdPartyNotices, NoticesError> {
+        self.source
+            .read()
+            .ok()
+            .and_then(|source| source.as_ref().map(|source| source.notices(dependencies)))
+            .unwrap_or(Err(NoticesError::NoVerifiedManifest))
+    }
+
+    /// Optional packs from the attached source, or an empty list when none is
+    /// attached (SPEC-0014-R46). The caller falls back to the embedded manifest.
+    #[must_use]
+    pub fn optional_packs(&self) -> Vec<OptionalPack> {
+        self.source
+            .read()
+            .ok()
+            .and_then(|source| source.as_ref().map(|source| source.optional_packs()))
+            .unwrap_or_default()
+    }
+
+    /// Whether a provisioner is attached.
+    #[must_use]
+    pub fn is_attached(&self) -> bool {
+        self.source
+            .read()
+            .ok()
+            .is_some_and(|source| source.is_some())
     }
 
     /// The capability value plus path-free installed coverage, or the
@@ -336,5 +507,70 @@ mod tests {
             &descriptor(Some("fake/test")),
             None
         ));
+    }
+
+    fn pack(
+        class: seeky_core::AssetClass,
+        id: &str,
+        bytes: u64,
+        spdx: &str,
+    ) -> seeky_core::AssetEntry {
+        use seeky_core::{
+            AssetFile, AssetId, AssetLicense, FileRole, LicenseStatus, PlatformArch, PlatformOs,
+            PlatformReq,
+        };
+        seeky_core::AssetEntry {
+            id: AssetId(id.to_owned()),
+            class,
+            version: "1".to_owned(),
+            provider: "cpu".to_owned(),
+            platform: PlatformReq {
+                os: PlatformOs::Any,
+                arch: PlatformArch::Any,
+                isa_min: None,
+            },
+            hardware: None,
+            license: AssetLicense {
+                spdx: spdx.to_owned(),
+                status: LicenseStatus::Allowed,
+                license_file: format!("licenses/{id}/LICENSE.txt"),
+                notice_file: format!("licenses/{id}/NOTICE.txt"),
+                upstream_url: None,
+            },
+            files: vec![AssetFile {
+                role: FileRole::Onnx,
+                path: format!("models/{id}/model.onnx"),
+                bytes,
+                sha256: [0; 32],
+            }],
+        }
+    }
+
+    // SPEC-0014-R46: a pack entry carries its download size and SPDX licence,
+    // is off until installed, and a class the manifest does not name is absent.
+    // The licence file path never leaves the projection.
+    #[test]
+    fn pack_entry_shows_size_and_licence_and_omits_an_absent_pack() {
+        use seeky_core::AssetClass;
+        let assets = vec![
+            pack(AssetClass::EmbeddingModel, "embed/text", 9, "MIT"),
+            pack(AssetClass::OcrPack, "ocr/example", 1_200, "Apache-2.0"),
+        ];
+        let packs = optional_packs_of(&assets, &std::collections::HashSet::new());
+        assert_eq!(packs.len(), 1, "the embedding model is not a settings pack");
+        assert_eq!(packs[0].kind, "ocr");
+        assert_eq!(packs[0].id, "ocr/example");
+        assert_eq!(packs[0].bytes, 1_200);
+        assert_eq!(packs[0].spdx, "Apache-2.0");
+        assert!(!packs[0].installed, "optional packs are off by default");
+        assert!(packs.iter().all(|pack| pack.kind != "visual"));
+        let json = serde_json::to_string(&packs).expect("serializes");
+        assert!(!json.contains("license_file"));
+        assert!(!json.contains("notice_file"));
+        assert!(!json.contains("models/"));
+
+        let mut installed = std::collections::HashSet::new();
+        installed.insert("ocr/example".to_owned());
+        assert!(optional_packs_of(&assets, &installed)[0].installed);
     }
 }

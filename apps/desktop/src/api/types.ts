@@ -116,6 +116,39 @@ export type CapabilityState =
 /** `ProvisionCapabilities` is a transparent list of `[kind, state]` pairs. */
 export type ProvisionCapabilities = [CapabilityKind, CapabilityState][];
 
+/**
+ * One optional pack on the capabilities projection (SPEC-0014-R46).
+ * Path-free: identifier, kind, download size, and SPDX licence.
+ */
+export type OptionalPack = {
+  id: string;
+  kind: string;
+  bytes: number;
+  spdx: string;
+  installed: boolean;
+};
+
+/**
+ * `get_capabilities` (SPEC-0014-R46). `capabilities` is the provisioner value;
+ * `packs` is empty when the installed manifest names no optional pack.
+ */
+export type CapabilitiesProjection = {
+  capabilities: ProvisionCapabilities;
+  packs: OptionalPack[];
+};
+
+/**
+ * The capability list from either the historical array or the projection.
+ * Callers that only need states keep working when the command grows `packs`.
+ */
+export function capabilitiesOf(
+  value: ProvisionCapabilities | CapabilitiesProjection | null | undefined,
+): ProvisionCapabilities {
+  if (Array.isArray(value)) return value;
+  if (value && Array.isArray(value.capabilities)) return value.capabilities;
+  return [];
+}
+
 /** In-process diagnostic data; schema 2 (§4.8.2). Never shown as a claim. */
 export type SearchTelemetry = {
   schema_version: number;
@@ -464,10 +497,25 @@ export type ProviderEvent =
   | { compiled_cache_hit: { provider: ProviderId; variant_id: string } }
   | { compiled_cache_miss: { provider: ProviderId; variant_id: string } };
 
+/** One provider the process can offer (SPEC-0012 §4.2). No path. */
+export type ProviderAvailability = {
+  id: ProviderId;
+  state: ProviderState;
+  driver_version: string | null;
+  library_bytes: number;
+};
+
 /** The versioned provider diagnostic surface (SPEC-0012 §4.3). */
 export type ProviderDiagnostics = {
   schema_version: number;
   events: ProviderEvent[];
+  /** Present on the command's initial read (SPEC-0014-R43). */
+  providers?: ProviderAvailability[];
+};
+
+/** `set_provider_policy` reply. `auto`, `cpu`, or `cuda`. */
+export type ProviderPolicyView = {
+  policy: "auto" | "cpu" | "cuda";
 };
 
 /**

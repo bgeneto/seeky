@@ -36,6 +36,11 @@ pub(crate) const KEY_PROBE_TIMEOUT_MS: &str = "providers.probe_timeout_ms";
 pub(crate) const KEY_COMPILE_TIMEOUT_MS: &str = "providers.compile_timeout_ms";
 pub(crate) const KEY_COMPILED_CACHE_ENABLED: &str = "providers.compiled_cache_enabled";
 pub(crate) const KEY_ENERGY_REPORTING: &str = "providers.energy_reporting";
+/// `providers.use_gpu_for_background_indexing` (SPEC-0012-R9, ADR-0050).
+pub(crate) const KEY_USE_GPU_FOR_BACKGROUND_INDEXING: &str =
+    "providers.use_gpu_for_background_indexing";
+/// User dismissal of the CUDA pack offer (SPEC-0012-R10, SPEC-0014-R69).
+pub(crate) const KEY_CUDA_OFFER_DISMISSED: &str = "providers.cuda_offer_dismissed";
 
 /// The effective `providers.*` configuration (SPEC-0012 §4.5).
 ///
@@ -62,6 +67,17 @@ pub struct ProviderSettings {
     pub compiled_cache_enabled: bool,
     /// `providers.energy_reporting` (WP-5.2, ADR-0025).
     pub energy_reporting: bool,
+    /// `providers.use_gpu_for_background_indexing` (SPEC-0012-R9).
+    ///
+    /// Default `true`. The value is consulted only once a CUDA pack is
+    /// installed; this build persists it and does not select a GPU from it
+    /// (power and full-speed enforcement is WP-5.8).
+    pub use_gpu_for_background_indexing: bool,
+    /// Whether the user dismissed the CUDA pack offer (SPEC-0012-R10).
+    ///
+    /// `false` until [`Engine::dismiss_cuda_pack_offer`](crate::Engine::dismiss_cuda_pack_offer).
+    /// A reset clears it so the offer may be raised again.
+    pub cuda_offer_dismissed: bool,
 }
 
 impl Default for ProviderSettings {
@@ -75,6 +91,8 @@ impl Default for ProviderSettings {
             compile_timeout_ms: 120_000,
             compiled_cache_enabled: false,
             energy_reporting: true,
+            use_gpu_for_background_indexing: true,
+            cuda_offer_dismissed: false,
         }
     }
 }
@@ -127,6 +145,16 @@ impl ProviderSettings {
             && let Some(flag) = parse_bool(&value)
         {
             settings.energy_reporting = flag;
+        }
+        if let Some(value) = lookup(KEY_USE_GPU_FOR_BACKGROUND_INDEXING)
+            && let Some(flag) = parse_bool(&value)
+        {
+            settings.use_gpu_for_background_indexing = flag;
+        }
+        if let Some(value) = lookup(KEY_CUDA_OFFER_DISMISSED)
+            && let Some(flag) = parse_bool(&value)
+        {
+            settings.cuda_offer_dismissed = flag;
         }
         settings
     }

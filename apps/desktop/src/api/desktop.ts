@@ -21,6 +21,7 @@ import type {
   IndexEvent,
   IndexStatus,
   IndexStatusView,
+  CapabilitiesProjection,
   ProviderDiagnostics,
   ProvisionCapabilities,
   ProvisionEvent,
@@ -30,7 +31,7 @@ import type {
   SessionMessage,
   StartSearchRequest,
 } from "./types.ts";
-import { sessionFailureCause } from "./types.ts";
+import { capabilitiesOf, sessionFailureCause } from "./types.ts";
 import type {
   DocumentView,
   EngineInfo,
@@ -310,10 +311,10 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
       return result === "already_finished" ? "already_finished" : "cancelled";
     },
     async getCapabilities() {
-      const capabilities = await transport.invoke<ProvisionCapabilities>(
-        COMMANDS.getCapabilities,
-      );
-      return Array.isArray(capabilities) ? capabilities : [];
+      const capabilities = await transport.invoke<
+        ProvisionCapabilities | CapabilitiesProjection
+      >(COMMANDS.getCapabilities);
+      return capabilitiesOf(capabilities);
     },
     onCapabilitiesChanged(listener) {
       return transport.listen(CAPABILITIES_CHANGED_EVENT, () => listener());
@@ -441,10 +442,10 @@ export function createIndexingApi(transport: DesktopTransport): IndexingApi {
       await transport.invoke<void>(INDEX_COMMANDS.cancelIndex);
     },
     async getCapabilities() {
-      const capabilities = await transport.invoke<ProvisionCapabilities>(
-        COMMANDS.getCapabilities,
-      );
-      return Array.isArray(capabilities) ? capabilities : [];
+      const capabilities = await transport.invoke<
+        ProvisionCapabilities | CapabilitiesProjection
+      >(COMMANDS.getCapabilities);
+      return capabilitiesOf(capabilities);
     },
     onCapabilitiesChanged(listener) {
       return transport.listen(CAPABILITIES_CHANGED_EVENT, () => listener());

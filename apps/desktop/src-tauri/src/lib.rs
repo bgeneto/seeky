@@ -1,8 +1,7 @@
 use anyhow::Context;
 use seeky_engine::{
     Engine, EngineConfig, EngineEvents, EngineInfo, EngineStatus, IndexHealth, IndexProgress,
-    IndexSummary, ProvisionCapabilities, Root, SearchRequest, SearchResponse, SessionId,
-    SessionMessage,
+    IndexSummary, Root, SearchRequest, SearchResponse, SessionId, SessionMessage,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -166,11 +165,12 @@ fn cancel_search(
         .map_err(|error| error.to_string())
 }
 
-/// SPEC-0002-R46: one `Engine::capabilities` call, unchanged to the webview.
+/// SPEC-0002-R46 and SPEC-0014-R46: the capability value plus pack size and
+/// licence. The capability list is the provisioner's, unchanged.
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
-fn get_capabilities(state: State<'_, Engine>) -> ProvisionCapabilities {
-    state.capabilities()
+fn get_capabilities(state: State<'_, Engine>) -> projections::CapabilitiesProjection {
+    projections::capabilities_projection(state.inner())
 }
 
 #[tauri::command]
@@ -329,7 +329,14 @@ pub fn run() {
             projections::reindex,
             projections::config_snapshot,
             projections::get_provider_diagnostics,
-            projections::reveal_document
+            projections::reveal_document,
+            projections::get_notices,
+            projections::get_code_indexing,
+            projections::set_code_indexing,
+            projections::set_provider_policy,
+            projections::dismiss_cuda_pack_offer,
+            projections::reset_cuda_pack_offer,
+            projections::set_use_gpu_for_background_indexing
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -452,5 +459,34 @@ mod tests {
             std::env::temp_dir().join(format!("seeky-missing-document-{}.pdf", std::process::id()));
         let _ = std::fs::remove_file(&path);
         assert!(ensure_document_exists(&path).is_err());
+    }
+
+    /// SPEC-0014: every settings command this lane adds is on the invoke
+    /// allowlist. The webview capability file and the CSP are not touched.
+    #[test]
+    fn settings_commands_are_on_the_invoke_allowlist() {
+        let source = include_str!("lib.rs");
+        for command in [
+            "get_notices",
+            "get_code_indexing",
+            "set_code_indexing",
+            "set_provider_policy",
+            "dismiss_cuda_pack_offer",
+            "reset_cuda_pack_offer",
+            "set_use_gpu_for_background_indexing",
+            "get_capabilities",
+            "get_provider_diagnostics",
+        ] {
+            assert!(
+                source.contains(&format!("projections::{command}"))
+                    || source.contains(&format!("fn {command}(")),
+                "{command} is not registered"
+            );
+        }
+        let capabilities = include_str!("../capabilities/default.json");
+        assert!(!capabilities.contains("opener"));
+        let config = include_str!("../tauri.conf.json");
+        assert!(config.contains("default-src 'self'"));
+        assert!(!config.contains("unsafe-eval"));
     }
 }

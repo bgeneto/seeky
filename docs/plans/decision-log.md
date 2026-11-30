@@ -22,6 +22,38 @@ Entry format:
 
 ## Entries
 
+### D-0155 — History commit, clear, and turn-off timing (2026-11-30)
+- By: acceptance reviewer llm:grok@2026-11-30, WP-7.10
+- Question: who owns the dwell, and when does turning history off delete entries?
+- Options: an engine-owned dwell versus the desktop commit module; clear-all with or without confirmation; record a filter change at admission versus on dwell or open/reveal; group repeated queries versus one row each; Escape cancels search versus closing History first; delete when the turn-off dialog opens versus only on confirm.
+- Chosen: the desktop module owns the 2 s dwell (SPEC-0014 §7.6 Q1). Clear asks; one-row delete does not (Q2). Enter, Search, and Retry record on admission; a filter change waits for dwell or open/reveal (Q3). No grouping (Q4). Escape closes History or its dialog before it cancels search (Q5). Opening the turn-off dialog stops recording and does not delete; cancel keeps every entry and resumes recording; only confirm calls `set_search_history_enabled(false)` (Q6, R76).
+- Revert: move the dwell into the engine, or delete history when the turn-off dialog opens.
+- Links: [PR #138](https://github.com/bgeneto/seeky/pull/138), [ADR-0045](../adr/0045-local-search-history.md) decisions 3, 4, and 6, [SPEC-0014](../specs/SPEC-0014-desktop-experience.md) §3.3 and §7.6
+
+### D-0154 — History filter encoding, ids, and time (2026-11-30)
+- By: acceptance reviewer llm:grok@2026-11-30, WP-7.10
+- Question: how does a history row store a folder filter, its id, and the 180-day cutoff?
+- Options: omit folder scope; store absolute paths; store canonical filter JSON with `root_id` and `relative_prefix` only. Reused rowids versus `AUTOINCREMENT` and decimal id strings. Calendar months versus 180 × 86,400 seconds.
+- Chosen: canonical filter JSON with no absolute path (SPEC-0002 §11.7 Q4); `AUTOINCREMENT` and decimal strings (Q6); UTC Unix milliseconds and a strict 180 × 86,400-second cutoff, with no query-length cap (Q7, Q8).
+- Revert: a superseding spec change for any one of those choices.
+- Links: [PR #138](https://github.com/bgeneto/seeky/pull/138), [ADR-0045](../adr/0045-local-search-history.md) decisions 1, 2, and 5, [SPEC-0002](../specs/SPEC-0002-engine-api.md) §11
+
+### D-0153 — Unknown `search.history.enabled` is not a wipe (2026-11-30)
+- By: acceptance reviewer llm:grok@2026-11-30, WP-7.10
+- Question: what does a value other than absent, `1`, or `0` mean?
+- Options: treat any value other than absent or `1` as off and wipe on open; skip retention for that value; record nothing, leave the key, do not wipe, and still age- and cap-evict on open.
+- Chosen: the third. `record_search` returns `Ok(None)` and writes nothing; the key is unchanged; open does not take the R56 wipe and still age- and cap-evicts with the R55 mechanism; `search_history_enabled()` returns false and the Settings switch shows off (SPEC-0002 R54, R56, §11.7 Q5; SPEC-0014 R76).
+- Revert: treat that value as `0`, including the open-path wipe.
+- Links: [PR #138](https://github.com/bgeneto/seeky/pull/138), [ADR-0045](../adr/0045-local-search-history.md) decisions 5 and 6, [SPEC-0002](../specs/SPEC-0002-engine-api.md) §11, [SPEC-0014](../specs/SPEC-0014-desktop-experience.md) R76
+
+### D-0152 — History deletion mechanism (2026-11-30)
+- By: acceptance reviewer llm:grok@2026-11-30, WP-7.10
+- Question: how does a deleted history row become unrecoverable from the store file?
+- Options: process-wide `secure_delete`; plain `DELETE`; scoped `secure_delete` plus overwrite and a WAL checkpoint.
+- Chosen: scoped `secure_delete`, overwrite of `query` and `filters_json` before `DELETE`, and a WAL checkpoint, for every history removal including age and cap eviction and the open-path wipe when the key is `0` (SPEC-0002 R55, §11.7 Q3). Index writes keep `secure_delete` off.
+- Revert: a superseding spec change that names a different mechanism.
+- Links: [PR #138](https://github.com/bgeneto/seeky/pull/138), [ADR-0045](../adr/0045-local-search-history.md) decision 6, [SPEC-0002](../specs/SPEC-0002-engine-api.md) §11
+
 ### D-0151 — New-index cross-lingual drop is `sdc-v2` pooling bias; refresh the dev pool before any routing change (2026-11-30)
 - By: maintainer-directed investigation, WP-1.1/WP-4.9
 - Question: is the 45.07 → 24.63 (−20.44) `cross_language` drop on the 8,110-document index a retrieval regression requiring a cross-lingual routing rule?
