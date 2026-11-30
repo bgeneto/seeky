@@ -14,8 +14,10 @@ roadmap (§6), with the date.
 ### Added
 - Settings commands for notices, optional-pack size and licence, source-code
   indexing, the provider policy, the CUDA offer dismissal, and whether the
-  GPU may be used for background indexing. The Settings screen does not show
-  the new controls yet.
+  GPU may be used for background indexing. Settings now shows notices, pack
+  size and licence, the provider list, the offer dismissal, and the
+  source-code control ([PR #144](https://github.com/bgeneto/seeky/pull/144)).
+  The GPU install confirmation is not in 1.0.
 - Local search history is specified and accepted (SPEC-0002 R50–R60,
   SPEC-0014 R72–R79, ADR-0045, D-0152–D-0155). The feature is not built yet.
 - **Pool-completeness diagnostics in `seeky-eval` / `seeky-bench` (SPEC-0003-R34, D-0105):**
