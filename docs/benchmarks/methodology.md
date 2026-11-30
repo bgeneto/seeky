@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted protocol (budgets provisional until locked by ADR after the Phase 1 baseline) |
+| Status | Accepted protocol (S/I/R/D budgets locked v1 by ADR-0040; O/V provisional until their Stage B) |
 | Date | 2026-11-27 |
 | Governs | Datasets, metrics, hardware tiers, budgets, statistics, decision rules, model bake-off protocol, reporting |
 | Related | [ADR-0017](../adr/0017-spec-and-benchmark-driven-development.md), [candidates](candidates.md), [report template](_report-template.md) |
@@ -203,9 +203,13 @@ RAM, OS build, driver versions, inference-engine version, commit, config hash).
 
 ## 5. Budgets
 
-**Provisional.** Locked by an ADR after the Phase 1 baseline (B0) is measured;
-changing a locked budget requires a new ADR. Unless noted: T1, CPU-only, warm,
-`sdc-m` scale (~1M passages).
+**Locked v1 (O/V provisional)** by
+[ADR-0040](../adr/0040-locked-budgets-v1.md) after the B0 baseline; O1-O4 and
+V1-V5 (§5.4, §5.6) stay provisional until their own Stage B. A locked value
+changes only through a superseding ADR. Unless noted: T1, CPU-only, warm,
+`sdc-m` scale (~1M passages). A budget is verified only by a scale run at the
+stated tier and corpus; B0 is a supported-subset baseline, not that
+verification.
 
 ### 5.1 Search
 

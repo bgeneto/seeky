@@ -22,6 +22,89 @@ Entry format:
 
 ## Entries
 
+### D-0097 — S/I/R/D budgets are locked v1; O/V stay provisional (2026-11-30)
+- By: orchestrator; accepted by the delegated reviewer under ADR-0029
+  (llm:deepseek-flash@2026-11-30)
+- Question: lock the methodology's S/I/R/D budgets after the B0 baseline, or
+  keep them provisional until a full-coverage `sdc-m` run exists?
+- Options: lock at the methodology §5 values; adjust them to the B0 subset;
+  lock only the budgets the B0 verifies; wait.
+- Chosen: lock S1-S6, I1-I5, R1-R6, and D1/D2 at their §5 values under
+  [ADR-0040](../adr/0040-locked-budgets-v1.md); O1-O4/V1-V5 stay provisional
+  until their own Stage B; Q1-Q8 are not locked or claimed. B0 is a
+  supported-subset baseline (5,589/9,000 documents, 5,829 chunks), not the
+  scale verification: R1 (750 MB), R4 (4.29 GB/1M lexical and 7.77 GB/1M dense,
+  index-only), R6 (26.58 s) and projected I3 (~31.4 min/100k) are recorded as
+  misses; S5 dense is at the ceiling (1.477, CI [1.440, 1.502]). D1 is a
+  provisional pass without PDFium (final in WP-9.4); no NPU budget is locked
+  (ADR-0038, 1.0 CPU-only).
+- Revert: only a superseding ADR may change a locked value; the recorded B0
+  numbers stay as measured.
+- Links: [ADR-0040](../adr/0040-locked-budgets-v1.md),
+  [methodology](../benchmarks/methodology.md) §5,
+  [B0 performance](../benchmarks/results/2026-11-30-baseline-b0/report.md),
+  [B0 quality](../benchmarks/results/2026-11-30-baseline-b0/quality-dev.md),
+  D-0092, D-0094
+
+### D-0096 — The B0 variant set waits for `search_ranked`, not a hand-wired harness (2026-11-30)
+- By: orchestrator, WP-1.7
+- Question: should dense-only, filename-only and the Gety 0.2/0.8 reference
+  be approximated by editing the bench or the engine config now?
+- Options: hand-wire a ranking config in the harness, or wait for the
+  evaluation entry point.
+- Chosen: wait. `RankingConfig` already models zero candidate depths, but
+  `Engine::search_with` rebuilds `baseline_config` from hardcoded depths and
+  `SearchOptions` has no ranking field; the missing API is
+  `Engine::search_ranked` (SPEC-0010-R58, Open) plus the v2 snapshot's ranking
+  hash (WP-4.3). Hand-wiring would also risk two variants sharing one
+  `config_hash`, a silent comparison bug. Gety's raw-score
+  `0.2*(-bm25) + 0.8*cosine` is also outside the closed `FusionKind` set
+  (`Convex` min-max normalises first), so even after `search_ranked` it needs a
+  spec change or the honest label "Convex 0.2/0.8, not Gety".
+- Revert: run the three variants when WP-4.3's `search_ranked` and ranking hash
+  land; no harness edit is lost.
+- Links: [quality half](../benchmarks/results/2026-11-30-baseline-b0/quality-dev.md),
+  [SPEC-0010](../specs/SPEC-0010-ranking-pipeline.md),
+  [PR #96](https://github.com/bgeneto/seeky/pull/96)
+
+### D-0095 — The SDC generator must materialize the declared `modified_at` (2026-11-30)
+- By: orchestrator, WP-1.7 / WP-3.4
+- Question: why do all 42 `mixed_semantic_metadata` queries return zero
+  documents in both B0 systems although the corpus declares matching dates?
+- Options: change the queries, change the filter, or fix the generated corpus.
+- Chosen: fix the generator. `tools/sdc-generator` writes `metadata.modified_at`
+  to `corpus.jsonl` but never calls `os.utime`, so every rendered file carries
+  its generation mtime; the index stores those mtimes and the date predicate
+  excludes everything by construction. The generator will set each file's mtime
+  from the declared value; the corpus hash and frozen qrels stay valid, but the
+  index must be rebuilt (`file_key`/`modified_ns` change). Until then the
+  category is unmeasurable, not a regression, and the quality report says so.
+- Revert: a future corpus version that stores a different declared time is a
+  normal SPEC-0004 amendment, not a workaround here.
+- Links: [quality half](../benchmarks/results/2026-11-30-baseline-b0/quality-dev.md),
+  [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md),
+  [sdc-generator](../../tools/sdc-generator/README.md)
+
+### D-0094 — The B0 quality half is a tie on the primary metric (2026-11-30)
+- By: orchestrator, WP-1.7
+- Question: does the as-built PoC hybrid beat BM25-only on `sdc-v1` dev, and
+  does that lock a quality gate?
+- Options: claim Q1, claim nothing, or record a baseline with its limits.
+- Chosen: record a baseline, no gate. On 322 default dev queries the PoC scores
+  0.2432 weighted nDCG@10 against BM25-only 0.2264: +1.67 points with a 95 % CI
+  of [-2.11, +5.31], a tie. It gains conceptual (+21.7) and exploratory (+30.3)
+  and loses exact_identifier (-25.0), known_item (-9.7) and needle (-5.2);
+  81.9-89.4 % of top-20 results are unjudged, and 38 % of documents are
+  unindexed, so Q1/Q2/Q3 stay open. No default or budget value changes; the
+  test split is untouched (`test_exposure: unexposed`). Budgets are locked
+  independently by ADR-0040.
+- Revert: re-run after WP-3.4 coverage, the generator mtime fix, the deeper
+  pool, and the WP-4.3 variants; the recorded numbers stay as measured.
+- Links: [quality half](../benchmarks/results/2026-11-30-baseline-b0/quality-dev.md),
+  [B0 perf report](../benchmarks/results/2026-11-30-baseline-b0/report.md),
+  [SPEC-0003](../specs/SPEC-0003-evaluation-harness.md),
+  [PR #96](https://github.com/bgeneto/seeky/pull/96)
+
 ### D-0093 — The schema-2 snapshot re-baselines the WP-1.8 gate once (2026-11-30)
 - By: orchestrator; accepted by the delegated reviewer under ADR-0029
 - Question: does the declared `EngineConfigSnapshot` schema-2 bump (SPEC-0002 v2

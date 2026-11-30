@@ -12,6 +12,12 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- B0 quality baseline (WP-1.7, SPEC-0003) on `sdc-v1` dev: PoC hybrid 0.2432 vs
+  BM25-only 0.2264 weighted nDCG@10 — a tie (+1.67 points, 95% CI
+  [-2.11, +5.31]); 81.9-89.4% of top-20 results are unjudged, the date-filtered
+  category is unanswerable until `tools/sdc-generator` materializes the declared
+  `modified_at`, and dense-only/filename-only/Gety are blocked on
+  `Engine::search_ranked` (D-0094/0095/0096).
 - B0 T1-emulated performance baseline (WP-1.7, SPEC-0003): verified quiet-window
   runs for the lexical and dense configs on `sdc-s` at `2cd9f68`, with the
   results, environment, config snapshots, and index sidecars under
@@ -700,6 +706,11 @@ roadmap (§6), with the date.
 
 ### Product decisions
 
+- The S/I/R/D budgets are locked v1 (ADR-0040): S1–S6, I1–I5, R1–R6, and
+  D1/D2 stay at their methodology §5 values; O1–O4 and V1–V5 stay provisional
+  until their Stage B, and Q1–Q8 are not locked. Locked means fixed, not met:
+  the B0 misses (R1, R4 in both configs, R6, projected I3) are recorded debt,
+  and a locked value changes only through a superseding ADR.
 - The default first-run download budget D2 is 350 MB, up from 250 MB
   (ADR-0037): no parity-passing embedder and reranker set fits 250 MB, and the
   smallest measured one is about 305.6 MB.
