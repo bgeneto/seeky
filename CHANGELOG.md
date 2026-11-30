@@ -12,6 +12,11 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- **Provisioning (WP-6.1/6.2, ADR-0042):** the asset manifest is compiled
+  into the app and downloads are content-addressed on the GitHub release
+  `assets-<manifest_id>`; offline bundles use hash-named entries, and
+  `tools/seeky-publish` uploads to a draft release with the job token. No key
+  ceremony and no bucket are required.
 - **Preview:** the result preview highlights the hit's snippet from the
   engine's match ranges (text plus `<mark>`, no HTML injection), aligns it by
   hit identity across emissions, shows a localized locator, and offers open and
