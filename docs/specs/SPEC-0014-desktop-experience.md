@@ -2,19 +2,20 @@
 
 | Field | Value |
 |---|---|
-| Status | **Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029)**; WP-7.3 implemented R18-R26, R27 and R28-R30 (the R27 UI half is PR #125 on the SPEC-0002 v2.1 transport, D-0132); R31-R64 remain Open for WP-7.4-WP-7.9. v1 (R1-R17) Accepted 2026-11-27 (gate H2); the v0.2 addendum was accepted 2026-11-27. v1 requirements, statuses, and sections are unchanged by this draft. Reviewer corrections applied in 0.4 (§8) |
-| Version | 0.4 (desktop experience v2; R18–R64, §2.1, §3.1, §4.8–§4.15, §5.6–§5.12, §6.1 v2 tests, §6.4, §7.4; five rows are `Open (blocked: …)` and name their missing surface) |
-| Owner | Maintainer |
-| Phase / work packages | Phase 7 — WP-7.1, WP-7.2 (v1, implemented); WP-7.3–WP-7.9 (v2, this draft) |
+| Status | Draft (v0.5 CUDA revision for [ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md) / WP-7.11; v1 R1–R17 Accepted 2026-11-27 and v2 R18–R64 Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) remain unchanged; awaiting acceptance review before WP-7.11 starts) |
+| Version | 0.5 (adds WP-7.11 opt-in CUDA acceleration pack in Settings: R65–R71, §2.2, §3.2, §4.16, §5.13, §6.1 v0.5 tests, §7.5; v1 R1–R17 and v2 R18–R64 unchanged) |
+| Owner | Maintainer (v0.5 revision written by an agent under [ADR-0029](../adr/0029-autonomous-agent-operation.md)) |
+| Phase / work packages | Phase 7 — WP-7.1, WP-7.2 (v1, implemented); WP-7.3–WP-7.9 (v2); WP-7.11 (CUDA pack in Settings, this draft) |
 | Crates touched | `seeky-desktop` only (`apps/desktop` React UI, its typed frontend API, the Tauri shell command set and capability file); no engine crate, no engine API, no SPEC-0002 payload |
-| Governing docs | [vision](../product/vision.md) §2 P1–P8, §5.2–§5.3, §6; [ADR-0006](../adr/0006-narrow-webview-capabilities.md); [ADR-0012](../adr/0012-two-themes-minimal-ui-en-pt.md); [ADR-0015](../adr/0015-engine-first-architecture.md); [ADR-0018](../adr/0018-lexical-first-availability.md); [ADR-0021](../adr/0021-no-generative-models-in-product.md); [ADR-0022](../adr/0022-permissive-license-gate.md); [ADR-0023](../adr/0023-multimodal-ready-engine.md); [ADR-0024](../adr/0024-source-code-indexing-opt-in.md); [ADR-0025](../adr/0025-automatic-provider-opt-in-gpu-tier-full-speed.md); [ADR-0027](../adr/0027-progressive-reranking-budget.md); [ADR-0029](../adr/0029-autonomous-agent-operation.md); [architecture overview](../architecture/overview.md) §3, §6; [SPEC-0002](SPEC-0002-engine-api.md) §4.3–§4.4, §5.4, §9.4.3–§9.4.5, §10 (v2); [SPEC-0007](SPEC-0007-indexing-pipeline.md) §4.4–§4.5; [SPEC-0011](SPEC-0011-snippet-engine.md) §4.1, §5.5; [SPEC-0012](SPEC-0012-execution-providers-and-npu.md) §4.2–§4.3; [SPEC-0013](SPEC-0013-provisioning-and-distribution.md) §4.4–§4.5; [SPEC-0008](SPEC-0008-document-extraction.md) §4 (locators, code-indexing setting) |
+| Governing docs | [vision](../product/vision.md) §2 P1–P8, §5.2–§5.3, §6; [ADR-0006](../adr/0006-narrow-webview-capabilities.md); [ADR-0012](../adr/0012-two-themes-minimal-ui-en-pt.md); [ADR-0015](../adr/0015-engine-first-architecture.md); [ADR-0018](../adr/0018-lexical-first-availability.md); [ADR-0021](../adr/0021-no-generative-models-in-product.md); [ADR-0022](../adr/0022-permissive-license-gate.md); [ADR-0023](../adr/0023-multimodal-ready-engine.md); [ADR-0024](../adr/0024-source-code-indexing-opt-in.md); [ADR-0025](../adr/0025-automatic-provider-opt-in-gpu-tier-full-speed.md); [ADR-0027](../adr/0027-progressive-reranking-budget.md); [ADR-0029](../adr/0029-autonomous-agent-operation.md); [ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md); [architecture overview](../architecture/overview.md) §3, §6; [SPEC-0002](SPEC-0002-engine-api.md) §4.3–§4.4, §5.4, §9.4.3–§9.4.5, §10 (v2); [SPEC-0007](SPEC-0007-indexing-pipeline.md) §4.4–§4.5; [SPEC-0011](SPEC-0011-snippet-engine.md) §4.1, §5.5; [SPEC-0012](SPEC-0012-execution-providers-and-npu.md) v0.5 §4.2–§4.3; [SPEC-0013](SPEC-0013-provisioning-and-distribution.md) v0.7 §4.3–§4.5; [SPEC-0008](SPEC-0008-document-extraction.md) §4 (locators, code-indexing setting) |
 | Benchmark gates | None locked and none claimed. No retrieval, indexing, inference, provisioning, or asset-size behavior changes. v2 records UI-side timings as diagnostics for its own report (§6.2); it claims no S*/I*/R*/D*/O*/V*/Q* row |
 
-> **Pending revision (ADR-0050, 2026-11-30).** Settings gain the CUDA pack
-> row (size, NVIDIA terms, install/remove, background-indexing switch) and its
-> one-time offer; the PoC `settings.backend.cuda.*` strings are retired
-> ([ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md)). The
-> revision is owned by lane CU1 in [`agent-briefs.md`](../plans/agent-briefs.md) §10.
+> **Draft (v0.5, ADR-0050).** Written to the [template](_template.md). v1
+> (R1–R17) and v2 (R18–R64) remain Accepted; v0.5 adds §2.2, §3.2 (R65–R71),
+> §4.16, §5.13, §6.1 v0.5 component tests, and §7.5 for WP-7.11 (opt-in NVIDIA
+> CUDA acceleration pack in Settings). No WP-7.11 code may be written until an
+> independent acceptance reviewer records its verdict in the PR
+> ([ADR-0029](../adr/0029-autonomous-agent-operation.md) §4 step 2).
 
 ## 1. Problem and goal
 
@@ -120,6 +121,27 @@ accepted SPEC-0002 (level 3) both state it, so a brief or draft that assigns
 filters to WP-7.4 and the preview to WP-7.5 is the lower-precedence document and
 must be corrected rather than followed.
 
+### 2.2 Opt-in CUDA acceleration pack scope (WP-7.11, ADR-0050)
+
+v0.5 adds **WP-7.11** (Settings UI for the opt-in NVIDIA CUDA acceleration pack,
+[ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md)). It depends on
+WP-5.8 (SPEC-0012 v0.5 provider surface) and WP-6.7 (SPEC-0013 v0.7 engine pack
+API in `crates/seeky-engine/src/provision_pack.rs`).
+
+- **In:** the "GPU acceleration (NVIDIA CUDA)" pack row in Settings (shown only
+  on Windows x64 and Linux x64 with an NVIDIA GPU), download size, plain
+  statement that results do not change, NVIDIA's terms (text + external link)
+  with an explicit acceptance step, install progress, removal, "restart to use
+  the GPU" / "restart to return to CPU" notices, `Cuda` in the provider
+  override when installed, the "Use the GPU for background indexing" switch,
+  the one-time dismissible offer, localized refusals and pack errors,
+  retirement of the PoC `settings.backend.cuda.*` strings and "FP16 Gety
+  export" copy, `en`/`pt` keys, and component tests with mocked IPC.
+- **Out:** engine pack provisioning, archive verification, and provider
+  selection logic (owned by SPEC-0013 v0.7 and SPEC-0012 v0.5); the post-1.0
+  GPU quality tier (larger models, ADR-0025 item 6, R62); any "AI" badges,
+  decorative GPU metrics, or direct webview network requests (ADR-0012, P3).
+
 ## 3. Requirements (EARS)
 
 | ID | Requirement | Verification | Status |
@@ -223,6 +245,23 @@ or `Verified`.
 Status: `Open` → `Implemented (WP-7.x)` when its named tests are merged, →
 `Verified` only through §6.4's UX acceptance for its work package. v2 defines no
 benchmark-verified requirement (§6.2).
+
+### 3.2 Opt-in CUDA acceleration pack requirements (WP-7.11, Draft v0.5)
+
+R65–R71 are additive for [ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md)
+and do not renumber or weaken R1–R64. Every requirement is implemented in
+`apps/desktop` over `src/api/desktop.ts` with component tests over a fake
+transport (§4.14, §6.1).
+
+| ID | Requirement | Verification | Status |
+|---|---|---|---|
+| SPEC-0014-R65 | Settings shall render a "GPU acceleration (NVIDIA CUDA)" optional pack row **only** on Windows x64 and Linux x64 when the engine's hardware profile reports an NVIDIA GPU; on macOS, ARM64, or machines without an NVIDIA GPU, the row shall not be rendered. Before installation, the row shall show the exact formatted download size (v1 §4.2), a plain localized statement that search results do not change (same models, no reindex), and NVIDIA's terms (summary text plus an external link to NVIDIA's terms page, never an embedded webview frame) with an explicit accept checkbox/confirmation that must be checked before the Install button is enabled. | component `cuda_pack_row_shown_only_on_windows_linux_x64_with_nvidia_gpu`†; component `cuda_pack_row_shows_size_no_result_change_and_terms_gate`† | Open |
+| SPEC-0014-R66 | When the user accepts NVIDIA's terms and confirms installation, the desktop shall record acceptance and start installation through the engine pack API (`record_vendor_acceptance`, `install_cuda_pack`), rendering live download progress (`received`/`total`) and verification/install state without blocking search. Once installed, the row shall display a localized "Restart Seeky to use the GPU" notice until the next process start (SPEC-0012-R31) and shall offer a Remove action (`remove_cuda_pack`) that removes the pack and displays a localized "Restart Seeky to return to CPU" notice (never claiming a reindex is needed). | component `cuda_pack_install_records_acceptance_and_shows_progress`†; component `cuda_pack_installed_shows_restart_notice_and_remove_action`†; component `cuda_pack_remove_calls_engine_and_shows_restart_notice`† | Open |
+| SPEC-0014-R67 | When the CUDA pack is installed and an NVIDIA GPU is present, the Settings provider policy selector shall include `CUDA` (`Explicit(Cuda)`) alongside `Auto` and `CPU`, and switching between `Auto`, `CPU`, and `CUDA` shall apply to new sessions without showing a restart notice (SPEC-0012-R12). When the pack is not installed or no NVIDIA GPU is present, `CUDA` shall not be offered as a selectable override. | component `provider_override_includes_cuda_only_when_pack_installed`†; component `provider_override_switches_without_restart_notice`† | Open |
+| SPEC-0014-R68 | While the CUDA pack is installed, Settings shall show the "Use the GPU for background indexing" switch (`providers.use_gpu_for_background_indexing`, default on once installed, ADR-0050 decision 5), reading its value from the engine and persisting updates through `set_use_gpu_for_background_indexing`, accompanied by a localized note stating that background indexing uses the GPU on AC power only (unless Full speed is active). When the pack is not installed, the switch shall not be shown. | component `background_indexing_gpu_switch_defaults_on_when_installed`†; component `background_indexing_gpu_switch_calls_engine_and_explains_ac_rule`† | Open |
+| SPEC-0014-R69 | When the engine emits `ProviderEvent::GpuTierOffered` for `ProviderKind::Cuda` (SPEC-0012-R10), the desktop shall show at most one dismissible offer banner stating that optional NVIDIA GPU acceleration is available and offering a link to Settings; dismissing it shall persist the dismissal through `dismiss_cuda_pack_offer` so it does not reappear, and hardware detection alone shall never trigger a download or install. | component `cuda_pack_offer_shown_once_and_dismissal_persists`†; component `cuda_pack_offer_never_starts_download_directly`† | Open |
+| SPEC-0014-R70 | Every CUDA-relevant `ProviderRefusal` (`NotPresent`, `DriverUnsupported`, `NotProvisioned`, `ParityFailed`, `PowerPolicy`, `BudgetExceeded`, `NotFasterThanCpu`, `LoadFailed`, `LicenceRefused`) and pack provisioning error (`TermsNotAccepted`, `ArchiveExtractionFailed`, `InsufficientSpace`, `ChecksumMismatch`, `Offline`) shall render a localized `en`/`pt` message naming the condition and actionable next step (such as updating the NVIDIA driver on `DriverUnsupported`), never exposing raw error strings, filesystem paths, or the retired `CudaFrozen` variant. | unit `cuda_refusals_and_pack_errors_have_localized_en_pt_keys`; component `driver_unsupported_refusal_shows_localized_guidance`† | Open |
+| SPEC-0014-R71 | WP-7.11 shall retire the PoC `settings.backend.cuda.detail`, `settings.backend.cuda.description`, and "FP16 Gety export" copy in `settings.backendNotes.body` (and remove `"cuda_frozen"` from the diagnostics enum/catalog), replacing them with the model-neutral CUDA pack strings of §4.16 in both `en.json` and `pt.json`, passing `npm run i18n:check` and `npm run theme:check`, with no "AI" badges or decorative metrics (ADR-0012). | unit `poc_cuda_and_fp16_gety_strings_are_retired`; `npm run i18n:check`; `npm run theme:check` | Open |
 
 ## 4. Interfaces
 
@@ -1117,6 +1156,62 @@ never stubs a Tauri global.
   requests remain SPEC-0013's, made by the engine's provisioner. There is no
   telemetry client, no crash reporter, no update checker in the webview.
 
+### 4.16 Opt-in CUDA pack UI contract, shell projections, and `en`/`pt` keys (WP-7.11)
+
+All CUDA pack actions go through `apps/desktop/src/api/desktop.ts` (R53),
+projecting CU3's engine pack API (`crates/seeky-engine/src/provision_pack.rs`)
+and CU2's provider policy surface:
+
+| Command (`src/api/desktop.ts`) | Engine surface it projects | Used by |
+|---|---|---|
+| `get_cuda_pack_status` | Pack availability (platform/GPU eligible, installed, active in this process, download bytes, installed bytes, NVIDIA terms ID/version/URL, accepted state, restart-pending flag) | R65, R66, R67, R68 |
+| `record_vendor_acceptance` | `Provisioner::record_vendor_acceptance(terms_id, terms_version)` (SPEC-0013-R36) | R66 |
+| `install_cuda_pack` | `Provisioner::install_cuda_pack` (SPEC-0013-R37); progress streams over `provisioning-progress` | R66 |
+| `remove_cuda_pack` | `Provisioner::remove_cuda_pack` (SPEC-0013-R37) | R66 |
+| `set_provider_policy` | Engine provider policy setter (`Auto`, `Cpu`, `Cuda`) (SPEC-0012-R8, R12, R34) | R67 |
+| `set_use_gpu_for_background_indexing` | `providers.use_gpu_for_background_indexing` setter (SPEC-0012-R9) | R68 |
+| `dismiss_cuda_pack_offer` | Persists dismissal of `ProviderEvent::GpuTierOffered` for `Cuda` (SPEC-0012-R10) | R69 |
+| `open_vendor_terms_url` | Narrow shell opener allowlisted strictly to NVIDIA's pinned HTTPS terms URLs (§7.5 Q1); adds no webview `opener` capability (ADR-0006) | R65 |
+
+**Retired PoC keys and copy (R71):**
+- Retire `settings.backend.cuda.detail` and `settings.backend.cuda.description`
+  (which described the frozen PoC path).
+- Update `settings.backendNotes.body` to remove all references to "FP16 Gety
+  export", "OpenVINO IR", and "uint8 ONNX export", replacing them with
+  model-neutral copy (or retire the key if Settings v2 no longer renders that
+  legacy block).
+- Remove `"cuda_frozen"` from `apps/desktop/src/api/types.ts`,
+  `apps/desktop/src/settings/diagnostics.ts`, and the `en`/`pt` catalogs.
+
+**Normative `en` and `pt` catalog keys for WP-7.11 (all use existing first
+segments `settings` and `provisioning`):**
+
+| Key | en | pt |
+|---|---|---|
+| `settings.packs.cuda.title` | GPU acceleration (NVIDIA CUDA) | Aceleração por GPU (NVIDIA CUDA) |
+| `settings.packs.cuda.description` | Run Seeky's existing models faster on your NVIDIA GPU. Search results do not change and no reindex is needed. | Execute os modelos existentes do Seeky mais rápido na sua GPU NVIDIA. Os resultados da busca não mudam e não é necessário reindexar. |
+| `settings.packs.cuda.downloadSize` | Download size: {size} | Tamanho do download: {size} |
+| `settings.packs.cuda.terms.summary` | NVIDIA CUDA, cuBLAS, cuFFT, and cuDNN libraries are downloaded directly from NVIDIA under NVIDIA's licence terms ({version}). | As bibliotecas NVIDIA CUDA, cuBLAS, cuFFT e cuDNN são baixadas diretamente da NVIDIA sob os termos de licença da NVIDIA ({version}). |
+| `settings.packs.cuda.terms.link` | Read NVIDIA terms | Ler os termos da NVIDIA |
+| `settings.packs.cuda.terms.accept` | I accept NVIDIA's licence terms for this download | Eu aceito os termos de licença da NVIDIA para este download |
+| `settings.packs.cuda.action.install` | Install GPU pack | Instalar pacote de GPU |
+| `settings.packs.cuda.action.remove` | Remove GPU pack | Remover pacote de GPU |
+| `settings.packs.cuda.status.installing` | Installing GPU pack… | Instalando pacote de GPU… |
+| `settings.packs.cuda.status.installed` | Installed | Instalado |
+| `settings.packs.cuda.notice.restartToUse` | Restart Seeky to use the GPU. | Reinicie o Seeky para usar a GPU. |
+| `settings.packs.cuda.notice.restartToCpu` | GPU pack removed. Restart Seeky to return to CPU. | Pacote de GPU removido. Reinicie o Seeky para voltar à CPU. |
+| `settings.packs.cuda.backgroundIndexing.label` | Use the GPU for background indexing | Usar a GPU para indexação em segundo plano |
+| `settings.packs.cuda.backgroundIndexing.hint` | Used on AC power only; on battery Seeky uses the CPU unless Full speed is active. | Usada somente na energia elétrica; na bateria o Seeky usa a CPU, exceto em Velocidade máxima. |
+| `settings.packs.cuda.offer.title` | NVIDIA GPU detected | GPU NVIDIA detectada |
+| `settings.packs.cuda.offer.body` | An optional CUDA acceleration pack can speed up indexing and search without changing your results. | Um pacote opcional de aceleração CUDA pode acelerar a indexação e a busca sem alterar seus resultados. |
+| `settings.packs.cuda.offer.action.openSettings` | Open Settings | Abrir Configurações |
+| `settings.provider.option.cuda` | CUDA (NVIDIA GPU) | CUDA (GPU NVIDIA) |
+| `settings.provider.refusal.driverUnsupported` | NVIDIA driver is too old for this pack. Update your driver to use GPU acceleration. | O driver da NVIDIA é muito antigo para este pacote. Atualize o driver para usar a aceleração por GPU. |
+| `settings.provider.refusal.notPresent` | No compatible NVIDIA GPU was detected on this computer. | Nenhuma GPU NVIDIA compatível foi detectada neste computador. |
+| `settings.provider.refusal.licenceRefused` | NVIDIA's licence terms have not been accepted for this version. | Os termos de licença da NVIDIA não foram aceitos para esta versão. |
+| `provisioning.error.termsNotAccepted` | Accept NVIDIA's licence terms before downloading the GPU pack. | Aceite os termos de licença da NVIDIA antes de baixar o pacote de GPU. |
+| `provisioning.error.archiveExtractionFailed` | Could not extract the downloaded GPU pack archive. Try installing again. | Não foi possível extrair o arquivo baixado do pacote de GPU. Tente instalar novamente. |
+
 ## 5. Behavior details
 
 ### 5.1 Locale resolution and changes
@@ -1412,6 +1507,42 @@ defined focus destination (R59).
 No path, document text, query, asset path, or engine error text appears in any
 of these messages.
 
+### 5.13 Opt-in CUDA pack flow in Settings (WP-7.11, R65–R71)
+
+1. **Visibility.** The "GPU acceleration (NVIDIA CUDA)" row under Optional packs
+   is rendered **only** when `get_cuda_pack_status` reports an eligible platform
+   (`windows`/`linux` + `x86_64`) and an NVIDIA GPU present. On macOS, ARM64,
+   or non-NVIDIA machines, nothing is rendered (R65).
+2. **Pre-install disclosure and terms gate.** Before install, the row shows the
+   exact formatted download size, the plain statement that search results do
+   not change and no reindex is needed, NVIDIA's terms summary with the
+   external terms link, and an unchecked acceptance checkbox. The Install
+   button stays disabled until the user checks the box (R65).
+3. **Install and restart.** Clicking Install calls `record_vendor_acceptance`
+   and then `install_cuda_pack`. Live progress renders from
+   `provisioning-progress` without blocking Search or Folders. When
+   installation succeeds, the row shows "Restart Seeky to use the GPU" until
+   the next start, because ONNX Runtime loads one core library per process
+   (SPEC-0012-R31, R66).
+4. **Remove and restart.** Clicking Remove calls `remove_cuda_pack` and shows
+   "Restart Seeky to return to CPU", keeping the CPU runtime and all indexes
+   intact (R66).
+5. **Provider override and background-indexing switch.** Once the pack is
+   installed and an NVIDIA GPU is present, `CUDA` appears in the provider
+   policy selector (applying to new sessions without a restart, R67), and the
+   "Use the GPU for background indexing" switch appears (default on, with the
+   AC-power hint, R68).
+6. **One-time offer.** On `ProviderEvent::GpuTierOffered` for `Cuda`, at most
+   one dismissible banner links to Settings; dismissing calls
+   `dismiss_cuda_pack_offer` so it never repeats unless reset. Neither the
+   banner nor hardware detection ever starts a download (R69).
+7. **Errors and refusals.** Every refusal (`DriverUnsupported`, `NotPresent`,
+   `LicenceRefused`, etc.) and provisioning error (`TermsNotAccepted`,
+   `ArchiveExtractionFailed`, etc.) renders its localized `en`/`pt` key with
+   an actionable next step and never echoes raw errors or paths (R70). No
+   "AI" badge, GPU utilization meter, or decorative metric is rendered
+   (ADR-0012, R71).
+
 ## 6. Acceptance
 
 ### 6.1 Tests
@@ -1659,6 +1790,21 @@ name the missing surface.
 | `pack_install_requests_a_plan_before_downloading` | R64 |
 | `pack_install_shows_remaining_bytes_and_licence` | R64 |
 | `pack_removal_is_offered_for_an_installed_pack` | R64 |
+| **WP-7.11 (v0.5 CUDA pack in Settings)** | |
+| `cuda_pack_row_shown_only_on_windows_linux_x64_with_nvidia_gpu`† | R65 |
+| `cuda_pack_row_shows_size_no_result_change_and_terms_gate`† | R65 |
+| `cuda_pack_install_records_acceptance_and_shows_progress`† | R66 |
+| `cuda_pack_installed_shows_restart_notice_and_remove_action`† | R66 |
+| `cuda_pack_remove_calls_engine_and_shows_restart_notice`† | R66 |
+| `provider_override_includes_cuda_only_when_pack_installed`† | R67 |
+| `provider_override_switches_without_restart_notice`† | R67 |
+| `background_indexing_gpu_switch_defaults_on_when_installed`† | R68 |
+| `background_indexing_gpu_switch_calls_engine_and_explains_ac_rule`† | R68 |
+| `cuda_pack_offer_shown_once_and_dismissal_persists`† | R69 |
+| `cuda_pack_offer_never_starts_download_directly`† | R69 |
+| `cuda_refusals_and_pack_errors_have_localized_en_pt_keys` | R70 |
+| `driver_unsupported_refusal_shows_localized_guidance`† | R70 |
+| `poc_cuda_and_fp16_gety_strings_are_retired` | R71 |
 
 A blocked row's tests are written with the row, not before the missing surface
 exists: they exercise the desktop's own behavior over a fake transport, so they
@@ -1883,10 +2029,18 @@ ADR-0029)**, and the [specs index](README.md#index) agrees with the header. This
 spec relies on the accepted reading (R49, R46, R39, R45). The lower-precedence
 inline block should be corrected; this spec's owned path cannot edit it.
 
+### 7.5 v0.5 open questions (WP-7.11 CUDA pack)
+
+| # | Item | Proposal | Decides | Blocks acceptance? |
+|---|---|---|---|---|
+| 1 | **Opening NVIDIA's external terms URL under strict CSP and narrow capabilities.** ADR-0006 forbids widening the webview capability file with a general `opener` permission, and R57's strict CSP forbids embedding remote frames. | Expose one narrow Rust shell command `open_vendor_terms_url` (§4.16) that validates the requested URL against the exact `terms_url` strings pinned in the compiled-in manifest (strictly HTTPS under `nvidia.com`) before invoking the OS default browser, adding zero webview capabilities. | Acceptance reviewer + WP-7.11 | No |
+| 2 | **Exact NVIDIA terms text and version strings.** The UI displays the pinned `terms_version` and summary text. | Consume `terms_id`, `terms_version`, and `terms_url` from `get_cuda_pack_status` (populated by WP-6.7) rather than hardcoding version numbers in `en.json`/`pt.json`; maintainer confirms the exact EULA/SLA texts in plan §16 before the first manifest containing the CUDA pack is merged. | Maintainer (plan §16) | No |
+
 ## 8. Changelog
 
 | Version | Date | Change |
 |---|---|---|
+| 0.5 | 2026-11-30 | **Draft v0.5 CUDA revision for [ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md) / WP-7.11 (Lane CU1).** Adds §2.2, §3.2 (R65–R71), §4.16 (shell projections, retired PoC keys, and normative `en`/`pt` key table), §5.13 (CUDA pack Settings flow), §6.1 WP-7.11 component tests, and §7.5 open questions. Covers the platform/GPU-gated "GPU acceleration (NVIDIA CUDA)" pack row, size and "results do not change" disclosure, NVIDIA terms acceptance gate, install progress, removal, restart notices, `Cuda` in provider override, background-indexing GPU switch, one-time dismissible offer, localized refusals/errors, and retirement of `settings.backend.cuda.*` PoC strings and "FP16 Gety export" copy. v1 (R1–R17) and v2 (R18–R64) are unchanged. |
 | 0.1 | 2026-11-27 | Initial Draft for desktop experience v1 (WP-7.1 localization and WP-7.2 themes); WP-7.3–WP-7.9 deferred to later versions |
 | 0.1 | 2026-11-27 | Added §7.3 forward decisions for v2 (Full speed, indexing labels, provider override, opt-in GPU tier) from ADR-0025; no v1 requirement changed |
 | 0.1 | 2026-11-27 | Accepted at gate H2 with the §7.1 recommendation and §7.2 confirmations as written; unblocks WP-7.1 then WP-7.2 |
