@@ -88,3 +88,10 @@ path = "fuzz_targets/pdf.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "ocr_image_decode_never_panics"
+path = "fuzz_targets/ocr_image_decode_never_panics.rs"
+test = false
+doc = false
+bench = false

@@ -18,11 +18,14 @@ workspace**: libFuzzer needs the nightly toolchain and the sanitizer flags, and
 | `epub` | `Epub` | `formats::epub` |
 | `mail` | `Eml`, `Mbox` | `formats::mail` |
 | `pdf` | `Pdf` | `formats::pdf` |
+| `ocr_image_decode_never_panics` | (none — not a format family) | OCR PNG/JPEG/WebP decode (SPEC-0009-R17) |
 
-Each target declares its family on one `// formats:` line, which
+Each format-family target declares its family on one `// formats:` line, which
 `crates/seeky-extract/tests/fuzz_targets.rs` reads and compares with Appendix A
 of SPEC-0008. Adding a format means adding it to a target's line and list; the
-test fails until the two agree.
+test fails until the two agree. The image-decoder target declares an empty
+`// formats:` line on purpose: it is expected by name and is not an Appendix A
+family. Its seeds are raw image bytes, without the selector byte below.
 
 ## How one input is read
 
