@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from support import (
+    REPO_ROOT,
     SOURCES_DIR,
     TESTMINI_PROFILE,
     TOOL_ROOT,
@@ -30,10 +31,13 @@ from support import (
 
 from sdc_generator.errors import SdcError
 from sdc_generator.judgments import (
+    POOL_DEPTH,
     _validate_provenance,
     freeze_split,
     publish,
+    unjudged_pool_rows,
     validate_judgment_set,
+    validate_pool_rows,
 )
 
 CATEGORIES = (
@@ -1002,6 +1006,503 @@ class DependencyInspectionTests(unittest.TestCase):
                     )
                     if top in {"socket", "ssl", "urllib", "http", "ftplib", "smtplib"}:
                         self.assertEqual(path.name, "sources.py", f"network import in {path.name}")
+
+
+POOL_HASH = "a" * 64
+POOL_QUERY_ONE = "q-sdc-v1-000001"
+POOL_QUERY_TWO = "q-sdc-v1-000002"
+
+
+def _hit(
+    query_id: str,
+    document_id: str,
+    system_id: str,
+    run_id: str,
+    rank: int,
+    *,
+    passage_id: str | None = None,
+    corpus_hash: str = POOL_HASH,
+) -> dict[str, Any]:
+    return {
+        "query_id": query_id,
+        "document_id": document_id,
+        "passage_id": passage_id,
+        "system_id": system_id,
+        "run_id": run_id,
+        "rank": rank,
+        "corpus_hash": corpus_hash,
+    }
+
+
+def _pool_row(
+    query_id: str,
+    document_id: str,
+    *,
+    origin: str = "run",
+    run_id: str | None = None,
+    system_id: str | None = None,
+    rank: int | None = None,
+    passage_id: str | None = None,
+    corpus_hash: str = POOL_HASH,
+) -> dict[str, Any]:
+    return {
+        "query_id": query_id,
+        "document_id": document_id,
+        "passage_id": passage_id,
+        "origin": origin,
+        "run_id": run_id,
+        "system_id": system_id,
+        "rank": rank,
+        "corpus_hash": corpus_hash,
+    }
+
+
+def _pool_key_of(row: dict[str, Any]) -> tuple[Any, ...]:
+    return (
+        row["query_id"],
+        row["document_id"],
+        row["passage_id"],
+        row["origin"],
+        row["run_id"],
+    )
+
+
+class PoolingTests(unittest.TestCase):
+    """SPEC-0004-R24: the depth-20 pool, its origins, coverage, and panel."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.tmp = Path(tempfile.mkdtemp(prefix="sdc-pooling-"))
+        cls.corpus = cls.tmp / "corpus"
+        build_mini(cls.corpus)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_pool_is_depth_20_union_of_all_systems(self) -> None:
+        # SPEC-0004-R24, sections 4.6 and 5.6: the pool is the union of every
+        # system's documents and passages through depth 20, and repeated
+        # discoveries stay separate rows with their system and run ids.
+        self.assertEqual(POOL_DEPTH, 20)
+        hits = [
+            _hit(POOL_QUERY_ONE, "doc-a", "b0-poc-lexical", "run-lexical", 1),
+            _hit(POOL_QUERY_ONE, "doc-b", "b0-poc-lexical", "run-lexical", 2),
+            _hit(
+                POOL_QUERY_ONE,
+                "doc-beyond",
+                "b0-poc-lexical",
+                "run-lexical",
+                POOL_DEPTH + 1,
+            ),
+            _hit(POOL_QUERY_ONE, "doc-b", "b0-poc-cpu", "run-cpu", 1),
+            _hit(POOL_QUERY_ONE, "doc-c", "b0-poc-cpu", "run-cpu", 3),
+            _hit(POOL_QUERY_TWO, "doc-d", "b0-dense-only", "run-dense", POOL_DEPTH),
+        ]
+        rows = [
+            _pool_row(
+                POOL_QUERY_ONE,
+                "doc-a",
+                run_id="run-lexical",
+                system_id="b0-poc-lexical",
+                rank=1,
+            ),
+            _pool_row(
+                POOL_QUERY_ONE,
+                "doc-b",
+                run_id="run-lexical",
+                system_id="b0-poc-lexical",
+                rank=2,
+            ),
+            _pool_row(
+                POOL_QUERY_ONE,
+                "doc-b",
+                run_id="run-cpu",
+                system_id="b0-poc-cpu",
+                rank=1,
+            ),
+            _pool_row(
+                POOL_QUERY_ONE,
+                "doc-c",
+                run_id="run-cpu",
+                system_id="b0-poc-cpu",
+                rank=3,
+            ),
+            _pool_row(
+                POOL_QUERY_TWO,
+                "doc-d",
+                run_id="run-dense",
+                system_id="b0-dense-only",
+                rank=POOL_DEPTH,
+            ),
+        ]
+        counts = validate_pool_rows(rows, hits=hits)
+        self.assertEqual(
+            counts,
+            {"rows": 5, "run": 5, "known_target": 0, "manual": 0, "systems": 3},
+        )
+        expected_pairs = {
+            (hit["query_id"], hit["document_id"])
+            for hit in hits
+            if hit["rank"] <= POOL_DEPTH
+        }
+        self.assertEqual(
+            {(row["query_id"], row["document_id"]) for row in rows}, expected_pairs
+        )
+        self.assertEqual(len({_pool_key_of(row) for row in rows}), len(rows))
+        shared = [
+            row
+            for row in rows
+            if (row["query_id"], row["document_id"]) == (POOL_QUERY_ONE, "doc-b")
+        ]
+        self.assertEqual(len(shared), 2)
+        self.assertEqual(
+            sorted((row["system_id"], row["run_id"]) for row in shared),
+            [("b0-poc-cpu", "run-cpu"), ("b0-poc-lexical", "run-lexical")],
+        )
+
+        # A hit beyond depth 20 must not enter the pool (rank is 1..=20).
+        with self.assertRaises(SdcError) as caught:
+            validate_pool_rows(
+                rows
+                + [
+                    _pool_row(
+                        POOL_QUERY_ONE,
+                        "doc-beyond",
+                        run_id="run-lexical",
+                        system_id="b0-poc-lexical",
+                        rank=POOL_DEPTH + 1,
+                    )
+                ],
+                hits=hits,
+            )
+        self.assertEqual(caught.exception.code, "SCHEMA_INVALID")
+        self.assertEqual(caught.exception.field, "rank")
+
+        # A pair no supplied run discovered is not part of the union either.
+        with self.assertRaises(SdcError) as caught:
+            validate_pool_rows(
+                rows
+                + [
+                    _pool_row(
+                        POOL_QUERY_ONE,
+                        "doc-extra",
+                        run_id="run-cpu",
+                        system_id="b0-poc-cpu",
+                        rank=5,
+                    )
+                ],
+                hits=hits,
+            )
+        self.assertEqual(caught.exception.code, "POOL_INCOMPLETE")
+        self.assertIn("union", caught.exception.message)
+
+        # One system's row missing: the union is incomplete.
+        with self.assertRaises(SdcError) as caught:
+            validate_pool_rows(rows[:-1], hits=hits)
+        self.assertEqual(caught.exception.code, "POOL_INCOMPLETE")
+        self.assertIn("missing", caught.exception.message)
+
+        # An exact duplicate pair row is refused.
+        with self.assertRaises(SdcError) as caught:
+            validate_pool_rows(rows + [rows[0]], hits=hits)
+        self.assertEqual(caught.exception.code, "SCHEMA_INVALID")
+
+        # A row must preserve the system, run, and rank it was found with.
+        changed = [dict(row) for row in rows]
+        changed[4]["system_id"] = "b0-poc-cpu"
+        with self.assertRaises(SdcError) as caught:
+            validate_pool_rows(changed, hits=hits)
+        self.assertEqual(caught.exception.code, "POOL_INCOMPLETE")
+        self.assertIn("preserve", caught.exception.message)
+
+        with self.assertRaises(SdcError) as caught:
+            validate_pool_rows(rows, hits=hits, depth=POOL_DEPTH + 1)
+        self.assertEqual(caught.exception.code, "SCHEMA_INVALID")
+
+    def test_known_targets_and_manual_candidates_are_pooled(self) -> None:
+        # SPEC-0004-R24, section 5.6: both splits also include known targets
+        # and manual discoveries, even when no run retrieved them.
+        hits = [_hit(POOL_QUERY_ONE, "doc-retrieved", "b0-poc-cpu", "run-cpu", 1)]
+        known_targets = [
+            {
+                "query_id": POOL_QUERY_ONE,
+                "document_id": "doc-known",
+                "corpus_hash": POOL_HASH,
+            }
+        ]
+        manual_candidates = [
+            {
+                "query_id": POOL_QUERY_TWO,
+                "document_id": "doc-manual",
+                "passage_id": "doc-manual:p:0001",
+                "corpus_hash": POOL_HASH,
+            }
+        ]
+        rows = [
+            _pool_row(
+                POOL_QUERY_ONE,
+                "doc-retrieved",
+                run_id="run-cpu",
+                system_id="b0-poc-cpu",
+                rank=1,
+            ),
+            _pool_row(POOL_QUERY_ONE, "doc-known", origin="known_target"),
+            _pool_row(
+                POOL_QUERY_TWO,
+                "doc-manual",
+                origin="manual",
+                passage_id="doc-manual:p:0001",
+            ),
+        ]
+        counts = validate_pool_rows(
+            rows,
+            hits=hits,
+            known_targets=known_targets,
+            manual_candidates=manual_candidates,
+        )
+        self.assertEqual(counts["known_target"], 1)
+        self.assertEqual(counts["manual"], 1)
+        retrieved = {(hit["query_id"], hit["document_id"]) for hit in hits}
+        self.assertNotIn((POOL_QUERY_ONE, "doc-known"), retrieved)
+        self.assertNotIn((POOL_QUERY_TWO, "doc-manual"), retrieved)
+        origins = {(row["document_id"], row["origin"]) for row in rows}
+        self.assertIn(("doc-known", "known_target"), origins)
+        self.assertIn(("doc-manual", "manual"), origins)
+        for row in rows[1:]:
+            self.assertIsNone(row["run_id"])
+            self.assertIsNone(row["system_id"])
+            self.assertIsNone(row["rank"])
+
+        # Neither origin may be dropped just because no run found it.
+        with self.assertRaises(SdcError) as caught:
+            validate_pool_rows(
+                rows[1:],
+                hits=hits,
+                known_targets=known_targets,
+                manual_candidates=manual_candidates,
+            )
+        self.assertEqual(caught.exception.code, "POOL_INCOMPLETE")
+        with self.assertRaises(SdcError) as caught:
+            validate_pool_rows(
+                rows[:2],
+                hits=hits,
+                known_targets=known_targets,
+                manual_candidates=manual_candidates,
+            )
+        self.assertEqual(caught.exception.code, "POOL_INCOMPLETE")
+
+        # A known target must keep its own origin, never masquerade as a run.
+        disguised = [
+            rows[0],
+            dict(
+                rows[1],
+                origin="run",
+                run_id="run-cpu",
+                system_id="b0-poc-cpu",
+                rank=2,
+            ),
+            rows[2],
+        ]
+        with self.assertRaises(SdcError) as caught:
+            validate_pool_rows(
+                disguised,
+                hits=hits,
+                known_targets=known_targets,
+                manual_candidates=manual_candidates,
+            )
+        self.assertEqual(caught.exception.code, "POOL_INCOMPLETE")
+
+    def test_frozen_pool_has_no_unjudged_candidate(self) -> None:
+        # SPEC-0004-R24, sections 4.6 and 5.6: every pooled candidate needs an
+        # explicit judgment before freezing, and an unjudged pair is reported
+        # as unjudged, never recorded as grade 0.
+        root = _draft_root(self.tmp, "pool-unjudged")
+        fixture = _write_smoke_draft(root, corpus_root=self.corpus)
+        corpus_documents = corpus_rows(self.corpus)
+        other = next(
+            document_id
+            for document_id in sorted(corpus_documents)
+            if document_id != fixture["document"]["_id"]
+        )
+        query_id = "q-sdc-smoke-v1-000001"
+        pool_row = _pool_row(
+            query_id,
+            other,
+            run_id="run-1",
+            system_id="b0-poc-cpu",
+            rank=1,
+            corpus_hash=fixture["corpus_hash"],
+        )
+        freeze_split(root)
+        _write_jsonl(root / "pools.draft.jsonl", [pool_row])
+
+        summary = validate_judgment_set(root, self.corpus, allow_draft=True)
+        self.assertEqual(summary["pool_unjudged"], 1)
+        document_path = root / "qrels.draft.documents.jsonl"
+        judged = [
+            json.loads(line)
+            for line in document_path.read_text(encoding="utf-8").splitlines()
+        ]
+        self.assertNotIn(
+            (query_id, other),
+            {(row["query_id"], row["document_id"]) for row in judged},
+        )
+        with self.assertRaises(SdcError) as caught:
+            publish(root, self.tmp / "out-unjudged")
+        self.assertEqual(caught.exception.code, "POOL_INCOMPLETE")
+        self.assertFalse((self.tmp / "out-unjudged").exists())
+
+        # An explicit grade 0, not an inferred one, makes the pair judged.
+        judged.append(
+            {
+                "judgment_set_id": "sdc-smoke-v1",
+                "query_id": query_id,
+                "document_id": other,
+                "document_text_sha256": corpus_documents[other]["metadata"][
+                    "text_sha256"
+                ],
+                "grade": 0,
+                "evidence_passage_ids": [],
+                "subtopic_labels": [],
+                "provenance": _human_provenance(),
+            }
+        )
+        _write_jsonl(
+            document_path,
+            sorted(judged, key=lambda row: (row["query_id"], row["document_id"])),
+        )
+        self.assertEqual(
+            validate_judgment_set(root, self.corpus, allow_draft=True)[
+                "pool_unjudged"
+            ],
+            0,
+        )
+        output = self.tmp / "published" / "pool-judged"
+        publish(root, output)
+        self.assertEqual(validate_judgment_set(output, self.corpus)["pool_unjudged"], 0)
+
+    def test_pool_panel_precedes_exposure(self) -> None:
+        # SPEC-0004-R23/R24, sections 4.7 and 5.6: the test pooling panel is
+        # validated against the pooled systems before the first test exposure;
+        # an invalid or unknown panel fails closed.
+        root = _draft_root(self.tmp, "panel-before-exposure")
+        rows = full_queries()
+        panel = ["b0-poc-cpu", "b0-poc-lexical"]
+        _write_json(
+            root / "judgment-set.json",
+            _manifest(
+                set_id="sdc-v1",
+                state="draft",
+                corpus_hash=POOL_HASH,
+                test_pool_system_ids=panel,
+            ),
+        )
+        _write_jsonl(root / "queries.draft.jsonl", sorted(rows, key=lambda row: row["_id"]))
+        _write_jsonl(root / "qrels.draft.documents.jsonl", [])
+        _write_jsonl(root / "qrels.draft.passages.jsonl", [])
+        freeze_split(root)
+        test_query = next(row["_id"] for row in rows if row["split"] == "test")
+        cpu_row = _pool_row(
+            test_query,
+            "doc-1",
+            run_id="run-cpu",
+            system_id="b0-poc-cpu",
+            rank=1,
+            corpus_hash=POOL_HASH,
+        )
+        _write_jsonl(root / "pools.draft.jsonl", [cpu_row])
+
+        output = self.tmp / "published" / "panel-partial"
+        with self.assertRaises(SdcError) as caught:
+            publish(root, output)
+        self.assertEqual(caught.exception.code, "TEST_NOT_ELIGIBLE")
+        self.assertIn("panel", caught.exception.message)
+        self.assertFalse(output.exists())
+        data = manifest_like(root)
+        self.assertEqual(data["state"], "split_frozen")
+        self.assertEqual(data["test_exposure"], "unexposed")
+
+        # With every panel system pooled the panel check passes, and the
+        # remaining failure is still coverage, before any exposure.
+        lexical_row = _pool_row(
+            test_query,
+            "doc-2",
+            run_id="run-lexical",
+            system_id="b0-poc-lexical",
+            rank=1,
+            corpus_hash=POOL_HASH,
+        )
+        _write_jsonl(root / "pools.draft.jsonl", [cpu_row, lexical_row])
+        with self.assertRaises(SdcError) as caught:
+            publish(root, output)
+        self.assertEqual(caught.exception.code, "POOL_INCOMPLETE")
+
+        for bad_panel in (
+            [" b0-poc-cpu", "b0-poc-lexical"],
+            ["b0-poc-cpu", "b0-poc-cpu"],
+            ["ghost-system"],
+        ):
+            data = manifest_like(root)
+            data["test_pool_system_ids"] = bad_panel
+            _write_json(root / "judgment-set.json", data)
+            with self.assertRaises(SdcError) as caught:
+                publish(root, output)
+            self.assertIn(
+                caught.exception.code, {"SCHEMA_INVALID", "TEST_NOT_ELIGIBLE"}
+            )
+        self.assertEqual(manifest_like(root)["test_exposure"], "unexposed")
+
+
+class PublishedSdcV2Tests(unittest.TestCase):
+    """The published depth-20 pool; skipped until SPEC-0004 0.8 publishes it."""
+
+    def test_published_sdc_v2_pool_is_fully_judged(self) -> None:
+        # SPEC-0004-R24, section 5.6: the same coverage rule the synthetic
+        # tests prove, applied to the real sdc-v2 set once it exists.
+        root = REPO_ROOT / "bench" / "qrels" / "sdc" / "sdc-v2"
+        if not (root / "judgment-set.json").is_file():
+            self.skipTest(
+                "bench/qrels/sdc/sdc-v2/ is not published yet (SPEC-0004 0.8, "
+                "section 5.6)"
+            )
+        data = manifest_like(root)
+        document_judged: set[tuple[str, str]] = set()
+        passage_judged: set[tuple[str, str, str]] = set()
+        test_queries: set[str] = set()
+        pools: list[dict[str, Any]] = []
+        for split in ("dev", "test"):
+            for line in (root / f"qrels.{split}.documents.jsonl").read_text(
+                encoding="utf-8"
+            ).splitlines():
+                row = json.loads(line)
+                document_judged.add((row["query_id"], row["document_id"]))
+            for line in (root / f"qrels.{split}.passages.jsonl").read_text(
+                encoding="utf-8"
+            ).splitlines():
+                row = json.loads(line)
+                passage_judged.add(
+                    (row["query_id"], row["document_id"], row["passage_id"])
+                )
+            for line in (root / f"pools.{split}.jsonl").read_text(
+                encoding="utf-8"
+            ).splitlines():
+                pools.append(json.loads(line))
+            if split == "test":
+                for line in (root / "queries.test.jsonl").read_text(
+                    encoding="utf-8"
+                ).splitlines():
+                    test_queries.add(json.loads(line)["_id"])
+        self.assertEqual(
+            unjudged_pool_rows(pools, document_judged, passage_judged), []
+        )
+        test_systems = {
+            row["system_id"]
+            for row in pools
+            if row["origin"] == "run" and row["query_id"] in test_queries
+        }
+        if test_systems:
+            self.assertEqual(test_systems, set(data["test_pool_system_ids"]))
 
 
 if __name__ == "__main__":
