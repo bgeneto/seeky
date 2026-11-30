@@ -1,16 +1,17 @@
 //! Reading and decoding one input file inside its limits (SPEC-0008-R7).
 //!
-//! The size cap is applied to the file's metadata *before* any read, the binary
-//! test runs on the raw bytes, and a small amount of invalid UTF-8 is decoded
-//! lossily with the replacement count recorded. Nothing here logs or stores a
-//! path.
+//! The size cap is applied to the file's metadata *before* any read, NUL bytes
+//! are counted on the raw bytes, control characters are counted on the decoded
+//! text, and a small amount of invalid UTF-8 is decoded lossily with the
+//! replacement count recorded. Nothing here logs or stores a path.
 
 use seeky_core::{CancelToken, ExtractError, ExtractLimits};
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
-/// Share of NUL bytes above which a file is binary (SPEC-0008 §4.5).
+/// Share of NUL bytes, or of decoded control characters, above which a file is
+/// binary (SPEC-0008 §4.5).
 pub(crate) const BINARY_NUL_RATIO_PERCENT: u64 = 2;
 
 /// One decoded text input.
@@ -87,26 +88,43 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Decoded, ExtractError> {
     if nul.saturating_mul(100) > length.saturating_mul(BINARY_NUL_RATIO_PERCENT) {
         return Err(ExtractError::Binary);
     }
-    let controls = u64::try_from(
-        bytes
-            .iter()
-            .filter(|byte| matches!(byte, 0x01..=0x08 | 0x0B | 0x0E..=0x1F | 0x7F..=0x9F))
-            .count(),
-    )
-    .unwrap_or(0);
-    if controls.saturating_mul(100) > length.saturating_mul(BINARY_NUL_RATIO_PERCENT) {
+
+    // Below are the remaining parts of the gate (SPEC-0008-R7): bytes that are
+    // not valid UTF-8 are decoded lossily with the replacement count recorded,
+    // and the decoded text is then tested for control characters.
+    let lossy = String::from_utf8_lossy(bytes);
+
+    // Control characters are counted on the decoded text, never on the raw
+    // bytes: 0x80..=0x9F are also the continuation bytes of printable
+    // non-ASCII characters, so a raw range test calls Greek, Cyrillic, Arabic,
+    // and Hebrew text binary. Decoding first keeps the guard (genuine control
+    // characters and the C1 range, U+007F..=U+009F) without the false
+    // positives.
+    let mut characters = 0u64;
+    let mut controls = 0u64;
+    for character in lossy.chars() {
+        characters = characters.saturating_add(1);
+        if is_binary_control(character) {
+            controls = controls.saturating_add(1);
+        }
+    }
+    let characters = characters.max(1);
+    if controls.saturating_mul(100) > characters.saturating_mul(BINARY_NUL_RATIO_PERCENT) {
         return Err(ExtractError::Binary);
     }
 
-    // The binary test above is the gate (SPEC-0008-R7); bytes that are not
-    // valid UTF-8 are decoded lossily with the replacement count recorded.
-    let lossy = String::from_utf8_lossy(bytes);
     let replacements = u32::try_from(lossy.matches('\u{FFFD}').count()).unwrap_or(u32::MAX);
     Ok(Decoded {
         text: lossy.into_owned(),
         bytes_read,
         lossy_replacements: replacements,
     })
+}
+
+/// A decoded control character that marks binary content; a tab, a newline,
+/// and a carriage return are text layout, not binary markers.
+fn is_binary_control(character: char) -> bool {
+    character.is_control() && !matches!(character, '\t' | '\n' | '\r')
 }
 
 fn decode_utf16(
@@ -179,6 +197,34 @@ mod tests {
             decoded.lossy_replacements, 3,
             "one per replacement character"
         );
+    }
+
+    // SPEC-0008-R7: control characters are decided on the decoded characters,
+    // so a non-Latin script's continuation bytes never make it binary.
+    #[test]
+    fn non_latin_utf8_is_text_not_binary() {
+        let samples = [
+            "Το γράψιμο είναι μια μικρή δοκιμή για την αναζήτηση κειμένου.",
+            "Это короткий проверочный текст на русском языке.",
+            "هَذِهِ فِقْرَةٌ قَصِيرَةٌ مَكْتُوبَةٌ بِلُغَةِ الْعَرَبِيَّةِ، وَهِيَ مَخْصُوصَةٌ لِلِاخْتِبَارِ فَقَطْ.",
+        ];
+        for sample in samples {
+            let decoded = decode(sample.as_bytes())
+                .unwrap_or_else(|error| panic!("{sample:?} must decode as text, got {error:?}"));
+            assert_eq!(decoded.text, sample);
+            assert_eq!(decoded.lossy_replacements, 0);
+        }
+    }
+
+    // SPEC-0008-R7: NULs and raw control bytes still mark a file binary, with
+    // or without invalid UTF-8 beside them.
+    #[test]
+    fn nul_and_control_bytes_still_mark_binary() {
+        assert_eq!(decode(&[0x00; 32]).err(), Some(ExtractError::Binary));
+        let mut bytes = vec![b'a'; 64];
+        bytes.extend_from_slice(&[0x01, 0x02, 0x03, 0x0B]);
+        bytes.extend_from_slice(&[0xFF, 0xFE, 0x80, 0x9F].repeat(8));
+        assert_eq!(decode(&bytes).err(), Some(ExtractError::Binary));
     }
 
     #[test]
