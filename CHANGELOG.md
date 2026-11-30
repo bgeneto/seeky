@@ -12,6 +12,10 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- **Preview:** the result preview highlights the hit's snippet from the
+  engine's match ranges (text plus `<mark>`, no HTML injection), aligns it by
+  hit identity across emissions, shows a localized locator, and offers open and
+  show-in-folder as distinct actions.
 - **Indexing:** the structured extractor is the engine's default;
   `SEEKY_CHUNK_PROFILE` selects only the benchmark chunking plan, the as-built
   text facade is removed, ODT/RTF/EPUB/EML and the data formats are indexed,
