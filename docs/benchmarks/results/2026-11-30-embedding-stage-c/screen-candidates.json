@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "area": "embedder",
+  "corpus": "sdc-s",
+  "split": "dev",
+  "limit": 100,
+  "candidates": [
+    {
+      "id": "bekko-a8m",
+      "revision": "c721113d59a1d91b447450324f51c4b3332c924a",
+      "variant": "fp32-reference",
+      "engine": "pytorch-reference",
+      "module": "../2026-11-28-embedding-bakeoff/reference_embedder.py",
+      "factory": "build_bekko_a8m",
+      "tier": "T0",
+      "license": "MIT",
+      "pooling": "mean",
+      "prompts": "none",
+      "dimension": 384,
+      "max_tokens": 512,
+      "reference_bytes": 423986463,
+      "stage_b_deployed_bytes": 164463366,
+      "onnx": "official text-published_mixed; Stage B parity group pg-v1-ca5f41703f7a43aa"
+    },
+    {
+      "id": "bekko-a25m",
+      "revision": "44f0b8af0f487acd0ccf1a7cb7ae7a29a6dfc09c",
+      "variant": "fp32-reference",
+      "engine": "pytorch-reference",
+      "module": "../2026-11-28-embedding-bakeoff/reference_embedder.py",
+      "factory": "build_bekko_a25m",
+      "tier": "T0/T1",
+      "license": "MIT",
+      "pooling": "mean",
+      "prompts": "none",
+      "dimension": 384,
+      "max_tokens": 512,
+      "reference_bytes": 493187635,
+      "stage_b_deployed_bytes": 233664538,
+      "onnx": "official text-published_mixed; Stage B parity group pg-v1-0ba0edf7b4c6ff51"
+    },
+    {
+      "id": "granite-97m-r2",
+      "revision": "835ad14087e140460703cf0fae09f97d469d65c2",
+      "variant": "fp32-reference",
+      "engine": "pytorch-reference",
+      "module": "../2026-11-28-embedding-bakeoff/reference_embedder.py",
+      "factory": "build_granite_97m_r2",
+      "tier": "T1",
+      "license": "Apache-2.0",
+      "pooling": "cls",
+      "prompts": "none",
+      "dimension": 384,
+      "max_tokens": 512,
+      "reference_bytes": 390004608,
+      "stage_b_deployed_bytes": 220559204,
+      "onnx": "official fp16 (the smallest parity-passing graph; Stage B deployed variant); parity group pg-v1-12498b472b1f9fb7"
+    }
+  ]
+}
+

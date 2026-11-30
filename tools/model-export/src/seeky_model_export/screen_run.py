@@ -242,6 +242,7 @@ def _bench_command(
     candidates_path: Path,
     corpus: str | None,
     output: Path,
+    judgment_set: str | None = None,
 ) -> list[str]:
     command = [
         bench,
@@ -256,6 +257,8 @@ def _bench_command(
     ]
     if corpus:
         command.extend(["--corpus", corpus])
+    if judgment_set:
+        command.extend(["--judgment-set", judgment_set])
     return command
 
 
@@ -267,6 +270,7 @@ def run_screen(
     seeky_bench: str,
     out_dir: str | Path,
     deadline: Deadline,
+    judgment_set: str | None = None,
     bench_command: Any = None,
 ) -> dict[str, Any]:
     """Rank every candidate, reuse cached runs, and score them with seeky-bench."""
@@ -362,7 +366,12 @@ def run_screen(
     )
     deadline.check("screen:bakeoff")
     command = _bench_command(
-        seeky_bench, area=spec["area"], candidates_path=bakeoff_path, corpus=corpus, output=out
+        seeky_bench,
+        area=spec["area"],
+        candidates_path=bakeoff_path,
+        corpus=corpus,
+        output=out,
+        judgment_set=judgment_set,
     )
     runner = bench_command or subprocess.run
     try:
@@ -384,6 +393,9 @@ def run_screen(
         "--output",
         "<out>",
     ]
+    if judgment_set:
+        summary["bakeoff_command"].extend(["--judgment-set", judgment_set])
+        summary["judgment_set"] = judgment_set
     summary["results"] = "<out>/results.json"
     write_json(out / "screen.json", {"schema_version": 1, **summary})
     return summary

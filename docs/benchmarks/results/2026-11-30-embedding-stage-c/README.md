@@ -1,0 +1,278 @@
+# WP-2.6 Stage C (dev) and WP-2.10 Stage B/C — runnable artifacts
+
+This directory holds the **inputs and skeleton** for the confirming run, not a
+measurement. Nothing here was executed against the `test` split, and no number
+in [`report.md`](report.md) is a result yet.
+
+**ADR-0047 decides the 1.0 split:** Stage C for release 1.0 runs on the full
+`sdc-v2` **dev** split. The `test` split stays sealed (`test_exposure` remains
+`unexposed`), no 1.0 decision reads it, and no confirmation manifest is part of
+this runbook. Every report that rests on this rule says "decided on `dev` only;
+no held-out confirmation (ADR-0047)".
+
+| Work package | This directory owns | State |
+|---|---|---|
+| WP-2.6 Stage C | candidates, config, dev deploy commands, report skeleton | **Ready for the PERF QUEUE** (selector `b0ac63b`; dev-only by ADR-0047) |
+| WP-2.10 Stage B/C | the ADR-0033 evidence list and the 384/48 vs 256/32 pair | **Waiting on the measurement** |
+| ADR-0043 | proposed supersession/amendment text | **Proposal only**; not an ADR edit |
+
+## 1. What is confirmed
+
+- **WP-2.6 Stage C** asks whether the provisional default
+  [`bekko-a8m`](../../../adr/0043-default-text-embedding-model.md) still leads
+  the other compact finalists on `sdc-v2` **dev**, or whether the ADR-0043
+  revert rule fires. The three compact finalists are `bekko-a8m`
+  (baseline/provisional default), `bekko-a25m`, and `granite-97m-r2`. Q1 and Q2
+  are judged on dev with paired 95 % CIs (ADR-0047 decision 1); this
+  confirmation decides the **embedder**, not Q1, which compares the default
+  pipeline against BM25-only and the PoC and needs the separate pipeline panel.
+- **WP-2.10 Stage B/C** asks whether structure-aware chunking at
+  `256/32/24` (SPEC-0008 §4.5 v0.5, ADR-0033 decision 2) beats, ties, or loses
+  to the code-default `384/48` and the deployed 1,200/200 window in a dense
+  space. See [`adr-0033-evidence.md`](adr-0033-evidence.md).
+- `sdc-v2` dev is ready (264 published queries, `pool_unjudged: 0`). The `test`
+  split is sealed by ADR-0047; it is **post-1.0** work (a held-out audit), not
+  a 1.0 input.
+
+## 2. Judgment-set selector (fixed in `b0ac63b`)
+
+`seeky-bench bakeoff` accepts `--judgment-set <id>` and passes it to screen,
+deploy, and confirm. Every command below names `sdc-v2`; without it the corpus
+resolves to `sdc-v1` (`tools/seeky-bench/src/corpus.rs`), which is a different
+corpus hash, query set, and judgment set.
+
+`run-stage-c.ps1` **guards** that the resolved set is `sdc-v2` and passes
+`--judgment-set sdc-v2` to `eval` and `bakeoff deploy`. The scorecard is on
+`dev`; the `test` split is not opened by any stage.
+
+The optional Stage A `screen` on `sdc-v2` dev uses the same flag. Its cached
+TREC run must be produced from the same `sdc-v2` dev query file (§5.4).
+
+## 3. Candidate set and licence status
+
+All three compact finalists are deployable Stage B artifacts. Bytes are the
+deployed graph plus tokenizer (the same accounting as Stage B §2.5, before the
+ONNX Runtime CPU runtime). Digests are from
+[`stage-b/artifact-lock.json`](../2026-11-28-embedding-bakeoff/stage-b/artifact-lock.json).
+
+| Candidate | Revision | Deployed variant | Graph bytes | Graph SHA-256 | Parity group | Licence | Status |
+|---|---|---|---:|---|---|---|---|
+| `bekko-a8m` | `c721113d59a1d91b447450324f51c4b3332c924a` | `text-published_mixed` | 130,099,924 | `5f9c543bc1ca125809c7f17e7b0a1a8e9cb7905390aeef0f533c04590982a4f8` | `pg-v1-ca5f41703f7a43aa` | MIT (model card) | provisional default; **baseline of the comparison** |
+| `bekko-a25m` | `44f0b8af0f487acd0ccf1a7cb7ae7a29a6dfc09c` | `text-published_mixed` | 199,301,096 | `a5045c73fad086717810fd8c8aebcb72468b786f2eb8e05781bf4374dd11e718` | `pg-v1-0ba0edf7b4c6ff51` | MIT (model card) | candidate; a named compact revert candidate |
+| `granite-97m-r2` | `835ad14087e140460703cf0fae09f97d469d65c2` | `text-fp16` | 195,257,532 | `ae194b7cad7d3813a1ae0ba213c7f4d11ff471c701b55ed53fc56c2577dcebbc` | `pg-v1-12498b472b1f9fb7` | Apache-2.0 | candidate; fp16 is the smallest parity-passing graph and the Stage B deployed variant |
+| Mid tier (conditional) | — | — | — | — | — | Apache-2.0 (all three) | **not resolved, not in this comparison** |
+
+Licence notes (ADR-0022, no download is authorised here):
+
+- `bekko-a8m` and `bekko-a25m` declare **MIT** on the model card; the upstream
+  repositories ship no separate `LICENSE` file at the pinned revisions. The
+  `bekko-a8m` pack reproduces the MIT text with the card's author line and the
+  §16 maintainer queue holds the confirmation. The same bundle must be built
+  for `bekko-a25m` before it could ever ship — this directory does not name it
+  as a pack.
+- `granite-97m-r2` is **Apache-2.0** with an upstream licence file; Stage A
+  recorded it as allowed.
+- Mid tier: `gte-multilingual-base` (`6dde5e2e…`), `arctic-m-v2`
+  (`95c27414…`), and `granite-311m-r2` (`44399559…`) are all Apache-2.0, so no
+  candidate is licence-blocked. The tier is unresolved for reasons of
+  deployability, not licence: `gte` failed parity-on-load (0.9215 < 0.99), and
+  `arctic-m-v2`/`granite-311m-r2` were not exported in the Stage B window
+  (plan §15.3 WP-2.6). A mid-tier winner needs its own predeclared run.
+
+No candidate in this set was downloaded for this change. Weights stay in the
+external Stage B workspace.
+
+## 4. Inputs
+
+The files in this directory are self-contained:
+
+| File | Purpose |
+|---|---|
+| [`configs/stage-c-cpu.json`](configs/stage-c-cpu.json) | frozen search config; byte-equivalent to `tools/seeky-bench/configs/b0-poc-cpu.json` (the `name` stays `b0-poc-cpu` so the config hash matches B0/Stage B) |
+| [`screen-candidates.json`](screen-candidates.json) | Stage A `model-export screen` spec for the three compact finalists (reference runtime; optional) |
+| [`screen-candidates-mid-tier.json`](screen-candidates-mid-tier.json) | the same for the conditional mid tier |
+| [`chunking-candidates.json`](chunking-candidates.json) | the WP-2.10 pair: the code default `structure-384-48` versus the ADR-0033 target `structure-256-32`, with the exact `SEEKY_CHUNK_PROFILE` strings |
+| [`run-stage-c.ps1`](run-stage-c.ps1) | builds the per-candidate deploy documents and runs the dev `eval`/`deploy`/chunking stages |
+| [`report.md`](report.md) | the report skeleton (methodology template, dev-only) |
+| [`adr-0043-proposal.md`](adr-0043-proposal.md) | proposed amendment/supersession text, both outcomes |
+| [`adr-0033-evidence.md`](adr-0033-evidence.md) | the accept/reject evidence the measurement must fill |
+
+The **deploy candidate documents** (`<ws>\deploy\<candidate>.json`) are written
+by `run-stage-c.ps1` from the external manifests, not committed: they must
+carry absolute external paths, which AGENTS §7 forbids in the repository. This
+is the same reason Stage B committed `make_deploy_candidates.py` rather than
+its output. `-Stage plan` prints them; `-Stage deploy` writes and uses them.
+
+External inputs (never committed; AGENTS §7):
+
+- `%LOCALAPPDATA%\seeky-dev\wp26b\manifests\<candidate>` — the Stage B emitted
+  manifests, or re-emit them from
+  `docs/benchmarks/results/2026-11-28-embedding-bakeoff/stage-b/specs/`. Set
+  `SEEKY_MODEL_DIR` per candidate; the engine binds one index to one manifest.
+- `%LOCALAPPDATA%\seeky-dev\wp06\venv\...\onnxruntime.dll` — `SEEKY_ORT_LIB`.
+- an `sdc-s` tree and the published `sdc-v2` judgments under a benchmark root
+  whose layout is `<root>/bench/{corpora/sdc/sdc-s,qrels/sdc/sdc-v2,exposures}`;
+  `SEEKY_BENCH_ROOT=<root>` selects it.
+- a release `seeky-bench.exe` built from the commit under test.
+
+There is **no confirmation manifest** in the 1.0 path: ADR-0047 keeps `test`
+sealed, so the SPEC-0003-R21 confirmation template is not part of this
+directory. A post-1.0 held-out audit that uses `test` needs a new ADR and the
+confirmation workflow, not these artifacts.
+
+## 5. Commands (the PERF QUEUE)
+
+Every command is run from the repository root. `<ws>` is
+`%LOCALAPPDATA%\seeky-dev\wp26c`; `<sdc>` is the benchmark root from §4. The
+driver prints these with the real paths; `-Stage plan` prints without running.
+
+### 5.1 Index each finalist on the `sdc-s` tree (one index per model)
+
+```powershell
+$env:SEEKY_BENCH_ROOT = "<sdc>"
+$env:SEEKY_ORT_LIB    = "<ws>\onnxruntime.dll"
+foreach ($c in "bekko-a8m","bekko-a25m","granite-97m-r2") {
+  $env:SEEKY_MODEL_DIR = "<ws>\manifests\$c"
+  .\target\release\seeky-bench.exe index --corpus sdc-s `
+    --config "docs\benchmarks\results\2026-11-30-embedding-stage-c\configs\stage-c-cpu.json" `
+    --data-dir "<ws>\index\$c\sdc-s" --output "<ws>\index-out\$c\sdc-s" --fresh
+}
+```
+
+This is the ordering WP-2.10 Stage B also needs, but with its own data
+directories and the pair from §5.5: index once with
+`SEEKY_CHUNK_PROFILE=structure,target=384,overlap=48,min=24,header=1` (the code
+default) and once with `...target=256,overlap=32...` (the ADR-0033 target),
+everything else fixed. The deployed 1,200/200 window (no profile) is an
+optional control.
+
+### 5.2 Stage C: deployed quality on `sdc-v2` dev (the 1.0 run)
+
+This is the deciding run. One process per candidate; the engine binds an index
+to one manifest.
+
+```powershell
+.\target\release\seeky-bench.exe bakeoff embedder --stage deploy `
+  --candidates "<ws>\deploy\bekko-a8m.json" --corpus sdc-s --split dev `
+  --judgment-set sdc-v2 `
+  --tier T1-emulated --cpus 0-7 --memory-limit 12884901888 `
+  --output "<ws>\deploy-out\bekko-a8m"
+# repeat for bekko-a25m and granite-97m-r2, one process each
+```
+
+`run-stage-c.ps1 -Stage deploy` writes the per-candidate documents from the
+external manifests and runs the same command per process. It produces the
+quality, Pareto, and deployment-cost tables.
+
+### 5.3 Dev quality fallback (`eval`)
+
+```powershell
+foreach ($c in "bekko-a8m","bekko-a25m","granite-97m-r2") {
+  .\target\release\seeky-bench.exe eval --corpus sdc-s --split dev `
+    --config "docs\benchmarks\results\2026-11-30-embedding-stage-c\configs\stage-c-cpu.json" `
+    --data-dir "<ws>\index\$c\sdc-s" --output "<ws>\dev-out\$c" `
+    --judgment-set sdc-v2 --system-id $c --limit 100
+}
+.\target\release\seeky-bench.exe compare `
+  --baseline "<ws>\dev-out\bekko-a8m\results.json" `
+  --candidate "<ws>\dev-out\bekko-a25m\results.json" `
+  --output "<ws>\compare-bekko-a8m-vs-bekko-a25m" --seed seeky-eval-v1
+# and the same for granite-97m-r2
+```
+
+`run-stage-c.ps1 -Stage dev` runs this loop and both comparisons. It is the
+quality-only fallback; `bakeoff deploy` in §5.2 is the Stage C record because it
+also writes the Pareto and deployment-cost tables.
+
+### 5.4 Optional Stage A screen on `sdc-v2` dev
+
+The model-export screen needs a BEIR-layout directory; the SDC interchange
+(D-0003) is two files:
+
+```powershell
+$dir = "<ws>\screen-set\sdc-v2"
+New-Item -ItemType Directory -Force -Path $dir | Out-Null
+Copy-Item "<sdc>\bench\corpora\sdc\sdc-s\corpus.jsonl" "$dir\corpus.jsonl"
+Copy-Item "<sdc>\bench\qrels\sdc\sdc-v2\queries.dev.jsonl" "$dir\queries.dev.jsonl"
+
+$env:PYTHONPATH = "tools/model-export/src"
+$env:SEEKY_STAGE_A_MODELS = "<ws>\stage-a"
+$env:HF_HUB_OFFLINE = "1"
+py -3.11 -m seeky_model_export.cli --workspace "<ws>" screen `
+  --candidates "docs\benchmarks\results\2026-11-30-embedding-stage-c\screen-candidates.json" `
+  --dataset $dir --cache "<ws>\cache" --seeky-bench ".\target\release\seeky-bench.exe" `
+  --judgment-set sdc-v2 --out "<ws>\screen-out" --timeout-seconds 21600
+```
+
+The harness forwards `--judgment-set` to `bakeoff --stage screen` and records it
+in `screen.json`; without the flag the corpus default (`sdc-v1`) applies.
+
+### 5.5 WP-2.10 chunking pair (dev only; no default change)
+
+The pair is in [`chunking-candidates.json`](chunking-candidates.json): the code
+default `structure-384-48` (baseline) against the ADR-0033 target
+`structure-256-32`. The profile is a per-process benchmark override, so index
+and evaluate each arm in a fresh process. Everything except
+`SEEKY_CHUNK_PROFILE` is identical (embedder `bekko-a8m`, config, corpus).
+
+```powershell
+$env:SEEKY_BENCH_ROOT = "<sdc>"; $env:SEEKY_ORT_LIB = "<ws>\onnxruntime.dll"
+$env:SEEKY_MODEL_DIR = "<ws>\manifests\bekko-a8m"
+foreach ($arm in @(
+  @{ id = "structure-384-48"; profile = "structure,target=384,overlap=48,min=24,header=1" },
+  @{ id = "structure-256-32"; profile = "structure,target=256,overlap=32,min=24,header=1" }
+)) {
+  $env:SEEKY_CHUNK_PROFILE = $arm.profile
+  .\target\release\seeky-bench.exe index --corpus sdc-s `
+    --config "docs\benchmarks\results\2026-11-30-embedding-stage-c\configs\stage-c-cpu.json" `
+    --data-dir "<ws>\index-chunk\$($arm.id)\sdc-s" `
+    --output "<ws>\index-chunk-out\$($arm.id)\sdc-s" --fresh
+  .\target\release\seeky-bench.exe eval --corpus sdc-s --split dev `
+    --config "docs\benchmarks\results\2026-11-30-embedding-stage-c\configs\stage-c-cpu.json" `
+    --data-dir "<ws>\index-chunk\$($arm.id)\sdc-s" `
+    --judgment-set sdc-v2 --system-id $arm.id --limit 100 `
+    --output "<ws>\chunk-dev\$($arm.id)"
+}
+Remove-Item Env:SEEKY_CHUNK_PROFILE
+.\target\release\seeky-bench.exe compare `
+  --baseline "<ws>\chunk-dev\structure-384-48\results.json" `
+  --candidate "<ws>\chunk-dev\structure-256-32\results.json" `
+  --output "<ws>\chunk-compare-structure-384-48-vs-structure-256-32" --seed seeky-eval-v1
+```
+
+`run-stage-c.ps1 -Stage chunking` runs the same loop and comparison. If
+`compare` refuses the pair as differing config hashes, the chunking profile has
+entered the engine snapshot (ADR-0033 decision 6); rerun it with
+`--allow-config-change ADR-0033` and record that the snapshot key landed. Until
+then the hash does **not** distinguish the arms, so identify them by `system_id`
+and the index sidecar, and never mix their vectors (the chunking key differs).
+The optional third row — the deployed 1,200/200 window, no profile — is the
+control, not part of this pair.
+
+## 6. Measurement hygiene
+
+- **Predeclare the candidates and configs before the run** (ADR-0047 decision
+  5). This directory is that declaration; Stage C does no further tuning.
+- **`dev` both selects and confirms.** State "decided on `dev` only; no
+  held-out confirmation (ADR-0047)" in the report and every ADR that rests on
+  it. A difference inside the 95 % CI is a tie.
+- **Never open `test`.** `test_exposure` stays `unexposed`; no 1.0 decision
+  reads it. The 1.0 runbook has no confirmation step.
+- Serialize on the reference device; label the tier `T1-emulated` unless it is
+  a physical T1.
+- The quiet window cannot be verified when the agent harness runs Node/Python;
+  report `qualifies_for_budget = false` honestly if that is the case, exactly as
+  B0/Stage B did.
+- Copy `results.json`, `summary.md`, `pareto.json`, and `deployment-costs.json`
+  into this directory, then fill [`report.md`](report.md). Never hand-edit a
+  number that a machine produced.
+
+## 7. Filling the report
+
+`report.md` is the methodology template with the fixed fields already written:
+candidate digests, the `sdc-v2` dev dataset fields, the command block, the Q1/Q2
+view, and the ADR-0043/ADR-0033 decision rows. The remaining blanks are the
+measurement. The evidence lists in
+[`adr-0043-proposal.md`](adr-0043-proposal.md) and
+[`adr-0033-evidence.md`](adr-0033-evidence.md) name exactly which cells decide
+which outcome.
