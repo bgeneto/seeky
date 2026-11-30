@@ -40,6 +40,10 @@ roadmap (§6), with the date.
   pipeline drift. The plan's B1 is blocked on WP-3.4's engine wiring and
   SPEC-0010-R58; S5 (1.524), I3 (≈37.7 min/100k), R1, and R4 miss at this
   scale.
+- `pool_drafter adjudicate --no-json-mode` drops `response_format` from the
+  request, for vLLM endpoints whose xgrammar constrained decoding fails on
+  Qwen replies (`Failed to advance FSM`); replies are still parsed, validated
+  and re-asked when malformed, and the cache key is unchanged.
 - `pool_drafter adjudicate --reasoning-effort low|medium|high` forwards a
   gateway reasoning budget; the adjudication launcher uses `medium` because
   the provider rate-limits tokens and the default effort made a 5,127-pair

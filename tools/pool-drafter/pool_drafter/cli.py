@@ -267,6 +267,14 @@ def _adjudication_args(parser: argparse.ArgumentParser) -> None:
         help="gateway reasoning budget for the adjudicator; unset keeps the endpoint default",
     )
     parser.add_argument(
+        "--no-json-mode",
+        dest="json_mode",
+        action="store_false",
+        help="do not send response_format=json_object; for vLLM/xgrammar endpoints whose "
+             "constrained decoding fails ('Failed to advance FSM'). Replies are still parsed "
+             "and validated, and a malformed one is re-asked",
+    )
+    parser.add_argument(
         "--retry-unjudgeable",
         action="store_true",
         help="re-ask pairs the third family found unjudgeable, with the document's "
@@ -338,7 +346,7 @@ def _adjudicate(args) -> int:
         if args.limit < 1:
             raise AdjudicationError("--limit must be 1 or higher")
         evidences = evidences[: args.limit]
-    client = OpenAICompatibleClient(url, args.model, key, max_tokens=args.max_tokens, timeout=args.timeout, reasoning_effort=args.reasoning_effort)
+    client = OpenAICompatibleClient(url, args.model, key, max_tokens=args.max_tokens, timeout=args.timeout, reasoning_effort=args.reasoning_effort, json_mode=args.json_mode)
     context = AdjudicationContext(
         load_adjudication_prompt(), client, args.model, args.adjudicated_by, set_id, base_set_id, args.split
     )

@@ -85,6 +85,25 @@ class FatalStatusTests(unittest.TestCase):
         self.assertNotIn("reasoning_effort", calls[0])
         self.assertEqual(calls[1]["reasoning_effort"], "medium")
 
+    def test_json_mode_off_sends_no_response_format(self):
+        # vLLM's xgrammar can fail to advance its FSM on Qwen replies; without
+        # response_format the server applies no grammar at all.
+        calls = []
+
+        def capture(request, timeout=None):
+            calls.append(json.loads(request.data.decode("utf-8")))
+            return _Response(completion_payload())
+
+        with mock.patch("urllib.request.urlopen", side_effect=capture):
+            OpenAICompatibleClient("https://example.invalid/v1", "m", "k").complete(
+                [{"role": "user", "content": "x"}]
+            )
+            OpenAICompatibleClient(
+                "https://example.invalid/v1", "m", "k", json_mode=False
+            ).complete([{"role": "user", "content": "x"}])
+        self.assertEqual(calls[0]["response_format"], {"type": "json_object"})
+        self.assertNotIn("response_format", calls[1])
+
 
 if __name__ == "__main__":
     unittest.main()

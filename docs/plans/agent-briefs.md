@@ -2149,6 +2149,10 @@ passes. It changes no rule in AGENTS.md.
 3. **`sdc-v2` runs as a background chain**: finish adjudicate, assemble,
    check, publish, and validate with the existing tools. Change pool or
    review tooling only when a step fails, and then only to fix that failure.
+   When the adjudicator is served by vLLM (for example a hosted Qwen) and its
+   log shows xgrammar `Failed to advance FSM`, run `pool_drafter adjudicate`
+   with `--no-json-mode`: the request then carries no `response_format`, the
+   reply is still parsed and validated, and the cache resumes unchanged.
 4. **Records stay in the same commit as the work** (AGENTS.md §4 step 8), but
    a decision-log entry is written only for a real choice between options,
    not for routine progress. The morning report is at most 15 lines.

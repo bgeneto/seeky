@@ -161,6 +161,7 @@ python -m pool_drafter adjudicate `
   --model google_ai/gemini-4-neon `
   --adjudicated-by llm:gemini-4-neon@<YYYY-MM-DD> `
   --workers 4            # 1..16; --limit 10 for a trial
+  # --no-json-mode       # vLLM/xgrammar endpoints ("Failed to advance FSM"): send no response_format
 
 # 6. Write the final qrels into a NEW directory (no network, never in place).
 python -m pool_drafter apply-adjudication `

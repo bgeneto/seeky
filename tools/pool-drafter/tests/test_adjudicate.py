@@ -1125,6 +1125,23 @@ class CliTests(AdjudicationFixture):
                          [("q2", "doc-c"), ("q2", "doc-d"), ("q3", "doc-a")])
         self.assertNotIn("sk-test-SECRET-123", self.output_path().read_text(encoding="utf-8"))
 
+    def test_cli_no_json_mode_builds_the_client_without_json_mode(self):
+        for extra, expected in (([], True), (["--no-json-mode"], False)):
+            with self.subTest(extra=extra):
+                seen = {}
+
+                def build(*a, **k):
+                    seen.update(k)
+                    return FakeClient()
+
+                out, err = io.StringIO(), io.StringIO()
+                with mock.patch.dict(os.environ, {"SEEKY_DRAFT_API_KEY": "sk-test"}), \
+                        mock.patch.object(cli, "OpenAICompatibleClient", build), \
+                        contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    code = cli.main(self.args(**{"--cache": str(self.root / f"cache-{expected}.jsonl")}) + extra)
+                self.assertEqual(code, 0)
+                self.assertIs(seen["json_mode"], expected)
+
     def test_cli_exits_three_while_a_dispute_is_missing(self):
         client = FakeClient({"q3/doc-a": ["bad"] * 3})
         code, out, _ = self.run_cli(self.args(), client)
