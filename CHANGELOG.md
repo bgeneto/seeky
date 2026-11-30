@@ -12,6 +12,11 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Search session shell commands (WP-4.3 R46, SPEC-0002): `start_search` with
+  the declared per-session forwarding loop, the `cancel_search` active-session
+  registry, and `get_capabilities`; typed `UnknownSession`/`SearchBusy` errors,
+  a snake_case filter DTO, and 16 hardware-free shell tests. `search_documents`
+  is unchanged until WP-7.3 migrates the view.
 - B0 quality variants (WP-1.7, SPEC-0010): dense-only 0.2195 and filename-only
   0.0147 weighted nDCG@10 on the same schema-2 rebuilt index (BM25 0.2380, PoC
   0.2445). Dense-only is a tie with BM25 and inconclusive against the PoC on the

@@ -22,6 +22,31 @@ Entry format:
 
 ## Entries
 
+### D-0103 — R46 shell semantics and the post-admission failure gap (2026-11-30)
+- By: orchestrator, WP-4.3/WP-7.3
+- Question: the spec fixes the three R46 commands but not `cancel_search`'s
+  not-found behaviour, the filter argument shape, or how a session that fails
+  after admission reaches the UI.
+- Options: silent success for unknown ids, or a typed error; a shell filter DTO
+  or a new engine serialization; a terminal channel message now or a recorded
+  gap.
+- Chosen: `cancel_search` is idempotent while the id is registered and returns a
+  typed `UnknownSession` once it was never started or retired after `Finished`.
+  The shell takes a snake_case `SearchFilters` DTO because `MetadataFilter` is
+  `Serialize`-only. The forwarder cancels on a closed sink and carries only
+  `SearchUpdate`; the terminal `SessionOutcome` is deliberately not transported
+  (§10.4.5), so a **post-admission failure is not observable** in the UI. The
+  UI implements the failed state for a rejected `start_search` and closes the
+  session on `is_final`; a narrow terminal control message (or a second typed
+  event) is a SPEC-0002 v2.1 follow-up. Also recorded: `seeky-engine` does not
+  re-export `Emission`, so consumers cannot name `SearchUpdate.stage` without
+  `seeky-core`; a one-line re-export is a follow-up.
+- Revert: when a terminal control lands, remove the local cancel inference and
+  the failure limitation; the DTO and unknown-id behaviour stay.
+- Links: [PR #100](https://github.com/bgeneto/seeky/pull/100),
+  [SPEC-0002](../specs/SPEC-0002-engine-api.md) §10.4.5,
+  [PR #102](https://github.com/bgeneto/seeky/pull/102)
+
 ### D-0101 — The R4 walk checkpoints the store and excludes the runtime cache (2026-11-30)
 - By: orchestrator, WP-1.7
 - Question: the dense B0 run reported a 103.3 GB/1M disk footprint, about 13x
