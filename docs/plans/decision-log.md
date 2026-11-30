@@ -22,6 +22,40 @@ Entry format:
 
 ## Entries
 
+### D-0121 - A fix_query reply may carry the rewrite's judgments; its pooled pairs are adjudicated (2026-11-30)
+- By: orchestrator, WP-1.7, SPEC-0004 §5.5, ADR-0026
+- Question: five of the review failures were `fix_query carries the rewrite;
+  its judgments are a separate draft`, but the committed prompt tells the
+  reviewer that a `fix_query` is "a rewrite and its full judgments". Which
+  side is wrong?
+- Evidence: the prompt text (`docs/benchmarks/judgment-review-prompt.md`,
+  Step 7) asks for the rewrite's judgments; the tool's validator rejected
+  `document_grades`/`passage_grades` on a `fix_query` row, so the reviewer's
+  answer could never be accepted. `apply-review` already ignores a
+  `fix_query` (it changes nothing and reports the query), and `adjudicate`
+  ignored it too, which would have left every pooled pair of those queries in
+  `state: draft` and blocked publication.
+- Options: change the prompt (v2 plus a redraft of the affected pairs), drop
+  the reviewer's rewrite, apply the rewrite's grades to the old query, or
+  align the validator with prompt v1 and route the pooled pairs to the third
+  family.
+- Chosen: align the validator with prompt v1. A `fix_query` row may carry the
+  grades it was asked for; they are recorded in the log but never applied to
+  the current query. `plan_adjudication` treats a `fix_query` like
+  `needs_adjudication`: every still-draft pooled document becomes a
+  `needs_adjudication` dispute, and the proposed rewrite rides along in
+  `review.proposed_query` as context. The query is never removed (D-0116,
+  D-0118) and every pooled pair gets an explicit grade. No prompt change, so
+  no redraft is needed.
+- Revert: restore the validator error and decide the affected queries some
+  other way; their pooled pairs would again stay draft.
+- Proof: 127 pool-drafter tests, including a `fix_query` reply with grades
+  that parses and a `fix_query` plan that selects the query's draft document
+  and carries the rewrite; the offline chain then applies their decisions.
+- Links: [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.5,
+  [prompt](../benchmarks/judgment-review-prompt.md),
+  [D-0116](decision-log.md), [D-0118](decision-log.md)
+
 ### D-0120 - Review and adjudication get a reasoning-sized token budget (2026-11-30)
 - By: orchestrator, WP-1.7, SPEC-0004
 - Question: the restarted review failed 25 of its first 30 queries with

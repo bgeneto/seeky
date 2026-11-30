@@ -14,6 +14,11 @@ pair:
 - ``needs_adjudication``: every still-draft document of a query the reviewer
   declared undecidable; the prompt carries the draft grade and reason and the
   reviewer's statement of what is unclear.
+- ``fix_query``: the reviewer found the query invalid or ambiguous and
+  proposed a rewrite with its own drafts. Neither the rewrite nor its grades
+  are applied to the current query, so its still-draft documents are
+  adjudicated like a ``needs_adjudication`` query and the rewrite is carried
+  in the prompt for context (D-0121).
 
 The reply is either a final grade 0-3 or ``unjudgeable``; an unjudgeable pair
 stays undecided and is never turned into a grade 0. Replies are cached in
@@ -110,7 +115,9 @@ query-local snake_case subtopic labels.
 
 WHAT YOU RECEIVE
 - dispute.kind: "changed_grade" (the reviewer changed the draft grade) or
-  "needs_adjudication" (the reviewer could not decide, so the draft stands).
+  "needs_adjudication" (the reviewer could not decide, so the draft stands;
+  a fix_query query is adjudicated the same way, with its rewrite in
+  review.proposed_query).
 - query: the intent, its category, language, and its structured filters.
 - document: the only document you may judge, with its canonical passages and
   the current passage grades.
@@ -353,14 +360,22 @@ def plan_adjudication(
     decided_documents = sum(1 for row in documents.values() if row["provenance"]["state"] in DECIDED_STATES)
     for entry in sorted(entries, key=lambda item: item["query_id"]):
         query_id, verdict = entry["query_id"], entry["verdict"]
-        if verdict not in ("fix_grades", "needs_adjudication"):
+        if verdict not in ("fix_grades", "needs_adjudication", "fix_query"):
             skipped[verdict] += 1
             continue
         row_ids = sorted(key for key in documents if key[0] == query_id)
-        if verdict == "needs_adjudication":
-            if not row_ids:
+        if verdict in ("needs_adjudication", "fix_query"):
+            draft_ids = [key for key in row_ids if documents[key]["provenance"]["state"] == "draft"]
+            if verdict == "fix_query":
+                # Nothing of the query is still draft: its pairs are already
+                # decided, so the rewrite has nothing to dispute (D-0121).
+                if not draft_ids:
+                    skipped["fix_query_without_draft"] += 1
+                    continue
+                row_ids = draft_ids
+            elif not row_ids:
                 raise AdjudicationError(
-                    f"{query_id}: needs_adjudication has no draft document left; the log is stale or already applied"
+                    f"{query_id}: {verdict} has no draft document left; the log is stale or already applied"
                 )
             for key in row_ids:
                 row = documents[key]
@@ -599,6 +614,11 @@ def build_evidence(
             "query_checks": dispute.review_row["query_checks"],
             "notes": dispute.review_row["notes"],
             "document": review,
+            **(
+                {"proposed_query": dispute.review_row["proposed_query"]}
+                if dispute.review_row.get("proposed_query") is not None
+                else {}
+            ),
         },
         "output": {
             "one_json_object": True,

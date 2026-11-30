@@ -656,8 +656,10 @@ def _validate_review(data: dict, evidence: QueryEvidence) -> dict:
     elif verdict == "fix_query":
         if proposed is None:
             raise ReviewError("fix_query needs a proposed_query")
-        if document_grades or passage_grades:
-            raise ReviewError("fix_query carries the rewrite; its judgments are a separate draft")
+        # The prompt asks for the rewrite "and its full judgments": those are
+        # the reviewer's drafts for the rewritten query, recorded but never
+        # applied to the current one (apply-review changes nothing for a
+        # fix_query). The pooled pairs are adjudicated instead (D-0121).
     else:  # reject, needs_adjudication
         if document_grades or passage_grades or raw_missing or proposed is not None:
             raise ReviewError(f"{verdict} carries no grades, missing documents, or rewrite")

@@ -367,6 +367,50 @@ class ReplyTests(ReviewFixture):
         self.assertEqual(row["document_grades"][0]["grade"], 3)
         self.assertEqual(row, json.loads(json.dumps(row)))
 
+    def test_a_fix_query_reply_carries_the_rewrites_judgments(self):
+        # The prompt (docs/benchmarks/judgment-review-prompt.md) asks a
+        # fix_query for "a rewrite and its full judgments"; the validator used
+        # to reject the grades it asked for, so the reviewer could not answer
+        # (D-0121). The grades are recorded, never applied to the old query.
+        reply = json.dumps(
+            {
+                "query_id": "q1",
+                "verdict": "fix_query",
+                "query_checks": checks(unique_target=False),
+                "document_grades": [
+                    {"document_id": "doc-a", "draft_grade": 2, "grade": 3,
+                     "evidence_passage_ids": ["doc-a:p:b-0001"], "subtopic_labels": [],
+                     "reason": "states Faraday induction directly"},
+                ],
+                "passage_grades": [
+                    {"passage_id": "doc-a:p:b-0001", "draft_grade": 2, "grade": 3, "reason": "the answer"}
+                ],
+                "missing_documents": [],
+                "proposed_query": {"text": "Faraday induction coils"},
+                "notes": "rewrote the query to single out doc-a",
+            }
+        )
+        row = parse_review_reply(reply, self.evidence("q1"))
+        self.assertEqual(row["verdict"], "fix_query")
+        self.assertEqual(row["proposed_query"], {"text": "Faraday induction coils"})
+        self.assertEqual(row["document_grades"][0]["grade"], 3)
+
+    def test_a_fix_query_reply_still_needs_a_rewrite(self):
+        reply = json.dumps(
+            {
+                "query_id": "q1",
+                "verdict": "fix_query",
+                "query_checks": checks(unique_target=False),
+                "document_grades": [],
+                "passage_grades": [],
+                "missing_documents": [],
+                "proposed_query": None,
+                "notes": "checked",
+            }
+        )
+        with self.assertRaises(ReviewError):
+            parse_review_reply(reply, self.evidence("q1"))
+
     def test_every_verdict_has_a_valid_shape(self):
         # The log carries all five prompt-v1 verdicts.
         base = {"query_id": "q1", "query_checks": checks(), "document_grades": [],

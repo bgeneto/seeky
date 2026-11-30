@@ -420,10 +420,42 @@ class SelectionTests(AdjudicationFixture):
         self.assertEqual(plan.disputes[2].review_grade, 3)
         self.assertIsNone(plan.disputes[0].review_grade)
         self.assertEqual(plan.skipped_verdicts,
-                         {"accept": 1, "fix_grades_without_grade_change": 1, "fix_query": 1})
+                         {"accept": 1, "fix_grades_without_grade_change": 1, "fix_query_without_draft": 1})
         self.assertEqual(plan.set_id, "sdc-v2")
         self.assertIn(REVIEWER, plan.drafted_by)
         self.assertIn(DRAFTER, plan.drafted_by)
+
+    def test_a_fix_query_with_draft_documents_is_adjudicated(self):
+        # A fix_query row can carry the rewrite's own drafts, but nothing is
+        # applied to the current query: its still-draft documents are decided
+        # by the third family and the rewrite rides along as context (D-0121).
+        rows = self.rows()
+        target = next(row for row in rows if row["query_id"] == "q5")
+        target["provenance"]["state"] = "draft"
+        review = review_row(
+            "q5", "fix_query", query_checks=checks(unique_target=False),
+            proposed_query={"text": "field theory notes"}, notes="rewrite proposed",
+        )
+        plan = self.plan(document_rows=rows, review_rows=[review])
+        self.assertEqual(
+            [(item.query_id, item.document_id, item.kind) for item in plan.disputes],
+            [("q5", "doc-f", "needs_adjudication")],
+        )
+        evidence = build_evidence(
+            dispute=plan.disputes[0],
+            query=QUERIES["q5"],
+            document=self.documents["doc-f"],
+            passage_rows=[row for row in self.rows("qrels.draft.passages.jsonl")
+                          if row["query_id"] == "q5"],
+            set_id="sdc-v2",
+            base_set_id="sdc-v1",
+            split="dev",
+            limits=ReviewLimits(),
+        )
+        payload = json.loads(evidence.message)
+        self.assertEqual(payload["review"]["verdict"], "fix_query")
+        self.assertEqual(payload["review"]["proposed_query"], {"text": "field theory notes"})
+        self.assertIsNone(payload["review"]["document"])
 
     def test_a_reject_grades_each_positive_draft_zero_and_skips_zeros(self):
         reject = review_row("q2", "reject", notes="searched every listed document; none answers")

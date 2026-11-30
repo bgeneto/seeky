@@ -669,6 +669,10 @@ roadmap (§6), with the date.
   code.
 
 ### Fixed
+- A `fix_query` review reply may carry the rewrite's judgments, as prompt v1
+  asks; the validator no longer rejects them, apply still changes nothing,
+  and the query's still-draft pooled pairs go to the third family with the
+  rewrite as context (D-0121).
 - The review launcher passes a reasoning-sized budget (32,768 tokens, 600 s);
   at the old 8,192 default the endpoint spent the whole budget on reasoning
   and returned empty content, failing 25 of the first 30 retried queries
