@@ -205,6 +205,79 @@ pub fn lexical_query(keys: &[String]) -> Option<String> {
     }
 }
 
+/// The lexical backend query of one analyzed pass (R13, R15).
+///
+/// A query that is not identifier-bearing keeps the as-built form of
+/// [`lexical_query`] exactly: every folded key is an optional prefix term.
+///
+/// An identifier-bearing query instead **requires** its identifier tokens. The
+/// exact identifier is the reason the class exists (R19), and an optional
+/// `OR` over every key lets documents that share one common token outrank it,
+/// because reciprocal rank fusion then adds their dense and filename ranks to
+/// that noise (`docs/benchmarks/results/2026-11-30-b1/report.md` §3.2: recall
+/// is unchanged while nDCG@10 falls). The identifier tokens are therefore
+/// AND-ed as exact terms, and the remaining keys stay an optional prefix group,
+/// so context terms still influence the ranking and a miss on every identifier
+/// token falls back to fusion's other rankings rather than to a hard filter.
+///
+/// The emphasis the router records ([`Route`]) stays diagnostics data; this
+/// query rule is the lexical half of the same §5.2 emphasis and changes no
+/// fusion default (R42).
+#[must_use]
+pub fn lexical_query_for(analysis: &QueryAnalysis) -> Option<String> {
+    let groups = identifier_groups(analysis);
+    if groups.is_empty() {
+        return lexical_query(&analysis.lexical_keys);
+    }
+    // One identifier is a required AND group; several are alternatives, so a
+    // query naming two codes asks for either of them, never both.
+    let exact = if groups.len() == 1 {
+        quote_and(&groups[0])
+    } else {
+        groups
+            .iter()
+            .map(|group| format!("({})", quote_and(group)))
+            .collect::<Vec<_>>()
+            .join(" OR ")
+    };
+    let optional: Vec<String> = analysis
+        .lexical_keys
+        .iter()
+        .filter(|key| !groups.iter().flatten().any(|term| term == *key))
+        .cloned()
+        .collect();
+    match lexical_query(&optional) {
+        Some(optional) => Some(format!("({optional}) AND ({exact})")),
+        None => Some(exact),
+    }
+}
+
+/// One `AND` group of exact quoted tokens.
+fn quote_and(keys: &[String]) -> String {
+    keys.iter()
+        .map(|key| format!("\"{key}\""))
+        .collect::<Vec<_>>()
+        .join(" AND ")
+}
+
+/// The folded exact-token groups of every detected identifier, in
+/// first-occurrence order with duplicates removed; one group per identifier.
+fn identifier_groups(analysis: &QueryAnalysis) -> Vec<Vec<String>> {
+    let mut groups: Vec<Vec<String>> = Vec::new();
+    for identifier in &analysis.identifiers {
+        let mut group: Vec<String> = Vec::new();
+        for key in lexical_keys(identifier) {
+            if !group.contains(&key) {
+                group.push(key);
+            }
+        }
+        if !group.is_empty() {
+            groups.push(group);
+        }
+    }
+    groups
+}
+
 /// Whether a passage text satisfies the quoted-phrase constraints (R14).
 ///
 /// Matching is case- and diacritic-insensitive substring containment over the
@@ -303,6 +376,91 @@ mod tests {
         assert_eq!(lexical_query(&[]), None);
         // A decomposed diacritic keeps its term (NFC before splitting).
         assert_eq!(lexical_keys("cafe\u{301}"), vec!["cafe".to_string()]);
+    }
+
+    #[test]
+    fn identifier_query_requires_every_identifier_token() {
+        // SPEC-0010-R15: the identifier class is an exact-match query, so its
+        // tokens are required instead of being one more optional OR term.
+        for (query, expected) in [
+            ("FR-2024-1242", "\"fr\" AND \"2024\" AND \"1242\""),
+            (
+                "123e4567-e89b-12d3-a456-426614174000",
+                "\"123e4567\" AND \"e89b\" AND \"12d3\" AND \"a456\" AND \"426614174000\"",
+            ),
+            (
+                "ana.silva@example.pt",
+                "\"ana\" AND \"silva\" AND \"example\" AND \"pt\"",
+            ),
+        ] {
+            let analysis = analyze(query, &QueryConfig::default(), &empty_environment());
+            assert!(!analysis.identifiers.is_empty(), "{query}");
+            assert_eq!(
+                lexical_query_for(&analysis),
+                Some(expected.to_string()),
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn identifier_query_keeps_context_terms_optional() {
+        // SPEC-0010-R15, R13: the non-identifier keys stay an optional prefix
+        // group, so context still ranks and no term silently disappears.
+        let analysis = analyze(
+            "invoice INV20240017 January",
+            &QueryConfig::default(),
+            &empty_environment(),
+        );
+        assert_eq!(
+            lexical_query_for(&analysis),
+            Some("(\"invoice\"* OR \"january\"*) AND (\"inv20240017\")".to_string())
+        );
+    }
+
+    #[test]
+    fn two_identifiers_are_alternatives_not_a_conjunction() {
+        // SPEC-0010-R15: a query naming two codes asks for either of them; an
+        // AND of both would return nothing.
+        let analysis = analyze(
+            "INV20240017 ou INV20240018",
+            &QueryConfig::default(),
+            &empty_environment(),
+        );
+        assert_eq!(analysis.identifiers.len(), 2);
+        assert_eq!(
+            lexical_query_for(&analysis),
+            Some("(\"ou\"*) AND ((\"inv20240017\") OR (\"inv20240018\"))".to_string())
+        );
+    }
+
+    #[test]
+    fn query_without_identifier_keeps_the_v1_lexical_query() {
+        // SPEC-0010-R13: an untouched query keeps the as-built OR-of-prefixes.
+        let analysis = analyze("one two two", &QueryConfig::default(), &empty_environment());
+        assert!(analysis.identifiers.is_empty());
+        assert_eq!(
+            lexical_query_for(&analysis),
+            Some("\"one\"* OR \"two\"*".to_string())
+        );
+        assert_eq!(
+            lexical_query_for(&analysis),
+            lexical_query(&analysis.lexical_keys)
+        );
+    }
+
+    #[test]
+    fn identifier_without_folded_tokens_keeps_the_or_query() {
+        // Defensive: a detected identifier whose keys all collapse to shorter
+        // than two characters cannot become an AND group, so the v1 query is
+        // used rather than an empty one.
+        let analysis = QueryAnalysis {
+            normalized: "x".into(),
+            lexical_keys: vec!["xterm".into()],
+            identifiers: vec!["a-b".into()],
+            ..analyze("xterm", &QueryConfig::default(), &empty_environment())
+        };
+        assert_eq!(lexical_query_for(&analysis), Some("\"xterm\"*".to_string()));
     }
 
     #[test]

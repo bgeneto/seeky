@@ -742,6 +742,71 @@ mod tests {
     }
 
     #[test]
+    fn mmr_floor_zero_candidate_selects_every_positive_relevance_document() {
+        // SPEC-0010-R52, R57: the WP-4.9 report's floor-0 arm is a selectable
+        // value; the initial 0.25 stays the default and shortens the list.
+        let documents = vec![
+            document("a", 1.0, &[1]),
+            document("b", 0.5, &[2]),
+            document("c", 0.1, &[3]),
+            document("d", 0.0, &[4]),
+        ];
+        let texts = BTreeMap::new();
+        let default = DiversityConfig {
+            fallback_similarity: SimilarityFallback::NoPenalty,
+            ..DiversityConfig::default()
+        };
+        assert_eq!(default.min_rel_ratio, 0.25);
+        // Rel is min-max over {1.0, 0.5, 0.1, 0.0}: c (0.1) is below 0.25 and
+        // d (0.0) is below it as well.
+        let shortened = run(documents.clone(), &default, None, &texts, 10);
+        assert_eq!(order(&shortened), vec!["a", "b"]);
+        let candidate = DiversityConfig::floor_zero_candidate();
+        assert_eq!(candidate.min_rel_ratio, 0.0);
+        let full = run(documents, &candidate, None, &texts, 10);
+        assert_eq!(full.selected, 4);
+        assert_eq!(order(&full), vec!["a", "b", "c", "d"]);
+    }
+
+    #[test]
+    fn mmr_floor_zero_never_drops_a_document_another_floor_selects() {
+        // Property (R52): lowering the relevance floor only ever adds
+        // candidates, so a floor-0 pass is a superset of any positive floor.
+        let mut state = 0x5eed_f100_u64;
+        for trial in 0..20 {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            let count = 2 + (state >> 40) % 6;
+            let documents: Vec<DocumentGroup> = (0..count)
+                .map(|index| {
+                    let score = ((state >> (index * 3)) % 100) as f64 / 100.0;
+                    document(&format!("d{index:02}"), score, &[index as i64 + 1])
+                })
+                .collect();
+            let texts = BTreeMap::new();
+            let mut candidate = DiversityConfig::floor_zero_candidate();
+            candidate.fallback_similarity = SimilarityFallback::NoPenalty;
+            let floor_zero = run(documents.clone(), &candidate, None, &texts, count as usize);
+            for floor in [0.1_f64, 0.25, 0.5, 0.75] {
+                let mut stricter = candidate.clone();
+                stricter.min_rel_ratio = floor;
+                let selected = run(documents.clone(), &stricter, None, &texts, count as usize);
+                for document in &selected.documents {
+                    assert!(
+                        floor_zero
+                            .documents
+                            .iter()
+                            .any(|kept| kept.doc_id == document.doc_id),
+                        "trial {trial} floor {floor}: {} was dropped at floor 0",
+                        document.doc_id
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn all_equal_scores_normalize_to_one() {
         // SPEC-0010-R51: a uniform candidate set does not zero every document.
         let documents = vec![
