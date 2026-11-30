@@ -380,3 +380,96 @@ fn unknown_language_routes_to_the_neutral_analyzer() -> common::TestResult {
     store.shutdown()?;
     Ok(())
 }
+
+/// Commit one file with an explicit document language tag.
+fn write_language_file(
+    store: &Store,
+    root: &str,
+    path: &Path,
+    title: &str,
+    content: &str,
+    language: Option<&str>,
+) -> Result<(), StoreError> {
+    let mut file = common::file_record(root, path, title, content);
+    file.language = language.map(str::to_string);
+    store
+        .writer()
+        .submit(WriteCommand::CommitFile {
+            file,
+            passages: common::passages(content),
+            jobs_done: Vec::new(),
+        })?
+        .wait()
+        .map(|_| ())
+}
+
+// SPEC-0008-R15/R16: the corpus language tags a router consumes come from the
+// store, so the engine never queries SQLite itself and never sees a path.
+#[test]
+fn corpus_language_tags_feed_the_router() -> common::TestResult {
+    let test_dir = TestDir::new()?;
+    let store = common::open(&test_dir)?;
+    store.ensure_text_generation(common::semantic_recipe(DIMENSION as u32))?;
+    let root = common::add_root(&store, test_dir.path())?;
+    write_language_file(
+        &store,
+        &root,
+        &test_dir.join("corpus/a.txt"),
+        "a",
+        "The contract renewal terms are twelve months.",
+        Some("en"),
+    )?;
+    write_language_file(
+        &store,
+        &root,
+        &test_dir.join("corpus/b.txt"),
+        "b",
+        "Either party may give written notice of termination.",
+        Some("en"),
+    )?;
+    // An unknown tag and an unset language are not evidence, not a blocker.
+    write_language_file(
+        &store,
+        &root,
+        &test_dir.join("corpus/c.txt"),
+        "c",
+        "日本語のテキスト。",
+        Some("und"),
+    )?;
+    write_language_file(
+        &store,
+        &root,
+        &test_dir.join("corpus/d.txt"),
+        "d",
+        "No language was recorded for this file.",
+        None,
+    )?;
+
+    let languages = store.read()?.document_languages()?;
+    assert_eq!(languages, vec!["en".to_string(), "und".to_string()]);
+    let tags: Vec<&str> = languages.iter().map(String::as_str).collect();
+    assert_eq!(
+        AnalyzerPolicy::ByDocumentLanguage.route(&tags),
+        AnalyzerRouting::Language(seeky_store::AnalyzerLanguage::En),
+        "unknown tags do not break a unanimous English corpus"
+    );
+
+    // One Portuguese document makes it a mixed corpus: one analyzer for every
+    // passage means the neutral one (SPEC-0008 §5.6, §7 Q15).
+    write_language_file(
+        &store,
+        &root,
+        &test_dir.join("corpus/e.txt"),
+        "e",
+        "O contrato de renovação não foi assinado pela empresa.",
+        Some("pt"),
+    )?;
+    let languages = store.read()?.document_languages()?;
+    let tags: Vec<&str> = languages.iter().map(String::as_str).collect();
+    assert_eq!(
+        AnalyzerPolicy::ByDocumentLanguage.route(&tags),
+        AnalyzerRouting::Uniform
+    );
+    store.shutdown()?;
+    Ok(())
+}

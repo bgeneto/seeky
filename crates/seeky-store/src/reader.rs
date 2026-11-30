@@ -241,6 +241,33 @@ impl ReadSnapshot {
         self.connection.with(run)
     }
 
+    /// Distinct document language tags of the corpus (`files.language`), sorted.
+    ///
+    /// This is the corpus input a generation-level analyzer route consumes
+    /// (SPEC-0008-R15/R16): it carries language tags only, never a file name or
+    /// path, and an unset language row is not a tag, so it is excluded. An empty
+    /// result means "no language evidence", which routes to the neutral analyzer.
+    ///
+    /// # Errors
+    ///
+    /// A typed store failure.
+    pub fn document_languages(&self) -> Result<Vec<String>> {
+        self.with(|connection| {
+            let mut statement = connection
+                .prepare(
+                    "SELECT DISTINCT language FROM files
+                     WHERE language IS NOT NULL AND language != ''
+                     ORDER BY language",
+                )
+                .map_err(sqlite_to_store_error)?;
+            statement
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(sqlite_to_store_error)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(sqlite_to_store_error)
+        })
+    }
+
     /// The lexical backend of the text channel's active generation (R20).
     ///
     /// # Errors
