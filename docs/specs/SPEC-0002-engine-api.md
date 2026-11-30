@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Implemented (v1, v1.1; §5.5 amended in v1.2); v2 Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029); v2.1 Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029); §11 search-history addendum Accepted (delegated: llm:grok@2026-11-30, 2026-11-30, ADR-0029) |
-| Version | 0.11 (API v1; v1.1 evaluation extension implemented by WP-1.2; §5.5 golden-baseline clause added 2026-11-29; API v2 progressive search accepted for WP-4.3; API v2.1 adds the terminal-failure transport; §11 Accepted adds local search history for WP-7.10) |
+| Version | 0.12 (API v1; v1.1 evaluation extension implemented by WP-1.2; §5.5 golden-baseline clause added 2026-11-29; API v2 progressive search accepted for WP-4.3; API v2.1 adds the terminal-failure transport; §11 Accepted adds local search history for WP-7.10; §4.3 adds `EngineError::NetworkRoot`, ADR-0052) |
 | Owner | Maintainer |
 | Phase / work packages | Phase 0 — WP-0.2, WP-0.3; Phase 1 — prerequisite for WP-1.2, WP-1.6, and B0 (SPEC-0003 H1); Phase 4 — WP-4.3, and the API prerequisite for WP-7.3–WP-7.5, WP-7.7; Phase 7 — WP-7.10 (search history, §11) |
 | Crates touched | `seeky-core`, `seeky-extract`, `seeky-infer`, `seeky-store`, `seeky-search`, `seeky-engine`, `seeky-desktop`; v1.1 adds no crate and no shell change; v2 adds session and update types to `seeky-core`, a progressive emission seam to `seeky-search`, session runner and config plumbing to `seeky-engine`, and three shell commands; v2.1 adds `SessionMessage`/`SessionFailure` to `seeky-engine`; §11 adds history types to `seeky-core`, the table and retention to `seeky-store`, the history methods to `seeky-engine`, and six narrow shell commands |
@@ -158,8 +158,15 @@ pub enum EngineError {
     #[error("watcher error: {0}")]        Watcher(String),
     #[error("io error: {0}")]             Io(#[from] std::io::Error),
     #[error("internal error: {0}")]       Internal(String), // poisoned lock, joined thread panic
+    #[error("network folder refused")]    NetworkRoot, // ADR-0052; carries no path
 }
 ```
+
+`NetworkRoot` (v0.12, ADR-0052) is returned only by `add_root` and
+`index_path`, for a path whose first component is a UNC, verbatim-UNC, device,
+or non-disk verbatim prefix (checked before canonicalization), or whose
+canonical form is one. `MetadataUnavailable` and `SearchBusy` are listed in
+§9.4.8 and §10.4.2.
 
 Each library crate defines its own `Error` and `type Result<T> = std::result::Result<T, Error>`.
 Error message texts may differ from the PoC; error conditions may not.
@@ -310,6 +317,7 @@ behavior. Index and search timings must not be claimed better or worse.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.12 | 2026-11-30 | §4.3 lists `EngineError::NetworkRoot` (maintainer decision D-0147, [ADR-0052](../adr/0052-network-roots-are-refused.md)): `add_root` and `index_path` refuse UNC and device roots before canonicalizing; the shell maps it to a stable code the UI localizes. Additive variant; no requirement ID changes. |
 | 0.11 | 2026-11-30 | **Accepted §11 (delegated: llm:grok@2026-11-30, 2026-11-30, ADR-0029).** No requirement text changed at acceptance. R50–R60 stay Open for WP-7.10. |
 | 0.11 | 2026-11-30 | Review correction (PR #138, still Draft): a `search.history.enabled` value other than absent, `1`, and `0` makes `record_search` return `Ok(None)` and write nothing, does not change the key, and does not take the R56 wipe. Open still age- and cap-evicts that value with the R55 mechanism (R54). `search_history_enabled()` returns `false`, so the Settings switch shows off. §11.5.2 and §11.7 Q5 match. `unknown_enabled_value_does_not_record_or_delete` keeps an in-policy row and removes an over-age row. R1–R49 are unchanged. Not Accepted. |
 | 0.11 | 2026-11-30 | Review correction (PR #138, still Draft): every history deletion uses the R55 mechanism, including age and cap eviction (R54) and the open-path wipe when `search.history.enabled` is `0` (R56). Byte-scan tests cover those paths. §11.5.2 and §11.7 Q3 match. R1–R49 are unchanged. Not Accepted. |

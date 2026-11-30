@@ -103,7 +103,8 @@ Entry format:
   first component is a UNC or device `Prefix`, before they canonicalize it
   (Windows contacts the server during canonicalization). They return a typed
   error with a localized message. Any later support for network folders needs
-  its own ADR, an explicit opt-in, and a UI warning. An ADR records the rule.
+  its own ADR, an explicit opt-in, and a UI warning.
+  [ADR-0052](../adr/0052-network-roots-are-refused.md) records the rule.
 - Revert: a superseding ADR that defines the opt-in.
 - Links: [security review](../validation/h1-security-review.md) F-1, D-0142,
   [poc audit](../validation/poc-conformance-audit.md) A15

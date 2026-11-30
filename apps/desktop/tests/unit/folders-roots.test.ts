@@ -113,4 +113,22 @@ describe("folders roots (SPEC-0014-R31)", () => {
     );
     controller.stop();
   });
+
+  test("network_root_refusal_shows_a_localized_message", async () => {
+    // ADR-0052 §3: the shell's stable code becomes its own localized
+    // message; any other failure keeps the generic add-folder message.
+    const fake = fakeIndexingApi();
+    const controller = createIndexingController(fake.api);
+    await controller.start();
+
+    fake.failAddRoot("network-root-refused");
+    await controller.addRoot("//server/share");
+    assert.equal(controller.getState().error, "errors.folders.networkRoot");
+    assert.equal(controller.getState().roots.length, 1, "nothing was added");
+
+    fake.failAddRoot("io error: access denied");
+    await controller.addRoot("C:\\locked");
+    assert.equal(controller.getState().error, "errors.folders.add");
+    controller.stop();
+  });
 });

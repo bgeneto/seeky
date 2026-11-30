@@ -37,9 +37,21 @@ fn get_status(state: State<'_, Engine>) -> Result<EngineStatus, String> {
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
 fn add_root(state: State<'_, Engine>, path: String) -> Result<Root, String> {
-    state
-        .add_root(Path::new(&path))
-        .map_err(|error| error.to_string())
+    state.add_root(Path::new(&path)).map_err(root_command_error)
+}
+
+/// ADR-0052: the stable command error for a refused network root. The
+/// frontend maps it to a localized message and never shows it.
+const NETWORK_ROOT_ERROR: &str = "network-root-refused";
+
+/// Root commands report a refused network root as a stable code; every other
+/// engine error keeps its `Display` text (SPEC-0002-R12).
+#[allow(clippy::needless_pass_by_value)] // used as a `map_err` callback
+fn root_command_error(error: seeky_engine::EngineError) -> String {
+    match error {
+        seeky_engine::EngineError::NetworkRoot => NETWORK_ROOT_ERROR.to_string(),
+        other => other.to_string(),
+    }
 }
 
 #[tauri::command]
@@ -92,7 +104,7 @@ async fn start_index(state: State<'_, Engine>, path: String) -> Result<IndexSumm
     tauri::async_runtime::spawn_blocking(move || engine.index_path(Path::new(&path)))
         .await
         .map_err(|error| format!("index task failed: {error}"))?
-        .map_err(|error| error.to_string())
+        .map_err(root_command_error)
 }
 
 #[tauri::command]
@@ -196,11 +208,16 @@ fn ensure_document_exists(path: &Path) -> Result<(), String> {
     }
 }
 
+/// Strips the `\\?\` verbatim prefix from a local disk path (`\\?\C:\…`) so
+/// the opener receives a plain path. Network roots are refused (ADR-0052), so
+/// no path is rewritten into a UNC form; any other prefix passes unchanged.
 fn openable_path(path: &Path) -> PathBuf {
-    let text = path.to_string_lossy();
-    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
-        PathBuf::from(format!(r"\\{rest}"))
-    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+    use std::path::{Component, Prefix};
+    let verbatim_disk = matches!(
+        path.components().next(),
+        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::VerbatimDisk(_))
+    );
+    if verbatim_disk && let Some(rest) = path.to_string_lossy().strip_prefix(r"\\?\") {
         PathBuf::from(rest)
     } else {
         path.to_path_buf()
@@ -365,6 +382,42 @@ mod tests {
         };
         assert!(!show_if_hidden(&shown));
         assert_eq!(shown.shows.get(), 0);
+    }
+
+    /// ADR-0052 §3: a refused network root reaches the webview as a stable
+    /// code it localizes; other engine errors keep their `Display` text.
+    #[test]
+    fn network_root_maps_to_a_stable_command_error() {
+        assert_eq!(
+            root_command_error(seeky_engine::EngineError::NetworkRoot),
+            NETWORK_ROOT_ERROR
+        );
+        assert_eq!(
+            root_command_error(seeky_engine::EngineError::NotFound("x".into())),
+            "not found: x"
+        );
+    }
+
+    /// ADR-0052: only the `\\?\C:` verbatim-disk prefix is stripped; a UNC or
+    /// device path is never rewritten into a network path.
+    #[cfg(windows)]
+    #[test]
+    fn openable_path_strips_only_the_verbatim_disk_prefix() {
+        assert_eq!(
+            openable_path(Path::new(r"\\?\C:\docs\a.pdf")),
+            PathBuf::from(r"C:\docs\a.pdf")
+        );
+        for unchanged in [
+            r"C:\docs\a.pdf",
+            r"\\?\UNC\server\share\a.pdf",
+            r"\\server\share\a.pdf",
+            r"\\.\pipe\a",
+        ] {
+            assert_eq!(
+                openable_path(Path::new(unchanged)),
+                PathBuf::from(unchanged)
+            );
+        }
     }
 
     /// SPEC-0002-R7: only document formats are opened; code and unknown types

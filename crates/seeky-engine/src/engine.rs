@@ -219,6 +219,35 @@ pub enum EngineError {
     /// are already running (SPEC-0002-R34). Only `start_search` returns it.
     #[error("search busy")]
     SearchBusy,
+    /// A UNC or device path was given as a root; reading it would move
+    /// document content over the network (ADR-0052, P3). Carries no path.
+    #[error("network folder refused")]
+    NetworkRoot,
+}
+
+/// ADR-0052 §1: whether `path` starts with a UNC or device prefix. Only the
+/// `C:` and `\\?\C:` disk forms (and prefix-less paths) are local.
+fn is_network_root(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    match path.components().next() {
+        Some(Component::Prefix(prefix)) => {
+            !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+        }
+        _ => false,
+    }
+}
+
+/// ADR-0052 §2: refuse a network root before it reaches the file system, then
+/// canonicalize and refuse a local path that resolves to a share.
+fn canonical_local_root(path: &Path) -> Result<PathBuf> {
+    if is_network_root(path) {
+        return Err(EngineError::NetworkRoot);
+    }
+    let canonical = std::fs::canonicalize(path)?;
+    if is_network_root(&canonical) {
+        return Err(EngineError::NetworkRoot);
+    }
+    Ok(canonical)
 }
 
 impl From<seeky_core::Error> for EngineError {
@@ -1757,7 +1786,7 @@ impl Engine {
     }
 
     pub fn add_root(&self, path: &Path) -> Result<Root> {
-        let canonical = std::fs::canonicalize(path)?;
+        let canonical = canonical_local_root(path)?;
         let path = canonical
             .to_str()
             .ok_or_else(|| EngineError::InvalidInput("root path is not UTF-8".into()))?;
@@ -1914,7 +1943,7 @@ impl Engine {
         if !self.inner.test_lexical {
             ensure_engine(&self.inner)?;
         }
-        let canonical = std::fs::canonicalize(path)?;
+        let canonical = canonical_local_root(path)?;
         let path = canonical
             .to_str()
             .ok_or_else(|| EngineError::InvalidInput("root path is not UTF-8".into()))?;

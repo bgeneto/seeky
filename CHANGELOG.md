@@ -871,6 +871,12 @@ roadmap (§6), with the date.
   (D-0030; the frozen v1 snapshot is untouched).
 
 ### Fixed
+- **Network folders are refused (ADR-0052, D-0147, H1 finding F-1):** adding
+  or indexing a UNC path (`\\server\share`, `\\?\UNC\...`) or a device path
+  (`\\.\...`) now fails with `EngineError::NetworkRoot` before any file-system
+  or network access, so document content is never read over SMB; the Folders
+  screen shows a localized message (en/pt). A share mapped to a drive letter
+  is not detected yet (known limit).
 - A well-formed file of 20-39 characters is reported as empty, not corrupt.
   It is still not indexed. Malformed input stays corrupt
   (`short_well_formed_document_is_empty_not_corrupt`).

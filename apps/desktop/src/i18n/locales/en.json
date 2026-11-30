@@ -347,6 +347,7 @@
   "errors.status.refresh": "Couldn’t refresh the index status.",
   "errors.search.failed": "Search failed. Please try again.",
   "errors.folders.add": "Couldn’t add the folder.",
+  "errors.folders.networkRoot": "Network folders can’t be added. Seeky only indexes folders on this computer, so document content never leaves it.",
   "errors.folders.remove": "Couldn’t remove the folder.",
   "errors.folders.watch": "Couldn’t change folder watching.",
   "errors.indexing.start": "Indexing couldn’t start or finish.",

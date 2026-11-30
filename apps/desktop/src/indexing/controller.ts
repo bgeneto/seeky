@@ -12,7 +12,7 @@ import type {
   ProvisionCapabilities,
   ProvisionEvent,
 } from "../api/types.ts";
-import { OPERATION_ERROR_KEYS } from "../i18n/operations.ts";
+import { addFolderErrorKey, OPERATION_ERROR_KEYS } from "../i18n/operations.ts";
 import type { MessageKey, MessageValues } from "../i18n/messages.ts";
 import { basename, cleanPath } from "../lib/paths.ts";
 import { provisionView, type ProvisionView } from "../provisioning/status.ts";
@@ -240,8 +240,8 @@ export function createIndexingController(api: IndexingApi): IndexingController {
           : "folders.notice.addedWatchFailed",
       });
       await refresh();
-    } catch {
-      publish({ ...state, error: OPERATION_ERROR_KEYS.addFolder });
+    } catch (error) {
+      publish({ ...state, error: addFolderErrorKey(error) });
     }
   }
 
