@@ -12,6 +12,12 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- **BM25 k1/b travel with the query (WP-4.6):** the lexical query can carry
+  explicit parameters, read from `RankingConfig.length`, while the shipped
+  1.2/0.75 path is byte-identical and needs no rebuild.
+- **Analyzer routing (WP-3.9):** `SEEKY_ANALYZER_POLICY` selects a routed
+  analyzer from the indexed document languages (default `uniform`; a mixed
+  pt/en corpus stays uniform).
 - **Release 1.0 decides on `dev` (ADR-0047):** Stage C confirmations run on
   the full `sdc-v2` `dev` split with predeclared candidates and no tuning; the
   SDC `test` split stays sealed, and the test pool (`sdc-v2.1`) is no longer
