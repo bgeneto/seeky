@@ -12,7 +12,7 @@ import { transformSync } from "esbuild";
 
 const TSX = /\.tsx$/;
 const CSS = /\.css$/;
-const EXTENSIONLESS = /^\.{1,2}\/[^/]*$/;
+const EXTENSIONLESS = /^\.{1,2}\//;
 const HAS_EXTENSION = /\.[a-z]+$/i;
 
 /**

@@ -2,7 +2,7 @@
 // as native, keyboard-operable controls and removable chips, and dispatches
 // intents to the controller; it performs no filtering and formats only through
 // the I18n helpers. The list itself is always the engine's.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Icon } from "../components/Icon.tsx";
 import type { MessageKey } from "../i18n/messages.ts";
 import { useI18n } from "../i18n/I18nProvider.tsx";
@@ -14,6 +14,7 @@ import {
   dayStartUtcNs,
   extensionTokens,
   filterChips,
+  filterErrorControl,
   filterErrorKey,
   filterLabelKey,
   filterModeKey,
@@ -54,6 +55,10 @@ export function FilterBar({ controller, roots }: FilterBarProps) {
   const [extensionText, setExtensionText] = useState(
     draft.extensions.join(", "),
   );
+  const extensionRef = useRef<HTMLInputElement>(null);
+  const modifiedAfterRef = useRef<HTMLInputElement>(null);
+  const sizeMinRef = useRef<HTMLInputElement>(null);
+  const folderPrefixRef = useRef<HTMLInputElement>(null);
 
   // A chip removal (or a clear-all) rewrites the draft; mirror it in the field.
   useEffect(() => {
@@ -64,6 +69,18 @@ export function FilterBar({ controller, roots }: FilterBarProps) {
   useEffect(() => {
     if (state.filterErrors.length > 0) setOpen(true);
   }, [state.filterErrors.length]);
+
+  // R59/§5.12: focus returns to the control that caused the first finding.
+  useEffect(() => {
+    if (!open || state.filterErrors.length === 0) return;
+    const refs = {
+      extension: extensionRef,
+      modifiedAfter: modifiedAfterRef,
+      sizeMin: sizeMinRef,
+      folderPrefix: folderPrefixRef,
+    };
+    refs[filterErrorControl(state.filterErrors[0])].current?.focus();
+  }, [open, state.filterErrors]);
 
   function update(patch: Partial<FilterDraft>) {
     controller.setFilterDraft({ ...draft, ...patch });
@@ -243,6 +260,7 @@ export function FilterBar({ controller, roots }: FilterBarProps) {
                 <span>{t("search.filter.extension.label")}</span>
                 <input
                   type="text"
+                  ref={extensionRef}
                   value={extensionText}
                   placeholder={t("search.filter.extension.placeholder")}
                   onChange={(event) => setExtensionText(event.target.value)}
@@ -270,6 +288,7 @@ export function FilterBar({ controller, roots }: FilterBarProps) {
                   <span>{t("search.filter.date.after")}</span>
                   <input
                     type="date"
+                    ref={modifiedAfterRef}
                     value={draft.modifiedAfter}
                     onChange={(event) =>
                       update({ modifiedAfter: event.target.value })
@@ -325,6 +344,7 @@ export function FilterBar({ controller, roots }: FilterBarProps) {
                 <span>{t("search.filter.folder.prefix")}</span>
                 <input
                   type="text"
+                  ref={folderPrefixRef}
                   value={draft.folderPrefix}
                   placeholder={t("search.filter.folder.prefixPlaceholder")}
                   disabled={draft.folderRootId === ""}
@@ -349,6 +369,7 @@ export function FilterBar({ controller, roots }: FilterBarProps) {
                   <span className="filter-size-row">
                     <input
                       type="number"
+                      ref={sizeMinRef}
                       min="0"
                       step="any"
                       value={draft.minSize.value}
