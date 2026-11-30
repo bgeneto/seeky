@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (delegated: llm:gemini-4-neon@2026-11-30, ADR-0029; v0.5 CUDA revision for [ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md) / WP-7.11; v1 R1–R17 Accepted 2026-11-27 and v2 R18–R64 Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) remain unchanged); v0.6 search-history addendum Draft (R72–R79, not Accepted) |
+| Status | Accepted (delegated: llm:gemini-4-neon@2026-11-30, ADR-0029; v0.5 CUDA revision for [ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md) / WP-7.11; v1 R1–R17 Accepted 2026-11-27 and v2 R18–R64 Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) remain unchanged); v0.6 search-history addendum Accepted (delegated: llm:grok@2026-11-30, 2026-11-30, ADR-0029) |
 | Version | 0.6 (adds WP-7.10 local search history: R72–R79, §2.3, §3.3, §4.17, §5.14, §6.1 v0.6 tests, §7.6; v0.5 R65–R71 and v1 R1–R17 and v2 R18–R64 unchanged) |
 | Owner | Maintainer (v0.5 revision written by an agent under [ADR-0029](../adr/0029-autonomous-agent-operation.md); v0.6 draft written the same way) |
 | Phase / work packages | Phase 7 — WP-7.1, WP-7.2 (v1, implemented); WP-7.3–WP-7.9 (v2); WP-7.10 (search history); WP-7.11 (CUDA pack in Settings) |
@@ -13,7 +13,7 @@
 > **Accepted (v0.5, ADR-0050; delegated: llm:gemini-4-neon@2026-11-30, ADR-0029).** Written to the [template](_template.md). v1
 > (R1–R17) and v2 (R18–R64) remain Accepted; v0.5 adds §2.2, §3.2 (R65–R71),
 > §4.16, §5.13, §6.1 v0.5 component tests, and §7.5 for WP-7.11 (opt-in NVIDIA
-> CUDA acceleration pack in Settings). **v0.6 is Draft, not Accepted.** It adds
+> CUDA acceleration pack in Settings). **v0.6 is Accepted (delegated: llm:grok@2026-11-30, 2026-11-30, ADR-0029).** It adds
 > §2.3, §3.3 (R72–R79), §4.17, §5.14, §6.1 v0.6 tests, and §7.6 for WP-7.10
 > (local search history, ADR-0045). R65–R71 are unchanged.
 
@@ -290,7 +290,7 @@ transport (§4.14, §6.1).
 | SPEC-0014-R70 | Every CUDA-relevant `ProviderRefusal` (`NotPresent`, `DriverUnsupported`, `NotProvisioned`, `ParityFailed`, `PowerPolicy`, `BudgetExceeded`, `NotFasterThanCpu`, `LoadFailed`, `LicenceRefused`) and pack provisioning error (`TermsNotAccepted`, `ArchiveExtractionFailed`, `InsufficientSpace`, `ChecksumMismatch`, `Offline`) shall render a localized `en`/`pt` message naming the condition and actionable next step (such as updating the NVIDIA driver on `DriverUnsupported`), never exposing raw error strings, filesystem paths, or the retired `CudaFrozen` variant. | unit `cuda_refusals_and_pack_errors_have_localized_en_pt_keys`; component `driver_unsupported_refusal_shows_localized_guidance`† | Open |
 | SPEC-0014-R71 | WP-7.11 shall retire the PoC `settings.backend.cuda.detail`, `settings.backend.cuda.description`, and "FP16 Gety export" copy in `settings.backendNotes.body` (and remove `"cuda_frozen"` from the diagnostics enum/catalog), replacing them with the model-neutral CUDA pack strings of §4.16 in both `en.json` and `pt.json`, passing `npm run i18n:check` and `npm run theme:check`, with no "AI" badges or decorative metrics (ADR-0012). | unit `poc_cuda_and_fp16_gety_strings_are_retired`; `npm run i18n:check`; `npm run theme:check` | Open |
 
-### 3.3 Local search history requirements (WP-7.10, Draft v0.6)
+### 3.3 Local search history requirements (WP-7.10, Accepted v0.6)
 
 R72–R79 are additive for [ADR-0045](../adr/0045-local-search-history.md).
 They do not change R1–R71. Component tests use the WP-7.8 fake transport
@@ -2258,6 +2258,7 @@ records these in the decision log; this draft does not edit that file.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.6 | 2026-11-30 | **Accepted v0.6 (delegated: llm:grok@2026-11-30, 2026-11-30, ADR-0029).** No requirement text changed at acceptance. R72–R79 stay Open for WP-7.10. R65–R71 are unchanged. |
 | 0.6 | 2026-11-30 | Review correction (PR #138, still Draft): the history switch shows the boolean `search_history_enabled()` returns, so an unknown `search.history.enabled` value shows off (R76, SPEC-0002 R56). The turn-off dialog rules are unchanged. R65–R71 are unchanged. Not Accepted. |
 | 0.6 | 2026-11-30 | Review correction (PR #138, still Draft): opening the turn-off dialog stops recording immediately; cancel keeps every entry and resumes recording; only confirm deletes, through `set_search_history_enabled(false)`. R76, §5.14, and §7.6 Q6. R65–R71 are unchanged. Not Accepted. |
 | 0.6 | 2026-11-30 | **Draft search-history addendum for [ADR-0045](../adr/0045-local-search-history.md) / WP-7.10.** Adds §2.3, §3.3 (R72–R79), §4.17 (shell projections and normative `en`/`pt` keys, catalogs not edited here), §5.14 (commit rule, 2 s dwell, Settings switch), §6.1 v0.6 component tests, a §6.4 manual row, and §7.6. Covers the History list on the Search view, keyboard behavior, restore-and-run, delete and clear, and the on-by-default switch whose off path confirms deletion. R1–R71 are unchanged, including the CUDA revision R65–R71. Not Accepted. |
