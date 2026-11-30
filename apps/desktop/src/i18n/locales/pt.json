@@ -347,6 +347,7 @@
   "errors.status.refresh": "Não foi possível atualizar o status do índice.",
   "errors.search.failed": "A busca falhou. Tente novamente.",
   "errors.folders.add": "Não foi possível adicionar a pasta.",
+  "errors.folders.networkRoot": "Pastas de rede não podem ser adicionadas. O Seeky só indexa pastas deste computador, para que o conteúdo dos documentos nunca saia dele.",
   "errors.folders.remove": "Não foi possível remover a pasta.",
   "errors.folders.watch": "Não foi possível alterar o monitoramento da pasta.",
   "errors.indexing.start": "Não foi possível iniciar ou concluir a indexação.",

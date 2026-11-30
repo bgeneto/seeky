@@ -4,8 +4,8 @@
 //! These tests never touch the network and never leave the per-test temporary
 //! directory. The traversal and UNC findings of the review are about paths the
 //! engine currently accepts and are recorded in
-//! `docs/validation/h1-security-review.md`; a test cannot assert behavior that
-//! does not exist yet, so the review owns those rows.
+//! `docs/validation/h1-security-review.md`; the UNC finding (F-1) is closed by
+//! ADR-0051 and its refusal tests live at the end of this file.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
@@ -241,6 +241,101 @@ fn watcher_events_cannot_escape_the_root() -> common::TestResult {
         indexed_files(&engine),
         1,
         "a rejected event must not create a file row"
+    );
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// UNC and device paths the engine must refuse before touching them
+/// (ADR-0051, D-0147, H1 finding F-1). The `.invalid` host can never resolve,
+/// so even a regression fails without reaching a real server.
+#[cfg(windows)]
+const UNC_ROOTS: &[&str] = &[
+    r"\\seeky-refused.invalid\share",
+    r"\\seeky-refused.invalid\share\docs",
+    r"\\?\UNC\seeky-refused.invalid\share\docs",
+];
+
+#[cfg(windows)]
+const DEVICE_ROOTS: &[&str] = &[
+    r"\\.\pipe\seeky-refused",
+    r"\\.\PhysicalDrive0",
+    r"\\?\GLOBALROOT\Device\Null",
+    r"\\?\Volume{00000000-0000-0000-0000-000000000000}\",
+];
+
+#[cfg(windows)]
+fn assert_network_root_refused(
+    result: Result<impl std::fmt::Debug, seeky_engine::EngineError>,
+    path: &str,
+) {
+    match result {
+        Err(seeky_engine::EngineError::NetworkRoot) => {}
+        other => panic!("{path} must be refused as a network root, got {other:?}"),
+    }
+}
+
+// ADR-0051 §1-3: a UNC root is refused with a typed error and nothing is
+// registered.
+#[cfg(windows)]
+#[test]
+fn unc_root_is_refused() -> common::TestResult {
+    let test_dir = TestDir::new("paths-unc")?;
+    let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
+    for path in UNC_ROOTS {
+        assert_network_root_refused(engine.add_root(Path::new(path)), path);
+    }
+    assert!(engine.list_roots()?.is_empty(), "no network root is stored");
+    engine.shutdown()?;
+    Ok(())
+}
+
+// ADR-0051 §1: device namespaces and non-disk verbatim paths are refused too.
+#[cfg(windows)]
+#[test]
+fn device_root_is_refused() -> common::TestResult {
+    let test_dir = TestDir::new("paths-device")?;
+    let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
+    for path in DEVICE_ROOTS {
+        assert_network_root_refused(engine.add_root(Path::new(path)), path);
+    }
+    assert!(engine.list_roots()?.is_empty(), "no device root is stored");
+    engine.shutdown()?;
+    Ok(())
+}
+
+// ADR-0051 §2: `index_path` applies the same refusal as `add_root`.
+#[cfg(windows)]
+#[test]
+fn index_path_refuses_a_network_root() -> common::TestResult {
+    let test_dir = TestDir::new("paths-index-unc")?;
+    let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
+    for path in UNC_ROOTS.iter().chain(DEVICE_ROOTS) {
+        assert_network_root_refused(engine.index_path(Path::new(path)), path);
+    }
+    assert!(engine.list_roots()?.is_empty(), "index_path stored nothing");
+    engine.shutdown()?;
+    Ok(())
+}
+
+// ADR-0051 §1: a local folder, given plainly or (on Windows) in its verbatim
+// `\?\C:` form, is still accepted.
+#[test]
+fn local_root_still_accepted() -> common::TestResult {
+    let test_dir = TestDir::new("paths-local")?;
+    let corpus = corpus(&test_dir)?;
+    let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
+    let root = engine.add_root(&corpus)?;
+    assert_eq!(Path::new(&root.path), std::fs::canonicalize(&corpus)?);
+    // `canonicalize` yields the `\?\C:` verbatim-disk form on Windows.
+    let verbatim = std::fs::canonicalize(&corpus)?;
+    let again = engine.add_root(&verbatim)?;
+    assert_eq!(again.id, root.id, "the verbatim form is the same root");
+    engine.index_path(&corpus)?;
+    assert_eq!(
+        engine.list_roots()?.len(),
+        1,
+        "one local root, registered once"
     );
     engine.shutdown()?;
     Ok(())

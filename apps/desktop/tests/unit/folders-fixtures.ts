@@ -37,6 +37,8 @@ export type FakeIndexing = {
   setCapabilities(capabilities: ProvisionCapabilities): void;
   setModeReply(reply: GovernorStatus): void;
   setWatchReply(reply: Root): void;
+  /** The next `add_root` rejects with this command error. */
+  failAddRoot(error: unknown): void;
   lastCall(command: string): Call | undefined;
 };
 
@@ -214,6 +216,7 @@ export function fakeIndexingApi(): FakeIndexing {
   });
   let modeReply = sampleGovernor();
   let watchReply: Root | null = null;
+  let addRootError: { error: unknown } | null = null;
 
   const progressListeners = new Set<(progress: IndexProgress) => void>();
   const healthListeners = new Set<(health: IndexHealth) => void>();
@@ -236,6 +239,11 @@ export function fakeIndexingApi(): FakeIndexing {
     },
     async addRoot(path) {
       record("add_root", { path });
+      if (addRootError) {
+        const { error } = addRootError;
+        addRootError = null;
+        throw error;
+      }
       const added = sampleRoot({
         id: `root-${roots.length + 1}`,
         path,
@@ -337,6 +345,9 @@ export function fakeIndexingApi(): FakeIndexing {
     },
     setModeReply(reply) {
       modeReply = reply;
+    },
+    failAddRoot(error) {
+      addRootError = { error };
     },
     setWatchReply(reply) {
       watchReply = reply;

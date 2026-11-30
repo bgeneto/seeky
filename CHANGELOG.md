@@ -838,6 +838,12 @@ roadmap (§6), with the date.
   (D-0030; the frozen v1 snapshot is untouched).
 
 ### Fixed
+- **Network folders are refused (ADR-0051, D-0147, H1 finding F-1):** adding
+  or indexing a UNC path (`\\server\share`, `\\?\UNC\...`) or a device path
+  (`\\.\...`) now fails with `EngineError::NetworkRoot` before any file-system
+  or network access, so document content is never read over SMB; the Folders
+  screen shows a localized message (en/pt). A share mapped to a drive letter
+  is not detected yet (known limit).
 - A removed document can no longer come back: `RemovePath` finishes the path's
   jobs and deletes its rows in one store transaction, and a lane that commits
   afterwards is refused as a stale job (`removal_cannot_be_undone_by_a_late_commit`;
