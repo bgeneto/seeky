@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
-| Version | 0.5 |
+| Version | 0.6 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 3 — WP-3.4, WP-3.5, WP-3.9 |
 | Crates touched | `seeky-extract` (extractors, normalization, language ID, chunker, OCR adapter contract), `seeky-core` (block, locator, chunk and error types), `seeky-engine` (file classes, the code-indexing setting, pipeline integration). **Not** `seeky-infer`: OCR transcription is WP-3.8/SPEC-0009's, and this spec only defines the value that wiring records. |
@@ -809,6 +809,7 @@ were confirmed by the first reviewer (2026-11-29) and are kept for the record.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.6 | 2026-11-30 | Appendix A gains 59 light-markup, subtitle, calendar/contact, and text-data extensions routed to existing text extractors (maintainer decision, D-0140); no new format or extractor; tests `light_markup_and_text_data_extensions_are_documents`, `binaries_archives_and_media_are_never_classified` |
 | 0.5 | 2026-11-29 | §4.5's provisional chunking recipe moves from `target_tokens = 384` / `overlap_tokens = 48` to the [ADR-0033](../adr/0033-chunking-recipe-and-context-header.md) target **256 / 32** (with `min_tokens = 24` and the heading path on unchanged), now that the §5.7 budget-conformance fix has landed: measured over 512 real tokens on the WP-2.10 `mldr-pt` sample, the structure chunker's truncation share is 0.00 % at 256/32 and 0.01–0.05 % at 384/48 (was 3.12 % / 27.18 %), so 384/48 is viable but is not the target until its quality is re-measured post-fix. The values stay provisional, and the recipe becomes the engine's default only when ADR-0033 is accepted and the profile leaves the `SEEKY_CHUNK_PROFILE` override for the engine config snapshot (owner WP-2.10); the dense half of the evidence is WP-2.6 Stage B, and the encoding-detection gap that makes the `sdc-smoke` rows incomparable stays with WP-3.4/WP-3.7; §7 Q6's parameter list follows (§4.5 is the normative one). No requirement ID or requirement text changed. |
 | 0.4 | 2026-11-29 | Records the 1.0 language decision of [SPEC-0009](SPEC-0009-ocr-asset-pack.md) §7.1 A-5 (decision log D-0042): §5.6 states that an OCR'd document keeps the language recorded at extraction — `Unknown` when extraction could not identify it — with **no** second identification pass over OCR text in 1.0, that the OCR path runs no identifier of its own (SPEC-0009-R15), and that a re-identification pass is deferred to a later revision needing no index migration. §6.1 records where the rule is verified. No requirement ID or requirement text changed. |
 | 0.3 | 2026-11-29 | **Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029).** Merge records and the reviewer's non-blocking corrections: decision-log references renumbered to D-0014 (SPEC-0006 §4.5), D-0015 (golden baselines), and D-0016 (model-independent chunking) after main took D-0012/D-0013, with the acceptance recorded in the shared D-0017; §7's Q2/Q3/Q4 rows are marked Resolved with the recorded decisions; `extract.max_failed_records` added to §4.5; R4's `mbox_partial_is_refused_above_max_failed_records` added to §6.1; R21 says only that the chunker reports `ChunkStats` counts (the estimate is per chunk on `Chunk.token_estimate`). |
@@ -842,11 +843,29 @@ authoritative list; adding an entry is a spec change.
 | Document | `xml` | `Xml` |
 | Document | `yaml` `yml` | `Yaml` |
 | Document | `toml` | `Toml` |
+| Document | `adoc` `asciidoc` `typ` `tex` `latex` `ltx` `bib` `texi` `texinfo` `org` `textile` `wiki` `mediawiki` `creole` `pod` `rdoc` `t2t` `fountain` `nfo` `srt` `vtt` `sbv` `ass` `ssa` `tsv` `ics` `vcf` | `PlainText` |
+| Document | `mkd` `mkdn` `mdown` `mdwn` `mkdown` `markdn` `mdtxt` `mdtext` `mdx` `rmd` `qmd` `livemd` | `Markdown` |
+| Document | `rest` | `Rst` |
+| Document | `xhtml` `xhtm` `xht` `shtml` `shtm` | `Html` |
+| Document | `rss` `atom` `opml` `xlf` `xliff` `dita` `ditamap` `dbk` `fb2` | `Xml` |
+| Document | `geojson` `json5` `jsonc` `jsonld` | `Json` |
+| Document | `ndjson` | `Jsonl` |
 | Code | `c` `h` `cpp` `hpp` `cc` `cxx` `cs` `java` `kt` `go` `rs` `py` `pyw` `js` `jsx` `mjs` `cjs` `ts` `tsx` `rb` `php` `pl` `lua` `r` `jl` `swift` `scala` `dart` `sh` `bash` `zsh` `ps1` `psm1` `bat` `cmd` `vbs` `sql` `f` `for` `f77` `f90` `f95` `f03` `asm` | `CodeText` |
 
 Notes:
 
 - The `Code` row is ADR-0024's list, verbatim.
+- v0.6 (maintainer decision, D-0140) adds the light-markup, subtitle,
+  calendar/contact, and text-data variants above. Each routes to an existing
+  line-based text extractor, so the binary test, the size cap, and the
+  `Malformed` rules of §5 apply unchanged; markup is indexed as text until a
+  format gets its own extractor. The list is extensive on purpose: there is no
+  user-defined extension list.
+- Deliberately absent: executables, libraries, archives, images, audio,
+  video, and databases (never text); `env` and other secret-carrying config
+  files; `ini`/`cfg`/`conf`/`properties` (application settings, not
+  documents); `ipynb` and `svg` (embedded base64 or drawing data would flood
+  the lexical index; they need their own extractors).
 - `doc` (legacy binary Word) is **not** supported in v1: `calamine` covers
   spreadsheets only, and no permissive binary-Word parser is selected yet
   (§7 Q5). A `.doc` file is therefore outside this table: never enqueued, never

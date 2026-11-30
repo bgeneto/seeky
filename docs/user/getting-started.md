@@ -97,10 +97,12 @@ extension is never queued, and binary content is not parsed as text.
 | Word | `docx` | Paragraphs |
 | Excel | `xlsx`, `xls` | Sheet cells |
 | PowerPoint | `pptx` | Slide text |
-| HTML | `html`, `htm` | Readable text |
+| HTML | `html`, `htm`, `xhtml`, `xhtm`, `xht`, `shtml`, `shtm` | Readable text |
 | Plain text | `txt`, `text`, `log` | Text |
-| Markdown | `md`, `markdown`, `rst` | Text |
-| Data and markup | `csv`, `json`, `jsonl`, `xml`, `yaml`, `yml`, `toml` | Text |
+| Markdown | `md`, `markdown`, `mkd`, `mkdn`, `mdown`, `mdwn`, `mkdown`, `markdn`, `mdtxt`, `mdtext`, `mdx`, `rmd`, `qmd`, `livemd`, `rst`, `rest` | Text |
+| Light markup | `adoc`, `asciidoc`, `typ`, `tex`, `latex`, `ltx`, `bib`, `texi`, `texinfo`, `org`, `textile`, `wiki`, `mediawiki`, `creole`, `pod`, `rdoc`, `t2t`, `fountain`, `nfo` | Text (markup kept as written) |
+| Subtitles, calendar, contacts | `srt`, `vtt`, `sbv`, `ass`, `ssa`, `ics`, `vcf` | Text |
+| Data and markup | `csv`, `tsv`, `json`, `json5`, `jsonc`, `jsonld`, `geojson`, `jsonl`, `ndjson`, `xml`, `rss`, `atom`, `opml`, `xlf`, `xliff`, `dita`, `ditamap`, `dbk`, `fb2`, `yaml`, `yml`, `toml` | Text |
 | Source code | common code extensions (for example `rs`, `py`, `ts`, `go`, `java`) | Text |
 
 Notes:

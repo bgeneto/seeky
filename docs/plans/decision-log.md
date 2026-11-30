@@ -38,6 +38,22 @@ Entry format:
   [Stage C report](../benchmarks/results/2026-11-30-stage-c-dev/report.md),
   ADR-0047
 
+### D-0140 - Appendix A lists every light-markup variant; no user list (2026-11-30)
+- By: maintainer, SPEC-0008 Appendix A v0.6
+- Question: `.adoc`, `.typ`, `.tex` and many other plain-text formats were
+  never indexed, because Appendix A is an allowlist. Should users add their
+  own extensions instead?
+- Options: a user-defined extension list (plain text only, behind a block
+  list); an extensive fixed list mapped to existing text extractors.
+- Chosen: the extensive fixed list (59 extensions: TeX/Typst/AsciiDoc/Org and
+  other light markup, Markdown/HTML/XML/JSON variants, subtitles, calendar and
+  contact files, TSV). Every entry reuses a line-based extractor, so the binary
+  test, the 25 MB cap, and `Malformed` handling are unchanged. No user list.
+  Excluded on purpose: binaries, archives, media, databases, `env`,
+  `ini`/`cfg`/`conf`/`properties`, `ipynb`, `svg`.
+- Revert: remove the v0.6 rows from Appendix A and `SUPPORTED_EXTENSIONS`.
+- Links: [SPEC-0008](../specs/SPEC-0008-document-extraction.md) Appendix A
+
 ### D-0139 - The test pool leaves the 1.0 path; Stage C runs on dev (2026-11-30)
 - By: maintainer, WP-1.7, ADR-0047
 - Question: D-0136 left the `sdc-v2` test pool and every test confirmation

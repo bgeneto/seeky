@@ -12,6 +12,12 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- **59 more plain-text formats are indexed (SPEC-0008 v0.6):** TeX/LaTeX,
+  BibTeX, Typst, AsciiDoc, Org, Textile, wiki markup, Texinfo, POD/RDoc,
+  Fountain, NFO, subtitles (srt, vtt, sbv, ass, ssa), calendar and contact
+  files (ics, vcf), TSV, and the Markdown, reStructuredText, HTML, XML,
+  JSON, and JSONL variants (mkd, mdown, mdx, rmd, qmd, xhtml, rss, fb2,
+  json5, ndjson, ...). Binaries, archives, and media stay excluded.
 - **1.0 default stack confirmed on `dev` (ADR-0048):** FTS5 `uniform` +
   filename + dense `bekko-a8m` + RRF k=60 + dedupe + MMR 0.25 weigh 45.66
   weighted nDCG@10 on `sdc-v2` dev, with no held-out confirmation by ADR-0047.
