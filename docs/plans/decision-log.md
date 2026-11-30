@@ -22,6 +22,34 @@ Entry format:
 
 ## Entries
 
+### D-0132 - The session channel carries a typed terminal failure (2026-11-30)
+- By: acceptance reviewer `llm:deepseek-flash@2026-11-30`, WP-4.3 / SPEC-0002;
+  records the SPEC-0002 v2.1 acceptance and follows D-0103
+- Question: how does a session that fails after admission reach the desktop,
+  given D-0103's recorded gap?
+- Options: (A) leave the gap and record it; (B) add one narrow terminal control
+  message on the existing `start_search` channel.
+- Chosen: (B), [SPEC-0002](../specs/SPEC-0002-engine-api.md) v2.1:
+  `SessionMessage { Update(Box<SearchUpdate>) | Failed(SessionFailure {
+  session_id, cause }) }`, untagged so an update's wire bytes stay the v1
+  `SearchUpdate` (R41); `Failed` is sent exactly once, only for the active
+  session, after the updates it kept; `Completed`/`Cancelled`/`Superseded`
+  send none; the payload is a category only (store, generation_unavailable,
+  shutdown_timeout, ranking, internal; R36). The types are in `seeky-engine`
+  (the §10.4.3 `SessionError` is an engine type), re-exported to the shell;
+  the forwarder moves them unchanged (ADR-0015). R35 stays Open (its named
+  `required_failure_is_typed_and_keeps_earlier_updates` is not the shipped
+  `failed_session_ends_the_channel_with_one_terminal_message`); R46 stays
+  Implemented and gains `failed_outcome_maps_to_one_terminal_message`;
+  SPEC-0014-R27's UI half stays Open (transport unblocked, localized
+  error/retry pending).
+- Revert: delete the post-`Finished` `SessionMessage::Failed` branch and the
+  `Channel<SessionMessage>` type, restore `Channel<SearchUpdate>`, and keep the
+  DTO and unknown-id behavior; the D-0103 gap returns.
+- Links: SPEC-0002 v2.1 §10.4.1/§10.4.5,
+  [PR #118](https://github.com/bgeneto/seeky/pull/118), D-0103,
+  [SPEC-0014](../specs/SPEC-0014-desktop-experience.md) R27
+
 ### D-0131 - The default analyzer stays uniform; language routing is available but not adopted (2026-11-30)
 - By: worker, WP-3.9; recorded at the orchestrator level
 - Question: should the lexical index route a per-document-language analyzer

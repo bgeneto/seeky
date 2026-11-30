@@ -12,6 +12,11 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- **Session terminal failure:** a search session that fails after admission
+  reports exactly one typed, category-only `Failed` message on the existing
+  `start_search` channel (SPEC-0002 v2.1, D-0132); success, cancel and
+  supersede send none, and the desktop UI half (localized error, retry) is
+  still pending.
 - **Ranked evaluation path (WP-4.1):** `Engine::search_ranked` returns the
   frozen search outcome plus ranking diagnostics for the evaluation harness;
   it is additive, is not a shell command, and leaves the v1 snapshot

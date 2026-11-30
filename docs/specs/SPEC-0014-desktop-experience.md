@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | **Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029)**; WP-7.3 implemented R18-R26 and R28-R30 (R27 is blocked on the mid-session failure transport, D-0103); R31-R64 remain Open for WP-7.4-WP-7.9. v1 (R1-R17) Accepted 2026-11-27 (gate H2); the v0.2 addendum was accepted 2026-11-27. v1 requirements, statuses, and sections are unchanged by this draft. Reviewer corrections applied in 0.4 (§8) |
+| Status | **Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029)**; WP-7.3 implemented R18-R26 and R28-R30 (R27's UI half is pending: the transport shipped in SPEC-0002 v2.1, D-0132); R31-R64 remain Open for WP-7.4-WP-7.9. v1 (R1-R17) Accepted 2026-11-27 (gate H2); the v0.2 addendum was accepted 2026-11-27. v1 requirements, statuses, and sections are unchanged by this draft. Reviewer corrections applied in 0.4 (§8) |
 | Version | 0.4 (desktop experience v2; R18–R64, §2.1, §3.1, §4.8–§4.15, §5.6–§5.12, §6.1 v2 tests, §6.4, §7.4; five rows are `Open (blocked: …)` and name their missing surface) |
 | Owner | Maintainer |
 | Phase / work packages | Phase 7 — WP-7.1, WP-7.2 (v1, implemented); WP-7.3–WP-7.9 (v2, this draft) |
