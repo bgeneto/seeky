@@ -9,6 +9,11 @@ import {
   type DesktopApi,
 } from "../../src/api/desktop.ts";
 import type { SearchUpdate } from "../../src/api/types.ts";
+import type {
+  ConfigSnapshotView,
+  ProviderDiagnostics,
+  ProvisionCapabilities,
+} from "../../src/api/types.ts";
 import {
   createSearchController,
   type SearchController,
@@ -64,7 +69,56 @@ export type FakeTransportOptions = {
   roots?: Root[];
   /** What the native folder dialog returns; `null` cancels. */
   folder?: string | null;
+  /** The initial `get_provider_diagnostics` reply (R43). */
+  providerDiagnostics?: ProviderDiagnostics;
+  /** The `config_snapshot` reply (R42). */
+  configSnapshot?: ConfigSnapshotView;
+  /** The `get_capabilities` reply (R46). */
+  capabilities?: ProvisionCapabilities;
 };
+
+/** The schema-2 snapshot a fake shell answers with (SPEC-0002 §10.4.6). */
+export function defaultConfigSnapshot(
+  overrides: Partial<ConfigSnapshotView> = {},
+): ConfigSnapshotView {
+  return {
+    document: {
+      schema_version: 2,
+      execution: {
+        provider: "cpu",
+        intra_op_threads: 4,
+        inter_op_threads: 1,
+        query_batch: 1,
+      },
+      models: [
+        {
+          task: "embed",
+          id: "fake-embedder",
+          revision: "r1",
+          variant: "q8",
+          dimension: 384,
+          provider: "cpu",
+        },
+      ],
+      ranking: { version: 3, sha256: "b".repeat(64) },
+    },
+    sha256: "a".repeat(64),
+    ...overrides,
+  };
+}
+
+/** A default capability list: no optional pack is installed (R46). */
+export function defaultCapabilities(): ProvisionCapabilities {
+  return [
+    ["filename", "ready"],
+    ["lexical", "ready"],
+    ["semantic", "ready"],
+    ["rerank", "unavailable"],
+    ["ocr", "unavailable"],
+    ["visual", "unavailable"],
+    ["npu", "unavailable"],
+  ];
+}
 
 /**
  * One scriptable transport: records every invocation, opens channels on
@@ -97,11 +151,21 @@ export function fakeDesktopTransport(options: FakeTransportOptions = {}) {
         return (options.roots ?? []) as T;
       }
       if (command === "get_capabilities") {
-        return [
-          ["filename", "ready"],
-          ["lexical", "ready"],
-          ["semantic", "ready"],
-        ] as T;
+        return (replies.get(command) ??
+          options.capabilities ??
+          defaultCapabilities()) as T;
+      }
+      if (command === "get_provider_diagnostics") {
+        return (replies.get(command) ??
+          options.providerDiagnostics ?? {
+            schema_version: 1,
+            events: [],
+          }) as T;
+      }
+      if (command === "config_snapshot") {
+        return (replies.get(command) ??
+          options.configSnapshot ??
+          defaultConfigSnapshot()) as T;
       }
       return replies.get(command) as T;
     },
@@ -156,6 +220,9 @@ export function fakeDesktopTransport(options: FakeTransportOptions = {}) {
     },
     emitHealth(health: IndexHealth) {
       this.emit("index-health", health);
+    },
+    emitProviderDiagnostics(diagnostics: ProviderDiagnostics) {
+      this.emit("provider-diagnostics", diagnostics);
     },
   };
 }

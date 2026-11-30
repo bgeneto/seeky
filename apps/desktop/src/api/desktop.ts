@@ -14,6 +14,8 @@
 // blocking command are deliberately absent: the desktop never calls either
 // (R18, R39).
 import type {
+  ConfigSnapshotView,
+  ProviderDiagnostics,
   ProvisionCapabilities,
   SearchUpdate,
   SessionId,
@@ -73,6 +75,8 @@ export const COMMANDS = {
   startSearch: "start_search",
   cancelSearch: "cancel_search",
   getCapabilities: "get_capabilities",
+  configSnapshot: "config_snapshot",
+  getProviderDiagnostics: "get_provider_diagnostics",
 } as const;
 
 /** The events the desktop subscribes to (SPEC-0014 §4.8.2). */
@@ -80,6 +84,7 @@ export const EVENTS = {
   capabilitiesChanged: "capabilities-changed",
   indexProgress: "index-progress",
   indexHealth: "index-health",
+  providerDiagnostics: "provider-diagnostics",
 } as const;
 
 /** The capability push channel, kept as a named export for the search view. */
@@ -115,8 +120,24 @@ export interface SearchApi {
   onCapabilitiesChanged(listener: () => void): Promise<Unsubscribe>;
 }
 
+/** The diagnostics and snapshot subset the settings controller depends on. */
+export interface SettingsApi {
+  /** R42: `EngineConfigSnapshot`, read only when the disclosure opens. */
+  configSnapshot(): Promise<ConfigSnapshotView>;
+  /** R43: the initial provider diagnostics read. */
+  getProviderDiagnostics(): Promise<ProviderDiagnostics>;
+  /** R43: the push; one versioned envelope per provider event. */
+  onProviderDiagnostics(
+    listener: (diagnostics: ProviderDiagnostics) => void,
+  ): Promise<Unsubscribe>;
+  /** R46: the optional-pack state comes from the capability list. */
+  getCapabilities(): Promise<ProvisionCapabilities>;
+  /** R46: a capability transition re-reads the list (§4.8.2). */
+  onCapabilitiesChanged(listener: () => void): Promise<Unsubscribe>;
+}
+
 /** The typed surface the shell renders: one method per declared item. */
-export interface DesktopApi extends SearchApi {
+export interface DesktopApi extends SearchApi, SettingsApi {
   getStatus(): Promise<Status>;
   listRoots(): Promise<Root[]>;
   /** The v1 command keeps taking the path the native dialog returned. */
@@ -254,6 +275,20 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
     },
     onIndexHealth(listener) {
       return transport.listen<IndexHealth>(EVENTS.indexHealth, listener);
+    },
+    async configSnapshot() {
+      return transport.invoke<ConfigSnapshotView>(COMMANDS.configSnapshot);
+    },
+    async getProviderDiagnostics() {
+      return transport.invoke<ProviderDiagnostics>(
+        COMMANDS.getProviderDiagnostics,
+      );
+    },
+    onProviderDiagnostics(listener) {
+      return transport.listen<ProviderDiagnostics>(
+        EVENTS.providerDiagnostics,
+        listener,
+      );
     },
   };
 }

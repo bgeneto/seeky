@@ -1,0 +1,274 @@
+// SPEC-0014-R42, R43, R44, R48: the provider-diagnostics view model and the
+// settings controller. The rows carry engine values and message keys only;
+// the controller performs every read and follows both push channels.
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+
+import { createDesktopApi } from "../../src/api/desktop.ts";
+import en from "../../src/i18n/locales/en.json" with { type: "json" };
+import pt from "../../src/i18n/locales/pt.json" with { type: "json" };
+import { defaultStatus, fakeDesktopTransport } from "./desktop-fixtures.ts";
+import { createSettingsController } from "../../src/settings/controller.ts";
+import {
+  PROVIDER_REFUSALS,
+  PROVIDER_STATES,
+  diagnosticRows,
+  diagnosticsSupported,
+  diagnosticsView,
+  energyKey,
+  mergeProviderDiagnostics,
+  providerStateKey,
+  refusalKey,
+  snapshotRows,
+  truncatedPath,
+} from "../../src/settings/diagnostics.ts";
+import { settingsStatusRows } from "../../src/settings/status.ts";
+import {
+  CPU,
+  diagnostics,
+  gpuOffer,
+  measuredIndexing,
+  measuredQuery,
+  refusedNpu,
+} from "./settings-fixtures.ts";
+
+async function flush(): Promise<void> {
+  for (let step = 0; step < 12; step += 1) await Promise.resolve();
+}
+
+describe("provider diagnostics rows (SPEC-0014 R43)", () => {
+  test("provider_state_and_refusals_are_localized", () => {
+    for (const state of PROVIDER_STATES) {
+      const key = providerStateKey(state);
+      assert.equal(typeof (en as Record<string, unknown>)[key], "string");
+      assert.notEqual((en as Record<string, string>)[key].trim(), "");
+      assert.equal(typeof (pt as Record<string, unknown>)[key], "string");
+      assert.notEqual((pt as Record<string, string>)[key].trim(), "");
+    }
+    for (const reason of PROVIDER_REFUSALS) {
+      const key = refusalKey(reason);
+      assert.equal(typeof (en as Record<string, unknown>)[key], "string");
+      assert.equal(typeof (pt as Record<string, unknown>)[key], "string");
+      // The closed enum list drives the keys: no variant can ship untranslated.
+      assert.equal(providerStateKey({ refused: reason }), key);
+    }
+  });
+
+  test("measurement_shows_p95_and_throughput_per_workload", () => {
+    const rows = diagnosticRows(diagnostics([measuredQuery, measuredIndexing]));
+    assert.equal(rows.length, 1);
+    const row = rows[0];
+    assert.equal(row.id, "cpu/native/0");
+    assert.deepEqual(
+      row.measurements.map((measurement) => measurement.workload),
+      ["query", "indexing"],
+      "measurements are ordered per workload",
+    );
+    const query = row.measurements[0];
+    assert.equal(query.label, "settings.provider.workload.query");
+    assert.deepEqual(query.latency, { p50_us: 1200, p95_us: 2400 });
+    assert.equal(query.throughput, null);
+    const indexing = row.measurements[1];
+    assert.equal(indexing.label, "settings.provider.workload.indexing");
+    assert.equal(indexing.throughput, 42.5);
+    assert.equal(indexing.latency, null);
+    assert.equal(row.driver, "24.1");
+    // The chosen provider per workload is engine data, not a derived ranking.
+    const view = diagnosticsView(
+      diagnostics([
+        measuredQuery,
+        {
+          provider_selected: {
+            model_id: "fake-embedder",
+            revision: "r1",
+            component: "embedder",
+            workload: "query",
+            provider: CPU,
+          },
+        },
+      ]),
+    );
+    assert.deepEqual(view.chosen, [
+      { workload: "query", provider: "cpu/native/0" },
+    ]);
+  });
+
+  test("unavailable_energy_is_stated_not_estimated", () => {
+    const rows = diagnosticRows(diagnostics([measuredIndexing]));
+    const measurement = rows[0].measurements[0];
+    assert.equal(measurement.energy, null, "no counter means no number");
+    assert.equal(
+      energyKey(measurement),
+      "settings.provider.energyUnavailable",
+      "the UI states that it was not measured",
+    );
+    assert.equal(
+      rows[0].measurements[0].throughput,
+      42.5,
+      "the measured metric itself is unchanged",
+    );
+  });
+
+  test("refusals_are_explanations_not_errors", () => {
+    const rows = diagnosticRows(diagnostics([refusedNpu]));
+    assert.equal(rows[0].state, "settings.provider.refusal.notFasterThanCpu");
+    assert.equal(rows[0].refusal, "settings.provider.refusal.notFasterThanCpu");
+    assert.deepEqual(rows[0].measurements, []);
+  });
+
+  test("diagnostics_schema_unknown_hides_detail", async () => {
+    const fake = fakeDesktopTransport({
+      providerDiagnostics: { schema_version: 2, events: [measuredQuery] },
+    });
+    const controller = createSettingsController(
+      createDesktopApi(fake.transport),
+    );
+    controller.start();
+    await flush();
+    assert.equal(controller.getState().diagnosticsUnsupported, true);
+    assert.equal(
+      diagnosticsSupported(controller.getState().diagnostics),
+      false,
+      "an unknown schema is not interpreted",
+    );
+    controller.dispose();
+  });
+});
+
+describe("settings controller (SPEC-0014 R42, R43)", () => {
+  test("diagnostics_start_from_the_command_and_follow_the_channel", async () => {
+    const fake = fakeDesktopTransport({
+      providerDiagnostics: diagnostics([refusedNpu]),
+    });
+    const controller = createSettingsController(
+      createDesktopApi(fake.transport),
+    );
+    controller.start();
+    await flush();
+    assert.equal(
+      fake.commands().filter((name) => name === "get_provider_diagnostics")
+        .length,
+      1,
+      "the initial state is the command read",
+    );
+    assert.equal(controller.getState().diagnostics?.events.length, 1);
+
+    fake.emitProviderDiagnostics(diagnostics([measuredQuery]));
+    assert.equal(
+      controller.getState().diagnostics?.events.length,
+      2,
+      "a channel envelope is merged into the retained stream",
+    );
+    assert.equal(controller.getState().diagnostics?.events[1], measuredQuery);
+    controller.dispose();
+  });
+
+  test("config_snapshot_is_read_through_the_command", async () => {
+    const fake = fakeDesktopTransport();
+    const controller = createSettingsController(
+      createDesktopApi(fake.transport),
+    );
+    controller.start();
+    await flush();
+    assert.equal(
+      fake.commands().includes("config_snapshot"),
+      false,
+      "the snapshot is not read on startup (R42)",
+    );
+    await controller.openDiagnostics();
+    assert.equal(
+      fake.commands().filter((name) => name === "config_snapshot").length,
+      1,
+      "opening the disclosure reads it through the command",
+    );
+    assert.equal(controller.getState().snapshot?.sha256, "a".repeat(64));
+    await controller.openDiagnostics();
+    assert.equal(
+      fake.commands().filter((name) => name === "config_snapshot").length,
+      1,
+      "a second open reuses the value already read",
+    );
+    controller.dispose();
+  });
+
+  test("gpu_tier_offer_is_shown_once_per_session", async () => {
+    const fake = fakeDesktopTransport({
+      providerDiagnostics: diagnostics([gpuOffer]),
+    });
+    const controller = createSettingsController(
+      createDesktopApi(fake.transport),
+    );
+    controller.start();
+    await flush();
+    assert.equal(controller.getState().offer?.kind, "vitisai");
+
+    fake.emitProviderDiagnostics(
+      diagnostics([
+        { gpu_tier_offered: { provider: { ...CPU, kind: "openvino" } } },
+      ]),
+    );
+    assert.equal(
+      controller.getState().offer?.kind,
+      "vitisai",
+      "a second offer never replaces the one offer of the session",
+    );
+
+    controller.dismissGpuOffer();
+    assert.equal(controller.getState().offer, null);
+    fake.emitProviderDiagnostics(diagnostics([gpuOffer]));
+    assert.equal(
+      controller.getState().offer,
+      null,
+      "a dismissed offer is not raised again in the same session",
+    );
+    controller.dispose();
+  });
+
+  test("diagnostics_merge_does_not_list_an_event_twice", () => {
+    const first = diagnostics([refusedNpu]);
+    const merged = mergeProviderDiagnostics(
+      first,
+      diagnostics([refusedNpu, measuredQuery]),
+    );
+    assert.equal(merged.events.length, 2);
+  });
+});
+
+describe("settings status and paths (SPEC-0014 R42, R48)", () => {
+  test("settings_status_uses_the_shared_view_model", () => {
+    const status = defaultStatus({
+      counts: { documents: 7, chunks: 11, roots: 2, embeddings: 13 },
+    });
+    const rows = settingsStatusRows(status);
+    assert.deepEqual(
+      rows.map((row) => row.value),
+      [7, 11, 13, 2],
+      "the counts are the engine's, in one place, with no recomputation",
+    );
+    assert.equal(rows[0].label, "settings.index.documents");
+    assert.equal(rows[3].label, "settings.index.roots");
+  });
+
+  test("diagnostic_paths_are_truncated_by_default", () => {
+    const windows = "C:\\Users\\ana\\AppData\\Local\\seeky\\models\\bge";
+    const posix = "/home/ana/.local/share/seeky/models/bge";
+    assert.equal(truncatedPath(windows), "bge");
+    assert.equal(truncatedPath(posix), "bge");
+    assert.notEqual(truncatedPath(windows), windows);
+    assert.notEqual(truncatedPath(posix), posix);
+  });
+
+  test("snapshot_rows_are_engine_fields_only", async () => {
+    const fake = fakeDesktopTransport();
+    const controller = createSettingsController(
+      createDesktopApi(fake.transport),
+    );
+    await controller.openDiagnostics();
+    const rows = snapshotRows(controller.getState().snapshot);
+    const values = rows.map((row) => String(row.value));
+    assert.ok(values.includes("fake-embedder"));
+    assert.ok(values.includes("b".repeat(64)), "the engine's ranking hash");
+    assert.ok(values.includes("a".repeat(64)), "the engine's snapshot hash");
+    controller.dispose();
+  });
+});

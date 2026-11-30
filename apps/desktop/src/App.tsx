@@ -16,12 +16,10 @@ import {
   healthMessageKey,
   indexProgressPercent,
   noticeText,
-  pathValue,
   type Notice,
 } from "./app/viewModel.ts";
 import { Icon } from "./components/Icon.tsx";
 import { useI18n } from "./i18n/I18nProvider";
-import { LOCALE_PREFERENCES, type LocalePreference } from "./i18n/locale";
 import type { MessageKey } from "./i18n/messages";
 import { OPERATION_ERROR_KEYS, progressPhaseKey } from "./i18n/operations";
 import {
@@ -41,7 +39,8 @@ import { createSearchController } from "./search/controller.ts";
 import { SearchView } from "./search/SearchView.tsx";
 import { isSearching } from "./search/store.ts";
 import { useSearchState } from "./search/useSearchState.ts";
-import { THEME_PREFERENCES, type ThemePreference } from "./theme/theme";
+import { createSettingsController } from "./settings/controller.ts";
+import { SettingsView } from "./settings/SettingsView.tsx";
 import { useTheme } from "./theme/ThemeProvider";
 import type {
   DocumentView,
@@ -60,38 +59,6 @@ type PreviewTarget = {
   snippet: HitSnippet | null;
 };
 
-const BACKENDS: readonly {
-  id: string;
-  label: MessageKey;
-  detail: MessageKey;
-  description: MessageKey;
-}[] = [
-  {
-    id: "auto",
-    label: "settings.backend.auto.label",
-    detail: "settings.backend.auto.detail",
-    description: "settings.backend.auto.description",
-  },
-  {
-    id: "cpu",
-    label: "settings.backend.cpu.label",
-    detail: "settings.backend.cpu.detail",
-    description: "settings.backend.cpu.description",
-  },
-  {
-    id: "cuda",
-    label: "settings.backend.cuda.label",
-    detail: "settings.backend.cuda.detail",
-    description: "settings.backend.cuda.description",
-  },
-  {
-    id: "npu",
-    label: "settings.backend.npu.label",
-    detail: "settings.backend.npu.detail",
-    description: "settings.backend.npu.description",
-  },
-];
-
 const SUPPORTED_TYPES: readonly [MessageKey, MessageKey][] = [
   ["folders.supported.pdf.label", "folders.supported.pdf"],
   ["folders.supported.docx.label", "folders.supported.docx"],
@@ -101,18 +68,6 @@ const SUPPORTED_TYPES: readonly [MessageKey, MessageKey][] = [
   ["folders.supported.html.label", "folders.supported.html"],
   ["folders.supported.code.label", "folders.supported.code"],
 ];
-
-const LOCALE_OPTIONS: Record<LocalePreference, MessageKey> = {
-  system: "settings.locale.option.system",
-  en: "settings.locale.option.en",
-  pt: "settings.locale.option.pt",
-};
-
-const THEME_OPTIONS: Record<ThemePreference, MessageKey> = {
-  system: "settings.theme.option.system",
-  light: "settings.theme.option.light",
-  dark: "settings.theme.option.dark",
-};
 
 const layoutStore = createPreferenceStore(browserStorage);
 
@@ -143,6 +98,12 @@ function App({ api }: { api: DesktopApi }) {
   // The search view runs over the injected typed client (SPEC-0014-R18-R30).
   const searchController = useMemo(() => createSearchController(api), [api]);
   const search = useSearchState(searchController);
+  // The Settings surface's diagnostics/offer controller (R42-R44); it lives
+  // for the app session so the one GPU offer is dismissed once (R44).
+  const settingsController = useMemo(
+    () => createSettingsController(api),
+    [api],
+  );
   const query = search.draft;
   const searching = isSearching(search);
 
@@ -254,6 +215,7 @@ function App({ api }: { api: DesktopApi }) {
   }, [search.view]);
 
   useEffect(() => () => searchController.dispose(), [searchController]);
+  useEffect(() => () => settingsController.dispose(), [settingsController]);
 
   async function addFolder() {
     try {
@@ -755,163 +717,16 @@ function App({ api }: { api: DesktopApi }) {
             )}
 
             {view === "settings" && (
-              <div className="page">
-                <div className="page-head">
-                  <div>
-                    <div className="eyebrow">{t("settings.eyebrow")}</div>
-                    <h2>{t("settings.title")}</h2>
-                    <p>{t("settings.description")}</p>
-                  </div>
-                </div>
-
-                <div className="backend-grid">
-                  {BACKENDS.map((backend) => {
-                    const available =
-                      backend.id === "auto" ||
-                      backend.id === "cpu" ||
-                      status?.available_backends.includes(backend.id);
-                    const selected = (status?.backend ?? "auto") === backend.id;
-                    return (
-                      <button
-                        key={backend.id}
-                        className={`backend-option ${selected ? "selected" : ""} ${!available ? "unavailable" : ""}`}
-                        onClick={() => chooseBackend(backend.id)}
-                        disabled={!available || Boolean(probing)}
-                      >
-                        <div className="backend-option-head">
-                          <strong>{t(backend.label)}</strong>
-                          {selected && (
-                            <span className="pill">
-                              {t("settings.backend.active")}
-                            </span>
-                          )}
-                          {!available && (
-                            <span className="pill muted">
-                              {t("settings.backend.unavailable")}
-                            </span>
-                          )}
-                        </div>
-                        <div className="backend-option-detail">
-                          {t(backend.detail)}
-                        </div>
-                        <p>{t(backend.description)}</p>
-                        {probing === backend.id && (
-                          <span className="spinner inline" />
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="settings-grid">
-                  <div className="setting-card">
-                    <div className="panel-heading">
-                      {t("settings.engine.title")}
-                    </div>
-                    {status?.engine ? (
-                      <dl>
-                        <dt>{t("settings.engine.backend")}</dt>
-                        <dd>{status.engine.backend}</dd>
-                        <dt>{t("settings.engine.device")}</dt>
-                        <dd>{status.engine.device}</dd>
-                        <dt>{t("settings.engine.model")}</dt>
-                        <dd>{status.engine.model}</dd>
-                        <dt>{t("settings.engine.shape")}</dt>
-                        <dd>{status.engine.detail}</dd>
-                      </dl>
-                    ) : (
-                      <p className="muted">{t("settings.engine.empty")}</p>
-                    )}
-                  </div>
-                  <div className="setting-card">
-                    <div className="panel-heading">
-                      {t("settings.index.title")}
-                    </div>
-                    <dl>
-                      <dt>{t("settings.index.documents")}</dt>
-                      <dd>{i18n.number(documents)}</dd>
-                      <dt>{t("settings.index.chunks")}</dt>
-                      <dd>{i18n.number(chunks)}</dd>
-                      <dt>{t("settings.index.embeddings")}</dt>
-                      <dd>{i18n.number(counts?.embeddings ?? 0)}</dd>
-                      <dt>{t("settings.index.roots")}</dt>
-                      <dd>{i18n.number(counts?.roots ?? 0)}</dd>
-                    </dl>
-                  </div>
-                  <div className="setting-card">
-                    <div className="panel-heading">
-                      {t("settings.preferences.title")}
-                    </div>
-                    <label className="preference-row">
-                      <span>{t("settings.locale.label")}</span>
-                      <select
-                        value={preference}
-                        onChange={(event) =>
-                          setPreference(event.target.value as LocalePreference)
-                        }
-                      >
-                        {LOCALE_PREFERENCES.map((option) => (
-                          <option
-                            key={option}
-                            value={option}
-                            lang={option === "system" ? undefined : option}
-                          >
-                            {t(LOCALE_OPTIONS[option])}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="preference-row">
-                      <span>{t("settings.theme.label")}</span>
-                      <select
-                        value={theme.preference}
-                        onChange={(event) =>
-                          theme.setPreference(
-                            event.target.value as ThemePreference,
-                          )
-                        }
-                      >
-                        {THEME_PREFERENCES.map((option) => (
-                          <option key={option} value={option}>
-                            {t(THEME_OPTIONS[option])}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  </div>
-                  <div className="setting-card wide">
-                    <div className="panel-heading">
-                      {t("settings.paths.title")}
-                    </div>
-                    <dl>
-                      <dt>{t("settings.paths.embeddingModel")}</dt>
-                      <dd className="path">
-                        {pathValue(i18n, status?.model_root)}
-                      </dd>
-                      <dt>{t("settings.paths.openvinoIr")}</dt>
-                      <dd className="path">
-                        {pathValue(i18n, status?.npu_model)}
-                      </dd>
-                      <dt>{t("settings.paths.pdfium")}</dt>
-                      <dd className="path">
-                        {pathValue(i18n, status?.pdfium)}
-                      </dd>
-                      <dt>{t("settings.paths.database")}</dt>
-                      <dd className="path">
-                        {pathValue(i18n, status?.db_path)}
-                      </dd>
-                    </dl>
-                  </div>
-                </div>
-
-                <div className="callout">
-                  <Icon name="bolt" />
-                  <div>
-                    <strong>{t("settings.backendNotes.title")}</strong>
-                    <p>{t("settings.backendNotes.body")}</p>
-                  </div>
-                </div>
-              </div>
+              <SettingsView
+                controller={settingsController}
+                status={status}
+                preference={preference}
+                onPreference={setPreference}
+                themePreference={theme.preference}
+                onThemePreference={theme.setPreference}
+                probing={probing}
+                onChoosePolicy={(policy) => void chooseBackend(policy)}
+              />
             )}
           </section>
 

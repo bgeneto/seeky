@@ -1,0 +1,432 @@
+// The Settings surface (SPEC-0014-R42-R48, §5.11): language and theme
+// unchanged, the provider policy, the code-indexing default, optional packs,
+// the privacy statement, and the advanced diagnostics behind a disclosure.
+// Only this file's view model modules compute; the controller performs every
+// call and the component dispatches intents.
+import { useEffect, useState, useSyncExternalStore } from "react";
+import type { LocalePreference } from "../i18n/locale.ts";
+import { LOCALE_PREFERENCES } from "../i18n/locale.ts";
+import type { MessageKey } from "../i18n/messages.ts";
+import { useI18n } from "../i18n/I18nProvider.tsx";
+import { Icon } from "../components/Icon.tsx";
+import type { ThemePreference } from "../theme/theme.ts";
+import { THEME_PREFERENCES } from "../theme/theme.ts";
+import type { Status } from "../types.ts";
+import type { SettingsController } from "./controller.ts";
+import {
+  diagnosticsSupported,
+  diagnosticsView,
+  energyKey,
+  providerLabel,
+  snapshotRows,
+  snapshotSupported,
+  truncatedPath,
+  workloadKey,
+} from "./diagnostics.ts";
+import { codeIndexingView } from "./codeIndexing.ts";
+import { packEntries } from "./packs.ts";
+import { policyOptions, selectedPolicy } from "./providers.ts";
+import {
+  engineIdentifierRows,
+  pathRows,
+  settingsStatusRows,
+} from "./status.ts";
+
+const LOCALE_OPTIONS: Record<LocalePreference, MessageKey> = {
+  system: "settings.locale.option.system",
+  en: "settings.locale.option.en",
+  pt: "settings.locale.option.pt",
+};
+
+const THEME_OPTIONS: Record<ThemePreference, MessageKey> = {
+  system: "settings.theme.option.system",
+  light: "settings.theme.option.light",
+  dark: "settings.theme.option.dark",
+};
+
+export type SettingsViewProps = {
+  controller: SettingsController;
+  /** The shared `Status` view model, not a settings-local derivation (R48). */
+  status: Status | null;
+  preference: LocalePreference;
+  onPreference(preference: LocalePreference): void;
+  themePreference: ThemePreference;
+  onThemePreference(preference: ThemePreference): void;
+  /** The policy the app is probing, or `null` (R43). */
+  probing: string | null;
+  /** The app calls `probe_backend`, so a new session uses the policy. */
+  onChoosePolicy(policy: string): void;
+};
+
+export function SettingsView({
+  controller,
+  status,
+  preference,
+  onPreference,
+  themePreference,
+  onThemePreference,
+  probing,
+  onChoosePolicy,
+}: SettingsViewProps) {
+  const { i18n } = useI18n();
+  const { t } = i18n;
+  const state = useSyncExternalStore(controller.subscribe, controller.getState);
+  const [open, setOpen] = useState(false);
+  // R42: every path is its last segment until one explicit action reveals it.
+  const [pathsRevealed, setPathsRevealed] = useState(false);
+
+  // R43: read the provider snapshot and follow both push channels while the
+  // view is mounted; `start` is idempotent for the app session.
+  useEffect(() => controller.start(), [controller]);
+
+  const policies = policyOptions(status?.available_backends);
+  const selected = selectedPolicy(status?.backend);
+  const codeIndexing = codeIndexingView();
+  const packs = packEntries(state.capabilities);
+  const diagnostics = state.diagnostics;
+  const detail = diagnosticsView(diagnostics);
+  const detailSupported = diagnosticsSupported(diagnostics);
+
+  function toggleDiagnostics() {
+    if (open) {
+      setOpen(false);
+      setPathsRevealed(false);
+      return;
+    }
+    setOpen(true);
+    void controller.openDiagnostics();
+  }
+
+  return (
+    <div className="page">
+      <div className="page-head">
+        <div>
+          <div className="eyebrow">{t("settings.eyebrow")}</div>
+          <h2>{t("settings.title")}</h2>
+          <p>{t("settings.description")}</p>
+        </div>
+      </div>
+
+      {/* R44: at most one offer per session; nothing is downloaded. */}
+      {state.offer !== null && (
+        <div className="gpu-offer" role="status">
+          <div>
+            <strong>{t("settings.gpuTier.title")}</strong>
+            <p>{t("settings.gpuTier.body")}</p>
+            <code>{providerLabel(state.offer)}</code>
+          </div>
+          <button onClick={() => controller.dismissGpuOffer()}>
+            {t("common.action.dismiss")}
+          </button>
+        </div>
+      )}
+
+      <div className="setting-card">
+        <div className="panel-heading">{t("settings.preferences.title")}</div>
+        <label className="preference-row">
+          <span>{t("settings.locale.label")}</span>
+          <select
+            value={preference}
+            onChange={(event) =>
+              onPreference(event.target.value as LocalePreference)
+            }
+          >
+            {LOCALE_PREFERENCES.map((option) => (
+              <option
+                key={option}
+                value={option}
+                lang={option === "system" ? undefined : option}
+              >
+                {t(LOCALE_OPTIONS[option])}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="preference-row">
+          <span>{t("settings.theme.label")}</span>
+          <select
+            value={themePreference}
+            onChange={(event) =>
+              onThemePreference(event.target.value as ThemePreference)
+            }
+          >
+            {THEME_PREFERENCES.map((option) => (
+              <option key={option} value={option}>
+                {t(THEME_OPTIONS[option])}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      {/* R42/R43: Auto, CPU, and each validated backend the engine reports. */}
+      <div className="setting-card">
+        <div className="panel-heading">{t("settings.provider.title")}</div>
+        <p className="muted">{t("settings.provider.description")}</p>
+        <div className="backend-grid">
+          {policies.map((policy) => {
+            const active = selected === policy.id;
+            return (
+              <button
+                key={policy.id}
+                className={`backend-option ${active ? "selected" : ""} ${!policy.available ? "unavailable" : ""}`}
+                onClick={() => onChoosePolicy(policy.id)}
+                disabled={!policy.available || probing !== null}
+                aria-pressed={active}
+              >
+                <div className="backend-option-head">
+                  <strong>{t(policy.label)}</strong>
+                  {active && (
+                    <span className="pill">{t("settings.backend.active")}</span>
+                  )}
+                  {!policy.available && (
+                    <span className="pill muted">
+                      {t("settings.backend.unavailable")}
+                    </span>
+                  )}
+                </div>
+                <div className="backend-option-detail">{t(policy.detail)}</div>
+                <p>{t(policy.description)}</p>
+                {probing === policy.id && <span className="spinner inline" />}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* R63 is blocked: the default is stated, no control is offered. */}
+      <div className="setting-card">
+        <div className="panel-heading">{t("settings.indexing.title")}</div>
+        <div className="code-indexing-row">
+          <strong>{t(codeIndexing.label)}</strong>
+          <span className="pill muted">
+            {t("settings.indexing.code.default")}
+          </span>
+          <p>{t(codeIndexing.effect)}</p>
+          <p className="muted">{t(codeIndexing.note)}</p>
+        </div>
+      </div>
+
+      {/* R46: only a pack the engine's capability list supports is rendered. */}
+      {packs.length > 0 && (
+        <div className="setting-card">
+          <div className="panel-heading">{t("settings.packs.title")}</div>
+          <ul className="pack-list">
+            {packs.map((pack) => (
+              <li key={pack.kind} className="pack-row">
+                <strong>{t(pack.label)}</strong>
+                <span className="pill">{t(pack.state)}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* R47: a static statement; no consent, analytics, or telemetry switch. */}
+      <div className="setting-card">
+        <div className="panel-heading">{t("settings.privacy.title")}</div>
+        <p>{t("settings.privacy.body")}</p>
+      </div>
+
+      {/* R42: advanced diagnostics, collapsed until the user opens it. */}
+      <div className="setting-card">
+        <button
+          className="diagnostics-toggle"
+          type="button"
+          aria-expanded={open}
+          aria-controls="settings-diagnostics"
+          onClick={toggleDiagnostics}
+        >
+          <Icon name="sliders" />
+          <span>{t("settings.diagnostics.title")}</span>
+          <span className="pill muted">
+            {open
+              ? t("settings.diagnostics.action.hide")
+              : t("settings.diagnostics.action.show")}
+          </span>
+        </button>
+
+        {open && (
+          <div id="settings-diagnostics" className="diagnostics-body">
+            <h3>{t("settings.engine.title")}</h3>
+            <dl className="diagnostics-table">
+              {engineIdentifierRows(status).map((row) => (
+                <div key={row.label} className="diagnostics-field">
+                  <dt>{t(row.label)}</dt>
+                  <dd>
+                    <code>{row.value ?? t("common.status.notAvailable")}</code>
+                  </dd>
+                </div>
+              ))}
+            </dl>
+
+            <h3>{t("settings.index.title")}</h3>
+            <dl className="diagnostics-table">
+              {settingsStatusRows(status).map((row) => (
+                <div key={row.label} className="diagnostics-field">
+                  <dt>{t(row.label)}</dt>
+                  <dd>{i18n.number(row.value)}</dd>
+                </div>
+              ))}
+            </dl>
+
+            <div className="diagnostics-heading">
+              <h3>{t("settings.paths.title")}</h3>
+              <button
+                type="button"
+                aria-pressed={pathsRevealed}
+                onClick={() => setPathsRevealed((current) => !current)}
+              >
+                {pathsRevealed
+                  ? t("settings.paths.action.hide")
+                  : t("settings.paths.action.reveal")}
+              </button>
+            </div>
+            <dl className="diagnostics-table">
+              {pathRows(status).map((row) => (
+                <div key={row.label} className="diagnostics-field">
+                  <dt>{t(row.label)}</dt>
+                  <dd>
+                    {row.value === null ? (
+                      t("common.status.notFound")
+                    ) : (
+                      <code>
+                        {pathsRevealed ? row.value : truncatedPath(row.value)}
+                      </code>
+                    )}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+
+            {detailSupported ? (
+              <>
+                <h3>{t("settings.provider.diagnosticsTitle")}</h3>
+                {state.diagnosticsError !== null && (
+                  <p className="diagnostics-error" role="alert">
+                    {t(state.diagnosticsError)}
+                  </p>
+                )}
+                {state.diagnosticsError === null &&
+                  detail.rows.length === 0 && (
+                    <p className="muted">{t("settings.provider.none")}</p>
+                  )}
+                {detail.chosen.length > 0 && (
+                  <ul className="chosen-list">
+                    {detail.chosen.map((choice) => (
+                      <li key={choice.workload}>
+                        {t("settings.provider.chosen", {
+                          workload: t(workloadKey(choice.workload)),
+                          provider: choice.provider,
+                        })}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <ul className="provider-list">
+                  {detail.rows.map((row) => (
+                    <li key={row.id} className="provider-row">
+                      <div className="provider-head">
+                        <code>{row.id}</code>
+                        <span className="pill">{t(row.state)}</span>
+                      </div>
+                      <div className="provider-meta">
+                        <span>{t("settings.provider.driver")}</span>
+                        <code>
+                          {row.driver ?? t("common.status.notAvailable")}
+                        </code>
+                      </div>
+                      {row.chosenFor.length > 0 && (
+                        <div className="provider-meta">
+                          <span>{t("settings.provider.chosenFor")}</span>
+                          <span>
+                            {i18n.list(
+                              row.chosenFor.map((workload) =>
+                                t(workloadKey(workload)),
+                              ),
+                            )}
+                          </span>
+                        </div>
+                      )}
+                      {row.measurements.length > 0 && (
+                        <ul className="measurement-list">
+                          {row.measurements.map((measurement, index) => (
+                            <li
+                              key={`${measurement.label}-${index}`}
+                              className="measurement-row"
+                            >
+                              <strong>{t(measurement.label)}</strong>
+                              <span>
+                                {measurement.latency !== null
+                                  ? t("settings.provider.latency", {
+                                      p50: i18n.number(
+                                        measurement.latency.p50_us,
+                                      ),
+                                      p95: i18n.number(
+                                        measurement.latency.p95_us,
+                                      ),
+                                    })
+                                  : t("settings.provider.throughput", {
+                                      rate: i18n.number(
+                                        measurement.throughput ?? 0,
+                                        { maximumFractionDigits: 1 },
+                                      ),
+                                    })}
+                              </span>
+                              <span>
+                                {measurement.energy === null
+                                  ? t(energyKey(measurement))
+                                  : t(energyKey(measurement), {
+                                      energy: i18n.number(measurement.energy),
+                                    })}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ) : (
+              <p className="diagnostics-note">
+                {t("settings.diagnostics.unsupported")}
+              </p>
+            )}
+
+            <h3>{t("settings.diagnostics.snapshotTitle")}</h3>
+            {state.snapshotLoading && (
+              <p className="muted">{t("common.state.working")}</p>
+            )}
+            {state.snapshotError !== null && (
+              <p className="diagnostics-error" role="alert">
+                {t(state.snapshotError)}
+              </p>
+            )}
+            {state.snapshot !== null && !snapshotSupported(state.snapshot) ? (
+              <p className="diagnostics-note">
+                {t("settings.diagnostics.unsupported")}
+              </p>
+            ) : (
+              state.snapshot !== null && (
+                <dl className="diagnostics-table">
+                  {snapshotRows(state.snapshot).map((row, index) => (
+                    <div
+                      key={`${row.label}-${index}`}
+                      className="diagnostics-field"
+                    >
+                      <dt>{t(row.label)}</dt>
+                      <dd>
+                        <code>{row.value}</code>
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              )
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
