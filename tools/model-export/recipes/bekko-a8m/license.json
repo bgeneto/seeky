@@ -1,0 +1,8 @@
+{
+  "spdx": "MIT",
+  "status": "allowed",
+  "license_file": "LICENSE.txt",
+  "notice_file": "NOTICE.txt",
+  "upstream_url": "https://huggingface.co/hotchpotch/bekko-embedding-v1-a8m/tree/c721113d59a1d91b447450324f51c4b3332c924a",
+  "use_policy_note": null
+}
