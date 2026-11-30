@@ -6,8 +6,9 @@ p95 ≤ 1.5 s CPU-only at a floor of 10 pairs):
 `hindsight-ai/hs-rerank-1` at revision
 `6bc7caf42bfcd5873ed76309cd0785cb1f550f51` (MIT), deployed as the upstream
 published ONNX graph (int8 vocabulary table, 160,582,339 B) and measured
-against an exported fp32 reference. [`ADR-0037`](../../../../docs/adr/0037-d2-default-download-350-mb.md)
-already names this artifact (with `bekko-a8m`) as the measured default set.
+against an exported fp32 reference. `ADR-0037` measured this ONNX as the
+reranker artifact of its sizing comparison; the reranker itself is an
+**optional pack** (section 3), not part of the default installed set.
 
 This directory is the candidate recipe, the pinned provenance, and the ADR-0022
 licence bundle. **No weights, manifest, or parity file is committed**: the
@@ -68,17 +69,30 @@ of the transformer blocks is the next screen; the fp32 proxy
 (`gte-multilingual-reranker-base`, ~169–199 ms per pair) is not expected to
 meet S6 without that treatment.
 
-## 3. Size against D2
+## 3. Pack size — an optional pack, outside D2
 
-`ADR-0037` already counts the reranker's ONNX (160,582,339 B) in its measured
-305,558,722 B set, which leaves 44,441,278 B of headroom under 350,000,000 B.
-A provisioned pack also carries the tokenizer (34,363,188 B), the manifest,
-and the load-check parity file. With `bekko-a8m`'s pack (164,668,758 B) and the
-ORT CPU runtime (14,877,304 B), a tokenizer-inclusive total is about 374.6 MB —
-**about 24.6 MB over D2**. That is a finding for the orchestrator, not a
-decision here: the options are a smaller int8 variant, a shared/streamed
-tokenizer, or an ADR that re-opens the budget. `ADR-0037` forbids excluding a
-default asset from D2 to stay under the cap.
+The reranker is an **optional pack**: per the orchestrator's decision it is not
+part of the default installed set, so D2 (≤ 350 MB, [ADR-0037](../../../../docs/adr/0037-d2-default-download-350-mb.md)
+and [ADR-0040](../../../../docs/adr/0040-locked-budgets-v1.md)) does not cover it,
+and ADR-0037 decision 2 applies — an opt-in pack stays outside D2 and reports
+its own total. The budget and the ADRs are unchanged; ADR-0037's measured
+305,558,722 B set counts the reranker ONNX as the sizing comparison's artifact,
+not as a default download.
+
+Measured artifact sizes at the pinned revision (decimal bytes; the manifest,
+load-check parity file, and licence bundle are emitted and pinned when the pack
+is built):
+
+| Artifact | Bytes |
+|---|---:|
+| `onnx/model.onnx` (deployed graph) | 160,582,339 |
+| `tokenizer.json` | 34,363,188 |
+| `model.json` + `parity_text.jsonl` + `LICENSE.txt` + `NOTICE.txt` | ≈ 200,000 |
+| **pack total (measured artifacts)** | **≈ 195.1 MB** |
+
+Report that total with the Q6/S6 row. A smaller int8 variant remains available
+if the pack's own download needs to shrink; the default set's budget is not
+affected either way.
 
 ## 4. Reproducing the pack (offline; orchestrator, not this PR)
 
@@ -145,12 +159,18 @@ measurement answers "does the floor fit S6" directly.
    `rerank-absent` row with a 95 % CI excluding zero on `sdc-smoke` dev.
 
 2. **S6 / K1 (latency at the floor)** — `seeky-bench bakeoff --area reranker
-   --stage deploy` on the T1-emulated launcher, with the pack named by
-   `Engine::set_reranker_pack_for_test(<pack dir>)` (one tools-side line in
-   `tools/seeky-bench/src/engine.rs`; the bench builds the engine in release,
-   where `SEEKY_RERANK_DIR` is ignored):
+   --stage deploy` on the T1-emulated launcher. The committed
+   `tools/seeky-bench/configs/rerank-s6.json` is the configuration above
+   (`rerank.enabled = true`, 5 x 2 = 10 pairs) with every other ranking field at
+   its default, and `tools/seeky-bench/src/engine.rs` names the pack from
+   `SEEKY_RERANK_DIR` through `Engine::set_reranker_pack_for_test` (the bench
+   builds the engine in release, where the engine's own path override is
+   ignored, SPEC-0013-R22):
 
    ```powershell
+   $env:SEEKY_MODEL_DIR  = "$env:LOCALAPPDATA\seeky-dev\wp212\models\bekko-a8m"
+   $env:SEEKY_ORT_LIB    = "$env:LOCALAPPDATA\seeky-dev\wp48\ort\onnxruntime.dll"
+   $env:SEEKY_RERANK_DIR = "$env:LOCALAPPDATA\seeky-dev\wp48\manifests\hs-rerank-1"
    cargo build --release -p seeky-bench
    .\tools\seeky-bench\scripts\run-t1-emulated.ps1 `
      -BenchExe .\target\release\seeky-bench.exe `
@@ -162,10 +182,10 @@ measurement answers "does the floor fit S6" directly.
      -Repetitions 30
    ```
 
-   `tools\seeky-bench\configs\rerank-s6.json` is the config above with
-   `ranking.rerank` enabled. Pass requires `performance.qualifies_for_budget =
-   true`, `S6 ≤ 1,500 ms p95`, and a `rerank: Applied` outcome with the
-   selected pair count at 10.
+   Pass requires `performance.qualifies_for_budget = true`,
+   `S6 ≤ 1,500 ms p95`, and a `rerank: Applied` outcome with the selected pair
+   count at 10. A run without `SEEKY_RERANK_DIR` is the `rerank-absent`
+   control and must reproduce the fail-open identity.
 3. **Decision record** — the outcome (Q6 + S6 + the chosen depth, per
    ADR-0027 decisions 3–5) belongs in a bake-off report and an ADR; this
    recipe only names the candidate and the commands.
