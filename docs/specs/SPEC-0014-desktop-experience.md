@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | **Draft (v2; WP-7.3-WP-7.9; 0.4)**. v1 (R1–R17) Accepted 2026-11-27 (gate H2); the v0.2 addendum was accepted 2026-11-27. v1 requirements, statuses, and sections are unchanged by this draft. Reviewer corrections applied in 0.4 (§8) |
-| Version | 0.4 (desktop experience v2; R18–R64, §2.1, §3.1, §4.8–§4.15, §5.6–§5.12, §6.1 v2 tests, §6.4, §7.4; four rows are `Open (blocked: …)` and name their missing surface) |
+| Version | 0.4 (desktop experience v2; R18–R64, §2.1, §3.1, §4.8–§4.15, §5.6–§5.12, §6.1 v2 tests, §6.4, §7.4; five rows are `Open (blocked: …)` and name their missing surface) |
 | Owner | Maintainer |
 | Phase / work packages | Phase 7 — WP-7.1, WP-7.2 (v1, implemented); WP-7.3–WP-7.9 (v2, this draft) |
 | Crates touched | `seeky-desktop` only (`apps/desktop` React UI, its typed frontend API, the Tauri shell command set and capability file); no engine crate, no engine API, no SPEC-0002 payload |
@@ -738,7 +738,7 @@ provider snapshot: `get_provider_diagnostics` is the initial read and
 `provider-diagnostics` is the push, and no other payload repeats a provider
 field.
 
-**The addendum is exactly these seven items, and nothing else:**
+**The addendum is exactly these eight items, and nothing else:**
 
 | Kind | Item | Engine surface it projects |
 |---|---|---|
@@ -747,19 +747,19 @@ field.
 | command | `set_index_mode` | `Engine::index_control()` `set_mode()` (SPEC-0007 §4.5) |
 | command | `reindex` | `Engine::index_control()` `reindex()` (SPEC-0007 §4.5) |
 | command | `get_provider_diagnostics` | the `ProviderDiagnostics` snapshot of SPEC-0012 §4.3, forwarded by the engine from `ModelRegistry::provider_diagnostics()` |
+| command | `reveal_document` | none — shell-owned file action, the sibling of `open_document` (ADR-0006); declared here because it is also a v2 transport addition |
 | channel | `index-event` | `IndexControl::subscribe()` (`IndexerEvent`, SPEC-0007 §4.4) |
 | channel | `provider-diagnostics` | `ProviderEventSink` (`ProviderEvent`, SPEC-0012 §4.3) |
 
-`reveal_document` is not an engine projection: it is the shell's own narrow file
-action, the sibling of `open_document` (ADR-0006). It is declared here because it
-is also a v2 transport addition.
+The five `command` rows that name an engine surface are projections; the sixth
+(`reveal_document`) is the shell's own narrow action and projects no engine type.
 
 None of these items adds an engine method, engine type, or `EngineError`
 variant; each carries an accepted value to the webview unchanged. If an engine
 forwarding accessor named above is absent when its work package starts (the
 provider snapshot forwarding is the only one in doubt), that command and the
 requirement that consumes it stay `Open` until the accessor lands; the desktop
-does not read the value any other way. Adding the seven items to SPEC-0002's
+does not read the value any other way. Adding the eight items to SPEC-0002's
 §4.4/§10.4.5 tables is a transport-only amendment recorded in §7.4 Q2 and in the
 acceptance review; this spec does not edit SPEC-0002.
 
@@ -1712,7 +1712,7 @@ v2 adds:
   tests), `apps/desktop/tests`, `apps/desktop/scripts`, `tauri.conf.json`
   (window/CSP only), and `package.json` only if a test, lint, or dev-only test
   dependency needs one.
-- The §4.8.1 addendum is the only new Rust surface: five command projections, the
+- The §4.8.1 addendum is the only new Rust surface: five engine command projections, the
   shell-owned `reveal_document`, and the two channels, each with a unit test and
   each containing no ranking, filtering, snippet, coverage, or path logic. No
   command exists for a surface without an engine accessor (R61–R64 stay blocked).
@@ -1844,7 +1844,7 @@ acceptance; none of them reopens a v1 requirement.
 | # | Item | Proposal | Decides | Blocks acceptance? |
 |---|---|---|---|---|
 | 1 | **Work-package numbering.** The plan §7 and the consumer map at the end of SPEC-0002 §10.3 fix WP-7.4 Folders, WP-7.5 filters, WP-7.6 Settings, WP-7.7 preview, WP-7.8 tests, WP-7.9 CSP. | Keep that numbering, as §2.1 does. A brief or draft that assigns filters to WP-7.4 and the preview to WP-7.5 is the lower-precedence document and must be corrected, not followed (ADR-0029). Record it in the decision log with this row as the citation. | Orchestrator + acceptance reviewer | No |
-| 2 | **The transport addendum (resolved at acceptance).** SPEC-0002 v2 exposes `start_search`, `cancel_search`, and `get_capabilities`, publishes `Engine::index_control()` and `Engine::capabilities()`, and defines `Engine::config_snapshot()`; it adds no command for them, and nothing carries `IndexStatus`, `RootCoverage`, the provider snapshot, or the two engine event streams to the webview. | Accept exactly the seven items of §4.8.1 — the five command projections (`config_snapshot`, `get_index_status`, `set_index_mode`, `reindex`, `get_provider_diagnostics`), the shell-owned `reveal_document`, and the `index-event` and `provider-diagnostics` channels — and nothing else. Each is a pass-through of an accepted value. Record the amendment in SPEC-0002 §4.4/§10.4.5 and in the decision log. Surfaces without an engine accessor are **not** part of it and stay blocked below. | Acceptance reviewer + SPEC-0002 owner | No — accepted in principle; §4.8.1 is the record |
+| 2 | **The transport addendum (resolved at acceptance).** SPEC-0002 v2 exposes `start_search`, `cancel_search`, and `get_capabilities`, publishes `Engine::index_control()` and `Engine::capabilities()`, and defines `Engine::config_snapshot()`; it adds no command for them, and nothing carries `IndexStatus`, `RootCoverage`, the provider snapshot, or the two engine event streams to the webview. | Accept exactly the eight items of §4.8.1 — the five command projections (`config_snapshot`, `get_index_status`, `set_index_mode`, `reindex`, `get_provider_diagnostics`), the shell-owned `reveal_document`, and the `index-event` and `provider-diagnostics` channels — and nothing else. Each is a pass-through of an accepted value. Record the amendment in SPEC-0002 §4.4/§10.4.5 and in the decision log. Surfaces without an engine accessor are **not** part of it and stay blocked below. | Acceptance reviewer + SPEC-0002 owner | No — accepted in principle; §4.8.1 is the record |
 | 3 | **The code-indexing setting.** ADR-0024 decision 2 requires an "Index source code" control, but SPEC-0008-R6 (the `index.code_indexing` setting) is still `Open` and no engine accessor reads or writes it, so `get_code_indexing`/`set_code_indexing` are not projections of anything. | Draw no command for it. Keep R63 `Open (blocked: SPEC-0008-R6 + an engine accessor)`. Land R63 with SPEC-0008-R6, or with an accepted SPEC-0002 addendum that adds the accessor; until then Settings shows no code-indexing control rather than an inert one. | SPEC-0008 author + acceptance reviewer | No — R63 is the only row affected |
 | 4 | **Provisioner actions in the UI.** `Provisioner::repair`, `plan`, `apply`, and `remove_bundle` exist in SPEC-0013 §4.3 but have no engine or shell transport, and the GPU-tier offer is a push only while the tier is post-1.0 (ADR-0025 item 8). | Keep repair, pack install/removal, and GPU-tier dismissal/acceptance out of the addendum. R61, R62, and R64 stay `Open (blocked: …)` with their blockers named. A later accepted transport (or the Phase 10/pack track) unblocks them; the UI shows only what it can complete. | SPEC-0013 owner + acceptance reviewer | No — three rows, each named |
 | 5 | **The notices view's data path.** SPEC-0013-R26 supplies the notices document and the plan's WP-6.5 note says "the engine should re-export/forward `Provisioner::notices` when the shell wires it". No such forwarding exists yet. | Keep R45 `Open (blocked: notices forwarding)`. Once the engine forwards the document, R45 lands with no new command if the value rides the capabilities path, or with one declared projection if the reviewer prefers an explicit command. | SPEC-0013 + SPEC-0002 owners | No — one row |
@@ -1883,4 +1883,4 @@ inline block should be corrected; this spec's owned path cannot edit it.
 | 0.1 | 2026-11-27 | Accepted at gate H2 with the §7.1 recommendation and §7.2 confirmations as written; unblocks WP-7.1 then WP-7.2 |
 | 0.2 | 2026-11-27 | Addendum accepted by the maintainer: R17 (resizable preview, §5.5) joins v1 scope under WP-7.1; the close control stays visible at every width; no other requirement changed |
 | 0.3 | 2026-11-29 | **Draft v2 (WP-7.3–WP-7.9).** Adds §2.1 (scope and WP mapping), §3.1 (R18–R60), §4.8–§4.15 (shell boundary and command inventory, frontend modules, event/schema-2 consumption, i18n policy with two new first segments, two-theme pairs, keyboard contract, provisional UI timings, testability before WP-7.8, CSP and file actions), §5.6–§5.12 (session lifecycle, stale/busy/failed, filters, folders/coverage/provisioning/governor, preview/locators, settings/notices/packs, error recovery), §6.1 v2 tests, §6.2 provisional measurements, §6.4 per-WP UX acceptance, §7.4 open questions. No v1 requirement, status, or section changed; the spec header and version move to the v2 draft state |
-| 0.4 | 2026-11-29 | **Reviewer corrections applied (§7.4 Q2/Q3/Q4/Q5).** The transport addendum is now exactly seven items: the command projections `config_snapshot`, `get_index_status`, `set_index_mode`, `reindex`, `get_provider_diagnostics`, the shell-owned `reveal_document`, and the `index-event`/`provider-diagnostics` channels; the invented `get_code_indexing`/`set_code_indexing` pair is removed. R34, R42, R44, and R46 are narrowed to their implementable halves, and R61 (provisioning repair), R62 (GPU-tier dismissal/acceptance), R63 (source-code control), and R64 (pack install/removal) are added as `Open (blocked: …)` with the missing surface named. R43 gains the `get_provider_diagnostics` initial read and R42 the `config_snapshot` read. R22/R25 now agree on a new session's first non-empty or final update; R35/R28 gain their missing named tests (`pause_and_resume_call_set_index_mode`, `mode_control_shows_the_engine_reply`, `page_up_and_page_down_move_by_the_visible_page`); DOM-level tests are marked `†` and assigned to the WP-7.8 `jsdom` + Testing Library harness with the dev dependencies named (§4.14). §6.2 uses the corpus's 45 dev queries, the consumer map is cited as SPEC-0002 §10.3, and §2.1 states that WP-4.3's session API is merged while its R46 shell commands remain WP-4.3 work. No v1 requirement or section changed |
+| 0.4 | 2026-11-29 | **Reviewer corrections applied (§7.4 Q2/Q3/Q4/Q5).** The transport addendum is now exactly eight items: the five command projections `config_snapshot`, `get_index_status`, `set_index_mode`, `reindex`, `get_provider_diagnostics`, the shell-owned `reveal_document`, and the `index-event`/`provider-diagnostics` channels; the invented `get_code_indexing`/`set_code_indexing` pair is removed. R34, R42, R44, and R46 are narrowed to their implementable halves, and R61 (provisioning repair), R62 (GPU-tier dismissal/acceptance), R63 (source-code control), and R64 (pack install/removal) are added as `Open (blocked: …)` with the missing surface named. R43 gains the `get_provider_diagnostics` initial read and R42 the `config_snapshot` read. R22/R25 now agree on a new session's first non-empty or final update; R35/R28 gain their missing named tests (`pause_and_resume_call_set_index_mode`, `mode_control_shows_the_engine_reply`, `page_up_and_page_down_move_by_the_visible_page`); DOM-level tests are marked `†` and assigned to the WP-7.8 `jsdom` + Testing Library harness with the dev dependencies named (§4.14). §6.2 uses the corpus's 45 dev queries, the consumer map is cited as SPEC-0002 §10.3, and §2.1 states that WP-4.3's session API is merged while its R46 shell commands remain WP-4.3 work. No v1 requirement or section changed |
