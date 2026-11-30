@@ -12,6 +12,9 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- **1.0 default stack confirmed on `dev` (ADR-0048):** FTS5 `uniform` +
+  filename + dense `bekko-a8m` + RRF k=60 + dedupe + MMR 0.25 weigh 45.66
+  weighted nDCG@10 on `sdc-v2` dev, with no held-out confirmation by ADR-0047.
 - **BM25 k1/b travel with the query (WP-4.6):** the lexical query can carry
   explicit parameters, read from `RankingConfig.length`, while the shipped
   1.2/0.75 path is byte-identical and needs no rebuild.

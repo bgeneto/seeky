@@ -52,12 +52,12 @@ Template: [`_template.md`](_template.md).
 | [0027](0027-progressive-reranking-budget.md) | Progressive reranking with its own latency budget | Accepted |
 | [0028](0028-hosted-drafting-for-synthetic-corpora.md) | Hosted-model drafting of evaluation data for synthetic corpora (amends 0021, 0026) | Accepted |
 | [0029](0029-autonomous-agent-operation.md) | Autonomous agent operation: delegated maintainer gates (amends 0017) | Accepted |
-| [0030](0030-lexical-engine-and-analyzer.md) | Lexical engine and analyzer default | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
-| [0031](0031-filename-index.md) | Filename/path match index default | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
+| [0030](0030-lexical-engine-and-analyzer.md) | Lexical engine and analyzer default | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) — confirmed for 1.0 on dev by [0048](0048-1-0-default-stack-confirmed-on-dev.md) |
+| [0031](0031-filename-index.md) | Filename/path match index default | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) — confirmed for 1.0 on dev by [0048](0048-1-0-default-stack-confirmed-on-dev.md) |
 | [0032](0032-release-builds-unwind-for-extraction-isolation.md) | Release builds unwind so extraction panics stay contained | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
 | [0033](0033-chunking-recipe-and-context-header.md) | Chunking recipe and the context header | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
-| [0034](0034-dense-vector-index-and-quantization.md) | Dense-vector index backend and quantization | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
-| [0035](0035-fusion-default.md) | Fusion default after the WP-4.7 bake-off | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
+| [0034](0034-dense-vector-index-and-quantization.md) | Dense-vector index backend and quantization | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) — confirmed for 1.0 on dev by [0048](0048-1-0-default-stack-confirmed-on-dev.md) |
+| [0035](0035-fusion-default.md) | Fusion default after the WP-4.7 bake-off | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) — confirmed for 1.0 on dev by [0048](0048-1-0-default-stack-confirmed-on-dev.md) |
 | [0036](0036-q4-gate-counts-collapsible-duplicates.md) | Gate Q4 counts only collapsible duplicates and family recall | Accepted (maintainer decision, 2026-11-29) |
 | [0037](0037-d2-default-download-350-mb.md) | Default first-run download budget D2 is 350 MB | Accepted (maintainer decision, 2026-11-29) |
 | [0038](0038-release-1-0-cpu-only-npu-deferred.md) | Release 1.0 ships CPU-only; NPU acceleration is deferred | Accepted (maintainer decision, 2026-11-29) |
@@ -65,8 +65,9 @@ Template: [`_template.md`](_template.md).
 | [0040](0040-locked-budgets-v1.md) | Locked budgets v1 (S/I/R/D; O/V provisional) | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) |
 | [0041](0041-checkout-independent-order-and-identity.md) | Checkout-independent deterministic order and document identity | Proposed |
 | [0042](0042-pinned-asset-manifest-on-github-releases.md) | Pinned asset manifest, assets on GitHub Releases | Accepted (maintainer decision, 2026-11-30) |
-| [0043](0043-default-text-embedding-model.md) | Default text embedding model (provisional) | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) |
+| [0043](0043-default-text-embedding-model.md) | Default text embedding model (provisional) | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) — confirmed for 1.0 on dev by [0048](0048-1-0-default-stack-confirmed-on-dev.md) |
 | [0044](0044-structured-extraction-default.md) | Structured extraction is the engine's default | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) |
 | [0045](0045-local-search-history.md) | Local search history is a required UI feature | Accepted (maintainer decision, 2026-11-30) |
+| [0048](0048-1-0-default-stack-confirmed-on-dev.md) | The 1.0 default retrieval stack is confirmed on dev | Proposed (delegated review pending, ADR-0029) |
 | [0046](0046-bm25-parameters-with-the-query.md) | BM25 k1/b travel with the lexical query | Proposed (delegated review pending, ADR-0029) |
 | [0047](0047-release-1-0-decides-on-dev.md) | Release 1.0 decides on `dev`; the SDC `test` split stays sealed | Accepted (maintainer decision, 2026-11-30) |
