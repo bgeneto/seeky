@@ -68,6 +68,12 @@ const COMMAND_INVENTORY = new Set([
   "reindex",
   "get_provider_diagnostics",
   "reveal_document",
+  "get_notices",
+  "get_code_indexing",
+  "set_code_indexing",
+  "dismiss_cuda_pack_offer",
+  "reset_cuda_pack_offer",
+  "set_provider_policy",
 ]);
 
 const SEARCH_COMMANDS = ["start_search", "cancel_search", "get_capabilities"];
@@ -94,6 +100,12 @@ const METHOD_BY_COMMAND: Record<
   get_capabilities: "getCapabilities",
   config_snapshot: "configSnapshot",
   get_provider_diagnostics: "getProviderDiagnostics",
+  get_notices: "getNotices",
+  get_code_indexing: "getCodeIndexing",
+  set_code_indexing: "setCodeIndexing",
+  dismiss_cuda_pack_offer: "dismissCudaPackOffer",
+  reset_cuda_pack_offer: "resetCudaPackOffer",
+  set_provider_policy: "setProviderPolicy",
 };
 
 const PURE_MODULES = [
@@ -107,6 +119,7 @@ const PURE_MODULES = [
   "settings/diagnostics.ts",
   "settings/packs.ts",
   "settings/codeIndexing.ts",
+  "settings/notices.ts",
   "settings/providers.ts",
   "settings/status.ts",
   "settings/controller.ts",
@@ -235,6 +248,67 @@ describe("one typed IPC module (SPEC-0014 R53)", () => {
     unsubscribe();
     fake.emit("index-event", event);
     assert.deepEqual(received, [event]);
+  });
+
+  test("settings_projections_keep_packs_and_call_the_shell", async () => {
+    // SPEC-0014-R43, R45, R46, R62, R63: the client projects the shell
+    // commands and does not drop optional packs off the capabilities read.
+    const fake = fakeDesktopTransport();
+    const pack = {
+      id: "ocr-pack",
+      kind: "ocr",
+      bytes: 2048,
+      spdx: "Apache-2.0",
+      installed: false,
+    };
+    fake.setReply("get_capabilities", {
+      capabilities: [["ocr", "unavailable"]],
+      packs: [pack],
+    });
+    fake.setReply("get_notices", {
+      format: 1,
+      manifest_id: "stable-2026.12.01",
+      assets: [],
+      dependencies: [],
+    });
+    fake.setReply("get_code_indexing", false);
+    fake.setReply("set_code_indexing", true);
+    fake.setReply("dismiss_cuda_pack_offer", true);
+    fake.setReply("reset_cuda_pack_offer", false);
+    fake.setReply("set_provider_policy", { policy: "cpu" });
+    const api = createDesktopApi(fake.transport);
+
+    assert.deepEqual(await api.getCapabilities(), [["ocr", "unavailable"]]);
+    assert.deepEqual((await api.getCapabilitiesProjection()).packs, [pack]);
+    assert.equal((await api.getNotices()).manifest_id, "stable-2026.12.01");
+    assert.equal(await api.getCodeIndexing(), false);
+    assert.equal(await api.setCodeIndexing(true), true);
+    assert.equal(await api.dismissCudaPackOffer(), true);
+    assert.equal(await api.resetCudaPackOffer(), false);
+    assert.deepEqual(await api.setProviderPolicy("cpu"), { policy: "cpu" });
+    assert.deepEqual(
+      fake.invocations.map((call) => call.command),
+      [
+        "get_capabilities",
+        "get_capabilities",
+        "get_notices",
+        "get_code_indexing",
+        "set_code_indexing",
+        "dismiss_cuda_pack_offer",
+        "reset_cuda_pack_offer",
+        "set_provider_policy",
+      ],
+    );
+    assert.deepEqual(
+      fake.invocations.find((call) => call.command === "set_code_indexing")
+        ?.args,
+      { enabled: true },
+    );
+    assert.deepEqual(
+      fake.invocations.find((call) => call.command === "set_provider_policy")
+        ?.args,
+      { policy: "cpu" },
+    );
   });
 });
 

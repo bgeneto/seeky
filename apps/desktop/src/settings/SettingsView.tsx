@@ -24,6 +24,7 @@ import {
   workloadKey,
 } from "./diagnostics.ts";
 import { codeIndexingView } from "./codeIndexing.ts";
+import { noticesAreEmpty, noticesText } from "./notices.ts";
 import { packEntries } from "./packs.ts";
 import { policyOptions, selectedPolicy } from "./providers.ts";
 import {
@@ -81,8 +82,8 @@ export function SettingsView({
 
   const policies = policyOptions(status?.available_backends);
   const selected = selectedPolicy(status?.backend);
-  const codeIndexing = codeIndexingView();
-  const packs = packEntries(state.capabilities);
+  const codeIndexing = codeIndexingView(state.codeIndexing);
+  const packs = packEntries(state.packs);
   const diagnostics = state.diagnostics;
   const detail = diagnosticsView(diagnostics);
   const detailSupported = diagnosticsSupported(diagnostics);
@@ -115,10 +116,23 @@ export function SettingsView({
             <p>{t("settings.gpuTier.body")}</p>
             <code>{providerLabel(state.offer)}</code>
           </div>
-          <button onClick={() => controller.dismissGpuOffer()}>
+          <button type="button" onClick={() => controller.dismissGpuOffer()}>
             {t("common.action.dismiss")}
           </button>
         </div>
+      )}
+      {state.offer === null && (
+        <div className="gpu-reset">
+          <p>{t("settings.gpuTier.dismissed")}</p>
+          <button type="button" onClick={() => controller.resetGpuOffer()}>
+            {t("settings.gpuTier.reset")}
+          </button>
+        </div>
+      )}
+      {state.offerError !== null && (
+        <p className="diagnostics-error" role="alert">
+          {t(state.offerError)}
+        </p>
       )}
 
       <div className="setting-card">
@@ -170,7 +184,10 @@ export function SettingsView({
               <button
                 key={policy.id}
                 className={`backend-option ${active ? "selected" : ""} ${!policy.available ? "unavailable" : ""}`}
-                onClick={() => onChoosePolicy(policy.id)}
+                onClick={() => {
+                  void controller.setPolicy(policy.id);
+                  onChoosePolicy(policy.id);
+                }}
                 disabled={!policy.available || probing !== null}
                 aria-pressed={active}
               >
@@ -192,18 +209,47 @@ export function SettingsView({
             );
           })}
         </div>
+        {state.policyError !== null && (
+          <p className="diagnostics-error" role="alert">
+            {t(state.policyError)}
+          </p>
+        )}
       </div>
 
-      {/* R63 is blocked: the default is stated, no control is offered. */}
+      {/* R63: the engine's value. Off until that read says otherwise. */}
       <div className="setting-card">
         <div className="panel-heading">{t("settings.indexing.title")}</div>
         <div className="code-indexing-row">
-          <strong>{t(codeIndexing.label)}</strong>
-          <span className="pill muted">
-            {t("settings.indexing.code.default")}
-          </span>
+          <div className="preference-row">
+            <span id="code-indexing-label">{t(codeIndexing.label)}</span>
+            <button
+              type="button"
+              className="code-indexing-switch"
+              role="switch"
+              aria-labelledby="code-indexing-label"
+              aria-checked={codeIndexing.value}
+              disabled={codeIndexing.pending}
+              onClick={() =>
+                void controller.setCodeIndexing(!codeIndexing.value)
+              }
+            >
+              {t(
+                codeIndexing.value
+                  ? "settings.indexing.code.on"
+                  : "settings.indexing.code.off",
+              )}
+            </button>
+          </div>
+          {!codeIndexing.value && (
+            <p className="muted">{t("settings.indexing.code.default")}</p>
+          )}
           <p>{t(codeIndexing.effect)}</p>
           <p className="muted">{t(codeIndexing.note)}</p>
+          {state.codeIndexingError !== null && (
+            <p className="diagnostics-error" role="alert">
+              {t(state.codeIndexingError)}
+            </p>
+          )}
         </div>
       </div>
 
@@ -211,16 +257,46 @@ export function SettingsView({
       {packs.length > 0 && (
         <div className="setting-card">
           <div className="panel-heading">{t("settings.packs.title")}</div>
+          <p className="muted">{t("settings.packs.note")}</p>
           <ul className="pack-list">
             {packs.map((pack) => (
-              <li key={pack.kind} className="pack-row">
-                <strong>{t(pack.label)}</strong>
-                <span className="pill">{t(pack.state)}</span>
+              <li key={pack.id} className="pack-row">
+                <div className="pack-row-head">
+                  <strong>
+                    {pack.label === null ? pack.id : t(pack.label)}
+                  </strong>
+                  <span className="pill">{t(pack.state)}</span>
+                </div>
+                <div className="pack-meta">
+                  <span>{t("settings.packs.size")}</span>
+                  <span>{i18n.bytes(pack.bytes)}</span>
+                </div>
+                <div className="pack-meta">
+                  <span>{t("settings.packs.licence")}</span>
+                  <code>{pack.spdx}</code>
+                </div>
               </li>
             ))}
           </ul>
         </div>
       )}
+
+      {/* R45: the engine's document, as plain text. Labels only are translated. */}
+      <div className="setting-card">
+        <div className="panel-heading">{t("settings.notices.title")}</div>
+        <p className="muted">{t("settings.notices.description")}</p>
+        {state.noticesError !== null && (
+          <p className="diagnostics-error" role="alert">
+            {t(state.noticesError)}
+          </p>
+        )}
+        {state.notices !== null && noticesAreEmpty(state.notices) && (
+          <p>{t("settings.notices.empty")}</p>
+        )}
+        {state.notices !== null && (
+          <pre className="notices-document">{noticesText(state.notices)}</pre>
+        )}
+      </div>
 
       {/* R47: a static statement; no consent, analytics, or telemetry switch. */}
       <div className="setting-card">
@@ -336,6 +412,12 @@ export function SettingsView({
                           {row.driver ?? t("common.status.notAvailable")}
                         </code>
                       </div>
+                      {row.libraryBytes !== null && (
+                        <div className="provider-meta">
+                          <span>{t("settings.provider.library")}</span>
+                          <span>{i18n.bytes(row.libraryBytes)}</span>
+                        </div>
+                      )}
                       {row.chosenFor.length > 0 && (
                         <div className="provider-meta">
                           <span>{t("settings.provider.chosenFor")}</span>

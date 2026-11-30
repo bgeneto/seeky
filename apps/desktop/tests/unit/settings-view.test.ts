@@ -8,7 +8,10 @@ import { act, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { createDesktopApi } from "../../src/api/desktop.ts";
-import type { ProvisionCapabilities } from "../../src/api/types.ts";
+import type {
+  ProvisionCapabilities,
+  ThirdPartyNotices,
+} from "../../src/api/types.ts";
 import en from "../../src/i18n/locales/en.json" with { type: "json" };
 import pt from "../../src/i18n/locales/pt.json" with { type: "json" };
 import { createSettingsController } from "../../src/settings/controller.ts";
@@ -16,6 +19,7 @@ import {
   CODE_INDEXING_DEFAULT,
   codeIndexingView,
 } from "../../src/settings/codeIndexing.ts";
+import { noticesText } from "../../src/settings/notices.ts";
 import { policyOptions, selectedPolicy } from "../../src/settings/providers.ts";
 import { SettingsView } from "../../src/settings/SettingsView.tsx";
 import type { Status } from "../../src/types.ts";
@@ -96,6 +100,43 @@ async function openDisclosure(): Promise<HTMLElement> {
   return toggle;
 }
 
+function packList(): HTMLElement {
+  const list = document.querySelector(".pack-list");
+  assert.ok(list instanceof HTMLElement, "the pack list is rendered");
+  return list;
+}
+
+const NOTICES: ThirdPartyNotices = {
+  format: 1,
+  manifest_id: "stable-2026.12.01",
+  assets: [
+    {
+      kind: "asset",
+      name: "ocr-pack",
+      version: "1.2.3",
+      spdx: "Apache-2.0",
+      status: "allowed",
+      upstream_url: "https://example.com/ocr",
+    },
+  ],
+  dependencies: [
+    {
+      kind: "dependency",
+      name: "serde",
+      version: "1.0.219",
+      spdx: "MIT",
+      status: "allowed",
+      upstream_url: null,
+    },
+  ],
+};
+
+function noticesDocument(): string {
+  const node = document.querySelector(".notices-document");
+  assert.ok(node, "the notices document is rendered");
+  return node.textContent ?? "";
+}
+
 describe("settings disclosure (SPEC-0014 R42)", () => {
   afterEach(resetDom);
 
@@ -155,7 +196,7 @@ describe("provider policy and diagnostics (SPEC-0014 R43)", () => {
   afterEach(resetDom);
 
   test("policy_change_does_not_need_a_restart", async () => {
-    const { chosen } = await mountSettings();
+    const { chosen, fake } = await mountSettings();
     const cpu = screen.getByRole("button", { name: /Universal fallback/ });
     assert.equal(
       cpu.getAttribute("aria-pressed"),
@@ -163,7 +204,15 @@ describe("provider policy and diagnostics (SPEC-0014 R43)", () => {
       "the engine's own backend selects the active option",
     );
     await userEvent.setup().click(cpu);
+    await settle();
     assert.deepEqual(chosen, ["cpu"], "the intent goes to the app");
+    assert.deepEqual(
+      fake.invocations.find((call) => call.command === "set_provider_policy")
+        ?.args,
+      { policy: "cpu" },
+      "the policy command applies to new sessions",
+    );
+    assert.equal(screen.queryByText(/restart/i), null);
     // The engine's own value selects the option; no second vocabulary.
     assert.equal(selectedPolicy("cpu"), "cpu");
     assert.deepEqual(
@@ -195,6 +244,30 @@ describe("provider policy and diagnostics (SPEC-0014 R43)", () => {
       );
     });
     assert.ok(screen.getByText("Power policy does not allow it"));
+  });
+
+  test("provider_list_shows_state_driver_and_library_bytes", async () => {
+    // SPEC-0014-R43: the command's provider list, not a derived row.
+    await mountSettings("en", {
+      providerDiagnostics: {
+        schema_version: 1,
+        events: [],
+        providers: [
+          {
+            id: CPU,
+            state: "loaded",
+            driver_version: "32.0.15",
+            library_bytes: 4096,
+          },
+        ],
+      },
+    });
+    await openDisclosure();
+    assert.ok(screen.getByText("cpu/native/0"));
+    assert.ok(screen.getByText("Loaded"));
+    assert.ok(screen.getByText("32.0.15"));
+    assert.ok(screen.getByText("Library"));
+    assert.ok(screen.getByText("4 KB"));
   });
 
   test("diagnostics_show_both_states_in_portuguese", async () => {
@@ -235,6 +308,50 @@ describe("GPU tier offer (SPEC-0014 R44)", () => {
     );
   });
 
+  test("gpu_tier_dismissal_persists_through_the_engine", async () => {
+    // SPEC-0014-R62: dismissal and reset go through the engine. The post-1.0
+    // install confirmation is not this control.
+    const { fake } = await mountSettings();
+    act(() => {
+      fake.emitProviderDiagnostics(diagnostics([gpuOffer]));
+    });
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Dismiss" }));
+    await settle();
+    assert.equal(
+      fake.commands().filter((name) => name === "dismiss_cuda_pack_offer")
+        .length,
+      1,
+    );
+    assert.equal(screen.queryByRole("status"), null);
+    act(() => {
+      fake.emitProviderDiagnostics(diagnostics([gpuOffer]));
+    });
+    assert.equal(
+      screen.queryByRole("status"),
+      null,
+      "a dismissed offer stays down",
+    );
+
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Reset offer" }));
+    await settle();
+    assert.equal(
+      fake.commands().filter((name) => name === "reset_cuda_pack_offer").length,
+      1,
+    );
+    act(() => {
+      fake.emitProviderDiagnostics(diagnostics([gpuOffer]));
+    });
+    assert.ok(screen.getByRole("status"), "a reset allows the next offer");
+    assert.equal(
+      fake.commands().some((name) => /plan|apply|install|download/i.test(name)),
+      false,
+    );
+  });
+
   test("gpu_tier_never_downloads_without_confirmation", async () => {
     const { fake } = await mountSettings();
     act(() => {
@@ -264,12 +381,62 @@ describe("optional packs and privacy (SPEC-0014 R46, R47)", () => {
     assert.equal(
       screen.queryByText("Text in scanned documents (OCR)"),
       null,
-      "an unavailable pack entry is not rendered (R46)",
+      "a pack the projection does not name is not rendered (R46)",
     );
     assert.equal(
       fake.commands().some((name) => /plan|apply|install|download/i.test(name)),
       false,
       "no pack is planned or downloaded by the desktop",
+    );
+
+    resetDom();
+    await mountSettings("en", {
+      capabilities: {
+        capabilities: defaultCapabilities(),
+        packs: [
+          {
+            id: "ocr-pack",
+            kind: "ocr",
+            bytes: 2048,
+            spdx: "Apache-2.0",
+            installed: false,
+          },
+        ],
+      },
+    });
+    const list = packList();
+    assert.equal(within(list).getByText("Off").textContent, "Off");
+    assert.equal(within(list).queryByText("Installed"), null);
+    assert.equal(
+      fake.commands().some((name) => /plan|apply|install|download/i.test(name)),
+      false,
+    );
+  });
+
+  test("pack_entry_shows_size_and_licence", async () => {
+    // SPEC-0014-R46: size and SPDX before any install. No install control.
+    await mountSettings("en", {
+      capabilities: {
+        capabilities: defaultCapabilities(),
+        packs: [
+          {
+            id: "ocr-pack",
+            kind: "ocr",
+            bytes: 2048,
+            spdx: "Apache-2.0",
+            installed: false,
+          },
+        ],
+      },
+    });
+    const list = packList();
+    assert.ok(within(list).getByText("Download size"));
+    assert.ok(within(list).getByText("2 KB"));
+    assert.ok(within(list).getByText("Licence"));
+    assert.ok(within(list).getByText("Apache-2.0"));
+    assert.equal(
+      screen.queryAllByRole("button", { name: /install/i }).length,
+      0,
     );
   });
 
@@ -277,7 +444,20 @@ describe("optional packs and privacy (SPEC-0014 R46, R47)", () => {
     const capabilities = defaultCapabilities().map(([kind, state]) =>
       kind === "ocr" ? [kind, "ready"] : [kind, state],
     ) as ProvisionCapabilities;
-    await mountSettings("en", { capabilities });
+    await mountSettings("en", {
+      capabilities: {
+        capabilities,
+        packs: [
+          {
+            id: "ocr-pack",
+            kind: "ocr",
+            bytes: 2048,
+            spdx: "Apache-2.0",
+            installed: true,
+          },
+        ],
+      },
+    });
     assert.ok(screen.getByText("Text in scanned documents (OCR)"));
     assert.equal(screen.getByText("Installed").textContent, "Installed");
     assert.equal(
@@ -303,7 +483,12 @@ describe("optional packs and privacy (SPEC-0014 R46, R47)", () => {
   test("no_telemetry_or_analytics_control_exists", async () => {
     await mountSettings("en");
     assert.equal(screen.queryAllByRole("checkbox").length, 0);
-    assert.equal(screen.queryAllByRole("switch").length, 0);
+    const switches = screen.getAllByRole("switch");
+    assert.equal(switches.length, 1, "the only switch is source-code indexing");
+    assert.equal(
+      switches[0].getAttribute("aria-labelledby"),
+      "code-indexing-label",
+    );
     const controls = [
       ...screen.getAllByRole("button"),
       ...screen.getAllByRole("combobox"),
@@ -318,17 +503,69 @@ describe("optional packs and privacy (SPEC-0014 R46, R47)", () => {
   });
 });
 
-describe("code indexing and identifiers (SPEC-0014 R48, R63 default)", () => {
+describe("third-party notices (SPEC-0014 R45)", () => {
+  afterEach(resetDom);
+
+  test("notices_view_renders_the_deterministic_document", async () => {
+    const { fake } = await mountSettings("en", { notices: NOTICES });
+    const text = noticesDocument();
+    assert.equal(text, noticesText(NOTICES));
+    for (const value of [
+      "ocr-pack",
+      "1.2.3",
+      "Apache-2.0",
+      "serde",
+      "1.0.219",
+      "MIT",
+      "stable-2026.12.01",
+      "allowed",
+    ]) {
+      assert.equal(text.includes(value), true, value);
+    }
+    assert.equal(fake.commands().includes("get_notices"), true);
+  });
+
+  test("notices_view_adds_no_paths_or_timestamps", async () => {
+    await mountSettings("en", { notices: NOTICES });
+    const text = noticesDocument();
+    assert.equal(text, noticesText(NOTICES));
+    assert.equal(/\b\d{2}:\d{2}:\d{2}\b/.test(text), false);
+    assert.equal(text.includes("\\"), false);
+    assert.equal(/\/Users\/|\/home\/|[A-Za-z]:\\/.test(text), false);
+    assert.equal(/timestamp|hostname|account/i.test(text), false);
+    assert.equal(text.includes("https://example.com/ocr"), true);
+  });
+
+  test("notices_identifiers_are_not_translated", async () => {
+    await mountSettings("en", { notices: NOTICES });
+    const english = noticesDocument();
+    assert.ok(screen.getByText("Third-party notices"));
+    resetDom();
+    await mountSettings("pt", { notices: NOTICES });
+    const portuguese = noticesDocument();
+    assert.equal(english, portuguese);
+    assert.ok(screen.getByText("Avisos de terceiros"));
+    assert.equal(portuguese.includes("Apache-2.0"), true);
+    assert.equal(portuguese.includes("MIT"), true);
+    assert.equal(portuguese.includes("serde"), true);
+    assert.equal(portuguese.includes("permitido"), false);
+  });
+});
+
+describe("code indexing and identifiers (SPEC-0014 R48, R63)", () => {
   afterEach(resetDom);
 
   test("code_indexing_control_defaults_off", async () => {
-    await mountSettings("en");
-    const view = codeIndexingView();
+    // SPEC-0014-R63: the control is offered and the engine default is off.
+    const { fake } = await mountSettings("en");
+    const view = codeIndexingView(false);
     assert.equal(view.value, CODE_INDEXING_DEFAULT);
     assert.equal(view.value, false);
-    assert.equal(view.offered, false, "R63 is blocked: no control (Q3)");
+    assert.equal(view.offered, true);
 
-    const label = screen.getByText("Index source code");
+    const control = screen.getByRole("switch", { name: "Index source code" });
+    assert.equal(control.getAttribute("aria-checked"), "false");
+    assert.equal(control.textContent, "Off");
     assert.ok(screen.getByText("Off by default"));
     assert.match(
       screen.getByText(/Source files in your folders are not indexed/)
@@ -336,10 +573,51 @@ describe("code indexing and identifiers (SPEC-0014 R48, R63 default)", () => {
       /Source files/,
     );
     assert.equal(screen.queryAllByRole("checkbox").length, 0);
-    assert.equal(screen.queryAllByRole("switch").length, 0);
-    const row = label.closest("div");
-    assert.ok(row);
-    assert.equal(within(row).queryAllByRole("button").length, 0);
+    assert.equal(fake.commands().includes("set_code_indexing"), false);
+    assert.equal(fake.commands().includes("get_code_indexing"), true);
+  });
+
+  test("code_indexing_control_shows_the_engine_value", async () => {
+    // SPEC-0014-R63: the switch shows the engine reply, not a local default.
+    await mountSettings("en", { codeIndexing: true });
+    const control = screen.getByRole("switch", { name: "Index source code" });
+    assert.equal(control.getAttribute("aria-checked"), "true");
+    assert.equal(control.textContent, "On");
+    assert.equal(screen.queryByText("Off by default"), null);
+    assert.match(
+      screen.getByText(/Turning this off removes those entries/).textContent ??
+        "",
+      /removes those entries/,
+    );
+  });
+
+  test("code_indexing_toggle_calls_the_engine", async () => {
+    // SPEC-0014-R63: the desktop sends the new value and renders the reply.
+    const { fake } = await mountSettings("en");
+    const control = screen.getByRole("switch", { name: "Index source code" });
+    fake.setReply("set_code_indexing", true);
+    await userEvent.setup().click(control);
+    await settle();
+    assert.deepEqual(
+      fake.invocations.find((call) => call.command === "set_code_indexing")
+        ?.args,
+      { enabled: true },
+    );
+    assert.equal(control.getAttribute("aria-checked"), "true");
+
+    fake.setReply("set_code_indexing", false);
+    await userEvent.setup().click(control);
+    await settle();
+    const updates = fake.invocations.filter(
+      (call) => call.command === "set_code_indexing",
+    );
+    assert.deepEqual(updates.at(-1)?.args, { enabled: false });
+    assert.equal(control.getAttribute("aria-checked"), "false");
+    assert.equal(
+      fake.commands().some((name) => /read_dir|walk|remove_file/i.test(name)),
+      false,
+      "the desktop adds no file logic",
+    );
   });
 
   test("technical_identifiers_are_not_translated", async () => {

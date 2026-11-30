@@ -1686,6 +1686,36 @@ body.resizing {
   line-height: 1.5;
 }
 
+.gpu-reset {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-top: 12px;
+}
+
+.gpu-reset p {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.gpu-reset button,
+.code-indexing-switch {
+  min-height: 32px;
+  border: 1px solid var(--color-borderStrong);
+  border-radius: 8px;
+  background: var(--color-input);
+  color: var(--color-text);
+  padding: 4px 12px;
+}
+
+.code-indexing-switch[aria-checked="true"] {
+  border-color: var(--color-accent);
+  color: var(--color-accentText);
+}
+
 .gpu-offer code,
 .provider-head code {
   color: var(--color-accentText);
@@ -1717,11 +1747,40 @@ body.resizing {
 
 .pack-row {
   display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  padding: 8px 0;
+  border-top: 1px solid var(--color-border);
+}
+
+.pack-row-head,
+.pack-meta {
+  display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 8px 0;
-  border-top: 1px solid var(--color-border);
+}
+
+.pack-meta {
+  color: var(--color-muted);
+  font-size: 12px;
+}
+
+.notices-document {
+  margin: 8px 0 0;
+  padding: 12px;
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .pack-row:first-child {

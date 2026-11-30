@@ -4,13 +4,19 @@
 // list the optional packs render, the on-demand `config_snapshot` read, and
 // the one GPU-tier offer of this app session. The view only dispatches
 // intents and renders this state.
-import type { SettingsApi, Unsubscribe } from "../api/desktop.ts";
+import type {
+  ProviderPolicyName,
+  SettingsApi,
+  Unsubscribe,
+} from "../api/desktop.ts";
 import type { MessageKey } from "../i18n/messages.ts";
 import type {
   ConfigSnapshotView,
+  OptionalPack,
   ProviderDiagnostics,
   ProviderId,
   ProvisionCapabilities,
+  ThirdPartyNotices,
 } from "../api/types.ts";
 import {
   diagnosticsSupported,
@@ -25,15 +31,29 @@ export type SettingsState = {
   diagnosticsError: MessageKey | null;
   /** A schema newer than this build: show the notice, no detail (§4.8.2). */
   diagnosticsUnsupported: boolean;
-  /** The optional-pack source; `null` until the first read (R46). */
+  /** The capability list; `null` until the first read (R46). */
   capabilities: ProvisionCapabilities | null;
+  /** Optional packs from the same read. `null` until it returns (R46). */
+  packs: OptionalPack[] | null;
   /** The schema-2 snapshot, read only when the disclosure opens (R42). */
   snapshot: ConfigSnapshotView | null;
   snapshotLoading: boolean;
   snapshotError: MessageKey | null;
+  /** The notices document, or `null` before the read (R45). */
+  notices: ThirdPartyNotices | null;
+  noticesError: MessageKey | null;
+  /**
+   * The engine's code-indexing value. `null` until `get_code_indexing`
+   * returns; the view treats that as the off default (R63).
+   */
+  codeIndexing: boolean | null;
+  codeIndexingError: MessageKey | null;
+  /** A failed `set_provider_policy` (R43). */
+  policyError: MessageKey | null;
   /** The one GPU-tier offer of this app session, if the engine sent one. */
   offer: ProviderId | null;
   offerDismissed: boolean;
+  offerError: MessageKey | null;
 };
 
 export interface SettingsController {
@@ -45,10 +65,19 @@ export interface SettingsController {
   acceptDiagnostics(diagnostics: ProviderDiagnostics): void;
   /** Reads `config_snapshot` the first time the disclosure opens (R42). */
   openDiagnostics(): Promise<void>;
-  /** Re-reads the capability list after `capabilities-changed`. */
+  /** Re-reads the capability projection after `capabilities-changed`. */
   refreshCapabilities(): Promise<void>;
-  /** Dismisses the one offer for this app session; nothing is stored (R44). */
+  /**
+   * Dismisses the offer for this session and persists it (R62). Nothing is
+   * downloaded. The post-1.0 install confirmation is not this action.
+   */
   dismissGpuOffer(): void;
+  /** Clears the persisted dismissal so a later offer may be shown (R62). */
+  resetGpuOffer(): void;
+  /** R43: `set_provider_policy` for a new session. No restart. */
+  setPolicy(policy: string): Promise<void>;
+  /** R63: `set_code_indexing`. The reply replaces the shown value. */
+  setCodeIndexing(enabled: boolean): Promise<void>;
   dispose(): void;
 }
 
@@ -58,12 +87,23 @@ export function initialSettingsState(): SettingsState {
     diagnosticsError: null,
     diagnosticsUnsupported: false,
     capabilities: null,
+    packs: null,
     snapshot: null,
     snapshotLoading: false,
     snapshotError: null,
+    notices: null,
+    noticesError: null,
+    codeIndexing: null,
+    codeIndexingError: null,
+    policyError: null,
     offer: null,
     offerDismissed: false,
+    offerError: null,
   };
+}
+
+function isPolicyName(policy: string): policy is ProviderPolicyName {
+  return policy === "auto" || policy === "cpu" || policy === "cuda";
 }
 
 /** Builds the controller over the typed client; tests pass the fake. */
@@ -126,16 +166,44 @@ export function createSettingsController(api: SettingsApi): SettingsController {
 
   async function refreshCapabilities() {
     try {
-      const capabilities = await api.getCapabilities();
+      const projection = await api.getCapabilitiesProjection();
       if (!disposed) {
         publish({
           ...state,
-          capabilities: Array.isArray(capabilities) ? capabilities : [],
+          capabilities: projection.capabilities,
+          packs: projection.packs,
         });
       }
     } catch {
-      // The command may not exist yet (WP-4.3): the packs section is simply
-      // not claimed, and no pack is invented (R46).
+      // A failed read invents no pack (R46).
+    }
+  }
+
+  async function readNotices() {
+    try {
+      const notices = await api.getNotices();
+      if (!disposed) publish({ ...state, notices, noticesError: null });
+    } catch {
+      if (!disposed) {
+        publish({ ...state, noticesError: "errors.settings.notices" });
+      }
+    }
+  }
+
+  async function readCodeIndexing() {
+    try {
+      const codeIndexing = await api.getCodeIndexing();
+      if (!disposed) {
+        publish({ ...state, codeIndexing, codeIndexingError: null });
+      }
+    } catch {
+      if (!disposed) {
+        publish({
+          ...state,
+          codeIndexing: false,
+          codeIndexingError: "errors.settings.codeIndexing",
+        });
+      }
     }
   }
 
@@ -162,6 +230,8 @@ export function createSettingsController(api: SettingsApi): SettingsController {
       .catch(() => undefined);
     void readDiagnostics();
     void refreshCapabilities();
+    void readNotices();
+    void readCodeIndexing();
   }
 
   async function openDiagnostics() {
@@ -184,8 +254,67 @@ export function createSettingsController(api: SettingsApi): SettingsController {
   }
 
   function dismissGpuOffer() {
+    if (disposed || state.offerDismissed) return;
+    const offer = state.offer;
+    // Hide immediately so one session shows the offer once (R44), then persist
+    // (R62). A failed write puts the offer back; nothing is downloaded.
+    publish({ ...state, offer: null, offerDismissed: true, offerError: null });
+    void api.dismissCudaPackOffer().catch(() => {
+      if (disposed) return;
+      publish({
+        ...state,
+        offer,
+        offerDismissed: false,
+        offerError: "errors.settings.gpuOffer",
+      });
+    });
+  }
+
+  function resetGpuOffer() {
     if (disposed) return;
-    publish({ ...state, offer: null, offerDismissed: true });
+    void api
+      .resetCudaPackOffer()
+      .then((stillDismissed) => {
+        if (disposed) return;
+        publish({
+          ...state,
+          offerDismissed: stillDismissed,
+          offerError: null,
+        });
+      })
+      .catch(() => {
+        if (disposed) return;
+        publish({ ...state, offerError: "errors.settings.gpuOffer" });
+      });
+  }
+
+  async function setPolicy(policy: string) {
+    if (disposed || !isPolicyName(policy)) return;
+    try {
+      await api.setProviderPolicy(policy);
+      if (!disposed) publish({ ...state, policyError: null });
+    } catch {
+      if (!disposed) {
+        publish({ ...state, policyError: "errors.settings.policy" });
+      }
+    }
+  }
+
+  async function setCodeIndexing(enabled: boolean) {
+    if (disposed || state.codeIndexing === null) return;
+    try {
+      const codeIndexing = await api.setCodeIndexing(enabled);
+      if (!disposed) {
+        publish({ ...state, codeIndexing, codeIndexingError: null });
+      }
+    } catch {
+      if (!disposed) {
+        publish({
+          ...state,
+          codeIndexingError: "errors.settings.codeIndexing",
+        });
+      }
+    }
   }
 
   function dispose() {
@@ -204,6 +333,9 @@ export function createSettingsController(api: SettingsApi): SettingsController {
     openDiagnostics,
     refreshCapabilities,
     dismissGpuOffer,
+    resetGpuOffer,
+    setPolicy,
+    setCodeIndexing,
     dispose,
   };
 }

@@ -224,6 +224,42 @@ describe("settings controller (SPEC-0014 R42, R43)", () => {
     controller.dispose();
   });
 
+  test("provider_list_shows_state_driver_and_library_bytes", () => {
+    // SPEC-0014-R43: state, driver version, and library bytes come from the list.
+    const rows = diagnosticRows({
+      schema_version: 1,
+      events: [],
+      providers: [
+        {
+          id: CPU,
+          state: "loaded",
+          driver_version: "32.0.15",
+          library_bytes: 4096,
+        },
+      ],
+    });
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].state, "settings.provider.state.loaded");
+    assert.equal(rows[0].driver, "32.0.15");
+    assert.equal(rows[0].libraryBytes, 4096);
+  });
+
+  test("diagnostics_merge_keeps_the_provider_list", () => {
+    const current = diagnostics([measuredQuery]);
+    current.providers = [
+      {
+        id: CPU,
+        state: "loaded",
+        driver_version: "32.0.15",
+        library_bytes: 4096,
+      },
+    ];
+    const merged = mergeProviderDiagnostics(current, diagnostics([refusedNpu]));
+    assert.equal(merged.providers?.length, 1);
+    assert.equal(merged.providers?.[0].library_bytes, 4096);
+    assert.equal(merged.events.length, 2);
+  });
+
   test("diagnostics_merge_does_not_list_an_event_twice", () => {
     const first = diagnostics([refusedNpu]);
     const merged = mergeProviderDiagnostics(

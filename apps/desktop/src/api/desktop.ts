@@ -23,6 +23,7 @@ import type {
   IndexStatusView,
   CapabilitiesProjection,
   ProviderDiagnostics,
+  ProviderPolicyView,
   ProvisionCapabilities,
   ProvisionEvent,
   SearchUpdate,
@@ -30,8 +31,9 @@ import type {
   SessionId,
   SessionMessage,
   StartSearchRequest,
+  ThirdPartyNotices,
 } from "./types.ts";
-import { capabilitiesOf, sessionFailureCause } from "./types.ts";
+import { capabilitiesOf, packsOf, sessionFailureCause } from "./types.ts";
 import type {
   DocumentView,
   EngineInfo,
@@ -88,6 +90,12 @@ export const COMMANDS = {
   getCapabilities: "get_capabilities",
   configSnapshot: "config_snapshot",
   getProviderDiagnostics: "get_provider_diagnostics",
+  getNotices: "get_notices",
+  getCodeIndexing: "get_code_indexing",
+  setCodeIndexing: "set_code_indexing",
+  dismissCudaPackOffer: "dismiss_cuda_pack_offer",
+  resetCudaPackOffer: "reset_cuda_pack_offer",
+  setProviderPolicy: "set_provider_policy",
 } as const;
 
 /** The events the desktop subscribes to (SPEC-0014 §4.8.2). */
@@ -133,6 +141,9 @@ export interface SearchApi {
   onCapabilitiesChanged(listener: () => void): Promise<Unsubscribe>;
 }
 
+/** `auto`, `cpu`, or `cuda` (SPEC-0012-R12). Other names are not this command. */
+export type ProviderPolicyName = "auto" | "cpu" | "cuda";
+
 /** The diagnostics and snapshot subset the settings controller depends on. */
 export interface SettingsApi {
   /** R42: `EngineConfigSnapshot`, read only when the disclosure opens. */
@@ -143,9 +154,24 @@ export interface SettingsApi {
   onProviderDiagnostics(
     listener: (diagnostics: ProviderDiagnostics) => void,
   ): Promise<Unsubscribe>;
-  /** R46: the optional-pack state comes from the capability list. */
-  getCapabilities(): Promise<ProvisionCapabilities>;
-  /** R46: a capability transition re-reads the list (§4.8.2). */
+  /**
+   * R46: the capabilities projection, packs included. Callers that only need
+   * states keep using `getCapabilities`, which returns the list alone.
+   */
+  getCapabilitiesProjection(): Promise<CapabilitiesProjection>;
+  /** R45: the deterministic notices document. No network. */
+  getNotices(): Promise<ThirdPartyNotices>;
+  /** R63: the engine's `index.code_indexing` value. Off by default. */
+  getCodeIndexing(): Promise<boolean>;
+  /** R63: persist the setting. The reply is the engine's value. */
+  setCodeIndexing(enabled: boolean): Promise<boolean>;
+  /** R62: persist dismissal of the GPU-tier offer. Nothing is downloaded. */
+  dismissCudaPackOffer(): Promise<boolean>;
+  /** R62: clear the dismissal so the engine may raise the offer again. */
+  resetCudaPackOffer(): Promise<boolean>;
+  /** R43: policy for new sessions. Does not register a CUDA provider. */
+  setProviderPolicy(policy: ProviderPolicyName): Promise<ProviderPolicyView>;
+  /** R46: a capability transition re-reads the projection (§4.8.2). */
   onCapabilitiesChanged(listener: () => void): Promise<Unsubscribe>;
 }
 
@@ -241,6 +267,19 @@ export function startSearchFailure(error: unknown): "busy" | "failed" {
   return /\bsearch busy\b/i.test(String(error)) ? "busy" : "failed";
 }
 
+/** A notices payload is the document, not an error string or a path. */
+function isNoticesDocument(value: unknown): value is ThirdPartyNotices {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  const document = value as ThirdPartyNotices;
+  return (
+    typeof document.manifest_id === "string" &&
+    Array.isArray(document.assets) &&
+    Array.isArray(document.dependencies)
+  );
+}
+
 /** Builds the typed desktop API over a transport. */
 export function createDesktopApi(transport: DesktopTransport): DesktopApi {
   return {
@@ -315,6 +354,62 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
         ProvisionCapabilities | CapabilitiesProjection
       >(COMMANDS.getCapabilities);
       return capabilitiesOf(capabilities);
+    },
+    async getCapabilitiesProjection() {
+      const value = await transport.invoke<
+        ProvisionCapabilities | CapabilitiesProjection
+      >(COMMANDS.getCapabilities);
+      return { capabilities: capabilitiesOf(value), packs: packsOf(value) };
+    },
+    async getNotices() {
+      const document = await transport.invoke<ThirdPartyNotices>(
+        COMMANDS.getNotices,
+      );
+      if (!isNoticesDocument(document)) {
+        throw new Error("get_notices returned no document");
+      }
+      return document;
+    },
+    async getCodeIndexing() {
+      const value = await transport.invoke<unknown>(COMMANDS.getCodeIndexing);
+      return value === true;
+    },
+    async setCodeIndexing(enabled) {
+      const value = await transport.invoke<unknown>(COMMANDS.setCodeIndexing, {
+        enabled,
+      });
+      if (typeof value !== "boolean") {
+        throw new Error("set_code_indexing returned no value");
+      }
+      return value;
+    },
+    async dismissCudaPackOffer() {
+      const value = await transport.invoke<unknown>(
+        COMMANDS.dismissCudaPackOffer,
+      );
+      return value === true;
+    },
+    async resetCudaPackOffer() {
+      const value = await transport.invoke<unknown>(
+        COMMANDS.resetCudaPackOffer,
+      );
+      return value === true;
+    },
+    async setProviderPolicy(policy) {
+      const view = await transport.invoke<ProviderPolicyView>(
+        COMMANDS.setProviderPolicy,
+        { policy },
+      );
+      if (
+        view !== null &&
+        typeof view === "object" &&
+        (view.policy === "auto" ||
+          view.policy === "cpu" ||
+          view.policy === "cuda")
+      ) {
+        return { policy: view.policy };
+      }
+      return { policy };
     },
     onCapabilitiesChanged(listener) {
       return transport.listen(CAPABILITIES_CHANGED_EVENT, () => listener());
