@@ -680,21 +680,17 @@ Rules:
 
 ### Morning report (2026-11-30, final)
 
-- **Review:** 302/302 queries (`llm:deepseek-v4.1-flash`, prompt v1); 47.63 % of 7,945 compared pairs changed.
-- **Adjudication:** 5,127 rows by `llm:gemini-4-neon`; one evidence pass filled 318 grade 2/3 citations; no reasoning/effort parameter (D-0130).
-- **sdc-v2 published:** 264 dev / 360 test, 38,118 document and 49,710 passage judgments, `pool_unjudged: 0`, `test_exposure: unexposed`. 96 dev queries excluded with reasons (D-0133) and 2,313 pairs completed from the reviewer's own verdict (D-0134). R24 Implemented.
-- **B0 re-baseline (dev):** PoC hybrid 34.19 vs BM25-only 28.98 (**+5.20** [+2.18, +8.39]) and dense-only 33.34 (+4.36 [+0.05, +8.82] vs BM25, tie with PoC) on 226 evaluated queries; unjudged 0.00-0.33 %.
-- **B0 caveats:** 38 `code_enabled` queries are outside the default (ADR-0024) and not scored; 18 filtered queries return no result (WP-3.4 metadata gap); Q2 flags are `exact_identifier` (PoC) and `known_item`/`needle` (dense); Q3 coverage is not met.
-- **Wave 1/3 merged:** #116 pinned pack, #117 bench/infer fixes, #118 terminal outcome + SPEC-0002 v2.1, #119 WP-7.8, #120 analyzer routing, #121 `search_ranked`, #122 WP-7.6, #123 WP-3.1 suites, #124 WP-7.9; ADR-0043/0044 accepted.
-- **R27 UI merged** ([PR #125](https://github.com/bgeneto/seeky/pull/125)): a failed session keeps the last list, shows one localized cause-keyed error and a retry; completed/cancelled/superseded stay clean; 221 unit tests green.
-- **Q1 identifier repair merged:** required identifier terms lift weighted nDCG@10 by **+11.48** [+7.82, +15.26] on `sdc-v2` dev (same index, `exact_identifier` +17.72) with Recall@100 a tie; no config default moved.
-- **Q1 MMR/fusion candidates not decided:** both evals were refused by the short-list guard (q195: 92 hits at the 100 cutoff), so the defaults stay and the harness fix is queued (D-0138).
-- **Stage C on dev (ADR-0048):** the 1.0 default stack weighs 45.66 weighted nDCG@10 vs BM25-only 28.98 and dense-only 33.34; `bekko-a8m` stays (no challenger `dev` evidence; Stage B favored it), and no held-out confirmation exists (ADR-0047).
-- **Split decision (maintainer, ADR-0047):** 1.0 decides on the full `sdc-v2` dev split; the SDC `test` split stays sealed and the test pool is off the 1.0 path (supersedes D-0135/D-0136). Reports disclose the missing held-out confirmation.
-- **Wave 2:** Q3 merged; L1 and Q2 in review; H1 red on a platform-dependent symlink test, sent back. The sdc-v2 test pool is off the 1.0 path: Stage C runs on `dev` and `test` stays sealed ([ADR-0047](../adr/0047-release-1-0-decides-on-dev.md), D-0139).
-- **Records:** SPEC-0008 R6/R8 moved to Implemented on their named tests; WP-7.9 R57-R60 recorded; audit A8 CSP half closed.
-- **Blocked (maintainer):** pack publication (three actions), SPEC-0014-R63 engine accessor, Phase 10/OCR/4.11 hard stops.
-- **Failure fixed:** WP-3.4's cleanup emptied `bench/corpora/sdc/sdc-s`; rebuilt deterministically, hash `3dbc2e22...` verified.
+- **Decisions on `dev` (ADR-0047):** 1.0 confirms on the full `sdc-v2` dev split; `test` stays sealed; no held-out confirmation (D-0139).
+- **sdc-v2:** 264 dev / 360 test, `pool_unjudged: 0`; 96 dev queries excluded with reasons (D-0133) and 2,313 pairs completed from the reviewer's verdict (D-0134).
+- **B0:** PoC hybrid 34.19 vs BM25 28.98 (+5.20 [+2.18, +8.39]), dense-only 33.34; 226 evaluated queries, unjudged 0.00-0.33 %; 38 code-enabled and 18 filtered queries disclosed.
+- **Q1:** identifier repair +11.48 [+7.82, +15.26] (exact_identifier +17.72, Recall@100 a tie); the MMR/fusion candidates were refused by the short-list guard, so their defaults stay (D-0138).
+- **Stage C / ADR-0048:** the stack weighs 45.66 on dev; `bekko-a8m` is final (no challenger dev evidence; Stage B favored it); the non-Latin slice (n=11) -4.89 is disclosed; no held-out confirmation.
+- **L1:** analyzer routing merged; the BM25 k1/b query carrier with a typed refusal for unsupported forms (ADR-0046 accepted, SPEC-0006 v0.5).
+- **Q3:** reranker construction, cache and fail-open; the MIT hs-rerank-1 pack is optional and outside D2; default off pending Q6/S6.
+- **H1:** crash injection, integrity checks, idle maintenance, a soak harness and a security review; fuzz is 0.25 CPU-hours so R12 stays Open; F-1/F-2/F-3 are audit A15-A17.
+- **U1 / E1:** WP-7.6, WP-7.9 and R27 merged (221 UI tests); generation lease, path-free provision snapshot and the `provision-http` CI job.
+- **PERF QUEUE:** `sdc-m` generated and verified (`cdd269a3...`); the timed S/I/R runs await a quiet window.
+- **Blocked (maintainer):** pack publication (three actions), SPEC-0014-R63 engine accessor, the network-root policy (F-1), the manual UI matrices, and the Q6/S6 reranker run.
 
 Kept current by the commit that completes or changes an action: remove
 finished items and add the next ones, so this list never points at done work.
