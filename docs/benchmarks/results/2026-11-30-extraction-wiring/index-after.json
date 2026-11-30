@@ -6,11 +6,11 @@
   "config_hash": "949e84a49d16d50f09243ad16b64fd494c3c5141799d1311e845ccf5f2fdf693",
   "models": [],
   "counts": {
-    "documents": 6946,
-    "chunks": 7180
+    "documents": 8110,
+    "chunks": 8344
   },
   "timings": {
-    "elapsed_ms": 15852
+    "elapsed_ms": 17282
   },
   "roots": [
     "files/documents"

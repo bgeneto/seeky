@@ -2,7 +2,7 @@
   "schema_version": 1,
   "run_id": "seekybenchebd070f13a11",
   "kind": "quality",
-  "generated_at": "2026-11-30T12:01:54Z",
+  "generated_at": "2026-11-30T12:59:45Z",
   "report": {
     "work_package": "WP-1.2",
     "spec": "SPEC-0003",
@@ -17,11 +17,11 @@
     "eval_version": "0.1.0"
   },
   "commit": {
-    "sha": "f4173c97a14d318563eefa1b71be6d7be01dd0d9",
+    "sha": "992d573de50f3797ad4a407a53c824f0585d133d",
     "dirty": false
   },
   "environment": {
-    "captured_at": "2026-11-30T12:01:54Z",
+    "captured_at": "2026-11-30T12:59:45Z",
     "cpu": {
       "features": [
         "avx2"
