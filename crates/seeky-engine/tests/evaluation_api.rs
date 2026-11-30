@@ -1149,7 +1149,10 @@ fn v1_1_methods_are_not_shell_commands() -> TestResult {
             sources.push_str(&std::fs::read_to_string(&path)?);
         }
     }
-    for forbidden in ["search_with", "probe_query_embedding", "config_snapshot"] {
+    // SPEC-0014 v2 section 4.8.1 declares `config_snapshot` as a v2 shell
+    // command (R42 reads the snapshot through it), so it is no longer in the
+    // v1.1 forbidden set; `search_with` and the probe remain engine-only.
+    for forbidden in ["search_with", "probe_query_embedding"] {
         assert!(
             !sources.contains(forbidden),
             "{forbidden} leaked into the shell"
