@@ -22,21 +22,6 @@ Entry format:
 
 ## Entries
 
-### D-0139 - ADR-0047 supersedes the test-pool step (2026-11-30)
-- By: maintainer (ADR-0047), recorded by the orchestrator
-- Question: D-0135/D-0136 made the `sdc-v2` `test` pool the gate before any
-  confirmation; building it needed a new `pool` purpose and a review cycle.
-- Evidence: the maintainer decided that release 1.0 rests on the full `sdc-v2`
-  `dev` split and keeps `test` sealed; `dev` is ready (264 queries,
-  `pool_unjudged: 0`, verified or adjudicated).
-- Chosen: Stage C confirmations run on `dev` with the same paired statistics
-  and CIs; `test` is not exposed and no `sdc-v2.1` is built for 1.0. Every
-  report states that it has no held-out confirmation. D-0135/D-0136 are
-  superseded; the `pool` purpose remains a future option, not a 1.0 gate.
-- Revert: a later ADR that reopens Stage C on `test` needs the pool and its
-  adjudication cycle first.
-- Links: [ADR-0047](../adr/0047-release-1-0-decides-on-dev.md), D-0135, D-0136
-
 ### D-0139 - The test pool leaves the 1.0 path; Stage C runs on dev (2026-11-30)
 - By: maintainer, WP-1.7, ADR-0047
 - Question: D-0136 left the `sdc-v2` test pool and every test confirmation

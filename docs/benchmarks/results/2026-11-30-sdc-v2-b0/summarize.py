@@ -81,6 +81,10 @@ def main() -> int:
     add("| Hardware tier | not measured / T2 - `eval` is a correctness run, "
         "the metrics are deterministic |")
     add("")
+    add("This report has **no held-out confirmation**: release 1.0 decides on the")
+    add("`sdc-v2` `dev` split and the SDC `test` split stays sealed")
+    add("([ADR-0047](../../adr/0047-release-1-0-decides-on-dev.md)).")
+    add("")
     add("## 1. Setup")
     add("")
     add("All three systems were indexed from the same materialized-mtime `sdc-s`")

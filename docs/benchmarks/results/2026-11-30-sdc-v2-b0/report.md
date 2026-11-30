@@ -10,6 +10,10 @@
 | Split / depth | dev only, document level, `--limit 100` |
 | Hardware tier | not measured / T2 - `eval` is a correctness run, the metrics are deterministic |
 
+This report has **no held-out confirmation**: release 1.0 decides on the
+`sdc-v2` `dev` split and the SDC `test` split stays sealed
+([ADR-0047](../../adr/0047-release-1-0-decides-on-dev.md)).
+
 ## 1. Setup
 
 All three systems were indexed from the same materialized-mtime `sdc-s`

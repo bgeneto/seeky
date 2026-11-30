@@ -9,6 +9,8 @@
 | Index | the same B0 index for both runs; only the code differs |
 | Evaluated queries | 226 of 264 (38 `code_enabled`, 18 filtered; see the B0 report) |
 
+This report has **no held-out confirmation**: release 1.0 decides on the `sdc-v2` `dev` split and the SDC `test` split stays sealed ([ADR-0047](../../adr/0047-release-1-0-decides-on-dev.md)).
+
 ## 1. Headline
 
 Paired bootstrap over the same 226 queries, seed `seeky-eval-v1`; a CI that
