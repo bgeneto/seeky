@@ -1,25 +1,33 @@
-// The typed search client (SPEC-0014-R18, §4.8.1; the single IPC boundary of
-// R53). It speaks only `start_search`, `cancel_search`, `get_capabilities`, and
-// the `capabilities-changed` event, and it is built over an injectable
-// transport so every unit test runs with a fake and no Tauri runtime
+// The one typed IPC client (SPEC-0014-R53, §4.8.1). Every command the desktop
+// issues and every event it listens to is declared here, once. Views, hooks,
+// and pure modules never import a Tauri API: `src/api/tauri.ts` supplies the
+// real transport and `createDesktopApi(fakeTransport)` is the test seam
 // (SPEC-0014 §4.14).
 //
-// The shell contract (WP-4.3, SPEC-0002 §10.4.5):
+// The search surface is exactly the WP-4.3/v2 session contract (R18):
 //   start_search(query, limit, filters, channel) -> SessionId (on admission)
 //   cancel_search(session_id) -> "cancelled" | "already_finished"
 //   get_capabilities() -> ProvisionCapabilities
 // The channel carries only `SearchUpdate`; the terminal outcome is not sent,
 // so a session closes on the update with `is_final: true` (R24) and a local
-// cancel marks it cancelled (R22).
-//
-// This module imports no Tauri API: `src/api/tauri.ts` supplies the real
-// transport, and `createDesktopApi(fakeTransport)` is the test seam.
+// cancel marks it cancelled (R22). The retired v1 search command and the v1.1
+// blocking command are deliberately absent: the desktop never calls either
+// (R18, R39).
 import type {
   ProvisionCapabilities,
   SearchUpdate,
   SessionId,
   StartSearchRequest,
 } from "./types.ts";
+import type {
+  DocumentView,
+  EngineInfo,
+  IndexHealth,
+  IndexProgress,
+  IndexSummary,
+  Root,
+  Status,
+} from "../types.ts";
 
 /** Removes a subscription; safe to call more than once. */
 export type Unsubscribe = () => void;
@@ -38,25 +46,53 @@ export interface DesktopTransport {
   /** Opens a channel whose `onmessage` receives every payload, in order. */
   channel<T>(onMessage: (message: T) => void): SearchChannel<T>;
   listen<T>(event: string, handler: (payload: T) => void): Promise<Unsubscribe>;
+  /**
+   * The native folder dialog (SPEC-0014 §4.5: user-initiated only). It lives
+   * on the transport so a component never imports the dialog plugin.
+   */
+  pickDirectory(title: string): Promise<string | null>;
 }
 
-/** The commands the desktop client may call (SPEC-0014-R18, R52, SPEC-0002 §10.4.5). */
+/**
+ * Every command the desktop declares, with its wire name (SPEC-0014 §4.8.1).
+ * `probe_backend` is the v1 backend control, still shipped; WP-7.6 replaces
+ * the surface, not the boundary.
+ */
 export const COMMANDS = {
+  getStatus: "get_status",
+  listRoots: "list_roots",
+  addRoot: "add_root",
+  removeRoot: "remove_root",
+  setRootWatching: "set_root_watching",
+  startIndex: "start_index",
+  cancelIndex: "cancel_index",
+  getDocument: "get_document",
+  probeBackend: "probe_backend",
+  openDocument: "open_document",
+  revealDocument: "reveal_document",
   startSearch: "start_search",
   cancelSearch: "cancel_search",
   getCapabilities: "get_capabilities",
-  openDocument: "open_document",
-  revealDocument: "reveal_document",
 } as const;
 
-/** The capability push channel (SPEC-0014 §4.8.2). */
-export const CAPABILITIES_CHANGED_EVENT = "capabilities-changed";
+/** The events the desktop subscribes to (SPEC-0014 §4.8.2). */
+export const EVENTS = {
+  capabilitiesChanged: "capabilities-changed",
+  indexProgress: "index-progress",
+  indexHealth: "index-health",
+} as const;
+
+/** The capability push channel, kept as a named export for the search view. */
+export const CAPABILITIES_CHANGED_EVENT = EVENTS.capabilitiesChanged;
 
 /** What `cancel_search` reports (WP-4.3). */
 export type CancelOutcome = "cancelled" | "already_finished";
 
-/** The typed search surface of the desktop API. */
-export interface DesktopApi {
+/** What `probe_backend` reports (the v1 backend control). */
+export type ProbeResult = Pick<EngineInfo, "backend" | "device" | "model">;
+
+/** The search subset the search controller depends on (R18-R30). */
+export interface SearchApi {
   /**
    * Starts a session and routes every `SearchUpdate` to `onUpdate`. Resolves
    * with the admitted `SessionId` as soon as the engine admits the call;
@@ -75,6 +111,22 @@ export interface DesktopApi {
    */
   cancelSearch(sessionId: SessionId): Promise<CancelOutcome>;
   getCapabilities(): Promise<ProvisionCapabilities>;
+  /** Re-read the capability state after the engine announces a change. */
+  onCapabilitiesChanged(listener: () => void): Promise<Unsubscribe>;
+}
+
+/** The typed surface the shell renders: one method per declared item. */
+export interface DesktopApi extends SearchApi {
+  getStatus(): Promise<Status>;
+  listRoots(): Promise<Root[]>;
+  /** The v1 command keeps taking the path the native dialog returned. */
+  addRoot(path: string): Promise<Root>;
+  removeRoot(id: string): Promise<void>;
+  setRootWatching(id: string, enabled: boolean): Promise<Root>;
+  startIndex(path: string): Promise<IndexSummary>;
+  cancelIndex(): Promise<void>;
+  getDocument(id: string): Promise<DocumentView | null>;
+  probeBackend(backend: string): Promise<ProbeResult>;
   /**
    * The preview's primary action (R52): the shell opens an allowlisted
    * document and reveals everything else. It takes the document id only; the
@@ -87,8 +139,12 @@ export interface DesktopApi {
    * document in the system file manager, never opens it.
    */
   revealDocument(documentId: string): Promise<void>;
-  /** Re-read the capability state after the engine announces a change. */
-  onCapabilitiesChanged(listener: () => void): Promise<Unsubscribe>;
+  /** The native folder dialog; a component only passes the localized title. */
+  pickFolder(title: string): Promise<string | null>;
+  onIndexProgress(
+    listener: (progress: IndexProgress) => void,
+  ): Promise<Unsubscribe>;
+  onIndexHealth(listener: (health: IndexHealth) => void): Promise<Unsubscribe>;
 }
 
 /**
@@ -120,9 +176,48 @@ export function startSearchFailure(error: unknown): "busy" | "failed" {
   return /\bsearch busy\b/i.test(String(error)) ? "busy" : "failed";
 }
 
-/** Builds the typed search API over a transport. */
+/** Builds the typed desktop API over a transport. */
 export function createDesktopApi(transport: DesktopTransport): DesktopApi {
   return {
+    async getStatus() {
+      return transport.invoke<Status>(COMMANDS.getStatus);
+    },
+    async listRoots() {
+      const roots = await transport.invoke<Root[]>(COMMANDS.listRoots);
+      return Array.isArray(roots) ? roots : [];
+    },
+    async addRoot(path) {
+      return transport.invoke<Root>(COMMANDS.addRoot, { path });
+    },
+    async removeRoot(id) {
+      await transport.invoke<void>(COMMANDS.removeRoot, { id });
+    },
+    async setRootWatching(id, enabled) {
+      return transport.invoke<Root>(COMMANDS.setRootWatching, { id, enabled });
+    },
+    async startIndex(path) {
+      return transport.invoke<IndexSummary>(COMMANDS.startIndex, { path });
+    },
+    async cancelIndex() {
+      await transport.invoke<void>(COMMANDS.cancelIndex);
+    },
+    async getDocument(id) {
+      return transport.invoke<DocumentView | null>(COMMANDS.getDocument, {
+        id,
+      });
+    },
+    async probeBackend(backend) {
+      return transport.invoke<ProbeResult>(COMMANDS.probeBackend, { backend });
+    },
+    async openDocument(documentId) {
+      await transport.invoke<void>(COMMANDS.openDocument, { id: documentId });
+    },
+    async revealDocument(documentId) {
+      await transport.invoke<void>(COMMANDS.revealDocument, { id: documentId });
+    },
+    pickFolder(title) {
+      return transport.pickDirectory(title);
+    },
     async startSearch(request, onUpdate) {
       // The channel is created before the call: updates that arrive while the
       // invocation is still pending are delivered, never buffered by us.
@@ -151,14 +246,14 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
       );
       return Array.isArray(capabilities) ? capabilities : [];
     },
-    async openDocument(documentId) {
-      await transport.invoke<void>(COMMANDS.openDocument, { id: documentId });
-    },
-    async revealDocument(documentId) {
-      await transport.invoke<void>(COMMANDS.revealDocument, { id: documentId });
-    },
     onCapabilitiesChanged(listener) {
       return transport.listen(CAPABILITIES_CHANGED_EVENT, () => listener());
+    },
+    onIndexProgress(listener) {
+      return transport.listen<IndexProgress>(EVENTS.indexProgress, listener);
+    },
+    onIndexHealth(listener) {
+      return transport.listen<IndexHealth>(EVENTS.indexHealth, listener);
     },
   };
 }

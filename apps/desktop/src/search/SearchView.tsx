@@ -6,11 +6,11 @@
 import { useRef, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Icon } from "../components/Icon.tsx";
 import { useI18n } from "../i18n/I18nProvider.tsx";
-import type { I18n, MessageKey } from "../i18n/messages.ts";
+import type { I18n } from "../i18n/messages.ts";
 import { parentPath } from "../lib/paths.ts";
 import type { Root } from "../types.ts";
 import type { SearchController } from "./controller.ts";
-import { stageKey, type ResultRow } from "./emissions.ts";
+import { matchTagKeys, stageKey, type ResultRow } from "./emissions.ts";
 import { FilterBar } from "./FilterBar.tsx";
 import { DEFAULT_PAGE_SIZE, type SelectionKey } from "./selection.ts";
 import {
@@ -23,12 +23,6 @@ import {
   type SearchState,
 } from "./store.ts";
 import { useSearchState } from "./useSearchState.ts";
-
-const MATCH_TAGS: Record<string, MessageKey> = {
-  semantic: "search.tag.semantic",
-  filename: "search.tag.filename",
-  bm25: "search.tag.bm25",
-};
 
 const PAGE_KEYS: Record<string, SelectionKey> = {
   ArrowDown: "down",
@@ -236,13 +230,11 @@ export function SearchView({
                       client-side re-slicing (WP-7.7 adds segments). */}
                   <p className="result-snippet">{hit.snippet}</p>
                   <div className="result-tags">
-                    {hit.matched
-                      .filter((kind) => kind in MATCH_TAGS)
-                      .map((kind) => (
-                        <span key={kind} className={`tag ${kind}`}>
-                          {t(MATCH_TAGS[kind])}
-                        </span>
-                      ))}
+                    {matchTagKeys(hit).map((key) => (
+                      <span key={key} className={`tag ${key}`}>
+                        {t(key)}
+                      </span>
+                    ))}
                   </div>
                 </div>
               </div>

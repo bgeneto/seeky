@@ -5,7 +5,7 @@
 // through `DesktopApi`.
 import {
   startSearchFailure,
-  type DesktopApi,
+  type SearchApi,
   type Unsubscribe,
 } from "../api/desktop.ts";
 import type {
@@ -108,7 +108,7 @@ type DraftConversion =
  * the app passes `createDesktopApi(tauriTransport())`.
  */
 export function createSearchController(
-  api: DesktopApi,
+  api: SearchApi,
   options: SearchControllerOptions = {},
 ): SearchController {
   let state = initialSearchState({ pageSize: options.pageSize });

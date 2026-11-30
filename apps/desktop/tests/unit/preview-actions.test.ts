@@ -35,6 +35,9 @@ function recordingTransport(): {
     listen<T>(_event: string, _handler: (payload: T) => void) {
       return Promise.resolve((() => undefined) as Unsubscribe);
     },
+    pickDirectory() {
+      return Promise.resolve(null);
+    },
   };
   return { transport, invocations };
 }
@@ -73,8 +76,8 @@ describe("preview file actions (SPEC-0014 R52)", () => {
 
     // The app wires them to the typed API with the hit's document id.
     const app = await readFile(join(srcDir, "App.tsx"), "utf8");
-    assert.match(app, /searchApi\.openDocument\([^)]*doc_id/);
-    assert.match(app, /searchApi\.revealDocument\([^)]*doc_id/);
+    assert.match(app, /api\.openDocument\([^)]*doc_id/);
+    assert.match(app, /api\.revealDocument\([^)]*doc_id/);
     // The v1 direct invocation of `open_document` is gone.
     assert.equal(
       /invoke(?:<[^>]*>)?\(\s*["'](?:open|reveal)_document["']/.test(app),

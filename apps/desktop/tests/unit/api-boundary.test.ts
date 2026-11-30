@@ -1,0 +1,286 @@
+// SPEC-0014-R53 and R54: one typed IPC module owns every invoke/listen call,
+// no component or hook imports a Tauri API or computes view data, and the
+// declared command surface matches the §4.8.1 inventory.
+import assert from "node:assert/strict";
+import { readFile, readdir } from "node:fs/promises";
+import { dirname, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, test } from "node:test";
+
+import {
+  COMMANDS,
+  createDesktopApi,
+  type DesktopTransport,
+} from "../../src/api/desktop.ts";
+import { fakeDesktopTransport } from "./desktop-fixtures.ts";
+import { resetDom } from "../support/render.tsx";
+
+const desktop = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const srcDir = join(desktop, "src");
+
+async function sourceFiles(dir: string): Promise<string[]> {
+  const out: string[] = [];
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...(await sourceFiles(path)));
+    else if (/\.(?:ts|tsx)$/.test(entry.name)) out.push(path);
+  }
+  return out;
+}
+
+async function sources(): Promise<{ file: string; text: string }[]> {
+  return Promise.all(
+    (await sourceFiles(srcDir)).map(async (file) => ({
+      file: relative(srcDir, file).replaceAll("\\", "/"),
+      text: await readFile(file, "utf8"),
+    })),
+  );
+}
+
+// The modules that may touch Tauri: the IPC transport, the narrow window
+// adapter, and the §4.3 theme adapter. Everything else is pure or a component.
+const TAURI_BOUNDARY = new Set([
+  "api/tauri.ts",
+  "api/window.ts",
+  "theme/tauriAdapter.ts",
+]);
+
+// §4.8.1 plus the v1 backend control, which WP-7.6 replaces rather than the
+// boundary. The retired search command and the v1.1 blocking command are not
+// part of the desktop surface (R18, R39).
+const COMMAND_INVENTORY = new Set([
+  "get_status",
+  "list_roots",
+  "add_root",
+  "remove_root",
+  "set_root_watching",
+  "start_index",
+  "cancel_index",
+  "get_document",
+  "open_document",
+  "probe_backend",
+  "start_search",
+  "cancel_search",
+  "get_capabilities",
+  "config_snapshot",
+  "get_index_status",
+  "set_index_mode",
+  "reindex",
+  "get_provider_diagnostics",
+  "reveal_document",
+]);
+
+const SEARCH_COMMANDS = ["start_search", "cancel_search", "get_capabilities"];
+
+// One method per declared command: the API has no command without a method and
+// no method that issues an undeclared command.
+const METHOD_BY_COMMAND: Record<
+  string,
+  keyof ReturnType<typeof createDesktopApi>
+> = {
+  get_status: "getStatus",
+  list_roots: "listRoots",
+  add_root: "addRoot",
+  remove_root: "removeRoot",
+  set_root_watching: "setRootWatching",
+  start_index: "startIndex",
+  cancel_index: "cancelIndex",
+  get_document: "getDocument",
+  probe_backend: "probeBackend",
+  open_document: "openDocument",
+  reveal_document: "revealDocument",
+  start_search: "startSearch",
+  cancel_search: "cancelSearch",
+  get_capabilities: "getCapabilities",
+};
+
+const PURE_MODULES = [
+  "search/session.ts",
+  "search/emissions.ts",
+  "search/selection.ts",
+  "search/filters.ts",
+  "preview/segments.ts",
+  "preview/locator.ts",
+  "app/viewModel.ts",
+];
+
+const COMPONENTS = [
+  "App.tsx",
+  "search/SearchView.tsx",
+  "search/FilterBar.tsx",
+  "preview/PreviewPane.tsx",
+  "components/Icon.tsx",
+];
+
+describe("one typed IPC module (SPEC-0014 R53)", () => {
+  afterEach(resetDom);
+
+  test("components_do_not_call_invoke_or_listen", async () => {
+    const all = await sources();
+    for (const { file, text } of all) {
+      // The api/ modules own the transport calls; the theme adapter is the
+      // §4.3 exception. Every other module is a component, hook, or pure code.
+      if (file.startsWith("api/") || file === "theme/tauriAdapter.ts") continue;
+      assert.equal(
+        text.includes("@tauri-apps"),
+        false,
+        `${file}: only the api/ and theme/ boundary modules import Tauri`,
+      );
+      assert.equal(
+        /\binvoke(?:<[^>]*>)?\s*\(/.test(text),
+        false,
+        `${file}: no module outside the api/ boundary calls invoke`,
+      );
+      assert.equal(
+        /\blisten(?:<[^>]*>)?\s*\(/.test(text),
+        false,
+        `${file}: no module outside the api/ boundary calls listen`,
+      );
+    }
+
+    // The static IPC imports live only in the real transport and the window
+    // adapter; the theme adapter is the §4.3 exception.
+    for (const { file, text } of all) {
+      if (!/@tauri-apps/.test(text)) continue;
+      assert.ok(TAURI_BOUNDARY.has(file), `${file}: unexpected Tauri import`);
+    }
+  });
+
+  test("api_surface_matches_the_command_inventory", () => {
+    const names = Object.values(COMMANDS);
+    assert.equal(new Set(names).size, names.length, "one wire name per entry");
+    for (const name of names) {
+      assert.ok(COMMAND_INVENTORY.has(name), `${name} is in SPEC-0014 §4.8.1`);
+    }
+    assert.deepEqual(
+      [COMMANDS.startSearch, COMMANDS.cancelSearch, COMMANDS.getCapabilities],
+      SEARCH_COMMANDS,
+      "the search surface is exactly the session contract (R18)",
+    );
+
+    const api = createDesktopApi(fakeDesktopTransport().transport);
+    for (const name of names) {
+      const method = METHOD_BY_COMMAND[name];
+      assert.ok(method !== undefined, `${name} has a typed method`);
+      assert.equal(
+        typeof api[method],
+        "function",
+        `${method} is exposed for ${name}`,
+      );
+    }
+    // The retired commands never enter the desktop surface.
+    assert.equal(names.includes("search_documents"), false);
+    assert.equal(names.includes("search_with"), false);
+  });
+
+  test("fake_transport_satisfies_the_api_interface", async () => {
+    const fake = fakeDesktopTransport({
+      status: undefined,
+      roots: [],
+      folder: null,
+    });
+    const transport: DesktopTransport = fake.transport;
+    for (const method of ["invoke", "channel", "listen", "pickDirectory"]) {
+      assert.equal(
+        typeof transport[method as keyof DesktopTransport],
+        "function",
+        `the fake implements ${method}`,
+      );
+    }
+    const api = createDesktopApi(transport);
+    // Every API method is a function; the fake answers the v1 reads.
+    for (const method of Object.values(METHOD_BY_COMMAND)) {
+      assert.equal(typeof api[method], "function", `${method} is callable`);
+    }
+    assert.equal((await api.getStatus()).backend, "cpu");
+    assert.deepEqual(await api.listRoots(), []);
+    assert.equal(await api.pickFolder("x"), null);
+    assert.deepEqual(
+      fake.commands(),
+      ["get_status", "list_roots"],
+      "only the two reads above reached the transport",
+    );
+  });
+});
+
+describe("pure modules own the computation (SPEC-0014 R54)", () => {
+  test("pure_modules_own_computation", async () => {
+    for (const file of PURE_MODULES) {
+      const text = await readFile(join(srcDir, file), "utf8");
+      assert.equal(
+        /from\s+["']react["']|@tauri-apps|\.tsx["']/.test(text),
+        false,
+        `${file} stays free of React, Tauri, and components`,
+      );
+      assert.equal(
+        /\binvoke(?:<[^>]*>)?\s*\(|\blisten(?:<[^>]*>)?\s*\(/.test(text),
+        false,
+        `${file} performs no IPC`,
+      );
+    }
+    // The exported pure functions exist and run without a renderer.
+    const emissions = await import("../../src/search/emissions.ts");
+    const selection = await import("../../src/search/selection.ts");
+    const session = await import("../../src/search/session.ts");
+    const filters = await import("../../src/search/filters.ts");
+    const segments = await import("../../src/preview/segments.ts");
+    const locator = await import("../../src/preview/locator.ts");
+    const viewModel = await import("../../src/app/viewModel.ts");
+    for (const fn of [
+      emissions.applyUpdate,
+      emissions.matchTagKeys,
+      selection.moveSelection,
+      selection.reconcileSelection,
+      session.acceptUpdate,
+      filters.toMetadataFilter,
+      segments.toSegments,
+      locator.locatorLabel,
+      viewModel.indexProgressPercent,
+      viewModel.healthMessageKey,
+    ]) {
+      assert.equal(typeof fn, "function");
+    }
+  });
+
+  test("components_render_view_models_only", async () => {
+    for (const file of COMPONENTS) {
+      const text = await readFile(join(srcDir, file), "utf8");
+      assert.equal(
+        /@tauri-apps|\binvoke(?:<[^>]*>)?\s*\(|\blisten(?:<[^>]*>)?\s*\(/.test(
+          text,
+        ),
+        false,
+        `${file} dispatches intents, never IPC`,
+      );
+      assert.equal(
+        /dangerouslySetInnerHTML|\.innerHTML/.test(text),
+        false,
+        `${file} never injects markup`,
+      );
+    }
+  });
+
+  test("no_formatting_or_filtering_in_components", async () => {
+    const forbidden = [
+      /\bIntl\./,
+      /toLocaleString|toLocaleDateString/,
+      /\.toFixed\(/,
+      /\.sort\(/,
+      /\.reduce\(/,
+      /new Date\(/,
+      /Date\.now\(/,
+      /Math\.round\(/,
+      /Math\.random\(/,
+    ];
+    for (const file of COMPONENTS) {
+      const text = await readFile(join(srcDir, file), "utf8");
+      for (const pattern of forbidden) {
+        assert.equal(
+          pattern.test(text),
+          false,
+          `${file}: ${pattern} belongs in a pure module`,
+        );
+      }
+    }
+  });
+});

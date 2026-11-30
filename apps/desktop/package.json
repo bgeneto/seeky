@@ -14,7 +14,7 @@
     "format:check": "prettier --check .",
     "i18n:check": "node scripts/check-i18n.mjs",
     "theme:check": "node scripts/check-theme.mjs",
-    "test:unit": "node --test \"tests/unit/*.test.ts\"",
+    "test:unit": "node --import ./tests/support/setup.mjs --test \"tests/unit/*.test.ts\"",
     "prepare": "node scripts/install-git-hooks.mjs"
   },
   "dependencies": {
@@ -25,9 +25,14 @@
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2",
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.13",
     "@types/react": "^19.1.8",
     "@types/react-dom": "^19.1.6",
     "@vitejs/plugin-react": "^6.0.2",
+    "esbuild": "^0.28.2",
+    "jsdom": "^31.0.1",
     "prettier": "3.10.1",
     "typescript": "~6.0.3",
     "vite": "^8.0.16"
