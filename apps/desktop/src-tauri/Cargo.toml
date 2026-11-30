@@ -35,6 +35,7 @@ tauri-build = { workspace = true }
 [dependencies]
 anyhow = { workspace = true }
 seeky-engine = { path = "../../../crates/seeky-engine" }
+serde = { workspace = true }
 tauri = { workspace = true }
 tauri-plugin-dialog = { workspace = true }
 tauri-plugin-opener = { workspace = true }

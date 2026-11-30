@@ -1,12 +1,18 @@
 use anyhow::Context;
 use seeky_engine::{
     Engine, EngineConfig, EngineEvents, EngineInfo, EngineStatus, IndexHealth, IndexProgress,
-    IndexSummary, Root, SearchRequest, SearchResponse,
+    IndexSummary, ProvisionCapabilities, Root, SearchRequest, SearchResponse, SearchUpdate,
+    SessionId,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State};
+
+mod sessions;
+
+use sessions::{CancelOutcome, SearchFilters, SessionRegistry};
 
 struct TauriEvents {
     app: AppHandle,
@@ -100,6 +106,58 @@ async fn search_documents(
         .await
         .map_err(|error| format!("search task failed: {error}"))?
         .map_err(|error| error.to_string())
+}
+
+/// SPEC-0002-R46: start one interactive session and return its id as soon as
+/// the engine admitted it. The engine validates first and supersedes the
+/// previous interactive session (SPEC-0002-R27, R33); the shell only maps the
+/// arguments, registers the session, and runs the forwarding loop of §10.4.5
+/// on one blocking thread per session.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
+fn start_search(
+    state: State<'_, Engine>,
+    registry: State<'_, Arc<SessionRegistry>>,
+    query: String,
+    limit: Option<usize>,
+    filters: Option<SearchFilters>,
+    channel: Channel<SearchUpdate>,
+) -> Result<SessionId, String> {
+    let options = sessions::session_options(filters.map(SearchFilters::into_filter));
+    let session = sessions::begin(
+        state.inner(),
+        registry.inner().as_ref(),
+        &SearchRequest { query, limit },
+        &options,
+    )
+    .map_err(|error| error.to_string())?;
+    let id = session.id();
+    // The forwarder owns the handle until `Finished`, so the registry entry is
+    // never the last owner of a session the UI still expects to finish.
+    sessions::spawn_forwarder(Arc::clone(registry.inner()), session, move |update| {
+        channel.send(update).is_ok()
+    })
+    .map_err(|error| error.to_string())?;
+    Ok(id)
+}
+
+/// SPEC-0002-R46: cancel the session the id names through the shell registry.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
+fn cancel_search(
+    registry: State<'_, Arc<SessionRegistry>>,
+    session_id: u64,
+) -> Result<CancelOutcome, String> {
+    registry
+        .cancel(SessionId(session_id))
+        .map_err(|error| error.to_string())
+}
+
+/// SPEC-0002-R46: one `Engine::capabilities` call, unchanged to the webview.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
+fn get_capabilities(state: State<'_, Engine>) -> ProvisionCapabilities {
+    state.capabilities()
 }
 
 #[tauri::command]
@@ -223,6 +281,7 @@ pub fn run() {
             });
             let engine = Engine::open(config, events).context("open seeky engine")?;
             app.manage(engine);
+            app.manage(Arc::new(SessionRegistry::default()));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -236,6 +295,9 @@ pub fn run() {
             start_index,
             cancel_index,
             search_documents,
+            start_search,
+            cancel_search,
+            get_capabilities,
             get_document,
             open_document
         ])
