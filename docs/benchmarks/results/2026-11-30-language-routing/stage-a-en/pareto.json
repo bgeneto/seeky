@@ -1,0 +1,27 @@
+{
+  "area": "lexical",
+  "frontier": [
+    "fts5"
+  ],
+  "objective": "maximise weighted nDCG@10 at the smallest total bytes",
+  "rows": [
+    {
+      "id": "fts5",
+      "pareto": true,
+      "quality": 0.3375451497138012,
+      "query_p95_ms": 0.533,
+      "reason": null,
+      "total_bytes": 0
+    },
+    {
+      "id": "fts5-porter",
+      "pareto": false,
+      "quality": 0.32196388330983455,
+      "query_p95_ms": 0.453,
+      "reason": null,
+      "total_bytes": 0
+    }
+  ],
+  "schema_version": 1,
+  "stage": "screen"
+}

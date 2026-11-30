@@ -17,6 +17,7 @@
 //! Only the fixed clause strings below ever reach SQL. A configuration that is
 //! not one of the known shapes is a typed error, never interpolated text.
 
+use seeky_core::BackendChoice;
 use serde_json::{Map, Value, json};
 
 /// Language of a stemmed analyzer.
@@ -38,11 +39,32 @@ impl AnalyzerLanguage {
         }
     }
 
-    fn parse(value: &str) -> Option<Self> {
-        match value {
+    /// The language of an ISO 639-1 tag, lowercased; `None` for a tag this
+    /// build cannot name (`und`, `es`, …).
+    #[must_use]
+    pub fn from_tag(tag: &str) -> Option<Self> {
+        match tag.to_ascii_lowercase().as_str() {
             "en" => Some(Self::En),
             "pt" => Some(Self::Pt),
             _ => None,
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        Self::from_tag(value)
+    }
+
+    /// The analyzer this build can specialize for the language, if any.
+    ///
+    /// FTS5 provides an English stemmer (`porter`) and no Portuguese stemmer, so
+    /// only English has a language-specific analyzer in the default build. A
+    /// language without one is indexed with the language-neutral analyzer, never
+    /// with another language's stemmer (SPEC-0008 §5.6).
+    #[must_use]
+    pub const fn specialized_analyzer(self) -> Option<LexicalAnalyzer> {
+        match self {
+            Self::En => Some(LexicalAnalyzer::Fts5Porter),
+            Self::Pt => None,
         }
     }
 }
@@ -135,7 +157,15 @@ impl LexicalAnalyzer {
                 })
             }
             "porter" => {
-                reject_members(object, &["tokenizer"])?;
+                reject_members(object, &["tokenizer", "language"])?;
+                // A recorded language scope must be one the tokenizer can serve:
+                // the FTS5 porter tokenizer stems English only, so a `pt` (or any
+                // other) scope is a typed error, never a silently wrong index.
+                match object.get("language") {
+                    None => {}
+                    Some(Value::String(tag)) if tag == "en" => {}
+                    Some(_) => return Err(AnalyzerError::InvalidValue("language")),
+                }
                 Ok(Self::Fts5Porter)
             }
             "trigram" => {
@@ -257,6 +287,18 @@ impl LexicalAnalyzer {
         }
     }
 
+    /// The `tokenizer` member of a configuration string, as opposed to the FTS5
+    /// `tokenize=` clause.
+    #[must_use]
+    pub const fn backend_tokenizer(self) -> &'static str {
+        match self {
+            Self::Fts5Unicode61 { .. } => "unicode61",
+            Self::Fts5Porter => "porter",
+            Self::Fts5Trigram { .. } => "trigram",
+            Self::Tantivy { .. } => "tantivy",
+        }
+    }
+
     /// Whether the variant runs outside SQLite and owns its own files.
     #[must_use]
     pub const fn is_external(self) -> bool {
@@ -280,6 +322,161 @@ impl LexicalAnalyzer {
     #[must_use]
     pub fn matches_backend(self, backend: &str) -> bool {
         self.backend_name() == backend
+    }
+}
+
+/// How the single analyzer of a text generation is chosen from the corpus
+/// languages (SPEC-0008-R15/R16; SPEC-0006 §4.3; ADR-0030 decision 1).
+///
+/// The text generation keeps exactly one lexical analyzer configuration, so
+/// routing is a build-time decision over the corpus, never a per-passage choice
+/// (SPEC-0008 §5.6, §7 Q15). The routed configuration is recorded in the
+/// component's `BackendChoice.config`, which is part of the lexical build key and
+/// of the generation recipe: a different route is a different component with its
+/// own FTS5 table, while the embedding space — and therefore every cached vector
+/// — is unchanged (SPEC-0008-R16, SPEC-0006-R31).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum AnalyzerRouting {
+    /// One language-neutral analyzer for every passage, whatever the language.
+    /// This is the 1.0 default and the only choice for a mixed or unsupported
+    /// corpus.
+    Uniform,
+    /// A language-specific analyzer, recorded in the configuration, chosen for a
+    /// corpus whose documents are all in that language.
+    Language(AnalyzerLanguage),
+}
+
+impl AnalyzerRouting {
+    /// The as-built language-neutral analyzer.
+    pub const DEFAULT: Self = Self::Uniform;
+
+    /// The analyzer this routing installs.
+    #[must_use]
+    pub const fn analyzer(self) -> LexicalAnalyzer {
+        match self {
+            Self::Uniform => LexicalAnalyzer::DEFAULT,
+            // `Language` is only built for a language that has a specialized
+            // analyzer (`AnalyzerPolicy::route`), so this never falls back.
+            Self::Language(language) => match language.specialized_analyzer() {
+                Some(analyzer) => analyzer,
+                None => LexicalAnalyzer::DEFAULT,
+            },
+        }
+    }
+
+    /// The language the configuration is scoped to, when it is not neutral.
+    #[must_use]
+    pub const fn language(self) -> Option<AnalyzerLanguage> {
+        match self {
+            Self::Uniform => None,
+            Self::Language(language) => Some(language),
+        }
+    }
+
+    /// Canonical configuration string, recorded in the generation recipe.
+    ///
+    /// The uniform route renders the as-built literal unchanged, so an existing
+    /// store keeps its lexical build key (SPEC-0006-R23). A language without a
+    /// specialized analyzer renders the neutral configuration too: no language is
+    /// recorded for an analyzer that is not scoped to one.
+    #[must_use]
+    pub fn config_json(self) -> String {
+        match self {
+            Self::Language(language) if language.specialized_analyzer().is_some() => json!({
+                "tokenizer": self.analyzer().backend_tokenizer(),
+                "language": language.as_str(),
+            })
+            .to_string(),
+            Self::Uniform | Self::Language(_) => LexicalAnalyzer::DEFAULT.config_json(),
+        }
+    }
+
+    /// The lexical component choice for a generation recipe.
+    #[must_use]
+    pub fn backend_choice(self) -> BackendChoice {
+        let analyzer = self.analyzer();
+        BackendChoice {
+            backend: analyzer.backend_name().to_string(),
+            backend_version: 1,
+            config: self.config_json(),
+        }
+    }
+
+    /// Parse a recorded configuration.
+    ///
+    /// A bare analyzer configuration is [`AnalyzerRouting::Uniform`] unless it is
+    /// the `porter` tokenizer with a recorded `language` scope, which is
+    /// [`AnalyzerRouting::Language`].
+    ///
+    /// # Errors
+    ///
+    /// [`AnalyzerError`] when the string is not one of the known variants or a
+    /// recorded scope contradicts the tokenizer.
+    pub fn parse(config: &str) -> Result<Self, AnalyzerError> {
+        let analyzer = LexicalAnalyzer::parse(config)?;
+        let Some(scope) = recorded_language(config)? else {
+            return Ok(Self::Uniform);
+        };
+        if analyzer != LexicalAnalyzer::Fts5Porter {
+            return Err(AnalyzerError::InvalidValue("language"));
+        }
+        AnalyzerLanguage::parse(&scope)
+            .map(Self::Language)
+            .ok_or(AnalyzerError::InvalidValue("language"))
+    }
+}
+
+/// The corpus-language policy that picks the generation's one analyzer.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
+pub enum AnalyzerPolicy {
+    /// Always the language-neutral as-built analyzer (the 1.0 default).
+    #[default]
+    Uniform,
+    /// A language-specific analyzer when every document reports the same
+    /// supported language *and* the build has an analyzer for it; a mixed,
+    /// empty, or unsupported corpus stays uniform (SPEC-0008 §5.6, §7 Q15).
+    ByDocumentLanguage,
+}
+
+impl AnalyzerPolicy {
+    /// Route a corpus whose documents report `languages` to the generation's one
+    /// analyzer configuration.
+    ///
+    /// The decision is deterministic and ignores unknown or unsupported tags: a
+    /// corpus that is entirely `de` is neither an error nor a reason to pick an
+    /// English stemmer, so it stays uniform and its passages are still indexed
+    /// with the active analyzer.
+    #[must_use]
+    pub fn route(self, languages: &[&str]) -> AnalyzerRouting {
+        if self == Self::Uniform {
+            return AnalyzerRouting::Uniform;
+        }
+        let mut supported = languages
+            .iter()
+            .filter_map(|tag| AnalyzerLanguage::from_tag(tag));
+        let Some(first) = supported.next() else {
+            return AnalyzerRouting::Uniform;
+        };
+        if supported.any(|language| language != first) {
+            // A mixed corpus cannot be served by one language-specific analyzer
+            // under the single-analyzer constraint.
+            return AnalyzerRouting::Uniform;
+        }
+        match first.specialized_analyzer() {
+            Some(_) => AnalyzerRouting::Language(first),
+            None => AnalyzerRouting::Uniform,
+        }
+    }
+}
+
+/// The `language` member of a configuration, when present.
+fn recorded_language(config: &str) -> Result<Option<String>, AnalyzerError> {
+    let value: Value = serde_json::from_str(config).map_err(|_| AnalyzerError::NotAnObject)?;
+    let object = value.as_object().ok_or(AnalyzerError::NotAnObject)?;
+    match object.get("language") {
+        None => Ok(None),
+        Some(Value::String(tag)) => Ok(Some(tag.clone())),
+        Some(_) => Err(AnalyzerError::InvalidValue("language")),
     }
 }
 
@@ -420,5 +617,128 @@ mod tests {
         };
         assert_eq!(trigram.min_term_chars(), 3);
         assert_eq!(LexicalAnalyzer::DEFAULT.min_term_chars(), 0);
+    }
+
+    // SPEC-0008-R16: the analyzer configuration is part of the lexical build
+    // key, while the embedding space - and therefore every cached vector - is
+    // not.
+    #[test]
+    fn analyzer_config_is_part_of_the_lexical_build_key() {
+        let chunking = crate::TEXT_CHUNKING_KEY;
+        let uniform = AnalyzerRouting::Uniform;
+        let routed = AnalyzerPolicy::ByDocumentLanguage.route(&["en"]);
+        assert_eq!(
+            routed,
+            AnalyzerRouting::Language(AnalyzerLanguage::En),
+            "an English-only corpus is routed to the English analyzer"
+        );
+
+        let uniform_key = crate::lexical_build_key(chunking, &uniform.backend_choice())
+            .expect("uniform lexical key");
+        let routed_key = crate::lexical_build_key(chunking, &routed.backend_choice())
+            .expect("routed lexical key");
+        assert_ne!(
+            uniform_key, routed_key,
+            "a different analyzer configuration is a different component"
+        );
+        assert_eq!(
+            uniform_key,
+            crate::lexical_build_key(chunking, &AnalyzerRouting::Uniform.backend_choice())
+                .expect("same key"),
+            "an unchanged configuration keeps its build key"
+        );
+
+        // The vectors are shared: the space key and the text vector build key
+        // ignore the analyzer, so an analyzer change reuses every cached vector.
+        let space = seeky_core::SpaceRecipe {
+            space_id: "test/space".into(),
+            model_id: "test/model".into(),
+            revision: "r1".into(),
+            dimension: 8,
+            tokenizer_revision: "t1".into(),
+            input_recipe_version: crate::TEXT_INPUT_RECIPE_VERSION,
+            parity_group: "pg-test".into(),
+            image_preprocessing: None,
+        };
+        let space_key = crate::space_key(&space).expect("space key");
+        let choice = seeky_core::VectorChoice {
+            modality: seeky_core::Modality::Text,
+            backend: BackendChoice {
+                backend: "exact-f32".into(),
+                backend_version: 1,
+                config: "{}".into(),
+            },
+            encoding: "f32le".into(),
+            metric: seeky_core::Metric::Dot,
+        };
+        let uniform_vector =
+            crate::generations::vector_build_key(&space_key, Some(chunking), &choice)
+                .expect("uniform vector key");
+        let routed_vector =
+            crate::generations::vector_build_key(&space_key, Some(chunking), &choice)
+                .expect("routed vector key");
+        assert_eq!(
+            uniform_vector, routed_vector,
+            "the analyzer is not part of the vector build key"
+        );
+    }
+
+    // SPEC-0008-R15/R16, §5.6: routing is explicit and recorded, and it never
+    // picks a wrong-language analyzer for a corpus it cannot serve.
+    #[test]
+    fn language_routing_is_explicit_and_recorded() {
+        let english = AnalyzerPolicy::ByDocumentLanguage.route(&["en", "en"]);
+        assert_eq!(english, AnalyzerRouting::Language(AnalyzerLanguage::En));
+        let config = english.config_json();
+        assert!(config.contains(r#""tokenizer":"porter""#), "{config}");
+        assert!(config.contains(r#""language":"en""#), "{config}");
+        assert_eq!(
+            AnalyzerRouting::parse(&config).expect("parse"),
+            english,
+            "the recorded route survives a round trip"
+        );
+
+        // Portuguese has no FTS5 stemmer: the neutral analyzer stays, and no
+        // language is recorded for it.
+        let portuguese = AnalyzerPolicy::ByDocumentLanguage.route(&["pt"]);
+        assert_eq!(portuguese, AnalyzerRouting::Uniform);
+        assert_eq!(portuguese.config_json(), DEFAULT_ANALYZER_CONFIG);
+
+        // A mixed corpus cannot be served by one language-specific analyzer.
+        assert_eq!(
+            AnalyzerPolicy::ByDocumentLanguage.route(&["pt", "en"]),
+            AnalyzerRouting::Uniform
+        );
+        // Unknown, unsupported, or empty corpora are not evidence.
+        for languages in [&[][..], &["und"][..], &["de", "de"][..]] {
+            assert_eq!(
+                AnalyzerPolicy::ByDocumentLanguage.route(languages),
+                AnalyzerRouting::Uniform
+            );
+        }
+        // The default policy is the as-built analyzer, byte for byte.
+        assert_eq!(
+            AnalyzerPolicy::default().route(&["en"]),
+            AnalyzerRouting::Uniform
+        );
+        assert_eq!(
+            AnalyzerRouting::DEFAULT.backend_choice().config,
+            DEFAULT_ANALYZER_CONFIG
+        );
+
+        // A recorded scope must be one the tokenizer can serve.
+        for config in [
+            r#"{"tokenizer":"porter","language":"pt"}"#,
+            r#"{"tokenizer":"porter","language":7}"#,
+            r#"{"tokenizer":"unicode61","language":"en"}"#,
+            r#"{"tokenizer":"trigram","remove_diacritics":1,"language":"en"}"#,
+        ] {
+            assert!(AnalyzerRouting::parse(config).is_err(), "accepted {config}");
+        }
+        // The pre-routing bare form still parses, as the neutral route.
+        assert_eq!(
+            AnalyzerRouting::parse(&LexicalAnalyzer::Fts5Porter.config_json()).expect("parse"),
+            AnalyzerRouting::Uniform
+        );
     }
 }

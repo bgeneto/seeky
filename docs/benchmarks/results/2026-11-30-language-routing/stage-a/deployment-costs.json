@@ -1,0 +1,77 @@
+{
+  "area": "lexical",
+  "methodology": "section 8.5",
+  "rows": [
+    {
+      "checks": {
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 5232.6
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S1": {
+          "limit": 30.0,
+          "status": "pass",
+          "value": 0.823
+        }
+      },
+      "coverage": "Windows x64 (T2 development host)",
+      "deployment_variant": "reference/unicode61-remove_diacritics-2",
+      "engine": "reference",
+      "id": "fts5",
+      "integration_cost": "as built; language-neutral",
+      "load_ms": null,
+      "model_bytes": 0,
+      "new_engine": false,
+      "passages_per_second": 5232.6,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.823,
+      "revision": "sqlite-3.54.1",
+      "runtime_bytes": 0,
+      "variant": "unicode61-remove_diacritics-2"
+    },
+    {
+      "checks": {
+        "I3": {
+          "limit": 56.0,
+          "status": "pass",
+          "value": 18214.5
+        },
+        "R3": {
+          "limit": 1572864000.0,
+          "status": "not_measured",
+          "value": null
+        },
+        "S1": {
+          "limit": 30.0,
+          "status": "pass",
+          "value": 0.815
+        }
+      },
+      "coverage": "Windows x64 (T2 development host)",
+      "deployment_variant": "reference/porter-language-en",
+      "engine": "reference",
+      "id": "fts5-porter",
+      "integration_cost": "tokenizer variant only; English stemming recorded as language scope",
+      "load_ms": null,
+      "model_bytes": 0,
+      "new_engine": false,
+      "passages_per_second": 18214.5,
+      "peak_rss_bytes": null,
+      "qualifies_for_budget": false,
+      "query_p95_ms": 0.815,
+      "revision": "sqlite-3.54.1",
+      "runtime_bytes": 0,
+      "variant": "porter-language-en"
+    }
+  ],
+  "schema_version": 1,
+  "stage": "screen",
+  "tier": null
+}
