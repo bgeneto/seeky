@@ -698,6 +698,12 @@ Rules:
   (D-0116/D-0118). A dry run on the 28 applied rows plus the 81 rejects plans
   1,547 disputes (1,497 from rejects, 50 changed grades), so publication is no
   longer blocked by the reject policy.
+- **Full chain dry-run on real data (offline):** prepare → filter → apply →
+  adjudicate-plan → apply-adjudication → assemble → check added 1,781 pooled
+  documents (234 from the 28 reviewed queries, 1,547 from the planned
+  adjudication) and moved the open gate from 9,054 to 7,507 unjudged pairs —
+  exactly the 193 still-unreviewed queries. Every other gate passes, so a
+  complete review plus adjudication closes the publication gate.
 - **Tooling on main:** prompt-v1 review and third-family adjudication (121
   tests, incl. the think-block parser, the fatal-402 abort, the reject path,
   and failure diagnostics), `sdc-v2 filter-review` (D-0116/D-0118), sdc-v2
