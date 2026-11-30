@@ -273,9 +273,11 @@ impl LexicalIndex for SqliteLexicalIndex {
             .map_err(|error| index_error(self.descriptor.backend, IndexKind::Lexical, error))?;
         match rows {
             Some(rows) => Ok(self.collect(rows, limit)),
-            // A match expression this backend cannot decompose keeps the
-            // as-built scorer rather than guessing a different meaning.
-            None => self.search(query, filter, limit),
+            // SPEC-0010-R34: an explicit pair that this backend cannot honor is
+            // a typed failure. Falling back to the stock scorer here would
+            // silently replace the configured k1/b, and the identifier
+            // pipeline's `("a"* OR "b"*) AND ("id")` form reaches this arm.
+            None => Err(IndexError::InvalidBm25Parameters),
         }
     }
 }

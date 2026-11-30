@@ -1018,8 +1018,9 @@ pub enum IndexError {
         /// Backend-specific error code.
         code: i32,
     },
-    /// BM25 `k1`/`b` are outside their documented range (SPEC-0010-R34).
-    #[error("invalid BM25 parameters")]
+    /// BM25 `k1`/`b` are outside their documented range, or the backend cannot
+    /// honor an explicit pair for this query form (SPEC-0010-R34).
+    #[error("BM25 parameters are invalid or unsupported for this query")]
     InvalidBm25Parameters,
 }
 

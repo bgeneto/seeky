@@ -342,9 +342,9 @@ impl Default for DedupeConfig {
 pub struct LengthConfig {
     /// BM25 `k1` of the generation's analyzer family.
     ///
-    /// R34 requires it to reach the lexical backend with the query; the
-    /// SPEC-0006 `LexicalQuery` carries text only, so the hand-off is the
-    /// follow-up named in the WP-4.6 report and the value is inert today.
+    /// R34 delivers it to the lexical backend with the query as
+    /// [`crate::Bm25Parameters`]; the as-built pair keeps the stock scorer, and
+    /// an explicit pair this backend cannot honor is a typed failure.
     pub bm25_k1: f64,
     /// BM25 `b` of the generation's analyzer family; see [`Self::bm25_k1`].
     pub bm25_b: f64,
@@ -1964,6 +1964,15 @@ mod tests {
         let mut config = RankingConfig::default();
         apply(&mut config);
         config
+    }
+
+    #[test]
+    fn bm25_carrier_default_matches_the_length_config() {
+        // SPEC-0010-R34: the carrier's as-built constants cannot desync from
+        // the config default.
+        let config = LengthConfig::default();
+        assert_eq!(crate::Bm25Parameters::FTS5_DEFAULT.k1, config.bm25_k1);
+        assert_eq!(crate::Bm25Parameters::FTS5_DEFAULT.b, config.bm25_b);
     }
 
     #[test]
