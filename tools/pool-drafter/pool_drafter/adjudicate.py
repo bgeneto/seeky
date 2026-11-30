@@ -634,7 +634,9 @@ def build_evidence(
         },
         "output": {
             "one_json_object": True,
-            "fields": ["query_id", "document_id", "verdict", "grade", "evidence_passage_ids", "reason"],
+            "fields": ["query_id", "document_id", "verdict", "grade"]
+            + (["evidence_passage_ids"] if require_evidence else [])
+            + ["reason"],
             "verdict_values": list(ADJUDICATION_VERDICTS),
             "grade_values": [0, 1, 2, 3],
             "grade_is_null_for": "unjudgeable",
