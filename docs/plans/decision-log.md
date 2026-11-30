@@ -22,6 +22,30 @@ Entry format:
 
 ## Entries
 
+### D-0138 - Identifier terms are required, and a short list is not a failed run (2026-11-30)
+- By: orchestrator, WP-4.2/WP-4.7/WP-4.9, SPEC-0010 R15, ADR-0029
+- Question: the analyzer classified identifier queries but the lexical query ORed
+  every key, so exact identifiers were outranked; and the two Q1 candidate arms
+  could not be measured.
+- Evidence: on `sdc-v2` dev, with the same index and config, requiring the
+  identifier tokens raises weighted nDCG@10 by +11.48 points [+7.82, +15.26]
+  (macro +11.21, MRR +12.38, Success@1 +13.72; Recall@100 -0.48
+  [-1.45, 0.00]) and `exact_identifier` by 17.72 points; no category drops more
+  than 2.0. The MMR floor-0 and identifier-emphasis arms each aborted with
+  `INSUFFICIENT_DEPTH` on q-sdc-v1-000195 (92 distinct documents after dedupe),
+  while the default returns 100+ at the same depth.
+- Chosen: keep the identifier repair (a correctness fix with named tests, no
+  config value changed). Keep both candidate defaults (`min_rel_ratio` 0.25,
+  `rrf` k=60), because a candidate without evidence cannot displace a default.
+  Treat the short list as a harness gap: a query with fewer than the metric
+  cutoff legal documents must score with that metric marked unavailable, not
+  abort the whole run; the fix and the re-run are queued for the next wave.
+- Revert: restore the optional `OR` in `query::lexical_query_for`; it is one
+  function and no stored state changes.
+- Links: [SPEC-0010](../specs/SPEC-0010-ranking-and-fusion.md) R15,
+  [`report.md`](../benchmarks/results/2026-11-30-q1-identifier-fix/report.md),
+  [PR #130](https://github.com/bgeneto/seeky/pull/130), D-0131
+
 ### D-0137 - The reranker ships constructed but off, and its pack is outside D2 (2026-11-30)
 - By: orchestrator, WP-4.8, SPEC-0010 R44-R49, ADR-0037
 - Question: the cross-encoder construction and cache are ready, but no model may

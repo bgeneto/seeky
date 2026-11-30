@@ -12,6 +12,10 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- **Identifier searches rank the exact match first (WP-4.2):** an
+  identifier-bearing query now requires its identifier tokens in the lexical
+  query while the context stays optional; on `sdc-v2` dev this lifts weighted
+  nDCG@10 by 11.48 points, with no config default changed.
 - **Reranker construction and cache (WP-4.8):** the engine builds an
   optional cross-encoder pack at open, caches the instance, and falls back
   to the fusion order on any failure; no pack is named by default and the
