@@ -514,6 +514,23 @@ fn publish_job_has_a_maintainer_trigger_only() {
     assert!(!workflow.contains("merge_group:"));
 }
 
+// SPEC-0013-R32, D-0156: the job runs the publisher binary by name (the package
+// has two binaries) and stages the files from the committed pack recipes,
+// because a hosted runner's checkout holds no model weights.
+#[test]
+fn publish_job_names_the_publisher_binary_and_stages_from_recipes() {
+    let workflow = include_str!("../../../.github/workflows/publish-assets.yml");
+    assert!(workflow.contains("-p seeky-publish --bin seeky-publish"));
+    assert!(workflow.contains("seeky_model_export.stage_pack"));
+    assert!(workflow.contains("--recipes tools/model-export/recipes"));
+    assert!(
+        !workflow.contains("source_dir:"),
+        "no caller-supplied source"
+    );
+    // Inputs reach the shell through the environment, never by interpolation.
+    assert!(!workflow.contains("--manifest \"${{"));
+}
+
 // SPEC-0013-R32: no key-generation code exists in the tool.
 #[test]
 fn no_key_generation_code_in_the_workspace() {

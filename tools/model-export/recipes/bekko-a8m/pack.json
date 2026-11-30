@@ -1,0 +1,38 @@
+{
+  "asset": "embed/bekko-a8m/c721113d",
+  "files": [
+    {
+      "path": "models/embedding/bekko-a8m/c721113d/model.json",
+      "from": { "recipe": "model.json" }
+    },
+    {
+      "path": "models/embedding/bekko-a8m/c721113d/tokenizer.json",
+      "from": {
+        "url": "https://huggingface.co/hotchpotch/bekko-embedding-v1-a8m/resolve/c721113d59a1d91b447450324f51c4b3332c924a/tokenizer.json",
+        "sha256": "8bd47075711f75a143d1b78e01a41cc65c1c591b00d3cfeffc23db07adce1392"
+      }
+    },
+    {
+      "path": "models/embedding/bekko-a8m/c721113d/text_published_mixed.onnx",
+      "from": {
+        "wrap_published": {
+          "url": "https://huggingface.co/hotchpotch/bekko-embedding-v1-a8m/resolve/c721113d59a1d91b447450324f51c4b3332c924a/onnx/model.onnx",
+          "sha256": "96d8cc6199e96357b21b2fb12f6d7ffd2d4abc7b182fe94b5468fbd6dc819af7",
+          "pooling": "mean"
+        }
+      }
+    },
+    {
+      "path": "models/embedding/bekko-a8m/c721113d/parity_text.jsonl",
+      "from": { "recipe": "parity_text.jsonl" }
+    },
+    {
+      "path": "licenses/embed-bekko-a8m/LICENSE.txt",
+      "from": { "recipe": "LICENSE.txt" }
+    },
+    {
+      "path": "licenses/embed-bekko-a8m/NOTICE.txt",
+      "from": { "recipe": "NOTICE.txt" }
+    }
+  ]
+}

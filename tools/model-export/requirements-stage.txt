@@ -1,0 +1,10 @@
+# Pack staging for the publish-assets workflow (stage_pack, D-0156). Exactly
+# the onnx/protobuf/numpy versions that rebuild the deployed graphs byte for
+# byte; keep them equal to requirements-lock-cpu.txt.
+--index-url https://pypi.org/simple
+
+numpy==2.3.5
+onnx==1.19.1
+protobuf==7.36.2
+ml_dtypes==0.7.0
+typing_extensions==4.16.0

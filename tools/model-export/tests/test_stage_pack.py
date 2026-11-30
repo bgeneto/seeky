@@ -1,0 +1,171 @@
+# SPEC-0013-R32 / ADR-0042 / D-0156: the publish-assets runner stages every
+# manifest file from committed pack recipes and refuses any byte the manifest
+# does not pin. Hermetic: the fetcher is faked; no network, no model file.
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+
+from seeky_model_export import stage_pack
+from seeky_model_export.stage_pack import StageError, stage
+
+REPO = Path(__file__).resolve().parents[3]
+RECIPES = REPO / "tools" / "model-export" / "recipes"
+STABLE = REPO / "crates" / "seeky-provision" / "manifests" / "stable.json"
+
+UPSTREAM = b"upstream tokenizer bytes"
+UPSTREAM_URL = "https://example.invalid/rev/tokenizer.json"
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _fake_fetch(table: dict[str, bytes]):
+    def fetch(url: str, destination: Path) -> None:
+        destination.write_bytes(table[url])
+
+    return fetch
+
+
+def _setup(tmp_path: Path, *, pinned: bytes = UPSTREAM, recipe_text: bytes = b"licence\n"):
+    recipes = tmp_path / "recipes"
+    recipe = recipes / "demo"
+    recipe.mkdir(parents=True)
+    (recipe / "LICENSE.txt").write_bytes(recipe_text)
+    (recipe / "pack.json").write_text(
+        json.dumps(
+            {
+                "asset": "embed/demo/1",
+                "files": [
+                    {"path": "licenses/demo/LICENSE.txt", "from": {"recipe": "LICENSE.txt"}},
+                    {
+                        "path": "models/demo/1/tokenizer.json",
+                        "from": {"url": UPSTREAM_URL, "sha256": _sha(UPSTREAM)},
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "assets": [
+                    {
+                        "id": "embed/demo/1",
+                        "files": [
+                            {
+                                "path": "licenses/demo/LICENSE.txt",
+                                "bytes": len(b"licence\n"),
+                                "sha256": _sha(b"licence\n"),
+                            },
+                            {
+                                "path": "models/demo/1/tokenizer.json",
+                                "bytes": len(UPSTREAM),
+                                "sha256": _sha(UPSTREAM),
+                            },
+                        ],
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    return manifest, recipes, _fake_fetch({UPSTREAM_URL: pinned})
+
+
+def test_stages_every_manifest_file_at_its_manifest_path(tmp_path):
+    manifest, recipes, fetch = _setup(tmp_path)
+    out = tmp_path / "out"
+    staged = stage(manifest, recipes, out, fetch)
+    assert staged == ["licenses/demo/LICENSE.txt", "models/demo/1/tokenizer.json"]
+    assert (out / "licenses" / "demo" / "LICENSE.txt").read_bytes() == b"licence\n"
+    assert (out / "models" / "demo" / "1" / "tokenizer.json").read_bytes() == UPSTREAM
+
+
+def test_upstream_bytes_that_differ_from_the_recipe_pin_are_refused(tmp_path):
+    manifest, recipes, fetch = _setup(tmp_path, pinned=b"moved upstream")
+    with pytest.raises(StageError, match="recipe pins"):
+        stage(manifest, recipes, tmp_path / "out", fetch)
+
+
+def test_a_rebuilt_file_that_differs_from_the_manifest_is_refused_and_removed(tmp_path):
+    manifest, recipes, fetch = _setup(tmp_path, recipe_text=b"edited licence\n")
+    out = tmp_path / "out"
+    with pytest.raises(StageError, match="manifest pins"):
+        stage(manifest, recipes, out, fetch)
+    assert not (out / "licenses" / "demo" / "LICENSE.txt").exists()
+
+
+def test_an_asset_without_a_pack_recipe_is_refused(tmp_path):
+    manifest, _, fetch = _setup(tmp_path)
+    empty = tmp_path / "no-recipes"
+    empty.mkdir()
+    with pytest.raises(StageError, match="no pack recipe for asset embed/demo/1"):
+        stage(manifest, empty, tmp_path / "out", fetch)
+
+
+def test_a_manifest_file_the_recipe_does_not_source_is_refused(tmp_path):
+    manifest, recipes, fetch = _setup(tmp_path)
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    data["assets"][0]["files"].append({"path": "models/demo/1/extra.bin", "bytes": 1, "sha256": "00"})
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(StageError, match="no source for this file"):
+        stage(manifest, recipes, tmp_path / "out", fetch)
+
+
+@pytest.mark.parametrize("path", ["../escape.txt", "/abs.txt", "a/./b", "C:/x", "a\\b", ""])
+def test_paths_that_escape_the_staging_directory_are_refused(tmp_path, path):
+    manifest, recipes, fetch = _setup(tmp_path)
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    data["assets"][0]["files"][0]["path"] = path
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+    pack = json.loads((recipes / "demo" / "pack.json").read_text(encoding="utf-8"))
+    pack["files"][0]["path"] = path
+    (recipes / "demo" / "pack.json").write_text(json.dumps(pack), encoding="utf-8")
+    with pytest.raises(StageError):
+        stage(manifest, recipes, tmp_path / "out", fetch)
+
+
+def test_plain_http_sources_are_refused(tmp_path):
+    manifest, recipes, _ = _setup(tmp_path)
+    pack_path = recipes / "demo" / "pack.json"
+    pack = json.loads(pack_path.read_text(encoding="utf-8"))
+    pack["files"][1]["from"]["url"] = "http://example.invalid/tokenizer.json"
+    pack_path.write_text(json.dumps(pack), encoding="utf-8")
+    with pytest.raises(StageError, match="HTTPS"):
+        stage(manifest, recipes, tmp_path / "out", _fake_fetch({}))
+
+
+def test_the_cli_reports_a_refusal_without_a_traceback(tmp_path, capsys):
+    manifest, _, _ = _setup(tmp_path)
+    empty = tmp_path / "none"
+    empty.mkdir()
+    code = stage_pack.main(
+        ["--manifest", str(manifest), "--recipes", str(empty), "--out", str(tmp_path / "o")]
+    )
+    assert code == 1
+    assert "no pack recipe" in capsys.readouterr().err
+
+
+def test_every_stable_manifest_file_has_a_pinned_recipe_source():
+    manifest = json.loads(STABLE.read_text(encoding="utf-8"))
+    recipes = stage_pack._load_recipes(RECIPES)
+    for asset in manifest["assets"]:
+        recipe_dir, pack = recipes[asset["id"]]
+        sources = {entry["path"]: entry["from"] for entry in pack["files"]}
+        assert set(sources) == {file["path"] for file in asset["files"]}
+        for file in asset["files"]:
+            source = sources[file["path"]]
+            if "recipe" in source:
+                committed = (recipe_dir / source["recipe"]).read_bytes()
+                assert _sha(committed) == file["sha256"], file["path"]
+            elif "url" in source:
+                assert source["url"].startswith("https://")
+                assert source["sha256"] == file["sha256"], file["path"]
+            else:
+                assert source["wrap_published"]["url"].startswith("https://")
+                assert len(source["wrap_published"]["sha256"]) == 64
