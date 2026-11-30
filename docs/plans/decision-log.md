@@ -22,6 +22,30 @@ Entry format:
 
 ## Entries
 
+### D-0110 - Adjudicated grades use `verified` or `adjudicated` per SPEC-0004 provenance (2026-11-30)
+- By: orchestrator, WP-1.7/SPEC-0004 R24
+- Question: after `apply-review`, a changed grade is the reviewer's own draft, so
+  a third family cannot be a second verifier of the original draft; how should
+  the adjudicator's decision be recorded?
+- Options: force `state: verified` + `adjudicated_by` everywhere (the generator
+  validator rejects it), or follow SPEC-0004's state rules per case.
+- Chosen: follow the schema. A `fix_grades` change (now drafted by the reviewer)
+  is verified by the third family: `state: verified`, `verified_by` appends the
+  adjudicator, `adjudicated_by` stays null, and the log keeps both the draft and
+  review grades. A `needs_adjudication` query (still drafted by the inkling)
+  takes the reviewer as the second participant and becomes `state: adjudicated`
+  with `adjudicated_by: llm:gemini-4-neon@2026-11-30`. Both pass the generator's
+  provenance validator; the adjudication log carries the adjudicator identity
+  and the apply run records `--adjudicated-by`. A log row with the adjudicator
+  identity/prompt hash would need a SPEC-0004/qrels-drafter schema change and is
+  deferred; `apply-review` overwriting the original `drafted_by` is the cause.
+- Revert: if the log schema gains the identity or `apply-review` preserves the
+  original drafter, the changed rows can become `adjudicated`; the decisions do
+  not change.
+- Links: [PR #108](https://github.com/bgeneto/seeky/pull/108),
+  [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) 4.6/5.5,
+  [D-0109](decision-log.md)
+
 ### D-0109 - The sdc-v2 review runs with prompt v1 on DeepSeek v4.1 Flash (2026-11-30)
 - By: orchestrator, WP-1.7/SPEC-0004 R24
 - Question: how is the pool reviewed, with which exact model/identity, and how
