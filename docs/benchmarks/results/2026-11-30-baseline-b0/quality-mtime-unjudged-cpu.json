@@ -1,0 +1,2070 @@
+{
+  "by_category": {
+    "conceptual": {
+      "explicit_zero": 0,
+      "queries": 37,
+      "relevant": 210,
+      "topk_rows": 740,
+      "unjudged": 530,
+      "unjudged_rate": 0.7162162162162162
+    },
+    "cross_language": {
+      "explicit_zero": 1,
+      "queries": 34,
+      "relevant": 24,
+      "topk_rows": 680,
+      "unjudged": 655,
+      "unjudged_rate": 0.9632352941176471
+    },
+    "exact_identifier": {
+      "explicit_zero": 6,
+      "queries": 40,
+      "relevant": 21,
+      "topk_rows": 800,
+      "unjudged": 773,
+      "unjudged_rate": 0.96625
+    },
+    "exploratory": {
+      "explicit_zero": 3,
+      "queries": 35,
+      "relevant": 412,
+      "topk_rows": 700,
+      "unjudged": 285,
+      "unjudged_rate": 0.40714285714285714
+    },
+    "filename_partial": {
+      "explicit_zero": 10,
+      "queries": 40,
+      "relevant": 13,
+      "topk_rows": 800,
+      "unjudged": 777,
+      "unjudged_rate": 0.97125
+    },
+    "known_item": {
+      "explicit_zero": 20,
+      "queries": 44,
+      "relevant": 23,
+      "topk_rows": 880,
+      "unjudged": 837,
+      "unjudged_rate": 0.9511363636363637
+    },
+    "mixed_semantic_metadata": {
+      "explicit_zero": 0,
+      "queries": 42,
+      "relevant": 62,
+      "topk_rows": 151,
+      "unjudged": 89,
+      "unjudged_rate": 0.5894039735099338
+    },
+    "needle_in_haystack": {
+      "explicit_zero": 0,
+      "queries": 50,
+      "relevant": 270,
+      "topk_rows": 1000,
+      "unjudged": 730,
+      "unjudged_rate": 0.73
+    }
+  },
+  "by_language": {
+    "cross_lingual": {
+      "explicit_zero": 1,
+      "queries": 34,
+      "relevant": 24,
+      "topk_rows": 680,
+      "unjudged": 655,
+      "unjudged_rate": 0.9632352941176471
+    },
+    "en": {
+      "explicit_zero": 10,
+      "queries": 146,
+      "relevant": 602,
+      "topk_rows": 2620,
+      "unjudged": 2008,
+      "unjudged_rate": 0.766412213740458
+    },
+    "non_latin_non_regression": {
+      "explicit_zero": 9,
+      "queries": 12,
+      "relevant": 8,
+      "topk_rows": 240,
+      "unjudged": 223,
+      "unjudged_rate": 0.9291666666666667
+    },
+    "other": {
+      "explicit_zero": 4,
+      "queries": 38,
+      "relevant": 36,
+      "topk_rows": 672,
+      "unjudged": 632,
+      "unjudged_rate": 0.9404761904761905
+    },
+    "pt": {
+      "explicit_zero": 16,
+      "queries": 92,
+      "relevant": 365,
+      "topk_rows": 1539,
+      "unjudged": 1158,
+      "unjudged_rate": 0.7524366471734892
+    }
+  },
+  "configuration": "default",
+  "judgments": {
+    "grade_counts": {
+      "0": 761,
+      "1": 793,
+      "2": 6054,
+      "3": 12042
+    },
+    "queries": 360,
+    "rows": 19650
+  },
+  "k": 20,
+  "level": "document",
+  "per_query": [
+    {
+      "query_id": "q-sdc-v1-000081",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000085",
+      "relevant": 3,
+      "returned": 20,
+      "unjudged": 17
+    },
+    {
+      "query_id": "q-sdc-v1-000091",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000093",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000094",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000097",
+      "relevant": 4,
+      "returned": 20,
+      "unjudged": 16
+    },
+    {
+      "query_id": "q-sdc-v1-000103",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000106",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000113",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000115",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000116",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000118",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000127",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000128",
+      "relevant": 4,
+      "returned": 20,
+      "unjudged": 16
+    },
+    {
+      "query_id": "q-sdc-v1-000143",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000154",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000189",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000190",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000195",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000202",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000205",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000209",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000223",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000226",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000236",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000243",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000244",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000245",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000246",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000247",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000251",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000252",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000254",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000257",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000258",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000260",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000263",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000265",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000268",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000269",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000272",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 17
+    },
+    {
+      "query_id": "q-sdc-v1-000275",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000277",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000278",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000280",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000281",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000287",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000288",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000289",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000290",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000291",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000292",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000295",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000298",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000299",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000302",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000303",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000304",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000309",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 18
+    },
+    {
+      "query_id": "q-sdc-v1-000310",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000312",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000313",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000315",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 18
+    },
+    {
+      "query_id": "q-sdc-v1-000316",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000318",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000336",
+      "relevant": 3,
+      "returned": 20,
+      "unjudged": 17
+    },
+    {
+      "query_id": "q-sdc-v1-000356",
+      "relevant": 2,
+      "returned": 20,
+      "unjudged": 18
+    },
+    {
+      "query_id": "q-sdc-v1-000386",
+      "relevant": 4,
+      "returned": 20,
+      "unjudged": 16
+    },
+    {
+      "query_id": "q-sdc-v1-000398",
+      "relevant": 5,
+      "returned": 20,
+      "unjudged": 15
+    },
+    {
+      "query_id": "q-sdc-v1-000401",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000402",
+      "relevant": 2,
+      "returned": 20,
+      "unjudged": 18
+    },
+    {
+      "query_id": "q-sdc-v1-000403",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000404",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 18
+    },
+    {
+      "query_id": "q-sdc-v1-000405",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000406",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000408",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000410",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000411",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000416",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000417",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000419",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000420",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000427",
+      "relevant": 2,
+      "returned": 20,
+      "unjudged": 18
+    },
+    {
+      "query_id": "q-sdc-v1-000429",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000430",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000431",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000433",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000439",
+      "relevant": 2,
+      "returned": 20,
+      "unjudged": 18
+    },
+    {
+      "query_id": "q-sdc-v1-000440",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000441",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000442",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000445",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000450",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000451",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000452",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000453",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000454",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 18
+    },
+    {
+      "query_id": "q-sdc-v1-000457",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000458",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000459",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000460",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000461",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000462",
+      "relevant": 2,
+      "returned": 20,
+      "unjudged": 18
+    },
+    {
+      "query_id": "q-sdc-v1-000465",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 17
+    },
+    {
+      "query_id": "q-sdc-v1-000467",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000469",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000470",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000471",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000475",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000569",
+      "relevant": 2,
+      "returned": 3,
+      "unjudged": 1
+    },
+    {
+      "query_id": "q-sdc-v1-000570",
+      "relevant": 2,
+      "returned": 3,
+      "unjudged": 1
+    },
+    {
+      "query_id": "q-sdc-v1-000571",
+      "relevant": 0,
+      "returned": 0,
+      "unjudged": 0
+    },
+    {
+      "query_id": "q-sdc-v1-000574",
+      "relevant": 4,
+      "returned": 6,
+      "unjudged": 2
+    },
+    {
+      "query_id": "q-sdc-v1-000575",
+      "relevant": 6,
+      "returned": 9,
+      "unjudged": 3
+    },
+    {
+      "query_id": "q-sdc-v1-000576",
+      "relevant": 2,
+      "returned": 8,
+      "unjudged": 6
+    },
+    {
+      "query_id": "q-sdc-v1-000580",
+      "relevant": 2,
+      "returned": 11,
+      "unjudged": 9
+    },
+    {
+      "query_id": "q-sdc-v1-000583",
+      "relevant": 0,
+      "returned": 0,
+      "unjudged": 0
+    },
+    {
+      "query_id": "q-sdc-v1-000584",
+      "relevant": 0,
+      "returned": 0,
+      "unjudged": 0
+    },
+    {
+      "query_id": "q-sdc-v1-000585",
+      "relevant": 2,
+      "returned": 9,
+      "unjudged": 7
+    },
+    {
+      "query_id": "q-sdc-v1-000586",
+      "relevant": 0,
+      "returned": 0,
+      "unjudged": 0
+    },
+    {
+      "query_id": "q-sdc-v1-000591",
+      "relevant": 2,
+      "returned": 8,
+      "unjudged": 6
+    },
+    {
+      "query_id": "q-sdc-v1-000593",
+      "relevant": 0,
+      "returned": 0,
+      "unjudged": 0
+    },
+    {
+      "query_id": "q-sdc-v1-000595",
+      "relevant": 0,
+      "returned": 0,
+      "unjudged": 0
+    },
+    {
+      "query_id": "q-sdc-v1-000597",
+      "relevant": 0,
+      "returned": 0,
+      "unjudged": 0
+    },
+    {
+      "query_id": "q-sdc-v1-000598",
+      "relevant": 0,
+      "returned": 0,
+      "unjudged": 0
+    },
+    {
+      "query_id": "q-sdc-v1-000600",
+      "relevant": 0,
+      "returned": 0,
+      "unjudged": 0
+    },
+    {
+      "query_id": "q-sdc-v1-000601",
+      "relevant": 1,
+      "returned": 3,
+      "unjudged": 2
+    },
+    {
+      "query_id": "q-sdc-v1-000608",
+      "relevant": 3,
+      "returned": 5,
+      "unjudged": 2
+    },
+    {
+      "query_id": "q-sdc-v1-000609",
+      "relevant": 2,
+      "returned": 4,
+      "unjudged": 2
+    },
+    {
+      "query_id": "q-sdc-v1-000610",
+      "relevant": 5,
+      "returned": 11,
+      "unjudged": 6
+    },
+    {
+      "query_id": "q-sdc-v1-000611",
+      "relevant": 1,
+      "returned": 1,
+      "unjudged": 0
+    },
+    {
+      "query_id": "q-sdc-v1-000612",
+      "relevant": 2,
+      "returned": 4,
+      "unjudged": 2
+    },
+    {
+      "query_id": "q-sdc-v1-000614",
+      "relevant": 4,
+      "returned": 7,
+      "unjudged": 3
+    },
+    {
+      "query_id": "q-sdc-v1-000617",
+      "relevant": 2,
+      "returned": 7,
+      "unjudged": 5
+    },
+    {
+      "query_id": "q-sdc-v1-000618",
+      "relevant": 3,
+      "returned": 9,
+      "unjudged": 6
+    },
+    {
+      "query_id": "q-sdc-v1-000620",
+      "relevant": 1,
+      "returned": 4,
+      "unjudged": 3
+    },
+    {
+      "query_id": "q-sdc-v1-000622",
+      "relevant": 0,
+      "returned": 0,
+      "unjudged": 0
+    },
+    {
+      "query_id": "q-sdc-v1-000624",
+      "relevant": 2,
+      "returned": 5,
+      "unjudged": 3
+    },
+    {
+      "query_id": "q-sdc-v1-000628",
+      "relevant": 0,
+      "returned": 0,
+      "unjudged": 0
+    },
+    {
+      "query_id": "q-sdc-v1-000629",
+      "relevant": 4,
+      "returned": 10,
+      "unjudged": 6
+    },
+    {
+      "query_id": "q-sdc-v1-000633",
+      "relevant": 0,
+      "returned": 0,
+      "unjudged": 0
+    },
+    {
+      "query_id": "q-sdc-v1-000634",
+      "relevant": 4,
+      "returned": 6,
+      "unjudged": 2
+    },
+    {
+      "query_id": "q-sdc-v1-000635",
+      "relevant": 0,
+      "returned": 0,
+      "unjudged": 0
+    },
+    {
+      "query_id": "q-sdc-v1-000638",
+      "relevant": 2,
+      "returned": 6,
+      "unjudged": 4
+    },
+    {
+      "query_id": "q-sdc-v1-000640",
+      "relevant": 0,
+      "returned": 0,
+      "unjudged": 0
+    },
+    {
+      "query_id": "q-sdc-v1-000641",
+      "relevant": 0,
+      "returned": 0,
+      "unjudged": 0
+    },
+    {
+      "query_id": "q-sdc-v1-000644",
+      "relevant": 0,
+      "returned": 0,
+      "unjudged": 0
+    },
+    {
+      "query_id": "q-sdc-v1-000646",
+      "relevant": 0,
+      "returned": 0,
+      "unjudged": 0
+    },
+    {
+      "query_id": "q-sdc-v1-000647",
+      "relevant": 3,
+      "returned": 10,
+      "unjudged": 7
+    },
+    {
+      "query_id": "q-sdc-v1-000648",
+      "relevant": 0,
+      "returned": 0,
+      "unjudged": 0
+    },
+    {
+      "query_id": "q-sdc-v1-000649",
+      "relevant": 1,
+      "returned": 2,
+      "unjudged": 1
+    },
+    {
+      "query_id": "q-sdc-v1-000657",
+      "relevant": 20,
+      "returned": 20,
+      "unjudged": 0
+    },
+    {
+      "query_id": "q-sdc-v1-000659",
+      "relevant": 20,
+      "returned": 20,
+      "unjudged": 0
+    },
+    {
+      "query_id": "q-sdc-v1-000672",
+      "relevant": 20,
+      "returned": 20,
+      "unjudged": 0
+    },
+    {
+      "query_id": "q-sdc-v1-000686",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000688",
+      "relevant": 20,
+      "returned": 20,
+      "unjudged": 0
+    },
+    {
+      "query_id": "q-sdc-v1-000690",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000697",
+      "relevant": 20,
+      "returned": 20,
+      "unjudged": 0
+    },
+    {
+      "query_id": "q-sdc-v1-000698",
+      "relevant": 20,
+      "returned": 20,
+      "unjudged": 0
+    },
+    {
+      "query_id": "q-sdc-v1-000701",
+      "relevant": 19,
+      "returned": 20,
+      "unjudged": 1
+    },
+    {
+      "query_id": "q-sdc-v1-000717",
+      "relevant": 6,
+      "returned": 20,
+      "unjudged": 14
+    },
+    {
+      "query_id": "q-sdc-v1-000720",
+      "relevant": 15,
+      "returned": 20,
+      "unjudged": 5
+    },
+    {
+      "query_id": "q-sdc-v1-000722",
+      "relevant": 11,
+      "returned": 20,
+      "unjudged": 9
+    },
+    {
+      "query_id": "q-sdc-v1-000724",
+      "relevant": 18,
+      "returned": 20,
+      "unjudged": 2
+    },
+    {
+      "query_id": "q-sdc-v1-000725",
+      "relevant": 20,
+      "returned": 20,
+      "unjudged": 0
+    },
+    {
+      "query_id": "q-sdc-v1-000728",
+      "relevant": 20,
+      "returned": 20,
+      "unjudged": 0
+    },
+    {
+      "query_id": "q-sdc-v1-000729",
+      "relevant": 20,
+      "returned": 20,
+      "unjudged": 0
+    },
+    {
+      "query_id": "q-sdc-v1-000733",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000735",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 17
+    },
+    {
+      "query_id": "q-sdc-v1-000739",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000740",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000741",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000742",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000745",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000746",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000750",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000753",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000754",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000755",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000757",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000758",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 18
+    },
+    {
+      "query_id": "q-sdc-v1-000763",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 17
+    },
+    {
+      "query_id": "q-sdc-v1-000766",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000767",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 18
+    },
+    {
+      "query_id": "q-sdc-v1-000768",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 17
+    },
+    {
+      "query_id": "q-sdc-v1-000770",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 18
+    },
+    {
+      "query_id": "q-sdc-v1-000771",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000773",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000776",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000778",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000779",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000782",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 18
+    },
+    {
+      "query_id": "q-sdc-v1-000785",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000786",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000788",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000789",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000792",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000795",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000798",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000799",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000800",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000801",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000806",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 18
+    },
+    {
+      "query_id": "q-sdc-v1-000809",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000810",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 18
+    },
+    {
+      "query_id": "q-sdc-v1-000814",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000816",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000817",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000818",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000819",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000820",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000824",
+      "relevant": 2,
+      "returned": 20,
+      "unjudged": 18
+    },
+    {
+      "query_id": "q-sdc-v1-000830",
+      "relevant": 2,
+      "returned": 20,
+      "unjudged": 18
+    },
+    {
+      "query_id": "q-sdc-v1-000836",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000837",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000842",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000843",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000845",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000849",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000850",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000853",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000855",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000856",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000858",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000859",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000860",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000862",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000863",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000866",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000867",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000869",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000870",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000871",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000874",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000875",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000878",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000880",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000883",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000885",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000886",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000888",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000891",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000893",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000896",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000899",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000905",
+      "relevant": 18,
+      "returned": 20,
+      "unjudged": 2
+    },
+    {
+      "query_id": "q-sdc-v1-000907",
+      "relevant": 19,
+      "returned": 20,
+      "unjudged": 1
+    },
+    {
+      "query_id": "q-sdc-v1-000908",
+      "relevant": 10,
+      "returned": 20,
+      "unjudged": 10
+    },
+    {
+      "query_id": "q-sdc-v1-000911",
+      "relevant": 13,
+      "returned": 20,
+      "unjudged": 7
+    },
+    {
+      "query_id": "q-sdc-v1-000912",
+      "relevant": 10,
+      "returned": 20,
+      "unjudged": 10
+    },
+    {
+      "query_id": "q-sdc-v1-000914",
+      "relevant": 3,
+      "returned": 20,
+      "unjudged": 17
+    },
+    {
+      "query_id": "q-sdc-v1-000919",
+      "relevant": 8,
+      "returned": 20,
+      "unjudged": 12
+    },
+    {
+      "query_id": "q-sdc-v1-000920",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000923",
+      "relevant": 20,
+      "returned": 20,
+      "unjudged": 0
+    },
+    {
+      "query_id": "q-sdc-v1-000926",
+      "relevant": 20,
+      "returned": 20,
+      "unjudged": 0
+    },
+    {
+      "query_id": "q-sdc-v1-000927",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000931",
+      "relevant": 17,
+      "returned": 20,
+      "unjudged": 3
+    },
+    {
+      "query_id": "q-sdc-v1-000933",
+      "relevant": 4,
+      "returned": 20,
+      "unjudged": 16
+    },
+    {
+      "query_id": "q-sdc-v1-000937",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000938",
+      "relevant": 7,
+      "returned": 20,
+      "unjudged": 13
+    },
+    {
+      "query_id": "q-sdc-v1-000939",
+      "relevant": 2,
+      "returned": 20,
+      "unjudged": 18
+    },
+    {
+      "query_id": "q-sdc-v1-000940",
+      "relevant": 6,
+      "returned": 20,
+      "unjudged": 14
+    },
+    {
+      "query_id": "q-sdc-v1-000941",
+      "relevant": 5,
+      "returned": 20,
+      "unjudged": 15
+    },
+    {
+      "query_id": "q-sdc-v1-000942",
+      "relevant": 3,
+      "returned": 20,
+      "unjudged": 17
+    },
+    {
+      "query_id": "q-sdc-v1-000944",
+      "relevant": 16,
+      "returned": 20,
+      "unjudged": 4
+    },
+    {
+      "query_id": "q-sdc-v1-000945",
+      "relevant": 18,
+      "returned": 20,
+      "unjudged": 2
+    },
+    {
+      "query_id": "q-sdc-v1-000946",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000947",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000949",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000951",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000954",
+      "relevant": 5,
+      "returned": 20,
+      "unjudged": 15
+    },
+    {
+      "query_id": "q-sdc-v1-000961",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000962",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000964",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000968",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000969",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000970",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000971",
+      "relevant": 5,
+      "returned": 20,
+      "unjudged": 15
+    },
+    {
+      "query_id": "q-sdc-v1-000973",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000977",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000978",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000979",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 18
+    },
+    {
+      "query_id": "q-sdc-v1-000982",
+      "relevant": 2,
+      "returned": 20,
+      "unjudged": 18
+    },
+    {
+      "query_id": "q-sdc-v1-000983",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000986",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000988",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000989",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000990",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000991",
+      "relevant": 1,
+      "returned": 20,
+      "unjudged": 19
+    },
+    {
+      "query_id": "q-sdc-v1-000992",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-000994",
+      "relevant": 7,
+      "returned": 20,
+      "unjudged": 13
+    },
+    {
+      "query_id": "q-sdc-v1-000999",
+      "relevant": 17,
+      "returned": 20,
+      "unjudged": 3
+    },
+    {
+      "query_id": "q-sdc-v1-001000",
+      "relevant": 8,
+      "returned": 20,
+      "unjudged": 12
+    },
+    {
+      "query_id": "q-sdc-v1-001001",
+      "relevant": 9,
+      "returned": 20,
+      "unjudged": 11
+    },
+    {
+      "query_id": "q-sdc-v1-001004",
+      "relevant": 17,
+      "returned": 20,
+      "unjudged": 3
+    },
+    {
+      "query_id": "q-sdc-v1-001005",
+      "relevant": 18,
+      "returned": 20,
+      "unjudged": 2
+    },
+    {
+      "query_id": "q-sdc-v1-001006",
+      "relevant": 13,
+      "returned": 20,
+      "unjudged": 7
+    },
+    {
+      "query_id": "q-sdc-v1-001008",
+      "relevant": 18,
+      "returned": 20,
+      "unjudged": 2
+    },
+    {
+      "query_id": "q-sdc-v1-001009",
+      "relevant": 5,
+      "returned": 20,
+      "unjudged": 15
+    },
+    {
+      "query_id": "q-sdc-v1-001010",
+      "relevant": 18,
+      "returned": 20,
+      "unjudged": 2
+    },
+    {
+      "query_id": "q-sdc-v1-001012",
+      "relevant": 8,
+      "returned": 20,
+      "unjudged": 12
+    },
+    {
+      "query_id": "q-sdc-v1-001016",
+      "relevant": 12,
+      "returned": 20,
+      "unjudged": 8
+    },
+    {
+      "query_id": "q-sdc-v1-001017",
+      "relevant": 20,
+      "returned": 20,
+      "unjudged": 0
+    },
+    {
+      "query_id": "q-sdc-v1-001020",
+      "relevant": 3,
+      "returned": 20,
+      "unjudged": 16
+    },
+    {
+      "query_id": "q-sdc-v1-001021",
+      "relevant": 11,
+      "returned": 20,
+      "unjudged": 9
+    },
+    {
+      "query_id": "q-sdc-v1-001023",
+      "relevant": 17,
+      "returned": 20,
+      "unjudged": 3
+    },
+    {
+      "query_id": "q-sdc-v1-001025",
+      "relevant": 8,
+      "returned": 20,
+      "unjudged": 12
+    },
+    {
+      "query_id": "q-sdc-v1-001027",
+      "relevant": 11,
+      "returned": 20,
+      "unjudged": 8
+    },
+    {
+      "query_id": "q-sdc-v1-001028",
+      "relevant": 18,
+      "returned": 20,
+      "unjudged": 2
+    },
+    {
+      "query_id": "q-sdc-v1-001029",
+      "relevant": 17,
+      "returned": 20,
+      "unjudged": 2
+    },
+    {
+      "query_id": "q-sdc-v1-001030",
+      "relevant": 6,
+      "returned": 20,
+      "unjudged": 14
+    },
+    {
+      "query_id": "q-sdc-v1-001034",
+      "relevant": 20,
+      "returned": 20,
+      "unjudged": 0
+    },
+    {
+      "query_id": "q-sdc-v1-001035",
+      "relevant": 0,
+      "returned": 20,
+      "unjudged": 20
+    },
+    {
+      "query_id": "q-sdc-v1-001039",
+      "relevant": 4,
+      "returned": 20,
+      "unjudged": 16
+    },
+    {
+      "query_id": "q-sdc-v1-001044",
+      "relevant": 12,
+      "returned": 20,
+      "unjudged": 8
+    },
+    {
+      "query_id": "q-sdc-v1-001045",
+      "relevant": 17,
+      "returned": 20,
+      "unjudged": 3
+    },
+    {
+      "query_id": "q-sdc-v1-001046",
+      "relevant": 10,
+      "returned": 20,
+      "unjudged": 10
+    },
+    {
+      "query_id": "q-sdc-v1-001048",
+      "relevant": 19,
+      "returned": 20,
+      "unjudged": 1
+    },
+    {
+      "query_id": "q-sdc-v1-001049",
+      "relevant": 20,
+      "returned": 20,
+      "unjudged": 0
+    },
+    {
+      "query_id": "q-sdc-v1-001052",
+      "relevant": 10,
+      "returned": 20,
+      "unjudged": 10
+    },
+    {
+      "query_id": "q-sdc-v1-001054",
+      "relevant": 12,
+      "returned": 20,
+      "unjudged": 8
+    },
+    {
+      "query_id": "q-sdc-v1-001055",
+      "relevant": 20,
+      "returned": 20,
+      "unjudged": 0
+    }
+  ],
+  "qrels": "qrels.dev.documents.jsonl",
+  "queries": "queries.dev.jsonl",
+  "queries_without_results": 18,
+  "run": "run.trec",
+  "schema_version": 1,
+  "totals": {
+    "explicit_zero": 40,
+    "queries": 304,
+    "relevant": 1035,
+    "topk_rows": 5751,
+    "unjudged": 4676,
+    "unjudged_rate": 0.813075986784907
+  }
+}
