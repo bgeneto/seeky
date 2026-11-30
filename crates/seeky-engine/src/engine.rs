@@ -22,10 +22,10 @@ use seeky_core::{
     GovernorCeilings, HardwareProfile, HitSnippet, IndexHealth, IndexProgress, IndexSummary,
     MeasurementTable, MetadataFilter, ProviderAvailability, ProviderDiagnostics, ProviderEvent,
     ProviderEventSink, ProviderId, ProviderKind, ProviderPolicy, ProvisionCapabilities,
-    QueryCacheConfig, QueryEmbeddingProbe, QueryEmbeddingTiming, RankingConfig, ReindexScope,
-    ResolvedFilter, Root, RootCoverage, RootId, SearchMode, SearchOptions, SearchOutcome,
-    SearchRequest, SearchResponse, SearchSessionOptions, SearchTelemetry, SearchUpdate,
-    SessionConfig, SessionId, Supersession, TextEmbedder,
+    QueryCacheConfig, QueryEmbeddingProbe, QueryEmbeddingTiming, RankedOutcome, RankingConfig,
+    ReindexScope, ResolvedFilter, Root, RootCoverage, RootId, SearchMode, SearchOptions,
+    SearchOutcome, SearchRequest, SearchResponse, SearchSessionOptions, SearchTelemetry,
+    SearchUpdate, SessionConfig, SessionId, Supersession, TextEmbedder,
 };
 use seeky_infer::{ModelRegistry, OrtRuntimeConfig};
 use seeky_provision::SemanticParity;
@@ -1758,6 +1758,206 @@ impl Engine {
             depth: result.depth,
             filter: result.filter,
             telemetry,
+        })
+    }
+
+    /// Evaluation-only ablation entry point (SPEC-0010-R58; additive v1.2).
+    ///
+    /// Returns the frozen [`SearchOutcome`] of [`Self::search_with`] plus a
+    /// [`seeky_core::RankingDiagnostics`] assembled from the same pass, so
+    /// `seeky-bench` can read the ablation signals, the dedupe report, the
+    /// rerank outcome, the stage events, and the shortfall without calling a
+    /// stage module. The pass runs the engine's authoritative
+    /// [`RankingConfig`] (the one `set_ranking_config` writes and the session
+    /// path uses); the v1.1 `search`/`search_with` as-built configuration is
+    /// untouched.
+    ///
+    /// This is never a Tauri command and it changes no v1 response shape or
+    /// score. The diagnostics carry IDs, scores, counts, and rule identities
+    /// only — never query text, a title, a file name, or a path (R55, R58).
+    ///
+    /// # Errors
+    ///
+    /// The same typed errors as [`Self::search_with`], plus the typed ranking
+    /// failures of SPEC-0010 §4.4 (invalid config, non-finite backend score,
+    /// cancellation) mapped onto [`EngineError`].
+    pub fn search_ranked(
+        &self,
+        request: &SearchRequest,
+        options: &SearchOptions,
+    ) -> Result<RankedOutcome> {
+        if options.filters.is_some() && options.mode != SearchMode::Evaluation {
+            return Err(EngineError::InvalidInput(
+                "metadata filters require evaluation mode".into(),
+            ));
+        }
+        let limit = match options.mode {
+            SearchMode::Interactive => request.limit.unwrap_or(20).clamp(1, 50),
+            SearchMode::Evaluation => {
+                let Some(limit) = request.limit else {
+                    return Err(EngineError::InvalidInput(
+                        "evaluation search requires an explicit limit".into(),
+                    ));
+                };
+                if !(1..=1000).contains(&limit) {
+                    return Err(EngineError::InvalidInput(
+                        "evaluation limit must be in 1..=1000".into(),
+                    ));
+                }
+                limit
+            }
+        };
+        let started = Instant::now();
+        let _span = tracing::info_span!("search.ranked", limit).entered();
+        // R6/R18: the query counts as interactive work, so indexing never holds
+        // it back and no lock spans a stage.
+        let _query = self.inner.scheduler.query_guard();
+        let ranking = self.ranking_config();
+
+        let semantic_used = ensure_engine(&self.inner).is_ok()
+            && semantic_ready(&self.inner)
+            && self
+                .inner
+                .store
+                .read()
+                .map(|snapshot| {
+                    snapshot.dense_available() && dense_space_matches(&self.inner, &snapshot)
+                })
+                .unwrap_or(false);
+        let mut query_embedding = None;
+        let query_vector = if semantic_used {
+            let embed_started = Instant::now();
+            let embedded = {
+                let embedder = self
+                    .inner
+                    .engine
+                    .lock()
+                    .map_err(|_| internal!("engine lock poisoned"))?
+                    .clone();
+                match embedder {
+                    Some(embedder) => {
+                        let identity = embedder.descriptor().model_identity();
+                        embedder
+                            .embed_query(&request.query)
+                            .map(|vector| (Some(vector.values), Some(identity)))
+                    }
+                    None => Ok((None, None)),
+                }
+            };
+            match embedded {
+                Ok((vector, identity)) => {
+                    if options.telemetry && vector.is_some() {
+                        query_embedding = Some(QueryEmbeddingTiming {
+                            duration_ns: elapsed_ns(embed_started),
+                            cache_hit: false,
+                            model: identity,
+                        });
+                    }
+                    vector
+                }
+                // The v1 fail-open rule: an embedding failure degrades to
+                // lexical-only, it never fails the pass.
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+
+        let filter = match &options.filters {
+            Some(filter) => Some(self.resolve_filter(filter)?),
+            None => None,
+        };
+
+        // The engine owns the reranker and the process-local score cache (WP-4.8
+        // wiring); the default build has no model and reports `NoModel`.
+        let reranker = self
+            .inner
+            .reranker
+            .read()
+            .ok()
+            .and_then(|slot| slot.clone());
+        let outcome = {
+            let snapshot = self.inner.store.read()?;
+            let allowed = filter
+                .as_ref()
+                .map(|filter| snapshot.filter_file_set(filter))
+                .transpose()?;
+            let wiring = RerankWiring {
+                reranker: reranker.as_deref(),
+                cache: Some(&self.inner.rerank_cache),
+                per_pair_ms: None,
+                clock: None,
+            };
+            seeky_search::search_with_ranking_reranked_in(
+                &seeky_search::SearchParameters {
+                    query: &request.query,
+                    query_vector: query_vector.as_deref(),
+                    limit,
+                    candidate_depths: CandidateDepths {
+                        filename: ranking.candidate.filename,
+                        lexical: ranking.candidate.lexical,
+                        dense: ranking.candidate.dense,
+                    },
+                    filter: filter.as_ref(),
+                    filter_support: FilterSupport::FULL,
+                    allowed_files: allowed.as_ref(),
+                    first_stage: seeky_search::FirstStage {
+                        lexical: snapshot.lexical()?,
+                        filename: snapshot.filename()?,
+                        vector: snapshot.vector(seeky_core::Modality::Text)?,
+                    },
+                    hydration: &snapshot,
+                    dedupe_hydration: Some(&snapshot),
+                    telemetry: options.telemetry,
+                },
+                &ranking,
+                None,
+                &QueryEnvironment::default(),
+                &wiring,
+            )
+            .map_err(|error| map_search_error(error.into()))?
+        };
+
+        // SPEC-0010 §4.3: the diagnostics projection drops the query text, the
+        // document groups, duplicate clusters, and every path. Build it before
+        // the outcome's fields are moved into the v1 shape.
+        let ranking_diagnostics = outcome.diagnostics();
+        let result = outcome.into_result();
+        let backend = self
+            .inner
+            .engine
+            .lock()
+            .map_err(|_| internal!("engine lock poisoned"))?
+            .as_ref()
+            .map(|engine| engine.descriptor().provider.label().to_ascii_uppercase())
+            .unwrap_or_else(|| "BM25".to_string());
+        let response = SearchResponse {
+            hits: result.hits,
+            backend,
+            semantic_used: query_vector.is_some(),
+            took_ms: started.elapsed().as_millis() as u64,
+        };
+        let telemetry = if options.telemetry {
+            Some(SearchTelemetry {
+                schema_version: SearchTelemetry::SCHEMA_VERSION,
+                delivery_stage: DeliveryStage::Single,
+                total_ns: elapsed_ns(started),
+                query_embedding,
+                stages: result.stages,
+                results_requested: limit,
+                results_returned: response.hits.len(),
+            })
+        } else {
+            None
+        };
+        Ok(RankedOutcome {
+            outcome: SearchOutcome {
+                response,
+                depth: result.depth,
+                filter: result.filter,
+                telemetry,
+            },
+            ranking: ranking_diagnostics,
         })
     }
 
