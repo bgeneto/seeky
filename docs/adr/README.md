@@ -61,3 +61,4 @@ Template: [`_template.md`](_template.md).
 | [0036](0036-q4-gate-counts-collapsible-duplicates.md) | Gate Q4 counts only collapsible duplicates and family recall | Accepted (maintainer decision, 2026-11-29) |
 | [0037](0037-d2-default-download-350-mb.md) | Default first-run download budget D2 is 350 MB | Accepted (maintainer decision, 2026-11-29) |
 | [0038](0038-release-1-0-cpu-only-npu-deferred.md) | Release 1.0 ships CPU-only; NPU acceleration is deferred | Accepted (maintainer decision, 2026-11-29) |
+| [0039](0039-config-snapshot-v2-rebaseline.md) | The v2 config-snapshot schema re-baselines the WP-1.8 smoke gate | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) |

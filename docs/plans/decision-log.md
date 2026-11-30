@@ -22,6 +22,34 @@ Entry format:
 
 ## Entries
 
+### D-0093 — The schema-2 snapshot re-baselines the WP-1.8 gate once (2026-11-30)
+- By: orchestrator; accepted by the delegated reviewer under ADR-0029
+- Question: does the declared `EngineConfigSnapshot` schema-2 bump (SPEC-0002 v2
+  R41) authorize re-baselining the WP-1.8 smoke gate, whose only failure is the
+  config-hash equality?
+- Options: one-time override under an Accepted ADR; a new baseline report; widen
+  the threshold; keep a schema-1 hash in a schema-2 build.
+- Chosen: one-time override under
+  [ADR-0039](../adr/0039-config-snapshot-v2-rebaseline.md), named explicitly for
+  PR #95 and SPEC-0002 v2 schema 2. Only baseline-to-candidate config-hash
+  equality is waived; the 1.0-point nDCG@10 ceiling, all-clean and
+  repeat-equals-candidate hashes, current-`main` baseline, frozen
+  `sdc-smoke-v1`, test-exposure, and ranking invariants stay. B0's schema-1
+  hashes are never compared with schema-2 runs; the next perf comparison starts
+  a schema-2 baseline. The B0 numbers stay as measured. The maintainer-applied
+  `smoke-rebaseline` label step is delegated to the orchestrator under ADR-0029
+  because it is the documented, reversible override in the same gate.
+  SPEC-0003's v0.5 wording ("their config-hash baseline is unchanged") means the
+  v1/v1.1 *run-record* schema stays 1; the engine snapshot hash changes once, and
+  a v0.6 changelog row records that reading without editing any requirement.
+- Revert: revert the smoke-gate re-baseline commit/PR and ADR-0039's
+  authorization; there is no threshold to undo.
+- Links: [ADR-0039](../adr/0039-config-snapshot-v2-rebaseline.md),
+  [SPEC-0002](../specs/SPEC-0002-engine-api.md) §10/R41/§10.5.7,
+  [PR #95](https://github.com/bgeneto/seeky/pull/95),
+  [B0 report](../benchmarks/results/2026-11-30-baseline-b0/report.md),
+  [smoke-gate activation](../benchmarks/smoke-gate-activation.md)
+
 ### D-0092 — B0 performance is recorded on the supported-format `sdc-s` subset (2026-11-30)
 - By: orchestrator, WP-1.7
 - Question: which deployment and corpus define the B0 performance baseline, and

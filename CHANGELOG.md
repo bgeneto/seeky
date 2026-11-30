@@ -606,6 +606,12 @@ roadmap (§6), with the date.
   HTML file because of an unsupported regular-expression backreference.
 
 ### Changed
+- The WP-1.8 smoke gate is re-baselined once for the SPEC-0002 v2
+  config-snapshot schema under [ADR-0039](docs/adr/0039-config-snapshot-v2-rebaseline.md):
+  only the baseline-to-candidate config-hash equality is waived; the 1.0-point
+  nDCG@10 ceiling, clean/repeat-equal hashes, current-`main` baseline, frozen
+  `sdc-smoke-v1`, and test-exposure rules are unchanged, and schema-1 B0 hashes
+  are never compared across the bump (D-0093).
 - First-stage retrieval now goes exclusively through the `LexicalIndex`,
   `FilenameIndex`, and `VectorIndex` traits in `seeky-core` (WP-2.5,
   SPEC-0006 R20–R24); the as-built FTS5, SQL-filename, and exact-f32 adapters
