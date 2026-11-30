@@ -1,6 +1,6 @@
 # ADR-0048 - The 1.0 default retrieval stack is confirmed on `dev`
 
-- **Status:** Proposed (delegated review pending, ADR-0029)
+- **Status:** Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029)
 - **Date:** 2026-11-30
 - **Related:** [ADR-0030](0030-lexical-engine-and-analyzer.md),
   [ADR-0031](0031-filename-index.md), [ADR-0034](0034-dense-vector-index-and-quantization.md),

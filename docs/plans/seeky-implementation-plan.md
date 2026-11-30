@@ -689,7 +689,7 @@ Rules:
 - **R27 UI merged** ([PR #125](https://github.com/bgeneto/seeky/pull/125)): a failed session keeps the last list, shows one localized cause-keyed error and a retry; completed/cancelled/superseded stay clean; 221 unit tests green.
 - **Q1 identifier repair merged:** required identifier terms lift weighted nDCG@10 by **+11.48** [+7.82, +15.26] on `sdc-v2` dev (same index, `exact_identifier` +17.72) with Recall@100 a tie; no config default moved.
 - **Q1 MMR/fusion candidates not decided:** both evals were refused by the short-list guard (q195: 92 hits at the 100 cutoff), so the defaults stay and the harness fix is queued (D-0138).
-- **Stage C on dev (ADR-0048):** the 1.0 default stack weighs 45.66 weighted nDCG@10 vs BM25-only 28.98 and dense-only 33.34; `bekko-a8m` stays, the two challengers are a tie from Stage A/B (packs not retained), and no held-out confirmation exists (ADR-0047).
+- **Stage C on dev (ADR-0048):** the 1.0 default stack weighs 45.66 weighted nDCG@10 vs BM25-only 28.98 and dense-only 33.34; `bekko-a8m` stays (no challenger `dev` evidence; Stage B favored it), and no held-out confirmation exists (ADR-0047).
 - **Split decision (maintainer, ADR-0047):** 1.0 decides on the full `sdc-v2` dev split; the SDC `test` split stays sealed and the test pool is off the 1.0 path (supersedes D-0135/D-0136). Reports disclose the missing held-out confirmation.
 - **Wave 2:** Q3 merged; L1 and Q2 in review; H1 red on a platform-dependent symlink test, sent back. The sdc-v2 test pool is off the 1.0 path: Stage C runs on `dev` and `test` stays sealed ([ADR-0047](../adr/0047-release-1-0-decides-on-dev.md), D-0139).
 - **Records:** SPEC-0008 R6/R8 moved to Implemented on their named tests; WP-7.9 R57-R60 recorded; audit A8 CSP half closed.

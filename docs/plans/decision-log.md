@@ -22,6 +22,22 @@ Entry format:
 
 ## Entries
 
+### D-0140 - ADR-0048 accepted; the stack is final for 1.0 (2026-11-30)
+- By: acceptance reviewer `llm:deepseek-flash@2026-11-30`, recorded by the orchestrator
+- Question: confirm the 1.0 default retrieval stack on the `dev` split under
+  ADR-0047 decision 4.
+- Evidence: Stage C dev 45.66 weighted nDCG@10 (BM25-only 28.98, dense-only
+  33.34), the identifier repair +11.48 [+7.82, +15.26], no category below -2.0.
+  The reviewer re-verified every number, the corrected Stage A spread
+  (67.54/66.89/63.24) and Stage B ordering (a8m 71.99 vs 66.42/65.54).
+- Chosen: accept ADR-0048 (delegated). The non-Latin slice (n=11, -4.89)
+  remains a disclosed finding with a paired slice bootstrap owed; Q2 is claimed
+  only on categories. No locked budget or default value changed.
+- Revert: supersede ADR-0048; the stack ADRs return to provisional.
+- Links: [ADR-0048](../adr/0048-1-0-default-stack-confirmed-on-dev.md),
+  [Stage C report](../benchmarks/results/2026-11-30-stage-c-dev/report.md),
+  ADR-0047
+
 ### D-0139 - The test pool leaves the 1.0 path; Stage C runs on dev (2026-11-30)
 - By: maintainer, WP-1.7, ADR-0047
 - Question: D-0136 left the `sdc-v2` test pool and every test confirmation
