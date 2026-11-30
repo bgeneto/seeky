@@ -516,6 +516,31 @@ class SelectionTests(AdjudicationFixture):
         self.assertFalse(payload["draft"]["reason_recorded"])
 
 
+class RejectEvidenceTests(AdjudicationFixture):
+    def test_a_reject_dispute_evidence_states_the_reject_and_a_zero(self):
+        # The third family must see the reviewer's reject and notes, plus the
+        # implicit per-document grade 0 it is asked to decide (D-0118).
+        reject = review_row("q2", "reject", notes="searched every listed document; none answers")
+        dispute = self.plan(review_rows=[], reject_rows=[reject]).disputes[0]
+        evidence = build_evidence(
+            dispute=dispute,
+            query=QUERIES["q2"],
+            document=self.documents["doc-c"],
+            passage_rows=[row for row in self.rows("qrels.draft.passages.jsonl")
+                          if row["query_id"] == "q2" and row["document_id"] == "doc-c"],
+            set_id="sdc-v2",
+            base_set_id="sdc-v1",
+            split="dev",
+            limits=ReviewLimits(),
+        )
+        payload = json.loads(evidence.message)
+        self.assertEqual(payload["dispute"]["kind"], "changed_grade")
+        self.assertEqual(payload["review"]["verdict"], "reject")
+        self.assertEqual(payload["review"]["document"]["grade"], 0)
+        self.assertEqual(payload["dispute"]["document_id"], "doc-c")
+        self.assertIn("none answers", payload["review"]["notes"])
+
+
 class ReplyTests(AdjudicationFixture):
     def test_a_valid_reply_becomes_the_fixed_row_shape(self):
         row = parse_adjudication_reply(reply("q3", "doc-a", grade=3), self.evidence("q3", "doc-a"))
