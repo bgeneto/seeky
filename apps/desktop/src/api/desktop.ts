@@ -40,11 +40,13 @@ export interface DesktopTransport {
   listen<T>(event: string, handler: (payload: T) => void): Promise<Unsubscribe>;
 }
 
-/** The commands WP-7.3 may call (SPEC-0014-R18, SPEC-0002 §10.4.5). */
+/** The commands the desktop client may call (SPEC-0014-R18, R52, SPEC-0002 §10.4.5). */
 export const COMMANDS = {
   startSearch: "start_search",
   cancelSearch: "cancel_search",
   getCapabilities: "get_capabilities",
+  openDocument: "open_document",
+  revealDocument: "reveal_document",
 } as const;
 
 /** The capability push channel (SPEC-0014 §4.8.2). */
@@ -73,6 +75,18 @@ export interface DesktopApi {
    */
   cancelSearch(sessionId: SessionId): Promise<CancelOutcome>;
   getCapabilities(): Promise<ProvisionCapabilities>;
+  /**
+   * The preview's primary action (R52): the shell opens an allowlisted
+   * document and reveals everything else. It takes the document id only; the
+   * path is resolved inside the shell from the engine and never crosses the
+   * webview boundary.
+   */
+  openDocument(documentId: string): Promise<void>;
+  /**
+   * The preview's secondary action (R52): the shell always reveals the
+   * document in the system file manager, never opens it.
+   */
+  revealDocument(documentId: string): Promise<void>;
   /** Re-read the capability state after the engine announces a change. */
   onCapabilitiesChanged(listener: () => void): Promise<Unsubscribe>;
 }
@@ -136,6 +150,12 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
         COMMANDS.getCapabilities,
       );
       return Array.isArray(capabilities) ? capabilities : [];
+    },
+    async openDocument(documentId) {
+      await transport.invoke<void>(COMMANDS.openDocument, { id: documentId });
+    },
+    async revealDocument(documentId) {
+      await transport.invoke<void>(COMMANDS.revealDocument, { id: documentId });
     },
     onCapabilitiesChanged(listener) {
       return transport.listen(CAPABILITIES_CHANGED_EVENT, () => listener());
