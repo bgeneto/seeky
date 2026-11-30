@@ -761,6 +761,54 @@ class ApplyTests(AdjudicationFixture):
         return [json.loads(line) for line in
                 (self.root / "applied" / name).read_text(encoding="utf-8").splitlines()]
 
+    def test_a_high_adjudicated_grade_drops_zero_graded_evidence(self):
+        # The drafter may cite a passage it graded 0; assembly refuses a grade
+        # 2/3 without a positive, decided passage, so apply must replace it.
+        pool = self.root / "pool-zero-evidence"
+        pool.mkdir()
+        documents = [
+            json.loads(line)
+            for line in (self.paths["pool"] / "qrels.draft.documents.jsonl").read_text(encoding="utf-8").splitlines()
+        ]
+        doc = next(row for row in documents if row["document_id"] == "doc-c")
+        doc["evidence_passage_ids"] = ["doc-c:p:b-0002"]
+        write_jsonl(pool / "qrels.draft.documents.jsonl", documents)
+        passages = [
+            json.loads(line)
+            for line in (self.paths["pool"] / "qrels.draft.passages.jsonl").read_text(encoding="utf-8").splitlines()
+        ]
+        zero = json.loads(json.dumps(next(row for row in passages if row["passage_id"] == "doc-c:p:b-0001")))
+        zero["passage_id"], zero["grade"] = "doc-c:p:b-0002", 0
+        passages.append(zero)
+        write_jsonl(pool / "qrels.draft.passages.jsonl", passages)
+
+        self.apply(pool_dir=pool, adjudication_path=self.log())
+        row = next(item for item in self.applied() if item["document_id"] == "doc-c")
+        self.assertEqual(row["evidence_passage_ids"], ["doc-c:p:b-0001"])
+
+    def test_a_high_adjudicated_grade_without_positive_evidence_is_refused(self):
+        pool = self.root / "pool-no-evidence"
+        pool.mkdir()
+        documents = [
+            json.loads(line)
+            for line in (self.paths["pool"] / "qrels.draft.documents.jsonl").read_text(encoding="utf-8").splitlines()
+        ]
+        doc = next(row for row in documents if row["document_id"] == "doc-c")
+        doc["evidence_passage_ids"] = ["doc-c:p:b-0002"]
+        write_jsonl(pool / "qrels.draft.documents.jsonl", documents)
+        passages = [
+            json.loads(line)
+            for line in (self.paths["pool"] / "qrels.draft.passages.jsonl").read_text(encoding="utf-8").splitlines()
+        ]
+        passages = [row for row in passages if row["passage_id"] != "doc-c:p:b-0001"]
+        zero = json.loads(json.dumps(passages[0]))
+        zero["passage_id"], zero["document_id"], zero["grade"] = "doc-c:p:b-0002", "doc-c", 0
+        passages.append(zero)
+        write_jsonl(pool / "qrels.draft.passages.jsonl", passages)
+
+        with self.assertRaises(AdjudicationError):
+            self.apply(pool_dir=pool, adjudication_path=self.log())
+
     def test_apply_writes_a_new_directory_and_never_touches_the_pool(self):
         # SPEC-0004 §4.7: drafts are mutable only through a new artifact.
         before = {path.name: path.read_bytes() for path in self.paths["pool"].iterdir()}

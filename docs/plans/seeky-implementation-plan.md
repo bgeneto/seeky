@@ -709,6 +709,12 @@ Rules:
   adjudication) and moved the open gate from 9,054 to 7,507 unjudged pairs —
   exactly the 193 still-unreviewed queries. Every other gate passes, so a
   complete review plus adjudication closes the publication gate.
+- **Publication mechanics validated:** after fixing an evidence inconsistency
+  that hit 12 of 9,288 simulated decisions (D-0119), a fully adjudicated
+  simulation passed all eight `check` gates with `pool_unjudged: 0`, and
+  `judgments publish` to a temp path plus strict `judgments validate` both
+  exit 0. The simulated artifacts were deleted; nothing fabricated is
+  committed.
 - **Tooling on main:** prompt-v1 review and third-family adjudication (121
   tests, incl. the think-block parser, the fatal-402 abort, the reject path,
   and failure diagnostics), `sdc-v2 filter-review` (D-0116/D-0118), sdc-v2

@@ -22,6 +22,33 @@ Entry format:
 
 ## Entries
 
+### D-0119 - An adjudicated grade 2/3 must cite a positive, decided passage (2026-11-30)
+- By: orchestrator, SPEC-0004 5.5/SPEC-0006
+- Question: the full-chain simulation (every pair adjudicated) failed assembly
+  with `PROVENANCE_INCOMPLETE` on 12 documents; why?
+- Evidence: 12 of 9,288 decided documents carried the drafter's evidence
+  passage ids into the adjudicated row, and those passages were graded 0 (the
+  drafter can cite what it graded 0). The assembler rightly refuses a verified
+  or adjudicated grade 2/3 whose evidence is not a decided positive passage.
+  Example: `q-sdc-v1-000085`/`doc-contracts-en-04232` cited `p:b-0003` graded 0.
+- Options: relax the assembler rule (weakens provenance), adjudicate passages
+  in a new reply schema (prompt v2), or make the apply step pick valid evidence.
+- Chosen: `apply-adjudication`, for an adjudicated grade of 2 or 3, keeps only
+  evidence ids whose passage is graded 1 or higher and otherwise falls back to
+  the document's positive passages, which the same step marks decided; if none
+  exists it raises the typed error. Grades 0 and 1 are unchanged. This is the
+  adjudicator's decision applied to the evidence it already cites, not a new
+  grade by the tool.
+- Proof: with the fix the fully adjudicated simulation assembled 9,288
+  documents and 12,969 passages, all eight `sdc_v2 check` gates pass with
+  `pool_unjudged: 0`, and `judgments publish` (to a temp path) plus strict
+  `judgments validate` both exit 0 (51,340 documents, 69,896 passages). The
+  simulated artifacts were deleted; no judgment of record was written.
+- Revert: only with a different evidence rule in SPEC-0006/SPEC-0004.
+- Links: [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) 5.5,
+  [SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md),
+  [D-0118](decision-log.md)
+
 ### D-0118 - Rejected queries are adjudicated pair by pair, never dropped (2026-11-30)
 - By: orchestrator, SPEC-0004 5.5/5.6
 - Question: the dry-run assembly on real data passed every gate except

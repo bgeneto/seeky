@@ -959,13 +959,19 @@ def _apply_one(
     row["grade"] = entry["adjudicated_grade"]
     if row["grade"] == 0:
         row["evidence_passage_ids"] = []
-    elif not row.get("evidence_passage_ids"):
-        row["evidence_passage_ids"] = _evidence_for(row, passage_rows)
-    if row["grade"] >= 2 and not row.get("evidence_passage_ids"):
-        raise AdjudicationError(
-            f"{key[0]}/{key[1]}: adjudicated grade {row['grade']} needs an evidence passage, "
-            "and the document has no positive passage judgment to cite"
-        )
+    elif row["grade"] >= 2:
+        # The drafter can cite an evidence passage it graded 0; the assembler
+        # rightly refuses a grade 2/3 without a positive, decided passage, so
+        # keep only positive ones and fall back to this document's positive
+        # passages (which are decided below).
+        positive = {item["passage_id"] for item in passage_rows if item["grade"] >= 1}
+        kept = [pid for pid in (row.get("evidence_passage_ids") or []) if pid in positive]
+        row["evidence_passage_ids"] = kept or _evidence_for(row, passage_rows)
+        if not row["evidence_passage_ids"]:
+            raise AdjudicationError(
+                f"{key[0]}/{key[1]}: adjudicated grade {row['grade']} needs an evidence passage, "
+                "and the document has no positive passage judgment to cite"
+            )
     if category == "exploratory" and row["grade"] >= 2 and not row.get("subtopic_labels"):
         raise AdjudicationError(
             f"{key[0]}/{key[1]}: exploratory grade {row['grade']} needs subtopic labels, "
