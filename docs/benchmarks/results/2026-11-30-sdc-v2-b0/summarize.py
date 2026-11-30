@@ -128,7 +128,7 @@ def main() -> int:
         add("")
         add("| Metric | Delta (points) | 95 % CI (points) | p | Holm p | Significance |")
         add("|---|---:|---|---:|---:|---|")
-        for key, metric_label in MACRO_METRICS + [("family_recall_10", "Family Recall@10")]:
+        for key, metric_label in [("weighted_primary", "Weighted nDCG@10 (primary)")] + MACRO_METRICS + [("family_recall_10", "Family Recall@10")]:
             m = comp["metrics"].get(key)
             if m is None:
                 continue
@@ -202,8 +202,10 @@ def main() -> int:
     summary_path = Path(__file__).resolve().parents[4] / "bench" / "qrels" / "sdc" / "sdc-v2" / "judgment-set.json"
     try:
         set_header = load(summary_path)
-        pooled = set_header.get("pool_unjudged") or set_header.get("unjudged_pairs")
-        if isinstance(pooled, int):
+        pooled = set_header.get("pool_unjudged")
+        if pooled is None:
+            pooled = set_header.get("unjudged_pairs")
+        if isinstance(pooled, int) and pooled > 0:
             add(f"Pooled pairs left unjudged in `sdc-v2`: **{pooled}**. They are")
             add("disclosed, never graded 0, and they lower the achievable nDCG of")
             add("every system equally because the pool is shared.")
