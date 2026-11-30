@@ -12,6 +12,16 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- `tools/pool-drafter` and the versioned
+  [pool judgment brief](docs/benchmarks/pool-judgment-brief.md) v1
+  (SPEC-0004 R24 §5.6, ADR-0028): builds the depth-20 pool of TREC runs
+  against a published SDC judgment set and drafts a candidate judgment for
+  every unjudged pooled pair through an OpenAI-compatible endpoint (at most 16
+  concurrent requests), with validated replies, a resumable cache, and
+  `state: draft` records for a second-model review; `qrels-drafter` stays
+  offline. The `sdc-v2` dev pool (BM25-only, PoC hybrid, dense-only on the
+  post-mtime index; D-0104) has 9,288 unjudged pairs, drafted by
+  Inkling-2-Mini into `bench/qrels/sdc/pool-drafts/sdc-v2/dev/`.
 - Progressive search UI (WP-7.3, SPEC-0014 v2 R18-R30): a typed session client,
   identity-preserving incremental results over `Instant`/`Hybrid`/`Refined`/
   `Reranked`, stale/duplicate/terminal discard, cancel/supersede, a

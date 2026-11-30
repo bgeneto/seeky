@@ -1,0 +1,13 @@
+[project]
+name = "pool-drafter"
+version = "0.1.0"
+description = "Depth-20 pool drafting for SDC judgment sets (development only)"
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+authors = [{ name = "Seeky contributors" }]
+dependencies = []
+
+# Intentionally no build-system: used from the repository with
+# PYTHONPATH=tools/pool-drafter. Standard library only; never ships and is
+# never imported by an engine crate.

@@ -1,0 +1,95 @@
+"""Minimal OpenAI-compatible chat client (stdlib only).
+
+This is the only module that opens a socket. The API key comes from an
+environment variable and is never written to disk, logged, or put in an
+error message. Use it only for synthetic, redistributable corpora such as
+SDC (ADR-0028 decision 4).
+"""
+
+from __future__ import annotations
+
+import json
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from typing import Protocol
+
+RETRY_STATUS = {408, 409, 425, 429, 500, 502, 503, 504}
+
+
+class ClientError(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class Completion:
+    content: str
+    fingerprint: str | None
+    usage: dict
+
+
+class ChatClient(Protocol):
+    def complete(self, messages: list[dict]) -> Completion: ...
+
+
+@dataclass
+class OpenAICompatibleClient:
+    base_url: str
+    model: str
+    api_key: str
+    temperature: float = 0.0
+    max_tokens: int = 4096
+    timeout: float = 180.0
+    retries: int = 5
+    json_mode: bool = True
+
+    def complete(self, messages: list[dict]) -> Completion:
+        body = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": self.temperature,
+            "max_tokens": self.max_tokens,
+        }
+        if self.json_mode:
+            body["response_format"] = {"type": "json_object"}
+        data = json.dumps(body).encode("utf-8")
+        url = self.base_url.rstrip("/") + "/chat/completions"
+        delay = 2.0
+        for attempt in range(self.retries + 1):
+            request = urllib.request.Request(
+                url,
+                data=data,
+                method="POST",
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {self.api_key}",
+                },
+            )
+            try:
+                with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                    payload = json.loads(response.read().decode("utf-8"))
+                break
+            except urllib.error.HTTPError as exc:
+                if exc.code == 400 and self.json_mode:
+                    # Some backends reject response_format; retry once without it.
+                    self.json_mode = False
+                    body.pop("response_format", None)
+                    data = json.dumps(body).encode("utf-8")
+                    continue
+                if exc.code not in RETRY_STATUS or attempt == self.retries:
+                    raise ClientError(f"the model endpoint answered HTTP {exc.code}") from None
+            except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+                if attempt == self.retries:
+                    raise ClientError(f"the model endpoint is unreachable: {type(exc).__name__}") from None
+            except json.JSONDecodeError:
+                if attempt == self.retries:
+                    raise ClientError("the model endpoint returned non-JSON") from None
+            time.sleep(delay)
+            delay = min(delay * 2, 60.0)
+        try:
+            message = payload["choices"][0]["message"]
+            content = message.get("content") or ""
+        except (KeyError, IndexError, TypeError, AttributeError) as exc:
+            raise ClientError("the model endpoint returned no choices") from exc
+        return Completion(content, payload.get("system_fingerprint"), payload.get("usage") or {})

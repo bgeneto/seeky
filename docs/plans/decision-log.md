@@ -22,6 +22,69 @@ Entry format:
 
 ## Entries
 
+### D-0104 — How the `sdc-v2` depth-20 pool is drafted and which systems enter it (2026-11-29)
+- By: maintainer decision (2026-11-29), recorded by the orchestrator, WP-1.7 / SPEC-0004 R24
+- Question: the B0 reports show 82-89 % of top-20 results unjudged on
+  `sdc-v1` dev, so Q1/Q2/Q3 and every ranking decision (WP-2.6 Stage B/C,
+  WP-2.10, Phase 4) wait on the SPEC-0004 §5.6 pool. Who drafts it, from which
+  systems, and when does the `test` pool follow?
+- Options: (a) local Qwen3-0.6B drafts, hosted reviewer; (b) a stronger model
+  on the maintainer's self-hosted endpoint drafts, a hosted model of another
+  family reviews; pool every B0 run including filename-only and the
+  schema-2 re-baselines, or only the diverse candidate systems; pool `test`
+  now or after WP-3.4.
+- Chosen:
+  1. Drafter: `llm:thinkingmachines/Inkling-2-Mini@c9d028302cd0f035fdf8e7e91f089a4ce94d2195`
+     (Apache-2.0; the Hugging Face revision current on 2026-11-29, as named by
+     the maintainer) served by the maintainer's own vLLM endpoint, through
+     `tools/pool-drafter` and the versioned
+     [pool judgment brief](../benchmarks/pool-judgment-brief.md) v1 (ADR-0028;
+     `qrels-drafter` stays offline). At most 16 concurrent requests (the
+     endpoint's `MAX_SEQS`). The endpoint address and key never enter the
+     repository.
+  2. Reviewer: a hosted model of a **different family** (not Thinking
+     Machines) runs `judgment-review-prompt.md` on every draft before
+     promotion (ADR-0026 decision 2; ADR-0028 bias mitigation).
+  3. Dev pool: BM25-only (`b0-poc-lexical`) and the PoC hybrid (`b0-poc-cpu`)
+     from their post-mtime-fix runs (they cover the 42
+     `mixed_semantic_metadata` queries), plus dense-only re-run on the
+     post-mtime index, because pooling needs diverse systems and dense-only
+     retrieves what the other two miss (+19.69 cross-lingual points).
+  4. Excluded: filename-only (0.0147 weighted nDCG@10, 97.8 % unjudged; never
+     a candidate) and the schema-2 re-baseline runs, whose extra pairs are
+     mostly D-0099 tie-order churn; D-0099 is fixed instead.
+  5. `test` pool: after WP-3.4 indexes pdf/rtf/odt/epub/eml, so the panel is
+     pooled once at full coverage. `sdc-v2` adds dense-only to
+     `test_pool_system_ids` (allowed: `test_exposure` is `unexposed`).
+  6. Later candidates (WP-4.7 fusion, WP-4.8 rerank) get a pool top-up in a
+     new judgment-set version, as SPEC-0004 §5.6 already requires.
+  7. Outputs live at `bench/qrels/sdc/pool-drafts/sdc-v2/dev/` (pool rows,
+     draft qrels, the response cache, and `draft-summary.json`); reviews go
+     to `bench/qrels/sdc/reviews/`. Assembling the full `sdc-v2` set (queries
+     and verified `sdc-v1` judgments carried over, `supersedes: sdc-v1`) is a
+     separate step after review.
+- Revert: drop the drafts under `pool-drafts/` and redraft with another model
+  and a new brief version; drafts are never regenerated in place after review.
+- Links: [B0 quality](../benchmarks/results/2026-11-30-baseline-b0/quality-dev.md),
+  [variants](../benchmarks/results/2026-11-30-baseline-b0/quality-variants.md),
+  [`tools/pool-drafter`](../../tools/pool-drafter/README.md), D-0099, D-0105
+
+### D-0105 — Report a judged-only secondary metric until the pool exists (2026-11-29)
+- By: orchestrator, WP-1.7
+- Question: with 82-89 % of top-20 results unjudged, should quality reports
+  keep showing only nDCG@10 with missing-as-zero?
+- Options: wait for `sdc-v2`; add a judged-only secondary metric
+  (condensed-list nDCG@10, which drops unjudged documents before scoring, or
+  bpref) next to the primary.
+- Chosen: add condensed-list nDCG@10 as a **secondary, disclosed** metric in
+  `seeky-eval`/`seeky-bench`; it never replaces the weighted primary and never
+  decides a gate. It needs a SPEC-0003 amendment (new metric and report field)
+  accepted under ADR-0029 before the harness change, so it is queued in plan
+  §16, not implemented here.
+- Revert: remove the metric from SPEC-0003 and the harness; the primary is
+  unaffected.
+- Links: [B0 quality §2.6](../benchmarks/results/2026-11-30-baseline-b0/quality-dev.md), D-0104
+
 ### D-0102 — The deployed load check is a 16-record per-kind parity subset (2026-11-30)
 - By: orchestrator, WP-1.7
 - Question: the B0 manifest shipped the full 1,100-record parity slice, so
