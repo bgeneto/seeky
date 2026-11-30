@@ -473,6 +473,8 @@ button {
   gap: 8px;
 }
 
+/* SPEC-0014-R29: a row never animates or transitions, so a reordered row
+   cannot slide under the pointer or the keyboard focus. */
 .result {
   display: flex;
   gap: 14px;
@@ -483,18 +485,25 @@ button {
   background: var(--color-panel);
   color: var(--color-text);
   text-align: left;
-  transition: 120ms ease;
+  cursor: pointer;
 }
 
 .result:hover {
   border-color: var(--color-borderStrong);
   background: var(--color-hover);
-  transform: translateY(-1px);
 }
 
 .result.selected {
   border-color: var(--color-accent);
   background: var(--color-selected);
+}
+
+/* SPEC-0014-R28: the list is one tab stop with roving focus, so its focus
+   indicator belongs to the container; the accent border marks the option. */
+.result-list:focus-visible {
+  outline: 2px solid var(--color-focusRing);
+  outline-offset: 4px;
+  border-radius: 12px;
 }
 
 .result-icon {

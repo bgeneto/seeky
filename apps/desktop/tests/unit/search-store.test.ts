@@ -1,0 +1,326 @@
+// SPEC-0014-R20, R24, R25, R27, R30: the store keeps identity, stage, and
+// empty/failed states, and never carries document data into a notice.
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+
+import {
+  applySearchUpdate,
+  currentRow,
+  initialSearchState,
+  isEmptyResult,
+  noticeKeys,
+  resultRows,
+  searchBusy,
+  selectSearchRow,
+  sessionFinished,
+  setCapabilities,
+  showSemanticNotice,
+  statusLine,
+  submitSearch,
+  type SearchState,
+} from "../../src/search/store.ts";
+import { SEMANTIC_PENDING, makeHit, makeUpdate } from "./search-fixtures.ts";
+
+function start(session = 1, sequence = 0): SearchState {
+  return applySearchUpdate(
+    submitSearch(initialSearchState(), "needle"),
+    makeUpdate({ session_id: session, sequence }),
+  );
+}
+
+function withHits(docIds: string[], session = 1, sequence = 0): SearchState {
+  return applySearchUpdate(
+    submitSearch(initialSearchState(), "needle"),
+    makeUpdate({
+      session_id: session,
+      sequence,
+      hits: docIds.map((docId) => makeHit(docId, 1)),
+    }),
+  );
+}
+
+describe("store identity and selection (SPEC-0014 R20)", () => {
+  test("selection_follows_the_same_hit_across_emissions", () => {
+    const instant = withHits(["a", "b", "c"]);
+    const selected = selectSearchRow(instant, "b:1");
+    assert.equal(currentRow(selected)?.key, "b:1");
+
+    // Hybrid inserts a hit above the selection.
+    const hybrid = applySearchUpdate(
+      selected,
+      makeUpdate({
+        session_id: 1,
+        sequence: 1,
+        stage: "hybrid",
+        hits: ["x", "a", "b", "c"].map((docId) => makeHit(docId, 1)),
+      }),
+    );
+    assert.equal(currentRow(hybrid)?.key, "b:1");
+    assert.equal(
+      resultRows(hybrid).findIndex((row) => row.key === "b:1"),
+      2,
+    );
+  });
+
+  test("selection_moves_to_a_neighbour_when_the_hit_is_gone", () => {
+    const instant = withHits(["a", "b", "c"]);
+    const selected = selectSearchRow(instant, "b:1");
+    const refined = applySearchUpdate(
+      selected,
+      makeUpdate({
+        session_id: 1,
+        sequence: 1,
+        stage: "refined",
+        hits: [makeHit("a", 1), makeHit("c", 1)],
+      }),
+    );
+    assert.equal(currentRow(refined)?.key, "c:1");
+  });
+
+  test("rows_keep_one_identity_for_a_repeated_hit", () => {
+    const instant = withHits(["a", "b"]);
+    const hybrid = applySearchUpdate(
+      instant,
+      makeUpdate({
+        session_id: 1,
+        sequence: 1,
+        stage: "hybrid",
+        hits: [makeHit("a", 1, 0.4), makeHit("b", 1, 0.9)],
+      }),
+    );
+    assert.deepEqual(
+      resultRows(hybrid).map((row) => row.key),
+      ["a:1", "b:1"],
+    );
+  });
+});
+
+describe("stage narrative (SPEC-0014 R24)", () => {
+  test("completion_is_shown_only_after_the_final_flag", () => {
+    let state = withHits(["a", "b"]);
+    let line = statusLine(state);
+    assert.equal(line?.key, "search.status.searchingStage");
+    assert.equal(
+      line?.key === "search.status.searchingStage" && line.stage,
+      "instant",
+    );
+
+    state = applySearchUpdate(
+      state,
+      makeUpdate({
+        session_id: 1,
+        sequence: 1,
+        stage: "hybrid",
+        hits: [makeHit("a", 1), makeHit("b", 1)],
+      }),
+    );
+    line = statusLine(state);
+    assert.equal(line?.key, "search.status.searchingStage");
+    assert.equal(
+      line?.key === "search.status.searchingStage" && line.stage,
+      "hybrid",
+    );
+    assert.equal(state.outcome, null);
+
+    state = applySearchUpdate(
+      state,
+      makeUpdate({
+        session_id: 1,
+        sequence: 2,
+        stage: "refined",
+        is_final: true,
+        took_ms: 87,
+        hits: [makeHit("a", 1), makeHit("b", 1)],
+      }),
+    );
+    line = statusLine(state);
+    assert.equal(line?.key, "search.results.count");
+    assert.deepEqual(line, {
+      key: "search.results.count",
+      count: 2,
+      elapsedMs: 87,
+    });
+    assert.equal(state.outcome, "completed");
+  });
+});
+
+describe("empty and busy states (SPEC-0014 R25, R26)", () => {
+  test("empty_instant_keeps_the_previous_list", () => {
+    const first = applySearchUpdate(
+      withHits(["a", "b"]),
+      makeUpdate({
+        session_id: 1,
+        sequence: 1,
+        is_final: true,
+        hits: [makeHit("a", 1), makeHit("b", 1)],
+      }),
+    );
+    assert.equal(first.outcome, "completed");
+    assert.equal(resultRows(first).length, 2);
+
+    const second = submitSearch(first, "another query");
+    assert.equal(resultRows(second).length, 2);
+    const instant = applySearchUpdate(
+      second,
+      makeUpdate({ session_id: 2, sequence: 0, hits: [] }),
+    );
+    // The previous list stays while the new session searches (R22, R25).
+    assert.deepEqual(
+      resultRows(instant).map((row) => row.key),
+      ["a:1", "b:1"],
+    );
+    assert.equal(instant.stage?.stage, "instant");
+    assert.equal(instant.status, "streaming");
+  });
+
+  test("final_empty_emission_shows_the_empty_state", () => {
+    const state = applySearchUpdate(
+      withHits(["a"]),
+      makeUpdate({ session_id: 1, sequence: 1, is_final: true, hits: [] }),
+    );
+    assert.deepEqual(resultRows(state), []);
+    assert.equal(isEmptyResult(state), true);
+    assert.deepEqual(statusLine(state), {
+      key: "search.results.count",
+      count: 0,
+      elapsedMs: 4,
+    });
+  });
+
+  test("pending_semantic_capability_is_explained_once", () => {
+    const ready = setCapabilities(initialSearchState(), SEMANTIC_PENDING);
+    assert.equal(ready.semanticReady, false);
+
+    const state = applySearchUpdate(
+      setCapabilities(
+        applySearchUpdate(
+          submitSearch(ready, "needle"),
+          makeUpdate({ session_id: 1, sequence: 0, hits: [] }),
+        ),
+        SEMANTIC_PENDING,
+      ),
+      makeUpdate({ session_id: 1, sequence: 1, is_final: true, hits: [] }),
+    );
+    assert.equal(isEmptyResult(state), true);
+    // The explanation is a derived boolean: reading it twice explains once.
+    assert.equal(showSemanticNotice(state), true);
+    assert.equal(showSemanticNotice(state), true);
+
+    // A non-empty result never carries the explanation.
+    const withHitsState = applySearchUpdate(
+      submitSearch(ready, "needle"),
+      makeUpdate({
+        session_id: 1,
+        sequence: 0,
+        is_final: true,
+        hits: [makeHit("a", 1)],
+      }),
+    );
+    assert.equal(showSemanticNotice(withHitsState), false);
+
+    // A ready semantic channel never carries it either.
+    const readyState = applySearchUpdate(
+      submitSearch(initialSearchState(), "needle"),
+      makeUpdate({ session_id: 1, sequence: 0, is_final: true, hits: [] }),
+    );
+    assert.equal(showSemanticNotice(readyState), false);
+  });
+
+  test("search_busy_is_a_transient_notice_not_a_modal", () => {
+    const settled = applySearchUpdate(
+      withHits(["a"]),
+      makeUpdate({
+        session_id: 1,
+        sequence: 1,
+        is_final: true,
+        hits: [makeHit("a", 1)],
+      }),
+    );
+    const busy = searchBusy(submitSearch(settled, "next"));
+    assert.equal(busy.busy, true);
+    assert.equal(busy.outcome, null);
+    assert.equal(busy.retry, null);
+    assert.deepEqual(noticeKeys(busy), {
+      busy: "search.notice.busy",
+      error: null,
+      retry: null,
+    });
+    // No session was started and the list is untouched.
+    assert.deepEqual(
+      resultRows(busy).map((row) => row.key),
+      ["a:1"],
+    );
+    assert.equal(busy.status, "settled");
+    assert.equal(busy.slot?.terminal, true);
+  });
+});
+
+describe("terminal outcomes (SPEC-0014 R27)", () => {
+  test("cancelled_and_superseded_are_not_errors", () => {
+    const streaming = withHits(["a"]);
+    for (const outcome of ["cancelled", "superseded"] as const) {
+      const state = sessionFinished(streaming, outcome);
+      assert.equal(state.outcome, outcome);
+      assert.equal(state.retry, null);
+      assert.deepEqual(noticeKeys(state), {
+        busy: null,
+        error: null,
+        retry: null,
+      });
+      assert.deepEqual(
+        resultRows(state).map((row) => row.key),
+        ["a:1"],
+      );
+    }
+  });
+
+  test("failed_outcome_keeps_the_list_and_sets_the_retry", () => {
+    const state = sessionFinished(withHits(["a", "b"]), "failed");
+    assert.equal(state.outcome, "failed");
+    assert.deepEqual(
+      resultRows(state).map((row) => row.key),
+      ["a:1", "b:1"],
+    );
+    assert.deepEqual(state.retry, { query: "needle", filters: null });
+    assert.deepEqual(noticeKeys(state), {
+      busy: null,
+      error: "search.error.sessionFailed",
+      retry: "search.action.retry",
+    });
+    // A failed session leaves search usable: a new submit starts from it.
+    const next = submitSearch(state, "other");
+    assert.equal(next.outcome, null);
+    assert.equal(next.retry, null);
+  });
+
+  test("session_error_text_is_never_displayed", () => {
+    const state = sessionFinished(withHits(["a"]), "failed");
+    // The failure action takes no error argument: the typed `SessionError`
+    // has nowhere to enter the state, and only message keys leave the store.
+    assert.equal("error" in state, false);
+    assert.equal("message" in state, false);
+    const notices = JSON.stringify(noticeKeys(state));
+    assert.equal(notices.includes("store error"), false);
+    assert.equal(notices.includes("C:"), false);
+    assert.equal(notices.includes("doc.pdf"), false);
+    for (const key of Object.values(noticeKeys(state))) {
+      if (key !== null) {
+        assert.match(key, /^[a-z][a-z0-9]*(\.[a-z][A-Za-z0-9]*)+$/);
+      }
+    }
+  });
+
+  test("notices_and_errors_contain_no_document_identifiers", () => {
+    const failed = sessionFinished(withHits(["secret-doc"]), "failed");
+    const busy = searchBusy(submitSearch(failed, "private query"));
+    for (const state of [failed, busy]) {
+      const notices = JSON.stringify(noticeKeys(state));
+      assert.equal(notices.includes("secret-doc"), false);
+      assert.equal(notices.includes("private query"), false);
+      assert.equal(notices.includes("docs"), false);
+      const line = JSON.stringify(statusLine(state));
+      assert.equal(line.includes("docs"), false);
+      assert.equal(line.includes("secret-doc"), false);
+    }
+  });
+});
