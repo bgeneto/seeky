@@ -5,7 +5,7 @@
 | Work package / spec | WP-1.7 / SPEC-0003 (R21, R25), SPEC-0010 (§4.2, R3, R4), methodology §2.1/§3.1 |
 | Hypothesis | None — this is the ablative decomposition of the B0 hybrid. Dense-only should concentrate the semantic gain (conceptual, exploratory, cross-lingual) and lose identifier/known-item ranking; filename-only should be small on a corpus whose file names are synthetic IDs |
 | Gate(s) | Informs Q1/Q2/Q3; no gate is claimed (dev split, sparse judgments, 62.1 % extraction coverage) |
-| Decision | Variants recorded, **no default or budget change**. Dense-only is a tie on the weighted primary against both re-baselined systems and a significant loss on macro nDCG/MRR/Recall/Success, with a large cross-lingual gain; filename-only is not a viable retriever on this corpus. The Gety 0.2/0.8 reference is not expressible and was not faked |
+| Decision | Variants recorded, **no default or budget change**. Dense-only is inconclusive against the PoC re-baseline and a tie against BM25 on the weighted primary, a significant loss on macro nDCG/MRR/Recall/Success, and a large cross-lingual gain; filename-only is not a viable retriever on this corpus. The Gety 0.2/0.8 reference is not expressible and was not faked |
 | Commit | Variants and re-baselines `cba0d67f2548b2f967debe935516690b7f2cba3c` (clean); control `53dc54a81b59` (clean; `git diff cba0d67 53dc54a` adds only `tools/seeky-bench/configs/b0-lexical-control.json`, so the evaluated source is identical) |
 | Config hash | Combined hashes and ranking digests in §1.3; the two variants have distinct `ranking.sha256` values (requirement of SPEC-0010-R4) |
 | Hardware tier | `not measured` / `T2` — `eval` captures the environment but no quiet window; quality does not depend on it (numbers are deterministic, §2.6) |
@@ -220,7 +220,7 @@ No Gety run was produced. The nearest expressible variant would be `fusion.kind 
 ### 5.1 Decision
 
 - **No default change and no budget change.** Dense-only and filename-only are ablation evidence, not candidates for the default pipeline. The B0 tie on the weighted primary persists on the rebuilt index (PoC re-base vs BM25 re-base: −0.65, [−4.14, +3.01]).
-- **Dense-only is a tie on the weighted primary and a significant loss on macro nDCG/MRR/Recall/Success** against both re-baselined systems; it is not a replacement for the hybrid. It is a strong upper bound on what the dense channel contributes to conceptual/cross-lingual queries.
+- **Dense-only is inconclusive against the PoC re-baseline (−2.50 [−4.80, −0.16], Holm p = 0.124) and a tie against BM25 (−1.85 [−6.11, +2.34]) on the weighted primary, and a significant loss on macro nDCG/MRR/Recall/Success**; it is not a replacement for the hybrid. It is a strong upper bound on what the dense channel contributes to conceptual/cross-lingual queries.
 - **Filename-only is rejected as a retriever on SDC.** It is a candidate generator for rare filename tokens only; the OR + mtime backend cannot rank titles on this corpus.
 - **The Gety reference is deferred.** It is not expressible in the closed fusion set; no result is claimed.
 
@@ -250,7 +250,7 @@ No Gety run was produced. The nearest expressible variant would be `fusion.kind 
 ## 7. Proposed records (for the orchestrator)
 
 - **Plan §15.3, WP-1.7:** keep **In progress**. The three-variant block (D-0096) is now reduced to two runs plus a documented "not expressible" verdict: dense-only and filename-only are recorded here; Gety 0.2/0.8 still needs a spec change (or is dropped). Remove "dense-only/filename-only blocked on `search_ranked`" and leave the Gety item explicitly open.
-- **`CHANGELOG.md`:** "B0 quality variants on `sdc-v1` dev: dense-only is a tie on the weighted primary (0.2195 vs PoC 0.2445 and BM25 0.2380 on the same index) but +19.7 points on cross-lingual and −15.8 on exact-identifier; filename-only is not viable (0.0147); the Gety 0.2/0.8 raw-score fusion is not expressible in the closed `FusionKind` set."
+- **`CHANGELOG.md`:** "B0 quality variants on `sdc-v1` dev: dense-only is inconclusive against the PoC and a tie against BM25 on the weighted primary (0.2195 vs 0.2445 and 0.2380 on the same index), with +19.7 points on cross-lingual and −15.8 on exact-identifier; filename-only is not viable (0.0147); the Gety 0.2/0.8 raw-score fusion is not expressible in the closed `FusionKind` set."
 - **Decision log:**
   1. The B0 variant set is decomposed: dense-only and filename-only are executed through the WP-4.3 progressive session; the two retrieval depths and the disabled optional stages are the variant definition; no default changes.
   2. The pre-WP-4.3 indexes are rejected by the schema-2 sidecar and were rebuilt; the rebuilt BM25 baseline differs from the committed B0 base, and the B0 binary reproduces the rebuilt numbers, so B0 quality numbers are not comparable across index generations. The `corpus_hash` is not content-addressed and the sidecar records no chunker profile.
