@@ -170,7 +170,16 @@ fn watcher_churn_soak_keeps_the_store_consistent() -> common::TestResult {
         submit(&engine, &root.id, &name, ChangeKind::Created);
         live.push(name);
     }
-    assert!(wait_until(120, || drained(&engine)), "the seed scan drains");
+    // Wait for the observable result, not only for idle lanes: a submit can be
+    // observed as idle before the lane has picked it up.
+    assert!(
+        wait_until(120, || {
+            drained(&engine) && indexed_files(&engine) == live.len() as u64
+        }),
+        "the seed scan never converged: index {} files, live {} files",
+        indexed_files(&engine),
+        live.len()
+    );
     assert_eq!(indexed_files(&engine), live.len() as u64);
     live.sort();
 
