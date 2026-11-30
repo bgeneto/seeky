@@ -34,8 +34,8 @@ use seeky_search::{
     QueryEnvironment, RerankWiring, SnippetWiring,
 };
 use seeky_store::{
-    BackendDefaults, GenerationRecipe, ReadSnapshot, Store, StoreConfig, VectorChoice,
-    VolumeDiskSpace, WriteCommand,
+    AnalyzerPolicy, AnalyzerRouting, BackendDefaults, GenerationRecipe, ReadSnapshot, Store,
+    StoreConfig, VectorChoice, VolumeDiskSpace, WriteCommand,
 };
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
@@ -281,6 +281,10 @@ struct Inner {
     rerank_cache: seeky_search::RerankCache,
     /// Session admission and accounting (R34).
     sessions: Arc<SessionRegistry>,
+    /// The corpus-language analyzer policy this process serves (WP-3.9).
+    /// [`AnalyzerPolicy::Uniform`] is the shipped default (D-0131); a benchmark
+    /// may override it for the lifetime of the open.
+    analyzer_policy: RwLock<AnalyzerPolicy>,
 }
 
 /// Bounded process-local LRU of query embeddings (SPEC-0002 §10.5.6).
@@ -482,6 +486,16 @@ fn provider_id(backend: Backend) -> ProviderId {
 
 fn provisioning(state: &Inner) -> Option<Arc<ProvisioningLink>> {
     state.provisioning.read().ok().and_then(|link| link.clone())
+}
+
+/// The analyzer policy this engine serves (WP-3.9); `Uniform` when the lock is
+/// poisoned, because the shipped default never routes.
+fn analyzer_policy(state: &Inner) -> AnalyzerPolicy {
+    state
+        .analyzer_policy
+        .read()
+        .map(|policy| *policy)
+        .unwrap_or(AnalyzerPolicy::Uniform)
 }
 
 /// The current capability value (SPEC-0013-R17, R18).
@@ -711,7 +725,7 @@ fn ensure_engine(state: &Inner) -> Result<()> {
     let descriptor = embedder.descriptor().clone();
     *slot = Some(embedder);
     drop(slot);
-    ensure_semantic_generation(&state.store, &descriptor)?;
+    ensure_semantic_generation(&state.store, &descriptor, analyzer_policy(state))?;
     // A restart with a `building` generation resumes it rather than starting
     // over, and fills only what is still missing (SPEC-0006-R38).
     crate::generations::resume_build(&state.store)?;
@@ -777,17 +791,21 @@ fn install_reranker_pack(state: &Inner, pack: crate::rerank::RerankPackConfig) {
 fn ensure_semantic_generation(
     store: &Store,
     descriptor: &seeky_core::ActiveModelDescriptor,
+    analyzer_policy: AnalyzerPolicy,
 ) -> Result<()> {
     let Some(space) = descriptor.space_recipe(seeky_store::TEXT_INPUT_RECIPE_VERSION) else {
         return Ok(());
     };
     let defaults = BackendDefaults::default();
+    // The routed policy applies to the same corpus languages here as at open;
+    // `Uniform` renders the as-built recipe unchanged (D-0131).
+    let routing = crate::analyzer::select_routing(store, analyzer_policy)?;
     let recipe = GenerationRecipe {
         format: GenerationRecipe::FORMAT,
         channel: seeky_core::ChannelId::text(),
         space: Some(space),
         chunking_key: Some(seeky_store::TEXT_CHUNKING_KEY.to_string()),
-        lexical: Some(defaults.lexical),
+        lexical: Some(routing.backend_choice()),
         filename: Some(defaults.filename),
         vectors: vec![VectorChoice {
             modality: seeky_core::Modality::Text,
@@ -985,11 +1003,20 @@ impl Engine {
             StoreConfig::new(config.data_dir.clone()),
             Arc::new(VolumeDiskSpace::new(config.data_dir.clone())),
         )?;
+        // WP-3.9: the engine owns the corpus-language policy, reads the store's
+        // document tags, and asks for the routed analyzer. The default is
+        // `Uniform`, whose recipe is unchanged, so this starts no build.
+        let analyzer_policy = crate::analyzer::resolve_policy(
+            std::env::var(crate::analyzer::ANALYZER_POLICY_ENV)
+                .ok()
+                .as_deref(),
+        )?;
+        crate::analyzer::apply(&store, analyzer_policy)?;
         // A test-injected embedder and its semantic generation are in place
         // before the lanes start, so no pending job is claimed against an empty
         // slot (which would defer it with `ModelUnavailable`).
         if let Some(embedder) = &injected_embedder {
-            ensure_semantic_generation(&store, embedder.descriptor())?;
+            ensure_semantic_generation(&store, embedder.descriptor(), analyzer_policy)?;
             // A build that a previous run left behind resumes here (R38).
             crate::generations::resume_build(&store)?;
         }
@@ -1130,6 +1157,7 @@ impl Engine {
             )),
             rerank_cache: seeky_search::RerankCache::new(1024),
             sessions: Arc::new(SessionRegistry::default()),
+            analyzer_policy: RwLock::new(analyzer_policy),
         });
         let engine = Engine {
             inner,
@@ -1185,6 +1213,31 @@ impl Engine {
         status_of(&self.inner)
     }
 
+    /// The corpus-language analyzer policy this engine serves (WP-3.9).
+    #[must_use]
+    pub fn analyzer_policy(&self) -> AnalyzerPolicy {
+        analyzer_policy(&self.inner)
+    }
+
+    /// Apply a corpus-language analyzer policy now (WP-3.9, SPEC-0008-R16).
+    ///
+    /// Reads the language tags the store records, routes them, and asks the
+    /// store to serve the selected analyzer. Returns the routing that now
+    /// serves. [`AnalyzerPolicy::Uniform`] on an already-neutral generation
+    /// starts no build and leaves the recipe byte-identical (D-0131).
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    #[doc(hidden)]
+    pub fn apply_analyzer_policy(&self, policy: AnalyzerPolicy) -> Result<AnalyzerRouting> {
+        let routing = crate::analyzer::apply(&self.inner.store, policy)?;
+        if let Ok(mut slot) = self.inner.analyzer_policy.write() {
+            *slot = policy;
+        }
+        Ok(routing)
+    }
+
     /// The indexing control surface (SPEC-0007 §4.5), published verbatim on
     /// `Engine` (SPEC-0002-R49).
     ///
@@ -1219,7 +1272,7 @@ impl Engine {
         // A model or space change clears the query-embedding cache
         // (SPEC-0002-R44).
         self.clear_query_cache();
-        ensure_semantic_generation(&self.inner.store, &descriptor)?;
+        ensure_semantic_generation(&self.inner.store, &descriptor, analyzer_policy(&self.inner))?;
         crate::generations::resume_build(&self.inner.store)?;
         Ok(())
     }

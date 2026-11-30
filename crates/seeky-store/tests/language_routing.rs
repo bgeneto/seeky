@@ -403,6 +403,54 @@ fn write_language_file(
         .map(|_| ())
 }
 
+// SPEC-0008-R16: the store API the engine calls rewrites only the recipe's
+// lexical member, so the rebuild stays lexical-only.
+#[test]
+fn ensure_text_analyzer_rewrites_only_the_lexical_member() -> common::TestResult {
+    let test_dir = TestDir::new()?;
+    let store = common::open(&test_dir)?;
+    let recipe = common::semantic_recipe(DIMENSION as u32);
+    let generation = store.ensure_text_generation(recipe.clone())?;
+    let root = common::add_root(&store, test_dir.path())?;
+    common::write_file(
+        &store,
+        &root,
+        &test_dir.join("corpus/renewal.txt"),
+        "renewal",
+        "The renewal contract was not signed by the company.",
+    )?;
+
+    // The as-built neutral route returns the active generation unchanged.
+    assert_eq!(
+        store.ensure_text_analyzer(AnalyzerRouting::Uniform)?,
+        generation
+    );
+    assert!(building_of(&store).is_none(), "uniform starts no build");
+
+    let before = components(&test_dir, generation);
+    let routed =
+        store.ensure_text_analyzer(AnalyzerRouting::Language(seeky_store::AnalyzerLanguage::En))?;
+    assert_ne!(
+        routed, generation,
+        "the analyzer change is a new generation"
+    );
+    let after = components(&test_dir, routed);
+    assert_ne!(
+        component(&before, "lexical").2,
+        component(&after, "lexical").2,
+        "only the lexical build key changes"
+    );
+    for kind in ["vector", "filename"] {
+        assert_eq!(
+            component(&before, kind).1,
+            component(&after, kind).1,
+            "the {kind} component is shared"
+        );
+    }
+    store.shutdown()?;
+    Ok(())
+}
+
 // SPEC-0008-R15/R16: the corpus language tags a router consumes come from the
 // store, so the engine never queries SQLite itself and never sees a path.
 #[test]

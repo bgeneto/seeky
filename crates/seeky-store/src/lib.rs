@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 
 mod analyzer;
+mod bm25;
 mod db;
 mod error;
 #[cfg(feature = "filename-challenger")]
@@ -841,6 +842,28 @@ impl Store {
             .ok_or(StoreError::GenerationConflict(
                 GenerationConflict::NoActive(ChannelId::text()),
             ))
+    }
+
+    /// Ensure the text channel serves `routing`'s analyzer (SPEC-0008-R16).
+    ///
+    /// The active generation's recipe is read back and only its `lexical` member
+    /// is replaced, so the call changes nothing else: the embedding space,
+    /// chunking, filename, and vector components stay the same and the rebuild is
+    /// lexical-only, with every vector reused from the embedding cache. Routing
+    /// to [`AnalyzerRouting::DEFAULT`] on an already-neutral generation starts no
+    /// build at all, so the as-built store is byte-identical.
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors; `NotFound(Generation)` when the text channel has no
+    /// active generation, which bootstrap never produces.
+    pub fn ensure_text_analyzer(&self, routing: AnalyzerRouting) -> Result<GenerationId> {
+        let mut recipe = self
+            .read()?
+            .text_generation_recipe()?
+            .ok_or(StoreError::NotFound(EntityKind::Generation))?;
+        recipe.lexical = Some(routing.backend_choice());
+        self.ensure_text_generation(recipe)
     }
 
     /// Replay outbox rows above each external instance's `applied_through`
