@@ -698,6 +698,11 @@ Rules:
   (D-0116/D-0118). A dry run on the 28 applied rows plus the 81 rejects plans
   1,547 disputes (1,497 from rejects, 50 changed grades), so publication is no
   longer blocked by the reject policy.
+- **Reviewer agreement (109 reviewed queries):** 51.4 % of compared pairs
+  changed; `known_item` 27.5 %, `filename_partial` 37.7 %, `needle_in_haystack`
+  44.2 % and `exact_identifier` 52.8 % are below the 70 % threshold and are
+  flagged low confidence. Every changed pair is adjudicated; the table comes
+  from `review-agreement.py`, which runs again on the complete log.
 - **Full chain dry-run on real data (offline):** prepare → filter → apply →
   adjudicate-plan → apply-adjudication → assemble → check added 1,781 pooled
   documents (234 from the 28 reviewed queries, 1,547 from the planned
