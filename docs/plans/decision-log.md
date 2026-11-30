@@ -22,6 +22,58 @@ Entry format:
 
 ## Entries
 
+### D-0148 — R63 is not a maintainer hard stop (2026-11-30)
+- By: maintainer, WP-7.6, SPEC-0014-R63
+- Question: does SPEC-0014-R63 (the "Index source code" control) still wait
+  in the maintainer queue?
+- Evidence: the blocker R63 names, SPEC-0008-R6, is now `Implemented`
+  (WP-3.4). The engine reads `index.code_indexing` only when it opens; no
+  public get/set and no shell command exist. None of that is an ADR-0029
+  hard stop.
+- Chosen: remove R63 from the maintainer queue and run it as agent work. A
+  SPEC-0002/SPEC-0014 transport amendment adds the engine accessor/setter and
+  the shell command. An acceptance reviewer accepts it under ADR-0029, and the
+  work then goes engine → shell → Settings toggle.
+- Revert: put the row back in the plan §16 maintainer queue.
+- Links: [SPEC-0014](../specs/SPEC-0014-desktop-experience.md) §4.8.1, §7.4 Q3;
+  [SPEC-0008](../specs/SPEC-0008-document-extraction.md) R6
+
+### D-0147 — F-1: network (UNC/device) roots are refused (2026-11-30)
+- By: maintainer, WP-8.4, ADR-0029 (hard stop: privacy policy under P3)
+- Question: should Seeky refuse network roots outright, or allow them behind
+  an explicit opt-in?
+- Options: refuse outright; explicit opt-in with a warning now; decide later.
+- Chosen: **refuse outright.** `add_root` and `index_path` reject a path whose
+  first component is a UNC or device `Prefix`, before they canonicalize it
+  (Windows contacts the server during canonicalization). They return a typed
+  error with a localized message. Any later support for network folders needs
+  its own ADR, an explicit opt-in, and a UI warning. An ADR records the rule.
+- Revert: a superseding ADR that defines the opt-in.
+- Links: [security review](../validation/h1-security-review.md) F-1, D-0142,
+  [poc audit](../validation/poc-conformance-audit.md) A15
+
+### D-0146 — First asset publish: licence confirmed, published from the maintainer's machine (2026-11-30)
+- By: maintainer, WP-2.12/WP-6.4, SPEC-0013-R32, ADR-0042, ADR-0043
+- Question: is the `bekko-a8m` licence text confirmed, and how is
+  `stable-2026.12.01` published?
+- Evidence: the upstream model card declares MIT and names its author. No
+  `LICENSE` file exists at `c721113d`. The pack's `LICENSE.txt` reproduces
+  the MIT text with that attribution, and its `NOTICE.txt` explains this. All
+  six staged files match `stable.json`, and a `--store dir` dry run reproduces
+  the manifest byte for byte. The `publish-assets` workflow cannot run as
+  written, for two reasons. The hosted runner has no model files, because
+  weights are never committed. Its `cargo run -p seeky-publish` also omits
+  `--bin`, so cargo fails on the ambiguous binary (`seeky-notices`,
+  `seeky-publish`).
+- Chosen: the maintainer confirms the licence text. They run `seeky-publish`
+  with `--store gh` from their own machine under their own `gh` login. Then
+  they publish the draft `assets-stable-2026.12.01` release and merge the
+  manifest PR. The workflow is fixed separately.
+- Revert: delete the draft release; no manifest is merged.
+- Links: [ADR-0042](../adr/0042-pinned-asset-manifest-on-github-releases.md),
+  [ADR-0043](../adr/0043-default-text-embedding-model.md),
+  `crates/seeky-provision/manifests/stable.json`
+
 ### D-0145 — Delegated acceptance of SPEC-0012 v0.5, SPEC-0013 v0.7, and SPEC-0014 v0.5 (CUDA wave) (2026-11-30)
 - By: `llm:gemini-4-neon@2026-11-30` (independent read-only acceptance reviewer, ADR-0029), CU1
 - Question: do the ADR-0050 spec revisions in PR #134 (`SPEC-0012` v0.5, `SPEC-0013` v0.7, `SPEC-0014` v0.5) satisfy `AGENTS.md` §4 step 2 and ADR-0050 so WP-5.8, WP-6.7, and WP-7.11 may begin?
