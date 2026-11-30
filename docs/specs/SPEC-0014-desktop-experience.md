@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | **Draft (v2; WP-7.3-WP-7.9; 0.4)**. v1 (R1–R17) Accepted 2026-11-27 (gate H2); the v0.2 addendum was accepted 2026-11-27. v1 requirements, statuses, and sections are unchanged by this draft. Reviewer corrections applied in 0.4 (§8) |
+| Status | **Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029)**; v2 requirements R18-R64 are Open for implementation (WP-7.3-WP-7.9). v1 (R1-R17) Accepted 2026-11-27 (gate H2); the v0.2 addendum was accepted 2026-11-27. v1 requirements, statuses, and sections are unchanged by this draft. Reviewer corrections applied in 0.4 (§8) |
 | Version | 0.4 (desktop experience v2; R18–R64, §2.1, §3.1, §4.8–§4.15, §5.6–§5.12, §6.1 v2 tests, §6.4, §7.4; five rows are `Open (blocked: …)` and name their missing surface) |
 | Owner | Maintainer |
 | Phase / work packages | Phase 7 — WP-7.1, WP-7.2 (v1, implemented); WP-7.3–WP-7.9 (v2, this draft) |
