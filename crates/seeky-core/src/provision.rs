@@ -312,6 +312,10 @@ impl AssetEntry {
 /// Field order is the canonical order the publisher emits, so serializing this
 /// type produces the canonical form; verification, however, always uses the
 /// exact bytes of the received `manifest.json` (SPEC-0013-R1, R2).
+///
+/// `signing_key_id` is optional and absent from a pinned manifest
+/// (ADR-0042). It is reserved for a future remote catalog and is never
+/// serialized when absent.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AssetManifest {
@@ -320,7 +324,8 @@ pub struct AssetManifest {
     pub manifest_id: String,
     pub generated_at: String,
     pub minimum_app_version: String,
-    pub signing_key_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signing_key_id: Option<String>,
     pub assets: Vec<AssetEntry>,
 }
 

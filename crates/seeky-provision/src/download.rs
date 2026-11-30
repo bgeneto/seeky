@@ -50,7 +50,9 @@ pub(crate) struct DownloadContext<'a> {
     pub sleeper: &'a dyn Sleeper,
     pub jitter: &'a dyn Jitter,
     pub retry: RetryPolicy,
-    pub base_url: &'a str,
+    /// The compile-time sources (SPEC-0013 §4.8); a file is fetched as
+    /// `<source>/<sha256>`.
+    pub sources: &'a [String],
     pub paths: &'a AssetPaths,
     /// Called once the whole body is on disk and before the hash check; the
     /// fault-injection tests use it to simulate a crash between download and
@@ -72,7 +74,6 @@ impl DownloadContext<'_> {
         file: &AssetFile,
         sink: &dyn ProvisionEventSink,
     ) -> Result<FetchReport, ProvisionError> {
-        let url = asset_url(self.base_url, &file.path);
         let temporary = self.paths.tmp_file(asset, file.role);
         if let Some(parent) = temporary.parent() {
             fs::create_dir_all(parent)
@@ -90,6 +91,7 @@ impl DownloadContext<'_> {
                     self.sleeper.sleep(Duration::from_millis(delay));
                 }
             }
+            let url = source_url(self.sources, attempt, file);
             match self.attempt(&url, asset, file, &temporary, sink) {
                 Ok(resumed) => {
                     resumed_from = resumed_from.max(resumed);
@@ -245,15 +247,23 @@ impl DownloadContext<'_> {
     }
 }
 
-/// The absolute URL of one manifest file path.
+/// The absolute URL of one file: `<source>/<sha256>` (SPEC-0013-R15, ADR-0042).
 ///
-/// The only caller-supplied part is the manifest's relative path; the base URL
-/// comes from configuration and never from a document (SPEC-0013-R15).
+/// The only document-derived part is the digest the trusted manifest pins; the
+/// source comes from configuration and never from a document.
 #[must_use]
-pub(crate) fn asset_url(base_url: &str, path: &str) -> String {
-    let base = base_url.trim_end_matches('/');
-    let path = path.trim_start_matches('/');
-    format!("{base}/{path}")
+pub(crate) fn asset_url(source: &str, sha256: &[u8; 32]) -> String {
+    let source = source.trim_end_matches('/');
+    format!("{source}/{}", seeky_core::sha256_hex(sha256))
+}
+
+/// The source a given attempt uses, cycling through the mirrors so a failing
+/// primary does not exhaust the whole retry budget (SPEC-0013 §4.8).
+fn source_url(sources: &[String], attempt: u32, file: &AssetFile) -> String {
+    let source = sources
+        .get(usize::try_from(attempt.saturating_sub(1)).unwrap_or(0) % sources.len().max(1))
+        .map_or("", String::as_str);
+    asset_url(source, &file.sha256)
 }
 
 /// The result of one body copy.
@@ -361,6 +371,10 @@ mod tests {
     use crate::transport::TransportError;
     use seeky_core::{AssetClass, FileRole};
 
+    const BASE: &str = "https://assets.example.invalid/stable";
+    static SOURCES: std::sync::LazyLock<Vec<String>> =
+        std::sync::LazyLock::new(|| vec![BASE.to_owned()]);
+
     fn context<'a>(
         transport: &'a ScriptedTransport,
         sleeper: &'a RecordingSleeper,
@@ -373,7 +387,7 @@ mod tests {
             sleeper,
             jitter,
             retry,
-            base_url: "https://assets.example.invalid/stable",
+            sources: SOURCES.as_slice(),
             paths,
             after_body: None,
         }
@@ -403,10 +417,7 @@ mod tests {
 
     fn transport_with(_asset: &AssetEntry, file: &AssetFile, content: &[u8]) -> ScriptedTransport {
         let transport = ScriptedTransport::new();
-        transport.insert(
-            asset_url("https://assets.example.invalid/stable", &file.path),
-            content,
-        );
+        transport.insert(asset_url(BASE, &file.sha256), content);
         transport
     }
 
@@ -443,8 +454,12 @@ mod tests {
             "the first attempt is whole-body"
         );
         assert_eq!(requests[1].range, Some((700, file.bytes - 1)));
-        // Both requests carry the manifest path and nothing else.
-        assert!(requests[1].url.ends_with(&file.path));
+        // Both requests carry the pinned digest and nothing else.
+        assert!(
+            requests[1]
+                .url
+                .ends_with(&seeky_core::sha256_hex(&file.sha256))
+        );
         assert!(requests[1].if_none_match.is_none());
 
         let temporary = paths.tmp_file(&asset, file.role);
@@ -497,10 +512,7 @@ mod tests {
         let mut oversized = content.clone();
         oversized.extend_from_slice(b"extra bytes past the declared size");
         let transport = ScriptedTransport::new();
-        transport.insert(
-            asset_url("https://assets.example.invalid/stable", &file.path),
-            &oversized,
-        );
+        transport.insert(asset_url(BASE, &file.sha256), &oversized);
         let sleeper = RecordingSleeper::default();
         let jitter = FixedJitter::new(0);
         let sink = RecordingSink::default();
@@ -591,7 +603,7 @@ mod tests {
         let transport = ScriptedTransport::new();
         // The right length, the wrong bytes: only the hash can reject it.
         transport.insert(
-            asset_url("https://assets.example.invalid/stable", &file.path),
+            asset_url(BASE, &file.sha256),
             &vec![0x5a_u8; file.bytes as usize],
         );
         let sleeper = RecordingSleeper::default();
@@ -631,7 +643,7 @@ mod tests {
         let (asset, file, _content) = payload();
         let transport = ScriptedTransport::new();
         transport.insert(
-            asset_url("https://assets.example.invalid/stable", &file.path),
+            asset_url(BASE, &file.sha256),
             &vec![0_u8; file.bytes as usize],
         );
         let sleeper = RecordingSleeper::default();
@@ -788,15 +800,23 @@ mod tests {
         ));
     }
 
+    // SPEC-0013-R15: the request URL is exactly the source plus the digest.
     #[test]
-    fn urls_are_derived_from_the_manifest() {
+    fn request_url_is_source_plus_sha256() {
+        let digest = [0xab_u8; 32];
+        let hex = "ab".repeat(32);
         assert_eq!(
-            asset_url("https://example.invalid/base/", "/models/a.onnx"),
-            "https://example.invalid/base/models/a.onnx"
+            asset_url("https://example.invalid/base/", &digest),
+            format!("https://example.invalid/base/{hex}")
         );
         assert_eq!(
-            asset_url("https://example.invalid/base", "models/a.onnx"),
-            "https://example.invalid/base/models/a.onnx"
+            asset_url("https://example.invalid/base", &digest),
+            format!("https://example.invalid/base/{hex}")
         );
+        // No file path, name, or query ever appears in the URL.
+        let url = asset_url(BASE, &digest);
+        assert!(!url.contains("models/"));
+        assert!(!url.contains('?'));
+        assert!(!url.contains('@'));
     }
 }

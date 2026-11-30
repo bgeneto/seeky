@@ -1,15 +1,22 @@
-//! The publisher's view of a manifest and its canonical form.
+//! The publisher's view of a pinned manifest, its canonical form, and the
+//! target it is written to.
 //!
 //! The publisher validates the publish contract, not the client schema: the
 //! client's strict v2 parser (`seeky-provision`) remains the single source of
 //! truth for the manifest shape (SPEC-0013 §4.1). This module reads only the
-//! fields the publish contract needs, and re-emits the whole input document as
-//! canonical JSON, so no field is dropped or renamed on the way to the bucket.
+//! fields the publish contract needs and re-emits the whole input document as
+//! canonical JSON, so no field is dropped or renamed.
+//!
+//! A pinned manifest has no `signing_key_id` (ADR-0042); the publisher refuses
+//! one rather than silently dropping it.
+
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use serde_json::Value;
 
 use crate::PublishError;
+use crate::store::StoreError;
 
 /// Fields the publish contract validates.
 #[derive(Debug, Deserialize)]
@@ -17,7 +24,8 @@ pub(crate) struct ManifestView {
     pub schema: u16,
     pub channel: String,
     pub manifest_id: String,
-    pub signing_key_id: String,
+    #[serde(default)]
+    pub signing_key_id: Option<String>,
     pub assets: Vec<AssetView>,
 }
 
@@ -52,7 +60,7 @@ pub(crate) struct FileView {
 /// # Errors
 ///
 /// `PublishError::ManifestInvalid` for malformed JSON, an unsupported schema,
-/// or an unsafe channel.
+/// an unsafe channel or manifest ID, or a `signing_key_id`.
 pub(crate) fn parse(bytes: &[u8]) -> Result<(Value, ManifestView), PublishError> {
     let value: Value =
         serde_json::from_slice(bytes).map_err(|_| PublishError::ManifestInvalid {
@@ -72,20 +80,26 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<(Value, ManifestView), PublishError>
             reason: "the channel is not a single safe path segment",
         });
     }
-    if view.manifest_id.trim().is_empty() {
+    if !is_valid_channel(&view.manifest_id) {
         return Err(PublishError::ManifestInvalid {
-            reason: "the manifest ID is empty",
+            reason: "the manifest ID is not a single safe release-tag segment",
         });
     }
-    if view.signing_key_id.trim().is_empty() {
+    if view.signing_key_id.is_some() {
         return Err(PublishError::ManifestInvalid {
-            reason: "the manifest names no signing key",
+            reason: "a pinned manifest must not name a signing key (ADR-0042)",
         });
     }
     Ok((value, view))
 }
 
-/// Whether `channel` is a safe single object-key segment.
+/// The draft release tag of a manifest: `assets-<manifest_id>`.
+#[must_use]
+pub fn release_tag(manifest_id: &str) -> String {
+    format!("assets-{manifest_id}")
+}
+
+/// Whether `channel` is a safe single object-key or tag segment.
 pub(crate) fn is_valid_channel(channel: &str) -> bool {
     !channel.is_empty()
         && channel.chars().all(|character| {
@@ -95,12 +109,11 @@ pub(crate) fn is_valid_channel(channel: &str) -> bool {
         && channel != ".."
 }
 
-/// Canonical bytes the publisher signs and uploads.
+/// Canonical bytes the publisher writes to the repository.
 ///
 /// Object keys are sorted, values are emitted compactly, and there is no
-/// trailing whitespace. The verifier does not reproduce this function: it
-/// trusts the exact signed bytes, so re-formatting a published manifest
-/// requires re-signing (SPEC-0013 §4.1).
+/// trailing whitespace. The client trusts the exact committed bytes, so the
+/// file the maintainer merges is byte-for-byte this output.
 #[must_use]
 pub fn canonical_bytes(value: &Value) -> Vec<u8> {
     let mut out = String::new();
@@ -165,6 +178,74 @@ fn write_string(text: &str, out: &mut String) {
     out.push('"');
 }
 
+/// Where the canonical manifest is written last.
+pub trait ManifestWriter {
+    /// Write `bytes` for `channel`.
+    ///
+    /// # Errors
+    ///
+    /// Any [`StoreError`].
+    fn write(&self, channel: &str, bytes: &[u8]) -> Result<(), StoreError>;
+}
+
+/// Writes the manifest to the repository path
+/// `<root>/crates/seeky-provision/manifests/<channel>.json`.
+#[derive(Clone, Debug)]
+pub struct RepoManifestWriter {
+    root: PathBuf,
+}
+
+impl RepoManifestWriter {
+    /// Use `root` as the repository root.
+    #[must_use]
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    /// The repository-relative path of a channel's manifest.
+    #[must_use]
+    pub fn relative_path(channel: &str) -> PathBuf {
+        Path::new("crates/seeky-provision/manifests").join(format!("{channel}.json"))
+    }
+}
+
+impl ManifestWriter for RepoManifestWriter {
+    fn write(&self, channel: &str, bytes: &[u8]) -> Result<(), StoreError> {
+        write_file(&self.root.join(Self::relative_path(channel)), bytes)
+    }
+}
+
+/// Writes the manifest to one explicit path, for a local run or a test.
+#[derive(Clone, Debug)]
+pub struct PathManifestWriter {
+    path: PathBuf,
+}
+
+impl PathManifestWriter {
+    /// Write to `path`.
+    #[must_use]
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+}
+
+impl ManifestWriter for PathManifestWriter {
+    fn write(&self, _channel: &str, bytes: &[u8]) -> Result<(), StoreError> {
+        write_file(&self.path, bytes)
+    }
+}
+
+fn write_file(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+    // The caller names the target; only an empty target is refused.
+    if path.as_os_str().is_empty() {
+        return Err(StoreError::InvalidKey);
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|_| StoreError::Io)?;
+    }
+    std::fs::write(path, bytes).map_err(|_| StoreError::Io)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,5 +286,10 @@ mod tests {
         assert!(!is_valid_channel(".."));
         assert!(!is_valid_channel("a/b"));
         assert!(!is_valid_channel("a\\b"));
+    }
+
+    #[test]
+    fn release_tag_is_the_manifest_id_prefixed() {
+        assert_eq!(release_tag("stable-2026.12.01"), "assets-stable-2026.12.01");
     }
 }

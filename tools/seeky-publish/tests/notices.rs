@@ -15,7 +15,6 @@ const MANIFEST: &str = r#"{
   "manifest_id": "stable-2026.12.01",
   "generated_at": "2026-12-01T00:00:00Z",
   "minimum_app_version": "0.6.0",
-  "signing_key_id": "k1",
   "assets": [
     {
       "id": "embed/example-multilingual/2026.12",

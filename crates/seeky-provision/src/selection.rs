@@ -331,8 +331,7 @@ fn is_smaller(candidate: &AssetEntry, current: Option<&AssetEntry>) -> bool {
 mod tests {
     use super::*;
     use crate::ProvisionError;
-    use crate::fixture::{asset, file, model_files, sample_manifest};
-    use crate::signature::test_support;
+    use crate::fixture::{asset, file, model_files, sample_manifest, trusted};
     use seeky_core::FileRole;
 
     fn profile() -> TargetProfile {
@@ -378,7 +377,7 @@ mod tests {
     // SPEC-0013-R6
     #[test]
     fn default_set_selection_is_profile_deterministic() {
-        let manifest = test_support::verified(&sample_manifest());
+        let manifest = trusted(&sample_manifest());
         let first = default_set_report(&manifest, &profile());
         let second = default_set_report(&manifest, &profile());
         assert_eq!(first, second, "selection must be a pure function");
@@ -386,7 +385,7 @@ mod tests {
         // Independent of the manifest's asset order.
         let mut reversed = sample_manifest();
         reversed.assets.reverse();
-        let from_reversed = default_set_report(&test_support::verified(&reversed), &profile());
+        let from_reversed = default_set_report(&trusted(&reversed), &profile());
         assert_eq!(
             first
                 .set
@@ -441,13 +440,13 @@ mod tests {
     fn selection_prefers_the_smallest_cpu_variant() {
         let mut manifest = sample_manifest();
         manifest.assets.push(larger_cpu_embedder());
-        let report = default_set_report(&test_support::verified(&manifest), &profile());
+        let report = default_set_report(&trusted(&manifest), &profile());
         assert_eq!(
             report.set.embedder.as_ref().map(|a| a.id.as_str()),
             Some("embed/example-multilingual/2026.12")
         );
 
-        let selected = select_assets(&test_support::verified(&manifest), &profile());
+        let selected = select_assets(&trusted(&manifest), &profile());
         assert!(
             selected
                 .selected
@@ -462,7 +461,7 @@ mod tests {
         let mut manifest = sample_manifest();
         manifest.assets.push(arm_asset());
         manifest.assets.push(gpu_asset());
-        let verified = test_support::verified(&manifest);
+        let verified = trusted(&manifest);
 
         let report = default_set_report(&verified, &profile());
         assert_eq!(
@@ -491,7 +490,7 @@ mod tests {
             vendor: "Intel".to_owned(),
             driver_min: None,
         });
-        let report = default_set_report(&test_support::verified(&with_hardware), &profile());
+        let report = default_set_report(&trusted(&with_hardware), &profile());
         assert!(report.set.skipped.iter().any(|skipped| {
             skipped.id.as_str() == "embed/example-multilingual/2026.12"
                 && skipped.reason == SkipReason::HardwareMismatch
@@ -500,7 +499,7 @@ mod tests {
         let matching = with_hardware;
         let mut profile_with_npu = profile();
         profile_with_npu.hardware_vendors.push("intel".to_owned());
-        let report = default_set_report(&test_support::verified(&matching), &profile_with_npu);
+        let report = default_set_report(&trusted(&matching), &profile_with_npu);
         assert!(
             report
                 .set
@@ -514,12 +513,10 @@ mod tests {
     #[test]
     fn newer_minimum_app_version_keeps_current_set() {
         let manifest = sample_manifest();
-        let bytes = serde_json::to_vec(&manifest).expect("serialize");
-        let signature = test_support::signature(&bytes);
-        let verifier = test_support::verifier();
+        let verified = trusted(&manifest);
         let current_set: Vec<AssetId> = vec![AssetId("runtime/onnxruntime/1.22.0".to_owned())];
 
-        let refused = verifier.load_manifest(&bytes, &signature, "0.5.9");
+        let refused = crate::check_app_compatibility(&verified, "0.5.9");
         assert!(matches!(
             refused,
             Err(ProvisionError::VersionMismatch { .. })
@@ -530,10 +527,9 @@ mod tests {
             "a refused manifest must not touch the current set"
         );
 
-        let accepted = verifier
-            .load_manifest(&bytes, &signature, "0.6.0")
+        crate::check_app_compatibility(&verified, "0.6.0")
             .expect("the same manifest is accepted by a new enough app");
-        assert!(select_default_set(&accepted, &profile()).runtime.is_some());
+        assert!(select_default_set(&verified, &profile()).runtime.is_some());
     }
 
     // SPEC-0013-R7
@@ -541,7 +537,7 @@ mod tests {
     fn incompatible_asset_does_not_reject_the_manifest() {
         let mut manifest = sample_manifest();
         manifest.assets.push(arm_asset());
-        let verified = test_support::verified(&manifest);
+        let verified = trusted(&manifest);
         assert!(crate::check_app_compatibility(&verified, "0.6.0").is_ok());
         let selection = select_assets(&verified, &profile());
         assert!(!selection.selected.is_empty());
@@ -555,7 +551,7 @@ mod tests {
         manifest.assets[1].platform.isa_min = Some(CpuIsaLevel::Avx512);
         let baseline =
             TargetProfile::cpu(PlatformOs::Windows, PlatformArch::X86_64, CpuIsaLevel::Avx2);
-        let report = default_set_report(&test_support::verified(&manifest), &baseline);
+        let report = default_set_report(&trusted(&manifest), &baseline);
         assert!(report.set.embedder.is_none());
         assert!(report.set.skipped.iter().any(|skipped| {
             skipped.id.as_str() == "embed/example-multilingual/2026.12"
@@ -567,7 +563,7 @@ mod tests {
             PlatformArch::X86_64,
             CpuIsaLevel::Avx512Vnni,
         );
-        let report = default_set_report(&test_support::verified(&manifest), &avx512);
+        let report = default_set_report(&trusted(&manifest), &avx512);
         assert!(report.set.embedder.is_some());
     }
 
@@ -575,7 +571,7 @@ mod tests {
     fn notices_and_opt_in_packs_are_not_in_the_default_set() {
         // The OCR pack is reported under O3, never counted into D2 (SPEC-0013
         // §4.4, §6.2).
-        let manifest = test_support::verified(&sample_manifest());
+        let manifest = trusted(&sample_manifest());
         let report = default_set_report(&manifest, &profile());
         assert!(
             report

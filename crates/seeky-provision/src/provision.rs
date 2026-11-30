@@ -2,16 +2,16 @@
 //! cache, repair, offline bundles, capabilities, and the clean-VM record
 //! (SPEC-0013 §4.3, R8-R19, R21, R29, R30).
 //!
-//! The verification order is fixed (SPEC-0013 §5.2): `signing_key_id` → the
-//! signature over the exact bytes → schema → platform → asset hash → the
-//! `model.json` pin (which is just another hash) → parity at load. Nothing is
-//! planned, downloaded, or activated before the signature verifies, and every
-//! write is either a rename from `tmp/` or a rename of a complete metadata file.
+//! The verification order is fixed (SPEC-0013 §5.2, ADR-0042): the manifest
+//! compiled into the build → schema → platform → asset hash → the `model.json`
+//! pin (which is just another hash) → parity at load. Nothing is planned,
+//! downloaded, or activated unless the trusted manifest pins it, no request
+//! carries a manifest, a key, or a signature, and every write is either a
+//! rename from `tmp/` or a rename of a complete metadata file.
 
 #[cfg(test)]
 use std::collections::VecDeque;
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -19,13 +19,12 @@ use std::time::Instant;
 
 use seeky_core::{
     AssetClass, AssetEntry, AssetId, CapabilityFailure, CapabilityKind, CapabilityState,
-    DependencyLicense, FileRole, ProvisionCapabilities, ThirdPartyNotices, sha256_from_hex,
-    sha256_hex,
+    DependencyLicense, FileRole, ProvisionCapabilities, ThirdPartyNotices, sha256_hex,
 };
 use sha2::{Digest, Sha256};
 
 use crate::ProvisionError;
-use crate::bundle::{self, BundleEntry};
+use crate::bundle;
 use crate::cache::{
     self, ASSET_CACHE_FORMAT, AssetPaths, BundleAssetRef, BundleIndex, BundleRecord,
     InstalledAsset, InstalledFile, PreviousSet, ProvisionedMetadata, asset_digest, file_matches,
@@ -37,17 +36,15 @@ use crate::capability::{
 use crate::download::DownloadContext;
 use crate::events::{ProvisionEvent, ProvisionEventSink};
 use crate::licensing::LicenseGate;
+#[cfg(test)]
+use crate::manifest::check_app_compatibility;
 use crate::notices::{self, NoticesError};
 use crate::selection::{SkippedAsset, TargetProfile, select_assets};
-use crate::signature::{VerifiedManifest, Verifier};
 use crate::transport::{
-    Clock, GetRequest, HttpTransport, Jitter, RetryPolicy, Sleeper, SystemJitter, ThreadSleeper,
+    Clock, HttpTransport, Jitter, RetryPolicy, Sleeper, SystemJitter, ThreadSleeper,
 };
+use crate::trusted::{ManifestSource, VerifiedManifest};
 
-/// The largest manifest this client reads.
-const MANIFEST_MAX_BYTES: u64 = 16 * 1024 * 1024;
-/// The largest signature file this client reads.
-const SIGNATURE_MAX_BYTES: u64 = 4 * 1024;
 /// An instance lock older than this is treated as abandoned (§5.7).
 const LOCK_MAX_AGE_SECS: u64 = 24 * 60 * 60;
 
@@ -56,14 +53,18 @@ const LOCK_MAX_AGE_SECS: u64 = 24 * 60 * 60;
 pub struct ProvisionConfig {
     /// The app data directory; the cache lives in `assets/` below it.
     pub data_dir: PathBuf,
-    /// `SEEKY_ASSET_BASE_URL`: the bucket or a development override.
-    pub base_url: String,
+    /// The compile-time asset sources (SPEC-0013 §4.8). Every file is fetched
+    /// as `<source>/<sha256>`; the first source that succeeds wins and a
+    /// further mirror may be added later.
+    pub sources: Vec<String>,
     /// The running application version, compared with `minimum_app_version`.
     pub app_version: String,
     /// The channel (`stable` unless configured otherwise).
     pub channel: String,
-    /// The development signature override, debug builds only (SPEC-0013-R3).
-    pub allow_dev_unsigned: bool,
+    /// The debug-only manifest override (SPEC-0013-R3). The field does not
+    /// exist in a release build, so no release code path can set it.
+    #[cfg(debug_assertions)]
+    pub dev_manifest: Option<PathBuf>,
     /// The explicit review flag for a `review_required` licence (SPEC-0013-R25).
     ///
     /// This is the same gate SPEC-0005's
@@ -80,19 +81,27 @@ impl ProvisionConfig {
     #[must_use]
     pub fn new(
         data_dir: impl Into<PathBuf>,
-        base_url: impl Into<String>,
+        source: impl Into<String>,
         app_version: impl Into<String>,
         channel: impl Into<String>,
     ) -> Self {
         Self {
             data_dir: data_dir.into(),
-            base_url: base_url.into(),
+            sources: vec![source.into()],
             app_version: app_version.into(),
             channel: channel.into(),
-            allow_dev_unsigned: false,
+            #[cfg(debug_assertions)]
+            dev_manifest: None,
             allow_review_required_license: false,
             tuning: ProvisionTuning::default(),
         }
+    }
+
+    /// Replace the source list with `sources`.
+    #[must_use]
+    pub fn with_sources(mut self, sources: impl IntoIterator<Item = String>) -> Self {
+        self.sources = sources.into_iter().collect();
+        self
     }
 }
 
@@ -267,6 +276,9 @@ pub struct BundleOutcome {
     pub bundle: BundleId,
     /// The assets the bundle installed.
     pub installed: Vec<AssetId>,
+    /// Entry names the import did not install (a README, a file the manifest
+    /// does not pin, or a file of an asset whose other files were absent).
+    pub ignored: Vec<String>,
     /// Bytes taken from the bundle.
     pub bytes_installed: u64,
     /// The capability set afterwards.
@@ -382,7 +394,6 @@ pub struct Provisioner {
     clock: Arc<dyn Clock>,
     sleeper: Arc<dyn Sleeper>,
     jitter: Arc<dyn Jitter>,
-    verifier: Verifier,
     sink: Arc<dyn ProvisionEventSink>,
     free_space: Arc<dyn FreeSpaceProbe>,
     retention: Arc<dyn AssetRetention>,
@@ -397,6 +408,8 @@ struct State {
     dev_override: bool,
     stages: Vec<StageTiming>,
     bundles: BundleIndex,
+    #[cfg(test)]
+    test_manifest: Option<VerifiedManifest>,
     #[cfg(test)]
     crash_points: VecDeque<CrashPoint>,
 }
@@ -437,14 +450,12 @@ impl Provisioner {
             .unwrap_or_else(|| ProvisionedMetadata::empty(config.channel.clone()));
         let capabilities = derive_capabilities(&metadata, &SemanticParity::NotRun);
         let bundles = cache::read_bundle_index(&paths);
-        let (verifier, dev_override) = build_verifier(&config);
         Ok(Self {
             paths,
             transport,
             clock,
             sleeper: Arc::new(ThreadSleeper),
             jitter: Arc::new(SystemJitter::default()),
-            verifier,
             sink: Arc::new(()),
             free_space: Arc::new(Fs4FreeSpaceProbe),
             retention: Arc::new(NoRetention),
@@ -453,9 +464,11 @@ impl Provisioner {
                 capabilities,
                 manifest: None,
                 parity: SemanticParity::NotRun,
-                dev_override,
+                dev_override: false,
                 stages: Vec::new(),
                 bundles,
+                #[cfg(test)]
+                test_manifest: None,
                 #[cfg(test)]
                 crash_points: VecDeque::new(),
             }),
@@ -498,10 +511,12 @@ impl Provisioner {
         self
     }
 
-    /// Replace the manifest verifier (tests use their own key set).
+    /// Inject a trusted manifest in tests, so the harness does not need a
+    /// development override and its record stays free of the override flag.
+    #[cfg(test)]
     #[must_use]
-    pub fn with_verifier(mut self, verifier: Verifier) -> Self {
-        self.verifier = verifier;
+    pub fn with_test_manifest(self, manifest: VerifiedManifest) -> Self {
+        self.state().test_manifest = Some(manifest);
         self
     }
 
@@ -620,95 +635,63 @@ impl Provisioner {
         self.paths.record_path()
     }
 
-    /// Load the channel manifest from the cache, or fetch and verify it.
+    /// Load the manifest compiled into this build.
     ///
-    /// The signature is checked over the exact bytes before anything else from
-    /// the document is read (SPEC-0013-R2); when the source is unreachable or
-    /// fails, the cached manifest keeps the installation working
-    /// (`ManifestUnavailable`, §5.6).
+    /// There is no network request for a manifest, a key, or a signature
+    /// (SPEC-0013-R2, ADR-0042). A debug build may name another file through
+    /// [`ProvisionConfig::dev_manifest`]; that path warns and is recorded, and
+    /// the trust decision refuses it in a release build (R3).
     ///
     /// # Errors
     ///
-    /// `SignatureRejected` for a bad signature, `ManifestInvalid` for a bad
-    /// document, `VersionMismatch` for a manifest for a newer app, and
-    /// `ManifestUnavailable`/`Offline` when no manifest can be obtained.
-    pub fn load_cached_or_fetch_manifest(&self) -> Result<VerifiedManifest, ProvisionError> {
-        let cached = self.read_cached_manifest();
-        let etag = self.read_etag();
-        let manifest_url = crate::download::asset_url(&self.config.base_url, "manifest.json");
-
-        let mut from_cache = false;
-        let (bytes, signature) = match self
-            .transport
-            .get(&manifest_url, GetRequest::conditional(etag.clone()))
+    /// `ManifestUnavailable` when this build carries no manifest for the
+    /// channel, `ManifestRejected` for a foreign source in a release build,
+    /// `ManifestInvalid` for malformed bytes, `VersionMismatch` for a manifest
+    /// that requires a newer application, and `Io` for an unreadable
+    /// development file.
+    pub fn load_manifest(&self) -> Result<VerifiedManifest, ProvisionError> {
+        #[cfg(test)]
         {
-            Ok(response) if response.status == 304 => {
-                let Some((cached_bytes, cached_signature, _)) = cached.clone() else {
-                    return Err(ProvisionError::ManifestUnavailable {
-                        asset: None,
-                        status: Some(304),
-                    });
-                };
-                from_cache = true;
-                (cached_bytes, cached_signature)
+            // Drop the state lock before recording the manifest below.
+            let injected = { self.state().test_manifest.clone() };
+            if let Some(manifest) = injected {
+                check_app_compatibility(&manifest, &self.config.app_version)?;
+                self.install_manifest_state(&manifest);
+                return Ok(manifest);
             }
-            Ok(response) if response.status == 200 => {
-                let bytes = read_limited(response.body, MANIFEST_MAX_BYTES, None)?;
-                let signature_url =
-                    crate::download::asset_url(&self.config.base_url, "manifest.json.sig");
-                let signature = match self.transport.get(&signature_url, GetRequest::whole()) {
-                    Ok(response) if response.status == 200 => {
-                        read_limited(response.body, SIGNATURE_MAX_BYTES, None)?
-                    }
-                    Ok(response) => {
-                        return Err(ProvisionError::ManifestUnavailable {
-                            asset: None,
-                            status: Some(response.status),
-                        });
-                    }
-                    Err(error) => {
-                        return Err(RetryPolicy::transport_error(error, None));
-                    }
-                };
-                (bytes, signature)
-            }
-            Ok(response) => {
-                let Some((cached_bytes, cached_signature, _)) = cached.clone() else {
-                    return Err(ProvisionError::ManifestUnavailable {
-                        asset: None,
-                        status: Some(response.status),
-                    });
-                };
-                from_cache = true;
-                (cached_bytes, cached_signature)
-            }
-            Err(error) => {
-                let Some((cached_bytes, cached_signature, _)) = cached.clone() else {
-                    return Err(RetryPolicy::transport_error(error, None));
-                };
-                from_cache = true;
-                (cached_bytes, cached_signature)
-            }
-        };
+        }
 
-        // Signature first, then schema and compatibility (SPEC-0013 §5.2).
-        let verified = self
-            .verifier
-            .load_manifest(&bytes, &signature, &self.config.app_version)?;
-        self.store_manifest(&verified, &bytes, &signature, etag.as_deref())?;
+        let source = self.manifest_source();
+        let verified = crate::trusted::load_trusted_manifest(
+            &self.config.channel,
+            source,
+            &self.config.app_version,
+        )?;
+        self.install_manifest_state(&verified);
+        Ok(verified)
+    }
 
-        let dev_override = verified.dev_override_record().is_some();
+    /// The manifest source this build may use (SPEC-0013-R3).
+    fn manifest_source(&self) -> ManifestSource {
+        #[cfg(debug_assertions)]
+        if let Some(path) = self.config.dev_manifest.clone() {
+            return ManifestSource::DevOverride(path);
+        }
+        ManifestSource::Embedded
+    }
+
+    /// Record the loaded manifest and tell the sink.
+    fn install_manifest_state(&self, verified: &VerifiedManifest) {
         {
             let mut state = self.state();
             state.manifest = Some(verified.clone());
-            state.dev_override = dev_override;
+            state.dev_override = verified.dev_override_record().is_some();
         }
         self.sink.send(ProvisionEvent::ManifestFetched {
             manifest_id: verified.manifest().manifest_id.clone(),
             digest: verified.sha256(),
-            from_cache,
+            from_cache: false,
         });
-        Ok(verified)
     }
 
     /// The verified manifest this provisioner last loaded, if any.
@@ -949,7 +932,7 @@ impl Provisioner {
     pub fn repair(&self, sink: &dyn ProvisionEventSink) -> Result<RepairOutcome, ProvisionError> {
         let started = Instant::now();
         let _lock = InstanceLock::acquire(&self.paths, self.clock.now_unix_s())?;
-        let manifest = self.cached_manifest_verified()?;
+        let manifest = self.trusted_manifest()?;
         let metadata = self.snapshot_metadata();
         let mut outcomes = Vec::new();
         let mut bytes_downloaded = 0_u64;
@@ -1062,73 +1045,39 @@ impl Provisioner {
 
     /// Import an offline bundle (SPEC-0013-R13, §4.7).
     ///
-    /// The bundle's manifest signature is verified first, then every entry's
-    /// containment and SHA-256; the verified files are installed atomically and
-    /// become the active set, exactly as an online run would.
+    /// A bundle is a ZIP whose entries are named by lowercase SHA-256 hex. An
+    /// entry is installed only when its name and computed SHA-256 both equal a
+    /// file of the trusted manifest; every other entry is reported as ignored.
+    /// An asset is installed only when every one of its files is present, so a
+    /// partial asset is never activated.
     ///
     /// # Errors
     ///
-    /// `BundleRejected` for a malformed, tampered, escaping, or wrong-channel
-    /// bundle, plus the same signature, checksum, and I/O failures as a
-    /// download.
+    /// `BundleRejected` for a malformed, escaping, or duplicate-entry archive,
+    /// `ChecksumMismatch` for an entry named by a pinned digest that does not
+    /// hash to it, and the same I/O failures as a download.
     pub fn import_bundle(&self, path: &Path) -> Result<BundleOutcome, ProvisionError> {
         let _lock = InstanceLock::acquire(&self.paths, self.clock.now_unix_s())?;
         let entries = bundle::read_bundle(path)?;
-        let Some(manifest_bytes) = entry_bytes(&entries, bundle::MANIFEST_NAME) else {
-            return Err(ProvisionError::BundleRejected {
-                reason: crate::BundleRejection::MissingManifest,
-            });
-        };
-        let Some(signature) = entry_bytes(&entries, bundle::SIGNATURE_NAME) else {
-            return Err(ProvisionError::BundleRejected {
-                reason: crate::BundleRejection::MissingManifest,
-            });
-        };
-        let verified =
-            self.verifier
-                .load_manifest(manifest_bytes, signature, &self.config.app_version)?;
+        let verified = self.trusted_manifest()?;
         let manifest = verified.manifest().clone();
-
-        let previous = self.snapshot_metadata();
-        let active_channel = if previous.assets.is_empty() {
-            self.config.channel.clone()
-        } else {
-            previous.channel.clone()
-        };
-        if manifest.channel != self.config.channel || manifest.channel != active_channel {
-            return Err(ProvisionError::BundleRejected {
-                reason: crate::BundleRejection::ChannelMismatch {
-                    bundle: manifest.channel.clone(),
-                    active: active_channel,
-                },
-            });
-        }
         // SPEC-0013-R25 applies to a bundle exactly as it does to a download.
         self.check_licences(manifest.assets.iter())?;
 
-        let now = self.clock.now_unix_s();
-        let mut installed = Vec::new();
-        let mut bytes_installed = 0_u64;
+        let by_name: std::collections::HashMap<&str, &crate::BundleEntry> = entries
+            .iter()
+            .map(|entry| (entry.name.as_str(), entry))
+            .collect();
+
+        // Validate every entry whose name is a digest the manifest pins. A
+        // pinned name with different bytes is tampering, not an ignorable
+        // extra.
         for asset in &manifest.assets {
-            let asset_dir = self.paths.asset_dir(asset.class, &asset.id, &asset.version);
-            let mut files = Vec::new();
             for file in &asset.files {
-                let Some(entry) = entries.iter().find(|entry| entry.name == file.path) else {
-                    return Err(ProvisionError::BundleRejected {
-                        reason: crate::BundleRejection::EntryMissing {
-                            asset: asset.id.clone(),
-                            role: file.role,
-                        },
-                    });
+                let name = sha256_hex(&file.sha256);
+                let Some(entry) = by_name.get(name.as_str()) else {
+                    continue;
                 };
-                if entry.bytes.len() as u64 > file.bytes {
-                    return Err(ProvisionError::BundleRejected {
-                        reason: crate::BundleRejection::EntryTooLarge {
-                            asset: asset.id.clone(),
-                            role: file.role,
-                        },
-                    });
-                }
                 let digest: [u8; 32] = Sha256::digest(&entry.bytes).into();
                 if entry.bytes.len() as u64 != file.bytes || digest != file.sha256 {
                     return Err(ProvisionError::ChecksumMismatch {
@@ -1136,6 +1085,29 @@ impl Provisioner {
                         role: file.role,
                     });
                 }
+            }
+        }
+
+        let now = self.clock.now_unix_s();
+        let mut installed = Vec::new();
+        let mut installed_names = std::collections::HashSet::new();
+        let mut bytes_installed = 0_u64;
+        for asset in &manifest.assets {
+            // A partial asset is skipped as a whole; its entries stay ignored.
+            if asset
+                .files
+                .iter()
+                .any(|file| !by_name.contains_key(sha256_hex(&file.sha256).as_str()))
+            {
+                continue;
+            }
+            let asset_dir = self.paths.asset_dir(asset.class, &asset.id, &asset.version);
+            let mut files = Vec::new();
+            for file in &asset.files {
+                let name = sha256_hex(&file.sha256);
+                let entry = by_name
+                    .get(name.as_str())
+                    .expect("every file was checked present");
                 let relative = relative_file_path(asset, file);
                 let destination = asset_dir.join(&relative);
                 let temporary = self.paths.tmp_file(asset, file.role);
@@ -1148,6 +1120,7 @@ impl Provisioner {
                     .map_err(|error| ProvisionError::io("writing a bundle entry", &error))?;
                 cache::install_file(&temporary, &destination)?;
                 bytes_installed = bytes_installed.saturating_add(file.bytes);
+                installed_names.insert(name);
                 files.push(InstalledFile {
                     role: file.role,
                     rel_path: relative,
@@ -1164,7 +1137,13 @@ impl Provisioner {
                 installed_at_unix_s: now,
             });
         }
+        let ignored: Vec<String> = entries
+            .iter()
+            .filter(|entry| !installed_names.contains(&entry.name))
+            .map(|entry| entry.name.clone())
+            .collect();
 
+        let previous = self.snapshot_metadata();
         let mut assets = installed.clone();
         assets.sort_by(|left, right| left.id.cmp(&right.id));
         let next = ProvisionedMetadata {
@@ -1199,21 +1178,33 @@ impl Provisioner {
         self.remove_superseded(&previous, &activated)?;
 
         let mut index = cache::read_bundle_index(&self.paths);
-        index
+        let mut record = index
             .bundles
-            .retain(|bundle| bundle.bundle_id != manifest.manifest_id);
-        index.bundles.push(BundleRecord {
-            bundle_id: manifest.manifest_id.clone(),
-            manifest_sha256: verified.sha256(),
-            assets: installed
+            .iter()
+            .find(|bundle| bundle.bundle_id == manifest.manifest_id)
+            .cloned()
+            .unwrap_or(BundleRecord {
+                bundle_id: manifest.manifest_id.clone(),
+                manifest_sha256: verified.sha256(),
+                assets: Vec::new(),
+            });
+        for asset in &installed {
+            if !record
+                .assets
                 .iter()
-                .map(|asset| BundleAssetRef {
+                .any(|known| known.id == asset.id && known.version == asset.version)
+            {
+                record.assets.push(BundleAssetRef {
                     id: asset.id.clone(),
                     class: asset.class,
                     version: asset.version.clone(),
-                })
-                .collect(),
-        });
+                });
+            }
+        }
+        index
+            .bundles
+            .retain(|bundle| bundle.bundle_id != manifest.manifest_id);
+        index.bundles.push(record);
         index
             .bundles
             .sort_by(|left, right| left.bundle_id.cmp(&right.bundle_id));
@@ -1224,6 +1215,7 @@ impl Provisioner {
         Ok(BundleOutcome {
             bundle: BundleId(manifest.manifest_id),
             installed: installed.into_iter().map(|asset| asset.id).collect(),
+            ignored,
             bytes_installed,
             capabilities,
         })
@@ -1386,10 +1378,10 @@ impl Provisioner {
     ///
     /// # Errors
     ///
-    /// `ManifestInvalid`, `SignatureRejected`, or `ManifestUnavailable` when no
-    /// verified manifest can be read, plus `Io`.
+    /// `ManifestInvalid`, `ManifestRejected`, or `ManifestUnavailable` when no
+    /// trusted manifest can be read, plus `Io`.
     pub fn rebuild_from_cache(&self) -> Result<InstalledSet, ProvisionError> {
-        let manifest = self.cached_manifest_verified()?;
+        let manifest = self.trusted_manifest()?;
         let now = self.clock.now_unix_s();
         let mut assets = Vec::new();
         for asset in &manifest.manifest().assets {
@@ -1466,7 +1458,7 @@ impl Provisioner {
             sleeper: self.sleeper.as_ref(),
             jitter: self.jitter.as_ref(),
             retry: self.config.tuning.retry,
-            base_url: &self.config.base_url,
+            sources: &self.config.sources,
             paths: &self.paths,
             after_body,
         }
@@ -1713,83 +1705,11 @@ impl Provisioner {
         self.state().capabilities = published;
     }
 
-    fn cached_manifest_verified(&self) -> Result<VerifiedManifest, ProvisionError> {
+    fn trusted_manifest(&self) -> Result<VerifiedManifest, ProvisionError> {
         if let Some(manifest) = self.state().manifest.clone() {
             return Ok(manifest);
         }
-        let (bytes, signature, _) =
-            self.read_cached_manifest()
-                .ok_or(ProvisionError::ManifestUnavailable {
-                    asset: None,
-                    status: None,
-                })?;
-        let verified = self
-            .verifier
-            .load_manifest(&bytes, &signature, &self.config.app_version)?;
-        self.state().manifest = Some(verified.clone());
-        Ok(verified)
-    }
-
-    fn read_cached_manifest(&self) -> Option<(Vec<u8>, Vec<u8>, [u8; 32])> {
-        let channel = self.cached_channel();
-        let pointer = fs::read_to_string(self.paths.manifest_pointer(&channel)).ok()?;
-        let digest = sha256_from_hex(pointer.trim())?;
-        let directory = self.paths.manifest_dir(&channel, &digest);
-        let bytes = fs::read(directory.join(bundle::MANIFEST_NAME)).ok()?;
-        let signature = fs::read(directory.join(bundle::SIGNATURE_NAME)).ok()?;
-        Some((bytes, signature, digest))
-    }
-
-    fn cached_channel(&self) -> String {
-        let metadata = self.snapshot_metadata();
-        if metadata.channel.is_empty() {
-            self.config.channel.clone()
-        } else {
-            metadata.channel
-        }
-    }
-
-    fn read_etag(&self) -> Option<String> {
-        let channel = self.cached_channel();
-        let etag = fs::read_to_string(self.paths.manifests_dir(&channel).join("etag")).ok()?;
-        let etag = etag.trim();
-        (!etag.is_empty()).then(|| etag.to_owned())
-    }
-
-    fn store_manifest(
-        &self,
-        verified: &VerifiedManifest,
-        bytes: &[u8],
-        signature: &[u8],
-        etag: Option<&str>,
-    ) -> Result<(), ProvisionError> {
-        let channel = verified.manifest().channel.clone();
-        let directory = self.paths.manifest_dir(&channel, &verified.sha256());
-        fs::create_dir_all(&directory)
-            .map_err(|error| ProvisionError::io("caching the manifest", &error))?;
-        cache::write_atomic(
-            &directory.join(bundle::MANIFEST_NAME),
-            bytes,
-            "caching the manifest",
-        )?;
-        cache::write_atomic(
-            &directory.join(bundle::SIGNATURE_NAME),
-            signature,
-            "caching the signature",
-        )?;
-        cache::write_atomic(
-            &self.paths.manifest_pointer(&channel),
-            sha256_hex(&verified.sha256()).as_bytes(),
-            "recording the cached manifest",
-        )?;
-        if let Some(etag) = etag {
-            cache::write_atomic(
-                &self.paths.manifests_dir(&channel).join("etag"),
-                etag.as_bytes(),
-                "recording the manifest tag",
-            )?;
-        }
-        Ok(())
+        self.load_manifest()
     }
 
     /// Arm a crash point (tests only; the production build has no queue).
@@ -1827,39 +1747,6 @@ impl Provisioner {
     fn armed(&self, _point: CrashPoint) -> bool {
         false
     }
-}
-
-/// Read at most `limit` bytes from a body.
-fn read_limited(
-    mut body: Box<dyn Read + Send>,
-    limit: u64,
-    asset: Option<&AssetId>,
-) -> Result<Vec<u8>, ProvisionError> {
-    let mut buffer = Vec::new();
-    let mut chunk = vec![0_u8; 64 * 1024];
-    loop {
-        let read = body
-            .read(&mut chunk)
-            .map_err(|_| ProvisionError::offline(asset.cloned()))?;
-        if read == 0 {
-            return Ok(buffer);
-        }
-        if buffer.len() as u64 + read as u64 > limit {
-            return Err(ProvisionError::io_kind(
-                "reading a manifest",
-                std::io::ErrorKind::InvalidData,
-            ));
-        }
-        buffer.extend_from_slice(&chunk[..read]);
-    }
-}
-
-/// Find one bundle entry's bytes.
-fn entry_bytes<'a>(entries: &'a [BundleEntry], name: &str) -> Option<&'a [u8]> {
-    entries
-        .iter()
-        .find(|entry| entry.name == name)
-        .map(|entry| entry.bytes.as_slice())
 }
 
 /// The digest recorded for an installed asset: SHA-256 over its file digests.
@@ -1912,29 +1799,6 @@ fn order_for_download(assets: &[AssetEntry]) -> Vec<AssetEntry> {
             .then_with(|| left.id.cmp(&right.id))
     });
     ordered
-}
-
-/// Build the verifier, honouring the debug-only override (SPEC-0013-R3).
-fn build_verifier(config: &ProvisionConfig) -> (Verifier, bool) {
-    #[cfg(debug_assertions)]
-    {
-        if config.allow_dev_unsigned
-            && let Some(token) = crate::DevUnsigned::explicit(true)
-        {
-            return (Verifier::dev_unsigned(token), true);
-        }
-        (Verifier::production(), false)
-    }
-    #[cfg(not(debug_assertions))]
-    {
-        if config.allow_dev_unsigned {
-            tracing::warn!(
-                "the development signature override does not exist in a release build; \
-                 manifest signatures are verified"
-            );
-        }
-        (Verifier::production(), false)
-    }
 }
 
 /// The advisory single-instance lock (§5.7).
