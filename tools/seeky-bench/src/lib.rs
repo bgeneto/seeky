@@ -221,7 +221,7 @@ fn print_usage() {
            seeky-bench index   --corpus <id> --data-dir <dir> --config <path> --output <dir> [--code-enabled] [--fresh]\n\
            seeky-bench eval    --corpus <id> --split <dev|test> --config <path> --data-dir <dir> --output <dir> [--judgment-set <id>] [--system-id <id>] [--limit <1..=1000>] [--code-enabled] [--purpose <screen|deploy|confirm>] [--confirmation <path>] [--baseline <results.json>] [--require-clean] [--seed <seed>]\n\
            seeky-bench perf    --corpus <id> --config <path> --data-dir <dir> --output <dir> [--suite <s>] [--stage <s>] [--repetitions <n>] [--queries <n>] [--tier <T0|T1|T1-emulated|T2>] [--cpus <list>] [--memory-limit <bytes>] [--code-enabled]\n\
-           seeky-bench compare --baseline <results.json> --candidate <results.json> [--candidate <results.json> ...] [--repeat-candidate <results.json>] [--gate <wp1.8>] [--baseline-commit <sha>] --output <dir> [--seed <seed>]\n\
+           seeky-bench compare --baseline <results.json> --candidate <results.json> [--candidate <results.json> ...] [--repeat-candidate <results.json>] [--gate <wp1.8>] [--baseline-commit <sha>] [--allow-config-change <ADR-NNNN>] --output <dir> [--seed <seed>]\n\
            seeky-bench bakeoff <area> --stage <screen|deploy|confirm> --candidates <file> --corpus <id> --output <dir> [--split <dev|test>] [--tier <T0|T1|T1-emulated|T2>] [--config <path>] [--data-dir <dir>] [--confirmation <manifest.json>] [--cpus <list>] [--memory-limit <bytes>]\n\
            seeky-bench report  --results <results.json> --output <summary.md> [--overwrite]\n\n\
          All commands emit exit code 0 only on success."
@@ -691,17 +691,12 @@ fn command_compare(paths: &BenchPaths, args: &[String]) -> Result<()> {
     let gate = parsed.value("--gate").map(str::to_string);
     let baseline_commit = parsed.value("--baseline-commit").map(str::to_string);
     let allow_config_change = parsed.value("--allow-config-change").map(str::to_string);
-    if let Some(adr) = allow_config_change.as_deref() {
-        if gate.as_deref() != Some("wp1.8") {
-            return Err(Failure::usage(
-                "--allow-config-change is valid only with --gate wp1.8",
-            ));
-        }
-        if !smoke_gate::is_valid_adr_id(adr) {
-            return Err(Failure::usage(
-                "--allow-config-change must name an ADR identifier (for example ADR-0027)",
-            ));
-        }
+    if let Some(adr) = allow_config_change.as_deref()
+        && !smoke_gate::is_valid_adr_id(adr)
+    {
+        return Err(Failure::usage(
+            "--allow-config-change must name an ADR identifier (for example ADR-0027)",
+        ));
     }
     let output = PathBuf::from(parsed.required("--output")?);
     let seed = seed_of(&parsed);
