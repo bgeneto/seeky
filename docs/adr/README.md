@@ -68,3 +68,4 @@ Template: [`_template.md`](_template.md).
 | [0043](0043-default-text-embedding-model.md) | Default text embedding model (provisional) | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) |
 | [0044](0044-structured-extraction-default.md) | Structured extraction is the engine's default | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) |
 | [0045](0045-local-search-history.md) | Local search history is a required UI feature | Accepted (maintainer decision, 2026-11-30) |
+| [0047](0047-release-1-0-decides-on-dev.md) | Release 1.0 decides on `dev`; the SDC `test` split stays sealed | Accepted (maintainer decision, 2026-11-30) |

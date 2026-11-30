@@ -22,6 +22,21 @@ Entry format:
 
 ## Entries
 
+### D-0139 - The test pool leaves the 1.0 path; Stage C runs on dev (2026-11-30)
+- By: maintainer, WP-1.7, ADR-0047
+- Question: D-0136 left the `sdc-v2` test pool and every test confirmation
+  waiting on a pooling path that the SPEC-0003-R21 guard refuses.
+- Options: a `pool` purpose plus a test review cycle (D-0136 a); a run under a
+  confirmation that exposes `test` (b); the pool with the first confirmation
+  (c); decide 1.0 on `dev` and keep `test` sealed.
+- Chosen: decide 1.0 on `dev` and keep `test` sealed (ADR-0047). Stage C runs
+  on the full `sdc-v2` `dev` split with predeclared candidates and no tuning;
+  ADR-0030/0031/0034/0035/0043 can be finalized on it. The guard is unchanged,
+  no `pool` purpose is added, and the test pool and `sdc-v2.1` become an
+  optional post-1.0 held-out audit. This resolves D-0136.
+- Revert: supersede ADR-0047 and reopen D-0136's options.
+- Links: [ADR-0047](../adr/0047-release-1-0-decides-on-dev.md), D-0136
+
 ### D-0138 - Identifier terms are required, and a short list is not a failed run (2026-11-30)
 - By: orchestrator, WP-4.2/WP-4.7/WP-4.9, SPEC-0010 R15, ADR-0029
 - Question: the analyzer classified identifier queries but the lexical query ORed

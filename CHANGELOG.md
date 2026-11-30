@@ -12,6 +12,10 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- **Release 1.0 decides on `dev` (ADR-0047):** Stage C confirmations run on
+  the full `sdc-v2` `dev` split with predeclared candidates and no tuning; the
+  SDC `test` split stays sealed, and the test pool (`sdc-v2.1`) is no longer
+  on the 1.0 path. Reports state that they have no held-out confirmation.
 - **Identifier searches rank the exact match first (WP-4.2):** an
   identifier-bearing query now requires its identifier tokens in the lexical
   query while the context stays optional; on `sdc-v2` dev this lifts weighted
