@@ -1,0 +1,17 @@
+hs-rerank-1: hindsight-ai/hs-rerank-1
+Revision: 6bc7caf42bfcd5873ed76309cd0785cb1f550f51
+License: MIT (SPDX: MIT; ADR-0022 gate: allowed)
+Author: Hindsight AI
+Upstream: https://huggingface.co/hindsight-ai/hs-rerank-1/tree/6bc7caf42bfcd5873ed76309cd0785cb1f550f51
+
+Redistributed only if the WP-4.8 bake-off selects this candidate as the
+provisioned reranker pack. The upstream repository declares MIT in the model
+card (front matter `license: mit` and a "## License: MIT" section) and does not
+publish a separate LICENSE file at the pinned revision, so the MIT text in
+LICENSE.txt is reproduced from that declaration, the same practice as the
+bekko-a8m recipe. The base model is jhu-clsp/mmBERT-small at
+abc32620dd4f6ab06f5fbe905dc25f310618e09f, also MIT
+(https://huggingface.co/jhu-clsp/mmBERT-small).
+
+Weights are not committed to this repository: the pack is built offline by
+tools/model-export from the pinned upstream files (see README.md).
