@@ -156,7 +156,7 @@ pub(crate) fn classify_load_error(error: &PdfiumError) -> ExtractError {
     }
 }
 
-fn pdfium_library(path: &Path) -> Result<&'static Pdfium, ExtractError> {
+pub(crate) fn pdfium_library(path: &Path) -> Result<&'static Pdfium, ExtractError> {
     let instance = PDFIUM.get_or_init(|| Pdfium::bind_to_library(path).map(Pdfium::new).ok());
     instance.as_ref().ok_or(ExtractError::Unsupported {
         format: DocumentFormat::Pdf,
