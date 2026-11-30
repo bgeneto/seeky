@@ -13,8 +13,9 @@ mod common;
 
 use common::{NoopEvents, TestDir, config, lexical_engine, write_documents};
 use seeky_core::{
-    ActiveModelDescriptor, CancelToken, GovernorHint, InferError, JobState, Lane, Modality,
-    ModelRole, Precision, ProviderKind, ReindexScope, RelPath, TaggedVector, TextEmbedder, UnitRef,
+    ActiveModelDescriptor, CancelToken, GovernorHint, GovernorMode, InferError, JobState, Lane,
+    Modality, ModelRole, Precision, ProviderKind, ReindexScope, RelPath, TaggedVector,
+    TextEmbedder, UnitRef,
 };
 use seeky_engine::indexing::{ChangeKind, FileChangeEvent};
 use seeky_engine::{Engine, EngineConfig, SearchRequest};
@@ -1606,5 +1607,397 @@ fn kill_during_semantic_batch_keeps_vectors_and_replays() -> common::TestResult 
         "the committed window came from the cache"
     );
     engine.shutdown()?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// R3: full speed lifts the bounds the pipeline actually uses
+// ---------------------------------------------------------------------------
+
+// SPEC-0007-R3: a user request for full speed raises the indexing thread and
+// batch bounds the pipeline hands to the fake embedder, so the same file
+// continues in fewer, larger windows instead of finishing under the default
+// cap. The first window is computed before the mode change and is parked, which
+// makes the before/after bound observable without sleeps.
+#[test]
+fn full_speed_raises_thread_priority_and_batch_bounds() -> common::TestResult {
+    let test_dir = TestDir::new("two-speed-r3")?;
+    let corpus = test_dir.join("corpus");
+    write(&corpus.join("long-a.txt"), &long_document(400))?;
+    write(
+        &corpus.join("long-b.txt"),
+        &format!("Second document. {}", long_document(401)),
+    )?;
+    let recorder = Arc::new(Recorder::default());
+    let gate = Gate::new();
+    let engine = fake_engine(
+        &test_dir,
+        Arc::new(FakeEmbedder::new(recorder.clone()).park_at(0, gate.clone())),
+    )?;
+    let default_hint = engine.index_control().mode().hint();
+
+    let full_hint = std::thread::scope(
+        |scope| -> Result<GovernorHint, Box<dyn std::error::Error>> {
+            let worker = engine.clone();
+            let corpus = corpus.clone();
+            let index = scope.spawn(move || worker.index_path(&corpus));
+            assert!(
+                gate.wait_entered(Duration::from_secs(20)),
+                "the default-mode window reached the fake embedder"
+            );
+            let status = engine
+                .index_control()
+                .set_mode(GovernorMode::FullSpeed)
+                .expect("full speed");
+            assert_eq!(status.mode, GovernorMode::FullSpeed);
+            gate.release();
+            let summary = index.join().expect("index thread")?;
+            assert!(summary.files >= 2, "{summary:?}");
+            Ok(status.hint())
+        },
+    )?;
+    assert!(wait_until(|| coverage_complete(&engine, 2)));
+
+    let calls = recorder.calls.lock().unwrap().clone();
+    let first = calls.first().map(Vec::len).unwrap_or(0);
+    let full_batch = calls.iter().skip(1).map(Vec::len).max().unwrap_or(0);
+    assert!(
+        first <= GovernorHint::default().indexing_max_batch_size,
+        "the first window respects the default bound: {first}"
+    );
+    assert!(
+        full_batch > first,
+        "full speed allows a larger window: first={first} full={full_batch}"
+    );
+    assert!(
+        full_batch <= full_hint.indexing_max_batch_size,
+        "the window stays inside the lifted bound: {full_batch}"
+    );
+    assert!(
+        full_hint.indexing_threads > default_hint.indexing_threads,
+        "full speed raises the indexing thread bound"
+    );
+    assert!(
+        full_hint.indexing_max_batch_tokens > default_hint.indexing_max_batch_tokens,
+        "full speed raises the token bound"
+    );
+    assert!(full_hint.allow_discrete_gpu);
+    assert!(!default_hint.allow_discrete_gpu);
+    engine.shutdown()?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// R10: replaying a committed job writes and embeds nothing
+// ---------------------------------------------------------------------------
+
+// SPEC-0007-R10: a replay whose data commit already happened finds the
+// committed signature and the warm cache: no second lexical write, no second
+// embedding, and no inference call at all.
+#[test]
+fn replaying_a_completed_job_writes_nothing_and_embeds_nothing() -> common::TestResult {
+    let test_dir = TestDir::new("two-speed-replay")?;
+    let corpus = test_dir.join("corpus");
+    write(
+        &corpus.join("renewal.txt"),
+        "The renewal of the annual contract requires thirty days of written notice.",
+    )?;
+    let first_recorder = Arc::new(Recorder::default());
+    let first = fake_engine(
+        &test_dir,
+        Arc::new(FakeEmbedder::new(first_recorder.clone())),
+    )?;
+    first.index_path(&corpus)?;
+    assert!(wait_until(|| coverage_complete(&first, 1)));
+    assert!(first_recorder.passages.load(Ordering::SeqCst) > 0);
+    first.shutdown()?;
+
+    let (root, fast_ids, passage_ids, generation) = {
+        let store = open_store(&test_dir)?;
+        let snapshot = store.read()?;
+        let root = snapshot.list_roots()?.first().expect("root").id.clone();
+        let stored_path = snapshot
+            .file_paths_under_root(&root)?
+            .into_iter()
+            .find(|path| path.ends_with("renewal.txt"))
+            .expect("the committed path");
+        let file = *snapshot
+            .file_ids_under_path(&root, Path::new(&stored_path))?
+            .first()
+            .expect("the committed file");
+        let passages = snapshot.passages_for_file(file)?;
+        let generation = snapshot
+            .text()
+            .expect("an active text generation")
+            .generation;
+        let ids = passages
+            .iter()
+            .map(|passage| passage.id)
+            .collect::<Vec<_>>();
+        drop(snapshot);
+        // Re-arm both terminal rows exactly as a replay does.
+        store
+            .writer()
+            .submit(WriteCommand::EnqueueJobs(vec![
+                seeky_core::NewJob {
+                    root_id: root.clone(),
+                    rel_path: RelPath("renewal.txt".into()),
+                    lane: Lane::Fast,
+                    trigger: seeky_core::JobTrigger::Reconcile,
+                    priority: seeky_core::BAND_RECONCILE,
+                    generation: seeky_core::GenerationId(0),
+                    enqueued_at_ms: seeky_engine::indexing::now_ms(),
+                },
+                seeky_core::NewJob {
+                    root_id: root.clone(),
+                    rel_path: RelPath("renewal.txt".into()),
+                    lane: Lane::Semantic,
+                    trigger: seeky_core::JobTrigger::Reconcile,
+                    priority: seeky_core::BAND_RECONCILE,
+                    generation,
+                    enqueued_at_ms: seeky_engine::indexing::now_ms(),
+                },
+            ]))?
+            .wait()?;
+        store.shutdown()?;
+        (root, file, ids, generation)
+    };
+
+    let replay_recorder = Arc::new(Recorder::default());
+    let replay = fake_engine(
+        &test_dir,
+        Arc::new(FakeEmbedder::new(replay_recorder.clone())),
+    )?;
+    let settled = wait_until(|| {
+        let status = replay.index_control().status();
+        status.lanes[0].pending == 0
+            && status.lanes[0].in_flight == 0
+            && status.lanes[1].pending == 0
+            && status.lanes[1].in_flight == 0
+            && coverage_complete(&replay, 1)
+    });
+    assert!(
+        settled,
+        "the replay settles: {:?}",
+        replay.index_control().status()
+    );
+    assert_eq!(
+        replay_recorder.passages.load(Ordering::SeqCst),
+        0,
+        "a cached passage is never embedded twice"
+    );
+    assert!(
+        replay_recorder.calls.lock().unwrap().is_empty(),
+        "no inference call is made at all"
+    );
+    assert!(
+        replay.index_control().status().cache.hits > 0,
+        "the replay is served by the cache"
+    );
+    replay.shutdown()?;
+
+    let store = open_store(&test_dir)?;
+    let snapshot = store.read()?;
+    let stored_path = snapshot
+        .file_paths_under_root(&root)?
+        .into_iter()
+        .find(|path| path.ends_with("renewal.txt"))
+        .expect("the committed path");
+    let file = *snapshot
+        .file_ids_under_path(&root, Path::new(&stored_path))?
+        .first()
+        .expect("the file row");
+    assert_eq!(file, fast_ids, "the file row is not rewritten");
+    let after = snapshot
+        .passages_for_file(file)?
+        .iter()
+        .map(|passage| passage.id)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        after, passage_ids,
+        "the replay writes no second lexical passages"
+    );
+    let active = snapshot.text().expect("the generation");
+    assert_eq!(active.generation, generation);
+    store.shutdown()?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// R33: disk pressure pauses indexing, keeps search, and resumes on backoff
+// ---------------------------------------------------------------------------
+
+const DISK_CHILD_ENV: &str = "SEEKY_DISK_TEST_DIR";
+
+fn commit_file_with_passages(
+    store: &Store,
+    root: &str,
+    path: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let content = std::fs::read_to_string(path)?;
+    let (size, modified, modified_ns) = on_disk_signature(path)?;
+    let passages: Vec<seeky_store::PassageRecord> = seeky_extract::chunk_text(&content)
+        .into_iter()
+        .enumerate()
+        .map(|(ordinal, (text, start, end))| seeky_store::PassageRecord {
+            ordinal: ordinal as i64,
+            token_len: Some(seeky_extract::estimate_tokens(&text)),
+            text,
+            page: None,
+            start: start as i64,
+            end: end as i64,
+        })
+        .collect();
+    store
+        .writer()
+        .submit(WriteCommand::CommitFile {
+            file: seeky_store::FileRecord {
+                root_id: root.to_string(),
+                path: path.to_path_buf(),
+                title: path
+                    .file_stem()
+                    .map(|stem| stem.to_string_lossy().to_string())
+                    .unwrap_or_default(),
+                ext: "txt".into(),
+                size,
+                modified,
+                modified_ns,
+                file_key: None,
+                language: Some("en".into()),
+                content,
+            },
+            passages,
+            jobs_done: Vec::new(),
+        })?
+        .wait()?;
+    Ok(())
+}
+
+/// Seed two committed files, one active fake-space generation, and one pending
+/// semantic job for `beta.txt`. The startup reconcile sees both files unchanged,
+/// so the first writer commit after the child opens is the semantic batch.
+fn seed_disk_pressure(test_dir: &TestDir, corpus: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let probe = FakeEmbedder::new(Arc::new(Recorder::default()));
+    let store = open_store(test_dir)?;
+    let root = add_root_unwatched(&store, corpus)?;
+    for name in ["alpha.txt", "beta.txt"] {
+        commit_file_with_passages(&store, &root, &corpus.join(name))?;
+    }
+    store
+        .writer()
+        .submit(WriteCommand::BeginGeneration(building_generation_recipe(
+            &probe,
+        )))?
+        .wait()?;
+    let generation = store
+        .generation_status()?
+        .into_iter()
+        .find(|status| status.channel == seeky_core::ChannelId::text())
+        .and_then(|status| status.building)
+        .expect("a text generation");
+    store
+        .writer()
+        .submit(WriteCommand::Promote(generation))?
+        .wait()?;
+    store
+        .writer()
+        .submit(WriteCommand::EnqueueJobs(vec![seeky_core::NewJob {
+            root_id: root,
+            rel_path: RelPath("beta.txt".into()),
+            lane: Lane::Semantic,
+            trigger: seeky_core::JobTrigger::Reconcile,
+            priority: seeky_core::BAND_RECONCILE,
+            generation,
+            enqueued_at_ms: seeky_engine::indexing::now_ms(),
+        }]))?
+        .wait()?;
+    store.shutdown()?;
+    Ok(())
+}
+
+fn disk_full_child() -> ! {
+    let dir = std::env::var(DISK_CHILD_ENV).expect("SEEKY_DISK_TEST_DIR");
+    let recorder = Arc::new(Recorder::default());
+    let engine = Engine::open_with_embedder_for_test(
+        EngineConfig {
+            data_dir: PathBuf::from(dir),
+            resource_dir: None,
+        },
+        Arc::new(NoopEvents),
+        Arc::new(FakeEmbedder::new(recorder)),
+    )
+    .expect("child engine");
+    let paused = wait_until(|| {
+        let status = engine.index_control().status();
+        status.lanes[1].paused == Some(seeky_core::PauseReason::DiskFull)
+    });
+    assert!(
+        paused,
+        "the semantic lane pauses on the full disk: {:?}",
+        engine.index_control().status()
+    );
+    // Search serves the already committed file while indexing is paused.
+    let response = engine
+        .search(&SearchRequest {
+            query: "alpha".into(),
+            limit: Some(5),
+        })
+        .expect("search while paused");
+    assert!(
+        response
+            .hits
+            .iter()
+            .any(|hit| hit.path.ends_with("alpha.txt")),
+        "search never waits for indexing: {response:?}"
+    );
+    let resumed = wait_until(|| {
+        let status = engine.index_control().status();
+        status.lanes[1].paused.is_none() && coverage_complete(&engine, 1)
+    });
+    assert!(
+        resumed,
+        "the backoff resumes and the job completes: {:?}",
+        engine.index_control().status()
+    );
+    assert_eq!(engine.index_control().status().lanes[1].failed, 0);
+    engine.shutdown().expect("child shutdown");
+    std::process::exit(0);
+}
+
+// SPEC-0007-R33: a full disk pauses indexing without losing jobs, search keeps
+// serving, and the pipeline resumes automatically when writes are accepted
+// again. The fail point is one-shot and lives in a child process because the
+// store reads it from the environment at open (the crash-harness pattern).
+#[test]
+fn disk_full_pauses_indexing_and_search_continues() -> common::TestResult {
+    if std::env::var(DISK_CHILD_ENV).is_ok() {
+        disk_full_child();
+    }
+    let test_dir = TestDir::new("two-speed-disk-full")?;
+    let corpus = test_dir.join("corpus");
+    write(
+        &corpus.join("alpha.txt"),
+        "The alpha agreement is committed before the disk fills.",
+    )?;
+    write(
+        &corpus.join("beta.txt"),
+        "The beta schedule describes the budget after the pause.",
+    )?;
+    seed_disk_pressure(&test_dir, &corpus)?;
+
+    let output = std::process::Command::new(std::env::current_exe()?)
+        .arg("--exact")
+        .arg("disk_full_pauses_indexing_and_search_continues")
+        .arg("--nocapture")
+        .env(DISK_CHILD_ENV, data_dir(&test_dir))
+        .env("SEEKY_STORE_FAIL_POINT", "sqlite_full")
+        .env("RUST_BACKTRACE", "1")
+        .output()?;
+    assert!(
+        output.status.success(),
+        "the pipe resumes after the one-shot disk failure: stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
     Ok(())
 }

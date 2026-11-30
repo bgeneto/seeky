@@ -1208,3 +1208,455 @@ fn clear_drained(inner: &Arc<Inner>, lane: Lane) {
         drained[lane_slot(lane)] = false;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Scheduler-level tests for the job outcomes and shutdown contract
+    //! (SPEC-0007-R10, R33, R38). The executor is scripted, so no model, no
+    //! user file, and no sleep participates: every wait is a condition on the
+    //! durable rows or the status snapshot.
+
+    use super::*;
+    use crate::indexing::{
+        CpuOnlyProvider, FakeClock, IndexMetrics, JobExecution, LaneExecutor, ReconcileConfig,
+        ReconcileCoordinator, SystemPower, UnknownMemory, now_ms,
+    };
+    use seeky_core::{
+        GovernorCeilings, IndexJob, JobErrorKind, JobOutcome, JobState, NewJob, RelPath,
+    };
+    use seeky_store::{FileRecord, StoreConfig, VolumeDiskSpace};
+    use std::collections::VecDeque;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::{Duration, Instant};
+
+    static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(name: &str) -> Result<Self, std::io::Error> {
+            let sequence = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "seeky-scheduler-{name}-{}-{sequence}",
+                std::process::id()
+            ));
+            if path.exists() {
+                std::fs::remove_dir_all(&path)?;
+            }
+            std::fs::create_dir_all(&path)?;
+            Ok(Self(path))
+        }
+
+        fn join(&self, relative: &str) -> PathBuf {
+            self.0.join(relative)
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A one-shot park point, so an in-flight job is deterministic.
+    #[derive(Default)]
+    struct Gate {
+        released: Mutex<bool>,
+        cv: Condvar,
+    }
+
+    impl Gate {
+        fn new() -> Arc<Self> {
+            Arc::new(Self::default())
+        }
+
+        fn park(&self) {
+            let mut released = self.released.lock().expect("gate lock");
+            while !*released {
+                released = self.cv.wait(released).expect("gate wait");
+            }
+        }
+
+        fn release(&self) {
+            *self.released.lock().expect("gate lock") = true;
+            self.cv.notify_all();
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum Reply {
+        Done,
+        Fail(JobErrorKind),
+        Skip(JobErrorKind),
+    }
+
+    struct ScriptedExecutor {
+        replies: Mutex<VecDeque<Reply>>,
+        default: Reply,
+        calls: AtomicUsize,
+        completed: AtomicUsize,
+        gate: Option<Arc<Gate>>,
+    }
+
+    impl ScriptedExecutor {
+        fn new(replies: Vec<Reply>, default: Reply, gate: Option<Arc<Gate>>) -> Self {
+            Self {
+                replies: Mutex::new(replies.into()),
+                default,
+                calls: AtomicUsize::new(0),
+                completed: AtomicUsize::new(0),
+                gate,
+            }
+        }
+
+        fn calls(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
+        }
+    }
+
+    impl LaneExecutor for ScriptedExecutor {
+        fn execute(&self, job: &IndexJob) -> JobExecution {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if let Some(gate) = &self.gate {
+                gate.park();
+            }
+            let reply = self
+                .replies
+                .lock()
+                .ok()
+                .and_then(|mut replies| replies.pop_front())
+                .unwrap_or(self.default);
+            let outcome = match reply {
+                Reply::Done => JobOutcome::Done {
+                    passages: 0,
+                    embedded: 0,
+                    cached: 0,
+                },
+                Reply::Fail(reason) => JobOutcome::Failed {
+                    reason,
+                    attempts: job.attempts,
+                },
+                Reply::Skip(reason) => JobOutcome::Skipped { reason },
+            };
+            self.completed.fetch_add(1, Ordering::SeqCst);
+            JobExecution::uncommitted(outcome)
+        }
+    }
+
+    struct Harness {
+        scheduler: Scheduler,
+        store: Store,
+        executor: Arc<ScriptedExecutor>,
+        root: String,
+        _dir: TestDir,
+    }
+
+    impl Harness {
+        fn new(
+            name: &str,
+            config: SchedulerConfig,
+            replies: Vec<Reply>,
+            default: Reply,
+            gate: Option<Arc<Gate>>,
+            commit_file: bool,
+        ) -> Result<Self, Box<dyn std::error::Error>> {
+            let dir = TestDir::new(name)?;
+            let data = dir.join("data");
+            let store = Store::open(
+                StoreConfig::new(data.clone()),
+                Arc::new(VolumeDiskSpace::new(data)),
+            )?;
+            let corpus = dir.join("corpus");
+            std::fs::create_dir_all(&corpus)?;
+            store
+                .writer()
+                .submit(WriteCommand::AddRoot {
+                    path: corpus.to_string_lossy().to_string(),
+                })?
+                .wait()?;
+            let root = store
+                .read()?
+                .list_roots()?
+                .first()
+                .map(|root| root.id.clone())
+                .ok_or("root")?;
+            if commit_file {
+                store
+                    .writer()
+                    .submit(WriteCommand::CommitFile {
+                        file: FileRecord {
+                            root_id: root.clone(),
+                            path: corpus.join("committed.txt"),
+                            title: "committed".into(),
+                            ext: "txt".into(),
+                            size: 8,
+                            modified: 1,
+                            modified_ns: 1,
+                            file_key: None,
+                            language: Some("en".into()),
+                            content: "committed".into(),
+                        },
+                        passages: Vec::new(),
+                        jobs_done: Vec::new(),
+                    })?
+                    .wait()?;
+            }
+            let events = Arc::new(EventBus::default());
+            let control = Control::new();
+            let clock = Arc::new(FakeClock::new(now_ms()));
+            let governor = Governor::new(
+                GovernorCeilings::default(),
+                Arc::new(SystemPower),
+                Arc::new(CpuOnlyProvider),
+                events.clone(),
+                control.clone(),
+                clock.clone(),
+                false,
+            );
+            let reconcile = ReconcileCoordinator::new(
+                store.clone(),
+                governor.clone(),
+                events.clone(),
+                clock.clone(),
+                ReconcileConfig::default(),
+                false,
+            );
+            let executor = Arc::new(ScriptedExecutor::new(replies, default, gate));
+            let scheduler = Scheduler::start(
+                store.clone(),
+                governor,
+                executor.clone(),
+                events,
+                control,
+                clock.clone(),
+                config,
+                false,
+                Arc::new(IndexMetrics::default()),
+                Arc::new(UnknownMemory),
+                reconcile,
+            );
+            store
+                .writer()
+                .submit(WriteCommand::EnqueueJobs(vec![NewJob {
+                    root_id: root.clone(),
+                    rel_path: RelPath("job.txt".into()),
+                    lane: Lane::Fast,
+                    trigger: JobTrigger::Watcher,
+                    priority: seeky_core::BAND_WATCHER,
+                    generation: GenerationId(0),
+                    enqueued_at_ms: clock.now_ms(),
+                }]))?
+                .wait()?;
+            Ok(Self {
+                scheduler,
+                store,
+                executor,
+                root,
+                _dir: dir,
+            })
+        }
+
+        fn counts(&self) -> Result<[seeky_core::JobCounts; 3], Box<dyn std::error::Error>> {
+            Ok(self.store.read()?.job_counts()?)
+        }
+
+        fn row(&self) -> Result<IndexJob, Box<dyn std::error::Error>> {
+            self.store
+                .read()?
+                .job_row(&self.root, "job.txt", Lane::Fast, GenerationId(0))?
+                .ok_or_else(|| "job row".into())
+        }
+
+        fn finish(self) {
+            let _ = self.scheduler.shutdown(Duration::from_millis(500));
+            let _ = self.store.clone().shutdown();
+        }
+    }
+
+    fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            if condition() {
+                return true;
+            }
+            std::thread::yield_now();
+        }
+        condition()
+    }
+
+    fn retry_config(max_attempts: u32) -> SchedulerConfig {
+        SchedulerConfig {
+            max_attempts,
+            backoff_base_ms: 0,
+            backoff_cap_ms: 0,
+            poll_ms: 1,
+            ..SchedulerConfig::default()
+        }
+    }
+
+    // SPEC-0007-R10: a transient failure backs off (the delay grows with the
+    // attempt count) and the retry succeeds.
+    #[test]
+    fn transient_failure_backs_off_then_succeeds() -> Result<(), Box<dyn std::error::Error>> {
+        let harness = Harness::new(
+            "transient",
+            retry_config(5),
+            vec![Reply::Fail(JobErrorKind::Busy)],
+            Reply::Done,
+            None,
+            false,
+        )?;
+        assert!(
+            wait_until(|| harness.counts().is_ok_and(|counts| counts[0].done == 1)),
+            "the retry succeeds: {:?}",
+            harness.counts()
+        );
+        assert_eq!(harness.executor.calls(), 2, "one failure, one success");
+        let row = harness.row()?;
+        assert_eq!(row.state, JobState::Done);
+        assert_eq!(row.attempts, 1, "the failed attempt is recorded");
+        // The backoff schedule the scheduler uses grows with the attempt count
+        // and is deterministic for one job id (the fake seed).
+        let config = SchedulerConfig::default();
+        let first = backoff_ms(config, &row, 1);
+        let second = backoff_ms(config, &row, 2);
+        let third = backoff_ms(config, &row, 3);
+        assert!(first > 0, "a retry waits at least once");
+        assert!(first < second && second < third, "{first} {second} {third}");
+        assert_eq!(first, backoff_ms(config, &row, 1), "a fixed seed");
+        harness.finish();
+        Ok(())
+    }
+
+    // SPEC-0007-R10: a permanent failure is recorded once with its typed reason.
+    #[test]
+    fn permanent_failure_is_recorded_once_with_typed_reason()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let harness = Harness::new(
+            "permanent",
+            retry_config(5),
+            vec![Reply::Skip(JobErrorKind::Encrypted)],
+            Reply::Fail(JobErrorKind::Busy),
+            None,
+            false,
+        )?;
+        assert!(
+            wait_until(|| harness.counts().is_ok_and(|counts| counts[0].skipped == 1)),
+            "the skip is recorded: {:?}",
+            harness.counts()
+        );
+        let row = harness.row()?;
+        assert_eq!(row.state, JobState::Skipped);
+        assert_eq!(row.last_error, Some(JobErrorKind::Encrypted));
+        // The terminal row is never retried, so the executor ran once.
+        assert_eq!(harness.executor.calls(), 1);
+        assert!(
+            harness
+                .store
+                .read()?
+                .ready_jobs(Lane::Fast, None, 10)?
+                .is_empty()
+        );
+        harness.finish();
+        Ok(())
+    }
+
+    // SPEC-0007-R10: attempts are bounded and exhaustion is terminal.
+    #[test]
+    fn attempts_are_bounded_and_exhaustion_is_terminal() -> Result<(), Box<dyn std::error::Error>> {
+        let harness = Harness::new(
+            "exhaustion",
+            retry_config(3),
+            Vec::new(),
+            Reply::Fail(JobErrorKind::Busy),
+            None,
+            false,
+        )?;
+        assert!(
+            wait_until(|| harness.counts().is_ok_and(|counts| counts[0].failed == 1)),
+            "the job ends failed: {:?}",
+            harness.counts()
+        );
+        assert_eq!(
+            harness.executor.calls(),
+            3,
+            "the configured bound is the number of attempts"
+        );
+        let row = harness.row()?;
+        assert_eq!(row.state, JobState::Failed);
+        assert_eq!(row.last_error, Some(JobErrorKind::Busy));
+        // A failed row is terminal: further passes claim nothing.
+        assert!(
+            harness
+                .store
+                .read()?
+                .ready_jobs(Lane::Fast, None, 10)?
+                .is_empty()
+        );
+        harness.finish();
+        Ok(())
+    }
+
+    // SPEC-0007-R33: a paused pipeline waits on a growing backoff instead of
+    // retrying in a tight loop.
+    #[test]
+    fn paused_pipeline_retries_on_a_backoff() {
+        let clock = FakeClock::new(0);
+        let mut backoff = DISK_BACKOFF_START_MS;
+        let retry_at = clock.now_ms() + i64::try_from(backoff).expect("backoff fits");
+        assert!(
+            retry_at > clock.now_ms(),
+            "a retry is scheduled, not immediate"
+        );
+        let expected = [500, 1_000, 2_000, 2_000, 2_000];
+        for want in expected {
+            assert_eq!(backoff, want);
+            backoff = next_disk_backoff(backoff);
+        }
+        assert_eq!(backoff, DISK_BACKOFF_MAX_MS, "the backoff is capped");
+    }
+
+    // SPEC-0007-R38: an abandoned in-flight job stays pending and a committed
+    // file survives the shutdown.
+    #[test]
+    fn shutdown_never_loses_a_committed_file() -> Result<(), Box<dyn std::error::Error>> {
+        let gate = Gate::new();
+        let harness = Harness::new(
+            "shutdown-committed",
+            SchedulerConfig::default(),
+            vec![Reply::Done],
+            Reply::Done,
+            Some(gate.clone()),
+            true,
+        )?;
+        assert!(
+            wait_until(|| harness.scheduler.status().lanes[0].in_flight == 1),
+            "the lane is inside its batch"
+        );
+        let report = harness.scheduler.shutdown(Duration::from_millis(50));
+        assert!(!report.completed, "the parked batch misses the budget");
+        assert_eq!(report.abandoned, 1);
+        // The committed file is untouched and the abandoned job is pending.
+        let snapshot = harness.store.read()?;
+        assert_eq!(snapshot.counts()?.documents, 1, "the commit is durable");
+        assert_eq!(
+            snapshot.job_counts()?[0].pending,
+            1,
+            "the abandoned job replays"
+        );
+        drop(snapshot);
+        gate.release();
+        assert!(
+            wait_until(|| harness.executor.completed.load(Ordering::SeqCst) == 1),
+            "the abandoned lane returns"
+        );
+        assert!(
+            wait_until(|| harness.scheduler.status().lanes[0].in_flight == 0),
+            "the lane records the outcome"
+        );
+        let _ = harness.store.clone().shutdown();
+        Ok(())
+    }
+}
