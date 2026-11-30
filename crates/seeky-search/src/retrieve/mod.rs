@@ -122,6 +122,7 @@ pub fn retrieve(
         request.analysis,
         request.depths.lexical,
         request.unit_filter,
+        request.length,
     )?;
     let lexical_ns = elapsed_ns(started);
 
