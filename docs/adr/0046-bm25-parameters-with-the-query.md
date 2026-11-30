@@ -6,7 +6,8 @@
   (RRF stays the fusion default); [ADR-0019](0019-single-inference-engine.md);
   [SPEC-0010](../specs/SPEC-0010-ranking-pipeline.md) R34;
   [SPEC-0006](../specs/SPEC-0006-generations-and-consistency.md) R31/R37;
-  [PR #127](https://github.com/bgeneto/seeky/pull/127); decision log D-0131.
+  [PR #127](https://github.com/bgeneto/seeky/pull/127), [PR #132](https://github.com/bgeneto/seeky/pull/132);
+  decision log D-0083, D-0131.
 
 ## Context
 
@@ -27,8 +28,9 @@ were considered:
 
 **Adopt carrier A.** `Bm25Parameters` (validated) is an additive parameter on
 `LexicalIndex::search_with_bm25`; `FTS5_DEFAULT` reproduces SQLite's values;
-a backend that cannot honour explicit parameters returns a typed error rather
-than silently ignoring them. `seeky-search` reads
+a backend that cannot honour explicit parameters returns a typed error
+(request `InvalidBm25Parameters`) rather than silently ignoring them; the stock
+`search` fallback exists only for the as-built pair and for an absent carrier. `seeky-search` reads
 `RankingConfig.length.bm25_k1/b` and takes the stock `search` path for the
 as-built pair, so the shipped bytes are unchanged: `as_built_default_is_byte_identical`
 compares the two paths, and no index rebuild or migration is needed to tune a
@@ -45,6 +47,10 @@ arrives at the backend with the query.
 - Carrier B is rejected: it makes every tuning point a rebuild, it needs a new
   generation for a score-only change, and it cannot express parameters that
   differ per query class.
+- A non-decomposable expression (the identifier pipeline emits
+  `("a"* OR "b"*) AND ("id")`) is refused with a typed error when a non-default
+  pair is configured, so no backend default can silently override the
+  configured value; plain expressions take the custom scorer.
 - `k1`/`b` remain 1.2/0.75 by default; changing a value is a separate, measured
   decision with its own report.
 
