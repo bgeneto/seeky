@@ -1,0 +1,221 @@
+// SPEC-0014-R35: lane counts and throughput, the reconcile state, Pause/Resume
+// through `set_index_mode`, the engine's reply, and the temporary Full speed
+// action that is never stored.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, test } from "node:test";
+
+import { createIndexingController } from "../../src/indexing/controller.ts";
+import { governorView } from "../../src/indexing/status.ts";
+import {
+  fakeIndexingApi,
+  sampleGovernor,
+  sampleIndexStatus,
+} from "./folders-fixtures.ts";
+
+const desktop = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+
+describe("governor and lanes (SPEC-0014-R35)", () => {
+  test("lane_status_renders_pending_and_throughput", () => {
+    // SPEC-0014-R35: one row per engine lane with its exact counts, its
+    // throughput, and a localized paused reason when the engine reports one.
+    const view = governorView(
+      sampleIndexStatus({
+        lanes: [
+          {
+            lane: "fast",
+            pending: 4,
+            in_flight: 1,
+            failed: 0,
+            throughput_per_s: 12.5,
+            paused: "user_paused",
+          },
+          {
+            lane: "semantic",
+            pending: 0,
+            in_flight: 2,
+            failed: 3,
+            throughput_per_s: 3.25,
+            paused: null,
+          },
+          {
+            lane: "visual",
+            pending: 0,
+            in_flight: 0,
+            failed: 0,
+            throughput_per_s: 0,
+            paused: "not-a-reason",
+          },
+        ],
+        reconcile: { walking: { scanned: 9 } },
+      }),
+    );
+    assert.deepEqual(
+      view.lanes.map((lane) => lane.lane),
+      ["fast", "semantic", "visual"],
+    );
+    assert.equal(view.lanes[0].pending, 4);
+    assert.equal(view.lanes[0].inFlight, 1);
+    assert.equal(view.lanes[0].throughputPerSecond, 12.5);
+    assert.equal(view.lanes[0].pausedKey, "folders.pause.userPaused");
+    assert.equal(view.lanes[1].failed, 3);
+    assert.equal(view.lanes[1].pausedKey, null);
+    // An unknown reason is localized generically, never echoed.
+    assert.equal(view.lanes[2].pausedKey, "folders.pause.unknown");
+    assert.equal(view.reconcile.state, "walking");
+    assert.equal(view.reconcile.scanned, 9);
+  });
+
+  test("pause_and_resume_call_set_index_mode", async () => {
+    // SPEC-0014-R35: Pause sends `paused`; Resume returns to `default`, never
+    // to the temporary full speed.
+    const fake = fakeIndexingApi();
+    const controller = createIndexingController(fake.api);
+    await controller.start();
+
+    await controller.pause();
+    assert.deepEqual(fake.lastCall("set_index_mode")?.args, { mode: "paused" });
+
+    await controller.resume();
+    assert.deepEqual(fake.lastCall("set_index_mode")?.args, {
+      mode: "default",
+    });
+    controller.stop();
+  });
+
+  test("mode_control_shows_the_engine_reply", async () => {
+    // SPEC-0014-R35: the control renders the returned `GovernorStatus`, so a
+    // refusal (for example on battery) is visible instead of an optimistic
+    // toggle.
+    const fake = fakeIndexingApi();
+    const controller = createIndexingController(fake.api);
+    await controller.start();
+
+    fake.setModeReply(
+      sampleGovernor({ mode: "full_speed", reason: "user", power: "ac" }),
+    );
+    await controller.fullSpeed();
+    let view = governorView(
+      controller.getState().index?.status ?? null,
+      controller.getState().governor,
+    );
+    assert.equal(view.mode, "full_speed");
+    assert.equal(view.fullSpeedActive, true);
+
+    // The engine answers another mode: show that answer, not the request.
+    fake.setModeReply(
+      sampleGovernor({ mode: "default", reason: "backlog_drained" }),
+    );
+    await controller.fullSpeed();
+    view = governorView(
+      controller.getState().index?.status ?? null,
+      controller.getState().governor,
+    );
+    assert.equal(view.mode, "default");
+    assert.equal(view.fullSpeedActive, false);
+    controller.stop();
+  });
+
+  test("full_speed_is_shown_only_while_the_engine_reports_it", () => {
+    // SPEC-0014-R35: `full_speed` is active only for that exact engine value;
+    // an unknown or default mode never shows it as active.
+    for (const mode of ["default", "paused", "not-a-mode"]) {
+      const view = governorView(
+        sampleIndexStatus({ governor: sampleGovernor({ mode }) }),
+      );
+      assert.equal(view.fullSpeedActive, false, `${mode} is not full speed`);
+    }
+    const active = governorView(
+      sampleIndexStatus({ governor: sampleGovernor({ mode: "full_speed" }) }),
+    );
+    assert.equal(active.fullSpeedActive, true);
+  });
+
+  test("mode_change_event_reverts_the_control", async () => {
+    // SPEC-0014-R35: a `ModeChanged` reporting another mode reverts the
+    // control without a new command.
+    const fake = fakeIndexingApi();
+    const controller = createIndexingController(fake.api);
+    await controller.start();
+    fake.setIndexView({
+      status: sampleIndexStatus({
+        governor: sampleGovernor({ mode: "full_speed" }),
+      }),
+      coverage: [],
+    });
+    fake.setModeReply(sampleGovernor({ mode: "full_speed" }));
+    await controller.fullSpeed();
+    assert.equal(
+      governorView(
+        controller.getState().index?.status ?? null,
+        controller.getState().governor,
+      ).fullSpeedActive,
+      true,
+    );
+
+    fake.emitIndexEvent({
+      mode_changed: {
+        status: sampleGovernor({ mode: "default", reason: "power_lost" }),
+        reason: "power_lost",
+      },
+    });
+    const view = governorView(
+      controller.getState().index?.status ?? null,
+      controller.getState().governor,
+    );
+    assert.equal(view.mode, "default");
+    assert.equal(view.fullSpeedActive, false);
+    controller.stop();
+  });
+
+  test("full_speed_is_never_persisted", () => {
+    // SPEC-0014-R35: the mode lives only in the engine's reply; the indexing
+    // modules touch no storage and define no preference key.
+    const sources = [
+      "src/indexing/controller.ts",
+      "src/indexing/status.ts",
+      "src/indexing/folders.ts",
+    ].map((file) => readFileSync(join(desktop, file), "utf8"));
+    for (const [index, source] of sources.entries()) {
+      assert.equal(
+        /localStorage|sessionStorage|\bpreferenceStore\b|seeky\.[a-z]/i.test(
+          source,
+        ),
+        false,
+        `${sources[index]} stores no mode`,
+      );
+    }
+  });
+
+  test("full_speed_on_battery_is_stated", () => {
+    // SPEC-0014-R35: while on battery the condition is stated, distinctly when
+    // full speed is running.
+    const fullSpeed = governorView(
+      sampleIndexStatus({
+        governor: sampleGovernor({ mode: "full_speed", power: "battery" }),
+      }),
+    );
+    assert.equal(fullSpeed.onBattery, true);
+    assert.equal(
+      fullSpeed.batteryNoteKey,
+      "folders.governor.note.fullSpeedBattery",
+    );
+
+    const normal = governorView(
+      sampleIndexStatus({
+        governor: sampleGovernor({ mode: "default", power: "battery" }),
+      }),
+    );
+    assert.equal(normal.batteryNoteKey, "folders.governor.note.battery");
+
+    const ac = governorView(
+      sampleIndexStatus({
+        governor: sampleGovernor({ mode: "full_speed", power: "ac" }),
+      }),
+    );
+    assert.equal(ac.onBattery, false);
+    assert.equal(ac.batteryNoteKey, null);
+  });
+});

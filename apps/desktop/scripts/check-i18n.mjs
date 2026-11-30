@@ -16,6 +16,7 @@ export const NAMESPACES = new Set([
   "indexing",
   "status",
   "errors",
+  // SPEC-0014 §4.10: the two first segments v2 adds.
   "provisioning",
   "notices",
 ]);

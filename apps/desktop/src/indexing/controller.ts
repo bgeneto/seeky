@@ -1,0 +1,348 @@
+// The Folders controller (SPEC-0014 §4.9, R31-R36). It owns every IPC call for
+// the Folders screen: the v1 root commands, the v2 `get_index_status` /
+// `set_index_mode` / `reindex` projections, and the indexing channels. The
+// state it keeps is engine data plus a localized notice or error key; the mode
+// is stored nowhere (R35), and nothing here computes coverage or health.
+import type { IndexingApi, Unsubscribe } from "../api/desktop.ts";
+import type {
+  GovernorMode,
+  GovernorStatus,
+  IndexEvent,
+  IndexStatusView,
+  ProvisionCapabilities,
+  ProvisionEvent,
+} from "../api/types.ts";
+import { OPERATION_ERROR_KEYS } from "../i18n/operations.ts";
+import type { MessageKey, MessageValues } from "../i18n/messages.ts";
+import { basename, cleanPath } from "../lib/paths.ts";
+import { provisionView, type ProvisionView } from "../provisioning/status.ts";
+import type { IndexHealth, IndexProgress, Root, Status } from "../types.ts";
+
+/** A notice is re-rendered from its key, so it follows locale changes. */
+export type IndexingNotice = { key: MessageKey; values?: MessageValues };
+
+export type IndexingState = {
+  /** True once the first status read has answered. */
+  loaded: boolean;
+  status: Status | null;
+  roots: Root[];
+  index: IndexStatusView | null;
+  /** The newest governor the engine reported (status, reply, or event). */
+  governor: GovernorStatus | null;
+  capabilities: ProvisionCapabilities;
+  provisioning: ProvisionView;
+  progress: IndexProgress | null;
+  /** `"all"` or a root id while a reindex call is in flight. */
+  pendingScope: string | null;
+  notice: IndexingNotice | null;
+  error: MessageKey | null;
+};
+
+export interface IndexingController {
+  getState(): IndexingState;
+  subscribe(listener: () => void): Unsubscribe;
+  /** Initial read plus every channel; safe to call twice. */
+  start(): Promise<void>;
+  stop(): void;
+  /** Re-reads `get_status`, `list_roots`, and `get_index_status`. */
+  refresh(): Promise<void>;
+  refreshCapabilities(): Promise<void>;
+  addRoot(path: string): Promise<void>;
+  removeRoot(root: Root): Promise<void>;
+  setWatching(root: Root): Promise<void>;
+  reindex(scope: string): Promise<void>;
+  reindexAll(): Promise<void>;
+  cancelIndex(): Promise<void>;
+  pause(): Promise<void>;
+  resume(): Promise<void>;
+  fullSpeed(): Promise<void>;
+  dismissNotice(): void;
+  dismissError(): void;
+}
+
+/** How many provisioning events are folded into one progress view. */
+const PROVISION_EVENT_WINDOW = 64;
+
+function initialState(): IndexingState {
+  return {
+    loaded: false,
+    status: null,
+    roots: [],
+    index: null,
+    governor: null,
+    capabilities: [],
+    provisioning: { assets: [], failure: null },
+    progress: null,
+    pendingScope: null,
+    notice: null,
+    error: null,
+  };
+}
+
+/**
+ * Builds the controller over a transport. Tests pass a fake `IndexingApi`; the
+ * app passes `createIndexingApi(tauriTransport())`.
+ */
+export function createIndexingController(api: IndexingApi): IndexingController {
+  let state = initialState();
+  let started = false;
+  const listeners = new Set<() => void>();
+  const unlisteners: Unsubscribe[] = [];
+  let provisionEvents: ProvisionEvent[] = [];
+
+  function publish(next: IndexingState) {
+    if (next === state) return;
+    state = next;
+    for (const listener of [...listeners]) listener();
+  }
+
+  async function refresh(): Promise<void> {
+    const [status, roots, index] = await Promise.allSettled([
+      api.getStatus(),
+      api.listRoots(),
+      api.getIndexStatus(),
+    ]);
+    let next: IndexingState = {
+      ...state,
+      loaded: state.loaded || status.status === "fulfilled",
+    };
+    let failed = false;
+    if (status.status === "fulfilled") {
+      next.status = status.value;
+    } else {
+      failed = true;
+    }
+    if (roots.status === "fulfilled") {
+      next.roots = roots.value;
+    } else {
+      failed = true;
+    }
+    if (index.status === "fulfilled") {
+      next.index = index.value;
+      next.governor = index.value.status.governor;
+    } else {
+      failed = true;
+    }
+    if (failed) {
+      next.error = state.error ?? OPERATION_ERROR_KEYS.refresh;
+    } else if (state.error === OPERATION_ERROR_KEYS.refresh) {
+      next.error = null;
+    }
+    publish(next);
+  }
+
+  async function refreshCapabilities(): Promise<void> {
+    try {
+      const capabilities = await api.getCapabilities();
+      publish({ ...state, capabilities });
+    } catch {
+      // The command may be absent; search stays usable and no state is claimed.
+    }
+  }
+
+  function subscribe(): void {
+    void api
+      .onIndexProgress((progress) => publish({ ...state, progress }))
+      .then((off) => {
+        if (started) unlisteners.push(off);
+        else off();
+      })
+      .catch(() => undefined);
+    void api
+      .onIndexHealth((health: IndexHealth) => {
+        publish({
+          ...state,
+          status: state.status ? { ...state.status, health } : state.status,
+        });
+        if (!health.indexing) void refresh();
+      })
+      .then((off) => {
+        if (started) unlisteners.push(off);
+        else off();
+      })
+      .catch(() => undefined);
+    void api
+      .onIndexEvent((event: IndexEvent) => applyIndexEvent(event))
+      .then((off) => {
+        if (started) unlisteners.push(off);
+        else off();
+      })
+      .catch(() => undefined);
+    void api
+      .onCapabilitiesChanged(() => {
+        void refreshCapabilities();
+      })
+      .then((off) => {
+        if (started) unlisteners.push(off);
+        else off();
+      })
+      .catch(() => undefined);
+    void api
+      .onProvisioningProgress((event) => {
+        provisionEvents = [...provisionEvents, event].slice(
+          -PROVISION_EVENT_WINDOW,
+        );
+        publish({ ...state, provisioning: provisionView(provisionEvents) });
+      })
+      .then((off) => {
+        if (started) unlisteners.push(off);
+        else off();
+      })
+      .catch(() => undefined);
+  }
+
+  /** A `ModeChanged` reverts the control without a new command (R35). */
+  function applyIndexEvent(event: IndexEvent): void {
+    if (event === null || typeof event !== "object") return;
+    const changed = event.mode_changed;
+    if (!changed || !changed.status) return;
+    const governor = changed.status;
+    publish({
+      ...state,
+      governor,
+      index: state.index
+        ? { ...state.index, status: { ...state.index.status, governor } }
+        : state.index,
+    });
+  }
+
+  async function setMode(mode: GovernorMode): Promise<void> {
+    try {
+      const reply = await api.setIndexMode(mode);
+      // Show the engine's own reply: a refusal is visible immediately.
+      publish({
+        ...state,
+        governor: reply,
+        index: state.index
+          ? {
+              ...state.index,
+              status: { ...state.index.status, governor: reply },
+            }
+          : state.index,
+        error: null,
+      });
+      await refresh();
+    } catch {
+      publish({ ...state, error: "errors.indexing.mode" });
+    }
+  }
+
+  function setStateNotice(notice: IndexingNotice): void {
+    publish({ ...state, notice, error: null });
+  }
+
+  async function addRoot(path: string): Promise<void> {
+    try {
+      const root = await api.addRoot(path);
+      setStateNotice({
+        key: root.watch_enabled
+          ? "folders.notice.addedWatching"
+          : "folders.notice.addedWatchFailed",
+      });
+      await refresh();
+    } catch {
+      publish({ ...state, error: OPERATION_ERROR_KEYS.addFolder });
+    }
+  }
+
+  async function removeRoot(root: Root): Promise<void> {
+    try {
+      await api.removeRoot(root.id);
+      setStateNotice({
+        key: "folders.notice.removed",
+        values: { folder: basename(cleanPath(root.path)) },
+      });
+      await refresh();
+    } catch {
+      publish({ ...state, error: OPERATION_ERROR_KEYS.removeFolder });
+    }
+  }
+
+  async function setWatching(root: Root): Promise<void> {
+    try {
+      // The reply decides the row and the notice, never the request (R31).
+      const updated = await api.setRootWatching(root.id, !root.watch_enabled);
+      publish({
+        ...state,
+        roots: state.roots.map((candidate) =>
+          candidate.id === updated.id ? updated : candidate,
+        ),
+        notice: {
+          key: updated.watch_enabled
+            ? "folders.notice.watchResumed"
+            : "folders.notice.watchPaused",
+          values: { folder: basename(cleanPath(updated.path)) },
+        },
+        error: null,
+      });
+      await refresh();
+    } catch {
+      publish({ ...state, error: OPERATION_ERROR_KEYS.watch });
+      await refresh();
+    }
+  }
+
+  async function reindex(scope: string): Promise<void> {
+    if (state.pendingScope !== null) return;
+    publish({
+      ...state,
+      pendingScope: scope,
+      notice: null,
+      error: null,
+    });
+    try {
+      await api.reindex(scope);
+      setStateNotice({ key: "folders.notice.reindexRequested" });
+      await refresh();
+    } catch {
+      publish({ ...state, error: "errors.indexing.reindex" });
+    } finally {
+      publish({ ...state, pendingScope: null });
+    }
+  }
+
+  async function cancelIndex(): Promise<void> {
+    try {
+      await api.cancelIndex();
+      setStateNotice({ key: "folders.notice.cancelRequested" });
+    } catch {
+      publish({ ...state, error: OPERATION_ERROR_KEYS.cancelIndex });
+    }
+  }
+
+  return {
+    getState: () => state,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    async start() {
+      if (started) return;
+      started = true;
+      subscribe();
+      await Promise.all([refresh(), refreshCapabilities()]);
+    },
+    stop() {
+      started = false;
+      for (const off of unlisteners.splice(0)) off();
+      listeners.clear();
+    },
+    refresh,
+    refreshCapabilities,
+    addRoot,
+    removeRoot,
+    setWatching,
+    reindex,
+    reindexAll: () => reindex("all"),
+    cancelIndex,
+    pause: () => setMode("paused"),
+    resume: () => setMode("default"),
+    fullSpeed: () => setMode("full_speed"),
+    dismissNotice() {
+      publish({ ...state, notice: null });
+    },
+    dismissError() {
+      publish({ ...state, error: null });
+    },
+  };
+}

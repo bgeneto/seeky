@@ -210,6 +210,32 @@ describe("one typed IPC module (SPEC-0014 R53)", () => {
       "only the two reads above reached the transport",
     );
   });
+
+  test("injected_client_routes_indexing_commands_and_events", async () => {
+    const fake = fakeDesktopTransport();
+    const api = createDesktopApi(fake.transport);
+    const status = { governor: { mode: "paused" } };
+    fake.setReply("get_index_status", { status, coverage: [] });
+    fake.setReply("set_index_mode", status.governor);
+    fake.setReply("reindex", status);
+
+    assert.deepEqual(await api.getIndexStatus(), { status, coverage: [] });
+    assert.deepEqual(await api.setIndexMode("paused"), status.governor);
+    assert.deepEqual(await api.reindex("all"), status);
+    assert.deepEqual(fake.invocations, [
+      { command: "get_index_status", args: undefined },
+      { command: "set_index_mode", args: { mode: "paused" } },
+      { command: "reindex", args: { scope: "all" } },
+    ]);
+
+    const received: unknown[] = [];
+    const unsubscribe = await api.onIndexEvent((event) => received.push(event));
+    const event = { mode_changed: { status: status.governor, reason: "user" } };
+    fake.emit("index-event", event);
+    unsubscribe();
+    fake.emit("index-event", event);
+    assert.deepEqual(received, [event]);
+  });
 });
 
 describe("pure modules own the computation (SPEC-0014 R54)", () => {

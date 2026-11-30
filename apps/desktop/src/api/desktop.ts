@@ -16,8 +16,14 @@
 // are deliberately absent: the desktop never calls either (R18, R39).
 import type {
   ConfigSnapshotView,
+  GovernorMode,
+  GovernorStatus,
+  IndexEvent,
+  IndexStatus,
+  IndexStatusView,
   ProviderDiagnostics,
   ProvisionCapabilities,
+  ProvisionEvent,
   SearchUpdate,
   SessionFailureCause,
   SessionId,
@@ -143,7 +149,7 @@ export interface SettingsApi {
 }
 
 /** The typed surface the shell renders: one method per declared item. */
-export interface DesktopApi extends SearchApi, SettingsApi {
+export interface DesktopApi extends SearchApi, SettingsApi, IndexingApi {
   getStatus(): Promise<Status>;
   listRoots(): Promise<Root[]>;
   /** The v1 command keeps taking the path the native dialog returned. */
@@ -237,6 +243,7 @@ export function startSearchFailure(error: unknown): "busy" | "failed" {
 /** Builds the typed desktop API over a transport. */
 export function createDesktopApi(transport: DesktopTransport): DesktopApi {
   return {
+    ...createIndexingApi(transport),
     async getStatus() {
       return transport.invoke<Status>(COMMANDS.getStatus);
     },
@@ -328,6 +335,135 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
     onProviderDiagnostics(listener) {
       return transport.listen<ProviderDiagnostics>(
         EVENTS.providerDiagnostics,
+        listener,
+      );
+    },
+  };
+}
+
+// ---------------------------------------------------------------- WP-7.4
+// The Folders screen's commands and channels (SPEC-0014-R31-R36, §4.8.1). This
+// stays inside the one IPC module (R53): views never import a Tauri API.
+
+/** The v1 root commands and the v2 projections the Folders view consumes. */
+export const INDEX_COMMANDS = {
+  getStatus: "get_status",
+  listRoots: "list_roots",
+  addRoot: "add_root",
+  removeRoot: "remove_root",
+  setRootWatching: "set_root_watching",
+  getIndexStatus: "get_index_status",
+  setIndexMode: "set_index_mode",
+  reindex: "reindex",
+  cancelIndex: "cancel_index",
+} as const;
+
+/** The indexing channels (SPEC-0014 §4.8.2). */
+export const INDEX_EVENTS = {
+  indexProgress: "index-progress",
+  indexHealth: "index-health",
+  indexEvent: "index-event",
+  provisioningProgress: "provisioning-progress",
+} as const;
+
+/**
+ * The typed indexing surface. `get_index_status`, `set_index_mode`, `reindex`,
+ * and `get_capabilities` are the v2 projections; the root commands are the v1
+ * set, unchanged (SPEC-0014 §4.8.1).
+ */
+export interface IndexingApi {
+  getStatus(): Promise<Status>;
+  listRoots(): Promise<Root[]>;
+  /** The v1 command keeps taking the path the native dialog returned. */
+  addRoot(path: string): Promise<Root>;
+  removeRoot(id: string): Promise<void>;
+  setRootWatching(id: string, enabled: boolean): Promise<Root>;
+  getIndexStatus(): Promise<IndexStatusView>;
+  /** `"default"`, `"full_speed"`, or `"paused"`; the reply is the engine's. */
+  setIndexMode(mode: GovernorMode): Promise<GovernorStatus>;
+  /** `"all"` or one root id; the reply is the status the enqueue left. */
+  reindex(scope: string): Promise<IndexStatus>;
+  cancelIndex(): Promise<void>;
+  getCapabilities(): Promise<ProvisionCapabilities>;
+  onCapabilitiesChanged(listener: () => void): Promise<Unsubscribe>;
+  onIndexProgress(
+    listener: (progress: IndexProgress) => void,
+  ): Promise<Unsubscribe>;
+  onIndexHealth(listener: (health: IndexHealth) => void): Promise<Unsubscribe>;
+  onIndexEvent(listener: (event: IndexEvent) => void): Promise<Unsubscribe>;
+  /** The channel is declared by SPEC-0014 §4.8.2; the shell's forwarding is
+   * tracked separately, so a missing channel simply delivers no events. */
+  onProvisioningProgress(
+    listener: (event: ProvisionEvent) => void,
+  ): Promise<Unsubscribe>;
+}
+
+/** Builds the typed indexing API over a transport. */
+export function createIndexingApi(transport: DesktopTransport): IndexingApi {
+  return {
+    async getStatus() {
+      return transport.invoke<Status>(INDEX_COMMANDS.getStatus);
+    },
+    async listRoots() {
+      const roots = await transport.invoke<Root[]>(INDEX_COMMANDS.listRoots);
+      return Array.isArray(roots) ? roots : [];
+    },
+    async addRoot(path) {
+      return transport.invoke<Root>(INDEX_COMMANDS.addRoot, { path });
+    },
+    async removeRoot(id) {
+      await transport.invoke<void>(INDEX_COMMANDS.removeRoot, { id });
+    },
+    async setRootWatching(id, enabled) {
+      return transport.invoke<Root>(INDEX_COMMANDS.setRootWatching, {
+        id,
+        enabled,
+      });
+    },
+    async getIndexStatus() {
+      const view = await transport.invoke<IndexStatusView>(
+        INDEX_COMMANDS.getIndexStatus,
+      );
+      return {
+        status: view.status,
+        coverage: Array.isArray(view.coverage) ? view.coverage : [],
+      };
+    },
+    async setIndexMode(mode) {
+      return transport.invoke<GovernorStatus>(INDEX_COMMANDS.setIndexMode, {
+        mode,
+      });
+    },
+    async reindex(scope) {
+      return transport.invoke<IndexStatus>(INDEX_COMMANDS.reindex, { scope });
+    },
+    async cancelIndex() {
+      await transport.invoke<void>(INDEX_COMMANDS.cancelIndex);
+    },
+    async getCapabilities() {
+      const capabilities = await transport.invoke<ProvisionCapabilities>(
+        COMMANDS.getCapabilities,
+      );
+      return Array.isArray(capabilities) ? capabilities : [];
+    },
+    onCapabilitiesChanged(listener) {
+      return transport.listen(CAPABILITIES_CHANGED_EVENT, () => listener());
+    },
+    onIndexProgress(listener) {
+      return transport.listen<IndexProgress>(
+        INDEX_EVENTS.indexProgress,
+        listener,
+      );
+    },
+    onIndexHealth(listener) {
+      return transport.listen<IndexHealth>(INDEX_EVENTS.indexHealth, listener);
+    },
+    onIndexEvent(listener) {
+      return transport.listen<IndexEvent>(INDEX_EVENTS.indexEvent, listener);
+    },
+    onProvisioningProgress(listener) {
+      return transport.listen<ProvisionEvent>(
+        INDEX_EVENTS.provisioningProgress,
         listener,
       );
     },

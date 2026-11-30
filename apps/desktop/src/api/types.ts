@@ -220,6 +220,143 @@ export type StartSearchRequest = {
   filters: MetadataFilter | null;
 };
 
+// ---------------------------------------------------------------- WP-7.4
+// Mirrors of the indexing and provisioning payloads the Folders view reads
+// (SPEC-0014 §4.8.1, SPEC-0007 §4.4, SPEC-0013 §4.4-§4.5). Every field keeps
+// the engine's name and value: the view maps, it never recomputes.
+
+/** One indexing lane (SPEC-0007 §4.1). */
+export type Lane = "fast" | "semantic" | "visual";
+
+/** Why a lane is not starting work (SPEC-0007 §4.4). */
+export type PauseReason =
+  | "user_paused"
+  | "battery_policy"
+  | "memory_pressure"
+  | "disk_full"
+  | "writes_paused"
+  | "model_unavailable"
+  | "provider_unavailable"
+  | "generation_not_ready";
+
+/** One lane's status, exactly as `get_index_status` returns it. */
+export type LaneStatus = {
+  lane: Lane;
+  pending: number;
+  in_flight: number;
+  failed: number;
+  throughput_per_s: number;
+  paused: PauseReason | null;
+};
+
+/** The three governor modes (SPEC-0007-R1), as snake_case wire strings. */
+export type GovernorMode = "default" | "full_speed" | "paused";
+
+/** Why the governor last changed mode (SPEC-0007-R8). */
+export type ModeChangeReason =
+  "user" | "backlog_drained" | "power_lost" | "restart";
+
+/** The observed power source (SPEC-0007 §5.8). */
+export type PowerSource = "ac" | "battery" | "unknown";
+
+/** `GovernorStatus` (SPEC-0007 §4.3). */
+export type GovernorStatus = {
+  mode: string;
+  reason: string;
+  power: string;
+  indexing_provider: {
+    kind: string;
+    device: string | null;
+    ep: string | null;
+  };
+  ceilings: {
+    cpu_share_percent: number;
+    memory_ceiling_bytes: number;
+    memory_recovery_percent: number;
+    battery_behavior: string;
+  };
+  allow_discrete_gpu: boolean;
+};
+
+/** Coverage of one channel in one generation (SPEC-0007 §4.4). */
+export type ChannelCoverage = {
+  channel: string;
+  generation: number;
+  active: boolean;
+  files_total: number;
+  files_complete: number;
+  files_partial: number;
+  passages_total: number;
+  passages_embedded: number;
+};
+
+/** Startup reconcile state (SPEC-0007 §4.4), externally tagged. */
+export type ReconcileState =
+  | "idle"
+  | { walking: { scanned: number } }
+  | { journal_replay: { since: number } }
+  | { failed: { reason: string } };
+
+/** The cheap status snapshot (SPEC-0007-R14). */
+export type IndexStatus = {
+  governor: GovernorStatus;
+  lanes: LaneStatus[];
+  coverage: ChannelCoverage[];
+  cache: { hits: number; misses: number; passages_reused: number };
+  reconcile: ReconcileState;
+  queued_since_ms: number | null;
+};
+
+/** Semantic coverage of one root (SPEC-0013-R19). */
+export type RootCoverage = {
+  root_id: string;
+  generation_id: number | null;
+  passages_total: number;
+  passages_embedded: number;
+  coverage: number;
+};
+
+/** The `get_index_status` payload (SPEC-0014 §4.8.1). */
+export type IndexStatusView = {
+  status: IndexStatus;
+  coverage: RootCoverage[];
+};
+
+/** One `IndexerEvent` (SPEC-0007 §4.4), unversioned and externally tagged. */
+export type IndexEvent = {
+  mode_changed?: { status: GovernorStatus; reason: ModeChangeReason };
+  progress?: { lane: Lane; done: number; total: number };
+  job_finished?: { lane: Lane; outcome: unknown };
+  lane_paused?: { lane: Lane; reason: PauseReason };
+  lane_resumed?: { lane: Lane };
+  backlog_drained?: { lane: Lane };
+  reconcile_finished?: {
+    scanned: number;
+    enqueued: number;
+    duration_ms: number;
+  };
+};
+
+/** One `ProvisionEvent` (SPEC-0013 §4.5), unversioned and externally tagged. */
+export type ProvisionEvent = {
+  manifest_fetched?: {
+    manifest_id: string;
+    digest?: unknown;
+    from_cache?: boolean;
+  };
+  asset_download_started?: { id: string; bytes: number };
+  asset_download_progress?: { id: string; received: number; total: number };
+  asset_verified?: { id: string; sha256?: unknown };
+  asset_installed?: { id: string; version: string };
+  asset_skipped?: { id: string; reason: string };
+  capability_changed?: { kind: string; state: CapabilityState };
+  provision_failed?: {
+    id: string | null;
+    error: string;
+    [extra: string]: unknown;
+  };
+};
+
 // ------------------------------------------------------------------ WP-7.6
 // TypeScript mirrors of the provider-diagnostics and configuration-snapshot
 // payloads (SPEC-0014 §4.8.2, R42, R43; SPEC-0012 §4.2-§4.3; SPEC-0002
