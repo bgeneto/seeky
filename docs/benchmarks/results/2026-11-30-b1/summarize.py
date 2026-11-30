@@ -184,6 +184,12 @@ def main() -> None:
         print("## post-R58")
         print()
         post_r58(b1, load(post_path))
+        compare_path = HERE / "post-r58-compare" / "results.json"
+        if compare_path.is_file():
+            print()
+            print("Paired post-R58 vs B1-HEAD, same corpus and configuration:")
+            print()
+            paired(load(compare_path))
 
 
 if __name__ == "__main__":
