@@ -2,6 +2,8 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { flushSync } from "react-dom";
 import App from "./App";
+import { createDesktopApi } from "./api/desktop";
+import { tauriTransport } from "./api/tauri";
 import { I18nProvider } from "./i18n/I18nProvider";
 import { browserStorage, createPreferenceStore } from "./preferences";
 import { ThemeProvider } from "./theme/ThemeProvider";
@@ -16,6 +18,10 @@ function diagnostic(what: string) {
   // Developer-only; names the failed step, never user data (§4.5 step 3).
   if (import.meta.env.DEV) console.warn(`[theme] ${what} failed`);
 }
+
+// SPEC-0014-R53: the composition root builds the one typed client over the
+// real transport; every component receives it and imports no Tauri API.
+const api = createDesktopApi(tauriTransport());
 
 // SPEC-0014 §4.5: the window starts hidden; resolve and apply the theme,
 // render (which also sets <html lang> and the localized title), then show.
@@ -40,7 +46,7 @@ void initializeWindow({
         <React.StrictMode>
           <ThemeProvider controller={controller}>
             <I18nProvider>
-              <App />
+              <App api={api} />
             </I18nProvider>
           </ThemeProvider>
         </React.StrictMode>,

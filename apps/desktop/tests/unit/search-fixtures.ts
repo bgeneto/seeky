@@ -1,6 +1,6 @@
 // Literal SPEC-0002 §10.4.1 fixtures for the WP-7.3 unit tests
 // (SPEC-0014 §6.1: committed beside the tests, no engine, no Tauri global).
-import type { CancelOutcome, DesktopApi } from "../../src/api/desktop.ts";
+import type { CancelOutcome, SearchApi } from "../../src/api/desktop.ts";
 import type {
   Highlight,
   HitSnippet,
@@ -133,7 +133,7 @@ export function fakeSearchApi() {
   ];
   let capabilityListeners = 0;
 
-  const api: DesktopApi = {
+  const api: SearchApi = {
     startSearch(request, onUpdate) {
       const index = calls.length;
       calls.push({ request, onUpdate });

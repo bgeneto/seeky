@@ -1,16 +1,17 @@
-// The real Tauri transport for the typed search client (SPEC-0014-R18).
-// This is the only search-path module that imports a Tauri API; the client
+// The real Tauri transport for the typed desktop client (SPEC-0014-R53).
+// This is the only IPC module that imports a Tauri API; the client
 // (`src/api/desktop.ts`) and every pure module stay importable under
-// `node --test` (SPEC-0014 §4.14, R53).
+// `node --test` (SPEC-0014 §4.14).
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { open } from "@tauri-apps/plugin-dialog";
 import type {
   DesktopTransport,
   SearchChannel,
   Unsubscribe,
 } from "./desktop.ts";
 
-/** The production transport: `invoke`, `Channel`, and `listen`. */
+/** The production transport: `invoke`, `Channel`, `listen`, and the dialog. */
 export function tauriTransport(): DesktopTransport {
   return {
     invoke<T>(command: string, args?: Record<string, unknown>) {
@@ -25,6 +26,14 @@ export function tauriTransport(): DesktopTransport {
       handler: (payload: T) => void,
     ): Promise<Unsubscribe> {
       return listen<T>(event, (received) => handler(received.payload));
+    },
+    async pickDirectory(title: string) {
+      const picked = await open({
+        directory: true,
+        multiple: false,
+        title,
+      });
+      return typeof picked === "string" ? picked : null;
     },
   };
 }

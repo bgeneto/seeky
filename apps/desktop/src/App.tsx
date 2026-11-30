@@ -7,17 +7,22 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
-import { open } from "@tauri-apps/plugin-dialog";
 import "./App.css";
-import { createDesktopApi } from "./api/desktop.ts";
-import { tauriTransport } from "./api/tauri.ts";
+import type { DesktopApi } from "./api/desktop.ts";
 import type { HitSnippet } from "./api/types.ts";
+import {
+  engineName,
+  formatWhen,
+  healthMessageKey,
+  indexProgressPercent,
+  noticeText,
+  pathValue,
+  type Notice,
+} from "./app/viewModel.ts";
 import { Icon } from "./components/Icon.tsx";
 import { useI18n } from "./i18n/I18nProvider";
 import { LOCALE_PREFERENCES, type LocalePreference } from "./i18n/locale";
-import type { I18n, MessageKey, MessageValues } from "./i18n/messages";
+import type { MessageKey } from "./i18n/messages";
 import { OPERATION_ERROR_KEYS, progressPhaseKey } from "./i18n/operations";
 import {
   PREVIEW_DEFAULT,
@@ -40,9 +45,7 @@ import { THEME_PREFERENCES, type ThemePreference } from "./theme/theme";
 import { useTheme } from "./theme/ThemeProvider";
 import type {
   DocumentView,
-  IndexHealth,
   IndexProgress,
-  IndexSummary,
   Root,
   SearchHit,
   Status,
@@ -56,10 +59,6 @@ type PreviewTarget = {
   hit: SearchHit;
   snippet: HitSnippet | null;
 };
-
-/** A notice is re-rendered from its key, so it follows locale changes. */
-type Notice =
-  { key: MessageKey; values?: MessageValues } | { summary: IndexSummary };
 
 const BACKENDS: readonly {
   id: string;
@@ -117,45 +116,7 @@ const THEME_OPTIONS: Record<ThemePreference, MessageKey> = {
 
 const layoutStore = createPreferenceStore(browserStorage);
 
-function formatWhen(i18n: I18n, timestamp: number | null | undefined) {
-  // Only a missing timestamp is "never"; epoch zero is a valid time (§4.2).
-  if (timestamp === null || timestamp === undefined) {
-    return i18n.t("common.time.never");
-  }
-  return i18n.dateTime(timestamp);
-}
-
-function summaryText(i18n: I18n, summary: IndexSummary) {
-  const { t } = i18n;
-  if (summary.cancelled) {
-    return t("folders.notice.indexCancelled", {
-      summary: i18n.list([
-        t("common.count.files", { count: summary.files }),
-        t("indexing.summary.chunks", { count: summary.chunks }),
-      ]),
-    });
-  }
-  const parts = [t("indexing.summary.updated", { count: summary.files })];
-  if (summary.unchanged) {
-    parts.push(t("indexing.summary.unchanged", { count: summary.unchanged }));
-  }
-  parts.push(t("indexing.summary.chunks", { count: summary.chunks }));
-  if (summary.skipped) {
-    parts.push(t("indexing.summary.skipped", { count: summary.skipped }));
-  }
-  if (summary.removed) {
-    parts.push(t("indexing.summary.removed", { count: summary.removed }));
-  }
-  return i18n.list(parts);
-}
-
-function noticeText(i18n: I18n, notice: Notice) {
-  return "summary" in notice
-    ? summaryText(i18n, notice.summary)
-    : i18n.t(notice.key, notice.values);
-}
-
-function App() {
+function App({ api }: { api: DesktopApi }) {
   const { i18n, preference, setPreference } = useI18n();
   const theme = useTheme();
   const { t } = i18n;
@@ -179,12 +140,8 @@ function App() {
     parsePreviewWidth(layoutStore.read(PREVIEW_WIDTH_KEY)),
   );
 
-  // The search view runs over the typed session client (SPEC-0014-R18-R30).
-  const searchApi = useMemo(() => createDesktopApi(tauriTransport()), []);
-  const searchController = useMemo(
-    () => createSearchController(searchApi),
-    [searchApi],
-  );
+  // The search view runs over the injected typed client (SPEC-0014-R18-R30).
+  const searchController = useMemo(() => createSearchController(api), [api]);
   const search = useSearchState(searchController);
   const query = search.draft;
   const searching = isSearching(search);
@@ -237,7 +194,7 @@ function App() {
 
   async function refresh() {
     try {
-      const next = await invoke<Status>("get_status");
+      const next = await api.getStatus();
       setStatus(next);
     } catch {
       setError(OPERATION_ERROR_KEYS.refresh);
@@ -245,30 +202,25 @@ function App() {
   }
 
   useEffect(() => {
-    refresh();
-    const progressListener = listen<IndexProgress>(
-      "index-progress",
-      (event) => {
-        setProgress(event.payload);
-      },
-    );
-    const healthListener = listen<IndexHealth>("index-health", (event) => {
-      setStatus((current) =>
-        current ? { ...current, health: event.payload } : current,
-      );
-      if (!event.payload.indexing) {
-        refresh();
+    void refresh();
+    const progressListener = api.onIndexProgress((payload) => {
+      setProgress(payload);
+    });
+    const healthListener = api.onIndexHealth((health) => {
+      setStatus((current) => (current ? { ...current, health } : current));
+      if (!health.indexing) {
+        void refresh();
       }
     });
     const timer = window.setInterval(() => {
-      refresh();
+      void refresh();
     }, 2000);
     return () => {
       progressListener.then((unlisten) => unlisten()).catch(() => undefined);
       healthListener.then((unlisten) => unlisten()).catch(() => undefined);
       window.clearInterval(timer);
     };
-  }, []);
+  }, [api]);
 
   useEffect(() => {
     void searchController.refreshCapabilities();
@@ -305,13 +257,9 @@ function App() {
 
   async function addFolder() {
     try {
-      const picked = await open({
-        directory: true,
-        multiple: false,
-        title: t("folders.dialog.addTitle"),
-      });
-      if (!picked || Array.isArray(picked)) return;
-      const root = await invoke<Root>("add_root", { path: picked });
+      const picked = await api.pickFolder(t("folders.dialog.addTitle"));
+      if (!picked) return;
+      const root = await api.addRoot(picked);
       await refresh();
       setView("files");
       setNotice({
@@ -326,7 +274,7 @@ function App() {
 
   async function removeRoot(root: Root) {
     try {
-      await invoke("remove_root", { id: root.id });
+      await api.removeRoot(root.id);
       await refresh();
       setNotice({
         key: "folders.notice.removed",
@@ -339,10 +287,7 @@ function App() {
 
   async function toggleWatch(root: Root) {
     try {
-      const updated = await invoke<Root>("set_root_watching", {
-        id: root.id,
-        enabled: !root.watch_enabled,
-      });
+      const updated = await api.setRootWatching(root.id, !root.watch_enabled);
       await refresh();
       setNotice({
         key: updated.watch_enabled
@@ -368,9 +313,7 @@ function App() {
       message: "",
     });
     try {
-      const summary = await invoke<IndexSummary>("start_index", {
-        path: root.path,
-      });
+      const summary = await api.startIndex(root.path);
       setNotice({ summary });
       await refresh();
     } catch {
@@ -383,7 +326,7 @@ function App() {
 
   async function cancelIndexing() {
     try {
-      await invoke("cancel_index");
+      await api.cancelIndex();
       setNotice({ key: "folders.notice.cancelRequested" });
     } catch {
       setError(OPERATION_ERROR_KEYS.cancelIndex);
@@ -394,11 +337,7 @@ function App() {
     setProbing(backend);
     setError(null);
     try {
-      const info = await invoke<{
-        backend: string;
-        device: string;
-        model: string;
-      }>("probe_backend", { backend });
+      const info = await api.probeBackend(backend);
       await refresh();
       setNotice({
         key: "settings.backend.noticeReady",
@@ -422,9 +361,7 @@ function App() {
     setPreview({ key: row.key, hit: row.hit, snippet: row.snippet });
     setSelected(null);
     try {
-      const doc = await invoke<DocumentView | null>("get_document", {
-        id: row.hit.doc_id,
-      });
+      const doc = await api.getDocument(row.hit.doc_id);
       if (previewRequest.current !== request) return;
       setSelected(doc);
       if (doc === null && row.snippet === null) {
@@ -449,7 +386,7 @@ function App() {
   async function openPreviewDocument() {
     if (preview === null) return;
     try {
-      await searchApi.openDocument(preview.hit.doc_id);
+      await api.openDocument(preview.hit.doc_id);
     } catch {
       setError(OPERATION_ERROR_KEYS.openFile);
     }
@@ -459,7 +396,7 @@ function App() {
   async function revealPreviewDocument() {
     if (preview === null) return;
     try {
-      await searchApi.revealDocument(preview.hit.doc_id);
+      await api.revealDocument(preview.hit.doc_id);
     } catch {
       setError(OPERATION_ERROR_KEYS.openFile);
     }
@@ -469,26 +406,8 @@ function App() {
   const health = status?.health;
   const documents = counts?.documents ?? 0;
   const chunks = counts?.chunks ?? 0;
-  const progressPercent =
-    progress && progress.total > 0
-      ? Math.min(100, Math.round((progress.current / progress.total) * 100))
-      : 0;
-  const engineName =
-    status?.engine?.backend ??
-    status?.backend_label ??
-    t("common.status.notLoaded");
-
-  function healthMessage() {
-    if (health?.indexing) return t("common.state.working");
-    if (!health || health.last_indexed_at === null) {
-      return t("folders.health.noActivity");
-    }
-    return t("folders.health.state.idle");
-  }
-
-  function pathValue(path: string | null | undefined) {
-    return path ? cleanPath(path) : t("common.status.notFound");
-  }
+  const progressPercent = indexProgressPercent(progress);
+  const engineLabel = engineName(i18n, status);
 
   return (
     <div className="shell">
@@ -531,7 +450,7 @@ function App() {
             <Icon name="bolt" />
             {t("common.inference.label")}
           </div>
-          <div className="backend-card-value">{engineName}</div>
+          <div className="backend-card-value">{engineLabel}</div>
           <div className="backend-card-detail">
             {status?.engine?.detail ?? t("common.status.notLoaded")}
           </div>
@@ -741,7 +660,7 @@ function App() {
                       <div className="panel-heading">
                         {t("folders.health.title")}
                       </div>
-                      <p>{healthMessage()}</p>
+                      <p>{t(healthMessageKey(health))}</p>
                     </div>
                     <div className="health-actions">
                       {health?.indexing && (
@@ -966,13 +885,21 @@ function App() {
                     </div>
                     <dl>
                       <dt>{t("settings.paths.embeddingModel")}</dt>
-                      <dd className="path">{pathValue(status?.model_root)}</dd>
+                      <dd className="path">
+                        {pathValue(i18n, status?.model_root)}
+                      </dd>
                       <dt>{t("settings.paths.openvinoIr")}</dt>
-                      <dd className="path">{pathValue(status?.npu_model)}</dd>
+                      <dd className="path">
+                        {pathValue(i18n, status?.npu_model)}
+                      </dd>
                       <dt>{t("settings.paths.pdfium")}</dt>
-                      <dd className="path">{pathValue(status?.pdfium)}</dd>
+                      <dd className="path">
+                        {pathValue(i18n, status?.pdfium)}
+                      </dd>
                       <dt>{t("settings.paths.database")}</dt>
-                      <dd className="path">{pathValue(status?.db_path)}</dd>
+                      <dd className="path">
+                        {pathValue(i18n, status?.db_path)}
+                      </dd>
                     </dl>
                   </div>
                 </div>
@@ -1042,7 +969,7 @@ function App() {
             </div>
           )}
           <div className="status-right">
-            <span>{engineName}</span>
+            <span>{engineLabel}</span>
             <span className="status-sep">·</span>
             <span>
               {status?.engine?.detail ?? t("common.status.notAvailable")}
