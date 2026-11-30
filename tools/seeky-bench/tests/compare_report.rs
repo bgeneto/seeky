@@ -156,6 +156,74 @@ fn compare_requires_compatible_runs() {
     );
 }
 
+/// SPEC-0003-R19: a config-hash change is never paired silently, and the
+/// error names both hashes. `--allow-config-change ADR-NNNN` (the smoke-gate
+/// convention) is the explicit, recorded override.
+#[test]
+fn compare_refuses_runs_with_different_config_hashes() {
+    let fixture = support::build();
+    let (paths, _data, baseline) = prepare(&fixture);
+    let baseline_hash = read_json(&baseline.join("results.json"))["system"]["config_hash"]
+        .as_str()
+        .expect("baseline config hash")
+        .to_string();
+    let candidate_hash = "b".repeat(64);
+    let candidate = fixture.work.join("config-changed");
+    mutate(
+        &baseline.join("results.json"),
+        &candidate.join("results.json"),
+        |value| {
+            value["system"]["system_id"] = serde_json::json!("candidate");
+            value["system"]["config_hash"] = serde_json::json!(candidate_hash);
+        },
+    );
+    let failure = run(
+        &paths,
+        &[
+            "compare",
+            "--baseline",
+            baseline.join("results.json").to_str().unwrap(),
+            "--candidate",
+            candidate.join("results.json").to_str().unwrap(),
+            "--output",
+            fixture.work.join("config-changed-out").to_str().unwrap(),
+        ],
+    )
+    .expect_err("differing config hashes");
+    assert_eq!(failure.code, 5);
+    assert!(
+        failure.message.contains("STATS_INPUT_MISMATCH"),
+        "{}",
+        failure.message
+    );
+    assert!(
+        failure.message.contains(&baseline_hash),
+        "{}",
+        failure.message
+    );
+    assert!(
+        failure.message.contains(&candidate_hash),
+        "{}",
+        failure.message
+    );
+
+    run(
+        &paths,
+        &[
+            "compare",
+            "--baseline",
+            baseline.join("results.json").to_str().unwrap(),
+            "--candidate",
+            candidate.join("results.json").to_str().unwrap(),
+            "--allow-config-change",
+            "ADR-0027",
+            "--output",
+            fixture.work.join("config-allowed-out").to_str().unwrap(),
+        ],
+    )
+    .expect("explicitly allowed config change");
+}
+
 /// SPEC-0003-R19
 #[test]
 fn compare_never_opens_engine() {

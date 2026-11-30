@@ -589,7 +589,11 @@ pub fn result_from_report(report: &Report) -> Result<EvaluationResult> {
     })
 }
 
-fn compatible(baseline: &Report, candidate: &Report) -> Result<()> {
+fn compatible(
+    baseline: &Report,
+    candidate: &Report,
+    allow_config_change: Option<&str>,
+) -> Result<()> {
     if baseline.schema_version != candidate.schema_version {
         return Err(Failure::report(
             "STATS_INPUT_MISMATCH: report schema versions differ",
@@ -614,6 +618,26 @@ fn compatible(baseline: &Report, candidate: &Report) -> Result<()> {
         return Err(Failure::report(
             "STATS_INPUT_MISMATCH: dataset, split, judgment set, or query membership differs",
         ));
+    }
+    // SPEC-0003-R19/§4.9: two config hashes are different vector spaces of
+    // settings (for example a schema-1 and a schema-2 engine snapshot), so
+    // pairing them would compare numbers produced under different
+    // configurations. Refuse and name both, unless the caller records an
+    // intentional re-baseline through the smoke-gate `ADR-NNNN` convention.
+    if baseline.system.config_hash != candidate.system.config_hash {
+        if let Some(adr) = allow_config_change {
+            if !crate::smoke_gate::is_valid_adr_id(adr) {
+                return Err(Failure::usage(
+                    "--allow-config-change must name an ADR identifier (for example ADR-0027)",
+                ));
+            }
+        } else {
+            return Err(Failure::report(format!(
+                "STATS_INPUT_MISMATCH: config hashes differ (baseline {}, candidate {}); \
+                 pass --allow-config-change ADR-NNNN only for an intentional re-baseline",
+                baseline.system.config_hash, candidate.system.config_hash
+            )));
+        }
     }
     let left_queries: BTreeSet<&str> = baseline
         .quality
@@ -675,16 +699,16 @@ pub fn compare(
             command,
         );
     }
-    if allow_config_change.is_some() {
+    if allow_config_change.is_some_and(|adr| !crate::smoke_gate::is_valid_adr_id(adr)) {
         return Err(Failure::usage(
-            "--allow-config-change is valid only with --gate wp1.8",
+            "--allow-config-change must name an ADR identifier (for example ADR-0027)",
         ));
     }
     let baseline = read_report(baseline_path)?;
     let mut candidates = Vec::with_capacity(candidate_paths.len());
     for path in candidate_paths {
         let report = read_report(path)?;
-        compatible(&baseline, &report)?;
+        compatible(&baseline, &report, allow_config_change)?;
         candidates.push(report);
     }
     let comparisons = paired_comparisons(&baseline, &candidates, seed)?;
