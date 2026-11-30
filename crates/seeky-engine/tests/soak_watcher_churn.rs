@@ -133,6 +133,31 @@ fn marker_hits(engine: &Engine, name: &str) -> usize {
         .unwrap_or(usize::MAX)
 }
 
+/// The distinct file names the lexical index answers for the churn token.
+///
+/// Convergence is stated over the observable set, not a file count: a stale old
+/// path plus a missing new path keeps a count equal while the index is wrong.
+fn search_names(engine: &Engine) -> Option<Vec<String>> {
+    let response = engine
+        .search(&SearchRequest {
+            query: "churn".into(),
+            limit: Some(256),
+        })
+        .ok()?;
+    let mut names: Vec<String> = response
+        .hits
+        .iter()
+        .filter_map(|hit| {
+            Path::new(&hit.path)
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    Some(names)
+}
+
 // WP-8.2: the accelerated harness spans 72 simulated hours with one cycle per
 // minute, and the default CI bound is a strict subset of that.
 #[test]
@@ -170,18 +195,19 @@ fn watcher_churn_soak_keeps_the_store_consistent() -> common::TestResult {
         submit(&engine, &root.id, &name, ChangeKind::Created);
         live.push(name);
     }
+    live.sort();
     // Wait for the observable result, not only for idle lanes: a submit can be
-    // observed as idle before the lane has picked it up.
+    // observed as idle before the lane has picked it up, and a file count hides
+    // a stale path that offsets a missing one.
     assert!(
         wait_until(120, || {
-            drained(&engine) && indexed_files(&engine) == live.len() as u64
+            drained(&engine) && search_names(&engine).as_deref() == Some(live.as_slice())
         }),
-        "the seed scan never converged: index {} files, live {} files",
-        indexed_files(&engine),
+        "the seed scan never converged: {} indexed names, live {} files",
+        search_names(&engine).map(|names| names.len()).unwrap_or(0),
         live.len()
     );
     assert_eq!(indexed_files(&engine), live.len() as u64);
-    live.sort();
 
     for minute in 0..minutes {
         // 1. A new document.
@@ -232,7 +258,7 @@ fn watcher_churn_soak_keeps_the_store_consistent() -> common::TestResult {
         assert!(
             wait_until(120, || {
                 drained(&engine)
-                    && indexed_files(&engine) == live.len() as u64
+                    && search_names(&engine).as_deref() == Some(live.as_slice())
                     && marker_hits(&engine, &removed) == 0
             }),
             "minute {minute}: never converged; index {} files, live {} files, \
