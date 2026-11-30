@@ -669,6 +669,10 @@ roadmap (§6), with the date.
   code.
 
 ### Fixed
+- The review launcher passes a reasoning-sized budget (32,768 tokens, 600 s);
+  at the old 8,192 default the endpoint spent the whole budget on reasoning
+  and returned empty content, failing 25 of the first 30 retried queries
+  (D-0120). The reviewer prompt and cache key are unchanged.
 - `apply-adjudication` replaces a grade-2/3 document's zero-graded evidence
   passages with positive ones (and decides them) instead of writing a
   document the assembler must refuse; 12 of 9,288 simulated decisions failed

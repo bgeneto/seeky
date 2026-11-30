@@ -12,7 +12,7 @@
 #     -Model <endpoint model name> `
 #     -ReviewedBy llm:<model-id>@<YYYY-MM-DD> `
 #     -Output bench/qrels/sdc/reviews/sdc-v2.<reviewer>.prompt-v1.jsonl `
-#     [-Workers 4] [-Limit 10]
+#     [-Workers 4] [-Limit 10] [-MaxTokens 32768] [-Timeout 600]
 #
 # -ReviewedBy must be a model of another family than the drafter
 # (llm:thinkingmachines/Inkling-2-Mini@...); the tool refuses its own family.
@@ -22,7 +22,14 @@ param(
     [Parameter(Mandatory = $true)][string]$ReviewedBy,
     [Parameter(Mandatory = $true)][string]$Output,
     [ValidateRange(1, 16)][int]$Workers = 4,
-    [int]$Limit = 0
+    [int]$Limit = 0,
+    # A reasoning endpoint can spend the whole budget before the JSON answer:
+    # 8,192 tokens returned empty content for 26 queries, then for 25 of the
+    # next 30 (finish_reason "length", 0 content chars), so every attempt
+    # failed (D-0120). 32,768 leaves room for the long ones; the prompt and
+    # the cache key are unchanged.
+    [int]$MaxTokens = 32768,
+    [double]$Timeout = 600
 )
 
 $ErrorActionPreference = "Stop"
@@ -39,7 +46,9 @@ $arguments = @(
     "--output", $Output,
     "--model", $Model,
     "--reviewed-by", $ReviewedBy,
-    "--workers", "$Workers"
+    "--workers", "$Workers",
+    "--max-tokens", "$MaxTokens",
+    "--timeout", "$Timeout"
 )
 if ($Limit -gt 0) { $arguments += @("--limit", "$Limit") }
 & python @arguments

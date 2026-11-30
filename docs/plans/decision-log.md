@@ -22,6 +22,30 @@ Entry format:
 
 ## Entries
 
+### D-0120 - Review and adjudication get a reasoning-sized token budget (2026-11-30)
+- By: orchestrator, WP-1.7, SPEC-0004
+- Question: the restarted review failed 25 of its first 30 queries with
+  `reply with one JSON object only`. Why?
+- Evidence: every failed row stored `finish_reason: length`,
+  `completion_tokens: 8192`, `content_chars: 0`: the reasoning endpoint spent
+  the whole 8,192-token budget before emitting any JSON. Three successful
+  reviews had already reached 8,158 tokens, and the 109 pre-402 reviews had
+  run at the same ceiling, so the budget was the failure, not the prompt or
+  the evidence. The prompt digest, evidence, and cache key are unchanged.
+- Options: shrink the evidence (changes what is reviewed), ask the endpoint
+  to cap reasoning (not exposed), retry blindly at the same budget (each
+  retry deterministically hits the same ceiling), or raise the budget.
+- Chosen: raise the budget. `run-sdc-v2-dev-review.ps1` takes `-MaxTokens`
+  (default 32,768) and `-Timeout` (default 600 s) and passes them to
+  `pool_drafter review`; the adjudication launcher uses 8,192 tokens and
+  600 s because its CLI default of 2,048 was never exercised against a
+  reasoning model. Failed replies are not cached, so a re-run retries exactly
+  those queries; the reviewer prompt stays v1 (no redraft needed).
+- Revert: pass `-MaxTokens 8192` to the launcher if a smaller budget is
+  required again.
+- Links: [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md),
+  [D-0108](decision-log.md), [D-0114](decision-log.md)
+
 ### D-0119 - An adjudicated grade 2/3 must cite a positive, decided passage (2026-11-30)
 - By: orchestrator, SPEC-0004 5.5/SPEC-0006
 - Question: the full-chain simulation (every pair adjudicated) failed assembly
