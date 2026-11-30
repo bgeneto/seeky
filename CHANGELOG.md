@@ -48,7 +48,9 @@ roadmap (§6), with the date.
   no GPU OCR pack for 1.0. The det+rec engine is in `seeky-infer`
   ([PR #133](https://github.com/bgeneto/seeky/pull/133)); it is not wired into
   indexing yet, so scanned PDF pages stay `ImageOnly` and are findable by
-  file name only.
+  file name only. Candidate-page rasterization and PNG, JPEG, and WebP
+  decoding are in `seeky-extract` ([PR #143](https://github.com/bgeneto/seeky/pull/143));
+  they are not called from indexing yet.
 - **59 more plain-text formats are indexed (SPEC-0008 v0.6):** TeX/LaTeX,
   BibTeX, Typst, AsciiDoc, Org, Textile, wiki markup, Texinfo, POD/RDoc,
   Fountain, NFO, subtitles (srt, vtt, sbv, ass, ssa), calendar and contact
