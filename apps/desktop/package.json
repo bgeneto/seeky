@@ -15,6 +15,7 @@
     "i18n:check": "node scripts/check-i18n.mjs",
     "theme:check": "node scripts/check-theme.mjs",
     "test:unit": "node --import ./tests/support/setup.mjs --test \"tests/unit/*.test.ts\"",
+    "test:e2e": "node tests/e2e/smoke.mjs",
     "prepare": "node scripts/install-git-hooks.mjs"
   },
   "dependencies": {
