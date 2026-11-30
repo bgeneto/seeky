@@ -744,6 +744,22 @@ class RunTests(AdjudicationFixture):
         self.assertEqual(summary["missing_sample"], [["q3", "doc-a"]])
         self.assertEqual(client.calls.count("q3/doc-a"), 3)
 
+    def test_a_failed_reply_keeps_a_content_free_shape(self):
+        # A truncation (finish_reason length, empty content) must be
+        # distinguishable from prose or a schema rejection after the fact.
+        class TruncatedClient:
+            def complete(self, messages):
+                return Completion("", "fp", {"completion_tokens": 8192}, "length")
+
+        evidences = self.evidences()
+        run_adjudications(self.context(TruncatedClient()), evidences, self.cache_path(), workers=1)
+        rows = [json.loads(line) for line in self.cache_path().read_text(encoding="utf-8").splitlines()]
+        failed = [row for row in rows if "error" in row]
+        self.assertTrue(failed)
+        self.assertEqual(failed[0]["reply"]["finish_reason"], "length")
+        self.assertEqual(failed[0]["reply"]["content_chars"], 0)
+        self.assertEqual(failed[0]["reply"]["completion_tokens"], 8192)
+
     def test_an_unjudgeable_reply_is_decided_but_never_complete(self):
         client = FakeClient({"q2/doc-d": [reply("q2", "doc-d", verdict="unjudgeable", grade=None,
                                                 reason="the text is illegible")]})

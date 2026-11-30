@@ -757,8 +757,17 @@ def adjudicate_pair(context: AdjudicationContext, evidence: DisputeEvidence) -> 
         {"role": "user", "content": evidence.message},
     ]
     last_error = ""
+    last_reply: dict = {}
     for attempt in range(1, context.max_attempts + 1):
         completion = context.client.complete(messages)
+        # Content-free shape of the last reply: enough to tell a truncation
+        # from an empty answer or a model that replied in prose.
+        last_reply = {
+            "content_chars": len(completion.content or ""),
+            "finish_reason": completion.finish_reason,
+            "completion_tokens": (completion.usage or {}).get("completion_tokens"),
+            "prompt_tokens": (completion.usage or {}).get("prompt_tokens"),
+        }
         try:
             row = parse_adjudication_reply(completion.content, evidence)
         except AdjudicationError as exc:
@@ -782,6 +791,7 @@ def adjudicate_pair(context: AdjudicationContext, evidence: DisputeEvidence) -> 
         "document_id": evidence.dispute.document_id,
         "error": last_error,
         "attempts": context.max_attempts,
+        "reply": last_reply,
     }
 
 
