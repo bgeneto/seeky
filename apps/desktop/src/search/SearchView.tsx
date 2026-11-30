@@ -4,14 +4,13 @@
 // one polite live region, the list is one tab stop, and the empty, busy, and
 // failed states each have one localized message.
 import { useRef, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import type { SearchHit } from "../api/types.ts";
 import { Icon } from "../components/Icon.tsx";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import type { I18n, MessageKey } from "../i18n/messages.ts";
 import { parentPath } from "../lib/paths.ts";
 import type { Root } from "../types.ts";
 import type { SearchController } from "./controller.ts";
-import { stageKey } from "./emissions.ts";
+import { stageKey, type ResultRow } from "./emissions.ts";
 import { FilterBar } from "./FilterBar.tsx";
 import { DEFAULT_PAGE_SIZE, type SelectionKey } from "./selection.ts";
 import {
@@ -42,8 +41,11 @@ const PAGE_KEYS: Record<string, SelectionKey> = {
 
 type SearchViewProps = {
   controller: SearchController;
-  /** Enter on a selected hit, or a click, opens its preview. */
-  onOpenPreview: (hit: SearchHit) => void;
+  /**
+   * Enter on the selected row, or a click, opens its preview. The whole row
+   * travels so the preview renders the snippet aligned to that hit (R50).
+   */
+  onOpenPreview: (row: ResultRow) => void;
   /** The roots the folder filter can scope to. */
   roots: readonly Root[];
 };
@@ -117,7 +119,7 @@ export function SearchView({
       if (row !== null) {
         event.preventDefault();
         controller.select(row.key);
-        onOpenPreview(row.hit);
+        onOpenPreview(row);
       }
       return;
     }
@@ -127,9 +129,9 @@ export function SearchView({
     }
   }
 
-  function open(rowKey: string, hit: SearchHit) {
+  function open(rowKey: string, row: ResultRow) {
     controller.select(rowKey);
-    onOpenPreview(hit);
+    onOpenPreview(row);
   }
 
   const line = statusText(i18n, state);
@@ -207,7 +209,7 @@ export function SearchView({
                 role="option"
                 aria-selected={selected}
                 className={selected ? "result selected" : "result"}
-                onClick={() => open(row.key, hit)}
+                onClick={() => open(row.key, row)}
               >
                 <div className="result-icon">
                   <Icon name="file" />

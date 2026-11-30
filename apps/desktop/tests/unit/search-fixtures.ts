@@ -2,6 +2,7 @@
 // (SPEC-0014 §6.1: committed beside the tests, no engine, no Tauri global).
 import type { CancelOutcome, DesktopApi } from "../../src/api/desktop.ts";
 import type {
+  Highlight,
   HitSnippet,
   ProvisionCapabilities,
   SearchHit,
@@ -27,6 +28,34 @@ export function makeHit(
     start: 0,
     end: 12,
     matched: ["bm25"],
+    ...overrides,
+  };
+}
+
+/** One highlight fixture over a snippet's UTF-8 byte range. */
+export function makeHighlight(
+  start: number,
+  end: number,
+  kind: "exact" | "folded" = "exact",
+): Highlight {
+  return { start_utf8: start, end_utf8: end, kind };
+}
+
+/** One `HitSnippet` fixture aligned to `hitIndex` (SPEC-0002 §10.4.1). */
+export function makeSnippet(
+  hitIndex: number,
+  highlights: Highlight[] = [],
+  overrides: Partial<HitSnippet> = {},
+): HitSnippet {
+  return {
+    hit_index: hitIndex,
+    start_utf8: 0,
+    end_utf8: 120,
+    highlights,
+    leading_truncated: false,
+    trailing_truncated: false,
+    locator: { page: { page: 1 } },
+    strategy: "heuristic",
     ...overrides,
   };
 }
@@ -91,6 +120,8 @@ export function fakeSearchApi() {
   }[] = [];
   const pending: PendingAdmission[] = [];
   const cancelled: number[] = [];
+  const opened: string[] = [];
+  const revealed: string[] = [];
   const capabilityHandlers = new Set<() => void>();
   let holdAdmission = false;
   let nextFailure: unknown = null;
@@ -124,6 +155,12 @@ export function fakeSearchApi() {
     async getCapabilities() {
       return capabilities;
     },
+    async openDocument(id) {
+      opened.push(id);
+    },
+    async revealDocument(id) {
+      revealed.push(id);
+    },
     async onCapabilitiesChanged(listener) {
       capabilityListeners += 1;
       capabilityHandlers.add(listener);
@@ -138,6 +175,8 @@ export function fakeSearchApi() {
     api,
     calls,
     cancelled,
+    opened,
+    revealed,
     get capabilityListeners() {
       return capabilityListeners;
     },

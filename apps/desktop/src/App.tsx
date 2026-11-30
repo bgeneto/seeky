@@ -13,6 +13,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import "./App.css";
 import { createDesktopApi } from "./api/desktop.ts";
 import { tauriTransport } from "./api/tauri.ts";
+import type { HitSnippet } from "./api/types.ts";
 import { Icon } from "./components/Icon.tsx";
 import { useI18n } from "./i18n/I18nProvider";
 import { LOCALE_PREFERENCES, type LocalePreference } from "./i18n/locale";
@@ -28,7 +29,9 @@ import {
   parsePreviewWidth,
 } from "./layout/previewWidth";
 import { basename, cleanPath } from "./lib/paths.ts";
+import { PreviewPane } from "./preview/PreviewPane.tsx";
 import { browserStorage, createPreferenceStore } from "./preferences";
+import type { ResultRow } from "./search/emissions.ts";
 import { createSearchController } from "./search/controller.ts";
 import { SearchView } from "./search/SearchView.tsx";
 import { isSearching } from "./search/store.ts";
@@ -46,6 +49,13 @@ import type {
 } from "./types";
 
 type View = "search" | "files" | "settings";
+
+/** The hit the preview shows, kept by identity across emissions (R50). */
+type PreviewTarget = {
+  key: string;
+  hit: SearchHit;
+  snippet: HitSnippet | null;
+};
 
 /** A notice is re-rendered from its key, so it follows locale changes. */
 type Notice =
@@ -145,33 +155,6 @@ function noticeText(i18n: I18n, notice: Notice) {
     : i18n.t(notice.key, notice.values);
 }
 
-function escapeRegExp(value: string) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function Highlighted({ text, query }: { text: string; query: string }) {
-  const terms = useMemo(
-    () =>
-      query
-        .split(/\s+/)
-        .map((term) => term.trim())
-        .filter((term) => term.length > 2)
-        .slice(0, 6),
-    [query],
-  );
-  if (!terms.length) return <>{text}</>;
-  const pattern = new RegExp(`(${terms.map(escapeRegExp).join("|")})`, "gi");
-  const isTerm = new RegExp(`^(?:${terms.map(escapeRegExp).join("|")})$`, "i");
-  const parts = text.split(pattern);
-  return (
-    <>
-      {parts.map((part, index) =>
-        isTerm.test(part) ? <mark key={index}>{part}</mark> : part,
-      )}
-    </>
-  );
-}
-
 function App() {
   const { i18n, preference, setPreference } = useI18n();
   const theme = useTheme();
@@ -182,6 +165,12 @@ function App() {
   const [error, setError] = useState<MessageKey | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [selected, setSelected] = useState<DocumentView | null>(null);
+  // The preview target: a hit identity plus the snippet of its last emission
+  // (R49, R50). It follows the identity, so a reorder never shows the wrong
+  // snippet and a later emission's snippet replaces an earlier one.
+  const [preview, setPreview] = useState<PreviewTarget | null>(null);
+  // Ignores a `get_document` reply for a hit the user has already replaced.
+  const previewRequest = useRef(0);
   const [progress, setProgress] = useState<IndexProgress | null>(null);
   const [indexing, setIndexing] = useState<string | null>(null);
   const [probing, setProbing] = useState<string | null>(null);
@@ -288,10 +277,29 @@ function App() {
   useEffect(() => {
     if (view !== "search") {
       setSelected(null);
+      setPreview(null);
+      previewRequest.current += 1;
       // Leaving the view cancels the session and drops the slot (§5.6).
       searchController.leave();
     }
   }, [view, searchController]);
+
+  // R50: across emissions the preview follows the hit's identity, so it picks
+  // up the snippet of a later emission (and never the snippet of the row that
+  // now occupies the hit's old position).
+  useEffect(() => {
+    setPreview((current) => {
+      if (current === null) return current;
+      const row = search.view?.rows.find(
+        (candidate) => candidate.key === current.key,
+      );
+      if (row === undefined) return current;
+      if (row.hit === current.hit && row.snippet === current.snippet) {
+        return current;
+      }
+      return { key: row.key, hit: row.hit, snippet: row.snippet };
+    });
+  }, [search.view]);
 
   useEffect(() => () => searchController.dispose(), [searchController]);
 
@@ -404,22 +412,54 @@ function App() {
     }
   }
 
-  async function openDocument(hit: SearchHit) {
+  /**
+   * Opens the preview for one row (R50). The snippet comes from the row's
+   * current emission; `get_document` supplies only the surrounding text and
+   * the file metadata, and is never called for a row the user did not open.
+   */
+  async function openPreview(row: ResultRow) {
+    const request = ++previewRequest.current;
+    setPreview({ key: row.key, hit: row.hit, snippet: row.snippet });
+    setSelected(null);
     try {
       const doc = await invoke<DocumentView | null>("get_document", {
-        id: hit.doc_id,
+        id: row.hit.doc_id,
       });
+      if (previewRequest.current !== request) return;
       setSelected(doc);
-      if (!doc) setError("errors.document.notFound");
+      if (doc === null && row.snippet === null) {
+        setError("errors.document.notFound");
+      }
     } catch {
-      setError(OPERATION_ERROR_KEYS.loadPreview);
+      if (previewRequest.current !== request) return;
+      // With a snippet the preview is still complete; only the fallback body
+      // needs the document, so only that case reports the failure (§5.12).
+      if (row.snippet === null) setError(OPERATION_ERROR_KEYS.loadPreview);
     }
   }
 
-  async function openFile() {
-    if (!selected) return;
+  /** Closes the preview and drops any pending document reply. */
+  function closePreview() {
+    previewRequest.current += 1;
+    setPreview(null);
+    setSelected(null);
+  }
+
+  /** R52: the primary action; the shell opens an allowlisted document. */
+  async function openPreviewDocument() {
+    if (preview === null) return;
     try {
-      await invoke("open_document", { id: selected.id });
+      await searchApi.openDocument(preview.hit.doc_id);
+    } catch {
+      setError(OPERATION_ERROR_KEYS.openFile);
+    }
+  }
+
+  /** R52: the secondary action; the shell always reveals the document. */
+  async function revealPreviewDocument() {
+    if (preview === null) return;
+    try {
+      await searchApi.revealDocument(preview.hit.doc_id);
     } catch {
       setError(OPERATION_ERROR_KEYS.openFile);
     }
@@ -561,7 +601,7 @@ function App() {
         <div
           ref={contentRef}
           className={
-            selected && view === "search" ? "content with-preview" : "content"
+            preview && view === "search" ? "content with-preview" : "content"
           }
           style={{ "--preview-width": `${previewWidth}px` } as CSSProperties}
         >
@@ -607,7 +647,7 @@ function App() {
                 {query.trim() && (
                   <SearchView
                     controller={searchController}
-                    onOpenPreview={openDocument}
+                    onOpenPreview={openPreview}
                     roots={status?.roots ?? []}
                   />
                 )}
@@ -948,7 +988,7 @@ function App() {
             )}
           </section>
 
-          {selected && view === "search" && (
+          {preview && view === "search" && (
             <aside className="preview">
               <div
                 className="preview-resizer"
@@ -964,37 +1004,14 @@ function App() {
                 onKeyDown={onPreviewResizeKey}
                 onDoubleClick={() => commitPreviewWidth(PREVIEW_DEFAULT)}
               />
-              <div className="preview-head">
-                <div>
-                  <div className="preview-kicker">{t("preview.kicker")}</div>
-                  <h3>{selected.title}</h3>
-                  <div className="preview-path">{cleanPath(selected.path)}</div>
-                </div>
-                <button
-                  className="icon-button"
-                  onClick={() => setSelected(null)}
-                  aria-label={t("preview.action.close")}
-                >
-                  <Icon name="x" />
-                </button>
-              </div>
-              <div className="preview-meta">
-                <span>{selected.ext.toUpperCase()}</span>
-                <span>{i18n.bytes(selected.size)}</span>
-                <span>{i18n.date(selected.modified)}</span>
-              </div>
-              <div className="preview-body">
-                <Highlighted
-                  text={selected.content.slice(0, 12000)}
-                  query={query}
-                />
-              </div>
-              <div className="preview-foot">
-                <button className="primary" onClick={openFile}>
-                  {t("preview.action.openFile")}
-                  <Icon name="arrow" />
-                </button>
-              </div>
+              <PreviewPane
+                hit={preview.hit}
+                snippet={preview.snippet}
+                document={selected}
+                onClose={closePreview}
+                onOpen={() => void openPreviewDocument()}
+                onReveal={() => void revealPreviewDocument()}
+              />
             </aside>
           )}
         </div>
