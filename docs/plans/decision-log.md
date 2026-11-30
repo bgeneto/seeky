@@ -22,6 +22,28 @@ Entry format:
 
 ## Entries
 
+### D-0112 - sdc-v2 is assembled as a split-frozen successor of sdc-v1 (2026-11-30)
+- By: orchestrator, WP-1.7/SPEC-0004 R24
+- Question: `sdc-generator freeze-split` refuses a draft that already carries
+  pool rows, and the draft layout uses `pools.draft.jsonl` rather than the
+  published `pools.dev.jsonl`; how is sdc-v2 built and published?
+- Options: hand-edit the frozen set (rejected), change the generator (spec
+  change), or assemble the successor directly as `split_frozen`.
+- Chosen: `tools/sdc-v2 prepare-review` writes the state-`draft` set that
+  `qrels-drafter apply-review` needs; after the third-family adjudication,
+  `sdc_v2 assemble --state split_frozen` carries sdc-v1's queries and verified
+  judgments, adds only verified/adjudicated pool rows, re-computes the per-split
+  digests and refuses unless they equal sdc-v1's, sets `supersedes: sdc-v1`,
+  `test_exposure: unexposed`, and the v1 panel plus `b0-dense-only`; `check`
+  runs the generator validator; `publish` writes the split-named files
+  (`pools.dev.jsonl`, empty `pools.test.jsonl`); strict `judgments validate`
+  closes. Pooled pairs left unjudged are disclosed by count, never graded 0.
+- Revert: a generator/spec change that supports pooling before freezing can
+  replace the split-frozen path; the assembled rows and report stay.
+- Links: [PR #106](https://github.com/bgeneto/seeky/pull/106),
+  [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) 4.7/5.6,
+  [pool-drafts README](../../bench/qrels/sdc/pool-drafts/README.md)
+
 ### D-0111 - The progressive fixtures avoid exact-score ties and accept an already-terminal cancel (2026-11-30)
 - By: orchestrator, WP-4.3
 - Question: on the pinned Ubuntu 24.04 runner,

@@ -12,6 +12,12 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- `tools/sdc-v2` (SPEC-0004 4.7/5.6, D-0112): `assemble` builds the sdc-v2
+  successor set from sdc-v1 plus a review-applied pool, `check` runs the
+  generator validator and names the R24 tests, and `prepare-review` writes the
+  state-`draft` set that `qrels-drafter apply-review` requires. 66 hermetic
+  tests, including the real prepare-review → apply-review → validate → assemble
+  chain; verified/adjudicated rows only, unjudged pairs disclosed.
 - Per-platform unsigned release bundles measured (WP-9.4, SPEC-0015):
   Windows x64 MSI 11.6 MB / NSIS 8.4 MB, macOS arm64/x64 10.1/10.8 MB, Linux
   deb 12.0 MB all pass D1; the AppImage is 89.9 MB and misses because
