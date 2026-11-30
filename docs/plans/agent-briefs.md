@@ -2513,8 +2513,9 @@ proposed records (spec index versions, decision-log entries).
 ### Lane CU2: WP-5.8, the CUDA execution provider
 
 ```text
-TASK: implement SPEC-0012 v0.5 <from CU1: new IDs and the R9, R10, R30
-amendments>. BRANCH: wp/5.8-cuda-provider.
+TASK: implement SPEC-0012 v0.5 R31-R37 and the R9, R10, R30 amendments (R23
+and R24 are Superseded by ADR-0050; R38 is WP-5.9 / lane CU5). BRANCH:
+wp/5.8-cuda-provider.
 
 READ: ADR-0050, SPEC-0012 v0.5, SPEC-0005 §4.1-§4.4, the merged provider
 layer (crates/seeky-infer/src/provider/*, runtime.rs, session.rs,
@@ -2559,8 +2560,8 @@ component), proposed records.
 ### Lane CU3: WP-6.7, CUDA pack provisioning
 
 ```text
-TASK: implement SPEC-0013 v0.7 <from CU1: new and amended IDs>.
-BRANCH: wp/6.7-cuda-pack.
+TASK: implement SPEC-0013 v0.7 R33-R38 (with §4.9 pinned ORT 1.22.0 /
+CUDA 12.x / cuDNN 9.x matrix). BRANCH: wp/6.7-cuda-pack.
 
 READ: ADR-0050, ADR-0042, ADR-0022, SPEC-0013 v0.7, the merged
 crates/seeky-provision and tools/seeky-publish, the channel manifests in
@@ -2604,8 +2605,8 @@ for the maintainer's confirmation (plan §16 queue).
 ### Lane CU4: WP-7.11, CUDA pack in Settings
 
 ```text
-TASK: implement the SPEC-0014 CUDA revision <from CU1: IDs>.
-BRANCH: wp/7.11-cuda-settings.
+TASK: implement SPEC-0014 v0.5 R65-R71 (with §4.16 projections, retired PoC
+keys, and en/pt catalog keys). BRANCH: wp/7.11-cuda-settings.
 
 READ: ADR-0050, ADR-0012, the SPEC-0014 CUDA revision, the merged Settings
 view (apps/desktop/src/settings/*), CU3's engine pack API, and CU2's provider

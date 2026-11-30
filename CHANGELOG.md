@@ -12,6 +12,11 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- **CUDA wave specs accepted (ADR-0050, PR #134):** `SPEC-0012` v0.5 (R31–R38;
+  R23–R24 superseded; R9, R10, R30 amended; D-0144 asset-cache-only NVIDIA
+  library preloading), `SPEC-0013` v0.7 (R33–R38, §4.9 ORT 1.22.0 / CUDA 12.x /
+  cuDNN 9.x pins), and `SPEC-0014` v0.5 (R65–R71, §4.16 Settings CUDA pack row
+  and PoC string retirement) accepted under ADR-0029 (D-0145).
 - **Opt-in NVIDIA CUDA acceleration pack planned for 1.0 (ADR-0050):** on
   Windows x64 and Linux x64, users may install a CUDA pack that runs the same
   default models on an NVIDIA GPU (no reindex, no change in results); the

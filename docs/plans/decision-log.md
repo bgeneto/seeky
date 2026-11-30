@@ -22,6 +22,22 @@ Entry format:
 
 ## Entries
 
+### D-0145 — Delegated acceptance of SPEC-0012 v0.5, SPEC-0013 v0.7, and SPEC-0014 v0.5 (CUDA wave) (2026-11-30)
+- By: `llm:gemini-4-neon@2026-11-30` (independent read-only acceptance reviewer, ADR-0029), CU1
+- Question: do the ADR-0050 spec revisions in PR #134 (`SPEC-0012` v0.5, `SPEC-0013` v0.7, `SPEC-0014` v0.5) satisfy `AGENTS.md` §4 step 2 and ADR-0050 so WP-5.8, WP-6.7, and WP-7.11 may begin?
+- Options: accept under ADR-0029; reject and return to CU1 for revision; escalate to maintainer.
+- Chosen: **Accepted** (`Accepted (delegated: llm:gemini-4-neon@2026-11-30, ADR-0029)`). All eight acceptance criteria and all six CUDA-wave hard-reject checks pass with zero violations: parity tolerances and single-space rules are untouched, CUDA is never default/required/fixed-priority in `Auto`, no NVIDIA file downloads or loads without recorded `vendor_user_accepted` terms acceptance, no NVIDIA file is published on a Seeky release, `PATH`/`LD_LIBRARY_PATH` are never read or mutated, hardware detection never downloads automatically, every new/amended requirement has EARS syntax and a named §6.1 test, ORT 1.22.0 / CUDA 12.x / cuDNN 9.x are pinned, and PoC CUDA strings are retired.
+- Revert: reopen the affected spec section in a new revision or supersede via ADR.
+- Links: [PR #134](https://github.com/bgeneto/seeky/pull/134), [ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md), [SPEC-0012](../specs/SPEC-0012-execution-providers-and-npu.md) v0.5, [SPEC-0013](../specs/SPEC-0013-provisioning-and-distribution.md) v0.7, [SPEC-0014](../specs/SPEC-0014-desktop-experience.md) v0.5
+
+### D-0144 — Preloading NVIDIA shared libraries from the asset cache without PATH or LD_LIBRARY_PATH (2026-11-30)
+- By: worker (Lane CU1) and orchestrator, SPEC-0012 v0.5
+- Question: how should `seeky-infer` make ONNX Runtime's CUDA execution provider (`onnxruntime_providers_cuda`) find NVIDIA's CUDA runtime, cuBLAS/cuBLASLt, cuFFT, and cuDNN shared libraries without reading or mutating `PATH` or `LD_LIBRARY_PATH` (SPEC-0012-R2)?
+- Options: (A) mutate `PATH`/`LD_LIBRARY_PATH` at startup (violates SPEC-0012-R2); (B) require a system-installed CUDA Toolkit (rejected by ADR-0050); (C) install all extracted NVIDIA shared libraries in the app-controlled asset cache and preload each by exact absolute path in topological dependency order inside one audited `unsafe` module in `seeky-infer` using `libloading` (already in the workspace lockfile via `ort`), retaining the handles for the process lifetime (`RTLD_NOW | RTLD_GLOBAL` on Linux x64 and absolute-path module loading on Windows x64) before registering the CUDA EP.
+- Chosen: option (C), because it preserves SPEC-0012-R2's zero-environment-mutation invariant, requires no new dependency, and works deterministically on both Windows x64 and Linux x64. WP-5.8 proves the topological order with a hardware-free unit test and proves real registration without environment mutation in an `hw-tests` test on Windows.
+- Revert: replace the preload module in `seeky-infer` with another OS-specific loader strategy (such as `AddDllDirectory` on Windows / `RPATH=$ORIGIN` on Linux) and amend SPEC-0012-R32 and §5.15.
+- Links: [PR #134](https://github.com/bgeneto/seeky/pull/134), [ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md), [SPEC-0012](../specs/SPEC-0012-execution-providers-and-npu.md) v0.5 (R32, §5.15)
+
 ### D-0143 - GPU acceleration enters 1.0 as an opt-in CUDA pack (2026-11-30)
 - By: maintainer (recorded by an agent), ADR-0050
 - Question: should the first release offer NVIDIA GPU acceleration, given

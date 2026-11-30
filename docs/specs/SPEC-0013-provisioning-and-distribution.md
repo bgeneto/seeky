@@ -2,29 +2,22 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029); v0.5 is a maintainer revision (2026-11-30) for [ADR-0042](../adr/0042-pinned-asset-manifest-on-github-releases.md): the manifest is compiled into the app and assets come from GitHub Releases, with no signing key and no bucket |
-| Version | 0.6 |
-| Owner | Maintainer (draft written by an agent under [ADR-0029](../adr/0029-autonomous-agent-operation.md)) |
-| Phase / work packages | Phase 6 — WP-6.1, WP-6.2, WP-6.3, WP-6.4, WP-6.5 (WP-6.6 is the maintainer's clean-VM validation and is out of scope) |
-| Crates touched | `seeky-provision` (manifest, download, verify, install, cache, repair, bundle), `seeky-core` (public types), `seeky-engine` (composition and event forwarding only), `tools/seeky-publish` (non-shipping publisher to a GitHub release, `publish = false`); `apps/desktop/src-tauri` supplies the data directory and the UI channel, and owns no provisioning logic |
-| Governing docs | vision P3, P4; [ADR-0007](../adr/0007-temporary-lfs-model-asset.md), [ADR-0010](../adr/0010-no-account-no-license-key.md), [ADR-0011](../adr/0011-slim-first-run-provisioning.md) (superseded by [ADR-0042](../adr/0042-pinned-asset-manifest-on-github-releases.md)), [ADR-0016](../adr/0016-cpu-first-npu-ready-execution.md), [ADR-0018](../adr/0018-lexical-first-availability.md), [ADR-0022](../adr/0022-permissive-license-gate.md); [`architecture/distribution-and-provisioning.md`](../architecture/distribution-and-provisioning.md) §1–§13; SPEC-0001 §4.2/§4.4, SPEC-0002 (v1 command surface), SPEC-0005 §4.1, SPEC-0006 §4.1/§4.3 |
-| Benchmark gates | D1 (installer ≤ 25 MB), D2 (default first-run download ≤ 350 MB, ADR-0037), O3 (CPU OCR pack ≤ 150 MB) — methodology §5.3/§5.4 |
+| Status | Accepted (delegated: llm:gemini-4-neon@2026-11-30, ADR-0029; v0.7 revision for [ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md); v0.6 R1–R32 Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029; v0.5/v0.6 maintainer revisions for ADR-0042/ADR-0037)) |
+| Version | 0.7 |
+| Owner | Maintainer (v0.7 revision written by an agent under [ADR-0029](../adr/0029-autonomous-agent-operation.md)) |
+| Phase / work packages | Phase 6 — WP-6.1, WP-6.2, WP-6.3, WP-6.4, WP-6.5, WP-6.7 (WP-6.6 is the maintainer's clean-VM validation and is out of scope) |
+| Crates touched | `seeky-provision` (manifest, download, verify, archive extraction, vendor-terms acceptance, install, cache, repair, bundle), `seeky-core` (public types), `seeky-engine` (composition, pack API, and event forwarding only), `tools/seeky-publish` (non-shipping publisher to a GitHub release, `publish = false`); `apps/desktop/src-tauri` supplies the data directory and the UI channel, and owns no provisioning logic |
+| Governing docs | vision P3, P4; [ADR-0007](../adr/0007-temporary-lfs-model-asset.md), [ADR-0010](../adr/0010-no-account-no-license-key.md), [ADR-0011](../adr/0011-slim-first-run-provisioning.md) (superseded by [ADR-0042](../adr/0042-pinned-asset-manifest-on-github-releases.md)), [ADR-0016](../adr/0016-cpu-first-npu-ready-execution.md), [ADR-0018](../adr/0018-lexical-first-availability.md), [ADR-0022](../adr/0022-permissive-license-gate.md), [ADR-0037](../adr/0037-d2-default-download-350-mb.md), [ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md); [`architecture/distribution-and-provisioning.md`](../architecture/distribution-and-provisioning.md) §1–§13; SPEC-0001 §4.2/§4.4, SPEC-0002 (v1 command surface), SPEC-0005 §4.1, SPEC-0006 §4.1/§4.3, [SPEC-0012](SPEC-0012-execution-providers-and-npu.md) v0.5 |
+| Benchmark gates | D1 (installer ≤ 25 MB), D2 (default first-run download ≤ 350 MB, ADR-0037), O3 (CPU OCR pack ≤ 150 MB) — methodology §5.3/§5.4; CUDA pack download and installed sizes reported per platform outside D2 (ADR-0050 decision 8) |
 
-> **Draft.** Written to the [template](_template.md); **not Accepted**. No work
-> package may start until an independent acceptance reviewer records its verdict
-> in the PR ([ADR-0029](../adr/0029-autonomous-agent-operation.md) §4 step 2).
-> **v0.5 (ADR-0042):** the asset manifest is compiled into the app and pinned
-> by SHA-256; files are content-addressed on a GitHub release of this
-> repository. There is no asset-signing key and no bucket. Publishing that
-> release and merging the manifest stay maintainer actions (AGENTS §4); the
-> installer certificate stays SPEC-0015's.
-
-> **Pending revision (ADR-0050, 2026-11-30).** The opt-in CUDA pack adds a
-> second compile-time origin for NVIDIA archives (`vendor_user_accepted`),
-> archive-plus-member hashing, and a runtime swap to the CUDA-enabled ORT
-> build ([ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md)).
-> Revision v0.7 is owned by lane CU1 in
-> [`agent-briefs.md`](../plans/agent-briefs.md) §10.
+> **Accepted (v0.7, ADR-0050; delegated: llm:gemini-4-neon@2026-11-30, ADR-0029).** Written to the [template](_template.md). The v0.6
+> baseline (R1–R32, ADR-0042 compiled-in manifest on GitHub Releases) remains
+> Accepted; v0.7 adds §3.7 (R33–R38) and §4.9 for the opt-in NVIDIA CUDA
+> acceleration pack (WP-6.7): the `vendor_user_accepted` licence status, the
+> second compile-time NVIDIA origin, archive-plus-member SHA-256 pinning and
+> contained extraction (`.zip`/`.tar.xz`), local terms acceptance before any
+> request, atomic pack install/removal, the CUDA-enabled ORT build as a Seeky
+> runtime asset, and publisher refusal of `vendor_user_accepted` files.
 
 ## 1. Problem and goal
 
@@ -155,6 +148,17 @@ linked).
 | SPEC-0013-R31 | When SPEC-0002 v2 exposes the engine capability surface (WP-4.3), the engine shall publish the provisioner's `ProvisionCapabilities` values there unchanged, without adding a v1/v1.1 field, so that search stages can carry the capability flags the UI needs; until that surface exists this requirement is not implemented and no v1 or v1.1 payload changes. | deferred to WP-4.3: integration `capability_flags_are_reported_on_every_stage` lands with the v2 surface; inspection `v1_v1_1_payload_shapes_unchanged` now | Open |
 | SPEC-0013-R32 | Triggering the asset publish workflow, publishing the draft `assets-<manifest_id>` release, merging the manifest pull request, signing the installer, and shipping the app release that embeds a new manifest shall be maintainer actions (AGENTS §4). WP-6.1 and WP-6.2 shall test the publisher against the fake store only, and **no agent-run or unattended job, test, worker, or pipeline step** shall publish a release, merge the manifest, or generate a key. The publish workflow shall run only on a maintainer trigger (`workflow_dispatch`), and it shall create a draft, never a published release. | inspection `publish_job_has_a_maintainer_trigger_only`; inspection `publish_job_creates_a_draft_release`; inspection `no_key_generation_code_in_the_workspace`; all publish tests use the fake store (R5) | Open |
 
+### 3.7 WP-6.7 — Opt-in NVIDIA CUDA acceleration pack (ADR-0050)
+
+| ID | Requirement | Verification | Status |
+|---|---|---|---|
+| SPEC-0013-R33 | `LicenseStatus` in `seeky-core` shall add `VendorUserAccepted` (`"vendor_user_accepted"`), valid solely for the NVIDIA CUDA runtime (`cuda_cudart`), cuBLAS (`libcublas`), cuFFT (`libcufft`), and cuDNN (`cudnn`) redistributable assets named by ADR-0050 decision 7; manifest validation and `LicenseGate` shall refuse `vendor_user_accepted` on any other asset ID or class, shall require `terms_id`, `terms_version`, and an HTTPS `terms_url` in the asset's licence metadata, and shall never allow `allow_review_required_license` to bypass it. | unit `vendor_user_accepted_parses_for_named_nvidia_components_only`; unit `vendor_user_accepted_rejected_for_non_nvidia_asset`; unit `vendor_user_accepted_requires_terms_metadata`; unit `review_required_flag_does_not_bypass_vendor_acceptance` | Open |
+| SPEC-0013-R34 | Release builds shall define exactly one additional compile-time origin constant, `NVIDIA_REDIST_ORIGIN = "https://developer.download.nvidia.com/compute/"`, usable **only** by manifest assets whose licence status is `vendor_user_accepted`; standard Seeky assets shall continue to fetch exclusively from `<source>/<sha256>` (R15), and a `vendor_user_accepted` asset shall carry a contained POSIX-relative `archive.source_path` appended to `NVIDIA_REDIST_ORIGIN` (rejecting absolute URLs, `..` segments, and backslashes, and enforcing HTTPS-only redirects). No other vendor origin may be added without a new ADR. | unit `nvidia_origin_allowed_only_for_vendor_user_accepted_assets`; unit `standard_asset_cannot_use_nvidia_origin`; unit `nvidia_source_path_rejects_absolute_or_traversal`; unit `nvidia_redirect_to_non_https_is_refused` | Open |
+| SPEC-0013-R35 | Every `vendor_user_accepted` archive asset shall pin the archive's `format` (`.zip` for Windows x64, `.tar.xz` for Linux x64), full `bytes`, and `sha256`, plus an explicit `members[]` list where each entry names the POSIX-relative `archive_path`, target `install_path`, `bytes`, `sha256`, and `role`. The provisioner shall verify the downloaded archive's SHA-256 before opening it, extract **only** the named members, verify every extracted member's byte size and SHA-256 before moving it into the asset cache, ignore unlisted members without writing them to disk, and refuse any archive entry containing path traversal (`..`), an absolute path, a Windows drive/backslash, a symlink, or a hard link (same containment rules as R13) with a typed error. | unit `archive_sha256_is_verified_before_extraction`; unit `only_named_members_are_extracted_from_zip_and_tar_xz`; unit `wrong_member_sha256_or_size_fails_atomically`; fault injection `archive_traversal_absolute_or_link_member_is_refused` | Open |
+| SPEC-0013-R36 | Before issuing any HTTP request for a `vendor_user_accepted` asset, the provisioner shall verify a local acceptance record (`<data-dir>/assets/vendor-acceptances.json`) containing the exact `terms_id`, `terms_version`, and `accepted_at_unix_s` matching the manifest's declaration; without a matching record, planning or downloading shall fail before any network request with a typed `ProvisionError::TermsNotAccepted { asset, terms_id, terms_version }`. The acceptance record shall be written atomically (temp-file-and-rename), shall stay strictly local (never sent in any HTTP header, URL, or log, P3), and shall be readable by `seeky-infer` for SPEC-0012-R30's load-time check. | unit `vendor_download_refused_before_any_request_without_acceptance`; unit `vendor_download_refused_on_terms_version_mismatch`; unit `vendor_acceptance_persists_atomically_and_never_leaves_machine` | Open |
+| SPEC-0013-R37 | The CUDA-enabled ONNX Runtime build (MIT, matching the CPU runtime's exact ORT version, §4.9) shall be a standard Seeky `runtime` asset on the `assets-<manifest_id>` release (ADR-0042, R5, R15). Installing the CUDA pack (the CUDA-enabled ORT build plus the platform's NVIDIA redistributable assets) shall be atomic across the whole pack: all files and archive members are downloaded, verified, and staged in `tmp/`, and `provisioned.json` is updated in a single atomic rename only after every member of every pack asset passes verification; a failure, cancellation, or crash leaves the previous installed set untouched. Removing the CUDA pack shall atomically remove all CUDA pack assets from `provisioned.json` and delete their cache directories while keeping the CPU runtime and all models intact, so the next start returns to CPU with no reindex; removing while an install is in progress shall be serialized by the provisioner lock (`Busy`, §5.7). | unit `cuda_ort_build_is_standard_seeky_runtime_asset`; fault injection `partial_cuda_pack_install_leaves_previous_set_untouched`; unit `cuda_pack_removal_is_atomic_and_preserves_cpu_assets`; fault injection `removal_during_install_returns_busy_and_preserves_state` | Open |
+| SPEC-0013-R38 | `tools/seeky-publish` shall refuse to upload any asset or file whose licence status is `vendor_user_accepted` (failing with a typed error before any release-store call), while still validating `vendor_user_accepted` manifest entries and writing their pinned archive and member hashes into the channel manifest. Provisioning reports (R28) shall report the CUDA pack's exact download bytes and installed bytes per platform (Windows x64, Linux x64) separately outside D2 (ADR-0037, ADR-0050 decision 8). | test in `tools/seeky-publish`: `publish_refuses_to_upload_vendor_user_accepted_asset`; test in `tools/seeky-publish`: `publish_writes_vendor_user_accepted_pins_to_manifest_without_uploading`; unit `cuda_pack_sizes_reported_separately_outside_d2` | Open |
+
 ## 4. Interfaces
 
 Shapes are normative; private helper names are not. Public types live in
@@ -267,11 +271,46 @@ pub struct AssetEntry {
     pub id: AssetId, pub class: AssetClass, pub version: String, pub provider: String,
     pub platform: PlatformReq, pub hardware: Option<HardwareReq>,
     pub license: AssetLicense, pub files: Vec<AssetFile>,
+    /// Present only for `vendor_user_accepted` archive assets (R33–R35, ADR-0050);
+    /// omitted for standard Seeky assets.
+    pub archive: Option<VendorArchiveSpec>,
 }
 
 pub struct AssetLicense {
-    pub spdx: String, pub status: LicenseStatus,       // SPEC-0005 §4.1
+    pub spdx: String, pub status: LicenseStatus,       // Allowed | ReviewRequired | VendorUserAccepted (R33)
     pub license_file: String, pub notice_file: String, pub upstream_url: Option<String>,
+    /// Required iff `status == VendorUserAccepted` (R33, R36).
+    pub vendor_terms: Option<VendorTerms>,
+}
+
+pub struct VendorTerms {
+    pub terms_id: String,        // e.g. "nvidia-cuda-eula", "nvidia-cudnn-sla"
+    pub terms_version: String,   // pinned version string shown to the user and recorded on acceptance
+    pub terms_url: String,       // HTTPS URL to NVIDIA's terms page
+}
+
+pub enum ArchiveFormat { Zip, TarXz }
+
+pub struct VendorArchiveMember {
+    pub role: FileRole,
+    pub archive_path: String,    // contained POSIX-relative path inside the archive (R35)
+    pub install_path: String,    // contained POSIX-relative path inside the asset version dir
+    pub bytes: u64,
+    pub sha256: [u8; 32],
+}
+
+pub struct VendorArchiveSpec {
+    pub format: ArchiveFormat,
+    pub source_path: String,     // contained POSIX-relative path appended to NVIDIA_REDIST_ORIGIN (R34)
+    pub bytes: u64,
+    pub sha256: [u8; 32],
+    pub members: Vec<VendorArchiveMember>,
+}
+
+pub struct VendorAcceptance {
+    pub terms_id: String,
+    pub terms_version: String,
+    pub accepted_at_unix_s: u64, // local only, never transmitted (R36)
 }
 
 pub struct AssetManifest {
@@ -332,6 +371,11 @@ impl Provisioner {
     pub fn installed_set(&self) -> InstalledSet;
     pub fn capabilities(&self) -> ProvisionCapabilities;   // current value (R18)
     pub fn write_record(&self) -> Result<(), ProvisionError>;     // R30
+    // Opt-in CUDA pack operations (WP-6.7, R33–R37):
+    pub fn record_vendor_acceptance(&self, terms_id: &str, terms_version: &str) -> Result<VendorAcceptance, ProvisionError>;
+    pub fn vendor_acceptance(&self, terms_id: &str) -> Option<VendorAcceptance>;
+    pub fn install_cuda_pack(&self, manifest: &VerifiedManifest, profile: &HardwareProfile, progress: &dyn ProgressSink) -> Result<ProvisionOutcome, ProvisionError>;
+    pub fn remove_cuda_pack(&self) -> Result<(), ProvisionError>;
 }
 
 pub struct ProvisionPlan {
@@ -447,6 +491,7 @@ proposed in §7 Q11. The UI is SPEC-0014's.
   tmp/<asset-id>/<attempt>.part
   provisioned.json
   provisioning-record.json
+  vendor-acceptances.json             (local-only terms acceptance records, R36)
 ```
 
 ```json
@@ -496,7 +541,29 @@ Removal drops only assets that the active set does not require.
 | `provisioning.free_space_margin_bytes` | `64 MiB` | WP-6.2 |
 | `provisioning.verify_on_load` | `true` (hash re-check of the active set) | WP-6.2 |
 | `provisioning.sources` | compile-time in release: `["https://github.com/bgeneto/seeky/releases/download/assets-<manifest_id>"]`; a debug override may replace it (R3) | WP-6.1 |
+| `provisioning.nvidia_redist_origin` | compile-time constant `NVIDIA_REDIST_ORIGIN = "https://developer.download.nvidia.com/compute/"` (usable only by `vendor_user_accepted` assets, R34; ADR-0050 decision 6) | WP-6.7 |
 | `provisioning.dev_manifest` | absent in release; unset in debug (R3) | WP-6.1 |
+
+### 4.9 Pinned CUDA runtime and NVIDIA redistributable matrix (WP-6.7, ADR-0050)
+
+Exact archive filenames, patch versions, byte sizes, and archive/member SHA-256
+digests are populated in `crates/seeky-provision/manifests/<channel>.json` by
+WP-6.7 from NVIDIA's official `redistrib_*.json` manifests. This table pins the
+binding runtime version, CUDA/cuDNN major lines (per ONNX Runtime 1.22's
+official CUDA Execution Provider requirements, which dropped CUDA 11.x and
+require CUDA 12.x + cuDNN 9.x), and the exact four NVIDIA redistributable
+components allowed by ADR-0050 decision 7:
+
+| Component | Source origin | Licence status | Version / line | Windows x64 format & path prefix | Linux x64 format & path prefix |
+|---|---|---|---|---|---|
+| ONNX Runtime (CUDA-enabled build) | Seeky GitHub release (`assets-<manifest_id>`, R15) | `allowed` (MIT) | `1.22.0` (exact match to CPU `runtime/onnxruntime/1.22.0` and `ort = "=2.0.0-rc.10"`) | Seeky content-addressed file (`<source>/<sha256>`) | Seeky content-addressed file (`<source>/<sha256>`) |
+| `cuda_cudart` (CUDA runtime) | `NVIDIA_REDIST_ORIGIN` (R34) | `vendor_user_accepted` | CUDA `12.x` | `.zip`, `cuda/redist/cuda_cudart/windows-x86_64/` | `.tar.xz`, `cuda/redist/cuda_cudart/linux-x86_64/` |
+| `libcublas` (cuBLAS + cuBLASLt) | `NVIDIA_REDIST_ORIGIN` (R34) | `vendor_user_accepted` | CUDA `12.x` | `.zip`, `cuda/redist/libcublas/windows-x86_64/` | `.tar.xz`, `cuda/redist/libcublas/linux-x86_64/` |
+| `libcufft` (cuFFT) | `NVIDIA_REDIST_ORIGIN` (R34) | `vendor_user_accepted` | CUDA `12.x` | `.zip`, `cuda/redist/libcufft/windows-x86_64/` | `.tar.xz`, `cuda/redist/libcufft/linux-x86_64/` |
+| `cudnn` (cuDNN 9) | `NVIDIA_REDIST_ORIGIN` (R34) | `vendor_user_accepted` | cuDNN `9.x` (built for CUDA 12) | `.zip`, `cudnn/redist/cudnn/windows-x86_64/` | `.tar.xz`, `cudnn/redist/cudnn/linux-x86_64/` |
+
+No other NVIDIA redistributable component and no other vendor origin may be
+added without amending ADR-0050 (see §7 Q12).
 
 ## 5. Behavior details
 
@@ -559,6 +626,8 @@ is read-only, and it validates containment before extracting anything.
 | Free space below margin | `InsufficientSpace { required, available }` | free space |
 | `minimum_app_version` too new | `VersionMismatch` | update the app |
 | Another provisioner running | `Busy` | wait |
+| Vendor terms not accepted or version mismatch | `TermsNotAccepted { asset, terms_id, terms_version }` | review and accept terms in Settings (R36) |
+| Unsafe or corrupt vendor archive member | `ArchiveExtractionFailed { asset, role }` | retry / report (R35) |
 | Disk I/O error | `Io` | retry / check disk |
 
 No variant carries a filesystem path in its `Display` output.
@@ -685,6 +754,28 @@ directory, and a fake clock).
 | `publish_job_requires_maintainer_provisioned_secrets` | inspection | R32 |
 | `publish_job_has_a_maintainer_trigger_only` | inspection | R32 |
 | `no_key_generation_code_outside_the_documented_ceremony` | inspection | R32 |
+| `vendor_user_accepted_parses_for_named_nvidia_components_only` | unit | R33 |
+| `vendor_user_accepted_rejected_for_non_nvidia_asset` | unit | R33 |
+| `vendor_user_accepted_requires_terms_metadata` | unit | R33 |
+| `review_required_flag_does_not_bypass_vendor_acceptance` | unit | R33 |
+| `nvidia_origin_allowed_only_for_vendor_user_accepted_assets` | unit | R34 |
+| `standard_asset_cannot_use_nvidia_origin` | unit | R34 |
+| `nvidia_source_path_rejects_absolute_or_traversal` | unit | R34 |
+| `nvidia_redirect_to_non_https_is_refused` | unit | R34, R15 |
+| `archive_sha256_is_verified_before_extraction` | unit | R35 |
+| `only_named_members_are_extracted_from_zip_and_tar_xz` | unit (synthetic `.zip` and `.tar.xz`) | R35 |
+| `wrong_member_sha256_or_size_fails_atomically` | fault injection | R35 |
+| `archive_traversal_absolute_or_link_member_is_refused` | fault injection | R35 |
+| `vendor_download_refused_before_any_request_without_acceptance` | unit | R36 |
+| `vendor_download_refused_on_terms_version_mismatch` | unit | R36 |
+| `vendor_acceptance_persists_atomically_and_never_leaves_machine` | unit | R36 |
+| `cuda_ort_build_is_standard_seeky_runtime_asset` | unit | R37 |
+| `partial_cuda_pack_install_leaves_previous_set_untouched` | fault injection | R37 |
+| `cuda_pack_removal_is_atomic_and_preserves_cpu_assets` | unit | R37 |
+| `removal_during_install_returns_busy_and_preserves_state` | fault injection | R37 |
+| `publish_refuses_to_upload_vendor_user_accepted_asset` | test (fake store, `tools/seeky-publish`) | R38 |
+| `publish_writes_vendor_user_accepted_pins_to_manifest_without_uploading` | test (fake store, `tools/seeky-publish`) | R38 |
+| `cuda_pack_sizes_reported_separately_outside_d2` | unit | R38, R28 |
 
 Fault injection uses a rigged `HttpTransport`, a rigged `Clock`, and a
 crash-point enum (after download, before verify, after verify, before rename,
@@ -738,6 +829,12 @@ the maintainer's validation and is **not** a CI gate.
   a failing licence stops the work package (Q3).
 - v1 and v1.1 engine status and search payloads are unchanged; capability
   exposure waits for SPEC-0002 v2 (R18, R31).
+- `NVIDIA_REDIST_ORIGIN` is the only second compile-time origin, usable solely
+  by `vendor_user_accepted` assets naming the four ADR-0050 NVIDIA components,
+  and `tools/seeky-publish` refuses to upload any `vendor_user_accepted` file
+  (R33, R34, R38).
+- No real NVIDIA binary or archive is committed in the repository; all WP-6.7
+  tests use synthetic `.zip` and `.tar.xz` fixtures (R35).
 
 ## 7. Risks and open questions
 
@@ -754,11 +851,14 @@ the maintainer's validation and is **not** a CI gate.
 | Q9 | **Plan §7 WP-6.5 says "third-party notices view"; this spec delivers the notices data and leaves the view to SPEC-0014 / WP-7.6** (a screen is not engine work). The plan row is corrected to "notices data (view in SPEC-0014/WP-7.6)" with this change. | orchestrator, on merge | No |
 | Q10 | Plan §16 items **proposed** with this revision (the orchestrator adds them on merge): (a) no measured CPU set meets D2 — budget ADR or a smaller selected model; (b) (v0.5: replaced by ADR-0042 — the remaining maintainer actions are triggering the publish workflow, publishing the draft asset release, and merging the manifest) key custody/bucket/CI secrets/first publish remain maintainer actions. | orchestrator, on merge | No |
 | Q11 | **Proposed additive SPEC-0002 v1.x row:** `EngineEvents` (SPEC-0002 §4.1) currently has `index_progress`/`index_health` only. This spec avoids amending it by delivering `ProvisionEvent` through a provisioner-owned `ProvisionEventSink` implemented by the shell; adding `provisioning_progress`/`capabilities_changed` to `EngineEvents` is recorded as a proposal for the orchestrator, not assumed here. | orchestrator + SPEC-0002 owner | No |
+| Q12 | **ORT 1.22.0 CUDA EP dynamic import table vs. the four ADR-0050 NVIDIA components.** §4.9 pins the four components ADR-0050 decision 7 allows (`cuda_cudart`, `libcublas`, `libcufft`, `cudnn`). If WP-6.7's inspection of the official ORT 1.22.0 CUDA EP binary finds another dynamically linked NVIDIA component (such as `cuda_nvrtc` or `libcurand`), WP-6.7 shall stop and escalate for an ADR-0050 amendment rather than silently adding a fifth component. | WP-6.7 + maintainer | No |
+| Q13 | **Maintainer confirmation of exact NVIDIA EULA/licence texts and versions.** Per plan §16, the exact EULA/SLA texts, `terms_id`, `terms_version`, and `terms_url` pinned by WP-6.7 for `cuda_cudart`, `libcublas`, `libcufft`, and `cudnn` must be confirmed by the maintainer before the first manifest containing the CUDA pack is merged. | maintainer (plan §16 queue) | No (blocks manifest merge, not WP-6.7 implementation) |
 
 ## 8. Changelog
 
 | Version | Date | Change |
 |---|---|---|
+| 0.7 | 2026-11-30 | **Draft v0.7 revision for [ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md) (Lane CU1).** Adds §3.7 (R33–R38) for WP-6.7: `vendor_user_accepted` licence status restricted to the four ADR-0050 NVIDIA components, second compile-time origin `NVIDIA_REDIST_ORIGIN = "https://developer.download.nvidia.com/compute/"`, archive-plus-member SHA-256 pinning and contained extraction (`.zip` Windows x64, `.tar.xz` Linux x64), local-only `vendor-acceptances.json` checked before any network request, CUDA-enabled ORT 1.22.0 build as a standard Seeky runtime asset, atomic pack install/removal, publisher refusal of `vendor_user_accepted` uploads, and separate pack size reporting outside D2. Adds §4.2 archive/terms types, §4.3 pack methods, §4.6 `vendor-acceptances.json`, §4.8 origin key, §4.9 pinned ORT 1.22.0 / CUDA 12.x / cuDNN 9.x matrix, §5.6 errors (`TermsNotAccepted`, `ArchiveExtractionFailed`), §6.1 tests, §6.3 inspection items, and §7 Q12–Q13. |
 | 0.5 | 2026-11-30 | Maintainer revision for [ADR-0042](../adr/0042-pinned-asset-manifest-on-github-releases.md), which supersedes ADR-0011's source and trust. The manifest is compiled into the app; files are content-addressed (`<source>/<sha256>`) on the GitHub release `assets-<manifest_id>`; there is no signing key, bucket, or CI secret beyond the job token. Requirement changes: R1 (`signing_key_id` optional), R2 (embedded manifest only), R3 (debug-only override; dormant verifier), R4, R5 (GitHub release store, draft plus manifest PR), R13 (hash-named bundle), R15 (content-addressed requests, HTTPS-only redirects), R16 (`ManifestRejected` replaces `SignatureRejected`), R29 (a newer manifest arrives with an app update), and R32 (maintainer clicks instead of a key ceremony). Also §1, §2, §4.1, §4.2, §4.3, §4.7, §4.8, §5.1, §5.2, §5.6, §6.1, §6.3, and §7 Q2/Q3/Q6/Q10. R1–R5, R13, R15, and R16 move to Open until the WP-6.1/6.2 rework re-implements them. |
 | 0.6 | 2026-11-30 | Corrects R6's D2 figure from ≤ 250 MB to ≤ 350 MB so the requirement matches [ADR-0037](../adr/0037-d2-default-download-350-mb.md), the header, §6.2, and Q4; no other requirement text changed. |
 | 0.4 | 2026-11-29 | Maintainer decision (ADR-0037, D-0080): D2 is 350 MB in the header, §6.2, and §7 Q4 (resolved); no requirement text changed |
