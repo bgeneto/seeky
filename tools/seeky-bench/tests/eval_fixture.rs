@@ -502,6 +502,53 @@ fn eval_records_the_ranking_variant_digest() {
     assert!(!trec.trim().is_empty(), "the ranked run returned no rows");
 }
 
+/// SPEC-0010-R4: the evaluation run record names the ranking configuration it
+/// executed (`ranking_config_version`, `ranking_config_hash`) as separate
+/// top-level fields (D-0030), beside the harness `config_hash`, and the frozen
+/// v1 engine snapshot is untouched.
+#[test]
+fn run_record_carries_ranking_config_hash() {
+    let fixture = support::build();
+    let data = fixture.data_dir("ranking-record");
+    let ranking = lexical_only_ranking();
+    let config_path = ranking_config_file(&fixture, "lexical-record.json", false, &ranking);
+    index(
+        &fixture,
+        &data,
+        &config_path,
+        &fixture.output("ranking-record-index"),
+    );
+    let output = fixture.output("ranking-record");
+    eval(&fixture, &data, &config_path, &output, None);
+
+    let results = read_json(&output.join("results.json"));
+    let snapshot: Value = serde_json::from_str(
+        &std::fs::read_to_string(output.join("config.snapshot.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        results["ranking_config_version"], snapshot["ranking"]["version"],
+        "the run record names the executed ranking version"
+    );
+    assert_eq!(
+        results["ranking_config_hash"], snapshot["ranking"]["sha256"],
+        "the run record names the executed ranking digest"
+    );
+    assert_eq!(
+        results["ranking_config_hash"]
+            .as_str()
+            .expect("ranking digest")
+            .len(),
+        64
+    );
+    // Additive only: the frozen engine snapshot keeps its own schema-2 shape,
+    // and the report still deserializes and validates with the extra fields.
+    assert_eq!(snapshot["schema_version"].as_u64(), Some(2));
+    assert!(snapshot.get("ranking").is_some());
+    let report: seeky_eval::Report = serde_json::from_value(results).unwrap();
+    report.validate().unwrap();
+}
+
 /// SPEC-0010-R3: an out-of-range ranking value stops the run before a query.
 #[test]
 fn out_of_range_ranking_config_fails_before_search() {

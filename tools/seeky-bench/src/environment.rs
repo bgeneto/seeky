@@ -226,6 +226,33 @@ pub struct SnapshotModel {
     pub provider: String,
 }
 
+/// The ranking identity a schema-2 engine snapshot declares (SPEC-0002-R42).
+///
+/// `seeky-bench` records these values as the separately named run-record
+/// fields D-0030 defines; the frozen v1 `EngineConfigSnapshot` never changes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SnapshotRanking {
+    /// `RankingConfig.version` of the configuration the engine executed.
+    pub version: u32,
+    /// Lowercase SHA-256 of the configuration's canonical JSON.
+    pub sha256: String,
+}
+
+/// Read the `ranking` object of a schema-2 canonical engine snapshot.
+///
+/// Returns `None` when the snapshot has no ranking object (a schema-1
+/// snapshot) or when it is malformed; the caller decides whether that is a
+/// contract failure for the run it is recording.
+#[must_use]
+pub fn snapshot_ranking(snapshot_json: &str) -> Option<SnapshotRanking> {
+    let value: Value = serde_json::from_str(snapshot_json).ok()?;
+    let ranking = value.get("ranking")?;
+    Some(SnapshotRanking {
+        version: u32::try_from(ranking.get("version")?.as_u64()?).ok()?,
+        sha256: ranking.get("sha256")?.as_str()?.to_string(),
+    })
+}
+
 /// Extract `models` from a canonical engine snapshot.
 pub fn snapshot_models(snapshot_json: &str) -> Vec<SnapshotModel> {
     let Ok(value) = serde_json::from_str::<Value>(snapshot_json) else {

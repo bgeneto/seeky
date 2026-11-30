@@ -65,6 +65,33 @@ impl ArtifactDir {
             .map_err(|error| Failure::report(error.to_string()))
     }
 
+    /// Write the run record: the validated report plus the separately named
+    /// ranking identity D-0030 defines (SPEC-0010-R4).
+    ///
+    /// The two fields sit beside the harness `config_hash` and never inside
+    /// the frozen v1 `EngineConfigSnapshot`. They are additive: the report
+    /// object keeps its schema, and `seeky-eval` ignores the extra keys when
+    /// it reads `results.json` back.
+    pub fn write_run_record(
+        &self,
+        name: &str,
+        report: &Report,
+        ranking_config_version: u32,
+        ranking_config_hash: &str,
+    ) -> Result<()> {
+        report
+            .validate()
+            .map_err(|error| Failure::report(error.to_string()))?;
+        self.write_json(
+            name,
+            &RunRecord {
+                report,
+                ranking_config_version,
+                ranking_config_hash,
+            },
+        )
+    }
+
     /// Write a Treck run through `seeky-eval`'s writer.
     pub fn write_run(&self, name: &str, run: &seeky_eval::Run) -> Result<()> {
         seeky_eval::write_trec_run(run, &self.path(name))
@@ -121,4 +148,15 @@ impl Drop for ArtifactDir {
             let _ = std::fs::remove_dir_all(&self.temporary);
         }
     }
+}
+
+/// The additive run-record envelope (D-0030, SPEC-0010-R4).
+#[derive(Serialize)]
+struct RunRecord<'a> {
+    #[serde(flatten)]
+    report: &'a Report,
+    /// `RankingConfig.version` the evaluation executed.
+    ranking_config_version: u32,
+    /// Lowercase SHA-256 of the executed `RankingConfig` canonical JSON.
+    ranking_config_hash: &'a str,
 }
