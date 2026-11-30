@@ -1,8 +1,8 @@
 use anyhow::Context;
 use seeky_engine::{
     Engine, EngineConfig, EngineEvents, EngineInfo, EngineStatus, IndexHealth, IndexProgress,
-    IndexSummary, ProvisionCapabilities, Root, SearchRequest, SearchResponse, SearchUpdate,
-    SessionId,
+    IndexSummary, ProvisionCapabilities, Root, SearchRequest, SearchResponse, SessionId,
+    SessionMessage,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -122,7 +122,7 @@ fn start_search(
     query: String,
     limit: Option<usize>,
     filters: Option<SearchFilters>,
-    channel: Channel<SearchUpdate>,
+    channel: Channel<SessionMessage>,
 ) -> Result<SessionId, String> {
     let options = sessions::session_options(filters.map(SearchFilters::into_filter));
     let session = sessions::begin(

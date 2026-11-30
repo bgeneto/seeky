@@ -39,6 +39,9 @@ openvino = { version = "0.11.2", features = ["runtime-linking"] }
 openvino-sys = { version = "0.11.2", features = ["runtime-linking"] }
 ort = { version = "=2.0.0-rc.10", default-features = false, features = ["load-dynamic", "ndarray", "std", "half"] }
 pdfium-render = { version = "0.9.6", default-features = false, features = ["pdfium_7881", "image_latest", "thread_safe"] }
+# Randomized property tests for session/ranking invariants (AGENTS §6). MIT
+# (ADR-0022 allowed); dev-dependency only, never in a shipped artifact.
+proptest = "1.12.0"
 regex = "1.13.2"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
