@@ -898,6 +898,50 @@ class ApplyTests(AdjudicationFixture):
         self.assertTrue((self.root / "applied" / "queries.draft.jsonl").exists())
         self.assertTrue((self.root / "applied" / "judgment-set.json").exists())
 
+    def test_a_grade_two_or_three_cites_evidence_when_required(self):
+        dispute = self.plan().disputes[2]
+        evidence = build_evidence(
+            dispute=dispute,
+            query=QUERIES["q3"],
+            document=self.documents["doc-a"],
+            passage_rows=[row for row in self.rows("qrels.draft.passages.jsonl")
+                          if row["query_id"] == "q3" and row["document_id"] == "doc-a"],
+            set_id="sdc-v2",
+            base_set_id="sdc-v1",
+            split="dev",
+            limits=ReviewLimits(),
+            require_evidence=True,
+        )
+        payload = json.loads(reply("q3", "doc-a", grade=3))
+        with self.assertRaises(AdjudicationError):
+            parse_adjudication_reply(json.dumps(payload), evidence)
+        payload["evidence_passage_ids"] = ["doc-a:p:b-0001"]
+        row = parse_adjudication_reply(json.dumps(payload), evidence)
+        self.assertEqual(row["evidence_passage_ids"], ["doc-a:p:b-0001"])
+
+    def test_a_grade_two_or_three_rejects_a_foreign_passage(self):
+        evidence = self.evidence("q3", "doc-a")
+        payload = json.loads(reply("q3", "doc-a", grade=3))
+        payload["evidence_passage_ids"] = ["doc-b:p:b-0001"]
+        with self.assertRaises(AdjudicationError):
+            parse_adjudication_reply(json.dumps(payload), evidence)
+
+    def test_a_cited_evidence_passage_is_accepted_and_graded_positive(self):
+        rows = [
+            adj_row("q2", "doc-c", 2, None, 2, notes="the clause ends the agreement"),
+            adj_row("q2", "doc-d", 0, None, 0, notes="not termination"),
+            adj_row("q3", "doc-a", 1, 3, 3, notes="the passage states the flux"),
+        ]
+        rows[2]["evidence_passage_ids"] = ["doc-a:p:b-0001"]
+        self.apply(adjudication_path=self.log(rows))
+        document = next(row for row in self.applied() if row["document_id"] == "doc-a")
+        self.assertEqual(document["evidence_passage_ids"], ["doc-a:p:b-0001"])
+        passage = next(
+            row for row in self.applied("qrels.draft.passages.jsonl")
+            if row["passage_id"] == "doc-a:p:b-0001"
+        )
+        self.assertGreaterEqual(passage["grade"], 1)
+
     def test_provenance_keeps_the_drafter_evidence_and_records_the_adjudicator(self):
         # SPEC-0004 §4.6 / R20: a verifier never authors the grade it verifies.
         self.apply()

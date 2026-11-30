@@ -274,6 +274,12 @@ def _adjudication_args(parser: argparse.ArgumentParser) -> None:
         help="re-ask pairs the third family found unjudgeable, with the document's "
              "relative path in the evidence (a filename_partial query needs it)",
     )
+    parser.add_argument(
+        "--require-evidence",
+        action="store_true",
+        help="re-ask adjudicated grade 2/3 pairs that lack a positive pooled passage, "
+             "asking for evidence_passage_ids (the prompt-v1 schema gap)",
+    )
 
 
 def _adjudicate(args) -> int:
@@ -401,6 +407,76 @@ def _adjudicate(args) -> int:
             }
         )
         written["complete"] = not written["missing_pairs"] and not written["unjudgeable_pairs"]
+    if args.require_evidence:
+        # The v1 prompt demanded evidence for a grade 2/3 but its output shape
+        # had no field for it. Re-ask only the pairs whose pooled passages are
+        # all zero, so the adjudicator can name the passages it read (D-0133).
+        rows = load_adjudication_rows(args.output)
+        by_pair = {(row["query_id"], row["document_id"]): row for row in rows}
+        positive_documents = {
+            (row.get("query_id"), row.get("document_id"))
+            for row in passage_rows
+            if row["grade"] >= 1
+        }
+        wanted = [
+            (evidence.dispute.query_id, evidence.dispute.document_id)
+            for evidence in evidences
+            if (
+                (row := by_pair.get((evidence.dispute.query_id, evidence.dispute.document_id))) is not None
+                and row["verdict"] == "adjudicated"
+                and (row["adjudicated_grade"] or 0) >= 2
+                and (evidence.dispute.query_id, evidence.dispute.document_id) not in positive_documents
+                and not row.get("evidence_passage_ids")
+            )
+        ]
+        if wanted:
+            wanted_set = set(wanted)
+            evidence_evidences = [
+                build_adjudication_evidence(
+                    dispute=dispute,
+                    query=queries[dispute.query_id],
+                    document=documents[dispute.document_id],
+                    passage_rows=[
+                        row for row in passage_rows
+                        if row.get("query_id") == dispute.query_id
+                        and row.get("document_id") == dispute.document_id
+                    ],
+                    set_id=set_id,
+                    base_set_id=base_set_id,
+                    split=args.split,
+                    limits=limits,
+                    require_evidence=True,
+                )
+                for dispute in plan.disputes
+                if (dispute.query_id, dispute.document_id) in wanted_set
+            ]
+            evidence_cache = cache.with_name(cache.name.replace(".jsonl", ".evidence.jsonl"))
+            run_adjudications(
+                context, evidence_evidences, evidence_cache, workers=args.workers, progress=sys.stderr
+            )
+            evidence_map = load_adjudication_cache(evidence_cache)
+            decisions = {}
+            for evidence in evidence_evidences:
+                entry = evidence_map.get(adjudication_cache_key(context, evidence))
+                if entry is not None and "adjudication" in entry:
+                    pair = (evidence.dispute.query_id, evidence.dispute.document_id)
+                    decisions[pair] = entry["adjudication"]
+            merge_log_rows(args.output, decisions)
+            merged = load_adjudication_rows(args.output)
+            counts = {verdict: 0 for verdict in ADJUDICATION_VERDICTS}
+            for row in merged:
+                counts[row["verdict"]] += 1
+            written.update(
+                {
+                    "adjudicated_pairs": len(merged),
+                    "verdict_counts": counts,
+                    "unjudgeable_pairs": [
+                        row["query_id"] + "/" + row["document_id"]
+                        for row in merged
+                        if row["verdict"] == "unjudgeable"
+                    ],
+                }
+            )
     summary.update(
         {
             "adjudicated_pairs": written["adjudicated_pairs"],

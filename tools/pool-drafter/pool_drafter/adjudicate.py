@@ -60,6 +60,7 @@ ROW_KEYS = (
     "review_grade",
     "adjudicated_grade",
     "verdict",
+    "evidence_passage_ids",
     "notes",
 )
 CACHE = "adjudication-responses.jsonl"
@@ -531,6 +532,7 @@ class DisputeEvidence:
     dispute: Dispute
     message: str  # the user message: one deterministic JSON object
     document_passages: frozenset[str]
+    require_evidence: bool = False
 
 
 def _scope_note() -> list[str]:
@@ -553,6 +555,7 @@ def build_evidence(
     split: str,
     limits: ReviewLimits,
     include_filename: bool = False,
+    require_evidence: bool = False,
 ) -> DisputeEvidence:
     """One self-contained request for one disputed pair (deterministic and bounded)."""
 
@@ -631,16 +634,24 @@ def build_evidence(
         },
         "output": {
             "one_json_object": True,
-            "fields": ["query_id", "document_id", "verdict", "grade", "reason"],
+            "fields": ["query_id", "document_id", "verdict", "grade", "evidence_passage_ids", "reason"],
             "verdict_values": list(ADJUDICATION_VERDICTS),
             "grade_values": [0, 1, 2, 3],
             "grade_is_null_for": "unjudgeable",
+            **(
+                {
+                    "evidence_passage_ids": "required for a grade 2 or 3: the passage ids of this document that carry the answer"
+                }
+                if require_evidence
+                else {}
+            ),
         },
     }
     return DisputeEvidence(
         dispute=dispute,
         message=json.dumps(payload, ensure_ascii=False),
         document_passages=frozenset(pid for pid, _ in document.passages),
+        require_evidence=require_evidence,
     )
 
 
@@ -674,6 +685,18 @@ def parse_adjudication_reply(content: str, evidence: DisputeEvidence) -> dict:
     reason = data.get("reason")
     if not isinstance(reason, str) or not reason.strip():
         raise AdjudicationError("reason must cite what you checked in one sentence")
+    evidence_ids = data.get("evidence_passage_ids", [])
+    if not isinstance(evidence_ids, list) or not all(isinstance(item, str) for item in evidence_ids):
+        raise AdjudicationError("evidence_passage_ids must be an array of passage ids")
+    unknown = [item for item in evidence_ids if item not in evidence.document_passages]
+    if unknown:
+        raise AdjudicationError(
+            f"evidence_passage_ids: {unknown[0]!r} is not a passage of this document"
+        )
+    if verdict == "adjudicated" and grade >= 2 and evidence.require_evidence and not evidence_ids:
+        raise AdjudicationError(
+            "a grade 2 or 3 must cite at least one evidence_passage_ids entry from this document"
+        )
     return canonical_row(
         {
             "query_id": dispute.query_id,
@@ -682,6 +705,7 @@ def parse_adjudication_reply(content: str, evidence: DisputeEvidence) -> dict:
             "review_grade": dispute.review_grade,
             "adjudicated_grade": grade if verdict == "adjudicated" else None,
             "verdict": verdict,
+            "evidence_passage_ids": evidence_ids,
             "notes": reason,
         }
     )
@@ -690,7 +714,9 @@ def parse_adjudication_reply(content: str, evidence: DisputeEvidence) -> dict:
 def canonical_row(row: dict) -> dict:
     """The adjudication row in its fixed key order."""
 
-    return {key: row[key] for key in ROW_KEYS}
+    ordered = {key: row[key] for key in ROW_KEYS if key in row}
+    ordered.setdefault("evidence_passage_ids", [])
+    return {key: ordered[key] for key in ROW_KEYS}
 
 
 def check_self_adjudication(adjudicated_by: str, participants: tuple[str, ...]) -> None:
@@ -931,9 +957,10 @@ def load_adjudication_rows(path: Path) -> list[dict]:
         where = f"{path.name}:{number}"
         if not isinstance(row, dict):
             raise AdjudicationError(f"{where}: row must be an object")
-        missing = [key for key in ROW_KEYS if key not in row]
+        missing = [key for key in ROW_KEYS if key not in row and key != "evidence_passage_ids"]
         if missing:
             raise AdjudicationError(f"{where}: missing field(s) {missing}")
+        row.setdefault("evidence_passage_ids", [])
         extra = sorted(set(row) - set(ROW_KEYS))
         if extra:
             raise AdjudicationError(f"{where}: unexpected field(s) {extra}")
@@ -1023,13 +1050,24 @@ def _apply_one(
     if row["grade"] == 0:
         row["evidence_passage_ids"] = []
     elif row["grade"] >= 2:
-        # The drafter can cite an evidence passage it graded 0; the assembler
-        # rightly refuses a grade 2/3 without a positive, decided passage, so
-        # keep only positive ones and fall back to this document's positive
-        # passages (which are decided below).
-        positive = {item["passage_id"] for item in passage_rows if item["grade"] >= 1}
-        kept = [pid for pid in (row.get("evidence_passage_ids") or []) if pid in positive]
-        row["evidence_passage_ids"] = kept or _evidence_for(row, passage_rows)
+        # The adjudicator may cite this document's passages directly; each one
+        # then carries the answer, so a zero passage becomes positive (D-0133).
+        # With no citation, keep the positive pool passages and fall back to
+        # the document's own positive passages (which are decided below).
+        passage_by_id = {item["passage_id"]: item for item in passage_rows}
+        cited = [
+            pid for pid in (entry.get("evidence_passage_ids") or [])
+            if pid in passage_by_id
+        ]
+        if cited:
+            for pid in cited:
+                if passage_by_id[pid]["grade"] < 1:
+                    passage_by_id[pid]["grade"] = 1
+            row["evidence_passage_ids"] = cited
+        else:
+            positive = {item["passage_id"] for item in passage_rows if item["grade"] >= 1}
+            kept = [pid for pid in (row.get("evidence_passage_ids") or []) if pid in positive]
+            row["evidence_passage_ids"] = kept or _evidence_for(row, passage_rows)
         if not row["evidence_passage_ids"]:
             raise AdjudicationError(
                 f"{key[0]}/{key[1]}: adjudicated grade {row['grade']} needs an evidence passage, "
