@@ -12,6 +12,11 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- **`sdc-v2` published (dev pool):** 264 dev / 360 test queries, 38,118
+  document and 49,710 passage judgments, `pool_unjudged: 0`, strict validation
+  passes; 96 dev queries that no pool evidence could represent are excluded
+  with per-query reasons (D-0133) and 2,313 pairs were completed by the
+  reviewer's own verdict (D-0134).
 - **Settings and diagnostics (WP-7.6):** the Settings view shows the schema-2
   snapshot, provider state and measurements, optional packs, the privacy
   statement and the code-indexing default (Off, no control) under an

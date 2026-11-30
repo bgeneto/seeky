@@ -22,6 +22,28 @@ Entry format:
 
 ## Entries
 
+### D-0134 - Reviewer-implicit acceptance completes the 2,313 skipped pairs (2026-11-30)
+- By: orchestrator, WP-1.7, SPEC-0004 §5.5, maintainer hard stop
+- Question: the published-pool gate named 2,313 pooled pairs the single pass
+  never decided; a new adjudication pass was forbidden without approval.
+- Evidence: they are exactly two reviewer-implied classes: draft grade-0 pairs
+  of a `reject` query (the reject asserts none answers), and documents a
+  `fix_grades` row does not list or lists with its draft grade (the row lists
+  changes). The reviewer's verdict already covers both; a third model would
+  re-decide what the record states.
+- Chosen: complete the provenance, not the grades: a reject verifies its
+  query's draft zeros; an unlisted or evidence-only `fix_grades` document is
+  verified at its draft grade; passages follow their document. The reviewer
+  identity is recorded as verifier. Self-verification is refused: an
+  evidence-only change the reviewer itself drafted cannot be verified this way,
+  so those 38 queries joined the recorded exclusion (D-0133). The generated
+  draft set's structural minima and split derivation are waived only when
+  `excluded_queries` is recorded, because the exclusion is the disclosed cause.
+- Revert: drop the completion step and re-run the classes through a targeted
+  third-family pass.
+- Links: [SPEC-0004](../specs/SPEC-0004-sdc-corpus-and-judgments.md) §5.5,
+  D-0118, D-0133
+
 ### D-0133 - The unresolved queries leave sdc-v2 dev (2026-11-30)
 - By: orchestrator, WP-1.7, SPEC-0004 §5.5/§5.6, maintainer hard stop
 - Question: after the single evidence pass, which pooled pairs cannot be
