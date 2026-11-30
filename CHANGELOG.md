@@ -833,6 +833,10 @@ roadmap (§6), with the date.
   (D-0030; the frozen v1 snapshot is untouched).
 
 ### Fixed
+- `seeky-bench eval` and `bakeoff` no longer abort when a query returns fewer
+  hits than the metric cutoff without a post-filter; SPEC-0003 §5.3 scores the
+  returned list, so a legitimate short list (for example after MMR) yields
+  candidate evidence instead of `INSUFFICIENT_DEPTH` (D-0138).
 - Pool-drafter requests never set a reasoning or effort parameter; the option
   added for the adjudication is removed and the endpoint's default governs
   (D-0130, supersedes D-0124).
