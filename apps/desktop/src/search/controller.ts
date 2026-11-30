@@ -1,19 +1,37 @@
 // The search controller: intents -> `DesktopApi` calls + the pure store
-// (SPEC-0014 §5.6, R22-R27). It owns the session generation, so a superseded
-// call's late update or outcome never reaches the store, and it is the only
-// search-path module that calls the transport through `DesktopApi`.
+// (SPEC-0014 §5.6, R22-R27) and the filter form (R37-R41). It owns the session
+// generation, so a superseded call's late update or outcome never reaches the
+// store, and it is the only search-path module that calls the transport
+// through `DesktopApi`.
 import {
   startSearchFailure,
   type DesktopApi,
   type Unsubscribe,
 } from "../api/desktop.ts";
-import type { MetadataFilter, StartSearchRequest } from "../api/types.ts";
+import type {
+  FilterKind,
+  MetadataFilter,
+  StartSearchRequest,
+} from "../api/types.ts";
 import type { SelectionKey } from "./selection.ts";
 import type { ResultRow } from "./emissions.ts";
+import {
+  filterHasKind,
+  isFilterDraftEmpty,
+  metadataUnavailableKind,
+  removeChip,
+  removeKind,
+  removeLastChip,
+  toMetadataFilter,
+  type FilterChip,
+  type FilterDraft,
+  type FilterError,
+} from "./filters.ts";
 import {
   applySearchUpdate,
   currentRow,
   dismissBusy,
+  filterUnavailable as filterUnavailableState,
   initialSearchState,
   isSearching,
   leaveSearch,
@@ -25,6 +43,8 @@ import {
   sessionStarted,
   setCapabilities,
   setDraft,
+  setFilterDraft as setFilterDraftState,
+  setFilterErrors,
   setPageSize,
   submitSearch,
   type SearchState,
@@ -36,7 +56,6 @@ export const DEFAULT_SEARCH_LIMIT = 24;
 export type SearchControllerOptions = {
   limit?: number;
   pageSize?: number;
-  filters?: MetadataFilter | null;
 };
 
 export interface SearchController {
@@ -62,11 +81,27 @@ export interface SearchController {
   /** Re-reads `get_capabilities` (R18, R25). */
   refreshCapabilities(): Promise<void>;
   dismissBusy(): void;
+  /** A filter-form edit: no session starts by itself (R37). */
+  setFilterDraft(draft: FilterDraft): void;
+  /** Applies the filter form; an all-empty draft is refused (R38). */
+  applyFilters(): Promise<void>;
+  /** Removes a chip and re-runs a filtered search when one is active (R40). */
+  removeFilterChip(chip: FilterChip): Promise<void>;
+  /** Removes every predicate of one kind (the R39 offer). */
+  removeFilterKind(kind: FilterKind): Promise<void>;
+  /** Backspace on the chip row removes the last chip (R41). */
+  removeLastFilterChip(): Promise<void>;
+  /** Clear-all; keeps the query and re-runs it unfiltered (R40). */
+  clearFilters(): Promise<void>;
   /** Leaving the view cancels the session and drops the slot (§5.6). */
   leave(): void;
   /** Window teardown: cancel, unsubscribe, and ignore late events. */
   dispose(): void;
 }
+
+type DraftConversion =
+  | { ok: true; filter: MetadataFilter | null }
+  | { ok: false; errors: FilterError[] };
 
 /**
  * Builds the controller over a transport. Tests pass a fake `DesktopApi`;
@@ -110,25 +145,31 @@ export function createSearchController(
     })
     .catch(() => undefined);
 
-  async function submit(request?: {
-    query?: string;
-    filters?: MetadataFilter | null;
-  }): Promise<void> {
+  /**
+   * The draft as an engine filter. An untouched form is "no filters", not an
+   * empty filter the engine would reject (R38); an explicit apply uses
+   * `toMetadataFilter` directly and therefore refuses an all-empty draft.
+   */
+  function draftFilter(): DraftConversion {
+    if (isFilterDraftEmpty(state.filterDraft))
+      return { ok: true, filter: null };
+    return toMetadataFilter(state.filterDraft);
+  }
+
+  /** Starts one session over `start_search`, the only filtered path (R39). */
+  async function startSearch(
+    query: string,
+    filters: MetadataFilter | null,
+  ): Promise<void> {
     if (disposed) return;
-    const query = (request?.query ?? state.draft).trim();
-    if (query === "") return;
-    const filters =
-      request?.filters !== undefined
-        ? request.filters
-        : options.filters !== undefined
-          ? options.filters
-          : state.filters;
+    const text = query.trim();
+    if (text === "") return;
     const run = ++generation;
-    publish(submitSearch(state, query, filters));
+    publish(submitSearch(state, text, filters));
     const args: StartSearchRequest = {
-      query,
+      query: text,
       limit: options.limit ?? DEFAULT_SEARCH_LIMIT,
-      filters: filters ?? null,
+      filters,
     };
     try {
       const admitted = await api.startSearch(args, (update) => {
@@ -143,6 +184,13 @@ export function createSearchController(
       }
     } catch (error) {
       if (run !== generation || disposed) return;
+      const unavailable = metadataUnavailableKind(error);
+      if (unavailable !== null && filterHasKind(filters, unavailable)) {
+        // R39: keep the previous list, name only the predicate kind, and
+        // offer its removal; the engine's text is never shown.
+        publish(filterUnavailableState(state, unavailable));
+        return;
+      }
       if (startSearchFailure(error) === "busy") {
         publish(searchBusy(state));
       } else {
@@ -152,6 +200,37 @@ export function createSearchController(
         publish(sessionFinished(state, "failed"));
       }
     }
+  }
+
+  async function submit(): Promise<void> {
+    if (disposed) return;
+    const query = state.draft.trim();
+    if (query === "") return;
+    const converted = draftFilter();
+    if (!converted.ok) {
+      publish(setFilterErrors(state, converted.errors));
+      return;
+    }
+    await startSearch(query, converted.filter);
+  }
+
+  async function applyFilters(): Promise<void> {
+    if (disposed) return;
+    const converted = toMetadataFilter(state.filterDraft);
+    if (!converted.ok) {
+      publish(setFilterErrors(state, converted.errors));
+      return;
+    }
+    await startSearch(state.draft, converted.filter);
+  }
+
+  /** Whether a chip edit should re-run the current query (R40, R39). */
+  function shouldRerun(): boolean {
+    return (
+      state.lastQuery !== null &&
+      state.draft.trim() !== "" &&
+      (state.filters !== null || !isFilterDraftEmpty(state.filterDraft))
+    );
   }
 
   async function cancel(): Promise<void> {
@@ -182,7 +261,8 @@ export function createSearchController(
     async retry() {
       if (disposed || state.retry === null) return;
       const { query, filters } = state.retry;
-      await submit({ query, filters });
+      // The stored filter was already validated when it was sent.
+      await startSearch(query, filters);
     },
     async escape() {
       if (disposed) return;
@@ -212,6 +292,45 @@ export function createSearchController(
     refreshCapabilities,
     dismissBusy() {
       if (!disposed) publish(dismissBusy(state));
+    },
+    setFilterDraft(draft) {
+      if (!disposed) publish(setFilterDraftState(state, draft));
+    },
+    applyFilters,
+    async removeFilterChip(chip) {
+      if (disposed) return;
+      const rerun = shouldRerun();
+      publish(setFilterDraftState(state, removeChip(state.filterDraft, chip)));
+      if (rerun) await submit();
+    },
+    async removeFilterKind(kind) {
+      if (disposed) return;
+      const rerun = shouldRerun();
+      publish(setFilterDraftState(state, removeKind(state.filterDraft, kind)));
+      if (rerun) await submit();
+    },
+    async removeLastFilterChip() {
+      if (disposed) return;
+      const rerun = shouldRerun();
+      publish(setFilterDraftState(state, removeLastChip(state.filterDraft)));
+      if (rerun) await submit();
+    },
+    async clearFilters() {
+      if (disposed) return;
+      const rerun = shouldRerun();
+      publish(
+        setFilterDraftState(state, {
+          ...state.filterDraft,
+          extensions: [],
+          modifiedAfter: "",
+          modifiedBefore: "",
+          folderRootId: "",
+          folderPrefix: "",
+          minSize: { ...state.filterDraft.minSize, value: "" },
+          maxSize: { ...state.filterDraft.maxSize, value: "" },
+        }),
+      );
+      if (rerun) await submit();
     },
     leave() {
       if (disposed) return;

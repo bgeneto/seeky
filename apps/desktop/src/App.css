@@ -1284,6 +1284,189 @@ body.resizing {
   }
 }
 
+/* Filters (SPEC-0014 R37-R41): removable chips over native controls. */
+.filter-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 0 10px;
+}
+
+.filter-bar-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.filter-toggle {
+  height: 32px;
+  padding: 0 12px;
+  font-size: 12px;
+}
+
+.filter-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  padding: 2px;
+  border-radius: 9px;
+}
+
+.filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 260px;
+  height: 28px;
+  padding: 0 8px 0 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: var(--color-selected);
+  color: var(--color-text);
+  font-size: 12px;
+}
+
+.filter-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.filter-chip svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  color: var(--color-muted);
+}
+
+.filter-chip:hover {
+  border-color: var(--color-borderStrong);
+}
+
+.filter-clear {
+  border: 0;
+  background: transparent;
+  color: var(--color-accentText);
+  padding: 4px 2px;
+  font-size: 12px;
+  text-decoration: underline;
+}
+
+.filter-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  background: var(--color-panel);
+}
+
+.filter-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px 16px;
+}
+
+.filter-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.filter-field > span,
+.filter-field > label > span,
+.filter-field legend {
+  color: var(--color-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.filter-field label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.filter-field input,
+.filter-field select {
+  height: 32px;
+  min-width: 0;
+  padding: 0 8px;
+  border: 1px solid var(--color-borderStrong);
+  border-radius: 8px;
+  background: var(--color-input);
+  color: var(--color-text);
+  font-size: 13px;
+}
+
+.filter-field input:disabled,
+.filter-field select:disabled {
+  background: var(--color-disabled);
+  color: var(--color-onDisabled);
+}
+
+.filter-field input[aria-invalid="true"] {
+  border-color: var(--color-danger);
+}
+
+.filter-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.filter-size-row {
+  display: flex;
+  gap: 6px;
+}
+
+.filter-size-row input {
+  flex: 1;
+  width: 100%;
+}
+
+.filter-size-row select {
+  width: 68px;
+}
+
+.filter-errors {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.filter-errors p {
+  margin: 0;
+  color: var(--color-danger);
+  font-size: 12px;
+}
+
+.filter-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.filter-report {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  color: var(--color-muted);
+  font-size: 12px;
+}
+
+.filter-hint {
+  color: var(--color-warning);
+}
+
 @media (max-width: 1100px) {
   .backend-grid {
     grid-template-columns: 1fr 1fr;

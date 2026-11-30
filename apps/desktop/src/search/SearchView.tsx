@@ -9,8 +9,10 @@ import { Icon } from "../components/Icon.tsx";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import type { I18n, MessageKey } from "../i18n/messages.ts";
 import { parentPath } from "../lib/paths.ts";
+import type { Root } from "../types.ts";
 import type { SearchController } from "./controller.ts";
 import { stageKey } from "./emissions.ts";
+import { FilterBar } from "./FilterBar.tsx";
 import { DEFAULT_PAGE_SIZE, type SelectionKey } from "./selection.ts";
 import {
   isEmptyResult,
@@ -42,6 +44,8 @@ type SearchViewProps = {
   controller: SearchController;
   /** Enter on a selected hit, or a click, opens its preview. */
   onOpenPreview: (hit: SearchHit) => void;
+  /** The roots the folder filter can scope to. */
+  roots: readonly Root[];
 };
 
 function pageSizeOf(list: HTMLDivElement | null): number {
@@ -74,7 +78,11 @@ function statusText(i18n: I18n, state: SearchState) {
   }
 }
 
-export function SearchView({ controller, onOpenPreview }: SearchViewProps) {
+export function SearchView({
+  controller,
+  onOpenPreview,
+  roots,
+}: SearchViewProps) {
   const { i18n } = useI18n();
   const { t } = i18n;
   const state = useSearchState(controller);
@@ -128,6 +136,8 @@ export function SearchView({ controller, onOpenPreview }: SearchViewProps) {
 
   return (
     <div className="search-view">
+      <FilterBar controller={controller} roots={roots} />
+
       {notices.busy !== null && (
         <div className="banner notice" role="status">
           <span>{t(notices.busy)}</span>

@@ -608,6 +608,7 @@ function App() {
                   <SearchView
                     controller={searchController}
                     onOpenPreview={openDocument}
+                    roots={status?.roots ?? []}
                   />
                 )}
               </>
