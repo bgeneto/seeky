@@ -868,12 +868,6 @@ roadmap (§6), with the date.
   `ranking_config_hash` into `results.json` as separate run-record fields
   (D-0030; the frozen v1 snapshot is untouched).
 
-### Added
-- Settings commands for notices, optional-pack size and licence, source-code
-  indexing, the provider policy, the CUDA offer dismissal, and whether the
-  GPU may be used for background indexing. The Settings screen does not show
-  the new controls yet.
-
 ### Fixed
 - A well-formed file of 20-39 characters is reported as empty, not corrupt.
   It is still not indexed. Malformed input stays corrupt
