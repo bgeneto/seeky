@@ -16,6 +16,7 @@ from . import TOOL_ID
 from .assemble import DENSE_ONLY_SYSTEM_ID, Options, assemble
 from .check import DEFAULT_GENERATOR, check, format_report
 from .errors import INTERNAL_ERROR, AssemblyError
+from .prepare import PrepareOptions, format_report as format_prepare, prepare_review
 
 
 def _assemble_parser(sub: argparse._SubParsersAction) -> None:
@@ -68,6 +69,42 @@ def _assemble_parser(sub: argparse._SubParsersAction) -> None:
     parser.set_defaults(command="assemble")
 
 
+def _prepare_parser(sub: argparse._SubParsersAction) -> None:
+    parser = sub.add_parser(
+        "prepare-review",
+        help="write the state-draft working set that qrels_drafter apply-review needs",
+    )
+    parser.add_argument("--v1", required=True, type=Path, help="published set, e.g. bench/qrels/sdc/sdc-v1")
+    parser.add_argument(
+        "--pool",
+        required=True,
+        type=Path,
+        help="a fresh pool-drafter output directory (drafts only, no review applied)",
+    )
+    parser.add_argument(
+        "--output",
+        required=True,
+        type=Path,
+        help="working-set directory under bench/qrels/sdc/drafts/, e.g. .../drafts/sdc-v2-review",
+    )
+    parser.add_argument("--set-id", default="sdc-v2", help="judgment_set_id of the new set")
+    parser.add_argument("--split", choices=("dev", "test"), default="dev", help="split of the pool")
+    parser.add_argument("--depth", type=int, default=20, help="pool depth bound (1..=20)")
+    parser.add_argument(
+        "--dense-only-system",
+        default=DENSE_ONLY_SYSTEM_ID,
+        help="system id allowed in addition to sdc-v1's panel (D-0104)",
+    )
+    parser.add_argument("--corpus", type=Path, default=None, help="corpus tree named in the printed command")
+    parser.add_argument("--review", type=Path, default=None, help="review log named in the printed command")
+    parser.add_argument("--reviewer", default=None, help="reviewer named in the printed command")
+    parser.add_argument("--report", type=Path, default=None, help="write the JSON report here")
+    parser.add_argument("--dry-run", action="store_true", help="check everything, write nothing")
+    parser.add_argument("--force", action="store_true", help="replace an output this tool owns")
+    parser.add_argument("--json", action="store_true", help="print the report as JSON")
+    parser.set_defaults(command="prepare-review")
+
+
 def _check_parser(sub: argparse._SubParsersAction) -> None:
     parser = sub.add_parser(
         "check", help="run judgments validate and report the SPEC-0004 gates (read-only)"
@@ -96,6 +133,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=TOOL_ID)
     sub = parser.add_subparsers(dest="command", required=True)
     _assemble_parser(sub)
+    _prepare_parser(sub)
     _check_parser(sub)
     return parser
 
@@ -103,6 +141,29 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
+        if args.command == "prepare-review":
+            report = prepare_review(
+                PrepareOptions(
+                    v1=Path(args.v1),
+                    pool=Path(args.pool),
+                    output=Path(args.output),
+                    set_id=args.set_id,
+                    split=args.split,
+                    depth=args.depth,
+                    dense_only=args.dense_only_system,
+                    corpus=Path(args.corpus) if args.corpus is not None else None,
+                    review=Path(args.review) if args.review is not None else None,
+                    reviewer=args.reviewer,
+                    force=args.force,
+                    dry_run=args.dry_run,
+                    report=args.report,
+                )
+            )
+            if args.json:
+                print(json.dumps(report, sort_keys=True, indent=2))
+            else:
+                print(format_prepare(report))
+            return 0
         if args.command == "assemble":
             options = Options(
                 v1=Path(args.v1),

@@ -13,6 +13,15 @@ Builds the draft `sdc-v2` judgment set from the published `sdc-v1` set plus a
    count (never graded);
 4. corrupt inputs are refused with a typed, location-bearing error.
 
+`prepare-review` closes the other half of the loop: `pool-drafter` writes a pool
+but not the state-`draft` *set* that `qrels-drafter apply-review` requires, so
+this tool builds that working set too. Full pipeline:
+
+```text
+pool-drafter ──► sdc_v2 prepare-review ──► qrels_drafter apply-review
+             ──► sdc_v2 assemble ──► sdc_v2 check ──► sdc_generator publish
+```
+
 Standard library only, offline, never imported by an engine crate, never ships.
 
 ## Commands
@@ -23,10 +32,18 @@ work the same way); no build step and no dependency to install.
 ```powershell
 $env:PYTHONPATH = "tools/sdc-v2"
 
+# 0. Build the working set apply-review needs (see the next section).
+python -m sdc_v2 prepare-review `
+  --v1 bench/qrels/sdc/sdc-v1 `
+  --pool bench/qrels/sdc/pool-drafts/sdc-v2/dev `
+  --output bench/qrels/sdc/drafts/sdc-v2-review `
+  --corpus <sdc-s tree> --review bench/qrels/sdc/reviews/<log>.jsonl `
+  --reviewer llm:<model-id>@<immutable-revision>
+
 # 1. Assemble the draft set (SPEC-0004 4.7 draft layout, quarantined).
 python -m sdc_v2 assemble `
   --v1 bench/qrels/sdc/sdc-v1 `
-  --pool bench/qrels/sdc/pool-drafts/sdc-v2/dev `
+  --pool bench/qrels/sdc/drafts/sdc-v2-review `
   --output bench/qrels/sdc/drafts/sdc-v2 `
   --corpus <sdc-s tree> `
   --report <out>/sdc-v2-assembly-report.json
@@ -40,12 +57,64 @@ python -m sdc_v2 check `
 `--pool` must be the **review-applied** directory (`qrels.draft.documents.jsonl`
 already rewritten by `qrels-drafter apply-review`), not a fresh
 `pool-drafter` output: a fresh pool is `state: draft` throughout and would
-therefore add nothing.
+therefore add nothing. That is exactly what `prepare-review` produces for
+`apply-review` to rewrite in place.
 
 `assemble` writes only `judgment-set.json`, `queries.draft.jsonl`,
 `qrels.draft.documents.jsonl`, `qrels.draft.passages.jsonl`, and
 `pools.draft.jsonl`. It refuses an existing output unless `--force`, and
 `--force` never deletes a file it does not own.
+
+## Preparing the review working set (`prepare-review`)
+
+`qrels-drafter apply-review` needs a **draft set**: `judgment-set.json`
+(`state: draft`, a compatible corpus hash), `queries.draft.jsonl`,
+`qrels.draft.documents.jsonl`, `qrels.draft.passages.jsonl`, and
+`pools.draft.jsonl`. `pool-drafter` writes only the last three, so nothing can
+be reviewed without this step.
+
+```powershell
+python -m sdc_v2 prepare-review `
+  --v1 bench/qrels/sdc/sdc-v1 `
+  --pool bench/qrels/sdc/pool-drafts/sdc-v2/dev `
+  --output bench/qrels/sdc/drafts/sdc-v2-review `
+  [--corpus <sdc-s tree>] [--review <log>] [--reviewer llm:<model>@<revision>] `
+  [--dry-run] [--json]
+```
+
+It writes:
+
+| File | Content |
+|---|---|
+| `judgment-set.json` | `judgment_set_id: sdc-v2`, `state: draft`, `supersedes: sdc-v1`, `sdc-v1`'s `compatible_corpus_hashes` and `split_seed`, `test_pool_system_ids` = `sdc-v1`'s panel, empty `query_file_sha256`/`file_sha256` |
+| `queries.draft.jsonl` | the `sdc-v1` queries of the pooled split, presented as `state: draft` with `verified_by: []`; each row keeps its original `drafted_by` and `llm_prompt_sha256`/`tool_config_sha256` |
+| `qrels.draft.documents.jsonl`, `qrels.draft.passages.jsonl`, `pools.draft.jsonl` | the pool's files **copied byte for byte**: every judgment stays `state: draft`, no grade is touched or invented |
+
+Why the queries are drafts: `apply-review` promotes only records that are still
+`state: draft`, and its `reject` verdict requires a draft query. Presenting the
+queries as drafts is what makes the log applicable; it does **not** un-verify
+`sdc-v1` (the published set is untouched, and `assemble` re-carries `sdc-v1`'s
+own rows).
+
+The tool refuses a pool that already carries a `verified`/`adjudicated` row
+(the review already ran — use `assemble` on it), a pool row from the other
+split, a pool system outside `sdc-v1`'s panel plus `--dense-only-system`, an
+existing output without `--force`, and an output outside the
+`bench/qrels/sdc/drafts/` quarantine.
+
+It prints the exact next command and does not run it:
+
+```text
+sdc-v2 working set (draft): 360 dev / 0 test queries, 5,242 document and 6,110
+passage pool judgments (11,352 draft), 7,200 pool rows
+  set: bench/qrels/sdc/drafts/sdc-v2-review
+  supersedes: sdc-v1 -- corpus hash 3dbc2e22...
+next (not run):
+  python -m qrels_drafter apply-review --corpus <sdc-s tree> --set bench/qrels/sdc/drafts/sdc-v2-review --review <review log> --reviewer llm:<model-id>@<immutable-revision>
+```
+
+`--dry-run` performs every check and writes nothing.
+
 
 ### Dry run and inspection artifacts
 
@@ -142,10 +211,24 @@ python -m unittest discover -s tools/sdc-v2/tests
 ```
 
 Hermetic: a synthetic four-document corpus, a synthetic `sdc-v1` (two dev
-queries, one test query), and a pool in every review state, all in a temporary
-directory. No network, no committed corpus text, no model call. One test also
-runs the real `sdc_generator judgments validate` over the assembled draft, and
-one compares this tool's canonical JSONL bytes with the generator's.
+queries, one test query), a pool in every review state, and a fresh
+`pool-drafter`-shaped pool, all in a temporary directory. No network, no
+committed corpus text, no model call.
+
+Besides the assembler and gate tests, three tests run the real tooling:
+
+- `test_apply_review_accepts_the_prepared_working_set` runs
+  `qrels_drafter.review.apply_review` over a `prepare-review` output and a
+  synthetic prompt-v1 log (one `accept`, one `fix_grades`), and asserts the
+  accepted rows are `verified` while a changed grade becomes the reviewer's own
+  draft;
+- `test_the_reviewed_set_validates_with_the_generator` runs
+  `sdc_generator judgments validate --allow-draft` over that reviewed set;
+- `test_the_reviewed_working_set_feeds_assemble` assembles it, checks that the
+  reviewer's own draft is excluded and disclosed, and that `check` exits 0.
+
+The canonical JSONL encoder is also pinned byte for byte against the
+generator's.
 
 ## Known schema gaps (reported, not worked around)
 
