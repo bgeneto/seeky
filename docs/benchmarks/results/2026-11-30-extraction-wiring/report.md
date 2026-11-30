@@ -87,13 +87,13 @@ That was fixed in `crates/seeky-extract` by PR #112 (merge `df3da38`, record `99
 
 ## 4. Decision and follow-ups
 
-- **Wiring accepted for review; no default outside the reviewed PR.** The structured extractor is the engine default only when this branch merges. No ADR change: SPEC-0008 already specifies the structured path and ADR-0024 already specifies the code opt-in.
+- **Wiring accepted for review; no default outside the reviewed PR.** The structured extractor is the engine default only when this branch merges. ADR-0044 records that default and authorizes the smoke re-baseline; SPEC-0008 specifies the structured path and ADR-0024 specifies the code opt-in.
 - **Follow-ups:**
   1. WP-3.4 fidelity/truncation report on T1 (this dev-machine run is coverage and direction only).
   2. PDFium in the measured lexical path (840 PDFs) before the `sdc-m` scale gate.
   3. `sdc-smoke` re-baseline through the `smoke-rebaseline` label (the structured text changes every smoke ranking).
   4. `hybrid-cpu` golden re-capture on a machine with the local embedder, ONNX Runtime and PDFium; the lexical baseline 2 is captured here.
-  5. R16's analyzer-change half waits on a store/engine analyzer API; the token-estimate half is wired and tested.
+  5. R16's analyzer-change half waits on a store/engine analyzer API; the R21 token estimate is already wired and tested.
   6. The `index.code_indexing` enable/disable toggle remains with WP-7.6; this lane implements classification and the off-gate.
 
 ## 5. Reproduction
