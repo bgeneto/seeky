@@ -1,0 +1,435 @@
+name: Release bundles (unsigned, no publish)
+
+# Builds the unsigned per-platform installer matrix of SPEC-0015 §4.1 on
+# public runners, records the exact byte count and SHA-256 of every bundle
+# (D1, SPEC-0015-R1/R2/R5/R9), and uploads each bundle as a workflow
+# artifact. It exists to produce the D1 evidence of WP-9.4.
+#
+# Deliberately NOT here (SPEC-0015-R13/R14/R33, AGENTS.md §4 hard stops):
+# no code signing, no notarization, no tag, no GitHub release, no upload to a
+# download location, no secret. Every artifact is declared `unsigned` with a
+# reason. Publication stays a maintainer step.
+#
+# workflow_dispatch only: a bundling run takes tens of minutes per platform and
+# must never gate a pull request.
+
+on:
+  workflow_dispatch:
+    inputs:
+      include_windows_aarch64:
+        description: "Also build the Windows ARM64 NSIS bundle (unverified surface; off by default)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-bundles-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  # SPEC-0015-R11: artifacts embed no wall-clock timestamp; SOURCE_DATE_EPOCH
+  # is set from the commit time in the first step of every job.
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  # The matrix is built here rather than inline because a job-level `if` is
+  # evaluated before the matrix exists: the Windows ARM64 entry is opt-in, so
+  # the plan job decides whether it is part of this run at all.
+  plan:
+    name: Plan the bundle matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - name: Resolve the build matrix
+        id: matrix
+        shell: bash
+        env:
+          INCLUDE_WINDOWS_AARCH64: ${{ inputs.include_windows_aarch64 }}
+        run: |
+          matrix=$(python - <<'PY'
+          import json, os
+
+          # Windows x86_64: MSI (WiX) + NSIS. WebView2 is not bundled
+          # (bundle.windows.webviewInstallMode = skip).
+          include = [
+              {
+                  "id": "windows-x86_64",
+                  "os_name": "windows",
+                  "arch": "x86_64",
+                  "runner": "windows-latest",
+                  "target": "x86_64-pc-windows-msvc",
+                  "bundles": "msi,nsis",
+                  "pdfium": "windows-x86_64",
+              },
+              # macOS: both architectures on the same runner image, so one
+              # pinned image label covers both builds (SPEC-0015-R11).
+              {
+                  "id": "macos-aarch64",
+                  "os_name": "macos",
+                  "arch": "aarch64",
+                  "runner": "macos-latest",
+                  "target": "aarch64-apple-darwin",
+                  "bundles": "dmg",
+                  "pdfium": "macos-aarch64",
+              },
+              {
+                  "id": "macos-x86_64",
+                  "os_name": "macos",
+                  "arch": "x86_64",
+                  "runner": "macos-latest",
+                  "target": "x86_64-apple-darwin",
+                  "bundles": "dmg",
+                  "pdfium": "macos-x86_64",
+              },
+              # Linux x86_64 on 24.04, matching CI's pinned Linux legs (the
+              # `ubuntu-latest` label moved past the Tauri/webkit packages).
+              # SPEC-0015 §4.1 declares Ubuntu 22.04 as the provisional
+              # minimum: this image raises the binary's glibc floor, so a
+              # release that keeps that minimum must pin ubuntu-22.04.
+              {
+                  "id": "linux-x86_64",
+                  "os_name": "linux",
+                  "arch": "x86_64",
+                  "runner": "ubuntu-24.04",
+                  "target": "x86_64-unknown-linux-gnu",
+                  "bundles": "appimage,deb",
+                  "pdfium": "linux-x86_64",
+              },
+          ]
+          # Windows ARM64 NSIS is part of the §4.1 matrix but its runner path is
+          # unverified, so it is built only when explicitly requested.
+          if os.environ.get("INCLUDE_WINDOWS_AARCH64", "").lower() == "true":
+              include.insert(
+                  1,
+                  {
+                      "id": "windows-aarch64",
+                      "os_name": "windows",
+                      "arch": "aarch64",
+                      "runner": "windows-11-arm",
+                      "target": "aarch64-pc-windows-msvc",
+                      "bundles": "nsis",
+                      "pdfium": "windows-aarch64",
+                  },
+              )
+          print(json.dumps({"include": include}))
+          PY
+          )
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "$matrix"
+
+  bundle:
+    name: Bundle ${{ matrix.id }}
+    needs: [plan]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Pin SOURCE_DATE_EPOCH to the commit time (SPEC-0015-R11)
+        shell: bash
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+
+      - name: Add the build target ${{ matrix.target }}
+        run: rustup target add ${{ matrix.target }}
+
+      - name: Install Python 3.12 for the PDFium staging tool
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Install Tauri's Linux system dependencies
+        if: matrix.os_name == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libfuse2
+
+      - name: Install frontend dependencies
+        working-directory: apps/desktop
+        run: npm ci
+
+      - name: Stage the pinned PDFium library and assert the bundle resources
+        # SPEC-0013-R24, SPEC-0015-R2: PDFium is the only native library the
+        # installer carries; no model weights, IR, corpus, or tooling.
+        shell: bash
+        run: |
+          python tools/seeky-pdfium/fetch_pdfium.py --target ${{ matrix.pdfium }}
+          python tools/seeky-pdfium/fetch_pdfium.py --target ${{ matrix.pdfium }} --check
+          test ! -e apps/desktop/src-tauri/resources/models
+          ls -l apps/desktop/src-tauri/resources/pdfium
+
+      - name: Build the unsigned bundles
+        # SPEC-0015-R1: the bundle targets are explicit per platform rather
+        # than the host-dependent "all" of tauri.conf.json.
+        working-directory: apps/desktop
+        shell: bash
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: ${{ matrix.os_name == 'linux' && '1' || '' }}
+        run: |
+          npm run tauri -- build --ci \
+            --target ${{ matrix.target }} \
+            --bundles ${{ matrix.bundles }}
+
+      - name: Measure the bundles and declare them unsigned (D1, R9, R14)
+        shell: bash
+        env:
+          BUILD_ID: ${{ matrix.id }}
+          BUILD_OS: ${{ matrix.os_name }}
+          BUILD_ARCH: ${{ matrix.arch }}
+          BUILD_TARGET: ${{ matrix.target }}
+          BUNDLE_FORMATS: ${{ matrix.bundles }}
+          RUNNER_LABEL: ${{ matrix.runner }}
+          BUDGET_BYTES: "25000000"
+          SIGNATURE_REASON: "no signing certificate was supplied; declared unsigned under release.signature_policy=declared (SPEC-0015-R14)"
+        run: |
+          python - <<'PY'
+          import hashlib, json, os, platform, subprocess, sys
+          from pathlib import Path
+
+          build_id = os.environ["BUILD_ID"]
+          target = os.environ["BUILD_TARGET"]
+          formats = [f for f in os.environ["BUNDLE_FORMATS"].split(",") if f]
+          budget = int(os.environ["BUDGET_BYTES"])
+          suffix = {"msi": ".msi", "nsis": ".exe", "dmg": ".dmg",
+                    "appimage": ".AppImage", "deb": ".deb"}
+          bundle_root = Path("target") / target / "release" / "bundle"
+          out = Path("target") / "release-bundles" / build_id
+          out.mkdir(parents=True, exist_ok=True)
+
+          def tool(*cmd):
+              # `npm` is npm.cmd on Windows, so the direct spawn fails there and
+              # the shell form is the portable fallback.
+              try:
+                  done = subprocess.run(cmd, capture_output=True, text=True)
+              except OSError:
+                  done = subprocess.run(
+                      " ".join(cmd), capture_output=True, text=True, shell=True
+                  )
+              if done.returncode != 0:
+                  return "unavailable"
+              lines = done.stdout.strip().splitlines()
+              return lines[0] if lines else "unavailable"
+
+          artifacts = []
+          for fmt in formats:
+              found = sorted(
+                  p for p in (bundle_root / fmt).glob("*" + suffix[fmt]) if p.is_file()
+              )
+              if len(found) != 1:
+                  sys.exit(
+                      "%s/%s: expected exactly one *%s under %s, found %d"
+                      % (build_id, fmt, suffix[fmt], bundle_root / fmt, len(found))
+                  )
+              src = found[0]
+              data = src.read_bytes()
+              digest = hashlib.sha256(data).hexdigest()
+              (out / src.name).write_bytes(data)
+              (out / (src.name + ".sha256")).write_text(
+                  "%s  %s\n" % (digest, src.name), encoding="utf-8", newline="\n"
+              )
+              artifacts.append({
+                  "build": build_id,
+                  "os": os.environ["BUILD_OS"],
+                  "arch": os.environ["BUILD_ARCH"],
+                  "format": fmt,
+                  "file": src.name,
+                  "bytes": len(data),
+                  "sha256": digest,
+                  "d1_budget_bytes": budget,
+                  "d1": "pass" if len(data) <= budget else "fail",
+                  "signature": {
+                      "state": "unsigned",
+                      "reason": os.environ["SIGNATURE_REASON"],
+                  },
+              })
+
+          measure = {
+              "schema": 1,
+              "build": build_id,
+              "target": target,
+              "bundles": formats,
+              "commit": os.environ.get("GITHUB_SHA", ""),
+              "run": {
+                  "id": os.environ.get("GITHUB_RUN_ID", ""),
+                  "attempt": os.environ.get("GITHUB_RUN_ATTEMPT", ""),
+                  "workflow": os.environ.get("GITHUB_WORKFLOW", ""),
+                  "ref": os.environ.get("GITHUB_REF", ""),
+              },
+              "source_date_epoch": os.environ.get("SOURCE_DATE_EPOCH", ""),
+              "builder": {
+                  "runner_label": os.environ.get("RUNNER_LABEL", ""),
+                  "image_os": os.environ.get("ImageOS", ""),
+                  "image_version": os.environ.get("ImageVersion", ""),
+              },
+              "toolchain": {
+                  "rust": tool("rustc", "--version"),
+                  "node": tool("node", "--version"),
+                  "npm": tool("npm", "--version"),
+                  "python": platform.python_version(),
+              },
+              "artifacts": artifacts,
+          }
+          (out / "measure.json").write_text(
+              json.dumps(measure, indent=2) + "\n", encoding="utf-8", newline="\n"
+          )
+          print(json.dumps(measure, indent=2))
+          PY
+
+      - name: Assert D1 for every artifact (SPEC-0015-R5)
+        shell: bash
+        env:
+          BUILD_ID: ${{ matrix.id }}
+        run: |
+          python - <<'PY'
+          import json, os, sys
+          from pathlib import Path
+
+          measure = json.loads(
+              (Path("target") / "release-bundles" / os.environ["BUILD_ID"]
+               / "measure.json").read_text(encoding="utf-8")
+          )
+          missed = [
+              a for a in measure["artifacts"] if a["bytes"] > a["d1_budget_bytes"]
+          ]
+          for a in measure["artifacts"]:
+              print(
+                  "%-22s %-8s %12d bytes / %d  %s"
+                  % (a["file"], a["format"], a["bytes"], a["d1_budget_bytes"], a["d1"])
+              )
+          if missed:
+              for a in missed:
+                  print(
+                      "D1 MISS: %s is %d bytes, %d over the budget of %d bytes"
+                      % (a["file"], a["bytes"], a["bytes"] - a["d1_budget_bytes"],
+                         a["d1_budget_bytes"])
+                  )
+              sys.exit(1)
+          PY
+
+      - name: Upload the unsigned bundle with its measurement
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle-${{ matrix.id }}
+          path: target/release-bundles/${{ matrix.id }}/
+          if-no-files-found: warn
+          retention-days: 14
+          # Bundles are already compressed; re-compressing only wastes time.
+          compression-level: 0
+
+  summary:
+    name: D1 summary
+    needs: [plan, bundle]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: release-bundle-*
+          path: target/incoming
+
+      - name: Print the per-platform D1 table
+        env:
+          BUDGET_BYTES: "25000000"
+          # The required matrix of this workflow (SPEC-0015 §4.1 minus the
+          # opt-in Windows ARM64 entry).
+          REQUIRED_BUILDS: windows-x86_64,macos-aarch64,macos-x86_64,linux-x86_64
+        run: |
+          python - <<'PY'
+          import json, os, sys
+          from pathlib import Path
+
+          budget = int(os.environ["BUDGET_BYTES"])
+          required = [b for b in os.environ["REQUIRED_BUILDS"].split(",") if b]
+          out = Path("target") / "summary"
+          out.mkdir(parents=True, exist_ok=True)
+
+          measures = {}
+          for path in sorted(Path("target/incoming").glob("*/measure.json")):
+              data = json.loads(path.read_text(encoding="utf-8"))
+              measures[data["build"]] = data
+
+          rows = []
+          for build in sorted(measures):
+              for a in measures[build]["artifacts"]:
+                  rows.append(a)
+
+          header = (
+              "| Build | OS | Arch | Format | File | Bytes | D1 (<= %d) | Headroom | SHA-256 |\n"
+              "|---|---|---|---|---|---:|---|---:|---|" % budget
+          )
+          lines = [
+              "| %s | %s | %s | %s | `%s` | %d | %s | %d | `%s` |"
+              % (a["build"], a["os"], a["arch"], a["format"], a["file"],
+                 a["bytes"], a["d1"], a["d1_budget_bytes"] - a["bytes"], a["sha256"])
+              for a in rows
+          ]
+          table = header + "\n" + "\n".join(lines) + "\n"
+          print(table)
+
+          missing = [b for b in required if b not in measures]
+          missed = [a for a in rows if a["d1"] != "pass"]
+          (out / "d1.md").write_text(table, encoding="utf-8", newline="\n")
+          (out / "d1.json").write_text(
+              json.dumps(
+                  {
+                      "schema": 1,
+                      "budget_bytes": budget,
+                      "required_builds": required,
+                      "builds": measures,
+                      "artifacts": rows,
+                      "missing_builds": missing,
+                      "d1": "fail" if (missing or missed) else "pass",
+                  },
+                  indent=2,
+              )
+              + "\n",
+              encoding="utf-8",
+              newline="\n",
+          )
+
+          if missing:
+              print("MISSING BUILD: " + ", ".join(missing))
+          if missed:
+              print("D1 MISS: " + ", ".join(a["file"] for a in missed))
+          if missing or missed:
+              sys.exit(1)
+          PY
+
+      - name: Upload the D1 summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-bundles-summary
+          path: target/summary/
+          if-no-files-found: warn
+          retention-days: 14
