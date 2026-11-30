@@ -1,0 +1,137 @@
+{
+  "schema_version": 1,
+  "work_package": "WP-3.4",
+  "spec": "SPEC-0008",
+  "hardware_tier": "dev machine",
+  "corpus": {
+    "id": "sdc-s",
+    "hash": "3dbc2e22c47dd221c23688a55df762d4d0ffb41cc9b3b92f28a37f51c5c6c4a4",
+    "document_files": 9000,
+    "pdfium": "absent in both runs"
+  },
+  "before": {
+    "commit": "f4173c97a14d318563eefa1b71be6d7be01dd0d9",
+    "documents": 5589,
+    "passages": 5829,
+    "index_ms": 11422,
+    "weighted_ndcg_10": 0.25042272658562076,
+    "macro_ndcg_10": 0.26390680246781123,
+    "language_ndcg_10": {
+      "pt": 0.23342450718115573,
+      "en": 0.3100136502846041,
+      "cross_lingual": 0.009376291937786068,
+      "other": 0.3920861845462461,
+      "non_latin_non_regression": 0.2519061544812241
+    }
+  },
+  "after": {
+    "commit": "74ca4aae8ee022345d9db412c038d8f8b9a527c3",
+    "documents": 6946,
+    "passages": 7180,
+    "index_ms": 15852,
+    "weighted_ndcg_10": 0.3157576086515234,
+    "macro_ndcg_10": 0.3110254654479419,
+    "language_ndcg_10": {
+      "pt": 0.342383275085281,
+      "en": 0.3318664814465725,
+      "cross_lingual": 0.0025042093424006173,
+      "other": 0.5292970830934307,
+      "non_latin_non_regression": 0.0
+    }
+  },
+  "weighted_primary_delta": {
+    "delta": 0.06533488206590266,
+    "delta_points": 6.533488206590265,
+    "ci95_low": 0.03825865126112477,
+    "ci95_high": 0.09341181658109327,
+    "p_value": 9.999000099990002e-05,
+    "holm_p": 9.999000099990002e-05,
+    "significance": "significant"
+  },
+  "per_format": [
+    {
+      "format": "docx",
+      "corpus_documents": 771,
+      "before_indexed": 771,
+      "after_indexed": 771,
+      "delta": 0
+    },
+    {
+      "format": "eml",
+      "corpus_documents": 627,
+      "before_indexed": 0,
+      "after_indexed": 627,
+      "delta": 627
+    },
+    {
+      "format": "epub",
+      "corpus_documents": 631,
+      "before_indexed": 0,
+      "after_indexed": 631,
+      "delta": 631
+    },
+    {
+      "format": "html",
+      "corpus_documents": 803,
+      "before_indexed": 803,
+      "after_indexed": 780,
+      "delta": -23
+    },
+    {
+      "format": "md",
+      "corpus_documents": 1328,
+      "before_indexed": 1328,
+      "after_indexed": 798,
+      "delta": -530
+    },
+    {
+      "format": "odt",
+      "corpus_documents": 629,
+      "before_indexed": 0,
+      "after_indexed": 629,
+      "delta": 629
+    },
+    {
+      "format": "pdf",
+      "corpus_documents": 840,
+      "before_indexed": 0,
+      "after_indexed": 0,
+      "delta": 0
+    },
+    {
+      "format": "png",
+      "corpus_documents": 50,
+      "before_indexed": 0,
+      "after_indexed": 0,
+      "delta": 0
+    },
+    {
+      "format": "pptx",
+      "corpus_documents": 613,
+      "before_indexed": 613,
+      "after_indexed": 613,
+      "delta": 0
+    },
+    {
+      "format": "rtf",
+      "corpus_documents": 634,
+      "before_indexed": 0,
+      "after_indexed": 634,
+      "delta": 634
+    },
+    {
+      "format": "txt",
+      "corpus_documents": 1478,
+      "before_indexed": 1478,
+      "after_indexed": 867,
+      "delta": -611
+    },
+    {
+      "format": "xlsx",
+      "corpus_documents": 596,
+      "before_indexed": 596,
+      "after_indexed": 596,
+      "delta": 0
+    }
+  ]
+}
