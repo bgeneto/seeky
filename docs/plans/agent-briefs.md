@@ -2953,7 +2953,7 @@ Report: PR link, new requirement IDs, open questions, proposed records.
 ### Lane N3b: WP-7.10 history store and engine API
 
 ```text
-TASK: implement the N3a engine and store requirements <from N3a>.
+TASK: implement the N3a engine and store requirements SPEC-0002-R50 through R60.
 BRANCH: wp/7.10-history-engine. After N3a is Accepted.
 OWNED PATHS: a new crates/seeky-store/src/history.rs plus its migration in
 crates/seeky-store/src/schema.rs (additive only), a new
@@ -2972,7 +2972,7 @@ Report: PR link, ID-to-test table, proposed records.
 ### Lane N3c: WP-7.10 history in the shell and UI
 
 ```text
-TASK: implement the N3a UI requirements <from N3a>: shell commands for the
+TASK: implement the N3a UI requirements SPEC-0014-R72 through R79: shell commands for the
 history API, the History list in the Search view, delete and clear, the
 Settings switch. BRANCH: wp/7.10-history-ui. After N3b and N2b merge.
 OWNED PATHS: apps/desktop/** (shell commands, UI, catalogs, tests).
