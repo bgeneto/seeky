@@ -149,6 +149,46 @@ export function capabilitiesOf(
   return [];
 }
 
+/**
+ * Optional packs on a capabilities read (SPEC-0014-R46).
+ *
+ * A historical capability array has no pack list: the result is empty, not a
+ * guessed pack. A projection keeps every pack the engine sent.
+ */
+export function packsOf(
+  value: ProvisionCapabilities | CapabilitiesProjection | null | undefined,
+): OptionalPack[] {
+  if (value == null || Array.isArray(value)) return [];
+  return Array.isArray(value.packs) ? value.packs : [];
+}
+
+/** `NoticeKind` (SPEC-0013-R26). An identifier, never a translated word. */
+export type NoticeKind = "asset" | "dependency";
+
+/** ADR-0022 classification on a notice entry. An identifier. */
+export type NoticeLicenseStatus = "allowed" | "review_required";
+
+/**
+ * One installed asset or compiled-in dependency (SPEC-0013-R26, SPEC-0014-R45).
+ * No path, timestamp, host name, or account.
+ */
+export type NoticeEntry = {
+  kind: NoticeKind;
+  name: string;
+  version: string;
+  spdx: string;
+  status: NoticeLicenseStatus;
+  upstream_url: string | null;
+};
+
+/** The deterministic third-party notices document (`get_notices`). */
+export type ThirdPartyNotices = {
+  format: number;
+  manifest_id: string;
+  assets: NoticeEntry[];
+  dependencies: NoticeEntry[];
+};
+
 /** In-process diagnostic data; schema 2 (§4.8.2). Never shown as a claim. */
 export type SearchTelemetry = {
   schema_version: number;

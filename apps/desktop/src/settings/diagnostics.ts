@@ -136,6 +136,11 @@ export type ProviderRow = {
   /** Workloads where this provider was chosen (R43). */
   chosenFor: Workload[];
   driver: string | null;
+  /**
+   * EP library size from `providers[]`, or `null` when the row comes only from
+   * an event (the event has no library size). `0` is the engine's "absent".
+   */
+  libraryBytes: number | null;
   measurements: MeasurementRow[];
 };
 
@@ -180,9 +185,10 @@ export function energyKey(measurement: MeasurementRow): MessageKey {
 }
 
 /**
- * Every provider the stream names, with only the state an event states.
- * Order is the first appearance in the retained stream, so a row does not
- * jump while the section is open.
+ * Every provider the command lists, then any provider an event names that the
+ * list did not. List order is kept so a row does not jump while the section
+ * is open. The list supplies state, driver, and library size (R43); events
+ * add measurements, choices, refusals, and a newer state.
  */
 export function diagnosticRows(
   diagnostics: ProviderDiagnostics | null,
@@ -202,11 +208,21 @@ export function diagnosticRows(
         refusal: null,
         chosenFor: [],
         driver: null,
+        libraryBytes: null,
         measurements: [],
       };
       rows.set(id, found);
     }
     return found;
+  }
+
+  for (const availability of diagnostics.providers ?? []) {
+    const target = row(availability.id);
+    target.state = providerStateKey(availability.state);
+    target.refusal =
+      typeof availability.state === "object" ? target.state : null;
+    target.driver = availability.driver_version;
+    target.libraryBytes = availability.library_bytes;
   }
 
   for (const event of diagnostics.events) {
@@ -340,6 +356,9 @@ export function mergeProviderDiagnostics(
   return {
     schema_version: incoming.schema_version,
     events: events.slice(-RETAINED_PROVIDER_EVENTS),
+    // A channel envelope is one event and carries no provider list. Keep the
+    // list from the command read (R43).
+    providers: incoming.providers ?? current.providers,
   };
 }
 

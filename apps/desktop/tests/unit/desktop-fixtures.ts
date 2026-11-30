@@ -9,9 +9,11 @@ import {
   type DesktopApi,
 } from "../../src/api/desktop.ts";
 import type {
+  CapabilitiesProjection,
   ConfigSnapshotView,
   ProviderDiagnostics,
   ProvisionCapabilities,
+  ThirdPartyNotices,
 } from "../../src/api/types.ts";
 import {
   createSearchController,
@@ -72,9 +74,23 @@ export type FakeTransportOptions = {
   providerDiagnostics?: ProviderDiagnostics;
   /** The `config_snapshot` reply (R42). */
   configSnapshot?: ConfigSnapshotView;
-  /** The `get_capabilities` reply (R46). */
-  capabilities?: ProvisionCapabilities;
+  /** The `get_capabilities` reply, list or projection (R46). */
+  capabilities?: ProvisionCapabilities | CapabilitiesProjection;
+  /** The `get_notices` reply (R45). */
+  notices?: ThirdPartyNotices;
+  /** The `get_code_indexing` reply. Omitted means off (R63). */
+  codeIndexing?: boolean;
 };
+
+/** An empty notices document: no path and no timestamp (R45). */
+export function emptyNotices(): ThirdPartyNotices {
+  return {
+    format: 1,
+    manifest_id: "stable-2026.12.01",
+    assets: [],
+    dependencies: [],
+  };
+}
 
 /** The schema-2 snapshot a fake shell answers with (SPEC-0002 §10.4.6). */
 export function defaultConfigSnapshot(
@@ -153,6 +169,22 @@ export function fakeDesktopTransport(options: FakeTransportOptions = {}) {
         return (replies.get(command) ??
           options.capabilities ??
           defaultCapabilities()) as T;
+      }
+      if (command === "get_notices") {
+        return (replies.get(command) ?? options.notices ?? emptyNotices()) as T;
+      }
+      if (command === "get_code_indexing") {
+        return (replies.get(command) ?? options.codeIndexing ?? false) as T;
+      }
+      if (command === "set_code_indexing") {
+        if (replies.has(command)) return replies.get(command) as T;
+        return (args?.enabled === true) as T;
+      }
+      if (command === "dismiss_cuda_pack_offer") {
+        return (replies.get(command) ?? true) as T;
+      }
+      if (command === "reset_cuda_pack_offer") {
+        return (replies.get(command) ?? false) as T;
       }
       if (command === "get_provider_diagnostics") {
         return (replies.get(command) ??
