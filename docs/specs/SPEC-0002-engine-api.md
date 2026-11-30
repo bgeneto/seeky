@@ -1,14 +1,14 @@
-# SPEC-0002 — Engine API (v1 headless; v1.1 evaluation extension; v2 progressive search)
+# SPEC-0002 — Engine API (v1 headless; v1.1 evaluation extension; v2 progressive search; search history)
 
 | Field | Value |
 |---|---|
-| Status | Implemented (v1, v1.1; §5.5 amended in v1.2); v2 Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029); v2.1 Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) |
-| Version | 0.11 (API v1; v1.1 evaluation extension implemented by WP-1.2; §5.5 golden-baseline clause added 2026-11-29; API v2 progressive search accepted for WP-4.3; API v2.1 adds the terminal-failure transport) |
+| Status | Implemented (v1, v1.1; §5.5 amended in v1.2); v2 Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029); v2.1 Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029); §11 search-history addendum Draft (R50–R60, not Accepted) |
+| Version | 0.12 (API v1; v1.1 evaluation extension implemented by WP-1.2; §5.5 golden-baseline clause added 2026-11-29; API v2 progressive search accepted for WP-4.3; API v2.1 adds the terminal-failure transport; §11 Draft adds local search history for WP-7.10; §4.3 adds `EngineError::NetworkRoot`, ADR-0052) |
 | Owner | Maintainer |
-| Phase / work packages | Phase 0 — WP-0.2, WP-0.3; Phase 1 — prerequisite for WP-1.2, WP-1.6, and B0 (SPEC-0003 H1); Phase 4 — WP-4.3, and the API prerequisite for WP-7.3–WP-7.5, WP-7.7 |
-| Crates touched | `seeky-core`, `seeky-extract`, `seeky-infer`, `seeky-store`, `seeky-search`, `seeky-engine`, `seeky-desktop`; v1.1 adds no crate and no shell change; v2 adds session and update types to `seeky-core`, a progressive emission seam to `seeky-search`, session runner and config plumbing to `seeky-engine`, and three shell commands; v2.1 adds `SessionMessage`/`SessionFailure` to `seeky-engine` |
-| Governing docs | [ADR-0003](../adr/0003-hybrid-retrieval-rrf.md); [ADR-0006](../adr/0006-narrow-webview-capabilities.md); [ADR-0015](../adr/0015-engine-first-architecture.md); [ADR-0016](../adr/0016-cpu-first-npu-ready-execution.md); [ADR-0019](../adr/0019-single-inference-engine.md); [ADR-0023](../adr/0023-multimodal-ready-engine.md); [ADR-0024](../adr/0024-source-code-indexing-opt-in.md); [ADR-0027](../adr/0027-progressive-reranking-budget.md); [architecture overview](../architecture/overview.md) §3, §4, §6; [retrieval engine](../architecture/retrieval-engine.md) §3, §6, §8, §10; [methodology](../benchmarks/methodology.md) §3.2, §5.1; [SPEC-0001](SPEC-0001-workspace-and-crate-boundaries.md); [SPEC-0003](SPEC-0003-evaluation-harness.md); [SPEC-0007](SPEC-0007-indexing-pipeline.md) §4.5; [SPEC-0010](SPEC-0010-ranking-pipeline.md) §4.3–§5.1; [SPEC-0011](SPEC-0011-snippet-engine.md) §4; [SPEC-0013](SPEC-0013-provisioning-and-distribution.md) §4.4; [conformance audit](../validation/poc-conformance-audit.md) A7–A9 |
-| Benchmark gates | v1: None. Ranked output must be identical to the pre-extraction snapshot (R3, R4). v1.1: enables Q3 Recall@100 and the S1–S5 / query-embedding measurements for SPEC-0003 but defines and claims no budget. v2: claims S1, S2, S3, S4, and S6 for the progressive path and S5 for interference (§10.6.2); all provisional until the budgets ADR |
+| Phase / work packages | Phase 0 — WP-0.2, WP-0.3; Phase 1 — prerequisite for WP-1.2, WP-1.6, and B0 (SPEC-0003 H1); Phase 4 — WP-4.3, and the API prerequisite for WP-7.3–WP-7.5, WP-7.7; Phase 7 — WP-7.10 (search history, §11) |
+| Crates touched | `seeky-core`, `seeky-extract`, `seeky-infer`, `seeky-store`, `seeky-search`, `seeky-engine`, `seeky-desktop`; v1.1 adds no crate and no shell change; v2 adds session and update types to `seeky-core`, a progressive emission seam to `seeky-search`, session runner and config plumbing to `seeky-engine`, and three shell commands; v2.1 adds `SessionMessage`/`SessionFailure` to `seeky-engine`; §11 adds history types to `seeky-core`, the table and retention to `seeky-store`, the history methods to `seeky-engine`, and six narrow shell commands |
+| Governing docs | [ADR-0003](../adr/0003-hybrid-retrieval-rrf.md); [ADR-0006](../adr/0006-narrow-webview-capabilities.md); [ADR-0015](../adr/0015-engine-first-architecture.md); [ADR-0016](../adr/0016-cpu-first-npu-ready-execution.md); [ADR-0019](../adr/0019-single-inference-engine.md); [ADR-0023](../adr/0023-multimodal-ready-engine.md); [ADR-0024](../adr/0024-source-code-indexing-opt-in.md); [ADR-0027](../adr/0027-progressive-reranking-budget.md); [ADR-0045](../adr/0045-local-search-history.md); [vision](../product/vision.md) P3, §4, §5.3; [architecture overview](../architecture/overview.md) §3, §4, §6; [retrieval engine](../architecture/retrieval-engine.md) §3, §6, §8, §10; [methodology](../benchmarks/methodology.md) §3.2, §5.1; [SPEC-0001](SPEC-0001-workspace-and-crate-boundaries.md); [SPEC-0003](SPEC-0003-evaluation-harness.md); [SPEC-0006](SPEC-0006-storage-index-backends-and-generations.md) §4.2, §5.1, R2–R3, R6; [SPEC-0007](SPEC-0007-indexing-pipeline.md) §4.5; [SPEC-0010](SPEC-0010-ranking-pipeline.md) §4.3–§5.1; [SPEC-0011](SPEC-0011-snippet-engine.md) §4; [SPEC-0013](SPEC-0013-provisioning-and-distribution.md) §4.4; [conformance audit](../validation/poc-conformance-audit.md) A7–A9 |
+| Benchmark gates | v1: None. Ranked output must be identical to the pre-extraction snapshot (R3, R4). v1.1: enables Q3 Recall@100 and the S1–S5 / query-embedding measurements for SPEC-0003 but defines and claims no budget. v2: claims S1, S2, S3, S4, and S6 for the progressive path and S5 for interference (§10.6.2); all provisional until the budgets ADR. §11: none. History does not change retrieval quality or the search latency budgets; the record call stays off the search path (R59) and is not an S*, I*, R*, D*, O*, V*, or Q* claim |
 
 ## 1. Problem and goal
 
@@ -70,6 +70,12 @@ v2 adds SPEC-0002-R26–R49 in §10.3. Those rows are **Open** until the
 document is accepted and do not change, supersede, or renumber R1–R25. §1–§9
 remain the binding v1/v1.1 contract; §10 is additive and is not implemented by
 WP-4.3 now that it is Accepted.
+
+§11 adds SPEC-0002-R50–R60 for local search history
+([ADR-0045](../adr/0045-local-search-history.md), WP-7.10). Those rows are
+**Draft** and do not change, supersede, or renumber R1–R49. R36 stays in force
+for search sessions: `search`, `search_with`, and `start_search` still persist
+nothing.
 
 ## 4. Interfaces
 
@@ -156,7 +162,7 @@ pub enum EngineError {
 }
 ```
 
-`NetworkRoot` (v0.11, ADR-0052) is returned only by `add_root` and
+`NetworkRoot` (v0.12, ADR-0052) is returned only by `add_root` and
 `index_path`, for a path whose first component is a UNC, verbatim-UNC, device,
 or non-disk verbatim prefix (checked before canonicalization), or whose
 canonical form is one. `MetadataUnavailable` and `SearchBusy` are listed in
@@ -311,7 +317,10 @@ behavior. Index and search timings must not be claimed better or worse.
 
 | Version | Date | Change |
 |---|---|---|
-| 0.11 | 2026-11-30 | §4.3 lists `EngineError::NetworkRoot` (maintainer decision D-0147, [ADR-0052](../adr/0052-network-roots-are-refused.md)): `add_root` and `index_path` refuse UNC and device roots before canonicalizing; the shell maps it to a stable code the UI localizes. Additive variant; no requirement ID changes. |
+| 0.12 | 2026-11-30 | §4.3 lists `EngineError::NetworkRoot` (maintainer decision D-0147, [ADR-0052](../adr/0052-network-roots-are-refused.md)): `add_root` and `index_path` refuse UNC and device roots before canonicalizing; the shell maps it to a stable code the UI localizes. Additive variant; no requirement ID changes. |
+| 0.11 | 2026-11-30 | Review correction (PR #138, still Draft): a `search.history.enabled` value other than absent, `1`, and `0` makes `record_search` return `Ok(None)` and write nothing, does not change the key, and does not take the R56 wipe. Open still age- and cap-evicts that value with the R55 mechanism (R54). `search_history_enabled()` returns `false`, so the Settings switch shows off. §11.5.2 and §11.7 Q5 match. `unknown_enabled_value_does_not_record_or_delete` keeps an in-policy row and removes an over-age row. R1–R49 are unchanged. Not Accepted. |
+| 0.11 | 2026-11-30 | Review correction (PR #138, still Draft): every history deletion uses the R55 mechanism, including age and cap eviction (R54) and the open-path wipe when `search.history.enabled` is `0` (R56). Byte-scan tests cover those paths. §11.5.2 and §11.7 Q3 match. R1–R49 are unchanged. Not Accepted. |
+| 0.11 | 2026-11-30 | **Draft search-history addendum (§11, R50–R60, WP-7.10, [ADR-0045](../adr/0045-local-search-history.md)).** Adds the metadata-database `search_history` table (additive migration only, independent of generations), `record` / `list` / `delete` / `clear`, the on-by-default setting, retention of 180 days and 1,000 entries on every write and at startup, real deletion, privacy redaction, and six narrow shell commands. R1–R49 are unchanged. R36 is clarified, not rewritten: sessions still do not persist queries. Not Accepted. |
 | 0.10 | 2026-11-30 | API v2.1: `start_search`'s channel carries `SessionMessage` (`Update` or one typed `Failed`), defined in `seeky-engine` with a category-only payload and untagged serialization so an update's wire bytes are unchanged; §10.4.1/§10.4.5. R35 stays Open (its named failure test is not yet the shipped one); R46's verification list gains the shell terminal test. |
 | 0.1 | 2026-11-27 | Initial draft of API v1 |
 | 0.2 | 2026-11-27 | Accepted; open allowlist decided: source files are never opened directly (ADR-0024) |
@@ -1097,8 +1106,10 @@ the §4.4 transport exception are the whole of §10.5.9's v1.1 impact.
     (SPEC-0010-R58). It is a separate additive v1.2 evaluation surface per
     decision-log D-0030; v2 only supplies the `RankingConfig` plumbing (R43) it
     needs, and does not absorb it.
-  - A second ranking implementation, a new inference engine, a network path, or
-    persisted search history.
+  - A second ranking implementation, a new inference engine, or a network path.
+  - Persisted search history → §11 (ADR-0045, WP-7.10). A v2 session still
+    persists nothing (R36): `search`, `search_with`, and `start_search` do not
+    write a history row.
 
 ### 10.3 Requirements (EARS)
 
@@ -1949,3 +1960,388 @@ The architecture document is the lower-precedence document; the orchestrator
 should correct §3 and record the choice in the
 [decision log](../plans/decision-log.md). This spec's owned path cannot edit
 either.
+
+## 11. Local search history (Draft, WP-7.10)
+
+> **Status: Draft, written 2026-11-30 for WP-7.10.** Not Accepted. §1–§10 stay
+> in force. This section adds R50–R60 only. It does not renumber R1–R49 and
+> does not rewrite R36.
+>
+> **Clarification of R36 (not a rewrite).** R36's "no persistence of queries or
+> results" remains true of a search session. `Engine::search`,
+> `Engine::search_with`, and `Engine::start_search` write no history row, and
+> a session still introduces no network call and no telemetry collection.
+> Query persistence exists only through the history methods below, which store
+> the submitted query and its filters and never a result.
+
+### 11.1 Problem and goal
+
+[ADR-0045](../adr/0045-local-search-history.md) and
+[vision](../product/vision.md) §4 and §5.3 require a local log of searches the
+user committed: the query, the filters, and when it ran. The user can run an
+entry again, delete one entry, clear the log, or turn recording off. The log
+is bounded (180 days and 1,000 entries, whichever is reached first) and never
+leaves the machine (P3).
+
+The engine owns the log (ADR-0015). The shell gets narrow commands and does
+not open the database. Recording is not part of search: the desktop decides
+when a search was committed (SPEC-0014 v0.6) and then calls `record_search`.
+That call stays off the search path, so history does not change hits, scores,
+order, or the S1–S6 budgets.
+
+Done means: a headless test can open an engine on a temporary directory,
+record and list entries, prove retention and real deletion, rebuild an index
+without losing the log, and show that search still does not write or read it.
+
+### 11.2 Scope
+
+- **In:**
+  - The `search_history` table in the metadata database, and one additive
+    forward migration (SPEC-0006 R3).
+  - `Engine::{record_search, list_search_history, delete_search_history,
+    clear_search_history, search_history_enabled, set_search_history_enabled}`.
+  - Retention of 180 days and 1,000 entries, enforced on every successful
+    record and at startup.
+  - The on-by-default setting, real deletion, and privacy redaction.
+  - Six shell commands that each call one of those methods.
+- **Out (and where it is handled instead):**
+  - When the desktop records (Enter, open or reveal, dwell) → SPEC-0014 v0.6.
+    The engine records only when asked, and refuses an empty query.
+  - Rendering, keyboard behavior, confirmation dialogs, and `en`/`pt` strings
+    → SPEC-0014 v0.6.
+  - Ranking, snippets, and sessions → §9 and §10. History is not an input.
+  - A user-facing retention or dwell setting. Changing 180 days or 1,000
+    entries needs a new ADR (ADR-0045 decision 5). The 2 s dwell is fixed by
+    SPEC-0014, not by this API.
+  - Copying history out of a quarantined corrupt database → not in this
+    section (§11.7 Q2). SPEC-0006 quarantine is unchanged.
+
+### 11.3 Requirements (EARS)
+
+Draft until accepted. Implemented by WP-7.10. Status stays `Open` in this
+draft; acceptance does not by itself mark a row Implemented.
+
+| ID | Requirement | Verification | Status |
+|---|---|---|---|
+| SPEC-0002-R50 | The engine shall store search history only in a `search_history` table inside the metadata database (`seeky.db` in the per-user application data directory passed to `Engine::open`, R16), created by one forward-only migration that adds that table and its index and no other column or table. The migration shall follow SPEC-0006 R3 (one `IMMEDIATE` transaction that also sets `PRAGMA user_version` to exactly the previous implemented version plus one). A database already at that version shall open with no DDL. A database whose `user_version` is newer shall fail with `StoreError::SchemaTooNew` and shall not be written. The table shall have no foreign key to a generation, file, root, passage, or other index table. A fresh database shall include the table. Existing rows of every pre-existing table shall be unchanged. | store `history_migration_adds_only_search_history`; store `history_migration_leaves_existing_rows_unchanged`; store `current_history_schema_open_runs_no_ddl`; store `newer_than_history_schema_is_refused_without_writes`; store `fresh_database_includes_search_history`; store `history_table_has_no_generation_foreign_key` | Open |
+| SPEC-0002-R51 | When `record_search` accepts a query, the engine shall store exactly three pieces of data: the query text byte for byte as passed, the canonical metadata-filter encoding of §11.4 (the active filters only), and the UTC timestamp in Unix milliseconds taken from the engine clock at insert. It shall store no result list, document or passage identifier, snippet, file name, absolute or relative result path, score, session id, or other column. A folder predicate shall be stored as the submitted `root_id` and `relative_prefix`, never as an absolute path. Extensions shall be stored in the validated lowercase sorted unique form; the query text shall not be trimmed, case-folded, or Unicode-normalized. A stored row whose filter JSON or timestamp is malformed shall not be listed, shall not panic, and shall be removed on the next open. | store `record_stores_exact_query_and_canonical_filters`; store `record_preserves_unicode_and_internal_whitespace`; store `record_stores_utc_millis_from_the_injected_clock`; store `record_does_not_store_results_ids_snippets_or_paths`; store `canonical_filter_json_is_stable_and_round_trips`; store `history_stores_folder_prefix_not_an_absolute_path`; store `malformed_history_row_is_not_listed_and_is_removed_on_open` | Open |
+| SPEC-0002-R52 | If the query is empty or contains only Unicode whitespace (`trim` is empty), then `record_search` shall write nothing and return `Ok(None)`. If history is disabled, then `record_search` shall write nothing and return `Ok(None)`. If the filter is present but invalid under §9.4.3 (extension grammar, bound order, or folder-prefix grammar), then `record_search` shall write nothing and return `EngineError::InvalidInput` naming only the field. An unknown `root_id` shall not be `NotFound` on record: the entry may outlive the root. `None` and an empty filter shall both be valid and mean no predicates. | store `whitespace_only_query_is_not_stored`; engine `disabled_history_records_nothing`; engine `invalid_filter_is_invalid_input_and_writes_nothing`; engine `invalid_filter_error_names_the_field_not_the_query`; engine `unknown_root_is_still_recorded` | Open |
+| SPEC-0002-R53 | When `record_search` is called again with the same query and the same filters, the engine shall append a new row with a new id and a new timestamp. The history shall be a log, not a set of unique queries. `list_search_history` shall return every remaining well-formed row ordered by `recorded_at_ms` descending, then `id` descending, and shall not merge rows that share a query. | engine `repeated_query_appends_a_new_entry`; engine `list_is_newest_first_then_id_descending` | Open |
+| SPEC-0002-R54 | The engine shall enforce both retention limits on every successful `record_search` and during `Engine::open`, using a fixed 180-day age and a fixed cap of 1,000 entries, whichever is reached first. An entry is older than 180 days only when its timestamp is strictly less than now minus 180 × 86,400 seconds; an entry at exactly that instant shall be kept. While more than 1,000 entries remain, the oldest (`recorded_at_ms` ascending, then `id` ascending) shall be deleted until 1,000 remain. The row inserted by the current `record_search` shall not be deleted by that call's cap. Every row removed by age or by the cap, on record and on open, shall be deleted with the R55 mechanism and not by a plain `DELETE`. Open applies that age and cap eviction when the key is absent or `1`, and also when the value is anything other than absent, `1`, and `0`. The value `0` takes the R56 wipe instead. That other value does not skip the age and cap eviction and does not take the wipe. Neither limit shall be a setting, a snapshot field, or a shell argument. Changing either limit needs a new ADR. The production clock is the system UTC clock; tests inject a clock. `Engine::open`'s signature is unchanged. | store `entry_at_exactly_180_days_is_kept`; store `entry_older_than_180_days_is_deleted_on_record_and_on_open`; store `one_thousand_first_entry_drops_the_oldest`; store `inserting_record_keeps_the_new_row`; store `retention_runs_on_open_without_a_caller_write`; store `retention_limits_are_fixed_constants`; property `retention_never_exceeds_the_caps`; store `age_evicted_query_is_absent_from_the_store_files`; store `cap_evicted_query_is_absent_from_the_store_files` | Open |
+| SPEC-0002-R55 | `delete_search_history` shall remove that one row if it exists and shall succeed without changing other rows when the id is unknown. `clear_search_history` shall remove every history row and shall succeed when the table is already empty. Every removal of a history row shall use one mechanism, including `delete_search_history`, `clear_search_history`, `set_search_history_enabled(false)`, age and cap eviction on record and on open (R54), the open-path wipe when `search.history.enabled` is `0` (R56), and removal of a malformed row on open (R51). The writer connection sets `PRAGMA secure_delete = ON` only for that history-deleting transaction, overwrites `query` and `filters_json` in that transaction before `DELETE`, restores `secure_delete` to OFF before the next non-history command, and checkpoints the WAL (`PASSIVE` after the commit; `TRUNCATE` on clear, on retention that deletes rows, on the open-path wipe, and on shutdown). After `Engine::shutdown`, a byte scan of `seeky.db`, `seeky.db-wal`, and `seeky.db-shm` shall not contain the deleted query's UTF-8 bytes. Index deletes shall not run with `secure_delete` left on. | store `delete_one_removes_only_that_entry`; store `delete_unknown_id_is_idempotent`; store `clear_removes_every_entry`; store `cleared_query_is_absent_from_the_store_files`; store `deleted_query_is_absent_from_the_store_files`; store `age_evicted_query_is_absent_from_the_store_files`; store `cap_evicted_query_is_absent_from_the_store_files`; store `open_path_wipe_query_is_absent_from_the_store_files`; store `secure_delete_is_off_for_index_writes` | Open |
+| SPEC-0002-R56 | History shall be enabled when the `settings` key `search.history.enabled` is absent. The value `1` means enabled and `0` means disabled. `search_history_enabled()` shall return `true` only when the key is absent or `1`, and `false` when the value is `0` or any other value. Any other value shall make `record_search` return `Ok(None)` and write nothing, shall not change the key, and shall not take the open-path wipe; open shall still age- and cap-evict with the R55 mechanism (R54). `set_search_history_enabled(false)` shall, in one `IMMEDIATE` transaction, store `0` and delete every history row with the R55 mechanism, so recording has already stopped when the call returns; if that transaction fails, the key and the rows shall be unchanged. `set_search_history_enabled(true)` shall store `1` and shall not recreate deleted rows. When open finds the key equal to `0` and rows still present, it shall delete them with the R55 mechanism. | engine `missing_enabled_key_means_on`; engine `disabling_history_stops_recording_and_deletes_in_one_transaction`; engine `failed_disable_keeps_the_rows_and_the_flag`; engine `enabling_history_does_not_restore_deleted_rows`; engine `disabled_history_with_rows_is_cleared_on_open`; store `open_path_wipe_query_is_absent_from_the_store_files`; engine `unknown_enabled_value_does_not_record_or_delete` | Open |
+| SPEC-0002-R57 | Reindex, generation begin, promote, abandon, and collect, model change, and root add or remove shall not delete, rewrite, or truncate `search_history`. A rebuild that keeps `seeky.db` shall keep the log. History shall be cleared with the index only when the user deletes the application data directory, or when a later user-requested erase of the index also clears history in that same user action. This section adds no erase-index command. Quarantine of a corrupt database shall not copy history rows into the replacement database. | engine `reindex_and_generation_rebuild_keep_history`; engine `remove_root_keeps_history`; store `history_rows_survive_in_the_same_database_file`; store `quarantine_does_not_copy_history_into_the_new_database` | Open |
+| SPEC-0002-R58 | History text and filter JSON shall not appear in tracing spans, error `Display` text, `SearchTelemetry`, `EngineConfigSnapshot`, crash or diagnostic strings, or benchmark outputs. Spans for history may carry counts, ids, durations, and the enabled flag only. `config_snapshot` bytes shall be unchanged by recording an entry or toggling the setting (no schema bump). `search`, `search_with`, and `start_search` shall not insert, delete, or read history rows for ranking. `tools/seeky-bench` shall not call the history API. No history method shall send data over the network. | engine `history_spans_and_errors_omit_query_and_filters`; engine `config_snapshot_and_telemetry_omit_history`; engine `search_and_start_search_do_not_write_history`; engine `history_does_not_change_search_hits`; inspection `bench_does_not_reference_the_history_api` | Open |
+| SPEC-0002-R59 | The session worker and `start_search` shall not call `record_search`. `record_search`, `delete_search_history`, `clear_search_history`, and `set_search_history_enabled` shall take the store writer only for their own transaction, shall not hold a search read snapshot or the inference lock, and shall not change the hits, scores, order, or errors of a search. Retention on open shall finish before watchers start; a retention failure shall return `EngineError::Storage` and shall not panic. | inspection `record_search_is_not_called_from_start_search`; engine `record_search_does_not_hold_inference_or_a_read_snapshot`; engine `history_does_not_change_search_hits`; engine `retention_failure_on_open_is_storage_and_does_not_panic` | Open |
+| SPEC-0002-R60 | The shell shall expose `record_search`, `list_search_history`, `delete_search_history`, `clear_search_history`, `search_history_enabled`, and `set_search_history_enabled`. Each command body shall be one engine call plus argument mapping and shall not open `seeky.db`, link `rusqlite`, or decide retention. The webview capability set shall not change. History ids on the command boundary shall be decimal strings. | shell `shell_history_commands_call_one_engine_method`; inspection `shell_does_not_open_the_metadata_database`; shell `history_ids_cross_ipc_as_decimal_strings` | Open |
+
+### 11.4 Interfaces
+
+Types live in `seeky-core` (no `rusqlite`, SPEC-0001). The store implements
+the table. `Engine` delegates. Names of private helpers are not normative.
+
+#### 11.4.1 Constants
+
+In `seeky-store`, not configurable:
+
+```rust
+pub const SEARCH_HISTORY_MAX_AGE: Duration = Duration::from_secs(180 * 24 * 60 * 60);
+pub const SEARCH_HISTORY_MAX_ENTRIES: u64 = 1_000;
+```
+
+`24 * 60 * 60` is 86,400. There is no calendar-month arithmetic. There is no
+settings key and no `Engine` argument for either constant.
+
+#### 11.4.2 Engine API
+
+```rust
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct SearchHistoryId(i64); // AUTOINCREMENT rowid; never reused; never zero
+
+pub struct SearchHistoryEntry {
+    pub id: SearchHistoryId,
+    pub query: String,                 // exact argument of the successful record
+    pub filters: MetadataFilter,       // default when no predicate was stored
+    pub recorded_at_ms: i64,           // UTC Unix milliseconds
+}
+
+impl Engine {
+    /// `Ok(None)` when the query is empty or whitespace-only, when the key is
+    /// `0`, or when `search.history.enabled` is any value other than absent
+    /// or `1`. That call writes nothing (R52, R56). `Ok(Some(id))` when a
+    /// row was inserted. Does not search.
+    pub fn record_search(
+        &self,
+        query: &str,
+        filters: Option<&MetadataFilter>,
+    ) -> Result<Option<SearchHistoryId>, EngineError>;
+
+    pub fn list_search_history(&self) -> Result<Vec<SearchHistoryEntry>, EngineError>;
+
+    /// Unknown id is success and deletes nothing else.
+    pub fn delete_search_history(&self, id: SearchHistoryId) -> Result<(), EngineError>;
+
+    pub fn clear_search_history(&self) -> Result<(), EngineError>;
+
+    /// `true` only when `search.history.enabled` is absent or `1`. `false`
+    /// when the value is `0` or anything else (R56).
+    pub fn search_history_enabled(&self) -> Result<bool, EngineError>;
+
+    /// `false` stops recording and deletes every row in one transaction.
+    pub fn set_search_history_enabled(&self, enabled: bool) -> Result<(), EngineError>;
+}
+```
+
+`Engine::open` is unchanged. Test code injects the clock through a
+store-level `HistoryClock` (`fn now_ms(&self) -> i64`). Production uses the
+system UTC clock. A test constructor may exist behind `cfg(test)`; it is not
+a shell command.
+
+`list_search_history` uses a read connection and does not take the writer
+lock. The four mutating methods and startup retention use the single writer
+(SPEC-0006 §5.1) and do not hold a read snapshot across the transaction.
+
+#### 11.4.3 Table
+
+The migration is the next `user_version` after the `LATEST_SCHEMA` already
+implemented in `crates/seeky-store/src/schema.rs` when the WP-7.10 migration
+is written. Tests shall compute that predecessor; they shall not hard-code
+4 or 5. On 2026-11-30 SPEC-0006 documents step 4 while this tree's
+`LATEST_SCHEMA` is still 3, so the integer is whichever of those has landed
+(§11.7 Q1). The DDL does not depend on the OCR tables.
+
+```sql
+CREATE TABLE search_history (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, -- SearchHistoryId; not reused
+  query TEXT NOT NULL,                  -- exact submitted text
+  filters_json TEXT NOT NULL,           -- canonical MetadataFilter, §11.4.4
+  recorded_at_ms INTEGER NOT NULL       -- UTC Unix milliseconds
+);
+CREATE INDEX idx_search_history_recorded_at
+  ON search_history(recorded_at_ms, id);
+```
+
+No other DDL in the step. The enabled flag is a row in the existing
+`settings` table, not a new table:
+
+| Key | Values | Absent key |
+|---|---|---|
+| `search.history.enabled` | `1` enabled, `0` disabled; any other value is not enabled (`search_history_enabled()` returns `false`, R56) | enabled |
+
+The migration does not insert that key.
+
+#### 11.4.4 Canonical filter JSON
+
+One function in `seeky-core` encodes a `MetadataFilter`. The stored bytes are
+UTF-8, compact (`:` and `,` only), with keys in this order and with nulls
+present rather than omitted:
+
+```json
+{"extensions":["pdf"],"modified_after_ns":null,"modified_before_ns":null,"folder":{"root_id":"root-1","relative_prefix":"docs/"},"min_bytes":null,"max_bytes":null}
+```
+
+- `extensions` is a JSON array of strings, already sorted and deduplicated.
+- Integer fields are decimal JSON numbers with no exponent and no fraction.
+  They are the Rust `i64` / `u64` values, not f64.
+- `folder` is `null` or `{"root_id":"<id>","relative_prefix":"<prefix>"}` in
+  that key order. `root_id` and `relative_prefix` are JSON strings.
+- No extra key, no whitespace, no trailing newline.
+- The empty filter is `extensions` `[]` and every other field `null`.
+
+Decoding that blob yields a `MetadataFilter` equal to the normalized input.
+The public list API returns `MetadataFilter`, not the blob. The shell keeps
+the filter JSON shape it already uses for `start_search`.
+
+#### 11.4.5 Shell commands
+
+| Command | Engine call | Arguments |
+|---|---|---|
+| `record_search` | `record_search` | `query` string, `filters` object or null |
+| `list_search_history` | `list_search_history` | none; returns the entries, id as a decimal string |
+| `delete_search_history` | `delete_search_history` | `id` decimal string |
+| `clear_search_history` | `clear_search_history` | none |
+| `search_history_enabled` | `search_history_enabled` | none; returns the R56 boolean (`false` for `0` and for any value other than absent and `1`) |
+| `set_search_history_enabled` | `set_search_history_enabled` | `enabled` boolean |
+
+An id that is not a decimal string of a positive `i64` is `InvalidInput`
+before any store call. The command does not trim the query and does not drop
+a whitespace query itself; the engine does (R52).
+
+#### 11.4.6 Errors and spans
+
+No new `EngineError` variant. History uses `InvalidInput` (field name only),
+`Storage` for a failed transaction or retention failure, and `NotFound` is
+not used for an unknown history id (R55).
+
+Span names: `history.record`, `history.list`, `history.delete`,
+`history.clear`, `history.retain`, `history.set_enabled`. Fields: `inserted`
+(bool), `deleted` (count), `remaining` (count), `enabled` (bool),
+`duration_ns`, and the history id. Never the query, the filter JSON, a
+prefix, a path, or a document id (R13, R58).
+
+### 11.5 Behavior details
+
+1. **Record.** Reject whitespace, a disabled flag, or any
+   `search.history.enabled` value other than absent, `1`, and `0` with
+   `Ok(None)` and no write (R52, R56). That unknown value does not change
+   the key. Validate a present filter only when recording. Insert one row
+   with the clock's `now_ms`. Run retention. Return the new id. The insert
+   and the retention deletes of that call commit in one transaction.
+2. **Retention order inside that transaction.** On a successful record,
+   insert, then delete with the R55 mechanism, not a plain `DELETE`: rows
+   with `recorded_at_ms < now_ms - SEARCH_HISTORY_MAX_AGE`, then while the
+   count exceeds 1,000 the oldest row whose id is not the row just inserted.
+   On open, with no insert: if `search.history.enabled` is `0`, delete every
+   history row (the open-path wipe, R56). If the key is absent or `1`, run
+   the same age and cap deletes. A value other than absent, `1`, and `0`
+   does not change the key and does not take that wipe; `record_search`
+   returns `Ok(None)` and writes nothing, and `search_history_enabled()`
+   returns `false`; open still runs those age and cap deletes with the R55
+   mechanism (R54). Age eviction, cap eviction, and that wipe each get the
+   overwrite, scoped `secure_delete`, and checkpoint of R55. A disabled
+   `record_search` still writes nothing (R52). The byte scans in §11.6.1
+   cover all three deletions.
+3. **Delete and clear.** The same R55 mechanism. Clear does not change the
+   enabled flag. Delete of one row does not change the flag.
+4. **Disable.** One transaction writes `0` and clears rows with the R55
+   mechanism. A concurrent
+   `record_search` is serialized by the single writer. If it runs before the
+   disable transaction, the disable deletes that row too. If it runs after,
+   it returns `Ok(None)`. The end state is disabled and empty.
+5. **Enable.** Write `1`. Do not insert rows.
+6. **List.** Skip malformed rows. Do not delete them on the read path; open
+   removes them with the R55 mechanism (R51).
+7. **Search.** No search method reads or writes the table. Inserting a
+   history row whose query equals a later search does not change that
+   search's hits (R58, R59).
+8. **Reindex and roots.** Those paths do not issue SQL against
+   `search_history` (R57).
+9. **Open.** Migrate, then retain, then the rest of open. Retention failure
+   aborts open (R59).
+
+### 11.6 Acceptance
+
+#### 11.6.1 Tests to write first
+
+Hardware-free, in `crates/seeky-store` and `crates/seeky-engine` (engine
+tests under `crates/seeky-engine/tests/`). Temporary directories, an injected
+clock, no network, no sleep. The requirement id is in the test name or a doc
+comment. The byte-scan sentinel is at least 16 bytes and is not a substring
+of the schema SQL.
+
+| Test | Requirement IDs |
+|---|---|
+| `history_migration_adds_only_search_history` | R50 |
+| `history_migration_leaves_existing_rows_unchanged` | R50 |
+| `current_history_schema_open_runs_no_ddl` | R50 |
+| `newer_than_history_schema_is_refused_without_writes` | R50 |
+| `fresh_database_includes_search_history` | R50 |
+| `history_table_has_no_generation_foreign_key` | R50 |
+| `record_stores_exact_query_and_canonical_filters` | R51 |
+| `record_preserves_unicode_and_internal_whitespace` | R51 |
+| `record_stores_utc_millis_from_the_injected_clock` | R51 |
+| `record_does_not_store_results_ids_snippets_or_paths` | R51 |
+| `canonical_filter_json_is_stable_and_round_trips` | R51 |
+| `history_stores_folder_prefix_not_an_absolute_path` | R51 |
+| `malformed_history_row_is_not_listed_and_is_removed_on_open` | R51 |
+| `whitespace_only_query_is_not_stored` | R52 |
+| `disabled_history_records_nothing` | R52 |
+| `invalid_filter_is_invalid_input_and_writes_nothing` | R52 |
+| `invalid_filter_error_names_the_field_not_the_query` | R52 |
+| `unknown_root_is_still_recorded` | R52 |
+| `repeated_query_appends_a_new_entry` | R53 |
+| `list_is_newest_first_then_id_descending` | R53 |
+| `entry_at_exactly_180_days_is_kept` | R54 |
+| `entry_older_than_180_days_is_deleted_on_record_and_on_open` | R54 |
+| `one_thousand_first_entry_drops_the_oldest` | R54 |
+| `inserting_record_keeps_the_new_row` | R54 |
+| `retention_runs_on_open_without_a_caller_write` | R54 |
+| `retention_limits_are_fixed_constants` | R54 |
+| `retention_never_exceeds_the_caps` (property) | R54 |
+| `age_evicted_query_is_absent_from_the_store_files` | R54, R55 |
+| `cap_evicted_query_is_absent_from_the_store_files` | R54, R55 |
+| `delete_one_removes_only_that_entry` | R55 |
+| `delete_unknown_id_is_idempotent` | R55 |
+| `clear_removes_every_entry` | R55 |
+| `cleared_query_is_absent_from_the_store_files` | R55 |
+| `deleted_query_is_absent_from_the_store_files` | R55 |
+| `secure_delete_is_off_for_index_writes` | R55 |
+| `missing_enabled_key_means_on` | R56 |
+| `disabling_history_stops_recording_and_deletes_in_one_transaction` | R56 |
+| `failed_disable_keeps_the_rows_and_the_flag` | R56 |
+| `enabling_history_does_not_restore_deleted_rows` | R56 |
+| `disabled_history_with_rows_is_cleared_on_open` | R56 |
+| `open_path_wipe_query_is_absent_from_the_store_files` | R55, R56 |
+| `unknown_enabled_value_does_not_record_or_delete` | R54, R56 |
+| `reindex_and_generation_rebuild_keep_history` | R57 |
+| `remove_root_keeps_history` | R57 |
+| `history_rows_survive_in_the_same_database_file` | R57 |
+| `quarantine_does_not_copy_history_into_the_new_database` | R57 |
+| `history_spans_and_errors_omit_query_and_filters` | R58 |
+| `config_snapshot_and_telemetry_omit_history` | R58 |
+| `search_and_start_search_do_not_write_history` | R58 |
+| `history_does_not_change_search_hits` | R58, R59 |
+| `bench_does_not_reference_the_history_api` (inspection) | R58 |
+| `record_search_is_not_called_from_start_search` (inspection) | R59 |
+| `record_search_does_not_hold_inference_or_a_read_snapshot` | R59 |
+| `retention_failure_on_open_is_storage_and_does_not_panic` | R59 |
+| `shell_history_commands_call_one_engine_method` | R60 |
+| `shell_does_not_open_the_metadata_database` (inspection) | R60 |
+| `history_ids_cross_ipc_as_decimal_strings` | R60 |
+
+`cleared_query_is_absent_from_the_store_files`,
+`deleted_query_is_absent_from_the_store_files`,
+`age_evicted_query_is_absent_from_the_store_files`,
+`cap_evicted_query_is_absent_from_the_store_files`, and
+`open_path_wipe_query_is_absent_from_the_store_files` shut the engine down,
+then scan `seeky.db`, `seeky.db-wal`, and `seeky.db-shm`. They do not sleep.
+Retention and the open-path wipe are not exempt from that scan.
+
+`unknown_enabled_value_does_not_record_or_delete` stores a value other than
+absent, `1`, and `0`. `record_search` returns `Ok(None)` and writes nothing,
+and the key is unchanged. An in-policy row remains. An over-age row is still
+removed with the R55 mechanism. Open does not take the R56 wipe.
+`search_history_enabled()` returns `false`.
+
+#### 11.6.2 Benchmark gates
+
+| Gate | Dataset/split | Tier | Threshold | Baseline report |
+|---|---|---|---|---|
+| None | History is a single-row write off the search path. No S*, I*, R*, D*, O*, V*, or Q* behavior changes. | N/A | N/A | N/A |
+
+`secure_delete` stays off for index writes (R55), so indexing I/O is
+unchanged. A history delete's extra page writes and checkpoint are not on
+the query path (R59). Goldens `golden_lexical` and `golden_hybrid_cpu` are
+unchanged. No quality claim.
+
+#### 11.6.3 Inspection
+
+- No engine crate depends on `tauri`. History commands live in the shell and
+  call `Engine` only (R60, ADR-0015).
+- `cargo tree` for the shell still excludes `rusqlite` (R8, R60).
+- `EngineConfigSnapshot` schema stays 2. History adds no snapshot field (R58).
+- `tools/seeky-bench` has no reference to the history methods (R58).
+- `start_search` and the session worker have no call to `record_search` (R59).
+- The two retention constants appear only as the named constants in §11.4.1.
+
+### 11.7 Risks and open questions
+
+Nothing here blocks acceptance. The requirements already pick the
+conservative option. The orchestrator records each choice in the decision
+log; this draft does not edit that file.
+
+| # | Item | Chosen in this draft | Decides | Blocks acceptance? |
+|---|---|---|---|---|
+| 1 | **Schema integer.** SPEC-0006 step 4 (`user_version` 4) is specified; this tree's `LATEST_SCHEMA` is still 3. | The migration is `LATEST_SCHEMA + 1` at the WP-7.10 commit (§11.4.3). It must not share a predecessor with the OCR step. The orchestrator sequences the two commits. | Orchestrator, before the migration merges | No |
+| 2 | **Quarantine.** A corrupt database is moved aside with its history still in the file, and the new database is empty. | Do not copy rows out of the quarantined file (a copy would read untrusted query text and might fail open). SPEC-0006 quarantine is unchanged (R57). | SPEC-0006 owner, only if quarantine should scrub history | No |
+| 3 | **Deletion mechanism.** ADR-0045 decision 6: deleted entries must not be recoverable from the store file. The spec chooses the mechanism. | Every history deletion uses scoped `secure_delete`, an in-transaction overwrite of `query` and `filters_json`, and a WAL checkpoint (R55). That includes delete-one, clear, `set_search_history_enabled(false)`, age and cap eviction on record and on open (R54), the open-path wipe when `search.history.enabled` is `0` (R56), and malformed-row removal on open (R51). Proved by a byte scan of `seeky.db`, `seeky.db-wal`, and `seeky.db-shm` after shutdown, including `age_evicted_query_is_absent_from_the_store_files`, `cap_evicted_query_is_absent_from_the_store_files`, and `open_path_wipe_query_is_absent_from_the_store_files`. Not a process-wide `secure_delete`, so index deletes stay as they are. | Acceptance reviewer | No |
+| 4 | **Filter encoding and folder predicate.** Decision 2 stores the active filters and also says no paths. | Canonical JSON of `MetadataFilter` (§11.4.4). A folder predicate keeps `root_id` and `relative_prefix` because that is the filter the user set. Absolute paths and `ResolvedFilter` are not stored. | Acceptance reviewer | No |
+| 5 | **Enabled flag and unknown values.** | Existing `settings` key `search.history.enabled`. Absent or `1` means on, and `search_history_enabled()` returns `true`. The value `0` means off, returns `false`, and open wipes remaining rows (R56). Any other value makes `record_search` return `Ok(None)` and write nothing, does not change the key, and does not take that wipe. Open still age- and cap-evicts it with the R55 mechanism (R54). `search_history_enabled()` returns `false` for it, so the Settings switch shows off (SPEC-0014 R76). | Acceptance reviewer | No |
+| 6 | **Ids.** A reused SQLite rowid could make a stale delete hit a newer entry. JSON numbers above 2^53 are not safe in the webview. | `AUTOINCREMENT`, and decimal strings on the command boundary (R50, R60). | Acceptance reviewer | No |
+| 7 | **Timestamp unit and the 180-day boundary.** | UTC Unix milliseconds. 180 × 86,400 seconds, strict `<` (R54). The new row survives the cap on the call that inserted it. | Acceptance reviewer | No |
+| 8 | **No query-length cap.** A committed query is stored whole. Truncation would violate "exactly as submitted". The row cap bounds the count, not the row width. | No maximum length in this version. A later ADR can add one if a measurement requires it. | Acceptance reviewer | No |
+
+**Document note.** SPEC-0006 owns `user_version` prose. This section specifies
+the history step because WP-7.10's owned migration lands in `schema.rs`. The
+orchestrator should add a SPEC-0006 changelog sentence when the integer is
+known. This draft cannot edit SPEC-0006.

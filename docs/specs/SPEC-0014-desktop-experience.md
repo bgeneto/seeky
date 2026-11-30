@@ -1,19 +1,21 @@
-# SPEC-0014 — Desktop experience (v1: localization and themes; v2: progressive search UI, folders, filters, settings, preview, tests, security)
+# SPEC-0014 — Desktop experience (v1: localization and themes; v2: progressive search UI, folders, filters, settings, preview, tests, security; v0.6: search history)
 
 | Field | Value |
 |---|---|
-| Status | Accepted (delegated: llm:gemini-4-neon@2026-11-30, ADR-0029; v0.5 CUDA revision for [ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md) / WP-7.11; v1 R1–R17 Accepted 2026-11-27 and v2 R18–R64 Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) remain unchanged) |
-| Version | 0.5 (adds WP-7.11 opt-in CUDA acceleration pack in Settings: R65–R71, §2.2, §3.2, §4.16, §5.13, §6.1 v0.5 tests, §7.5; v1 R1–R17 and v2 R18–R64 unchanged) |
-| Owner | Maintainer (v0.5 revision written by an agent under [ADR-0029](../adr/0029-autonomous-agent-operation.md)) |
-| Phase / work packages | Phase 7 — WP-7.1, WP-7.2 (v1, implemented); WP-7.3–WP-7.9 (v2); WP-7.11 (CUDA pack in Settings) |
-| Crates touched | `seeky-desktop` only (`apps/desktop` React UI, its typed frontend API, the Tauri shell command set and capability file); no engine crate, no engine API, no SPEC-0002 payload |
-| Governing docs | [vision](../product/vision.md) §2 P1–P8, §5.2–§5.3, §6; [ADR-0006](../adr/0006-narrow-webview-capabilities.md); [ADR-0012](../adr/0012-two-themes-minimal-ui-en-pt.md); [ADR-0015](../adr/0015-engine-first-architecture.md); [ADR-0018](../adr/0018-lexical-first-availability.md); [ADR-0021](../adr/0021-no-generative-models-in-product.md); [ADR-0022](../adr/0022-permissive-license-gate.md); [ADR-0023](../adr/0023-multimodal-ready-engine.md); [ADR-0024](../adr/0024-source-code-indexing-opt-in.md); [ADR-0025](../adr/0025-automatic-provider-opt-in-gpu-tier-full-speed.md); [ADR-0027](../adr/0027-progressive-reranking-budget.md); [ADR-0029](../adr/0029-autonomous-agent-operation.md); [ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md); [architecture overview](../architecture/overview.md) §3, §6; [SPEC-0002](SPEC-0002-engine-api.md) §4.3–§4.4, §5.4, §9.4.3–§9.4.5, §10 (v2); [SPEC-0007](SPEC-0007-indexing-pipeline.md) §4.4–§4.5; [SPEC-0011](SPEC-0011-snippet-engine.md) §4.1, §5.5; [SPEC-0012](SPEC-0012-execution-providers-and-npu.md) v0.5 §4.2–§4.3; [SPEC-0013](SPEC-0013-provisioning-and-distribution.md) v0.7 §4.3–§4.5; [SPEC-0008](SPEC-0008-document-extraction.md) §4 (locators, code-indexing setting) |
+| Status | Accepted (delegated: llm:gemini-4-neon@2026-11-30, ADR-0029; v0.5 CUDA revision for [ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md) / WP-7.11; v1 R1–R17 Accepted 2026-11-27 and v2 R18–R64 Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) remain unchanged); v0.6 search-history addendum Draft (R72–R79, not Accepted) |
+| Version | 0.6 (adds WP-7.10 local search history: R72–R79, §2.3, §3.3, §4.17, §5.14, §6.1 v0.6 tests, §7.6; v0.5 R65–R71 and v1 R1–R17 and v2 R18–R64 unchanged) |
+| Owner | Maintainer (v0.5 revision written by an agent under [ADR-0029](../adr/0029-autonomous-agent-operation.md); v0.6 draft written the same way) |
+| Phase / work packages | Phase 7 — WP-7.1, WP-7.2 (v1, implemented); WP-7.3–WP-7.9 (v2); WP-7.10 (search history); WP-7.11 (CUDA pack in Settings) |
+| Crates touched | `seeky-desktop` only (`apps/desktop` React UI, its typed frontend API, the Tauri shell command set and capability file). v0.6 adds six shell commands that project SPEC-0002 §11 and does not implement storage. No engine crate is edited by this spec. |
+| Governing docs | [vision](../product/vision.md) §2 P1–P8, §4, §5.2–§5.3, §6; [ADR-0006](../adr/0006-narrow-webview-capabilities.md); [ADR-0012](../adr/0012-two-themes-minimal-ui-en-pt.md); [ADR-0015](../adr/0015-engine-first-architecture.md); [ADR-0018](../adr/0018-lexical-first-availability.md); [ADR-0021](../adr/0021-no-generative-models-in-product.md); [ADR-0022](../adr/0022-permissive-license-gate.md); [ADR-0023](../adr/0023-multimodal-ready-engine.md); [ADR-0024](../adr/0024-source-code-indexing-opt-in.md); [ADR-0025](../adr/0025-automatic-provider-opt-in-gpu-tier-full-speed.md); [ADR-0027](../adr/0027-progressive-reranking-budget.md); [ADR-0029](../adr/0029-autonomous-agent-operation.md); [ADR-0045](../adr/0045-local-search-history.md); [ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md); [architecture overview](../architecture/overview.md) §3, §6; [SPEC-0002](SPEC-0002-engine-api.md) §4.3–§4.4, §5.4, §9.4.3–§9.4.5, §10 (v2), §11 (search history); [SPEC-0007](SPEC-0007-indexing-pipeline.md) §4.4–§4.5; [SPEC-0011](SPEC-0011-snippet-engine.md) §4.1, §5.5; [SPEC-0012](SPEC-0012-execution-providers-and-npu.md) v0.5 §4.2–§4.3; [SPEC-0013](SPEC-0013-provisioning-and-distribution.md) v0.7 §4.3–§4.5; [SPEC-0008](SPEC-0008-document-extraction.md) §4 (locators, code-indexing setting) |
 | Benchmark gates | None locked and none claimed. No retrieval, indexing, inference, provisioning, or asset-size behavior changes. v2 records UI-side timings as diagnostics for its own report (§6.2); it claims no S*/I*/R*/D*/O*/V*/Q* row |
 
 > **Accepted (v0.5, ADR-0050; delegated: llm:gemini-4-neon@2026-11-30, ADR-0029).** Written to the [template](_template.md). v1
 > (R1–R17) and v2 (R18–R64) remain Accepted; v0.5 adds §2.2, §3.2 (R65–R71),
 > §4.16, §5.13, §6.1 v0.5 component tests, and §7.5 for WP-7.11 (opt-in NVIDIA
-> CUDA acceleration pack in Settings).
+> CUDA acceleration pack in Settings). **v0.6 is Draft, not Accepted.** It adds
+> §2.3, §3.3 (R72–R79), §4.17, §5.14, §6.1 v0.6 tests, and §7.6 for WP-7.10
+> (local search history, ADR-0045). R65–R71 are unchanged.
 
 ## 1. Problem and goal
 
@@ -96,8 +98,8 @@ a surface that an accepted spec already defines (SPEC-0002 §10, SPEC-0007 §4.4
   - result persistence, telemetry, analytics, crash upload, or a network
     request → forbidden (P3, ADR-0010, ADR-0021);
   - search history (persisted queries with their date and time) → **not in
-    v2**; it is required by [ADR-0045](../adr/0045-local-search-history.md)
-    and will be specified in a later version under WP-7.10;
+    v2**; [ADR-0045](../adr/0045-local-search-history.md) requires it, and
+    v0.6 §2.3 specifies it for WP-7.10. R18–R64 do not implement it;
   - generative copy, summaries, chat, AI badges, dashboards, onboarding
     carousels, or decorative metrics → forbidden (ADR-0012, ADR-0021);
   - per-root exclusion editing → **not in v2**: no accepted engine surface
@@ -139,6 +141,33 @@ API in `crates/seeky-engine/src/provision_pack.rs`).
   selection logic (owned by SPEC-0013 v0.7 and SPEC-0012 v0.5); the post-1.0
   GPU quality tier (larger models, ADR-0025 item 6, R62); any "AI" badges,
   decorative GPU metrics, or direct webview network requests (ADR-0012, P3).
+
+### 2.3 Local search history scope (WP-7.10, ADR-0045)
+
+v0.6 adds the History surface ADR-0045 requires. It depends on SPEC-0002 §11
+(the engine log, retention, and commands) and on the Search view (WP-7.3) and
+Settings (WP-7.6).
+
+- **In:** a History disclosure on the Search view; one row per entry showing
+  the query and the local date and time; keyboard operation; selecting an
+  entry restores its query and filters and runs the search; delete one and
+  clear; the Settings on/off switch, which stops recording when the turn-off
+  dialog opens and deletes existing entries only after confirmation
+  (ADR-0045); the commit rule (Enter, open or reveal, or a 2 s dwell);
+  `en`/`pt` keys; component tests with a fake transport.
+- **Out:** storage, retention, and deletion (SPEC-0002 §11); suggestions or
+  autocomplete from history; charts, counts, and dashboards (ADR-0012);
+  grouping of repeated queries; a user setting for 180 days, 1,000 entries,
+  or the dwell; webview persistence of queries or filters (R30, R41).
+
+> **Narrow amendment to R30 and R41 (declared, not a rewrite).** R30 remains
+> the rule for webview storage, logs, the console, and error notices: the
+> desktop does not persist a query, result, title, path, snippet, filter, or
+> selection there. The only persistence of a committed query and its filters
+> is the engine history API, which the desktop calls and does not implement.
+> R41 remains true of the filter draft: it is not kept when the user leaves
+> the view or restarts. Activating a history entry is a new user action that
+> fills the draft; it is not the draft surviving. R65–R71 are not amended.
 
 ## 3. Requirements (EARS)
 
@@ -260,6 +289,24 @@ transport (§4.14, §6.1).
 | SPEC-0014-R69 | When the engine emits `ProviderEvent::GpuTierOffered` for `ProviderKind::Cuda` (SPEC-0012-R10), the desktop shall show at most one dismissible offer banner stating that optional NVIDIA GPU acceleration is available and offering a link to Settings; dismissing it shall persist the dismissal through `dismiss_cuda_pack_offer` so it does not reappear, and hardware detection alone shall never trigger a download or install. | component `cuda_pack_offer_shown_once_and_dismissal_persists`†; component `cuda_pack_offer_never_starts_download_directly`† | Open |
 | SPEC-0014-R70 | Every CUDA-relevant `ProviderRefusal` (`NotPresent`, `DriverUnsupported`, `NotProvisioned`, `ParityFailed`, `PowerPolicy`, `BudgetExceeded`, `NotFasterThanCpu`, `LoadFailed`, `LicenceRefused`) and pack provisioning error (`TermsNotAccepted`, `ArchiveExtractionFailed`, `InsufficientSpace`, `ChecksumMismatch`, `Offline`) shall render a localized `en`/`pt` message naming the condition and actionable next step (such as updating the NVIDIA driver on `DriverUnsupported`), never exposing raw error strings, filesystem paths, or the retired `CudaFrozen` variant. | unit `cuda_refusals_and_pack_errors_have_localized_en_pt_keys`; component `driver_unsupported_refusal_shows_localized_guidance`† | Open |
 | SPEC-0014-R71 | WP-7.11 shall retire the PoC `settings.backend.cuda.detail`, `settings.backend.cuda.description`, and "FP16 Gety export" copy in `settings.backendNotes.body` (and remove `"cuda_frozen"` from the diagnostics enum/catalog), replacing them with the model-neutral CUDA pack strings of §4.16 in both `en.json` and `pt.json`, passing `npm run i18n:check` and `npm run theme:check`, with no "AI" badges or decorative metrics (ADR-0012). | unit `poc_cuda_and_fp16_gety_strings_are_retired`; `npm run i18n:check`; `npm run theme:check` | Open |
+
+### 3.3 Local search history requirements (WP-7.10, Draft v0.6)
+
+R72–R79 are additive for [ADR-0045](../adr/0045-local-search-history.md).
+They do not change R1–R71. Component tests use the WP-7.8 fake transport
+(§4.14). A `†` row needs a document or a key event. Pure commit decisions are
+unit tests of `historyCommit.ts` and do not sleep.
+
+| ID | Requirement | Verification | Status |
+|---|---|---|---|
+| SPEC-0014-R72 | The Search view shall offer a History disclosure that lists entries from `list_search_history` in the engine's order, one row per entry, showing the query as plain text and the local date and time through the existing `dateTime` helper (v1 §4.2, epoch seconds truncated toward zero from `recorded_at_ms`, the user's time zone). The list shall be plain: no chart, no visible count or badge, no dashboard, no grouping of repeated queries, and no suggestion or autocomplete drawn from history. Typing in the query field shall not call `list_search_history`. The disclosure shall start collapsed, and that open/closed state shall not be persisted. Both themes shall render the query and the time. | component `history_list_renders_query_and_local_time`†; component `history_list_keeps_engine_order`†; component `history_rows_are_not_grouped`†; component `history_view_has_no_chart_count_or_suggestion`†; unit `typing_does_not_request_history_suggestions`; component `history_list_renders_in_both_themes`† | Open |
+| SPEC-0014-R73 | History shall be reachable and operable by keyboard alone, in both themes, with a visible focus indicator and no keyboard trap. The disclosure is a tab stop. The list is one tab stop with roving focus: ArrowUp/ArrowDown move one row and stop at the ends, Home/End move to the first/last row, PageUp/PageDown move by the visible page. Enter on a row activates it (R74). Delete removes that row (R77). Escape closes the history list first and returns focus to the disclosure; only when the list is closed does Escape keep the R22 search-cancel behavior. A confirmation dialog traps focus and restores it to the control that opened it. History queries shall not be written into the search status live region. | component `history_disclosure_is_a_keyboard_tab_stop`†; component `history_arrows_home_end_and_page_move`†; component `history_escape_closes_the_list_before_cancelling_search`†; component `history_dialog_focus_is_trapped_and_restored`†; component `history_queries_are_not_announced_on_the_search_status`† | Open |
+| SPEC-0014-R74 | When the user activates a history entry, the desktop shall put that entry's query into the query field and its filters into the filter draft, then start a search through `start_search` with that query and those filters, and shall not filter, sort, or score the rendered list itself. It shall not call `search_with`. A folder predicate shall be sent as stored. If the engine then rejects the restored filter, the existing filter error path applies and the history row stays. Activating an entry is a new committed search (R75) and appends a new history entry rather than reusing the old id. | component `selecting_history_restores_query_and_filters_and_calls_start_search`†; unit `selecting_history_does_not_filter_results_locally`; unit `selecting_history_records_a_new_entry` | Open |
+| SPEC-0014-R75 | The desktop shall call `record_search` only for a committed search, at most once per admitted session, and never for an empty or whitespace-only query. A commit is: Enter in the query field, the Search button, or Retry, recorded when `start_search` is admitted; activating a history entry, recorded when that replay is admitted; opening or revealing a result of a session that is not yet recorded; or the query and filters staying equal to that session's submission for 2,000 ms after its final emission is applied. The dwell constant is `SEARCH_HISTORY_DWELL_MS = 2000` in the desktop commit module, which owns the timer and takes an injected clock. A keystroke that changes the draft, a filter edit, or supersession cancels a pending dwell and is not itself recorded. A session started only by applying filters is recorded by the dwell or by open/reveal, not at admission. A rejected or busy `start_search` is not recorded. The dwell shall not call `start_search`. `record_search` shall not be awaited before the result list is updated, and a record failure shall not fail the session or show the query. While the enabled flag is unknown or false, the desktop shall not record. While the turn-off dialog is open, the desktop shall not record even though the engine flag is still enabled; cancelling that dialog shall resume recording and shall not delete entries (R76). | unit `enter_records_once_on_admission`; unit `search_button_records_once_on_admission`; unit `retry_records_on_admission`; unit `whitespace_submit_records_nothing`; unit `typing_without_submit_records_nothing`; unit `edit_before_dwell_records_nothing`; unit `filter_apply_records_only_after_dwell`; unit `dwell_records_once_when_the_final_emission_stays`; unit `open_or_reveal_records_an_uncommitted_submission`; unit `second_submit_of_the_same_query_records_again`; unit `failed_start_does_not_record`; unit `dwell_does_not_start_a_search`; unit `unknown_or_disabled_flag_does_not_record`; unit `turn_off_dialog_suppresses_recording_until_cancel` | Open |
+| SPEC-0014-R76 | Settings shall show one search-history switch whose checked state is the boolean `search_history_enabled()` returns, not an optimistic local value. The switch shows that boolean, so it is off when the boolean is `false`. An unknown `search.history.enabled` value (neither absent, `1`, nor `0`) makes that getter return `false` (SPEC-0002 R56), and the switch shows off. History is on when the engine reports enabled (the default). Turning the switch on shall call `set_search_history_enabled(true)` and shall not clear entries. Opening the turn-off dialog shall stop recording immediately and shall not delete entries; the dialog shall say that the existing entries will be deleted. Cancelling that dialog shall leave every entry in place and shall resume recording. Only confirming it shall call `set_search_history_enabled(false)`, which deletes the entries. The switch shall be separate from the R47 privacy statement, which gains no consent or analytics control. Settings shall offer no retention, count, or dwell control. | component `history_switch_shows_the_engine_value`†; component `turning_history_off_stops_recording_immediately`†; component `cancelling_history_off_keeps_entries_and_resumes_recording`†; component `confirming_history_off_calls_set_enabled_false`†; component `turning_history_on_does_not_clear`†; component `settings_has_no_history_retention_control`† | Open |
+| SPEC-0014-R77 | The user shall be able to delete the active history entry without a second confirmation, by the Delete key or the row's delete button, which shall call `delete_search_history` for that id only. Focus shall move to the next row, or to the previous row if the deleted row was last, or to the History disclosure if the list is empty. Clear shall be a separate action on the history list: it shall ask for confirmation, and only the confirm action shall call `clear_search_history`. Cancelling clear shall keep every entry. Clear shall not turn history off. | component `delete_entry_calls_the_engine_and_removes_the_row`†; component `history_delete_key_removes_the_active_entry`†; component `clear_history_asks_then_calls_clear`†; component `cancelling_clear_keeps_the_entries`†; component `delete_moves_focus_to_a_neighbour`† | Open |
+| SPEC-0014-R78 | The desktop shall not write a history query, filter, entry, or enabled flag to `localStorage`, `sessionStorage`, the console, a log, a diagnostic, or an error notice, and shall not add a webview capability. History commands shall go through `src/api/desktop.ts` only. A history failure shall show the localized generic history error and shall not include the query, a path, or a raw engine string. The §4.17 keys shall exist in `en` and `pt` with the same placeholders, and `npm run i18n:check` and `npm run theme:check` shall pass. The history UI shall add no "AI" badge, chart, or decorative metric. | unit `history_adds_no_local_storage_key`; unit `history_commands_go_through_desktop_api`; component `history_error_does_not_include_the_query`†; component `history_strings_render_in_english_and_portuguese`†; inspection `history_adds_no_webview_capability`; `npm run i18n:check`; `npm run theme:check` | Open |
+| SPEC-0014-R79 | The desktop shall keep R30 and R41 for the webview: a restart or leaving the Search view shall discard the query draft and the filter draft, and shall not restore them from webview storage. A history entry shall be applied only when the user activates that entry. No preference key shall be added beyond v1 §4.2. | unit `restart_does_not_restore_a_query_or_filter_draft`; unit `history_restore_requires_activating_an_entry`; unit `history_adds_no_preference_key` | Open |
 
 ## 4. Interfaces
 
@@ -1210,6 +1257,56 @@ segments `settings` and `provisioning`):**
 | `provisioning.error.termsNotAccepted` | Accept NVIDIA's licence terms before downloading the GPU pack. | Aceite os termos de licença da NVIDIA antes de baixar o pacote de GPU. |
 | `provisioning.error.archiveExtractionFailed` | Could not extract the downloaded GPU pack archive. Try installing again. | Não foi possível extrair o arquivo baixado do pacote de GPU. Tente instalar novamente. |
 
+### 4.17 Search history UI contract and `en`/`pt` keys (WP-7.10)
+
+v0.6 does not edit the catalog JSON files. The implementation adds the keys
+below to both `en.json` and `pt.json`. They use the existing first segments
+`search` and `settings` and the v1 §4.1 grammar. `{query}` and `{when}` are
+placeholders; the query is user text, never a catalog lookup, and it is
+rendered as a text node.
+
+Commands, each one engine call (SPEC-0002 §11.4.5), are added to
+`src/api/desktop.ts` and nowhere else:
+
+| Command | Engine call | Used by |
+|---|---|---|
+| `record_search` | `record_search` | R75 |
+| `list_search_history` | `list_search_history` | R72 |
+| `delete_search_history` | `delete_search_history` | R77 |
+| `clear_search_history` | `clear_search_history` | R77 |
+| `search_history_enabled` | `search_history_enabled` | R75, R76 |
+| `set_search_history_enabled` | `set_search_history_enabled` | R76 |
+
+The commit policy is a pure module `apps/desktop/src/search/historyCommit.ts`.
+It does not import Tauri, does not read a wall clock, and does not call
+`start_search`. The component schedules the 2,000 ms dwell and feeds the
+module an injected `nowMs`.
+
+| Key | en | pt |
+|---|---|---|
+| `search.history.label` | History | Histórico |
+| `search.history.empty` | No searches yet. | Nenhuma busca ainda. |
+| `search.history.entryLabel` | {query}, {when} | {query}, {when} |
+| `search.history.action.delete` | Delete search | Excluir busca |
+| `search.history.action.clear` | Clear history | Limpar histórico |
+| `search.history.clear.title` | Clear search history? | Limpar o histórico de busca? |
+| `search.history.clear.body` | This deletes every saved search on this computer. | Isto exclui todas as buscas salvas neste computador. |
+| `search.history.clear.confirm` | Delete history | Excluir histórico |
+| `search.history.clear.cancel` | Cancel | Cancelar |
+| `search.history.error` | Could not update search history. | Não foi possível atualizar o histórico de busca. |
+| `settings.history.label` | Search history | Histórico de busca |
+| `settings.history.switch` | Save searches on this computer | Salvar buscas neste computador |
+| `settings.history.hint` | Saved on this computer only. Turning this off deletes the searches already saved. | Salvo somente neste computador. Desligar exclui as buscas já salvas. |
+| `settings.history.disable.title` | Turn search history off? | Desligar o histórico de busca? |
+| `settings.history.disable.body` | Search history stops now, and every saved search on this computer is deleted. | O histórico de busca para agora e todas as buscas salvas neste computador são excluídas. |
+| `settings.history.disable.confirm` | Turn off and delete | Desligar e excluir |
+| `settings.history.disable.cancel` | Cancel | Cancelar |
+| `settings.history.error` | Could not update search history. | Não foi possível atualizar o histórico de busca. |
+
+`settings.history.disable.body` is the confirmation ADR-0045 decision 6
+requires: it says the existing entries will be deleted. `{when}` is the
+string already produced by `dateTime`, not a second format.
+
 ## 5. Behavior details
 
 ### 5.1 Locale resolution and changes
@@ -1541,6 +1638,60 @@ of these messages.
    "AI" badge, GPU utilization meter, or decorative metric is rendered
    (ADR-0012, R71).
 
+### 5.14 Search history on the Search view (WP-7.10, R72–R79)
+
+The commit module is the only place that decides whether a session is
+recorded. Its state is the enabled flag (`null` until
+`search_history_enabled` returns), whether the turn-off dialog is open, and
+at most one pending session: the
+admitted session id, the query and filters passed to `start_search`, whether
+that session was already recorded, and an optional dwell deadline. Events are
+pure. Tests pass `nowMs`; no test waits 2 seconds.
+
+| Event | Effect |
+|---|---|
+| Flag still unknown, enabled is false, or the turn-off dialog is open | Record nothing, even when the engine flag is still enabled because the user has not confirmed. Cancel any dwell. Do not delete entries. |
+| Admitted by Enter, the Search button, or Retry | If enabled, the turn-off dialog is not open, and the query is non-empty, record once now. |
+| Admitted by activating a history entry | If enabled and the turn-off dialog is not open, record once now (a new entry, R74). |
+| Admitted only because filters were applied | Do not record yet. The dwell or an open/reveal may record later. |
+| `start_search` rejected, busy, or not admitted | Do not record. |
+| Final emission applied for the pending session, not yet recorded | If the draft still equals the submitted query and the filters are unchanged, set the deadline to `nowMs + 2000`. |
+| Draft changes, filters change, or the session is superseded before the deadline | Cancel the deadline. Do not record that uncommitted session. An entry already recorded stays recorded. |
+| Open, reveal, or Enter on a result loads the preview for that session | If not yet recorded, enabled, and the turn-off dialog is not open, record once. |
+| Deadline reached and the query and filters are still the submission | If the turn-off dialog is not open, record once and clear the deadline. If it is open, do not record. |
+| Keystrokes that never admit a session | Record nothing. |
+
+Recording calls `record_search` with the query and filters of that
+`start_search` and does not trim them again. The desktop does not wait for
+the call before applying search updates. A failure shows
+`search.history.error` or `settings.history.error` and does not change the
+result list.
+
+The History disclosure on the Search view loads the list when it is opened
+and after a successful record, delete, or clear. It does not poll and it
+does not load while the user is typing. Empty history shows
+`search.history.empty` and no rows. Each row shows the full query, wrapping,
+not clamped to an ellipsis, plus `dateTime`. Two entries in the same
+displayed minute stay two rows.
+
+The Settings switch reads the engine value when Settings opens. Opening the
+turn-off dialog (`settings.history.disable.*`) stops recording immediately:
+the desktop calls no `record_search` while the dialog is open, and it does
+not delete. Cancel closes the dialog, leaves every entry, and resumes
+recording. Confirm is the only path that calls
+`set_search_history_enabled(false)`, which deletes the entries (SPEC-0002
+R56). On calls `set_search_history_enabled(true)`. The privacy statement
+(R47) is unchanged and does not contain this switch.
+
+Delete of one row has no dialog (ADR-0045 requires the confirmation for
+turning history off, not for one row). Clear has its own dialog
+(`search.history.clear.*`) because it deletes every entry; that confirmation
+is a choice of this draft (§7.6 Q2), and cancelling it deletes nothing.
+Clear leaves recording on.
+
+Neither dialog, nor the list, writes to `localStorage`. No new preference
+key is added (R79).
+
 ## 6. Acceptance
 
 ### 6.1 Tests
@@ -1803,6 +1954,59 @@ name the missing surface.
 | `cuda_refusals_and_pack_errors_have_localized_en_pt_keys` | R70 |
 | `driver_unsupported_refusal_shows_localized_guidance`† | R70 |
 | `poc_cuda_and_fp16_gety_strings_are_retired` | R71 |
+| **WP-7.10 (v0.6 search history)** | |
+| `history_list_renders_query_and_local_time`† | R72 |
+| `history_list_keeps_engine_order`† | R72 |
+| `history_rows_are_not_grouped`† | R72 |
+| `history_view_has_no_chart_count_or_suggestion`† | R72 |
+| `typing_does_not_request_history_suggestions` | R72 |
+| `history_list_renders_in_both_themes`† | R72 |
+| `history_disclosure_is_a_keyboard_tab_stop`† | R73 |
+| `history_arrows_home_end_and_page_move`† | R73 |
+| `history_escape_closes_the_list_before_cancelling_search`† | R73 |
+| `history_dialog_focus_is_trapped_and_restored`† | R73 |
+| `history_queries_are_not_announced_on_the_search_status`† | R73 |
+| `selecting_history_restores_query_and_filters_and_calls_start_search`† | R74 |
+| `selecting_history_does_not_filter_results_locally` | R74 |
+| `selecting_history_records_a_new_entry` | R74, R75 |
+| `enter_records_once_on_admission` | R75 |
+| `search_button_records_once_on_admission` | R75 |
+| `retry_records_on_admission` | R75 |
+| `whitespace_submit_records_nothing` | R75 |
+| `typing_without_submit_records_nothing` | R75 |
+| `edit_before_dwell_records_nothing` | R75 |
+| `filter_apply_records_only_after_dwell` | R75 |
+| `dwell_records_once_when_the_final_emission_stays` | R75 |
+| `open_or_reveal_records_an_uncommitted_submission` | R75 |
+| `second_submit_of_the_same_query_records_again` | R75 |
+| `failed_start_does_not_record` | R75 |
+| `dwell_does_not_start_a_search` | R75 |
+| `unknown_or_disabled_flag_does_not_record` | R75 |
+| `turn_off_dialog_suppresses_recording_until_cancel` | R75, R76 |
+| `history_switch_shows_the_engine_value`† | R76 |
+| `turning_history_off_stops_recording_immediately`† | R76 |
+| `cancelling_history_off_keeps_entries_and_resumes_recording`† | R76 |
+| `confirming_history_off_calls_set_enabled_false`† | R76 |
+| `turning_history_on_does_not_clear`† | R76 |
+| `settings_has_no_history_retention_control`† | R76 |
+| `delete_entry_calls_the_engine_and_removes_the_row`† | R77 |
+| `history_delete_key_removes_the_active_entry`† | R73, R77 |
+| `clear_history_asks_then_calls_clear`† | R77 |
+| `cancelling_clear_keeps_the_entries`† | R77 |
+| `delete_moves_focus_to_a_neighbour`† | R77 |
+| `history_adds_no_local_storage_key` | R78, R79 |
+| `history_commands_go_through_desktop_api` | R78 |
+| `history_error_does_not_include_the_query`† | R78 |
+| `history_strings_render_in_english_and_portuguese`† | R72, R78 |
+| `history_adds_no_webview_capability` (inspection) | R78 |
+| `restart_does_not_restore_a_query_or_filter_draft` | R79 |
+| `history_restore_requires_activating_an_entry` | R79 |
+| `history_adds_no_preference_key` | R79 |
+
+v0.6 claims no benchmark gate. History does not change retrieval, indexing,
+or the provisional P-UI timings. The manual two-theme and two-locale check
+for this surface is WP-7.10's, recorded in §6.4, and is not a gate of this
+draft.
 
 A blocked row's tests are written with the row, not before the missing surface
 exists: they exercise the desktop's own behavior over a fake transport, so they
@@ -1899,6 +2103,7 @@ shrinks to native-window and assistive-technology rows afterwards.
 | WP-7.7 | Highlights align with the snippet text and survive a reranked reorder; a snippet with a decomposed accent and a CJK snippet render without splitting a cluster; leading/trailing truncation markers appear only with their flags; a PDF shows its page label, a spreadsheet its sheet/cell, a text file its line; Open opens an allowlisted type and reveals a `.py`; Show in folder always reveals; no path is passed to the webview |
 | WP-7.8 | Every view renders from the fake transport in both locales; keyboard paths of R28/R41 run in component tests; the WebDriver smoke job (if enabled) passes on Windows; a review of `src` finds no `invoke`/`listen` outside `src/api/desktop.ts` |
 | WP-7.9 | CSP: a remote script, a remote stylesheet, and `eval` are all blocked, while the app works; keyboard-only traversal of every v2 surface shows a visible focus ring in both themes; a screen reader announces the result count once per settled emission and the stage change; dialog focus is trapped and restored; reduced motion removes reorder animation; both themes and both locales pass the expanded contrast matrix |
+| WP-7.10 | Keyboard-only: open History, move through entries, activate one (the query and filters return and a search runs), delete one, clear with confirm and with cancel, open the turn-off dialog (a search committed while it is open is not recorded) and cancel (entries remain and recording resumes), then confirm and see the list empty; both themes and both locales show the query, the local time, and no untranslated string; the query field offers no history suggestions; Escape closes History before it cancels a search |
 
 The named manual checks that the requirement rows cite are exercised in the rows
 above: `search_stays_usable_while_indexing_and_downloading` (WP-7.4),
@@ -2034,10 +2239,28 @@ inline block should be corrected; this spec's owned path cannot edit it.
 | 1 | **Opening NVIDIA's external terms URL under strict CSP and narrow capabilities.** ADR-0006 forbids widening the webview capability file with a general `opener` permission, and R57's strict CSP forbids embedding remote frames. | Expose one narrow Rust shell command `open_vendor_terms_url` (§4.16) that validates the requested URL against the exact `terms_url` strings pinned in the compiled-in manifest (strictly HTTPS under `nvidia.com`) before invoking the OS default browser, adding zero webview capabilities. | Acceptance reviewer + WP-7.11 | No |
 | 2 | **Exact NVIDIA terms text and version strings.** The UI displays the pinned `terms_version` and summary text. | Consume `terms_id`, `terms_version`, and `terms_url` from `get_cuda_pack_status` (populated by WP-6.7) rather than hardcoding version numbers in `en.json`/`pt.json`; maintainer confirms the exact EULA/SLA texts in plan §16 before the first manifest containing the CUDA pack is merged. | Maintainer (plan §16) | No |
 
+### 7.6 v0.6 open questions (WP-7.10 search history)
+
+Nothing here blocks acceptance. The requirements already pick the
+conservative option. Storage choices are SPEC-0002 §11.7. The orchestrator
+records these in the decision log; this draft does not edit that file.
+
+| # | Item | Chosen in this draft | Decides | Blocks acceptance? |
+|---|---|---|---|---|
+| 1 | **Where the 2 s dwell lives.** ADR-0045 says the spec fixes the dwell and does not say which process owns the timer. | The desktop commit module owns it (`SEARCH_HISTORY_DWELL_MS = 2000`, injected clock). The engine records only when `record_search` is called (SPEC-0002 R59). A keystroke that never commits is not recorded (R75). | Acceptance reviewer | No |
+| 2 | **Clear-all confirmation.** ADR-0045 requires a confirmation only for turning history off. Clearing every entry is the same loss. | Clear asks (`search.history.clear.*`). One-row delete does not. Cancelling either dialog deletes nothing (R76, R77). | Acceptance reviewer | No |
+| 3 | **Which actions record immediately.** The current Search view starts a session on submit, retry, filter apply, and (once history exists) replay. ADR-0045 names Enter, open or reveal, and the dwell. | Enter, the Search button, and Retry record on admission. History replay records on admission because decision 4 says a repeated search appends an entry. Filter apply waits for the dwell or for open/reveal (R75). | Acceptance reviewer | No |
+| 4 | **List presentation.** ADR-0045 allows grouping if every timestamp stays visible, and forbids counts and dashboards. | No grouping. One row per entry, disclosure collapsed by default, open state not stored (R72). The existing `dateTime` helper formats the local time. | Acceptance reviewer | No |
+| 5 | **Escape.** R22 uses Escape to cancel the active search. | When the history list or a history dialog is open, Escape closes that layer first and does not cancel the search (R73). | Acceptance reviewer | No |
+| 6 | **When recording stops.** ADR-0045 decision 6: turning history off stops recording immediately, and deletes existing entries only after a confirmation. | Opening the turn-off dialog stops recording immediately and does not delete. Cancel leaves every entry and resumes recording. Only confirm calls `set_search_history_enabled(false)`, which deletes the rows (R76, SPEC-0002 R56). | Acceptance reviewer | No |
+
 ## 8. Changelog
 
 | Version | Date | Change |
 |---|---|---|
+| 0.6 | 2026-11-30 | Review correction (PR #138, still Draft): the history switch shows the boolean `search_history_enabled()` returns, so an unknown `search.history.enabled` value shows off (R76, SPEC-0002 R56). The turn-off dialog rules are unchanged. R65–R71 are unchanged. Not Accepted. |
+| 0.6 | 2026-11-30 | Review correction (PR #138, still Draft): opening the turn-off dialog stops recording immediately; cancel keeps every entry and resumes recording; only confirm deletes, through `set_search_history_enabled(false)`. R76, §5.14, and §7.6 Q6. R65–R71 are unchanged. Not Accepted. |
+| 0.6 | 2026-11-30 | **Draft search-history addendum for [ADR-0045](../adr/0045-local-search-history.md) / WP-7.10.** Adds §2.3, §3.3 (R72–R79), §4.17 (shell projections and normative `en`/`pt` keys, catalogs not edited here), §5.14 (commit rule, 2 s dwell, Settings switch), §6.1 v0.6 component tests, a §6.4 manual row, and §7.6. Covers the History list on the Search view, keyboard behavior, restore-and-run, delete and clear, and the on-by-default switch whose off path confirms deletion. R1–R71 are unchanged, including the CUDA revision R65–R71. Not Accepted. |
 | 0.5 | 2026-11-30 | **Draft v0.5 CUDA revision for [ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md) / WP-7.11 (Lane CU1).** Adds §2.2, §3.2 (R65–R71), §4.16 (shell projections, retired PoC keys, and normative `en`/`pt` key table), §5.13 (CUDA pack Settings flow), §6.1 WP-7.11 component tests, and §7.5 open questions. Covers the platform/GPU-gated "GPU acceleration (NVIDIA CUDA)" pack row, size and "results do not change" disclosure, NVIDIA terms acceptance gate, install progress, removal, restart notices, `Cuda` in provider override, background-indexing GPU switch, one-time dismissible offer, localized refusals/errors, and retirement of `settings.backend.cuda.*` PoC strings and "FP16 Gety export" copy. v1 (R1–R17) and v2 (R18–R64) are unchanged. |
 | 0.1 | 2026-11-27 | Initial Draft for desktop experience v1 (WP-7.1 localization and WP-7.2 themes); WP-7.3–WP-7.9 deferred to later versions |
 | 0.1 | 2026-11-27 | Added §7.3 forward decisions for v2 (Full speed, indexing labels, provider override, opt-in GPU tier) from ADR-0025; no v1 requirement changed |
