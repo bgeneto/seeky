@@ -12,6 +12,10 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- **Reranker construction and cache (WP-4.8):** the engine builds an
+  optional cross-encoder pack at open, caches the instance, and falls back
+  to the fusion order on any failure; no pack is named by default and the
+  pack stays outside the 350 MB default download.
 - **Generation lease (WP-4.3):** a reader pins the published generation set
   under the promotion lock and each snapshot opens against the leased
   generation, so a concurrent promotion cannot invalidate a read; dropping

@@ -22,6 +22,26 @@ Entry format:
 
 ## Entries
 
+### D-0137 - The reranker ships constructed but off, and its pack is outside D2 (2026-11-30)
+- By: orchestrator, WP-4.8, SPEC-0010 R44-R49, ADR-0037
+- Question: the cross-encoder construction and cache are ready, but no model may
+  become the default before the Q6/S6 report, and the pack's 195 MB would break
+  the 350 MB D2 set if it were part of it.
+- Evidence: the licence screen admits `hindsight-ai/hs-rerank-1` (MIT, pinned
+  `6bc7caf4…`, 160,582,339 B ONNX) as the primary and
+  `Alibaba-NLP/gte-multilingual-reranker-base` (Apache-2.0) as an export-only
+  reference; `jinaai` (CC-BY-NC) and mmarco (training data) are excluded. The
+  committed WP-0.6 numbers put a 10-pair pass at ≈0.99 s p95, inside S6.
+- Chosen: construct the reranker at open, cache it, fail open, and name no pack
+  by default; the pack is an optional download outside D2 (ADR-0037 decision 2),
+  so ADR-0037/ADR-0040 are unchanged. Adoption waits for Q6 (≥ +3.0 nDCG@10 with
+  a CI excluding zero) and S6 ≤ 1,500 ms at 10 pairs.
+- Revert: delete the pack recipe and the construction module; the ranking
+  config hash and the default path are untouched.
+- Links: [SPEC-0010](../specs/SPEC-0010-ranking-and-fusion.md) R44-R49,
+  [ADR-0037](../adr/0037-d2-default-download-350-mb.md),
+  [PR #129](https://github.com/bgeneto/seeky/pull/129)
+
 ### D-0136 - The test pool waits on a non-decisional pooling path (2026-11-30)
 - By: orchestrator, WP-1.7, SPEC-0004 §5.6, ADR-0029 decision 5
 - Question: step 1b needs the depth-20 `test` pool of the predeclared panel
