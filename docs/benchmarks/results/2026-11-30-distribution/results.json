@@ -1,0 +1,314 @@
+{
+  "schema": 1,
+  "budget_bytes": 25000000,
+  "required_builds": [
+    "windows-x86_64",
+    "macos-aarch64",
+    "macos-x86_64",
+    "linux-x86_64"
+  ],
+  "builds": {
+    "linux-x86_64": {
+      "schema": 1,
+      "build": "linux-x86_64",
+      "target": "x86_64-unknown-linux-gnu",
+      "bundles": [
+        "appimage",
+        "deb"
+      ],
+      "commit": "9fe4bd40f98640e4960c56ab19c20533de713d1c",
+      "run": {
+        "id": "46343425644",
+        "attempt": "1",
+        "workflow": "Release bundles (unsigned, no publish)",
+        "ref": "refs/heads/wp/9.4-distribution"
+      },
+      "source_date_epoch": "1796007069",
+      "builder": {
+        "runner_label": "ubuntu-24.04",
+        "image_os": "ubuntu24",
+        "image_version": "20261122.23.1"
+      },
+      "toolchain": {
+        "rust": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+        "node": "v24.22.3",
+        "npm": "11.19.1",
+        "python": "3.12.16"
+      },
+      "artifacts": [
+        {
+          "build": "linux-x86_64",
+          "os": "linux",
+          "arch": "x86_64",
+          "format": "appimage",
+          "file": "Seeky_0.1.0_amd64.AppImage",
+          "bytes": 89856504,
+          "sha256": "9528155469639e3984190e1ce7e4aae9947d10476a315b09ffaf467676bfaa21",
+          "d1_budget_bytes": 25000000,
+          "d1": "fail",
+          "signature": {
+            "state": "unsigned",
+            "reason": "no signing certificate was supplied; declared unsigned under release.signature_policy=declared (SPEC-0015-R14)"
+          }
+        },
+        {
+          "build": "linux-x86_64",
+          "os": "linux",
+          "arch": "x86_64",
+          "format": "deb",
+          "file": "Seeky_0.1.0_amd64.deb",
+          "bytes": 12021262,
+          "sha256": "57b5bb3cd4557a4223c9c8ae00aebd19d48049d2a1841875f234b86864b98470",
+          "d1_budget_bytes": 25000000,
+          "d1": "pass",
+          "signature": {
+            "state": "unsigned",
+            "reason": "no signing certificate was supplied; declared unsigned under release.signature_policy=declared (SPEC-0015-R14)"
+          }
+        }
+      ]
+    },
+    "macos-aarch64": {
+      "schema": 1,
+      "build": "macos-aarch64",
+      "target": "aarch64-apple-darwin",
+      "bundles": [
+        "dmg"
+      ],
+      "commit": "9fe4bd40f98640e4960c56ab19c20533de713d1c",
+      "run": {
+        "id": "46343425644",
+        "attempt": "1",
+        "workflow": "Release bundles (unsigned, no publish)",
+        "ref": "refs/heads/wp/9.4-distribution"
+      },
+      "source_date_epoch": "1796007069",
+      "builder": {
+        "runner_label": "macos-latest",
+        "image_os": "macos26",
+        "image_version": "20261123.0526.1"
+      },
+      "toolchain": {
+        "rust": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+        "node": "v24.22.3",
+        "npm": "11.19.1",
+        "python": "3.12.10"
+      },
+      "artifacts": [
+        {
+          "build": "macos-aarch64",
+          "os": "macos",
+          "arch": "aarch64",
+          "format": "dmg",
+          "file": "Seeky_0.1.0_aarch64.dmg",
+          "bytes": 10094006,
+          "sha256": "3b88bccb4a9767e39c4f99448a926fa9b4da7d4cd4dfddc1fccb1795dc9d873f",
+          "d1_budget_bytes": 25000000,
+          "d1": "pass",
+          "signature": {
+            "state": "unsigned",
+            "reason": "no signing certificate was supplied; declared unsigned under release.signature_policy=declared (SPEC-0015-R14)"
+          }
+        }
+      ]
+    },
+    "macos-x86_64": {
+      "schema": 1,
+      "build": "macos-x86_64",
+      "target": "x86_64-apple-darwin",
+      "bundles": [
+        "dmg"
+      ],
+      "commit": "9fe4bd40f98640e4960c56ab19c20533de713d1c",
+      "run": {
+        "id": "46343425644",
+        "attempt": "1",
+        "workflow": "Release bundles (unsigned, no publish)",
+        "ref": "refs/heads/wp/9.4-distribution"
+      },
+      "source_date_epoch": "1796007069",
+      "builder": {
+        "runner_label": "macos-latest",
+        "image_os": "macos26",
+        "image_version": "20261123.0526.1"
+      },
+      "toolchain": {
+        "rust": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+        "node": "v24.22.3",
+        "npm": "11.19.1",
+        "python": "3.12.10"
+      },
+      "artifacts": [
+        {
+          "build": "macos-x86_64",
+          "os": "macos",
+          "arch": "x86_64",
+          "format": "dmg",
+          "file": "Seeky_0.1.0_x64.dmg",
+          "bytes": 10818142,
+          "sha256": "b499361ba0979499e156c71007dcf378caa03240b32a39cebd6e46e8c8e67195",
+          "d1_budget_bytes": 25000000,
+          "d1": "pass",
+          "signature": {
+            "state": "unsigned",
+            "reason": "no signing certificate was supplied; declared unsigned under release.signature_policy=declared (SPEC-0015-R14)"
+          }
+        }
+      ]
+    },
+    "windows-x86_64": {
+      "schema": 1,
+      "build": "windows-x86_64",
+      "target": "x86_64-pc-windows-msvc",
+      "bundles": [
+        "msi",
+        "nsis"
+      ],
+      "commit": "9fe4bd40f98640e4960c56ab19c20533de713d1c",
+      "run": {
+        "id": "46343425644",
+        "attempt": "1",
+        "workflow": "Release bundles (unsigned, no publish)",
+        "ref": "refs/heads/wp/9.4-distribution"
+      },
+      "source_date_epoch": "1796007069",
+      "builder": {
+        "runner_label": "windows-latest",
+        "image_os": "win25-vs2026",
+        "image_version": "20261123.321.1"
+      },
+      "toolchain": {
+        "rust": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+        "node": "v24.22.3",
+        "npm": "11.19.1",
+        "python": "3.12.10"
+      },
+      "artifacts": [
+        {
+          "build": "windows-x86_64",
+          "os": "windows",
+          "arch": "x86_64",
+          "format": "msi",
+          "file": "Seeky_0.1.0_x64_en-US.msi",
+          "bytes": 11599872,
+          "sha256": "32ac41f615b72a5edc3f86a336d0bcc9851ba17b9b48b0d66d5bbd2fcd6e2005",
+          "d1_budget_bytes": 25000000,
+          "d1": "pass",
+          "signature": {
+            "state": "unsigned",
+            "reason": "no signing certificate was supplied; declared unsigned under release.signature_policy=declared (SPEC-0015-R14)"
+          }
+        },
+        {
+          "build": "windows-x86_64",
+          "os": "windows",
+          "arch": "x86_64",
+          "format": "nsis",
+          "file": "Seeky_0.1.0_x64-setup.exe",
+          "bytes": 8408055,
+          "sha256": "a0867461251fcf8c6b885c5ce67e8246c9a94d74ec468ce40a1bc520a1c0ad27",
+          "d1_budget_bytes": 25000000,
+          "d1": "pass",
+          "signature": {
+            "state": "unsigned",
+            "reason": "no signing certificate was supplied; declared unsigned under release.signature_policy=declared (SPEC-0015-R14)"
+          }
+        }
+      ]
+    }
+  },
+  "artifacts": [
+    {
+      "build": "linux-x86_64",
+      "os": "linux",
+      "arch": "x86_64",
+      "format": "appimage",
+      "file": "Seeky_0.1.0_amd64.AppImage",
+      "bytes": 89856504,
+      "sha256": "9528155469639e3984190e1ce7e4aae9947d10476a315b09ffaf467676bfaa21",
+      "d1_budget_bytes": 25000000,
+      "d1": "fail",
+      "signature": {
+        "state": "unsigned",
+        "reason": "no signing certificate was supplied; declared unsigned under release.signature_policy=declared (SPEC-0015-R14)"
+      }
+    },
+    {
+      "build": "linux-x86_64",
+      "os": "linux",
+      "arch": "x86_64",
+      "format": "deb",
+      "file": "Seeky_0.1.0_amd64.deb",
+      "bytes": 12021262,
+      "sha256": "57b5bb3cd4557a4223c9c8ae00aebd19d48049d2a1841875f234b86864b98470",
+      "d1_budget_bytes": 25000000,
+      "d1": "pass",
+      "signature": {
+        "state": "unsigned",
+        "reason": "no signing certificate was supplied; declared unsigned under release.signature_policy=declared (SPEC-0015-R14)"
+      }
+    },
+    {
+      "build": "macos-aarch64",
+      "os": "macos",
+      "arch": "aarch64",
+      "format": "dmg",
+      "file": "Seeky_0.1.0_aarch64.dmg",
+      "bytes": 10094006,
+      "sha256": "3b88bccb4a9767e39c4f99448a926fa9b4da7d4cd4dfddc1fccb1795dc9d873f",
+      "d1_budget_bytes": 25000000,
+      "d1": "pass",
+      "signature": {
+        "state": "unsigned",
+        "reason": "no signing certificate was supplied; declared unsigned under release.signature_policy=declared (SPEC-0015-R14)"
+      }
+    },
+    {
+      "build": "macos-x86_64",
+      "os": "macos",
+      "arch": "x86_64",
+      "format": "dmg",
+      "file": "Seeky_0.1.0_x64.dmg",
+      "bytes": 10818142,
+      "sha256": "b499361ba0979499e156c71007dcf378caa03240b32a39cebd6e46e8c8e67195",
+      "d1_budget_bytes": 25000000,
+      "d1": "pass",
+      "signature": {
+        "state": "unsigned",
+        "reason": "no signing certificate was supplied; declared unsigned under release.signature_policy=declared (SPEC-0015-R14)"
+      }
+    },
+    {
+      "build": "windows-x86_64",
+      "os": "windows",
+      "arch": "x86_64",
+      "format": "msi",
+      "file": "Seeky_0.1.0_x64_en-US.msi",
+      "bytes": 11599872,
+      "sha256": "32ac41f615b72a5edc3f86a336d0bcc9851ba17b9b48b0d66d5bbd2fcd6e2005",
+      "d1_budget_bytes": 25000000,
+      "d1": "pass",
+      "signature": {
+        "state": "unsigned",
+        "reason": "no signing certificate was supplied; declared unsigned under release.signature_policy=declared (SPEC-0015-R14)"
+      }
+    },
+    {
+      "build": "windows-x86_64",
+      "os": "windows",
+      "arch": "x86_64",
+      "format": "nsis",
+      "file": "Seeky_0.1.0_x64-setup.exe",
+      "bytes": 8408055,
+      "sha256": "a0867461251fcf8c6b885c5ce67e8246c9a94d74ec468ce40a1bc520a1c0ad27",
+      "d1_budget_bytes": 25000000,
+      "d1": "pass",
+      "signature": {
+        "state": "unsigned",
+        "reason": "no signing certificate was supplied; declared unsigned under release.signature_policy=declared (SPEC-0015-R14)"
+      }
+    }
+  ],
+  "missing_builds": [],
+  "d1": "fail"
+}
