@@ -424,6 +424,60 @@ fn plan_parse_accepts_the_grid_and_rejects_unknown_keys() {
     assert!(ChunkPlan::parse("chars,overlap=-1").is_err());
 }
 
+// ADR-0033 decision 2 and SPEC-0008 §4.5 v0.5: the accepted target recipe is
+// structure-aware anchored chunking at 256/32/24 with the heading path on. It
+// is a named plan, not a default: the deployed chunker remains CHARS_BASELINE,
+// and `ChunkRecipe::DEFAULT` still holds the pre-amendment 384/48 until the
+// measured report the ADR asks for exists.
+#[test]
+fn adr_0033_target_recipe_is_pinned() {
+    let plan = ChunkPlan::ADR_0033_TARGET;
+    assert_eq!(
+        ChunkPlan::parse("structure,target=256,overlap=32,min=24,header=1"),
+        Ok(plan)
+    );
+    let ChunkStrategy::Structure(recipe) = plan.strategy else {
+        panic!("the ADR-0033 target is a structure plan");
+    };
+    assert_eq!(recipe.target_tokens, 256);
+    assert_eq!(recipe.overlap_tokens, 32);
+    assert_eq!(recipe.min_tokens, 24);
+    assert_eq!(recipe.heading_path_format, 1);
+    assert!(plan.heading_header);
+    assert_eq!(plan.max_chunks_per_file, 2_000);
+    assert_ne!(plan, ChunkPlan::STRUCTURE_DEFAULT);
+    // SPEC-0008-R20: the chunking key is the canonical recipe JSON's hash, so a
+    // target move must produce a different recipe and a new generation.
+    assert_ne!(
+        recipe.canonical_json(),
+        ChunkRecipe::DEFAULT.canonical_json()
+    );
+    assert!(recipe.canonical_json().contains("\"target_tokens\":256"));
+}
+
+// ADR-0033 decision 3: the target recipe's chunks and their embedding inputs
+// stay inside the ceiling the spec permits (twice the target, header charged).
+#[test]
+fn adr_0033_target_keeps_chunks_and_embedding_inputs_inside_the_budget() {
+    let doc = prose(24);
+    let plan = ChunkPlan::ADR_0033_TARGET;
+    let (chunks, _) = chunk_with_plan(&doc, &plan, &CancelToken::new());
+    assert!(!chunks.is_empty());
+    let ceiling = 256 * 2;
+    for chunk in &chunks {
+        assert!(
+            chunk.token_estimate <= ceiling,
+            "chunk estimate {} exceeds the target ceiling {ceiling}",
+            chunk.token_estimate
+        );
+        let input = estimate_tokens(&super::super::embedding_input(&doc, chunk, 1));
+        assert!(
+            input <= ceiling,
+            "embedding input of {input} tokens exceeds the target ceiling {ceiling}"
+        );
+    }
+}
+
 // WP-2.10: the incremental estimator used by the window walk is the estimator
 // the recipe records.
 #[test]

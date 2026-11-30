@@ -522,6 +522,22 @@ fn canonical_recipe_json_is_stable() {
     assert!(!json.contains("model"));
 }
 
+// Recorded conflict (2026-11-30, WP-2.6/WP-2.10): ADR-0033 decision 2 and
+// SPEC-0008 §4.5 v0.5 name 256/32 as the target, but `seeky-core`'s
+// `ChunkRecipe::DEFAULT` still holds the pre-amendment 384/48. The constant is
+// outside this work package's paths (`seeky-core`), and moving it also changes
+// `seeky-engine`'s grid-parse test, so this test pins the current values to
+// force a deliberate migration: the change must land with the measured report,
+// the `seeky-core` edit, and that engine test. It is not an endorsement of
+// 384/48. `ChunkPlan::ADR_0033_TARGET` is the target recipe itself.
+#[test]
+fn chunk_recipe_default_still_holds_the_recorded_384_48_values() {
+    assert_eq!(ChunkRecipe::DEFAULT.target_tokens, 384);
+    assert_eq!(ChunkRecipe::DEFAULT.overlap_tokens, 48);
+    assert_eq!(ChunkRecipe::DEFAULT.min_tokens, 24);
+    assert_eq!(ChunkRecipe::DEFAULT.heading_path_format, 1);
+}
+
 // SPEC-0008-R15: language metadata never changes chunking or the embedding
 // input.
 #[test]
@@ -845,7 +861,7 @@ fn generated_document(seed: u64) -> ExtractedDocument {
 fn generated_chunk_estimates_never_exceed_the_ceiling() {
     for seed in [1u64, 7, 23, 101, 4_099] {
         let document = generated_document(seed);
-        for target in [24u32, 40, 96, 384] {
+        for target in [24u32, 40, 96, 256, 384] {
             let recipe = ChunkRecipe {
                 target_tokens: target,
                 overlap_tokens: target / 8,
