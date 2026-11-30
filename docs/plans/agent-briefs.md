@@ -2123,7 +2123,9 @@ the desktop app still runs most of the PoC path. On `main` at `1282370`:
   only when `SEEKY_CHUNK_PROFILE` is set for a benchmark; the default open
   path uses `AsBuiltExtraction`, which indexed 5,589 of 9,000 `sdc-s`
   documents in B0;
-- no embedding model is named anywhere in the engine or shell; a build finds
+- no embedding model is named anywhere in the engine or shell (ADR-0042 now
+  makes shipping one a matter of the WP-6.1/6.2 rework plus a maintainer
+  publish, with no key or bucket); a build finds
   a model only through the dev override `SEEKY_MODEL_DIR`, so a user gets
   lexical and filename search only;
 - the WP-2.6 recommendation (`bekko-a8m`, MIT, best deployed nDCG and the
@@ -2233,8 +2235,11 @@ docs/benchmarks/results/2026-11-30-b1/. No model weights in git.
 MUST: a `model.json` manifest for bekko-a8m produced by tools/model-export,
 with parity vectors; the provisioning catalog names it as the default text
 embedder pack; a dev build with `SEEKY_MODEL_DIR` pointing at the exported
-pack returns semantic results in the app. Publishing the pack (signing key,
-bucket, manifest upload) is a hard stop: queue it in plan §16, do not do it.
+pack returns semantic results in the app. Publishing follows ADR-0042 (no
+key, no bucket): once the WP-6.1/6.2 rework lands, the maintainer triggers the
+publish workflow, publishes the draft `assets-<manifest_id>` release, and merges
+the manifest PR. Those three steps are maintainer actions: queue them, do not
+do them.
 
 PROVE: the B1 report from docs/benchmarks/_report-template.md on `sdc-v1` dev
 (and on `sdc-v2` dev if it is published before the run): B0 versus the
@@ -2286,6 +2291,48 @@ test:unit).
 Report: PR links, the requirement-to-test table, screenshots, and proposed
 records.
 ```
+
+### Lane W5: pinned manifest and GitHub release publishing (WP-6.1/6.2 rework)
+
+```text
+TASK: re-implement SPEC-0013 v0.5 R1-R5, R13, R15, and R16 for ADR-0042, so
+that a model pack can reach users without a key or a bucket. Read ADR-0042 and
+SPEC-0013 v0.5 fully. BRANCH: wp/6.1-pinned-manifest.
+
+READ: ADR-0042, SPEC-0013 v0.5 (§3.1, §3.2, §4.1-§4.8, §5.1-§5.6, §6.1,
+§6.3), the merged crates/seeky-provision and tools/seeky-publish, ADR-0022,
+AGENTS.md §6.
+
+OWNED PATHS: crates/seeky-provision/** (including the new
+`manifests/<channel>.json`, which starts as a manifest with no assets until
+W2's pack is published), tools/seeky-publish/**, and a new
+`.github/workflows/publish-assets.yml` (`workflow_dispatch` only,
+`contents: write` for that job only, creates a draft release). Do NOT touch
+crates/seeky-engine (W1 and W2), the UI, deny.toml, the SPEC-0015 release tool
+(R29/R31 are WP-9.x), the plan, CHANGELOG, or the indexes.
+
+MUST: the release build embeds the committed manifest bytes and never fetches
+a manifest, key, or signature. Requests are `<source>/<sha256>`, and redirects
+are followed only to HTTPS. Bundles are hash-named entries. `ManifestRejected`
+replaces `SignatureRejected`. The debug-only `dev_manifest` override warns and
+is recorded. The publisher uploads to the draft release `assets-<manifest_id>`
+behind a store trait with a fake, re-downloads and re-hashes every file, and
+writes the manifest last. The Ed25519 code stays dormant or is removed, and no
+release path calls it.
+
+TESTS FIRST: every SPEC-0013 v0.5 §6.1 row for R1-R5, R13, R15, and R16, named
+as listed. Keep R8-R12 and R14 green unchanged.
+
+Green: AGENTS.md §5 Rust checks, including `cargo deny check`.
+STOP: a new dependency is needed; GitHub's download host behaves in a way R8
+cannot handle (report what you observed; do not work around it); a change is
+needed outside the owned paths.
+Report: PR link, requirement-to-test table, the workflow text, and proposed
+records (plan 6.1/6.2 rows, SPEC-0013 statuses, CHANGELOG line).
+```
+
+W5 runs in parallel with W1, W2, and W4 (no shared paths). The maintainer's
+first publish follows W5 and W2.
 
 ### Exit check (maintainer, manual)
 
