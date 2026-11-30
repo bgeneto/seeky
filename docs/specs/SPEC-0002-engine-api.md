@@ -6,7 +6,7 @@
 | Version | 0.10 (API v1; v1.1 evaluation extension implemented by WP-1.2; §5.5 golden-baseline clause added 2026-11-29; API v2 progressive search accepted for WP-4.3; API v2.1 adds the terminal-failure transport) |
 | Owner | Maintainer |
 | Phase / work packages | Phase 0 — WP-0.2, WP-0.3; Phase 1 — prerequisite for WP-1.2, WP-1.6, and B0 (SPEC-0003 H1); Phase 4 — WP-4.3, and the API prerequisite for WP-7.3–WP-7.5, WP-7.7 |
-| Crates touched | `seeky-core`, `seeky-extract`, `seeky-infer`, `seeky-store`, `seeky-search`, `seeky-engine`, `seeky-desktop`; v1.1 adds no crate and no shell change; v2 adds session and update types to `seeky-core`, a progressive emission seam to `seeky-search`, session runner and config plumbing to `seeky-engine`, and three shell commands |
+| Crates touched | `seeky-core`, `seeky-extract`, `seeky-infer`, `seeky-store`, `seeky-search`, `seeky-engine`, `seeky-desktop`; v1.1 adds no crate and no shell change; v2 adds session and update types to `seeky-core`, a progressive emission seam to `seeky-search`, session runner and config plumbing to `seeky-engine`, and three shell commands; v2.1 adds `SessionMessage`/`SessionFailure` to `seeky-engine` |
 | Governing docs | [ADR-0003](../adr/0003-hybrid-retrieval-rrf.md); [ADR-0006](../adr/0006-narrow-webview-capabilities.md); [ADR-0015](../adr/0015-engine-first-architecture.md); [ADR-0016](../adr/0016-cpu-first-npu-ready-execution.md); [ADR-0019](../adr/0019-single-inference-engine.md); [ADR-0023](../adr/0023-multimodal-ready-engine.md); [ADR-0024](../adr/0024-source-code-indexing-opt-in.md); [ADR-0027](../adr/0027-progressive-reranking-budget.md); [architecture overview](../architecture/overview.md) §3, §4, §6; [retrieval engine](../architecture/retrieval-engine.md) §3, §6, §8, §10; [methodology](../benchmarks/methodology.md) §3.2, §5.1; [SPEC-0001](SPEC-0001-workspace-and-crate-boundaries.md); [SPEC-0003](SPEC-0003-evaluation-harness.md); [SPEC-0007](SPEC-0007-indexing-pipeline.md) §4.5; [SPEC-0010](SPEC-0010-ranking-pipeline.md) §4.3–§5.1; [SPEC-0011](SPEC-0011-snippet-engine.md) §4; [SPEC-0013](SPEC-0013-provisioning-and-distribution.md) §4.4; [conformance audit](../validation/poc-conformance-audit.md) A7–A9 |
 | Benchmark gates | v1: None. Ranked output must be identical to the pre-extraction snapshot (R3, R4). v1.1: enables Q3 Recall@100 and the S1–S5 / query-embedding measurements for SPEC-0003 but defines and claims no budget. v2: claims S1, S2, S3, S4, and S6 for the progressive path and S5 for interference (§10.6.2); all provisional until the budgets ADR |
 
@@ -177,7 +177,8 @@ Error message texts may differ from the PoC; error conditions may not.
 
 Each command body is a call plus error mapping; no other logic. v2 adds exactly
 one declared exception (§10.4.5): `start_search` also runs the forwarding loop
-that moves engine-produced updates onto a Tauri channel, and it contains no
+that moves engine-produced updates and the one terminal failure message onto a
+Tauri channel, and it contains no
 search, ranking, filter, or snippet logic.
 
 ## 5. Behavior details
@@ -303,7 +304,7 @@ behavior. Index and search timings must not be claimed better or worse.
 
 | Version | Date | Change |
 |---|---|---|
-| 0.10 | 2026-11-30 | API v2.1: `start_search`'s channel carries `SessionMessage` (`Update` or one typed `Failed`), with a category-only payload and untagged serialization so an update's wire bytes are unchanged; §10.4.1/§10.4.5. R35 stays Open (its named failure test is not yet the shipped one); R46's transport note is satisfied by the WP-4.3 tests. |
+| 0.10 | 2026-11-30 | API v2.1: `start_search`'s channel carries `SessionMessage` (`Update` or one typed `Failed`), defined in `seeky-engine` with a category-only payload and untagged serialization so an update's wire bytes are unchanged; §10.4.1/§10.4.5. R35 stays Open (its named failure test is not yet the shipped one); R46's verification list gains the shell terminal test. |
 | 0.1 | 2026-11-27 | Initial draft of API v1 |
 | 0.2 | 2026-11-27 | Accepted; open allowlist decided: source files are never opened directly (ADR-0024) |
 | 0.2 | 2026-11-27 | WP-0.2 implemented R2-R4, the engine halves of R1/R6, and R9-R16; R5, R7, R8, and the shell halves of R1/R6 remain for WP-0.3 |
@@ -1147,7 +1148,7 @@ Dependency map for the consuming specs and phases:
 
 ### 10.4 Interfaces
 
-#### 10.4.1 Session types (in `seeky-core`, re-exported by `seeky-engine`)
+#### 10.4.1 Session types (v2 types in `seeky-core`, re-exported by `seeky-engine`; the API v2.1 `SessionMessage`, `SessionFailure`, and `SessionFailureCause` are in `seeky-engine`, re-exported to the shell)
 
 `SearchRequest`, `SearchOptions`, `SearchMode`, `MetadataFilter`, `DepthReport`,
 `FilterReport`, `SearchResponse`, `SearchHit`, `SearchTelemetry`,
@@ -1173,6 +1174,17 @@ pub enum SessionMessage {
 pub struct SessionFailure {
     pub session_id: SessionId,
     pub cause: SessionFailureCause, // store | generation_unavailable | shutdown_timeout | ranking | internal
+}
+
+/// Serialized snake_case; exactly these five values.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionFailureCause {
+    Store,
+    GenerationUnavailable,
+    ShutdownTimeout,
+    Ranking,
+    Internal,
 }
 ```
 
@@ -1389,7 +1401,7 @@ or error changes.
 
 | Command | Engine call | Change from v1 |
 |---|---|---|
-| `start_search(query, limit, filters, channel)` | `start_search` with `Supersession::CancelActiveInteractive` and the optional `MetadataFilter`, then a forwarder loop over `next_timeout` on a blocking thread that sends each update on the channel | new |
+| `start_search(query, limit, filters, channel)` | `start_search` with `Supersession::CancelActiveInteractive` and the optional `MetadataFilter`, then a forwarder loop over `next_timeout` on a blocking thread that sends each update, and at most one terminal failure message, on the channel | new |
 | `cancel_search(session_id)` | `SearchSession::cancel` from the shell's registry | new |
 | `get_capabilities` | `capabilities` | new |
 | `search_documents(query, limit)` | `search` | unchanged; kept until WP-7.3 migrates the UI |
@@ -1820,6 +1832,7 @@ fixtures, fake models for component failures, and no network.
 | `interactive_session_filter_metadata_failure_is_typed` | R45 |
 | `search_with_still_rejects_interactive_filters` | R45, R41 |
 | `forwarder_sends_every_update_in_order` | R46 |
+| `failed_outcome_maps_to_one_terminal_message` | R46 |
 | `forwarder_stops_on_finished` | R46 |
 | `stale_session_updates_are_discarded` | R46 |
 | `session_spans_are_one_per_stage_and_privacy_safe` | R47 |
