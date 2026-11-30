@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 
 mod analyzer;
+mod bm25;
 mod db;
 mod error;
 #[cfg(feature = "filename-challenger")]

@@ -4836,6 +4836,7 @@ dependencies = [
  "blake3",
  "fs4",
  "fst",
+ "proptest",
  "rusqlite",
  "seeky-core",
  "serde",

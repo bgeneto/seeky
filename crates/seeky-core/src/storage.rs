@@ -409,6 +409,50 @@ pub struct QueryVector<'a> {
     pub values: &'a [f32],
 }
 
+/// BM25 `k1` and `b` carried to a lexical backend with the query
+/// (SPEC-0010-R34, WP-4.6).
+///
+/// The values are configuration, per analyzer family, and never a backend
+/// default: a backend that cannot honor a non-default pair fails with
+/// [`IndexError::Backend`] instead of silently substituting its own constants.
+/// The query-time carrier is the reversible choice — it changes no stored data
+/// and starts no generation rebuild — while the same values recorded in a
+/// generation build key would turn every tuning point into a new index.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bm25Parameters {
+    /// Term-frequency saturation (`k1`); `0.0` disables saturation.
+    pub k1: f64,
+    /// Length-normalization weight (`b`) in `[0, 1]`; `0.0` ignores length.
+    pub b: f64,
+}
+
+impl Bm25Parameters {
+    /// The FTS5 built-in scorer's constants, the as-built behavior.
+    pub const FTS5_DEFAULT: Self = Self { k1: 1.2, b: 0.75 };
+
+    /// Whether this pair is the backend's as-built default.
+    #[must_use]
+    pub fn is_default(self) -> bool {
+        self == Self::FTS5_DEFAULT
+    }
+
+    /// Validate the documented range: finite `k1 >= 0` and `b` in `[0, 1]`.
+    ///
+    /// # Errors
+    ///
+    /// [`IndexError::InvalidBm25Parameters`] for a negative, non-finite, or
+    /// out-of-range value.
+    pub fn validate(self) -> Result<Self, IndexError> {
+        if !self.k1.is_finite() || self.k1 < 0.0 {
+            return Err(IndexError::InvalidBm25Parameters);
+        }
+        if !self.b.is_finite() || !(0.0..=1.0).contains(&self.b) {
+            return Err(IndexError::InvalidBm25Parameters);
+        }
+        Ok(self)
+    }
+}
+
 /// Lexical (BM25) retrieval (SPEC-0006-R20).
 pub trait LexicalIndex: Send + Sync {
     /// Identity and capabilities of this instance.
@@ -425,6 +469,38 @@ pub trait LexicalIndex: Send + Sync {
         filter: UnitFilter<'_>,
         limit: usize,
     ) -> Result<Vec<Scored<PassageId>>, IndexError>;
+
+    /// The same ranking with explicit BM25 `k1`/`b` (SPEC-0010-R34).
+    ///
+    /// `None` or [`Bm25Parameters::FTS5_DEFAULT`] runs the backend's as-built
+    /// scorer, so the default path is byte-identical. A non-default pair must be
+    /// honored; a backend that cannot honor it returns
+    /// [`IndexError::Backend`] with a non-zero code rather than overriding the
+    /// caller's values with its own constants.
+    ///
+    /// # Errors
+    ///
+    /// The typed index failures of SPEC-0006 section 4.6 and
+    /// [`IndexError::InvalidBm25Parameters`].
+    fn search_with_bm25(
+        &self,
+        query: &LexicalQuery,
+        bm25: Option<Bm25Parameters>,
+        filter: UnitFilter<'_>,
+        limit: usize,
+    ) -> Result<Vec<Scored<PassageId>>, IndexError> {
+        match bm25 {
+            None => self.search(query, filter, limit),
+            Some(parameters) if parameters.is_default() => self.search(query, filter, limit),
+            Some(parameters) => {
+                parameters.validate()?;
+                Err(IndexError::Backend {
+                    backend: self.descriptor().backend,
+                    code: 1,
+                })
+            }
+        }
+    }
 }
 
 /// Filename/path retrieval over files (SPEC-0006-R20).
@@ -942,6 +1018,9 @@ pub enum IndexError {
         /// Backend-specific error code.
         code: i32,
     },
+    /// BM25 `k1`/`b` are outside their documented range (SPEC-0010-R34).
+    #[error("invalid BM25 parameters")]
+    InvalidBm25Parameters,
 }
 
 /// Failures of the store (SPEC-0006 section 4.6).
