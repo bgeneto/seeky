@@ -1,0 +1,127 @@
+{
+  "categories": [
+    {
+      "agreement": 0.7443991853360489,
+      "category": "conceptual",
+      "changed_pairs": 251,
+      "compared_pairs": 982,
+      "low_confidence": false,
+      "queries": 37,
+      "undecided_pairs": 270,
+      "verdicts": {
+        "accept": 1,
+        "fix_grades": 25,
+        "fix_query": 9,
+        "reject": 2
+      }
+    },
+    {
+      "agreement": 0.9467084639498433,
+      "category": "cross_language",
+      "changed_pairs": 34,
+      "compared_pairs": 638,
+      "low_confidence": false,
+      "queries": 34,
+      "undecided_pairs": 569,
+      "verdicts": {
+        "accept": 1,
+        "fix_grades": 11,
+        "fix_query": 16,
+        "reject": 6
+      }
+    },
+    {
+      "agreement": 0.5281138790035588,
+      "category": "exact_identifier",
+      "changed_pairs": 663,
+      "compared_pairs": 1405,
+      "low_confidence": true,
+      "queries": 40,
+      "undecided_pairs": 0,
+      "verdicts": {
+        "fix_grades": 2,
+        "reject": 38
+      }
+    },
+    {
+      "agreement": 0.7843915343915344,
+      "category": "exploratory",
+      "changed_pairs": 163,
+      "compared_pairs": 756,
+      "low_confidence": false,
+      "queries": 35,
+      "undecided_pairs": 50,
+      "verdicts": {
+        "accept": 4,
+        "fix_grades": 27,
+        "fix_query": 3,
+        "reject": 1
+      }
+    },
+    {
+      "agreement": 0.41930379746835444,
+      "category": "filename_partial",
+      "changed_pairs": 734,
+      "compared_pairs": 1264,
+      "low_confidence": true,
+      "queries": 40,
+      "undecided_pairs": 217,
+      "verdicts": {
+        "fix_grades": 8,
+        "fix_query": 3,
+        "needs_adjudication": 3,
+        "reject": 26
+      }
+    },
+    {
+      "agreement": 0.31523871811641596,
+      "category": "known_item",
+      "changed_pairs": 1047,
+      "compared_pairs": 1529,
+      "low_confidence": true,
+      "queries": 44,
+      "undecided_pairs": 69,
+      "verdicts": {
+        "fix_grades": 2,
+        "fix_query": 1,
+        "needs_adjudication": 1,
+        "reject": 40
+      }
+    },
+    {
+      "agreement": 0.7078651685393258,
+      "category": "mixed_semantic_metadata",
+      "changed_pairs": 26,
+      "compared_pairs": 89,
+      "low_confidence": false,
+      "queries": 23,
+      "undecided_pairs": 0,
+      "verdicts": {
+        "accept": 2,
+        "fix_grades": 21
+      }
+    },
+    {
+      "agreement": 0.3244929797191888,
+      "category": "needle_in_haystack",
+      "changed_pairs": 866,
+      "compared_pairs": 1282,
+      "low_confidence": true,
+      "queries": 49,
+      "undecided_pairs": 168,
+      "verdicts": {
+        "fix_query": 4,
+        "needs_adjudication": 2,
+        "reject": 43
+      }
+    }
+  ],
+  "change_rate": 0.476274386406545,
+  "changed_pairs": 3784,
+  "compared_pairs": 7945,
+  "pool_queries": 302,
+  "review": "sdc-v2-dev.deepseek-v4.1-flash.prompt-v1.jsonl",
+  "reviewed_queries": 302,
+  "schema_version": 1,
+  "threshold": 0.7
+}
