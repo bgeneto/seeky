@@ -57,7 +57,7 @@ ONNX Runtime CPU runtime). Digests are from
 
 | Candidate | Revision | Deployed variant | Graph bytes | Graph SHA-256 | Parity group | Licence | Status |
 |---|---|---|---:|---|---|---|---|
-| `bekko-a8m` | `c721113d59a1d91b447450324f51c4b3332c924a` | `text-published_mixed` | 130,099,924 | `5f9c543bc1ca125809c7f17e7b0a1a8e9cb7905390aeef0f533c04590982a4f8` | `pg-v1-ca5f41703f7a43aa` | MIT (model card) | provisional default; **baseline of the comparison** |
+| `bekko-a8m` | `c721113d59a1d91b447450324f51c4b3332c924a` | `text-published_mixed` | 130,099,924 | `5f9c543bc1ca125809c7f17e7b0a1a8e9cb7905390aeef0f533c04590982a4f8` | `pg-v1-ca5f41703f7a43aa` | MIT (model card) | default (ADR-0048); **baseline of the comparison** |
 | `bekko-a25m` | `44f0b8af0f487acd0ccf1a7cb7ae7a29a6dfc09c` | `text-published_mixed` | 199,301,096 | `a5045c73fad086717810fd8c8aebcb72468b786f2eb8e05781bf4374dd11e718` | `pg-v1-0ba0edf7b4c6ff51` | MIT (model card) | candidate; a named compact revert candidate |
 | `granite-97m-r2` | `835ad14087e140460703cf0fae09f97d469d65c2` | `text-fp16` | 195,257,532 | `ae194b7cad7d3813a1ae0ba213c7f4d11ff471c701b55ed53fc56c2577dcebbc` | `pg-v1-12498b472b1f9fb7` | Apache-2.0 | candidate; fp16 is the smallest parity-passing graph and the Stage B deployed variant |
 | Mid tier (conditional) | — | — | — | — | — | Apache-2.0 (all three) | **not resolved, not in this comparison** |
