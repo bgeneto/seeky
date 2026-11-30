@@ -17,8 +17,8 @@ use seeky_core::{
     TaggedVector, TextEmbedder,
 };
 use seeky_engine::{
-    Engine, ProvisionCapabilities, ProvisionEvent, ProvisionEventSink, ProvisionStatusSource,
-    ProvisioningLink, SearchRequest, SemanticParity,
+    Engine, ProvisionCapabilities, ProvisionEvent, ProvisionEventSink, ProvisionSnapshot,
+    ProvisionStatusSource, ProvisioningLink, SearchRequest, SemanticParity,
 };
 use seeky_provision::{InstalledAsset, ProvisionedMetadata, derive_capabilities};
 use std::sync::{Arc, Mutex, RwLock};
@@ -129,6 +129,14 @@ impl ProvisionStatusSource for FakeProvisioner {
         *self.parity.lock().unwrap() = parity;
         let after = self.capabilities();
         self.publish(&before, &after);
+    }
+
+    fn snapshot(&self) -> ProvisionSnapshot {
+        let mut snapshot = seeky_provision::snapshot(&self.metadata, &self.parity.lock().unwrap());
+        // The fake layers explicit failures over the derived value, exactly as
+        // its `capabilities` does, so the snapshot's capability half equals it.
+        snapshot.capabilities = self.capabilities();
+        snapshot
     }
 }
 
@@ -300,6 +308,62 @@ fn capability_state_survives_restart_from_installed_set() -> common::TestResult 
     ));
     let engine = lexical_engine_with_link(&test_dir, link)?;
     assert_eq!(engine.capabilities(), first);
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// SPEC-0013-R17, R19: the engine exposes the provisioner's capability and
+/// path-free coverage snapshot, and its capability half is the same value the
+/// engine reports.
+#[test]
+fn provision_snapshot_reports_capabilities_and_coverage() -> common::TestResult {
+    let test_dir = TestDir::new("capability-snapshot")?;
+    let sink = Arc::new(RecordingProvisionSink::default());
+    let link = Arc::new(ProvisioningLink::new(sink));
+    let source =
+        Arc::new(FakeProvisioner::new(&installed_semantic_assets()).with_sink(link.sink()));
+    link.attach(source.clone());
+    let engine = lexical_engine_with_link(&test_dir, link)?;
+
+    let snapshot = engine.provision_snapshot();
+    assert_eq!(snapshot.capabilities, engine.capabilities());
+    let embedding = snapshot
+        .coverage
+        .iter()
+        .find(|row| row.class == seeky_core::AssetClass::EmbeddingModel)
+        .expect("embedding coverage");
+    assert!(embedding.installed);
+    assert_eq!(embedding.assets, 1);
+    let ocr = snapshot
+        .coverage
+        .iter()
+        .find(|row| row.class == seeky_core::AssetClass::OcrPack)
+        .expect("ocr coverage");
+    assert!(!ocr.installed);
+    assert_eq!(
+        engine.capabilities().state(CapabilityKind::Semantic),
+        &CapabilityState::Provisioning
+    );
+
+    // Parity moves the capability half to Ready; coverage is unchanged.
+    source.set_semantic_parity(SemanticParity::Passed);
+    let snapshot = engine.provision_snapshot();
+    assert_eq!(snapshot.capabilities, engine.capabilities());
+    assert!(snapshot.capabilities.is_ready(CapabilityKind::Semantic));
+    assert_eq!(
+        snapshot
+            .coverage
+            .iter()
+            .find(|row| row.class == seeky_core::AssetClass::EmbeddingModel)
+            .expect("embedding coverage")
+            .assets,
+        1
+    );
+
+    // The snapshot carries no path or user identifier.
+    let text = format!("{snapshot:?}");
+    assert!(!text.contains(&test_dir.0.to_string_lossy().to_string()));
+    assert!(!text.contains('\\'));
     engine.shutdown()?;
     Ok(())
 }

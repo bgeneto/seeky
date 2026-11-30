@@ -28,7 +28,7 @@ use seeky_core::{
     SearchUpdate, SessionConfig, SessionId, Supersession, TextEmbedder,
 };
 use seeky_infer::{ModelRegistry, OrtRuntimeConfig};
-use seeky_provision::SemanticParity;
+use seeky_provision::{ProvisionSnapshot, SemanticParity};
 use seeky_search::{
     DenseQuery, DenseQuerySource, EmissionObserver, EmissionPayload, ProgressiveOptions,
     QueryEnvironment, RerankWiring, SnippetWiring,
@@ -478,6 +478,20 @@ fn provisioning(state: &Inner) -> Option<Arc<ProvisioningLink>> {
 /// and lexical search are ready, and everything that needs an asset is not.
 fn capabilities_of(state: &Inner) -> ProvisionCapabilities {
     provisioning(state).map_or_else(lexical_first_capabilities, |link| link.capabilities())
+}
+
+/// The capability value plus path-free installed coverage (SPEC-0013-R17-R19).
+///
+/// Without a provisioner the engine reports the install-time capability truth
+/// and no installed coverage: there is no installed set to cover.
+fn provision_snapshot_of(state: &Inner) -> ProvisionSnapshot {
+    provisioning(state).map_or_else(
+        || ProvisionSnapshot {
+            capabilities: lexical_first_capabilities(),
+            coverage: Vec::new(),
+        },
+        |link| link.snapshot(),
+    )
 }
 
 /// Whether the semantic capability is `Ready`. With no provisioner attached
@@ -1172,6 +1186,17 @@ impl Engine {
     #[must_use]
     pub fn capabilities(&self) -> ProvisionCapabilities {
         capabilities_of(&self.inner)
+    }
+
+    /// The provisioner's capability value plus path-free installed coverage
+    /// (SPEC-0013-R17-R19). This is the snapshot the engine consumes: its
+    /// `capabilities` half equals [`Engine::capabilities`], and its `coverage`
+    /// half reports which asset classes are installed without a path or a user
+    /// identifier. Per-root semantic coverage stays
+    /// [`Engine::semantic_coverage`].
+    #[must_use]
+    pub fn provision_snapshot(&self) -> ProvisionSnapshot {
+        provision_snapshot_of(&self.inner)
     }
 
     /// Install the shell's provider diagnostics sink (SPEC-0012 §4.3).
@@ -2361,12 +2386,17 @@ fn run_session_pass(
 ) -> std::result::Result<(), SessionError> {
     let _span =
         tracing::info_span!("search.session", session = state.id().0, limit = job.limit).entered();
-    // One snapshot pins the generation for the session's whole life
-    // (SPEC-0002 §10.5.3). It is a WAL reader: it never blocks the single
-    // writer, and no engine mutex is held while it lives.
+    // A lease pins the generation for the session's whole life; each snapshot
+    // opened from it reads that generation even if a writer promotes another
+    // one mid-session (SPEC-0002 §10.5.3, R31). The lease is released when the
+    // pass ends, so garbage collection can reclaim the generation afterwards.
+    let lease = inner
+        .store
+        .lease()
+        .map_err(|error| SessionError::from_store(&error))?;
     let snapshot = inner
         .store
-        .read()
+        .read_leased(&lease)
         .map_err(|error| SessionError::from_store(&error))?;
     let allowed = match &job.filter {
         Some(filter) => Some(
