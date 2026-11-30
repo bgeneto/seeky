@@ -123,11 +123,22 @@ def test_offline_stages_make_no_network_calls(tmp_path, monkeypatch):
                 str(license_dir),
                 "--out",
                 str(workspace / "manifest"),
+                "--load-check-records",
+                "2",
             ]
         )
         == 0
     )
     assert (workspace / "manifest" / "model.json").is_file()
+    parity_rows = [
+        line
+        for line in (workspace / "manifest" / "parity_text.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
+        if line
+    ]
+    assert len(parity_rows) == 2
+    assert {json.loads(line)["kind"] for line in parity_rows} == {"passage", "query"}
     assert calls == []
     # Static-QDQ without dev calibration is refused before any model byte moves.
     assert (

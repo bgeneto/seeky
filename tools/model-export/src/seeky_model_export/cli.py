@@ -21,7 +21,7 @@ from .deadline import (
 from .encoder_run import run_encoder_gate
 from .export_run import ExportError, export_candidate
 from .florence_run import run_florence_gate
-from .manifest_run import ManifestError, emit_manifest
+from .manifest_run import DEFAULT_LOAD_CHECK_RECORDS, ManifestError, emit_manifest
 from .models import EMBEDDERS, PROXY_RERANKER, RERANKERS
 from .npu_run import run_npu_gate
 from .ocr_data import render_ocr_pages
@@ -151,6 +151,16 @@ def build_parser() -> argparse.ArgumentParser:
     manifest.add_argument("--parity-report", required=True)
     manifest.add_argument("--license-dir", required=True)
     manifest.add_argument("--out", required=True)
+    manifest.add_argument(
+        "--load-check-records",
+        type=int,
+        default=DEFAULT_LOAD_CHECK_RECORDS,
+        help=(
+            "parity records copied into the manifest's load check, taken from the "
+            "start of parity-<component>.jsonl in file order; the full report stays "
+            f"untouched (default: {DEFAULT_LOAD_CHECK_RECORDS})"
+        ),
+    )
     manifest.add_argument("--timeout-seconds", type=float, default=DEFAULT_TIMEOUT_SECONDS)
 
     screen = subcommands.add_parser("screen", help="Stage A screening over the dev split")
@@ -289,6 +299,7 @@ def _dispatch(args: argparse.Namespace, workspace: Path, deadline: Deadline | No
             license_dir=args.license_dir,
             out_dir=Path(args.out),
             deadline=deadline,
+            load_check_records=args.load_check_records,
         )
         print(
             json.dumps(
