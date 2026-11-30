@@ -10,6 +10,7 @@ use std::time::Duration;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State};
 
+mod projections;
 mod sessions;
 
 use sessions::{CancelOutcome, SearchFilters, SessionRegistry};
@@ -280,6 +281,12 @@ pub fn run() {
                 app: app.handle().clone(),
             });
             let engine = Engine::open(config, events).context("open seeky engine")?;
+            // SPEC-0014 §4.8.2: the `provider-diagnostics` channel. Additive to
+            // the frozen v1 `index-progress`/`index-health` sink above, which it
+            // neither replaces nor duplicates.
+            engine.set_provider_event_sink(Arc::new(projections::tauri_provider_sink(
+                app.handle().clone(),
+            )));
             app.manage(engine);
             app.manage(Arc::new(SessionRegistry::default()));
             Ok(())
@@ -299,7 +306,13 @@ pub fn run() {
             cancel_search,
             get_capabilities,
             get_document,
-            open_document
+            open_document,
+            projections::get_index_status,
+            projections::set_index_mode,
+            projections::reindex,
+            projections::config_snapshot,
+            projections::get_provider_diagnostics,
+            projections::reveal_document
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

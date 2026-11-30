@@ -22,17 +22,21 @@ pub use engine::{
     Engine, EngineConfig, EngineError, EngineEvents, ResolvedEngineConfig, pdfium_library_name,
 };
 pub use provider::{MAX_RETAINED_PROVIDER_EVENTS, ProviderSettings};
+// The indexing and provider values the desktop's §4.8.1 projections return are
+// re-exported here so the shell names them through `seeky-engine` and never
+// depends on `seeky-core` directly (deny.toml's wrapper matrix).
 pub use seeky_core::{
     Backend, CandidateDepths, CapabilityFailure, CapabilityKind, CapabilityState, Counts,
     DeliveryStage, DepthReport, DocId, DocumentView, EngineInfo, EngineStatus, FileSignature,
     FilterApplication, FilterKind, FilterMode, FilterReport, FilterSupport, FolderFilter,
-    HardwareProfile, HitSnippet, IndexHealth, IndexProgress, IndexSummary, MeasurementTable,
-    MetadataFilter, ModelIdentity, ProviderAvailability, ProviderDiagnostics, ProviderEvent,
+    GovernorMode, GovernorStatus, HardwareProfile, HitSnippet, IndexHealth, IndexProgress,
+    IndexStatus, IndexSummary, MeasurementTable, MetadataFilter, ModelIdentity,
+    PROVIDER_DIAGNOSTICS_SCHEMA_VERSION, ProviderAvailability, ProviderDiagnostics, ProviderEvent,
     ProviderEventSink, ProviderId, ProviderKind, ProviderPolicy, ProviderRefusal, ProviderState,
-    ProvisionCapabilities, QueryCacheConfig, QueryEmbeddingProbe, QueryEmbeddingTiming, Root,
-    RootCoverage, RootId, SearchHit, SearchMode, SearchOptions, SearchOutcome, SearchRequest,
-    SearchResponse, SearchSessionOptions, SearchStage, SearchTelemetry, SearchUpdate, SessionId,
-    StageTiming, Supersession, Workload,
+    ProvisionCapabilities, QueryCacheConfig, QueryEmbeddingProbe, QueryEmbeddingTiming,
+    ReindexScope, Root, RootCoverage, RootId, SearchHit, SearchMode, SearchOptions, SearchOutcome,
+    SearchRequest, SearchResponse, SearchSessionOptions, SearchStage, SearchTelemetry,
+    SearchUpdate, SessionId, StageTiming, Supersession, Workload,
 };
 pub use seeky_provision::{ProvisionEvent, ProvisionEventSink, SemanticParity};
 pub use session::{SearchPoll, SearchSession, SessionError, SessionOutcome};
