@@ -835,6 +835,11 @@ roadmap (§6), with the date.
   without touching any other cached decision (D-0122).
 
 ### Changed
+- **CI PR turnaround:** temporarily gated `Hardware-free tests` (Windows and
+  Ubuntu) and `Fuzz smoke (per parser family)` off `pull_request` runs in
+  `.github/workflows/ci.yml`; both still run on `push` to `main` and
+  `workflow_dispatch` (and fuzzing continues nightly/weekly in
+  `.github/workflows/fuzz-soak.yml`).
 - The 1.0 progressive ranking default turns **MMR off** (ADR-0051): **53.43**
   weighted nDCG@10 on `sdc-v2` dev against 51.69 for the old default
   (+1.74 [0.82, 2.83]), removing a 12.63-point `mixed_semantic_metadata`

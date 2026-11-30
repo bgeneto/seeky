@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -66,6 +67,9 @@ jobs:
 
   test:
     name: Hardware-free tests (${{ matrix.os }})
+    # Temporarily gated off PRs to keep PR turnaround under ~2 min; still runs
+    # on push to main and workflow_dispatch.
+    if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
@@ -224,6 +228,9 @@ jobs:
 
   fuzz-smoke:
     name: Fuzz smoke (per parser family)
+    # Temporarily gated off PRs to keep PR turnaround under ~2 min; still runs
+    # on push to main, workflow_dispatch, and nightly/weekly via fuzz-soak.yml.
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
