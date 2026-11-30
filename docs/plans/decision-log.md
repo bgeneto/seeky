@@ -22,6 +22,23 @@ Entry format:
 
 ## Entries
 
+### D-0141 - ADR-0046 accepted; the BM25 carrier is the query-time one (2026-11-30)
+- By: acceptance reviewer `llm:deepseek-flash@2026-11-30`, recorded by the orchestrator
+- Question: accept the query-time BM25 carrier over a generation build key.
+- Evidence: `as_built_default_is_byte_identical` (stock path unchanged),
+  `bm25_parameters_reach_the_lexical_query` (configured pair reaches the
+  backend), `non_decomposable_expression_is_typed_not_overridden` (an explicit
+  pair the backend cannot honor is `InvalidBm25Parameters`, never a silent
+  stock fallback), and `bm25_carrier_default_matches_the_length_config` (the
+  duplicated constants cannot desync). SPEC-0006 §4.6 lists the variant (v0.5).
+- Chosen: accept the ADR; no default value changes (1.2/0.75 stay) and no
+  rebuild or migration is needed to tune a value. The first review rejected a
+  silent fallback on the identifier expression, which PR #132 fixed.
+- Revert: remove `search_with_bm25`, `Bm25Parameters` and the one call site; no
+  stored state changes.
+- Links: [ADR-0046](../adr/0046-bm25-parameters-with-the-query.md),
+  [SPEC-0010](../specs/SPEC-0010-ranking-pipeline.md) R34, PR #127, PR #132
+
 ### D-0140 - ADR-0048 accepted; the stack is final for 1.0 (2026-11-30)
 - By: acceptance reviewer `llm:deepseek-flash@2026-11-30`, recorded by the orchestrator
 - Question: confirm the 1.0 default retrieval stack on the `dev` split under

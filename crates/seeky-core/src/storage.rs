@@ -414,7 +414,9 @@ pub struct QueryVector<'a> {
 ///
 /// The values are configuration, per analyzer family, and never a backend
 /// default: a backend that cannot honor a non-default pair fails with
-/// [`IndexError::Backend`] instead of silently substituting its own constants.
+/// [`IndexError::Backend`] instead of silently substituting its own constants;
+/// the shipped SQLite backend returns [`IndexError::InvalidBm25Parameters`] for
+/// a query form it cannot decompose.
 /// The query-time carrier is the reversible choice — it changes no stored data
 /// and starts no generation rebuild — while the same values recorded in a
 /// generation build key would turn every tuning point into a new index.
@@ -474,9 +476,10 @@ pub trait LexicalIndex: Send + Sync {
     ///
     /// `None` or [`Bm25Parameters::FTS5_DEFAULT`] runs the backend's as-built
     /// scorer, so the default path is byte-identical. A non-default pair must be
-    /// honored; a backend that cannot honor it returns
-    /// [`IndexError::Backend`] with a non-zero code rather than overriding the
-    /// caller's values with its own constants.
+    /// honored; a backend that cannot honor it returns a typed error —
+    /// [`IndexError::InvalidBm25Parameters`] for the shipped SQLite backend, or
+    /// [`IndexError::Backend`] with a non-zero code for another backend — rather
+    /// than overriding the caller's values with its own constants.
     ///
     /// # Errors
     ///

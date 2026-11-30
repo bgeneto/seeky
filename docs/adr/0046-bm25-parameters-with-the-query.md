@@ -1,11 +1,11 @@
 # ADR-0046 - BM25 k1/b travel with the lexical query
 
-- **Status:** Proposed (delegated review pending, ADR-0029)
+- **Status:** Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029)
 - **Date:** 2026-11-30
 - **Related:** WP-4.6 (SPEC-0010-R34); [ADR-0003](0003-fusion-and-ranking-baseline.md)
   (RRF stays the fusion default); [ADR-0019](0019-single-inference-engine.md);
   [SPEC-0010](../specs/SPEC-0010-ranking-pipeline.md) R34;
-  [SPEC-0006](../specs/SPEC-0006-generations-and-consistency.md) R31/R37;
+  [SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md) R31/R37;
   [PR #127](https://github.com/bgeneto/seeky/pull/127), [PR #132](https://github.com/bgeneto/seeky/pull/132);
   decision log D-0083, D-0131.
 
@@ -29,7 +29,7 @@ were considered:
 **Adopt carrier A.** `Bm25Parameters` (validated) is an additive parameter on
 `LexicalIndex::search_with_bm25`; `FTS5_DEFAULT` reproduces SQLite's values;
 a backend that cannot honour explicit parameters returns a typed error
-(request `InvalidBm25Parameters`) rather than silently ignoring them; the stock
+(the `InvalidBm25Parameters` variant) rather than silently ignoring them; the stock
 `search` fallback exists only for the as-built pair and for an absent carrier. `seeky-search` reads
 `RankingConfig.length.bm25_k1/b` and takes the stock `search` path for the
 as-built pair, so the shipped bytes are unchanged: `as_built_default_is_byte_identical`
