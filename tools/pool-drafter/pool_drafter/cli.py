@@ -261,12 +261,6 @@ def _adjudication_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--max-tokens", type=int, default=2048)
     parser.add_argument("--timeout", type=float, default=300.0)
     parser.add_argument(
-        "--reasoning-effort",
-        choices=("low", "medium", "high"),
-        default=None,
-        help="gateway reasoning budget for the adjudicator; unset keeps the endpoint default",
-    )
-    parser.add_argument(
         "--no-json-mode",
         dest="json_mode",
         action="store_false",
@@ -346,7 +340,7 @@ def _adjudicate(args) -> int:
         if args.limit < 1:
             raise AdjudicationError("--limit must be 1 or higher")
         evidences = evidences[: args.limit]
-    client = OpenAICompatibleClient(url, args.model, key, max_tokens=args.max_tokens, timeout=args.timeout, reasoning_effort=args.reasoning_effort, json_mode=args.json_mode)
+    client = OpenAICompatibleClient(url, args.model, key, max_tokens=args.max_tokens, timeout=args.timeout, json_mode=args.json_mode)
     context = AdjudicationContext(
         load_adjudication_prompt(), client, args.model, args.adjudicated_by, set_id, base_set_id, args.split
     )

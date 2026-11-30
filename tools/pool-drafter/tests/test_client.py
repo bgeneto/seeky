@@ -66,9 +66,9 @@ class FatalStatusTests(unittest.TestCase):
         self.assertEqual(result.finish_reason, "stop")
 
 
-    def test_reasoning_effort_is_sent_only_when_configured(self):
-        # A gateway reasoning budget is opt-in; unset must keep the request
-        # exactly as before, so an endpoint that rejects the field is unaffected.
+    def test_reasoning_effort_is_never_sent(self):
+        # The request must never carry a reasoning/effort parameter; the
+        # endpoint decides its own budget (D-0130).
         calls = []
 
         def capture(request, timeout=None):
@@ -79,11 +79,9 @@ class FatalStatusTests(unittest.TestCase):
             OpenAICompatibleClient("https://example.invalid/v1", "m", "k").complete(
                 [{"role": "user", "content": "x"}]
             )
-            OpenAICompatibleClient(
-                "https://example.invalid/v1", "m", "k", reasoning_effort="medium"
-            ).complete([{"role": "user", "content": "x"}])
         self.assertNotIn("reasoning_effort", calls[0])
-        self.assertEqual(calls[1]["reasoning_effort"], "medium")
+        self.assertNotIn("reasoning", calls[0])
+        self.assertNotIn("effort", calls[0])
 
     def test_json_mode_off_sends_no_response_format(self):
         # vLLM's xgrammar can fail to advance its FSM on Qwen replies; without

@@ -22,6 +22,20 @@ Entry format:
 
 ## Entries
 
+### D-0130 - Requests never set a reasoning or effort parameter (2026-11-30)
+- By: maintainer directive, recorded by the orchestrator; supersedes D-0124
+- Question: may the pool-drafter send `reasoning_effort` to choose a cheaper,
+  faster adjudicator path?
+- Evidence: the maintainer's directive is that the tool must never send or set
+  reasoning/effort; the parameter also produced empty, truncated replies
+  (`finish_reason: length`, `content_chars: 0`) that read as parser failures.
+- Chosen: remove the option entirely. `OpenAICompatibleClient` has no such
+  field, `adjudicate` has no `--reasoning-effort` flag, the launcher passes
+  none, and a test asserts the request carries no reasoning/effort key. The
+  endpoint's own default governs. `--max-tokens` stays as a response cap.
+- Revert: only a superseding ADR-0029 decision can reintroduce the parameter.
+- Links: D-0124 (superseded), [D-0129](decision-log.md)
+
 ### D-0129 - The adjudicator runs at a 32,768-token budget (2026-11-30)
 - By: orchestrator, WP-1.7, SPEC-0004 §5.5
 - Question: after switching the adjudication to `--no-json-mode`, the run

@@ -726,6 +726,9 @@ roadmap (§6), with the date.
   (D-0030; the frozen v1 snapshot is untouched).
 
 ### Fixed
+- Pool-drafter requests never set a reasoning or effort parameter; the option
+  added for the adjudication is removed and the endpoint's default governs
+  (D-0130, supersedes D-0124).
 - `seeky-bench compare` refuses to pair reports whose `system.config_hash`
   values differ and names both; `--allow-config-change ADR-NNNN` records an
   intentional re-baseline.
