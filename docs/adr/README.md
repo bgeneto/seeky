@@ -63,3 +63,4 @@ Template: [`_template.md`](_template.md).
 | [0038](0038-release-1-0-cpu-only-npu-deferred.md) | Release 1.0 ships CPU-only; NPU acceleration is deferred | Accepted (maintainer decision, 2026-11-29) |
 | [0039](0039-config-snapshot-v2-rebaseline.md) | The v2 config-snapshot schema re-baselines the WP-1.8 smoke gate | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) |
 | [0040](0040-locked-budgets-v1.md) | Locked budgets v1 (S/I/R/D; O/V provisional) | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) |
+| [0041](0041-checkout-independent-order-and-identity.md) | Checkout-independent deterministic order and document identity | Proposed |

@@ -22,6 +22,30 @@ Entry format:
 
 ## Entries
 
+### D-0117 - The checkout-independent order and identity work is proposed, not implemented (2026-11-30)
+- By: orchestrator, WP-1.7
+- Question: D-0099 (tie order follows the absolute-path `doc_id`) and D-0100
+  (an index is not reconstructible from its record) block attributable
+  cross-rebuild comparisons; what is the rule, and may it be implemented now?
+- Options: implement the cheapest change (root-relative tie-break) immediately,
+  do the full identity change now, or write the decision first.
+- Chosen: [ADR-0041](../adr/0041-checkout-independent-order-and-identity.md) is
+  Proposed with a three-part rule: same-tree/same-commit comparisons until it
+  lands; tie-break by root-relative path before `doc_id`, which needs a
+  SPEC-0002 R18/R41 amendment and a re-captured fixture; then
+  `doc_id = hash(root_key, rel_path)` with a declared root key and a schema
+  bump; in parallel, record manifest hash, generator profile/seed, chunking
+  recipe, and mtime policy in `index.metadata.json`. No engine code changes
+  until a separate reviewer accepts the ADR (ADR-0029).
+- Why not implement now: the order change is a ranking behavior change that
+  freezes a new v1 order and invalidates the current golden; the identity change
+  is a schema bump. Both must be measured as their own before/after, and the
+  sdc-v2 B0 is same-tree, so neither blocks it.
+- Revert: amend the Proposed ADR; nothing is implemented.
+- Links: [ADR-0041](../adr/0041-checkout-independent-order-and-identity.md),
+  [D-0099](decision-log.md), [D-0100](decision-log.md),
+  [SPEC-0002](../specs/SPEC-0002-engine-api.md), [SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md)
+
 ### D-0116 - A prompt-v1 reject is not applied to sdc-v2 without whole-corpus evidence (2026-11-30)
 - By: orchestrator, SPEC-0004 5.6/ADR-0026
 - Question: the 109 completed reviews carry 81 `reject` verdicts (74 %), most

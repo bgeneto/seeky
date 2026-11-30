@@ -12,6 +12,16 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- ADR-0041 (Proposed): checkout-independent deterministic order and document
+  identity. Same-tree/same-commit comparisons stay mandatory until it lands; a
+  root-relative tie-break, a declared root key for `doc_id` with a schema bump,
+  and an additive index sidecar (manifest hash, generator profile/seed,
+  chunking recipe, mtime policy) are the proposed steps. No code implements it
+  before acceptance (D-0117).
+- `tools/sdc-v2 filter-review` (D-0116): drops review verdicts the pooled
+  evidence cannot justify (default `reject`), keeps the rest byte for byte, and
+  reports the per-verdict counts; the sdc-v2 post-review flow applies the
+  filtered log.
 - SPEC-0004-R24 validators and named tests (WP-1.7): the depth-20 pool union,
   known/manual candidates, frozen-pool coverage and test-panel precedence are
   checked by `sdc-generator`, with `pool_unjudged` in `judgments validate`;

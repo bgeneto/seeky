@@ -709,7 +709,11 @@ Rules:
   stop, and the reject policy).
 - **Next:** top up the reviewer endpoint (or supply another non-drafter key),
   finish the review, adjudicate the changed grades and the rejects, assemble
-  and publish sdc-v2, then the B0 re-baseline and the final report.
+  and publish sdc-v2, then the B0 re-baseline and the final report. An
+  acceptance reviewer should accept or amend
+  [ADR-0041](../adr/0041-checkout-independent-order-and-identity.md) (Proposed:
+  checkout-independent order and identity) before the cross-rebuild comparison
+  work resumes.
 
 Kept current by the commit that completes or changes an action: remove
 finished items and add the next ones, so this list never points at done work.
