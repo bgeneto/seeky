@@ -997,16 +997,15 @@ The maintainer accepted every proposal below as written on 2026-11-27.
 | 10 | Telemetry stage boundaries need refactoring the PoC search function. | Reuse the §5.3 span boundaries; if a boundary cannot be measured without changing behavior, omit that stage rather than inventing a value. | Implementer | No |
 | 11 | A SPEC-0004 `extensions` filter could mean the file suffix or the corpus `format`; they differ for `scanned-pdf` and `scanned-image`. | Filter the indexed file suffix (the user's `ext:` intent); the harness validates that every declared filter token is a real suffix in the corpus. Change the definition only if the maintainer reads `format` as normative. | Maintainer | No |
 
-## 10. API v2 progressive search (Draft)
+## 10. API v2 progressive search
 
-> **Status: Draft, written 2026-11-29 for WP-4.3.** §1–§9 are the binding
-> Implemented v1/v1.1 contract and are not changed, except for the narrow R25
-> amendment declared in §10.3 and the `start_search` transport exception in
-> §4.4. §10 is additive, is not implemented by WP-4.3 until it is Accepted,
-> keeps every v1/v1.1 search-result, command, and golden contract, and declares
-> the versioned v1.1 diagnostics/snapshot bumps and the additive
-> `EngineError::SearchBusy` variant of §10.5.9. The maintainer or a delegated
-> acceptance reviewer (ADR-0029) accepts it.
+> **Status: Accepted 2026-11-29 (delegated, ADR-0029) and implemented by
+> WP-4.3.** §1–§9 are the binding Implemented v1/v1.1 contract and are not
+> changed, except for the narrow R25 amendment declared in §10.3 and the
+> `start_search` transport exception in §4.4. §10 is additive, keeps every
+> v1/v1.1 search-result, command, and golden contract, and declares the
+> versioned v1.1 diagnostics/snapshot bumps and the additive
+> `EngineError::SearchBusy` variant of §10.5.9.
 
 ### 10.1 Problem and goal
 
