@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "area": "chunking",
+  "corpus": "sdc-s",
+  "split": "dev",
+  "model": "bekko-a8m",
+  "note": "WP-2.10 Stage B pair: the code-default 384/48 recipe against the ADR-0033 target 256/32, same embedder and ranking config. The profile is the SEEKY_CHUNK_PROFILE benchmark override; every index/eval is a fresh process. This file is a Stage C artifact, not a bakeoff candidates document (bakeoff has no chunking area).",
+  "decision": "No default change until the paired quality/CI, Q2, truncation share, and cost evidence exists; the deployed chunker stays the 1,200/200 character window.",
+  "candidates": [
+    {
+      "id": "structure-384-48",
+      "role": "current",
+      "profile": "structure,target=384,overlap=48,min=24,header=1",
+      "recipe": {
+        "target_tokens": 384,
+        "overlap_tokens": 48,
+        "min_tokens": 24,
+        "heading_path_format": 1,
+        "max_chunks_per_file": 2000
+      },
+      "note": "ChunkRecipe::DEFAULT today (seeky-core). It is the pre-amendment recipe, not the deployed 1,200/200 window."
+    },
+    {
+      "id": "structure-256-32",
+      "role": "target",
+      "profile": "structure,target=256,overlap=32,min=24,header=1",
+      "recipe": {
+        "target_tokens": 256,
+        "overlap_tokens": 32,
+        "min_tokens": 24,
+        "heading_path_format": 1,
+        "max_chunks_per_file": 2000
+      },
+      "note": "ADR-0033 decision 2 / SPEC-0008 4.5 v0.5; ChunkPlan::ADR_0033_TARGET pins it in seeky-extract."
+    }
+  ],
+  "deployed_control": {
+    "profile": null,
+    "note": "No SEEKY_CHUNK_PROFILE: the deployed 1,200/200 character window. An optional third row for the report, not part of this pair."
+  }
+}

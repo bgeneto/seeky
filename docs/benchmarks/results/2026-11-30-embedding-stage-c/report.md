@@ -45,20 +45,26 @@ Mid tier: **not in this confirmation** (unresolved; see README §3). A resolved
 mid-tier winner would need its own baseline + at most two candidate slots.
 
 Chunking arms for WP-2.10 (same embedder, same ranking config, only the
-chunking profile differs):
+chunking profile differs). The pair is the code-default 384/48 against the
+ADR-0033 target 256/32; the deployed 1,200/200 window is an optional control.
+The `SEEKY_CHUNK_PROFILE` column is the exact env value.
 
-| Arm | Profile | Expected |
+| Arm | `SEEKY_CHUNK_PROFILE` | Role |
 |---|---|---|
-| Deployed | no profile (1,200/200 characters) | control |
-| Target | `structure,target=256,overlap=32,min=24,header=1` (`ChunkPlan::ADR_0033_TARGET`) | ADR-0033 decision 2 |
-| Viable alternative | `structure,target=384,overlap=48,min=24,header=1` | post-fix re-measure |
+| Current code default | `structure,target=384,overlap=48,min=24,header=1` | baseline of the pair (`ChunkRecipe::DEFAULT`) |
+| ADR-0033 target | `structure,target=256,overlap=32,min=24,header=1` | candidate (`ChunkPlan::ADR_0033_TARGET`) |
+| Deployed control (optional) | *(unset)* | 1,200/200 characters; context only |
+
+The profile is not yet in the engine config snapshot (ADR-0033 decision 6), so
+the pair's `compare` identifies the arms by `system_id` and the index sidecar,
+not by the hash. Never mix the arms' vectors: the chunking key differs.
 
 ### 1.3 Commands
 
-The exact invocations are in [`README.md`](README.md) §5 and
-[`run-stage-c.ps1`](run-stage-c.ps1). Record here the commit, the real command
-lines, the tier, and the environment capture (`environment.json` from
-`seeky-bench`).
+The exact invocations are in [`README.md`](README.md) §5 (embedder §5.1-§5.3,
+chunking pair §5.5) and [`run-stage-c.ps1`](run-stage-c.ps1). Record here the
+commit, the real command lines, the tier, and the environment capture
+(`environment.json` from `seeky-bench`).
 
 ## 2. Results
 
@@ -150,8 +156,9 @@ Fill exactly one row per decision and link the ADR text.
 Follow-ups that are explicitly **not** part of this decision: the
 `exact_identifier`/`known_item`/non-Latin Q2 regressions (WP-4.2/WP-4.7); the
 `gte` parity-on-load input-path defect; the mid-tier export; the
-`seeky-infer` `variants[0]` preflight defect; the `bakeoff --judgment-set`
-selector this run depends on (README §2).
+`seeky-infer` `variants[0]` preflight defect. The `bakeoff --judgment-set`
+selector is no longer a blocker: it landed in `b0ac63b` and the commands above
+use it.
 
 ## 5. Reproduction
 

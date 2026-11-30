@@ -8,8 +8,8 @@ confirmation template, the driver, and the evidence checklists.
 
 | Work package | This directory owns | State |
 |---|---|---|
-| WP-2.6 Stage C | candidates, config, confirmation, deploy/confirm commands, report skeleton | **Blocked on a harness gap** (below), artifacts complete |
-| WP-2.10 Stage B/C | the ADR-0033 accept/reject evidence list | **Waiting on the measurement** |
+| WP-2.6 Stage C | candidates, config, confirmation, deploy/confirm commands, report skeleton | **Ready for the PERF QUEUE** (the selector landed in `b0ac63b`; unreviewed measurement) |
+| WP-2.10 Stage B/C | the ADR-0033 accept/reject evidence list and the 384/48 vs 256/32 pair | **Waiting on the measurement** |
 | ADR-0043 | proposed supersession/amendment text | **Proposal only**; not an ADR edit |
 
 ## 1. What is being confirmed
@@ -30,38 +30,22 @@ confirmation template, the driver, and the evidence checklists.
   confirmation manifest is committed and the tree is clean. The test split is
   used once (SPEC-0003-R21).
 
-## 2. Blocker: `bakeoff` cannot select `sdc-v2`
+## 2. Judgment-set selector (fixed in `b0ac63b`)
 
-`seeky-bench bakeoff` has no `--judgment-set` flag. SDC corpora resolve to a
-hardcoded judgment set:
+`seeky-bench bakeoff` now accepts `--judgment-set <id>` and passes it to screen,
+deploy, and confirm (`tools/seeky-bench/src/bakeoff.rs`; test
+`bakeoff_screen_accepts_an_explicit_judgment_set`). Every Stage C command below
+therefore names `sdc-v2`; without it the corpus still resolves to `sdc-v1`
+(`tools/seeky-bench/src/corpus.rs`), which is a different corpus hash, query
+set, and judgment set and would not be the confirming run.
 
-- `tools/seeky-bench/src/corpus.rs:180` — `sdc-smoke` → `sdc-smoke-v1`, every
-  other SDC id → `sdc-v1`;
-- `tools/seeky-bench/src/bakeoff.rs:324/412/537` — `load_dataset(…, None)` is
-  called for screen, deploy, and confirm, so `sdc-v2` can never be selected.
+`run-stage-c.ps1` **guards** that the resolved set is `sdc-v2` and passes
+`--judgment-set sdc-v2` to `eval`, `bakeoff deploy`, and `bakeoff confirm`. The
+confirmation must declare the same set; `validate_confirmation_against` fails on
+a dataset or judgment hash mismatch, so a wrong set cannot silently pass.
 
-Consequently **Stage C on `sdc-v2` is not runnable on 5c77c3d**, for any of the
-three stages. Running `bakeoff` anyway would silently score against `sdc-v1`,
-which is a different corpus hash, query set, and judgment set — that is not the
-confirming run and must not be committed as one.
-
-Two fixes, both outside this worker's owned paths (`tools/seeky-bench`):
-
-1. **Preferred:** add `--judgment-set <id>` to `bakeoff` and pass it to the
-   three `load_dataset` calls (the `eval` command already has the flag); allow
-   it for `confirm` only if it names the confirmation's declared set. This is a
-   small, testable change with a `tests/bakeoff.rs` case.
-2. Map `sdc-s` to the newest published set (`sdc-v2`) in `resolve_sdc`, and keep
-   `sdc-v1` reachable by an explicit id. This is a bigger behavioural change for
-   every SDC command and needs an ADR because it re-baselines the harness.
-
-Until one lands, the commands in §5 are the exact commands the queue should
-run; `run-stage-c.ps1` refuses `sdc-v2` instead of silently measuring
-`sdc-v1`.
-
-The same gap blocks the optional Stage A `screen` on `sdc-v2`, because
-`bakeoff --stage screen` also loads the corpus's default judgment set even
-though it scores a cached TREC run.
+The optional Stage A `screen` on `sdc-v2` uses the same flag. Its cached TREC
+run must be produced from the same `sdc-v2` query file (§5.4).
 
 ## 3. Candidate set and licence status
 
@@ -106,10 +90,11 @@ The files in this directory are self-contained:
 | File | Purpose |
 |---|---|
 | [`configs/stage-c-cpu.json`](configs/stage-c-cpu.json) | frozen search config; byte-equivalent to `tools/seeky-bench/configs/b0-poc-cpu.json` (the `name` stays `b0-poc-cpu` so the config hash matches B0/Stage B) |
-| [`screen-candidates.json`](screen-candidates.json) | Stage A `model-export screen` spec for the three compact finalists (reference runtime; optional, see the blocker) |
+| [`screen-candidates.json`](screen-candidates.json) | Stage A `model-export screen` spec for the three compact finalists (reference runtime; optional) |
 | [`screen-candidates-mid-tier.json`](screen-candidates-mid-tier.json) | the same for the conditional mid tier |
+| [`chunking-candidates.json`](chunking-candidates.json) | the WP-2.10 pair: the code default `structure-384-48` versus the ADR-0033 target `structure-256-32`, with the exact `SEEKY_CHUNK_PROFILE` strings |
 | [`confirmation.template.json`](confirmation.template.json) | the **shape** of the immutable confirmation; hashes/ids are placeholders and the driver fills them from the dev runs |
-| [`run-stage-c.ps1`](run-stage-c.ps1) | builds the per-candidate deploy documents, the confirmation, and the `bakeoff` invocations |
+| [`run-stage-c.ps1`](run-stage-c.ps1) | builds the per-candidate deploy documents, the confirmation, and the `bakeoff`/chunking invocations |
 | [`report.md`](report.md) | the report skeleton (methodology template) |
 | [`adr-0043-proposal.md`](adr-0043-proposal.md) | proposed amendment/supersession text, both outcomes |
 | [`adr-0033-evidence.md`](adr-0033-evidence.md) | the accept/reject evidence the measurement must fill |
@@ -151,13 +136,14 @@ foreach ($c in "bekko-a8m","bekko-a25m","granite-97m-r2") {
 }
 ```
 
-This is also the ordering WP-2.10 Stage B needs: index once with
-`CHARS_BASELINE`, once with `SEEKY_CHUNK_PROFILE=structure,target=256,overlap=32,min=24,header=1`,
-once with `...target=384...` (three data directories), everything else fixed.
+This is the ordering WP-2.10 Stage B also needs, but with its own data
+directories and the pair from §5.5: index once with
+`SEEKY_CHUNK_PROFILE=structure,target=384,overlap=48,min=24,header=1` (the code
+default) and once with `...target=256,overlap=32...` (the ADR-0033 target),
+everything else fixed. The deployed 1,200/200 window (no profile) is an
+optional control.
 
 ### 5.2 Stage B / dev: deployed quality on `sdc-v2` dev
-
-On a build with the `--judgment-set` selector from §2:
 
 ```powershell
 .\target\release\seeky-bench.exe bakeoff embedder --stage deploy `
@@ -168,11 +154,12 @@ On a build with the `--judgment-set` selector from §2:
 # repeat for bekko-a25m and granite-97m-r2, one process each
 ```
 
-On 5c77c3d the same command without `--judgment-set` measures `sdc-v1`; it is
-not the Stage C dev half and must not seed the confirmation. The runnable
-today-only substitute is `seeky-bench eval --corpus sdc-s --split dev
---judgment-set sdc-v2` per candidate, which produces quality + paired
-comparisons but no Pareto/deployment-cost table.
+`bakeoff deploy` needs per-candidate documents; `run-stage-c.ps1 -Stage deploy`
+writes them from the external manifests and runs the same command per process.
+Without `--judgment-set sdc-v2` the corpus resolves to `sdc-v1`; that is not the
+Stage C dev half and must not seed the confirmation. `eval --corpus sdc-s
+--split dev --judgment-set sdc-v2` is an equivalent quality-only fallback (no
+Pareto/deployment-cost table).
 
 ### 5.3 Stage C: confirmation on `sdc-v2` test
 
@@ -214,8 +201,8 @@ confirmation id. A completed confirmation cannot be rerun.
 
 ### 5.4 Optional Stage A screen on `sdc-v2` dev
 
-Only if the harness selector lands. The model-export screen needs a BEIR-layout
-directory; the SDC interchange (D-0003) is two files:
+The model-export screen needs a BEIR-layout directory; the SDC interchange
+(D-0003) is two files:
 
 ```powershell
 $dir = "<ws>\screen-set\sdc-v2"
@@ -229,12 +216,53 @@ $env:HF_HUB_OFFLINE = "1"
 py -3.11 -m seeky_model_export.cli --workspace "<ws>" screen `
   --candidates "docs\benchmarks\results\2026-11-30-embedding-stage-c\screen-candidates.json" `
   --dataset $dir --cache "<ws>\cache" --seeky-bench ".\target\release\seeky-bench.exe" `
-  --out "<ws>\screen-out" --timeout-seconds 21600
+  --judgment-set sdc-v2 --out "<ws>\screen-out" --timeout-seconds 21600
 ```
 
-Then `bakeoff embedder --stage screen --candidates <ws>\screen-out\bakeoff-candidates.json
---corpus sdc-s --judgment-set sdc-v2` scores the cached runs. Do not run this
-on the current build (see §2).
+The harness forwards `--judgment-set` to `bakeoff --stage screen` and records it
+in `screen.json`; without the flag the corpus default (`sdc-v1`) applies.
+
+### 5.5 WP-2.10 chunking pair (dev only; no default change)
+
+The pair is in [`chunking-candidates.json`](chunking-candidates.json): the code
+default `structure-384-48` (baseline) against the ADR-0033 target
+`structure-256-32`. The profile is a per-process benchmark override, so index
+and evaluate each arm in a fresh process. Everything except
+`SEEKY_CHUNK_PROFILE` is identical (embedder `bekko-a8m`, config, corpus).
+
+```powershell
+$env:SEEKY_BENCH_ROOT = "<sdc>"; $env:SEEKY_ORT_LIB = "<ws>\onnxruntime.dll"
+$env:SEEKY_MODEL_DIR = "<ws>\manifests\bekko-a8m"
+foreach ($arm in @(
+  @{ id = "structure-384-48"; profile = "structure,target=384,overlap=48,min=24,header=1" },
+  @{ id = "structure-256-32"; profile = "structure,target=256,overlap=32,min=24,header=1" }
+)) {
+  $env:SEEKY_CHUNK_PROFILE = $arm.profile
+  .\target\release\seeky-bench.exe index --corpus sdc-s `
+    --config "docs\benchmarks\results\2026-11-30-embedding-stage-c\configs\stage-c-cpu.json" `
+    --data-dir "<ws>\index-chunk\$($arm.id)\sdc-s" `
+    --output "<ws>\index-chunk-out\$($arm.id)\sdc-s" --fresh
+  .\target\release\seeky-bench.exe eval --corpus sdc-s --split dev `
+    --config "docs\benchmarks\results\2026-11-30-embedding-stage-c\configs\stage-c-cpu.json" `
+    --data-dir "<ws>\index-chunk\$($arm.id)\sdc-s" `
+    --judgment-set sdc-v2 --system-id $arm.id --limit 100 `
+    --output "<ws>\chunk-dev\$($arm.id)"
+}
+Remove-Item Env:SEEKY_CHUNK_PROFILE
+.\target\release\seeky-bench.exe compare `
+  --baseline "<ws>\chunk-dev\structure-384-48\results.json" `
+  --candidate "<ws>\chunk-dev\structure-256-32\results.json" `
+  --output "<ws>\chunk-compare-structure-384-48-vs-structure-256-32" --seed seeky-eval-v1
+```
+
+`run-stage-c.ps1 -Stage chunking` runs the same loop and comparison. If
+`compare` refuses the pair as differing config hashes, the chunking profile has
+entered the engine snapshot (ADR-0033 decision 6); rerun it with
+`--allow-config-change ADR-0033` and record that the snapshot key landed. Until
+then the hash does **not** distinguish the arms, so identify them by `system_id`
+and the index sidecar, and never mix their vectors (the chunking key differs).
+The optional third row — the deployed 1,200/200 window, no profile — is the
+control, not part of this pair.
 
 ## 6. Measurement hygiene
 

@@ -33,9 +33,18 @@ Metrics: `seeky-eval` weighted nDCG@10, per-category, paired 95 % CI, seed
 ### E2 — dense-space run (deployed embedder)
 
 Same three profiles, indexed with `bekko-a8m` (ADR-0043), one ranking config
-([`configs/stage-c-cpu.json`](configs/stage-c-cpu.json)), depth 100.
-This is the run the ADR's consequence 4 calls unproven. Report the primary
-score, Q2 slices/categories, chunks, index bytes, I3, S2.
+([`configs/stage-c-cpu.json`](configs/stage-c-cpu.json)), depth 100. The pair
+the queue runs first is [`chunking-candidates.json`](chunking-candidates.json):
+the **code default `structure-384-48`** against the **ADR-0033 target
+`structure-256-32`**, with the deployed 1,200/200 window as the optional
+control. This is the run the ADR's consequence 4 calls unproven. Report the
+primary score, Q2 slices/categories, chunks, index bytes, I3, S2.
+
+The profile is still a `SEEKY_CHUNK_PROFILE` override and is not in the engine
+config snapshot (ADR-0033 decision 6), so the pair's `compare` distinguishes the
+arms by `system_id` and the index sidecar, not by the config hash. A move of
+the default is a separate, measured change: **do not change
+`ChunkRecipe::DEFAULT` on this evidence alone.**
 
 ### E3 — truncation share
 

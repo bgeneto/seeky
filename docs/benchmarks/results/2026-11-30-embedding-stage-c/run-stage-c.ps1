@@ -5,16 +5,14 @@
 # `seeky-eval`, or `model-export`. Run `-Stage plan` first; it prints every
 # command with resolved paths and changes nothing.
 #
-# `sdc-v2` is blocked on this build: `seeky-bench bakeoff` has no
-# `--judgment-set` and resolves every SDC corpus to `sdc-v1`
-# (tools/seeky-bench/src/corpus.rs). The `deploy`/`confirm` stages refuse rather
-# than silently measure the wrong judgments unless the harness already carries
-# the selector and `-HarnessHasJudgmentSet` says so. `index` and the `dev` stage
-# (which uses `eval --judgment-set`, the flag that does exist) run today.
+# `bakeoff` names the judgment set explicitly (b0ac63b):
+# `--judgment-set sdc-v2` reaches screen, deploy, and confirm, so the Stage C
+# runs no longer resolve to `sdc-v1`. This driver still guards that the resolved
+# set is `sdc-v2`: a Stage C run on another set is a different decision.
 
 [CmdletBinding()]
 param(
-    [ValidateSet("plan", "index", "dev", "deploy", "confirmation", "confirm", "all")]
+    [ValidateSet("plan", "index", "dev", "deploy", "confirmation", "confirm", "chunking", "all")]
     [string]$Stage = "plan",
 
     [string]$Workspace = "$env:LOCALAPPDATA\seeky-dev\wp26c",
@@ -26,7 +24,7 @@ param(
     [string]$ManifestRoot = "",
     [string[]]$Candidates = @("bekko-a8m", "bekko-a25m", "granite-97m-r2"),
     [string]$JudgmentSet = "sdc-v2",
-    [switch]$HarnessHasJudgmentSet,
+    [string]$ChunkModel = "bekko-a8m",
     [string]$Tier = "T1-emulated",
     [string]$Cpus = "0-7",
     [string]$MemoryLimit = "12884901888",
@@ -77,17 +75,10 @@ function Get-ConfigHash($Result) {
 }
 
 function Get-JudgmentArgs {
-    if ($HarnessHasJudgmentSet) { return @("--judgment-set", $JudgmentSet) }
-    if ($JudgmentSet -ne "sdc-v1") {
-        throw @"
-bakeoff cannot select $JudgmentSet on this build: tools/seeky-bench/src/corpus.rs
-resolves every SDC corpus except sdc-smoke to sdc-v1, and bakeoff passes no
-judgment set to load_dataset. Land the --judgment-set selector (README section
-2) and pass -HarnessHasJudgmentSet, or run only -Stage index and -Stage dev.
-Refusing to measure the wrong judgments.
-"@
+    if ($JudgmentSet -ne "sdc-v2") {
+        throw "Stage C runs the published sdc-v2 judgments; -JudgmentSet is '$JudgmentSet'. Use sdc-v2 (the confirmation declares it)."
     }
-    return @()
+    return @("--judgment-set", $JudgmentSet)
 }
 
 function New-DeployDocument([string]$Candidate) {
@@ -135,6 +126,14 @@ function New-DeployDocument([string]$Candidate) {
     return $path
 }
 
+function Get-ChunkingArms {
+    $path = Join-Path $PSScriptRoot "chunking-candidates.json"
+    if (-not (Test-Path $path)) { throw "No chunking candidate pair at $path" }
+    $arms = @((Get-Content $path -Raw | ConvertFrom-Json).candidates)
+    if ($arms.Count -ne 2) { throw "chunking-candidates.json must hold exactly two arms" }
+    return $arms
+}
+
 function Write-Plan([string]$Candidate) {
     $manifest = Join-Path $ManifestRoot $Candidate
     $dataDir = Get-IndexDir $Candidate
@@ -142,17 +141,24 @@ function Write-Plan([string]$Candidate) {
     Write-Host "== $Candidate"
     Write-Host "  SEEKY_MODEL_DIR=$manifest"
     Write-Host "  index    -> $dataDir"
-    Write-Host "  deploy   -> bakeoff embedder --stage deploy --candidates $deployDoc --corpus sdc-s --split dev --tier $Tier --cpus $Cpus --memory-limit $MemoryLimit --output <ws>\deploy-out\$Candidate"
-    Write-Host "  confirm  -> bakeoff embedder --stage confirm --candidates $deployDoc --corpus sdc-s --split test --confirmation $ConfirmationOut --config $ConfigRel --data-dir $dataDir --output <ws>\confirm\$Candidate"
+    Write-Host "  deploy   -> bakeoff embedder --stage deploy --candidates $deployDoc --corpus sdc-s --split dev --judgment-set $JudgmentSet --tier $Tier --cpus $Cpus --memory-limit $MemoryLimit --output <ws>\deploy-out\$Candidate"
+    Write-Host "  confirm  -> bakeoff embedder --stage confirm --candidates $deployDoc --corpus sdc-s --split test --judgment-set $JudgmentSet --confirmation $ConfirmationOut --config $ConfigRel --data-dir $dataDir --output <ws>\confirm\$Candidate"
 }
 
 switch ($Stage) {
     "plan" {
         Write-Warning "plan only: nothing is executed and no number is claimed."
-        if ($JudgmentSet -ne "sdc-v1" -and -not $HarnessHasJudgmentSet) {
-            Write-Warning "sdc-v2 is blocked on this build (README section 2); deploy/confirm will refuse."
+        if ($JudgmentSet -ne "sdc-v2") {
+            Write-Warning "Stage C runs sdc-v2; -JudgmentSet is '$JudgmentSet' and every stage will refuse."
         }
         foreach ($candidate in $Candidates) { Write-Plan $candidate }
+        foreach ($arm in Get-ChunkingArms) {
+            Write-Host "== chunking $($arm.id) ($($arm.role))"
+            Write-Host "  SEEKY_CHUNK_PROFILE=$($arm.profile)"
+            Write-Host "  index    -> <ws>\index-chunk\$($arm.id)\sdc-s"
+            Write-Host "  eval     -> <ws>\chunk-dev\$($arm.id)"
+        }
+        Write-Host "  compare  -> <ws>\chunk-compare-structure-384-48-vs-structure-256-32"
         break
     }
 
@@ -177,9 +183,9 @@ switch ($Stage) {
     }
 
     "dev" {
-        # Runnable today: `eval` accepts --judgment-set on the dev split. It
-        # produces the quality and paired comparisons; it does not produce the
-        # bakeoff deployment-cost table, which is Stage B's deploy output.
+        # Dev half of Stage C. `eval` produces the quality and paired
+        # comparisons; `bakeoff deploy` produces the deployment-cost table too.
+        $judgmentArgs = Get-JudgmentArgs
         if (-not (Test-Path $Bench)) { throw "build seeky-bench first: cargo build --release -p seeky-bench" }
         $env:SEEKY_BENCH_ROOT = $SdcBenchRoot
         $env:SEEKY_ORT_LIB = $OrtLib
@@ -189,7 +195,7 @@ switch ($Stage) {
             Write-Host "== dev $candidate"
             & $Bench eval --corpus sdc-s --split dev --config $Config `
                 --data-dir (Get-IndexDir $candidate) --output $out `
-                --judgment-set $JudgmentSet --system-id $candidate --limit $Limit
+                --system-id $candidate --limit $Limit @judgmentArgs
             if ($LASTEXITCODE -ne 0) { throw "eval $candidate failed with $LASTEXITCODE" }
         }
         if ($Candidates.Length -gt 1) {
@@ -227,6 +233,7 @@ switch ($Stage) {
     }
 
     "confirmation" {
+        $null = Get-JudgmentArgs
         if (-not $DevComparison) {
             $DevComparison = Join-Path $Workspace ("compare-{0}-vs-{1}\results.json" -f $Candidates[0], $Candidates[1])
         }
@@ -283,9 +290,58 @@ switch ($Stage) {
         break
     }
 
+    "chunking" {
+        # WP-2.10 Stage B: price the code-default 384/48 against the ADR-0033
+        # target 256/32 with the deployed embedder, on dev only. The profile is
+        # a per-process benchmark override, so every index/eval is a fresh
+        # process with SEEKY_CHUNK_PROFILE set. No default changes here.
+        $judgmentArgs = Get-JudgmentArgs
+        if (-not (Test-Path $Bench)) { throw "build seeky-bench first: cargo build --release -p seeky-bench" }
+        $env:SEEKY_BENCH_ROOT = $SdcBenchRoot
+        $env:SEEKY_ORT_LIB = $OrtLib
+        $env:SEEKY_MODEL_DIR = Join-Path $ManifestRoot $ChunkModel
+        $arms = Get-ChunkingArms
+        try {
+            foreach ($arm in $arms) {
+                $env:SEEKY_CHUNK_PROFILE = $arm.profile
+                $dataDir = Join-Path $Workspace "index-chunk\$($arm.id)\sdc-s"
+                $indexOut = Join-Path $Workspace "index-chunk-out\$($arm.id)\sdc-s"
+                New-Item -ItemType Directory -Force -Path $indexOut | Out-Null
+                Write-Host "== index chunking $($arm.id): $($arm.profile)"
+                & $Bench index --corpus sdc-s --config $Config --data-dir $dataDir --output $indexOut --fresh
+                if ($LASTEXITCODE -ne 0) { throw "index chunking $($arm.id) failed with $LASTEXITCODE" }
+                $out = Join-Path $Workspace "chunk-dev\$($arm.id)"
+                Write-Host "== eval chunking $($arm.id)"
+                & $Bench eval --corpus sdc-s --split dev --config $Config `
+                    --data-dir $dataDir --output $out --system-id $arm.id --limit $Limit @judgmentArgs
+                if ($LASTEXITCODE -ne 0) { throw "eval chunking $($arm.id) failed with $LASTEXITCODE" }
+            }
+        }
+        finally {
+            Remove-Item Env:SEEKY_CHUNK_PROFILE -ErrorAction SilentlyContinue
+        }
+        $baseline = $arms | Where-Object { $_.role -eq "current" } | Select-Object -First 1
+        $candidate = $arms | Where-Object { $_.role -eq "target" } | Select-Object -First 1
+        if ($null -eq $baseline -or $null -eq $candidate) {
+            throw "chunking-candidates.json needs one 'current' and one 'target' arm"
+        }
+        $comparison = Join-Path $Workspace ("chunk-compare-{0}-vs-{1}" -f $baseline.id, $candidate.id)
+        Write-Host "== compare $($baseline.id) vs $($candidate.id)"
+        & $Bench compare --baseline (Join-Path $Workspace "chunk-dev\$($baseline.id)\results.json") `
+            --candidate (Join-Path $Workspace "chunk-dev\$($candidate.id)\results.json") `
+            --output $comparison --seed seeky-eval-v1
+        if ($LASTEXITCODE -ne 0) {
+            throw "compare chunking arms failed. If it names differing config hashes, the profile now enters the engine snapshot; rerun with --allow-config-change ADR-0033 and record that the snapshot key landed."
+        }
+        break
+    }
+
     "all" {
         Write-Warning "all is plan plus the ordered stages; run each stage explicitly so a failure stops the chain."
         foreach ($candidate in $Candidates) { Write-Plan $candidate }
+        foreach ($arm in Get-ChunkingArms) {
+            Write-Host "== chunking $($arm.id) ($($arm.role)): $($arm.profile)"
+        }
         break
     }
 }

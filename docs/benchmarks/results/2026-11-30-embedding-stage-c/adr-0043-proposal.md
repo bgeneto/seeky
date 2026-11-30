@@ -176,9 +176,8 @@ runs in [`benchmarks/results/2026-11-30-embedding-stage-c/`](../benchmarks/resul
 ADR-XXXX (supersedes ADR-0043). | Q2 <result> (the relative slice/category
 rule; Q1 is the pipeline panel's gate and is not claimed here); `bekko-a8m` <confirmed /
 superseded by X>; mid tier remains unresolved and is a new bake-off; the
-execution depends on the `bakeoff --judgment-set` selector (the WP-2.2 harness
-gap recorded in the Stage C README). No requirement is Verified beyond what the
-report states. |
+execution uses `bakeoff --judgment-set sdc-v2` (the selector landed in
+`b0ac63b`). No requirement is Verified beyond what the report states. |
 ```
 
 ### 5.2 Plan §15.3 — WP-2.10
