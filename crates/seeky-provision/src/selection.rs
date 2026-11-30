@@ -16,8 +16,12 @@ use crate::VerifiedManifest;
 /// rounds in the client's favour).
 pub const INSTALLER_LIMIT_BYTES: u64 = 25_000_000;
 /// D2: default first-run download, CPU runtime + embedder + reranker
-/// (methodology §5.3).
-pub const DEFAULT_SET_LIMIT_BYTES: u64 = 250_000_000;
+/// (methodology §5.3, decimal MB so the check never rounds in the client's
+/// favour). The locked value is 350 MB: [ADR-0037] raised it from 250 MB after
+/// the WP-0.6 gate measured the smallest parity-passing set at about 305.6 MB.
+///
+/// [ADR-0037]: ../../../docs/adr/0037-d2-default-download-350-mb.md
+pub const DEFAULT_SET_LIMIT_BYTES: u64 = 350_000_000;
 /// O3: CPU OCR pack download (methodology §5.4).
 pub const OCR_PACK_LIMIT_BYTES: u64 = 150_000_000;
 
@@ -425,9 +429,12 @@ mod tests {
                 (AssetClass::RerankerModel, 164_811_815),
             ]
         );
-        // D2 is missed by this set and the report says so.
-        assert!(!first.d2.fits());
+        // D2 (350 MB since ADR-0037) fits this set; the superseded 250 MB
+        // target would have reported a miss, which is the fact ADR-0037
+        // records. The exact byte totals above are unchanged.
+        assert!(first.d2.fits());
         assert_eq!(first.d2.limit_bytes, DEFAULT_SET_LIMIT_BYTES);
+        assert!(first.default_set_bytes.total > 250_000_000);
         // The OCR pack is reported separately against O3.
         assert_eq!(first.ocr_pack_bytes.total, 44_229_476);
         assert!(first.o3.fits());
