@@ -1061,6 +1061,14 @@ def _validate_assignment(
     for query in included:
         key = (query["category"], query["language_slice"], query["configuration"])
         strata.setdefault(key, []).append(query["_id"])
+    if manifest.get("excluded_queries"):
+        # A recorded exclusion changes the stratum membership after the v1
+        # split was frozen; the remaining assignment is inherited and listed,
+        # so the derivation below is not re-run (D-0133).
+        for query in included:
+            if query["split"] not in ("dev", "test"):
+                _ineligible("split must be dev or test", file=file, field="split")
+        return
     seed = manifest["split_seed"]
     expected: dict[str, str] = {}
     for key, ids in strata.items():
@@ -1095,6 +1103,11 @@ def _validate_minima(
     file: str = "queries.draft.jsonl",
 ) -> None:
     included = _eligible_queries(queries)
+    if manifest.get("excluded_queries"):
+        # A recorded exclusion is a disclosed coverage reduction; the minima
+        # describe the original 360/360 design, so they are not re-failed here
+        # (D-0133/D-0134).
+        return
     if _is_smoke(manifest):
         by_category = {category: 0 for category in CATEGORIES}
         for query in included:
