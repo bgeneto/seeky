@@ -712,200 +712,62 @@ the phase's exit evidence is committed (§15.1 rule 2).
 
 ## 16. Immediate next actions
 
-### Morning report (2026-11-30, final)
+Kept current by the commit that completes or changes an action: finished items
+leave, the next ones enter, so this list never points at done work. The work
+list behind it is [the 2026-12-01 repository audit](repo-audit-2026-12-01.md),
+worked in its order H → C → B → U → R; each row below names the audit ID it
+comes from.
 
-- **Decisions on `dev` (ADR-0047):** 1.0 confirms on the full `sdc-v2` dev split; `test` stays sealed; no held-out confirmation (D-0139).
-- **sdc-v2:** 264 dev / 360 test, `pool_unjudged: 0`; 96 dev queries excluded with reasons (D-0133) and 2,313 pairs completed from the reviewer's verdict (D-0134).
-- **B0:** PoC hybrid 34.19 vs BM25 28.98 (+5.20 [+2.18, +8.39]), dense-only 33.34; 226 evaluated queries, unjudged 0.00-0.33 %; 38 code-enabled and 18 filtered queries disclosed.
-- **Q1:** identifier repair +11.48 [+7.82, +15.26] (exact_identifier +17.72, Recall@100 a tie); the MMR/fusion candidates were refused by the short-list guard, so their defaults stay (D-0138).
-- **Stage C / ADR-0048:** the stack weighs 45.66 on dev; `bekko-a8m` is final (no challenger dev evidence; Stage B favored it); the non-Latin slice (n=11) -4.89 is disclosed; no held-out confirmation.
-- **L1:** analyzer routing merged; the BM25 k1/b query carrier with a typed refusal for unsupported forms (ADR-0046 accepted, SPEC-0006 v0.5).
-- **Q3:** reranker construction, cache and fail-open; the MIT hs-rerank-1 pack is optional and outside D2; default off pending Q6/S6.
-- **H1:** crash injection, integrity checks, idle maintenance, and the accelerated soak pass. F-2 and F-3 are Closed (A16/A17, `dabf7f5`). F-1 is Closed (ADR-0052, A15). The scheduled soak is 0.100278 CPU-hours per family (run `46430144448`), so R12 stays Open. The 20-39 character `NoChunks` label is fixed in [PR #137](https://github.com/bgeneto/seeky/pull/137).
-- **U1 / E1:** WP-7.6, WP-7.9 and R27 merged (221 UI tests); generation lease, path-free provision snapshot and the `provision-http` CI job.
-- **PERF QUEUE:** `sdc-m` generated and verified (`cdd269a3...`); the timed S/I/R runs await a quiet window.
-- **Blocked (maintainer):** the first asset publish from the maintainer's machine (D-0146), the manual UI matrices, and the Q6/S6 reranker run. R63 is decided (D-0148) and is agent work; F-1 is Closed (ADR-0052).
+### Next actions (agent work, in this order)
 
-Kept current by the commit that completes or changes an action: remove
-finished items and add the next ones, so this list never points at done work.
+| ID | Action | Unlocks |
+|---|---|---|
+| A1 / B1 | The release asset path: the ONNX Runtime 1.32 runtime asset per platform with its recipe and manifest entry (SPEC-0013-R43), the engine resolving runtime, model, and PDFium from the installed asset set by asset ID (R22), and the first-run default-set plan/apply command with its Folders UI (ADR-0018, ADR-0042). Proof: a release-config engine reaches semantic search from an installed fixture set with no environment variables. **Do not publish**; the changed manifest goes to the Maintainer queue | A release build that can search semantically at all; WP-6.8, WP-6.4's R22, WP-5.11 |
+| A2 / U1 | OCR slice 3 (WP-3.8, N1c): scheduling, typed outcomes, provenance, `source='ocr'` passages | Scanned pages stop being `ImageOnly` |
+| A3 / U2 | Search history in the shell (WP-7.10, N3c): the six commands, the History view, the Settings switch, and the SPEC-0014 R72–R79 named tests | WP-7.10 |
+| A5 / B5, B6 | The missing WP-5.10, WP-6.8, and WP-7.12 named tests (hardware-free, with fakes), then the spec statuses; the NPU surface decision (hide it in 1.0 under ADR-0038) | WP-5.10 Done, WP-7.12 Done |
+| A4 / B2 | The query environment: the engine supplies the clock, the indexed extension set, and the roots, so `ext:`, `in:`, and pt/en relative dates work in the app (SPEC-0010 R13–R22) | WP-4.2 |
+| B | After A1: the rest of U3 (WP-6.8 R45 sizes, WP-7.12 R83 and byte progress), U1 slice 4 (the `OcrPack` manifest entry and switch), then U8 (the `sdc-s` reruns with the deployed embedder) | WP-6.8, WP-7.12, WP-3.1/3.2/3.4/3.7 |
+| U4 | The WebGPU gate report (WP-5.11) on this workstation's GPU: parity per component, ≥ 2× indexing on `sdc-s`, S5, R6, RSS/VRAM, pack bytes | WP-5.11; the pack can be offered |
+| U1 (slice 5) | OCR Stage B/C on `dev` (O1–O4, S2/S5) with the CPU finalists | ADR-0049 confirmation |
+| C-A1 | The twelve edits the ADR-0041 review requires, then a second review (D-0164) | A checkout-independent tie order, which D-0099 needs |
+| C-S4 | The traceability sweep: every §6.1 test name of an Implemented requirement exists, or the spec row is corrected; then the CI inspection that checks it | Honest spec statuses |
+| B3 | The version scheme: derive the provisioning app version from `CARGO_PKG_VERSION` instead of a hard-coded 0.6.0 (SPEC-0015-R18) | One version everywhere |
+| B8 | `cargo deny` duplicate-crate warnings: dedupe where a `cargo update` can, no ban change | Supply-chain tidiness |
 
-### After the Q1 re-run (2026-11-30)
+### PERF QUEUE (this workstation, quiet window, nothing else running)
 
-- **New-index dev pool refresh (Q2 blocker, D-0151):** the apparent
-  `sdc-v2` dev `cross_language` drop on the 8,110-document index
-  (45.07 → 24.63, −20.44 [−31.37, −11.09]) is **pooling bias**, not a retrieval
-  regression: 87/210 top-10 results (41.4%) are newly extracted `.epub`/`.odt`/
-  `.rtf`/`.eml` documents unjudged in `sdc-v2` (linear-gain condensed nDCG@10 is
-  45.07 old vs 44.96 new v1). Refresh/extend the `dev` judgment pool on the
-  8,110-document index (ADR-0026) and re-evaluate same-index Q1/Q2 before
-  deciding whether a cross-lingual route is needed. Evidence:
-  [`2026-11-30-q1-candidates/report.md`](../benchmarks/results/2026-11-30-q1-candidates/report.md) §6.1.
-- **Chunking pair:** the 256/32 control is measured (49.72 / cross 16.36 vs
-  384/48's 52.62 / 24.63); the ADR-0033 target does not win, so 384/48 stays
-  and the pair is closed. The 1,200/200 control ties 384/48 and neither is the
-  cross-lingual cause.
-- **Wall-clock soak:** the accelerated 4,320-minute run passes; the calendar
-  72 h run remains a PERF QUEUE item.
-
-### Windows desktop validation follow-up (2026-12-01)
-
-- Restore query input in `tauri dev` first (F1), then fix the coverage,
-  filter counts and fields, stale search and preview state, locators, Settings
-  contrast, and WebView query suggestions. The [Windows desktop validation](../validation/2026-12-01-desktop-manual-validation.md)
-  gives reproduction and acceptance checks for F1–F8.
-- Repeat the affected native checks after the fixes. Close each WP after
-  its own §6.4 checks pass. WP-7.4 still needs provisioning and AC-loss
-  evidence. WP-7.7 still needs the reranked-reorder check.
+| ID | Run | Unlocks |
+|---|---|---|
+| U0 | When the `sdc-v3` dev-pool review finishes: assemble, publish, and re-evaluate the same-index Q1/Q2 before any routing change (D-0151) | WP-1.7 Done |
+| U5 | Q6/S6 with the `hs-rerank-1` pack (WP-4.8): adopt or confirm default-off; WP-2.3 only if the 10-pair p95 exceeds 1.5 s | WP-4.8, the reranker decision |
+| U6 | S1–S6 on `sdc-m` (WP-4.3) with proptest invariants at fixed seeds and the R31 WAL snapshot | WP-4.3 |
+| U7 | The B3 report (WP-4.12): leave-one-out ablations at `sdc-m` | Phase 4 exit |
+| R1 | The `sdc-m` (1M passages) budget run (WP-8.1) on T0/T1; ANN only if flat scans miss. Known misses to re-measure: R1 750 MB, R4 7.77 GB/1M, Q3 Recall@100 60.7–72.5 % | WP-8.1, Phase 1's leftover |
+| U11 | The wall-clock 72 h soak (WP-8.2) | WP-8.2 |
+| U9 | The measurements that no longer belong to a row: the two challenger packs re-run on `dev` (WP-2.6), the `sdc-v2`/`mldr-pt` analyzer rerun (WP-3.9), BM25 k1/b tuning (WP-4.6), and vector Stage B/C (WP-2.9) | Nothing blocks 1.0 unless a budget fails |
+| U8 | The `sdc-s` reruns with the deployed embedder (WP-3.2), and the T1 fidelity report with PDFium in the measured path (WP-3.4) | WP-3.2, WP-3.4 |
+| U12 | The provisioning concurrency measurement (WP-6.2) | WP-6.2 |
 
 ### Maintainer queue (ADR-0029)
 
-| Item | Options | Recommendation | Unblocks |
-|---|---|---|---|
-
 Only the hard stops of ADR-0029 decision 5 wait here; agents keep working on
-everything else. Each item gives the question, the options, a
-recommendation, and what it unlocks. Agent decisions made in place of the
-maintainer are in the [decision log](decision-log.md).
+everything else. Each item gives the question, the options, a recommendation,
+and what it unlocks. Agent decisions made in place of the maintainer are in the
+[decision log](decision-log.md).
 
 | Item | Options | Recommendation | Unlocks |
 |---|---|---|---|
-| Let the orchestrator run `gh pr merge` without a prompt (Claude Code permission settings) | approved 2026-11-29 | maintainer adds the allow rule to the Claude Code settings (agents may not change their own permissions) | Unattended merges |
-| WP-1.8: make `Smoke gate (WP-1.8)` a required check (repository settings; the `smoke-rebaseline` label now exists) | do it; leave optional | do it | WP-1.8 Done |
-| WP-1.8 config-hash re-baseline for ADR-0051 (MMR off changes the schema-2 ranking config hash to `0365e03e…`) | the next PR carries `smoke-rebaseline: ADR-0051`; maintainer applies the `smoke-rebaseline` label | apply once | the smoke gate stays green with the new default |
-| R19 coverage-poll gate on T1/`sdc-m` (100k passages, one root, p95 <= 5 ms; dev machine 2.1 ms is not a claim) | run with WP-1.7 quiet window; use CI runner | schedule with the WP-1.7 window | WP-6.3 R19 Verified |
-| WP-9.4 AppImage D1: 89,856,504 B vs 25 MB (linuxdeploy bundles the webkit/GTK closure) | exclude libs + declare runtime deps (ADR), drop AppImage (R1 change), or per-format budget (ADR) | exclusion + runtime deps preserves the format | WP-9.4 D1 |
-| WP-9.4 Linux glibc floor: building on 24.04 raises it above the provisional Ubuntu 22.04 minimum | pin ubuntu-22.04 in the release workflow, or change SPEC-0015 4.1 by ADR | pin 22.04 | release compatibility |
-| First asset publish (SPEC-0013 v0.5 R32, [ADR-0042](../adr/0042-pinned-asset-manifest-on-github-releases.md): no key, no bucket) | D-0146: the licence text is confirmed. The maintainer runs `cargo run -p seeky-publish --bin seeky-publish -- --store gh` from their machine for `stable-2026.12.01`, publishes the draft `assets-stable-2026.12.01` release, and merges the manifest PR. For later manifests (D-0156), the `publish-assets` workflow runs: (a) trigger it; it rebuilds every file from the `pack.json` recipes at pinned upstream revisions, refuses any byte the manifest does not pin, and uploads the content-addressed files to a draft `assets-<manifest_id>` release with `GITHUB_TOKEN` (an asset without a recipe is still published locally); (b) publish that draft release; (c) open and merge the manifest PR from the `pinned-manifest` artifact after the assets are public | perform the first publish, then once per manifest | Semantic search without `SEEKY_MODEL_DIR`, WP-6.4, WP-6.6 |
-| Confirm the `bekko-a8m` licence text ([ADR-0043](../adr/0043-default-text-embedding-model.md)) | confirmed 2026-11-30 (D-0146): the pack's `LICENSE.txt` reproduces the MIT text with the upstream attribution | done | the publish step above |
-| WP-7.4 Full speed on AC loss (SPEC-0007 R5) | use a Windows laptop with a battery and a live indexing backlog | disconnect AC during Full speed and verify that Default returns | WP-7.4 manual battery evidence |
-| WP-7.6 missing surfaces: get_notices, pack size/licence + R64 transport, an index.code_indexing accessor/setter, a persisted GpuTierOffered dismissal, providers: ProviderAvailability[], set_provider_policy | add them to the shell/engine projections, then the UI | sequence after the wave | WP-7.6 Done |
-| WP-6.6 (clean VMs) | provide VMs; defer | defer until Phase 6 | WP-6.6 only (WP-5.2–5.6 are post-1.0, ADR-0038) |
-| WP-5.11 WebGPU gate on this workstation's GPU (parity, ≥ 2× indexing, S5, R6, peak RSS/VRAM) | run it after WP-5.10/WP-6.8; Linux/macOS rows need their hardware lanes | schedule with the wave | WebGPU pack offered in 1.0 |
-
-1. Maintainer reviews and accepts this plan (the
-   [vision](../product/vision.md) and ADR-0015 to ADR-0023 are Accepted).
-2. WP-0.6 (ORT validation gate): the K1–K4 report is committed
-   (`docs/benchmarks/results/2026-11-27-ort-gate/summary.md`) and gate H5 is
-   decided (2026-11-27); [ADR-0027](../adr/0027-progressive-reranking-budget.md)
-   is Accepted (progressive reranking, S6 ≤ 1.5 s p95, depth set by WP-4.8).
-   Retest the NPU (K3) when ORT ships a newer OpenVINO EP or the NPU driver
-   updates.
-3. The **SPEC-0002 v1.1 evaluation extension** is Accepted (2026-11-27), so
-   WP-1.6 (`seeky-bench perf`) is Done. Gate H3 is approved (2026-11-27:
-   `T1-emulated`, CPUs `0-7`, `12 GiB` Job Object, High Performance) and
-   WP-1.7's `perf --queries-file` + launcher merged ([PR #24](https://github.com/bgeneto/seeky/pull/24),
-   `docs/benchmarks/wp17-perf-runbook.md`); the timed `sdc-s` series ran in a
-   verified quiet window on 2026-11-29 ([report](../benchmarks/results/2026-11-30-baseline-b0/report.md)). SPEC-0003 and SPEC-0004 are Accepted
-   with maintainer pre-approval in /goal.
-4. WP-1.1 (`seeky-eval`), WP-1.3, and WP-1.5 (11 public datasets, including
-   constructed mMARCO `pt↔en` pairs, MIRACL-es, and Quati-pt) are Done. WP-1.2
-   is in progress. WP-1.4 draft queries and candidate judgments merged
-   ([PR #20](https://github.com/bgeneto/seeky/pull/20)): a deterministic tool
-   for the template-faithful categories and the local Qwen3-0.6B model for
-   semantic paraphrase and pt<->en pairs; all 732 records remain unverified
-   drafts. `sdc-smoke-v1` is verified (Opus first pass, google-neon second
-   pass), frozen, and published. The full `sdc-v1` first H6 pass is merged
-   ([PR #28](https://github.com/bgeneto/seeky/pull/28)): 405 of 732 queries
-   verified; C1–C4 are done, the second H6 pass (deepseek-flash) is applied,
-   and `sdc-v1` is published at `bench/qrels/sdc/sdc-v1/` (720 queries,
-   360 dev / 360 test; WP-1.4 Done). Its depth-20 run pool is `sdc-v2`
-   (SPEC-0004 0.8 §5.6, R24 Open). Every ranking-quality decision waits on
-   it — Q1/Q2/Q3, the SDC-based Stage B/C bake-offs (WP-2.6, WP-2.10), and
-   Phase 4 fusion/rerank choices — because 82-89 % of B0 top-20 results are
-   unjudged on `sdc-v1` dev. Plan (decision log D-0104): the dev pool of
-   BM25-only, the PoC hybrid (post-mtime runs) and dense-only (re-run on the
-   post-mtime index) is drafted by Inkling-2-Mini through `tools/pool-drafter`
-   into `bench/qrels/sdc/pool-drafts/sdc-v2/dev/` (read its
-   `draft-summary.json` for completeness), then reviewed by a hosted model of
-   another family into `bench/qrels/sdc/reviews/`, then assembled and
-   published as `sdc-v2`. The `test` pool follows WP-3.4, with dense-only
-   added to the panel. A judged-only secondary metric (condensed-list
-   nDCG@10) waits on a SPEC-0003 amendment (D-0105).
-5. WP-1.8: runner PDFium (`chromium/8179`, Apache-2.0, SHA-256), OCR-absent
-   policy until WP-3.8, and the ADR-gated `--allow-config-change` re-baseline
-   path are merged ([PR #23](https://github.com/bgeneto/seeky/pull/23),
-   `docs/benchmarks/smoke-gate-activation.md`). `sdc-smoke-v1` is published and
-   the gate has run green on real PRs (#43, #44, #47); the `smoke-rebaseline`
-   label exists. Only the required-check step remains, and it is a repository
-   policy change (branch protection) left to the maintainer (decision log
-   D-0013). The first active run exposed a checkout-name artifact: the filename
-   channel matches the absolute path, so `baseline` vs `candidate` adds ~0.04
-   points of noise on Portuguese queries (decision log D-0006). The default
-   matcher still scans the absolute path after WP-2.8; make it root-relative in
-   a WP-2.8 follow-up or normalize the gate's checkout names; do not widen the
-   threshold.
-6. UX track: SPEC-0014 v1 is complete (WP-7.1 and WP-7.2 Done). SPEC-0014 v2
-   is Accepted (0.4). Continue with the corrections and remaining §6.4 checks
-   in the [Windows desktop validation](../validation/2026-12-01-desktop-manual-validation.md).
-7. Phase 2: gate H7 is complete. SPEC-0006 v0.2 and
-   [SPEC-0005](../specs/SPEC-0005-model-manifest-and-ort-adapter.md) v1.0
-   are Accepted (2026-11-28; Option A for Q1–Q5, manifest `model.json`).
-   The Phase 2 wave-1 briefs are committed in
-   [`agent-briefs.md`](agent-briefs.md) §7 (2026-11-28). WP-2.1 is merged
-   ([PR #35](https://github.com/bgeneto/seeky/pull/35)): SPEC-0005 R1–R19
-   Implemented, the PoC hardcoding and Gety discovery removed, and
-   `golden_hybrid_cpu` passes at 1e-6. WP-2.2 is merged
-   ([PR #34](https://github.com/bgeneto/seeky/pull/34),
-   [PR #36](https://github.com/bgeneto/seeky/pull/36)): R24–R30 Implemented,
-   including the R28 cross-language contract and the Stage B/C
-   `bakeoff deploy|confirm` path; no model is selected and no result is
-   Verified. WP-2.4 is merged
-   ([PR #37](https://github.com/bgeneto/seeky/pull/37)): SPEC-0006 R1-R19
-   Implemented (schema v2, PoC migration dropping the unknown-space vectors,
-   writer actor, WAL readers/snapshots, crash/outbox/disk handling), the
-   goldens are unchanged, and the full hw-tests matrix is green. WP-2.5
-   (index traits) is merged ([PR #39](https://github.com/bgeneto/seeky/pull/39)):
-   SPEC-0006 R20–R24 Implemented, the `LexicalIndex`/`FilenameIndex`/
-   `VectorIndex` adapters sit behind the traits, the PoC `SearchStore` is gone,
-   and `seeky-search` has no store/SQL dependency. WP-2.13 is merged
-   ([PR #40](https://github.com/bgeneto/seeky/pull/40)): SPEC-0005 R20–R23 and
-   SPEC-0006 R25–R30 Implemented (vision contracts and lazy residency,
-   manifest-driven image preprocessing, channels/`visual_units`, per-modality
-   instances, rank-only N-ranking fusion), with the text path and goldens
-   unchanged. WP-2.6's Stage 0 paper screen and Stage A quality screen are
-   running (ten candidates on the pinned `mldr-pt` and `beir-scifact` dev
-   slices; Stage B/C await T1/T1-emulated). WP-2.7 (lexical) is In progress
-   (Stage A report, ADR-0030 Proposed, Stage B/T1 pending); WP-2.8 (filename)
-   is In progress (Stage A report, ADR-0031 Proposed, Stage B/T1 pending);
-   WP-2.11 OCR Stage 0/CPU Stage A is done (GPU tier pending); WP-2.9/WP-2.10/
-   WP-2.12 follow WP-2.6. The SDC dev Stage A export is the
-   benchmark lane's input before WP-2.6's SDC screen (decision log D-0003);
-   accelerator provider metadata follows Phase 5. The orchestrator starts each
-   lane when its dependencies are merged.
-8. Phase 3: SPEC-0007 v0.4 and SPEC-0008 v0.3 are Accepted under ADR-0029
-   (D-0017); WP-3.1 (jobs, scheduler, governor) is merged and In progress;
-   WP-3.4's engine wiring is merged (ADR-0044), with the T1 report, PDFium,
-   `hybrid-cpu`, the smoke re-baseline and R16 in its §15.3 row. All written specs (SPEC-0007 to
-   SPEC-0015) are Accepted; WP-3.8 waits on the five SPEC-0009 amendments.
-   Phase 2 still owes WP-2.6 Stage B/C, WP-2.9 (running), WP-2.10 (running),
-   and WP-2.12.
-   Decide whether the lexical smoke gate should extract PDFs or be documented
-   as PDF-free before WP-2.12 (D-0018).
-9. Gate Q4 is redefined by [ADR-0036](../adr/0036-q4-gate-counts-collapsible-duplicates.md)
-   (maintainer decision, D-0077): collapsible duplicate rate@10 ≤ 5 % with
-   family Recall@10 not lower. Implement SPEC-0003-R33 in `seeky-eval` (the
-   two metrics and their reference tests) before WP-4.12 measures Q4; record
-   WP-4.5 when [PR #81](https://github.com/bgeneto/seeky/pull/81) merges.
-10. Maintainer decisions of 2026-11-29: D2 is 350 MB
-    ([ADR-0037](../adr/0037-d2-default-download-350-mb.md), D-0080); 1.0 ships
-    CPU-only and WP-5.2–5.6 are post-1.0
-    ([ADR-0038](../adr/0038-release-1-0-cpu-only-npu-deferred.md), D-0081);
-    execution-provider library sizes are measured on T1 and get a budget row by
-    ADR (D-0082). Agent task: report the GPU-tier EP libraries per platform
-    under `docs/benchmarks/results/<date>-ep-sizes/`, then propose the ADR.
-11. Maintainer direction of 2026-11-30: 1.0 offers an opt-in **WebGPU**
-    acceleration pack that runs the same default models on Windows x64, Linux
-    x64, and macOS arm64; the MIT plugin is a normal Seeky asset, and CUDA is
-    removed ([ADR-0053](../adr/0053-webgpu-replaces-cuda.md), D-0157–D-0159).
-    Orchestrator: run the WebGPU wave in
-    [`agent-briefs.md`](agent-briefs.md) §10 — WG1 (spec revisions, done), WG2
-    (WP-5.10), WG3 (WP-6.8), WG4 (WP-7.12), and WG5 (WP-5.11 gate report on
-    this workstation's GPU; Linux/macOS rows when the lanes exist).
-12. Wave N runs alongside the WebGPU wave
-    ([`agent-briefs.md`](agent-briefs.md) §11, one path-ownership table for
-    both): OCR wiring WP-3.8 (N1a engine, N1b rasterization, N1c scheduling,
-    N1d pack entry and switch, N1e Stage B/C on `dev`), the WP-7.6 engine and
-    shell surfaces and Settings completion (N2a, N2b), search history
-    WP-7.10 (N3a spec addenda, N3b engine/store, N3c UI), and hardening
-    findings F-2/F-3 plus the fuzz-budget evidence (N4). Start now: CU1,
-    N1a, N1b, N2a, N4.
+| First asset publish `stable-2026.12.01` (SPEC-0013 R32, [ADR-0042](../adr/0042-pinned-asset-manifest-on-github-releases.md)) | publish now, or wait for A1 and publish the manifest that carries the ONNX Runtime 1.32 runtime asset | wait for A1: publishing twice means two manifest PRs and a second draft release | Semantic search without `SEEKY_MODEL_DIR`; WP-6.4's R22 |
+| Make `Smoke gate (WP-1.8)` a required check (repository settings) | do it; leave optional | do it | WP-1.8 Done |
+| Apply `smoke-rebaseline` when a PR carries an ADR-authorized config-hash change (the `smoke-rebaseline` label exists) | apply per authorized change | apply | the gate stays green with authorized changes |
+| Manual UI matrices: WP-7.3, 7.4, 7.5, 7.6, 7.7, 7.9, 7.12, both themes × en/pt, with the checks the [Windows desktop validation](../validation/2026-12-01-desktop-manual-validation.md) still lists (WP-7.4 needs provisioning and AC-loss evidence; WP-7.7 needs the reranked-reorder check) | run them on `tauri dev` | run them per WP | those WPs Done |
+| `WP-7.4` Full speed on AC loss (SPEC-0007-R5) | a Windows laptop with a battery and a live backlog | run it | WP-7.4 |
+| WP-9.4 AppImage D1: 89,856,504 B against 25 MB (linuxdeploy bundles the webkit/GTK closure) | exclude libs and declare runtime deps (needs an ADR); drop AppImage; a per-format budget (needs an ADR) | exclusion + declared runtime deps keeps the format | WP-9.4 |
+| WP-9.4 Linux glibc floor: building on 24.04 raises it above the provisional Ubuntu 22.04 minimum | pin `ubuntu-22.04`, or change SPEC-0015 §4.1 by ADR | pin 22.04 | release compatibility |
+| WP-6.6 clean-machine validation | provide VMs; defer | defer until the release run | WP-6.6 |
+| Signing certificates and notarization (WP-9.1) | provide them; leave unsigned | required before 1.0 GA | WP-9.1, WP-9.2 |
+| The version scheme if B3's choice needs a release (plan §6 maps phases to 0.2–0.9) | version each phase as it exits; keep 0.1.0 until 1.0 | version each phase | `CHANGELOG.md`'s Unreleased block shrinks |
+| Let the orchestrator run `gh pr merge` without a prompt (Claude Code permission settings) | allow the rule; keep prompting | allow | unattended merges |
+| Repository setting: automatically delete merged head branches | enable it | enable it | H3 stays done without a manual sweep |
+| R19 coverage-poll gate on T1/`sdc-m` (100k passages, one root, p95 ≤ 5 ms; the 2.1 ms dev number is not a claim) | run it on a CI runner | run it once | WP-6.3's R19 Verified |
