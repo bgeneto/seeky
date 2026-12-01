@@ -60,16 +60,16 @@ wrong), **Maintainer** (an ADR-0029 hard stop, in plan §16), **Out of scope**
 | C-D6 | Maintainer | the Unreleased block is still long because no phase has been versioned; the version scheme is §16's |
 | C-D7 | Done | `settings.backendNotes.body` is rewritten in en and pt |
 | B1 | Done | [PR #149](https://github.com/bgeneto/seeky/pull/149): the committed manifest pins one ONNX Runtime 1.32.0 `runtime` asset per platform with committed byte-identical recipes, `InstalledAssets` resolves runtime, model, reranker, PDFium, and WebGPU plugin by asset ID, `plan_first_run`/`apply_first_run` with the Folders first-run panel, and the proof `release_engine_reaches_semantic_search_with_no_environment_variable`; the manifest is staged, and the first publish waits in the Maintainer queue |
-| B2 | In progress | queued behind B1 because both own `crates/seeky-engine/src/engine.rs` (D-0167) |
-| B3 | In progress | the version scheme is a §16 next action |
+| B2 | In progress | lane A4 (WP-4.2) is on it now that A1 released `crates/seeky-engine/src/engine.rs`: the engine builds one `QueryEnvironment` per search from the clock seam, the indexed extension set, and the registered roots, so `ext:`, `in:`, and pt/en relative dates stop being literal text (SPEC-0010 R13-R22) |
+| B3 | Maintainer | the version scheme decides the release version (the workspace is 0.1.0, the shell's `PROVISION_APP_VERSION` falls back to a hard-coded 0.6.0, and the committed manifest requires `minimum_app_version` 0.6.0), so deriving the version from `CARGO_PKG_VERSION` cannot ship until the maintainer picks the scheme; plan §6 maps phases to 0.2-0.9 and §16 keeps the question |
 | B4 | Done | `tools/plan-status` reports the four settled statuses apart, with a test |
 | B5 | Done | the eight WP-5.10 names and the WP-6.8/WP-7.12 pack, size, notice and Settings rows exist hardware-free with fakes in [PR #150](https://github.com/bgeneto/seeky/pull/150); SPEC-0012 R40/R41/R43/R44/R45, SPEC-0013 R39-R42/R44 and SPEC-0014 R82/R85/R86 are Implemented with them, and R39/R42 wait for their `hw-tests` rows in WP-5.11 (D-0174) |
 | B6 | Done | the NPU option and the OpenVINO IR diagnostics row are hidden in a 1.0 build while `PolicyId`/`selectedPolicy` and `Status::npu_model` keep their wire values, and an explicit `npu` still returns a typed refusal (D-0175, ADR-0038); `settings-npu.test.ts` proves both |
 | B7 | In progress | lane A3 (WP-7.10) adds the history commands and the view after A1 merges |
 | B8 | In progress | the duplicate-crate warnings are a §16 next action |
 | U0 | In progress | the `sdc-v3` review run is finishing in this checkout; the owner assembles and re-evaluates Q1/Q2 |
-| U1 | In progress | slice 3 runs in lane A2; slices 4 and 5 follow in wave B |
-| U2 | In progress | lane A3 starts the moment A1 merges |
+| U1 | In progress | slice 3 is in a takeover lane (the first two attempts died on provider errors): typed outcomes are merged-ready, the store writes and integration tests are in progress; slices 4 and 5 follow in wave B |
+| U2 | In progress | lane A3 (WP-7.10) is on it now that #149 released `apps/desktop/src-tauri/src/lib.rs` and #150 released `apps/desktop/src/settings/**`: six one-call commands, the History disclosure, the Settings switch, and the R72-R79 named tests |
 | U3 | In progress | the remainder (R45 sizes, R83, byte progress) is a wave B action |
 | U4 | In progress | the WebGPU gate needs a quiet window on this workstation |
 | U5 | In progress | the reranker run is in the PERF QUEUE |
