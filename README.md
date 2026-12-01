@@ -101,10 +101,12 @@ crates/          the engine, with no UI dependency: seeky-core, seeky-extract,
                  seeky-infer, seeky-store, seeky-search, seeky-engine,
                  seeky-provision, seeky-eval
 apps/desktop/    the Tauri 2 + React 19 shell: commands and event forwarding only
-tools/           internal tooling, never shipped: seeky-bench, seeky-publish
-                 (which also carries the seeky-release binary), model-export,
-                 dataset-fetch, plan-status, pool-drafter, qrels-drafter,
-                 sdc-generator, sdc-v2, seeky-pdfium, spec-tests
+tools/           internal tooling, never shipped: the two workspace members
+                 seeky-bench and seeky-publish (which also builds the
+                 seeky-notices binary); asset tools model-export, seeky-release,
+                 and seeky-pdfium; evaluation-data tools dataset-fetch,
+                 pool-drafter, qrels-drafter, sdc-generator, and sdc-v2; record
+                 checkers plan-status and spec-tests
 bench/           evaluation corpora, qrels, and benchmark inputs
 docs/            product, architecture, ADRs, specs, benchmarks, plans, validation, research
 AGENTS.md        agent operating manual (CLAUDE.md imports it)

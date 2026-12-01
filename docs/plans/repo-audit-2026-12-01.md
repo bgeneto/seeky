@@ -53,7 +53,7 @@ wrong), **Maintainer** (an ADR-0029 hard stop, in plan §16), **Out of scope**
 | C-W7 | Done | `agent-briefs.md` §0 and §11 no longer describe Gety-model or CUDA-wave lanes |
 | C-W8 | Done | the distribution note and SPEC-0001's PoC exemption say the OpenVINO and CUDA paths were removed |
 | C-D1 | Done | the root README states the real position and the real layout |
-| C-D2 | Done | AGENTS §3 names the eight crates, the ten tools, and the ADR range 0001-0053 |
+| C-D2 | Done | AGENTS §3 names the eight crates, the twelve tools (grouped by what they do, with `seeky-release` as Python tooling rather than a binary inside `seeky-publish`), and the ADR range 0001-0053 |
 | C-D3 | Done | `npm run theme:check` is listed in AGENTS §5 and CONTRIBUTING |
 | C-D4 | Done | 72 mojibake lines repaired; the second D-0140 is D-0166 and D-0165 records the renumber |
 | C-D5 | Done | conformance findings A6, A10 and A11 are closed with the work package and the test |

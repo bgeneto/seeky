@@ -61,11 +61,13 @@ apps/desktop/             Tauri 2 + React 19 shell; commands and event forwardin
   src/                    React/TypeScript UI
   src-tauri/src/          thin shell (lib.rs, main.rs, projections.rs); engine lives in crates/
   demo/                   five-file smoke corpus
-tools/                    internal tooling, never shipped: seeky-bench, seeky-publish
-                          (also carries the seeky-release and seeky-notices binaries),
-                          model-export, dataset-fetch, plan-status, pool-drafter,
-                          qrels-drafter, sdc-generator, sdc-v2, seeky-pdfium,
-                          spec-tests
+tools/                    internal tooling, never shipped: the two workspace
+                          members seeky-bench and seeky-publish (which also
+                          builds the seeky-notices binary); the asset tools
+                          model-export, seeky-release, and seeky-pdfium; the
+                          evaluation-data tools dataset-fetch, pool-drafter,
+                          qrels-drafter, sdc-generator, and sdc-v2; and the
+                          record checkers plan-status and spec-tests
 bench/                    evaluation corpora, qrels, and benchmark inputs
 docs/
   product/vision.md       principles, scope, product decisions
