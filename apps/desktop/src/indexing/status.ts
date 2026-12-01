@@ -143,6 +143,10 @@ export function coverageView(
     state = "partial";
   }
 
+  // Without a generation there is nothing to measure: the row shows the
+  // localized state and its explanation, never `0 %`, an empty bar, or `0 of 0`
+  // counts (SPEC-0014-R32, §5.9; F2 of the 2026-12-01 validation).
+  const measurable = state !== "not_ready" && ratio !== null;
   return {
     state,
     stateKey: COVERAGE_KEYS[state],
@@ -150,8 +154,8 @@ export function coverageView(
     embedded,
     total,
     ratio,
-    displayRatio: ratio === null ? null : displayRatio(ratio),
-    barPercent: ratio === null ? null : Math.floor(displayRatio(ratio) * 100),
+    displayRatio: measurable ? displayRatio(ratio) : null,
+    barPercent: measurable ? Math.floor(displayRatio(ratio) * 100) : null,
   };
 }
 
