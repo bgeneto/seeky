@@ -12,6 +12,12 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Changed
+- The opt-in WebGPU acceleration pack is offered in 1.0 (ADR-0057). The
+  WP-5.11 gate on an RTX 3090 measured `sdc-s` indexing at 1.65× the CPU
+  speed (95 % CI 1.54–1.71) against ADR-0053's 2.0×, with parity, search
+  interference (1.21) and cold start (2.63 s) passing. The maintainer chose
+  to ship it; the gate's throughput criterion is now a 1.5× floor
+  (SPEC-0012 v0.7 R46). No speedup above 1.65× is claimed.
 - The default indexing window is 128 passages and 32,768 tokens (was 32 and
   8,192), chosen by the `sdc-s` batch sweep (ADR-0056): from 8 to 128,
   throughput rises on CPU and WebGPU, then stays flat. The embedder still

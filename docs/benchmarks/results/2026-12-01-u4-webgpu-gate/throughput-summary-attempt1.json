@@ -1,0 +1,27 @@
+{
+  "cpu_runs": 2,
+  "webgpu_runs": 3,
+  "excluded": [
+    "cpu-2",
+    "cpu-3",
+    "cpu-4",
+    "webgpu-2",
+    "webgpu-3"
+  ],
+  "cpu_mean_passages_per_s": 32.876,
+  "webgpu_mean_passages_per_s": 28.807,
+  "ratio": 0.8762,
+  "ratio_ci95": [
+    0.8233,
+    0.9338
+  ],
+  "gate": 2.0,
+  "pass": false,
+  "peak_vram_mib": 2571.0,
+  "baseline_vram_mib": 1465.0,
+  "bootstrap": {
+    "resamples": 10000,
+    "seed": 20261201,
+    "method": "percentile, ratio of means"
+  }
+}

@@ -9,7 +9,11 @@
 //! cargo test -p seeky-infer --features hw-tests --test webgpu_hw -- --nocapture
 //! ```
 //!
-//! The test copies the deployed model to a temporary directory so it can add
+//! `webgpu_default_embedder_meets_parity_tolerance` is the WP-5.11 row of
+//! SPEC-0012-R42/R46: the WebGPU session must survive parity-on-load, and its
+//! vectors must match the CPU session's within the manifest tolerance.
+//!
+//! The tests copy the deployed model to a temporary directory so it can add
 //! `webgpu` to the variant's provider list without touching the asset cache.
 #![cfg(feature = "hw-tests")]
 #![allow(clippy::print_stderr)] // test diagnostics in `--nocapture` runs
@@ -103,6 +107,105 @@ fn webgpu_default_embedder_matches_cpu_reference() {
         vector.values.len(),
         embedder.descriptor().id
     );
+
+    let _ = std::fs::remove_dir_all(&temp);
+}
+
+/// The manifest's `load_check_tolerance`, wherever the schema nests it.
+fn load_check_tolerance(value: &serde_json::Value) -> Option<f64> {
+    match value {
+        serde_json::Value::Object(map) => map
+            .get("load_check_tolerance")
+            .and_then(serde_json::Value::as_f64)
+            .or_else(|| map.values().find_map(load_check_tolerance)),
+        serde_json::Value::Array(items) => items.iter().find_map(load_check_tolerance),
+        _ => None,
+    }
+}
+
+fn cosine(a: &[f32], b: &[f32]) -> f64 {
+    let (mut dot, mut na, mut nb) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for (x, y) in a.iter().zip(b) {
+        let (x, y) = (f64::from(*x), f64::from(*y));
+        dot += x * y;
+        na += x * x;
+        nb += y * y;
+    }
+    dot / (na.sqrt() * nb.sqrt())
+}
+
+// SPEC-0012-R42, R46 (WP-5.11): the deployed embedder passes parity-on-load on
+// WebGPU and its query vectors match the CPU provider within the manifest's
+// tolerance, in English and Portuguese.
+#[test]
+fn webgpu_default_embedder_meets_parity_tolerance() {
+    let (Some(ort), Some(plugin), Some(model_dir)) = (
+        env_path("SEEKY_ORT_LIB"),
+        env_path("SEEKY_WEBGPU_LIB"),
+        env_path("SEEKY_MODEL_DIR"),
+    ) else {
+        eprintln!("skipped: SEEKY_ORT_LIB, SEEKY_WEBGPU_LIB, SEEKY_MODEL_DIR are not all set");
+        return;
+    };
+    let temp = std::env::temp_dir().join(format!("seeky-webgpu-parity-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp);
+    copy_dir(&model_dir, &temp);
+
+    let manifest_path = temp.join("model.json");
+    let mut value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&manifest_path).expect("model.json"))
+            .expect("valid model.json");
+    let tolerance = load_check_tolerance(&value).expect("the manifest declares a tolerance");
+    value["components"][0]["variants"][0]["providers"] = serde_json::json!(["cpu", "webgpu"]);
+    std::fs::write(
+        &manifest_path,
+        serde_json::to_string_pretty(&value).expect("manifest"),
+    )
+    .expect("write model.json");
+
+    let registry = ModelRegistry::init(
+        OrtRuntimeConfig {
+            ort_library_path: ort,
+            cache_dir: temp.join("cache"),
+            webgpu_library_path: Some(plugin),
+        },
+        Arc::new(NoopEventSink),
+    )
+    .expect("initialize ONNX Runtime");
+    let manifest = registry
+        .inspect_manifest(&temp, false)
+        .expect("inspect the deployed manifest");
+    let load = |provider: ProviderKind| {
+        registry
+            .load_text_embedder(
+                &manifest,
+                &SessionConfig {
+                    provider_policy: ProviderPolicy::Explicit(provider),
+                    ..SessionConfig::default()
+                },
+            )
+            .expect("load the deployed graph")
+    };
+    let cpu = load(ProviderKind::Cpu);
+    let gpu = load(ProviderKind::WebGpu);
+    // A parity failure on load falls back to CPU (R42), so WebGPU here means
+    // parity-on-load passed.
+    assert_eq!(gpu.descriptor().provider, ProviderKind::WebGpu);
+
+    let mut worst = f64::INFINITY;
+    for query in [
+        "quarterly revenue report for the board",
+        "relatório trimestral de receitas para o conselho",
+        "how to reset the router password",
+        "contrato de locação do apartamento",
+    ] {
+        let a = cpu.embed_query(query).expect("cpu vector");
+        let b = gpu.embed_query(query).expect("webgpu vector");
+        assert_eq!(a.values.len(), b.values.len(), "same dimensions");
+        worst = worst.min(cosine(&a.values, &b.values));
+    }
+    eprintln!("webgpu parity: min cosine {worst:.9} (tolerance {tolerance})");
+    assert!(worst >= tolerance, "min cosine {worst} below {tolerance}");
 
     let _ = std::fs::remove_dir_all(&temp);
 }

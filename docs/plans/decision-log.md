@@ -22,6 +22,14 @@ Entry format:
 
 ## Entries
 
+### D-0185 — The WebGPU pack ships in 1.0 at 1.65× (2026-12-01)
+- By: maintainer decision (relayed in session), WP-5.11
+- Question: the U4 gate measured WebGPU `sdc-s` indexing at 1.6455× T2 CPU (95 % CI 1.5397–1.7071) against ADR-0053's 2.0×; parity, S5 (1.21) and R6 (2.63 s) pass. ADR-0053 decision 10 says a failed gate means the pack is not offered in 1.0. Follow it, or ship?
+- Options: not offer the pack in 1.0 (ADR-0053 as written); ship with the criterion lowered to a floor; drop the criterion.
+- Chosen: ship, at the maintainer's instruction ("write an ADR that ships it at 1.65×"). ADR-0057 supersedes only the throughput criterion with a ≥ 1.5× floor, under the measured lower CI bound, so a regression toward CPU speed still fails the gate; no claim above the measured figure.
+- Revert: a superseding ADR restoring 2.0×, `MIN_INDEXING_RATIO = 2.0`, and the pack's offer withheld.
+- Links: ADR-0057, SPEC-0012 v0.7 R46, `docs/benchmarks/results/2026-12-01-u4-webgpu-gate/report.md`.
+
 ### D-0184 — Indexing window default 128 passages / 32,768 tokens, chosen by the sweep (2026-12-01)
 - By: Wave C session, maintainer-directed ("won't a bench decide?"), WP-3.2 / WP-5.11
 - Question: which default batch window should 1.0 ship, now that cross-file windows can fill it?
