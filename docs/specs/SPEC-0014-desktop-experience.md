@@ -821,6 +821,14 @@ provider-selection, or path logic (ADR-0015, SPEC-0002-R46).
 | `get_provider_diagnostics` | v2 **projection** (addendum) | `ProviderDiagnostics`, SPEC-0012 §4.3 (`ModelRegistry::provider_diagnostics()`), forwarded by the engine | WP-7.6 |
 | `reveal_document` | v2, shell-owned (addendum) | ADR-0006 pattern (§5.10) | WP-7.7 |
 
+Two commands are declared by [SPEC-0013](SPEC-0013-provisioning-and-distribution.md) §5.1 rather
+than by this spec, and are listed here only so the inventory matches the typed
+client: `plan_first_run` returns the first-run default-set plan (per asset its
+id, class, version, SPDX, bytes, and whether it is installed, plus the number
+and bytes still to download), and `apply_first_run` installs the missing
+assets. Both take no arguments, neither is part of the transport addendum
+below, and their payload owner is SPEC-0013 §5.1.
+
 Every command takes only identifiers and primitives — a `String` root/document
 id, a query string, a limit, a filter object, an enum name. The v1 root commands
 keep taking the single path the native dialog returned (`add_root`,
@@ -2269,6 +2277,7 @@ records these in the decision log; this draft does not edit that file.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.7 | 2026-12-01 | Editorial, no requirement text changed: §4.8.1 names `plan_first_run` and `apply_first_run`, which [SPEC-0013](SPEC-0013-provisioning-and-distribution.md) §5.1 declares and the first-run Folders surface uses, so the inventory matches the typed client and `api-boundary.test.ts` (D-0176). |
 | 0.7 | 2026-12-01 | Records only, no requirement text changed: R82, R85 and R86 read Implemented with the Settings tests their §6.1 rows name; R80 stays Open because the engine's pack projection carries no installed-size field, and R81, R83 and R84 stay Open. The NPU option and the OpenVINO IR diagnostics row are hidden in a 1.0 build with their wire values kept (D-0175). |
 | 0.7 | 2026-12-01 | Records only: R80-R82 and R84-R86 used "In progress", which is not a requirement status, so they read Open with what is still owed; R83 stays Open. No requirement text changed. |
 | 0.7 | 2026-11-30 | **Revision for [ADR-0053](../adr/0053-webgpu-replaces-cuda.md) (maintainer direction).** Supersedes v0.5's R65–R71 (CUDA) and adds §2.2, §3.2 (R80–R86), §4.16, §5.13, §6.1 v0.7 tests, and §7.5 for WP-7.12: the WebGPU pack row with size/installed size/MIT licence (no vendor terms), install/remove/restart, `WebGPU` in the provider override, the background-indexing switch, the one-time offer, localized WebGPU refusals and pack errors, and retirement of the PoC CUDA strings. |
