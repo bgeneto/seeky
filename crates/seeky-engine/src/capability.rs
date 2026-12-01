@@ -46,6 +46,10 @@ pub struct OptionalPack {
     pub kind: String,
     /// Sum of the manifest file sizes, in bytes. Nothing is downloaded.
     pub bytes: u64,
+    /// Installed size on disk in bytes (SPEC-0014-R80, SPEC-0013-R45).
+    /// Raw-file packs install the exact bytes they download.
+    #[serde(default)]
+    pub installed_bytes: u64,
     /// SPDX licence expression from the manifest. Not a path.
     pub spdx: String,
     /// Whether the provisioner reports the asset installed. Default is off.
@@ -192,6 +196,7 @@ pub fn optional_packs_of(assets: &[AssetEntry], installed: &HashSet<String>) -> 
             id: asset.id.to_string(),
             kind: kind.to_owned(),
             bytes,
+            installed_bytes: bytes,
             spdx: asset.license.spdx.clone(),
             installed: installed.contains(asset.id.as_str()),
             platform: Some(asset.platform.clone()),

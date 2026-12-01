@@ -441,7 +441,11 @@ const PROVISION_APP_VERSION: &str = match option_env!("SEEKY_RELEASE_VERSION") {
 /// Open the provisioner over the embedded manifest and attach it to the engine
 /// (SPEC-0013-R17–R19, WP-6.8). The provisioner never runs until the user
 /// installs a pack or the first-run plan is applied.
-fn attach_provisioning(engine: &Engine, data_dir: &Path) -> anyhow::Result<()> {
+fn attach_provisioning(
+    engine: &Engine,
+    data_dir: &Path,
+    app: tauri::AppHandle,
+) -> anyhow::Result<()> {
     let bytes = embedded_manifest_bytes(DEFAULT_CHANNEL)
         .context("the embedded asset manifest is missing")?;
     let manifest = parse_manifest(bytes).context("the embedded asset manifest is invalid")?;
@@ -455,7 +459,9 @@ fn attach_provisioning(engine: &Engine, data_dir: &Path) -> anyhow::Result<()> {
         PROVISION_APP_VERSION,
         DEFAULT_CHANNEL,
     );
-    let link = Arc::new(ProvisioningLink::new(Arc::new(())));
+    let link = Arc::new(ProvisioningLink::new(Arc::new(
+        projections::tauri_provision_sink(app),
+    )));
     let provisioner = Provisioner::open(
         config,
         Arc::new(UreqTransport::new(UreqOptions::default())),
@@ -489,7 +495,7 @@ pub fn run() {
                 app: app.handle().clone(),
             });
             let engine = Engine::open(config, events).context("open seeky engine")?;
-            if let Err(error) = attach_provisioning(&engine, &data_dir) {
+            if let Err(error) = attach_provisioning(&engine, &data_dir, app.handle().clone()) {
                 let _ = app.emit("provisioning-unavailable", error.to_string());
             }
             // SPEC-0014 §4.8.2: the `provider-diagnostics` channel. Additive to
@@ -538,6 +544,7 @@ pub fn run() {
             projections::set_provider_policy,
             projections::dismiss_webgpu_pack_offer,
             projections::reset_webgpu_pack_offer,
+            projections::get_use_gpu_for_background_indexing,
             projections::set_use_gpu_for_background_indexing,
             projections::install_webgpu_pack,
             projections::remove_webgpu_pack,
@@ -717,6 +724,7 @@ mod tests {
             "set_provider_policy",
             "dismiss_webgpu_pack_offer",
             "reset_webgpu_pack_offer",
+            "get_use_gpu_for_background_indexing",
             "set_use_gpu_for_background_indexing",
             "install_webgpu_pack",
             "remove_webgpu_pack",

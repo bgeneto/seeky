@@ -30,6 +30,7 @@ const WEBGPU_PACK = {
   id: "ep/webgpu/0.6.0-windows-x64",
   kind: "webgpu",
   bytes: 20_000_000,
+  installed_bytes: 20_000_000,
   spdx: "MIT",
   installed: false,
 } as const;
@@ -142,10 +143,14 @@ describe("WebGPU pack row (SPEC-0014 R80)", () => {
       within(row).getByText(en["settings.packs.webgpu.description"]),
       "the no-result-change statement is shown",
     );
-    // The size is the locale's own formatting of the engine's exact bytes.
+    // Both download size and installed size are formatted from engine bytes (R80).
     assert.ok(
-      within(row).getByText(/MB|\d/),
-      "a formatted size is shown before installation",
+      within(row).getByText(/Download size:/i),
+      "formatted download size is shown before installation",
+    );
+    assert.ok(
+      within(row).getByText(/Installed size:/i),
+      "formatted installed size is shown before installation",
     );
     assert.equal(
       within(row).queryByText(en["settings.packs.webgpu.installedSize"], {
@@ -437,4 +442,234 @@ test("driver_unsupported_refusal_shows_localized_guidance", async () => {
       "the message names the condition and the next step",
     );
   }
+});
+
+describe("WebGPU pack install, progress, and removal (SPEC-0014 R81)", () => {
+  afterEach(resetDom);
+
+  // SPEC-0014-R81: installing streams live received/total progress without
+  // blocking the UI.
+  test("webgpu_pack_install_shows_progress", async () => {
+    let resolveInstall!: (installed: boolean) => void;
+    const installPending = new Promise<boolean>((resolve) => {
+      resolveInstall = resolve;
+    });
+    const { fake } = await mountSettings("en", {
+      capabilities: withPacks([WEBGPU_PACK]),
+    });
+    fake.setReply("install_webgpu_pack", installPending);
+
+    await userEvent.setup().click(
+      screen.getByRole("button", {
+        name: en["settings.packs.webgpu.action.install"],
+      }),
+    );
+    await settle();
+
+    // Button shows installing state while in flight.
+    assert.ok(screen.getByText(en["settings.packs.webgpu.status.installing"]));
+
+    // Emit byte-level progress over `provisioning-progress`.
+    await act(async () => {
+      fake.emit("provisioning-progress", {
+        asset_id: WEBGPU_PACK.id,
+        stage: "downloading",
+        received: 5_000_000,
+        total: 20_000_000,
+      });
+    });
+    await settle();
+    const progressEl = document.querySelector(".pack-progress");
+    assert.ok(progressEl, "byte-level progress element is rendered");
+    assert.match(
+      progressEl.textContent ?? "",
+      /\d.*\/.*\d/,
+      "shows received / total formatted bytes",
+    );
+
+    // Finish install so no pending promise leaks.
+    fake.setReply(
+      "get_capabilities",
+      withPacks([{ ...WEBGPU_PACK, installed: true }]),
+    );
+    resolveInstall(true);
+    await settle();
+    assert.equal(document.querySelector(".pack-progress"), null);
+  });
+
+  // SPEC-0014-R81: once installed, the row shows the restart-to-use notice and
+  // the Remove action.
+  test("webgpu_pack_installed_shows_restart_notice_and_remove_action", async () => {
+    const { fake } = await mountSettings("en", {
+      capabilities: withPacks([WEBGPU_PACK]),
+    });
+    fake.setReply(
+      "get_capabilities",
+      withPacks([{ ...WEBGPU_PACK, installed: true }]),
+    );
+    await userEvent.setup().click(
+      screen.getByRole("button", {
+        name: en["settings.packs.webgpu.action.install"],
+      }),
+    );
+    await settle();
+
+    assert.ok(
+      screen.getByText(en["settings.packs.webgpu.notice.restartToUse"]),
+      "shows Restart Seeky to use the GPU notice",
+    );
+    assert.ok(
+      screen.getByRole("button", {
+        name: en["settings.packs.webgpu.action.remove"],
+      }),
+      "offers the Remove GPU pack action",
+    );
+  });
+
+  // SPEC-0014-R81: Remove calls remove_webgpu_pack and shows the restart-to-CPU
+  // notice without claiming a reindex is needed.
+  test("webgpu_pack_remove_calls_engine_and_shows_restart_notice", async () => {
+    const { fake } = await mountSettings("en", {
+      capabilities: withPacks([{ ...WEBGPU_PACK, installed: true }]),
+    });
+    fake.setReply("get_capabilities", withPacks([WEBGPU_PACK]));
+
+    await userEvent.setup().click(
+      screen.getByRole("button", {
+        name: en["settings.packs.webgpu.action.remove"],
+      }),
+    );
+    await settle();
+
+    assert.ok(
+      fake.commands().includes("remove_webgpu_pack"),
+      "calls remove_webgpu_pack",
+    );
+    const notice = screen.getByText(
+      en["settings.packs.webgpu.notice.restartToCpu"],
+    );
+    assert.ok(notice, "shows Restart Seeky to return to CPU notice");
+    assert.doesNotMatch(
+      notice.textContent ?? "",
+      /reindex/i,
+      "never claims a reindex is needed",
+    );
+  });
+});
+
+describe("Background indexing GPU switch (SPEC-0014 R83)", () => {
+  afterEach(resetDom);
+
+  // SPEC-0014-R83: switch is hidden when pack is absent, and defaults on once
+  // the WebGPU pack is installed.
+  test("background_indexing_gpu_switch_defaults_on_when_installed", async () => {
+    const { view } = await mountSettings("en", {
+      capabilities: withPacks([WEBGPU_PACK]),
+    });
+    assert.equal(
+      screen.queryByRole("switch", {
+        name: en["settings.packs.webgpu.backgroundIndexing.label"],
+      }),
+      null,
+      "switch is hidden when WebGPU pack is not installed",
+    );
+    view.unmount();
+
+    await mountSettings("en", {
+      capabilities: withPacks([{ ...WEBGPU_PACK, installed: true }]),
+    });
+    const sw = screen.getByRole("switch", {
+      name: en["settings.packs.webgpu.backgroundIndexing.label"],
+    });
+    assert.equal(
+      sw.getAttribute("aria-checked"),
+      "true",
+      "defaults on once installed",
+    );
+  });
+
+  // SPEC-0014-R83: toggling persists via set_use_gpu_for_background_indexing
+  // and displays the AC-power rule hint.
+  test("background_indexing_gpu_switch_calls_engine_and_explains_ac_rule", async () => {
+    const { fake } = await mountSettings("en", {
+      capabilities: withPacks([{ ...WEBGPU_PACK, installed: true }]),
+      useGpuForBackgroundIndexing: true,
+    });
+    assert.ok(
+      screen.getByText(en["settings.packs.webgpu.backgroundIndexing.hint"]),
+      "explains AC power only unless Full speed is active",
+    );
+    const sw = screen.getByRole("switch", {
+      name: en["settings.packs.webgpu.backgroundIndexing.label"],
+    });
+    await userEvent.setup().click(sw);
+    await settle();
+
+    const calls = fake.invocations.filter(
+      (call) => call.command === "set_use_gpu_for_background_indexing",
+    );
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0]?.args, { enabled: false });
+    assert.equal(sw.getAttribute("aria-checked"), "false");
+  });
+});
+
+describe("WebGPU pack offer banner (SPEC-0014 R84)", () => {
+  afterEach(resetDom);
+
+  // SPEC-0014-R84: offer banner appears at most once and dismissal persists
+  // through dismiss_webgpu_pack_offer.
+  test("webgpu_pack_offer_shown_once_and_dismissal_persists", async () => {
+    const { fake } = await mountSettings("en", {
+      capabilities: withPacks([WEBGPU_PACK]),
+      providerDiagnostics: {
+        schema_version: 1,
+        events: [
+          {
+            gpu_tier_offered: {
+              provider: { ...WEBGPU_PROVIDER },
+            },
+          },
+        ],
+      },
+    });
+    assert.equal(
+      document.querySelectorAll(".gpu-offer").length,
+      1,
+      "at most one offer banner is shown",
+    );
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: en["common.action.dismiss"] }));
+    await settle();
+
+    assert.ok(
+      fake.commands().includes("dismiss_webgpu_pack_offer"),
+      "dismissal persists through dismiss_webgpu_pack_offer",
+    );
+    assert.equal(document.querySelectorAll(".gpu-offer").length, 0);
+  });
+
+  // SPEC-0014-R84: hardware detection / GpuTierOffered never starts a download
+  // or install on its own.
+  test("webgpu_pack_offer_never_starts_download_directly", async () => {
+    const { fake } = await mountSettings("en", {
+      capabilities: withPacks([WEBGPU_PACK]),
+      providerDiagnostics: {
+        schema_version: 1,
+        events: [
+          {
+            gpu_tier_offered: {
+              provider: { ...WEBGPU_PROVIDER },
+            },
+          },
+        ],
+      },
+    });
+    assert.equal(
+      fake.commands().includes("install_webgpu_pack"),
+      false,
+      "GpuTierOffered never triggers install_webgpu_pack",
+    );
+  });
 });

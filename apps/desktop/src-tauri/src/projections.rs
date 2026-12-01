@@ -423,7 +423,14 @@ pub(crate) fn reset_webgpu_pack_offer(state: State<'_, Engine>) -> Result<bool, 
     Ok(state.webgpu_offer_dismissed())
 }
 
-/// SPEC-0012-R9, SPEC-0014-R68: persist the background-indexing GPU switch.
+/// SPEC-0012-R9, SPEC-0014-R83: read the background-indexing GPU switch.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
+pub(crate) fn get_use_gpu_for_background_indexing(state: State<'_, Engine>) -> bool {
+    state.use_gpu_for_background_indexing()
+}
+
+/// SPEC-0012-R9, SPEC-0014-R68, R83: persist the background-indexing GPU switch.
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
 pub(crate) fn set_use_gpu_for_background_indexing(
@@ -433,6 +440,89 @@ pub(crate) fn set_use_gpu_for_background_indexing(
     state
         .set_use_gpu_for_background_indexing(enabled)
         .map_err(|error| error.to_string())
+}
+
+/// Event name for byte-level provisioning progress (SPEC-0014 §4.16, R81).
+pub(crate) const PROVISIONING_PROGRESS_EVENT: &str = "provisioning-progress";
+/// Event name emitted when provisioning changes a capability state (SPEC-0013-R18).
+pub(crate) const CAPABILITIES_CHANGED_EVENT: &str = "capabilities-changed";
+
+/// Path-free progress payload forwarded on `provisioning-progress` (SPEC-0014-R81).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub(crate) struct ProvisionProgressView {
+    /// Manifest asset identifier. Never a filesystem path.
+    pub asset_id: String,
+    /// `"downloading"`, `"verifying"`, or `"installed"`.
+    pub stage: &'static str,
+    /// Bytes received so far during `"downloading"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub received: Option<u64>,
+    /// Total declared bytes during `"downloading"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
+}
+
+impl ProvisionProgressView {
+    /// Translate one provisioner event into the shell progress payload, if it
+    /// carries user-visible progress (SPEC-0014-R81).
+    pub(crate) fn from_event(event: &seeky_provision::ProvisionEvent) -> Option<Self> {
+        use seeky_provision::ProvisionEvent;
+        match event {
+            ProvisionEvent::AssetDownloadStarted { id, bytes } => Some(Self {
+                asset_id: id.to_string(),
+                stage: "downloading",
+                received: Some(0),
+                total: Some(*bytes),
+            }),
+            ProvisionEvent::AssetDownloadProgress {
+                id,
+                received,
+                total,
+            } => Some(Self {
+                asset_id: id.to_string(),
+                stage: "downloading",
+                received: Some(*received),
+                total: Some(*total),
+            }),
+            ProvisionEvent::AssetVerified { id, .. } => Some(Self {
+                asset_id: id.to_string(),
+                stage: "verifying",
+                received: None,
+                total: None,
+            }),
+            ProvisionEvent::AssetInstalled { id, .. } => Some(Self {
+                asset_id: id.to_string(),
+                stage: "installed",
+                received: None,
+                total: None,
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// Provisioning sink that forwards byte-level progress and capability
+/// transitions to the Tauri webview (SPEC-0013-R18, SPEC-0014-R81).
+pub(crate) struct TauriProvisionSink {
+    app: AppHandle,
+}
+
+pub(crate) fn tauri_provision_sink(app: AppHandle) -> TauriProvisionSink {
+    TauriProvisionSink { app }
+}
+
+impl seeky_provision::ProvisionEventSink for TauriProvisionSink {
+    fn send(&self, event: seeky_provision::ProvisionEvent) {
+        if let Some(view) = ProvisionProgressView::from_event(&event) {
+            let _ = self.app.emit(PROVISIONING_PROGRESS_EVENT, view);
+        }
+        if matches!(
+            event,
+            seeky_provision::ProvisionEvent::CapabilityChanged { .. }
+        ) {
+            let _ = self.app.emit(CAPABILITIES_CHANGED_EVENT, ());
+        }
+    }
 }
 
 /// SPEC-0013-R39–R41, SPEC-0014-R80–R81: install the opt-in WebGPU pack.
@@ -934,5 +1024,50 @@ mod tests {
             policy_name(ProviderPolicy::Explicit(ProviderKind::WebGpu)),
             "webgpu"
         );
+    }
+
+    /// SPEC-0014-R81: provisioner byte-level progress events translate to
+    /// path-free shell payloads.
+    #[test]
+    fn provision_progress_view_maps_download_and_verify_events() {
+        use seeky_provision::{
+            DEFAULT_CHANNEL, ProvisionEvent, embedded_manifest_bytes, parse_manifest,
+        };
+        let manifest =
+            parse_manifest(embedded_manifest_bytes(DEFAULT_CHANNEL).expect("embedded manifest"))
+                .expect("parse manifest");
+        let id = manifest.assets[0].id.clone();
+        let started = ProvisionProgressView::from_event(&ProvisionEvent::AssetDownloadStarted {
+            id: id.clone(),
+            bytes: 20_000_000,
+        })
+        .expect("started");
+        assert_eq!(started.stage, "downloading");
+        assert_eq!(started.received, Some(0));
+        assert_eq!(started.total, Some(20_000_000));
+
+        let progress = ProvisionProgressView::from_event(&ProvisionEvent::AssetDownloadProgress {
+            id: id.clone(),
+            received: 5_000_000,
+            total: 20_000_000,
+        })
+        .expect("progress");
+        assert_eq!(progress.stage, "downloading");
+        assert_eq!(progress.received, Some(5_000_000));
+        assert_eq!(progress.total, Some(20_000_000));
+
+        let verified = ProvisionProgressView::from_event(&ProvisionEvent::AssetVerified {
+            id: id.clone(),
+            sha256: [0u8; 32],
+        })
+        .expect("verified");
+        assert_eq!(verified.stage, "verifying");
+
+        let installed = ProvisionProgressView::from_event(&ProvisionEvent::AssetInstalled {
+            id,
+            version: "0.6.0".to_string(),
+        })
+        .expect("installed");
+        assert_eq!(installed.stage, "installed");
     }
 }

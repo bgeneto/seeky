@@ -432,14 +432,44 @@ export function SettingsView({
                 {pack.description !== null && (
                   <p className="muted">{t(pack.description)}</p>
                 )}
-                <div className="pack-meta">
-                  <span>{t("settings.packs.size")}</span>
-                  <span>{i18n.bytes(pack.bytes)}</span>
-                </div>
+                {pack.kind === "webgpu" ? (
+                  <>
+                    <div className="pack-meta">
+                      <span>
+                        {t("settings.packs.webgpu.downloadSize", {
+                          size: i18n.bytes(pack.bytes),
+                        })}
+                      </span>
+                    </div>
+                    <div className="pack-meta">
+                      <span>
+                        {t("settings.packs.webgpu.installedSize", {
+                          size: i18n.bytes(pack.installedBytes),
+                        })}
+                      </span>
+                    </div>
+                  </>
+                ) : (
+                  <div className="pack-meta">
+                    <span>{t("settings.packs.size")}</span>
+                    <span>{i18n.bytes(pack.bytes)}</span>
+                  </div>
+                )}
                 <div className="pack-meta">
                   <span>{t("settings.packs.licence")}</span>
                   <code>{pack.spdx}</code>
                 </div>
+                {pack.kind === "webgpu" &&
+                  state.packAction === "install" &&
+                  state.packProgress !== null && (
+                    <div className="pack-progress" role="status">
+                      {state.packProgress.stage === "downloading" &&
+                      state.packProgress.received !== undefined &&
+                      state.packProgress.total !== undefined
+                        ? `${i18n.bytes(state.packProgress.received)} / ${i18n.bytes(state.packProgress.total)}`
+                        : t("settings.packs.webgpu.status.installing")}
+                    </div>
+                  )}
                 {pack.action !== null && (
                   <button
                     type="button"
@@ -480,6 +510,38 @@ export function SettingsView({
                   : "settings.packs.webgpu.notice.restartToCpu",
               )}
             </p>
+          )}
+          {/* SPEC-0014-R83: shown only while the WebGPU pack is installed. */}
+          {packs.some((pack) => pack.kind === "webgpu" && pack.installed) && (
+            <div className="setting-toggle">
+              <div>
+                <div
+                  id="background-indexing-gpu-label"
+                  className="setting-toggle-label"
+                >
+                  {t("settings.packs.webgpu.backgroundIndexing.label")}
+                </div>
+                <p className="muted">
+                  {t("settings.packs.webgpu.backgroundIndexing.hint")}
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-labelledby="background-indexing-gpu-label"
+                aria-checked={state.useGpuForBackgroundIndexing ?? true}
+                onClick={() => {
+                  const current = state.useGpuForBackgroundIndexing ?? true;
+                  void controller.setUseGpuForBackgroundIndexing(!current);
+                }}
+              >
+                {t(
+                  (state.useGpuForBackgroundIndexing ?? true)
+                    ? "settings.indexing.code.on"
+                    : "settings.indexing.code.off",
+                )}
+              </button>
+            </div>
           )}
         </div>
       )}
