@@ -12,6 +12,17 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- CPU OCR pack surface checks and Settings OCR switch (WP-3.8 slice 4):
+  `InstalledAssets::ocr_pack_dir()` asset-ID resolution, SPEC-0009-R6 manifest
+  licence/O3/forbidden-candidate tests, persisted `ocr.enabled` toggle (default
+  on per ADR-0049), `get_ocr_enabled`/`set_ocr_enabled` shell commands, and
+  localized `en`/`pt` Settings switch ([PR #163](https://github.com/bgeneto/seeky/pull/163)).
+- WebGPU pack Settings completion (WP-7.12 / audit U3): `installed_bytes` on
+  `OptionalPack` (R80), `TauriProvisionSink` forwarding byte-level
+  `provisioning-progress` (`received`/`total`) and `capabilities-changed` events
+  (R81), `get_use_gpu_for_background_indexing` + Settings background-GPU switch
+  with AC-power rule hint (R83), and SPEC-0014 R80–R84 component tests
+  ([PR #161](https://github.com/bgeneto/seeky/pull/161)).
 - Local search history in the desktop shell and UI: six one-call Tauri commands
   (`record_search`, `list_search_history`, `delete_search_history`,
   `clear_search_history`, `search_history_enabled`, `set_search_history_enabled`),
