@@ -6,10 +6,11 @@
 //! reindex (SPEC-0007-R7, ADR-0025): a mode change produces a typed event and a
 //! [`seeky_core::GovernorHint`], nothing else.
 
+use super::energy::{PowerPoll, decide_energy};
 use super::{Clock, Control, EventBus, IndexerError};
 use seeky_core::{
-    BatteryBehavior, GovernorCeilings, GovernorHint, GovernorMode, GovernorStatus, IndexerEvent,
-    Lane, LaneStatus, ModeChangeReason, PauseReason, PowerSource, ProviderIdentity,
+    GovernorCeilings, GovernorHint, GovernorMode, GovernorStatus, IndexerEvent, Lane, LaneStatus,
+    ModeChangeReason, PauseReason, PowerSource, ProviderIdentity,
 };
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -37,17 +38,6 @@ impl MemoryGauge for UnknownMemory {
     }
 }
 
-/// A platform without a power API reports [`PowerSource::Unknown`], which
-/// behaves as AC and never pauses (SPEC-0007 §5.8).
-#[derive(Debug, Default)]
-pub struct SystemPower;
-
-impl PowerStatus for SystemPower {
-    fn current(&self) -> PowerSource {
-        PowerSource::Unknown
-    }
-}
-
 /// State behind the governor.
 struct GovernorState {
     status: GovernorStatus,
@@ -65,6 +55,8 @@ pub struct Governor {
     events: Arc<EventBus>,
     control: Control,
     clock: Arc<dyn Clock>,
+    /// Rate limit for the lanes' power reads (WP-8.5).
+    power_poll: PowerPoll,
 }
 
 impl Governor {
@@ -106,6 +98,7 @@ impl Governor {
             events,
             control,
             clock,
+            power_poll: PowerPoll::default(),
         });
         governor.recompute_provider();
         governor
@@ -144,7 +137,8 @@ impl Governor {
         if !GovernorMode::ALL.contains(&mode) {
             return Err(IndexerError::ModeRejected);
         }
-        let changed = {
+        let observed = self.power.current();
+        let lanes_changed = {
             let mut state = self.state_write()?;
             if state.status.mode == mode {
                 // Cheap and idempotent: no event for a no-op (SPEC-0007 §5.1).
@@ -152,17 +146,21 @@ impl Governor {
             }
             state.status.mode = mode;
             state.status.reason = ModeChangeReason::User;
-            state.status.power = self.power.current();
             state.paused_by_user = mode == GovernorMode::Paused;
-            true
+            // A user choice is never an AC-loss transition: full speed may
+            // start on battery (§5.1). Only the lane pause follows the mode.
+            apply_energy(&mut state, observed, observed)
         };
-        debug_assert!(changed);
-        Ok(self.publish())
+        let status = self.publish();
+        if lanes_changed {
+            self.emit_lane_pauses();
+        }
+        Ok(status)
     }
 
     /// Both backlogs drained: full speed ends (SPEC-0007-R4).
     pub fn on_backlogs_drained(&self) -> bool {
-        {
+        let lanes_changed = {
             let Ok(mut state) = self.state.write() else {
                 return false;
             };
@@ -171,43 +169,55 @@ impl Governor {
             }
             state.status.mode = GovernorMode::Default;
             state.status.reason = ModeChangeReason::BacklogDrained;
-        }
+            let power = state.status.power;
+            apply_energy(&mut state, power, power)
+        };
         self.publish();
+        if lanes_changed {
+            self.emit_lane_pauses();
+        }
         true
     }
 
     /// Refresh the power source; AC loss ends full speed (SPEC-0007-R5).
+    ///
+    /// Only a transition to battery ends `full_speed`; the battery policy's
+    /// semantic-lane pause follows the mode and the power source (§5.8), and a
+    /// change to it emits typed lane events.
     pub fn refresh_power(&self) -> GovernorStatus {
-        let power = self.power.current();
-        let changed = {
+        let observed = self.power.current();
+        let (status_changed, lanes_changed) = {
             let Ok(mut state) = self.state.write() else {
                 return self.status();
             };
-            let mut changed = state.status.power != power;
-            state.status.power = power;
-            if state.status.mode == GovernorMode::FullSpeed && power.is_battery() {
-                state.status.mode = GovernorMode::Default;
-                state.status.reason = ModeChangeReason::PowerLost;
-                changed = true;
-            }
-            // The battery policy applies in `default` only (§4.7, §5.8) and
-            // never clobbers another ceiling's pause reason.
-            let semantic = lane_index(Lane::Semantic);
-            if power.is_battery()
-                && state.status.ceilings.battery_behavior == BatteryBehavior::PauseSemantic
-                && state.lane_pauses[semantic].is_none()
-            {
-                state.lane_pauses[semantic] = Some(PauseReason::BatteryPolicy);
-            } else if state.lane_pauses[semantic] == Some(PauseReason::BatteryPolicy) {
-                state.lane_pauses[semantic] = None;
-            }
-            changed
+            let previous = state.status.power;
+            let mode_before = state.status.mode;
+            let lanes_changed = apply_energy(&mut state, previous, observed);
+            (
+                previous != observed || state.status.mode != mode_before,
+                lanes_changed,
+            )
         };
-        if changed {
+        let status = if status_changed {
             self.publish()
         } else {
             self.status()
+        };
+        if lanes_changed {
+            self.emit_lane_pauses();
+            self.control.wake();
         }
+        status
+    }
+
+    /// Refresh the power source when the poll interval has elapsed on the
+    /// injected clock; the lanes call this once per loop (WP-8.5).
+    ///
+    /// Returns the refreshed status when a read happened.
+    pub fn poll_power(&self) -> Option<GovernorStatus> {
+        self.power_poll
+            .due(self.clock.now_ms())
+            .then(|| self.refresh_power())
     }
 
     /// Install or clear a lane pause from the ceilings (memory, disk).
@@ -374,6 +384,36 @@ impl Governor {
     }
 }
 
+/// Apply one energy decision to the state (SPEC-0007-R5, §5.8).
+///
+/// Records `observed`, ends `full_speed` on an AC-loss transition, and sets or
+/// clears the battery pause on the semantic lane without clobbering another
+/// ceiling's reason. Returns whether a lane pause changed.
+fn apply_energy(state: &mut GovernorState, previous: PowerSource, observed: PowerSource) -> bool {
+    let decision = decide_energy(
+        state.status.mode,
+        previous,
+        observed,
+        state.status.ceilings.battery_behavior,
+    );
+    state.status.power = observed;
+    if decision.power_lost {
+        state.status.mode = decision.mode;
+        state.status.reason = ModeChangeReason::PowerLost;
+    }
+    let semantic = lane_index(Lane::Semantic);
+    let current = state.lane_pauses[semantic];
+    if decision.pause_semantic && current.is_none() {
+        state.lane_pauses[semantic] = Some(PauseReason::BatteryPolicy);
+        true
+    } else if !decision.pause_semantic && current == Some(PauseReason::BatteryPolicy) {
+        state.lane_pauses[semantic] = None;
+        true
+    } else {
+        false
+    }
+}
+
 fn lane_index(lane: Lane) -> usize {
     match lane {
         Lane::Fast => 0,
@@ -472,6 +512,7 @@ impl CpuShare {
 mod tests {
     use super::*;
     use crate::indexing::{FakeClock, SystemClock};
+    use seeky_core::BatteryBehavior;
 
     struct FakePower(std::sync::Mutex<PowerSource>);
 
@@ -792,5 +833,140 @@ mod tests {
         assert_eq!(pauses[0], None, "the fast lane keeps running");
         assert_eq!(pauses[1], Some(PauseReason::BatteryPolicy));
         assert_eq!(pauses[2], None);
+    }
+
+    fn pause_semantic_governor(
+        power: Arc<FakePower>,
+        clock: Arc<dyn Clock>,
+    ) -> (Arc<Governor>, Arc<EventBus>) {
+        let events = Arc::new(EventBus::default());
+        let governor = Governor::new(
+            GovernorCeilings {
+                battery_behavior: BatteryBehavior::PauseSemantic,
+                ..GovernorCeilings::default()
+            },
+            power,
+            Arc::new(FakeProviders),
+            events.clone(),
+            Control::new(),
+            clock,
+            false,
+        );
+        (governor, events)
+    }
+
+    // SPEC-0007 §5.1, R5: full speed started on battery is allowed, so a later
+    // battery observation is not an AC loss and does not end it.
+    #[test]
+    fn full_speed_started_on_battery_survives_refresh() {
+        let power = Arc::new(FakePower(std::sync::Mutex::new(PowerSource::Battery)));
+        let (governor, _events) = build_governor(power.clone(), false);
+        governor
+            .set_mode(GovernorMode::FullSpeed)
+            .expect("full speed");
+        let status = governor.refresh_power();
+        assert_eq!(status.mode, GovernorMode::FullSpeed);
+        assert_eq!(status.power, PowerSource::Battery);
+        // Plugging in and unplugging again is a real AC loss.
+        *power.0.lock().expect("power") = PowerSource::Ac;
+        assert_eq!(governor.refresh_power().mode, GovernorMode::FullSpeed);
+        *power.0.lock().expect("power") = PowerSource::Battery;
+        let status = governor.refresh_power();
+        assert_eq!(status.mode, GovernorMode::Default);
+        assert_eq!(status.reason, ModeChangeReason::PowerLost);
+    }
+
+    // SPEC-0007 §5.8: `pause_semantic` applies in `default` only; full speed
+    // keeps indexing on battery (ADR-0025 item 4).
+    #[test]
+    fn battery_policy_does_not_pause_semantic_in_full_speed() {
+        let power = Arc::new(FakePower(std::sync::Mutex::new(PowerSource::Battery)));
+        let (governor, _events) = pause_semantic_governor(power, Arc::new(SystemClock));
+        governor.refresh_power();
+        assert_eq!(
+            governor.lane_pauses()[1],
+            Some(PauseReason::BatteryPolicy),
+            "default on battery pauses the semantic lane"
+        );
+        governor
+            .set_mode(GovernorMode::FullSpeed)
+            .expect("full speed");
+        assert_eq!(governor.lane_pauses()[1], None, "full speed lifts it");
+        governor.refresh_power();
+        assert_eq!(governor.lane_pauses()[1], None, "and refresh keeps it off");
+        governor.set_mode(GovernorMode::Default).expect("default");
+        assert_eq!(governor.lane_pauses()[1], Some(PauseReason::BatteryPolicy));
+    }
+
+    // SPEC-0007-R8, §5.8: the battery pause and its release are typed events.
+    #[test]
+    fn battery_pause_emits_typed_lane_events() {
+        let power = Arc::new(FakePower(std::sync::Mutex::new(PowerSource::Ac)));
+        let (governor, events) = pause_semantic_governor(power.clone(), Arc::new(SystemClock));
+        let receiver = events.subscribe();
+        *power.0.lock().expect("power") = PowerSource::Battery;
+        governor.refresh_power();
+        let seen: Vec<IndexerEvent> = receiver.try_iter().collect();
+        assert!(seen.iter().any(|event| matches!(
+            event,
+            IndexerEvent::LanePaused {
+                lane: Lane::Semantic,
+                reason: PauseReason::BatteryPolicy
+            }
+        )));
+        *power.0.lock().expect("power") = PowerSource::Ac;
+        governor.refresh_power();
+        let seen: Vec<IndexerEvent> = receiver.try_iter().collect();
+        assert!(seen.iter().any(|event| matches!(
+            event,
+            IndexerEvent::LaneResumed {
+                lane: Lane::Semantic
+            }
+        )));
+        assert_eq!(governor.lane_pauses(), [None; 3]);
+    }
+
+    // SPEC-0007 §5.8: the battery pause never clobbers another ceiling's reason.
+    #[test]
+    fn battery_policy_keeps_memory_pressure_reason() {
+        let power = Arc::new(FakePower(std::sync::Mutex::new(PowerSource::Ac)));
+        let (governor, _events) = pause_semantic_governor(power.clone(), Arc::new(SystemClock));
+        governor.set_lane_pause(Lane::Semantic, Some(PauseReason::MemoryPressure));
+        *power.0.lock().expect("power") = PowerSource::Battery;
+        governor.refresh_power();
+        *power.0.lock().expect("power") = PowerSource::Ac;
+        governor.refresh_power();
+        assert_eq!(governor.lane_pauses()[1], Some(PauseReason::MemoryPressure));
+    }
+
+    // SPEC-0007 §5.8: `Unknown` behaves as AC and never pauses.
+    #[test]
+    fn unknown_power_never_pauses() {
+        let power = Arc::new(FakePower(std::sync::Mutex::new(PowerSource::Unknown)));
+        let (governor, _events) = pause_semantic_governor(power, Arc::new(SystemClock));
+        governor
+            .set_mode(GovernorMode::FullSpeed)
+            .expect("full speed");
+        let status = governor.refresh_power();
+        assert_eq!(status.mode, GovernorMode::FullSpeed);
+        governor.set_mode(GovernorMode::Default).expect("default");
+        assert_eq!(governor.lane_pauses(), [None; 3]);
+    }
+
+    // WP-8.5: the lanes read power at most once per poll interval, on the
+    // injected clock.
+    #[test]
+    fn poll_power_reads_at_most_once_per_interval() {
+        let power = Arc::new(FakePower(std::sync::Mutex::new(PowerSource::Ac)));
+        let clock = Arc::new(FakeClock::new(10_000));
+        let (governor, _events) = pause_semantic_governor(power.clone(), clock.clone());
+        assert!(governor.poll_power().is_some(), "the first poll reads");
+        *power.0.lock().expect("power") = PowerSource::Battery;
+        assert!(governor.poll_power().is_none(), "inside the interval");
+        assert_eq!(governor.status().power, PowerSource::Ac);
+        clock.advance(crate::indexing::POWER_POLL_INTERVAL_MS);
+        let status = governor.poll_power().expect("due again");
+        assert_eq!(status.power, PowerSource::Battery);
+        assert_eq!(governor.lane_pauses()[1], Some(PauseReason::BatteryPolicy));
     }
 }

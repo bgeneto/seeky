@@ -958,6 +958,10 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
         if lane != Lane::Fast {
             inner.governor.observe_memory(inner.memory.used_bytes());
         }
+        // Power is read at most once per poll interval across all lanes: AC
+        // loss ends full speed and the battery policy pauses the semantic
+        // lane (SPEC-0007-R5, §5.8, WP-8.5).
+        inner.governor.poll_power();
         let status = inner.governor.status();
         let pauses = inner.governor.lane_pauses();
         let index = lane_slot(lane);
