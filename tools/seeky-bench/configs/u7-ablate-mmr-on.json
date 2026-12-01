@@ -1,0 +1,7 @@
+{
+  "backend": "cpu",
+  "name": "u7-ablate-mmr-on",
+  "ranking": "u7-ablate-mmr-on.ranking.json",
+  "schema_version": 1,
+  "semantic": true
+}

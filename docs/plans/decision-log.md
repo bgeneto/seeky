@@ -22,6 +22,14 @@ Entry format:
 
 ## Entries
 
+### D-0178 — Record U9 (WP-3.9 analyzer + WP-4.6 BM25) and U7 (B3 leave-one-out ablations on `sdc-v3` dev, Q4 confirmed) (2026-12-01)
+- By: maintainer-directed U9/U7 evaluation, WP-3.9/WP-4.6/WP-4.12
+- Question: on `0.00%`-unjudged `sdc-v3` dev with the ADR-0054 default (`60.85`), do `AnalyzerRouting`, BM25 `k1`/`b` tuning, or any leave-one-out ablation change the 1.0 progressive stack, and does Q4 hold?
+- Evidence: (1) `U9`: `SEEKY_ANALYZER_POLICY=by-document-language` is byte-identical (`60.85`, `+0.00 [+0.00, +0.00]`) to `uniform` on mixed-language `sdc-s`; BM25 `k1`/`b` other than `1.2/0.75` fails closed on SQLite FTS5 per ADR-0046. (2) `U7` (B3 on `sdc-s`): ablating ADR-0054 fusion drops `−8.93 [−12.45, −5.74]` (`60.85 → 51.92`); ablating dedupe causes Q4 `CollapsibleDuplicateRate@10` to jump 9.2× from `0.60%` to `5.52%` (failing ≤ 5%) while `FamilyRecall@10` drops `58.49% → 57.76%`; turning MMR back on drops `−1.62 [−2.86, −0.66]` with no collapsible-duplicate benefit; ablating the document layer is `0.00` on short-doc `sdc-s` (1.03 chunks/doc).
+- Chosen: confirm the 1.0 progressive stack (ADR-0054 + ADR-0051 + dedupe + document layer; reranker opt-in `D-0177`) with Q1, Q2, and Q4 (`0.60% ≤ 5.0%`, higher family recall) all met on `sdc-v3` dev (`sdc-s`). `sdc-m` scale ablations remain a quiet-window PERF QUEUE item.
+- Revert: N/A (evidence record; no default changed).
+- Links: [`2026-12-01-u9-analyzer-bm25/report.md`](../benchmarks/results/2026-12-01-u9-analyzer-bm25/report.md), [`2026-12-01-u7-b3-ablations/report.md`](../benchmarks/results/2026-12-01-u7-b3-ablations/report.md), ADR-0036, ADR-0046, ADR-0051, ADR-0054.
+
 ### D-0177 — WP-4.8 (`U5`) reranker decision: default-off for 1.0, opt-in `10×1` pack in Settings (2026-12-01)
 - By: maintainer-directed U5 evaluation, WP-4.8
 - Question: does `hs-rerank-1` on top of the ADR-0054 progressive default (`60.85` on `sdc-v3` dev) clear Q6/S6 for default-on, or stay off / opt-in?

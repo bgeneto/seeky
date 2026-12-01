@@ -744,10 +744,10 @@ run, and every measurement below states the platform it was taken on.
 | ID | Run | Unlocks |
 |---|---|---|
 | U6 | S1–S6 on `sdc-m` (WP-4.3) with proptest invariants at fixed seeds and the R31 WAL snapshot | WP-4.3 |
-| U7 | The B3 report (WP-4.12): leave-one-out ablations at `sdc-m` | Phase 4 exit |
+| U7 | The B3 report (WP-4.12): `sdc-s` leave-one-out ablations done on `sdc-v3` dev (`D-0178`, Q1/Q2/Q4 met); `sdc-m` scale ablations remain | Phase 4 exit |
 | R1 | The `sdc-m` (1M passages) budget run (WP-8.1) on T0/T1; ANN only if flat scans miss. Known misses to re-measure: R1 750 MB, R4 7.77 GB/1M, Q3 Recall@100 60.7–72.5 % | WP-8.1, Phase 1's leftover |
 | U11 | The wall-clock 72 h soak (WP-8.2) by its committed [runbook](../benchmarks/soak-runbook.md); the accelerated 4,320-cycle run is already green and committed | WP-8.2 |
-| U9 | The measurements that no longer belong to a row: the two challenger packs re-run on `dev` (WP-2.6), the `sdc-v3`/`mldr-pt` analyzer rerun (WP-3.9), BM25 k1/b tuning (WP-4.6), and vector Stage B/C (WP-2.9) | Nothing blocks 1.0 unless a budget fails |
+| U9 | The measurements that no longer belong to a row: `sdc-v3` analyzer (`0.00` delta) and BM25 k1/b (N/A on FTS5, ADR-0046) done (`D-0178`); challenger packs on `dev` (WP-2.6) and vector Stage B/C (WP-2.9) remain | Nothing blocks 1.0 unless a budget fails |
 | U8 | The `sdc-s` reruns with the deployed embedder (WP-3.2), and the T1 fidelity report with PDFium in the measured path (WP-3.4) | WP-3.2, WP-3.4 |
 | U12 | The provisioning concurrency measurement (WP-6.2) | WP-6.2 |
 
