@@ -46,20 +46,22 @@ and by meaning as background embedding catches up. See
 
 ## Status
 
-**0.1.0 — runnable proof of concept** (Windows). Implemented today: Tauri 2 +
-React 19 + Rust; PDF/DOCX/XLSX/PPTX/HTML/text extraction; SQLite + FTS5; BM25 +
-filename/path + dense retrieval with RRF; live watcher with incremental
-reindexing; `gety-embed-v0` embeddings on CPU (ONNX Runtime) and Intel NPU
-(OpenVINO). Evidence: [`docs/validation/seeky-poc-validation.md`](docs/validation/seeky-poc-validation.md).
+**1.0 in progress; the repository is at 0.1.0.** The engine is no longer a
+proof of concept: six crates implement the store and its generations, the
+extraction pipeline, model-agnostic inference over ONNX Runtime, the ranking
+stages, and the two-speed indexer, and a Tauri shell drives them. What is
+missing before 1.0 is the release asset path (a release build cannot yet
+resolve its runtime, model, and PDFium from an installed asset set), OCR wiring,
+the history UI, and the measurement reports that close the remaining phases;
+[plan §15](docs/plans/seeky-implementation-plan.md) is the only place that says
+what is done, with the evidence for each work package.
 
-The PoC originally read model/runtime files from a local Gety installation and
-bundled a temporary OpenVINO model. Both are now removed: the repository holds no
-model weights and no OpenVINO IR, runtime and model assets are provisioned only,
-and PDFium ships in the installer for lexical-first search.
-The road from PoC to 1.0 is in the
-[implementation plan](docs/plans/seeky-implementation-plan.md).
+Model and runtime assets are provisioned, never committed: the repository holds
+no weights. PDFium ships with the build. GPU acceleration is an opt-in WebGPU
+pack and CPU stays the default and the fallback (ADR-0053); the NPU paths are
+deferred past 1.0 (ADR-0038).
 
-## Quick start (PoC)
+## Quick start
 
 Prerequisites: Windows 10/11 x64, Node.js 20+, Rust stable (MSVC) with Visual
 Studio Build Tools, WebView2, and Git LFS (only for small extraction fuzz-corpus
@@ -95,7 +97,15 @@ watch the index update.
 ## Repository layout
 
 ```text
-apps/desktop/    Tauri + React shell; holds the PoC engine until it moves to crates/ (Phase 0)
+crates/          the engine, with no UI dependency: seeky-core, seeky-extract,
+                 seeky-infer, seeky-store, seeky-search, seeky-engine,
+                 seeky-provision, seeky-eval
+apps/desktop/    the Tauri 2 + React 19 shell: commands and event forwarding only
+tools/           internal tooling, never shipped: seeky-bench, seeky-publish
+                 (which also carries the seeky-release binary), model-export,
+                 dataset-fetch, plan-status, pool-drafter, qrels-drafter,
+                 sdc-generator, sdc-v2, seeky-pdfium
+bench/           evaluation corpora, qrels, and benchmark inputs
 docs/            product, architecture, ADRs, specs, benchmarks, plans, validation, research
 AGENTS.md        agent operating manual (CLAUDE.md imports it)
 CONTRIBUTING.md  contributor workflow

@@ -297,7 +297,7 @@
   "settings.paths.pdfium": "PDFium",
   "settings.paths.database": "Banco de dados",
   "settings.backendNotes.title": "Notas sobre os backends",
-  "settings.backendNotes.body": "O WebGPU executa os mesmos modelos em uma GPU compatível por meio do ONNX Runtime e do Dawn (Direct3D 12, Vulkan ou Metal). A NPU usa o OpenVINO IR no Intel AI Boost. A CPU usa a exportação ONNX uint8. O primeiro carregamento compila/carrega o modelo e pode levar alguns segundos.",
+  "settings.backendNotes.body": "O WebGPU executa os mesmos modelos numa GPU compatível através do ONNX Runtime e do Dawn (Direct3D 12, Vulkan ou Metal). A CPU executa os mesmos modelos no grafo ONNX de precisão mista publicado e está sempre disponível; não há OpenVINO IR nem caminho de NPU na versão 1.0. O primeiro arranque carrega o modelo e pode levar alguns segundos.",
   "settings.preferences.title": "Preferências",
   "settings.locale.label": "Idioma",
   "settings.locale.option.system": "Padrão do sistema",

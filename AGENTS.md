@@ -52,16 +52,23 @@ engineering and source reports — context only) and
 
 ```text
 AGENTS.md / CLAUDE.md     this manual (CLAUDE.md imports it)
-Cargo.toml                workspace root (members: crates/*, apps/desktop/src-tauri)
-crates/                   engine crates seeky-{core,extract,infer,store,search,engine};
-                          seeky-{provision,eval} remain Phase 1/6 stubs
+Cargo.toml                workspace root (members: crates/*, apps/desktop/src-tauri,
+                          tools/seeky-bench, tools/seeky-publish)
+crates/                   engine crates: seeky-core, seeky-extract, seeky-infer,
+                          seeky-store, seeky-search, seeky-engine, seeky-provision,
+                          seeky-eval
 apps/desktop/             Tauri 2 + React 19 shell; commands and event forwarding only
   src/                    React/TypeScript UI
-  src-tauri/src/          thin shell (lib.rs, main.rs); engine lives in crates/
+  src-tauri/src/          thin shell (lib.rs, main.rs, projections.rs); engine lives in crates/
   demo/                   five-file smoke corpus
+tools/                    internal tooling, never shipped: seeky-bench, seeky-publish
+                          (also carries the seeky-release and seeky-notices binaries),
+                          model-export, dataset-fetch, plan-status, pool-drafter,
+                          qrels-drafter, sdc-generator, sdc-v2, seeky-pdfium
+bench/                    evaluation corpora, qrels, and benchmark inputs
 docs/
   product/vision.md       principles, scope, product decisions
-  adr/                    one decision per file (0001–0023 …)
+  adr/                    one decision per file (0001–0053 …)
   specs/                  SDD specs + template (written just-in-time per phase)
   architecture/           overview, indexing, retrieval-engine, inference-and-models, provisioning
   benchmarks/             methodology, candidates, report template, results/
@@ -72,10 +79,10 @@ docs/
   glossary.md             terminology
 ```
 
-Target layout after Phase 0 (do not create ahead of its work package):
-`crates/seeky-{core,extract,infer,store,search,engine,provision,eval}`,
-`tools/{seeky-bench,model-export,seeky-publish,seeky-notices,seeky-pdfium,sdc-generator,sdc-v2}`,
-`apps/desktop`, `bench/`. See
+That layout is built: every crate and tool above exists. A new crate, tool, or
+top-level directory needs a work package in the plan and an ADR when it changes
+the boundaries ([SPEC-0001](docs/specs/SPEC-0001-workspace-and-crate-boundaries.md)
+§4.2 names the crate owners). See
 [`docs/architecture/overview.md`](docs/architecture/overview.md).
 
 ## 4. How to work: the SDD + BmDD loop
