@@ -258,7 +258,7 @@ impl FileLaneExecutor {
                 super::OcrStep::Ran(summary) => ocr = Some(summary),
             }
         }
-        self.semantic_windows(job, path, ocr).with_ocr(ocr)
+        self.semantic_windows(job, &path, ocr).with_ocr(ocr)
     }
 
     /// The file id of one job's path, for the provenance rows (SPEC-0009-R19).
@@ -306,7 +306,7 @@ impl FileLaneExecutor {
     fn semantic_windows(
         &self,
         job: &IndexJob,
-        path: std::path::PathBuf,
+        path: &std::path::Path,
         ocr: Option<seeky_core::OcrJobSummary>,
     ) -> JobExecution {
         let (generation, space_key, passages) = {
@@ -350,7 +350,7 @@ impl FileLaneExecutor {
                     reason: JobErrorKind::ModelUnavailable,
                 });
             };
-            let files = match snapshot.file_ids_under_path(&job.root_id, &path) {
+            let files = match snapshot.file_ids_under_path(&job.root_id, path) {
                 Ok(files) => files,
                 Err(error) => {
                     return JobExecution::uncommitted(JobOutcome::Failed {
