@@ -12,6 +12,12 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Engine-supplied `QueryEnvironment` on both `Engine::search_ranked` and the
+  progressive session path: resolves UTC `now` from the engine clock seam,
+  distinct indexed `files.ext` values cached per store commit sequence, and
+  registered roots from `Engine::list_roots` so inline `ext:`, `in:`, and
+  pt/en relative-date filters work in the app (WP-4.2, SPEC-0010 R13–R22,
+  audit B2, [PR #157](https://github.com/bgeneto/seeky/pull/157)).
 - Opt-in progressive reranking toggle in Settings (`10×1` cross-encoder pass,
   off by default): persisted in `seeky-engine` under `search.reranking_enabled`,
   exposed through `get_reranking_enabled` / `set_reranking_enabled` Tauri
