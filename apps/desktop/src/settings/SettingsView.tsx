@@ -267,6 +267,9 @@ export function SettingsView({
                   </strong>
                   <span className="pill">{t(pack.state)}</span>
                 </div>
+                {pack.description !== null && (
+                  <p className="muted">{t(pack.description)}</p>
+                )}
                 <div className="pack-meta">
                   <span>{t("settings.packs.size")}</span>
                   <span>{i18n.bytes(pack.bytes)}</span>
