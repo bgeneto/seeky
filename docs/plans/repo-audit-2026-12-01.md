@@ -1,0 +1,289 @@
+# Repository audit and orchestrator brief (2026-12-01)
+
+- **Status:** operational, not binding (like `agent-briefs.md`). AGENTS.md,
+  the vision, Accepted ADRs and specs, and plan §15 win over this file.
+- **Audited state:** `main` at `6cd788d` (PR #145, WebGPU replaces CUDA),
+  fast-forwarded from `origin/main`. No open PRs (146 merged, 1 closed).
+- **Checks run on that state (this workstation, 2026-12-01):** `cargo fmt
+  --check`, `cargo clippy --workspace --all-targets -D warnings`, `cargo test
+  --workspace` (1,677 passed, 0 failed, 8 ignored measurement harnesses),
+  `cargo deny check` (ok; 55 duplicate-crate warnings), `npm run build`,
+  `format:check`, `i18n:check`, `test:unit` (259/259). CI on `main`: green.
+  `hw-tests` was not run.
+
+How to use it: the orchestrator works the sections in order **H → C → B → U
+→ R**. Every item has an ID; cite it in commit bodies (`Refs: audit
+2026-12-01 C-P3`). Items marked **[maintainer]** are ADR-0029 hard stops: put
+them in plan §16, do not act.
+
+---
+
+## 0. Where Seeky really stands
+
+The engine is far beyond what plan §15.2 says. Code for almost every 1.0
+mechanism is merged; what is missing is (a) the release asset path that lets
+a **release build** run semantic search at all (B1), (b) OCR wiring, the
+history UI, and the WebGPU Settings finish, (c) the measurement reports that
+close Phases 2–4 and 8, and (d) the maintainer's publish/sign/manual steps.
+
+| Phase | Plan §15.2 says | Actual (from §15.3 and the code) | What closes it |
+|---|---|---|---|
+| 0 Foundations | In progress | WP-0.1–0.6 Done. Only the manual app checks remain | [maintainer] Phase 0 manual checks |
+| 1 Measurement | In progress | 1.1–1.6 Done. Exit evidence met: B0 committed, budgets locked (ADR-0040), smoke gate active. 1.7 keeps only the `sdc-m` timed run (= WP-8.1 scope) and the D-0151 dev-pool refresh (running now, see H0); 1.8 keeps only "make it a required check" | Move 1.7's `sdc-m` remainder to WP-8.1 or close it; [maintainer] required check |
+| 2 Engine core v2 | In progress | 2.1, 2.2, 2.4, 2.5, 2.7, 2.8, 2.13 Done; 2.6 and 2.12 effectively done (ADR-0043 + ADR-0048, B1 +5.15, Stage C on `dev`); 2.9/2.10 ADRs accepted, defaults unchanged; 2.11 CPU tier done, GPU tier moot (ADR-0049) | S1/S2 at `sdc-s` on T1 with the deployed embedder; then mark the phase Done |
+| 3 Indexing v2 | **Not started** | 3.3, 3.6 Done; 3.1, 3.2, 3.4, 3.5, 3.7, 3.8, 3.9 In progress | OCR slices 3–5 (U1); I1–I5/S5 at `sdc-s` with the deployed model; B2 report |
+| 4 Ranking v2 | **Not started** | 4.2, 4.4, 4.5, 4.7, 4.10 Done; 4.1, 4.3, 4.6, 4.8, 4.9 In progress; 4.11 gated; **4.12 (B3) Not started** | Q6/S6 reranker run, S1–S6 on `sdc-m`, B3 report |
+| 5 Execution providers | **Not started** | 5.1, 5.7, 5.10 Done; 5.8/5.9 Cancelled; 5.2–5.6 Deferred; 5.11 Not started | WP-5.11 WebGPU gate (needs B1 + WP-6.8) |
+| 6 Provisioning | **Not started** | 6.3, 6.4, 6.5 Done; 6.1, 6.2, 6.8 In progress; 6.7 Cancelled; 6.6 Not started | B1; [maintainer] first publish; [maintainer] VMs |
+| 7 Desktop | In progress | 7.1, 7.2 Done; 7.3–7.9 code merged, waiting on manual matrices; 7.10 UI missing; 7.12 partial; 7.11 Cancelled | U2, U3; [maintainer] manual matrices |
+| 8 Hardening | **Not started** | 8.2, 8.4 In progress; 8.1, 8.3, 8.5 Not started | `sdc-m` budgets, macOS/Linux port, 72 h soak |
+| 9 Release | **Not started** | 9.3 Done; 9.1, 9.2, 9.4 In progress | Everything above + signing + GA report |
+| 10 Visual pack | Not started | Not started (optional, off the 1.0 path) | — |
+
+---
+
+## H. Housekeeping (do first: drive C: has 7.4 GB free)
+
+### H0. Do not touch (work in flight or needed)
+
+- `bench/qrels/sdc/pool-drafts/sdc-v3/` and
+  `bench/qrels/sdc/reviews/sdc-v3-dev.deepseek-v4.1-flash.prompt-v1.jsonl`
+  (untracked): a `pool_drafter review` process is **running** (D-0151 dev
+  pool refresh on the 8,110-document index). Let it finish; its owner
+  commits it.
+- `%LOCALAPPDATA%\seeky-dev\publish-stable-2026.12.01\` (0.15 GB): the
+  staged files for the maintainer's first asset publish.
+- `%LOCALAPPDATA%\seeky-dev\wp17m\` (1.5 GB, `sdc-m`) and `llm\` (3.1 GB,
+  the qrels-drafter GGUF): inputs of the PERF QUEUE and the judgment tools.
+
+### H1. Safe to delete now (no unique work; ~89 GB, 36 GB of it on C:)
+
+**Done 2026-12-01** (maintainer approval): all paths below removed, the
+worktree pruned, `codex/bekko-webgpu` deleted locally and on `origin`. Free
+space after: C: 50.6 GB, G: 132.7 GB, T: 99.1 GB. Skip H1; continue with H2.
+
+| Path | Size | Why it is safe |
+|---|---|---|
+| `<repo>\..\seeky-webgpu` (git worktree, branch `codex/bekko-webgpu`) | 14.9 GB | Clean tree; 0 commits not on `origin/main` (merged as PR #145) |
+| `%USERPROFILE%\seeky-wp24-target` | 19.2 GB | Cargo target of WP-2.4 (merged 2026-11-28) |
+| `%USERPROFILE%\seeky-wp24-base-target` | 2.2 GB | Same |
+| `G:\cargo-target\seeky-n2a` | 20.4 GB | Cargo target of lane N2a (WP-7.6, merged #141) |
+| `G:\seeky-n3b-target` | 18.7 GB | Cargo target of lane N3b (WP-7.10, merged #146) |
+| `T:\seeky-work\target` | 13.4 GB | Cargo target from 2026-11-27 |
+| `G:\seeky-tmp`, `%TEMP%\seeky-tmp` | < 0.1 GB | Leftover `tempfile` dirs of crashed/killed test runs |
+
+Commands (worktree first, so git forgets it cleanly):
+
+```powershell
+git worktree remove <repo>\..\seeky-webgpu
+git worktree prune
+git branch -D codex/bekko-webgpu
+git push origin --delete codex/bekko-webgpu
+Remove-Item -Recurse -Force %USERPROFILE%\seeky-wp24-target, %USERPROFILE%\seeky-wp24-base-target, G:\cargo-target, G:\seeky-n3b-target, T:\seeky-work\target, G:\seeky-tmp, "$env:TEMP\seeky-tmp"
+```
+
+### H2. Decide, then delete
+
+| Path | Size | Decision needed |
+|---|---|---|
+| `.claude\worktrees\exciting-napier-263c25` (branch `wp/7.6-code-indexing-toggle`) | 22.2 GB | **4 commits not on `main`, never PR'd**: a SPEC-0002 v2.2 / SPEC-0014 v0.6 "code-indexing transport" amendment (D-0151), an engine accessor/setter, and a Settings switch. `main` got the same feature by PRs #141/#144 under different spec versions, and **D-0151 and SPEC-0014 v0.6 now mean something else on `main`**. Diff `origin/main...wp/7.6-code-indexing-toggle`; salvage only what `main` lacks (the "one shared atomic gate", the lane-side gate test, the SPEC-0007 Q11 exception) as a new PR with fresh D-/version numbers; then `git worktree remove` and delete the branch (local + remote). |
+| `<repo>\target\debug` | 88.8 GB | Main checkout's build cache. `cargo clean` (full rebuild ~3–5 min) or move it: set `CARGO_TARGET_DIR` to a G:/T: path for this checkout. |
+| `T:\seeky-work\datasets-cache` | 13.0 GB | Public dataset downloads (mMARCO, MIRACL, MLDR, Quati, TREC-COVID). Re-fetchable with `tools/dataset-fetch` (pinned hashes). Keep while Stage A reruns are planned, else delete. |
+| `%LOCALAPPDATA%\seeky-dev\wp26` (9.2 GB), `wp17` (12.6 GB), `wp212` (2.4 GB), `wp29`, `wp17m-probe`, `b0-perf` | ~25 GB | Bake-off exports and indexes whose reports are committed. Delete after confirming each report's raw results are in `docs/benchmarks/results/`; keep `wp17` only if B0 perf will be re-run on the same index. |
+| `%APPDATA%\ai.seeky.app`, `%LOCALAPPDATA%\ai.seeky.app` | small | PoC-era app identifier; obsolete. `ai.seeky.desktop` is the live dev profile, keep. |
+
+### H3. Git branches
+
+- **74 local branches** are squash-merged (their PRs are MERGED) and only one
+  carries unique work (`wp/7.6-code-indexing-toggle`, H2). Delete all others,
+  including `backup/wp27-*`, `claude/exciting-napier-263c25`,
+  `claude/jolly-varahamihira-6506d5`:
+  `git branch --format='%(refname:short)' | ? { $_ -notin 'main','wp/7.6-code-indexing-toggle' } | % { git branch -D $_ }`
+- **15 remote branches** besides `main`: `codex/bekko-webgpu`,
+  `fix/f1-refuse-network-roots`, `spec/7.10-search-history`,
+  `spec/0005-manifest`, `wp/3.8-ocr-raster`, `wp/7.6-settings-complete`,
+  `tooling/plan-status`, six `wp/1.4-*`, `claude/interesting-goldwasser-9fd36b`,
+  `wp/7.6-code-indexing-toggle`. Verify each is merged
+  (`gh pr list --state all --head <b>`), then `git push origin --delete <b>`.
+- [maintainer] Enable "Automatically delete head branches" in the GitHub
+  repository settings.
+
+### H4. Permanent rule (add to agent-briefs §3 worker preamble and every orchestrator prompt)
+
+```text
+HOUSEKEEPING (mandatory, part of the definition of done):
+- Build into one target directory per lane, on a drive with space
+  (G:\seeky-targets\<branch>), never C:. Put temporary files under
+  G:\seeky-scratch\<branch>. Stop and report if the drive has < 30 GB free.
+- When your PR is merged (or abandoned), in this order:
+  1. git -C <worktree> status --short   -> must be empty; otherwise stop.
+  2. git rev-list --count origin/main..<branch> -> 0, or the PR is MERGED.
+  3. git worktree remove <worktree>; git worktree prune
+  4. git branch -D <branch>; git push origin --delete <branch>
+  5. Remove G:\seeky-targets\<branch> and G:\seeky-scratch\<branch>.
+- Never delete: another lane's worktree or untracked data, bench inputs under
+  %LOCALAPPDATA%\seeky-dev (publish-*, wp17m, llm, datasets), or anything a
+  running process writes to.
+- Your final report ends with "Housekeeping: done (<GB> freed)" or the reason
+  it was not done.
+The orchestrator checks `git worktree list` and the target/scratch roots
+after every merge and finishes any housekeeping a worker skipped.
+```
+
+Also add `npm run theme:check` to AGENTS.md §5 and CONTRIBUTING (CI runs it;
+see C-D3).
+
+---
+
+## C. Contradictions to fix (documents and records)
+
+Rule (AGENTS §2): fix the lower document; log non-mechanical choices in the
+decision log. All C items are docs-only commits unless noted.
+
+### C-W. CUDA → WebGPU residue (ADR-0053)
+
+The code is clean: no `ProviderKind::Cuda`, `Backend::Cuda`, `cuda-poc`, or
+CUDA strings in the catalogs; `no_cuda_surface.rs` enforces it. The residue is
+in documents, comments, and PoC-era UI copy.
+
+| ID | Where | Fix |
+|---|---|---|
+| C-W1 | Status lines of ADR-0016, ADR-0022, ADR-0025, ADR-0038, ADR-0042 still say "amended by ADR-0050" (superseded). The ADR index already says 0053 | Status metadata only: "amended by ADR-0050 (superseded) and ADR-0053". Do not touch the decisions |
+| C-W2 | `apps/desktop/README.md` is the 0.1.0 PoC README: CUDA inference on RTX 3090, Gety FP16 export, OpenVINO NPU, `inference.rs`, Settings "Auto / CPU / CUDA / NPU", NVIDIA/cuDNN prerequisites | Rewrite for the current shell (thin adapter over `Engine`, WebGPU pack, dev overrides `SEEKY_MODEL_DIR`/`SEEKY_ORT_LIB`/`SEEKY_WEBGPU_LIB`) |
+| C-W3 | SPEC-0012 §6.1 still lists the deleted CUDA-freeze tests (`auto_never_selects_cuda`, `cuda_only_variant_is_reported_unusable`, `cuda_is_not_provisionable`, `cuda_code_is_feature_gated_and_not_default`) as R23/R24 tests | Mark them "retired with ADR-0053" in the table |
+| C-W4 | SPEC-0014 §4 legacy key tables still show `settings.backend.cuda.*`, "Choose CPU / CUDA / NPU", and the "FP16 Gety export" note | Mark as retired v1 keys and point to the v0.7 key table |
+| C-W5 | Plan §7 WP-5.7 text ("keep code only behind a dev feature until removal") | Add "(removed by WP-5.10, ADR-0053)" |
+| C-W6 | `apps/desktop/src-tauri/Cargo.toml` `hw-tests` comment names CUDA; `crates/seeky-engine/src/provider/tests.rs:174` comment "CUDA offer"; `crates/seeky-provision/src/selection.rs` fixture `embed/example-cuda/2026.12` | Rename to WebGPU / `example-gpu` (comment and test-data only) |
+| C-W7 | `agent-briefs.md` §11 "runs alongside the CUDA wave"; §0 still describes Gety-model lanes | Update the wording |
+| C-W8 | `docs/architecture/distribution-and-provisioning.md:210`, SPEC-0001 §5 PoC exemption (`prepare_cuda_paths`) | Historical; add "(removed)" so nobody re-adds it |
+
+### C-P. Plan (`seeky-implementation-plan.md`)
+
+| ID | Contradiction | Fix |
+|---|---|---|
+| C-P1 | §15.2 says Phases 3, 4, 5, 6, 8, 9 are "Not started"; §15.3 has Done/In progress WPs in all of them. Rows are ordered 0, 1, 7, 2 | Rewrite §15.2 from §15.3 (one row per phase, in order) using the table in §0 above |
+| C-P2 | §15.2 Phase 2 note: "WP-2.7/2.8 In progress, ADR-0030/0031 Proposed"; §15.3 and the ADRs: Done/Accepted | Fix the note |
+| C-P3 | §15.2 Phase 7 and §16 item 6: "WP-7.3 and WP-7.4 in review"; Maintainer queue: "#104 stays draft". PRs #102 and #104 are **merged** | Fix both; keep only the manual-check queue rows |
+| C-P4 | Self-contradicting §15.3 rows: **2.9** "ADR-0034 is Proposed" and later "accepted"; **2.10** "ADR-0033 is Proposed, not accepted" and later "accepted"; **2.6** "no default is selected" vs ADR-0043/ADR-0048 final; **1.2** "perf remains WP-1.6" (Done); **2.12** lists as open "findings" two bugs fixed in WP-1.2/WP-2.1; **4.6** broken sentence "R34 (BM25 k1/b) is *the query-time carrier…"; **5.7** notes | Rewrite each row's Notes to the current truth (keep evidence links) |
+| C-P5 | Status values: "Cancelled" and "Deferred (post-1.0)" are used but §15.1 defines neither | Add both to §15.1 (Cancelled = superseded by ADR, never implemented; Deferred = moved past 1.0 by ADR) or map them to Dropped |
+| C-P6 | WPs that meet their §7 deliverables but stay "In progress" because of measurement leftovers that belong elsewhere: **2.6, 2.12** (ADR + B1 + Stage C done), **2.11** (GPU tier moot by ADR-0049), **4.9** (ADR-0051 ships MMR off; Phase 4 exit allows "failing mechanisms ship disabled"), **4.1** (only rerank-pair cancellation, which is WP-4.8), **3.9** (only a measurement left) | Decide per row under ADR-0029: Done with the leftover moved to the WP that owns it (4.8, 4.12, 8.1), and log it |
+| C-P7 | WPs marked **Done** that still list open requirements: **4.2** (engine never supplies `now`/extensions/roots, see B2), **6.4** (R22 Open), **3.6** (R37 Open, owned by 3.2) | 4.2 back to In progress until B2 lands; the others: point the open IDs to the owning WP |
+| C-P8 | WP-5.10 **Done** claims SPEC-0012 R39–R45, but every R39–R46 status in SPEC-0012 §3 is **Open** and 8 named tests do not exist (B5). WP-6.8 claims R39–R42/R44, but SPEC-0013 R39–R45 are all **Open** | Write the missing tests (B5), then set the spec statuses; until then WP-5.10 is In progress |
+| C-P9 | §16 numbered items 1–12 are a dated narrative ("WP-1.2 is in progress", "WP-3.8 waits on SPEC-0009 amendments", "WP-2.7 In progress") that contradicts the rule printed under it ("never points at done work"). The Maintainer queue has an empty duplicate header (lines 728–729) and done items (bekko-a8m licence confirmed, D-0146; "WP-7.6 missing surfaces" delivered by #141/#144) | Replace §16 with: current next actions (from §U/§R here), PERF QUEUE, and the Maintainer queue (live items only) |
+| C-P10 | Plan header: version 2.2, date 2026-11-27, "Current release 0.1.0 PoC" | Bump version/date; state the real milestone |
+| C-P11 | WP-2.3 is "Not started" though its condition was evaluated (not triggered for embedders/OCR; reranker pending WP-4.8) | "Not triggered (reranker: pending WP-4.8 S6)" |
+| C-P12 | WP-1.7's remaining `sdc-m` timed run duplicates WP-8.1 | Move it to WP-8.1 and close 1.7 after the D-0151 pool refresh lands |
+
+### C-S. Specs
+
+| ID | Contradiction | Fix |
+|---|---|---|
+| C-S1 | SPEC-0006: index says "40/40 implemented", header says Accepted | Header and index → Implemented (AGENTS §4 step 8) |
+| C-S2 | SPEC-0014 index omits WP-7.10 (R72–R79) and lists 7.10 nowhere | Add it |
+| C-S3 | SPEC-0014 R80–R86 use the status "In progress", which is not a requirement status | Open / Implemented only |
+| C-S4 | Spec-named tests that do not exist although the requirement says Implemented — SPEC-0013 R23 `adr_0007_is_marked_deprecated`, R24 `lexical_search_on_a_clean_profile_with_no_assets`, R27 `no_account_or_key_prompt_in_provisioning`, R29 `no_self_update_of_app_binary`; SPEC-0002 five (`cancel_at_any_boundary_terminates_within_s4`, `config_resolves_poc_locations`, `no_session_panics_on_malformed_index_data`, `post_filter_preserves_survivor_order`, `telemetry_emits_single_delivery_stage_only`); SPEC-0003 ~16 (test-split guards: `test_eval_requires_confirmation_and_clean_tree`, `test_exposure_is_written_before_first_query`, …) | Traceability sweep: for each, find the renamed test and fix the spec table, or write the test. Add a CI inspection that every `§6.1` test name of an Implemented requirement exists |
+
+### C-A. ADRs
+
+| ID | Item | Fix |
+|---|---|---|
+| C-A1 | ADR-0041 (checkout-independent order and identity) is still **Proposed**; D-0099 tie instability depends on it | Send it to an acceptance reviewer (ADR-0029) or reject it |
+| C-A2 | C-W1 status lines | see C-W1 |
+
+### C-D. Other documents
+
+| ID | Contradiction | Fix |
+|---|---|---|
+| C-D1 | `README.md` Status: "0.1.0 — runnable proof of concept… gety-embed-v0… Intel NPU (OpenVINO)"; layout: "apps/desktop holds the PoC engine until it moves to crates/ (Phase 0)"; no `crates/`, `tools/`, `bench/` | Rewrite Status and layout for the engine-first workspace |
+| C-D2 | AGENTS.md §3: "seeky-{provision,eval} remain Phase 1/6 stubs" (both ~12k/8k lines); "adr/ 0001–0023"; tool list names `seeky-notices` (a binary inside `tools/seeky-publish`) and misses `dataset-fetch`, `plan-status`, `pool-drafter`, `qrels-drafter`, `seeky-release`; "Target layout after Phase 0 (do not create ahead)" is obsolete | Update §3 (allowed; only §7 is a hard stop) |
+| C-D3 | AGENTS §5 / CONTRIBUTING omit `npm run theme:check`, which CI runs | Add it |
+| C-D4 | Decision log: **D-0140 is used twice** (lines 333 and 349); mojibake (`ΓÇö`, `┬º`, `ΓÇª`) in the header and ~65 lines of older entries (2710–3155) | Renumber the second D-0140 by a new entry that names it (entries are never edited, so add "D-0161 — renumbers the second D-0140"); fix the encoding (byte repair is not a content edit) |
+| C-D5 | Conformance audit rows still Open after their WPs closed them: **A6** (lexical-first indexing: WP-3.2/6.3 Done), **A10** (prompts are manifest-driven; the default is no longer E5), **A11** (the NPU path is gone; truncation now follows the manifest) | Close A6 with the WP-3.2 test; re-scope A10/A11 to WP-5.2 (post-1.0) or close |
+| C-D6 | `CHANGELOG.md` has ~1,240 lines under Unreleased; no phase was ever versioned, the workspace is still 0.1.0 | See B3; the maintainer versions phases as they exit |
+| C-D7 | `settings.backendNotes.body` (en/pt): "NPU uses the OpenVINO IR on Intel AI Boost. CPU uses the uint8 ONNX export" — both false for 1.0 (no OpenVINO IR, default graph is `published_mixed`) | Rewrite the copy (en + pt) |
+
+---
+
+## B. Bugs and functional gaps (code)
+
+Each fix needs a failing test first (AGENTS §6 Tests).
+
+| ID | Severity | Finding | Evidence | Fix |
+|---|---|---|---|---|
+| **B1** | **Release blocker** | **A release build cannot run semantic search.** `EngineConfig::resolve` takes `model_dir` and `ort_lib` only from debug-only env overrides; `provider_registry` then fails with "ONNX Runtime not configured; set SEEKY_ORT_LIB". Nothing maps the installed asset set to these paths (SPEC-0013-R22 Open). The committed manifest `stable.json` has the embedder and three WebGPU plugins but **no ONNX Runtime runtime asset** (SPEC-0013-R43 Open). No shell command applies the first-run default set (only `install_webgpu_pack`/`remove_webgpu_pack`). So the WebGPU pack is installable but unusable, and the embedder is never downloaded | `crates/seeky-engine/src/engine.rs:300-312, 742-744, 865-866`; `crates/seeky-provision/manifests/stable.json`; Tauri handler list in `apps/desktop/src-tauri/src/lib.rs` | WP-6.8 R43 (ORT 1.32 runtime asset per platform, recipe, manifest) + SPEC-0013 R22 (engine resolves runtime/model/PDFium by asset ID from the installed set) + first-run default-set plan/apply command and UI (ADR-0018 lexical-first; ADR-0042). Test: release-config engine reaches semantic search from an installed fixture set with no env vars |
+| **B2** | High | Inline query filters never work in the app: the engine passes `QueryEnvironment::default()` (`now_ns: None`, no extensions, no roots), so `ext:`, `in:`, and pt/en relative dates stay literal text. WP-4.2 is marked Done | `crates/seeky-engine/src/engine.rs:2507, 3054`; `crates/seeky-search/src/query/mod.rs:33` | Supply clock, indexed extension set, and roots from the engine (SPEC-0010 R13–R22); engine-level test |
+| B3 | Medium | Version skew: workspace and `package.json` are 0.1.0; the shell's `PROVISION_APP_VERSION` defaults to "0.6.0"; the manifest requires `minimum_app_version` 0.6.0. It works only because of the hard-coded fallback; SPEC-0015-R18 wants one version | `apps/desktop/src-tauri/src/lib.rs:292`, `Cargo.toml:9` | Decide the version scheme (plan §6 maps phases to 0.2–0.9); derive the provisioning version from `CARGO_PKG_VERSION`; log the choice |
+| B4 | Medium | `tools/plan-status` treats "Cancelled" and "Deferred (post-1.0)" as unmet and prints cancelled WPs (5.8, 5.9, 6.7, 7.11) and deferred ones under "Ready now" | `python tools/plan-status/plan_status.py` | Teach the tool both values (with tests), after C-P5 |
+| B5 | Medium | WP-5.10 named tests missing: `webgpu_pack_absent_leaves_cpu_sessions_unchanged`, `webgpu_registration_failure_falls_back_to_cpu`, `webgpu_no_device_falls_back_to_cpu`, `webgpu_parity_reuses_spec0005_tuple_and_tolerance`, `auto_keeps_cpu_for_query_when_webgpu_is_slower_on_batch1`, `explicit_webgpu_and_backend_webgpu_resolve_to_webgpu_with_cpu_fallback`, `webgpu_ep_options_do_not_change_precision_or_parity`, `webgpu_gate_verdict_checks_all_decision10_criteria`; WP-6.8: `webgpu_pack_notice_names_dawn_dxc`, `onnxruntime_asset_is_1_32_for_cpu_and_webgpu`, `no_second_ort_runtime_asset`, `webgpu_pack_sizes_are_reported_per_platform`; WP-7.12: `poc_cuda_and_fp16_gety_strings_are_retired`, `webgpu_refusals_and_pack_errors_have_localized_en_pt_keys`, the pack-row tests | grep of the spec §6.1 tables vs the code | Write them (hardware-free with fakes), then set the spec statuses (C-P8) |
+| B6 | Medium | The NPU option is still a PoC surface in 1.0: Settings offers "NPU — Intel AI Boost · OpenVINO" (enabled only if `get_status` lists it), `Backend::Npu` maps to `Explicit(OpenVino)` although no OpenVINO EP is registered or provisioned in 1.0 (ADR-0038; native OpenVINO deleted, D-0004), and the diagnostics show an "OpenVINO IR" path row from `status.npu_model` | `apps/desktop/src/settings/providers.ts:39`, `settings/status.ts:52`, `crates/seeky-engine/src/provider.rs:178` | Decide under ADR-0038: hide NPU and the IR row in 1.0 builds (recommended), or keep it as "not available in 1.0"; log it |
+| B7 | Medium | Search history is recorded nowhere in the app: the engine API exists (WP-7.10, PR #146) but no Tauri command and no UI call it | handler list in `lib.rs` | U2 |
+| B8 | Low | `cargo deny` prints 55 duplicate-crate warnings (bitflags, darling, cssparser, …), mostly Tauri's tree | `cargo deny check` | Track; dedupe where a `cargo update` does it; no ban change without the maintainer |
+
+---
+
+## U. Unfinished work to resume (by WP)
+
+Ordered by what unblocks the most. "Agent" items need no maintainer.
+
+| ID | WP | What is left | Who |
+|---|---|---|---|
+| U0 | 1.7 / D-0151 | The `sdc-v3` dev pool review is running; when it finishes: assemble, publish, re-evaluate same-index Q1/Q2 (cross-lingual) before any routing change | Agent (owner of the run) |
+| U1 | 3.8 | Slice 3 (N1c: OCR scheduling, typed outcomes, provenance, `source='ocr'` passages, R11–R15, R19–R22, R25–R28); slice 4 (N1d: `OcrPack` manifest entry + Settings switch, R6); slice 5 (N1e: Stage B/C on `dev`, O1–O4, S2/S5, confirms ADR-0049). Today scanned pages stay `ImageOnly` | Agent; slice 5 on this workstation |
+| U2 | 7.10 | N3c: shell commands + History list in the Search view + Settings switch (SPEC-0014 R72–R79); the 28 named UI tests | Agent |
+| U3 | 7.12 / 6.8 / 5.10 | B1, B5; the background-indexing switch (R83); byte-level progress events; R45 sizes | Agent |
+| U4 | 5.11 | WebGPU gate report (parity per component, ≥ 2× indexing on `sdc-s`, S5, R6, RSS/VRAM, pack bytes) after U3 | Agent on this workstation's GPU |
+| U5 | 4.8 | Q6/S6 run with the hs-rerank-1 pack; adoption ADR (or default-off confirmed); WP-2.3 only if 10-pair p95 > 1.5 s | Agent (PERF QUEUE) |
+| U6 | 4.3 | S1–S6 on `sdc-m`; proptest invariants with fixed seeds; R31 (one WAL snapshot across inference) | Agent |
+| U7 | 4.12 | **B3 report** with leave-one-out ablations at `sdc-m` (Phase 4 exit) — not started | Agent |
+| U8 | 3.1 / 3.2 / 3.7 / 3.4 | R6/S5 throughput evidence and R13 kill-half harness (3.1); `sdc-s` reruns with the deployed embedder and full-speed S5 (3.2); deployed-model S5/R3/R4 (3.7); T1 fidelity report, PDFium in the measured path, `hybrid-cpu` re-capture, `sdc-smoke` re-baseline under ADR-0044, R16 (3.4) | Agent (after B1 for "deployed model") |
+| U9 | 2.9 / 3.9 / 4.6 | Stage B/C for vector quantization (no default change pending); analyzer-routing dev rerun; BM25 k1/b tuning report — all measurements, none blocks 1.0 unless a budget fails | Agent, low priority |
+| U10 | 3.5 / 8.4 | R12 fuzz budget accrues by schedule (0.84 % of 12 h so far); finish the security review record when it does | Scheduled CI |
+| U11 | 8.2 | Wall-clock 72 h soak | Agent (PERF QUEUE) |
+| U12 | 6.2 | Concurrency measurement | Agent |
+| U13 | 7.8 | E2E WebDriver runner (`tauri-driver`, display runner) | Agent (CI) |
+| U14 | H2 | Salvage `wp/7.6-code-indexing-toggle` | Agent |
+
+## R. Not started, still on the 1.0 path
+
+| ID | WP | Notes |
+|---|---|---|
+| R1 | 8.1 | `sdc-m` (1M passages) full budget run on T0/T1; ANN only if flat scans miss. Known misses to re-measure: R1 (750 MB), R4 (7.77 GB/1M index-only), Q3 (Recall@100 60.7–72.5 %) |
+| R2 | 8.3 | macOS and Linux ports (watcher, OCR, packaging validation). Vision: "macOS and Linux as cross-platform targets before 1.0 GA" |
+| R3 | 8.5 | Energy/battery policy (now CPU vs WebGPU; NPU deferred) |
+| R4 | 9.1/9.2/9.4 | Real release run: pinned runners, Windows ARM64, R11 rebuild equality, AppImage D1 and glibc floor (maintainer decisions), size/latency report for ADR-0032 |
+| R5 | 6.6 | Clean-machine validation [maintainer: VMs] |
+
+## M. Maintainer queue (hard stops; do not act)
+
+1. First asset publish `stable-2026.12.01` (ADR-0042, D-0146) — after B1
+   adds the ORT runtime asset, the manifest changes, so publish **after** B1
+   (or publish now and re-publish the new manifest).
+2. Make "Smoke gate (WP-1.8)" a required check; apply `smoke-rebaseline`
+   when a PR carries an ADR-authorized config-hash change.
+3. Manual UI matrices: Phase 0 checks; WP-7.3, 7.4, 7.5, 7.6, 7.7, 7.9,
+   7.12 (both themes × en/pt).
+4. WP-9.4: AppImage D1 option; Linux glibc floor (pin 22.04 recommended).
+5. WP-6.6 VMs; signing certificates and notarization (WP-9.1).
+6. Allow `gh pr merge` without a prompt (Claude Code permission settings).
+7. Repository setting: auto-delete merged head branches (H3).
+8. The version scheme (B3) if the orchestrator's choice needs a release.
+
+## Suggested waves for the orchestrator
+
+- **Wave 0 (now, sequential, one session):** H1, H3, H4 text, then C-W*, C-P*,
+  C-S1–S3, C-A1, C-D1–D5, C-D7 as small docs commits on `main`; B4 with
+  tests. No product code.
+- **Wave A (parallel worktrees, disjoint paths):**
+  A1 = B1 (`crates/seeky-provision`, `crates/seeky-engine` config/capability,
+  `tools/model-export/recipes/ort-*`, manifest; then shell command + Folders
+  first-run UI) ·
+  A2 = U1 slice 3 (`crates/seeky-engine/src/indexing/**`, OCR lane) ·
+  A3 = U2 (`apps/desktop/src/search/history*`, shell history commands) ·
+  A4 = B2 (`crates/seeky-engine` query environment only — coordinate with A1
+  on `engine.rs`, or run after A1) ·
+  A5 = B5 tests + B6 (`crates/seeky-infer/tests`, `apps/desktop/src/settings`).
+- **Wave B (after A1):** U3 remainder, U1 slice 4 (OCR pack entry), U8 deployed-model
+  reruns, then U4 (WebGPU gate) and U1 slice 5 on this workstation.
+- **Wave C (quiet window, this workstation):** U5, U6, U7 (B3), R1 (`sdc-m`),
+  U11 (72 h soak).
+- **Wave D:** R2 (macOS/Linux), R3, R4 with the maintainer's M items.
