@@ -303,7 +303,7 @@ mechanism has an ablation result; failing mechanisms ship disabled by config.
 | 5.4 | **[human: hardware]** AMD VitisAI EP (Ryzen AI) | SPEC-0012 | 5.1 | Report |
 | 5.5 | Apple CoreML EP (with Phase 8 macOS port) | SPEC-0012 | 5.1 | Report |
 | 5.6 | Windows ML as an EP supplier: evaluation | SPEC-0012 | 5.1 | Report + decision |
-| 5.7 | Freeze the PoC CUDA path: remove from auto-selection and defaults; keep code only behind a dev feature until removal | — | 5.1 | ADR-0016 compliance |
+| 5.7 | Freeze the PoC CUDA path: remove from auto-selection and defaults; keep code only behind a dev feature until removal (the code, the feature, and the freeze were then removed by WP-5.10, ADR-0053) | — | 5.1 | ADR-0016 compliance |
 | 5.8 | Cancelled (ADR-0053): was the CUDA execution provider under ADR-0050; CUDA is removed, never implemented | — | — | None |
 | 5.9 | Cancelled (ADR-0053): was the CUDA pack gate under ADR-0050 | — | — | None |
 | 5.10 | WebGPU execution provider (ADR-0053): register the native WebGPU EP plugin from the asset cache, per-component parity-on-load against the CPU reference, measured per-workload `Auto`, `Explicit(WebGpu)`, power rule (background on AC only), typed refusals, and the `ort` 2.0.0-rc.15 / ONNX Runtime 1.32.x runtime upgrade; delete the `cuda-poc` feature, `ProviderKind::Cuda`, and the freeze refusal | SPEC-0012 v0.6 | 5.1, 5.7 | WebGPU provider with CPU fallback; hardware-free tests; `hw-tests` on the workstation GPU |

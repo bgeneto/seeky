@@ -381,7 +381,7 @@ mod tests {
 
     fn gpu_asset() -> AssetEntry {
         asset(
-            "embed/example-cuda/2026.12",
+            "embed/example-gpu/2026.12",
             AssetClass::EmbeddingModel,
             "cuda",
             PlatformOs::Any,
@@ -513,7 +513,7 @@ mod tests {
                 .set
                 .skipped
                 .iter()
-                .all(|skipped| skipped.id.as_str() != "embed/example-cuda/2026.12")
+                .all(|skipped| skipped.id.as_str() != "embed/example-gpu/2026.12")
         );
 
         // A hardware requirement this profile does not report is skipped too.

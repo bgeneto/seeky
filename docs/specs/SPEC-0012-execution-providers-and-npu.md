@@ -760,10 +760,10 @@ Written before implementation; hardware-free unless marked `hw-tests`.
 | `windows_ml_supplier_maps_to_the_same_provider_kind` | unit | R22 |
 | `supplier_choice_does_not_change_space_recipe` | unit | R22 |
 | `manifest_has_no_supplier_field` | unit (schema) | R22 |
-| `auto_never_selects_cuda` | unit | R23 |
-| `cuda_only_variant_is_reported_unusable` | unit | R23 |
-| `cuda_is_not_provisionable` | unit | R23 |
-| `cuda_code_is_feature_gated_and_not_default` | inspection | R24 |
+| `auto_never_selects_cuda` | unit | R23 — retired with ADR-0053 |
+| `cuda_only_variant_is_reported_unusable` | unit | R23 — retired with ADR-0053 |
+| `cuda_is_not_provisionable` | unit | R23 — retired with ADR-0053 |
+| `cuda_code_is_feature_gated_and_not_default` | inspection | R24 — retired with ADR-0053 |
 | `no_native_openvino_dependency_or_ir` | inspection | R18 |
 | `no_model_lfs_rule` | inspection | R18 |
 | `gate_r3_peak_rss_with_accelerator` | gate (R3, §6.2) | R25 |

@@ -711,6 +711,13 @@ keys even though their values need not change between locales. `Processing`,
 
 #### Settings, backends, and new preferences
 
+> **Retired v1 keys.** The rows below describe the PoC 0.1.0 copy. The
+> normative key table for this revision is §4.16 (v0.7), and the CUDA rows were
+> retired with [ADR-0053](../adr/0053-webgpu-replaces-cuda.md) by R86; the
+> "OpenVINO IR" row went with the bundled IR removal in WP-6.4, and
+> `settings.backendNotes.body` is rewritten under R45. They stay here only so an
+> older build can be read.
+
 | Key | Current English text / dynamic template |
 |---|---|
 | `settings.eyebrow` | “INFERENCE” |

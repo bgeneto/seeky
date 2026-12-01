@@ -208,8 +208,9 @@ import**.
 ## 12. Migration from the PoC
 
 The PoC read CPU/CUDA models, ORT, OpenVINO, and PDFium from a local Gety
-installation and bundled an OpenVINO IR via Git LFS. Migration (provisioning
-phase of the plan):
+installation and bundled an OpenVINO IR via Git LFS (all removed: no Gety
+discovery, no bundled IR, no CUDA path, since WP-6.4 and ADR-0053). Migration
+(provisioning phase of the plan):
 
 1. Define the manifest schema and signing flow (spec). **Done** (WP-6.1);
    re-done for compile-time pinning by ADR-0042 (SPEC-0013 v0.5).

@@ -171,7 +171,7 @@ fn provider_settings_defaults_follow_the_spec() {
     assert!(!settings.compiled_cache_enabled);
     assert!(settings.energy_reporting);
     // SPEC-0012-R9: the background-GPU switch defaults on. SPEC-0012-R10: the
-    // CUDA offer has not been dismissed.
+    // WebGPU pack offer has not been dismissed.
     assert!(settings.use_gpu_for_background_indexing);
     assert!(!settings.webgpu_offer_dismissed);
 }

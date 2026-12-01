@@ -36,8 +36,9 @@ Then run the orchestrator prompt in a separate session, only to integrate.
 Before you start:
 
 - **Where lanes run.** Lanes A, A2, and E need this workstation: the
-  hardware tests use the local Gety model, ONNX Runtime, PDFium, and the
-  Intel NPU. Lanes B, C, D, F, G, and I can run anywhere, cloud included.
+  hardware tests use the local model pack, ONNX Runtime, PDFium, and the
+  workstation GPU. Lanes B, C, D, F, G, and I can run anywhere, cloud included.
+  (The Gety model and the Intel NPU are gone: ADR-0053.)
 - **Disk.** Each Rust worktree builds its own `target/` (about 10 GB). Lane E
   downloads and exports models (budget 50 GB, kept outside the repository).
 - **Tools.** `gh` is authenticated for `bgeneto/seeky`, `cargo-deny` is
@@ -2529,7 +2530,7 @@ runs the WebGPU wave, or into a new one.
 
 ```text
 You are the ORCHESTRATOR for wave N on Seeky (GitHub: bgeneto/seeky), which
-runs alongside the CUDA wave. Your session is at the repository root on
+runs alongside the GPU and data wave. Your session is at the repository root on
 `main`, clean and equal to origin/main.
 
 Read first, fully: AGENTS.md (binding); docs/plans/agent-briefs.md §1 (your
