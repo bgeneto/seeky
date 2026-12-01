@@ -56,6 +56,22 @@ roadmap (§6), with the date.
   (ADR-0038, D-0175).
 
 ### Fixed
+- Six findings from the [2026-12-01 desktop validation](docs/validation/2026-12-01-desktop-manual-validation.md)
+  are fixed, each with a regression test: F1 the search field accepted no
+  typing or paste under React Strict Mode's effect replay, so Enter never ran a
+  query ([#151](https://github.com/bgeneto/seeky/pull/151)); F2 a root with no
+  semantic generation showed "0 %" instead of the localized unavailable state
+  ([#152](https://github.com/bgeneto/seeky/pull/152)); F3 the filter report
+  counted pre-dedupe hits rather than the rows it shows
+  ([#153](https://github.com/bgeneto/seeky/pull/153)); F4 the list, count,
+  empty state, and preview could disagree after clearing or switching views,
+  and a late document reply could repaint a discarded preview
+  ([#154](https://github.com/bgeneto/seeky/pull/154)); F6 filter bounds clipped
+  digits at the default window size and used the wrong date convention
+  ([#155](https://github.com/bgeneto/seeky/pull/155)); F7 unavailable provider
+  explanations failed contrast in their disabled rendering
+  ([#156](https://github.com/bgeneto/seeky/pull/156)). F5 (locators) and F8
+  (the WebView's own query suggestion) stay open in that validation record.
 - The user guide no longer sends people to a local Gety installation or an
   OpenVINO IR file for the model, ONNX Runtime, or PDFium. Both languages now
   say what the build really resolves: PDFium staged by

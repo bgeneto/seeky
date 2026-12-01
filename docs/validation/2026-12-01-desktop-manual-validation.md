@@ -62,6 +62,19 @@ returned three rows. A minimum size of 0.001 MB returned two rows.
 
 ## Corrections and acceptance checks
 
+The findings, each with its state after the 2026-12-01 fixes:
+
+| ID | Owner | Status | Fix, test, and what still needs a person |
+|---|---|---|---|
+| F1 | WP-7.3, WP-7.8 | Fixed | [#151](https://github.com/bgeneto/seeky/pull/151): the unmount effect called `dispose()`, whose terminal flag then blocked every store update once React Strict Mode's effect replay had run, so the dev build discarded typing and paste; the controller now re-arms, with `search-controller-strict-mode.test.ts`. The native re-check is the maintainer's. |
+| F2 | WP-7.4, R32–R33 | Fixed | [#152](https://github.com/bgeneto/seeky/pull/152): a root with no semantic generation renders the localized unavailable state, with no percentage and no progress bar; `coverage-absent.test.ts`. |
+| F3 | WP-7.5, R40 | Fixed | [#153](https://github.com/bgeneto/seeky/pull/153): the filter report counts the hits that survive ranking and deduplication, so "shown" and the header agree with the list; `filter-count.test.ts`. |
+| F4 | WP-7.3, WP-7.7 | Fixed | [#154](https://github.com/bgeneto/seeky/pull/154): the list, count, empty state, and preview stay in step, and a late document reply no longer repaints a discarded preview; `search-view-consistency.test.ts`. |
+| F5 | WP-7.7, R51 | **Open** | The locator still has to be traced from extraction through storage to the session emission, then rendered in both locales. |
+| F6 | WP-7.5, R38 and R41 | Fixed | [#155](https://github.com/bgeneto/seeky/pull/155): filter bounds keep every digit legible at the default window size and use the app locale's date convention; `filter-legibility.test.ts`. The four theme-and-locale combinations still need a person. |
+| F7 | WP-7.9, WP-7.6 | Fixed | [#156](https://github.com/bgeneto/seeky/pull/156): unavailable provider explanations meet the real-webview contrast floor in their disabled rendering, and the contrast check covers them; `settings-contrast.test.ts`. |
+| F8 | WP-7.3, R30 | **Open** | The native WebView still offers the previous query in an empty search field; it needs the smoke run and a person to check the native behaviour. |
+
 | ID | Owner | Reproduction and expected result | Local capture |
 |---|---|---|---|
 | F1 | WP-7.3, WP-7.8 | In a fresh `tauri dev` session, type and paste into Search and submit. The draft should update and Enter should run the query. Investigate the controller teardown during React Strict Mode's effect replay. Add a regression through the app composition root and repeat the native check. | `7.5-busca-sem-entrada-dev.jpg` |
