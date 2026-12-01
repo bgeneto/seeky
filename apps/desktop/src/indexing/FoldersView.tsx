@@ -4,6 +4,7 @@
 import { Icon } from "../components/Icon.tsx";
 import { useI18n } from "../i18n/I18nProvider";
 import type { MessageKey } from "../i18n/messages";
+import { FirstRunPanel } from "../provisioning/FirstRunPanel.tsx";
 import type { ProvisionView } from "../provisioning/status.ts";
 import type { CoverageView } from "./status.ts";
 import type { FoldersView } from "./folders.ts";
@@ -31,6 +32,8 @@ export type FoldersViewProps = {
   onPause(): void;
   onResume(): void;
   onFullSpeed(): void;
+  /** Start the first-run default-set download (SPEC-0013 §5.1). */
+  onApplyFirstRun(): void;
 };
 
 function CoverageBlock({ coverage }: { coverage: CoverageView }) {
@@ -132,6 +135,7 @@ export function FoldersView({
   onPause,
   onResume,
   onFullSpeed,
+  onApplyFirstRun,
 }: FoldersViewProps) {
   const { i18n } = useI18n();
   const { t } = i18n;
@@ -308,6 +312,10 @@ export function FoldersView({
           <p className="health-hint">{t(view.search.noteKey)}</p>
         )}
       </div>
+
+      {view.firstRun && (
+        <FirstRunPanel view={view.firstRun} onApply={onApplyFirstRun} />
+      )}
 
       {(view.provisioning.assets.length > 0 || view.provisioning.failure) && (
         <AssetRows provisioning={view.provisioning} />

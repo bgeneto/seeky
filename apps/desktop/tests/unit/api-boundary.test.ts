@@ -76,6 +76,10 @@ const COMMAND_INVENTORY = new Set([
   "install_webgpu_pack",
   "remove_webgpu_pack",
   "set_provider_policy",
+  // SPEC-0013 §5.1 / R6 / R43: the first-run default-set commands (WP-6.8).
+  // Their SPEC-0014 §4.8.1 row is proposed in the same PR.
+  "plan_first_run",
+  "apply_first_run",
 ]);
 
 const SEARCH_COMMANDS = ["start_search", "cancel_search", "get_capabilities"];
@@ -110,6 +114,8 @@ const METHOD_BY_COMMAND: Record<
   install_webgpu_pack: "installWebgpuPack",
   remove_webgpu_pack: "removeWebgpuPack",
   set_provider_policy: "setProviderPolicy",
+  plan_first_run: "planFirstRun",
+  apply_first_run: "applyFirstRun",
 };
 
 const PURE_MODULES = [

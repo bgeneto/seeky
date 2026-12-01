@@ -90,6 +90,16 @@ pub struct DefaultSetRow {
     pub installed: bool,
 }
 
+/// One asset the manifest names but this machine cannot run (SPEC-0013-R7).
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DefaultSetSkipped {
+    /// Manifest asset identifier.
+    pub id: String,
+    /// `platform_mismatch` or `hardware_mismatch`.
+    pub reason: String,
+}
+
 /// The first-run default set a plan would install (SPEC-0013 §5.1, R6, R43).
 ///
 /// It answers "what is missing, how big is it, and under which licence", so the
@@ -108,7 +118,7 @@ pub struct DefaultSetPlan {
     pub download_bytes: u64,
     /// Assets the manifest names but this machine cannot run, with the reason
     /// token (`platform_mismatch`, `hardware_mismatch`).
-    pub skipped: Vec<DefaultSetRow>,
+    pub skipped: Vec<DefaultSetSkipped>,
 }
 
 impl DefaultSetPlan {
@@ -149,13 +159,9 @@ pub fn default_set_plan_of(plan: &ProvisionPlan) -> DefaultSetPlan {
         skipped: plan
             .skipped
             .iter()
-            .map(|skipped| DefaultSetRow {
+            .map(|skipped| DefaultSetSkipped {
                 id: skipped.id.to_string(),
-                class: String::new(),
-                version: String::new(),
-                spdx: String::new(),
-                bytes: 0,
-                installed: false,
+                reason: skipped.reason.as_str().to_owned(),
             })
             .collect(),
     }

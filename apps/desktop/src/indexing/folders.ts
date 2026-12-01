@@ -11,6 +11,11 @@ import type {
 import type { MessageKey } from "../i18n/messages.ts";
 import { basename, cleanPath } from "../lib/paths.ts";
 import {
+  firstRunView,
+  type FirstRunState,
+  type FirstRunView,
+} from "../provisioning/first-run.ts";
+import {
   capabilityStatement,
   searchAvailability,
   type CapabilityStatement,
@@ -55,6 +60,8 @@ export type FoldersView = {
   capabilities: CapabilityStatement;
   search: SearchAvailability;
   provisioning: ProvisionView;
+  /** The first-run plan panel, or null when this build cannot plan. */
+  firstRun: FirstRunView | null;
   progress: ProgressView | null;
   reindexAllPending: boolean;
 };
@@ -69,6 +76,8 @@ export type FoldersViewInput = {
   health: IndexHealth | null;
   capabilities: ProvisionCapabilities;
   provisioning: ProvisionView;
+  /** The first-run state the controller holds (SPEC-0013 §5.1). */
+  firstRun?: FirstRunState | null;
   pendingScope: string | null;
   progress?: IndexProgress | null;
 };
@@ -114,6 +123,7 @@ export function foldersView(input: FoldersViewInput): FoldersView {
     capabilities: capabilityStatement(input.capabilities),
     search: searchAvailability(input.capabilities),
     provisioning: input.provisioning,
+    firstRun: firstRunView(input.firstRun),
     progress: progressView(input.progress),
     reindexAllPending: isReindexPending(input.pendingScope, "all"),
   };

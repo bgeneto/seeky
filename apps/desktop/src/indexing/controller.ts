@@ -15,6 +15,13 @@ import type {
 import { addFolderErrorKey, OPERATION_ERROR_KEYS } from "../i18n/operations.ts";
 import type { MessageKey, MessageValues } from "../i18n/messages.ts";
 import { basename, cleanPath } from "../lib/paths.ts";
+import {
+  FIRST_RUN_IDLE,
+  firstRunErrorKey,
+  firstRunPlan,
+  type FirstRunApi,
+  type FirstRunState,
+} from "../provisioning/first-run.ts";
 import { provisionView, type ProvisionView } from "../provisioning/status.ts";
 import type { IndexHealth, IndexProgress, Root, Status } from "../types.ts";
 
@@ -31,6 +38,8 @@ export type IndexingState = {
   governor: GovernorStatus | null;
   capabilities: ProvisionCapabilities;
   provisioning: ProvisionView;
+  /** The first-run default-set plan and its install state (SPEC-0013 §5.1). */
+  firstRun: FirstRunState;
   progress: IndexProgress | null;
   /** `"all"` or a root id while a reindex call is in flight. */
   pendingScope: string | null;
@@ -47,6 +56,10 @@ export interface IndexingController {
   /** Re-reads `get_status`, `list_roots`, and `get_index_status`. */
   refresh(): Promise<void>;
   refreshCapabilities(): Promise<void>;
+  /** Re-read the first-run default-set plan (SPEC-0013 §5.1). */
+  refreshFirstRun(): Promise<void>;
+  /** Download and install the default set; search stays usable throughout. */
+  applyFirstRun(): Promise<void>;
   addRoot(path: string): Promise<void>;
   removeRoot(root: Root): Promise<void>;
   setWatching(root: Root): Promise<void>;
@@ -72,6 +85,7 @@ function initialState(): IndexingState {
     governor: null,
     capabilities: [],
     provisioning: { assets: [], failure: null },
+    firstRun: FIRST_RUN_IDLE,
     progress: null,
     pendingScope: null,
     notice: null,
@@ -83,7 +97,9 @@ function initialState(): IndexingState {
  * Builds the controller over a transport. Tests pass a fake `IndexingApi`; the
  * app passes `createIndexingApi(tauriTransport())`.
  */
-export function createIndexingController(api: IndexingApi): IndexingController {
+export function createIndexingController(
+  api: IndexingApi & Partial<FirstRunApi>,
+): IndexingController {
   let state = initialState();
   let started = false;
   const listeners = new Set<() => void>();
@@ -129,6 +145,58 @@ export function createIndexingController(api: IndexingApi): IndexingController {
       next.error = null;
     }
     publish(next);
+  }
+
+  /** Read the first-run plan; a build without the command keeps the panel
+   * hidden instead of inventing a set (SPEC-0013 §5.1, ADR-0018). */
+  async function refreshFirstRun(): Promise<void> {
+    if (api.planFirstRun === undefined) return;
+    try {
+      const plan = firstRunPlan(await api.planFirstRun());
+      publish({
+        ...state,
+        firstRun: plan === null ? FIRST_RUN_IDLE : { ...state.firstRun, plan },
+      });
+    } catch (error) {
+      publish({
+        ...state,
+        firstRun: {
+          ...state.firstRun,
+          busy: false,
+          errorKey: firstRunErrorKey(error),
+        },
+      });
+    }
+  }
+
+  /** Start the default-set download; search stays usable throughout (ADR-0018). */
+  async function applyFirstRun(): Promise<void> {
+    if (api.applyFirstRun === undefined) return;
+    if (state.firstRun.busy) return;
+    publish({
+      ...state,
+      firstRun: { ...state.firstRun, busy: true, errorKey: null },
+    });
+    try {
+      await api.applyFirstRun();
+      publish({
+        ...state,
+        firstRun: { ...state.firstRun, busy: false, applied: true },
+      });
+    } catch (error) {
+      publish({
+        ...state,
+        firstRun: {
+          ...state.firstRun,
+          busy: false,
+          errorKey: firstRunErrorKey(error),
+        },
+      });
+    }
+    // The plan is recomputed either way: a partial install leaves the rest, and
+    // a failure leaves the previous set active.
+    await refreshFirstRun();
+    await refreshCapabilities();
   }
 
   async function refreshCapabilities(): Promise<void> {
@@ -320,7 +388,7 @@ export function createIndexingController(api: IndexingApi): IndexingController {
       if (started) return;
       started = true;
       subscribe();
-      await Promise.all([refresh(), refreshCapabilities()]);
+      await Promise.all([refresh(), refreshCapabilities(), refreshFirstRun()]);
     },
     stop() {
       started = false;
@@ -329,12 +397,14 @@ export function createIndexingController(api: IndexingApi): IndexingController {
     },
     refresh,
     refreshCapabilities,
+    refreshFirstRun,
     addRoot,
     removeRoot,
     setWatching,
     reindex,
     reindexAll: () => reindex("all"),
     cancelIndex,
+    applyFirstRun,
     pause: () => setMode("paused"),
     resume: () => setMode("default"),
     fullSpeed: () => setMode("full_speed"),

@@ -106,6 +106,7 @@ function App({ api }: { api: DesktopApi }) {
         health: health ?? null,
         capabilities: indexing.capabilities,
         provisioning: indexing.provisioning,
+        firstRun: indexing.firstRun,
         pendingScope: indexing.pendingScope,
         progress: indexing.progress,
       }),
@@ -516,6 +517,7 @@ function App({ api }: { api: DesktopApi }) {
                 onPause={() => void indexingController.pause()}
                 onResume={() => void indexingController.resume()}
                 onFullSpeed={() => void indexingController.fullSpeed()}
+                onApplyFirstRun={() => void indexingController.applyFirstRun()}
               />
             )}
 
