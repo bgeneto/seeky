@@ -1,8 +1,15 @@
 // The real App mounted over the fake transport (SPEC-0014 R58, R59). No test
 // stubs a Tauri global: the composition root receives the same typed client
 // `main.tsx` builds, and the theme controller runs against a fake adapter.
-import { act, render, type RenderResult } from "@testing-library/react";
-import { createElement } from "react";
+// Like `main.tsx`, the tree mounts under `React.StrictMode`, so a test sees the
+// development effect replay (setup, cleanup, setup) the native app runs.
+import {
+  act,
+  cleanup,
+  render,
+  type RenderResult,
+} from "@testing-library/react";
+import { createElement, StrictMode } from "react";
 import App from "../../src/App.tsx";
 import { createDesktopApi } from "../../src/api/desktop.ts";
 import { I18nProvider } from "../../src/i18n/I18nProvider.tsx";
@@ -56,12 +63,22 @@ export function renderApp(
   });
   const view = render(
     createElement(
-      ThemeProvider,
-      { controller },
-      createElement(I18nProvider, null, createElement(App, { api })),
+      StrictMode,
+      null,
+      createElement(
+        ThemeProvider,
+        { controller },
+        createElement(I18nProvider, null, createElement(App, { api })),
+      ),
     ),
   );
   return { fake, view };
+}
+
+/** Unmounts the app tree and forgets the stored locale. */
+export function resetApp(): void {
+  cleanup();
+  window.localStorage.clear();
 }
 
 /** Lets the App's startup effects and fake-transport promises settle. */

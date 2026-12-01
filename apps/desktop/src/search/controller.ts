@@ -97,8 +97,15 @@ export interface SearchController {
   clearFilters(): Promise<void>;
   /** Leaving the view cancels the session and drops the slot (§5.6). */
   leave(): void;
-  /** Window teardown: cancel, unsubscribe, and ignore late events. */
-  dispose(): void;
+  /** Mounts the view: installs the capability subscription. Idempotent. */
+  start(): void;
+  /**
+   * Teardown (§5.6 rule 6): cancels the active session, drops the capability
+   * subscription, and ignores every later call. Reversible through `start()`,
+   * because React StrictMode's development effect replay runs setup, cleanup,
+   * setup without remounting the component.
+   */
+  stop(): void;
 }
 
 type DraftConversion =
@@ -115,7 +122,7 @@ export function createSearchController(
 ): SearchController {
   let state = initialSearchState({ pageSize: options.pageSize });
   let generation = 0;
-  let disposed = false;
+  let stopped = false;
   let unlisten: Unsubscribe | null = null;
   const listeners = new Set<() => void>();
 
@@ -128,7 +135,7 @@ export function createSearchController(
   async function refreshCapabilities() {
     try {
       const capabilities = await api.getCapabilities();
-      if (!disposed) publish(setCapabilities(state, capabilities));
+      if (!stopped) publish(setCapabilities(state, capabilities));
     } catch {
       // The command may not exist yet (WP-4.3). Search stays usable; the
       // semantic explanation is simply not claimed (R25).
@@ -136,16 +143,22 @@ export function createSearchController(
   }
 
   // A capability transition re-reads the state instead of trusting a payload
-  // (SPEC-0014 §4.8.2).
-  void api
-    .onCapabilitiesChanged(() => {
-      void refreshCapabilities();
-    })
-    .then((off) => {
-      if (disposed) off();
-      else unlisten = off;
-    })
-    .catch(() => undefined);
+  // (SPEC-0014 §4.8.2). `start()` re-installs it after a `stop()`.
+  function listenCapabilities() {
+    unlisten?.();
+    unlisten = null;
+    void api
+      .onCapabilitiesChanged(() => {
+        void refreshCapabilities();
+      })
+      .then((off) => {
+        if (stopped) off();
+        else unlisten = off;
+      })
+      .catch(() => undefined);
+  }
+
+  listenCapabilities();
 
   /**
    * The draft as an engine filter. An untouched form is "no filters", not an
@@ -163,7 +176,7 @@ export function createSearchController(
     query: string,
     filters: MetadataFilter | null,
   ): Promise<void> {
-    if (disposed) return;
+    if (stopped) return;
     const text = query.trim();
     if (text === "") return;
     const run = ++generation;
@@ -176,7 +189,7 @@ export function createSearchController(
     try {
       const admitted = await api.startSearch(args, (message) => {
         // A superseded call's channel is no longer ours (R22).
-        if (run !== generation || disposed) return;
+        if (run !== generation || stopped) return;
         if (isSessionFailure(message)) {
           // The one typed terminal failure of this active session (D-0132):
           // keep the last list, show one localized error, offer the retry.
@@ -187,11 +200,11 @@ export function createSearchController(
       });
       // `start_search` returns on admission; updates may already have been
       // applied. Adopting the id lets Escape cancel before the first update.
-      if (run === generation && !disposed) {
+      if (run === generation && !stopped) {
         publish(sessionStarted(state, admitted));
       }
     } catch (error) {
-      if (run !== generation || disposed) return;
+      if (run !== generation || stopped) return;
       const unavailable = metadataUnavailableKind(error);
       if (unavailable !== null && filterHasKind(filters, unavailable)) {
         // R39: keep the previous list, name only the predicate kind, and
@@ -211,7 +224,7 @@ export function createSearchController(
   }
 
   async function submit(): Promise<void> {
-    if (disposed) return;
+    if (stopped) return;
     const query = state.draft.trim();
     if (query === "") return;
     const converted = draftFilter();
@@ -223,7 +236,7 @@ export function createSearchController(
   }
 
   async function applyFilters(): Promise<void> {
-    if (disposed) return;
+    if (stopped) return;
     const converted = toMetadataFilter(state.filterDraft);
     if (!converted.ok) {
       publish(setFilterErrors(state, converted.errors));
@@ -263,17 +276,17 @@ export function createSearchController(
       return () => listeners.delete(listener);
     },
     setDraft(draft) {
-      if (!disposed) publish(setDraft(state, draft));
+      if (!stopped) publish(setDraft(state, draft));
     },
     submit,
     async retry() {
-      if (disposed || state.retry === null) return;
+      if (stopped || state.retry === null) return;
       const { query, filters } = state.retry;
       // The stored filter was already validated when it was sent.
       await startSearch(query, filters);
     },
     async escape() {
-      if (disposed) return;
+      if (stopped) return;
       if (isSearching(state)) {
         await cancel();
         return;
@@ -282,49 +295,49 @@ export function createSearchController(
     },
     cancel,
     async clear() {
-      if (disposed) return;
+      if (stopped) return;
       await cancel();
       publish(setDraft(state, ""));
     },
     move(key) {
-      if (!disposed) publish(moveSearchSelection(state, key));
+      if (!stopped) publish(moveSearchSelection(state, key));
     },
     select(key) {
-      if (!disposed) publish(selectSearchRow(state, key));
+      if (!stopped) publish(selectSearchRow(state, key));
     },
     setPageSize(size) {
-      if (!disposed) publish(setPageSize(state, size));
+      if (!stopped) publish(setPageSize(state, size));
     },
     selectedRow: () => currentRow(state),
     rows: () => resultRows(state),
     refreshCapabilities,
     dismissBusy() {
-      if (!disposed) publish(dismissBusy(state));
+      if (!stopped) publish(dismissBusy(state));
     },
     setFilterDraft(draft) {
-      if (!disposed) publish(setFilterDraftState(state, draft));
+      if (!stopped) publish(setFilterDraftState(state, draft));
     },
     applyFilters,
     async removeFilterChip(chip) {
-      if (disposed) return;
+      if (stopped) return;
       const rerun = shouldRerun();
       publish(setFilterDraftState(state, removeChip(state.filterDraft, chip)));
       if (rerun) await submit();
     },
     async removeFilterKind(kind) {
-      if (disposed) return;
+      if (stopped) return;
       const rerun = shouldRerun();
       publish(setFilterDraftState(state, removeKind(state.filterDraft, kind)));
       if (rerun) await submit();
     },
     async removeLastFilterChip() {
-      if (disposed) return;
+      if (stopped) return;
       const rerun = shouldRerun();
       publish(setFilterDraftState(state, removeLastChip(state.filterDraft)));
       if (rerun) await submit();
     },
     async clearFilters() {
-      if (disposed) return;
+      if (stopped) return;
       const rerun = shouldRerun();
       publish(
         setFilterDraftState(state, {
@@ -341,14 +354,20 @@ export function createSearchController(
       if (rerun) await submit();
     },
     leave() {
-      if (disposed) return;
+      if (stopped) return;
       void cancel();
       publish(leaveSearch(state));
       generation += 1;
     },
-    dispose() {
-      if (disposed) return;
-      disposed = true;
+    start() {
+      if (!stopped) return;
+      stopped = false;
+      listenCapabilities();
+    },
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      // A session admitted before the teardown is no longer ours (R21).
       generation += 1;
       unlisten?.();
       unlisten = null;
@@ -356,7 +375,9 @@ export function createSearchController(
       if (isSearching(state) && id !== null) {
         void api.cancelSearch(id).catch(() => undefined);
       }
-      listeners.clear();
+      // The store subscription belongs to the view (`useSyncExternalStore`),
+      // which removes its listener on unmount; clearing the set here would
+      // drop the subscription a replayed setup re-registers.
     },
   };
 }
