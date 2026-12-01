@@ -44,7 +44,9 @@ roadmap (§6), with the date.
   source-code control ([PR #144](https://github.com/bgeneto/seeky/pull/144)).
   The GPU install confirmation is not in 1.0.
 - Local search history is specified and accepted (SPEC-0002 R50–R60,
-  SPEC-0014 R72–R79, ADR-0045, D-0152–D-0155). The feature is not built yet.
+  SPEC-0014 R72–R79, ADR-0045, D-0152–D-0155). The store and engine API are
+  in [PR #146](https://github.com/bgeneto/seeky/pull/146). The History screen
+  is not in the app yet.
 - **Pool-completeness diagnostics in `seeky-eval` / `seeky-bench` (SPEC-0003-R34, D-0105):**
   added `condensed_ndcg_<k>` (judged-only condensed-list nDCG@k) and
   `unjudged_rate_<k>` as disclosed secondary metrics in `MetricSelection::default()`
