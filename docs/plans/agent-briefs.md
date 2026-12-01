@@ -2854,3 +2854,217 @@ minimized input path; the fix becomes its own lane).
 Report: PR link, finding-to-test table, the fuzz budget table, proposed
 records (h1-security-review status rows, audit, plan 8.2/8.4/3.5).
 ```
+
+## 12. Wave A briefs (2026-12-01 audit, worker lanes)
+
+Wave A runs from the 2026-12-01 [repository audit](repo-audit-2026-12-01.md):
+A1 = B1 (the release asset path, critical path), A2 = U1 slice 3 (OCR
+scheduling), A5 = B5 + B6 (the missing named tests and the NPU surface).
+
+**A3 = U2 (search history in the shell) moves to Wave B** (D-0167): it needs
+`apps/desktop/src-tauri/src/lib.rs` for its six command registrations, and A1
+owns that file in Wave A to register the first-run command. Nothing else of A3
+collides, so it starts the moment A1 merges.
+
+Paths are disjoint on purpose; `Cargo.toml` (root), `deny.toml`, CI, plan
+§15/§16, `CHANGELOG.md`, the spec and ADR indexes, the decision log, and the
+conformance audit belong to the orchestrator. `apps/desktop/src/i18n/locales/*`
+belong to A1 for Wave A: A2 and A5 enumerate the keys they need in their PR
+body and the orchestrator applies them in the records commit.
+
+Every lane: build into `G:\seeky-targets\<branch>` and keep scratch under
+`G:\seeky-scratch\<branch>` (housekeeping, §3); stop if the drive has < 30 GB.
+
+### Lane A1: WP-6.8/B1, the release asset path (critical path)
+
+```text
+WP: WP-6.8 (SPEC-0013 v0.8), plus the R22 half of WP-6.4 and the first-run
+surface ADR-0018/ADR-0042 require. Audit ID A1 / B1.
+BRANCH: wp/6.8-release-asset-path
+
+WHY: a release build cannot run semantic search at all. EngineConfig::resolve
+takes model_dir/ort_lib/webgpu_lib from debug-only environment overrides, so
+provider_registry fails with "ONNX Runtime not configured; set SEEKY_ORT_LIB".
+Nothing maps the installed asset set to those paths, the committed manifest
+`crates/seeky-provision/manifests/stable.json` has no ONNX Runtime runtime
+asset, and no shell command applies a first-run default set (today only
+install_webgpu_pack/remove_webgpu_pack exist). SPEC-0013-R22 and R43 are Open.
+
+DO:
+1. The runtime asset: the ONNX Runtime 1.32.x runtime per platform as a
+   manifest asset (the `runtime` kind) built by a committed recipe under
+   tools/model-export/recipes/ort-<platform>/ (pinned upstream revision and
+   SHA-256, like the WebGPU wheel recipes: download, verify, extract only the
+   named members). One runtime asset per platform, never two (SPEC-0013-R43).
+   Licences: MIT, recorded per ADR-0022; if any file's licence is not clearly
+   allowed, STOP (hard stop).
+2. R22: the engine resolves the runtime library, the model pack, and PDFium
+   from the installed asset set by asset ID, with no environment variable, in a
+   release build. A debug build keeps the overrides it has.
+3. First-run: a command that plans the default set (what is missing, sizes,
+   licences) and one that applies it, plus the Folders first-run surface that
+   shows the plan and starts the download (ADR-0018 lexical-first: the app stays
+   usable while it downloads).
+4. Do NOT publish anything. The manifest change is staged and reported.
+
+OWNED PATHS: crates/seeky-provision/** (manifests/stable.json, src/**,
+tests/committed_manifest.rs, tests/manifest_vendor_fields.rs,
+tests/release_asset.rs); tools/model-export/recipes/ort-* ; crates/seeky-engine/
+src/{engine.rs,config.rs,capability.rs}; apps/desktop/src-tauri/src/{lib.rs,
+projections.rs,first_run.rs}; apps/desktop/src/provisioning/**;
+apps/desktop/src/indexing/**; apps/desktop/src/i18n/locales/{en,pt}.json;
+crates/seeky-engine/tests/release_assets.rs; new frontend unit tests.
+
+DO NOT TOUCH: crates/seeky-extract/** (A2), crates/seeky-infer/** (A5),
+apps/desktop/src/settings/** (A5), crates/seeky-engine/src/indexing/** (A2),
+the shared records listed above, Cargo.toml, deny.toml, CI.
+
+TESTS FIRST (hardware-free; an installed fixture asset set, no network):
+- the proof test the audit names: a release-config engine reaches semantic
+  search from an installed fixture set with no environment variables
+  (crates/seeky-engine/tests/release_assets.rs)
+- onnxruntime_asset_is_1_32_for_cpu_and_webgpu, no_second_ort_runtime_asset
+  (manifest tests)
+- the plan/apply default-set commands: a plan with nothing installed, a partial
+  install, an apply that fetches only what is missing, and a failed
+  verification that leaves the previous state usable
+- R22 resolution failures are typed and localize into en and pt.
+
+GREEN: AGENTS.md §5 — fmt, clippy (both feature sets), cargo test --workspace,
+cargo deny check; and in apps/desktop: build, format:check, i18n:check,
+theme:check, test:unit.
+
+DONE: the requirement IDs above Implemented in SPEC-0013 §3 with their named
+tests, the proof test green, the manifest carrying the runtime asset, no
+publish, no environment variable needed.
+
+STOP AND REPORT: a licence that ADR-0022 does not clearly allow; a change
+outside the owned paths; a new dependency; any need to publish.
+
+REPORT: PR link, requirement-to-test table, the manifest diff (staged, not
+published), commands run and results, deviations, open questions, PROPOSED
+RECORDS (plan §15.3 WP-6.8 and WP-6.4 rows, §15.2 Phase 6, §16, CHANGELOG
+lines, spec status rows, audit rows), and "Housekeeping: done (<GB> freed)".
+```
+
+### Lane A2: WP-3.8 slice 3 (N1c), OCR scheduling and provenance
+
+```text
+WP: WP-3.8 slice 3 (SPEC-0009 v0.5), audit ID A2 / U1.
+BRANCH: wp/3.8-ocr-scheduling
+
+WHY: today a scanned page stays ImageOnly and nothing schedules OCR. Slices 1
+and 2 (manifest recognition, rasterization) are merged.
+
+REQUIREMENTS: SPEC-0009 R11-R15, R19-R22, R25-R28 (all Open). Read each row's
+text and its §6.1 test names; implement to the spec, never around it.
+
+DO: the OCR lane in the scheduler (its own lane and priority, yielding to
+queries, never holding a lock across inference), typed outcomes per file and
+per page (a failure is a typed reason, never a panic or a silent skip),
+provenance per file (engine, model id, page count) and source='ocr' passages so
+a result says where its text came from. Wire the existing `OcrEngine` contract;
+no new model, no GPU.
+
+OWNED PATHS: crates/seeky-engine/src/indexing/**; crates/seeky-extract/src/
+ocr*.rs; crates/seeky-store/src/ocr*.rs and the OCR provenance writes the spec
+names in crates/seeky-store/src/writer.rs; tests named ocr_*.rs in
+crates/seeky-engine/tests, crates/seeky-extract/tests, crates/seeky-store/tests.
+
+DO NOT TOUCH: crates/seeky-engine/src/engine.rs, config.rs, capability.rs (A1);
+crates/seeky-infer/** (A5); apps/desktop/** (A1, A5); the shared records;
+Cargo.toml; deny.toml; CI; bench/**.
+
+TESTS FIRST: the §6.1 names of R11-R15, R19-R22, R25-R28, hardware-free with a
+fake `OcrEngine` (a counting fake proves zero calls when OCR is absent, and a
+failing fake proves the typed outcome and that the document stays
+name-searchable). No sleeps as synchronization; fixed seeds.
+
+GREEN: AGENTS.md §5 Rust checks.
+
+DONE: those requirement rows Implemented in SPEC-0009 §3 with their named
+tests, scanned pages producing source='ocr' passages with provenance.
+
+STOP AND REPORT: a store schema step (that needs its own decision), a model
+asset, a change outside the owned paths, or a requirement that cannot be met as
+written (propose the amendment; never implement a Draft).
+
+REPORT: PR link, requirement-to-test table, commands and results, deviations,
+PROPOSED RECORDS (plan §15.3 WP-3.8, §16, CHANGELOG, spec status and index,
+audit rows; the en/pt keys if any), and "Housekeeping: done (<GB> freed)".
+```
+
+### Lane A5: B5 and B6, the missing named tests and the NPU surface
+
+```text
+WP: WP-5.10, WP-6.8, WP-7.12 test completion (B5) and the NPU surface (B6).
+Audit IDs A5 / B5, B6.
+BRANCH: wp/5.10-named-tests
+
+WHY: WP-5.10 is marked Done but SPEC-0012 R39-R45 are Open and eight named
+tests do not exist; SPEC-0013 R39-R45 and SPEC-0014 R80-R86 are Open for the
+same reason. Separately, Settings still offers an "NPU - Intel AI Boost -
+OpenVINO" option and an "OpenVINO IR" path row, although 1.0 registers no
+OpenVINO execution provider and ships no IR (ADR-0038, ADR-0049, ADR-0053).
+
+REQUIREMENTS, SPEC-0012 R39-R45:
+webgpu_pack_absent_leaves_cpu_sessions_unchanged,
+webgpu_registration_failure_falls_back_to_cpu,
+webgpu_no_device_falls_back_to_cpu,
+webgpu_parity_reuses_spec0005_tuple_and_tolerance,
+auto_keeps_cpu_for_query_when_webgpu_is_slower_on_batch1,
+explicit_webgpu_and_backend_webgpu_resolve_to_webgpu_with_cpu_fallback,
+webgpu_ep_options_do_not_change_precision_or_parity,
+webgpu_gate_verdict_checks_all_decision10_criteria.
+SPEC-0013: webgpu_pack_notice_names_dawn_dxc,
+webgpu_pack_sizes_are_reported_per_platform — NOT the ORT runtime-asset tests,
+which are A1's.
+SPEC-0014: poc_cuda_and_fp16_gety_strings_are_retired,
+webgpu_refusals_and_pack_errors_have_localized_en_pt_keys, and the pack-row
+tests its §6.1 names for R80-R82.
+
+DO (B5): write the tests, hardware-free, with fakes for the device and the
+execution provider (a fake `SessionRunner` and a fake provider registry: no ONNX
+Runtime, no GPU). Where a test cannot be hardware-free, put it behind hw-tests
+AND leave its hardware-free half. Then set the requirement statuses you prove to
+Implemented in each spec's §3 Status column (that column is yours); do not touch
+the spec index.
+
+DO (B6): implement the ADR-0038 decision — hide the NPU option and the IR path
+row in 1.0 builds, keep the engine's typed refusal for an explicit NPU request,
+and keep diagnostics truthful. Put the en and pt strings you need in your PR
+body (the catalogs belong to A1 this wave).
+
+OWNED PATHS: crates/seeky-infer/tests/**; crates/seeky-infer/src/provider/**
+(only if a test needs a seam, never a behaviour change);
+crates/seeky-provision/tests/webgpu_pack_surface.rs (new);
+crates/seeky-engine/src/provider/**; apps/desktop/src/settings/**;
+apps/desktop/tests/unit/settings-*.test.ts; the §3 Status cells of SPEC-0012,
+SPEC-0013 and SPEC-0014.
+
+DO NOT TOUCH: apps/desktop/src-tauri/**, apps/desktop/src/i18n/**,
+apps/desktop/src/provisioning/**, crates/seeky-provision/src/**,
+crates/seeky-provision/manifests/**, crates/seeky-engine/src/engine.rs and
+config.rs, crates/seeky-extract/**, the shared records, Cargo.toml, deny.toml,
+CI.
+
+TESTS FIRST, then the code that makes them pass. A test that already passes
+against today's code without the fix is not a regression test: say so in the PR
+instead of weakening it.
+
+GREEN: AGENTS.md §5 (fmt, clippy both feature sets, cargo test --workspace,
+cargo deny check) and in apps/desktop: build, format:check, i18n:check,
+theme:check, test:unit.
+
+DONE: every test above exists and passes; SPEC-0012 R39-R45, SPEC-0013's pack
+rows and SPEC-0014 R80-R82/R84-R86 either Implemented with their test or still
+Open with the reason in the PR; the NPU surface hidden with its refusal kept.
+
+STOP AND REPORT: a hardware dependency you cannot fake; a change to a
+requirement's text; anything outside the owned paths.
+
+REPORT: PR link, requirement-to-test table (existing or new test), what the NPU
+removal changed, commands and results, PROPOSED RECORDS (plan §15.3 WP-5.10,
+WP-6.8 and WP-7.12 rows, §15.2 Phases 5-7, CHANGELOG, spec index, audit rows,
+the en/pt keys), and "Housekeeping: done (<GB> freed)".
+```

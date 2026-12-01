@@ -22,6 +22,27 @@ Entry format:
 
 ## Entries
 
+### D-0167 — Wave A runs three lanes and A3 waits for A1 on one shared file (2026-12-01)
+- By: `vibe:orchestrator` (audit Wave A), ADR-0029, AGENTS.md §4 "Parallel agents" rule 2
+- Question: the audit's Wave A pairs A1 (the release asset path, which must own
+  `apps/desktop/src-tauri/src/lib.rs` to register the first-run command) with A3
+  (search history, which needs the same file for its six command registrations).
+  Two concurrent lanes may not own one path. What runs in Wave A?
+- Options: (A) run A1, A2, A3 and A5 as the audit lists them and let one lane
+  wait on the other's file; (B) run A1, A2 and A5 in Wave A and start A3 as soon
+  as A1 merges; (C) give lib.rs to A3 and make A1's command a stub for A3 to
+  register.
+- Chosen: (B). The registrations sit in one `tauri::generate_handler!` block, so
+  two lanes editing it means a hand-merged list in the one file where a mistake
+  is a runtime "command not found" and not a compile error. A1 is the critical
+  path (a release build cannot search semantically without it) and A3 loses
+  nothing by starting last: its engine and store side is merged, and its spec
+  version does not move. A2 and A5 own disjoint paths and run alongside A1 under
+  the four-lane ceiling. Option (A) breaks the ownership rule; (C) spreads one
+  work package across two lanes and leaves a dead command registered for a wave.
+- Revert: start A3 in parallel anyway; nothing else changes.
+- Links: `docs/plans/agent-briefs.md` §12; audit 2026-12-01 Wave A, B1, U2
+
 ### D-0165 — The second D-0140 is renumbered D-0166 (2026-12-01)
 - By: `vibe:orchestrator` (audit C-D4), no work package: a record repair
 - Question: `D-0140` named two different decisions (ADR-0048 accepted; Appendix A
