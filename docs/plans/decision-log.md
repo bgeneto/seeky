@@ -22,6 +22,72 @@ Entry format:
 
 ## Entries
 
+### D-0171 — OCR runs inside the semantic lane, not in a lane of its own (2026-12-01)
+- By: orchestrator (maintainer-directed), WP-3.8 slice 3, lane A2
+- Question: the lane A2 brief (`agent-briefs.md` §12) says "the OCR lane in
+  the scheduler (its own lane and priority)", but SPEC-0009 v0.5 (Accepted)
+  R22 and §4.4 schedule OCR as the semantic lane's work under SPEC-0007's lane
+  model and state "this spec adds no lane or priority rule"; SPEC-0007 has
+  exactly Fast, Semantic and Visual. Which one does the worker implement?
+- Options: (A) follow the brief and add an OCR lane; (B) follow the spec: OCR
+  rides the semantic job, at most `ocr.concurrency` pages in flight, the
+  governor checked between pages (`paused` starts no new page, `full_speed`
+  raises concurrency to the maximum and never changes the tier).
+- Chosen: (B). An Accepted spec outranks the plan and the briefs (AGENTS.md §2;
+  the briefs are operational, not binding), and SPEC-0009's own changelog (B6)
+  and §7 Q9 removed lane priority from R22 on purpose: a sub-priority, if OCR
+  ever needs one, is an `IndexJob.priority` value SPEC-0007 defines. The brief
+  is corrected in the same commit as this entry. The R22 §6.1 tests
+  (`paused_governor_starts_no_ocr_page`,
+  `full_speed_raises_concurrency_but_not_the_tier`,
+  `ocr_never_exceeds_the_configured_concurrency`) prove it.
+- Revert: amend SPEC-0007 to add a lane (a spec change with its own
+  acceptance review); the brief alone can never add one.
+- Links: [SPEC-0009 v0.5](../specs/SPEC-0009-ocr-asset-pack.md) R22, §4.4,
+  §7 Q9; [SPEC-0007](../specs/SPEC-0007-indexing-pipeline.md);
+  `docs/plans/agent-briefs.md` §12 lane A2
+
+### D-0170 — Lane A2 gains three unowned paths; the OCR tables become schema step 5; engine wiring waits for A1 (2026-12-01)
+- By: orchestrator (maintainer-directed), WP-3.8 slice 3, lane A2, AGENTS.md
+  §4 "Parallel agents" rule 2
+- Question: WP-3.8 slice 3 cannot be delivered inside lane A2's owned paths.
+  It needs (1) SPEC-0007 v0.5 amendment A-3 in `seeky-core/src/indexing.rs`
+  (`IndexerEvent::JobFinished { .., ocr: Option<OcrJobSummary> }` and
+  `JobTrigger::CapabilityReady`), not yet in code; (2) the `ocr_files` and
+  `ocr_pages` tables in `seeky-store/src/schema.rs` (SPEC-0006 v0.4,
+  SPEC-0009 A-2), which D-0057 placed at step 4, but step 4 is already the
+  search history migration (`HISTORY_SCHEMA = 4`, SPEC-0002 §11.4.3);
+  (3) the seam that hands an `OcrEngine` and `OcrConfig` to the semantic-lane
+  executor, in `seeky-engine/src/session.rs` plus `engine.rs`/`config.rs`,
+  which lane A1 owns this wave. The brief's stop condition ("a store schema
+  step needs its own decision") fired.
+- Options: (A) deliver only the tested OCR component and leave every
+  integration test open; (B) add `seeky-core/src/indexing.rs` and `schema.rs`;
+  (C) add those, `session.rs`, and A1's `engine.rs`/`config.rs`; (D) add
+  `seeky-core/src/indexing.rs` (A-3 types only), `schema.rs` (OCR step only)
+  and `session.rs` now, and the few OCR lines in `engine.rs`/`config.rs` plus
+  the integration tests after A1 merges, on the same branch.
+- Chosen: (D). No other Wave A lane owns `seeky-core/src/indexing.rs`,
+  `seeky-store/src/schema.rs` or `seeky-engine/src/session.rs` (A1 and A5
+  briefs checked), so granting them keeps paths disjoint; only
+  `engine.rs`/`config.rs` collide, and A1 is the critical path. A2's PR stays
+  Draft until it rebases on A1 and adds the engine wiring and the
+  integration-level tests (R11, R14, R20, R21, R25, R27, R28), so the slice
+  still merges whole. The OCR tables take migration step 5 (`user_version`
+  5): the same additive, forward-only step SPEC-0006 v0.4 specifies, one
+  number later, as D-0057 did when step 3 was taken; the `SchemaTooNew` test
+  becomes a v4 binary against a v5 store. The orchestrator renumbers
+  SPEC-0006 §4.2 (step 4 → 5 and its §6.1 test names) and SPEC-0009 A-2 in
+  the records commit of A2's PR, so no spec names a test the tree does not
+  have. (A) leaves finished work unmergeable without need; (C) breaks the
+  ownership rule on A1's files mid-wave.
+- Revert: move the OCR tables to whatever step is free when the change is
+  reverted, and return the three paths to the orchestrator; A1 is unaffected.
+- Links: `docs/plans/agent-briefs.md` §12 lanes A1, A2, A5; D-0057, D-0167;
+  [SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md)
+  §4.2; [SPEC-0007](../specs/SPEC-0007-indexing-pipeline.md) A-3;
+  [SPEC-0009](../specs/SPEC-0009-ocr-asset-pack.md) A-2
+
 ### D-0169 — Publish `sdc-v3` dev pool (`pool_unjudged = 0` on 8,110-doc index) and isolate cross-lingual RRF dilution (2026-12-01)
 - By: maintainer-directed pool refresh, WP-1.4/WP-4.9
 - Question: after eliminating `sdc-v2` pooling bias (D-0151) on the 8,110-document structured-extractor index, what do the same-index Q1/Q2 numbers show?

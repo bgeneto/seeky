@@ -2959,8 +2959,10 @@ and 2 (manifest recognition, rasterization) are merged.
 REQUIREMENTS: SPEC-0009 R11-R15, R19-R22, R25-R28 (all Open). Read each row's
 text and its §6.1 test names; implement to the spec, never around it.
 
-DO: the OCR lane in the scheduler (its own lane and priority, yielding to
-queries, never holding a lock across inference), typed outcomes per file and
+DO: OCR as semantic-lane work (SPEC-0009 R22, §4.4; no new lane or priority
+rule, D-0171): at most `ocr.concurrency` pages in flight, the governor checked
+between pages, yielding to queries, never holding a lock across inference;
+typed outcomes per file and
 per page (a failure is a typed reason, never a panic or a silent skip),
 provenance per file (engine, model id, page count) and source='ocr' passages so
 a result says where its text came from. Wire the existing `OcrEngine` contract;
@@ -2970,9 +2972,19 @@ OWNED PATHS: crates/seeky-engine/src/indexing/**; crates/seeky-extract/src/
 ocr*.rs; crates/seeky-store/src/ocr*.rs and the OCR provenance writes the spec
 names in crates/seeky-store/src/writer.rs; tests named ocr_*.rs in
 crates/seeky-engine/tests, crates/seeky-extract/tests, crates/seeky-store/tests.
+Added by D-0170: crates/seeky-core/src/indexing.rs (SPEC-0007 A-3 types only:
+`JobFinished.ocr`, `OcrJobSummary`, `JobTrigger::CapabilityReady`);
+crates/seeky-store/src/schema.rs (the OCR tables as migration step 5,
+`user_version` 5, additive only; step 4 is search history);
+crates/seeky-engine/src/session.rs (the OcrEngine/OcrConfig seam to the
+semantic-lane executor).
+SEQUENCING (D-0170): open the PR as Draft with everything provable now. After
+A1 merges, rebase, add the OCR lines in engine.rs/config.rs and the
+integration-level tests (R11, R14, R20, R21, R25, R27, R28), then mark ready.
 
-DO NOT TOUCH: crates/seeky-engine/src/engine.rs, config.rs, capability.rs (A1);
-crates/seeky-infer/** (A5); apps/desktop/** (A1, A5); the shared records;
+DO NOT TOUCH: crates/seeky-engine/src/engine.rs, config.rs, capability.rs (A1,
+until A1 merges; see SEQUENCING); crates/seeky-infer/** (A5); apps/desktop/**
+(A1, A5); the shared records;
 Cargo.toml; deny.toml; CI; bench/**.
 
 TESTS FIRST: the §6.1 names of R11-R15, R19-R22, R25-R28, hardware-free with a
@@ -2985,9 +2997,9 @@ GREEN: AGENTS.md §5 Rust checks.
 DONE: those requirement rows Implemented in SPEC-0009 §3 with their named
 tests, scanned pages producing source='ocr' passages with provenance.
 
-STOP AND REPORT: a store schema step (that needs its own decision), a model
-asset, a change outside the owned paths, or a requirement that cannot be met as
-written (propose the amendment; never implement a Draft).
+STOP AND REPORT: a store schema step other than the step 5 D-0170 decided, a
+model asset, a change outside the owned paths, or a requirement that cannot be
+met as written (propose the amendment; never implement a Draft).
 
 REPORT: PR link, requirement-to-test table, commands and results, deviations,
 PROPOSED RECORDS (plan §15.3 WP-3.8, §16, CHANGELOG, spec status and index,
