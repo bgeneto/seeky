@@ -22,6 +22,14 @@ Entry format:
 
 ## Entries
 
+### D-0164 — ADR-0041 is accepted with required changes; it stays Proposed until twelve edits and a re-review land (2026-12-01)
+- By: `vibe:orchestrator`; reviewer: a separate Vibe child session, `llm:vibe-subagent@2026-12-01`, read-only, did not write the document (audit C-A1)
+- Question: ADR-0041 (checkout-independent order and document identity, D-0099/D-0100) has been Proposed since 2026-11-30 and D-0099's tie instability depends on it. Accept, accept with changes, or reject?
+- Options: (A) accept as written; (B) accept with required changes, keep Proposed until they land, re-review; (C) reject.
+- Chosen: (B). The reviewer's verdict (full text in the review, 11 blocking and 7 non-blocking findings) is that the direction is sound and conflicts with no vision principle or Accepted ADR, but the document cannot be accepted as written: rule 2 amends SPEC-0010-R8 without naming it; its proposed order puts `passages.id` (an insertion-ordered rowid) before `doc_id`, which reintroduces exactly the rebuild dependence the ADR rejects; two claims about this tree are false (`doc_id` is not the primary key, and no hydration type carries a root-relative path, so rule 2 needs a new `seeky-core` interface field and a P4 impact statement); rule 4 cannot fix D-0100 because `read_sidecar` rejects any `schema_version != 1` and a manifest hash does not separate the two trees the reports cannot tell apart; and it names no test, no owning work package, and no smoke-gate re-baseline position. The twelve edits are the rework lane in plan §16; the ADR keeps its Proposed status with the review recorded, and a fresh reviewer must pass it before it is accepted. Option (A) would lock a rule the code cannot implement as written; (C) would throw away correct evidence and a correct diagnosis of D-0099.
+- Revert: nothing to revert; the ADR's decision text is untouched.
+- Links: `docs/adr/0041-checkout-independent-order-and-identity.md`; SPEC-0010-R8, SPEC-0002 §5.5, SPEC-0006 §4.2; audit 2026-12-01 C-A1
+
 ### D-0162 — Six work packages close as Done with their leftovers moved to the row that owns them, and two go back to In progress (2026-12-01)
 - By: `vibe:orchestrator` (audit C-P6, C-P7, C-P8, C-P11), plan §15.1 rule 1
 - Question: the plan's §15.3 rows for WP-2.6, 2.11, 2.12, 3.9, 4.1 and 4.9

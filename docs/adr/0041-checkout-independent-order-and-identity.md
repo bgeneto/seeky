@@ -1,11 +1,11 @@
 # ADR-0041 — Checkout-independent deterministic order and document identity
 
-- **Status:** Proposed (needs acceptance by a reviewer in a separate session, ADR-0029)
+- **Status:** Proposed (acceptance review by a separate session on 2026-12-01 under ADR-0029: accepted with required changes; the twelve edits and the re-review are recorded in decision log D-0164)
 - **Date:** 2026-11-30
 - **Related:** decision log D-0099, D-0100, D-0117;
   [SPEC-0002](../specs/SPEC-0002-engine-api.md) R18/R38/R41;
   [SPEC-0006](../specs/SPEC-0006-storage-index-backends-and-generations.md) 4.2;
-  [SPEC-0003](../specs/SPEC-0003-benchmark-harness.md) R17;
+  [SPEC-0003](../specs/SPEC-0003-evaluation-harness.md) R17;
   [mtime report](../benchmarks/results/2026-11-30-baseline-b0/quality-mtime.md);
   [variants report](../benchmarks/results/2026-11-30-baseline-b0/quality-variants.md);
   WP-1.7
