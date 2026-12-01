@@ -124,8 +124,21 @@ export type OptionalPack = {
   id: string;
   kind: string;
   bytes: number;
+  /** Installed size on disk in bytes (SPEC-0014-R80, SPEC-0013-R45). */
+  installed_bytes?: number;
   spdx: string;
   installed: boolean;
+};
+
+/**
+ * Byte-level download and verification progress on `provisioning-progress`
+ * (SPEC-0014 §4.16, R81). Path-free: asset id, stage, and byte counts only.
+ */
+export type ProvisioningProgress = {
+  asset_id: string;
+  stage: "downloading" | "verifying" | "installed";
+  received?: number;
+  total?: number;
 };
 
 /**

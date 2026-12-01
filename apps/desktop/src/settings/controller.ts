@@ -17,6 +17,7 @@ import type {
   ProviderDiagnostics,
   ProviderId,
   ProvisionCapabilities,
+  ProvisioningProgress,
   ThirdPartyNotices,
 } from "../api/types.ts";
 import {
@@ -71,10 +72,15 @@ export type SettingsState = {
   policyError: MessageKey | null;
   /** The in-flight WebGPU pack action (R80–R81), or `null`. */
   packAction: "install" | "remove" | null;
+  /** Live byte-level progress while installing a pack (R81), or `null`. */
+  packProgress: ProvisioningProgress | null;
   /** A failed WebGPU pack action. */
   packError: MessageKey | null;
   /** Whether the user must restart to pick up the installed/removed pack. */
   packRestart: boolean;
+  /** R83: `providers.use_gpu_for_background_indexing`, default on once installed. */
+  useGpuForBackgroundIndexing: boolean | null;
+  useGpuForBackgroundIndexingError: MessageKey | null;
   /** The one GPU-tier offer of this app session, if the engine sent one. */
   offer: ProviderId | null;
   offerDismissed: boolean;
@@ -117,6 +123,8 @@ export interface SettingsController {
   installWebgpuPack(): Promise<void>;
   /** R80–R81: remove the installed WebGPU pack. */
   removeWebgpuPack(): Promise<void>;
+  /** R83: persist `providers.use_gpu_for_background_indexing`. */
+  setUseGpuForBackgroundIndexing(enabled: boolean): Promise<void>;
   /**
    * Teardown: drops both push subscriptions and ignores later calls.
    * Reversible through `start()`, because React StrictMode's development
@@ -146,8 +154,11 @@ export function initialSettingsState(): SettingsState {
     searchHistoryDisableDialogOpen: false,
     policyError: null,
     packAction: null,
+    packProgress: null,
     packError: null,
     packRestart: false,
+    useGpuForBackgroundIndexing: null,
+    useGpuForBackgroundIndexingError: null,
     offer: null,
     offerDismissed: false,
     offerError: null,
@@ -301,6 +312,28 @@ export function createSettingsController(
     }
   }
 
+  async function readUseGpuForBackgroundIndexing() {
+    if (!api.getUseGpuForBackgroundIndexing) return;
+    try {
+      const enabled = await api.getUseGpuForBackgroundIndexing();
+      if (!stopped) {
+        publish({
+          ...state,
+          useGpuForBackgroundIndexing: enabled,
+          useGpuForBackgroundIndexingError: null,
+        });
+      }
+    } catch {
+      if (!stopped) {
+        publish({
+          ...state,
+          useGpuForBackgroundIndexing: true,
+          useGpuForBackgroundIndexingError: null,
+        });
+      }
+    }
+  }
+
   function start() {
     // Idempotent per mount, and the way back from `stop()` after a replay.
     if (started && !stopped) return;
@@ -324,12 +357,25 @@ export function createSettingsController(
         else unlisteners.push(off);
       })
       .catch(() => undefined);
+    if (api.onPackProgress) {
+      void api
+        .onPackProgress((progress) => {
+          if (stopped || state.packAction !== "install") return;
+          publish({ ...state, packProgress: progress });
+        })
+        .then((off) => {
+          if (stopped) off();
+          else unlisteners.push(off);
+        })
+        .catch(() => undefined);
+    }
     void readDiagnostics();
     void refreshCapabilities();
     void readNotices();
     void readCodeIndexing();
     void readRerankingEnabled();
     void readSearchHistoryEnabled();
+    void readUseGpuForBackgroundIndexing();
   }
 
   async function openDiagnostics() {
@@ -434,18 +480,29 @@ export function createSettingsController(
 
   async function installWebgpuPack() {
     if (stopped || state.packAction !== null) return;
-    publish({ ...state, packAction: "install", packError: null });
+    publish({
+      ...state,
+      packAction: "install",
+      packProgress: null,
+      packError: null,
+    });
     try {
       await api.installWebgpuPack();
       await refreshCapabilities();
       if (!stopped) {
-        publish({ ...state, packAction: null, packRestart: true });
+        publish({
+          ...state,
+          packAction: null,
+          packProgress: null,
+          packRestart: true,
+        });
       }
     } catch {
       if (!stopped) {
         publish({
           ...state,
           packAction: null,
+          packProgress: null,
           packError: "errors.settings.pack",
         });
       }
@@ -454,19 +511,51 @@ export function createSettingsController(
 
   async function removeWebgpuPack() {
     if (stopped || state.packAction !== null) return;
-    publish({ ...state, packAction: "remove", packError: null });
+    publish({
+      ...state,
+      packAction: "remove",
+      packProgress: null,
+      packError: null,
+    });
     try {
       await api.removeWebgpuPack();
       await refreshCapabilities();
       if (!stopped) {
-        publish({ ...state, packAction: null, packRestart: true });
+        publish({
+          ...state,
+          packAction: null,
+          packProgress: null,
+          packRestart: true,
+        });
       }
     } catch {
       if (!stopped) {
         publish({
           ...state,
           packAction: null,
+          packProgress: null,
           packError: "errors.settings.pack",
+        });
+      }
+    }
+  }
+
+  async function setUseGpuForBackgroundIndexing(enabled: boolean) {
+    if (stopped || !api.setUseGpuForBackgroundIndexing) return;
+    try {
+      const persisted = await api.setUseGpuForBackgroundIndexing(enabled);
+      if (!stopped) {
+        publish({
+          ...state,
+          useGpuForBackgroundIndexing: persisted,
+          useGpuForBackgroundIndexingError: null,
+        });
+      }
+    } catch {
+      if (!stopped) {
+        publish({
+          ...state,
+          useGpuForBackgroundIndexingError: "errors.settings.pack",
         });
       }
     }
@@ -575,6 +664,7 @@ export function createSettingsController(
     enableSearchHistory,
     installWebgpuPack,
     removeWebgpuPack,
+    setUseGpuForBackgroundIndexing,
     stop,
   };
 }

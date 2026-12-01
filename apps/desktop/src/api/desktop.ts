@@ -27,6 +27,7 @@ import type {
   ProviderPolicyView,
   ProvisionCapabilities,
   ProvisionEvent,
+  ProvisioningProgress,
   SearchUpdate,
   SessionFailureCause,
   SessionId,
@@ -98,6 +99,8 @@ export const COMMANDS = {
   setRerankingEnabled: "set_reranking_enabled",
   dismissWebgpuPackOffer: "dismiss_webgpu_pack_offer",
   resetWebgpuPackOffer: "reset_webgpu_pack_offer",
+  getUseGpuForBackgroundIndexing: "get_use_gpu_for_background_indexing",
+  setUseGpuForBackgroundIndexing: "set_use_gpu_for_background_indexing",
   installWebgpuPack: "install_webgpu_pack",
   removeWebgpuPack: "remove_webgpu_pack",
   planFirstRun: "plan_first_run",
@@ -263,10 +266,18 @@ export interface SettingsApi {
   installWebgpuPack(): Promise<boolean>;
   /** R80-R81: remove the installed WebGPU pack. The reply is `installed`. */
   removeWebgpuPack(): Promise<boolean>;
+  /** R83: read `providers.use_gpu_for_background_indexing` (default on). */
+  getUseGpuForBackgroundIndexing(): Promise<boolean>;
+  /** R83: persist `providers.use_gpu_for_background_indexing`. */
+  setUseGpuForBackgroundIndexing(enabled: boolean): Promise<boolean>;
   /** R43: policy for new sessions. Does not register a WebGPU provider. */
   setProviderPolicy(policy: ProviderPolicyName): Promise<ProviderPolicyView>;
   /** R46: a capability transition re-reads the projection (§4.8.2). */
   onCapabilitiesChanged(listener: () => void): Promise<Unsubscribe>;
+  /** R81: live byte-level progress on `provisioning-progress` (§4.16). */
+  onPackProgress?(
+    listener: (progress: ProvisioningProgress) => void,
+  ): Promise<Unsubscribe>;
 }
 
 /** The typed surface the shell renders: one method per declared item. */
@@ -514,6 +525,19 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
       const value = await transport.invoke<unknown>(COMMANDS.removeWebgpuPack);
       return value === true;
     },
+    async getUseGpuForBackgroundIndexing() {
+      const value = await transport.invoke<unknown>(
+        COMMANDS.getUseGpuForBackgroundIndexing,
+      );
+      return value !== false;
+    },
+    async setUseGpuForBackgroundIndexing(enabled) {
+      const value = await transport.invoke<unknown>(
+        COMMANDS.setUseGpuForBackgroundIndexing,
+        { enabled },
+      );
+      return value === true;
+    },
     async setProviderPolicy(policy) {
       const view = await transport.invoke<ProviderPolicyView>(
         COMMANDS.setProviderPolicy,
@@ -532,6 +556,12 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
     },
     onCapabilitiesChanged(listener) {
       return transport.listen(CAPABILITIES_CHANGED_EVENT, () => listener());
+    },
+    onPackProgress(listener) {
+      return transport.listen<ProvisioningProgress>(
+        "provisioning-progress",
+        listener,
+      );
     },
     onIndexProgress(listener) {
       return transport.listen<IndexProgress>(EVENTS.indexProgress, listener);

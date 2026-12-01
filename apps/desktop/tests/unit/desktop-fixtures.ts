@@ -83,6 +83,8 @@ export type FakeTransportOptions = {
   codeIndexing?: boolean;
   /** The `get_reranking_enabled` reply. Omitted means off (WP-4.8 / U5, D-0177). */
   rerankingEnabled?: boolean;
+  /** The `get_use_gpu_for_background_indexing` reply. Omitted means on (R83). */
+  useGpuForBackgroundIndexing?: boolean;
   /** The initial `search_history_enabled` reply. Omitted means on (R76). */
   searchHistoryEnabled?: boolean;
   /** Initial entries for `list_search_history` (R72). */
@@ -208,6 +210,15 @@ export function fakeDesktopTransport(options: FakeTransportOptions = {}) {
       }
       if (command === "remove_webgpu_pack") {
         return (replies.get(command) ?? false) as T;
+      }
+      if (command === "get_use_gpu_for_background_indexing") {
+        return (replies.get(command) ??
+          options.useGpuForBackgroundIndexing ??
+          true) as T;
+      }
+      if (command === "set_use_gpu_for_background_indexing") {
+        if (replies.has(command)) return replies.get(command) as T;
+        return (args?.enabled === true) as T;
       }
       if (command === "get_provider_diagnostics") {
         return (replies.get(command) ??

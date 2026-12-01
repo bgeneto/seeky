@@ -14,6 +14,8 @@ export type PackEntry = {
   /** A known kind's localized name, or `null` so the id stays an identifier. */
   label: MessageKey | null;
   bytes: number;
+  /** Installed size on disk in bytes (SPEC-0014-R80). */
+  installedBytes: number;
   /** SPDX expression. Never translated. */
   spdx: string;
   installed: boolean;
@@ -58,6 +60,7 @@ export function packEntries(
     kind: pack.kind,
     label: labelFor(pack.kind),
     bytes: pack.bytes,
+    installedBytes: pack.installed_bytes ?? pack.bytes,
     spdx: pack.spdx,
     installed: pack.installed,
     state: pack.installed
