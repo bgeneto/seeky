@@ -2,6 +2,7 @@
 // reducer: intents in, a new state out. It never calls IPC, reads a clock,
 // formats copy, logs, or persists (R30). The controller (`controller.ts`)
 // performs the calls; the view (`SearchView.tsx`) renders this state.
+import type { SearchHistoryEntry } from "../api/desktop.ts";
 import type {
   FilterKind,
   FilterReport,
@@ -88,6 +89,12 @@ export type SearchState = {
     stage: StageLine | null;
     filters: MetadataFilter | null;
   } | null;
+  /** History disclosure open/closed; starts false, never persisted (R72). */
+  historyOpen: boolean;
+  /** Entries returned by `list_search_history`, in the engine's order (R72). */
+  historyEntries: SearchHistoryEntry[];
+  /** Generic localized history error; never carries query or raw text (R78). */
+  historyError: MessageKey | null;
 };
 
 /** A status line descriptor the view localizes (never a formatted string). */
@@ -122,6 +129,9 @@ export function initialSearchState(
     retry: null,
     semanticReady: null,
     resume: null,
+    historyOpen: false,
+    historyEntries: [],
+    historyError: null,
   };
 }
 
@@ -433,7 +443,46 @@ export function leaveSearch(state: SearchState): SearchState {
     filterErrors: [],
     filterUnavailable: null,
     selection: { ...state.selection, selected: null },
+    historyOpen: false,
+    historyError: null,
   };
+}
+
+/** Opens or closes the History disclosure (R72). Never persisted. */
+export function setHistoryOpen(state: SearchState, open: boolean): SearchState {
+  if (
+    state.historyOpen === open &&
+    (!open ? state.historyError === null : true)
+  ) {
+    return state;
+  }
+  return {
+    ...state,
+    historyOpen: open,
+    historyError: open ? state.historyError : null,
+  };
+}
+
+/** Replaces the rendered history list with the engine's exact order (R72). */
+export function setHistoryEntries(
+  state: SearchState,
+  entries: readonly SearchHistoryEntry[],
+): SearchState {
+  return {
+    ...state,
+    historyEntries: [...entries],
+    historyError: null,
+  };
+}
+
+/** Records a generic localized history error without touching results (R78). */
+export function setHistoryError(
+  state: SearchState,
+  error: MessageKey | null,
+): SearchState {
+  return state.historyError === error
+    ? state
+    : { ...state, historyError: error };
 }
 
 /** Applies a `get_capabilities` read; an absent semantic entry is unknown. */

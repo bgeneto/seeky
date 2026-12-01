@@ -160,7 +160,17 @@ describe("search privacy (SPEC-0014 R30)", () => {
 
   test("search_path_has_no_debounce_or_timer", async () => {
     // SPEC-0014-R23: a submit starts the session; nothing waits or coalesces.
+    // The one exception is `historyDwell.ts`, which owns the R75 2,000 ms
+    // history-recording dwell and never touches `start_search`.
     for (const { file, text } of await sources(join(srcDir, "search"))) {
+      if (file === "search/historyDwell.ts") {
+        assert.equal(
+          /\bstart_search\b|\bstartSearch\b/.test(text),
+          false,
+          `${file}: the history dwell scheduler never starts a search (R75)`,
+        );
+        continue;
+      }
       assert.equal(
         /\b(?:setTimeout|setInterval|requestIdleCallback)\b/.test(text),
         false,

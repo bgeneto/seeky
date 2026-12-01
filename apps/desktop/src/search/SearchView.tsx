@@ -17,6 +17,7 @@ import type { Root } from "../types.ts";
 import type { SearchController } from "./controller.ts";
 import { matchTagKeys, stageKey, type ResultRow } from "./emissions.ts";
 import { FilterBar } from "./FilterBar.tsx";
+import { HistoryDisclosure } from "./HistoryDisclosure.tsx";
 import { DEFAULT_PAGE_SIZE, type SelectionKey } from "./selection.ts";
 import {
   isEmptyResult,
@@ -146,18 +147,24 @@ export function SearchView({
       if (row !== null) {
         event.preventDefault();
         controller.select(row.key);
+        controller.recordReveal();
         onOpenPreview(row);
       }
       return;
     }
     if (event.key === "Escape") {
       event.preventDefault();
+      const historyWasOpen = controller.getState().historyOpen;
       void controller.escape();
+      if (historyWasOpen) {
+        document.getElementById("search-history-toggle")?.focus();
+      }
     }
   }
 
   function open(rowKey: string, row: ResultRow) {
     controller.select(rowKey);
+    controller.recordReveal();
     onOpenPreview(row);
   }
 
@@ -168,6 +175,7 @@ export function SearchView({
       {/* R58: one heading order; the list follows the page's h1 and h2. */}
       <h2 className="sr-only">{t("search.results.label")}</h2>
       <FilterBar controller={controller} roots={roots} />
+      <HistoryDisclosure controller={controller} />
 
       {notices.busy !== null && (
         <div className="banner notice" role="status">
