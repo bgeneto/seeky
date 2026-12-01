@@ -74,9 +74,9 @@ wrong), **Maintainer** (an ADR-0029 hard stop, in plan §16), **Out of scope**
 | U4 | In progress | the WebGPU gate needs a quiet window on this workstation |
 | U5 | Done | the reranker bake-off report is committed ([`2026-12-01-u5-reranker`](../benchmarks/results/2026-12-01-u5-reranker/report.md), D-0177): `hs-rerank-1` scores 61.06 (5x2) and 61.73 (10x1) against 60.85 on `sdc-v3` dev, both inside the confidence interval and at 350-380 ms per query, so Q6 is not met for default-on, WP-2.3 is not triggered, and reranking ships default-off as an opt-in pack |
 | U6 | In progress | the `sdc-m` run is in the PERF QUEUE |
-| U7 | In progress | the B3 report is in the PERF QUEUE |
+| U7 | In progress | the B3 leave-one-out ablations are committed on `sdc-v3` dev ([`2026-12-01-u7-b3-ablations`](../benchmarks/results/2026-12-01-u7-b3-ablations/report.md), D-0178): the ADR-0054 fusion adds +8.93, dedupe cuts `CollapsibleDuplicateRate@10` from 5.52 % to 0.60 % while raising `FamilyRecall@10` from 57.76 % to 58.49 %, and MMR off saves +1.62. The audit asked for `sdc-m` (Phase 4 exit), so that run stays queued |
 | U8 | In progress | the deployed-model reruns follow B1, in wave B |
-| U9 | In progress | the low-priority measurements are in the PERF QUEUE |
+| U9 | Done | the measurements are committed ([`2026-12-01-u9-analyzer-bm25`](../benchmarks/results/2026-12-01-u9-analyzer-bm25/report.md), D-0178): by-document-language routing is byte-identical (0.00) on mixed-language `sdc-s`, and BM25 k1/b tuning does not apply because FTS5 exposes no such knob (ADR-0046); the vector Stage B/C work it also listed has no default change pending |
 | U10 | In progress | the fuzz budget accrues on the schedule; the security record closes when it does |
 | U11 | In progress | the 72 h soak is queued with a committed runbook |
 | U12 | In progress | the provisioning concurrency measurement is in the PERF QUEUE |
