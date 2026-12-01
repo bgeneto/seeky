@@ -505,6 +505,40 @@ class ChecklistTest(unittest.TestCase):
         self.paths["sig"].write_text("REJECT\n", encoding="utf-8")
         self.assert_failure("manifest", M.MANIFEST_REJECTED)
 
+    def test_helper_command_with_a_quoted_path_reaches_the_helper(self) -> None:
+        """R29: `--helper-command` runs a quoted helper path that holds spaces."""
+
+        import shutil
+        import sys
+
+        spaced = self.fixture.extra / "helper dir" / "release_trust.py"
+        spaced.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(self.paths["helper"], spaced)
+        arguments = support.checklist_arguments(self.fixture)
+        index = arguments.index("--helper")
+        arguments[index : index + 2] = [
+            "--helper-command",
+            f'"{sys.executable}" "{spaced}"',
+        ]
+        _code, _stdout, _stderr = self.run_cli(arguments)
+        checklist = json.loads(self.paths["out"].read_text(encoding="utf-8"))
+        self.assertEqual(self.item(checklist, "manifest")["status"], "pass")
+
+    def test_helper_argv_strips_matching_quotes_and_keeps_backslashes(self) -> None:
+        """R29: the helper command prefix splits the same way on every host."""
+
+        self.assertEqual(
+            M.helper_argv(r'"C:\Program Files\h.exe" --flag'),
+            (r"C:\Program Files\h.exe", "--flag"),
+        )
+        self.assertEqual(
+            M.helper_argv("cargo run -p seeky-provision --example release_trust --"),
+            ("cargo", "run", "-p", "seeky-provision", "--example", "release_trust", "--"),
+        )
+        with self.assertRaises(M.ReleaseError) as caught:
+            M.helper_argv("   ")
+        self.assertEqual(caught.exception.code, M.HELPER_UNAVAILABLE)
+
     def test_checklist_blocks_on_manifest_version_or_key_mismatch(self) -> None:
         """R29: an unknown key, channel, id, or minimum version is refused."""
 

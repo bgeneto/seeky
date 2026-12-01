@@ -1,0 +1,74 @@
+[
+  {
+    "gate": "D1",
+    "artifact": "Seeky_0.1.0_x64_en-US.msi",
+    "bytes": 12197888,
+    "budget_bytes": 25000000,
+    "verdict": "pass",
+    "run": "46675893288",
+    "attempt": "1"
+  },
+  {
+    "gate": "D1",
+    "artifact": "Seeky_0.1.0_x64-setup.exe",
+    "bytes": 8845073,
+    "budget_bytes": 25000000,
+    "verdict": "pass",
+    "run": "46675893288",
+    "attempt": "1"
+  },
+  {
+    "gate": "D1",
+    "artifact": "Seeky_0.1.0_aarch64.dmg",
+    "bytes": 10613403,
+    "budget_bytes": 25000000,
+    "verdict": "pass",
+    "run": "46675893288",
+    "attempt": "1"
+  },
+  {
+    "gate": "D1",
+    "artifact": "Seeky_0.1.0_x64.dmg",
+    "bytes": 11404973,
+    "budget_bytes": 25000000,
+    "verdict": "pass",
+    "run": "46675893288",
+    "attempt": "1"
+  },
+  {
+    "gate": "D1",
+    "artifact": "Seeky_0.1.0_x64_en-US.msi",
+    "bytes": 12201984,
+    "budget_bytes": 25000000,
+    "verdict": "pass",
+    "run": "46675918488",
+    "attempt": "2"
+  },
+  {
+    "gate": "D1",
+    "artifact": "Seeky_0.1.0_x64-setup.exe",
+    "bytes": 8843631,
+    "budget_bytes": 25000000,
+    "verdict": "pass",
+    "run": "46675918488",
+    "attempt": "2"
+  },
+  {
+    "gate": "D1",
+    "artifact": "Seeky_0.1.0_aarch64.dmg",
+    "bytes": 10613413,
+    "budget_bytes": 25000000,
+    "verdict": "pass",
+    "run": "46675918488",
+    "attempt": "1"
+  },
+  {
+    "gate": "D1",
+    "artifact": "Seeky_0.1.0_x64.dmg",
+    "bytes": 11404975,
+    "budget_bytes": 25000000,
+    "verdict": "pass",
+    "run": "46675918488",
+    "attempt": "1"
+  }
+]

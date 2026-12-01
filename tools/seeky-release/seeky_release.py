@@ -2510,6 +2510,25 @@ def _advisories_item(ctx: ChecklistInputs) -> dict[str, Any]:
     return _item("advisories", "pass", evidence=[report])
 
 
+def helper_argv(command: str) -> tuple[str, ...]:
+    """Split a `--helper-command` prefix into argv, on every platform.
+
+    Windows paths keep their backslashes (non-POSIX splitting), and a token
+    wrapped in matching quotes loses them, so a quoted path with spaces runs
+    as one argument instead of a path that literally starts with a quote.
+    """
+
+    tokens = shlex.split(command, posix=False)
+    argv = []
+    for token in tokens:
+        if len(token) >= 2 and token[0] == token[-1] and token[0] in "\"'":
+            token = token[1:-1]
+        argv.append(token)
+    if not argv:
+        raise fail(HELPER_UNAVAILABLE, "the release-trust helper command is empty")
+    return tuple(argv)
+
+
 def _run_helper(ctx: ChecklistInputs) -> Mapping[str, Any]:
     if ctx.manifest_path is None or ctx.sig_path is None:
         raise fail(EVIDENCE_MISSING, "no asset manifest and signature were supplied")
@@ -3179,7 +3198,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             helper_command = None
             if arguments.helper_command:
-                helper_command = tuple(shlex.split(arguments.helper_command, posix=False))
+                helper_command = helper_argv(arguments.helper_command)
             inputs = ChecklistInputs(
                 root=root,
                 version=version,

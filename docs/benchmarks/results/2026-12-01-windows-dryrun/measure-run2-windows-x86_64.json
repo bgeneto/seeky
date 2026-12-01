@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "build": "windows-x86_64",
+  "target": "x86_64-pc-windows-msvc",
+  "bundles": [
+    "msi",
+    "nsis"
+  ],
+  "commit": "7dc0c0e787496dd9385a51424ad8a6ed4827704c",
+  "run": {
+    "id": "46675918488",
+    "attempt": "2",
+    "workflow": "Release bundles (unsigned, no publish)",
+    "ref": "refs/heads/wp/9.4-unsigned-dryrun"
+  },
+  "source_date_epoch": "1796137284",
+  "builder": {
+    "runner_label": "windows-latest",
+    "image_os": "win25-vs2026",
+    "image_version": "20261123.321.1"
+  },
+  "toolchain": {
+    "rust": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+    "node": "v24.22.3",
+    "npm": "11.19.1",
+    "python": "3.12.10"
+  },
+  "artifacts": [
+    {
+      "build": "windows-x86_64",
+      "os": "windows",
+      "arch": "x86_64",
+      "format": "msi",
+      "file": "Seeky_0.1.0_x64_en-US.msi",
+      "bytes": 12201984,
+      "sha256": "8c4d64df06d8344ded0f65cfb05fca72d1e047542cb20a8c4418d3c954580ce0",
+      "d1_budget_bytes": 25000000,
+      "d1": "pass",
+      "signature": {
+        "state": "unsigned",
+        "reason": "no signing certificate was supplied; declared unsigned under release.signature_policy=declared (SPEC-0015-R14)"
+      }
+    },
+    {
+      "build": "windows-x86_64",
+      "os": "windows",
+      "arch": "x86_64",
+      "format": "nsis",
+      "file": "Seeky_0.1.0_x64-setup.exe",
+      "bytes": 8843631,
+      "sha256": "59b8ebb3c9fa7a6c22ffe7b7c8b8b90b657468881780cb0a61e470f2cc456fb5",
+      "d1_budget_bytes": 25000000,
+      "d1": "pass",
+      "signature": {
+        "state": "unsigned",
+        "reason": "no signing certificate was supplied; declared unsigned under release.signature_policy=declared (SPEC-0015-R14)"
+      }
+    }
+  ]
+}
