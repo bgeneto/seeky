@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "version": "0.1.0",
+  "reference_run": "46675893288",
+  "status": "undeclared",
+  "differences": [
+    {
+      "file": "Seeky_0.1.0_aarch64.dmg",
+      "build": "macos-aarch64",
+      "first_sha256": "ad5a727218bd9d93f4084aa43e2da1ae5316d7e9c0c82ebd150f44502052b2e0",
+      "second_sha256": "510a422d88c9bf7c9a55162bb6e760e1e37c341e45cf304b8ae7210db3ec4285",
+      "first_bytes": 10613403,
+      "second_bytes": 10613413,
+      "cause": null
+    },
+    {
+      "file": "Seeky_0.1.0_x64.dmg",
+      "build": "macos-x86_64",
+      "first_sha256": "98a01f052445ea5c448f048ef7a03a04013412d91de856ad03b2a60f978939bc",
+      "second_sha256": "aacb83414b109460c8de1f052237828ae0fa3e26b69652cb4380948ef39d081f",
+      "first_bytes": 11404973,
+      "second_bytes": 11404975,
+      "cause": null
+    },
+    {
+      "file": "Seeky_0.1.0_x64_en-US.msi",
+      "build": "windows-x86_64",
+      "first_sha256": "2beef73bbe585c19367d85629915a205b77d07cf43442d59d3102da2ff9ea9f1",
+      "second_sha256": "8c4d64df06d8344ded0f65cfb05fca72d1e047542cb20a8c4418d3c954580ce0",
+      "first_bytes": 12197888,
+      "second_bytes": 12201984,
+      "cause": null
+    },
+    {
+      "file": "Seeky_0.1.0_x64-setup.exe",
+      "build": "windows-x86_64",
+      "first_sha256": "e6003c1a5f07d3e8306f86c879b37f9357f461cb366ec9760c54637a2f4dbe76",
+      "second_sha256": "59b8ebb3c9fa7a6c22ffe7b7c8b8b90b657468881780cb0a61e470f2cc456fb5",
+      "first_bytes": 8845073,
+      "second_bytes": 8843631,
+      "cause": null
+    }
+  ],
+  "second_run": "46675918488"
+}

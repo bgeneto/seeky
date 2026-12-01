@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "build": "macos-aarch64",
+  "target": "aarch64-apple-darwin",
+  "bundles": [
+    "dmg"
+  ],
+  "commit": "7dc0c0e787496dd9385a51424ad8a6ed4827704c",
+  "run": {
+    "id": "46675918488",
+    "attempt": "1",
+    "workflow": "Release bundles (unsigned, no publish)",
+    "ref": "refs/heads/wp/9.4-unsigned-dryrun"
+  },
+  "source_date_epoch": "1796137284",
+  "builder": {
+    "runner_label": "macos-latest",
+    "image_os": "macos26",
+    "image_version": "20261123.0526.1"
+  },
+  "toolchain": {
+    "rust": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+    "node": "v24.22.3",
+    "npm": "11.19.1",
+    "python": "3.12.10"
+  },
+  "artifacts": [
+    {
+      "build": "macos-aarch64",
+      "os": "macos",
+      "arch": "aarch64",
+      "format": "dmg",
+      "file": "Seeky_0.1.0_aarch64.dmg",
+      "bytes": 10613413,
+      "sha256": "510a422d88c9bf7c9a55162bb6e760e1e37c341e45cf304b8ae7210db3ec4285",
+      "d1_budget_bytes": 25000000,
+      "d1": "pass",
+      "signature": {
+        "state": "unsigned",
+        "reason": "no signing certificate was supplied; declared unsigned under release.signature_policy=declared (SPEC-0015-R14)"
+      }
+    }
+  ]
+}
