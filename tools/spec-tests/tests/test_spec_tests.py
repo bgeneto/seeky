@@ -112,6 +112,19 @@ class SpecTests(unittest.TestCase):
         )
         self.assertEqual([e["name"] for e in self._result()["missing"]], [])
 
+    def test_a_unittest_method_with_the_test_prefix_counts(self):
+        (self.root / "tools").mkdir()
+        (self.root / "tools" / "test_tool.py").write_text(
+            "class T:\n    def test_missing_test(self):\n        pass\n", encoding="utf-8"
+        )
+        self.assertEqual([e["name"] for e in self._result()["missing"]], [])
+
+    def test_a_python_test_prefix_in_rust_does_not_count(self):
+        (self.root / "crates" / "lib.rs").write_text(
+            "#[test]\nfn written_test() {}\nfn test_missing_test() {}\n", encoding="utf-8"
+        )
+        self.assertEqual([e["name"] for e in self._result()["missing"]], ["missing_test"])
+
     def test_a_root_under_a_skipped_directory_name_is_still_scanned(self):
         # `.claude`, `target`, `bench` and friends are skipped *inside* the tree;
         # a checkout that lives under one of those names must still be scanned,

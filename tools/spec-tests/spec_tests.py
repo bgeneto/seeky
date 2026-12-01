@@ -157,14 +157,21 @@ def source_index(root: Path = ROOT) -> dict[str, str]:
         for regex in (_RUST_FN, _PY_FN, _TEST_TITLE):
             for match in regex.finditer(text):
                 found.setdefault(match.group("name"), relative)
+        if path.suffix == ".py":
+            # unittest and pytest only collect `test_`-prefixed methods, so a
+            # Python test of the spec name `x` is defined as `def test_x(`.
+            for match in _PY_TEST_FN.finditer(text):
+                found.setdefault(match.group("name"), relative)
     return found
 
 
 # A name counts as present when it is defined or registered as a test, never
-# merely mentioned in prose: `fn name`, `def name`, or a quoted title inside
+# merely mentioned in prose: `fn name`, `def name`, `def test_name` in Python
+# (the unittest/pytest collection prefix), or a quoted title inside
 # `test(...)`/`it(...)`.
 _RUST_FN = re.compile(r"\bfn\s+(?P<name>[a-z_][a-z0-9_]*)\s*[<(]")
 _PY_FN = re.compile(r"\bdef\s+(?P<name>[a-z_][a-z0-9_]*)\s*\(")
+_PY_TEST_FN = re.compile(r"\bdef\s+test_(?P<name>[a-z][a-z0-9_]*)\s*\(")
 _TEST_TITLE = re.compile(r"(?:\btest|\bit|\bassert_eq!)\s*\(\s*[\"'`](?P<name>[a-z_][a-z0-9_]{3,})[\"'`]")
 
 
