@@ -65,14 +65,114 @@ pub enum OcrPageOutcome {
     Failed { reason: OcrFailure },
 }
 
-/// Typed per-file OCR outcome (SPEC-0009 §4.2).
+/// Typed per-file OCR outcome (SPEC-0009 §4.2, R13).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OcrFileOutcome {
     TextOnly,
-    Ocred { pages: u32 },
-    PartialOcred { pages: u32, pages_skipped: u32 },
+    Ocred {
+        pages: u32,
+    },
+    PartialOcred {
+        pages: u32,
+        pages_skipped: u32,
+    },
+    /// No text will appear under the current pack state, permanently
+    /// (SPEC-0008-R24).
     ImageOnly,
-    Failed { reason: OcrFailure },
+    /// The blocking state is expected to clear by itself, so the file is
+    /// neither a permanent skip nor an error (SPEC-0009-R14).
+    Unavailable {
+        reason: OcrUnavailableReason,
+    },
+    Failed {
+        reason: OcrFailure,
+    },
+}
+
+/// Why a candidate page produced no text without anything failing
+/// (SPEC-0009 §4.2, R14).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OcrUnavailableReason {
+    /// No OCR pack is installed.
+    PackAbsent,
+    /// OCR is installed but the user disabled it.
+    Disabled,
+    /// The OS component has no language pack for the document's language.
+    LanguagePackMissing,
+    /// The OS OCR API is absent on this build.
+    OsApiAbsent,
+    /// This platform has no OCR implementation at all.
+    UnsupportedPlatform,
+}
+
+impl OcrFileOutcome {
+    /// Whether this outcome is the SPEC-0008-R24 permanent skip.
+    ///
+    /// Only `ImageOnly` is permanent: the file is never retried, while
+    /// `Unavailable` waits for the state to change (a finished download, an
+    /// installed OS language pack, a build with the API) and is re-enqueued by
+    /// the capability transition instead of being skipped again.
+    #[must_use]
+    pub const fn is_permanent_skip(self) -> bool {
+        matches!(self, Self::ImageOnly)
+    }
+
+    /// Whether the file's own extraction/index job must stay successful.
+    ///
+    /// `Unavailable` defers the OCR step only: the text layer is indexed as
+    /// usual and the job is not turned into an error or a skip (SPEC-0009-R14).
+    #[must_use]
+    pub const fn defers_only(self) -> bool {
+        matches!(self, Self::Unavailable { .. } | Self::ImageOnly)
+    }
+
+    /// Whether the file produced at least one transcribed page.
+    #[must_use]
+    pub const fn transcribed_pages(self) -> u32 {
+        match self {
+            Self::Ocred { pages } | Self::PartialOcred { pages, .. } => pages,
+            Self::TextOnly | Self::ImageOnly | Self::Unavailable { .. } | Self::Failed { .. } => 0,
+        }
+    }
+}
+
+/// What the active engine's declared language set says about one document
+/// (SPEC-0009-R15).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LanguageDecision<'a> {
+    /// Attempt the candidate pages: the language is unknown or declared.
+    Attempt,
+    /// Skip them as a typed, counted, non-failure outcome.
+    Unsupported { language: &'a str },
+}
+
+/// Decide whether a document's identified language may be transcribed
+/// (SPEC-0009-R15).
+///
+/// An empty declared set means "not declared" — the `supported_languages()`
+/// trait default — so the page is attempted and O4 judges quality. An unknown
+/// document language is attempted too, and the document keeps `Unknown`: this
+/// decision reads the language that extraction already recorded and runs no
+/// identifier of its own. Matching is case-insensitive on the primary subtag,
+/// so a declared `pt` accepts `pt-BR`.
+#[must_use]
+pub fn decide_language<'a>(declared: &[String], language: Option<&'a str>) -> LanguageDecision<'a> {
+    let Some(language) = language.filter(|tag| !tag.is_empty() && *tag != "und") else {
+        return LanguageDecision::Attempt;
+    };
+    if declared.is_empty() {
+        return LanguageDecision::Attempt;
+    }
+    let primary = language.split(['-', '_']).next().unwrap_or(language);
+    let supported = declared.iter().any(|entry| {
+        let entry_primary = entry.split(['-', '_']).next().unwrap_or(entry);
+        entry.eq_ignore_ascii_case(language) || entry_primary.eq_ignore_ascii_case(primary)
+    });
+    if supported {
+        LanguageDecision::Attempt
+    } else {
+        LanguageDecision::Unsupported { language }
+    }
 }
 
 /// Typed OCR failure (SPEC-0009 §4.2). `Cancelled` is the only non-permanent one.
@@ -606,6 +706,145 @@ mod tests {
                 pages: 0,
                 pages_skipped: 1
             }
+        );
+    }
+
+    // SPEC-0009-R13: both outcome enums are typed, exhaustive, and carry no
+    // free-text or catch-all variant. Every arm is matched explicitly here, so
+    // adding a variant breaks this match instead of silently falling through,
+    // and no variant carries a `String` other than a declared language tag.
+    #[test]
+    fn page_and_file_outcomes_are_typed_and_exhaustive() {
+        fn page_label(outcome: &OcrPageOutcome) -> &'static str {
+            match outcome {
+                OcrPageOutcome::TextLayer => "text_layer",
+                OcrPageOutcome::Transcribed { .. } => "transcribed",
+                OcrPageOutcome::NoText => "no_text",
+                OcrPageOutcome::UnsupportedLanguage { .. } => "unsupported_language",
+                OcrPageOutcome::ImageOnly => "image_only",
+                OcrPageOutcome::Failed { .. } => "failed",
+            }
+        }
+        fn file_label(outcome: OcrFileOutcome) -> &'static str {
+            match outcome {
+                OcrFileOutcome::TextOnly => "text_only",
+                OcrFileOutcome::Ocred { .. } => "ocred",
+                OcrFileOutcome::PartialOcred { .. } => "partial_ocred",
+                OcrFileOutcome::ImageOnly => "image_only",
+                OcrFileOutcome::Unavailable { .. } => "unavailable",
+                OcrFileOutcome::Failed { .. } => "failed",
+            }
+        }
+        let pages = [
+            OcrPageOutcome::TextLayer,
+            OcrPageOutcome::Transcribed { chars: 7 },
+            OcrPageOutcome::NoText,
+            OcrPageOutcome::UnsupportedLanguage {
+                language: "de".into(),
+            },
+            OcrPageOutcome::ImageOnly,
+            OcrPageOutcome::Failed {
+                reason: OcrFailure::Decode,
+            },
+        ];
+        assert_eq!(pages.len(), 6);
+        for page in &pages {
+            assert!(!page_label(page).is_empty());
+        }
+        let files = [
+            OcrFileOutcome::TextOnly,
+            OcrFileOutcome::Ocred { pages: 2 },
+            OcrFileOutcome::PartialOcred {
+                pages: 1,
+                pages_skipped: 1,
+            },
+            OcrFileOutcome::ImageOnly,
+            OcrFileOutcome::Unavailable {
+                reason: OcrUnavailableReason::PackAbsent,
+            },
+            OcrFileOutcome::Failed {
+                reason: OcrFailure::EngineLoad,
+            },
+        ];
+        assert_eq!(files.len(), 6);
+        for file in files {
+            assert!(!file_label(file).is_empty());
+        }
+    }
+
+    // SPEC-0009-R14: `ImageOnly` is the permanent skip and never retried;
+    // `Unavailable` is a recoverable state that defers the OCR step without
+    // making the file's job a skip or a failure.
+    #[test]
+    fn image_only_is_a_permanent_skip_and_unavailable_is_not() {
+        assert!(OcrFileOutcome::ImageOnly.is_permanent_skip());
+        assert!(
+            !OcrFileOutcome::Unavailable {
+                reason: OcrUnavailableReason::PackAbsent
+            }
+            .is_permanent_skip()
+        );
+        for reason in [
+            OcrUnavailableReason::PackAbsent,
+            OcrUnavailableReason::Disabled,
+            OcrUnavailableReason::LanguagePackMissing,
+            OcrUnavailableReason::OsApiAbsent,
+            OcrUnavailableReason::UnsupportedPlatform,
+        ] {
+            let outcome = OcrFileOutcome::Unavailable { reason };
+            assert!(outcome.defers_only());
+            assert_eq!(outcome.transcribed_pages(), 0);
+        }
+        assert!(OcrFileOutcome::ImageOnly.defers_only());
+        assert!(
+            !OcrFileOutcome::Failed {
+                reason: OcrFailure::EngineRuntime
+            }
+            .defers_only()
+        );
+        assert_eq!(OcrFileOutcome::Ocred { pages: 3 }.transcribed_pages(), 3);
+    }
+
+    // SPEC-0009-R15: an undeclared language set means "not declared", so the
+    // page is attempted and O4 judges the quality instead of every language
+    // being marked unsupported.
+    #[test]
+    fn undeclared_languages_means_attempt_not_unsupported() {
+        assert_eq!(
+            decide_language(&[], Some("pt-BR")),
+            LanguageDecision::Attempt
+        );
+        assert_eq!(decide_language(&[], Some("ja")), LanguageDecision::Attempt);
+        // A declared set accepts the tag or its primary subtag, any casing.
+        let declared = vec!["pt".to_string(), "en".to_string()];
+        assert_eq!(
+            decide_language(&declared, Some("pt-BR")),
+            LanguageDecision::Attempt
+        );
+        assert_eq!(
+            decide_language(&declared, Some("EN")),
+            LanguageDecision::Attempt
+        );
+        assert_eq!(
+            decide_language(&declared, Some("ja-JP")),
+            LanguageDecision::Unsupported { language: "ja-JP" }
+        );
+    }
+
+    // SPEC-0009-R15: an unknown document language is attempted and stays
+    // unknown — this decision reads the recorded language and identifies
+    // nothing itself, so no second identifier runs.
+    #[test]
+    fn unknown_language_is_attempted_and_left_unknown_without_a_second_identifier() {
+        let declared = vec!["pt".to_string(), "en".to_string()];
+        assert_eq!(decide_language(&declared, None), LanguageDecision::Attempt);
+        assert_eq!(
+            decide_language(&declared, Some("")),
+            LanguageDecision::Attempt
+        );
+        assert_eq!(
+            decide_language(&declared, Some("und")),
+            LanguageDecision::Attempt
         );
     }
 }

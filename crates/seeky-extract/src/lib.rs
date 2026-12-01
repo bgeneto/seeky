@@ -79,10 +79,11 @@ pub use extract::{extract, supported_ext};
 pub use language::HeuristicLanguageIdentifier;
 pub use normalize::NORMALIZATION_FORMAT;
 pub use ocr::{
-    BoundedDecodeError, ImageDecodeCaps, ImageDecodeError, ImageDocument, OcrClock, OcrFailure,
-    OcrFileOutcome, OcrGuard, OcrMemoryGauge, OcrPageOutcome, OcrRasterConfig, OcrStop, PageImage,
-    PageRasterizer, PdfiumRasterizer, RasterAttempt, RasterError, RasterRequest,
-    decode_image_bounded, decode_image_file, fold_page_outcomes, no_text_error, pixels_for_points,
-    rasterize_candidates, run_bounded_raster, scan_candidates,
+    BoundedDecodeError, ImageDecodeCaps, ImageDecodeError, ImageDocument, LanguageDecision,
+    OcrClock, OcrFailure, OcrFileOutcome, OcrGuard, OcrMemoryGauge, OcrPageOutcome,
+    OcrRasterConfig, OcrStop, OcrUnavailableReason, PageImage, PageRasterizer, PdfiumRasterizer,
+    RasterAttempt, RasterError, RasterRequest, decide_language, decode_image_bounded,
+    decode_image_file, fold_page_outcomes, no_text_error, pixels_for_points, rasterize_candidates,
+    run_bounded_raster, scan_candidates,
 };
 pub use registry::{InProcessExtraction, no_text_reason};
