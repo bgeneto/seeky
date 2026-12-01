@@ -182,6 +182,74 @@ impl FileSet {
     pub fn is_empty(&self) -> bool {
         self.ids.is_empty()
     }
+
+    /// Sorted intersection of two file sets.
+    #[must_use]
+    pub fn intersect(&self, other: &Self) -> Self {
+        let mut out = Vec::with_capacity(self.ids.len().min(other.ids.len()));
+        let (mut i, mut j) = (0, 0);
+        while i < self.ids.len() && j < other.ids.len() {
+            match self.ids[i].cmp(&other.ids[j]) {
+                std::cmp::Ordering::Less => i += 1,
+                std::cmp::Ordering::Greater => j += 1,
+                std::cmp::Ordering::Equal => {
+                    out.push(self.ids[i]);
+                    i += 1;
+                    j += 1;
+                }
+            }
+        }
+        Self { ids: out }
+    }
+
+    /// Sorted union of two file sets.
+    #[must_use]
+    pub fn union(&self, other: &Self) -> Self {
+        let mut out = Vec::with_capacity(self.ids.len() + other.ids.len());
+        let (mut i, mut j) = (0, 0);
+        while i < self.ids.len() && j < other.ids.len() {
+            match self.ids[i].cmp(&other.ids[j]) {
+                std::cmp::Ordering::Less => {
+                    out.push(self.ids[i]);
+                    i += 1;
+                }
+                std::cmp::Ordering::Greater => {
+                    out.push(other.ids[j]);
+                    j += 1;
+                }
+                std::cmp::Ordering::Equal => {
+                    out.push(self.ids[i]);
+                    i += 1;
+                    j += 1;
+                }
+            }
+        }
+        out.extend_from_slice(&self.ids[i..]);
+        out.extend_from_slice(&other.ids[j..]);
+        Self { ids: out }
+    }
+
+    /// Sorted difference (`self \ other`) of two file sets.
+    #[must_use]
+    pub fn difference(&self, other: &Self) -> Self {
+        let mut out = Vec::with_capacity(self.ids.len());
+        let (mut i, mut j) = (0, 0);
+        while i < self.ids.len() && j < other.ids.len() {
+            match self.ids[i].cmp(&other.ids[j]) {
+                std::cmp::Ordering::Less => {
+                    out.push(self.ids[i]);
+                    i += 1;
+                }
+                std::cmp::Ordering::Greater => j += 1,
+                std::cmp::Ordering::Equal => {
+                    i += 1;
+                    j += 1;
+                }
+            }
+        }
+        out.extend_from_slice(&self.ids[i..]);
+        Self { ids: out }
+    }
 }
 
 /// One hydrated passage plus the file metadata a search hit needs
@@ -393,6 +461,40 @@ pub struct LexicalQuery {
     pub text: String,
 }
 
+/// A strict Boolean/phrase predicate over indexed documents (ADR-0055, SPEC-0010-R59).
+///
+/// Terms match whole case- and diacritic-folded tokens at document scope;
+/// phrases match contiguous folded token sequences within a passage.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "op")]
+pub enum BooleanExpr {
+    /// Whole folded token present in at least one passage of the document.
+    Term {
+        /// Folded token; never logged.
+        term: String,
+    },
+    /// Contiguous sequence of folded tokens present in at least one passage.
+    Phrase {
+        /// Folded tokens in order; never logged.
+        terms: Vec<String>,
+    },
+    /// Every child expression must hold for the document.
+    And {
+        /// Child predicates.
+        children: Vec<BooleanExpr>,
+    },
+    /// At least one child expression must hold for the document.
+    Or {
+        /// Child predicates.
+        children: Vec<BooleanExpr>,
+    },
+    /// The inner expression must not hold for any passage of the document.
+    Not {
+        /// Excluded predicate.
+        inner: Box<BooleanExpr>,
+    },
+}
+
 /// A filename/path query (SPEC-0006 section 4.4).
 #[derive(Clone, Debug)]
 pub struct FilenameQuery {
@@ -503,6 +605,24 @@ pub trait LexicalIndex: Send + Sync {
                 })
             }
         }
+    }
+
+    /// Resolve the exact set of documents matching a strict Boolean/phrase
+    /// predicate at document scope (ADR-0055, SPEC-0010-R61).
+    ///
+    /// Returns `Ok(None)` when the backend does not implement native document
+    /// set resolution; the ranking pipeline then enforces the predicate as a
+    /// post-filter over hydrated candidates.
+    ///
+    /// # Errors
+    ///
+    /// The typed index failures of SPEC-0006 section 4.6.
+    fn matching_files(
+        &self,
+        _expr: &BooleanExpr,
+        _filter: UnitFilter<'_>,
+    ) -> Result<Option<FileSet>, IndexError> {
+        Ok(None)
     }
 }
 

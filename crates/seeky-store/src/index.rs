@@ -17,9 +17,9 @@ use crate::reader::InstanceRef;
 use crate::{LexicalAnalyzer, Result, StoreError};
 use rusqlite::Connection;
 use seeky_core::{
-    BackendDescriptor, Bm25Parameters, ChannelId, FileId, FileSet, FilenameIndex, FilenameQuery,
-    IndexError, IndexKind, LexicalIndex, LexicalQuery, Metric, Modality, PassageId, QueryVector,
-    Scored, UnitFilter, UnitRef, VectorIndex, VectorSpace,
+    BackendDescriptor, Bm25Parameters, BooleanExpr, ChannelId, FileId, FileSet, FilenameIndex,
+    FilenameQuery, IndexError, IndexKind, LexicalIndex, LexicalQuery, Metric, Modality, PassageId,
+    QueryVector, Scored, UnitFilter, UnitRef, VectorIndex, VectorSpace,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -281,6 +281,24 @@ impl LexicalIndex for SqliteLexicalIndex {
             // pipeline's `("a"* OR "b"*) AND ("id")` form reaches this arm.
             None => Err(IndexError::InvalidBm25Parameters),
         }
+    }
+
+    fn matching_files(
+        &self,
+        expr: &BooleanExpr,
+        filter: UnitFilter<'_>,
+    ) -> std::result::Result<Option<FileSet>, IndexError> {
+        let files = files_of(filter);
+        if files.is_some_and(FileSet::is_empty) {
+            return Ok(Some(FileSet::default()));
+        }
+        let matched = self
+            .connection
+            .with(|connection| {
+                db::boolean_matching_files(connection, self.instance_id, expr, files)
+            })
+            .map_err(|error| index_error(self.descriptor.backend, IndexKind::Lexical, error))?;
+        Ok(Some(matched))
     }
 }
 

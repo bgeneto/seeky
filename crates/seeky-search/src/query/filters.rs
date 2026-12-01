@@ -93,6 +93,9 @@ impl<'a> Segment<'a> {
 pub struct ParsedFilters {
     /// Query text with the recognized filter spans removed, whitespace collapsed.
     pub text: String,
+    /// Query text with only the recognized filter spans removed, preserving
+    /// quotes, parentheses, and unary `+`/`-` adjacency for Boolean parsing.
+    pub raw_text: String,
     /// Balanced quoted phrases, NFC, original case.
     pub phrases: Vec<String>,
     /// Removed fragments, in query order.
@@ -218,6 +221,7 @@ pub fn parse_lenient(query: &str, input: &FilterInput<'_>) -> ParsedFilters {
             };
             walk(query, &disabled, false).unwrap_or_else(|_| ParsedFilters {
                 text: nfc(query),
+                raw_text: nfc(query),
                 ..ParsedFilters::default()
             })
         }
@@ -267,7 +271,9 @@ impl Builder {
 fn walk(query: &str, input: &FilterInput<'_>, strict: bool) -> Result<ParsedFilters, RankingError> {
     let mut parsed = ParsedFilters::default();
     if !input.config.filters_enabled {
-        parsed.text = super::normalize::collapse_whitespace(&nfc(query));
+        let normalized = nfc(query);
+        parsed.text = super::normalize::collapse_whitespace(&normalized);
+        parsed.raw_text = normalized;
         return Ok(parsed);
     }
     let segments = scan(query);
@@ -425,7 +431,31 @@ fn walk(query: &str, input: &FilterInput<'_>, strict: bool) -> Result<ParsedFilt
     // Segments are whitespace-delimited, so joining with one space is already
     // the §5.2 collapse outside a phrase; a quoted phrase keeps its inner runs.
     parsed.text = kept.join(" ");
+    parsed.raw_text = nfc(&strip_spans(query, &parsed.fragments));
     Ok(parsed)
+}
+
+/// Remove the character spans of recognized filter fragments from `query`,
+/// preserving quotes, parentheses, and unary `+`/`-` adjacency.
+fn strip_spans(query: &str, fragments: &[FilterFragment]) -> String {
+    if fragments.is_empty() {
+        return query.to_string();
+    }
+    let mut out = String::with_capacity(query.len());
+    let mut frag_index = 0_usize;
+    for (idx, ch) in query.chars().enumerate() {
+        let char_index = idx as u32;
+        while frag_index < fragments.len() && char_index >= fragments[frag_index].text_span.1 {
+            frag_index += 1;
+        }
+        let in_fragment = frag_index < fragments.len()
+            && char_index >= fragments[frag_index].text_span.0
+            && char_index < fragments[frag_index].text_span.1;
+        if !in_fragment {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 fn starts_with_ci(text: &str, prefix: &str) -> bool {

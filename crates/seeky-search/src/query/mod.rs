@@ -12,6 +12,7 @@
 //! [`lexical_query`]. The keys are folded for matching (R13), and a query no rule
 //! touches produces the same text, keys, and class the as-built pipeline used.
 
+pub mod boolean;
 pub mod classify;
 pub mod filters;
 pub mod normalize;
@@ -55,6 +56,18 @@ pub fn analyze(
     assemble(parsed, config, environment.extensions)
 }
 
+/// Clean NFC query text for semantic embedding and reranking (ADR-0055,
+/// SPEC-0010-R60): inline filters, Boolean operators, unary `+`, and
+/// `-excluded` terms/phrases are removed; plain queries return `normalized`.
+#[must_use]
+pub fn semantic_query(
+    query: &str,
+    config: &QueryConfig,
+    environment: &QueryEnvironment<'_>,
+) -> String {
+    analyze(query, config, environment).semantic_text
+}
+
 /// Analyze one query, rejecting a recognized filter with an unusable value.
 ///
 /// # Errors
@@ -84,14 +97,24 @@ fn filter_input<'a>(
 
 fn assemble(parsed: ParsedFilters, config: &QueryConfig, extensions: &[String]) -> QueryAnalysis {
     let text = parsed.text;
+    let parsed_boolean = boolean::parse(&parsed.raw_text);
+    let semantic_text = parsed_boolean.semantic_text.unwrap_or_else(|| text.clone());
+    let phrases = if parsed_boolean.expr.is_some() {
+        parsed_boolean.positive_phrases
+    } else {
+        parsed.phrases
+    };
     let mut rules: Vec<QueryRule> = parsed.rules.clone();
-    if !parsed.phrases.is_empty() {
+    if !phrases.is_empty() {
         rules.push(QueryRule::QuotedPhrase);
+    }
+    if parsed_boolean.has_operator {
+        rules.push(QueryRule::BooleanOperator);
     }
 
     // Detection runs over the filtered text only: a removed filter token is
     // never re-read as an identifier.
-    let segments = scan(&text);
+    let segments = scan(&semantic_text);
     let words: Vec<&str> = segments
         .iter()
         .filter_map(|segment| match segment {
@@ -133,12 +156,11 @@ fn assemble(parsed: ParsedFilters, config: &QueryConfig, extensions: &[String]) 
     rules.extend(filename_rules);
     rules.extend(identifier_rules.iter().copied());
 
-    let phrase_term_counts: Vec<usize> = parsed
-        .phrases
+    let phrase_term_counts: Vec<usize> = phrases
         .iter()
         .map(|phrase| lexical_keys(phrase).len())
         .collect();
-    let lexical_keys = lexical_keys(&text);
+    let lexical_keys = lexical_keys(&semantic_text);
     let content_terms = content_terms(&lexical_keys, &identifiers).len();
     let (class, class_rule) = classify::classify(
         &classify::ClassInput {
@@ -154,8 +176,10 @@ fn assemble(parsed: ParsedFilters, config: &QueryConfig, extensions: &[String]) 
     let routed = route::route(class, &rules);
     QueryAnalysis {
         normalized: text,
+        semantic_text,
         lexical_keys,
-        phrases: parsed.phrases,
+        phrases,
+        boolean: parsed_boolean.expr,
         identifiers,
         filename_like,
         filters: parsed.filter,

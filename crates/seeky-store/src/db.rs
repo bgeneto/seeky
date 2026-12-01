@@ -374,6 +374,157 @@ pub(crate) fn bm25_filtered(
         .map_err(sqlite_to_store_error)
 }
 
+/// Resolve the exact set of documents satisfying a strict Boolean/phrase
+/// predicate at document scope (ADR-0055, SPEC-0010-R61).
+pub(crate) fn boolean_matching_files(
+    conn: &Connection,
+    instance_id: i64,
+    expr: &seeky_core::BooleanExpr,
+    scope: Option<&FileSet>,
+) -> Result<FileSet> {
+    if scope.is_some_and(FileSet::is_empty) {
+        return Ok(FileSet::default());
+    }
+    let table = lexical_table_name(instance_id);
+    eval_boolean_expr(conn, &table, expr, scope)
+}
+
+fn eval_boolean_expr(
+    conn: &Connection,
+    table: &str,
+    expr: &seeky_core::BooleanExpr,
+    scope: Option<&FileSet>,
+) -> Result<FileSet> {
+    use seeky_core::BooleanExpr;
+    if scope.is_some_and(FileSet::is_empty) {
+        return Ok(FileSet::default());
+    }
+    match expr {
+        BooleanExpr::Term { term } => {
+            if term.is_empty() {
+                return Ok(FileSet::default());
+            }
+            let match_expr = format!("\"{}\"", term.replace('"', "\"\""));
+            fts_match_files(conn, table, &match_expr, scope)
+        }
+        BooleanExpr::Phrase { terms } => {
+            if terms.is_empty() {
+                return Ok(FileSet::default());
+            }
+            let joined = terms
+                .iter()
+                .map(|term| term.replace('"', "\"\""))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let match_expr = format!("\"{joined}\"");
+            fts_match_files(conn, table, &match_expr, scope)
+        }
+        BooleanExpr::And { children } => {
+            if children.is_empty() {
+                return all_indexed_files(conn, scope);
+            }
+            let mut positives = Vec::new();
+            let mut negatives = Vec::new();
+            for child in children {
+                match child {
+                    BooleanExpr::Not { inner } => negatives.push(inner.as_ref()),
+                    other => positives.push(other),
+                }
+            }
+            let mut current: Option<FileSet> = None;
+            for child in positives {
+                let child_scope = current.as_ref().or(scope);
+                let matched = eval_boolean_expr(conn, table, child, child_scope)?;
+                if matched.is_empty() {
+                    return Ok(FileSet::default());
+                }
+                current = Some(matched);
+            }
+            let mut acc = match current {
+                Some(set) => set,
+                None => all_indexed_files(conn, scope)?,
+            };
+            for inner in negatives {
+                if acc.is_empty() {
+                    break;
+                }
+                let excluded = eval_boolean_expr(conn, table, inner, Some(&acc))?;
+                acc = acc.difference(&excluded);
+            }
+            Ok(acc)
+        }
+        BooleanExpr::Or { children } => {
+            let mut acc = FileSet::default();
+            for child in children {
+                let matched = eval_boolean_expr(conn, table, child, scope)?;
+                acc = acc.union(&matched);
+            }
+            Ok(acc)
+        }
+        BooleanExpr::Not { inner } => {
+            let universe = all_indexed_files(conn, scope)?;
+            if universe.is_empty() {
+                return Ok(universe);
+            }
+            let excluded = eval_boolean_expr(conn, table, inner, Some(&universe))?;
+            Ok(universe.difference(&excluded))
+        }
+    }
+}
+
+fn all_indexed_files(conn: &Connection, scope: Option<&FileSet>) -> Result<FileSet> {
+    if let Some(files) = scope {
+        return Ok(files.clone());
+    }
+    let mut statement = conn
+        .prepare("SELECT id FROM files ORDER BY id")
+        .map_err(sqlite_to_store_error)?;
+    let rows = statement
+        .query_map([], |row| Ok(seeky_core::FileId(row.get(0)?)))
+        .map_err(sqlite_to_store_error)?;
+    let ids = rows
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)?;
+    Ok(FileSet::new(ids))
+}
+
+fn fts_match_files(
+    conn: &Connection,
+    table: &str,
+    match_expr: &str,
+    scope: Option<&FileSet>,
+) -> Result<FileSet> {
+    const MAX_INLINE_BINDS: usize = 500;
+    if scope.is_some_and(FileSet::is_empty) {
+        return Ok(FileSet::default());
+    }
+    let mut sql = format!(
+        "SELECT DISTINCT p.file_id
+         FROM {table}
+         JOIN passages p ON p.id = {table}.rowid
+         WHERE {table} MATCH ?"
+    );
+    let mut values = vec![rusqlite::types::Value::Text(match_expr.to_string())];
+    let inline_scope = scope.filter(|files| files.len() <= MAX_INLINE_BINDS);
+    if !push_file_predicate(inline_scope, "p.file_id", &mut sql, &mut values) {
+        return Ok(FileSet::default());
+    }
+    let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
+    let rows = statement
+        .query_map(rusqlite::params_from_iter(values.iter()), |row| {
+            Ok(seeky_core::FileId(row.get(0)?))
+        })
+        .map_err(sqlite_to_store_error)?;
+    let ids = rows
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)?;
+    let found = FileSet::new(ids);
+    match (scope, inline_scope) {
+        (Some(files), None) => Ok(found.intersect(files)),
+        _ => Ok(found),
+    }
+}
+
 /// Lexical candidates scored with explicit BM25 `k1`/`b` (SPEC-0010-R34).
 ///
 /// Returns `None` when the expression is not the decomposable term form, so the

@@ -2751,10 +2751,19 @@ impl Engine {
                     .clone();
                 match embedder {
                     Some(embedder) => {
-                        let identity = embedder.descriptor().model_identity();
-                        embedder
-                            .embed_query(&request.query)
-                            .map(|vector| (Some(vector.values), Some(identity)))
+                        let semantic = seeky_search::semantic_query(
+                            &request.query,
+                            &seeky_core::QueryConfig::default(),
+                            &seeky_search::QueryEnvironment::default(),
+                        );
+                        if semantic.trim().is_empty() {
+                            Ok((None, None))
+                        } else {
+                            let identity = embedder.descriptor().model_identity();
+                            embedder
+                                .embed_query(&semantic)
+                                .map(|vector| (Some(vector.values), Some(identity)))
+                        }
                     }
                     None => Ok((None, None)),
                 }
@@ -2938,10 +2947,19 @@ impl Engine {
                     .clone();
                 match embedder {
                     Some(embedder) => {
-                        let identity = embedder.descriptor().model_identity();
-                        embedder
-                            .embed_query(&request.query)
-                            .map(|vector| (Some(vector.values), Some(identity)))
+                        let semantic = seeky_search::semantic_query(
+                            &request.query,
+                            &seeky_core::QueryConfig::default(),
+                            &seeky_search::QueryEnvironment::default(),
+                        );
+                        if semantic.trim().is_empty() {
+                            Ok((None, None))
+                        } else {
+                            let identity = embedder.descriptor().model_identity();
+                            embedder
+                                .embed_query(&semantic)
+                                .map(|vector| (Some(vector.values), Some(identity)))
+                        }
                     }
                     None => Ok((None, None)),
                 }
@@ -3566,9 +3584,10 @@ fn run_session_pass(
     })?;
     let environment_roots = environment_sources.query_roots();
     let environment = environment_sources.environment(&environment_roots);
+    let semantic_query = seeky_search::semantic_query(&job.query, &job.ranking.query, &environment);
     let mut dense = SessionDense {
         inner,
-        query: &job.query,
+        query: &semantic_query,
         telemetry: job.options.search.telemetry,
     };
     let mut observer = SessionObserver {
@@ -3607,6 +3626,9 @@ struct SessionDense<'a> {
 
 impl DenseQuerySource for SessionDense<'_> {
     fn dense_query(&mut self) -> Option<DenseQuery> {
+        if self.query.trim().is_empty() {
+            return None;
+        }
         // A missing capability, model, space, or generation is the documented
         // fail-open path: the pass continues lexical-only (SPEC-0002-R35).
         if !semantic_ready(self.inner) {

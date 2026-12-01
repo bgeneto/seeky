@@ -117,7 +117,9 @@ pub use progressive::{
     DenseQuery, DenseQuerySource, EmissionObserver, EmissionPayload, NoDenseQuery,
     ProgressiveOptions, search_progressive,
 };
-pub use query::{QueryEnvironment, QueryRoot, Route, analyze, phrase_matches, route, try_analyze};
+pub use query::{
+    QueryEnvironment, QueryRoot, Route, analyze, phrase_matches, route, semantic_query, try_analyze,
+};
 pub use rerank::{
     Pair, PassClock, RerankCache, RerankReport, RerankRequest, RerankTime, RerankWiring,
     confident_filename_skip, run as run_rerank, select_pairs,

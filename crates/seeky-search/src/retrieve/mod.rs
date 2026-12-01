@@ -249,8 +249,10 @@ mod tests {
     fn analysis() -> seeky_core::QueryAnalysis {
         seeky_core::QueryAnalysis {
             normalized: "alpha".into(),
+            semantic_text: "alpha".into(),
             lexical_keys: vec!["alpha".into()],
             phrases: Vec::new(),
+            boolean: None,
             identifiers: Vec::new(),
             filename_like: false,
             filters: None,

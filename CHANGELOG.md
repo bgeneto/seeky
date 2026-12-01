@@ -30,6 +30,13 @@ roadmap (§6), with the date.
   points at.
 
 ### Added
+- Strict Boolean and exact-phrase search ([ADR-0055](docs/adr/0055-strict-boolean-and-phrase-search.md),
+  SPEC-0010 v0.4 R14, R59–R62): explicit uppercase `AND`/`OR`, unary `+term`,
+  `-term`/`-"phrase"`, `"exact phrase"`, and `(...)` trigger document-scope
+  strict lexical candidate gating pushed down as `UnitFilter::Files` to all
+  retrievers (lexical, dense, filename) with zero tolerance for missing
+  mandatory terms or present excluded terms, while keeping semantic similarity
+  for ranking survivors and leaving plain queries unchanged.
 - The PP-OCRv6 tiny CPU OCR pack (ADR-0049) in the `stable` manifest
   (`ocr/ppocrv6-tiny/2ba1506c-2612ab37`, Apache-2.0, 6.3 MB) with its pack
   recipe (`tools/model-export/recipes/ppocrv6-tiny/`), so first run installs it

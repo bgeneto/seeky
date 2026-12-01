@@ -1405,12 +1405,19 @@ mod sha256 {
 /// One analyzed query (WP-4.2 fills the fields; the type is shared here).
 #[derive(Clone, Debug, PartialEq)]
 pub struct QueryAnalysis {
-    /// NFC text with filter tokens removed; the embedder and reranker see it.
+    /// NFC text with filter tokens removed.
     pub normalized: String,
-    /// Folded terms for the lexical and filename retrievers.
+    /// NFC text for semantic embedding and reranking: Boolean operators
+    /// (`AND`, `OR`, parentheses), unary `+`, and `-excluded` terms/phrases
+    /// removed (ADR-0055, SPEC-0010-R60). Equals `normalized` for plain queries.
+    pub semantic_text: String,
+    /// Folded positive terms for the lexical and filename retrievers.
     pub lexical_keys: Vec<String>,
-    /// Exact-phrase constraints, NFC, original case.
+    /// Positive exact-phrase constraints, NFC, original case.
     pub phrases: Vec<String>,
+    /// Strict Boolean/phrase predicate when explicit operators or quoted
+    /// phrases are present; `None` for unconstrained hybrid queries (ADR-0055).
+    pub boolean: Option<crate::BooleanExpr>,
     /// Identifier-shaped tokens.
     pub identifiers: Vec<String>,
     /// Whether a filename-like token was detected.
@@ -1482,6 +1489,8 @@ pub enum QueryRule {
     FilterRelativeDateEn,
     /// A balanced quoted phrase.
     QuotedPhrase,
+    /// An explicit Boolean operator (`AND`, `OR`, `+`, `-`, `(...)`) (ADR-0055).
+    BooleanOperator,
     /// The `identifier` class row won.
     ClassIdentifier,
     /// The `navigational` class row won.
@@ -1514,6 +1523,7 @@ impl QueryRule {
             Self::FilterRelativeDatePt => "filter_relative_date_pt",
             Self::FilterRelativeDateEn => "filter_relative_date_en",
             Self::QuotedPhrase => "quoted_phrase",
+            Self::BooleanOperator => "boolean_operator",
             Self::ClassIdentifier => "class_identifier",
             Self::ClassNavigational => "class_navigational",
             Self::ClassConceptual => "class_conceptual",

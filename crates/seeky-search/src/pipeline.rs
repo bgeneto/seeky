@@ -331,9 +331,23 @@ fn run_layered(
     // Retrieve (§5.1: filename ∥ lexical in Instant, dense in Hybrid).
     let mut query_vector: Option<Vec<f32>> = params.query_vector.map(<[f32]>::to_vec);
     let pushdown = pushdown_filter(params, &depths, query_vector.as_deref());
-    let unit_filter = match (pushdown, params.allowed_files) {
+    let base_unit_filter = match (pushdown, params.allowed_files) {
         (Some(_), Some(files)) => UnitFilter::Files(files),
         _ => UnitFilter::All,
+    };
+    // ADR-0055 / SPEC-0010-R61: when a strict Boolean or quoted-phrase
+    // constraint is present, resolve the exact matching document set once and
+    // push it down to every retriever (lexical, filename, dense).
+    let strict_files: Option<seeky_core::FileSet> =
+        match (&analysis.boolean, params.first_stage.lexical) {
+            (Some(expr), Some(lexical)) => lexical
+                .matching_files(expr, base_unit_filter)
+                .map_err(RankingError::Index)?,
+            _ => None,
+        };
+    let unit_filter = match &strict_files {
+        Some(files) => UnitFilter::Files(files),
+        None => base_unit_filter,
     };
     // Instant runs filename and lexical retrieval only: the dense channel is
     // the Hybrid emission's own Retrieve stage (§5.1).
@@ -392,6 +406,8 @@ fn run_layered(
             &retrieval,
             &depths,
             pushdown,
+            strict_files.is_none(),
+            environment,
             limit,
             cancel,
             &ranking.document,
@@ -449,8 +465,14 @@ fn run_layered(
 
     // Hybrid's own Retrieve stage: the dense channel, embedded lazily so the
     // Instant emission is never delayed by the model (SPEC-0002-R28).
+    // When a strict Boolean/phrase predicate already eliminated every document,
+    // skip query embedding and dense retrieval (ADR-0055).
+    let strict_empty = strict_files
+        .as_ref()
+        .is_some_and(seeky_core::FileSet::is_empty);
     if let Some(options) = progress.as_mut()
         && depths.dense > 0
+        && !strict_empty
         && let Some(query) = options.dense.dense_query()
     {
         let started = Instant::now();
@@ -551,6 +573,7 @@ fn run_layered(
     let inline_filter = inline_filter(&analysis, environment);
     let inline_active = inline_filter.is_some();
     let post_filtering = (params.filter.is_some() && pushdown.is_none()) || inline_active;
+    let boolean_post_filter = analysis.boolean.is_some() && strict_files.is_none();
     let phrases = analysis.phrases.clone();
 
     let mut filter_report = None;
@@ -562,7 +585,7 @@ fn run_layered(
         // needs it too, because the requested depth must not drop a phrase
         // match the pool contains (R14). Every other path only needs the
         // response depth, so the interactive cost is unchanged.
-        let fetch = if post_filtering || !phrases.is_empty() {
+        let fetch = if post_filtering || boolean_post_filter || !phrases.is_empty() {
             pool_len
         } else {
             pool_len.min(limit)
@@ -590,6 +613,9 @@ fn run_layered(
         }
         if let Some(filter) = &inline_filter {
             survivors.retain(|(context, _)| context_matches(filter, context));
+        }
+        if boolean_post_filter && let Some(expr) = &analysis.boolean {
+            retain_boolean_matches(expr, &mut survivors);
         }
         if post_filtering {
             examined = pool_len;
@@ -1120,8 +1146,9 @@ fn run_layered(
         let report = rerank::run(
             &rerank::RerankRequest {
                 config: &ranking.rerank,
-                // R13: the reranker sees the original NFC query, not the keys.
-                query: &analysis.normalized,
+                // R13/R60: the reranker sees the original NFC query with
+                // Boolean operators and excluded terms removed.
+                query: &analysis.semantic_text,
                 class: analysis.class,
                 // R44/§5.5: pairs are selected from the Hybrid aggregation, not
                 // from the MMR reordering.
@@ -1288,7 +1315,7 @@ fn run_layered(
     let snippet_clock = snippet_wiring.clock.unwrap_or(&owned_clock);
     let built = outcome::build_hits(
         survivors,
-        &analysis.normalized,
+        &analysis.semantic_text,
         &HitSources {
             lexical: &retrieval.lexical,
             dense: &retrieval.dense,
@@ -1561,7 +1588,7 @@ fn build_hit_list(
     let clock = crate::snippet::SnippetPassClock::default();
     outcome::build_hits(
         top,
-        &analysis.normalized,
+        &analysis.semantic_text,
         &outcome::HitSources {
             lexical: &retrieval.lexical,
             dense: &retrieval.dense,
@@ -1601,6 +1628,8 @@ fn instant_emission(
     retrieval: &retrieve::Retrieval,
     depths: &RankingCandidateDepths,
     pushdown: Option<&ResolvedFilter>,
+    boolean_post_filter: bool,
+    environment: &QueryEnvironment<'_>,
     limit: usize,
     cancel: Option<&CancelToken>,
     document_config: &seeky_core::DocumentConfig,
@@ -1633,6 +1662,12 @@ fn instant_emission(
         && pushdown.is_none()
     {
         candidates.retain(|(context, _)| context_matches(filter, context));
+    }
+    if let Some(filter) = inline_filter(analysis, environment) {
+        candidates.retain(|(context, _)| context_matches(&filter, context));
+    }
+    if boolean_post_filter && let Some(expr) = &analysis.boolean {
+        retain_boolean_matches(expr, &mut candidates);
     }
     let matched = candidates.len();
     let by_chunk: HashMap<i64, (ChunkContext, f64)> = candidates
@@ -2069,6 +2104,27 @@ fn pushdown_filter<'a>(
         return None;
     }
     Some(filter)
+}
+
+/// Post-filter hydrated candidates at document scope when the lexical backend
+/// does not provide native Boolean file-set resolution (ADR-0055, SPEC-0010-R61).
+fn retain_boolean_matches(
+    expr: &seeky_core::BooleanExpr,
+    candidates: &mut Vec<(ChunkContext, f64)>,
+) {
+    let mut by_doc: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (context, _) in candidates.iter() {
+        by_doc
+            .entry(context.doc_id.as_str())
+            .or_default()
+            .push(context.text.as_str());
+    }
+    let passing: HashSet<String> = by_doc
+        .into_iter()
+        .filter(|(_, texts)| query::boolean::matches_document(expr, texts))
+        .map(|(doc_id, _)| doc_id.to_string())
+        .collect();
+    candidates.retain(|(context, _)| passing.contains(&context.doc_id));
 }
 
 fn context_matches(filter: &ResolvedFilter, context: &ChunkContext) -> bool {
