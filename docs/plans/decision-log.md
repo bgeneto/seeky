@@ -22,6 +22,30 @@ Entry format:
 
 ## Entries
 
+### D-0181 — Ship the CPU OCR pack in the manifest and load it in production (2026-12-01)
+- By: Wave C session (maintainer-directed release push), WP-3.8 / WP-6.8
+- Question: ADR-0049 makes PP-OCRv6 tiny the default with OCR on, and first-run planning already puts an `ocr-pack` asset in the default set, but (1) the `stable` manifest named no OCR asset, (2) the draft asset release lacked the `runtime/onnxruntime/1.32.0` files the manifest names, and (3) no production code called `ModelRegistry::load_ocr_engine`, so the shipped app could never OCR.
+- Options: leave OCR for a post-1.0 slice; ship it now.
+- Chosen: ship it now, per the maintainer's direction that every required runtime file be downloadable on first run. (1) The manifest pins `ocr/ppocrv6-tiny/2ba1506c-2612ab37` (Apache-2.0, 6,288,120 bytes, upstream Hugging Face revisions `2ba1506c…` / `2612ab37…` with the recorded SHA-256s) with a `stage_pack` recipe; (2) the `publish-assets` workflow uploaded the missing runtime files to the draft release (it uploads to the draft only, as before); (3) `Engine::load_installed_ocr` loads the installed pack through the process provider registry at startup (off the startup path), after `apply_first_run`, and when OCR is switched on. PDFium is not added to the asset manifest: `release-bundles.yml` already bundles the pinned, verified PDFium in every installer (SPEC-0013-R24), so users never download it separately.
+- Revert: remove the `ocr-pack` entry and the loader calls; scanned pages return to `ImageOnly`.
+- Links: ADR-0049, SPEC-0009-R14/R27, SPEC-0013-R22/R24, `tools/model-export/recipes/ppocrv6-tiny/`.
+
+### D-0180 — Wave C drops the 1M-passage `sdc-m` runs for 1.0 (2026-12-01)
+- By: maintainer decision (relayed in session), WP-4.3 / WP-4.12 / WP-8.1
+- Question: Wave C listed U6 (`sdc-m` S1–S6), the U7 `sdc-m` half (B3 scale ablations), and R1 (WP-8.1 `sdc-m` budget run). At the measured CPU indexing rate one 1M-passage pass takes 5+ hours before any perf run. Do these block 1.0?
+- Options: run them at 1M passages before release; run them on a reduced corpus; defer them after 1.0.
+- Chosen: defer them after 1.0. The 1.0 release cites the `sdc-s` evidence already committed (B0 perf, U7 B3 on `sdc-s`, U4). No locked budget changes: ADR-0040 values stand, and no 1.0 document may claim S1–S6, R1, R4, or Q3 at `sdc-m` scale until a later run measures them. WP-4.3, the `sdc-m` half of WP-4.12, and WP-8.1 stay In progress / Not started with this entry as the reason.
+- Revert: schedule the `sdc-m` runs (plan §16 PERF QUEUE) in a later release.
+- Links: plan §15.3 (WP-4.3, WP-4.12, WP-8.1), [`repo-audit-2026-12-01.md`](repo-audit-2026-12-01.md) U6/U7/R1.
+
+### D-0179 — U12 (provisioning concurrency measurement) denied by the maintainer (2026-12-01)
+- By: maintainer decision (relayed in session), WP-6.2
+- Question: WP-6.2's last remainder was measuring `provisioning.max_concurrency` against the real CDN, which means repeatedly downloading the full asset set.
+- Options: build a harness and measure; keep the SPEC-0013 default `3` unmeasured.
+- Chosen: the maintainer denies the measurement permanently. `provisioning.max_concurrency` stays `3`, recorded as an unmeasured default (SPEC-0013 §7 Q5 closed as "not measured, by maintainer decision"). U12 is removed from the queue and is not to be re-proposed.
+- Revert: a new decision-log entry by the maintainer.
+- Links: SPEC-0013 §7 Q5, plan §15.3 WP-6.2, [`repo-audit-2026-12-01.md`](repo-audit-2026-12-01.md) U12.
+
 ### D-0178 — Record U9 (WP-3.9 analyzer + WP-4.6 BM25) and U7 (B3 leave-one-out ablations on `sdc-v3` dev, Q4 confirmed) (2026-12-01)
 - By: maintainer-directed U9/U7 evaluation, WP-3.9/WP-4.6/WP-4.12
 - Question: on `0.00%`-unjudged `sdc-v3` dev with the ADR-0054 default (`60.85`), do `AnalyzerRouting`, BM25 `k1`/`b` tuning, or any leave-one-out ablation change the 1.0 progressive stack, and does Q4 hold?

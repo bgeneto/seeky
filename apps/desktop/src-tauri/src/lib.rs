@@ -498,6 +498,12 @@ pub fn run() {
             if let Err(error) = attach_provisioning(&engine, &data_dir, app.handle().clone()) {
                 let _ = app.emit("provisioning-unavailable", error.to_string());
             }
+            // ADR-0049: activate an installed OCR pack off the startup path, so
+            // cold start (R6) never waits on the OCR sessions.
+            {
+                let engine = engine.clone();
+                std::thread::spawn(move || engine.activate_installed_ocr());
+            }
             // SPEC-0014 §4.8.2: the `provider-diagnostics` channel. Additive to
             // the frozen v1 `index-progress`/`index-health` sink above, which it
             // neither replaces nor duplicates.

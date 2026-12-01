@@ -2146,7 +2146,51 @@ impl Engine {
             )]))?
             .wait()?;
         self.inner.ocr_enabled.store(enabled, Ordering::Release);
+        if enabled {
+            self.activate_installed_ocr();
+        }
         Ok(enabled)
+    }
+
+    /// [`Engine::load_installed_ocr`], logging a failure instead of returning
+    /// it: OCR stays `ImageOnly` and every other capability is unaffected
+    /// (SPEC-0009-R14). For callers off the request path (startup, first run).
+    pub fn activate_installed_ocr(&self) {
+        if let Err(error) = self.load_installed_ocr() {
+            tracing::warn!(error = %error, "the installed OCR pack could not be loaded");
+        }
+    }
+
+    /// Load the installed CPU OCR pack and install it into the OCR step
+    /// (ADR-0049, SPEC-0009-R14, R27).
+    ///
+    /// The pack directory comes from the installed asset set by asset class
+    /// (SPEC-0013-R22); a debug build may name it with `SEEKY_OCR_DIR`. The
+    /// engine is built on the process provider registry, so the ONNX Runtime
+    /// the semantic path uses is the one OCR uses. Returns `Ok(false)` when OCR
+    /// is disabled, no pack is installed, or an engine is already installed;
+    /// `Ok(true)` after installing one (which re-enqueues deferred OCR work).
+    ///
+    /// # Errors
+    ///
+    /// A typed runtime or manifest failure when an installed pack cannot load.
+    pub fn load_installed_ocr(&self) -> Result<bool> {
+        if !self.ocr_enabled() || self.inner.ocr.active_identity().is_some() {
+            return Ok(false);
+        }
+        let installed_dir = self
+            .inner
+            .db_path
+            .parent()
+            .and_then(|data_dir| InstalledAssets::read(data_dir).ocr_pack_dir());
+        let Some(dir) = seeky_infer::dev_ocr_dir_override().or(installed_dir) else {
+            return Ok(false);
+        };
+        let registry = provider_registry(&self.inner)?;
+        let manifest = registry.inspect_manifest(&dir, false)?;
+        let engine = registry.load_ocr_engine(&manifest, &seeky_core::SessionConfig::default())?;
+        self.install_ocr_engine(engine)?;
+        Ok(true)
     }
 
     /// The third-party notices document (SPEC-0013-R26, SPEC-0014-R45).
@@ -2272,8 +2316,13 @@ impl Engine {
             .plan_default_set(&profile)
             .map_err(|error| EngineError::ProvisionFailed(error.kind().as_str()))?;
         let sink = link.sink();
-        link.apply_default_set(&plan, sink.as_ref())
-            .map_err(|error| EngineError::ProvisionFailed(error.kind().as_str()))
+        let outcome = link
+            .apply_default_set(&plan, sink.as_ref())
+            .map_err(|error| EngineError::ProvisionFailed(error.kind().as_str()))?;
+        // ADR-0049: the default set carries the CPU OCR pack; activate it now
+        // so deferred OCR work runs without a restart.
+        self.activate_installed_ocr();
+        Ok(outcome)
     }
 
     /// The profile the first-run planner uses (SPEC-0013 §5.1 step 2).

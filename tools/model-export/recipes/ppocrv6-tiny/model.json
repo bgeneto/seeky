@@ -1,0 +1,228 @@
+{
+  "schema_version": 1,
+  "id": "ocr/ppocrv6-tiny",
+  "revision": "2ba1506c-2612ab37",
+  "role": "ocr_recognize",
+  "modalities": [
+    "image"
+  ],
+  "space_id": null,
+  "default_channel": null,
+  "languages": [
+    "en",
+    "pt"
+  ],
+  "license": {
+    "spdx": "Apache-2.0",
+    "status": "allowed",
+    "license_file": "LICENSE",
+    "notice_file": "NOTICE",
+    "upstream_url": "https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_rec_onnx",
+    "use_policy_note": null
+  },
+  "components": [
+    {
+      "name": "det",
+      "modality": "image",
+      "io": {
+        "inputs": [
+          {
+            "name": "x",
+            "dtype": "f32",
+            "role": "pixel_values"
+          }
+        ],
+        "outputs": [
+          {
+            "name": "fetch_name_0",
+            "dtype": "f32",
+            "role": "boxes"
+          }
+        ],
+        "pooling": "none",
+        "normalize": false,
+        "metric": null,
+        "dimension": null,
+        "truncatable_to": [],
+        "output_activation": "none"
+      },
+      "tokenizer": null,
+      "prompts": null,
+      "image_preprocessing": {
+        "recipe_id": "ppocrv6-det-v1",
+        "resize_policy": "shortest_edge",
+        "width": 736,
+        "height": 736,
+        "interpolation": "bilinear",
+        "color_space": "bgr",
+        "rescale_factor": 0.00392156862745098,
+        "mean": [
+          0.485,
+          0.456,
+          0.406
+        ],
+        "std": [
+          0.229,
+          0.224,
+          0.225
+        ],
+        "layout": "nchw",
+        "token_budget": null
+      },
+      "decode": null,
+      "ocr": {
+        "kind": "db_detector",
+        "page_max_side": 2000,
+        "page_min_side": 30,
+        "size_multiple": 32,
+        "binarize_threshold": 0.2,
+        "box_threshold": 0.4,
+        "unclip_ratio": 1.4,
+        "max_candidates": 3000,
+        "min_box_side": 3.0,
+        "dilate": true,
+        "line_y_tolerance": 10,
+        "rotate_tall_crop_ratio": 1.5
+      },
+      "variants": [
+        {
+          "variant_id": "fp32-cpu",
+          "precision": "fp32",
+          "providers": [
+            "cpu"
+          ],
+          "shape_mode": {
+            "kind": "dynamic"
+          },
+          "files": [
+            {
+              "path": "det.onnx",
+              "bytes": 1780590,
+              "sha256": "193bab7a04fca699a6c82e6abb5b81bdb28177f0abd4062552b04908dafb19f8"
+            }
+          ],
+          "parity_group": "ppocrv6-tiny-fp32",
+          "ep_hints": null
+        }
+      ],
+      "parity": {
+        "vectors_file": {
+          "path": "parity.jsonl",
+          "bytes": 188,
+          "sha256": "fa47faa14b9a91b525fd4e4267c06f76a66cf8fccf7f2c531c2d8d91daf9a038"
+        },
+        "reference_precision": "fp32",
+        "metric": "exact_text",
+        "load_check_tolerance": 0.0,
+        "thresholds": {
+          "min_mean_cosine": null,
+          "min_neighbor_recall_at_100": null,
+          "max_ndcg10_drop_points": null,
+          "min_kendall_tau_b": null,
+          "max_cer_delta_points": 0.0,
+          "min_cross_modal_recall_at_10": null
+        }
+      }
+    },
+    {
+      "name": "rec",
+      "modality": "image",
+      "io": {
+        "inputs": [
+          {
+            "name": "x",
+            "dtype": "f32",
+            "role": "pixel_values"
+          }
+        ],
+        "outputs": [
+          {
+            "name": "fetch_name_0",
+            "dtype": "f32",
+            "role": "recognition_logits"
+          }
+        ],
+        "pooling": "none",
+        "normalize": false,
+        "metric": null,
+        "dimension": null,
+        "truncatable_to": [],
+        "output_activation": "none"
+      },
+      "tokenizer": null,
+      "prompts": null,
+      "image_preprocessing": {
+        "recipe_id": "ppocrv6-rec-v1",
+        "resize_policy": "exact",
+        "width": 320,
+        "height": 48,
+        "interpolation": "bilinear",
+        "color_space": "bgr",
+        "rescale_factor": 0.00392156862745098,
+        "mean": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "std": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "layout": "nchw",
+        "token_budget": null
+      },
+      "decode": null,
+      "ocr": {
+        "kind": "ctc_recognizer",
+        "dictionary": {
+          "path": "rec_dict.txt",
+          "bytes": 27156,
+          "sha256": "c5cbe34ef40c29c4df07ed012bf96569cb69a2d2a01a07027e9f13cb832bd9cd"
+        },
+        "blank_index": 0,
+        "append_space": true,
+        "min_line_score": 0.5
+      },
+      "variants": [
+        {
+          "variant_id": "fp32-cpu",
+          "precision": "fp32",
+          "providers": [
+            "cpu"
+          ],
+          "shape_mode": {
+            "kind": "dynamic"
+          },
+          "files": [
+            {
+              "path": "rec.onnx",
+              "bytes": 4462639,
+              "sha256": "9ef676d6ed3c88256a2d92c640c44f25b0c40947e111b14b8be8f594091563e6"
+            }
+          ],
+          "parity_group": "ppocrv6-tiny-fp32",
+          "ep_hints": null
+        }
+      ],
+      "parity": {
+        "vectors_file": {
+          "path": "parity.jsonl",
+          "bytes": 188,
+          "sha256": "fa47faa14b9a91b525fd4e4267c06f76a66cf8fccf7f2c531c2d8d91daf9a038"
+        },
+        "reference_precision": "fp32",
+        "metric": "exact_text",
+        "load_check_tolerance": 0.0,
+        "thresholds": {
+          "min_mean_cosine": null,
+          "min_neighbor_recall_at_100": null,
+          "max_ndcg10_drop_points": null,
+          "min_kendall_tau_b": null,
+          "max_cer_delta_points": 0.0,
+          "min_cross_modal_recall_at_10": null
+        }
+      }
+    }
+  ]
+}

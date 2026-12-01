@@ -88,9 +88,9 @@ fn committed_manifest_pins_the_default_embedder_pack() {
     let assets = &verified.manifest().assets;
     assert_eq!(
         assets.len(),
-        7,
+        8,
         "the stable channel pins the ONNX Runtime asset per platform, the \
-         embedder, and three WebGPU packs"
+         embedder, three WebGPU packs, and the ADR-0049 CPU OCR pack"
     );
     let asset = assets
         .iter()
@@ -506,4 +506,34 @@ fn no_second_ort_runtime_asset() {
             asset.id
         );
     }
+}
+
+// ADR-0049 / SPEC-0009-R6: the stable channel pins the PP-OCRv6 tiny CPU OCR
+// pack, Apache-2.0, provider-neutral, inside O3, with every file under one
+// directory so the installed pack keeps `model.json`'s bare file names.
+#[test]
+fn committed_manifest_pins_the_cpu_ocr_pack() {
+    let verified = trusted();
+    let ocr: Vec<_> = verified
+        .manifest()
+        .assets
+        .iter()
+        .filter(|asset| asset.class == AssetClass::OcrPack)
+        .collect();
+    assert_eq!(ocr.len(), 1, "exactly one CPU OCR pack");
+    let pack = ocr[0];
+    assert_eq!(pack.id.as_str(), "ocr/ppocrv6-tiny/2ba1506c-2612ab37");
+    assert_eq!(pack.provider, "cpu");
+    assert_eq!(pack.platform.os, PlatformOs::Any);
+    assert_eq!(pack.license.spdx, "Apache-2.0");
+    assert!(pack.has_model_json());
+    let total = pack.total_bytes().expect("sized");
+    assert!(total <= 150_000_000, "O3: {total} bytes");
+    assert!(
+        pack.files
+            .iter()
+            .all(|file| file.path.starts_with("ocr/ppocrv6-tiny/")
+                && file.path.matches('/').count() == 2),
+        "every OCR file sits directly in ocr/ppocrv6-tiny/"
+    );
 }

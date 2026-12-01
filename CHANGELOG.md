@@ -11,7 +11,21 @@ roadmap (§6), with the date.
 
 ## Unreleased
 
+### Fixed
+- OCR now actually runs in the app: the engine loads the installed PP-OCRv6
+  tiny pack (`Engine::load_installed_ocr`) at startup (off the startup path),
+  after first-run provisioning, and when OCR is switched back on. Before this,
+  the OCR step had no production loader and scanned pages stayed `ImageOnly`.
+- First-run downloads no longer miss the ONNX Runtime library: the
+  `runtime/onnxruntime/1.32.0` files for Windows x64, Linux x64, and macOS arm64
+  are uploaded to the draft `assets-stable-2026.12.01` release the manifest
+  points at.
+
 ### Added
+- The PP-OCRv6 tiny CPU OCR pack (ADR-0049) in the `stable` manifest
+  (`ocr/ppocrv6-tiny/2ba1506c-2612ab37`, Apache-2.0, 6.3 MB) with its pack
+  recipe (`tools/model-export/recipes/ppocrv6-tiny/`), so first run installs it
+  with the default set.
 - A Windows build and install guide: prerequisites, PDFium staging, MSI/NSIS
   output, install and first-run checks, and troubleshooting
   ([`docs/user/build-and-install-windows.md`](docs/user/build-and-install-windows.md)).
