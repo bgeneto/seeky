@@ -35,6 +35,12 @@ roadmap (§6), with the date.
   call each. `SEEKY_INDEX_BATCH_SIZE` lets `seeky-bench` sweep the batch size.
 
 ### Fixed
+- The first-run download no longer crashes the app: the HTTPS transport now
+  selects the platform TLS stack (SChannel on Windows) and the OS trust store
+  explicitly. Before, ureq fell back to its default Rustls provider, which
+  this build does not compile in, and panicked on the first request. Checked
+  against the published `assets-stable-2026.12.01` release: the 194 MB
+  default set (runtime, model, OCR pack) downloads, verifies, and installs.
 - OCR now actually runs in the app: the engine loads the installed PP-OCRv6
   tiny pack (`Engine::load_installed_ocr`) at startup (off the startup path),
   after first-run provisioning, and when OCR is switched back on. Before this,
