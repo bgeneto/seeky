@@ -42,7 +42,9 @@ function CoverageBlock({ coverage }: { coverage: CoverageView }) {
   if (coverage.state === "unknown") return null;
 
   const counts =
-    coverage.total !== null && coverage.embedded !== null
+    coverage.state !== "not_ready" &&
+    coverage.total !== null &&
+    coverage.embedded !== null
       ? t("folders.coverage.counts", {
           embedded: i18n.number(coverage.embedded),
           total: i18n.number(coverage.total),

@@ -3,8 +3,23 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
+import { createElement } from "react";
+import { screen } from "@testing-library/react";
+
+import { FoldersView as FoldersScreen } from "../../src/indexing/FoldersView.tsx";
+import { foldersView } from "../../src/indexing/folders.ts";
 import { coverageView, displayRatio } from "../../src/indexing/status.ts";
-import { sampleCoverage } from "./folders-fixtures.ts";
+import en from "../../src/i18n/locales/en.json" with { type: "json" };
+import {
+  sampleCapabilities,
+  sampleCoverage,
+  sampleHealth,
+  sampleIndexStatus,
+  sampleRoot,
+} from "./folders-fixtures.ts";
+import { renderLocalized, resetDom } from "../support/render.tsx";
+
+const catalog = en as Record<string, string>;
 
 describe("per-root semantic coverage (SPEC-0014-R32)", () => {
   test("coverage_uses_exact_counts", () => {
@@ -94,5 +109,102 @@ describe("per-root semantic coverage (SPEC-0014-R32)", () => {
     assert.equal(unknown.ratio, null);
     assert.equal(unknown.displayRatio, null);
     assert.equal(unknown.total, null);
+  });
+
+  test("coverage_without_a_generation_shows_no_percentage_or_bar", () => {
+    // F2 of the 2026-12-01 validation: a root with no semantic generation
+    // showed "semantic not ready" beside `0 %` and an empty bar. With no
+    // generation there is nothing to measure, so the model offers no
+    // percentage, no bar width, and no `0 of 0` counts (R32, §5.9).
+    const view = coverageView(
+      sampleCoverage({
+        generation_id: null,
+        passages_total: 0,
+        passages_embedded: 0,
+        coverage: 0,
+      }),
+    );
+    assert.equal(view.state, "not_ready");
+    assert.equal(view.displayRatio, null);
+    assert.equal(view.barPercent, null);
+
+    const withPassages = coverageView(
+      sampleCoverage({
+        generation_id: null,
+        passages_total: 500,
+        passages_embedded: 0,
+        coverage: 0,
+      }),
+    );
+    assert.equal(withPassages.displayRatio, null, "never 0 %");
+    assert.equal(withPassages.barPercent, null, "no bar to animate");
+  });
+
+  test("the_not_ready_row_renders_only_the_localized_state", () => {
+    // SPEC-0014-R32: the row says the state and what to expect, and no
+    // percentage, bar, or count line accompanies it.
+    const view = foldersView({
+      roots: [sampleRoot({ id: "root-1", documents: 4 })],
+      coverage: [
+        sampleCoverage({
+          root_id: "root-1",
+          generation_id: null,
+          passages_total: 4,
+          passages_embedded: 0,
+          coverage: 0,
+        }),
+      ],
+      index: sampleIndexStatus(),
+      health: sampleHealth(),
+      capabilities: sampleCapabilities({
+        filename: "ready",
+        lexical: "ready",
+        semantic: "pending",
+      }),
+      provisioning: { assets: [], failure: null },
+      pendingScope: null,
+    });
+    renderLocalized(
+      createElement(FoldersScreen, {
+        view,
+        busy: false,
+        onAdd: () => undefined,
+        onRemove: () => undefined,
+        onToggleWatch: () => undefined,
+        onReindexRoot: () => undefined,
+        onReindexAll: () => undefined,
+        onCancel: () => undefined,
+        onPause: () => undefined,
+        onResume: () => undefined,
+        onFullSpeed: () => undefined,
+      }),
+    );
+
+    assert.ok(
+      screen.getByText(catalog["folders.coverage.notReady"]),
+      "the localized state renders",
+    );
+    // The same sentence is also the first-run note, so scope to "renders".
+    assert.ok(
+      screen.getAllByText(catalog["folders.coverage.notReadyDetail"]).length >=
+        1,
+      "the explanation renders",
+    );
+    assert.equal(
+      document.querySelector(".coverage-percent"),
+      null,
+      "no percentage beside an unavailable generation",
+    );
+    assert.equal(
+      document.querySelector(".coverage-bar"),
+      null,
+      "no progress bar for an unavailable generation",
+    );
+    assert.equal(
+      document.querySelector(".coverage-counts"),
+      null,
+      "no `0 of 0` counts without a generation",
+    );
+    resetDom();
   });
 });
