@@ -131,7 +131,7 @@ describe("provider diagnostics rows (SPEC-0014 R43)", () => {
       false,
       "an unknown schema is not interpreted",
     );
-    controller.dispose();
+    controller.stop();
   });
 });
 
@@ -160,7 +160,7 @@ describe("settings controller (SPEC-0014 R42, R43)", () => {
       "a channel envelope is merged into the retained stream",
     );
     assert.equal(controller.getState().diagnostics?.events[1], measuredQuery);
-    controller.dispose();
+    controller.stop();
   });
 
   test("config_snapshot_is_read_through_the_command", async () => {
@@ -188,7 +188,7 @@ describe("settings controller (SPEC-0014 R42, R43)", () => {
       1,
       "a second open reuses the value already read",
     );
-    controller.dispose();
+    controller.stop();
   });
 
   test("gpu_tier_offer_is_shown_once_per_session", async () => {
@@ -221,7 +221,7 @@ describe("settings controller (SPEC-0014 R42, R43)", () => {
       null,
       "a dismissed offer is not raised again in the same session",
     );
-    controller.dispose();
+    controller.stop();
   });
 
   test("provider_list_shows_state_driver_and_library_bytes", () => {
@@ -305,6 +305,6 @@ describe("settings status and paths (SPEC-0014 R42, R48)", () => {
     assert.ok(values.includes("fake-embedder"));
     assert.ok(values.includes("b".repeat(64)), "the engine's ranking hash");
     assert.ok(values.includes("a".repeat(64)), "the engine's snapshot hash");
-    controller.dispose();
+    controller.stop();
   });
 });

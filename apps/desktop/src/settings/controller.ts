@@ -88,7 +88,12 @@ export interface SettingsController {
   installWebgpuPack(): Promise<void>;
   /** R80–R81: remove the installed WebGPU pack. */
   removeWebgpuPack(): Promise<void>;
-  dispose(): void;
+  /**
+   * Teardown: drops both push subscriptions and ignores later calls.
+   * Reversible through `start()`, because React StrictMode's development
+   * effect replay runs setup, cleanup, setup without remounting.
+   */
+  stop(): void;
 }
 
 export function initialSettingsState(): SettingsState {
@@ -123,7 +128,7 @@ function isPolicyName(policy: string): policy is ProviderPolicyName {
 export function createSettingsController(api: SettingsApi): SettingsController {
   let state = initialSettingsState();
   let started = false;
-  let disposed = false;
+  let stopped = false;
   const listeners = new Set<() => void>();
   const unlisteners: Unsubscribe[] = [];
 
@@ -145,7 +150,7 @@ export function createSettingsController(api: SettingsApi): SettingsController {
   }
 
   function accept(diagnostics: ProviderDiagnostics) {
-    if (disposed) return;
+    if (stopped) return;
     if (!diagnosticsSupported(diagnostics)) {
       // A newer schema is shown as a localized notice, never guessed at.
       publish({
@@ -169,10 +174,10 @@ export function createSettingsController(api: SettingsApi): SettingsController {
   async function readDiagnostics() {
     try {
       const diagnostics = await api.getProviderDiagnostics();
-      if (disposed) return;
+      if (stopped) return;
       accept(diagnostics);
     } catch {
-      if (disposed) return;
+      if (stopped) return;
       publish({ ...state, diagnosticsError: "errors.settings.diagnostics" });
     }
   }
@@ -180,7 +185,7 @@ export function createSettingsController(api: SettingsApi): SettingsController {
   async function refreshCapabilities() {
     try {
       const projection = await api.getCapabilitiesProjection();
-      if (!disposed) {
+      if (!stopped) {
         publish({
           ...state,
           capabilities: projection.capabilities,
@@ -195,9 +200,9 @@ export function createSettingsController(api: SettingsApi): SettingsController {
   async function readNotices() {
     try {
       const notices = await api.getNotices();
-      if (!disposed) publish({ ...state, notices, noticesError: null });
+      if (!stopped) publish({ ...state, notices, noticesError: null });
     } catch {
-      if (!disposed) {
+      if (!stopped) {
         publish({ ...state, noticesError: "errors.settings.notices" });
       }
     }
@@ -206,11 +211,11 @@ export function createSettingsController(api: SettingsApi): SettingsController {
   async function readCodeIndexing() {
     try {
       const codeIndexing = await api.getCodeIndexing();
-      if (!disposed) {
+      if (!stopped) {
         publish({ ...state, codeIndexing, codeIndexingError: null });
       }
     } catch {
-      if (!disposed) {
+      if (!stopped) {
         publish({
           ...state,
           codeIndexing: false,
@@ -221,14 +226,16 @@ export function createSettingsController(api: SettingsApi): SettingsController {
   }
 
   function start() {
-    if (started || disposed) return;
+    // Idempotent per mount, and the way back from `stop()` after a replay.
+    if (started && !stopped) return;
     started = true;
+    stopped = false;
     // Subscribe first, then read, so no event between the two is lost; the
     // merge drops an event the initial read already carried (§4.8.2).
     void api
       .onProviderDiagnostics(accept)
       .then((off) => {
-        if (disposed) off();
+        if (stopped) off();
         else unlisteners.push(off);
       })
       .catch(() => undefined);
@@ -237,7 +244,7 @@ export function createSettingsController(api: SettingsApi): SettingsController {
         void refreshCapabilities();
       })
       .then((off) => {
-        if (disposed) off();
+        if (stopped) off();
         else unlisteners.push(off);
       })
       .catch(() => undefined);
@@ -250,14 +257,14 @@ export function createSettingsController(api: SettingsApi): SettingsController {
   async function openDiagnostics() {
     // The snapshot is fetched only here, never on startup or per search
     // (R42, §4.8.2), and a second open reuses the value already read.
-    if (disposed || state.snapshot !== null || state.snapshotLoading) return;
+    if (stopped || state.snapshot !== null || state.snapshotLoading) return;
     publish({ ...state, snapshotLoading: true, snapshotError: null });
     try {
       const snapshot = await api.configSnapshot();
-      if (disposed) return;
+      if (stopped) return;
       publish({ ...state, snapshot, snapshotLoading: false });
     } catch {
-      if (disposed) return;
+      if (stopped) return;
       publish({
         ...state,
         snapshotLoading: false,
@@ -267,13 +274,13 @@ export function createSettingsController(api: SettingsApi): SettingsController {
   }
 
   function dismissGpuOffer() {
-    if (disposed || state.offerDismissed) return;
+    if (stopped || state.offerDismissed) return;
     const offer = state.offer;
     // Hide immediately so one session shows the offer once (R44), then persist
     // (R62). A failed write puts the offer back; nothing is downloaded.
     publish({ ...state, offer: null, offerDismissed: true, offerError: null });
     void api.dismissWebgpuPackOffer().catch(() => {
-      if (disposed) return;
+      if (stopped) return;
       publish({
         ...state,
         offer,
@@ -284,11 +291,11 @@ export function createSettingsController(api: SettingsApi): SettingsController {
   }
 
   function resetGpuOffer() {
-    if (disposed) return;
+    if (stopped) return;
     void api
       .resetWebgpuPackOffer()
       .then((stillDismissed) => {
-        if (disposed) return;
+        if (stopped) return;
         publish({
           ...state,
           offerDismissed: stillDismissed,
@@ -296,32 +303,32 @@ export function createSettingsController(api: SettingsApi): SettingsController {
         });
       })
       .catch(() => {
-        if (disposed) return;
+        if (stopped) return;
         publish({ ...state, offerError: "errors.settings.gpuOffer" });
       });
   }
 
   async function setPolicy(policy: string) {
-    if (disposed || !isPolicyName(policy)) return;
+    if (stopped || !isPolicyName(policy)) return;
     try {
       await api.setProviderPolicy(policy);
-      if (!disposed) publish({ ...state, policyError: null });
+      if (!stopped) publish({ ...state, policyError: null });
     } catch {
-      if (!disposed) {
+      if (!stopped) {
         publish({ ...state, policyError: "errors.settings.policy" });
       }
     }
   }
 
   async function setCodeIndexing(enabled: boolean) {
-    if (disposed || state.codeIndexing === null) return;
+    if (stopped || state.codeIndexing === null) return;
     try {
       const codeIndexing = await api.setCodeIndexing(enabled);
-      if (!disposed) {
+      if (!stopped) {
         publish({ ...state, codeIndexing, codeIndexingError: null });
       }
     } catch {
-      if (!disposed) {
+      if (!stopped) {
         publish({
           ...state,
           codeIndexingError: "errors.settings.codeIndexing",
@@ -331,16 +338,16 @@ export function createSettingsController(api: SettingsApi): SettingsController {
   }
 
   async function installWebgpuPack() {
-    if (disposed || state.packAction !== null) return;
+    if (stopped || state.packAction !== null) return;
     publish({ ...state, packAction: "install", packError: null });
     try {
       await api.installWebgpuPack();
       await refreshCapabilities();
-      if (!disposed) {
+      if (!stopped) {
         publish({ ...state, packAction: null, packRestart: true });
       }
     } catch {
-      if (!disposed) {
+      if (!stopped) {
         publish({
           ...state,
           packAction: null,
@@ -351,16 +358,16 @@ export function createSettingsController(api: SettingsApi): SettingsController {
   }
 
   async function removeWebgpuPack() {
-    if (disposed || state.packAction !== null) return;
+    if (stopped || state.packAction !== null) return;
     publish({ ...state, packAction: "remove", packError: null });
     try {
       await api.removeWebgpuPack();
       await refreshCapabilities();
-      if (!disposed) {
+      if (!stopped) {
         publish({ ...state, packAction: null, packRestart: true });
       }
     } catch {
-      if (!disposed) {
+      if (!stopped) {
         publish({
           ...state,
           packAction: null,
@@ -370,8 +377,9 @@ export function createSettingsController(api: SettingsApi): SettingsController {
     }
   }
 
-  function dispose() {
-    disposed = true;
+  function stop() {
+    if (stopped) return;
+    stopped = true;
     for (const off of unlisteners.splice(0)) off();
   }
 
@@ -391,6 +399,6 @@ export function createSettingsController(api: SettingsApi): SettingsController {
     setCodeIndexing,
     installWebgpuPack,
     removeWebgpuPack,
-    dispose,
+    stop,
   };
 }
