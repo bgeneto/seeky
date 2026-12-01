@@ -78,3 +78,4 @@ Template: [`_template.md`](_template.md).
 | [0053](0053-webgpu-replaces-cuda.md) | WebGPU replaces CUDA as the 1.0 GPU acceleration path (supersedes 0050) | Accepted (maintainer direction, 2026-11-30) |
 | [0054](0054-query-class-weighted-fusion-default.md) | Query-class-weighted RRF (`u0b-cand-b`) as the 1.0 progressive fusion default (supersedes progressive fusion part of 0035/0051) | Accepted (maintainer decision, 2026-12-01) |
 | [0055](0055-strict-boolean-and-phrase-search.md) | Strict Boolean and exact-phrase search (amends SPEC-0010 R14) | Accepted (maintainer decision, 2026-12-01) |
+| [0056](0056-indexing-batch-window-default.md) | Indexing batch window default: 128 passages, 32,768 tokens (by the batch sweep) | Accepted (maintainer-directed, 2026-12-01) |

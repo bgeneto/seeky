@@ -12,6 +12,9 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Changed
+- The default indexing window is 128 passages and 32,768 tokens (was 32 and
+  8,192), chosen by the `sdc-s` batch sweep (ADR-0056): from 8 to 128,
+  throughput rises on CPU and WebGPU, then stays flat.
 - Semantic indexing is about 3.8× faster on `sdc-s`: picking the next job
   no longer recounts every passage's vectors (`coverage()`) on each claim,
   which made indexing quadratic in the number of files; it reads only the ids

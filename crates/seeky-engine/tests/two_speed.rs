@@ -550,8 +550,8 @@ fn fast_commit_writes_signature_hash_simhash_and_language() -> common::TestResul
 
 fn long_document_corpus(test_dir: &TestDir) -> Result<PathBuf, Box<dyn std::error::Error>> {
     let corpus = test_dir.join("corpus");
-    // ~50 KB of text: several windows under the governed token budget.
-    write(&corpus.join("long.txt"), &long_document(200))?;
+    // ~200 KB of text: several windows under the governed token budget.
+    write(&corpus.join("long.txt"), &long_document(800))?;
     Ok(corpus)
 }
 
@@ -1565,7 +1565,7 @@ fn kill_during_semantic_batch_keeps_vectors_and_replays() -> common::TestResult 
 
     let test_dir = TestDir::new("two-speed-crash-semantic")?;
     let corpus = test_dir.join("corpus");
-    let content = long_document(200);
+    let content = long_document(800);
     write(&corpus.join("long.txt"), &content)?;
     let path = corpus.join("long.txt");
     // Seed the durable state directly: one committed fast file, one active
@@ -1692,10 +1692,10 @@ fn kill_during_semantic_batch_keeps_vectors_and_replays() -> common::TestResult 
 fn full_speed_raises_thread_priority_and_batch_bounds() -> common::TestResult {
     let test_dir = TestDir::new("two-speed-r3")?;
     let corpus = test_dir.join("corpus");
-    write(&corpus.join("long-a.txt"), &long_document(400))?;
+    write(&corpus.join("long-a.txt"), &long_document(1600))?;
     write(
         &corpus.join("long-b.txt"),
-        &format!("Second document. {}", long_document(401)),
+        &format!("Second document. {}", long_document(1601)),
     )?;
     let recorder = Arc::new(Recorder::default());
     let gate = Gate::new();

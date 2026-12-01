@@ -662,9 +662,12 @@ pub struct GovernorHint {
 }
 
 /// Default indexing batch size (passages per `embed_passages` window).
-pub const DEFAULT_INDEXING_BATCH_SIZE: usize = 32;
+pub const DEFAULT_INDEXING_BATCH_SIZE: usize = 128;
 /// Default indexing token budget per window.
-pub const DEFAULT_INDEXING_BATCH_TOKENS: usize = 8192;
+pub const DEFAULT_INDEXING_BATCH_TOKENS: usize = 32_768;
+/// Floor of the token budget the batch knob derives (256 estimated tokens per
+/// passage, never below one 8192-token window).
+const MIN_INDEXING_BATCH_TOKENS: usize = 8192;
 /// Benchmark knob for the batch-size sweep (SPEC-0007-R19 v0.6): a positive
 /// integer replaces the default batch size and scales the token budget with it
 /// (256 estimated tokens per passage). Like `SEEKY_CHUNK_PROFILE`, it exists so
@@ -682,7 +685,7 @@ fn batch_defaults_from(value: Option<&str>) -> (usize, usize) {
     match value.and_then(|text| text.trim().parse::<usize>().ok()) {
         Some(size) if size > 0 => (
             size,
-            DEFAULT_INDEXING_BATCH_TOKENS.max(size.saturating_mul(256)),
+            MIN_INDEXING_BATCH_TOKENS.max(size.saturating_mul(256)),
         ),
         _ => (DEFAULT_INDEXING_BATCH_SIZE, DEFAULT_INDEXING_BATCH_TOKENS),
     }
@@ -706,9 +709,9 @@ mod batch_default_tests {
 
     #[test]
     fn batch_knob_scales_tokens_and_ignores_invalid_values() {
-        assert_eq!(batch_defaults_from(None), (32, 8192));
-        assert_eq!(batch_defaults_from(Some("0")), (32, 8192));
-        assert_eq!(batch_defaults_from(Some("abc")), (32, 8192));
+        assert_eq!(batch_defaults_from(None), (128, 32_768));
+        assert_eq!(batch_defaults_from(Some("0")), (128, 32_768));
+        assert_eq!(batch_defaults_from(Some("abc")), (128, 32_768));
         assert_eq!(batch_defaults_from(Some("8")), (8, 8192));
         assert_eq!(batch_defaults_from(Some("128")), (128, 32_768));
     }
@@ -746,8 +749,8 @@ impl Default for SessionConfig {
             query_intra_op_threads: default_query_threads(),
             indexing_intra_op_threads: default_indexing_threads(),
             inter_op_threads: 1,
-            indexing_max_batch_size: 32,
-            indexing_max_batch_tokens: 8192,
+            indexing_max_batch_size: indexing_batch_defaults().0,
+            indexing_max_batch_tokens: indexing_batch_defaults().1,
             truncation_dimension: None,
             allow_review_required_license: false,
         }

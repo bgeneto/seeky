@@ -22,6 +22,14 @@ Entry format:
 
 ## Entries
 
+### D-0184 — Indexing window default 128 passages / 32,768 tokens, chosen by the sweep (2026-12-01)
+- By: Wave C session, maintainer-directed ("won't a bench decide?"), WP-3.2 / WP-5.11
+- Question: which default batch window should 1.0 ship, now that cross-file windows can fill it?
+- Options: keep 32/8,192; take the fastest measured point (256); take the smallest size on the plateau (128).
+- Chosen: 128 passages and 32,768 tokens (ADR-0056). The sweep after the claim fix shows a clear rise up to 128 on both backends and a flat plateau above it, inside single-run noise; the smaller window yields to queries sooner. The sweep also exposed the quadratic `coverage()` call in `claim()`, fixed in `f6e5168`.
+- Revert: set the two constants back; tests use longer fixtures either way.
+- Links: `docs/benchmarks/results/2026-12-01-batch-sweep/report.md`, ADR-0056, SPEC-0007-R19 v0.6.
+
 ### D-0183 — OCR Stage B: ADR-0049 stands for 1.0 with O2 and S2/S5 misses reported (2026-12-01)
 - By: Wave C session (U1 slice 5), WP-3.8
 - Question: the OCR Stage B report measured O1 550 ms p95 (pass), O3 6.29 MB (pass), O4b 0/200 (pass), but O2 1.064 GB added RSS against 1.0 GB and, while OCR ran back to back on a normal-priority thread, S2 138.9 ms p95 against 120 ms and S5 1.82 against 1.5. O4a could not be measured (no ground truth). Does PP-OCRv6 tiny stay the default?

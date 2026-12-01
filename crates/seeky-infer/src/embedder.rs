@@ -26,9 +26,10 @@ pub(crate) struct BatchCaps {
 
 impl Default for BatchCaps {
     fn default() -> Self {
+        let (max_batch_size, max_batch_tokens) = seeky_core::indexing_batch_defaults();
         Self {
-            max_batch_size: 32,
-            max_batch_tokens: 8192,
+            max_batch_size,
+            max_batch_tokens,
         }
     }
 }
