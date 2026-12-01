@@ -24,12 +24,12 @@ para Windows está disponível apenas em inglês.
 
 ## Estado atual
 
-O Seeky está na versão **0.1.0**, uma prova de conceito para Windows. Alguns
+O Seeky está na versão **0.6.0**, uma prova de conceito para Windows. Alguns
 fluxos descritos aqui fazem parte do produto aprovado mas ainda não existem na
 compilação atual. Todas as páginas os assinalam como **previsto**, em vez de os
 descrever como funcionalidades disponíveis.
 
-| Área | Compilação atual (0.1.0) | Objetivo 1.0 |
+| Área | Compilação atual (0.6.0) | Objetivo 1.0 |
 |---|---|---|
 | Instalação | Compilada e executada a partir do repositório, Windows x64 | Instaladores assinados para Windows, macOS e Linux |
 | Pesquisa | Nome, palavras (BM25) e significado quando há um modelo local configurado | Resultados progressivos Instant → Hybrid → Refined |
