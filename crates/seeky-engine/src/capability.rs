@@ -25,7 +25,7 @@ use seeky_core::{
     SpaceRecipe, ThirdPartyNotices,
 };
 use seeky_provision::{
-    LicenseGate, NoticesError, ProvisionError, ProvisionEvent, ProvisionEventSink,
+    InstalledAssets, LicenseGate, NoticesError, ProvisionError, ProvisionEvent, ProvisionEventSink,
     ProvisionOutcome, ProvisionPlan, ProvisionSnapshot, Provisioner, SemanticParity, TargetProfile,
     build_notices, embedded_manifest_bytes, parse_manifest,
 };
@@ -238,6 +238,26 @@ pub trait ProvisionStatusSource: Send + Sync + 'static {
     fn webgpu_library(&self) -> Option<PathBuf> {
         None
     }
+
+    /// The installed ONNX Runtime library, resolved by asset ID
+    /// (SPEC-0013-R22, R43).
+    ///
+    /// The default is `None`, so a test double that only knows capabilities
+    /// keeps working; the real [`Provisioner`] answers from the installed set.
+    fn runtime_library(&self) -> Option<PathBuf> {
+        None
+    }
+
+    /// The installed model pack directory, resolved by asset ID
+    /// (SPEC-0013-R22).
+    fn model_dir(&self) -> Option<PathBuf> {
+        None
+    }
+
+    /// The installed PDFium library, resolved by asset ID (SPEC-0013-R22).
+    fn pdfium_library(&self) -> Option<PathBuf> {
+        None
+    }
 }
 
 impl ProvisionStatusSource for Provisioner {
@@ -307,6 +327,20 @@ impl ProvisionStatusSource for Provisioner {
         })?;
         asset.file(FileRole::RuntimeLib)?;
         self.file_path(&asset.id, FileRole::RuntimeLib)
+    }
+
+    fn runtime_library(&self) -> Option<PathBuf> {
+        // SPEC-0013-R22: the installed set, by asset ID, exactly as the engine
+        // resolves it before the provisioner is attached.
+        InstalledAssets::read(&self.config().data_dir).runtime_library()
+    }
+
+    fn model_dir(&self) -> Option<PathBuf> {
+        InstalledAssets::read(&self.config().data_dir).embedding_model_dir()
+    }
+
+    fn pdfium_library(&self) -> Option<PathBuf> {
+        InstalledAssets::read(&self.config().data_dir).pdfium_library()
     }
 }
 
@@ -442,6 +476,36 @@ impl ProvisioningLink {
             .read()
             .ok()
             .and_then(|source| source.as_ref().and_then(|source| source.webgpu_library()))
+    }
+
+    /// The installed ONNX Runtime library (SPEC-0013-R22, R43).
+    ///
+    /// Read after a first-run install, so an engine that opened with nothing
+    /// provisioned can still load the runtime once it arrives.
+    #[must_use]
+    pub fn runtime_library(&self) -> Option<PathBuf> {
+        self.source
+            .read()
+            .ok()
+            .and_then(|source| source.as_ref().and_then(|source| source.runtime_library()))
+    }
+
+    /// The installed model pack directory (SPEC-0013-R22).
+    #[must_use]
+    pub fn model_dir(&self) -> Option<PathBuf> {
+        self.source
+            .read()
+            .ok()
+            .and_then(|source| source.as_ref().and_then(|source| source.model_dir()))
+    }
+
+    /// The installed PDFium library (SPEC-0013-R22).
+    #[must_use]
+    pub fn pdfium_library(&self) -> Option<PathBuf> {
+        self.source
+            .read()
+            .ok()
+            .and_then(|source| source.as_ref().and_then(|source| source.pdfium_library()))
     }
 
     /// Whether a provisioner is attached.
