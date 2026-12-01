@@ -20,7 +20,7 @@ SPEC-0015-R20 built_artifact_has_no_update_or_release_manifest_fetch  # not writ
 SPEC-0007-R11 bulk_jobs_run_between_user_work  # not written yet
 SPEC-0015-R2 bundle_resources_list_only_shipping_files  # not written yet
 SPEC-0015-R1 bundle_targets_are_explicit_per_platform  # not written yet
-SPEC-0007-R22 cache_hit_skips_inference  # likely renamed: closest existing test rerank_cache_hit_avoids_inference
+SPEC-0007-R22 cache_hit_skips_inference  # not written yet; the rerank cache test covers SPEC-0010-R47, not this
 SPEC-0007-R41 cancel_indexing_cancels_the_scope_and_unblocks_index_path  # not written yet
 SPEC-0007-R12 cancelled_lane_resumes_without_rework  # not written yet
 SPEC-0015-R25 cargo_deny_licenses_green_at_tag  # not written yet
@@ -43,7 +43,6 @@ SPEC-0004-R12 code_enabled_root_adds_only_code  # not written yet
 SPEC-0004-R12 code_queries_require_code_enabled_configuration  # not written yet
 SPEC-0003-R16 config_hash_is_stable_and_path_independent  # likely renamed: closest existing test ranking_config_hash_is_stable_and_platform_independent
 SPEC-0015-R10 config_hash_is_the_evaluation_snapshot_digest  # not written yet
-SPEC-0002-R16 config_resolves_poc_locations  # likely renamed: closest existing test config_resolves_explicit_locations
 SPEC-0003-R24 constructed_cross_lingual_pairs_are_stable  # not written yet
 SPEC-0007-R24 copy_of_an_indexed_file_embeds_no_new_passages  # not written yet
 SPEC-0004-R2 core_rejects_ineligible_or_missing_license  # not written yet
@@ -55,9 +54,8 @@ SPEC-0010-R20 dedupe_never_resurrects_filtered_document  # not written yet
 SPEC-0004-R12 default_root_contains_no_source_code  # not written yet
 SPEC-0007-R42 deleted_file_is_absent_from_the_next_snapshot  # not written yet
 SPEC-0010-R35 dense_calibration_does_not_rescale_lexical_or_filename  # not written yet
-SPEC-0010-R35 dense_calibration_precedes_ranking  # likely renamed: closest existing test dense_calibration_precedes_the_ranking
 SPEC-0015-R26 deny_ignores_have_justification_and_expiry  # not written yet
-SPEC-0015-R30 dev_overrides_absent_from_release  # likely renamed: closest existing test dev_override_is_absent_in_release_build
+SPEC-0015-R30 dev_overrides_absent_from_release  # not written yet; the provision signature test covers R14, not the release scan
 SPEC-0004-R3 different_seed_changes_corpus_hash_without_host_nondeterminism  # not written yet
 SPEC-0015-R9 digest_mismatch_fails_the_release  # not written yet
 SPEC-0004-R18 document_qrels_validate_grades_and_references  # not written yet
@@ -68,12 +66,10 @@ SPEC-0004-R10 each_version_has_distinct_document_id  # not written yet
 SPEC-0012-R43 explicit_webgpu_and_backend_webgpu_resolve_to_webgpu_with_cpu_fallback  # not written yet
 SPEC-0004-R25 explicit_zero_is_distinct_from_unjudged  # not written yet
 SPEC-0007-R16 fast_commit_uses_one_writer_transaction_per_batch  # not written yet
-SPEC-0010-R17 filter_is_applied_before_the_first_ranking_stage  # likely renamed: closest existing test inline_filter_is_applied_before_the_first_ranking_stage
 SPEC-0004-R24 frozen_pool_has_no_unjudged_candidate  # not written yet
 SPEC-0004-R16 full_query_set_meets_category_and_split_minima  # not written yet
 SPEC-0012-R3 gate_r3_peak_rss_with_accelerator  # not written yet
 SPEC-0012-R6 gate_r6_warm_start_with_compiled_cache  # not written yet
-SPEC-0011-R32 highlight_ranges_are_valid_into_the_snippet_text  # likely renamed: closest existing test highlight_ranges_are_valid_into_the_hit_snippet
 SPEC-0004-R4 ids_and_target_hashes_survive_regeneration  # not written yet
 SPEC-0008-R8 image_only_pdf_keeps_its_filename_entry_with_a_typed_reason  # not written yet
 SPEC-0007-R41 index_path_runs_through_the_scheduler_and_is_single_flight  # not written yet
@@ -116,7 +112,6 @@ SPEC-0004-R11 only_injected_spans_are_boilerplate  # not written yet
 SPEC-0009-R2 os_component_tier_loads_no_graph_and_no_session  # not written yet
 SPEC-0004-R19 passage_qrels_validate_grades_and_target_hashes  # not written yet
 SPEC-0008-R15 passages_have_no_language_column  # not written yet
-SPEC-0007-R9 pending_jobs_replay_after_kill  # likely renamed: closest existing test pending_jobs_replay_after_a_restart
 SPEC-0007-R20 pipeline_backpressure_is_bounded  # not written yet
 SPEC-0007-R36 pipeline_errors_are_typed_without_free_text  # not written yet
 SPEC-0004-R24 pool_is_depth_20_union_of_all_systems  # not written yet

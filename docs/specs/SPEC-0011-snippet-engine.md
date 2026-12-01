@@ -448,7 +448,7 @@ fakes of the SPEC-0005 traits.
 | `scorer_cache_hit_avoids_model_call`, `scorer_cache_is_bounded_and_not_persisted`, `scorer_cache_key_never_appears_in_logs` | unit | R29 |
 | `hybrid_emits_before_any_snippet_is_computed`, `snippet_degradation_reports_the_snippets_stage` + inspection | integration / unit | R30 |
 | `v1_search_results_and_payload_are_unchanged`, `golden_lexical`, `golden_hybrid_cpu`, `search_hit_snippet_is_the_snippet_text` | integration (`seeky-engine`) / unit | R31 |
-| `highlight_ranges_are_valid_into_the_snippet_text` + inspection | unit / inspection | R32 |
+| `highlight_ranges_are_valid_into_the_hit_snippet` (engine, `tests/progressive_sessions.rs`) + inspection | unit / inspection | R32 |
 
 Timing and concurrency tests use a fake clock, barriers, and channels; never
 `sleep` (AGENTS.md §6). Unit tests never assert ranking quality; snippet quality
@@ -575,6 +575,7 @@ needed, and §7 Q5 records the user-visible snippet-string change.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.1 | 2026-12-01 | Records only: section 6.1 now names the test that exists for R32 (`highlight_ranges_are_valid_into_the_hit_snippet`), as `tools/spec-tests` reports it; no requirement text changed. |
 | 0.1 | 2026-11-29 | Initial Draft for WP-4.10 |
 | 0.2 | 2026-11-29 | First-review revision: added the character-span → byte-range rule and its tests (R33, §4.3); defined the two snippet metrics in §6.2 so the adoption gate is measurable (R28); `RankingStage::Snippets` and the `SnippetScorer*` degrade reasons now name a real event (R26, R30); named the query-priority batch method and its cap (R25, §7 Q2); determinism qualified to a fixed scorer outcome (R15); plus the review's non-blocking corrections (bare-slice v1 string, char-based window bounds, evaluation depth cap, tokenizer budgets, S3-headroom precedence, engine enum values, analyzer-version folding tables, golden exclusion note) |
 | 0.2 | 2026-11-29 | Delegated acceptance (ADR-0029) after the re-review of v0.2: status set to `Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029)`; the SPEC-0008 reference now links the accepted document (rebase onto `0eea3fa`); no requirement text changed. Decision log D-0029, D-0031, D-0033. |

@@ -287,7 +287,7 @@ runtime behavior is unchanged.
 | `index_path_calls_are_serialized` | R11 |
 | `spans_carry_no_content_or_paths` | R13 |
 | `shutdown_stops_watchers` | R14 |
-| `config_resolves_poc_locations` | R16 |
+| `config_resolves_explicit_locations` | R16 |
 | The 9 PoC tests in their new crates | R15 |
 
 ### 6.2 Benchmark gates
@@ -317,6 +317,7 @@ behavior. Index and search timings must not be claimed better or worse.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.12 | 2026-12-01 | Records only: section 6.1 now names the test that exists for R16 (`config_resolves_explicit_locations`, `inline_filter_is_applied_before_the_first_ranking_stage`, `dense_calibration_precedes_the_ranking`, `highlight_ranges_are_valid_into_the_hit_snippet`, `pending_jobs_replay_after_a_restart`), as `tools/spec-tests` reports them; no requirement text changed. |
 | 0.12 | 2026-11-30 | §4.3 lists `EngineError::NetworkRoot` (maintainer decision D-0147, [ADR-0052](../adr/0052-network-roots-are-refused.md)): `add_root` and `index_path` refuse UNC and device roots before canonicalizing; the shell maps it to a stable code the UI localizes. Additive variant; no requirement ID changes. |
 | 0.11 | 2026-11-30 | **Accepted §11 (delegated: llm:grok@2026-11-30, 2026-11-30, ADR-0029).** No requirement text changed at acceptance. R50–R60 stay Open for WP-7.10. |
 | 0.11 | 2026-11-30 | Review correction (PR #138, still Draft): a `search.history.enabled` value other than absent, `1`, and `0` makes `record_search` return `Ok(None)` and write nothing, does not change the key, and does not take the R56 wipe. Open still age- and cap-evicts that value with the R55 mechanism (R54). `search_history_enabled()` returns `false`, so the Settings switch shows off. §11.5.2 and §11.7 Q5 match. `unknown_enabled_value_does_not_record_or_delete` keeps an in-policy row and removes an over-age row. R1–R49 are unchanged. Not Accepted. |
