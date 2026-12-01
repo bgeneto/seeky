@@ -97,6 +97,8 @@ export const COMMANDS = {
   setCodeIndexing: "set_code_indexing",
   getRerankingEnabled: "get_reranking_enabled",
   setRerankingEnabled: "set_reranking_enabled",
+  getOcrEnabled: "get_ocr_enabled",
+  setOcrEnabled: "set_ocr_enabled",
   dismissWebgpuPackOffer: "dismiss_webgpu_pack_offer",
   resetWebgpuPackOffer: "reset_webgpu_pack_offer",
   getUseGpuForBackgroundIndexing: "get_use_gpu_for_background_indexing",
@@ -258,6 +260,10 @@ export interface SettingsApi {
   getRerankingEnabled(): Promise<boolean>;
   /** WP-4.8 / U5 (D-0177): persist the opt-in reranking setting. */
   setRerankingEnabled(enabled: boolean): Promise<boolean>;
+  /** WP-3.8 slice 4 (ADR-0049): read `ocr.enabled` (on by default). */
+  getOcrEnabled(): Promise<boolean>;
+  /** WP-3.8 slice 4 (ADR-0049): persist `ocr.enabled`. */
+  setOcrEnabled(enabled: boolean): Promise<boolean>;
   /** R62: persist dismissal of the GPU-tier offer. Nothing is downloaded. */
   dismissWebgpuPackOffer(): Promise<boolean>;
   /** R62: clear the dismissal so the engine may raise the offer again. */
@@ -502,6 +508,19 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
       );
       if (typeof value !== "boolean") {
         throw new Error("set_reranking_enabled returned no value");
+      }
+      return value;
+    },
+    async getOcrEnabled() {
+      const value = await transport.invoke<unknown>(COMMANDS.getOcrEnabled);
+      return value !== false;
+    },
+    async setOcrEnabled(enabled) {
+      const value = await transport.invoke<unknown>(COMMANDS.setOcrEnabled, {
+        enabled,
+      });
+      if (typeof value !== "boolean") {
+        throw new Error("set_ocr_enabled returned no value");
       }
       return value;
     },

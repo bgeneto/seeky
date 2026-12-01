@@ -525,6 +525,8 @@ struct Inner {
     /// The OCR step the semantic lane runs, and the engine a capability
     /// transition installs into it (SPEC-0009-R14, R22).
     ocr: Arc<crate::indexing::OcrLane>,
+    /// Whether OCR is enabled (`ocr.enabled`, default on per ADR-0049).
+    ocr_enabled: AtomicBool,
 }
 
 /// Bounded process-local LRU of query embeddings (SPEC-0002 §10.5.6).
@@ -1485,6 +1487,7 @@ impl Engine {
             start_paused,
             code_indexing,
             reranking_enabled,
+            ocr_enabled,
         ) = {
             let snapshot = store.read()?;
             let backend = snapshot
@@ -1508,6 +1511,10 @@ impl Engine {
             let reranking_enabled = snapshot
                 .get_setting("search.reranking_enabled")?
                 .is_some_and(|value| value == "1" || value == "true");
+            // ADR-0049 decision 2: OCR is on by default (`ocr.enabled = true`).
+            let ocr_enabled = snapshot
+                .get_setting("ocr.enabled")?
+                .is_none_or(|value| value == "1" || value == "true");
             (
                 backend,
                 provider_settings,
@@ -1516,6 +1523,7 @@ impl Engine {
                 start_paused,
                 code_indexing,
                 reranking_enabled,
+                ocr_enabled,
             )
         };
         let (watch_tx, watch_rx) = mpsc::channel();
@@ -1671,6 +1679,7 @@ impl Engine {
             clock: RwLock::new(clock),
             extensions: Mutex::new(None),
             ocr,
+            ocr_enabled: AtomicBool::new(ocr_enabled),
         });
         let engine = Engine {
             inner,
@@ -2110,6 +2119,33 @@ impl Engine {
             ranking.rerank.enabled = enabled;
         }
         install_reranker(&self.inner);
+        Ok(enabled)
+    }
+
+    /// Whether OCR is enabled (ADR-0049 decision 2, SPEC-0009 §4.5).
+    ///
+    /// On by default (`ocr.enabled = true`). Turning it off stops new OCR work
+    /// and leaves text-layer and filename search unchanged.
+    #[must_use]
+    pub fn ocr_enabled(&self) -> bool {
+        self.inner.ocr_enabled.load(Ordering::Acquire)
+    }
+
+    /// Persist `ocr.enabled` and apply it to the engine (ADR-0049, WP-3.8 slice 4).
+    ///
+    /// # Errors
+    ///
+    /// A typed store failure when persisting the setting.
+    pub fn set_ocr_enabled(&self, enabled: bool) -> Result<bool> {
+        self.inner
+            .store
+            .writer()
+            .submit(WriteCommand::Settings(vec![(
+                "ocr.enabled".to_owned(),
+                flag_setting(enabled).to_owned(),
+            )]))?
+            .wait()?;
+        self.inner.ocr_enabled.store(enabled, Ordering::Release);
         Ok(enabled)
     }
 

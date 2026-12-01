@@ -60,6 +60,9 @@ export type SettingsState = {
    */
   rerankingEnabled: boolean | null;
   rerankingError: MessageKey | null;
+  /** WP-3.8 slice 4 (ADR-0049): `ocr.enabled`, on by default. */
+  ocrEnabled: boolean | null;
+  ocrError: MessageKey | null;
   /**
    * The engine's `search_history_enabled()` value. `null` until read; never
    * updated optimistically (SPEC-0014-R76).
@@ -111,6 +114,8 @@ export interface SettingsController {
   setCodeIndexing(enabled: boolean): Promise<void>;
   /** WP-4.8 / U5 (D-0177): `set_reranking_enabled`. The reply replaces the shown value. */
   setRerankingEnabled(enabled: boolean): Promise<void>;
+  /** WP-3.8 slice 4 (ADR-0049): `set_ocr_enabled`. The reply replaces the shown value. */
+  setOcrEnabled(enabled: boolean): Promise<void>;
   /** R76: opens the turn-off dialog and stops recording immediately. */
   requestDisableSearchHistory(): void;
   /** R76: closes the turn-off dialog, keeps entries, and resumes recording. */
@@ -149,6 +154,8 @@ export function initialSettingsState(): SettingsState {
     codeIndexingError: null,
     rerankingEnabled: null,
     rerankingError: null,
+    ocrEnabled: null,
+    ocrError: null,
     searchHistoryEnabled: null,
     searchHistoryError: null,
     searchHistoryDisableDialogOpen: false,
@@ -312,6 +319,24 @@ export function createSettingsController(
     }
   }
 
+  async function readOcrEnabled() {
+    if (!api.getOcrEnabled) return;
+    try {
+      const ocrEnabled = await api.getOcrEnabled();
+      if (!stopped) {
+        publish({ ...state, ocrEnabled, ocrError: null });
+      }
+    } catch {
+      if (!stopped) {
+        publish({
+          ...state,
+          ocrEnabled: true,
+          ocrError: "errors.settings.ocr",
+        });
+      }
+    }
+  }
+
   async function readUseGpuForBackgroundIndexing() {
     if (!api.getUseGpuForBackgroundIndexing) return;
     try {
@@ -374,6 +399,7 @@ export function createSettingsController(
     void readNotices();
     void readCodeIndexing();
     void readRerankingEnabled();
+    void readOcrEnabled();
     void readSearchHistoryEnabled();
     void readUseGpuForBackgroundIndexing();
   }
@@ -474,6 +500,20 @@ export function createSettingsController(
           ...state,
           rerankingError: "errors.settings.reranking",
         });
+      }
+    }
+  }
+
+  async function setOcrEnabled(enabled: boolean) {
+    if (stopped || !api.setOcrEnabled) return;
+    try {
+      const persisted = await api.setOcrEnabled(enabled);
+      if (!stopped) {
+        publish({ ...state, ocrEnabled: persisted, ocrError: null });
+      }
+    } catch {
+      if (!stopped) {
+        publish({ ...state, ocrError: "errors.settings.ocr" });
       }
     }
   }
@@ -658,6 +698,7 @@ export function createSettingsController(
     setPolicy,
     setCodeIndexing,
     setRerankingEnabled,
+    setOcrEnabled,
     requestDisableSearchHistory,
     cancelDisableSearchHistory,
     confirmDisableSearchHistory,

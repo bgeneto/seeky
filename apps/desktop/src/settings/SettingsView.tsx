@@ -312,6 +312,38 @@ export function SettingsView({
             </p>
           )}
         </div>
+        {/* WP-3.8 slice 4 (ADR-0049): CPU OCR switch, on by default. */}
+        <div className="code-indexing-row">
+          <div className="preference-row">
+            <span id="ocr-enabled-label">
+              {t("settings.indexing.ocr.label")}
+            </span>
+            <button
+              type="button"
+              className="code-indexing-switch"
+              role="switch"
+              aria-labelledby="ocr-enabled-label"
+              aria-checked={state.ocrEnabled ?? true}
+              onClick={() => {
+                const current = state.ocrEnabled ?? true;
+                void controller.setOcrEnabled(!current);
+              }}
+            >
+              {t(
+                (state.ocrEnabled ?? true)
+                  ? "settings.indexing.ocr.on"
+                  : "settings.indexing.ocr.off",
+              )}
+            </button>
+          </div>
+          <p>{t("settings.indexing.ocr.effect")}</p>
+          <p className="muted">{t("settings.indexing.ocr.note")}</p>
+          {state.ocrError !== null && (
+            <p className="diagnostics-error" role="alert">
+              {t(state.ocrError)}
+            </p>
+          )}
+        </div>
       </div>
 
       {/* WP-4.8 / U5 (D-0177): opt-in progressive reranking (10x1). Off by default. */}

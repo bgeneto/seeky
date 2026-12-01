@@ -387,6 +387,22 @@ pub(crate) fn set_reranking_enabled(
         .map_err(|error| error.to_string())
 }
 
+/// WP-3.8 slice 4 (ADR-0049): read the `ocr.enabled` toggle (on by default).
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
+pub(crate) fn get_ocr_enabled(state: State<'_, Engine>) -> bool {
+    state.ocr_enabled()
+}
+
+/// WP-3.8 slice 4 (ADR-0049): persist the `ocr.enabled` toggle.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
+pub(crate) fn set_ocr_enabled(state: State<'_, Engine>, enabled: bool) -> Result<bool, String> {
+    state
+        .set_ocr_enabled(enabled)
+        .map_err(|error| error.to_string())
+}
+
 /// SPEC-0012-R12, SPEC-0014-R67: `auto`, `cpu`, or `webgpu` for new sessions.
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
