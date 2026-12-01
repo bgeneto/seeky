@@ -12,6 +12,12 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Changed
+- The plan's status table is true again (v2.3): §15.2 has one row per phase in
+  order instead of six phases reading "Not started" while §15.3 carried their
+  work, WP-2.6, 2.11, 2.12, 3.9, 4.1 and 4.9 close as Done with their
+  measurement leftovers named and pointed at the work package that owns them,
+  and WP-4.2 (the app never supplies `now`, the extensions, or the roots) and
+  WP-5.10 (SPEC-0012 R39–R45 still Open) go back to In progress (D-0162).
 - **WebGPU replaces CUDA as the 1.0 GPU acceleration path (ADR-0053).** The
   opt-in pack now runs the same deployed models through ONNX Runtime's native
   WebGPU execution provider on Windows x64 (D3D12), Linux x64 (Vulkan), and

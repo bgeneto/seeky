@@ -22,6 +22,39 @@ Entry format:
 
 ## Entries
 
+### D-0162 — Six work packages close as Done with their leftovers moved to the row that owns them, and two go back to In progress (2026-12-01)
+- By: `vibe:orchestrator` (audit C-P6, C-P7, C-P8, C-P11), plan §15.1 rule 1
+- Question: the plan's §15.3 rows for WP-2.6, 2.11, 2.12, 3.9, 4.1 and 4.9
+  are In progress although every deliverable in §7 is merged; what remains in
+  each is a measurement that another work package owns or one §16 lists.
+  WP-4.2 and WP-5.10 are marked Done although an open requirement sits in
+  their own row.
+- Options: (A) leave every row as it is and let §15.3 stay wrong; (B) close
+  the six with the leftover named and the owning row pointed at, and reopen the
+  two whose requirement is not proven; (C) close all six and drop the
+  leftovers silently.
+- Chosen: (B). Rule 1 says a WP is Done when every §7 deliverable is merged and
+  partial delivery is In progress with the remainder in Notes; none of the six
+  has an undelivered §7 item, so keeping them open misreports the programme and
+  the measurement leftovers are invisible. Each leftover is now named with the row
+  that owns it: the deployed-pack challenger rerun (WP-2.6 Stage C leftovers)
+  and the `sdc-v2`/`mldr-pt` analyzer rerun (WP-3.9) go to plan §16's PERF
+  QUEUE, WP-2.11's GPU-tier screening goes to WP-5.2 to WP-5.6 (Deferred
+  post-1.0 by ADR-0038), WP-4.1's rerank-pair cancellation to WP-4.8 and its
+  duplicate clustering to WP-4.5, WP-4.9's Q7 candidate to WP-4.12 (ADR-0051
+  ships MMR off and the Phase 4 exit allows a failing mechanism to ship
+  disabled), and WP-2.12's two findings are closed by WP-1.2 and WP-2.1.
+  WP-4.2 goes back to In progress because the engine passes
+  `QueryEnvironment::default()`, so `ext:`, `in:`, and pt/en relative dates
+  never work in the app (audit B2, SPEC-0010 R13 to R22). WP-5.10 goes back to
+  In progress because SPEC-0012 R39 to R45 are Open and eight named tests do
+  not exist (audit B5). WP-2.3 becomes Not triggered, its condition (reranker)
+  still pending WP-4.8 S6. Option (C) is refused: it would delete the evidence
+  of work that is still owed.
+- Revert: set the eight rows back in plan §15.3. Nothing outside the plan
+  changed with them.
+- Links: audit 2026-12-01 C-P6, C-P7, C-P8, C-P11; plan v2.3 §15.2, §15.3
+
 ### D-0160 — The WebGPU pack is staged from pinned PyPI wheels and published to the draft asset release (2026-11-30)
 - By: `llm:deepseek-v4.1-flash`, ADR-0053, SPEC-0013 v0.8, SPEC-0014 v0.7
 - Question: how does WP-6.8 obtain the MIT WebGPU plugin without committing a
