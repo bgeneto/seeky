@@ -46,7 +46,7 @@ and by meaning as background embedding catches up. See
 
 ## Status
 
-**1.0 in progress; the repository is at 0.6.0.** The engine is no longer a
+**1.0 in progress; the repository is at 0.6.1.** The engine is no longer a
 proof of concept: six crates implement the store and its generations, the
 extraction pipeline, model-agnostic inference over ONNX Runtime, the ranking
 stages, and the two-speed indexer, and a Tauri shell drives them. What is

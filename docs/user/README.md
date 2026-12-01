@@ -23,11 +23,11 @@ The Windows build and install guide is English only.
 
 ## Current status
 
-Seeky is at **0.6.0**, a Windows proof of concept. Some flows described here are
+Seeky is at **0.6.1**, a Windows proof of concept. Some flows described here are
 part of the accepted product design but are not in the current build. Every page
 marks them as **planned** rather than describing them as working features.
 
-| Area | Current build (0.6.0) | Target 1.0 |
+| Area | Current build (0.6.1) | Target 1.0 |
 |---|---|---|
 | Install | Built and run from the repository, Windows x64 | Signed installers for Windows, macOS, and Linux |
 | Search | Filename, words (BM25), and meaning when a local model is configured | Progressive Instant → Hybrid → Refined results |

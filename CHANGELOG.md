@@ -28,9 +28,11 @@ roadmap (§6), with the date.
   "Reset offer") and its reset link appears only after a dismissal.
   Pack, dialog, and diagnostics buttons are styled and sized consistently,
   and the advanced-diagnostics icon is sized to the row.
-- The application version is 0.6.0 (was 0.1.0), the version the published
-  asset manifest requires; installers are now `Seeky_0.6.0_x64-setup.exe`
-  and `Seeky_0.6.0_x64_en-US.msi`.
+- The application version is 0.6.1 (0.6.0 was the first Windows
+  release; 0.6.1 adds the welcome tour, the Settings redesign, and the
+  semantic-indexing fix). The published asset manifest requires at least
+  0.6.0. Installers are `Seeky_0.6.1_x64-setup.exe` and
+  `Seeky_0.6.1_x64_en-US.msi`.
 - The opt-in WebGPU acceleration pack is offered in 1.0 (ADR-0057). The
   WP-5.11 gate on an RTX 3090 measured `sdc-s` indexing at 1.65× the CPU
   speed (95 % CI 1.54–1.71) against ADR-0053's 2.0×, with parity, search

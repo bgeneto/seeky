@@ -1,14 +1,14 @@
 # Build and install Seeky on Windows
 
-Seeky 0.6.0 is installed by building it from source on Windows x64: no signed
+Seeky 0.6.1 is installed by building it from source on Windows x64: no signed
 installer is published yet. This page builds the MSI and NSIS packages, installs
 one, and verifies the result. It also covers running the app directly from the
 source tree while developing.
 
 | | |
 |---|---|
-| Applies to | Seeky 0.6.0, Windows 10/11 x64 |
-| Result | `Seeky_0.6.0_x64_en-US.msi` and `Seeky_0.6.0_x64-setup.exe` |
+| Applies to | Seeky 0.6.1, Windows 10/11 x64 |
+| Result | `Seeky_0.6.1_x64_en-US.msi` and `Seeky_0.6.1_x64-setup.exe` |
 | Time | The first release build takes several minutes; later builds are faster |
 | Not covered | macOS, Linux, and Windows ARM64 (configured but unverified) |
 
@@ -16,7 +16,7 @@ source tree while developing.
 
 | Requirement | Notes |
 |---|---|
-| Windows 10/11 x64 | The only supported build and run platform at 0.6.0 |
+| Windows 10/11 x64 | The only supported build and run platform at 0.6.1 |
 | Visual Studio Build Tools 2022 | Select **Desktop development with C++**, which provides the MSVC v143 toolset and the Windows SDK. A full Visual Studio installation works too |
 | Rust via [rustup](https://rustup.rs) | The repository's `rust-toolchain.toml` pins `1.99.1` and rustup selects it automatically. The `x86_64-pc-windows-msvc` target must be installed |
 | Node.js 20 or newer | CI uses Node 24. Confirm with `node --version` |
@@ -105,8 +105,8 @@ Build output, relative to the repository root:
 
 | Path | What it is |
 |---|---|
-| `target\release\bundle\msi\Seeky_0.6.0_x64_en-US.msi` | Windows Installer package |
-| `target\release\bundle\nsis\Seeky_0.6.0_x64-setup.exe` | NSIS setup program |
+| `target\release\bundle\msi\Seeky_0.6.1_x64_en-US.msi` | Windows Installer package |
+| `target\release\bundle\nsis\Seeky_0.6.1_x64-setup.exe` | NSIS setup program |
 | `target\release\seeky.exe` | The release binary |
 
 The raw `seeky.exe` is not a portable build: it expects the resources that the
@@ -117,8 +117,8 @@ does not build the frontend, copy bundle resources, or produce installers.
 
 ## 4. Install
 
-1. Run `Seeky_0.6.0_x64-setup.exe` for a per-user install without administrator
-   rights, or `Seeky_0.6.0_x64_en-US.msi` for a standard Windows Installer
+1. Run `Seeky_0.6.1_x64-setup.exe` for a per-user install without administrator
+   rights, or `Seeky_0.6.1_x64_en-US.msi` for a standard Windows Installer
    package, which may ask for elevation.
 2. The installers are unsigned. Windows SmartScreen may show "Windows protected
    your PC"; choose **More info**, then **Run anyway**. This warning is expected
