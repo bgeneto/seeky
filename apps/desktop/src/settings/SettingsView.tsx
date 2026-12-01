@@ -15,6 +15,7 @@ import { LOCALE_PREFERENCES } from "../i18n/locale.ts";
 import type { MessageKey } from "../i18n/messages.ts";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import { Icon } from "../components/Icon.tsx";
+import { Switch } from "../components/Switch.tsx";
 import type { ThemePreference } from "../theme/theme.ts";
 import { THEME_PREFERENCES } from "../theme/theme.ts";
 import type { Status } from "../types.ts";
@@ -23,7 +24,6 @@ import {
   diagnosticsSupported,
   diagnosticsView,
   energyKey,
-  providerLabel,
   snapshotRows,
   snapshotSupported,
   truncatedPath,
@@ -82,7 +82,7 @@ export function SettingsView({
   const [open, setOpen] = useState(false);
   // R42: every path is its last segment until one explicit action reveals it.
   const [pathsRevealed, setPathsRevealed] = useState(false);
-  const historySwitchRef = useRef<HTMLInputElement>(null);
+  const historySwitchRef = useRef<HTMLButtonElement>(null);
   const cancelDisableRef = useRef<HTMLButtonElement>(null);
   const confirmDisableRef = useRef<HTMLButtonElement>(null);
 
@@ -145,6 +145,9 @@ export function SettingsView({
   const codeIndexing = codeIndexingView(state.codeIndexing);
   const reranking = rerankingView(state.rerankingEnabled);
   const packs = packEntries(state.packs);
+  // The WebGPU card installs the pack directly when the engine offers it but
+  // it is not installed yet; the pack row below stays the detailed view.
+  const webgpuPack = packs.find((pack) => pack.kind === "webgpu") ?? null;
   const diagnostics = state.diagnostics;
   const detail = diagnosticsView(diagnostics);
   const detailSupported = diagnosticsSupported(diagnostics);
@@ -175,17 +178,25 @@ export function SettingsView({
           <div>
             <strong>{t("settings.gpuTier.title")}</strong>
             <p>{t("settings.gpuTier.body")}</p>
-            <code>{providerLabel(state.offer)}</code>
           </div>
-          <button type="button" onClick={() => controller.dismissGpuOffer()}>
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => controller.dismissGpuOffer()}
+          >
             {t("common.action.dismiss")}
           </button>
         </div>
       )}
-      {state.offer === null && (
+      {/* Only after a dismissal: a way to bring the suggestion back. */}
+      {state.offer === null && state.offerDismissed && (
         <div className="gpu-reset">
           <p>{t("settings.gpuTier.dismissed")}</p>
-          <button type="button" onClick={() => controller.resetGpuOffer()}>
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => controller.resetGpuOffer()}
+          >
             {t("settings.gpuTier.reset")}
           </button>
         </div>
@@ -241,15 +252,31 @@ export function SettingsView({
         <div className="backend-grid">
           {policies.map((policy) => {
             const active = selected === policy.id;
+            // WebGPU on a machine the engine offers the pack for: the card is
+            // the install action until the pack is installed, then it asks
+            // for the restart that loads the GPU provider.
+            const gpuPack =
+              policy.id === "webgpu" && !policy.available ? webgpuPack : null;
+            const installable = gpuPack !== null && !gpuPack.installed;
+            const installing = installable && state.packAction === "install";
+            const needsRestart = gpuPack !== null && gpuPack.installed;
             return (
               <button
                 key={policy.id}
-                className={`backend-option ${active ? "selected" : ""} ${!policy.available ? "unavailable" : ""}`}
+                className={`backend-option ${active ? "selected" : ""} ${!policy.available && !installable ? "unavailable" : ""} ${installable ? "installable" : ""}`}
                 onClick={() => {
+                  if (installable) {
+                    void controller.installWebgpuPack();
+                    return;
+                  }
                   void controller.setPolicy(policy.id);
                   onChoosePolicy(policy.id);
                 }}
-                disabled={!policy.available || probing !== null}
+                disabled={
+                  installable
+                    ? state.packAction !== null
+                    : !policy.available || probing !== null
+                }
                 aria-pressed={active}
               >
                 <div className="backend-option-head">
@@ -257,15 +284,37 @@ export function SettingsView({
                   {active && (
                     <span className="pill">{t("settings.backend.active")}</span>
                   )}
-                  {!policy.available && (
+                  {installable && (
+                    <span className="pill">
+                      {t(
+                        installing
+                          ? "settings.backend.webgpu.installing"
+                          : "settings.backend.webgpu.install",
+                      )}
+                    </span>
+                  )}
+                  {needsRestart && (
+                    <span className="pill muted">
+                      {t("settings.backend.webgpu.restart")}
+                    </span>
+                  )}
+                  {!policy.available && gpuPack === null && (
                     <span className="pill muted">
                       {t("settings.backend.unavailable")}
                     </span>
                   )}
                 </div>
                 <div className="backend-option-detail">{t(policy.detail)}</div>
-                <p>{t(policy.description)}</p>
-                {probing === policy.id && <span className="spinner inline" />}
+                <p>
+                  {installable && gpuPack !== null
+                    ? t("settings.backend.webgpu.installHint", {
+                        size: i18n.bytes(gpuPack.bytes),
+                      })
+                    : t(policy.description)}
+                </p>
+                {(probing === policy.id || installing) && (
+                  <span className="spinner inline" />
+                )}
               </button>
             );
           })}
@@ -280,138 +329,132 @@ export function SettingsView({
       {/* R63: the engine's value. Off until that read says otherwise. */}
       <div className="setting-card">
         <div className="panel-heading">{t("settings.indexing.title")}</div>
-        <div className="code-indexing-row">
-          <div className="preference-row">
-            <span id="code-indexing-label">{t(codeIndexing.label)}</span>
-            <button
-              type="button"
-              className="code-indexing-switch"
-              role="switch"
-              aria-labelledby="code-indexing-label"
-              aria-checked={codeIndexing.value}
-              disabled={codeIndexing.pending}
-              onClick={() =>
-                void controller.setCodeIndexing(!codeIndexing.value)
-              }
-            >
-              {t(
-                codeIndexing.value
-                  ? "settings.indexing.code.on"
-                  : "settings.indexing.code.off",
-              )}
-            </button>
+        <div className="setting-row">
+          <div className="setting-row-text">
+            <div id="code-indexing-label" className="setting-row-label">
+              {t(codeIndexing.label)}
+            </div>
+            {!codeIndexing.value && (
+              <p className="muted">{t("settings.indexing.code.default")}</p>
+            )}
+            <p>{t(codeIndexing.effect)}</p>
+            <p className="muted">{t(codeIndexing.note)}</p>
           </div>
-          {!codeIndexing.value && (
-            <p className="muted">{t("settings.indexing.code.default")}</p>
-          )}
-          <p>{t(codeIndexing.effect)}</p>
-          <p className="muted">{t(codeIndexing.note)}</p>
-          {state.codeIndexingError !== null && (
-            <p className="diagnostics-error" role="alert">
-              {t(state.codeIndexingError)}
-            </p>
-          )}
+          <Switch
+            checked={codeIndexing.value}
+            labelledBy="code-indexing-label"
+            stateLabel={t(
+              codeIndexing.value
+                ? "settings.indexing.code.on"
+                : "settings.indexing.code.off",
+            )}
+            disabled={codeIndexing.pending}
+            onToggle={() =>
+              void controller.setCodeIndexing(!codeIndexing.value)
+            }
+          />
         </div>
+        {state.codeIndexingError !== null && (
+          <p className="diagnostics-error" role="alert">
+            {t(state.codeIndexingError)}
+          </p>
+        )}
         {/* WP-3.8 slice 4 (ADR-0049): CPU OCR switch, on by default. */}
-        <div className="code-indexing-row">
-          <div className="preference-row">
-            <span id="ocr-enabled-label">
+        <div className="setting-row">
+          <div className="setting-row-text">
+            <div id="ocr-enabled-label" className="setting-row-label">
               {t("settings.indexing.ocr.label")}
-            </span>
-            <button
-              type="button"
-              className="code-indexing-switch"
-              role="switch"
-              aria-labelledby="ocr-enabled-label"
-              aria-checked={state.ocrEnabled ?? true}
-              onClick={() => {
-                const current = state.ocrEnabled ?? true;
-                void controller.setOcrEnabled(!current);
-              }}
-            >
-              {t(
-                (state.ocrEnabled ?? true)
-                  ? "settings.indexing.ocr.on"
-                  : "settings.indexing.ocr.off",
-              )}
-            </button>
+            </div>
+            <p>{t("settings.indexing.ocr.effect")}</p>
+            <p className="muted">{t("settings.indexing.ocr.note")}</p>
           </div>
-          <p>{t("settings.indexing.ocr.effect")}</p>
-          <p className="muted">{t("settings.indexing.ocr.note")}</p>
-          {state.ocrError !== null && (
-            <p className="diagnostics-error" role="alert">
-              {t(state.ocrError)}
-            </p>
-          )}
+          <Switch
+            checked={state.ocrEnabled ?? true}
+            labelledBy="ocr-enabled-label"
+            stateLabel={t(
+              (state.ocrEnabled ?? true)
+                ? "settings.indexing.ocr.on"
+                : "settings.indexing.ocr.off",
+            )}
+            onToggle={() => {
+              const current = state.ocrEnabled ?? true;
+              void controller.setOcrEnabled(!current);
+            }}
+          />
         </div>
+        {state.ocrError !== null && (
+          <p className="diagnostics-error" role="alert">
+            {t(state.ocrError)}
+          </p>
+        )}
       </div>
 
       {/* WP-4.8 / U5 (D-0177): opt-in progressive reranking (10x1). Off by default. */}
       <div className="setting-card">
         <div className="panel-heading">{t("settings.search.title")}</div>
-        <div className="code-indexing-row">
-          <div className="preference-row">
-            <span id="reranking-label">{t(reranking.label)}</span>
-            <button
-              type="button"
-              className="code-indexing-switch"
-              role="switch"
-              aria-labelledby="reranking-label"
-              aria-checked={reranking.value}
-              disabled={reranking.pending}
-              onClick={() =>
-                void controller.setRerankingEnabled(!reranking.value)
-              }
-            >
-              {t(
-                reranking.value
-                  ? "settings.search.reranking.on"
-                  : "settings.search.reranking.off",
-              )}
-            </button>
+        <div className="setting-row">
+          <div className="setting-row-text">
+            <div id="reranking-label" className="setting-row-label">
+              {t(reranking.label)}
+            </div>
+            <p>{t(reranking.effect)}</p>
+            <p className="muted">{t(reranking.note)}</p>
           </div>
-          <p>{t(reranking.effect)}</p>
-          <p className="muted">{t(reranking.note)}</p>
-          {state.rerankingError !== null && (
-            <p className="diagnostics-error" role="alert">
-              {t(state.rerankingError)}
-            </p>
-          )}
+          <Switch
+            checked={reranking.value}
+            labelledBy="reranking-label"
+            stateLabel={t(
+              reranking.value
+                ? "settings.search.reranking.on"
+                : "settings.search.reranking.off",
+            )}
+            disabled={reranking.pending}
+            onToggle={() =>
+              void controller.setRerankingEnabled(!reranking.value)
+            }
+          />
         </div>
+        {state.rerankingError !== null && (
+          <p className="diagnostics-error" role="alert">
+            {t(state.rerankingError)}
+          </p>
+        )}
       </div>
 
       {/* R76: one search-history switch, separate from the R47 privacy card. */}
       <div className="setting-card">
         <div className="panel-heading">{t("settings.history.label")}</div>
-        <div className="code-indexing-row">
-          <div className="preference-row">
-            <span id="search-history-label">
+        <div className="setting-row">
+          <div className="setting-row-text">
+            <div id="search-history-label" className="setting-row-label">
               {t("settings.history.switch")}
-            </span>
-            <input
-              ref={historySwitchRef}
-              type="checkbox"
-              role="switch"
-              aria-labelledby="search-history-label"
-              aria-checked={state.searchHistoryEnabled === true}
-              checked={state.searchHistoryEnabled === true}
-              disabled={state.searchHistoryEnabled === null}
-              onChange={() => {
-                if (state.searchHistoryEnabled === true) {
-                  controller.requestDisableSearchHistory();
-                } else {
-                  void controller.enableSearchHistory();
-                }
-              }}
-            />
+            </div>
+            <p className="muted">{t("settings.history.hint")}</p>
           </div>
-          <p className="muted">{t("settings.history.hint")}</p>
-          {state.searchHistoryError !== null && (
-            <p className="diagnostics-error" role="alert">
-              {t(state.searchHistoryError)}
-            </p>
-          )}
+          <Switch
+            ref={historySwitchRef}
+            checked={state.searchHistoryEnabled === true}
+            labelledBy="search-history-label"
+            stateLabel={t(
+              state.searchHistoryEnabled === true
+                ? "settings.indexing.code.on"
+                : "settings.indexing.code.off",
+            )}
+            disabled={state.searchHistoryEnabled === null}
+            onToggle={() => {
+              if (state.searchHistoryEnabled === true) {
+                controller.requestDisableSearchHistory();
+              } else {
+                void controller.enableSearchHistory();
+              }
+            }}
+          />
         </div>
+        {state.searchHistoryError !== null && (
+          <p className="diagnostics-error" role="alert">
+            {t(state.searchHistoryError)}
+          </p>
+        )}
       </div>
 
       {state.searchHistoryDisableDialogOpen && (
@@ -431,6 +474,7 @@ export function SettingsView({
               <button
                 ref={cancelDisableRef}
                 type="button"
+                className="secondary"
                 onClick={cancelDisable}
               >
                 {t("settings.history.disable.cancel")}
@@ -438,6 +482,7 @@ export function SettingsView({
               <button
                 ref={confirmDisableRef}
                 type="button"
+                className="primary"
                 onClick={() => void confirmDisable()}
               >
                 {t("settings.history.disable.confirm")}
@@ -505,6 +550,7 @@ export function SettingsView({
                 {pack.action !== null && (
                   <button
                     type="button"
+                    className={`pack-action ${pack.action === "install" ? "primary" : "secondary"}`}
                     disabled={state.packAction !== null}
                     onClick={() => {
                       if (pack.action === "install") {
@@ -545,11 +591,11 @@ export function SettingsView({
           )}
           {/* SPEC-0014-R83: shown only while the WebGPU pack is installed. */}
           {packs.some((pack) => pack.kind === "webgpu" && pack.installed) && (
-            <div className="setting-toggle">
-              <div>
+            <div className="setting-row">
+              <div className="setting-row-text">
                 <div
                   id="background-indexing-gpu-label"
-                  className="setting-toggle-label"
+                  className="setting-row-label"
                 >
                   {t("settings.packs.webgpu.backgroundIndexing.label")}
                 </div>
@@ -557,22 +603,19 @@ export function SettingsView({
                   {t("settings.packs.webgpu.backgroundIndexing.hint")}
                 </p>
               </div>
-              <button
-                type="button"
-                role="switch"
-                aria-labelledby="background-indexing-gpu-label"
-                aria-checked={state.useGpuForBackgroundIndexing ?? true}
-                onClick={() => {
-                  const current = state.useGpuForBackgroundIndexing ?? true;
-                  void controller.setUseGpuForBackgroundIndexing(!current);
-                }}
-              >
-                {t(
+              <Switch
+                checked={state.useGpuForBackgroundIndexing ?? true}
+                labelledBy="background-indexing-gpu-label"
+                stateLabel={t(
                   (state.useGpuForBackgroundIndexing ?? true)
                     ? "settings.indexing.code.on"
                     : "settings.indexing.code.off",
                 )}
-              </button>
+                onToggle={() => {
+                  const current = state.useGpuForBackgroundIndexing ?? true;
+                  void controller.setUseGpuForBackgroundIndexing(!current);
+                }}
+              />
             </div>
           )}
         </div>
@@ -611,8 +654,10 @@ export function SettingsView({
           onClick={toggleDiagnostics}
         >
           <Icon name="sliders" />
-          <span>{t("settings.diagnostics.title")}</span>
-          <span className="pill muted">
+          <span className="diagnostics-toggle-title">
+            {t("settings.diagnostics.title")}
+          </span>
+          <span className="diagnostics-toggle-action">
             {open
               ? t("settings.diagnostics.action.hide")
               : t("settings.diagnostics.action.show")}
@@ -647,6 +692,7 @@ export function SettingsView({
               <h3>{t("settings.paths.title")}</h3>
               <button
                 type="button"
+                className="secondary"
                 aria-pressed={pathsRevealed}
                 onClick={() => setPathsRevealed((current) => !current)}
               >

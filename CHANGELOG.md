@@ -12,6 +12,14 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Changed
+- Settings redesign: on/off settings (code indexing, OCR, reranking,
+  search history, GPU background indexing) are real switches beside their
+  description instead of text buttons. When the GPU pack is not installed,
+  the WebGPU card downloads it in one click and then asks for a restart.
+  The GPU notice uses plain wording ("Show GPU tips again" instead of
+  "Reset offer") and its reset link appears only after a dismissal.
+  Pack, dialog, and diagnostics buttons are styled and sized consistently,
+  and the advanced-diagnostics icon is sized to the row.
 - The application version is 0.6.0 (was 0.1.0), the version the published
   asset manifest requires; installers are now `Seeky_0.6.0_x64-setup.exe`
   and `Seeky_0.6.0_x64_en-US.msi`.
