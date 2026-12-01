@@ -22,6 +22,34 @@ Entry format:
 
 ## Entries
 
+### D-0172 — SPEC-0010-R8 stays in force while ADR-0041 is Proposed, so the tie-order rework waits for the RC (2026-12-01)
+- By: `vibe:orchestrator`, no work package: precedence and release scope, ADR-0029 (audit C-A1)
+- Question: ADR-0041 (checkout-independent tie order, D-0099) is Proposed and
+  cannot be accepted as written (D-0164). Its rule would change the ranked
+  order that SPEC-0010-R8 specifies today, and implementing it needs a new
+  `rel_path` on a `seeky-core` hydration type plus a SPEC-0010 R8 amendment
+  and a P4 statement. Does that work belong in front of the Windows 1.0
+  release candidate?
+- Options: (A) implement ADR-0041's rule now, amending R8 first; (B) keep R8
+  as the order in force, leave ADR-0041 Proposed with its twelve edits, and
+  schedule the rework after the RC; (C) drop ADR-0041 altogether.
+- Chosen: (B). AGENTS.md §2 puts Accepted specs above a Proposed ADR, so while
+  the two disagree R8 is the contract the code must meet, and R8's
+  ascending-stable-ID tie-break is what `ties_are_broken_by_stable_ids`
+  already proves. The rework touches `seeky-core`, `seeky-store`,
+  `seeky-search`, and two Accepted specs' text, which is a lane of its own and
+  not a release-candidate fix; nothing in the 1.0 criteria depends on the
+  order being checkout-independent (benchmarks run on one checkout, and the
+  defect is recorded as D-0099 either way). (A) would put an unaccepted
+  decision in front of an Accepted requirement mid-release; (C) throws away
+  correct evidence and a correct diagnosis.
+- Revert: delete plan §16's C-A1 row and re-enter it in a release wave; no
+  document text changed.
+- Links: `docs/adr/0041-checkout-independent-order-and-identity.md`;
+  SPEC-0010-R8; D-0099, D-0164; audit 2026-12-01 C-A1. The number is D-0172
+  because lane A2's path grant took D-0170 and D-0171 in the same hour; the
+  next free number is D-0173.
+
 ### D-0171 — OCR runs inside the semantic lane, not in a lane of its own (2026-12-01)
 - By: orchestrator (maintainer-directed), WP-3.8 slice 3, lane A2
 - Question: the lane A2 brief (`agent-briefs.md` §12) says "the OCR lane in

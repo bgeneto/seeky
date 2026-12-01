@@ -11,6 +11,13 @@ roadmap (§6), with the date.
 
 ## Unreleased
 
+### Changed
+- The ranked tie order stays what SPEC-0010-R8 specifies for the 1.0 release
+  candidate: ADR-0041's checkout-independent order is Proposed, needs a
+  `seeky-core` field and an R8 amendment, and runs after the release (D-0172).
+  Phase 10, the optional visual pack, is the maintainer's open scope question
+  in plan §16 rather than an agent-deferred row.
+
 ### Fixed
 - The user guide no longer sends people to a local Gety installation or an
   OpenVINO IR file for the model, ONNX Runtime, or PDFium. Both languages now

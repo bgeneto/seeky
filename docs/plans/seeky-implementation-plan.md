@@ -734,7 +734,7 @@ run, and every measurement below states the platform it was taken on.
 | B | After A1: the rest of U3 (WP-6.8 R45 sizes, WP-7.12 R83 and byte progress), U1 slice 4 (the `OcrPack` manifest entry and switch), then U8 (the `sdc-s` reruns with the deployed embedder) | WP-6.8, WP-7.12, WP-3.1/3.2/3.4/3.7 |
 | U4 | The WebGPU gate report (WP-5.11) on this workstation's GPU: parity per component, ≥ 2× indexing on `sdc-s`, S5, R6, RSS/VRAM, pack bytes | WP-5.11; the pack can be offered |
 | U1 (slice 5) | OCR Stage B/C on `dev` (O1–O4, S2/S5) with the CPU finalists | ADR-0049 confirmation |
-| C-A1 | The twelve edits the ADR-0041 review requires, then a second review (D-0164) | A checkout-independent tie order, which D-0099 needs |
+| C-A1 | The twelve edits the ADR-0041 review requires, then a second review (D-0164). Scheduled after the release candidate: SPEC-0010-R8 stays the order in force meanwhile (D-0172) | A checkout-independent tie order, which D-0099 needs |
 | C-S4 | The traceability sweep: the CI inspection now runs (`tools/spec-tests`, a committed debt ledger in `known-missing.txt`); the sweep itself works that ledger down — 184 names, 17 of them a likely rename — by writing the test or correcting the spec row | Honest spec statuses |
 | B3 | The version scheme: derive the provisioning app version from `CARGO_PKG_VERSION` instead of a hard-coded 0.6.0 (SPEC-0015-R18) | One version everywhere |
 | B8 | `cargo deny` duplicate-crate warnings: dedupe where a `cargo update` can, no ban change | Supply-chain tidiness |
@@ -775,3 +775,4 @@ and what it unlocks. Agent decisions made in place of the maintainer are in the
 | Let the orchestrator run `gh pr merge` without a prompt (Claude Code permission settings) | allow the rule; keep prompting | allow | unattended merges |
 | Repository setting: automatically delete merged head branches | enable it | enable it | H3 stays done without a manual sweep |
 | R19 coverage-poll gate on T1/`sdc-m` (100k passages, one root, p95 ≤ 5 ms; the 2.1 ms dev number is not a claim) | run it on a CI runner | run it once | WP-6.3's R19 Verified |
+| Phase 10 (the optional visual pack) in 1.0 or 1.1: §7 says "the maintainer decides whether it ships in 1.0 or 1.1", and WP-10.1 needs human-produced visual judgments ([human: judgments]) | defer the whole phase to 1.1, or pull 10.1–10.2 forward for 1.0 | defer to 1.1: the Windows release candidate claims no visual capability, and ADR-0023 keeps the contracts in place for a later attempt | A truthful §15.2 Phase 10 row and the release's claimed scope |
