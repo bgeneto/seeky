@@ -207,7 +207,15 @@ function App({ api }: { api: DesktopApi }) {
     });
   }, [search.view]);
 
-  useEffect(() => () => searchController.dispose(), [searchController]);
+  // §5.6 rule 6: a teardown cancels the active session, drops the capability
+  // subscription, and ignores later calls. The cleanup must be replayable:
+  // React StrictMode's development effect replay runs setup, cleanup, setup
+  // without remounting, so it stops the controller instead of disposing it,
+  // and the setup re-arms it (F1 of the 2026-12-01 manual validation).
+  useEffect(() => {
+    searchController.start();
+    return () => searchController.stop();
+  }, [searchController]);
   useEffect(() => () => settingsController.dispose(), [settingsController]);
 
   async function addFolder() {
