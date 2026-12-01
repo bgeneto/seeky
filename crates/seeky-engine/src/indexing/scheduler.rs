@@ -314,6 +314,61 @@ impl Scheduler {
         self.inner.events.subscribe()
     }
 
+    /// Wake every lane after rows were enqueued (SPEC-0009-R14).
+    pub(crate) fn wake(&self) {
+        self.inner.control.wake();
+    }
+
+    /// Re-enqueue the files whose OCR text can differ from the active engine's
+    /// (SPEC-0009-R14, R20).
+    ///
+    /// This uses SPEC-0007's existing enqueue path with the additive
+    /// `JobTrigger::CapabilityReady` and creates **semantic** jobs only: the
+    /// files' text layers are untouched, so nothing is re-extracted and no fast
+    /// job is written (R14).
+    pub(crate) fn reenqueue_ocr_candidates(
+        &self,
+        active: Option<(&str, &str, u32)>,
+    ) -> Result<usize, IndexerError> {
+        let snapshot = self.inner.store.read()?;
+        let Some(generation) = snapshot
+            .text()
+            .filter(|text| text.space_key.is_some())
+            .map(|text| text.generation)
+        else {
+            // No semantic generation: the OCR step has no job to ride, so the
+            // candidates stay recorded and are picked up when one exists.
+            return Ok(0);
+        };
+        let candidates = snapshot.ocr_reocr_candidates(active)?;
+        if candidates.is_empty() {
+            return Ok(0);
+        }
+        let now = self.inner.clock.now_ms();
+        let band = seeky_core::band_for_change(JobTrigger::CapabilityReady, now, None, None);
+        let jobs: Vec<seeky_core::NewJob> = candidates
+            .iter()
+            .map(|(root_id, rel_path)| {
+                super::reconcile::semantic_job_for(
+                    root_id,
+                    &RelPath(rel_path.clone()),
+                    JobTrigger::CapabilityReady,
+                    band,
+                    generation,
+                    now,
+                )
+            })
+            .collect();
+        let count = jobs.len();
+        self.inner
+            .store
+            .writer()
+            .submit(WriteCommand::EnqueueJobs(jobs))?
+            .wait()?;
+        self.inner.control.wake();
+        Ok(count)
+    }
+
     /// Mark one interactive query in flight until the guard drops
     /// (SPEC-0007-R6). The lanes yield at their next batch boundary; the query
     /// itself never waits for indexing (R18).
@@ -1182,9 +1237,11 @@ fn run_job(inner: &Arc<Inner>, lane: Lane, job: &seeky_core::IndexJob) {
     // The event is published before the scope tracker resolves, so a caller
     // that waits on the scope (v1 `index_path`) can drain the typed event
     // without racing the lane thread.
-    inner
-        .events
-        .emit(IndexerEvent::JobFinished { lane, outcome });
+    inner.events.emit(IndexerEvent::JobFinished {
+        lane,
+        outcome,
+        ocr: execution.ocr,
+    });
     // A settled job is no longer part of a cancelled scope (SPEC-0007-R12).
     inner.control.uncancel(&key);
     if let Ok(trackers) = inner.trackers.lock() {

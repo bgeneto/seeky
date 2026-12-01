@@ -818,6 +818,23 @@ impl ReadSnapshot {
         self.with(|connection| crate::ocr::read(connection, file.0))
     }
 
+    /// Files whose OCR text can differ from what the active engine would
+    /// produce, as `(root_id, rel_path)` pairs sorted (SPEC-0009-R14, R20).
+    ///
+    /// `active` is the installed engine's identity: id, revision, preprocessing
+    /// version. An absent engine passes `None`, and then only the files whose
+    /// extraction recorded no text layer at all qualify.
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn ocr_reocr_candidates(
+        &self,
+        active: Option<(&str, &str, u32)>,
+    ) -> Result<Vec<(String, String)>> {
+        self.with(|connection| crate::ocr::reocr_candidates(connection, active))
+    }
+
     /// Coverage of every live generation, active first (SPEC-0007-R14, R17).
     ///
     /// # Errors

@@ -55,7 +55,10 @@ pub use infer::{
 pub use notice::{
     DependencyLicense, NoticeEntry, NoticeKind, THIRD_PARTY_NOTICES_FORMAT, ThirdPartyNotices,
 };
-pub use ocr::OcrCapabilityIdentity;
+pub use ocr::{
+    OcrCapabilityIdentity, OcrFailure, OcrFileOutcome, OcrJobSummary, OcrPageOutcome,
+    OcrUnavailableReason,
+};
 pub use provider::{
     Arch, CpuInfo, EnergySample, GpuInfo, GpuVendor, HardwareProfile, MEASUREMENT_SCHEMA_VERSION,
     MeasurementTable, NoopProviderEventSink, NpuInfo, NpuVendor, Os,

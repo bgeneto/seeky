@@ -170,6 +170,10 @@ pub enum JobTrigger {
     BulkScan,
     /// A generation build needs this path in its generation.
     GenerationBuild,
+    /// A capability the file needed became ready — the OCR pack finishing its
+    /// install is the first user — so its candidates are re-enqueued without a
+    /// re-extraction (SPEC-0009-R14, SPEC-0007 v0.5 A-3).
+    CapabilityReady,
 }
 
 impl JobTrigger {
@@ -183,6 +187,7 @@ impl JobTrigger {
             Self::Reconcile => "Reconcile",
             Self::BulkScan => "BulkScan",
             Self::GenerationBuild => "GenerationBuild",
+            Self::CapabilityReady => "CapabilityReady",
         }
     }
 
@@ -196,6 +201,7 @@ impl JobTrigger {
             "Reconcile" => Some(Self::Reconcile),
             "BulkScan" => Some(Self::BulkScan),
             "GenerationBuild" => Some(Self::GenerationBuild),
+            "CapabilityReady" => Some(Self::CapabilityReady),
             _ => None,
         }
     }
@@ -207,9 +213,11 @@ impl JobTrigger {
             // A bulk job ages down to band 1 and can never outrank a live user
             // change, which stays in band 0.
             Self::BulkScan | Self::GenerationBuild => BAND_RECENT,
-            Self::UserOpened | Self::UserReindex | Self::Watcher | Self::Reconcile => {
-                BAND_USER_OPEN
-            }
+            Self::UserOpened
+            | Self::UserReindex
+            | Self::Watcher
+            | Self::Reconcile
+            | Self::CapabilityReady => BAND_USER_OPEN,
         }
     }
 }
@@ -254,7 +262,9 @@ pub fn band_for_change(
                 BAND_WATCHER
             }
         }
-        JobTrigger::Reconcile => BAND_RECONCILE,
+        // A capability transition re-arms files the user already had indexed,
+        // not a new bulk discovery, so it ranks with a reconcile.
+        JobTrigger::Reconcile | JobTrigger::CapabilityReady => BAND_RECONCILE,
         JobTrigger::BulkScan | JobTrigger::GenerationBuild => BAND_BULK,
     }
 }
@@ -951,6 +961,13 @@ pub enum IndexerEvent {
         lane: Lane,
         /// The outcome.
         outcome: JobOutcome,
+        /// The OCR detail, when this job ran an OCR step (SPEC-0009-R28).
+        ///
+        /// `None` for every job that ran no OCR step, the fast lane and the
+        /// visual lane included, and `JobOutcome` itself is unchanged: OCR has
+        /// no event stream of its own, and no payload carries text, a name, or
+        /// a path (SPEC-0007 v0.5 A-3).
+        ocr: Option<crate::ocr::OcrJobSummary>,
     },
     /// A lane stopped starting work.
     LanePaused {

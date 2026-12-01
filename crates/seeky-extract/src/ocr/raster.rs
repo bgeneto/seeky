@@ -204,6 +204,15 @@ pub enum RasterAttempt {
 pub trait PageRasterizer: Send + Sync {
     /// Rasterize `page` (1-based) at `request.dpi`. Do not resize to the recipe.
     fn render(&self, page: u32, request: &RasterRequest<'_>) -> Result<PageImage, RasterError>;
+
+    /// How many pages the document has, so the OCR pass can tell an empty page
+    /// from a page it never considered (SPEC-0009-R11, R18).
+    ///
+    /// # Errors
+    ///
+    /// A typed [`RasterError`] when the document cannot be opened; never a
+    /// panic and never a guessed count.
+    fn page_count(&self) -> Result<u32, RasterError>;
 }
 
 /// What one candidate step produced. `E` is the file-level abort of the guard.
@@ -464,6 +473,10 @@ pub(crate) struct RecordingRasterizer {
 }
 
 impl PageRasterizer for RecordingRasterizer {
+    fn page_count(&self) -> Result<u32, RasterError> {
+        Ok(2)
+    }
+
     fn render(&self, page: u32, request: &RasterRequest<'_>) -> Result<PageImage, RasterError> {
         self.pages
             .lock()

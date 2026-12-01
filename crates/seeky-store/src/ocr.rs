@@ -158,6 +158,52 @@ pub(crate) fn read(
     Ok((file, pages))
 }
 
+/// Files whose OCR text can differ from what the active engine would produce
+/// (SPEC-0009-R14, R20).
+///
+/// Two states qualify, and nothing else:
+///
+/// - a file that never got an OCR result and whose extraction recorded
+///   `image_only`, so its candidate pages were skipped for want of a pack or
+///   an engine; and
+/// - a file whose recorded outcome is `image_only` or `unavailable`, or whose
+///   recorded identity differs from the active engine's — engine id, engine
+///   revision, or preprocessing version (SPEC-0008-R23).
+///
+/// A file whose text layer is complete appears in neither set, so a capability
+/// transition re-enqueues no text file and re-extracts nothing (R14).
+pub(crate) fn reocr_candidates(
+    conn: &Connection,
+    active: Option<(&str, &str, u32)>,
+) -> Result<Vec<(String, String)>> {
+    let (engine_id, revision, preprocessing) = active.unwrap_or(("", "", 0));
+    let mut statement = conn
+        .prepare(
+            "SELECT f.root_id, f.rel_path
+             FROM files f
+             LEFT JOIN ocr_files o ON o.file_id = f.id
+             LEFT JOIN jobs j
+               ON j.root_id = f.root_id AND j.rel_path = f.rel_path
+              AND j.lane = 'fast' AND j.generation_id = 0
+             WHERE (o.file_id IS NULL AND j.last_error_kind = 'image_only')
+                OR (o.file_id IS NOT NULL
+                    AND (o.outcome IN ('image_only', 'unavailable')
+                      OR o.engine_id <> ?1
+                      OR o.engine_revision <> ?2
+                      OR o.preprocessing_version <> ?3))
+             ORDER BY f.root_id, f.rel_path",
+        )
+        .map_err(sqlite_to_store_error)?;
+    let rows = statement
+        .query_map(params![engine_id, revision, preprocessing], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(sqlite_to_store_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)?;
+    Ok(rows)
+}
+
 /// Write one file's OCR result in the caller's transaction.
 ///
 /// `lexical` is every live in-SQLite lexical instance, so the new passages are

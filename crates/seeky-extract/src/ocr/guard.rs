@@ -6,11 +6,16 @@
 //! The outcome is permanent: the function does not retry.
 
 use crate::ocr::image::{ImageDecodeCaps, ImageDecodeError, ImageDocument, decode_image_file};
+// The typed outcome enums live in `seeky-core` (SPEC-0009 §4.2): `OcrJobSummary`
+// rides `IndexerEvent::JobFinished` (SPEC-0007 v0.5 A-3), and `seeky-core` cannot
+// depend on this crate. They are re-exported here so the extractor's own API and
+// its tests keep one path.
 use crate::ocr::raster::{
     OcrRasterConfig, PageImage, PageRasterizer, RasterAttempt, RasterDrive, RasterStep,
     drive_candidates,
 };
 use seeky_core::{CancelToken, ExtractLimits};
+pub use seeky_core::{OcrFailure, OcrFileOutcome, OcrPageOutcome, OcrUnavailableReason};
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -54,88 +59,6 @@ impl OcrStop {
     }
 }
 
-/// Typed per-page OCR outcome (SPEC-0009 §4.2).
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum OcrPageOutcome {
-    TextLayer,
-    Transcribed { chars: u32 },
-    NoText,
-    UnsupportedLanguage { language: String },
-    ImageOnly,
-    Failed { reason: OcrFailure },
-}
-
-/// Typed per-file OCR outcome (SPEC-0009 §4.2, R13).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum OcrFileOutcome {
-    TextOnly,
-    Ocred {
-        pages: u32,
-    },
-    PartialOcred {
-        pages: u32,
-        pages_skipped: u32,
-    },
-    /// No text will appear under the current pack state, permanently
-    /// (SPEC-0008-R24).
-    ImageOnly,
-    /// The blocking state is expected to clear by itself, so the file is
-    /// neither a permanent skip nor an error (SPEC-0009-R14).
-    Unavailable {
-        reason: OcrUnavailableReason,
-    },
-    Failed {
-        reason: OcrFailure,
-    },
-}
-
-/// Why a candidate page produced no text without anything failing
-/// (SPEC-0009 §4.2, R14).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum OcrUnavailableReason {
-    /// No OCR pack is installed.
-    PackAbsent,
-    /// OCR is installed but the user disabled it.
-    Disabled,
-    /// The OS component has no language pack for the document's language.
-    LanguagePackMissing,
-    /// The OS OCR API is absent on this build.
-    OsApiAbsent,
-    /// This platform has no OCR implementation at all.
-    UnsupportedPlatform,
-}
-
-impl OcrFileOutcome {
-    /// Whether this outcome is the SPEC-0008-R24 permanent skip.
-    ///
-    /// Only `ImageOnly` is permanent: the file is never retried, while
-    /// `Unavailable` waits for the state to change (a finished download, an
-    /// installed OS language pack, a build with the API) and is re-enqueued by
-    /// the capability transition instead of being skipped again.
-    #[must_use]
-    pub const fn is_permanent_skip(self) -> bool {
-        matches!(self, Self::ImageOnly)
-    }
-
-    /// Whether the file's own extraction/index job must stay successful.
-    ///
-    /// `Unavailable` defers the OCR step only: the text layer is indexed as
-    /// usual and the job is not turned into an error or a skip (SPEC-0009-R14).
-    #[must_use]
-    pub const fn defers_only(self) -> bool {
-        matches!(self, Self::Unavailable { .. } | Self::ImageOnly)
-    }
-
-    /// Whether the file produced at least one transcribed page.
-    #[must_use]
-    pub const fn transcribed_pages(self) -> u32 {
-        match self {
-            Self::Ocred { pages } | Self::PartialOcred { pages, .. } => pages,
-            Self::TextOnly | Self::ImageOnly | Self::Unavailable { .. } | Self::Failed { .. } => 0,
-        }
-    }
-}
-
 /// What the active engine's declared language set says about one document
 /// (SPEC-0009-R15).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -173,18 +96,6 @@ pub fn decide_language<'a>(declared: &[String], language: Option<&'a str>) -> La
     } else {
         LanguageDecision::Unsupported { language }
     }
-}
-
-/// Typed OCR failure (SPEC-0009 §4.2). `Cancelled` is the only non-permanent one.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum OcrFailure {
-    Render,
-    Decode,
-    EngineLoad,
-    EngineRuntime,
-    Timeout,
-    MemoryLimit,
-    Cancelled,
 }
 
 /// The extraction limits a raster or decode step runs under.
@@ -626,6 +537,10 @@ mod tests {
             ) -> Result<PageImage, RasterError> {
                 self.calls.fetch_add(1, Ordering::SeqCst);
                 panic!("hostile raster");
+            }
+
+            fn page_count(&self) -> Result<u32, RasterError> {
+                Ok(2)
             }
         }
         let rasterizer: Arc<dyn PageRasterizer> = Arc::new(CountingPanic {

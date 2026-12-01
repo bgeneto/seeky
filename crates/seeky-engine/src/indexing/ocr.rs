@@ -20,6 +20,10 @@
 //! all of it into `seeky-core` with the `JobFinished` field.
 
 use super::Clock;
+// `OcrJobSummary` moved to `seeky-core` with the additive `JobFinished.ocr`
+// field (SPEC-0007 v0.5 A-3); this module re-exports it so its own tests and the
+// lane keep one path (SPEC-0009-R28).
+pub use seeky_core::OcrJobSummary;
 use seeky_core::{CancelToken, GovernorMode, ImageInput, InferError, JobErrorKind, OcrEngine};
 use seeky_extract::{
     LanguageDecision, OcrFailure, OcrFileOutcome, OcrPageOutcome, OcrRasterConfig,
@@ -76,6 +80,65 @@ impl Default for OcrRunConfig {
 }
 
 impl OcrRunConfig {
+    /// Read the configuration's keys from one lookup, defaulting every one
+    /// (SPEC-0009 §4.5, R5).
+    ///
+    /// The values are settings, not constants: a malformed or absent value
+    /// falls back to the provisional default rather than failing the open, and
+    /// `ocr.concurrency` is clamped to [`MAX_OCR_CONCURRENCY`] here so no stored
+    /// value can raise it past the budget (R22).
+    #[must_use]
+    pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Self {
+        let defaults = Self::default();
+        let get = |key: &str| lookup(key).filter(|value| !value.trim().is_empty());
+        let number = |key: &str, fallback: u64| {
+            get(key)
+                .and_then(|value| value.trim().parse::<u64>().ok())
+                .unwrap_or(fallback)
+        };
+        let boolean = |key: &str, fallback: bool| {
+            get(key).map_or(fallback, |value| {
+                matches!(value.trim(), "1" | "true" | "yes" | "on")
+            })
+        };
+        Self {
+            enabled: boolean("ocr.enabled", defaults.enabled),
+            concurrency: u8::try_from(number("ocr.concurrency", u64::from(defaults.concurrency)))
+                .unwrap_or(defaults.concurrency)
+                .clamp(1, MAX_OCR_CONCURRENCY),
+            page_dpi: u16::try_from(number("ocr.page_dpi", u64::from(defaults.page_dpi)))
+                .unwrap_or(defaults.page_dpi)
+                .max(1),
+            preprocessing_version: u32::try_from(number(
+                "ocr.preprocessing_version",
+                u64::from(defaults.preprocessing_version),
+            ))
+            .unwrap_or(defaults.preprocessing_version),
+            max_pixels_per_page: u32::try_from(number(
+                "ocr.max_pixels_per_page",
+                u64::from(defaults.max_pixels_per_page),
+            ))
+            .unwrap_or(defaults.max_pixels_per_page)
+            .max(1),
+            max_pages_per_file: u32::try_from(number(
+                "ocr.max_pages_per_file",
+                u64::from(defaults.max_pages_per_file),
+            ))
+            .unwrap_or(defaults.max_pages_per_file)
+            .max(1),
+            session_idle_seconds: u32::try_from(number(
+                "ocr.session_idle_seconds",
+                u64::from(defaults.session_idle_seconds),
+            ))
+            .unwrap_or(defaults.session_idle_seconds),
+            text_threshold_chars_per_page: u32::try_from(number(
+                "extract.ocr.text_threshold_chars_per_page",
+                u64::from(defaults.text_threshold_chars_per_page),
+            ))
+            .unwrap_or(defaults.text_threshold_chars_per_page),
+        }
+    }
+
     /// The raster settings this pass hands the source (SPEC-0009-R16).
     #[must_use]
     pub fn raster(&self) -> OcrRasterConfig {
@@ -113,6 +176,56 @@ impl OcrAvailability {
             }
             Self::NotReady(reason) => OcrFileOutcome::Unavailable { reason },
         }
+    }
+}
+
+/// How a pass learns the availability of the pack.
+///
+/// A pass built for one test takes a fixed state; the engine's long-lived pass
+/// takes a live signal, because a capability transition to `Ready` happens
+/// while the process runs (SPEC-0009-R14).
+pub enum OcrAvailabilitySignal {
+    /// One state for the whole pass.
+    Fixed(OcrAvailability),
+    /// Read on every run.
+    Live(Arc<dyn Fn() -> OcrAvailability + Send + Sync>),
+}
+
+impl OcrAvailabilitySignal {
+    /// A signal that follows the capability state.
+    #[must_use]
+    pub fn live(signal: impl Fn() -> OcrAvailability + Send + Sync + 'static) -> Self {
+        Self::Live(Arc::new(signal))
+    }
+
+    /// The availability in force right now.
+    #[must_use]
+    pub fn current(&self) -> OcrAvailability {
+        match self {
+            Self::Fixed(availability) => *availability,
+            Self::Live(signal) => signal(),
+        }
+    }
+}
+
+impl From<OcrAvailability> for OcrAvailabilitySignal {
+    fn from(availability: OcrAvailability) -> Self {
+        Self::Fixed(availability)
+    }
+}
+
+impl Clone for OcrAvailabilitySignal {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Fixed(availability) => Self::Fixed(*availability),
+            Self::Live(signal) => Self::Live(Arc::clone(signal)),
+        }
+    }
+}
+
+impl std::fmt::Debug for OcrAvailabilitySignal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{:?}", self.current())
     }
 }
 
@@ -441,20 +554,6 @@ pub struct OcrPassRequest<'a> {
     pub cancel: &'a CancelToken,
 }
 
-/// The per-file OCR detail that rides `IndexerEvent::JobFinished` (SPEC-0009
-/// §4.4). Counts and a typed outcome only: no text, no name, no path.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct OcrJobSummary {
-    /// Candidate pages for this file, not the PDF page count.
-    pub pages_total: u32,
-    /// Pages transcribed by the engine in this pass.
-    pub pages_ocrd: u32,
-    /// Pages skipped: capped, unsupported language, failed, or not ready.
-    pub pages_skipped: u32,
-    /// The typed file outcome.
-    pub outcome: OcrFileOutcome,
-}
-
 /// One pass that finished.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OcrFinished {
@@ -491,7 +590,7 @@ pub enum OcrOutcome {
 /// The OCR pass over one file.
 pub struct OcrPass {
     config: OcrRunConfig,
-    availability: OcrAvailability,
+    availability: OcrAvailabilitySignal,
     declared_languages: Vec<String>,
     mode: Arc<dyn Fn() -> GovernorMode + Send + Sync>,
     clock: Arc<dyn Clock>,
@@ -504,7 +603,7 @@ impl OcrPass {
     /// A pass over one engine slot and one configuration.
     pub fn new(
         config: OcrRunConfig,
-        availability: OcrAvailability,
+        availability: impl Into<OcrAvailabilitySignal>,
         declared_languages: Vec<String>,
         mode: Arc<dyn Fn() -> GovernorMode + Send + Sync>,
         clock: Arc<dyn Clock>,
@@ -513,7 +612,7 @@ impl OcrPass {
     ) -> Self {
         Self {
             config,
-            availability,
+            availability: availability.into(),
             declared_languages,
             mode,
             clock,
@@ -554,6 +653,15 @@ impl OcrPass {
             return self.engine.unload();
         }
         false
+    }
+
+    /// Forget a cached engine-load failure after a capability transition.
+    ///
+    /// The cached failure belongs to the engine that could not load; a new
+    /// install is a different one, and R27 forbids a retry loop only for the
+    /// failure that already happened.
+    pub fn reset_engine_failure(&self) {
+        self.engine.reset();
     }
 
     /// Release the engine on a memory-pressure signal (SPEC-0009-R26).
@@ -597,7 +705,7 @@ impl OcrPass {
             });
         }
         let availability = if self.config.enabled {
-            self.availability
+            self.availability.current()
         } else {
             OcrAvailability::NotReady(OcrUnavailableReason::Disabled)
         };

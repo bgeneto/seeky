@@ -364,7 +364,7 @@ fn indexer_events_are_typed_and_carry_lane_and_reason() -> common::TestResult {
             break;
         };
         match event {
-            IndexerEvent::JobFinished { lane, outcome } => {
+            IndexerEvent::JobFinished { lane, outcome, .. } => {
                 assert_eq!(lane, Lane::Fast);
                 assert_eq!(outcome.state(), seeky_core::JobState::Done);
                 saw_job = true;

@@ -728,6 +728,31 @@ pub(super) fn jobs_for(
     jobs
 }
 
+/// One semantic-lane job for a path, with no fast job (SPEC-0009-R14).
+///
+/// R14's re-enqueue adds no scheduler rule: the row is the semantic half of
+/// [`jobs_for`] with the additive `JobTrigger::CapabilityReady`, so an existing
+/// enqueue path carries it and no file is re-extracted.
+#[must_use]
+pub(super) fn semantic_job_for(
+    root_id: &str,
+    rel_path: &RelPath,
+    trigger: JobTrigger,
+    band: i32,
+    generation: GenerationId,
+    now_ms: i64,
+) -> NewJob {
+    NewJob {
+        root_id: root_id.to_string(),
+        rel_path: rel_path.clone(),
+        lane: Lane::Semantic,
+        trigger,
+        priority: band,
+        generation,
+        enqueued_at_ms: now_ms,
+    }
+}
+
 /// The reconcile skip rule: size and whole-second mtime, plus identity when
 /// both sides have one (SPEC-0007-R27).
 fn signature_matches(committed: &ReconcileFile, observed: &ObservedFile) -> bool {

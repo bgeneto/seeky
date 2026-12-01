@@ -1,0 +1,260 @@
+//! The OCR step as the semantic lane's work for one file (SPEC-0009-R22, §4.4).
+//!
+//! D-0171 makes OCR the semantic lane's job: there is no fourth lane and no
+//! OCR priority rule, so this module is a *step* the lane runs between a file's
+//! passages and its embedding windows, inside the same job and under the same
+//! governor. Nothing here takes a store lock or a read snapshot across a page
+//! transcription, and the pass itself starts no page while the governor is
+//! paused (R22, R25).
+//!
+//! Which files the step runs for is decided from what the store already knows,
+//! never from a second extraction pass: a file whose fast job settled with
+//! [`JobErrorKind::ImageOnly`] has no text layer at all, so every page is a
+//! candidate, and a file that already carries OCR provenance is re-OCR'd per
+//! page by the pass's own rule (R11, R20).
+
+use super::Clock;
+use super::ocr::{
+    OcrActiveIdentity, OcrAvailability, OcrAvailabilitySignal, OcrEngineSlot, OcrMemorySignal,
+    OcrOutcome, OcrPass, OcrPassRequest, OcrProvenanceStore, OcrRunConfig, RasterPages,
+};
+use seeky_core::{CancelToken, GovernorMode, OcrEngine, OcrJobSummary, OcrUnavailableReason};
+use seeky_extract::{PageRasterizer, PdfiumRasterizer};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// One document's pages and the renderer that produces them (SPEC-0009-R16).
+///
+/// A seam, not a policy: the engine supplies the PDFium renderer, and a test
+/// supplies a synthetic one so the lane's behaviour is provable without a PDF
+/// library or a model.
+pub trait OcrRasterizers: Send + Sync {
+    /// The document's page renderer and its page count, or `None` when this
+    /// build cannot rasterize the document at all.
+    fn rasterizer(&self, path: &Path) -> Option<(Arc<dyn PageRasterizer>, u32)>;
+}
+
+/// The production source: PDFium for a PDF, nothing for anything else.
+///
+/// This build's ingest gate accepts no image file (SPEC-0007-R40, SPEC-0008
+/// Appendix A), so an image is never an OCR candidate here and a PDF without a
+/// configured PDFium library resolves to no renderer instead of a guess.
+pub struct PdfiumPages {
+    library: Option<PathBuf>,
+}
+
+impl PdfiumPages {
+    /// Bind to the PDFium library the extractor already uses.
+    #[must_use]
+    pub fn new(library: Option<PathBuf>) -> Self {
+        Self { library }
+    }
+}
+
+impl OcrRasterizers for PdfiumPages {
+    fn rasterizer(&self, path: &Path) -> Option<(Arc<dyn PageRasterizer>, u32)> {
+        let pdf = path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"));
+        if !pdf {
+            return None;
+        }
+        let library = self.library.clone()?;
+        let rasterizer = PdfiumRasterizer::new(library, path.to_path_buf());
+        let count = rasterizer.page_count().ok()?;
+        Some((Arc::new(rasterizer) as Arc<dyn PageRasterizer>, count))
+    }
+}
+
+/// The OCR step's memory-pressure signal: the governor's own ceiling
+/// (SPEC-0009-R26).
+///
+/// Above the ceiling the pass releases its sessions, exactly as the memory
+/// gauge pauses the semantic lane the step runs on. An unknown gauge reads `0`
+/// and never presses, so a platform without a safe resident-bytes source keeps
+/// today's behaviour instead of fabricating pressure.
+pub struct CeilingPressure<G: super::MemoryGauge> {
+    used: Arc<G>,
+    ceiling: u64,
+}
+
+impl<G: super::MemoryGauge> CeilingPressure<G> {
+    /// A signal over one gauge and the governor's ceiling.
+    #[must_use]
+    pub fn new(used: Arc<G>, ceiling: u64) -> Self {
+        Self { used, ceiling }
+    }
+}
+
+impl<G: super::MemoryGauge> OcrMemorySignal for CeilingPressure<G> {
+    fn under_pressure(&self) -> bool {
+        self.ceiling > 0 && self.used.used_bytes() > self.ceiling
+    }
+}
+
+/// What the step did for one file.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OcrStep {
+    /// No OCR step ran: this build cannot rasterize the document. Nothing rides
+    /// `JobFinished`, because nothing was attempted.
+    NotRun,
+    /// The pass stopped before a page because the governor paused or the work
+    /// was cancelled: the job stays pending (R22, R25).
+    Deferred,
+    /// The pass finished and resolved a typed file outcome (R13).
+    Ran(OcrJobSummary),
+}
+
+/// The OCR step one engine owns.
+///
+/// One instance per engine: the pass keeps the session's last-used instant, so
+/// `ocr.session_idle_seconds` can unload the engine between jobs (R26).
+pub struct OcrLane {
+    pass: OcrPass,
+    rasterizers: Arc<dyn OcrRasterizers>,
+    /// The engine a capability transition installed, read by the slot's loader.
+    installed: Arc<Mutex<Option<Arc<dyn OcrEngine>>>>,
+    /// Whether a pack is installed and enabled, which is the availability the
+    /// pass reads on every run (R14).
+    ready: Arc<AtomicBool>,
+    /// `ocr.preprocessing_version`, part of the provenance identity (R19).
+    preprocessing_version: u32,
+}
+
+impl OcrLane {
+    /// A lane whose engine is installed later, by the capability transition.
+    #[must_use]
+    pub fn production(
+        config: OcrRunConfig,
+        rasterizers: Arc<dyn OcrRasterizers>,
+        clock: Arc<dyn Clock>,
+        pressure: Arc<dyn OcrMemorySignal>,
+        mode: Arc<dyn Fn() -> GovernorMode + Send + Sync>,
+    ) -> Self {
+        let installed: Arc<Mutex<Option<Arc<dyn OcrEngine>>>> = Arc::new(Mutex::new(None));
+        let ready = Arc::new(AtomicBool::new(false));
+        let preprocessing_version = config.preprocessing_version;
+        let enabled = config.enabled;
+        let slot = {
+            let installed = Arc::clone(&installed);
+            Arc::new(OcrEngineSlot::new(Arc::new(move || {
+                installed.lock().ok().and_then(|engine| engine.clone())
+            })))
+        };
+        let availability = live_availability(Arc::clone(&ready), enabled);
+        Self {
+            pass: OcrPass::new(
+                config,
+                availability,
+                Vec::new(),
+                mode,
+                clock,
+                pressure,
+                slot,
+            ),
+            rasterizers,
+            installed,
+            ready,
+            preprocessing_version,
+        }
+    }
+
+    /// Install the engine a capability transition made available (R14).
+    ///
+    /// The transition is what re-arms the files whose OCR was deferred; the
+    /// caller re-enqueues them, this method only makes the engine current.
+    pub fn install(&self, engine: Arc<dyn OcrEngine>) {
+        if let Ok(mut installed) = self.installed.lock() {
+            *installed = Some(engine);
+        }
+        // A cached load failure belongs to the previous engine (R27).
+        self.pass.reset_engine_failure();
+        self.ready.store(true, Ordering::SeqCst);
+    }
+
+    /// The installed engine's identity, for the re-OCR rule (R19, R20).
+    #[must_use]
+    pub fn active_identity(&self) -> Option<OcrActiveIdentity> {
+        let engine = self
+            .installed
+            .lock()
+            .ok()
+            .and_then(|engine| engine.clone())?;
+        Some(OcrActiveIdentity::of(
+            engine.as_ref(),
+            self.preprocessing_version,
+        ))
+    }
+
+    /// The settings in force.
+    #[must_use]
+    pub fn config(&self) -> &OcrRunConfig {
+        self.pass.config()
+    }
+
+    /// Run the step for one file.
+    ///
+    /// `cancel` is the job's token: it is checked before the first page and
+    /// inside the decoder, so a cancelled scope commits neither passages nor
+    /// provenance (R25).
+    pub fn step(
+        &self,
+        file_id: i64,
+        path: &Path,
+        store: &dyn OcrProvenanceStore,
+        cancel: &CancelToken,
+    ) -> OcrStep {
+        let Some((rasterizer, count)) = self.rasterizers.rasterizer(path) else {
+            return OcrStep::NotRun;
+        };
+        if count == 0 {
+            return OcrStep::NotRun;
+        }
+        let pages: Vec<u32> = (1..=count).collect();
+        // Every page is a candidate because the file has no text layer at all;
+        // a page with committed OCR text is reused by the pass's own rule (R20).
+        let chars_per_page = vec![0_u32; pages.len()];
+        let source = RasterPages {
+            rasterizer,
+            config: self.pass.config().raster(),
+        };
+        let outcome = self.pass.run(OcrPassRequest {
+            file_id,
+            pages: &pages,
+            chars_per_page: &chars_per_page,
+            // Extraction identified no language for a file with no text, and
+            // this step runs no identifier of its own (R15, A-5).
+            language: None,
+            source: &source,
+            store,
+            cancel,
+        });
+        match outcome {
+            OcrOutcome::Deferred { .. } => OcrStep::Deferred,
+            OcrOutcome::Finished(finished) => OcrStep::Ran(finished.summary),
+        }
+    }
+}
+
+impl std::fmt::Debug for OcrLane {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("OcrLane")
+            .field("config", self.pass.config())
+            .field("ready", &self.ready.load(Ordering::SeqCst))
+            .finish()
+    }
+}
+
+fn live_availability(ready: Arc<AtomicBool>, enabled: bool) -> OcrAvailabilitySignal {
+    OcrAvailabilitySignal::live(move || {
+        if !enabled {
+            OcrAvailability::NotReady(OcrUnavailableReason::Disabled)
+        } else if ready.load(Ordering::SeqCst) {
+            OcrAvailability::Ready
+        } else {
+            OcrAvailability::NotReady(OcrUnavailableReason::PackAbsent)
+        }
+    })
+}
