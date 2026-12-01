@@ -718,6 +718,10 @@ list behind it is [the 2026-12-01 repository audit](repo-audit-2026-12-01.md),
 worked in its order H → C → B → U → R; each row below names the audit ID it
 comes from.
 
+This list drives a **Windows 1.0 release candidate** (D-0168): WP-8.3 (the
+macOS and Linux ports) keeps its row and its status but is not claimed by this
+run, and every measurement below states the platform it was taken on.
+
 ### Next actions (agent work, in this order)
 
 | ID | Action | Unlocks |

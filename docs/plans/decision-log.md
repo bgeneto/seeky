@@ -22,6 +22,26 @@ Entry format:
 
 ## Entries
 
+### D-0168 — This run delivers a Windows 1.0 release candidate; WP-8.3 stays a 1.0 target (2026-12-01)
+- By: `vibe:orchestrator`, no work package: scope, ADR-0029
+- Question: the 2026-12-01 audit orders the remaining work without saying which
+  platforms this run must deliver. WP-8.3 (the macOS and Linux ports) is the one
+  large work package that cannot be done on this workstation, and the vision
+  promises "macOS and Linux as cross-platform targets before 1.0 GA". Does this
+  run drop it, defer it, or carry it?
+- Options: (A) treat 1.0 as Windows-only and rewrite the vision's promise (hard
+  stop: vision is P1-P8 material); (B) deliver a Windows 1.0 release candidate in
+  this run and keep WP-8.3 a 1.0 target, unstarted and unclaimed; (C) block the
+  run on the ports.
+- Chosen: (B). Nothing here changes the vision or a locked budget: WP-8.3 keeps
+  its row and its status, the macOS and Linux CI jobs stay green, and every
+  record says which platform a claim was measured on, so a Windows result is
+  never presented as a cross-platform one. Option (A) needs the maintainer;
+  (C) stops everything for hardware this workstation does not have (ADR-0029
+  hard stop: physical hardware).
+- Revert: none; the vision and the plan's Phase 8 rows are untouched.
+- Links: `docs/plans/repo-audit-2026-12-01.md` progress table; plan §16, WP-8.3
+
 ### D-0163 — The abandoned code-indexing-toggle branch is reduced to a bug fix against SPEC-0008-R6 (2026-12-01)
 - By: `vibe:orchestrator` (audit H2, U14), no work package: a bug fix
 - Question: the unmerged branch `wp/7.6-code-indexing-toggle` carries SPEC-0002

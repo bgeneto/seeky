@@ -11,6 +11,83 @@
   `format:check`, `i18n:check`, `test:unit` (259/259). CI on `main`: green.
   `hw-tests` was not run.
 
+## Progress (updated 2026-12-01, by the orchestrator)
+
+Every item of this audit carries one status here. **Done** (closed, with its
+commit or PR), **In progress** (a lane is on it or §16 queues it), **Already
+fixed** (it was closed before this run acted), **Invalid** (the audit was
+wrong), **Maintainer** (an ADR-0029 hard stop, in plan §16), **Out of scope**
+(this goal delivers a Windows release candidate; see D-0168).
+
+| ID | Status | Where it stands |
+|---|---|---|
+| H0 | Done | the H0 guardrail is honoured; the pool_drafter run and the publish/wp17m/llm/datasets inputs are untouched |
+| H1 | Done | removed 2026-12-01 with the maintainer's approval, before this run |
+| H2 | In progress | the salvage landed as PR #147 and the abandoned worktree and branch are gone; `<repo>/target` (101 GB on C:) and the `%LOCALAPPDATA%\seeky-dev` export dirs still wait for a quiet window |
+| H3 | Done | 73 local and 13 remote merged branches deleted, `git worktree prune` run; enabling auto-delete of merged head branches is a repository setting (§16, Maintainer) |
+| H4 | Done | the housekeeping block is in `agent-briefs.md` §1 and §3 and in the orchestrator prompt; `npm run theme:check` is in AGENTS §5 and CONTRIBUTING |
+| C-P1 | Done | §15.2 is one row per phase, in order, built from §15.3 |
+| C-P2 | Done | the Phase 2 note states ADR-0030/0031 Accepted and WP-2.7/2.8 Done |
+| C-P3 | Done | the Phase 7 note and the Maintainer queue no longer point at PRs #102/#104 as drafts |
+| C-P4 | Done | the self-contradicting §15.3 Notes are rewritten (2.9, 2.10, 2.6, 1.2, 2.12, 4.6, 5.7) |
+| C-P5 | Done | §15.1 defines Cancelled and Deferred (post-1.0); rule 2 counts them and rule 5 says what is work to start |
+| C-P6 | Done | 2.6, 2.11, 2.12, 3.9, 4.1 and 4.9 are Done with the leftover moved to the row that owns it (D-0162) |
+| C-P7 | Done | 4.2 is back to In progress (B2); 6.4's R22 and 3.6's R37 point at the owning work package |
+| C-P8 | Done | WP-5.10 is back to In progress and WP-6.8's note says R39-R45 wait on their named tests |
+| C-P9 | Done | §16 holds only next actions, the PERF QUEUE, and the live Maintainer queue |
+| C-P10 | Done | the plan header is v2.3, 2026-12-01, with the real milestone |
+| C-P11 | Done | WP-2.3 is Not triggered (reranker: pending WP-4.8 S6) |
+| C-P12 | Done | WP-1.7's timed `sdc-m` run moved to WP-8.1; only the D-0151 pool refresh remains |
+| C-S1 | Done | SPEC-0006 reads Implemented in its header and in the specs index |
+| C-S2 | Done | the SPEC-0014 index row lists WP-7.10 and the v0.6 addendum |
+| C-S3 | Done | SPEC-0014 R80-R82 and R84-R86 read Open, not the undefined In progress |
+| C-S4 | In progress | the traceability sweep and the CI inspection are a §16 next action; several specs still name tests that do not exist |
+| C-A1 | In progress | ADR-0041 was reviewed by a separate session and kept Proposed with twelve required edits (D-0164); the rework and the second review are a §16 next action |
+| C-A2 | Done | the same status-line repair as C-W1 |
+| C-W1 | Done | ADR-0016, 0022, 0025, 0038 and 0042 name ADR-0050 as superseded and ADR-0053 as the amendment in force |
+| C-W2 | Done | `apps/desktop/README.md` is rewritten for the current shell |
+| C-W3 | Done | the four retired CUDA-freeze tests are marked retired in SPEC-0012 §6.1 |
+| C-W4 | Done | SPEC-0014's legacy key tables are marked retired v1 copy pointing at §4.16 |
+| C-W5 | Done | plan §7 WP-5.7 says the frozen code was removed by WP-5.10 |
+| C-W6 | Done | the `hw-tests` comment, the provider test comment, and the `example-cuda` fixture id are renamed |
+| C-W7 | Done | `agent-briefs.md` §0 and §11 no longer describe Gety-model or CUDA-wave lanes |
+| C-W8 | Done | the distribution note and SPEC-0001's PoC exemption say the OpenVINO and CUDA paths were removed |
+| C-D1 | Done | the root README states the real position and the real layout |
+| C-D2 | Done | AGENTS §3 names the eight crates, the ten tools, and the ADR range 0001-0053 |
+| C-D3 | Done | `npm run theme:check` is listed in AGENTS §5 and CONTRIBUTING |
+| C-D4 | Done | 72 mojibake lines repaired; the second D-0140 is D-0166 and D-0165 records the renumber |
+| C-D5 | Done | conformance findings A6, A10 and A11 are closed with the work package and the test |
+| C-D6 | Maintainer | the Unreleased block is still long because no phase has been versioned; the version scheme is §16's |
+| C-D7 | Done | `settings.backendNotes.body` is rewritten in en and pt |
+| B1 | In progress | lane A1 (WP-6.8): the ONNX Runtime 1.32 runtime asset, R22 resolution by asset ID, and the first-run default set |
+| B2 | In progress | queued behind B1 because both own `crates/seeky-engine/src/engine.rs` (D-0167) |
+| B3 | In progress | the version scheme is a §16 next action |
+| B4 | Done | `tools/plan-status` reports the four settled statuses apart, with a test |
+| B5 | In progress | lane A5 writes the missing WP-5.10/WP-6.8/WP-7.12 named tests |
+| B6 | In progress | lane A5 hides the NPU surface under ADR-0038 |
+| B7 | In progress | lane A3 (WP-7.10) adds the history commands and the view after A1 merges |
+| B8 | In progress | the duplicate-crate warnings are a §16 next action |
+| U0 | In progress | the `sdc-v3` review run is finishing in this checkout; the owner assembles and re-evaluates Q1/Q2 |
+| U1 | In progress | slice 3 runs in lane A2; slices 4 and 5 follow in wave B |
+| U2 | In progress | lane A3 starts the moment A1 merges |
+| U3 | In progress | the remainder (R45 sizes, R83, byte progress) is a wave B action |
+| U4 | In progress | the WebGPU gate needs a quiet window on this workstation |
+| U5 | In progress | the reranker run is in the PERF QUEUE |
+| U6 | In progress | the `sdc-m` run is in the PERF QUEUE |
+| U7 | In progress | the B3 report is in the PERF QUEUE |
+| U8 | In progress | the deployed-model reruns follow B1, in wave B |
+| U9 | In progress | the low-priority measurements are in the PERF QUEUE |
+| U10 | In progress | the fuzz budget accrues on the schedule; the security record closes when it does |
+| U11 | In progress | the 72 h soak is queued with a committed runbook |
+| U12 | In progress | the provisioning concurrency measurement is in the PERF QUEUE |
+| U13 | Out of scope | the WebDriver E2E runner is not on the Windows 1.0 path and needs a display runner |
+| U14 | Done | salvaged as PR #147 and the branch deleted, local and remote |
+| R1 | In progress | the `sdc-m` budget run is in the PERF QUEUE |
+| R2 | Out of scope | WP-8.3 macOS/Linux ports: this goal delivers a Windows release candidate; the ports stay a 1.0 target and their CI stays green |
+| R3 | In progress | WP-8.5's energy policy is a wave D action |
+| R4 | In progress | the unsigned Windows dry run and R11 rebuild equality are wave D; signing and publishing are Maintainer |
+| R5 | Maintainer | WP-6.6 clean-machine validation needs VMs |
+
 How to use it: the orchestrator works the sections in order **H → C → B → U
 → R**. Every item has an ID; cite it in commit bodies (`Refs: audit
 2026-12-01 C-P3`). Items marked **[maintainer]** are ADR-0029 hard stops: put
