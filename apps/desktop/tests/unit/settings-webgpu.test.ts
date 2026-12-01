@@ -387,3 +387,54 @@ describe("localized WebGPU messages (SPEC-0014 R85, R86)", () => {
     }
   });
 });
+
+/** A WebGPU provider id, engine data (never translated). */
+const WEBGPU_PROVIDER = {
+  kind: "webgpu",
+  supplier: "native",
+  device_index: 0,
+} as const;
+
+// R85, component row: a driver-unsupported refusal renders the localized
+// guidance with its next step, in both locales, and never the raw reason.
+test("driver_unsupported_refusal_shows_localized_guidance", async () => {
+  for (const [locale, catalog] of [
+    ["en", en],
+    ["pt", pt],
+  ] as const) {
+    resetDom();
+    await mountSettings(locale, {
+      providerDiagnostics: {
+        schema_version: 1,
+        events: [
+          {
+            provider_refused: {
+              provider: { ...WEBGPU_PROVIDER },
+              reason: "driver_unsupported",
+            },
+          },
+        ],
+      },
+    });
+    const toggle = document.querySelector<HTMLButtonElement>(
+      'button[aria-controls="settings-diagnostics"]',
+    );
+    assert.ok(toggle, "the diagnostics disclosure exists");
+    await userEvent.setup().click(toggle);
+    await settle();
+    assert.ok(
+      screen.getByText(catalog["settings.provider.refusal.driverUnsupported"]),
+      `${locale} shows the localized guidance`,
+    );
+    assert.equal(
+      screen.queryByText("driver_unsupported"),
+      null,
+      `${locale} shows no raw reason`,
+    );
+    assert.match(
+      catalog["settings.provider.refusal.driverUnsupported"],
+      /driver/i,
+      "the message names the condition and the next step",
+    );
+  }
+});
