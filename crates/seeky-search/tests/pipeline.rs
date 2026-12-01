@@ -442,6 +442,53 @@ fn run_ranking(
     )
 }
 
+/// Run the progressive ranking pipeline with a post filter and a config.
+fn run_ranking_filtered(
+    store: &FakeStore,
+    query: &str,
+    limit: usize,
+    config: &RankingConfig,
+    filter: &ResolvedFilter,
+) -> Result<RankingOutcome, RankingError> {
+    let lexical = FakeLexical { store };
+    let filename = FakeFilename { store };
+    let vector = FakeVector { store };
+    let allowed = FileSet::new(
+        store
+            .chunks
+            .iter()
+            .filter(|chunk| context_matches(filter, chunk))
+            .map(|chunk| FileId(chunk.chunk_id))
+            .collect(),
+    );
+    let first_stage = FirstStage {
+        lexical: Some(&lexical),
+        filename: Some(&filename),
+        vector: Some(&vector),
+    };
+    search_with_ranking(
+        &SearchParameters {
+            query,
+            query_vector: None,
+            limit,
+            candidate_depths: CandidateDepths {
+                filename: config.candidate.filename,
+                lexical: config.candidate.lexical,
+                dense: config.candidate.dense,
+            },
+            filter: Some(filter),
+            filter_support: FilterSupport::NONE,
+            allowed_files: Some(&allowed),
+            first_stage,
+            hydration: store,
+            dedupe_hydration: Some(store),
+            telemetry: false,
+        },
+        config,
+        None,
+    )
+}
+
 /// Run the ranking pipeline with an explicit config and analyzer environment.
 fn run_ranking_in(
     store: &FakeStore,
@@ -2655,4 +2702,58 @@ fn snippet_knobs_are_threaded_from_config() {
     let one =
         run_ranking_in(&store, "orçamento", None, 1, &one_sentence, &environment).expect("search");
     assert!(one.hits[0].snippet.chars().count() < base_len);
+}
+
+#[test]
+fn filter_report_returned_counts_the_emitted_hits() {
+    // SPEC-0002-R22: `returned` is the number of hits the response carries, so
+    // it follows the document layer's passage cap, dedupe, and collapse. It was
+    // computed from the filtered candidate pool before that layer, so a corpus
+    // with several passages per file reported "4 shown" over a list of 2 rows
+    // (F3 of the 2026-12-01 desktop validation).
+    let chunks = vec![
+        context(1, "doc-a", 0, 10, "txt"),
+        context(2, "doc-a", 10, 20, "txt"),
+        context(3, "doc-b", 0, 10, "txt"),
+        context(4, "doc-b", 10, 20, "txt"),
+    ];
+    let store = FakeStore::new(
+        chunks,
+        vec![(1, 4.0), (2, 3.0), (3, 2.0), (4, 1.0)],
+        Vec::new(),
+        Vec::new(),
+        false,
+    );
+    let filter = ResolvedFilter {
+        extensions: vec!["txt".into()],
+        ..ResolvedFilter::default()
+    };
+    let config = RankingConfig {
+        candidate: seeky_core::RankingCandidateDepths {
+            filename: 0,
+            lexical: 8,
+            dense: 0,
+            visual: 0,
+        },
+        document: DocumentConfig {
+            enabled: true,
+            passages_per_document: 1,
+            ..DocumentConfig::default()
+        },
+        ..RankingConfig::default()
+    };
+    let outcome =
+        run_ranking_filtered(&store, "any", 4, &config, &filter).expect("ranking outcome");
+    let report = outcome.filter.expect("filter report");
+    assert!(
+        report.matched > outcome.hits.len(),
+        "the fixture must lose hits to the document layer: matched {} hits {}",
+        report.matched,
+        outcome.hits.len()
+    );
+    assert_eq!(
+        report.returned,
+        outcome.hits.len(),
+        "`returned` counts the hits the response carries"
+    );
 }

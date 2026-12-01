@@ -876,6 +876,13 @@ fn run_layered(
             );
         }
         let built = hybrid_hits(&analysis, &survivors, &retrieval, limit, ranking)?;
+        // SPEC-0002-R22: `returned` is the number of hits the response carries,
+        // so it follows the document layer's passage cap, dedupe, and collapse
+        // instead of the filtered pool before it (F3 of the 2026-12-01 desktop
+        // validation: "4 shown" over a three-row list).
+        if let Some(report) = filter_report.as_mut() {
+            report.returned = built.hits.len();
+        }
         let depth = depth_of(
             &built.hits,
             limit,
@@ -1300,6 +1307,11 @@ fn run_layered(
     let hits = built.hits;
     let built_snippets = built.snippets;
     let snippet_report = built.report;
+    // SPEC-0002-R22: the final selection truncated the survivors again, so the
+    // report's `returned` follows the hits this outcome carries.
+    if let Some(report) = filter_report.as_mut() {
+        report.returned = hits.len();
+    }
     for reason in built.degraded {
         // R26, §4.6: snippet degradation travels in SPEC-0010's event type.
         events.push(RankingEvent::Degraded {
