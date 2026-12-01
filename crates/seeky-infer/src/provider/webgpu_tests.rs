@@ -690,3 +690,109 @@ fn webgpu_ep_options_do_not_change_precision_or_parity() {
     assert_eq!(cpu.graph_optimization, webgpu.graph_optimization);
     assert_eq!(cpu.model_id, webgpu.model_id);
 }
+
+// SPEC-0012-R42, R6 — a component that fails parity disables WebGPU for that
+// component only: the text embedder keeps serving on WebGPU while the vision
+// component falls back to CPU on its own tuple, and the model, variant, space,
+// and tolerance are unchanged.
+#[test]
+fn webgpu_parity_failure_disables_only_failing_component() {
+    let dir = TestDir::new("webgpu-parity-per-component");
+    let model_dir = test_support::write_multimodal_model_dir(&dir, "model", true);
+    // The same pack libraries serve both graphs (ADR-0053 decision 1). The
+    // vision variant gets its own id, as a deployed manifest names one variant
+    // per component: SPEC-0005-R17's tuple carries the variant, not the
+    // component, so two components that share a variant id would share one
+    // verdict.
+    for component in ["0", "1"] {
+        set_manifest_field(
+            &model_dir,
+            &["components", component, "variants", "0", "providers"],
+            serde_json::json!(["cpu", "webgpu"]),
+        );
+    }
+    set_manifest_field(
+        &model_dir,
+        &["components", "1", "variants", "0", "variant_id"],
+        serde_json::json!("fp32-vision"),
+    );
+    let reference = test_support::fake_image_embedding(DIMENSION);
+    let factory = Arc::new(FakeFactory::new(move |spec: &SessionSpec| {
+        let vision = spec
+            .file
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("vision"));
+        match (spec.provider, vision) {
+            // The vision graph reproduces the reference on CPU and returns its
+            // negation on WebGPU, so only that component misses parity.
+            (ProviderKind::Cpu, true) => Ok(Box::new(FakeRunner::vision(
+                ProviderKind::Cpu,
+                spec.workload,
+                DIMENSION,
+            ))),
+            (ProviderKind::WebGpu, true) => Ok(Box::new(FakeRunner::scripted(
+                ProviderKind::WebGpu,
+                spec.workload,
+                vec![reference.iter().map(|value| -value).collect()],
+                vec![1, DIMENSION],
+            ))),
+            (provider, _) => Ok(Box::new(FakeRunner::embedding(
+                provider,
+                spec.workload,
+                DIMENSION,
+            ))),
+        }
+    }));
+    let (registry, sink) = registry_with(&dir, &factory);
+    let manifest = registry
+        .inspect_manifest(&model_dir, false)
+        .expect("manifest");
+    let policy = || session_config(ProviderPolicy::Explicit(ProviderKind::WebGpu));
+
+    // The text component passes parity and serves on the pack.
+    let text = registry
+        .load_text_embedder(&manifest, &policy())
+        .expect("the text component loads");
+    assert_eq!(text.descriptor().provider, ProviderKind::WebGpu);
+    let space = text.descriptor().space_id.clone();
+    let variant = text.descriptor().variant_id.clone();
+
+    // The vision component misses parity and is served on CPU.
+    let vision = registry
+        .load_vision_embedder(&manifest, &policy())
+        .expect("the vision component still loads");
+    assert_eq!(
+        vision.descriptor().provider,
+        ProviderKind::Cpu,
+        "only the failing component moves to CPU"
+    );
+    assert!(
+        sink.events().iter().any(|event| matches!(
+            event,
+            InferEvent::ProviderFallback {
+                component,
+                from: ProviderKind::WebGpu,
+                reason: FallbackReason::ParityFailed,
+                ..
+            } if component != "text"
+        )),
+        "the miss is reported for the vision component"
+    );
+
+    // The refusal is per tuple: the text component still serves on the pack.
+    let again = registry
+        .load_text_embedder(&manifest, &policy())
+        .expect("text still loads");
+    assert_eq!(
+        again.descriptor().provider,
+        ProviderKind::WebGpu,
+        "a sibling's parity miss does not disable the text component"
+    );
+    assert_eq!(again.descriptor().space_id, space, "the space is unchanged");
+    assert_eq!(
+        again.descriptor().variant_id,
+        variant,
+        "the variant and its tolerance are unchanged"
+    );
+}
