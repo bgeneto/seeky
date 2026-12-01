@@ -193,19 +193,25 @@ function App({ api }: { api: DesktopApi }) {
   // R50: across emissions the preview follows the hit's identity, so it picks
   // up the snippet of a later emission (and never the snippet of the row that
   // now occupies the hit's old position).
+  // F4: when the row the preview follows leaves the list — a cleared query, a
+  // new session, a leave — the preview goes with it, and any `get_document`
+  // reply still in flight is discarded instead of reopening a stale pane.
   useEffect(() => {
-    setPreview((current) => {
-      if (current === null) return current;
-      const row = search.view?.rows.find(
-        (candidate) => candidate.key === current.key,
-      );
-      if (row === undefined) return current;
-      if (row.hit === current.hit && row.snippet === current.snippet) {
-        return current;
-      }
-      return { key: row.key, hit: row.hit, snippet: row.snippet };
-    });
-  }, [search.view]);
+    if (preview === null) return;
+    // The list renders only with a draft; an empty query shows the welcome
+    // screen, so it can hold no preview either (F4).
+    const visible = query.trim() === "" ? [] : (search.view?.rows ?? []);
+    const row = visible.find((candidate) => candidate.key === preview.key);
+    if (row === undefined) {
+      previewRequest.current += 1;
+      setPreview(null);
+      setSelected(null);
+      return;
+    }
+    if (row.hit !== preview.hit || row.snippet !== preview.snippet) {
+      setPreview({ key: row.key, hit: row.hit, snippet: row.snippet });
+    }
+  }, [search.view, preview, query]);
 
   // §5.6 rule 6: a teardown cancels the active session, drops the capability
   // subscription, and ignores later calls. The cleanup must be replayable:

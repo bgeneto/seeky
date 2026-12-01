@@ -503,6 +503,10 @@ export function statusLine(state: SearchState): StatusLine | null {
   }
   if (state.status === "starting") return { key: "search.status.searching" };
   if (state.status === "idle" && state.draft.trim() !== "") {
+    // A retained list is not "no results yet": returning from another view
+    // keeps the rows and drops the slot, and the line must not contradict them
+    // (F4 of the 2026-12-01 desktop validation).
+    if ((state.view?.rows.length ?? 0) > 0) return null;
     return { key: "search.status.noResultsYet" };
   }
   return null;
