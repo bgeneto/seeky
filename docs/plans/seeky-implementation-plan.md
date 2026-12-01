@@ -735,7 +735,7 @@ run, and every measurement below states the platform it was taken on.
 | U4 | The WebGPU gate report (WP-5.11) on this workstation's GPU: parity per component, ≥ 2× indexing on `sdc-s`, S5, R6, RSS/VRAM, pack bytes | WP-5.11; the pack can be offered |
 | U1 (slice 5) | OCR Stage B/C on `dev` (O1–O4, S2/S5) with the CPU finalists | ADR-0049 confirmation |
 | C-A1 | The twelve edits the ADR-0041 review requires, then a second review (D-0164) | A checkout-independent tie order, which D-0099 needs |
-| C-S4 | The traceability sweep: every §6.1 test name of an Implemented requirement exists, or the spec row is corrected; then the CI inspection that checks it | Honest spec statuses |
+| C-S4 | The traceability sweep: the CI inspection now runs (`tools/spec-tests`, a committed debt ledger in `known-missing.txt`); the sweep itself works that ledger down — 184 names, 17 of them a likely rename — by writing the test or correcting the spec row | Honest spec statuses |
 | B3 | The version scheme: derive the provisioning app version from `CARGO_PKG_VERSION` instead of a hard-coded 0.6.0 (SPEC-0015-R18) | One version everywhere |
 | B8 | `cargo deny` duplicate-crate warnings: dedupe where a `cargo update` can, no ban change | Supply-chain tidiness |
 

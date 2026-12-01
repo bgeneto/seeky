@@ -104,7 +104,7 @@ apps/desktop/    the Tauri 2 + React 19 shell: commands and event forwarding onl
 tools/           internal tooling, never shipped: seeky-bench, seeky-publish
                  (which also carries the seeky-release binary), model-export,
                  dataset-fetch, plan-status, pool-drafter, qrels-drafter,
-                 sdc-generator, sdc-v2, seeky-pdfium
+                 sdc-generator, sdc-v2, seeky-pdfium, spec-tests
 bench/           evaluation corpora, qrels, and benchmark inputs
 docs/            product, architecture, ADRs, specs, benchmarks, plans, validation, research
 AGENTS.md        agent operating manual (CLAUDE.md imports it)

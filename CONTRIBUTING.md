@@ -52,6 +52,10 @@ cargo clippy --workspace --all-targets --features hw-tests -- -D warnings
 cargo test --workspace
 cargo deny check             # bans, licenses, advisories, sources
 
+# the two internal checkers (stdlib Python, offline)
+python tools/spec-tests/spec_tests.py --check
+python -m unittest discover -s tools/spec-tests/tests
+
 cd apps\desktop
 npm run build
 npm run format:check      # Prettier; `npm run format` fixes

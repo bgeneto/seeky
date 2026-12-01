@@ -64,7 +64,8 @@ apps/desktop/             Tauri 2 + React 19 shell; commands and event forwardin
 tools/                    internal tooling, never shipped: seeky-bench, seeky-publish
                           (also carries the seeky-release and seeky-notices binaries),
                           model-export, dataset-fetch, plan-status, pool-drafter,
-                          qrels-drafter, sdc-generator, sdc-v2, seeky-pdfium
+                          qrels-drafter, sdc-generator, sdc-v2, seeky-pdfium,
+                          spec-tests
 bench/                    evaluation corpora, qrels, and benchmark inputs
 docs/
   product/vision.md       principles, scope, product decisions
@@ -235,6 +236,9 @@ cargo clippy --workspace --all-targets --features hw-tests -- -D warnings
 cargo test --workspace                         # hardware-free by default
 cargo test --workspace --features hw-tests -- --test-threads=1   # needs local models/PDFium/WebGPU/NPU
 cargo deny check                               # bans, licenses, advisories, sources
+python tools/spec-tests/spec_tests.py --check  # every spec-named test of an Implemented requirement exists
+python -m unittest discover -s tools/plan-status/tests
+python -m unittest discover -s tools/spec-tests/tests
 
 cd apps\desktop
 npm install                                    # also enables the Git hooks

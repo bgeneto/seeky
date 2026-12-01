@@ -41,7 +41,7 @@ wrong), **Maintainer** (an ADR-0029 hard stop, in plan §16), **Out of scope**
 | C-S1 | Done | SPEC-0006 reads Implemented in its header and in the specs index |
 | C-S2 | Done | the SPEC-0014 index row lists WP-7.10 and the v0.6 addendum |
 | C-S3 | Done | SPEC-0014 R80-R82 and R84-R86 read Open, not the undefined In progress |
-| C-S4 | In progress | the traceability sweep and the CI inspection are a §16 next action; several specs still name tests that do not exist |
+| C-S4 | In progress | the CI inspection landed (`tools/spec-tests`, `Spec-named tests exist` job, a debt ledger of 184 names with a reason each, 17 flagged as likely renames); the sweep works the ledger down |
 | C-A1 | In progress | ADR-0041 was reviewed by a separate session and kept Proposed with twelve required edits (D-0164); the rework and the second review are a §16 next action |
 | C-A2 | Done | the same status-line repair as C-W1 |
 | C-W1 | Done | ADR-0016, 0022, 0025, 0038 and 0042 name ADR-0050 as superseded and ADR-0053 as the amendment in force |

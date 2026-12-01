@@ -1,0 +1,125 @@
+"""spec_tests enforces that a spec-named test of an Implemented requirement exists."""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import spec_tests  # noqa: E402
+
+SPEC = """# SPEC-9999 — Fixture
+
+## 3. Requirements (EARS)
+
+| ID | Requirement | Test | Status |
+|---|---|---|---|
+| SPEC-9999-R1 | A requirement that is implemented. | unit `written_test` | Implemented (WP-1.1) |
+| SPEC-9999-R2 | A requirement whose test is missing. | unit `missing_test` | Implemented (WP-1.1) |
+| SPEC-9999-R3 | A requirement nobody implemented. | unit `unimplemented_test` | Open |
+
+## 6. Acceptance
+
+### 6.1 Tests
+
+| Test | Kind | Verifies |
+|---|---|---|
+| `written_test` | unit | R1 |
+| `missing_test` | unit | R2 |
+| `unimplemented_test` | unit | R3 |
+"""
+
+
+class SpecTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.dir.name)
+        (self.root / "docs" / "specs").mkdir(parents=True)
+        (self.root / "docs" / "specs" / "SPEC-9999-fixture.md").write_text(SPEC, encoding="utf-8")
+        (self.root / "crates").mkdir()
+        (self.root / "crates" / "lib.rs").write_text(
+            "#[test]\nfn written_test() {}\n", encoding="utf-8"
+        )
+        self.allow = self.root / "known-missing.txt"
+        self.allow.write_text("", encoding="utf-8")
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def _result(self):
+        cases, _ = spec_tests.evaluate(self.root / "docs" / "specs", self.root)
+        return spec_tests.report(cases, spec_tests.allow_entries(self.allow))
+
+    def test_an_existing_test_satisfies_an_implemented_requirement(self):
+        result = self._result()
+        self.assertEqual([entry["name"] for entry in result["missing"]], ["missing_test"])
+
+    def test_a_missing_test_of_an_unimplemented_requirement_is_ignored(self):
+        self.assertNotIn("unimplemented_test", [entry["name"] for entry in self._result()["missing"]])
+
+    def test_check_fails_on_a_missing_test(self):
+        code = spec_tests.main([
+            "--specs", str(self.root / "docs" / "specs"),
+            "--root", str(self.root),
+            "--allow", str(self.allow),
+            "--check",
+        ])
+        self.assertEqual(code, 1)
+
+    def test_an_allow_entry_with_a_reason_lets_the_check_pass(self):
+        self.allow.write_text(
+            "SPEC-9999-R2 missing_test  # C-S4: not written yet\n", encoding="utf-8"
+        )
+        code = spec_tests.main([
+            "--specs", str(self.root / "docs" / "specs"),
+            "--root", str(self.root),
+            "--allow", str(self.allow),
+            "--check",
+        ])
+        self.assertEqual(code, 0)
+
+    def test_a_stale_allow_entry_fails_so_the_file_shrinks(self):
+        self.allow.write_text(
+            "SPEC-9999-R1 written_test  # this test exists now\n", encoding="utf-8"
+        )
+        result = self._result()
+        self.assertEqual(result["stale_allow_entries"], ["written_test"])
+        code = spec_tests.main([
+            "--specs", str(self.root / "docs" / "specs"),
+            "--root", str(self.root),
+            "--allow", str(self.allow),
+            "--check",
+        ])
+        self.assertEqual(code, 1)
+
+    def test_an_allow_entry_without_a_reason_is_refused(self):
+        self.allow.write_text("SPEC-9999-R2 missing_test\n", encoding="utf-8")
+        with self.assertRaises(SystemExit):
+            spec_tests.allow_entries(self.allow)
+
+    def test_a_name_mentioned_only_in_a_comment_is_not_a_test(self):
+        (self.root / "crates" / "lib.rs").write_text(
+            "// TODO: missing_test is not written\n#[test]\nfn written_test() {}\n", encoding="utf-8"
+        )
+        self.assertEqual([e["name"] for e in self._result()["missing"]], ["missing_test"])
+
+    def test_a_named_typescript_test_counts(self):
+        (self.root / "apps").mkdir()
+        (self.root / "apps" / "view.test.ts").write_text(
+            "test('missing_test', () => {});\n", encoding="utf-8"
+        )
+        self.assertEqual([e["name"] for e in self._result()["missing"]], [])
+
+    def test_the_committed_tree_reports_no_unlisted_gap(self):
+        cases, _ = spec_tests.evaluate()
+        allow = spec_tests.allow_entries(spec_tests.DEFAULT_ALLOW)
+        result = spec_tests.report(cases, allow)
+        self.assertEqual(result["missing"], [], "a spec names a test that does not exist; write it or list it with a reason")
+        self.assertEqual(result["stale_allow_entries"], [], "the allow file lists a test that now exists; remove it")
+        self.assertEqual(result["unknown_allow_entries"], [], "the allow file lists a test no spec names")
+
+
+if __name__ == "__main__":
+    unittest.main()

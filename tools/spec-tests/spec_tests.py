@@ -1,0 +1,262 @@
+"""Check that every spec-named test of an Implemented requirement exists.
+
+Reads docs/specs/SPEC-*.md (stdlib only, offline, read-only):
+
+- section 6.1 lists, per spec, a table of test names and the requirement IDs
+  each one verifies;
+- section 3 gives each requirement's status.
+
+A test name is *enforced* when at least one requirement it verifies is
+Implemented. The name must then appear as code: a Rust `fn name`, or a named
+test (a quoted title, a call, or a definition) in TypeScript, JavaScript, or
+Python.
+
+Two failures are reported, and both are errors:
+
+- a missing test: an enforced name that exists nowhere in the tree, unless the
+  name is listed in the allow file with a reason;
+- a stale allow-file entry: a name the allow file excuses that now exists, so
+  the file can only shrink. Never add an entry without a reason.
+
+Usage:
+  python tools/spec-tests/spec_tests.py [--report] [--allow PATH] [--json]
+  python tools/spec-tests/spec_tests.py --check    exits 1 on a missing test or
+                                                   a stale allow entry
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SPECS = ROOT / "docs" / "specs"
+DEFAULT_ALLOW = Path(__file__).resolve().parent / "known-missing.txt"
+SOURCE_SUFFIXES = (".rs", ".ts", ".tsx", ".js", ".mjs", ".py")
+SKIP_DIRS = {".git", "node_modules", "target", "__pycache__", ".claude", "bench"}
+
+_SPEC_FILE = re.compile(r"^SPEC-(\d+)-.*\.md$")
+_REQ_ROW = re.compile(r"^\| (SPEC-\d+-R\d+) \|")
+_REQ_REF = re.compile(r"\bR(\d+)\b")
+_BACKTICKED = re.compile(r"`([a-z][a-z0-9_]{3,}[a-z0-9])`")
+# A §6.1 row names tests only when its first cell is nothing but backticked
+# tokens and the words below; prose cells (`\`set_var\` is banned`) are skipped.
+_CELL_WORDS = {
+    "unit", "integration", "property", "fuzz", "inspection", "script", "store",
+    "engine", "component", "bench", "e2e", "manual", "golden", "test", "and",
+    "or", "hw", "hw-tests", "release", "two", "plus", "x",
+}
+_RESIDUAL = re.compile(r"[`,;/()\[\]\s+&-]+")
+_HEADING = re.compile(r"^(#{1,6}) ")
+
+
+@dataclass
+class TestCase:
+    name: str
+    spec: str
+    requirements: list[str] = field(default_factory=list)
+    enforced: bool = False
+    found_in: list[str] = field(default_factory=list)
+
+    @property
+    def missing(self) -> bool:
+        return self.enforced and not self.found_in
+
+
+def _sections(text: str) -> list[tuple[str, str]]:
+    """Split a markdown document into (heading, body) pairs at every heading."""
+    parts: list[tuple[str, str]] = []
+    heading = ""
+    body: list[str] = []
+    for line in text.splitlines():
+        if _HEADING.match(line):
+            parts.append((heading, "\n".join(body)))
+            heading = line
+            body = []
+        else:
+            body.append(line)
+    parts.append((heading, "\n".join(body)))
+    return parts
+
+
+def requirement_status(text: str) -> dict[str, str]:
+    """Map every SPEC-XXXX-Rn row to its status cell (the last column)."""
+    status: dict[str, str] = {}
+    for line in text.splitlines():
+        match = _REQ_ROW.match(line)
+        if not match:
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        status[match.group(1)] = cells[-1]
+    return status
+
+
+def is_implemented(status: str) -> bool:
+    return status.startswith("Implemented")
+
+
+def test_cases(path: Path, status: dict[str, str]) -> list[TestCase]:
+    """Every backticked test name in section 6.1, with the requirements it verifies."""
+    spec = path.name.split("-")[0] + "-" + path.name.split("-")[1]
+    text = path.read_text(encoding="utf-8")
+    cases: list[TestCase] = []
+    for heading, body in _sections(text):
+        if not heading.startswith("### 6.1"):
+            continue
+        for line in body.splitlines():
+            if not line.startswith("|"):
+                continue
+            cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+            if len(cells) < 2 or cells[0] in ("Test", "---") or set(cells[0]) <= {"-"}:
+                continue
+            names = _BACKTICKED.findall(cells[0])
+            if not names:
+                continue
+            residual = _BACKTICKED.sub(" ", cells[0])
+            words = {word for word in _RESIDUAL.split(residual.lower()) if word}
+            if words - _CELL_WORDS:
+                # Prose, not a list of test names.
+                continue
+            refs: list[str] = []
+            for cell in cells[1:]:
+                for number in _REQ_REF.findall(cell):
+                    ref = f"{spec}-R{number}"
+                    if ref not in refs:
+                        refs.append(ref)
+            for name in names:
+                case = TestCase(name=name, spec=spec, requirements=refs)
+                case.enforced = any(is_implemented(status.get(ref, "")) for ref in refs)
+                cases.append(case)
+    return cases
+
+
+def source_index(root: Path = ROOT) -> dict[str, str]:
+    """Map a test name to the first file that defines or names it."""
+    found: dict[str, str] = {}
+    for path in root.rglob("*"):
+        if path.suffix not in SOURCE_SUFFIXES or not path.is_file():
+            continue
+        if any(part in SKIP_DIRS for part in path.parts):
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        relative = path.relative_to(root).as_posix()
+        for regex in (_RUST_FN, _PY_FN, _TEST_TITLE):
+            for match in regex.finditer(text):
+                found.setdefault(match.group("name"), relative)
+    return found
+
+
+# A name counts as present when it is defined or registered as a test, never
+# merely mentioned in prose: `fn name`, `def name`, or a quoted title inside
+# `test(...)`/`it(...)`.
+_RUST_FN = re.compile(r"\bfn\s+(?P<name>[a-z_][a-z0-9_]*)\s*[<(]")
+_PY_FN = re.compile(r"\bdef\s+(?P<name>[a-z_][a-z0-9_]*)\s*\(")
+_TEST_TITLE = re.compile(r"(?:\btest|\bit|\bassert_eq!)\s*\(\s*[\"'`](?P<name>[a-z_][a-z0-9_]{3,})[\"'`]")
+
+
+def allow_entries(path: Path) -> dict[str, str]:
+    """Read `SPEC-XXXX-Rn name  # reason` lines; the reason is mandatory."""
+    entries: dict[str, str] = {}
+    if not path.exists():
+        return entries
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        name, _, comment = line.partition("#")
+        parts = name.split()
+        if len(parts) != 2:
+            raise SystemExit(f"spec-tests: bad allow line {line!r}: expected `<SPEC>-R<n> <test>`")
+        if not comment.strip():
+            raise SystemExit(f"spec-tests: allow line {line!r} needs a reason after #")
+        entries[parts[1]] = comment.strip()
+    return entries
+
+
+def evaluate(specs: Path = SPECS, root: Path = ROOT) -> tuple[list[TestCase], dict[str, str]]:
+    index = source_index(root)
+    cases: list[TestCase] = []
+    for path in sorted(specs.glob("SPEC-*.md")):
+        if not _SPEC_FILE.match(path.name):
+            continue
+        status = requirement_status(path.read_text(encoding="utf-8"))
+        for case in test_cases(path, status):
+            if case.name in index:
+                case.found_in = [index[case.name]]
+            cases.append(case)
+    return cases, index
+
+
+def report(cases: list[TestCase], allow: dict[str, str]) -> dict:
+    by_name: dict[str, TestCase] = {}
+    for case in cases:
+        current = by_name.get(case.name)
+        if current is None:
+            by_name[case.name] = case
+            continue
+        current.enforced = current.enforced or case.enforced
+        current.requirements = sorted(set(current.requirements) | set(case.requirements))
+        current.found_in = current.found_in or case.found_in
+    enforced = [c for c in by_name.values() if c.enforced]
+    missing = [c for c in enforced if c.missing and c.name not in allow]
+    excused = [c for c in enforced if c.missing and c.name in allow]
+    stale = sorted(name for name in allow if name in by_name and by_name[name].found_in)
+    unknown = sorted(name for name in allow if name not in by_name)
+    return {
+        "enforced": len(enforced),
+        "present": len([c for c in enforced if c.found_in]),
+        "missing": [{"name": c.name, "requirements": c.requirements} for c in sorted(missing, key=lambda c: c.name)],
+        "excused": [{"name": c.name, "requirements": c.requirements, "reason": allow[c.name]} for c in sorted(excused, key=lambda c: c.name)],
+        "stale_allow_entries": stale,
+        "unknown_allow_entries": unknown,
+    }
+
+
+def _print(result: dict, verbose: bool = False) -> None:
+    print(f"enforced test names: {result['enforced']} ({result['present']} present, {len(result['excused'])} excused by known-missing.txt)")
+    if verbose:
+        for entry in result["excused"]:
+            print(f"  excused  {entry['name']}  [{', '.join(entry['requirements'])}]  {entry['reason']}")
+    for entry in result["missing"]:
+        print(f"  MISSING  {entry['name']}  [{', '.join(entry['requirements'])}]")
+    for name in result["stale_allow_entries"]:
+        print(f"  STALE    {name}  exists now: remove it from the allow file")
+    for name in result["unknown_allow_entries"]:
+        print(f"  UNKNOWN  {name}  no spec names it: remove it from the allow file")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--specs", type=Path, default=SPECS)
+    parser.add_argument("--root", type=Path, default=ROOT, help="tree to search for the tests")
+    parser.add_argument("--allow", type=Path, default=DEFAULT_ALLOW)
+    parser.add_argument("--check", action="store_true", help="exit 1 on a missing test or a stale entry")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--verbose", action="store_true", help="also list the excused tests")
+    args = parser.parse_args(argv)
+    try:
+        cases, _ = evaluate(args.specs, args.root)
+        allow = allow_entries(args.allow)
+    except OSError as error:
+        print(f"spec-tests: {error}", file=sys.stderr)
+        return 2
+    result = report(cases, allow)
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        _print(result, args.verbose)
+    if args.check:
+        if result["missing"] or result["stale_allow_entries"] or result["unknown_allow_entries"]:
+            return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
