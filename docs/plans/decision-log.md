@@ -22,6 +22,14 @@ Entry format:
 
 ## Entries
 
+### D-0183 — OCR Stage B: ADR-0049 stands for 1.0 with O2 and S2/S5 misses reported (2026-12-01)
+- By: Wave C session (U1 slice 5), WP-3.8
+- Question: the OCR Stage B report measured O1 550 ms p95 (pass), O3 6.29 MB (pass), O4b 0/200 (pass), but O2 1.064 GB added RSS against 1.0 GB and, while OCR ran back to back on a normal-priority thread, S2 138.9 ms p95 against 120 ms and S5 1.82 against 1.5. O4a could not be measured (no ground truth). Does PP-OCRv6 tiny stay the default?
+- Options: keep ADR-0049's default and report the misses; ship OCR default-off; shrink the detector input to cut memory.
+- Chosen: keep the default, the conservative choice under the maintainer's direction that OCR work in 1.0. The S2/S5 load is an upper bound (the product runs OCR one file at a time inside the governed semantic lane); shrinking the detector would trade recall the page set cannot measure. No locked budget changes; the misses stay open in the report.
+- Revert: set OCR default-off in the settings default; the pack stays optional.
+- Links: `docs/benchmarks/results/2026-12-01-u1-ocr-stage-b/report.md`, ADR-0049, methodology O1–O4, S2, S5.
+
 ### D-0182 — Cross-file batch windows (SPEC-0007-R19 v0.6) before 1.0 (2026-12-01)
 - By: maintainer decision (relayed in session), WP-3.2 / WP-5.11
 - Question: the U4 WebGPU gate measured 0.88× CPU indexing throughput on an RTX 3090 while the GPU was genuinely in use. `sdc-s` averages about 1.03 passages per file, and R19 allowed one file per window, so almost every `embed_passages` call carried one passage and paid the per-call overhead. Keep R19, or let windows cross files?
