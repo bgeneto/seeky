@@ -739,6 +739,24 @@ run, and every measurement below states the platform it was taken on.
 | B3 | The version scheme: derive the provisioning app version from `CARGO_PKG_VERSION` instead of a hard-coded 0.6.0 (SPEC-0015-R18) | One version everywhere |
 | B8 | `cargo deny` duplicate-crate warnings: dedupe where a `cargo update` can, no ban change | Supply-chain tidiness |
 
+### Paused lanes (2026-12-01, work in their own worktrees; resume, do not redo)
+
+The run stopped on a provider outage (repeated HTTP 502/520 from the model
+endpoint), so four lanes were paused with unmerged work rather than left in an
+unknown state. Each has its own worktree and branch; none has an open pull
+request, and nothing of theirs is on `main`.
+
+| Lane | Worktree / branch | State when it stopped | Resumes with |
+|---|---|---|---|
+| OCR slice 3 (WP-3.8, audit U1) | `.claude/worktrees/a2-ocr-scheduling`, `wp/3.8-ocr-scheduling` | five commits (typed outcomes, the OCR pass, provenance tables as schema step 5, transactional writes, store port) plus 18 uncommitted files that are not formatted yet, so the pre-commit hook refuses them | `cargo fmt --all`, finish the integration tests, rebase, PR. The store half is the part that needs review first |
+| History UI (WP-7.10, audit U2/B7) | `.claude/worktrees/a3-history-ui`, `wp/7.10-history-ui` | four commits (the commit policy, split into begin and confirm) plus two uncommitted files; the History disclosure and the Settings switch are not written | finish §12 Lane A3 steps 3-5, then its nine named tests |
+| Query environment (WP-4.2, audit B2) | `.claude/worktrees/a4-query-env`, `wp/4.2-query-environment` | one `wip` commit holding three uncommitted files, unverified | re-read §12 Lane A4 and start the environment builder again |
+| History shell commands (WP-7.10) | `.claude/worktrees/a7-history-cmds`, `wp/7.10-history-commands` | started, one uncommitted file, no commits | the narrow task in the lane brief: six one-call commands, the typed client, and tests |
+
+Everything merged before the stop is on `main` and green: the release asset
+path (audit B1), the WebGPU named tests and the NPU surface removal (B5, B6),
+the six desktop fixes, and the records that go with them.
+
 ### PERF QUEUE (this workstation, quiet window, nothing else running)
 
 | ID | Run | Unlocks |
