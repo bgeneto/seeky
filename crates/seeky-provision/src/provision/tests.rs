@@ -316,6 +316,155 @@ fn default_plan_excludes_execution_provider_packs() {
     );
 }
 
+// SPEC-0013 §5.1, R6, R8-R11, R43: the plan and the install that the first-run
+// commands drive (`Engine::plan_first_run`, `Engine::apply_first_run`).
+#[test]
+fn first_run_plan_with_nothing_installed_lists_the_default_set() {
+    let harness = Harness::new();
+    let provisioner = harness.provisioner();
+    let plan = harness.plan(&provisioner).expect("the first-run plan");
+
+    // Runtime, embedder, reranker, and the CPU OCR pack, which ADR-0049 made a
+    // default asset rather than an opt-in pack.
+    assert!(plan.already_valid.is_empty(), "nothing is installed yet");
+    let classes: Vec<AssetClass> = plan.to_download.iter().map(|asset| asset.class).collect();
+    for class in [
+        AssetClass::Runtime,
+        AssetClass::EmbeddingModel,
+        AssetClass::RerankerModel,
+        AssetClass::OcrPack,
+    ] {
+        assert!(classes.contains(&class), "{class:?} is in the default set");
+    }
+    assert!(
+        plan.to_download
+            .iter()
+            .all(|asset| asset.class != AssetClass::ExecutionProvider),
+        "an opt-in execution-provider pack is never in the default set"
+    );
+    let expected: u64 = plan
+        .to_download
+        .iter()
+        .map(|asset| asset.total_bytes().expect("no overflow"))
+        .sum();
+    assert_eq!(plan.required_bytes, expected);
+    // The asset sizes and licences a plan shows are the manifest's own.
+    let runtime = plan
+        .to_download
+        .iter()
+        .find(|asset| asset.class == AssetClass::Runtime)
+        .expect("the runtime is planned");
+    assert_eq!(runtime.license.spdx, "Apache-2.0");
+    assert!(runtime.total_bytes().expect("no overflow") > 0);
+}
+
+// SPEC-0013 §5.1 step 4: a partial install is planned as the missing rest.
+#[test]
+fn first_run_plan_after_a_partial_install_lists_only_the_rest() {
+    let harness = Harness::new();
+    let provisioner = harness.provisioner();
+    let full = harness.plan(&provisioner).expect("the first-run plan");
+    let runtime = harness.asset("runtime/onnxruntime/1.22.0");
+    let runtime_only = ProvisionPlan {
+        to_download: vec![runtime.clone()],
+        already_valid: Vec::new(),
+        skipped: Vec::new(),
+        required_bytes: runtime.total_bytes().expect("no overflow"),
+        ..full
+    };
+    provisioner
+        .apply(&runtime_only, harness.sink.as_ref())
+        .expect("the runtime installs on its own");
+
+    let plan = harness.plan(&provisioner).expect("the second plan");
+    assert_eq!(plan.already_valid.len(), 1);
+    assert_eq!(plan.already_valid[0].id, runtime.id);
+    assert!(
+        plan.to_download.iter().all(|asset| asset.id != runtime.id),
+        "an installed asset is not downloaded again"
+    );
+    assert_eq!(
+        plan.to_download.len(),
+        3,
+        "embedder, reranker, and OCR pack"
+    );
+}
+
+// SPEC-0013-R8: the apply a first-run command requests fetches only what the
+// recomputed plan says is missing.
+#[test]
+fn first_run_apply_fetches_only_what_is_missing() {
+    let harness = Harness::new();
+    let provisioner = harness.provisioner();
+    let full = harness.plan(&provisioner).expect("the first-run plan");
+    let runtime = harness.asset("runtime/onnxruntime/1.22.0");
+    let runtime_only = ProvisionPlan {
+        to_download: vec![runtime.clone()],
+        already_valid: Vec::new(),
+        skipped: Vec::new(),
+        required_bytes: runtime.total_bytes().expect("no overflow"),
+        ..full
+    };
+    provisioner
+        .apply(&runtime_only, harness.sink.as_ref())
+        .expect("the runtime installs on its own");
+
+    let plan = harness.plan(&provisioner).expect("the second plan");
+    let outcome = provisioner
+        .apply(&plan, harness.sink.as_ref())
+        .expect("the rest installs");
+    assert_eq!(
+        outcome.bytes_downloaded, plan.required_bytes,
+        "nothing already installed is fetched again"
+    );
+    assert!(
+        outcome
+            .installed
+            .iter()
+            .all(|id| id.as_str() != runtime.id.as_str()),
+        "the runtime is left exactly as it was"
+    );
+    assert_eq!(outcome.installed.len(), 3);
+    // The set is complete: a third plan downloads nothing.
+    let after = harness.plan(&provisioner).expect("the third plan");
+    assert!(after.to_download.is_empty());
+    assert_eq!(after.required_bytes, 0);
+}
+
+// SPEC-0013-R9, R10, ADR-0018: a first run that cannot verify installs nothing,
+// and the app keeps its lexical capabilities.
+#[test]
+fn failed_first_run_verification_leaves_the_previous_state_usable() {
+    let harness = Harness::new();
+    let provisioner = harness.provisioner();
+    // Every body now fails its pinned digest.
+    for asset in &harness.manifest.assets {
+        for file in &asset.files {
+            harness.transport.insert(
+                crate::download::asset_url(BASE, &file.sha256),
+                &vec![0x5a_u8; file.bytes as usize],
+            );
+        }
+    }
+    let plan = harness.plan(&provisioner).expect("the first-run plan");
+    let error = provisioner
+        .apply(&plan, harness.sink.as_ref())
+        .expect_err("an unverifiable download fails the run");
+    assert!(matches!(error, ProvisionError::ChecksumMismatch { .. }));
+    assert!(
+        provisioner.installed_set().is_empty(),
+        "nothing is activated"
+    );
+    assert_eq!(
+        provisioner.capabilities().state(CapabilityKind::Lexical),
+        &CapabilityState::Ready,
+        "lexical search never waits for an install (ADR-0018)"
+    );
+    // The failure names the asset and the role, never a path.
+    let message = error.to_string();
+    assert!(!message.contains(BASE), "{message}");
+}
+
 // SPEC-0013-R42: pack bytes stay outside the D2 default-set total and are
 // reported on the pack's own plan.
 #[test]

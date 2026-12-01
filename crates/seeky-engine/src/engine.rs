@@ -1,5 +1,5 @@
 use crate::Result;
-use crate::capability::{ProvisioningLink, lexical_first_capabilities};
+use crate::capability::{DefaultSetPlan, ProvisioningLink, lexical_first_capabilities};
 use crate::config_snapshot::EngineConfigSnapshot;
 use crate::indexer;
 use crate::indexing::{
@@ -30,7 +30,7 @@ use seeky_core::{
 };
 use seeky_infer::{ModelRegistry, OrtRuntimeConfig};
 use seeky_provision::{
-    BuildKind, InstalledAssets, ProvisionSnapshot, SemanticParity, TargetProfile,
+    BuildKind, InstalledAssets, ProvisionOutcome, ProvisionSnapshot, SemanticParity, TargetProfile,
 };
 use seeky_search::{
     DenseQuery, DenseQuerySource, EmissionObserver, EmissionPayload, ProgressiveOptions,
@@ -234,6 +234,15 @@ pub enum EngineError {
     /// reaches a log or the webview.
     #[error("asset unavailable: {0}")]
     AssetUnavailable(&'static str),
+    /// The provisioner refused or failed a first-run install
+    /// (SPEC-0013 §5.6, §6.1).
+    ///
+    /// The payload is the provisioner's stable kind token (`offline`,
+    /// `checksum_mismatch`, `license_refused`, …), never a path or a server
+    /// message, so the shell localizes it and nothing user-derived crosses the
+    /// boundary.
+    #[error("provision failed: {0}")]
+    ProvisionFailed(&'static str),
 }
 
 /// The asset tokens [`EngineError::AssetUnavailable`] carries
@@ -1896,6 +1905,72 @@ impl Engine {
         link.install_pack(&plan, sink.as_ref())
             .map_err(|error| EngineError::ModelUnavailable(error.to_string()))?;
         Ok(())
+    }
+
+    /// Plan the first-run default set (SPEC-0013 §5.1, R6, R43).
+    ///
+    /// The plan says what is missing, its size, and its licence, and it gates
+    /// nothing: filename and lexical search are already usable (ADR-0018). It
+    /// never initializes ONNX Runtime — that is what the plan installs — so it
+    /// works on a machine where nothing has ever been provisioned.
+    ///
+    /// # Errors
+    ///
+    /// `ModelUnavailable` when no provisioner is attached, and the provisioner's
+    /// typed reason (a refused licence, too little free space, no manifest) when
+    /// it cannot plan.
+    pub fn plan_first_run(&self) -> Result<DefaultSetPlan> {
+        let link = provisioning(&self.inner).ok_or_else(|| {
+            EngineError::ModelUnavailable("no provisioner is attached".to_string())
+        })?;
+        let profile = self.first_run_profile();
+        let plan = link
+            .plan_default_set(&profile)
+            .map_err(|error| EngineError::ProvisionFailed(error.kind().as_str()))?;
+        Ok(crate::capability::default_set_plan_of(&plan))
+    }
+
+    /// Download, verify, and install the first-run default set (SPEC-0013 §5.1,
+    /// R8-R11, R43).
+    ///
+    /// The plan is recomputed here, so the call fetches only what is still
+    /// missing: a partial install resumes, and a complete one downloads nothing.
+    /// A failure leaves the previous state usable — the provisioner keeps the
+    /// active set until a new one is verified — so lexical search never stops.
+    ///
+    /// # Errors
+    ///
+    /// As [`Engine::plan_first_run`], plus the provisioner's typed download,
+    /// checksum, or activation failure.
+    pub fn apply_first_run(&self) -> Result<ProvisionOutcome> {
+        let link = provisioning(&self.inner).ok_or_else(|| {
+            EngineError::ModelUnavailable("no provisioner is attached".to_string())
+        })?;
+        let profile = self.first_run_profile();
+        let plan = link
+            .plan_default_set(&profile)
+            .map_err(|error| EngineError::ProvisionFailed(error.kind().as_str()))?;
+        let sink = link.sink();
+        link.apply_default_set(&plan, sink.as_ref())
+            .map_err(|error| EngineError::ProvisionFailed(error.kind().as_str()))
+    }
+
+    /// The profile the first-run planner uses (SPEC-0013 §5.1 step 2).
+    ///
+    /// The compile-time host platform, plus the CPU ISA level a probe has
+    /// already reported. It never initializes ONNX Runtime: the plan is what
+    /// installs the runtime, so requiring it here would plan nothing on a fresh
+    /// install.
+    fn first_run_profile(&self) -> TargetProfile {
+        let (os, arch) = Self::current_platform();
+        let isa = provider_profile(&self.inner)
+            .map_or(seeky_core::CpuIsaLevel::Baseline, |profile| profile.cpu.isa);
+        TargetProfile {
+            os,
+            arch,
+            isa,
+            hardware_vendors: Vec::new(),
+        }
     }
 
     /// Remove the installed WebGPU pack through the attached provisioner

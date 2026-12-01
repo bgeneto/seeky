@@ -17,14 +17,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use seeky_core::{
-    ActiveModelDescriptor, AssetClass, AssetId, CancelToken, FileRole, GovernorHint, Modality,
-    ModelRole, Precision, ProviderKind, SearchRequest, TaggedVector, TextEmbedder,
+    ActiveModelDescriptor, AssetClass, AssetEntry, AssetId, CancelToken, FileRole, GovernorHint,
+    Modality, ModelRole, Precision, ProviderKind, SearchRequest, TaggedVector, TextEmbedder,
 };
-use seeky_engine::{Engine, EngineConfig, EngineError, EngineEvents, IndexHealth, IndexProgress};
+use seeky_engine::{
+    Engine, EngineConfig, EngineError, EngineEvents, IndexHealth, IndexProgress,
+    ProvisionCapabilities, ProvisionStatusSource,
+};
 use seeky_infer::Error as InferError;
 use seeky_provision::{
-    AssetPaths, BuildKind, InstalledAsset, InstalledFile, ProvisionedMetadata,
-    onnxruntime_library_name,
+    AssetPaths, BuildKind, InstalledAsset, InstalledFile, ProvisionEventSink, ProvisionOutcome,
+    ProvisionPlan, ProvisionedMetadata, SemanticParity, TargetProfile, onnxruntime_library_name,
 };
 use sha2::{Digest, Sha256};
 
@@ -356,6 +359,220 @@ fn missing_installed_set_reports_the_asset_that_is_missing() {
     );
     assert_eq!(error.to_string(), "asset unavailable: runtime");
     // Lexical search still works with nothing installed (ADR-0018).
+    assert!(
+        engine
+            .capabilities()
+            .is_ready(seeky_core::CapabilityKind::Lexical)
+    );
+    engine.shutdown().expect("shutdown");
+}
+
+/// A provisioner stand-in that plans and applies a fixed default set, recording
+/// what the engine asked for.
+struct PlannedSource {
+    plan: ProvisionPlan,
+    applied: std::sync::Mutex<Vec<usize>>,
+}
+
+impl ProvisionStatusSource for PlannedSource {
+    fn capabilities(&self) -> ProvisionCapabilities {
+        seeky_engine::lexical_first_capabilities()
+    }
+
+    fn set_semantic_parity(&self, _parity: SemanticParity) {}
+
+    fn plan_default_set(
+        &self,
+        _profile: &TargetProfile,
+    ) -> Result<ProvisionPlan, seeky_provision::ProvisionError> {
+        Ok(self.plan.clone())
+    }
+
+    fn apply_default_set(
+        &self,
+        plan: &ProvisionPlan,
+        _sink: &dyn ProvisionEventSink,
+    ) -> Result<ProvisionOutcome, seeky_provision::ProvisionError> {
+        self.applied
+            .lock()
+            .expect("lock")
+            .push(plan.to_download.len());
+        Ok(ProvisionOutcome {
+            installed: plan
+                .to_download
+                .iter()
+                .map(|asset| asset.id.clone())
+                .collect(),
+            verified_sha256: Vec::new(),
+            bytes_downloaded: plan.required_bytes,
+            elapsed_ms: 0,
+            capabilities: seeky_engine::lexical_first_capabilities(),
+        })
+    }
+}
+
+/// One manifest asset for a plan, path-free.
+fn planned_asset(id: &str, class: AssetClass, version: &str, bytes: u64) -> AssetEntry {
+    AssetEntry {
+        id: AssetId(id.to_owned()),
+        class,
+        version: version.to_owned(),
+        provider: "cpu".to_owned(),
+        platform: seeky_core::PlatformReq {
+            os: seeky_core::PlatformOs::Windows,
+            arch: seeky_core::PlatformArch::X86_64,
+            isa_min: None,
+        },
+        hardware: None,
+        license: seeky_core::AssetLicense {
+            spdx: "MIT".to_owned(),
+            status: seeky_core::LicenseStatus::Allowed,
+            license_file: "licenses/example/LICENSE.txt".to_owned(),
+            notice_file: "licenses/example/NOTICE.txt".to_owned(),
+            upstream_url: Some("https://example.invalid/upstream".to_owned()),
+        },
+        files: vec![seeky_core::AssetFile {
+            role: FileRole::RuntimeLib,
+            path: format!("{id}/file.bin"),
+            bytes,
+            sha256: [7u8; 32],
+        }],
+    }
+}
+
+fn plan_with(assets: Vec<AssetEntry>) -> ProvisionPlan {
+    ProvisionPlan {
+        manifest_id: "stable-2026.12.01".to_owned(),
+        manifest_sha256: [9u8; 32],
+        required_bytes: assets
+            .iter()
+            .map(|asset| asset.total_bytes().unwrap_or(0))
+            .sum(),
+        to_download: assets,
+        already_valid: Vec::new(),
+        skipped: Vec::new(),
+    }
+}
+
+/// SPEC-0013 §5.1, R6, R43: the first-run plan states what is missing, its
+/// size, and its licence, and carries no path.
+#[test]
+fn first_run_plan_is_path_free_and_names_what_is_missing() {
+    let scratch = Scratch::new("plan");
+    let runtime = planned_asset(
+        "runtime/onnxruntime/1.32.0-windows-x64",
+        AssetClass::Runtime,
+        "1.32.0",
+        23_012_181,
+    );
+    let model = planned_asset(
+        "embed/bekko-a8m/c721113d",
+        AssetClass::EmbeddingModel,
+        "c721113d",
+        164_668_758,
+    );
+    let plan = plan_with(vec![runtime, model]);
+    let expected_bytes = plan.required_bytes;
+    let source = Arc::new(PlannedSource {
+        plan,
+        applied: std::sync::Mutex::new(Vec::new()),
+    });
+    let link = Arc::new(seeky_engine::ProvisioningLink::new(Arc::new(())));
+    link.attach(source);
+    let engine = Engine::open_lexical(
+        EngineConfig {
+            data_dir: scratch.path().join("data"),
+            resource_dir: None,
+        },
+        Arc::new(NoopEvents),
+    )
+    .expect("lexical engine");
+    engine.attach_provisioning(link);
+
+    let plan = engine.plan_first_run().expect("the plan is available");
+    assert_eq!(plan.manifest_id, "stable-2026.12.01");
+    assert_eq!(plan.rows.len(), 2);
+    assert_eq!(plan.download_count, 2);
+    assert_eq!(plan.download_bytes, expected_bytes);
+    assert!(!plan.is_complete());
+    let classes: Vec<&str> = plan.rows.iter().map(|row| row.class.as_str()).collect();
+    assert_eq!(classes, ["embedding-model", "runtime"]);
+    assert!(plan.rows.iter().all(|row| row.spdx == "MIT"));
+    assert!(plan.rows.iter().all(|row| !row.installed));
+    // Each row carries bytes and a licence, never a filesystem path.
+    let document = serde_json::to_string(&plan).expect("serialize");
+    assert!(!document.contains(":\\"), "{document}");
+    assert!(
+        !document.contains("file.bin"),
+        "no manifest file path leaks"
+    );
+    engine.shutdown().expect("shutdown");
+}
+
+/// SPEC-0013 §5.1, R8-R11: the apply a command runs recomputes the plan and
+/// installs it; ADR-0018: the engine stays open and lexical throughout.
+#[test]
+fn first_run_apply_installs_the_planned_set() {
+    let scratch = Scratch::new("apply");
+    let runtime = planned_asset(
+        "runtime/onnxruntime/1.32.0-windows-x64",
+        AssetClass::Runtime,
+        "1.32.0",
+        1_000,
+    );
+    let plan = plan_with(vec![runtime]);
+    let source = Arc::new(PlannedSource {
+        plan,
+        applied: std::sync::Mutex::new(Vec::new()),
+    });
+    let link = Arc::new(seeky_engine::ProvisioningLink::new(Arc::new(())));
+    link.attach(Arc::clone(&source) as Arc<dyn ProvisionStatusSource>);
+    let engine = Engine::open_lexical(
+        EngineConfig {
+            data_dir: scratch.path().join("data"),
+            resource_dir: None,
+        },
+        Arc::new(NoopEvents),
+    )
+    .expect("lexical engine");
+    engine.attach_provisioning(link);
+
+    let outcome = engine.apply_first_run().expect("the install runs");
+    assert_eq!(outcome.installed.len(), 1);
+    assert_eq!(outcome.bytes_downloaded, 1_000);
+    assert_eq!(
+        source.applied.lock().expect("lock").as_slice(),
+        [1],
+        "the engine asked the provisioner to apply the plan it planned"
+    );
+    assert!(
+        engine
+            .capabilities()
+            .is_ready(seeky_core::CapabilityKind::Lexical)
+    );
+    engine.shutdown().expect("shutdown");
+}
+
+/// SPEC-0013 §5.1: with no provisioner attached the command says so, and the
+/// app keeps working lexically (ADR-0018).
+#[test]
+fn first_run_commands_without_a_provisioner_are_typed() {
+    let scratch = Scratch::new("no-provisioner");
+    let engine = Engine::open_lexical(
+        EngineConfig {
+            data_dir: scratch.path().join("data"),
+            resource_dir: None,
+        },
+        Arc::new(NoopEvents),
+    )
+    .expect("lexical engine");
+    match engine.plan_first_run() {
+        Err(EngineError::ModelUnavailable(message)) => {
+            assert_eq!(message, "no provisioner is attached");
+        }
+        other => panic!("expected a typed error, got {other:?}"),
+    }
+    assert!(engine.apply_first_run().is_err());
     assert!(
         engine
             .capabilities()

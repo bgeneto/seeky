@@ -67,6 +67,100 @@ impl OptionalPack {
     }
 }
 
+/// One asset of the first-run default set, as the shell renders it.
+///
+/// Path-free by construction: the asset ID, its class token, the version, the
+/// SPDX licence, the declared bytes, and whether the installed set already holds
+/// it (SPEC-0013-R11, R6, R43). The digest and the manifest's file path stay in
+/// the manifest: the shell names an asset, never a file.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DefaultSetRow {
+    /// Manifest asset identifier.
+    pub id: String,
+    /// `runtime`, `embedding-model`, or `reranker-model`.
+    pub class: String,
+    /// The asset version, for display only.
+    pub version: String,
+    /// SPDX licence expression from the manifest.
+    pub spdx: String,
+    /// Sum of the manifest file sizes, in bytes.
+    pub bytes: u64,
+    /// Whether the installed set already holds this asset.
+    pub installed: bool,
+}
+
+/// The first-run default set a plan would install (SPEC-0013 §5.1, R6, R43).
+///
+/// It answers "what is missing, how big is it, and under which licence", so the
+/// Folders screen can show the plan before anything is downloaded. ADR-0018:
+/// nothing here gates the app — filename and lexical search are already usable.
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DefaultSetPlan {
+    /// The manifest the plan was made from.
+    pub manifest_id: String,
+    /// One row per asset of the default set, ordered by asset ID.
+    pub rows: Vec<DefaultSetRow>,
+    /// Assets this plan would download.
+    pub download_count: usize,
+    /// Bytes still to fetch, excluding the free-space margin.
+    pub download_bytes: u64,
+    /// Assets the manifest names but this machine cannot run, with the reason
+    /// token (`platform_mismatch`, `hardware_mismatch`).
+    pub skipped: Vec<DefaultSetRow>,
+}
+
+impl DefaultSetPlan {
+    /// Whether the installed set already holds everything the plan needs.
+    #[must_use]
+    pub fn is_complete(&self) -> bool {
+        self.download_count == 0
+    }
+}
+
+/// Project one provisioner plan into the path-free first-run view.
+#[must_use]
+pub fn default_set_plan_of(plan: &ProvisionPlan) -> DefaultSetPlan {
+    let installing: HashSet<&str> = plan
+        .to_download
+        .iter()
+        .map(|asset| asset.id.as_str())
+        .collect();
+    let mut rows: Vec<DefaultSetRow> = plan
+        .to_download
+        .iter()
+        .chain(plan.already_valid.iter())
+        .map(|asset| DefaultSetRow {
+            id: asset.id.to_string(),
+            class: asset.class.as_str().to_owned(),
+            version: asset.version.clone(),
+            spdx: asset.license.spdx.clone(),
+            bytes: asset.total_bytes().unwrap_or(u64::MAX),
+            installed: !installing.contains(asset.id.as_str()),
+        })
+        .collect();
+    rows.sort_by(|left, right| left.id.cmp(&right.id));
+    DefaultSetPlan {
+        manifest_id: plan.manifest_id.clone(),
+        rows,
+        download_count: plan.to_download.len(),
+        download_bytes: plan.required_bytes,
+        skipped: plan
+            .skipped
+            .iter()
+            .map(|skipped| DefaultSetRow {
+                id: skipped.id.to_string(),
+                class: String::new(),
+                version: String::new(),
+                spdx: String::new(),
+                bytes: 0,
+                installed: false,
+            })
+            .collect(),
+    }
+}
+
 /// Optional packs named by a manifest (SPEC-0014-R46).
 ///
 /// The settings packs are the CPU OCR pack, the visual pack, and the WebGPU
@@ -225,6 +319,30 @@ pub trait ProvisionStatusSource: Send + Sync + 'static {
         })
     }
 
+    /// Plan the first-run default set for a target profile (SPEC-0013-R6,
+    /// R43).
+    ///
+    /// The default refuses: a test double that only knows capabilities does not
+    /// pretend to plan an install.
+    fn plan_default_set(&self, _profile: &TargetProfile) -> Result<ProvisionPlan, ProvisionError> {
+        Err(ProvisionError::ManifestUnavailable {
+            asset: None,
+            status: None,
+        })
+    }
+
+    /// Download, verify, and install a default-set plan (SPEC-0013-R8-R11).
+    fn apply_default_set(
+        &self,
+        _plan: &ProvisionPlan,
+        _sink: &dyn ProvisionEventSink,
+    ) -> Result<ProvisionOutcome, ProvisionError> {
+        Err(ProvisionError::ManifestUnavailable {
+            asset: None,
+            status: None,
+        })
+    }
+
     /// Remove one installed pack (SPEC-0013-R41).
     fn remove_pack(&self, _id: &AssetId) -> Result<(), ProvisionError> {
         Err(ProvisionError::ManifestUnavailable {
@@ -317,6 +435,22 @@ impl ProvisionStatusSource for Provisioner {
 
     fn remove_pack(&self, id: &AssetId) -> Result<(), ProvisionError> {
         Provisioner::remove_pack(self, id)
+    }
+
+    fn plan_default_set(&self, profile: &TargetProfile) -> Result<ProvisionPlan, ProvisionError> {
+        let manifest = self.manifest().ok_or(ProvisionError::ManifestUnavailable {
+            asset: None,
+            status: None,
+        })?;
+        Provisioner::plan(self, &manifest, profile)
+    }
+
+    fn apply_default_set(
+        &self,
+        plan: &ProvisionPlan,
+        sink: &dyn ProvisionEventSink,
+    ) -> Result<ProvisionOutcome, ProvisionError> {
+        Provisioner::apply(self, plan, sink)
     }
 
     fn webgpu_library(&self) -> Option<PathBuf> {
@@ -450,6 +584,47 @@ impl ProvisioningLink {
                 source
                     .as_ref()
                     .map(|source| source.install_pack(plan, sink))
+            })
+            .unwrap_or(Err(ProvisionError::ManifestUnavailable {
+                asset: None,
+                status: None,
+            }))
+    }
+
+    /// Plan the first-run default set through the attached provisioner
+    /// (SPEC-0013-R6, R43).
+    pub fn plan_default_set(
+        &self,
+        profile: &TargetProfile,
+    ) -> Result<ProvisionPlan, ProvisionError> {
+        self.source
+            .read()
+            .ok()
+            .and_then(|source| {
+                source
+                    .as_ref()
+                    .map(|source| source.plan_default_set(profile))
+            })
+            .unwrap_or(Err(ProvisionError::ManifestUnavailable {
+                asset: None,
+                status: None,
+            }))
+    }
+
+    /// Download, verify, and install a default-set plan through the attached
+    /// provisioner (SPEC-0013-R8-R11).
+    pub fn apply_default_set(
+        &self,
+        plan: &ProvisionPlan,
+        sink: &dyn ProvisionEventSink,
+    ) -> Result<ProvisionOutcome, ProvisionError> {
+        self.source
+            .read()
+            .ok()
+            .and_then(|source| {
+                source
+                    .as_ref()
+                    .map(|source| source.apply_default_set(plan, sink))
             })
             .unwrap_or(Err(ProvisionError::ManifestUnavailable {
                 asset: None,

@@ -13,6 +13,7 @@ use std::time::Duration;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State};
 
+mod first_run;
 mod projections;
 mod sessions;
 
@@ -388,7 +389,9 @@ pub fn run() {
             projections::reset_webgpu_pack_offer,
             projections::set_use_gpu_for_background_indexing,
             projections::install_webgpu_pack,
-            projections::remove_webgpu_pack
+            projections::remove_webgpu_pack,
+            first_run::plan_first_run,
+            first_run::apply_first_run,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -528,11 +531,15 @@ mod tests {
             "set_use_gpu_for_background_indexing",
             "install_webgpu_pack",
             "remove_webgpu_pack",
+            "plan_first_run",
+            "apply_first_run",
             "get_capabilities",
             "get_provider_diagnostics",
         ] {
+            // A command is registered when the handler list names it, either
+            // through a projection module or from this file.
             assert!(
-                source.contains(&format!("projections::{command}"))
+                source.contains(&format!("::{command},"))
                     || source.contains(&format!("fn {command}(")),
                 "{command} is not registered"
             );
