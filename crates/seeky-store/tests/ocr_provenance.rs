@@ -5,7 +5,9 @@
 mod common;
 
 use common::*;
-use seeky_store::{Store, StoreConfig, StoreError, VolumeDiskSpace};
+use seeky_store::{
+    OcrCommit, OcrPageRecord, OcrPassageRecord, Store, StoreConfig, StoreError, VolumeDiskSpace,
+};
 
 /// Every row of one table, in a stable order, as one comparable string.
 fn dump(connection: &rusqlite::Connection, query: &str) -> Vec<String> {
@@ -298,5 +300,277 @@ fn ocr_page_rows_are_unique_per_file_and_page() {
     assert!(
         rows[0].contains("Real(9.0)") || rows[0].contains("Integer(9)"),
         "{rows:?}"
+    );
+}
+
+/// One OCR page row for the tests below.
+fn page_record(page: u32, characters: u32, raster: u8) -> OcrPageRecord {
+    OcrPageRecord {
+        page,
+        mean_confidence: Some(0.9),
+        raster_sha256: [raster; 32],
+        text_sha256: [raster.wrapping_add(1); 32],
+        characters,
+    }
+}
+
+fn ocr_commit(
+    file_id: i64,
+    pages: Vec<OcrPageRecord>,
+    passages: Vec<OcrPassageRecord>,
+) -> OcrCommit {
+    OcrCommit {
+        file_id,
+        engine_id: "ocr/ppocrv6-tiny".to_string(),
+        engine_revision: "2ba1506".to_string(),
+        preprocessing_version: 1,
+        outcome: "ocred".to_string(),
+        pages_total: u32::try_from(pages.len()).unwrap_or(u32::MAX),
+        pages_ocred: u32::try_from(passages.len()).unwrap_or(u32::MAX),
+        pages,
+        passages,
+        replaced_pages: Vec::new(),
+    }
+}
+
+fn commit_ocr(store: &seeky_store::Store, commit: OcrCommit) {
+    store
+        .writer()
+        .submit(seeky_store::WriteCommand::CommitOcr(commit))
+        .unwrap()
+        .wait()
+        .unwrap();
+}
+
+/// The id of the seeded file.
+fn seeded_file_id(test_dir: &TestDir) -> i64 {
+    let connection = raw(test_dir);
+    connection
+        .query_row("SELECT id FROM files ORDER BY id LIMIT 1", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap()
+}
+
+// SPEC-0009-R19, R21: an OCR result becomes `source = 'ocr'` passages plus
+// per-page and per-file provenance, beside the text layer, not over it.
+#[test]
+fn ocr_persistence_writes_source_ocr_passages_and_provenance() {
+    let test_dir = TestDir::new().unwrap();
+    let store = seeded(&test_dir);
+    let file_id = seeded_file_id(&test_dir);
+    commit_ocr(
+        &store,
+        ocr_commit(
+            file_id,
+            vec![page_record(1, 16, 1), page_record(2, 17, 2)],
+            vec![
+                OcrPassageRecord {
+                    page: 1,
+                    text: "page one transcribed".to_string(),
+                },
+                OcrPassageRecord {
+                    page: 2,
+                    text: "page two transcribed".to_string(),
+                },
+            ],
+        ),
+    );
+
+    let connection = raw(&test_dir);
+    assert_eq!(
+        dump(
+            &connection,
+            "SELECT source, page, text FROM passages ORDER BY source, ordinal"
+        ),
+        vec![
+            "Text(\"extracted\")|Null|Text(\"first line\")".to_string(),
+            "Text(\"extracted\")|Null|Text(\"second line\")".to_string(),
+            "Text(\"ocr\")|Integer(1)|Text(\"page one transcribed\")".to_string(),
+            "Text(\"ocr\")|Integer(2)|Text(\"page two transcribed\")".to_string(),
+        ]
+    );
+    assert_eq!(
+        dump(
+            &connection,
+            "SELECT engine_id, engine_revision, preprocessing_version, outcome,
+                    pages_total, pages_ocred FROM ocr_files"
+        ),
+        vec![
+            "Text(\"ocr/ppocrv6-tiny\")|Text(\"2ba1506\")|Integer(1)|Text(\"ocred\")|Integer(2)|Integer(2)"
+                .to_string()
+        ]
+    );
+    assert_eq!(
+        dump(
+            &connection,
+            "SELECT page, characters, mean_confidence, length(raster_sha256),
+                    length(text_sha256) FROM ocr_pages ORDER BY page"
+        ),
+        vec![
+            "Integer(1)|Integer(16)|Real(0.8999999761581421)|Integer(32)|Integer(32)".to_string(),
+            "Integer(2)|Integer(17)|Real(0.8999999761581421)|Integer(32)|Integer(32)".to_string(),
+        ]
+    );
+    // The provenance read path returns the same page text the store holds.
+    let snapshot = store.read().unwrap();
+    let (file, pages) = snapshot
+        .ocr_provenance(seeky_core::FileId(file_id))
+        .unwrap();
+    let file = file.expect("a file row");
+    assert_eq!(file.engine_id, "ocr/ppocrv6-tiny");
+    assert_eq!(file.outcome, "ocred");
+    assert_eq!(pages.len(), 2);
+    assert_eq!(pages[1].page, 2);
+    assert_eq!(
+        pages[1].stored_text.as_deref(),
+        Some("page two transcribed"),
+        "the read joins the page's OCR passage text"
+    );
+}
+
+// SPEC-0009-R21: the OCR write leaves every pre-existing file, passage,
+// generation, channel, and index-instance row exactly as it was.
+#[test]
+fn ocr_persistence_leaves_existing_rows_unchanged() {
+    let test_dir = TestDir::new().unwrap();
+    let store = seeded(&test_dir);
+    let file_id = seeded_file_id(&test_dir);
+    let connection = raw(&test_dir);
+    let before = (
+        dump(
+            &connection,
+            "SELECT id, doc_id, rel_path, size FROM files ORDER BY id",
+        ),
+        dump(
+            &connection,
+            "SELECT id, file_id, ordinal, text, source FROM passages ORDER BY id",
+        ),
+        dump(&connection, "SELECT id, state FROM generations ORDER BY id"),
+        dump(
+            &connection,
+            "SELECT id, modalities FROM channels ORDER BY id",
+        ),
+        dump(
+            &connection,
+            "SELECT id, kind, location FROM index_instances ORDER BY id",
+        ),
+    );
+    drop(connection);
+
+    commit_ocr(
+        &store,
+        ocr_commit(
+            file_id,
+            vec![page_record(1, 5, 3)],
+            vec![OcrPassageRecord {
+                page: 1,
+                text: "scanned".to_string(),
+            }],
+        ),
+    );
+
+    let connection = raw(&test_dir);
+    assert_eq!(
+        dump(
+            &connection,
+            "SELECT id, doc_id, rel_path, size FROM files ORDER BY id"
+        ),
+        before.0,
+        "the file row is untouched"
+    );
+    assert_eq!(
+        dump(
+            &connection,
+            "SELECT id, file_id, ordinal, text, source FROM passages
+             WHERE source = 'extracted' ORDER BY id"
+        ),
+        before.1,
+        "the text layer keeps every passage, text, and ordinal"
+    );
+    assert_eq!(
+        dump(&connection, "SELECT id, state FROM generations ORDER BY id"),
+        before.2,
+        "no generation appears"
+    );
+    assert_eq!(
+        dump(
+            &connection,
+            "SELECT id, modalities FROM channels ORDER BY id"
+        ),
+        before.3,
+        "no channel appears"
+    );
+    assert_eq!(
+        dump(
+            &connection,
+            "SELECT id, kind, location FROM index_instances ORDER BY id"
+        ),
+        before.4,
+        "no index instance appears"
+    );
+}
+
+// SPEC-0009-R20: re-OCRing a changed page replaces that page's text and
+// provenance and leaves the unchanged page's alone.
+#[test]
+fn ocr_commit_replaces_changed_pages_only() {
+    let test_dir = TestDir::new().unwrap();
+    let store = seeded(&test_dir);
+    let file_id = seeded_file_id(&test_dir);
+    commit_ocr(
+        &store,
+        ocr_commit(
+            file_id,
+            vec![page_record(1, 16, 1), page_record(2, 16, 2)],
+            vec![
+                OcrPassageRecord {
+                    page: 1,
+                    text: "page one first pass".to_string(),
+                },
+                OcrPassageRecord {
+                    page: 2,
+                    text: "page two first pass".to_string(),
+                },
+            ],
+        ),
+    );
+    let mut second = ocr_commit(
+        file_id,
+        vec![page_record(2, 17, 9)],
+        vec![OcrPassageRecord {
+            page: 2,
+            text: "page two second pass".to_string(),
+        }],
+    );
+    second.replaced_pages = vec![2];
+    commit_ocr(&store, second);
+
+    let connection = raw(&test_dir);
+    assert_eq!(
+        dump(
+            &connection,
+            "SELECT page, text FROM passages WHERE source = 'ocr' ORDER BY page"
+        ),
+        vec![
+            "Integer(1)|Text(\"page one first pass\")".to_string(),
+            "Integer(2)|Text(\"page two second pass\")".to_string(),
+        ],
+        "the changed page is replaced, the unchanged one is kept"
+    );
+    assert_eq!(
+        dump(
+            &connection,
+            "SELECT page, characters FROM ocr_pages ORDER BY page"
+        ),
+        vec![
+            "Integer(1)|Integer(16)".to_string(),
+            "Integer(2)|Integer(17)".to_string(),
+        ]
+    );
+    assert_eq!(
+        dump(&connection, "SELECT COUNT(*) FROM ocr_files"),
+        vec!["Integer(1)".to_string()],
+        "one file row, replaced in place"
     );
 }

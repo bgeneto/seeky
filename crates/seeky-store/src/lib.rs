@@ -20,6 +20,7 @@ mod generations;
 mod history;
 mod index;
 pub mod jobs;
+mod ocr;
 mod reader;
 mod report;
 mod schema;
@@ -63,6 +64,7 @@ pub use history::{
 pub use index::{
     BackendOpenCounts, ExactF32VectorIndex, IndexBackends, SqlFilenameIndex, SqliteLexicalIndex,
 };
+pub use ocr::{OcrCommit, OcrFileRow, OcrPageRecord, OcrPageRow, OcrPassageRecord};
 pub use reader::{
     FileIntegrity, GenerationSnapshot, GenerationSpace, Hydrated, InstanceRef, ReadSnapshot,
     Retriever,

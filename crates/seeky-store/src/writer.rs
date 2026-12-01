@@ -49,6 +49,11 @@ pub enum WriteCommand {
         /// Jobs whose data this transaction completes.
         jobs_done: Vec<JobId>,
     },
+    /// Write one file's OCR result: the `source = 'ocr'` passages and the
+    /// per-page and per-file provenance, in one transaction (SPEC-0009-R19,
+    /// R20). Replaces the changed pages' prior OCR text and touches no other
+    /// file, generation, channel, or instance row (R21).
+    CommitOcr(crate::OcrCommit),
     /// Delete one file and every derived unit.
     DeleteFile(FileId),
     /// Finish every job and delete every file row for one root-relative path in
@@ -539,6 +544,17 @@ fn apply_one(
             touched_vectors,
             outbox,
         ),
+        WriteCommand::CommitOcr(commit) => {
+            let live = live_instances(conn)?;
+            let lexical: Vec<i64> = live
+                .iter()
+                .filter(|instance| {
+                    instance.kind == IndexKind::Lexical && instance.location == "sqlite"
+                })
+                .map(|instance| instance.id)
+                .collect();
+            crate::ocr::commit(conn, commit, &lexical, touched_vectors)
+        }
         WriteCommand::DeleteFile(id) => delete_file(conn, id.0, touched, touched_vectors, outbox),
         WriteCommand::RemovePath { root_id, rel_path } => {
             let jobs: Vec<i64> = {
@@ -1025,6 +1041,7 @@ fn delete_file(
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(sqlite_to_store_error)?
     };
+    crate::ocr::delete(conn, file_id)?;
     for (passage_id, text) in &passages {
         for instance in &lexical {
             let table = db::lexical_table_name(*instance);

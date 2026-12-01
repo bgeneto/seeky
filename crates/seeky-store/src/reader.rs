@@ -802,6 +802,22 @@ impl ReadSnapshot {
         self.with(|connection| crate::db::passages_for_file(connection, file.0))
     }
 
+    /// One file's stored OCR provenance: the file row, and one row per page
+    /// with the OCR text the store holds for that page (SPEC-0009-R19).
+    ///
+    /// A row this build cannot decode is absent, not an error: the caller
+    /// treats a malformed record as a re-OCR candidate.
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn ocr_provenance(
+        &self,
+        file: FileId,
+    ) -> Result<(Option<crate::OcrFileRow>, Vec<crate::OcrPageRow>)> {
+        self.with(|connection| crate::ocr::read(connection, file.0))
+    }
+
     /// Coverage of every live generation, active first (SPEC-0007-R14, R17).
     ///
     /// # Errors

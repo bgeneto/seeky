@@ -1,0 +1,333 @@
+//! OCR provenance rows and the one transaction that writes them
+//! (SPEC-0009 §4.3, R19-R21; schema step 5 in `schema.rs`).
+//!
+//! The transcribed text itself is not stored here: it is `passages` rows with
+//! `source = 'ocr'` in the text channel, so an OCR result is searchable like
+//! any other passage and a result can say where its text came from. These rows
+//! hold only identity, counts, and hashes — never text and never pixel bytes.
+//!
+//! A write replaces the changed pages' prior OCR passages and their provenance
+//! in **one** transaction, so a search never sees two generations of the same
+//! page (SPEC-0009-R20), and it touches no `files`, `generations`, `channels`,
+//! or `index_instances` row (R21).
+
+use crate::db;
+use crate::error::sqlite_to_store_error;
+use crate::{Result, now_secs};
+use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::BTreeSet;
+
+/// One page's provenance to write (SPEC-0009 §4.3).
+#[derive(Clone, Debug, PartialEq)]
+pub struct OcrPageRecord {
+    /// One-based page number; an image file is page 1.
+    pub page: u32,
+    /// Mean confidence, when the engine scored the page.
+    pub mean_confidence: Option<f32>,
+    /// SHA-256 of the page raster the engine saw.
+    pub raster_sha256: [u8; 32],
+    /// SHA-256 of the transcribed text.
+    pub text_sha256: [u8; 32],
+    /// Characters transcribed.
+    pub characters: u32,
+}
+
+/// One OCR passage to write: verbatim transcribed page text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OcrPassageRecord {
+    /// One-based page number the text came from.
+    pub page: u32,
+    /// Verbatim text (SPEC-0009-R10).
+    pub text: String,
+}
+
+/// One file's OCR result to commit.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OcrCommit {
+    /// The file the rows belong to.
+    pub file_id: i64,
+    /// Engine id from `OcrEngine::identity()`.
+    pub engine_id: String,
+    /// Engine revision from `OcrEngine::identity()`.
+    pub engine_revision: String,
+    /// `ocr.preprocessing_version`.
+    pub preprocessing_version: u32,
+    /// The typed outcome's 1:1 label: `text_only`, `ocred`, `partial_ocred`,
+    /// `image_only`, `unavailable`, or `failed`.
+    pub outcome: String,
+    /// Candidate pages for this file, not the PDF page count.
+    pub pages_total: u32,
+    /// Pages transcribed.
+    pub pages_ocred: u32,
+    /// Page rows written or replaced.
+    pub pages: Vec<OcrPageRecord>,
+    /// `source = 'ocr'` passages, in page order.
+    pub passages: Vec<OcrPassageRecord>,
+    /// Pages whose previously committed OCR passages this commit replaces.
+    pub replaced_pages: Vec<u32>,
+}
+
+/// A stored file-level row, exactly as the table returns it.
+///
+/// The columns are unvalidated on purpose: SPEC-0009-R19 requires a malformed
+/// or unknown record to be treated as absent by the caller, so decoding belongs
+/// to the layer that owns the typed outcome.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OcrFileRow {
+    /// Engine id column.
+    pub engine_id: String,
+    /// Engine revision column.
+    pub engine_revision: String,
+    /// Preprocessing version column.
+    pub preprocessing_version: i64,
+    /// Outcome label column.
+    pub outcome: String,
+    /// Candidate pages column.
+    pub pages_total: i64,
+    /// Pages transcribed column.
+    pub pages_ocred: i64,
+}
+
+/// One stored page row plus the OCR passage text the store holds for it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OcrPageRow {
+    /// Page column.
+    pub page: i64,
+    /// Mean confidence column.
+    pub mean_confidence: Option<f32>,
+    /// Raster hash column.
+    pub raster_sha256: Vec<u8>,
+    /// Text hash column.
+    pub text_sha256: Vec<u8>,
+    /// Characters column.
+    pub characters: i64,
+    /// The page's stored OCR text, joined from `passages`, when it has one.
+    pub stored_text: Option<String>,
+}
+
+/// One file's stored provenance rows (SPEC-0009-R19).
+pub(crate) fn read(
+    conn: &Connection,
+    file_id: i64,
+) -> Result<(Option<OcrFileRow>, Vec<OcrPageRow>)> {
+    let file = conn
+        .query_row(
+            "SELECT engine_id, engine_revision, preprocessing_version, outcome,
+                    pages_total, pages_ocred
+             FROM ocr_files WHERE file_id = ?1",
+            params![file_id],
+            |row| {
+                Ok(OcrFileRow {
+                    engine_id: row.get(0)?,
+                    engine_revision: row.get(1)?,
+                    preprocessing_version: row.get(2)?,
+                    outcome: row.get(3)?,
+                    pages_total: row.get(4)?,
+                    pages_ocred: row.get(5)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(sqlite_to_store_error)?;
+    let mut statement = conn
+        .prepare(
+            "SELECT p.page, p.mean_confidence, p.raster_sha256, p.text_sha256,
+                    p.characters,
+                    (SELECT s.text FROM passages s
+                      WHERE s.file_id = p.file_id AND s.source = 'ocr' AND s.page = p.page
+                      ORDER BY s.ordinal LIMIT 1)
+             FROM ocr_pages p
+             WHERE p.file_id = ?1
+             ORDER BY p.page",
+        )
+        .map_err(sqlite_to_store_error)?;
+    let pages = statement
+        .query_map(params![file_id], |row| {
+            Ok(OcrPageRow {
+                page: row.get(0)?,
+                mean_confidence: row.get(1)?,
+                raster_sha256: row.get(2)?,
+                text_sha256: row.get(3)?,
+                characters: row.get(4)?,
+                stored_text: row.get(5)?,
+            })
+        })
+        .map_err(sqlite_to_store_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)?;
+    Ok((file, pages))
+}
+
+/// Write one file's OCR result in the caller's transaction.
+///
+/// `lexical` is every live in-SQLite lexical instance, so the new passages are
+/// searchable immediately; `touched` records the instances whose external
+/// copies the outbox must refresh (SPEC-0006-R17, SPEC-0007-R22).
+pub(crate) fn commit(
+    conn: &Connection,
+    commit: &OcrCommit,
+    lexical: &[i64],
+    touched: &mut BTreeSet<i64>,
+) -> Result<()> {
+    // The file must exist: an OCR row for a vanished file would be a dangling
+    // record, and the write arrives from a lane that read the file earlier.
+    let exists: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM files WHERE id = ?1",
+            params![commit.file_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sqlite_to_store_error)?;
+    if exists.is_none() {
+        return Err(crate::StoreError::NotFound(seeky_core::EntityKind::File));
+    }
+    let chunking_id = active_text_chunking(conn)?;
+
+    // 1. Remove the prior OCR text of the pages this commit replaces, in the
+    //    rows and in every lexical copy, so the file never carries two
+    //    versions of one page (SPEC-0009-R20).
+    let mut replaced = commit.replaced_pages.clone();
+    replaced.extend(commit.passages.iter().map(|passage| passage.page));
+    replaced.sort_unstable();
+    replaced.dedup();
+    for page in &replaced {
+        let previous: Vec<(i64, String)> = {
+            let mut statement = conn
+                .prepare(
+                    "SELECT id, text FROM passages
+                     WHERE file_id = ?1 AND source = 'ocr' AND page = ?2",
+                )
+                .map_err(sqlite_to_store_error)?;
+            statement
+                .query_map(params![commit.file_id, i64::from(*page)], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })
+                .map_err(sqlite_to_store_error)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(sqlite_to_store_error)?
+        };
+        for (id, text) in &previous {
+            for instance in lexical {
+                let table = db::lexical_table_name(*instance);
+                conn.execute(
+                    &format!("INSERT INTO {table}({table}, rowid, text) VALUES ('delete', ?1, ?2)"),
+                    params![id, text],
+                )
+                .map_err(sqlite_to_store_error)?;
+                touched.insert(*instance);
+            }
+            conn.execute("DELETE FROM passages WHERE id = ?1", params![id])
+                .map_err(sqlite_to_store_error)?;
+        }
+    }
+
+    // 2. The new passages, after the file's existing ordinals so the text
+    //    layer keeps its order and nothing collides with
+    //    `UNIQUE (file_id, chunking_id, ordinal)`.
+    let mut ordinal: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(ordinal), -1) FROM passages WHERE file_id = ?1",
+            params![commit.file_id],
+            |row| row.get(0),
+        )
+        .map_err(sqlite_to_store_error)?;
+    for passage in &commit.passages {
+        ordinal += 1;
+        let characters = i64::from(u32::try_from(passage.text.chars().count()).unwrap_or(u32::MAX));
+        conn.execute(
+            "INSERT INTO passages(
+               file_id, chunking_id, ordinal, text, start_offset, end_offset, page,
+               locator, heading_path, token_len, text_hash, source
+             ) VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, NULL, NULL, NULL, ?7, 'ocr')",
+            params![
+                commit.file_id,
+                chunking_id,
+                ordinal,
+                passage.text,
+                characters,
+                i64::from(passage.page),
+                blake3::hash(passage.text.as_bytes()).as_bytes().as_slice()
+            ],
+        )
+        .map_err(sqlite_to_store_error)?;
+        let passage_id = conn.last_insert_rowid();
+        for instance in lexical {
+            let table = db::lexical_table_name(*instance);
+            conn.execute(
+                &format!("INSERT INTO {table}(rowid, text) VALUES (?1, ?2)"),
+                params![passage_id, passage.text],
+            )
+            .map_err(sqlite_to_store_error)?;
+            touched.insert(*instance);
+        }
+    }
+
+    // 3. The provenance rows: the file row is replaced, each page row is
+    //    replaced in place because `(file_id, page)` is its key.
+    let updated_at = now_secs();
+    conn.execute(
+        "INSERT OR REPLACE INTO ocr_files(
+           file_id, engine_id, engine_revision, preprocessing_version, outcome,
+           pages_total, pages_ocred, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            commit.file_id,
+            commit.engine_id,
+            commit.engine_revision,
+            i64::from(commit.preprocessing_version),
+            commit.outcome,
+            i64::from(commit.pages_total),
+            i64::from(commit.pages_ocred),
+            updated_at
+        ],
+    )
+    .map_err(sqlite_to_store_error)?;
+    for page in &commit.pages {
+        conn.execute(
+            "INSERT OR REPLACE INTO ocr_pages(
+               file_id, page, engine_id, engine_revision, preprocessing_version,
+               mean_confidence, raster_sha256, text_sha256, characters, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                commit.file_id,
+                i64::from(page.page),
+                commit.engine_id,
+                commit.engine_revision,
+                i64::from(commit.preprocessing_version),
+                page.mean_confidence,
+                page.raster_sha256.as_slice(),
+                page.text_sha256.as_slice(),
+                i64::from(page.characters),
+                updated_at
+            ],
+        )
+        .map_err(sqlite_to_store_error)?;
+    }
+    Ok(())
+}
+
+/// Delete a file's OCR provenance rows, used when the file itself goes.
+pub(crate) fn delete(conn: &Connection, file_id: i64) -> Result<()> {
+    conn.execute("DELETE FROM ocr_pages WHERE file_id = ?1", params![file_id])
+        .map_err(sqlite_to_store_error)?;
+    conn.execute("DELETE FROM ocr_files WHERE file_id = ?1", params![file_id])
+        .map_err(sqlite_to_store_error)?;
+    Ok(())
+}
+
+fn active_text_chunking(conn: &Connection) -> Result<i64> {
+    let id: Option<i64> = conn
+        .query_row(
+            "SELECT chunking_id FROM generations
+             WHERE channel_id = 'text' AND state = 'active' AND chunking_id IS NOT NULL
+             ORDER BY id DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sqlite_to_store_error)?;
+    id.ok_or(crate::StoreError::GenerationConflict(
+        crate::GenerationConflict::NoActive(seeky_core::ChannelId::text()),
+    ))
+}
