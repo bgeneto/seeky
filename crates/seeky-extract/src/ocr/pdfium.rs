@@ -29,6 +29,14 @@ impl PdfiumRasterizer {
 }
 
 impl PageRasterizer for PdfiumRasterizer {
+    fn page_count(&self) -> Result<u32, RasterError> {
+        let pdfium = pdfium_library(&self.library).map_err(|_| RasterError::Render)?;
+        let document = pdfium
+            .load_pdf_from_file(&self.pdf, None)
+            .map_err(|_| RasterError::Render)?;
+        u32::try_from(document.pages().len()).map_err(|_| RasterError::Render)
+    }
+
     fn render(&self, page: u32, request: &RasterRequest<'_>) -> Result<PageImage, RasterError> {
         if page == 0 || request.dpi == 0 {
             return Err(RasterError::Render);

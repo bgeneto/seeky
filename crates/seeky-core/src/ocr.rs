@@ -1,6 +1,16 @@
-//! OCR identity types shared by the engine and its implementations
-//! (SPEC-0009 §4.2). Outcomes, configuration, and the job summary arrive with
-//! the later WP-3.8 slices that use them.
+//! OCR identity, outcome, and event types shared by the engine and its
+//! implementations (SPEC-0009 §4.2, §4.4).
+//!
+//! The typed page and file outcomes live here because `OcrJobSummary` rides
+//! `IndexerEvent::JobFinished` (SPEC-0007 v0.5 A-3) and `seeky-core` cannot
+//! depend on the extractor that produces them. `OcrConfig` is the engine's
+//! run-time view of the same keys and stays in `seeky-engine` until a slice
+//! needs it here.
+//!
+//! Every type here is serializable: `IndexerEvent` is (SPEC-0002 §4.1), and the
+//! payloads carry counts and typed variants only.
+
+use serde::{Deserialize, Serialize};
 
 /// How the active OCR engine is identified (SPEC-0009-R7, R19).
 ///
@@ -32,6 +42,139 @@ impl OcrCapabilityIdentity {
             Self::Asset { revision, .. } | Self::OsComponent { revision, .. } => revision,
         }
     }
+}
+
+/// Typed per-page OCR outcome (SPEC-0009 §4.2, R13).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum OcrPageOutcome {
+    /// The page carries its own text layer and was never a candidate (R11).
+    TextLayer,
+    /// The page was transcribed; `chars` is the stored text's length.
+    Transcribed { chars: u32 },
+    /// Nothing was recognised: a blank page, never a failure (R13).
+    NoText,
+    /// The document's language is known and the engine does not declare it
+    /// (R15): skipped, counted, and not a failure.
+    UnsupportedLanguage { language: String },
+    /// No text will appear under the current pack state (R14).
+    ImageOnly,
+    /// The page could not be transcribed; the reason is typed (R13).
+    Failed { reason: OcrFailure },
+}
+
+/// Typed per-file OCR outcome (SPEC-0009 §4.2, R13).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum OcrFileOutcome {
+    /// No page was a candidate: the file's text layer is complete.
+    TextOnly,
+    /// Some or all candidate pages were transcribed.
+    Ocred {
+        /// Pages transcribed.
+        pages: u32,
+    },
+    /// Some candidate pages were transcribed and some were skipped.
+    PartialOcred {
+        /// Pages transcribed.
+        pages: u32,
+        /// Pages skipped for a typed reason.
+        pages_skipped: u32,
+    },
+    /// No text will appear under the current pack state, permanently
+    /// (SPEC-0008-R24).
+    ImageOnly,
+    /// The blocking state is expected to clear by itself, so the file is
+    /// neither a permanent skip nor an error (SPEC-0009-R14).
+    Unavailable {
+        /// Why the OCR step deferred.
+        reason: OcrUnavailableReason,
+    },
+    /// The pass failed with a typed reason.
+    Failed {
+        /// Why it failed.
+        reason: OcrFailure,
+    },
+}
+
+/// Why a candidate page produced no text without anything failing
+/// (SPEC-0009 §4.2, R14).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum OcrUnavailableReason {
+    /// No OCR pack is installed.
+    PackAbsent,
+    /// OCR is installed but the user disabled it.
+    Disabled,
+    /// The OS component has no language pack for the document's language.
+    LanguagePackMissing,
+    /// The OS OCR API is absent on this build.
+    OsApiAbsent,
+    /// This platform has no OCR implementation at all.
+    UnsupportedPlatform,
+}
+
+impl OcrFileOutcome {
+    /// Whether this outcome is the SPEC-0008-R24 permanent skip.
+    ///
+    /// Only `ImageOnly` is permanent: the file is never retried, while
+    /// `Unavailable` waits for the state to change (a finished download, an
+    /// installed OS language pack, a build with the API) and is re-enqueued by
+    /// the capability transition instead of being skipped again.
+    #[must_use]
+    pub const fn is_permanent_skip(self) -> bool {
+        matches!(self, Self::ImageOnly)
+    }
+
+    /// Whether the file's own extraction/index job must stay successful.
+    ///
+    /// `Unavailable` defers the OCR step only: the text layer is indexed as
+    /// usual and the job is not turned into an error or a skip (SPEC-0009-R14).
+    #[must_use]
+    pub const fn defers_only(self) -> bool {
+        matches!(self, Self::Unavailable { .. } | Self::ImageOnly)
+    }
+
+    /// Whether the file produced at least one transcribed page.
+    #[must_use]
+    pub const fn transcribed_pages(self) -> u32 {
+        match self {
+            Self::Ocred { pages } | Self::PartialOcred { pages, .. } => pages,
+            Self::TextOnly | Self::ImageOnly | Self::Unavailable { .. } | Self::Failed { .. } => 0,
+        }
+    }
+}
+
+/// Typed OCR failure (SPEC-0009 §4.2). `Cancelled` is the only non-permanent one.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum OcrFailure {
+    /// Page rasterization failed.
+    Render,
+    /// An image could not be decoded.
+    Decode,
+    /// The engine could not be loaded.
+    EngineLoad,
+    /// The engine failed while running.
+    EngineRuntime,
+    /// The extraction deadline was spent.
+    Timeout,
+    /// The memory ceiling was reached.
+    MemoryLimit,
+    /// The work was cancelled; it is retried, not recorded as a failure.
+    Cancelled,
+}
+
+/// The per-file OCR detail that rides `IndexerEvent::JobFinished`
+/// (SPEC-0009-R28, SPEC-0007 v0.5 A-3).
+///
+/// Counts and one typed outcome only: no text, no file name, no path.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct OcrJobSummary {
+    /// Candidate pages for this file, not the document's page count.
+    pub pages_total: u32,
+    /// Pages transcribed by the engine in this pass.
+    pub pages_ocrd: u32,
+    /// Pages skipped: capped, unsupported language, failed, or not ready.
+    pub pages_skipped: u32,
+    /// The typed file outcome.
+    pub outcome: OcrFileOutcome,
 }
 
 #[cfg(test)]

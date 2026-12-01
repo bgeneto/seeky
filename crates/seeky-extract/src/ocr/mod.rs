@@ -14,8 +14,9 @@ mod raster;
 use seeky_core::ExtractError;
 
 pub use guard::{
-    BoundedDecodeError, OcrClock, OcrFailure, OcrFileOutcome, OcrGuard, OcrMemoryGauge,
-    OcrPageOutcome, OcrStop, decode_image_bounded, fold_page_outcomes, run_bounded_raster,
+    BoundedDecodeError, LanguageDecision, OcrClock, OcrFailure, OcrFileOutcome, OcrGuard,
+    OcrMemoryGauge, OcrPageOutcome, OcrStop, OcrUnavailableReason, decide_language,
+    decode_image_bounded, fold_page_outcomes, run_bounded_raster,
 };
 pub use image::{ImageDecodeCaps, ImageDecodeError, ImageDocument, decode_image_file};
 pub use pdfium::PdfiumRasterizer;

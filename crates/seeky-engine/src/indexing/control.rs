@@ -85,6 +85,12 @@ impl IndexControl {
         self.scheduler.subscribe()
     }
 
+    /// Wake the lanes after a write that added rows outside a scope
+    /// (SPEC-0009-R14's capability re-enqueue).
+    pub(crate) fn wake(&self) {
+        self.scheduler.wake();
+    }
+
     /// Cancel a scope cooperatively (SPEC-0007-R12).
     pub fn cancel(&self, scope: &ReindexScope) {
         self.scheduler.cancel(scope);

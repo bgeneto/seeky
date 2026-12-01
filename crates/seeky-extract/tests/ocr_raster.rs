@@ -15,6 +15,10 @@ struct CountingRenderer {
 }
 
 impl PageRasterizer for CountingRenderer {
+    fn page_count(&self) -> Result<u32, RasterError> {
+        Ok(2)
+    }
+
     fn render(&self, page: u32, request: &RasterRequest<'_>) -> Result<PageImage, RasterError> {
         self.pages.lock().expect("pages").push(page);
         self.dpis.lock().expect("dpi").push(request.dpi);

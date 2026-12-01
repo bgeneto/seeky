@@ -522,6 +522,9 @@ struct Inner {
     /// it from the cache, and any committed write invalidates it by moving the
     /// commit sequence.
     extensions: Mutex<Option<(u64, Arc<Vec<String>>)>>,
+    /// The OCR step the semantic lane runs, and the engine a capability
+    /// transition installs into it (SPEC-0009-R14, R22).
+    ocr: Arc<crate::indexing::OcrLane>,
 }
 
 /// Bounded process-local LRU of query embeddings (SPEC-0002 §10.5.6).
@@ -1333,6 +1336,60 @@ impl Engine {
         Self::open_resolved(config.resolve()?, events, false, Some(embedder))
     }
 
+    /// Inject the OCR step for hardware-free tests (SPEC-0009-R22).
+    ///
+    /// The lane carries its own engine slot and page renderer, so the OCR
+    /// path is provable with a fake engine and synthetic pages while every
+    /// other part of the open — the store, the scheduler, the embedder — is the
+    /// production one.
+    #[doc(hidden)]
+    #[allow(clippy::needless_pass_by_value)] // mirrors `open`
+    pub fn open_with_ocr_for_test(
+        config: EngineConfig,
+        events: Arc<dyn EngineEvents>,
+        embedder: Arc<dyn TextEmbedder>,
+        ocr: Arc<crate::indexing::OcrLane>,
+    ) -> Result<Engine> {
+        Self::open_resolved_with_ocr(config.resolve()?, events, false, Some(embedder), Some(ocr))
+    }
+
+    /// Install the OCR engine a capability transition made available
+    /// (SPEC-0009-R14, R27).
+    ///
+    /// The engine is the capability state: installing it moves the OCR step to
+    /// `Ready`, and the files whose OCR was deferred are re-enqueued through the
+    /// existing enqueue path with the additive `JobTrigger::CapabilityReady`,
+    /// without re-extracting them. Returns the number of files re-enqueued.
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors when the re-enqueue cannot be written.
+    pub fn install_ocr_engine(&self, engine: Arc<dyn seeky_core::OcrEngine>) -> Result<usize> {
+        self.inner.ocr.install(engine);
+        let identity = self.inner.ocr.active_identity();
+        let active = identity.as_ref().map(|identity| {
+            (
+                identity.engine_id.as_str(),
+                identity.engine_revision.as_str(),
+                identity.preprocessing_version,
+            )
+        });
+        let count = self
+            .inner
+            .scheduler
+            .reenqueue_ocr_candidates(active)
+            .map_err(|error| EngineError::Internal(indexer_error_label(&error)))?;
+        self.inner.control.wake();
+        Ok(count)
+    }
+
+    /// The OCR settings the step runs with (SPEC-0009 §4.5).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn ocr_config(&self) -> crate::indexing::OcrRunConfig {
+        self.inner.ocr.config().clone()
+    }
+
     /// Override the manifest directory for tests that need a controlled model.
     #[doc(hidden)]
     #[allow(clippy::needless_pass_by_value)] // mirrors `open`
@@ -1382,6 +1439,16 @@ impl Engine {
         events: Arc<dyn EngineEvents>,
         test_lexical: bool,
         injected_embedder: Option<Arc<dyn TextEmbedder>>,
+    ) -> Result<Engine> {
+        Self::open_resolved_with_ocr(config, events, test_lexical, injected_embedder, None)
+    }
+
+    fn open_resolved_with_ocr(
+        config: ResolvedEngineConfig,
+        events: Arc<dyn EngineEvents>,
+        test_lexical: bool,
+        injected_embedder: Option<Arc<dyn TextEmbedder>>,
+        injected_ocr: Option<Arc<crate::indexing::OcrLane>>,
     ) -> Result<Engine> {
         std::fs::create_dir_all(&config.data_dir).ok();
         // R13: the instance lock is taken before the store is opened, so a
@@ -1475,6 +1542,9 @@ impl Engine {
         // benchmark, never the extractor (SPEC-0008-R2, R6, R8). The hardened
         // seam adds the deadline, the memory cap, and panic isolation around it
         // (SPEC-0008-R10).
+        // The OCR step rasterizes through the same PDFium library (R16), so the
+        // path is read before the executor takes it.
+        let config_pdfium = config.pdfium_dll.clone();
         let extraction: Arc<dyn ExtractionService> = Arc::new(match config.pdfium_dll.clone() {
             Some(pdfium) => seeky_extract::InProcessExtraction::with_pdfium(pdfium),
             None => seeky_extract::InProcessExtraction::new(),
@@ -1503,6 +1573,32 @@ impl Engine {
             scheduler_config.reconcile,
             Arc::clone(&code_indexing),
         );
+        // The OCR step (SPEC-0009-R22, D-0171): the semantic lane's own work,
+        // configured from `ocr.*` and `extract.ocr.*`, gated on the capability
+        // state so an absent pack records `ImageOnly` and calls no engine (R14).
+        let ocr = injected_ocr.unwrap_or_else(|| {
+            let config = {
+                let lookup = store.read().ok();
+                crate::indexing::OcrRunConfig::from_lookup(|key| {
+                    lookup
+                        .as_ref()
+                        .and_then(|snapshot| snapshot.get_setting(key).ok().flatten())
+                })
+            };
+            Arc::new(crate::indexing::OcrLane::production(
+                config,
+                Arc::new(crate::indexing::PdfiumPages::new(config_pdfium.clone())),
+                Arc::new(crate::indexing::SystemClock),
+                Arc::new(crate::indexing::CeilingPressure::new(
+                    Arc::new(crate::extraction::ProcessMemory),
+                    governor.ceilings().effective_memory_ceiling(),
+                )),
+                Arc::new({
+                    let governor = governor.clone();
+                    move || governor.status().mode
+                }),
+            ))
+        });
         let scheduler = Arc::new(Scheduler::start(
             store.clone(),
             governor.clone(),
@@ -1519,6 +1615,7 @@ impl Engine {
                 test_lexical,
                 chunk_plan,
                 control_channel.clone(),
+                Some(ocr.clone()),
             )),
             events_bus.clone(),
             control_channel,
@@ -1573,6 +1670,7 @@ impl Engine {
             analyzer_policy: RwLock::new(analyzer_policy),
             clock: RwLock::new(clock),
             extensions: Mutex::new(None),
+            ocr,
         });
         let engine = Engine {
             inner,

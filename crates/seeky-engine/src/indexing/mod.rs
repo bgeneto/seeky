@@ -12,6 +12,9 @@ mod governor;
 mod ingress;
 mod lanes;
 mod lock;
+mod ocr;
+mod ocr_lane;
+mod ocr_store;
 mod reconcile;
 mod scheduler;
 
@@ -24,6 +27,16 @@ pub use governor::{
 pub use ingress::{FileClass, class_of_ext, class_of_rel_path};
 pub use lanes::{EmbedderSource, FileLaneExecutor, embedding_input};
 pub use lock::{InstanceLock, InstanceLockError};
+pub use ocr::OcrAvailabilitySignal;
+pub use ocr::{
+    MAX_OCR_CONCURRENCY, NoMemoryPressure, OcrActiveIdentity, OcrAvailability, OcrEngineSlot,
+    OcrFileProvenance, OcrFinished, OcrInterrupt, OcrJobSummary, OcrMemorySignal, OcrOutcome,
+    OcrPageProvenance, OcrPageSource, OcrPass, OcrPassRequest, OcrPassage, OcrProvenance,
+    OcrProvenanceStore, OcrRunConfig, OcrWrite, OcrWriteError, RasterPages, RawOcrFileRow,
+    RawOcrPageRow, decode_provenance, outcome_label, page_hashes, write_error_kind,
+};
+pub use ocr_lane::{CeilingPressure, OcrLane, OcrRasterizers, OcrStep, PdfiumPages};
+pub use ocr_store::StoreOcrProvenance;
 pub(crate) use reconcile::ReconcileCoordinator;
 pub use reconcile::{JournalMode, ReconcileConfig, ReconcileScope};
 pub use scheduler::{Scheduler, SchedulerConfig, ShutdownReport};
@@ -283,6 +296,11 @@ pub struct JobExecution {
     /// Whether a partial batch committed but the job is not complete yet: the
     /// scheduler records nothing and the job stays pending (SPEC-0007-R17).
     pub partial: bool,
+    /// The OCR detail, when this execution ran an OCR step (SPEC-0009-R28).
+    ///
+    /// `None` for every job that ran no OCR step, so no payload changes shape
+    /// for a job that has nothing to say about OCR.
+    pub ocr: Option<seeky_core::OcrJobSummary>,
 }
 
 impl JobExecution {
@@ -294,6 +312,7 @@ impl JobExecution {
             completion_committed: true,
             interrupted: false,
             partial: false,
+            ocr: None,
         }
     }
 
@@ -305,6 +324,7 @@ impl JobExecution {
             completion_committed: false,
             interrupted: false,
             partial: false,
+            ocr: None,
         }
     }
 
@@ -319,6 +339,7 @@ impl JobExecution {
             completion_committed: false,
             interrupted: true,
             partial: false,
+            ocr: None,
         }
     }
 
@@ -335,7 +356,15 @@ impl JobExecution {
             completion_committed: false,
             interrupted: false,
             partial: true,
+            ocr: None,
         }
+    }
+
+    /// Attach the OCR detail this execution produced (SPEC-0009-R28).
+    #[must_use]
+    pub fn with_ocr(mut self, ocr: Option<seeky_core::OcrJobSummary>) -> Self {
+        self.ocr = ocr;
+        self
     }
 }
 
@@ -405,6 +434,27 @@ impl EventBus {
             return;
         };
         subscribers.retain(|sender| sender.send(event.clone()).is_ok());
+    }
+}
+
+/// How often the job-cancel bridge re-reads the control surface.
+///
+/// Short enough that a shutdown or a cancelled scope stops a page soon after
+/// it starts, long enough to cost nothing next to an OCR page (SPEC-0009-R25).
+const JOB_CANCEL_POLL: Duration = Duration::from_millis(10);
+
+/// Stops watching the control surface when the job's pass returns.
+pub(crate) struct JobCancelGuard {
+    done: Arc<std::sync::atomic::AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for JobCancelGuard {
+    fn drop(&mut self) {
+        self.done.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
     }
 }
 
@@ -497,6 +547,39 @@ impl Control {
             .lock()
             .map(|cancelled| cancelled.contains(key))
             .unwrap_or(false)
+    }
+
+    /// A [`seeky_core::CancelToken`] that follows this control surface for one
+    /// job, with the guard that stops following it.
+    ///
+    /// The OCR pass checks a token before each page and inside the decoder
+    /// (SPEC-0009-R25), and it must see shutdown and a cancelled scope there.
+    /// The bridge polls at [`JOB_CANCEL_POLL`] — no sleep is ever a test
+    /// synchronization point — and the guard joins it when the pass returns, so
+    /// no watcher outlives its job.
+    pub(crate) fn cancel_token(
+        &self,
+        job: &seeky_core::IndexJob,
+    ) -> (seeky_core::CancelToken, JobCancelGuard) {
+        let token = seeky_core::CancelToken::new();
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let key = JobKey::of(job);
+        let control = self.clone();
+        let watched = Arc::clone(&done);
+        let cancelled = token.clone();
+        let handle = std::thread::Builder::new()
+            .name("seeky-job-cancel".to_string())
+            .spawn(move || {
+                while !watched.load(std::sync::atomic::Ordering::SeqCst) {
+                    if control.is_stopping() || control.is_cancelled(&key) {
+                        cancelled.cancel();
+                        return;
+                    }
+                    std::thread::sleep(JOB_CANCEL_POLL);
+                }
+            })
+            .ok();
+        (token, JobCancelGuard { done, handle })
     }
 
     pub(crate) fn wake(&self) {

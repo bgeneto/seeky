@@ -14,7 +14,7 @@ use super::{Control, IndexMetrics, JobExecution, JobKey, LaneExecutor};
 use crate::indexing::governor::Governor;
 use seeky_core::{
     CancelToken, ExtractError, ExtractLimits, ExtractionService, FileSignature, GenerationId,
-    IndexJob, JobErrorKind, JobOutcome, Lane, TextEmbedder,
+    IndexJob, JobErrorKind, JobOutcome, Lane, OcrFileOutcome, TextEmbedder,
 };
 use seeky_store::{
     EmbedRequest, EmbeddedUnit, FileRecord, PassageRecord, Store, TEXT_INPUT_RECIPE_VERSION,
@@ -43,6 +43,9 @@ pub struct FileLaneExecutor {
     plan: Option<seeky_extract::ChunkPlan>,
     /// Shutdown, query preemption, and cancelled-scope keys (R6, R12, R18).
     control: Control,
+    /// The OCR step this lane runs for a file with no text layer
+    /// (SPEC-0009-R22, D-0171). `None` when the engine opened without one.
+    ocr: Option<Arc<super::OcrLane>>,
 }
 
 impl FileLaneExecutor {
@@ -57,6 +60,7 @@ impl FileLaneExecutor {
         lexical_only: bool,
         plan: Option<seeky_extract::ChunkPlan>,
         control: Control,
+        ocr: Option<Arc<super::OcrLane>>,
     ) -> Self {
         Self {
             store,
@@ -67,6 +71,7 @@ impl FileLaneExecutor {
             lexical_only,
             plan,
             control,
+            ocr,
         }
     }
 
@@ -235,6 +240,75 @@ impl FileLaneExecutor {
                 reason: JobErrorKind::Vanished,
             });
         };
+        // The OCR step is this file's semantic work, not a fourth lane
+        // (SPEC-0009-R22, §4.4; D-0171). It runs before the windows so the
+        // transcribed pages are embedded by the same job, and it holds no store
+        // lock and no snapshot across a page (R23).
+        let mut ocr = None;
+        if let Some(lane) = &self.ocr
+            && self.ocr_candidate(job)
+        {
+            let store = super::StoreOcrProvenance::new(self.store.clone());
+            let (cancel, _guard) = self.control.cancel_token(job);
+            match lane.step(self.file_id_of(job), &path, &store, &cancel) {
+                // A paused governor or a cancelled scope starts no page: the
+                // job stays pending and nothing is committed (R22, R25).
+                super::OcrStep::Deferred => return JobExecution::interrupted(),
+                super::OcrStep::NotRun => {}
+                super::OcrStep::Ran(summary) => ocr = Some(summary),
+            }
+        }
+        self.semantic_windows(job, &path, ocr).with_ocr(ocr)
+    }
+
+    /// The file id of one job's path, for the provenance rows (SPEC-0009-R19).
+    fn file_id_of(&self, job: &IndexJob) -> i64 {
+        self.store
+            .read()
+            .ok()
+            .and_then(|snapshot| {
+                snapshot
+                    .file_ids_under_path(&job.root_id, &self.absolute(job)?)
+                    .ok()
+            })
+            .and_then(|files| files.first().copied())
+            .map_or(-1, |file| file.0)
+    }
+
+    /// Whether this file gets an OCR step (SPEC-0009-R11, R14, R20).
+    ///
+    /// The store already answers it, so no second extraction runs: a file whose
+    /// fast job settled `ImageOnly` has no text layer at all, so every page is
+    /// a candidate; a file that already carries OCR provenance keeps that
+    /// reason too, and the pass's own rule re-transcribes only the pages whose
+    /// raster hash changed. A file with any text never gets an OCR step here, so
+    /// no page ever carries both a text-layer passage and an OCR duplicate of
+    /// itself.
+    fn ocr_candidate(&self, job: &IndexJob) -> bool {
+        let Ok(snapshot) = self.store.read() else {
+            return false;
+        };
+        let fast = snapshot
+            .job_row(
+                &job.root_id,
+                job.rel_path.as_str(),
+                Lane::Fast,
+                GenerationId(0),
+            )
+            .ok()
+            .flatten();
+        matches!(
+            fast.and_then(|row| row.last_error),
+            Some(JobErrorKind::ImageOnly)
+        )
+    }
+
+    fn semantic_windows(
+        &self,
+        job: &IndexJob,
+        path: &std::path::Path,
+        ocr: Option<seeky_core::OcrJobSummary>,
+    ) -> JobExecution {
         let (generation, space_key, passages) = {
             let snapshot = match self.store.read() {
                 Ok(snapshot) => snapshot,
@@ -276,7 +350,7 @@ impl FileLaneExecutor {
                     reason: JobErrorKind::ModelUnavailable,
                 });
             };
-            let files = match snapshot.file_ids_under_path(&job.root_id, &path) {
+            let files = match snapshot.file_ids_under_path(&job.root_id, path) {
                 Ok(files) => files,
                 Err(error) => {
                     return JobExecution::uncommitted(JobOutcome::Failed {
@@ -303,9 +377,16 @@ impl FileLaneExecutor {
             (generation, space_key, passages)
         };
         if passages.is_empty() {
-            return JobExecution::uncommitted(JobOutcome::Skipped {
-                reason: JobErrorKind::Empty,
-            });
+            // A file whose OCR step resolved `ImageOnly` is SPEC-0008-R24's
+            // permanent skip, not a generic empty file, and the typed reason
+            // rides the same event as the summary (SPEC-0009-R14, R28).
+            let reason = match ocr {
+                Some(summary) if summary.outcome == OcrFileOutcome::ImageOnly => {
+                    JobErrorKind::ImageOnly
+                }
+                _ => JobErrorKind::Empty,
+            };
+            return JobExecution::uncommitted(JobOutcome::Skipped { reason }).with_ocr(ocr);
         }
         let inputs: Vec<String> = passages
             .iter()

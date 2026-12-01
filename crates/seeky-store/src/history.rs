@@ -1185,10 +1185,16 @@ mod tests {
         let _hooks = Hooks;
         let (dir, store, db) = fresh();
         store.shutdown().unwrap();
-        let previous = crate::LATEST_SCHEMA_VERSION - 1;
+        // The store is put back to the version the history step starts from,
+        // so this test proves its own step. Later steps (the OCR provenance
+        // tables, step 5) run on the same open, so their tables are dropped
+        // here as well and expected back afterwards.
+        let previous = crate::schema::HISTORY_SCHEMA - 1;
         let conn = rusqlite::Connection::open(&db).unwrap();
         conn.execute_batch(&format!(
             "DROP TABLE search_history;
+             DROP TABLE ocr_pages;
+             DROP TABLE ocr_files;
              PRAGMA user_version = {previous};"
         ))
         .unwrap();
@@ -1202,6 +1208,8 @@ mod tests {
         let after = names(&conn, "table");
         let mut expected = before.clone();
         expected.insert("search_history".into());
+        expected.insert("ocr_files".into());
+        expected.insert("ocr_pages".into());
         assert_eq!(after, expected);
         let indexes = names(&conn, "index");
         assert!(indexes.contains("idx_search_history_recorded_at"));
@@ -1209,7 +1217,6 @@ mod tests {
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
         assert_eq!(version as u32, crate::LATEST_SCHEMA_VERSION);
-        assert_eq!(version as u32, previous + 1);
         for (name, sql) in before_sql {
             let now = schema_sql(&conn);
             assert_eq!(now.get(&name), Some(&sql), "{name}");
@@ -1222,11 +1229,13 @@ mod tests {
         let _hooks = Hooks;
         let (dir, store, db) = fresh();
         store.shutdown().unwrap();
-        let previous = crate::LATEST_SCHEMA_VERSION - 1;
+        let previous = crate::schema::HISTORY_SCHEMA - 1;
         {
             let conn = rusqlite::Connection::open(&db).unwrap();
             conn.execute_batch(&format!(
                 "DROP TABLE search_history;
+                 DROP TABLE ocr_pages;
+                 DROP TABLE ocr_files;
                  PRAGMA user_version = {previous};"
             ))
             .unwrap();

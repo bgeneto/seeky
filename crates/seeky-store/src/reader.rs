@@ -802,6 +802,39 @@ impl ReadSnapshot {
         self.with(|connection| crate::db::passages_for_file(connection, file.0))
     }
 
+    /// One file's stored OCR provenance: the file row, and one row per page
+    /// with the OCR text the store holds for that page (SPEC-0009-R19).
+    ///
+    /// A row this build cannot decode is absent, not an error: the caller
+    /// treats a malformed record as a re-OCR candidate.
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn ocr_provenance(
+        &self,
+        file: FileId,
+    ) -> Result<(Option<crate::OcrFileRow>, Vec<crate::OcrPageRow>)> {
+        self.with(|connection| crate::ocr::read(connection, file.0))
+    }
+
+    /// Files whose OCR text can differ from what the active engine would
+    /// produce, as `(root_id, rel_path)` pairs sorted (SPEC-0009-R14, R20).
+    ///
+    /// `active` is the installed engine's identity: id, revision, preprocessing
+    /// version. An absent engine passes `None`, and then only the files whose
+    /// extraction recorded no text layer at all qualify.
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn ocr_reocr_candidates(
+        &self,
+        active: Option<(&str, &str, u32)>,
+    ) -> Result<Vec<(String, String)>> {
+        self.with(|connection| crate::ocr::reocr_candidates(connection, active))
+    }
+
     /// Coverage of every live generation, active first (SPEC-0007-R14, R17).
     ///
     /// # Errors

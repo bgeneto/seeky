@@ -1,0 +1,666 @@
+//! End-to-end integration tests for OCR scheduling through `Engine`
+//! (SPEC-0009-R11, R12, R14, R28).
+//!
+//! Hardware-free: uses `Engine::open_with_ocr_for_test` with a counting fake
+//! `TextEmbedder`, a counting fake `OcrEngine`, and a synthetic `OcrRasterizers`
+//! over a real store and real scheduler. No sleeps as synchronization.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use common::{RecordingEvents, TestDir, TestResult, config};
+use seeky_core::{
+    ActiveModelDescriptor, CancelToken, GovernorHint, GovernorMode, ImageInput, IndexerEvent,
+    InferError, JobErrorKind, JobOutcome, JobTrigger, Lane, Modality, ModelRole,
+    OcrCapabilityIdentity, OcrEngine, OcrFileOutcome, OcrLine, OcrPageText, Precision,
+    ProviderKind, TaggedVector, TextEmbedder,
+};
+use seeky_engine::Engine;
+use seeky_engine::indexing::{FakeClock, OcrLane, OcrMemorySignal, OcrRasterizers, OcrRunConfig};
+use seeky_extract::{PageImage, PageRasterizer, RasterError, RasterRequest};
+use seeky_store::{Store, StoreConfig, VolumeDiskSpace};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const DIMENSION: usize = 8;
+
+/// Wait for a condition the scheduler reaches asynchronously. Yields between
+/// checks instead of sleeping; fails after a generous deadline.
+fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if condition() {
+            return true;
+        }
+        std::thread::yield_now();
+    }
+    condition()
+}
+
+fn wait_for_idle(engine: &Engine) {
+    let control = engine.index_control();
+    let settled = wait_until(|| {
+        let status = control.status();
+        status
+            .lanes
+            .iter()
+            .all(|lane| lane.pending == 0 && lane.in_flight == 0)
+    });
+    assert!(settled, "lanes did not settle: {:?}", control.status());
+}
+
+fn open_store(test_dir: &TestDir) -> Store {
+    let data = config(test_dir).data_dir;
+    Store::open(
+        StoreConfig::new(data.clone()),
+        Arc::new(VolumeDiskSpace::new(data)),
+    )
+    .unwrap()
+}
+
+/// Counting fake text embedder with deterministic vectors.
+struct CountingEmbedder {
+    descriptor: ActiveModelDescriptor,
+    calls: AtomicUsize,
+    passages: AtomicUsize,
+}
+
+impl CountingEmbedder {
+    fn new() -> Self {
+        Self {
+            descriptor: ActiveModelDescriptor {
+                role: ModelRole::Embedding,
+                id: "fake-ocr-int-embed".into(),
+                revision: "test".into(),
+                component: "text".into(),
+                modality: Modality::Text,
+                variant_id: "fake".into(),
+                precision: Precision::Fp32,
+                provider: ProviderKind::Cpu,
+                dimension: Some(u32::try_from(DIMENSION).unwrap()),
+                space_id: Some("fake/ocr-int-space".into()),
+                parity_group: Some("pg-fake-ocr-int".into()),
+                tokenizer_revision: Some("fake-tokenizer".into()),
+                preprocessing: "fake".into(),
+                sha256: "0".repeat(64),
+            },
+            calls: AtomicUsize::new(0),
+            passages: AtomicUsize::new(0),
+        }
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+
+    fn passages(&self) -> usize {
+        self.passages.load(Ordering::SeqCst)
+    }
+}
+
+fn vector_for(text: &str) -> Vec<f32> {
+    let mut values = vec![0.0_f32; DIMENSION];
+    for (index, byte) in text.bytes().enumerate() {
+        values[index % DIMENSION] += f32::from(byte);
+    }
+    values[0] += text.len() as f32;
+    values
+}
+
+impl TextEmbedder for CountingEmbedder {
+    fn descriptor(&self) -> &ActiveModelDescriptor {
+        &self.descriptor
+    }
+
+    fn dimension(&self) -> u32 {
+        u32::try_from(DIMENSION).unwrap()
+    }
+
+    fn embed_query(&self, text: &str) -> Result<TaggedVector, InferError> {
+        Ok(TaggedVector {
+            space_id: self.descriptor.space_id.clone().unwrap_or_default(),
+            parity_group: self.descriptor.parity_group.clone(),
+            modality: Modality::Text,
+            values: vector_for(text),
+        })
+    }
+
+    fn embed_passages(
+        &self,
+        passages: &[&str],
+        _cancel: &CancelToken,
+    ) -> Result<Vec<TaggedVector>, InferError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.passages.fetch_add(passages.len(), Ordering::SeqCst);
+        Ok(passages
+            .iter()
+            .map(|text| TaggedVector {
+                space_id: self.descriptor.space_id.clone().unwrap_or_default(),
+                parity_group: self.descriptor.parity_group.clone(),
+                modality: Modality::Text,
+                values: vector_for(text),
+            })
+            .collect())
+    }
+
+    fn apply_governor_hint(&self, _hint: GovernorHint) -> Result<(), InferError> {
+        Ok(())
+    }
+}
+
+/// Synthetic page rasterizer that returns a 1-pixel deterministic RGB image
+/// per page without needing PDFium.
+struct SyntheticPageRasterizer {
+    pages: u32,
+}
+
+impl PageRasterizer for SyntheticPageRasterizer {
+    fn render(&self, page: u32, request: &RasterRequest<'_>) -> Result<PageImage, RasterError> {
+        PageImage::new(
+            page,
+            1,
+            1,
+            vec![u8::try_from(page).unwrap_or(1), 17, 42],
+            request.dpi,
+            request.preprocessing_version,
+        )
+    }
+
+    fn page_count(&self) -> Result<u32, RasterError> {
+        Ok(self.pages)
+    }
+}
+
+/// Supplies a synthetic rasterizer for every document path so tests prove the
+/// lane skips text-layer documents by decision, not for want of a renderer.
+struct AlwaysSyntheticRasterizers {
+    pages: u32,
+}
+
+impl OcrRasterizers for AlwaysSyntheticRasterizers {
+    fn rasterizer(&self, _path: &Path) -> Option<(Arc<dyn PageRasterizer>, u32)> {
+        Some((
+            Arc::new(SyntheticPageRasterizer { pages: self.pages }),
+            self.pages,
+        ))
+    }
+}
+
+struct NoPressure(AtomicBool);
+
+impl OcrMemorySignal for NoPressure {
+    fn under_pressure(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// Counting fake `OcrEngine` that returns deterministic verbatim text.
+struct CountingOcrEngine {
+    identity: OcrCapabilityIdentity,
+    calls: Mutex<Vec<u32>>,
+    text: String,
+}
+
+impl CountingOcrEngine {
+    fn new(text: &str) -> Self {
+        Self {
+            identity: OcrCapabilityIdentity::Asset {
+                asset_id: "fake-ocr-int".into(),
+                revision: "rev-1".into(),
+            },
+            calls: Mutex::new(Vec::new()),
+            text: text.into(),
+        }
+    }
+
+    fn calls(&self) -> Vec<u32> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+impl OcrEngine for CountingOcrEngine {
+    fn identity(&self) -> &OcrCapabilityIdentity {
+        &self.identity
+    }
+
+    fn supported_languages(&self) -> &[String] {
+        &[]
+    }
+
+    fn recognize_page_detailed(
+        &self,
+        image: ImageInput<'_>,
+        _cancel: &CancelToken,
+    ) -> Result<OcrPageText, InferError> {
+        let ImageInput::Rgb8 { bytes, .. } = image else {
+            return Err(InferError::Cancelled);
+        };
+        let page = u32::from(*bytes.first().unwrap_or(&0));
+        self.calls.lock().unwrap().push(page);
+        let text = format!("{} page {page}", self.text);
+        Ok(OcrPageText {
+            text: text.clone(),
+            lines: vec![OcrLine {
+                text,
+                confidence: Some(0.95),
+            }],
+            mean_confidence: Some(0.95),
+        })
+    }
+}
+
+fn ocr_lane(run_config: OcrRunConfig) -> Arc<OcrLane> {
+    Arc::new(OcrLane::production(
+        run_config,
+        Arc::new(AlwaysSyntheticRasterizers { pages: 1 }),
+        Arc::new(FakeClock::new(1_000)),
+        Arc::new(NoPressure(AtomicBool::new(false))),
+        Arc::new(|| GovernorMode::Default),
+    ))
+}
+
+// SPEC-0009-R11: a document whose extractable text is at or above the
+// threshold is never OCR'd, even with an OCR engine installed and a renderer
+// available, so it never carries both text-layer and OCR passages.
+#[test]
+fn text_layer_page_gets_no_ocr_passages() -> TestResult {
+    let test_dir = TestDir::new("ocr-r11-text-layer")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    std::fs::write(
+        corpus.join("text-layer.txt"),
+        "This document has a full text layer well above the forty-character OCR candidate threshold.\n",
+    )?;
+    std::fs::write(
+        corpus.join("scanned.html"),
+        "<html><body><img src=\"scan.png\" alt=\"\"></body></html>",
+    )?;
+
+    let embedder = Arc::new(CountingEmbedder::new());
+    let ocr_engine = Arc::new(CountingOcrEngine::new("transcribed scan text"));
+    let lane = ocr_lane(OcrRunConfig::default());
+    let engine = Engine::open_with_ocr_for_test(
+        config(&test_dir),
+        Arc::new(common::NoopEvents),
+        Arc::clone(&embedder) as Arc<dyn TextEmbedder>,
+        Arc::clone(&lane),
+    )?;
+    engine.install_ocr_engine(Arc::clone(&ocr_engine) as Arc<dyn OcrEngine>)?;
+
+    engine.index_path(&corpus)?;
+    wait_for_idle(&engine);
+    engine.shutdown()?;
+
+    // Only the scanned document reached the OCR engine — never the text file.
+    assert_eq!(ocr_engine.calls(), vec![1]);
+
+    let store = open_store(&test_dir);
+    let snapshot = store.read()?;
+    let root = snapshot.list_roots()?.into_iter().next().unwrap();
+
+    let text_file = snapshot.file_ids_under_path(
+        &root.id,
+        &std::fs::canonicalize(corpus.join("text-layer.txt"))?,
+    )?[0];
+    let text_passages = snapshot.passages_for_file(text_file)?;
+    assert!(!text_passages.is_empty(), "text file keeps its text layer");
+    assert!(
+        text_passages
+            .iter()
+            .all(|passage| !passage.text.contains("transcribed scan text")),
+        "text-layer document must carry zero OCR passages: {text_passages:?}"
+    );
+    let (text_file_prov, text_page_prov) = snapshot.ocr_provenance(text_file)?;
+    assert!(text_file_prov.is_none());
+    assert!(text_page_prov.is_empty());
+
+    let scanned_file = snapshot.file_ids_under_path(
+        &root.id,
+        &std::fs::canonicalize(corpus.join("scanned.html"))?,
+    )?[0];
+    let scanned_passages = snapshot.passages_for_file(scanned_file)?;
+    assert!(!scanned_passages.is_empty(), "scanned file got OCR text");
+    let (scanned_file_prov, scanned_page_prov) = snapshot.ocr_provenance(scanned_file)?;
+    assert!(
+        scanned_file_prov.is_some(),
+        "scanned file recorded OCR provenance"
+    );
+    assert_eq!(scanned_page_prov.len(), 1);
+    assert_eq!(
+        scanned_page_prov[0].stored_text.as_deref(),
+        Some("transcribed scan text page 1"),
+        "scanned document carries source='ocr' passage"
+    );
+    Ok(())
+}
+
+// SPEC-0009-R12: changing `extract.ocr.text_threshold_chars_per_page` creates
+// no new generation, re-embeds no passage, and rewrites no stored text.
+#[test]
+fn threshold_change_creates_no_generation_and_no_reembedding() -> TestResult {
+    let test_dir = TestDir::new("ocr-r12-threshold")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    std::fs::write(
+        corpus.join("memo.txt"),
+        "Quarterly budget review memo with eighty characters of plain extractable text.\n",
+    )?;
+
+    // First session: default threshold (40).
+    let first_embedder = Arc::new(CountingEmbedder::new());
+    {
+        let engine = Engine::open_with_ocr_for_test(
+            config(&test_dir),
+            Arc::new(common::NoopEvents),
+            Arc::clone(&first_embedder) as Arc<dyn TextEmbedder>,
+            ocr_lane(OcrRunConfig::default()),
+        )?;
+        engine.index_path(&corpus)?;
+        wait_for_idle(&engine);
+        engine.shutdown()?;
+    }
+    assert!(
+        first_embedder.calls() >= 1 && first_embedder.passages() >= 1,
+        "initial indexing embedded the document"
+    );
+
+    let (generations_before, passages_before) = {
+        let store = open_store(&test_dir);
+        let snapshot = store.read()?;
+        let root = snapshot.list_roots()?.into_iter().next().unwrap();
+        let file = snapshot
+            .file_ids_under_path(&root.id, &std::fs::canonicalize(corpus.join("memo.txt"))?)?[0];
+        let gens = snapshot.coverage()?;
+        let passages: Vec<(i64, String)> = snapshot
+            .passages_for_file(file)?
+            .into_iter()
+            .map(|p| (p.id, p.text))
+            .collect();
+        (gens, passages)
+    };
+    assert!(!generations_before.is_empty());
+    assert!(!passages_before.is_empty());
+
+    // Second session: raise the threshold above the document's length (200).
+    let second_embedder = Arc::new(CountingEmbedder::new());
+    let raised = OcrRunConfig {
+        text_threshold_chars_per_page: 200,
+        ..OcrRunConfig::default()
+    };
+    {
+        let engine = Engine::open_with_ocr_for_test(
+            config(&test_dir),
+            Arc::new(common::NoopEvents),
+            Arc::clone(&second_embedder) as Arc<dyn TextEmbedder>,
+            ocr_lane(raised),
+        )?;
+        assert_eq!(engine.ocr_config().text_threshold_chars_per_page, 200);
+        wait_for_idle(&engine);
+        engine.shutdown()?;
+    }
+
+    assert_eq!(
+        second_embedder.calls(),
+        0,
+        "changing the OCR threshold must not re-embed any passage"
+    );
+    let (generations_after, passages_after) = {
+        let store = open_store(&test_dir);
+        let snapshot = store.read()?;
+        let root = snapshot.list_roots()?.into_iter().next().unwrap();
+        let file = snapshot
+            .file_ids_under_path(&root.id, &std::fs::canonicalize(corpus.join("memo.txt"))?)?[0];
+        let gens = snapshot.coverage()?;
+        let passages: Vec<(i64, String)> = snapshot
+            .passages_for_file(file)?
+            .into_iter()
+            .map(|p| (p.id, p.text))
+            .collect();
+        (gens, passages)
+    };
+    assert_eq!(
+        generations_after.len(),
+        generations_before.len(),
+        "changing the threshold must create no generation"
+    );
+    assert_eq!(
+        generations_after[0].generation, generations_before[0].generation,
+        "active generation id must stay identical"
+    );
+    assert_eq!(
+        passages_after, passages_before,
+        "stored passages must not be rewritten"
+    );
+    Ok(())
+}
+
+// SPEC-0009-R14: a capability transition to `Ready` re-enqueues candidate
+// files through `JobTrigger::CapabilityReady` without re-extracting them.
+#[test]
+fn capability_becoming_ready_reenqueues_candidates_without_reextraction() -> TestResult {
+    let test_dir = TestDir::new("ocr-r14-capability-ready")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    std::fs::write(
+        corpus.join("scanned.html"),
+        "<html><body><img src=\"scan.png\" alt=\"\"></body></html>",
+    )?;
+    std::fs::write(
+        corpus.join("notes.txt"),
+        "Plain text document that already has a full text layer and never needs OCR.\n",
+    )?;
+
+    let embedder = Arc::new(CountingEmbedder::new());
+    let lane = ocr_lane(OcrRunConfig::default());
+    let engine = Engine::open_with_ocr_for_test(
+        config(&test_dir),
+        Arc::new(common::NoopEvents),
+        Arc::clone(&embedder) as Arc<dyn TextEmbedder>,
+        Arc::clone(&lane),
+    )?;
+    let events_rx = engine.index_control().subscribe();
+
+    // First pass: no OCR engine installed yet (`PackAbsent`).
+    engine.index_path(&corpus)?;
+    wait_for_idle(&engine);
+
+    // Drain initial events.
+    let mut initial_events = Vec::new();
+    while let Ok(event) = events_rx.try_recv() {
+        initial_events.push(event);
+    }
+    assert!(
+        initial_events.iter().any(|event| matches!(
+            event,
+            IndexerEvent::JobFinished {
+                lane: Lane::Semantic,
+                outcome: JobOutcome::Skipped {
+                    reason: JobErrorKind::ImageOnly
+                },
+                ocr: Some(summary),
+            } if summary.outcome == OcrFileOutcome::ImageOnly
+        )),
+        "before the pack is ready, the scanned file settles as ImageOnly: {initial_events:?}"
+    );
+
+    // Capability transitions to Ready: install the fake OCR engine.
+    let ocr_engine = Arc::new(CountingOcrEngine::new("recovered scan text"));
+    let reenqueued = engine.install_ocr_engine(Arc::clone(&ocr_engine) as Arc<dyn OcrEngine>)?;
+    assert_eq!(
+        reenqueued, 1,
+        "only the scanned candidate is re-enqueued, never the text file"
+    );
+    wait_for_idle(&engine);
+
+    let mut ready_events = Vec::new();
+    while let Ok(event) = events_rx.try_recv() {
+        ready_events.push(event);
+    }
+    // No Fast-lane job ran on the capability transition (no re-extraction).
+    assert!(
+        !ready_events.iter().any(|event| matches!(
+            event,
+            IndexerEvent::JobFinished {
+                lane: Lane::Fast,
+                ..
+            }
+        )),
+        "capability becoming ready must not re-extract files: {ready_events:?}"
+    );
+    assert!(
+        ready_events.iter().any(|event| matches!(
+            event,
+            IndexerEvent::JobFinished {
+                lane: Lane::Semantic,
+                outcome: JobOutcome::Done { .. },
+                ocr: Some(summary),
+            } if summary.pages_ocrd == 1
+                && summary.outcome == OcrFileOutcome::Ocred { pages: 1 }
+        )),
+        "the re-enqueued semantic job ran OCR and committed: {ready_events:?}"
+    );
+    assert_eq!(ocr_engine.calls(), vec![1]);
+
+    engine.shutdown()?;
+
+    let store = open_store(&test_dir);
+    let snapshot = store.read()?;
+    let root = snapshot.list_roots()?.into_iter().next().unwrap();
+    let scanned = snapshot.file_ids_under_path(
+        &root.id,
+        &std::fs::canonicalize(corpus.join("scanned.html"))?,
+    )?[0];
+    let passages = snapshot.passages_for_file(scanned)?;
+    assert!(!passages.is_empty());
+    let (prov_file, prov_pages) = snapshot.ocr_provenance(scanned)?;
+    assert!(prov_file.is_some());
+    assert_eq!(prov_pages.len(), 1);
+    assert_eq!(
+        prov_pages[0].stored_text.as_deref(),
+        Some("recovered scan text page 1")
+    );
+
+    let generation = snapshot.text().unwrap().generation;
+    let sem_job = snapshot
+        .job_row(&root.id, "scanned.html", Lane::Semantic, generation)?
+        .expect("semantic job row");
+    assert_eq!(
+        sem_job.trigger,
+        JobTrigger::CapabilityReady,
+        "re-enqueue used JobTrigger::CapabilityReady"
+    );
+    Ok(())
+}
+
+// SPEC-0009-R28: OCR outcomes ride SPEC-0007's `IndexerEvent::JobFinished`
+// through the single `EngineEvents` sink, with `ocr: None` for every job that
+// ran no OCR step and no second event stream.
+#[test]
+fn ocr_outcomes_ride_indexer_events_without_a_second_stream() -> TestResult {
+    let test_dir = TestDir::new("ocr-r28-events")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    std::fs::write(
+        corpus.join("plain.txt"),
+        "Regular document with enough text to stay strictly above the OCR threshold.\n",
+    )?;
+    std::fs::write(
+        corpus.join("scan.html"),
+        "<html><body><img src=\"scan.png\" alt=\"\"></body></html>",
+    )?;
+
+    let recorder = Arc::new(RecordingEvents::default());
+    let embedder = Arc::new(CountingEmbedder::new());
+    let ocr_engine = Arc::new(CountingOcrEngine::new("SENTINEL_OCR_BODY"));
+    let lane = ocr_lane(OcrRunConfig::default());
+    let engine = Engine::open_with_ocr_for_test(
+        config(&test_dir),
+        Arc::clone(&recorder) as Arc<dyn seeky_engine::EngineEvents>,
+        Arc::clone(&embedder) as Arc<dyn TextEmbedder>,
+        Arc::clone(&lane),
+    )?;
+    engine.install_ocr_engine(Arc::clone(&ocr_engine) as Arc<dyn OcrEngine>)?;
+    let events_rx = engine.index_control().subscribe();
+
+    engine.index_path(&corpus)?;
+    wait_for_idle(&engine);
+    engine.shutdown()?;
+
+    let mut indexer_events = Vec::new();
+    while let Ok(event) = events_rx.try_recv() {
+        indexer_events.push(event);
+    }
+
+    // Fast-lane jobs never carry an OCR summary.
+    let fast_finished: Vec<_> = indexer_events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                IndexerEvent::JobFinished {
+                    lane: Lane::Fast,
+                    ..
+                }
+            )
+        })
+        .collect();
+    assert!(!fast_finished.is_empty());
+    assert!(
+        fast_finished
+            .iter()
+            .all(|event| matches!(event, IndexerEvent::JobFinished { ocr: None, .. }))
+    );
+
+    // Semantic lane emits `ocr: None` for the text file and `ocr: Some(..)` for
+    // the scanned file on the exact same `IndexerEvent::JobFinished` variant.
+    let sem_without_ocr = indexer_events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                IndexerEvent::JobFinished {
+                    lane: Lane::Semantic,
+                    ocr: None,
+                    ..
+                }
+            )
+        })
+        .count();
+    let sem_with_ocr = indexer_events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                IndexerEvent::JobFinished {
+                    lane: Lane::Semantic,
+                    outcome: JobOutcome::Done { .. },
+                    ocr: Some(summary),
+                } if summary.pages_total == 1
+                    && summary.pages_ocrd == 1
+                    && summary.pages_skipped == 0
+                    && summary.outcome == OcrFileOutcome::Ocred { pages: 1 }
+            )
+        })
+        .count();
+    assert_eq!(sem_without_ocr, 1, "plain.txt ran no OCR step");
+    assert_eq!(sem_with_ocr, 1, "scan.html reported its OCR summary");
+
+    // No event payload leaks transcribed text, file names, or paths.
+    for event in &indexer_events {
+        let rendered = format!("{event:?}");
+        assert!(!rendered.contains("SENTINEL_OCR_BODY"), "{rendered}");
+        assert!(!rendered.contains("scan.html"), "{rendered}");
+        assert!(!rendered.contains("plain.txt"), "{rendered}");
+    }
+
+    // The single `EngineEvents` sink received progress/health updates.
+    assert!(
+        !recorder.progress.lock().unwrap().is_empty()
+            || !recorder.health.lock().unwrap().is_empty(),
+        "progress/health rode the existing EngineEvents sink"
+    );
+    Ok(())
+}
