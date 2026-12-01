@@ -16,8 +16,15 @@ use seeky_core::{ChannelId, GenerationId, GenerationRecipe, GenerationState};
 /// predecessor from [`LATEST_SCHEMA`] instead of hard-coding 4 or 5.
 pub(crate) const HISTORY_SCHEMA: u32 = 4;
 
+/// `user_version` at which the OCR provenance tables exist (SPEC-0006 §4.2's
+/// schema step for SPEC-0009 §4.3; that revision calls it step 4, and it is
+/// step 5 here because `search_history` took 4 when WP-7.10 merged — the same
+/// renumbering the note in SPEC-0006 §4.2 records for step 3, reported rather
+/// than done silently).
+pub(crate) const OCR_SCHEMA: u32 = 5;
+
 /// Newest schema version this build writes.
-pub(crate) const LATEST_SCHEMA: u32 = HISTORY_SCHEMA;
+pub(crate) const LATEST_SCHEMA: u32 = OCR_SCHEMA;
 
 /// Logical version of the PoC schema (the file itself carries `user_version` 0).
 pub(crate) const POC_SCHEMA: u32 = 1;
@@ -234,6 +241,39 @@ CREATE TABLE IF NOT EXISTS search_history (
 );
 CREATE INDEX IF NOT EXISTS idx_search_history_recorded_at
   ON search_history(recorded_at_ms, id);
+"#;
+
+/// Schema step 5: the OCR provenance tables (SPEC-0009 §4.3, SPEC-0006 §4.2).
+///
+/// Two tables and nothing else: no column is added to `files` or any other
+/// table, and no generation, channel, vector, or index instance is created
+/// (SPEC-0009-R21). The transcribed text itself is `passages` rows with
+/// `source = 'ocr'`; these rows hold only identity, counts, and hashes — never
+/// text and never pixel bytes.
+pub(crate) const SCHEMA_OCR: &str = r#"
+CREATE TABLE IF NOT EXISTS ocr_files (
+  file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+  engine_id TEXT NOT NULL,
+  engine_revision TEXT NOT NULL,
+  preprocessing_version INTEGER NOT NULL,
+  outcome TEXT NOT NULL,
+  pages_total INTEGER NOT NULL,
+  pages_ocred INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ocr_pages (
+  file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+  page INTEGER NOT NULL,
+  engine_id TEXT NOT NULL,
+  engine_revision TEXT NOT NULL,
+  preprocessing_version INTEGER NOT NULL,
+  mean_confidence REAL,
+  raster_sha256 BLOB NOT NULL,
+  text_sha256 BLOB NOT NULL,
+  characters INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (file_id, page)
+) WITHOUT ROWID;
 "#;
 
 /// Tables that identify a PoC database (`chunks_fts` shadow tables ignored).
@@ -515,6 +555,7 @@ pub(crate) fn create_latest_schema(
             .map_err(sqlite_to_store_error)?;
         migrate_v2_to_v3(conn)?;
         migrate_v3_to_v4(conn)?;
+        migrate_v4_to_v5(conn)?;
         set_user_version(conn, LATEST_SCHEMA)?;
         bootstrap(conn, defaults)?;
         Ok(())
@@ -559,6 +600,11 @@ pub(crate) const MIGRATIONS: &[MigrationStep] = &[
         to: HISTORY_SCHEMA,
         apply: migrate_v3_to_v4,
     },
+    MigrationStep {
+        from: HISTORY_SCHEMA,
+        to: OCR_SCHEMA,
+        apply: migrate_v4_to_v5,
+    },
 ];
 
 /// Migration v3 → v4: the `search_history` table and its index, and nothing
@@ -566,6 +612,17 @@ pub(crate) const MIGRATIONS: &[MigrationStep] = &[
 /// `user_version` write.
 fn migrate_v3_to_v4(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA_SEARCH_HISTORY)
+        .map_err(sqlite_to_store_error)
+}
+
+/// Migration v4 -> v5: the `ocr_files` and `ocr_pages` tables and nothing else
+/// (SPEC-0009-R21, SPEC-0006 §4.2). Forward-only and additive: no `ALTER
+/// TABLE`, no data rewrite, no backfill, so existing `files`, `passages`,
+/// `index_instances`, and `generations` rows are untouched and no reindex is
+/// needed. The caller owns the `IMMEDIATE` transaction and the `user_version`
+/// write, so a half-created pair of tables is impossible.
+fn migrate_v4_to_v5(conn: &Connection) -> Result<()> {
+    conn.execute_batch(SCHEMA_OCR)
         .map_err(sqlite_to_store_error)
 }
 
