@@ -60,7 +60,7 @@ tantivy = { version = "0.27.0", default-features = false, features = [
   "stemmer",
   "lz4-compression",
 ] }
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 tauri-build = { version = "2", features = [] }
 tauri-plugin-dialog = "2.8.4"
 tauri-plugin-opener = "2"

@@ -125,6 +125,7 @@ export const EVENTS = {
   indexProgress: "index-progress",
   indexHealth: "index-health",
   providerDiagnostics: "provider-diagnostics",
+  trayOpenSettings: "tray-open-settings",
 } as const;
 
 /** The capability push channel, kept as a named export for the search view. */
@@ -160,6 +161,8 @@ export interface SearchApi {
   getCapabilities(): Promise<ProvisionCapabilities>;
   /** Re-read the capability state after the engine announces a change. */
   onCapabilitiesChanged(listener: () => void): Promise<Unsubscribe>;
+  /** Tray context menu "Settings" item opens the Settings view. */
+  onTrayOpenSettings?(listener: () => void): Promise<Unsubscribe>;
 }
 
 /** `auto`, `cpu`, or `webgpu` (SPEC-0012-R12). Other names are not this command. */
@@ -282,6 +285,8 @@ export interface SettingsApi {
   setProviderPolicy(policy: ProviderPolicyName): Promise<ProviderPolicyView>;
   /** R46: a capability transition re-reads the projection (§4.8.2). */
   onCapabilitiesChanged(listener: () => void): Promise<Unsubscribe>;
+  /** Tray context menu "Settings" item opens the Settings view. */
+  onTrayOpenSettings?(listener: () => void): Promise<Unsubscribe>;
   /** R81: live byte-level progress on `provisioning-progress` (§4.16). */
   onPackProgress?(
     listener: (progress: ProvisioningProgress) => void,
@@ -640,6 +645,9 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
         enabled,
       });
     },
+    onTrayOpenSettings(listener) {
+      return transport.listen<void>(EVENTS.trayOpenSettings, () => listener());
+    },
   };
 }
 
@@ -688,6 +696,8 @@ export interface IndexingApi {
   cancelIndex(): Promise<void>;
   getCapabilities(): Promise<ProvisionCapabilities>;
   onCapabilitiesChanged(listener: () => void): Promise<Unsubscribe>;
+  /** Tray context menu "Settings" item opens the Settings view. */
+  onTrayOpenSettings?(listener: () => void): Promise<Unsubscribe>;
   onIndexProgress(
     listener: (progress: IndexProgress) => void,
   ): Promise<Unsubscribe>;

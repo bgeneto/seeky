@@ -178,6 +178,27 @@ function App({ api }: { api: DesktopApi }) {
     void searchController.refreshCapabilities();
   }, [searchController]);
 
+  useEffect(() => {
+    if (api.onTrayOpenSettings === undefined) return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void api
+      .onTrayOpenSettings(() => {
+        if (active) setView("settings");
+      })
+      .then((off) => {
+        if (active) {
+          unlisten = off;
+        } else {
+          off();
+        }
+      });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [api]);
+
   // R59/§5.12: a SearchBusy notice sends focus back to the query input.
   useEffect(() => {
     if (search.busy) document.getElementById("search-query")?.focus();

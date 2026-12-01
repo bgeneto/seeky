@@ -1,0 +1,227 @@
+//! System tray icon, context menu, and close-to-tray lifecycle.
+//!
+//! Closing the main window always hides it to the system tray so real-time
+//! file watching and background indexing keep running. Left-clicking the tray
+//! icon restores the window; right-clicking opens the context menu (Open,
+//! Settings, Pause/Resume indexing, Exit).
+
+use anyhow::Context;
+use seeky_engine::{Engine, GovernorMode};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, WindowEvent};
+
+/// Tauri event emitted when the user picks "Settings" from the tray menu.
+pub(crate) const TRAY_OPEN_SETTINGS_EVENT: &str = "tray-open-settings";
+
+pub(crate) const MENU_OPEN_ID: &str = "tray_open";
+pub(crate) const MENU_SETTINGS_ID: &str = "tray_settings";
+pub(crate) const MENU_TOGGLE_PAUSE_ID: &str = "tray_toggle_pause";
+pub(crate) const MENU_EXIT_ID: &str = "tray_exit";
+
+/// Parsed tray menu action.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum TrayAction {
+    Open,
+    Settings,
+    TogglePause,
+    Exit,
+}
+
+impl TrayAction {
+    #[must_use]
+    pub(crate) fn from_id(id: &str) -> Option<Self> {
+        match id {
+            MENU_OPEN_ID => Some(Self::Open),
+            MENU_SETTINGS_ID => Some(Self::Settings),
+            MENU_TOGGLE_PAUSE_ID => Some(Self::TogglePause),
+            MENU_EXIT_ID => Some(Self::Exit),
+            _ => None,
+        }
+    }
+}
+
+/// Localized labels for the native tray menu (en / pt).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct TrayLabels {
+    pub open: &'static str,
+    pub settings: &'static str,
+    pub pause: &'static str,
+    pub resume: &'static str,
+    pub exit: &'static str,
+}
+
+#[must_use]
+pub(crate) fn tray_labels(portuguese: bool) -> TrayLabels {
+    if portuguese {
+        TrayLabels {
+            open: "Abrir Seeky",
+            settings: "Configurações",
+            pause: "Pausar indexação",
+            resume: "Retomar indexação",
+            exit: "Sair",
+        }
+    } else {
+        TrayLabels {
+            open: "Open Seeky",
+            settings: "Settings",
+            pause: "Pause indexing",
+            resume: "Resume indexing",
+            exit: "Exit",
+        }
+    }
+}
+
+fn is_portuguese_env() -> bool {
+    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(value) = std::env::var(key) {
+            let trimmed = value.trim().to_ascii_lowercase();
+            if !trimmed.is_empty() {
+                return trimmed.starts_with("pt");
+            }
+        }
+    }
+    false
+}
+
+/// Show, unminimize, and focus the main window.
+pub(crate) fn show_and_focus_main(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+/// Mandatory close-to-tray handler: closing the main window hides it instead of
+/// exiting so real-time file monitoring continues uninterrupted.
+pub(crate) fn handle_window_event(window: &tauri::Window, event: &WindowEvent) {
+    if let WindowEvent::CloseRequested { api, .. } = event
+        && window.label() == "main"
+    {
+        api.prevent_close();
+        let _ = window.hide();
+    }
+}
+
+/// Build and attach the system tray icon and context menu.
+pub(crate) fn setup_tray(app: &AppHandle) -> anyhow::Result<()> {
+    let labels = tray_labels(is_portuguese_env());
+    let paused = app.try_state::<Engine>().is_some_and(|engine| {
+        engine.index_control().status().governor.mode == GovernorMode::Paused
+    });
+
+    let open_item = MenuItem::with_id(app, MENU_OPEN_ID, labels.open, true, None::<&str>)
+        .context("build tray Open menu item")?;
+    let settings_item =
+        MenuItem::with_id(app, MENU_SETTINGS_ID, labels.settings, true, None::<&str>)
+            .context("build tray Settings menu item")?;
+    let toggle_label = if paused { labels.resume } else { labels.pause };
+    let toggle_item =
+        MenuItem::with_id(app, MENU_TOGGLE_PAUSE_ID, toggle_label, true, None::<&str>)
+            .context("build tray Pause/Resume menu item")?;
+    let separator = PredefinedMenuItem::separator(app).context("build tray separator")?;
+    let exit_item = MenuItem::with_id(app, MENU_EXIT_ID, labels.exit, true, None::<&str>)
+        .context("build tray Exit menu item")?;
+
+    let menu = Menu::with_items(
+        app,
+        &[
+            &open_item,
+            &settings_item,
+            &toggle_item,
+            &separator,
+            &exit_item,
+        ],
+    )
+    .context("build tray context menu")?;
+
+    let toggle_handle = toggle_item.clone();
+    let mut builder = TrayIconBuilder::with_id("seeky-tray")
+        .tooltip("Seeky")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(
+            move |app, event| match TrayAction::from_id(event.id.as_ref()) {
+                Some(TrayAction::Open) => show_and_focus_main(app),
+                Some(TrayAction::Settings) => {
+                    show_and_focus_main(app);
+                    let _ = app.emit(TRAY_OPEN_SETTINGS_EVENT, ());
+                }
+                Some(TrayAction::TogglePause) => {
+                    if let Some(engine) = app.try_state::<Engine>() {
+                        let currently_paused =
+                            engine.index_control().status().governor.mode == GovernorMode::Paused;
+                        let next = if currently_paused {
+                            GovernorMode::Default
+                        } else {
+                            GovernorMode::Paused
+                        };
+                        if let Ok(status) = engine.index_control().set_mode(next) {
+                            let next_label = if status.mode == GovernorMode::Paused {
+                                labels.resume
+                            } else {
+                                labels.pause
+                            };
+                            let _ = toggle_handle.set_text(next_label);
+                        }
+                    }
+                }
+                Some(TrayAction::Exit) => {
+                    if let Some(engine) = app.try_state::<Engine>() {
+                        let _ = engine.inner().clone().shutdown();
+                    }
+                    app.exit(0);
+                }
+                None => {}
+            },
+        )
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_and_focus_main(tray.app_handle());
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon().cloned() {
+        builder = builder.icon(icon);
+    }
+
+    builder.build(app).context("create system tray icon")?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_actions_parse_all_declared_menu_ids() {
+        assert_eq!(TrayAction::from_id(MENU_OPEN_ID), Some(TrayAction::Open));
+        assert_eq!(
+            TrayAction::from_id(MENU_SETTINGS_ID),
+            Some(TrayAction::Settings)
+        );
+        assert_eq!(
+            TrayAction::from_id(MENU_TOGGLE_PAUSE_ID),
+            Some(TrayAction::TogglePause)
+        );
+        assert_eq!(TrayAction::from_id(MENU_EXIT_ID), Some(TrayAction::Exit));
+        assert_eq!(TrayAction::from_id("unknown"), None);
+    }
+
+    #[test]
+    fn tray_labels_differ_between_english_and_portuguese() {
+        let en = tray_labels(false);
+        let pt = tray_labels(true);
+        assert_ne!(en.open, pt.open);
+        assert_ne!(en.settings, pt.settings);
+        assert_ne!(en.pause, pt.pause);
+        assert_ne!(en.resume, pt.resume);
+        assert_ne!(en.exit, pt.exit);
+    }
+}
