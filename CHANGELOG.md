@@ -12,6 +12,10 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- A committed [soak runbook](docs/benchmarks/soak-runbook.md): the deterministic
+  accelerated harness that is already green, and the wall-clock 72-hour run with
+  its samples, pass criteria, and where its report goes. The 72-hour run stays
+  queued in the PERF QUEUE (WP-8.2).
 - A CI check that every test a spec names for an **Implemented** requirement
   exists (`tools/spec-tests`, job `Spec-named tests exist`). It reads the §6.1
   tables and each requirement's status, counts a name as present only when code

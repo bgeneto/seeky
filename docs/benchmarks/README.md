@@ -6,6 +6,7 @@ performance claims are accepted only with a reproducible report
 
 | Document | Purpose |
 |---|---|
+| [`soak-runbook.md`](soak-runbook.md) | The accelerated and the wall-clock soak (WP-8.2) |
 | [`methodology.md`](methodology.md) | Protocol: datasets, metrics, hardware tiers, budgets, statistics, decision rules |
 | [`candidates.md`](candidates.md) | Candidate registry for every bake-off (models, OCR, extractors, index engines, fusion, chunking) |
 | [`judgment-review-prompt.md`](judgment-review-prompt.md) | Versioned instruction for a model reviewer of SDC queries and judgments (ADR-0026) |
