@@ -796,3 +796,56 @@ fn webgpu_parity_failure_disables_only_failing_component() {
         "the variant and its tolerance are unchanged"
     );
 }
+
+// SPEC-0012-R39, R2 — the WebGPU path reads and mutates no process
+// environment: the plugin is named by an absolute path inside the asset cache,
+// and no `PATH`, `ORT_DYLIB_PATH`, `LD_LIBRARY_PATH`, or `DYLD_LIBRARY_PATH`
+// entry is read or written.
+#[test]
+fn webgpu_init_never_mutates_process_environment() {
+    fn snapshot() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+        let mut entries: Vec<(std::ffi::OsString, std::ffi::OsString)> =
+            std::env::vars_os().collect();
+        entries.sort();
+        entries
+    }
+
+    let dir = TestDir::new("webgpu-env");
+    let plugin = write_plugin(&dir);
+    let mut config = ProviderConfig::new(ORT, DEVICE);
+    config.webgpu_library = Some(plugin.clone());
+    let (layer, _) = open_layer_with(&dir, config);
+    let profile = hardware_profile(PowerState::Ac, vec![discrete_gpu()]);
+    let before = snapshot();
+
+    // Every provider-layer entry point a WebGPU session reaches.
+    let library = layer
+        .resolve_library(webgpu_id())
+        .expect("configured plugin");
+    assert_eq!(library, plugin);
+    let loader = WebGpuLoader {
+        library: Some(library),
+    };
+    assert_eq!(loader.id(), webgpu_id());
+    assert_eq!(loader.licence(), EpLicence::Allowed);
+    assert_eq!(loader.probe(&profile), ProviderState::Provisioned);
+    let loaders: Vec<Arc<dyn EpLoader>> = vec![Arc::new(loader)];
+    let availability = layer.availability(&profile, &loaders);
+    assert_eq!(availability.len(), 2);
+    assert!(crate::webgpu::options(0).is_some());
+    crate::webgpu::refusal(profile.os, profile.arch, true);
+    let measurements = measurement_table(Workload::Query, 2_000.0, 1_000.0);
+    let inputs = selection_inputs(
+        &availability,
+        &measurements,
+        Workload::Query,
+        ProviderPolicy::Auto,
+    );
+    let _ = layer.select(&inputs, true);
+
+    assert_eq!(
+        before,
+        snapshot(),
+        "the WebGPU provider path left the process environment untouched"
+    );
+}
