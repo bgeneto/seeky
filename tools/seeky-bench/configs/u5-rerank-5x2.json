@@ -1,0 +1,7 @@
+{
+  "backend": "cpu",
+  "name": "u5-rerank-5x2",
+  "ranking": "u5-rerank-5x2.ranking.json",
+  "schema_version": 1,
+  "semantic": true
+}

@@ -22,6 +22,14 @@ Entry format:
 
 ## Entries
 
+### D-0177 — WP-4.8 (`U5`) reranker decision: default-off for 1.0, opt-in `10×1` pack in Settings (2026-12-01)
+- By: maintainer-directed U5 evaluation, WP-4.8
+- Question: does `hs-rerank-1` on top of the ADR-0054 progressive default (`60.85` on `sdc-v3` dev) clear Q6/S6 for default-on, or stay off / opt-in?
+- Evidence: `hs-rerank-1/6bc7caf4` (`cross_encoder-fp32`, CPU parity passed, ORT 1.32.0; fixed negative-logit rejection in `rerank_calibrate` in `aac313a`) measured on `0.00%`-unjudged `sdc-v3` dev (168 queries): `u5-rerank-5x2` scored `61.06` (`+0.22 [-1.44, +2.00]`, 380 ms/q avg); `u5-rerank-10x1` scored `61.73` (`+0.89 [-1.30, +3.19]`, 352 ms/q avg, `MRR@10` 70.32 vs 69.21, `cross_language` +6.37, `exploratory` +15.08). Neither clears Q6 (`≥ +3.0`, CI > 0); both fit well under S6 (1,500 ms), so WP-2.3 is not triggered.
+- Chosen: keep `rerank.enabled = false` in the 1.0 default (saving ~195 MB default download) and offer `hs-rerank-1` (`documents = 10, passages_per_document = 1, max_pairs = 10`) as an **opt-in** pack toggleable in Settings (per maintainer direction).
+- Revert: enable `rerank.enabled = true` by ADR if a stronger reranker clears Q6 on `sdc-v3` dev.
+- Links: [`2026-12-01-u5-reranker/report.md`](../benchmarks/results/2026-12-01-u5-reranker/report.md), ADR-0027, `aac313a`.
+
 ### D-0176 — SPEC-0014's command inventory names the two first-run commands, editorially (2026-12-01)
 - By: `vibe:orchestrator`, WP-6.8/WP-7.4 records (audit B1)
 - Question: `plan_first_run` and `apply_first_run` are declared by SPEC-0013

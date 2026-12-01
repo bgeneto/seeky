@@ -743,7 +743,6 @@ run, and every measurement below states the platform it was taken on.
 
 | ID | Run | Unlocks |
 |---|---|---|
-| U5 | Q6/S6 with the `hs-rerank-1` pack (WP-4.8): adopt or confirm default-off; WP-2.3 only if the 10-pair p95 exceeds 1.5 s | WP-4.8, the reranker decision |
 | U6 | S1–S6 on `sdc-m` (WP-4.3) with proptest invariants at fixed seeds and the R31 WAL snapshot | WP-4.3 |
 | U7 | The B3 report (WP-4.12): leave-one-out ablations at `sdc-m` | Phase 4 exit |
 | R1 | The `sdc-m` (1M passages) budget run (WP-8.1) on T0/T1; ANN only if flat scans miss. Known misses to re-measure: R1 750 MB, R4 7.77 GB/1M, Q3 Recall@100 60.7–72.5 % | WP-8.1, Phase 1's leftover |
