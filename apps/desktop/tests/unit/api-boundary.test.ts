@@ -82,6 +82,13 @@ const COMMAND_INVENTORY = new Set([
   // Their SPEC-0014 §4.8.1 row is proposed in the same PR.
   "plan_first_run",
   "apply_first_run",
+  // SPEC-0014 §4.17 / R72-R77: the six search-history commands.
+  "record_search",
+  "list_search_history",
+  "delete_search_history",
+  "clear_search_history",
+  "search_history_enabled",
+  "set_search_history_enabled",
 ]);
 
 const SEARCH_COMMANDS = ["start_search", "cancel_search", "get_capabilities"];
@@ -120,6 +127,12 @@ const METHOD_BY_COMMAND: Record<
   set_provider_policy: "setProviderPolicy",
   plan_first_run: "planFirstRun",
   apply_first_run: "applyFirstRun",
+  record_search: "recordSearch",
+  list_search_history: "listSearchHistory",
+  delete_search_history: "deleteSearchHistory",
+  clear_search_history: "clearSearchHistory",
+  search_history_enabled: "searchHistoryEnabled",
+  set_search_history_enabled: "setSearchHistoryEnabled",
 };
 
 const PURE_MODULES = [
