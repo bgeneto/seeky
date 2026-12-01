@@ -1,0 +1,329 @@
+// The Search view's History disclosure (SPEC-0014-R72, R73, R74, R77, R78,
+// §5.14). Collapsed at first render and never persisted; renders one plain row
+// per entry in the engine's order, with roving keyboard focus and a focus-
+// trapped confirmation dialog for Clear. Calls no IPC directly and writes
+// nothing to webview storage.
+import {
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
+import { useI18n } from "../i18n/I18nProvider.tsx";
+import type { SearchController } from "./controller.ts";
+import {
+  deleteFocusTarget,
+  indexOfEntry,
+  moveHistoryFocus,
+  recordedAtSeconds,
+  type HistoryKey,
+} from "./historyList.ts";
+import { DEFAULT_PAGE_SIZE } from "./selection.ts";
+import { useSearchState } from "./useSearchState.ts";
+
+const HISTORY_KEYS: Record<string, HistoryKey> = {
+  ArrowDown: "down",
+  ArrowUp: "up",
+  Home: "home",
+  End: "end",
+  PageDown: "pageDown",
+  PageUp: "pageUp",
+};
+
+type HistoryDisclosureProps = {
+  controller: SearchController;
+};
+
+function historyPageSize(list: HTMLDivElement | null): number {
+  const first = list?.querySelector<HTMLElement>("[role='option']");
+  if (!list || !first) return DEFAULT_PAGE_SIZE;
+  const rowHeight = first.getBoundingClientRect().height;
+  if (rowHeight <= 0 || list.clientHeight <= 0) return DEFAULT_PAGE_SIZE;
+  return Math.max(1, Math.floor(list.clientHeight / rowHeight));
+}
+
+export function HistoryDisclosure({ controller }: HistoryDisclosureProps) {
+  const { i18n } = useI18n();
+  const { t } = i18n;
+  const state = useSearchState(controller);
+  const entries = state.historyEntries;
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [clearDialogOpen, setClearDialogOpen] = useState(false);
+
+  const disclosureRef = useRef<HTMLButtonElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const clearButtonRef = useRef<HTMLButtonElement>(null);
+  const cancelClearRef = useRef<HTMLButtonElement>(null);
+  const confirmClearRef = useRef<HTMLButtonElement>(null);
+
+  const rawIndex = indexOfEntry(entries, activeId);
+  const activeIndex = rawIndex >= 0 ? rawIndex : entries.length > 0 ? 0 : -1;
+
+  useEffect(() => {
+    if (!state.historyOpen) {
+      setClearDialogOpen(false);
+    }
+  }, [state.historyOpen]);
+
+  useEffect(() => {
+    if (clearDialogOpen) {
+      cancelClearRef.current?.focus();
+    }
+  }, [clearDialogOpen]);
+
+  function closeListAndRestoreFocus() {
+    controller.closeHistory();
+    disclosureRef.current?.focus();
+  }
+
+  async function deleteRow(index: number, id: string) {
+    const remaining = entries.filter((entry) => entry.id !== id);
+    const target = deleteFocusTarget(index, entries.length);
+    const ok = await controller.deleteHistoryEntry(id);
+    if (!ok) return;
+    if (target < 0 || remaining.length === 0) {
+      setActiveId(null);
+      disclosureRef.current?.focus();
+      return;
+    }
+    const nextEntry = remaining[target] ?? remaining[remaining.length - 1];
+    setActiveId(nextEntry?.id ?? null);
+    listRef.current?.focus();
+  }
+
+  function onPanelKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (event.key === "Escape" && !clearDialogOpen) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeListAndRestoreFocus();
+    }
+  }
+
+  function onListKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    const moveKey = HISTORY_KEYS[event.key];
+    if (moveKey !== undefined) {
+      event.preventDefault();
+      const next = moveHistoryFocus(
+        activeIndex,
+        moveKey,
+        entries.length,
+        historyPageSize(listRef.current),
+      );
+      if (next >= 0 && entries[next] !== undefined) {
+        setActiveId(entries[next].id);
+      }
+      return;
+    }
+    if (event.key === "Enter") {
+      const entry = activeIndex >= 0 ? entries[activeIndex] : undefined;
+      if (entry !== undefined) {
+        event.preventDefault();
+        setActiveId(entry.id);
+        void controller.activateHistory(entry);
+      }
+      return;
+    }
+    if (event.key === "Delete") {
+      const entry = activeIndex >= 0 ? entries[activeIndex] : undefined;
+      if (entry !== undefined) {
+        event.preventDefault();
+        void deleteRow(activeIndex, entry.id);
+      }
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeListAndRestoreFocus();
+    }
+  }
+
+  function onClearDialogKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      setClearDialogOpen(false);
+      clearButtonRef.current?.focus();
+      return;
+    }
+    if (event.key === "Tab") {
+      const focusables = [
+        cancelClearRef.current,
+        confirmClearRef.current,
+      ].filter((el): el is HTMLButtonElement => el !== null);
+      if (focusables.length < 2) return;
+      const current = document.activeElement;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (event.shiftKey) {
+        if (
+          current === first ||
+          !focusables.includes(current as HTMLButtonElement)
+        ) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (
+        current === last ||
+        !focusables.includes(current as HTMLButtonElement)
+      ) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+  }
+
+  function cancelClear() {
+    setClearDialogOpen(false);
+    clearButtonRef.current?.focus();
+  }
+
+  async function confirmClear() {
+    setClearDialogOpen(false);
+    const ok = await controller.clearHistory();
+    if (ok) {
+      setActiveId(null);
+      disclosureRef.current?.focus();
+    } else {
+      clearButtonRef.current?.focus();
+    }
+  }
+
+  return (
+    <div className="history-disclosure">
+      <button
+        ref={disclosureRef}
+        id="search-history-toggle"
+        type="button"
+        className="history-toggle"
+        aria-expanded={state.historyOpen}
+        aria-controls="search-history-panel"
+        onClick={() => void controller.toggleHistory()}
+      >
+        {t("search.history.label")}
+      </button>
+
+      {state.historyOpen && (
+        <div
+          id="search-history-panel"
+          className="history-panel"
+          onKeyDown={onPanelKeyDown}
+        >
+          {state.historyError !== null && (
+            <p className="history-error" role="alert">
+              {t(state.historyError)}
+            </p>
+          )}
+
+          {entries.length === 0 ? (
+            <p className="history-empty">{t("search.history.empty")}</p>
+          ) : (
+            <>
+              <div className="history-actions">
+                <button
+                  ref={clearButtonRef}
+                  type="button"
+                  className="history-clear"
+                  onClick={() => setClearDialogOpen(true)}
+                >
+                  {t("search.history.action.clear")}
+                </button>
+              </div>
+              <div
+                ref={listRef}
+                id="search-history-list"
+                className="history-list"
+                role="listbox"
+                aria-label={t("search.history.label")}
+                aria-activedescendant={
+                  activeIndex >= 0 ? `history-row-${activeIndex}` : undefined
+                }
+                tabIndex={0}
+                onFocus={() => {
+                  if (activeId === null && entries.length > 0) {
+                    setActiveId(entries[0].id);
+                  }
+                }}
+                onKeyDown={onListKeyDown}
+              >
+                {entries.map((entry, index) => {
+                  const active = index === activeIndex;
+                  const when = i18n.dateTime(
+                    recordedAtSeconds(entry.recorded_at_ms),
+                  );
+                  return (
+                    <div
+                      key={entry.id}
+                      id={`history-row-${index}`}
+                      role="option"
+                      aria-selected={active}
+                      aria-label={t("search.history.entryLabel", {
+                        query: entry.query,
+                        when,
+                      })}
+                      className={
+                        active ? "history-row selected" : "history-row"
+                      }
+                      onClick={() => {
+                        setActiveId(entry.id);
+                        void controller.activateHistory(entry);
+                      }}
+                    >
+                      <span className="history-query">{entry.query}</span>
+                      <span className="history-time">{when}</span>
+                      <button
+                        type="button"
+                        className="history-delete"
+                        tabIndex={-1}
+                        aria-label={t("search.history.action.delete")}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          void deleteRow(index, entry.id);
+                        }}
+                      >
+                        {t("search.history.action.delete")}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
+
+          {clearDialogOpen && (
+            <div className="history-dialog-backdrop">
+              <div
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="history-clear-title"
+                className="history-dialog"
+                onKeyDown={onClearDialogKeyDown}
+              >
+                <h3 id="history-clear-title">
+                  {t("search.history.clear.title")}
+                </h3>
+                <p>{t("search.history.clear.body")}</p>
+                <div className="history-dialog-actions">
+                  <button
+                    ref={cancelClearRef}
+                    type="button"
+                    onClick={cancelClear}
+                  >
+                    {t("search.history.clear.cancel")}
+                  </button>
+                  <button
+                    ref={confirmClearRef}
+                    type="button"
+                    onClick={() => void confirmClear()}
+                  >
+                    {t("search.history.clear.confirm")}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

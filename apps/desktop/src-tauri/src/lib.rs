@@ -1,7 +1,8 @@
 use anyhow::Context;
 use seeky_engine::{
     Engine, EngineConfig, EngineEvents, EngineInfo, EngineStatus, IndexHealth, IndexProgress,
-    IndexSummary, ProvisioningLink, Root, SearchRequest, SearchResponse, SessionId, SessionMessage,
+    IndexSummary, MetadataFilter, ProvisioningLink, Root, SearchHistoryEntry, SearchHistoryId,
+    SearchRequest, SearchResponse, SessionId, SessionMessage,
 };
 use seeky_provision::{
     DEFAULT_CHANNEL, ProvisionConfig, Provisioner, SystemClock, UreqOptions, UreqTransport,
@@ -176,6 +177,148 @@ fn cancel_search(
 #[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
 fn get_capabilities(state: State<'_, Engine>) -> projections::CapabilitiesProjection {
     projections::capabilities_projection(state.inner())
+}
+
+// -------------------------------------------------------------- WP-7.10
+// Search history (SPEC-0014 §4.17, SPEC-0002 §11.4.5, ADR-0045). Each command
+// is exactly one engine call: the shell stores nothing, trims nothing, filters
+// nothing, and never logs a query (SPEC-0014-R78). The engine owns the table,
+// the retention, and the enabled flag.
+
+/// The stored filters in the wire shape `start_search` already uses
+/// (SPEC-0002 §11.4.4): one field per predicate, the engine's names and values.
+/// `MetadataFilter` is not a `serde::Serialize` type, so this is the shell's
+/// projection of it — a mapping, never a transformation.
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+struct HistoryFiltersView {
+    extensions: Vec<String>,
+    modified_after_ns: Option<i64>,
+    modified_before_ns: Option<i64>,
+    folder: Option<HistoryFolderView>,
+    min_bytes: Option<u64>,
+    max_bytes: Option<u64>,
+}
+
+/// The folder predicate of [`HistoryFiltersView`], root-relative.
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+struct HistoryFolderView {
+    root_id: String,
+    relative_prefix: String,
+}
+
+impl From<MetadataFilter> for HistoryFiltersView {
+    fn from(filter: MetadataFilter) -> Self {
+        Self {
+            extensions: filter.extensions,
+            modified_after_ns: filter.modified_after_ns,
+            modified_before_ns: filter.modified_before_ns,
+            folder: filter.folder.map(|folder| HistoryFolderView {
+                root_id: folder.root_id,
+                relative_prefix: folder.relative_prefix,
+            }),
+            min_bytes: filter.min_bytes,
+            max_bytes: filter.max_bytes,
+        }
+    }
+}
+
+/// One recorded search as the webview reads it (SPEC-0002 §11.4.2).
+#[derive(Debug, serde::Serialize)]
+struct SearchHistoryEntryView {
+    /// Decimal string of the row id (`AUTOINCREMENT`, never reused).
+    id: String,
+    /// The query text, byte for byte.
+    query: String,
+    /// The stored filters, in the `start_search` wire shape.
+    filters: HistoryFiltersView,
+    /// UTC Unix milliseconds.
+    recorded_at_ms: i64,
+}
+
+impl From<SearchHistoryEntry> for SearchHistoryEntryView {
+    fn from(entry: SearchHistoryEntry) -> Self {
+        Self {
+            id: entry.id.to_decimal(),
+            query: entry.query,
+            filters: HistoryFiltersView::from(entry.filters),
+            recorded_at_ms: entry.recorded_at_ms,
+        }
+    }
+}
+
+/// A history id that is not a positive decimal string is `InvalidInput` before
+/// any store call (SPEC-0002 §11.4.5). The text is diagnostic only: the
+/// desktop shows its own localized message and never this string (R78).
+fn history_id(text: &str) -> Result<SearchHistoryId, String> {
+    SearchHistoryId::from_decimal(text).ok_or_else(|| {
+        seeky_engine::EngineError::InvalidInput("history id".to_string()).to_string()
+    })
+}
+
+/// SPEC-0014-R75: record one committed search. `null` means nothing was
+/// written (empty query, history off, or an unknown enabled value).
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
+fn record_search(
+    state: State<'_, Engine>,
+    query: String,
+    filters: Option<SearchFilters>,
+) -> Result<Option<String>, String> {
+    let filters = filters.map(SearchFilters::into_filter);
+    let id = state
+        .record_search(&query, filters.as_ref())
+        .map_err(|error| error.to_string())?;
+    Ok(id.map(SearchHistoryId::to_decimal))
+}
+
+/// SPEC-0014-R72: the engine's entries, in the engine's order.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
+fn list_search_history(state: State<'_, Engine>) -> Result<Vec<SearchHistoryEntryView>, String> {
+    let entries = state
+        .list_search_history()
+        .map_err(|error| error.to_string())?;
+    Ok(entries
+        .into_iter()
+        .map(SearchHistoryEntryView::from)
+        .collect())
+}
+
+/// SPEC-0014-R77: delete one entry. An unknown id deletes nothing else.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
+fn delete_search_history(state: State<'_, Engine>, id: String) -> Result<(), String> {
+    let id = history_id(&id)?;
+    state
+        .delete_search_history(id)
+        .map_err(|error| error.to_string())
+}
+
+/// SPEC-0014-R77: delete every entry; the enabled flag is unchanged.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
+fn clear_search_history(state: State<'_, Engine>) -> Result<(), String> {
+    state
+        .clear_search_history()
+        .map_err(|error| error.to_string())
+}
+
+/// SPEC-0014-R75/R76: `true` only when the engine reports history enabled.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
+fn search_history_enabled(state: State<'_, Engine>) -> Result<bool, String> {
+    state
+        .search_history_enabled()
+        .map_err(|error| error.to_string())
+}
+
+/// SPEC-0014-R76: `false` stops recording and deletes every entry.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
+fn set_search_history_enabled(state: State<'_, Engine>, enabled: bool) -> Result<(), String> {
+    state
+        .set_search_history_enabled(enabled)
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -372,6 +515,12 @@ pub fn run() {
             search_documents,
             start_search,
             cancel_search,
+            record_search,
+            list_search_history,
+            delete_search_history,
+            clear_search_history,
+            search_history_enabled,
+            set_search_history_enabled,
             get_capabilities,
             get_document,
             open_document,
@@ -518,6 +667,42 @@ mod tests {
         assert!(ensure_document_exists(&path).is_err());
     }
 
+    /// SPEC-0014-R72: the shell projects an entry as the webview reads it —
+    /// a decimal id, the query byte for byte, the stored filters, and the UTC
+    /// timestamp — and it transforms nothing else.
+    #[test]
+    fn history_entry_view_keeps_the_decimal_id_and_stored_filters() {
+        let filters = MetadataFilter {
+            extensions: vec!["pdf".to_string()],
+            min_bytes: Some(1024),
+            ..MetadataFilter::default()
+        };
+        let entry = SearchHistoryEntry {
+            id: SearchHistoryId::from_decimal("42").expect("a canonical id"),
+            query: " quarterly  report ".to_string(),
+            filters: filters.clone(),
+            recorded_at_ms: 1_766_000_000_000,
+        };
+        let view = SearchHistoryEntryView::from(entry);
+        assert_eq!(view.id, "42");
+        assert_eq!(view.query, " quarterly  report ", "no trimming");
+        assert_eq!(view.filters, HistoryFiltersView::from(filters));
+        assert_eq!(view.recorded_at_ms, 1_766_000_000_000);
+    }
+
+    /// SPEC-0002 §11.4.5: an id that is not a canonical positive decimal is
+    /// refused before any store call, with the engine's typed text.
+    #[test]
+    fn history_id_refuses_a_non_canonical_id() {
+        assert_eq!(
+            history_id("7").map(SearchHistoryId::to_decimal),
+            Ok("7".to_string())
+        );
+        for text in ["", "0", "-1", "+1", "01", "1.0", "1e3", "abc"] {
+            assert!(history_id(text).is_err(), "{text:?} is not a history id");
+        }
+    }
+
     /// SPEC-0014: every settings command this lane adds is on the invoke
     /// allowlist. The webview capability file and the CSP are not touched.
     #[test]
@@ -539,6 +724,13 @@ mod tests {
             "apply_first_run",
             "get_capabilities",
             "get_provider_diagnostics",
+            // SPEC-0014 §4.17 / R72-R77: the six search-history commands.
+            "record_search",
+            "list_search_history",
+            "delete_search_history",
+            "clear_search_history",
+            "search_history_enabled",
+            "set_search_history_enabled",
         ] {
             // A command is registered when the handler list names it, either
             // through a projection module or from this file.

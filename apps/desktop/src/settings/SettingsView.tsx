@@ -3,7 +3,13 @@
 // the privacy statement, and the advanced diagnostics behind a disclosure.
 // Only this file's view model modules compute; the controller performs every
 // call and the component dispatches intents.
-import { useEffect, useState, useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
 import type { LocalePreference } from "../i18n/locale.ts";
 import { LOCALE_PREFERENCES } from "../i18n/locale.ts";
 import type { MessageKey } from "../i18n/messages.ts";
@@ -76,10 +82,63 @@ export function SettingsView({
   const [open, setOpen] = useState(false);
   // R42: every path is its last segment until one explicit action reveals it.
   const [pathsRevealed, setPathsRevealed] = useState(false);
+  const historySwitchRef = useRef<HTMLInputElement>(null);
+  const cancelDisableRef = useRef<HTMLButtonElement>(null);
+  const confirmDisableRef = useRef<HTMLButtonElement>(null);
 
   // R43: read the provider snapshot and follow both push channels while the
   // view is mounted; `start` is idempotent for the app session.
   useEffect(() => controller.start(), [controller]);
+
+  useEffect(() => {
+    if (state.searchHistoryDisableDialogOpen) {
+      cancelDisableRef.current?.focus();
+    }
+  }, [state.searchHistoryDisableDialogOpen]);
+
+  function cancelDisable() {
+    controller.cancelDisableSearchHistory();
+    historySwitchRef.current?.focus();
+  }
+
+  async function confirmDisable() {
+    await controller.confirmDisableSearchHistory();
+    historySwitchRef.current?.focus();
+  }
+
+  function onDisableDialogKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      cancelDisable();
+      return;
+    }
+    if (event.key === "Tab") {
+      const focusables = [
+        cancelDisableRef.current,
+        confirmDisableRef.current,
+      ].filter((el): el is HTMLButtonElement => el !== null);
+      if (focusables.length < 2) return;
+      const current = document.activeElement;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (event.shiftKey) {
+        if (
+          current === first ||
+          !focusables.includes(current as HTMLButtonElement)
+        ) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (
+        current === last ||
+        !focusables.includes(current as HTMLButtonElement)
+      ) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+  }
 
   const policies = policyOptions(status?.available_backends);
   const selected = selectedPolicy(status?.backend);
@@ -288,6 +347,73 @@ export function SettingsView({
           )}
         </div>
       </div>
+
+      {/* R76: one search-history switch, separate from the R47 privacy card. */}
+      <div className="setting-card">
+        <div className="panel-heading">{t("settings.history.label")}</div>
+        <div className="code-indexing-row">
+          <div className="preference-row">
+            <span id="search-history-label">
+              {t("settings.history.switch")}
+            </span>
+            <input
+              ref={historySwitchRef}
+              type="checkbox"
+              role="switch"
+              aria-labelledby="search-history-label"
+              aria-checked={state.searchHistoryEnabled === true}
+              checked={state.searchHistoryEnabled === true}
+              disabled={state.searchHistoryEnabled === null}
+              onChange={() => {
+                if (state.searchHistoryEnabled === true) {
+                  controller.requestDisableSearchHistory();
+                } else {
+                  void controller.enableSearchHistory();
+                }
+              }}
+            />
+          </div>
+          <p className="muted">{t("settings.history.hint")}</p>
+          {state.searchHistoryError !== null && (
+            <p className="diagnostics-error" role="alert">
+              {t(state.searchHistoryError)}
+            </p>
+          )}
+        </div>
+      </div>
+
+      {state.searchHistoryDisableDialogOpen && (
+        <div className="history-dialog-backdrop">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="settings-history-disable-title"
+            className="history-dialog"
+            onKeyDown={onDisableDialogKeyDown}
+          >
+            <h3 id="settings-history-disable-title">
+              {t("settings.history.disable.title")}
+            </h3>
+            <p>{t("settings.history.disable.body")}</p>
+            <div className="history-dialog-actions">
+              <button
+                ref={cancelDisableRef}
+                type="button"
+                onClick={cancelDisable}
+              >
+                {t("settings.history.disable.cancel")}
+              </button>
+              <button
+                ref={confirmDisableRef}
+                type="button"
+                onClick={() => void confirmDisable()}
+              >
+                {t("settings.history.disable.confirm")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* R46: only a pack the engine's capability list supports is rendered. */}
       {packs.length > 0 && (

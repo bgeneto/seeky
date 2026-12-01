@@ -5,6 +5,7 @@ import {
   createDesktopApi,
   type DesktopTransport,
   type SearchChannel,
+  type SearchHistoryEntry,
   type Unsubscribe,
   type DesktopApi,
 } from "../../src/api/desktop.ts";
@@ -82,6 +83,10 @@ export type FakeTransportOptions = {
   codeIndexing?: boolean;
   /** The `get_reranking_enabled` reply. Omitted means off (WP-4.8 / U5, D-0177). */
   rerankingEnabled?: boolean;
+  /** The initial `search_history_enabled` reply. Omitted means on (R76). */
+  searchHistoryEnabled?: boolean;
+  /** Initial entries for `list_search_history` (R72). */
+  searchHistory?: SearchHistoryEntry[];
 };
 
 /** An empty notices document: no path and no timestamp (R45). */
@@ -147,6 +152,9 @@ export function fakeDesktopTransport(options: FakeTransportOptions = {}) {
   const listeners = new Map<string, Set<(payload: unknown) => void>>();
   const replies = new Map<string, unknown>();
   let session = 0;
+  let historyEnabled = options.searchHistoryEnabled ?? true;
+  let historyEntries: SearchHistoryEntry[] = [...(options.searchHistory ?? [])];
+  let nextHistoryId = historyEntries.length + 1;
   let fail: { command: string; error: unknown } | null = null;
 
   const transport: DesktopTransport = {
@@ -215,6 +223,39 @@ export function fakeDesktopTransport(options: FakeTransportOptions = {}) {
       }
       if (command === "get_document") {
         return (replies.get(command) ?? null) as T;
+      }
+      if (command === "search_history_enabled") {
+        return (replies.get(command) ?? historyEnabled) as T;
+      }
+      if (command === "set_search_history_enabled") {
+        historyEnabled = args?.enabled === true;
+        if (!historyEnabled) historyEntries = [];
+        return (replies.get(command) ?? undefined) as T;
+      }
+      if (command === "list_search_history") {
+        return (replies.get(command) ?? [...historyEntries]) as T;
+      }
+      if (command === "record_search") {
+        if (replies.has(command)) return replies.get(command) as T;
+        const query = typeof args?.query === "string" ? args.query : "";
+        if (!historyEnabled || query.trim() === "") return false as T;
+        const entry: SearchHistoryEntry = {
+          id: String(nextHistoryId++),
+          query,
+          filters: (args?.filters as SearchHistoryEntry["filters"]) ?? {},
+          recorded_at_ms: 1_700_000_000_000 + nextHistoryId * 60_000,
+        };
+        historyEntries = [entry, ...historyEntries];
+        return true as T;
+      }
+      if (command === "delete_search_history") {
+        const id = typeof args?.id === "string" ? args.id : "";
+        historyEntries = historyEntries.filter((entry) => entry.id !== id);
+        return (replies.get(command) ?? undefined) as T;
+      }
+      if (command === "clear_search_history") {
+        historyEntries = [];
+        return (replies.get(command) ?? undefined) as T;
       }
       return replies.get(command) as T;
     },

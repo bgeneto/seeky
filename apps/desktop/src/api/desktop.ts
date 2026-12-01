@@ -22,6 +22,7 @@ import type {
   IndexStatus,
   IndexStatusView,
   CapabilitiesProjection,
+  MetadataFilter,
   ProviderDiagnostics,
   ProviderPolicyView,
   ProvisionCapabilities,
@@ -102,6 +103,13 @@ export const COMMANDS = {
   planFirstRun: "plan_first_run",
   applyFirstRun: "apply_first_run",
   setProviderPolicy: "set_provider_policy",
+  // SPEC-0014 §4.17 / R72-R77: one command per engine history call.
+  recordSearch: "record_search",
+  listSearchHistory: "list_search_history",
+  deleteSearchHistory: "delete_search_history",
+  clearSearchHistory: "clear_search_history",
+  searchHistoryEnabled: "search_history_enabled",
+  setSearchHistoryEnabled: "set_search_history_enabled",
 } as const;
 
 /** The events the desktop subscribes to (SPEC-0014 §4.8.2). */
@@ -150,6 +158,78 @@ export interface SearchApi {
 /** `auto`, `cpu`, or `webgpu` (SPEC-0012-R12). Other names are not this command. */
 export type ProviderPolicyName = "auto" | "cpu" | "webgpu";
 
+/**
+ * One recorded search as `list_search_history` returns it (SPEC-0002 §11.4.2,
+ * SPEC-0014 §4.17). The query is user text and is only ever rendered as a text
+ * node; `filters` is the same wire shape `start_search` takes.
+ */
+export type SearchHistoryEntry = {
+  /** Decimal string of the row id; never reused, never zero. */
+  id: string;
+  /** The query text, byte for byte as it was recorded. */
+  query: string;
+  /** The stored filters. */
+  filters: MetadataFilter;
+  /** UTC Unix milliseconds. */
+  recorded_at_ms: number;
+};
+
+/**
+ * The search-history subset (SPEC-0014-R72-R78, §4.17, ADR-0045). Every method
+ * is one shell command, which is one engine call: the desktop keeps no history
+ * of its own and writes none to webview storage.
+ */
+export interface HistoryApi {
+  /**
+   * R75: record one committed search. `true` when a row was written; the
+   * engine answers `false` for an empty query, disabled history, or an unknown
+   * enabled value, and writes nothing.
+   */
+  recordSearch(query: string, filters: MetadataFilter | null): Promise<boolean>;
+  /** R72: the entries, in the engine's order (newest first). */
+  listSearchHistory(): Promise<SearchHistoryEntry[]>;
+  /** R77: delete one entry by id. */
+  deleteSearchHistory(id: string): Promise<void>;
+  /** R77: delete every entry; the enabled flag is unchanged. */
+  clearSearchHistory(): Promise<void>;
+  /**
+   * R75/R76: the engine's enabled flag. Only a literal `true` counts as
+   * enabled, so an absent or unknown answer never records anything (R56).
+   */
+  searchHistoryEnabled(): Promise<boolean>;
+  /**
+   * R76: `false` stops recording and deletes every entry in one transaction.
+   * The shown value is re-read through `searchHistoryEnabled`, never taken
+   * optimistically from this call.
+   */
+  setSearchHistoryEnabled(enabled: boolean): Promise<void>;
+}
+
+/** A stored entry, or `null` when the payload cannot be rendered safely. */
+export function parseHistoryEntry(value: unknown): SearchHistoryEntry | null {
+  if (value === null || typeof value !== "object") return null;
+  const entry = value as {
+    id?: unknown;
+    query?: unknown;
+    filters?: unknown;
+    recorded_at_ms?: unknown;
+  };
+  if (typeof entry.id !== "string" || entry.id === "") return null;
+  if (typeof entry.query !== "string") return null;
+  if (typeof entry.recorded_at_ms !== "number") return null;
+  if (!Number.isFinite(entry.recorded_at_ms)) return null;
+  const filters =
+    entry.filters === null || typeof entry.filters !== "object"
+      ? {}
+      : (entry.filters as MetadataFilter);
+  return {
+    id: entry.id,
+    query: entry.query,
+    filters,
+    recorded_at_ms: entry.recorded_at_ms,
+  };
+}
+
 /** The diagnostics and snapshot subset the settings controller depends on. */
 export interface SettingsApi {
   /** R42: `EngineConfigSnapshot`, read only when the disclosure opens. */
@@ -190,7 +270,8 @@ export interface SettingsApi {
 }
 
 /** The typed surface the shell renders: one method per declared item. */
-export interface DesktopApi extends SearchApi, SettingsApi, IndexingApi {
+export interface DesktopApi
+  extends SearchApi, SettingsApi, IndexingApi, HistoryApi {
   getStatus(): Promise<Status>;
   listRoots(): Promise<Root[]>;
   /** The v1 command keeps taking the path the native dialog returned. */
@@ -471,6 +552,42 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
         EVENTS.providerDiagnostics,
         listener,
       );
+    },
+    // SPEC-0014-R72-R78: one command per engine history call, so history never
+    // passes through a second store, a console, or webview storage.
+    async recordSearch(query, filters) {
+      const id = await transport.invoke<unknown>(COMMANDS.recordSearch, {
+        query,
+        filters,
+      });
+      return typeof id === "string" && id !== "";
+    },
+    async listSearchHistory() {
+      const rows = await transport.invoke<unknown>(COMMANDS.listSearchHistory);
+      if (!Array.isArray(rows)) return [];
+      const entries: SearchHistoryEntry[] = [];
+      for (const row of rows) {
+        const entry = parseHistoryEntry(row);
+        if (entry !== null) entries.push(entry);
+      }
+      return entries;
+    },
+    async deleteSearchHistory(id) {
+      await transport.invoke<void>(COMMANDS.deleteSearchHistory, { id });
+    },
+    async clearSearchHistory() {
+      await transport.invoke<void>(COMMANDS.clearSearchHistory);
+    },
+    async searchHistoryEnabled() {
+      const value = await transport.invoke<unknown>(
+        COMMANDS.searchHistoryEnabled,
+      );
+      return value === true;
+    },
+    async setSearchHistoryEnabled(enabled) {
+      await transport.invoke<void>(COMMANDS.setSearchHistoryEnabled, {
+        enabled,
+      });
     },
   };
 }

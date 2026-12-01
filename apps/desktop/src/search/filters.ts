@@ -504,3 +504,70 @@ export function metadataUnavailableKind(error: unknown): FilterKind | null {
       return null;
   }
 }
+
+/** Whether an engine filter carries at least one predicate (R74). */
+export function hasFilterPredicates(
+  filter: MetadataFilter | null | undefined,
+): boolean {
+  if (filter === null || filter === undefined) return false;
+  return (
+    (Array.isArray(filter.extensions) && filter.extensions.length > 0) ||
+    (filter.modified_after_ns !== null &&
+      filter.modified_after_ns !== undefined) ||
+    (filter.modified_before_ns !== null &&
+      filter.modified_before_ns !== undefined) ||
+    (filter.folder !== null && filter.folder !== undefined) ||
+    (filter.min_bytes !== null && filter.min_bytes !== undefined) ||
+    (filter.max_bytes !== null && filter.max_bytes !== undefined)
+  );
+}
+
+function utcDayFromNs(
+  ns: number | null | undefined,
+  subtractDay: boolean,
+): string {
+  if (typeof ns !== "number" || !Number.isFinite(ns)) return "";
+  const ms = Math.trunc(ns / NS_PER_MS) - (subtractDay ? DAY_MS : 0);
+  const date = new Date(ms);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toISOString().slice(0, 10);
+}
+
+function sizeDraftFromBytes(bytes: number | null | undefined): SizeDraft {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) {
+    return { value: "", unit: "MB" };
+  }
+  if (bytes > 0 && bytes % SIZE_BYTES.GB === 0) {
+    return { value: String(bytes / SIZE_BYTES.GB), unit: "GB" };
+  }
+  if (bytes > 0 && bytes % SIZE_BYTES.MB === 0) {
+    return { value: String(bytes / SIZE_BYTES.MB), unit: "MB" };
+  }
+  if (bytes % SIZE_BYTES.KB === 0) {
+    return { value: String(bytes / SIZE_BYTES.KB), unit: "KB" };
+  }
+  return {
+    value: String(Number((bytes / SIZE_BYTES.KB).toFixed(3))),
+    unit: "KB",
+  };
+}
+
+/**
+ * Converts a stored `MetadataFilter` back into a `FilterDraft` so activating a
+ * history entry puts its filters into the filter form (SPEC-0014-R74).
+ */
+export function fromMetadataFilter(
+  filter: MetadataFilter | null | undefined,
+): FilterDraft {
+  if (!hasFilterPredicates(filter)) return emptyFilterDraft();
+  const f = filter!;
+  return {
+    extensions: Array.isArray(f.extensions) ? [...f.extensions] : [],
+    modifiedAfter: utcDayFromNs(f.modified_after_ns, false),
+    modifiedBefore: utcDayFromNs(f.modified_before_ns, true),
+    folderRootId: f.folder?.root_id ?? "",
+    folderPrefix: f.folder?.relative_prefix ?? "",
+    minSize: sizeDraftFromBytes(f.min_bytes),
+    maxSize: sizeDraftFromBytes(f.max_bytes),
+  };
+}

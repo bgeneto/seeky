@@ -5,7 +5,9 @@
 // through `DesktopApi`.
 import {
   startSearchFailure,
+  type HistoryApi,
   type SearchApi,
+  type SearchHistoryEntry,
   type Unsubscribe,
 } from "../api/desktop.ts";
 import type {
@@ -18,6 +20,8 @@ import type { SelectionKey } from "./selection.ts";
 import type { ResultRow } from "./emissions.ts";
 import {
   filterHasKind,
+  fromMetadataFilter,
+  hasFilterPredicates,
   isFilterDraftEmpty,
   metadataUnavailableKind,
   removeChip,
@@ -28,6 +32,21 @@ import {
   type FilterDraft,
   type FilterError,
 } from "./filters.ts";
+import {
+  applyHistoryCommit,
+  dwellDelay,
+  initialHistoryCommit,
+  type AdmissionMode,
+  type HistoryCommitEvent,
+  type HistoryRecordRequest,
+} from "./historyCommit.ts";
+import { browserDwellScheduler, type DwellScheduler } from "./historyDwell.ts";
+import {
+  isTurnOffDialogOpen,
+  knownHistoryEnabled,
+  setKnownHistoryEnabled,
+  subscribeHistoryGate,
+} from "./historyGate.ts";
 import {
   applySearchUpdate,
   currentRow,
@@ -47,6 +66,9 @@ import {
   setDraft,
   setFilterDraft as setFilterDraftState,
   setFilterErrors,
+  setHistoryEntries,
+  setHistoryError,
+  setHistoryOpen,
   setPageSize,
   submitSearch,
   type SearchState,
@@ -58,6 +80,10 @@ export const DEFAULT_SEARCH_LIMIT = 24;
 export type SearchControllerOptions = {
   limit?: number;
   pageSize?: number;
+  /** Injected clock for dwell timing (R75); defaults to `Date.now`. */
+  nowMs?: () => number;
+  /** Injected timer for dwell scheduling (R75); defaults to `browserDwellScheduler`. */
+  schedule?: DwellScheduler;
 };
 
 export interface SearchController {
@@ -95,6 +121,20 @@ export interface SearchController {
   removeLastFilterChip(): Promise<void>;
   /** Clear-all; keeps the query and re-runs it unfiltered (R40). */
   clearFilters(): Promise<void>;
+  /** Opens the History disclosure and loads `list_search_history` (R72). */
+  openHistory(): Promise<void>;
+  /** Closes the History disclosure (R72, R73). */
+  closeHistory(): void;
+  /** Toggles the History disclosure (R72). */
+  toggleHistory(): Promise<void>;
+  /** Restores query + filters and starts a replay search (R74). */
+  activateHistory(entry: SearchHistoryEntry): Promise<void>;
+  /** Deletes one history row without confirmation and reloads the list (R77). */
+  deleteHistoryEntry(id: string): Promise<boolean>;
+  /** Clears all history entries after confirmation (R77). */
+  clearHistory(): Promise<boolean>;
+  /** Records an uncommitted session on result open/reveal (R75). */
+  recordReveal(): void;
   /** Leaving the view cancels the session and drops the slot (§5.6). */
   leave(): void;
   /** Mounts the view: installs the capability subscription. Idempotent. */
@@ -117,19 +157,101 @@ type DraftConversion =
  * the app passes `createDesktopApi(tauriTransport())`.
  */
 export function createSearchController(
-  api: SearchApi,
+  api: SearchApi & Partial<HistoryApi>,
   options: SearchControllerOptions = {},
 ): SearchController {
   let state = initialSearchState({ pageSize: options.pageSize });
   let generation = 0;
   let stopped = false;
+  let historyFlagRequested = false;
   let unlisten: Unsubscribe | null = null;
+  let unlistenGate: Unsubscribe | null = null;
+  let cancelDwell: (() => void) | null = null;
+  const nowMs = options.nowMs ?? (() => Date.now());
+  const schedule = options.schedule ?? browserDwellScheduler;
+  let historyCommit = initialHistoryCommit();
   const listeners = new Set<() => void>();
 
   function publish(next: SearchState) {
     if (next === state) return;
     state = next;
     for (const listener of [...listeners]) listener();
+  }
+
+  function clearDwellTimer() {
+    cancelDwell?.();
+    cancelDwell = null;
+  }
+
+  function rescheduleDwell() {
+    clearDwellTimer();
+    if (stopped) return;
+    const delay = dwellDelay(historyCommit, nowMs());
+    if (delay === null) return;
+    cancelDwell = schedule(() => {
+      cancelDwell = null;
+      if (stopped) return;
+      commit({ type: "tick", nowMs: nowMs() });
+    }, delay);
+  }
+
+  async function refreshHistory(): Promise<void> {
+    if (stopped || !api.listSearchHistory) return;
+    try {
+      const entries = await api.listSearchHistory();
+      if (!stopped) publish(setHistoryEntries(state, entries));
+    } catch {
+      if (!stopped) publish(setHistoryError(state, "search.history.error"));
+    }
+  }
+
+  async function refreshHistoryEnabled(): Promise<void> {
+    if (stopped || !api.searchHistoryEnabled) return;
+    try {
+      const enabled = await api.searchHistoryEnabled();
+      if (!stopped) setKnownHistoryEnabled(enabled);
+    } catch {
+      // Leave the flag unknown so nothing is recorded (R75).
+    }
+  }
+
+  async function sendRecord(request: HistoryRecordRequest): Promise<void> {
+    if (stopped || !api.recordSearch) return;
+    try {
+      const written = await api.recordSearch(request.query, request.filters);
+      if (stopped) return;
+      if (written && state.historyOpen) {
+        void refreshHistory();
+      }
+    } catch {
+      // R75/R78: never fail the session, never show the query.
+      if (!stopped) publish(setHistoryError(state, "search.history.error"));
+    }
+  }
+
+  function commit(event: HistoryCommitEvent) {
+    const result = applyHistoryCommit(historyCommit, event);
+    historyCommit = result.state;
+    rescheduleDwell();
+    if (result.record !== null) {
+      void sendRecord(result.record);
+    }
+  }
+
+  function syncFromGate() {
+    commit({ type: "flag", enabled: knownHistoryEnabled() });
+    commit({ type: "turnOffDialog", open: isTurnOffDialogOpen() });
+  }
+
+  function listenGate() {
+    unlistenGate?.();
+    unlistenGate = subscribeHistoryGate(syncFromGate);
+    syncFromGate();
+  }
+
+  function currentDraftFilterOrNull(): MetadataFilter | null {
+    const converted = draftFilter();
+    return converted.ok ? converted.filter : null;
   }
 
   async function refreshCapabilities() {
@@ -159,6 +281,7 @@ export function createSearchController(
   }
 
   listenCapabilities();
+  listenGate();
 
   /**
    * The draft as an engine filter. An untouched form is "no filters", not an
@@ -175,12 +298,14 @@ export function createSearchController(
   async function startSearch(
     query: string,
     filters: MetadataFilter | null,
+    mode: AdmissionMode,
   ): Promise<void> {
     if (stopped) return;
     const text = query.trim();
     if (text === "") return;
     const run = ++generation;
     publish(submitSearch(state, text, filters));
+    commit({ type: "admitted", mode, sessionId: null, query: text, filters });
     const args: StartSearchRequest = {
       query: text,
       limit: options.limit ?? DEFAULT_SEARCH_LIMIT,
@@ -197,14 +322,23 @@ export function createSearchController(
           return;
         }
         publish(applySearchUpdate(state, message));
+        commit({
+          type: "emission",
+          final: message.is_final === true,
+          query: state.draft.trim(),
+          filters: currentDraftFilterOrNull(),
+          nowMs: nowMs(),
+        });
       });
       // `start_search` returns on admission; updates may already have been
       // applied. Adopting the id lets Escape cancel before the first update.
       if (run === generation && !stopped) {
         publish(sessionStarted(state, admitted));
+        commit({ type: "confirmed", sessionId: admitted });
       }
     } catch (error) {
       if (run !== generation || stopped) return;
+      commit({ type: "rejected" });
       const unavailable = metadataUnavailableKind(error);
       if (unavailable !== null && filterHasKind(filters, unavailable)) {
         // R39: keep the previous list, name only the predicate kind, and
@@ -232,7 +366,7 @@ export function createSearchController(
       publish(setFilterErrors(state, converted.errors));
       return;
     }
-    await startSearch(query, converted.filter);
+    await startSearch(query, converted.filter, "submit");
   }
 
   async function applyFilters(): Promise<void> {
@@ -242,7 +376,73 @@ export function createSearchController(
       publish(setFilterErrors(state, converted.errors));
       return;
     }
-    await startSearch(state.draft, converted.filter);
+    await startSearch(state.draft, converted.filter, "filters");
+  }
+
+  async function openHistory(): Promise<void> {
+    if (stopped) return;
+    publish(setHistoryOpen(state, true));
+    await refreshHistory();
+  }
+
+  function closeHistory(): void {
+    if (stopped) return;
+    publish(setHistoryOpen(state, false));
+  }
+
+  async function toggleHistory(): Promise<void> {
+    if (stopped) return;
+    if (state.historyOpen) {
+      closeHistory();
+      return;
+    }
+    await openHistory();
+  }
+
+  async function activateHistory(entry: SearchHistoryEntry): Promise<void> {
+    if (stopped) return;
+    publish(setDraft(state, entry.query));
+    publish(setFilterDraftState(state, fromMetadataFilter(entry.filters)));
+    const filters = hasFilterPredicates(entry.filters) ? entry.filters : null;
+    await startSearch(entry.query, filters, "replay");
+  }
+
+  async function deleteHistoryEntry(id: string): Promise<boolean> {
+    if (stopped || !api.deleteSearchHistory) return false;
+    try {
+      await api.deleteSearchHistory(id);
+      if (stopped) return false;
+      publish(
+        setHistoryEntries(
+          state,
+          state.historyEntries.filter((entry) => entry.id !== id),
+        ),
+      );
+      await refreshHistory();
+      return true;
+    } catch {
+      if (!stopped) publish(setHistoryError(state, "search.history.error"));
+      return false;
+    }
+  }
+
+  async function clearHistory(): Promise<boolean> {
+    if (stopped || !api.clearSearchHistory) return false;
+    try {
+      await api.clearSearchHistory();
+      if (stopped) return false;
+      publish(setHistoryEntries(state, []));
+      await refreshHistory();
+      return true;
+    } catch {
+      if (!stopped) publish(setHistoryError(state, "search.history.error"));
+      return false;
+    }
+  }
+
+  function recordReveal(): void {
+    if (stopped) return;
+    commit({ type: "reveal" });
   }
 
   /** Whether a chip edit should re-run the current query (R40, R39). */
@@ -276,17 +476,28 @@ export function createSearchController(
       return () => listeners.delete(listener);
     },
     setDraft(draft) {
-      if (!stopped) publish(setDraft(state, draft));
+      if (stopped) return;
+      publish(setDraft(state, draft));
+      commit({
+        type: "draft",
+        query: draft.trim(),
+        filters: currentDraftFilterOrNull(),
+      });
     },
     submit,
     async retry() {
       if (stopped || state.retry === null) return;
       const { query, filters } = state.retry;
       // The stored filter was already validated when it was sent.
-      await startSearch(query, filters);
+      await startSearch(query, filters, "retry");
     },
     async escape() {
       if (stopped) return;
+      // R73: Escape closes the history list first before cancelling search.
+      if (state.historyOpen) {
+        closeHistory();
+        return;
+      }
       if (isSearching(state)) {
         await cancel();
         return;
@@ -298,6 +509,7 @@ export function createSearchController(
       if (stopped) return;
       await cancel();
       publish(setDraft(state, ""));
+      commit({ type: "draft", query: "", filters: currentDraftFilterOrNull() });
     },
     move(key) {
       if (!stopped) publish(moveSearchSelection(state, key));
@@ -315,25 +527,46 @@ export function createSearchController(
       if (!stopped) publish(dismissBusy(state));
     },
     setFilterDraft(draft) {
-      if (!stopped) publish(setFilterDraftState(state, draft));
+      if (stopped) return;
+      publish(setFilterDraftState(state, draft));
+      commit({
+        type: "draft",
+        query: state.draft.trim(),
+        filters: currentDraftFilterOrNull(),
+      });
     },
     applyFilters,
     async removeFilterChip(chip) {
       if (stopped) return;
       const rerun = shouldRerun();
       publish(setFilterDraftState(state, removeChip(state.filterDraft, chip)));
+      commit({
+        type: "draft",
+        query: state.draft.trim(),
+        filters: currentDraftFilterOrNull(),
+      });
       if (rerun) await submit();
     },
     async removeFilterKind(kind) {
       if (stopped) return;
       const rerun = shouldRerun();
       publish(setFilterDraftState(state, removeKind(state.filterDraft, kind)));
+      commit({
+        type: "draft",
+        query: state.draft.trim(),
+        filters: currentDraftFilterOrNull(),
+      });
       if (rerun) await submit();
     },
     async removeLastFilterChip() {
       if (stopped) return;
       const rerun = shouldRerun();
       publish(setFilterDraftState(state, removeLastChip(state.filterDraft)));
+      commit({
+        type: "draft",
+        query: state.draft.trim(),
+        filters: currentDraftFilterOrNull(),
+      });
       if (rerun) await submit();
     },
     async clearFilters() {
@@ -351,26 +584,49 @@ export function createSearchController(
           maxSize: { ...state.filterDraft.maxSize, value: "" },
         }),
       );
+      commit({
+        type: "draft",
+        query: state.draft.trim(),
+        filters: currentDraftFilterOrNull(),
+      });
       if (rerun) await submit();
     },
+    openHistory,
+    closeHistory,
+    toggleHistory,
+    activateHistory,
+    deleteHistoryEntry,
+    clearHistory,
+    recordReveal,
     leave() {
       if (stopped) return;
+      clearDwellTimer();
       void cancel();
       publish(leaveSearch(state));
       generation += 1;
     },
     start() {
-      if (!stopped) return;
+      const wasStopped = stopped;
       stopped = false;
-      listenCapabilities();
+      if (wasStopped) {
+        listenCapabilities();
+        listenGate();
+      }
+      if (!historyFlagRequested) {
+        historyFlagRequested = true;
+        void refreshHistoryEnabled();
+      }
     },
     stop() {
       if (stopped) return;
       stopped = true;
+      clearDwellTimer();
       // A session admitted before the teardown is no longer ours (R21).
       generation += 1;
       unlisten?.();
       unlisten = null;
+      unlistenGate?.();
+      unlistenGate = null;
       const id = state.slot?.id ?? null;
       if (isSearching(state) && id !== null) {
         void api.cancelSearch(id).catch(() => undefined);
