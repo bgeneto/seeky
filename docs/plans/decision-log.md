@@ -22,6 +22,14 @@ Entry format:
 
 ## Entries
 
+### D-0173 — Propose ADR-0054 (`u0b-cand-b` query-class-weighted fusion default) after U0b wins on `sdc-v3` and `sdc-smoke-v1` (2026-12-01)
+- By: maintainer-directed U0b experiment, WP-4.7
+- Question: does query-class-weighted RRF resolve the `sdc-v3` cross-lingual RRF dilution (`D-0169`) and satisfy ADR-0035 decision 3?
+- Evidence: on `sdc-v3` dev (`0.00%` unjudged, 168 queries), `u0b-cand-b` (`conceptual: 3.0/1.0/0.1`, `identifier: 1.0/1.0/0.1`, `mixed/navigational: 1/1/1`, `MMR off`) scores **60.85** weighted nDCG@10: **`+8.93 [+5.74, +12.45]`** over `q1-mmr-off` (51.92), **`+16.23 [+12.21, +20.48]`** over BM25-only (44.62), **`+25.15 [+18.84, +31.43]`** over dense-only (35.70), with every language slice strictly positive (`cross_lingual` `+16.62 [+3.35, +32.42]`, `non_latin` `+13.55 [+1.65, +28.57]`) and zero significant category regressions. Confirmed on the second fixed `dev` set `sdc-smoke-v1` (`pt` +11.56, `en` +5.49, `cross_language` +7.12, `MRR@10` +16.52).
+- Chosen: commit the U0b report and propose [ADR-0054](../adr/0054-query-class-weighted-fusion-default.md) (`Proposed`) for independent acceptance review under ADR-0029 before flipping `FusionConfig::default()`.
+- Revert: reject ADR-0054 and keep `FusionKind::Rrf`.
+- Links: [`2026-12-01-u0b-fusion-crosslingual/report.md`](../benchmarks/results/2026-12-01-u0b-fusion-crosslingual/report.md), [ADR-0054](../adr/0054-query-class-weighted-fusion-default.md), D-0169.
+
 ### D-0172 — SPEC-0010-R8 stays in force while ADR-0041 is Proposed, so the tie-order rework waits for the RC (2026-12-01)
 - By: `vibe:orchestrator`, no work package: precedence and release scope, ADR-0029 (audit C-A1)
 - Question: ADR-0041 (checkout-independent tie order, D-0099) is Proposed and

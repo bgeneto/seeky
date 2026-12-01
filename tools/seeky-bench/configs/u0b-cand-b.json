@@ -1,0 +1,7 @@
+{
+  "backend": "cpu",
+  "name": "u0b-cand-b",
+  "ranking": "u0b-cand-b.ranking.json",
+  "schema_version": 1,
+  "semantic": true
+}
