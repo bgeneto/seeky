@@ -11,6 +11,17 @@ roadmap (§6), with the date.
 
 ## Unreleased
 
+### Fixed
+- The user guide no longer sends people to a local Gety installation or an
+  OpenVINO IR file for the model, ONNX Runtime, or PDFium. Both languages now
+  say what the build really resolves: PDFium staged by
+  [`tools/seeky-pdfium`](tools/seeky-pdfium/README.md) where the engine looks for
+  it under the application's `resources/pdfium/`, and the model and runtime from
+  the explicit paths in
+  [`apps/desktop/README.md`](apps/desktop/README.md), with the debug-only
+  `SEEKY_*` overrides. Nothing is read from another application's installation
+  (audit N1).
+
 ### Added
 - A committed [soak runbook](docs/benchmarks/soak-runbook.md): the deterministic
   accelerated harness that is already green, and the wall-clock 72-hour run with

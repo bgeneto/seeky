@@ -28,9 +28,9 @@ ocupado e tem de esperar. Não elimine `seeky.db` com o Seeky em execução.
 etiqueta `semantic`, ou as definições não mostram nenhum motor carregado.
 
 **Causa.** O modelo de embeddings e o ONNX Runtime não estão configurados ou não
-carregaram. Na compilação atual são lidos de uma instalação local do Gety ou de
-caminhos explícitos, e ainda não existe ecrã de aprovisionamento. Motivos
-possíveis:
+carregaram. Na compilação atual são lidos dos caminhos explícitos documentados em
+[`apps/desktop/README.md`](../../../apps/desktop/README.md), e ainda não existe
+ecrã de aprovisionamento. Motivos possíveis:
 
 - o diretório do modelo ou a biblioteca do runtime está em falta ou tem a versão
   errada;
@@ -71,8 +71,10 @@ Sem ela, um PDF não pode ser lido pelo conteúdo.
 2. O instalador previsto inclui o PDFium como dependência de nível 0, porque a
    pesquisa lexical em PDF tem de funcionar antes de qualquer transferência de
    modelo ([ADR-0018](../../adr/0018-lexical-first-availability.md)). Na
-   compilação atual, instale-o através da instalação local do Gety ou defina
-   `SEEKY_PDFIUM_DLL`.
+   compilação atual, obtenha-o com
+   [`tools/seeky-pdfium`](../../../tools/seeky-pdfium/README.md), que coloca a
+   biblioteca na pasta `resources/pdfium/` da aplicação. Uma compilação de
+   depuração pode ainda indicar uma cópia com `SEEKY_PDFIUM_DLL`.
 3. Reinicie o Seeky e use **Reindex** na pasta. Os ficheiros que falharam são
    tentados de novo; os ficheiros não-PDF inalterados são ignorados.
 4. Os outros formatos não são afetados, e os PDF continuam a ser encontrados pelo

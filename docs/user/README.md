@@ -29,7 +29,7 @@ marks them as **planned** rather than describing them as working features.
 |---|---|---|
 | Install | Built and run from the repository, Windows x64 | Signed installers for Windows, macOS, and Linux |
 | Search | Filename, words (BM25), and meaning when a local model is configured | Progressive Instant → Hybrid → Refined results |
-| Models | Read from a local Gety installation or explicit paths | Verified background download on first run, repair, offline bundle |
+| Models | Read from explicit local paths, never discovered from another installation | Verified background download on first run, repair, offline bundle |
 | OCR for scanned PDFs and images | Not available | Optional CPU asset pack |
 | Image search | Not available | Optional visual pack |
 

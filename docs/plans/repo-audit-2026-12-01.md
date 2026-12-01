@@ -87,6 +87,11 @@ wrong), **Maintainer** (an ADR-0029 hard stop, in plan §16), **Out of scope**
 | R3 | In progress | WP-8.5's energy policy is a wave D action |
 | R4 | In progress | the unsigned Windows dry run and R11 rebuild equality are wave D; signing and publishing are Maintainer |
 | R5 | Maintainer | WP-6.6 clean-machine validation needs VMs |
+| N1 | Done | the user guide, English and Portuguese, no longer names a local Gety installation or an OpenVINO IR; it names `tools/seeky-pdfium`, the engine's `resources/pdfium/` lookup, and the explicit model and runtime paths |
+| N2 | In progress | Settings still carries an `OpenVINO IR` path row that always renders `-` because `npu_model` is empty; the ADR-0038 NPU-surface decision (B6, lane A5) removes or keeps it |
+
+Rows prefixed **N** are findings this run added after the audit; the original
+sections keep their original IDs.
 
 How to use it: the orchestrator works the sections in order **H → C → B → U
 → R**. Every item has an ID; cite it in commit bodies (`Refs: audit

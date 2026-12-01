@@ -34,10 +34,13 @@ repositório.
   não compilações atuais.
 - **Ainda não existe ecrã de aprovisionamento.** A compilação atual espera que o
   modelo de inferência, o ONNX Runtime e o PDFium sejam fornecidos localmente:
-  o PDFium de uma instalação local do Gety ou de `SEEKY_PDFIUM_DLL`, e o modelo e
-  o runtime a partir dos caminhos explícitos documentados em
-  [`apps/desktop/README.md`](../../../apps/desktop/README.md). Esta dependência é
-  temporária; o pacote de trabalho de aprovisionamento remove-a.
+  o PDFium obtido e colocado no lugar com
+  [`tools/seeky-pdfium`](../../../tools/seeky-pdfium/README.md), e o modelo e o
+  runtime a partir dos caminhos explícitos documentados em
+  [`apps/desktop/README.md`](../../../apps/desktop/README.md). O Seeky lê
+  exatamente esses locais e nunca os vai buscar à instalação de outra aplicação.
+  Esta dependência é temporária; o pacote de trabalho de aprovisionamento
+  (WP-6.8) remove-a.
 
 ### Compilar e executar a partir do código-fonte
 

@@ -29,10 +29,13 @@ Seeky is a Windows proof of concept, built and run from the repository.
 - **Windows 10/11 x64 only.** macOS and Linux are targets for 1.0, not current
   builds.
 - **No provisioning screen yet.** The current build expects its inference model,
-  ONNX Runtime, and PDFium to be provided locally: PDFium from a local Gety
-  installation or `SEEKY_PDFIUM_DLL`, and the model and runtime from the explicit
-  paths documented in [`apps/desktop/README.md`](../../apps/desktop/README.md).
-  This dependency is temporary; the provisioning work package removes it.
+  ONNX Runtime, and PDFium to be provided locally: PDFium fetched and staged with
+  [`tools/seeky-pdfium`](../../tools/seeky-pdfium/README.md), and the model and
+  runtime from the explicit paths documented in
+  [`apps/desktop/README.md`](../../apps/desktop/README.md). Seeky reads exactly
+  those locations and never borrows them from another application's
+  installation. This dependency is temporary; the provisioning work package
+  (WP-6.8) removes it.
 
 ### Build and run from source
 

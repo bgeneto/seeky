@@ -31,7 +31,7 @@ descrever como funcionalidades disponíveis.
 |---|---|---|
 | Instalação | Compilada e executada a partir do repositório, Windows x64 | Instaladores assinados para Windows, macOS e Linux |
 | Pesquisa | Nome, palavras (BM25) e significado quando há um modelo local configurado | Resultados progressivos Instant → Hybrid → Refined |
-| Modelos | Lidos de uma instalação local do Gety ou de caminhos explícitos | Transferência verificada em segundo plano no primeiro arranque, reparação, pacote offline |
+| Modelos | Lidos de caminhos locais explícitos, nunca descobertos noutra instalação | Transferência verificada em segundo plano no primeiro arranque, reparação, pacote offline |
 | OCR para PDF digitalizado e imagens | Indisponível | Pacote de recursos opcional para CPU |
 | Pesquisa de imagens | Indisponível | Pacote visual opcional |
 

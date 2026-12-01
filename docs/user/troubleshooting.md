@@ -27,8 +27,9 @@ and must wait. Do not delete `seeky.db` while Seeky is running.
 `semantic` tag, or **Settings** shows no loaded engine.
 
 **Cause.** The embedding model and ONNX Runtime are not configured or did not
-load. In the current build they are read from a local Gety installation or from
-explicit paths, and there is no provisioning screen yet. Possible reasons:
+load. In the current build they are read from the explicit paths documented in
+[`apps/desktop/README.md`](../../apps/desktop/README.md), and there is no
+provisioning screen yet. Possible reasons:
 
 - the model directory or runtime library is missing or at the wrong version;
 - the model failed its load or parity check;
@@ -66,7 +67,9 @@ cannot be read by content.
 2. The target installer ships PDFium as a Tier-0 dependency, because lexical
    search on PDFs must work before any model download
    ([ADR-0018](../adr/0018-lexical-first-availability.md)). In the current build,
-   install it through the local Gety installation or set `SEEKY_PDFIUM_DLL`.
+   fetch it with [`tools/seeky-pdfium`](../../tools/seeky-pdfium/README.md), which
+   stages the library under the application's `resources/pdfium/` directory. A
+   debug build may also name a copy with `SEEKY_PDFIUM_DLL`.
 3. Restart Seeky, then **Reindex** the folder. Files that failed before are
    retried; unchanged non-PDF files are skipped.
 4. Other formats are unaffected, and the PDFs stay findable by name and path
