@@ -8,6 +8,7 @@
 
 mod batching;
 mod control;
+mod energy;
 mod governor;
 mod ingress;
 mod lanes;
@@ -20,9 +21,12 @@ mod scheduler;
 
 pub use batching::{Window, plan_window};
 pub use control::IndexControl;
+pub use energy::{
+    EnergyDecision, POWER_POLL_INTERVAL_MS, PowerPoll, SystemPower, classify_windows_power,
+    decide_energy,
+};
 pub use governor::{
-    CpuOnlyProvider, CpuShare, Governor, MemoryGauge, PowerStatus, ProviderSelector, SystemPower,
-    UnknownMemory,
+    CpuOnlyProvider, CpuShare, Governor, MemoryGauge, PowerStatus, ProviderSelector, UnknownMemory,
 };
 pub use ingress::{FileClass, class_of_ext, class_of_rel_path};
 pub use lanes::{EmbedderSource, FileLaneExecutor, embedding_input};

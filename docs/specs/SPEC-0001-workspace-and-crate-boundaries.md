@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Implemented |
-| Version | 0.3 |
+| Version | 0.4 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 0 — WP-0.1 (boundaries also bind WP-0.2 and WP-0.3) |
 | Crates touched | new: `seeky-core`, `seeky-extract`, `seeky-infer`, `seeky-store`, `seeky-search`, `seeky-engine`, `seeky-provision`, `seeky-eval`; renamed: `apps/seeky` → `apps/desktop` |
@@ -216,6 +216,7 @@ The shell keeps no hardware tests after WP-0.2.
 |---|---|---|---|
 | `crates/seeky-infer/src/inference.rs`, runtime library path setup (`prepend_path`, reached from PoC `prepare_cuda_paths` and `prepare_openvino_path`) | `std::env::set_var("PATH", …)` | Needed for the PoC to locate CUDA/OpenVINO libraries from a Gety installation (both gone: the OpenVINO path left with WP-6.4 and the CUDA path with ADR-0053). `set_var` is unsound if another thread reads the environment concurrently; the `// SAFETY:` comment must state this residual risk (audit A9) | WP-2.1 loads provider libraries by explicit path and deletes this code (done) |
 | `tools/seeky-bench/src/perf/platform.rs`, Windows `current_rss_bytes`, `total_memory_bytes`, `process_affinity` (WP-1.6) | `K32GetProcessMemoryInfo`, `GlobalMemoryStatusEx`, and `GetProcessAffinityMask` through `windows-sys` | SPEC-0003 R27/R28 need process RSS, installed memory, and the pinned CPU set on Windows; each call writes only into a live, zero-initialized local whose size it is given, on the always-valid current-process pseudo-handle. Internal tool, never shipped | None planned; remove if a reviewed process-metrics crate replaces it |
+| `crates/seeky-engine/src/indexing/energy.rs`, Windows `platform::read` and its `extern` declaration (WP-8.5) | `GetSystemPowerStatus` (kernel32) through a hand-written `#[repr(C)]` `SYSTEM_POWER_STATUS` and an `unsafe extern "system"` block, without a new dependency | SPEC-0007-R5 and §5.8 need the AC/battery state on Windows; the call writes only into a live, zero-initialised local with the documented layout, takes no handle, and keeps no pointer. Every other platform and a failed call report `Unknown` (behaves as AC) | Replace with `windows-sys` when a dependency change is reviewed, or a reviewed power crate |
 
 ### 5.4 What does not change
 
@@ -269,3 +270,4 @@ measured in Phase 0 beyond the golden test.
 | 0.1 | 2026-11-27 | WP-0.2 implemented R13 and R18; §5.3 names `crates/seeky-infer/src/inference.rs` as the audited unsafe location. All requirements are implemented |
 | 0.2 | 2026-11-27 | §5.3 adds the `tools/seeky-bench/src/perf/platform.rs` windows-sys exemption (WP-1.6, maintainer-approved) |
 | 0.3 | 2026-11-29 | R8: release `panic` moves from `abort` to `unwind` per [ADR-0032](../adr/0032-release-builds-unwind-for-extraction-isolation.md); the other profile values are unchanged, the Verification cell names the non-test release gate, and §7 open question 1 is resolved |
+| 0.4 | 2026-12-01 | §5.3 adds the `crates/seeky-engine/src/indexing/energy.rs` `GetSystemPowerStatus` exemption (WP-8.5); no requirement text changes |
