@@ -10,20 +10,20 @@
 //! previous asset set active. The plan is path-free — an asset ID, a class, a
 //! version, a licence, and bytes — so no user path reaches the webview.
 
-use seeky_engine::Engine;
+use seeky_engine::{DefaultSetPlan, Engine};
 use serde::Serialize;
 use tauri::State;
 
 /// The `plan_first_run` payload.
 ///
-/// `plan` is the engine's own path-free document, forwarded verbatim: the shell
+/// `plan` is the engine's own path-free document, forwarded as is: the shell
 /// neither derives a field nor sums a size. `available` is false when this build
 /// has no provisioner attached, so the screen can state that instead of showing
 /// an empty plan.
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct FirstRunPlanView {
     /// The engine's plan document (asset ID, class, version, SPDX, bytes).
-    pub plan: serde_json::Value,
+    pub plan: DefaultSetPlan,
     /// Whether an install can run at all in this build.
     pub available: bool,
 }
@@ -33,8 +33,7 @@ pub(crate) struct FirstRunPlanView {
 #[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
 pub(crate) fn plan_first_run(state: State<'_, Engine>) -> Result<FirstRunPlanView, String> {
     let plan = state.plan_first_run().map_err(|error| error.to_string())?;
-    // The plan type is the engine's; the shell forwards it as a document.
-    let plan = serde_json::to_value(plan).map_err(|error| format!("plan is not JSON: {error}"))?;
+    // The plan type is the engine's; the shell serializes it and adds nothing.
     Ok(FirstRunPlanView {
         plan,
         available: true,
