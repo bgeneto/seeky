@@ -12,6 +12,13 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- A CI check that every test a spec names for an **Implemented** requirement
+  exists (`tools/spec-tests`, job `Spec-named tests exist`). It reads the §6.1
+  tables and each requirement's status, counts a name as present only when code
+  defines it or a test registers it, and keeps the known gaps in
+  `tools/spec-tests/known-missing.txt` with a reason each — a file that fails
+  the build when it grows or when it lists a test that now exists (audit C-S4;
+  184 gaps at 853 enforced names, 17 flagged as likely renames).
 - **Refreshed `sdc-v3` dev judgment set and same-index Q1/Q2 evaluation (D-0169):**
   published `bench/qrels/sdc/sdc-v3/` (`pool_unjudged: 0`, +2,398 document /
   +2,706 passage judgments over `sdc-v2` covering the 8,110-doc structured
