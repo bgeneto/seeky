@@ -538,8 +538,8 @@ describe("optional packs and privacy (SPEC-0014 R46, R47)", () => {
     const switches = screen.getAllByRole("switch");
     assert.deepEqual(
       switches.map((control) => control.getAttribute("aria-labelledby")),
-      ["code-indexing-label", "reranking-label"],
-      "only source-code indexing and progressive reranking switches exist",
+      ["code-indexing-label", "reranking-label", "search-history-label"],
+      "only source-code indexing, progressive reranking, and search history switches exist",
     );
     const controls = [
       ...screen.getAllByRole("button"),

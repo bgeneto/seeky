@@ -5,6 +5,7 @@
 // the one GPU-tier offer of this app session. The view only dispatches
 // intents and renders this state.
 import type {
+  HistoryApi,
   ProviderPolicyName,
   SettingsApi,
   Unsubscribe,
@@ -18,6 +19,10 @@ import type {
   ProvisionCapabilities,
   ThirdPartyNotices,
 } from "../api/types.ts";
+import {
+  setKnownHistoryEnabled,
+  setTurnOffDialogOpen,
+} from "../search/historyGate.ts";
 import {
   diagnosticsSupported,
   mergeProviderDiagnostics,
@@ -54,6 +59,14 @@ export type SettingsState = {
    */
   rerankingEnabled: boolean | null;
   rerankingError: MessageKey | null;
+  /**
+   * The engine's `search_history_enabled()` value. `null` until read; never
+   * updated optimistically (SPEC-0014-R76).
+   */
+  searchHistoryEnabled: boolean | null;
+  searchHistoryError: MessageKey | null;
+  /** True while the turn-off confirmation dialog is open (R76). */
+  searchHistoryDisableDialogOpen: boolean;
   /** A failed `set_provider_policy` (R43). */
   policyError: MessageKey | null;
   /** The in-flight WebGPU pack action (R80–R81), or `null`. */
@@ -92,6 +105,14 @@ export interface SettingsController {
   setCodeIndexing(enabled: boolean): Promise<void>;
   /** WP-4.8 / U5 (D-0177): `set_reranking_enabled`. The reply replaces the shown value. */
   setRerankingEnabled(enabled: boolean): Promise<void>;
+  /** R76: opens the turn-off dialog and stops recording immediately. */
+  requestDisableSearchHistory(): void;
+  /** R76: closes the turn-off dialog, keeps entries, and resumes recording. */
+  cancelDisableSearchHistory(): void;
+  /** R76: calls `set_search_history_enabled(false)` and re-reads the engine flag. */
+  confirmDisableSearchHistory(): Promise<void>;
+  /** R76: calls `set_search_history_enabled(true)` and re-reads the engine flag. */
+  enableSearchHistory(): Promise<void>;
   /** R80–R81: install the opt-in WebGPU pack. */
   installWebgpuPack(): Promise<void>;
   /** R80–R81: remove the installed WebGPU pack. */
@@ -120,6 +141,9 @@ export function initialSettingsState(): SettingsState {
     codeIndexingError: null,
     rerankingEnabled: null,
     rerankingError: null,
+    searchHistoryEnabled: null,
+    searchHistoryError: null,
+    searchHistoryDisableDialogOpen: false,
     policyError: null,
     packAction: null,
     packError: null,
@@ -135,7 +159,9 @@ function isPolicyName(policy: string): policy is ProviderPolicyName {
 }
 
 /** Builds the controller over the typed client; tests pass the fake. */
-export function createSettingsController(api: SettingsApi): SettingsController {
+export function createSettingsController(
+  api: SettingsApi & Partial<HistoryApi>,
+): SettingsController {
   let state = initialSettingsState();
   let started = false;
   let stopped = false;
@@ -252,6 +278,29 @@ export function createSettingsController(api: SettingsApi): SettingsController {
     }
   }
 
+  async function readSearchHistoryEnabled() {
+    if (!api.searchHistoryEnabled) return;
+    try {
+      const enabled = await api.searchHistoryEnabled();
+      if (!stopped) {
+        setKnownHistoryEnabled(enabled);
+        publish({
+          ...state,
+          searchHistoryEnabled: enabled,
+          searchHistoryError: null,
+        });
+      }
+    } catch {
+      if (!stopped) {
+        publish({
+          ...state,
+          searchHistoryEnabled: false,
+          searchHistoryError: "settings.history.error",
+        });
+      }
+    }
+  }
+
   function start() {
     // Idempotent per mount, and the way back from `stop()` after a replay.
     if (started && !stopped) return;
@@ -280,6 +329,7 @@ export function createSettingsController(api: SettingsApi): SettingsController {
     void readNotices();
     void readCodeIndexing();
     void readRerankingEnabled();
+    void readSearchHistoryEnabled();
   }
 
   async function openDiagnostics() {
@@ -422,9 +472,85 @@ export function createSettingsController(api: SettingsApi): SettingsController {
     }
   }
 
+  function requestDisableSearchHistory() {
+    if (stopped || state.searchHistoryEnabled !== true) return;
+    // R76: opening the turn-off dialog stops recording immediately without
+    // calling the engine or deleting entries.
+    setTurnOffDialogOpen(true);
+    publish({
+      ...state,
+      searchHistoryDisableDialogOpen: true,
+      searchHistoryError: null,
+    });
+  }
+
+  function cancelDisableSearchHistory() {
+    if (stopped || !state.searchHistoryDisableDialogOpen) return;
+    // R76: cancelling leaves every entry in place and resumes recording.
+    setTurnOffDialogOpen(false);
+    publish({ ...state, searchHistoryDisableDialogOpen: false });
+  }
+
+  async function confirmDisableSearchHistory() {
+    if (stopped || !api.setSearchHistoryEnabled || !api.searchHistoryEnabled) {
+      return;
+    }
+    try {
+      await api.setSearchHistoryEnabled(false);
+      const enabled = await api.searchHistoryEnabled();
+      setTurnOffDialogOpen(false);
+      if (!stopped) {
+        setKnownHistoryEnabled(enabled);
+        publish({
+          ...state,
+          searchHistoryEnabled: enabled,
+          searchHistoryDisableDialogOpen: false,
+          searchHistoryError: null,
+        });
+      }
+    } catch {
+      setTurnOffDialogOpen(false);
+      if (!stopped) {
+        publish({
+          ...state,
+          searchHistoryDisableDialogOpen: false,
+          searchHistoryError: "settings.history.error",
+        });
+      }
+    }
+  }
+
+  async function enableSearchHistory() {
+    if (stopped || !api.setSearchHistoryEnabled || !api.searchHistoryEnabled) {
+      return;
+    }
+    try {
+      await api.setSearchHistoryEnabled(true);
+      const enabled = await api.searchHistoryEnabled();
+      if (!stopped) {
+        setKnownHistoryEnabled(enabled);
+        publish({
+          ...state,
+          searchHistoryEnabled: enabled,
+          searchHistoryError: null,
+        });
+      }
+    } catch {
+      if (!stopped) {
+        publish({
+          ...state,
+          searchHistoryError: "settings.history.error",
+        });
+      }
+    }
+  }
+
   function stop() {
     if (stopped) return;
     stopped = true;
+    if (state.searchHistoryDisableDialogOpen) {
+      setTurnOffDialogOpen(false);
+    }
     for (const off of unlisteners.splice(0)) off();
   }
 
@@ -443,6 +569,10 @@ export function createSettingsController(api: SettingsApi): SettingsController {
     setPolicy,
     setCodeIndexing,
     setRerankingEnabled,
+    requestDisableSearchHistory,
+    cancelDisableSearchHistory,
+    confirmDisableSearchHistory,
+    enableSearchHistory,
     installWebgpuPack,
     removeWebgpuPack,
     stop,
