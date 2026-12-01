@@ -336,6 +336,65 @@ fn permanent_and_exhausted_outcomes_are_terminal() -> TestResult {
 }
 
 #[test]
+fn model_unavailable_failures_are_listed_and_rearmable() -> TestResult {
+    // Regression: semantic jobs that failed only because no model was loaded
+    // are found, and a re-enqueue makes them pending with fresh attempts.
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let root = add_root(&store, &corpus)?;
+    let semantic = |path: &str, at: i64| {
+        job(
+            &root,
+            path,
+            Lane::Semantic,
+            JobTrigger::BulkScan,
+            BAND_WATCHER,
+            2,
+            at,
+        )
+    };
+    enqueue(
+        &store,
+        vec![
+            semantic("a.txt", 1),
+            semantic("b.txt", 2),
+            semantic("c.txt", 3),
+        ],
+    )?;
+    for (id, reason) in [(1, JobErrorKind::ModelUnavailable), (2, JobErrorKind::Busy)] {
+        store
+            .writer()
+            .submit(WriteCommand::FinishJob {
+                id: seeky_core::JobId(id),
+                outcome: JobOutcome::Failed {
+                    reason,
+                    attempts: 4,
+                },
+            })?
+            .wait()?;
+    }
+    let failed = store.read()?.semantic_jobs_failed_for_model()?;
+    assert_eq!(
+        failed,
+        vec![(root.clone(), "a.txt".to_string(), GenerationId(2))],
+        "only the model_unavailable failure is listed"
+    );
+
+    enqueue(&store, vec![semantic("a.txt", 10)])?;
+    assert!(store.read()?.semantic_jobs_failed_for_model()?.is_empty());
+    let connection = raw(&test_dir);
+    let (state, attempts): (String, i64) = connection
+        .query_row("SELECT state, attempts FROM jobs WHERE id = 1", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    assert_eq!((state.as_str(), attempts), ("pending", 0));
+    Ok(())
+}
+
+#[test]
 fn deferred_job_is_not_ready_until_its_instant() -> TestResult {
     // SPEC-0007-R10: a transient failure parks the job with its attempts.
     let test_dir = TestDir::new()?;

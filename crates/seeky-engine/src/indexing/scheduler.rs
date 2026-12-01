@@ -369,6 +369,40 @@ impl Scheduler {
         Ok(count)
     }
 
+    /// Re-arm the semantic jobs that failed only because no model was loaded
+    /// (`model_unavailable`), once a model is loaded. They re-enter through the
+    /// existing enqueue path with `JobTrigger::CapabilityReady`, which resets
+    /// their attempts. Returns the number of jobs re-armed.
+    pub(crate) fn reenqueue_model_failures(&self) -> Result<usize, IndexerError> {
+        let failed = self.inner.store.read()?.semantic_jobs_failed_for_model()?;
+        if failed.is_empty() {
+            return Ok(0);
+        }
+        let now = self.inner.clock.now_ms();
+        let band = band_for_change(JobTrigger::CapabilityReady, now, None, None);
+        let jobs: Vec<NewJob> = failed
+            .into_iter()
+            .map(|(root_id, rel_path, generation)| {
+                super::reconcile::semantic_job_for(
+                    &root_id,
+                    &RelPath(rel_path),
+                    JobTrigger::CapabilityReady,
+                    band,
+                    generation,
+                    now,
+                )
+            })
+            .collect();
+        let count = jobs.len();
+        self.inner
+            .store
+            .writer()
+            .submit(WriteCommand::EnqueueJobs(jobs))?
+            .wait()?;
+        self.inner.control.wake();
+        Ok(count)
+    }
+
     /// Mark one interactive query in flight until the guard drops
     /// (SPEC-0007-R6). The lanes yield at their next batch boundary; the query
     /// itself never waits for indexing (R18).

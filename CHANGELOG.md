@@ -46,6 +46,12 @@ roadmap (§6), with the date.
   call each. `SEEKY_INDEX_BATCH_SIZE` lets `seeky-bench` sweep the batch size.
 
 ### Fixed
+- Semantic indexing no longer stalls with "model_unavailable" failures.
+  The semantic lane only read an already-loaded model, and a backend or
+  provider-policy change empties that slot, so every file it claimed
+  failed until a search happened to reload the model. The lane now loads
+  the model itself (retrying a failed load every 30 s), and files that
+  failed only for that reason are queued again once the model loads.
 - The first-run download no longer crashes the app: the HTTPS transport now
   selects the platform TLS stack (SChannel on Windows) and the OS trust store
   explicitly. Before, ureq fell back to its default Rustls provider, which

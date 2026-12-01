@@ -835,6 +835,37 @@ impl ReadSnapshot {
         self.with(|connection| crate::ocr::reocr_candidates(connection, active))
     }
 
+    /// The `(root_id, rel_path, generation)` of every failed semantic job
+    /// whose last error is `model_unavailable`: work that failed only because
+    /// no model was loaded, and that a loaded model can now redo.
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn semantic_jobs_failed_for_model(&self) -> Result<Vec<(String, String, GenerationId)>> {
+        self.with(|connection| {
+            let mut statement = connection
+                .prepare_cached(
+                    "SELECT root_id, rel_path, generation_id FROM jobs
+                     WHERE lane = 'semantic' AND state = 'failed'
+                       AND last_error_kind = 'model_unavailable'
+                     ORDER BY id",
+                )
+                .map_err(crate::error::sqlite_to_store_error)?;
+            statement
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        GenerationId(row.get::<_, i64>(2)?),
+                    ))
+                })
+                .map_err(crate::error::sqlite_to_store_error)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(crate::error::sqlite_to_store_error)
+        })
+    }
+
     /// The generations in `building` state, by id: the background rebuilds
     /// the semantic lane fills behind the active backlog (SPEC-0007-R21).
     ///
