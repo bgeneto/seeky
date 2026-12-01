@@ -23,7 +23,7 @@ wrong), **Maintainer** (an ADR-0029 hard stop, in plan §16), **Out of scope**
 |---|---|---|
 | H0 | Done | the H0 guardrail is honoured; the pool_drafter run and the publish/wp17m/llm/datasets inputs are untouched |
 | H1 | Done | removed 2026-12-01 with the maintainer's approval, before this run |
-| H2 | In progress | the salvage landed as PR #147 and the abandoned worktree and branch are gone; `<repo>/target` (101 GB on C:) and the `%LOCALAPPDATA%\seeky-dev` export dirs still wait for a quiet window |
+| H2 | Done | the salvage landed as PR #147, the abandoned worktree and branch are gone, and the `<repo>/target` cache (111 GB on C:) is deleted, which takes the drive from 32 GB to 142 GB free; the `%LOCALAPPDATA%\seeky-dev` export directories (~20 GB of other lanes' experiment data, including the protected `publish-*`, `wp17m`, `llm` and `datasets`) are inputs this run must not delete and are listed for the maintainer to prune after it |
 | H3 | Done | 73 local and 13 remote merged branches deleted, `git worktree prune` run, and the F1 branch `codex/wp-7.3-f1` removed again after its PR #148 merged (worktree, local branch, remote branch); zero merged remote branches remain and the only other worktree outside this session's is a lane with uncommitted work. Enabling auto-delete of merged head branches is a repository setting (§16, Maintainer) |
 | H4 | Done | the housekeeping block is in `agent-briefs.md` §1 and §3 and in the orchestrator prompt; `npm run theme:check` is in AGENTS §5 and CONTRIBUTING |
 | C-P1 | Done | §15.2 is one row per phase, in order, built from §15.3 |
@@ -67,12 +67,12 @@ wrong), **Maintainer** (an ADR-0029 hard stop, in plan §16), **Out of scope**
 | B6 | Done | the NPU option and the OpenVINO IR diagnostics row are hidden in a 1.0 build while `PolicyId`/`selectedPolicy` and `Status::npu_model` keep their wire values, and an explicit `npu` still returns a typed refusal (D-0175, ADR-0038); `settings-npu.test.ts` proves both |
 | B7 | In progress | lane A3 (WP-7.10) adds the history commands and the view after A1 merges |
 | B8 | In progress | the duplicate-crate warnings are a §16 next action |
-| U0 | In progress | the `sdc-v3` review run is finishing in this checkout; the owner assembles and re-evaluates Q1/Q2 |
+| U0 | Done | the `sdc-v3` dev set is published with `pool_unjudged: 0` and the same-index Q1/Q2 evaluation is recorded (D-0169), and the U0b fusion experiment it opened became [ADR-0054](../adr/0054-query-class-weighted-fusion-default.md), accepted and adopted as the 1.0 default (60.85 on `sdc-v3` dev) |
 | U1 | In progress | slice 3 is in a takeover lane (the first two attempts died on provider errors): typed outcomes are merged-ready, the store writes and integration tests are in progress; slices 4 and 5 follow in wave B |
 | U2 | In progress | lane A3 (WP-7.10) is on it now that #149 released `apps/desktop/src-tauri/src/lib.rs` and #150 released `apps/desktop/src/settings/**`: six one-call commands, the History disclosure, the Settings switch, and the R72-R79 named tests |
 | U3 | In progress | the remainder (R45 sizes, R83, byte progress) is a wave B action |
 | U4 | In progress | the WebGPU gate needs a quiet window on this workstation |
-| U5 | In progress | the reranker run is in the PERF QUEUE |
+| U5 | Done | the reranker bake-off report is committed ([`2026-12-01-u5-reranker`](../benchmarks/results/2026-12-01-u5-reranker/report.md), D-0177): `hs-rerank-1` scores 61.06 (5x2) and 61.73 (10x1) against 60.85 on `sdc-v3` dev, both inside the confidence interval and at 350-380 ms per query, so Q6 is not met for default-on, WP-2.3 is not triggered, and reranking ships default-off as an opt-in pack |
 | U6 | In progress | the `sdc-m` run is in the PERF QUEUE |
 | U7 | In progress | the B3 report is in the PERF QUEUE |
 | U8 | In progress | the deployed-model reruns follow B1, in wave B |
