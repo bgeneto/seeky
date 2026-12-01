@@ -47,7 +47,7 @@ export const light = {
   // Highlight and disabled
   mark: "rgba(44, 91, 204, 0.16)",
   disabled: "#e3e7ec",
-  onDisabled: "#7d8693",
+  onDisabled: "#525c69",
   // Effects (exempt from contrast ratios)
   shadow: "rgba(20, 30, 50, 0.08)",
 };
@@ -91,7 +91,7 @@ export const dark: Record<keyof typeof light, string> = {
   // Highlight and disabled
   mark: "rgba(109, 155, 255, 0.3)",
   disabled: "#161c24",
-  onDisabled: "#5d6775",
+  onDisabled: "#9aa5b3",
   // Effects (exempt from contrast ratios)
   shadow: "rgba(0, 0, 0, 0.3)",
 };

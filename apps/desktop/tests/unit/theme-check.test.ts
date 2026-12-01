@@ -223,3 +223,17 @@ describe("token sets and component CSS (SPEC-0014 R10)", () => {
     assert.equal(result.errors.length, 1);
   });
 });
+
+describe("disabled provider cards (F7)", () => {
+  test("unavailable_card_explanation_meets_aa", () => {
+    // F7 of the 2026-12-01 validation: an unavailable provider card still
+    // explains why it cannot be chosen, so that text is content and is held to
+    // 4.5:1 in both themes instead of the disabled-control exemption.
+    const pair = TEXT_PAIRS.find(
+      (entry) => entry.fg === "onDisabled" && entry.on.at(-1) === "disabled",
+    );
+    assert.ok(pair, "the explanation pair is declared as text");
+    const errors = checkContrast(themes, [pair]);
+    assert.deepEqual(errors, [], "both themes meet AA");
+  });
+});

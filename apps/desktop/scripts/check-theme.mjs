@@ -133,6 +133,14 @@ export const TEXT_PAIRS = [
     ["text", "muted", "subtle", "accentText"],
     ["sidebar"],
   ),
+  // F7: an unavailable provider card still explains why, so that text is
+  // content, not a disabled control's label (here: `onDisabled` on `disabled`).
+  ...pairs(
+    "text",
+    "unavailable provider card explanation",
+    ["onDisabled"],
+    ["disabled"],
+  ),
   ...pairs("text", "nav item hover/active", ["text"], ["hover", "selected"]),
   ...pairs(
     "text",
@@ -273,15 +281,11 @@ export const NONTEXT_PAIRS = [
 ];
 
 /**
- * Declared but exempt from ratios: disabled text (WCAG 1.4.3 exception,
- * §4.4). It must stay distinguishable and is inspected manually.
+ * Declared but exempt from ratios. Empty today: the disabled card's
+ * explanation text became checked content at 4.5:1 (F7 of the 2026-12-01
+ * validation) instead of the WCAG 1.4.3 disabled-control exemption.
  */
-export const EXEMPT_PAIRS = pairs(
-  "exempt",
-  "disabled controls",
-  ["onDisabled"],
-  ["disabled"],
-);
+export const EXEMPT_PAIRS = [];
 
 // ------------------------------------------------------------- checks
 
