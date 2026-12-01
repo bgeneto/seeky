@@ -13,6 +13,7 @@ mod ingress;
 mod lanes;
 mod lock;
 mod ocr;
+mod ocr_store;
 mod reconcile;
 mod scheduler;
 
@@ -32,6 +33,7 @@ pub use ocr::{
     OcrProvenanceStore, OcrRunConfig, OcrWrite, OcrWriteError, RasterPages, RawOcrFileRow,
     RawOcrPageRow, decode_provenance, outcome_label, page_hashes, write_error_kind,
 };
+pub use ocr_store::StoreOcrProvenance;
 pub(crate) use reconcile::ReconcileCoordinator;
 pub use reconcile::{JournalMode, ReconcileConfig, ReconcileScope};
 pub use scheduler::{Scheduler, SchedulerConfig, ShutdownReport};

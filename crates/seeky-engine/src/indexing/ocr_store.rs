@@ -1,0 +1,103 @@
+//! The OCR provenance port over the SQL store (SPEC-0009-R19-R21).
+//!
+//! Reads go through a read snapshot, writes through the single writer
+//! transaction, so a lane never holds a store lock across a page transcription
+//! (SPEC-0009-R23) and the file's passages and provenance commit together or
+//! not at all (R25).
+
+use super::ocr::{
+    OcrProvenanceStore, OcrWrite, OcrWriteError, RawOcrFileRow, RawOcrPageRow, outcome_label,
+};
+use seeky_core::FileId;
+use seeky_extract::OcrFileOutcome;
+use seeky_store::{OcrCommit, OcrPageRecord, OcrPassageRecord, Pending, Store, WriteCommand};
+
+/// One store, adapted to the OCR pass's persistence port.
+#[derive(Clone)]
+pub struct StoreOcrProvenance {
+    store: Store,
+}
+
+impl StoreOcrProvenance {
+    /// Adapt one store.
+    #[must_use]
+    pub fn new(store: Store) -> Self {
+        Self { store }
+    }
+}
+
+impl OcrProvenanceStore for StoreOcrProvenance {
+    fn read_file_row(&self, file_id: i64) -> Option<RawOcrFileRow> {
+        let snapshot = self.store.read().ok()?;
+        let (file, _) = snapshot.ocr_provenance(FileId(file_id)).ok()?;
+        file.map(|row| RawOcrFileRow {
+            engine_id: row.engine_id,
+            engine_revision: row.engine_revision,
+            preprocessing_version: row.preprocessing_version,
+            outcome: row.outcome,
+            pages_total: row.pages_total,
+            pages_ocred: row.pages_ocred,
+        })
+    }
+
+    fn read_page_rows(&self, file_id: i64) -> Vec<RawOcrPageRow> {
+        let Ok(snapshot) = self.store.read() else {
+            return Vec::new();
+        };
+        let Ok((_, pages)) = snapshot.ocr_provenance(FileId(file_id)) else {
+            return Vec::new();
+        };
+        pages
+            .into_iter()
+            .map(|row| RawOcrPageRow {
+                page: row.page,
+                mean_confidence: row.mean_confidence,
+                raster_sha256: row.raster_sha256,
+                text_sha256: row.text_sha256,
+                characters: row.characters,
+                stored_text: row.stored_text,
+            })
+            .collect()
+    }
+
+    fn commit_ocr(&self, write: OcrWrite) -> Result<(), OcrWriteError> {
+        let commit = OcrCommit {
+            file_id: write.file_id,
+            engine_id: write.file.engine_id,
+            engine_revision: write.file.engine_revision,
+            preprocessing_version: write.file.preprocessing_version,
+            // The reason of a `failed` or `unavailable` outcome is health
+            // state, not provenance, so only the 1:1 label is stored.
+            outcome: outcome_label(write.file.outcome.unwrap_or(OcrFileOutcome::TextOnly))
+                .to_string(),
+            pages_total: write.file.pages_total,
+            pages_ocred: write.file.pages_ocred,
+            pages: write
+                .pages
+                .into_iter()
+                .map(|page| OcrPageRecord {
+                    page: page.page,
+                    mean_confidence: page.mean_confidence,
+                    raster_sha256: page.raster_sha256,
+                    text_sha256: page.text_sha256,
+                    characters: page.characters,
+                })
+                .collect(),
+            passages: write
+                .passages
+                .into_iter()
+                .map(|passage| OcrPassageRecord {
+                    page: passage.page,
+                    text: passage.text,
+                })
+                .collect(),
+            replaced_pages: write.replaced_pages,
+        };
+        self.store
+            .writer()
+            .submit(WriteCommand::CommitOcr(commit))
+            .and_then(Pending::wait)
+            .map(|_| ())
+            .map_err(|_| OcrWriteError::Store)
+    }
+}
