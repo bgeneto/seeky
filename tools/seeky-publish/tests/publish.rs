@@ -555,6 +555,86 @@ fn no_key_generation_code_in_the_workspace() {
     }
 }
 
+// SPEC-0013-R42: the WebGPU plugin uploads like any MIT asset, under its
+// content-addressed name, with no vendor acceptance path.
+#[test]
+fn publish_uploads_webgpu_plugin_as_allowed_asset() {
+    let fixture = fixture();
+    let plugin = b"synthetic-webgpu-provider".to_vec();
+    let plugin_path = "ep/webgpu/plugin.dll";
+    std::fs::create_dir_all(fixture.source_dir.join("ep/webgpu")).expect("mkdir");
+    std::fs::write(fixture.source_dir.join(plugin_path), &plugin).expect("plugin");
+    rewrite_manifest(&fixture, |manifest| {
+        manifest["assets"]
+            .as_array_mut()
+            .expect("assets")
+            .push(serde_json::json!({
+                "id": "ep/webgpu/0.6.0",
+                "class": "execution-provider",
+                "version": "0.6.0",
+                "provider": "webgpu",
+                "platform": { "os": "windows", "arch": "x86_64", "isa_min": null },
+                "hardware": null,
+                "license": {
+                    "spdx": "MIT",
+                    "status": "allowed",
+                    "license_file": "licenses/example/LICENSE.txt",
+                    "notice_file": "licenses/example/NOTICE.txt",
+                    "upstream_url": null
+                },
+                "files": [{
+                    "role": "runtime_lib",
+                    "path": plugin_path,
+                    "bytes": plugin.len(),
+                    "sha256": sha256_hex(&plugin)
+                }]
+            }));
+    });
+
+    let (store, writer) = harness();
+    let outcome = publish(&store, &writer, &request(&fixture)).expect("publish");
+    let name = sha256_hex(&plugin);
+    assert!(store.contains(&name), "the plugin is a release asset");
+    assert_eq!(outcome.assets, 2);
+
+    let written = writer.written.borrow();
+    let text = std::str::from_utf8(written.as_deref().expect("manifest")).expect("utf-8");
+    let manifest: serde_json::Value =
+        serde_json::from_slice(written.as_deref().unwrap()).expect("json");
+    let asset = manifest["assets"]
+        .as_array()
+        .expect("assets")
+        .iter()
+        .find(|asset| asset["id"] == "ep/webgpu/0.6.0")
+        .expect("the pack is pinned");
+    assert_eq!(asset["class"], "execution-provider");
+    assert_eq!(asset["license"]["status"], "allowed");
+    assert_eq!(asset["files"][0]["role"], "runtime_lib");
+    for forbidden in ["vendor_user_accepted", "nvidia", "cuda"] {
+        assert!(!text.contains(forbidden), "{forbidden} in the manifest");
+    }
+}
+
+// SPEC-0013-R42: the publisher has no vendor-acceptance upload path.
+#[test]
+fn no_vendor_user_accepted_publish_path() {
+    for source in [
+        include_str!("../src/lib.rs"),
+        include_str!("../src/publish.rs"),
+        include_str!("../src/manifest.rs"),
+        include_str!("../src/main.rs"),
+    ] {
+        for forbidden in [
+            "vendor_user_accepted",
+            "vendor-accepted",
+            "acceptance.json",
+            "NVIDIA_REDIST_ORIGIN",
+        ] {
+            assert!(!source.contains(forbidden), "{forbidden} in the publisher");
+        }
+    }
+}
+
 // Keep the fixture helper honest about what it writes.
 #[test]
 fn fixture_files_match_the_manifest() {

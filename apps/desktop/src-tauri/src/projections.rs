@@ -39,7 +39,7 @@ pub(crate) enum ArgumentError {
     UnknownIndexMode,
     /// `reindex` received an empty scope: neither `all` nor a root id.
     EmptyReindexScope,
-    /// `set_provider_policy` received a name other than `auto`, `cpu`, or `cuda`.
+    /// `set_provider_policy` received a name other than `auto`, `cpu`, or `webgpu`.
     UnknownProviderPolicy,
 }
 
@@ -302,15 +302,15 @@ pub(crate) fn provider_diagnostics_view(engine: &Engine) -> ProviderDiagnosticsV
     }
 }
 
-/// `set_provider_policy` accepts `auto`, `cpu`, and `cuda` only (SPEC-0012-R8, R12).
+/// `set_provider_policy` accepts `auto`, `cpu`, and `webgpu` only (SPEC-0012-R8, R12).
 ///
 /// Other provider names stay on the engine's internal parser. This command
-/// does not register a CUDA execution provider.
+/// does not register a WebGPU execution provider.
 pub(crate) fn parse_provider_policy(value: &str) -> Result<ProviderPolicy, ArgumentError> {
     match value.trim().to_ascii_lowercase().as_str() {
         "auto" => Ok(ProviderPolicy::Auto),
         "cpu" => Ok(ProviderPolicy::Explicit(ProviderKind::Cpu)),
-        "cuda" => Ok(ProviderPolicy::Explicit(ProviderKind::Cuda)),
+        "webgpu" => Ok(ProviderPolicy::Explicit(ProviderKind::WebGpu)),
         _ => Err(ArgumentError::UnknownProviderPolicy),
     }
 }
@@ -321,7 +321,7 @@ pub(crate) fn policy_name(policy: ProviderPolicy) -> &'static str {
     match policy {
         ProviderPolicy::Auto => "auto",
         ProviderPolicy::Explicit(ProviderKind::Cpu) => "cpu",
-        ProviderPolicy::Explicit(ProviderKind::Cuda) => "cuda",
+        ProviderPolicy::Explicit(ProviderKind::WebGpu) => "webgpu",
         ProviderPolicy::Explicit(_) => "explicit",
     }
 }
@@ -329,7 +329,7 @@ pub(crate) fn policy_name(policy: ProviderPolicy) -> &'static str {
 /// The `set_provider_policy` reply.
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct ProviderPolicyView {
-    /// `auto`, `cpu`, or `cuda`.
+    /// `auto`, `cpu`, or `webgpu`.
     pub policy: String,
 }
 
@@ -368,7 +368,7 @@ pub(crate) fn set_code_indexing(state: State<'_, Engine>, enabled: bool) -> Resu
         .map_err(|error| error.to_string())
 }
 
-/// SPEC-0012-R12, SPEC-0014-R67: `auto`, `cpu`, or `cuda` for new sessions.
+/// SPEC-0012-R12, SPEC-0014-R67: `auto`, `cpu`, or `webgpu` for new sessions.
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
 pub(crate) fn set_provider_policy(
@@ -384,24 +384,24 @@ pub(crate) fn set_provider_policy(
     })
 }
 
-/// SPEC-0014-R69, SPEC-0012-R10: persist dismissal of the CUDA pack offer.
+/// SPEC-0014-R69, SPEC-0012-R10: persist dismissal of the WebGPU pack offer.
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
-pub(crate) fn dismiss_cuda_pack_offer(state: State<'_, Engine>) -> Result<bool, String> {
+pub(crate) fn dismiss_webgpu_pack_offer(state: State<'_, Engine>) -> Result<bool, String> {
     state
-        .dismiss_cuda_pack_offer()
+        .dismiss_webgpu_pack_offer()
         .map_err(|error| error.to_string())?;
-    Ok(state.cuda_offer_dismissed())
+    Ok(state.webgpu_offer_dismissed())
 }
 
 /// SPEC-0012-R10: clear the dismissal so the offer may be raised again.
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
-pub(crate) fn reset_cuda_pack_offer(state: State<'_, Engine>) -> Result<bool, String> {
+pub(crate) fn reset_webgpu_pack_offer(state: State<'_, Engine>) -> Result<bool, String> {
     state
-        .reset_cuda_pack_offer()
+        .reset_webgpu_pack_offer()
         .map_err(|error| error.to_string())?;
-    Ok(state.cuda_offer_dismissed())
+    Ok(state.webgpu_offer_dismissed())
 }
 
 /// SPEC-0012-R9, SPEC-0014-R68: persist the background-indexing GPU switch.
@@ -414,6 +414,28 @@ pub(crate) fn set_use_gpu_for_background_indexing(
     state
         .set_use_gpu_for_background_indexing(enabled)
         .map_err(|error| error.to_string())
+}
+
+/// SPEC-0013-R39–R41, SPEC-0014-R80–R81: install the opt-in WebGPU pack.
+#[tauri::command]
+pub(crate) async fn install_webgpu_pack(state: State<'_, Engine>) -> Result<bool, String> {
+    let engine = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || engine.install_webgpu_pack())
+        .await
+        .map_err(|error| format!("install task failed: {error}"))?
+        .map_err(|error| error.to_string())?;
+    Ok(true)
+}
+
+/// SPEC-0013-R41, SPEC-0014-R81: remove the installed WebGPU pack.
+#[tauri::command]
+pub(crate) async fn remove_webgpu_pack(state: State<'_, Engine>) -> Result<bool, String> {
+    let engine = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || engine.remove_webgpu_pack())
+        .await
+        .map_err(|error| format!("remove task failed: {error}"))?
+        .map_err(|error| error.to_string())?;
+    Ok(false)
 }
 
 /// SPEC-0014-R52: the preview's secondary action; reveals, never opens.
@@ -823,7 +845,19 @@ mod tests {
     fn settings_projections_match_the_golden_json() {
         let scratch = Scratch::new("settings-golden");
         let engine = open_lexical(&scratch, "data");
-        let capabilities = serde_json::to_value(capabilities_projection(&engine)).expect("json");
+        let mut capabilities =
+            serde_json::to_value(capabilities_projection(&engine)).expect("json");
+        // The WebGPU pack is platform-specific; the golden keeps the stable
+        // capability shape, and the pack list is asserted separately below.
+        assert_eq!(
+            engine
+                .optional_packs()
+                .iter()
+                .filter(|pack| pack.kind == "webgpu")
+                .count(),
+            1
+        );
+        capabilities["packs"] = serde_json::json!([]);
         assert_eq!(capabilities, golden("capabilities-projection.json"));
         let diagnostics = serde_json::to_value(provider_diagnostics_view(&engine)).expect("json");
         assert_eq!(diagnostics, golden("provider-diagnostics-view.json"));
@@ -845,10 +879,10 @@ mod tests {
             serde_json::json!({ "policy": "cpu" }),
             golden("provider-policy.json")
         );
-        engine.dismiss_cuda_pack_offer().expect("dismiss");
-        assert!(engine.cuda_offer_dismissed());
-        engine.reset_cuda_pack_offer().expect("reset");
-        assert!(!engine.cuda_offer_dismissed());
+        engine.dismiss_webgpu_pack_offer().expect("dismiss");
+        assert!(engine.webgpu_offer_dismissed());
+        engine.reset_webgpu_pack_offer().expect("reset");
+        assert!(!engine.webgpu_offer_dismissed());
         assert!(
             !engine
                 .set_use_gpu_for_background_indexing(false)
@@ -857,17 +891,17 @@ mod tests {
         engine.shutdown().expect("shutdown");
     }
 
-    /// SPEC-0012-R12: the shell command accepts auto, cpu, and cuda only.
+    /// SPEC-0012-R12: the shell command accepts auto, cpu, and webgpu only.
     #[test]
-    fn provider_policy_names_are_auto_cpu_and_cuda() {
+    fn provider_policy_names_are_auto_cpu_and_webgpu() {
         assert_eq!(parse_provider_policy("auto"), Ok(ProviderPolicy::Auto));
         assert_eq!(
             parse_provider_policy(" CPU "),
             Ok(ProviderPolicy::Explicit(ProviderKind::Cpu))
         );
         assert_eq!(
-            parse_provider_policy("cuda"),
-            Ok(ProviderPolicy::Explicit(ProviderKind::Cuda))
+            parse_provider_policy("webgpu"),
+            Ok(ProviderPolicy::Explicit(ProviderKind::WebGpu))
         );
         assert_eq!(
             parse_provider_policy("npu"),
@@ -878,8 +912,8 @@ mod tests {
             Err(ArgumentError::UnknownProviderPolicy)
         );
         assert_eq!(
-            policy_name(ProviderPolicy::Explicit(ProviderKind::Cuda)),
-            "cuda"
+            policy_name(ProviderPolicy::Explicit(ProviderKind::WebGpu)),
+            "webgpu"
         );
     }
 }

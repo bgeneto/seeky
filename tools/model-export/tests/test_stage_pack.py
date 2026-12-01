@@ -86,6 +86,63 @@ def test_stages_every_manifest_file_at_its_manifest_path(tmp_path):
     assert (out / "models" / "demo" / "1" / "tokenizer.json").read_bytes() == UPSTREAM
 
 
+def test_wheel_member_is_extracted_at_the_manifest_path(tmp_path):
+    # SPEC-0013-R39–R40: the WebGPU plugin comes from a pinned wheel member.
+    import io
+    import zipfile
+
+    plugin = b"synthetic webgpu plugin"
+    wheel = io.BytesIO()
+    with zipfile.ZipFile(wheel, "w") as archive:
+        archive.writestr("onnxruntime_ep_webgpu/plugin.dll", plugin)
+        archive.writestr("onnxruntime_ep_webgpu/README.md", b"ignore me")
+    wheel_bytes = wheel.getvalue()
+    url = "https://example.invalid/ep-webgpu.whl"
+    path = "ep/webgpu/0.6.0/plugin.dll"
+
+    recipes = tmp_path / "recipes" / "webgpu"
+    recipes.mkdir(parents=True)
+    (recipes / "pack.json").write_text(
+        json.dumps(
+            {
+                "asset": "ep/webgpu/0.6.0",
+                "files": [
+                    {
+                        "path": path,
+                        "from": {
+                            "wheel_member": {
+                                "url": url,
+                                "sha256": _sha(wheel_bytes),
+                                "member": "onnxruntime_ep_webgpu/plugin.dll",
+                            }
+                        },
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "assets": [
+                    {
+                        "id": "ep/webgpu/0.6.0",
+                        "files": [
+                            {"path": path, "bytes": len(plugin), "sha256": _sha(plugin)}
+                        ],
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    out = tmp_path / "out"
+    assert stage(manifest, recipes.parent, out, _fake_fetch({url: wheel_bytes})) == [path]
+    assert (out / path).read_bytes() == plugin
+
+
 def test_upstream_bytes_that_differ_from_the_recipe_pin_are_refused(tmp_path):
     manifest, recipes, fetch = _setup(tmp_path, pinned=b"moved upstream")
     with pytest.raises(StageError, match="recipe pins"):
@@ -166,6 +223,51 @@ def test_every_stable_manifest_file_has_a_pinned_recipe_source():
             elif "url" in source:
                 assert source["url"].startswith("https://")
                 assert source["sha256"] == file["sha256"], file["path"]
+            elif "wheel_member" in source:
+                # SPEC-0013-R39: a pinned PyPI wheel member, not an archive.
+                wheel = source["wheel_member"]
+                assert wheel["url"].startswith("https://files.pythonhosted.org/")
+                assert len(wheel["sha256"]) == 64
+                assert wheel["member"]
+                assert ".." not in wheel["member"].split("/")
             else:
                 assert source["wrap_published"]["url"].startswith("https://")
                 assert len(source["wrap_published"]["sha256"]) == 64
+
+
+def test_webgpu_recipes_carry_the_platform_files_and_notices():
+    # SPEC-0013-R39–R40: the three packs ship exactly the host plugin files,
+    # the MIT licence, and the upstream third-party notices.
+    manifest = json.loads(STABLE.read_text(encoding="utf-8"))
+    recipes = stage_pack._load_recipes(RECIPES)
+    packs = [asset for asset in manifest["assets"] if asset["id"].startswith("ep/webgpu/")]
+    assert [asset["id"] for asset in packs] == [
+        "ep/webgpu/0.6.0-linux-x64",
+        "ep/webgpu/0.6.0-macos-arm64",
+        "ep/webgpu/0.6.0-windows-x64",
+    ]
+    for asset in packs:
+        _, pack = recipes[asset["id"]]
+        paths = {entry["path"] for entry in pack["files"]}
+        assert any(path.endswith("LICENSE.txt") for path in paths)
+        assert any(path.endswith("SEEKY-NOTICE.txt") for path in paths)
+        assert any(path.endswith("ThirdPartyNotices.txt") for path in paths)
+        if asset["id"].endswith("windows-x64"):
+            assert any(path.endswith("onnxruntime_providers_webgpu.dll") for path in paths)
+            assert any(path.endswith("dxcompiler.dll") for path in paths)
+            assert any(path.endswith("D3D12Core.dll") for path in paths)
+        if asset["id"].endswith("linux-x64"):
+            assert any(path.endswith("libonnxruntime_providers_webgpu.so") for path in paths)
+            assert not any("vulkan" in path for path in paths)
+        if asset["id"].endswith("macos-arm64"):
+            assert any(path.endswith("libonnxruntime_providers_webgpu.dylib") for path in paths)
+
+
+def test_webgpu_pack_notice_names_dawn_dxc():
+    # SPEC-0013-R39 inspection: the pack notice names every redistributed
+    # component, not just the upstream wheel's Dawn entry.
+    notice = (
+        RECIPES / "webgpu-ep-windows-x64" / "SEEKY-NOTICE.txt"
+    ).read_text(encoding="utf-8")
+    for needle in ("ONNX Runtime", "Dawn", "DXC", "Agility SDK"):
+        assert needle in notice, needle

@@ -51,7 +51,7 @@ impl EngineConfigSnapshot {
     ) -> Result<Self> {
         let provider = match backend {
             Backend::Auto | Backend::Cpu => "cpu",
-            Backend::Cuda => "cuda",
+            Backend::WebGpu => "webgpu",
             Backend::Npu => "npu",
         };
         let models = match model {

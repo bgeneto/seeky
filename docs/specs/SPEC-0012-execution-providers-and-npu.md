@@ -2,18 +2,20 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (delegated: llm:gemini-4-neon@2026-11-30, ADR-0029; v0.5 revision for [ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md); v0.4 R1–R14 and R25–R30 base Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029)) |
-| Version | 0.5 |
-| Owner | Maintainer (v0.5 revision written by an agent under [ADR-0029](../adr/0029-autonomous-agent-operation.md)) |
-| Phase / work packages | Phase 5 — WP-5.1, WP-5.2, WP-5.3, WP-5.4, WP-5.5, WP-5.6, WP-5.7 (superseded by WP-5.8), WP-5.8, WP-5.9 |
-| Crates touched | `seeky-core` (public types), `seeky-infer` (provider layer and CUDA EP loader), `seeky-engine` (startup runtime-library choice, policy/config forwarding, and event forwarding only); `tools/model-export` and `tools/seeky-bench` report the numbers, never ship |
-| Governing docs | vision P1, P2, P4, P8; [ADR-0016](../adr/0016-cpu-first-npu-ready-execution.md), [ADR-0019](../adr/0019-single-inference-engine.md), [ADR-0022](../adr/0022-permissive-license-gate.md), [ADR-0025](../adr/0025-automatic-provider-opt-in-gpu-tier-full-speed.md), [ADR-0038](../adr/0038-release-1-0-cpu-only-npu-deferred.md), [ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md); [`architecture/inference-and-models.md`](../architecture/inference-and-models.md) §2–§3, §7; [`architecture/overview.md`](../architecture/overview.md) §4; [SPEC-0005](SPEC-0005-model-manifest-and-ort-adapter.md) §4.1–§4.4, [SPEC-0006](SPEC-0006-storage-index-backends-and-generations.md) §4.3 |
-| Benchmark gates | R3, R6, S5 (methodology §5); NPU vector parity (SPEC-0005 §4.1 thresholds, kill criterion K3); new-engine margin for the native OpenVINO path (methodology §8.6); CUDA 1.0 pack gate (ADR-0050 decision 9, WP-5.9: embedder parity, ≥ 2.0× T2 CPU indexing throughput with 95 % CI, S5 ≤ 1.5, R6 ≤ 3 s warm cache, peak RSS and peak VRAM reported) |
+| Status | Accepted (maintainer direction, 2026-11-30, ADR-0029; v0.6 revision for [ADR-0053](../adr/0053-webgpu-replaces-cuda.md), superseding the v0.5 CUDA revision; v0.4 R1–R14 and R25–R30 base Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029)) |
+| Version | 0.6 |
+| Owner | Maintainer (v0.6 revision written by an agent under [ADR-0029](../adr/0029-autonomous-agent-operation.md)) |
+| Phase / work packages | Phase 5 — WP-5.1, WP-5.2, WP-5.3, WP-5.4, WP-5.5, WP-5.6, WP-5.7 (superseded by WP-5.10), WP-5.10, WP-5.11 |
+| Crates touched | `seeky-core` (public types), `seeky-infer` (provider layer and WebGPU EP plugin registration), `seeky-engine` (policy/config forwarding and event forwarding only); `tools/seeky-bench` reports the numbers, never ships |
+| Governing docs | vision P1, P2, P4, P8; [ADR-0016](../adr/0016-cpu-first-npu-ready-execution.md), [ADR-0019](../adr/0019-single-inference-engine.md), [ADR-0022](../adr/0022-permissive-license-gate.md), [ADR-0025](../adr/0025-automatic-provider-opt-in-gpu-tier-full-speed.md), [ADR-0038](../adr/0038-release-1-0-cpu-only-npu-deferred.md), [ADR-0053](../adr/0053-webgpu-replaces-cuda.md); [`architecture/inference-and-models.md`](../architecture/inference-and-models.md) §2–§3, §7; [`architecture/overview.md`](../architecture/overview.md) §4; [SPEC-0005](SPEC-0005-model-manifest-and-ort-adapter.md) §4.1–§4.4, [SPEC-0006](SPEC-0006-storage-index-backends-and-generations.md) §4.3 |
+| Benchmark gates | R3, R6, S5 (methodology §5); NPU vector parity (SPEC-0005 §4.1 thresholds, kill criterion K3); new-engine margin for the native OpenVINO path (methodology §8.6); WebGPU 1.0 pack gate (ADR-0053 decision 10, WP-5.11: embedder parity, ≥ 2.0× T2 CPU indexing throughput with 95 % CI, S5 ≤ 1.5, R6 ≤ 3 s warm cache, peak RSS and peak VRAM reported, per-platform pack sizes) |
 
-> **Accepted (v0.5, ADR-0050; delegated: llm:gemini-4-neon@2026-11-30, ADR-0029).** Written to the [template](_template.md). The v0.4
-> provider-layer baseline (R1–R14, R25–R30) remains Accepted; v0.5 supersedes
-> R23/R24, amends R9, R10, and R30, and adds R31–R38 for the opt-in NVIDIA CUDA
-> acceleration pack (WP-5.8, WP-5.9).
+> **Accepted (v0.6, maintainer direction, 2026-11-30, ADR-0029).** Written to the
+> [template](_template.md). The v0.4 provider-layer baseline (R1–R14, R25–R30)
+> remains Accepted; v0.6 supersedes v0.5's R31–R38 (CUDA), amends R9, R10, and
+> R30 for the opt-in **WebGPU** pack, and adds R39–R46 (WP-5.10, WP-5.11).
+> R23/R24 and R31–R38 stay in §3.5/§3.7 as Superseded history and are never
+> reused.
 
 ## 1. Problem and goal
 
@@ -25,8 +27,8 @@ provider runs a given model component for a given workload, how that answer is
 measured rather than assumed, what happens when hardware, a driver, or an EP
 library changes, and how an NPU is reached with parity and fallback without ever
 breaking search. Today `Auto` is CPU-only by construction (SPEC-0005 §4.2
-comment) and the PoC CUDA path is still the implicit "accelerated" default in
-the surrounding documents.
+comment); CUDA has been removed, and the opt-in WebGPU pack defined here is the
+1.0 acceleration path (ADR-0053).
 
 This matters for the principles, not for a percentage: P1 says no GPU may ever
 be required, P2 says acceleration is reached through ONNX Runtime execution
@@ -55,9 +57,10 @@ silicon.
   shape-bucket dispatch); the public provider types and typed provider events in
   `seeky-core`; the shared provider contract that WP-5.3/WP-5.4/WP-5.5/WP-5.6
   instantiate; the WP-5.2 Intel NPU bake-off and the fate of the PoC native
-  OpenVINO path; the WP-5.8 opt-in NVIDIA CUDA execution provider (Windows x64
-  and Linux x64, superseding WP-5.7's CUDA freeze per ADR-0050) and the WP-5.9
-  CUDA shipping gate; the R3/R6/S5 accounting of an accelerator being active.
+  OpenVINO path; the WP-5.10 opt-in native WebGPU execution provider (Windows
+  x64 D3D12, Linux x64 Vulkan, macOS arm64 Metal, superseding WP-5.7 and the
+  CUDA wave per ADR-0053) and the WP-5.11 WebGPU shipping gate; the R3/R6/S5
+  accounting of an accelerator being active.
 - **Out:**
   - the model manifest, its variant/parity schema, and the inference traits —
     SPEC-0005 §4.1–§4.4 own them; this spec *reads* them and adds no field to
@@ -70,15 +73,14 @@ silicon.
     `parity_group` still cannot write (SPEC-0006-R32);
   - the GPU **quality tier** models (larger GPU-only models, ADR-0025 item 6,
     post-1.0);
-  - CUDA pack download, archive/member verification, and atomic pack
+  - WebGPU pack download, member verification, and atomic pack
     installation/removal — [SPEC-0013](SPEC-0013-provisioning-and-distribution.md)
-    v0.7 / WP-6.7 owns them; this spec consumes the installed pack and its
-    recorded vendor-terms acceptance;
-  - provider UI (labels, the provider override control, CUDA pack Settings row,
-    background-indexing switch, diagnostics) —
-    [SPEC-0014](SPEC-0014-desktop-experience.md) / WP-7.6 and WP-7.11;
-  - non-CUDA GPU APIs (DirectML, ROCm, TensorRT EP, Vulkan, Metal) — out of 1.0
-    (ADR-0050 decision 11);
+    v0.8 / WP-6.8 owns them; this spec consumes the installed plugin path;
+  - provider UI (labels, the provider override control, WebGPU pack Settings
+    row, background-indexing switch, diagnostics) —
+    [SPEC-0014](SPEC-0014-desktop-experience.md) / WP-7.6 and WP-7.12;
+  - every other GPU API (CUDA, DirectML, ROCm, TensorRT EP, oneAPI) — out of
+    1.0; CUDA is removed, not deferred (ADR-0053 decision 2);
   - OS-level power management beyond the `PowerState` input this spec consumes;
   - clean-machine and multi-device validation — WP-6.6 (SPEC-0013) and the
     hardware lanes.
@@ -100,8 +102,8 @@ linked). No requirement of this spec is implemented by an earlier work package.
 | SPEC-0012-R6 | When the provider layer loads a `(model_id, revision, variant_id, provider, ort_version, device_fingerprint)` tuple for the first time, it shall execute SPEC-0005-R17 unchanged: run the component's `parity.jsonl` through that session, cache the verified result against that same tuple, disable only that provider for that model on failure, and fall back to `Cpu`; it shall report through the existing `InferEvent::ParityVerified { passed: false }` and `InferEvent::ProviderFallback { reason: ParityFailed }`, may *additionally* record a per-driver-scoped refusal, and shall not replace, broaden, or restate SPEC-0005-R17's tuple or result as a provider-layer type of its own. | unit `parity_on_load_reuses_spec0005_tuple`; unit `parity_failure_disables_only_that_provider_for_that_model`; unit `parity_vectors_are_read_from_the_verified_manifest`; unit `parity_result_is_reported_through_infer_events_only`; `hw-tests` `npu_parity_gate_on_real_device` | Implemented (WP-5.1) |
 | SPEC-0012-R7 | If a provider fails to load, fails parity, or fails at runtime, then the engine shall serve the affected workload on CPU within the same call, deliver all-or-nothing results for that call (a failed micro-batch is redone on CPU, never partially returned), emit exactly one `ProviderFallback` per (component, provider, reason) per process, and never propagate the accelerator failure to the caller as a search error. | unit `load_failure_falls_back_to_cpu`; unit `runtime_failure_mid_batch_is_all_or_nothing`; unit `fallback_event_is_emitted_once_per_tuple`; integration `search_succeeds_when_every_accelerator_fails` | Implemented (WP-5.1) |
 | SPEC-0012-R8 | When `ProviderPolicy::Explicit(kind)` is set, the engine shall use that provider for every workload, fall back to CPU with a `ProviderFallback` event when it is unavailable or fails, and, for `Explicit(Cpu)`, use no accelerator at all; the shipped default shall remain `Auto`. | unit `explicit_provider_is_honoured`; unit `explicit_unavailable_provider_falls_back_to_cpu`; unit `explicit_cpu_disables_every_accelerator`; unit `default_policy_is_auto` | Implemented (WP-5.1) |
-| SPEC-0012-R9 | Provider selection shall read the implemented `GovernorHint` (SPEC-0005 §4.2) and `providers.use_gpu_for_background_indexing` (default `true` once the CUDA pack is installed, ADR-0050 decision 5): installing the opt-in CUDA pack counts as the explicit GPU opt-in of ADR-0025 item 3, so with the pack installed, `Indexing` may select the NVIDIA discrete GPU **on AC power** when `providers.use_gpu_for_background_indexing` is `true`; while `allow_discrete_gpu` is `false` (default mode) and either the machine is on battery, `power == Unknown`, or `providers.use_gpu_for_background_indexing` is `false`, `Indexing` shall not pick a discrete GPU; on battery in default mode, `Indexing` shall rank remaining candidates by measured `EnergySample` (an equal or unmeasured sample falls through to the workload metric, then CPU — §5.3); while `allow_discrete_gpu` is `true` (full-speed indexing, ADR-0025 item 4), a provisioned discrete GPU may serve `Indexing` including on battery (regardless of the background-indexing switch), with the battery state surfaced for the UI to show; `Query` selection shall ignore power state and the background-indexing switch in every mode and always take the fastest eligible provider; and `select_provider` shall be called for `Indexing` only when indexing is actually about to run, so a paused governor simply does not select. | unit `default_mode_never_selects_discrete_gpu_for_indexing`; unit `battery_prefers_lower_energy_provider_for_indexing`; unit `full_speed_may_select_discrete_gpu_for_indexing_on_battery`; unit `query_selection_ignores_power_state`; unit `no_indexing_selection_when_indexing_is_paused`; unit `cuda_pack_allows_gpu_for_indexing_on_ac_when_enabled`; unit `cuda_pack_refuses_gpu_for_indexing_on_battery_in_default_mode`; unit `cuda_pack_refuses_gpu_for_indexing_when_setting_off` | Open (amended v0.5, ADR-0050; WP-5.1 base implemented) |
-| SPEC-0012-R10 | Detecting accelerator hardware shall never download an asset, change the active model or variant, start an index build, or change ranked output; where an NVIDIA GPU is present on Windows x64 or Linux x64 with a driver meeting the CUDA pack's minimum driver version and the CUDA pack is not installed (ADR-0050 decision 8), the engine shall emit at most one `ProviderEvent::GpuTierOffered { provider: ProviderId { kind: Cuda, .. } }` and persist that the offer was raised, so no further offer is raised until the user resets it; detecting an NVIDIA GPU on an unsupported platform, with an insufficient driver, or with the pack already installed shall emit no offer; the dismissible control and its copy are SPEC-0014 / WP-7.11's, not this spec's. | unit `hardware_detection_triggers_no_download_or_reindex`; unit `gpu_tier_offer_is_emitted_at_most_once`; unit `gpu_tier_offer_state_is_persisted_and_resettable`; integration `ranked_output_is_unchanged_by_hardware_presence`; unit `cuda_offer_requires_supported_platform_and_minimum_driver`; unit `cuda_offer_is_not_emitted_when_pack_installed` | Open (amended v0.5, ADR-0050; WP-5.1 base implemented) |
+| SPEC-0012-R9 | Provider selection shall read the implemented `GovernorHint` (SPEC-0005 §4.2) and `providers.use_gpu_for_background_indexing` (default `true` once the WebGPU pack is installed, ADR-0053 decision 8): installing the opt-in pack counts as the explicit GPU opt-in of ADR-0025 item 3, so with the pack installed, `Indexing` may select the WebGPU discrete GPU **on AC power** when `providers.use_gpu_for_background_indexing` is `true`; while `allow_discrete_gpu` is `false` (default mode) and either the machine is on battery, `power == Unknown`, or `providers.use_gpu_for_background_indexing` is `false`, `Indexing` shall not pick a discrete GPU; on battery in default mode, `Indexing` shall rank remaining candidates by measured `EnergySample` (an equal or unmeasured sample falls through to the workload metric, then CPU — §5.3); while `allow_discrete_gpu` is `true` (full-speed indexing, ADR-0025 item 4), a provisioned discrete GPU may serve `Indexing` including on battery (regardless of the background-indexing switch), with the battery state surfaced for the UI to show; `Query` selection shall ignore power state and the background-indexing switch in every mode and always take the fastest eligible provider; and `select_provider` shall be called for `Indexing` only when indexing is actually about to run, so a paused governor simply does not select. | unit `default_mode_never_selects_discrete_gpu_for_indexing`; unit `battery_prefers_lower_energy_provider_for_indexing`; unit `full_speed_may_select_discrete_gpu_for_indexing_on_battery`; unit `query_selection_ignores_power_state`; unit `no_indexing_selection_when_indexing_is_paused`; unit `webgpu_pack_allows_gpu_for_indexing_on_ac_when_enabled`; unit `webgpu_pack_refuses_gpu_for_indexing_on_battery_in_default_mode`; unit `webgpu_pack_refuses_gpu_for_indexing_when_setting_off` | Open (amended v0.6, ADR-0053; WP-5.1 base implemented) |
+| SPEC-0012-R10 | Detecting accelerator hardware shall never download an asset, change the active model or variant, start an index build, or change ranked output; where a supported GPU is present on a WebGPU platform and the WebGPU pack is not installed (ADR-0053 decision 8), the engine shall emit at most one `ProviderEvent::GpuTierOffered { provider: ProviderId { kind: WebGpu, .. } }` and persist that the offer was raised, so no further offer is raised until the user resets it; detecting a GPU on an unsupported platform or architecture, or with the pack already installed, shall emit no offer; the dismissible control and its copy are SPEC-0014 / WP-7.12's, not this spec's. | unit `hardware_detection_triggers_no_download_or_reindex`; unit `gpu_tier_offer_is_emitted_at_most_once`; unit `gpu_tier_offer_state_is_persisted_and_resettable`; integration `ranked_output_is_unchanged_by_hardware_presence`; unit `webgpu_offer_requires_supported_platform`; unit `webgpu_offer_is_not_emitted_when_pack_installed` | Open (amended v0.6, ADR-0053; WP-5.1 base implemented) |
 | SPEC-0012-R11 | Provider observability shall be the union of the new `ProviderEvent` (§4.3) and the existing `InferEvent::ProviderFallback` / `InferEvent::ParityVerified` (SPEC-0005 §4.4, unchanged); every `ProviderEvent` shall carry public identifiers only (model ID, revision, component, variant ID, provider, reason) and never a file path, user name, document content, query text, or score; the diagnostic surface shall be a `ProviderDiagnostics` envelope carrying `PROVIDER_DIAGNOSTICS_SCHEMA_VERSION`, whose JSON round-trip is golden-tested, and a new event variant shall bump that constant; the provider layer shall contain no network client and no telemetry sink. | unit `provider_events_serialize_without_paths_or_content`; unit `provider_diagnostics_roundtrips_every_variant`; unit `diagnostics_schema_version_covers_every_variant`; inspection `seeky_infer_has_no_network_dependency` | Implemented (WP-5.1) |
 | SPEC-0012-R12 | When the provider policy changes, the engine shall apply it to sessions created afterwards without a restart, and shall not change the active model, variant, `parity_group`, `space_key`, index generation, or the ranked output beyond the manifest parity tolerance. | integration `policy_change_applies_to_new_sessions`; integration `provider_change_does_not_change_space_recipe`; integration `provider_change_keeps_ranked_output_within_parity_tolerance` | Implemented (WP-5.1) |
 | SPEC-0012-R13 | While a provider is loading, compiling, or being measured, the engine shall serve every query on the already-ready provider (CPU at minimum) without waiting for that work to finish, and shall not hold the query session mutex across provider work. | unit `query_during_cold_compile_is_served_by_cpu`; unit `provider_work_never_holds_query_session_mutex` | Implemented (WP-5.1) |
@@ -134,15 +136,15 @@ hardware-gated parity test.
 |---|---|---|---|
 | SPEC-0012-R22 | When an execution provider is supplied by the operating system through Windows ML, the engine shall model it as `EpSupplier::WindowsMl` over the same `ProviderKind`, apply every rule of §3.1 unchanged, keep the manifest free of a supplier value, and record the supplier in diagnostics; choosing a supplier shall not change the model, variant, `parity_group`, `space_key`, or the index generation. | unit `windows_ml_supplier_maps_to_the_same_provider_kind`; unit `supplier_choice_does_not_change_space_recipe`; unit `manifest_has_no_supplier_field`; committed WP-5.6 report plus ADR | Open |
 
-### 3.5 WP-5.7 — CUDA freeze and removal (Superseded by ADR-0050 / WP-5.8)
+### 3.5 WP-5.7 — CUDA freeze and removal (Superseded by ADR-0053)
 
-R23 and R24 are retained for traceability and never reused. [ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md)
-supersedes the CUDA freeze with §3.7 (R31–R38).
+R23 and R24 are retained for traceability and never reused. [ADR-0053](../adr/0053-webgpu-replaces-cuda.md)
+removes the CUDA surface entirely; §3.7 (R39–R46) defines the WebGPU provider.
 
 | ID | Requirement | Verification | Status |
 |---|---|---|---|
-| SPEC-0012-R23 | The engine shall never select `ProviderKind::Cuda` under `Auto`, shall never offer it in a provider choice, shall never provision a CUDA runtime, and shall report a variant whose only declared provider is `Cuda` as unusable with `ProviderRefused` instead of loading it. | unit `auto_never_selects_cuda`; unit `cuda_only_variant_is_reported_unusable`; unit `cuda_is_not_provisionable` | Superseded (ADR-0050) |
-| SPEC-0012-R24 | Any remaining CUDA code path shall be behind a non-default cargo feature that is absent from release builds and from the default workspace feature set, and the removal shall leave the CPU and NPU paths unchanged. | inspection `cuda_code_is_feature_gated_and_not_default`; existing CPU and NPU tests pass unchanged | Superseded (ADR-0050) |
+| SPEC-0012-R23 | The engine shall never select `ProviderKind::Cuda` under `Auto`, shall never offer it in a provider choice, shall never provision a CUDA runtime, and shall report a variant whose only declared provider is `Cuda` as unusable with `ProviderRefused` instead of loading it. | unit `auto_never_selects_cuda`; unit `cuda_only_variant_is_reported_unusable`; unit `cuda_is_not_provisionable` | Superseded (ADR-0053; CUDA removed) |
+| SPEC-0012-R24 | Any remaining CUDA code path shall be behind a non-default cargo feature that is absent from release builds and from the default workspace feature set, and the removal shall leave the CPU and NPU paths unchanged. | inspection `cuda_code_is_feature_gated_and_not_default`; existing CPU and NPU tests pass unchanged | Superseded (ADR-0053; CUDA removed) |
 
 ### 3.6 Cross-cutting — budgets, energy, privacy
 
@@ -153,20 +155,33 @@ supersedes the CUDA freeze with §3.7 (R31–R38).
 | SPEC-0012-R27 | Enabling an accelerator, and running `full_speed`, shall not push the S5 interference ratio above 1.5; queries shall still preempt indexing (ADR-0025 item 4). | gate S5 (§6.2); unit `gate_s5_interference_with_accelerator` | Open |
 | SPEC-0012-R28 | The engine shall record an energy sample per workload and provider where the platform exposes a counter, record `Unavailable` where it does not (never an estimate), and every provider report shall state energy per 1 000 passages for indexing and per 1 000 queries for query embedding. | unit `energy_is_unavailable_without_a_counter`; unit `energy_sample_schema_is_versioned`; committed reports (WP-5.2–WP-5.6) | Open |
 | SPEC-0012-R29 | Every provider-layer output — events, diagnostics, measurement records, and compiled-cache keys — shall contain no document content, query text, user path, host name, or account identifier, and shall send nothing over the network. | unit `measurement_records_contain_no_user_data`; unit `compiled_cache_key_contains_only_public_identifiers`; inspection `provider_layer_has_no_network_or_telemetry`; traffic capture reviewed in WP-6.6 | Open |
-| SPEC-0012-R30 | Before a vendor execution-provider binary (OpenVINO, QNN, VitisAI, CoreML, or any Windows ML-supplied EP) is published as an asset or loaded, its redistribution terms and those of its required runtime pieces shall be recorded and pass ADR-0022, and the engine shall refuse a binary whose recorded status is not `allowed` with `ProviderRefused { LicenceRefused }`; a `review_required` EP binary is refused **even when** SPEC-0005's `allow_review_required_license` flag is set, because that flag governs model weights and this rule governs shipped vendor runtimes; where the terms are unclear, the work package shall stop and the item shall go to the maintainer queue rather than ship. For a `vendor_user_accepted` runtime (restricted solely to the NVIDIA CUDA, cuBLAS, cuFFT, and cuDNN redistributables named by ADR-0050 decision 7), the engine shall verify before loading any file that a local acceptance record (SPEC-0013-R36) exists matching the exact `terms_id` and `terms_version` pinned in the manifest; without a matching local acceptance record, the engine shall refuse to load the library with `ProviderRefused { LicenceRefused }` (internal `ProviderError::Licence`). | unit `ep_binary_licence_must_be_allowed_before_load`; unit `review_required_ep_is_refused_even_with_the_model_licence_flag`; unit `vendor_user_accepted_cuda_lib_refused_without_acceptance`; unit `vendor_user_accepted_cuda_lib_refused_on_terms_version_mismatch`; unit `vendor_user_accepted_cuda_lib_allowed_with_matching_acceptance`; inspection `every_ep_asset_has_an_adr0022_record`; WP-5.2–WP-5.6 reports record licence and status per EP; plan §16 item | Open (amended v0.5, ADR-0050; WP-5.1 base implemented) |
+| SPEC-0012-R30 | Before a vendor execution-provider binary (OpenVINO, QNN, VitisAI, CoreML, or any Windows ML-supplied EP) is published as an asset or loaded, its redistribution terms and those of its required runtime pieces shall be recorded and pass ADR-0022, and the engine shall refuse a binary whose recorded status is not `allowed` with `ProviderRefused { LicenceRefused }`; a `review_required` EP binary is refused **even when** SPEC-0005's `allow_review_required_license` flag is set, because that flag governs model weights and this rule governs shipped vendor runtimes; where the terms are unclear, the work package shall stop and the item shall go to the maintainer queue rather than ship. The native WebGPU plugin and the ONNX Runtime build are MIT and shall be recorded as `allowed` normal assets; 1.0 uses no `vendor_user_accepted` runtime and no local terms-acceptance record (ADR-0053 decision 9). | unit `ep_binary_licence_must_be_allowed_before_load`; unit `review_required_ep_is_refused_even_with_the_model_licence_flag`; unit `webgpu_plugin_is_mit_and_allowed`; inspection `every_ep_asset_has_an_adr0022_record`; WP-5.2–WP-5.6 reports record licence and status per EP; plan §16 item | Open (amended v0.6, ADR-0053; WP-5.1 base implemented) |
 
-### 3.7 WP-5.8 & WP-5.9 — Opt-in NVIDIA CUDA execution provider (ADR-0050)
+### 3.7 WP-5.10 & WP-5.11 — Opt-in WebGPU execution provider (ADR-0053)
+
+R31–R38 were the v0.5 CUDA requirements. They are **Superseded by
+[ADR-0053](../adr/0053-webgpu-replaces-cuda.md)** and were never implemented;
+the IDs stay in the record and are never reused. The WebGPU requirements are
+R39–R46.
 
 | ID | Requirement | Verification | Status |
 |---|---|---|---|
-| SPEC-0012-R31 | When the CUDA acceleration pack is installed and its `vendor_user_accepted` terms acceptance is verified (R30), the engine shall load the CUDA-enabled ONNX Runtime core library from the asset cache for the whole process at startup; when the pack is absent, incomplete, or unaccepted, it shall load the CPU ONNX Runtime build exactly as before. Installing or removing the pack shall take effect at the next application start (one ORT library is loaded per process), while `ProviderPolicy` changes shall continue to apply to new sessions without a restart (R12). In a release build, both the ORT core library and every NVIDIA dependency shall load strictly from absolute paths inside the asset cache, without reading or mutating `PATH`, `ORT_DYLIB_PATH`, `LD_LIBRARY_PATH`, or `DYLD_LIBRARY_PATH` (R2 unchanged). | unit `cuda_pack_selects_gpu_ort_build_at_startup`; unit `missing_or_unaccepted_pack_loads_cpu_ort_build`; unit `cuda_ep_loads_only_from_asset_cache_in_release`; unit `cuda_init_never_mutates_process_environment`; `hw-tests` `cuda_ort_cpu_provider_matches_cpu_ort_vectors` | Open |
-| SPEC-0012-R32 | Before registering the CUDA execution provider, `seeky-infer` shall preload each required NVIDIA shared library (CUDA runtime, cuBLASLt, cuBLAS, cuFFT, cuDNN core and sub-libraries, and ORT shared/CUDA provider libraries as needed) by its exact absolute path inside the asset-cache pack directory in a fixed topological dependency order (§5.15, D-0144), inside one audited `unsafe` module with `// SAFETY:` comments (reusing `libloading`, already in the workspace dependency tree via `ort`), and shall retain the loaded handles for the lifetime of the process so the OS loader satisfies CUDA EP symbol resolution without touching `PATH` or `LD_LIBRARY_PATH`. If any preload fails, preloading shall abort cleanly and fall back to CPU with `ProviderRefusal::LoadFailed`. | unit `nvidia_preload_order_is_topologically_valid_per_platform`; unit `nvidia_preload_rejects_path_outside_asset_cache`; unit `nvidia_preload_failure_falls_back_to_cpu`; `hw-tests` `cuda_preload_and_registration_succeed_without_path_mutation` | Open |
-| SPEC-0012-R33 | Every model component loaded on `ProviderKind::Cuda` (text embedder, reranker when enabled, OCR models) shall execute SPEC-0005-R17 parity-on-load unchanged against its committed CPU reference vectors, keyed by the existing `(model_id, revision, variant_id, provider, ort_version, device_fingerprint)` tuple; a component that fails parity shall disable `Cuda` for that component only and serve it on CPU, without changing the model, variant, `space_key`, index generation, or parity tolerance. | unit `cuda_parity_failure_disables_only_failing_component`; unit `cuda_parity_reuses_spec0005_tuple_and_tolerance`; `hw-tests` `cuda_default_embedder_meets_parity_tolerance` | Open |
-| SPEC-0012-R34 | `ProviderPolicy::Auto` shall select `Cuda` for a workload (`Query` or `Indexing`) only when the pack is installed, an NVIDIA GPU with a supported driver is present, parity has passed for that component (R33), the power and background-indexing policy permits it (R9), and its measured workload metric beats CPU by at least `providers.auto_min_improvement`; there shall be no fixed GPU-first order. `ProviderPolicy::Explicit(Cuda)` (and `Backend::Cuda` in the engine selector) shall target `Cuda` for every workload when eligible and fall back to CPU with `ProviderFallback` on any unavailability, load, parity, or runtime failure (R7, R8). | unit `auto_selects_cuda_only_when_measured_faster_than_cpu`; unit `auto_keeps_cpu_for_query_when_cuda_is_slower_on_batch1`; unit `explicit_cuda_and_backend_cuda_resolve_to_cuda_with_cpu_fallback` | Open |
-| SPEC-0012-R35 | When `Cuda` is probed or requested on a machine with no NVIDIA GPU, on an unsupported OS/architecture (not Windows x64 or Linux x64), or with an NVIDIA driver below the pack's declared minimum driver version, the provider layer shall refuse `Cuda` with a typed `ProviderRefusal` (`NotPresent` for missing GPU or unsupported platform, `DriverUnsupported` for an older driver), emit `ProviderEvent::ProviderRefused`, and serve all workloads on CPU with no panic and no search error. | unit `cuda_refused_not_present_without_nvidia_gpu`; unit `cuda_refused_not_present_on_unsupported_platform`; unit `cuda_refused_driver_unsupported_below_minimum` | Open |
-| SPEC-0012-R36 | When registering the CUDA execution provider on a session, `seeky-infer` shall configure deterministic, bounded EP options justified in §5.15: `cudnn_conv_algo_search = Heuristic` (never `Exhaustive`), `arena_extend_strategy = SameAsRequested`, a bounded GPU memory arena ceiling (`providers.cuda_mem_limit_bytes`, default `0` = auto-bounded to at most 50 % of free VRAM or an explicit configured byte cap), and `do_copy_in_default_stream = true`. | unit `cuda_ep_options_use_heuristic_cudnn_and_same_as_requested_arena`; unit `cuda_ep_options_apply_bounded_memory_limit_and_default_stream_copy` | Open |
-| SPEC-0012-R37 | WP-5.8 shall delete the `cuda-poc` Cargo feature, `crates/seeky-infer/src/cuda_poc.rs`, its release build guard, `ProviderKind::frozen_refusal`, and `ProviderRefusal::CudaFrozen`, replacing `crates/seeky-infer/tests/cuda_freeze.rs` with tests of the real CUDA path while leaving all existing CPU and NPU tests unchanged and passing. | inspection `no_cuda_poc_feature_or_freeze_refusal_in_workspace`; existing CPU and NPU tests pass unchanged | Open |
-| SPEC-0012-R38 | Before the CUDA pack is offered in Release 1.0, a committed WP-5.9 report on the maintainer workstation's NVIDIA GPU (measured separately from every T1 CPU locked budget) shall report per-component parity (mean cosine and Recall@100 against the CPU reference), indexing passages/s on `sdc-s` with 95 % CI for T2 CPU and CUDA, batch-1 query p50/p95, S5 interference with CUDA indexing active, R6 warm-cache cold start with the pack installed, peak RSS, peak VRAM, and per-platform pack download and installed sizes; shipping the pack requires embedder parity passing SPEC-0005 §4.1 thresholds, CUDA indexing throughput ≥ 2.0× T2 CPU, S5 ≤ 1.5, and R6 ≤ 3 s. If the gate fails, the pack is not offered in 1.0 through a superseding ADR, never silently. | gate CUDA 1.0 pack (WP-5.9 report, §6.2); unit `cuda_gate_verdict_checks_all_decision9_criteria` | Open |
+| SPEC-0012-R31 | (Superseded) When the CUDA acceleration pack is installed and its `vendor_user_accepted` terms acceptance is verified, the engine loads the CUDA-enabled ONNX Runtime core library for the process; absent or unaccepted, it loads the CPU build. | — | Superseded (ADR-0053) |
+| SPEC-0012-R32 | (Superseded) Before registering the CUDA execution provider, `seeky-infer` preloads each required NVIDIA shared library by absolute path in topological order inside the asset cache, without touching `PATH` or `LD_LIBRARY_PATH`. | — | Superseded (ADR-0053) |
+| SPEC-0012-R33 | (Superseded) Every component loaded on `ProviderKind::Cuda` executes parity-on-load unchanged; a failure disables CUDA for that component only. | — | Superseded (ADR-0053) |
+| SPEC-0012-R34 | (Superseded) `Auto` selects `Cuda` only when installed, present, parity-validated, power-permitted, and measured faster; `Explicit(Cuda)`/`Backend::Cuda` target it with CPU fallback. | — | Superseded (ADR-0053) |
+| SPEC-0012-R35 | (Superseded) `Cuda` is refused with `NotPresent` or `DriverUnsupported` on unsupported hardware and the engine serves CPU. | — | Superseded (ADR-0053) |
+| SPEC-0012-R36 | (Superseded) CUDA sessions use deterministic, bounded EP options (heuristic cuDNN, same-as-requested arena, memory ceiling, default-stream copy). | — | Superseded (ADR-0053) |
+| SPEC-0012-R37 | (Superseded) WP-5.8 deletes the `cuda-poc` feature, `cuda_poc.rs`, the release guard, `ProviderKind::frozen_refusal`, and `ProviderRefusal::CudaFrozen`. | — | Superseded (ADR-0053) |
+| SPEC-0012-R38 | (Superseded) The WP-5.9 CUDA gate report decides whether the CUDA pack is offered in 1.0. | — | Superseded (ADR-0053) |
+| SPEC-0012-R39 | Where the opt-in WebGPU pack is installed, the engine shall register the plugin library from its absolute path inside the asset cache when the first WebGPU session is created, using ONNX Runtime 1.32.x and the EP-plugin API (`Environment::register_ep_library` plus `SessionBuilder::with_devices`); it shall attach the discovered WebGPU EP device with the platform's Dawn backend, keep the CPU execution provider available for graph nodes the WebGPU kernels do not cover, and leave every CPU-only session unchanged; installing or removing the pack shall take effect at the next application start, while `ProviderPolicy` changes shall continue to apply to new sessions without a restart (R12); no `PATH`, `ORT_DYLIB_PATH`, `LD_LIBRARY_PATH`, or `DYLD_LIBRARY_PATH` shall be read or mutated (R2 unchanged). | unit `webgpu_default_embedder_matches_cpu_reference`; unit `webgpu_pack_absent_leaves_cpu_sessions_unchanged`; unit `webgpu_init_never_mutates_process_environment`; `hw-tests` `webgpu_cpu_provider_matches_cpu_reference` | Open |
+| SPEC-0012-R40 | The WebGPU provider shall be offered on Windows x64 through Direct3D 12, Linux x64 through Vulkan, and macOS arm64 through Metal; on any other OS/architecture it shall be refused with `ProviderRefusal::NotPresent` before a library is loaded, and a machine with no GPU shall be refused the same way. Windows arm64 and Linux arm64 shall not be offered in 1.0 even though the plugin supports them, until the WP-5.11 gate is run there and the platform matrix is updated. | unit `webgpu_is_supported_on_the_shipped_platforms`; unit `webgpu_is_supported_on_the_shipped_platforms`; unit `webgpu_refuses_a_machine_without_a_gpu`; unit `webgpu_is_supported_on_the_shipped_platforms` | Open |
+| SPEC-0012-R41 | When the pack is not installed, the engine shall report `ProviderState::Refused(ProviderRefusal::NotProvisioned)` and count no library bytes; when the plugin is present but fails to register or exposes no GPU device, the engine shall fall back to CPU with `InferEvent::ProviderFallback { reason: LoadFailed }` and `ProviderEvent::ProviderRefused`, never a panic or a search error. | unit `webgpu_reports_not_provisioned_until_the_plugin_is_configured`; unit `webgpu_registration_failure_falls_back_to_cpu`; unit `webgpu_no_device_falls_back_to_cpu` | Open |
+| SPEC-0012-R42 | Every model component loaded on `ProviderKind::WebGpu` (text embedder, reranker when enabled, OCR models) shall execute SPEC-0005-R17 parity-on-load unchanged against its committed CPU reference vectors, keyed by the existing `(model_id, revision, variant_id, provider, ort_version, device_fingerprint)` tuple; a component that fails parity shall disable WebGPU for that component only and serve it on CPU, without changing the model, variant, `space_key`, index generation, or parity tolerance. ONNX Runtime may leave unsupported graph nodes on CPU; the parity verdict, not node placement, decides whether the component may serve. | unit `webgpu_parity_failure_disables_only_failing_component`; unit `webgpu_parity_reuses_spec0005_tuple_and_tolerance`; `hw-tests` `webgpu_default_embedder_meets_parity_tolerance` | Open |
+| SPEC-0012-R43 | `ProviderPolicy::Auto` shall select `WebGpu` for a workload (`Query` or `Indexing`) only when the pack is installed, a supported GPU is present, parity has passed for that component (R42), the power and background-indexing policy permits it (R9), and its measured workload metric beats CPU by at least `providers.auto_min_improvement`; there shall be no fixed GPU-first order. `ProviderPolicy::Explicit(WebGpu)` (and `Backend::WebGpu` in the engine selector) shall target `WebGpu` for every workload when eligible and fall back to CPU with `ProviderFallback` on any unavailability, load, parity, or runtime failure (R7, R8). | unit `auto_selects_webgpu_only_when_measured_faster_than_cpu`; unit `auto_keeps_cpu_for_query_when_webgpu_is_slower_on_batch1`; unit `explicit_webgpu_and_backend_webgpu_resolve_to_webgpu_with_cpu_fallback` | Open |
+| SPEC-0012-R44 | When registering the WebGPU execution provider on a session, `seeky-infer` shall set the platform Dawn backend (`D3D12` on Windows, `Vulkan` on Linux, `Metal` on macOS) and a high-performance power preference, and shall select the ORT EP device by its discovered identity; it shall not enable exhaustive autotuning, shall not force a CPU-only graph, and shall not set a device option that changes the model, precision, or parity tolerance. The first adapter (index 0) is the default; a multi-GPU adapter override is post-1.0. | unit `ep_options_use_the_platform_backend_and_high_performance`; unit `webgpu_ep_options_do_not_change_precision_or_parity` | Open |
+| SPEC-0012-R45 | The workspace shall contain no CUDA implementation or 1.0 CUDA surface: no `ProviderKind::Cuda`, `Backend::Cuda`, `cuda-poc` feature, `cuda_poc.rs`, `ProviderRefusal::CudaFrozen`, CUDA pack, CUDA offer, CUDA Settings row, NVIDIA origin, or `vendor_user_accepted` runtime; historical ADR-0050, R23/R24, and R31–R38 remain as Superseded records only. | inspection `no_cuda_implementation_or_1_0_surface`; unit `provider_kind_serializes_webgpu_and_has_no_cuda`; unit `backend_parse_accepts_webgpu_and_rejects_cuda` | Open |
+| SPEC-0012-R46 | Before the WebGPU pack is offered in Release 1.0, a committed WP-5.11 report on the maintainer workstation's GPU (measured separately from every T1 CPU locked budget) shall report per-component parity (mean cosine and Recall@100 against the CPU reference), indexing passages/s on `sdc-s` with 95 % CI for T2 CPU and WebGPU, batch-1 query p50/p95, S5 interference with WebGPU indexing active, R6 warm-cache cold start with the pack installed, peak RSS, peak VRAM, and per-platform pack download and installed sizes; shipping the pack requires embedder parity passing SPEC-0005 §4.1 thresholds, WebGPU indexing throughput ≥ 2.0× T2 CPU, S5 ≤ 1.5, and R6 ≤ 3 s. If the gate fails, the pack is not offered in 1.0 through a superseding ADR, never silently. | gate WebGPU 1.0 pack (WP-5.11 report, §6.2); unit `webgpu_gate_verdict_checks_all_decision10_criteria` | Open |
 
 ## 4. Interfaces
 
@@ -178,8 +193,8 @@ SPEC-0001-R14); implementation lives in `seeky-infer`.
 
 ```rust
 /// Reuses SPEC-0005 §4.1 `ProviderKind` unchanged: Cpu, OpenVino, Qnn, VitisAi,
-/// CoreMl, Cuda. `Cuda` is enabled when the opt-in CUDA pack is installed and
-/// accepted (R30–R37, ADR-0050).
+/// CoreMl, WebGpu. `WebGpu` is enabled when the opt-in pack is installed and
+/// parity-validated (R39–R46, ADR-0053); CUDA is not a provider kind.
 pub enum EpSupplier { Native, WindowsMl }
 
 pub struct ProviderId {
@@ -209,7 +224,6 @@ pub struct NpuInfo {
 pub struct GpuInfo {
     pub vendor: GpuVendor,
     pub is_discrete: bool,
-    pub driver_version: Option<String>, // public NVIDIA/GPU driver version for R10/R35; None when unavailable
     pub device_index: u8,
 }
 
@@ -249,10 +263,11 @@ pub struct ProviderAvailability {
 pub enum ProviderRefusal {
     NotProvisioned, NotPresent, DriverUnsupported, ParityFailed,
     BudgetExceeded, NotFasterThanCpu, PowerPolicy, LoadFailed,
-    LicenceRefused,   // ADR-0022 status not `allowed`, or missing/mismatched `vendor_user_accepted` record (R30)
+    LicenceRefused,   // ADR-0022 status is not `allowed` (R30)
 }
-// Note: `CudaFrozen` (v0.4) is deleted by WP-5.8 (R37, ADR-0050). `PROVIDER_DIAGNOSTICS_SCHEMA_VERSION`
-// remains 1 because `ProviderEvent` gains no variant and the pre-1.0 freeze refusal is retired.
+// Note: `CudaFrozen` (v0.4) was removed with the CUDA surface (ADR-0053).
+// `PROVIDER_DIAGNOSTICS_SCHEMA_VERSION` remains 1 because `ProviderEvent`
+// gains no variant and the pre-1.0 freeze refusal is retired.
 
 pub struct EnergySample { pub microjoules_per_item: Option<u64> } // None = Unavailable
 
@@ -399,8 +414,7 @@ pub(crate) struct CompiledCacheKey {
 | `providers.compile_timeout_ms` | `120000` per EP-context compile | WP-5.2 |
 | `providers.compiled_cache_enabled` | `true` | WP-5.2 |
 | `providers.energy_reporting` | `true` | WP-5.2; ADR-0025 |
-| `providers.use_gpu_for_background_indexing` | `true` (active only when the opt-in CUDA pack is installed) | WP-5.8; ADR-0050 decision 5 |
-| `providers.cuda_mem_limit_bytes` | `0` (auto-bounded to ≤ 50 % of free VRAM; non-zero sets an explicit byte cap) | WP-5.8; R36 |
+| `providers.use_gpu_for_background_indexing` | `true` (active only when the opt-in WebGPU pack is installed) | WP-5.10; ADR-0053 decision 8 |
 
 ## 5. Behavior details
 
@@ -440,15 +454,14 @@ subprocess shell.
 
 1. Build `ProviderAvailability` from the profile and the installed asset set.
 2. Drop providers refused by policy or preconditions:
-   - `Cuda` when the CUDA pack is not installed (`NotProvisioned`), its
-     `vendor_user_accepted` acceptance is absent or mismatched
-     (`LicenceRefused`, R30), no NVIDIA GPU is present or the platform is not
-     Windows/Linux x64 (`NotPresent`, R35), or the NVIDIA driver is below the
-     pack's declared minimum (`DriverUnsupported`, R35);
+   - `WebGpu` when the pack is not installed (`NotProvisioned`), no supported
+     GPU is present or the platform/architecture is not one of Windows x64,
+     Linux x64, or macOS arm64 (`NotPresent`, R40), or the plugin or its device
+     cannot be registered (`LoadFailed`, R41);
    - a discrete GPU for `Indexing` when `GovernorHint::allow_discrete_gpu` is
-     `false` (default mode) **unless** the opt-in CUDA pack is installed,
+     `false` (default mode) **unless** the opt-in WebGPU pack is installed,
      `power == Ac`, and `providers.use_gpu_for_background_indexing` is `true`
-     (ADR-0050 decision 5, R9). On battery (or `PowerState::Unknown`) in
+     (ADR-0053 decision 8, R9). On battery (or `PowerState::Unknown`) in
      default mode, or when `use_gpu_for_background_indexing` is `false`, a
      discrete GPU is refused for `Indexing` with `PowerPolicy`. When
      `GovernorHint::allow_discrete_gpu` is `true` (full-speed indexing), a
@@ -543,12 +556,13 @@ consumes the same samples for the battery preference.
 | EP library absent, or outside the cache in a release build | `ProviderEvent::ProviderRefused { NotProvisioned }`; internal `ProviderError::Library` → `InferError::ProviderUnavailable { provider }` |
 | Library present, load fails | `InferEvent::ProviderFallback { LoadFailed }` |
 | Parity below tolerance | `InferEvent::ParityVerified { passed: false }` + `ProviderFallback { ParityFailed }` (SPEC-0005-R17) |
-| EP binary licence not `allowed`, or `review_required`, or `vendor_user_accepted` acceptance missing/mismatched | `ProviderEvent::ProviderRefused { LicenceRefused }` (R30) |
+| EP binary licence not `allowed` or `review_required` | `ProviderEvent::ProviderRefused { LicenceRefused }` (R30) |
 | Runtime failure mid-batch | `ProviderFallback { RuntimeFailed }`, CPU retry |
 | Variant/EP mismatch | `InferEvent::NoCompatibleVariant` (SPEC-0005) |
 | Input exceeds the representable buckets | `InferError::ShapeMismatch` (typed, no truncation) |
-| CUDA requested without NVIDIA GPU or on unsupported OS/arch | `ProviderRefused { NotPresent }` + CPU (R35) |
-| CUDA requested with NVIDIA driver below pack minimum | `ProviderRefused { DriverUnsupported }` + CPU (R35) |
+| WebGPU requested without a supported GPU or on unsupported OS/arch | `ProviderRefused { NotPresent }` + CPU (R40) |
+| WebGPU plugin absent | `ProviderRefused { NotProvisioned }` + CPU (R41) |
+| WebGPU plugin or device registration fails | `ProviderFallback { LoadFailed }` + CPU (R41) |
 
 No provider failure adds an `InferError` variant: the crate-internal
 `ProviderError` (`Library`, `Compile`, `Measure`, `Licence`) is mapped onto the
@@ -602,69 +616,68 @@ uses for every other provisioned asset, so one rule covers both specs.
 A supplier or a manifest `providers` value for Windows ML would be a SPEC-0005
 change and is **not** proposed here (§7 Q1).
 
-### 5.15 NVIDIA shared-library preloading and CUDA EP options (R31, R32, R36; D-0144)
+### 5.15 WebGPU plugin registration and EP options (R39, R40, R44)
 
-**Problem.** ONNX Runtime's CUDA execution provider (`onnxruntime_providers_cuda`)
-depends on NVIDIA's CUDA runtime, cuBLAS/cuBLASLt, cuFFT, and cuDNN shared
-libraries. SPEC-0012-R2 forbids reading or mutating `PATH`, `ORT_DYLIB_PATH`,
-`LD_LIBRARY_PATH`, or `DYLD_LIBRARY_PATH` in any build. Relying on a
-user-installed system CUDA Toolkit is also forbidden (ADR-0050).
+**Problem.** ONNX Runtime's native WebGPU provider is a separate EP plugin
+library (`onnxruntime_providers_webgpu` on Windows, `libonnxruntime_providers_webgpu`
+on Linux/macOS) that ORT loads only after an explicit registration call. The
+plugin uses Dawn, which needs a platform graphics backend and, on Windows, the
+DXC shader compiler and optionally the Agility SDK files that ship beside it.
+SPEC-0012-R2 forbids reading or mutating `PATH`, `ORT_DYLIB_PATH`,
+`LD_LIBRARY_PATH`, or `DYLD_LIBRARY_PATH`.
 
-**Resolution (decision log D-0144).** All extracted NVIDIA shared libraries are
-installed into the app-controlled asset cache (SPEC-0013-R35). Before
-registering the CUDA EP on any session, `seeky-infer` preloads each library by
-its **exact absolute path** inside the asset cache in topological dependency
-order (leaves before dependents), inside one audited `unsafe` module in
-`seeky-infer` with `// SAFETY:` comments justifying every FFI/loader call
-(reusing `libloading`, which is already in the workspace dependency tree via
-`ort`). Loaded library handles are retained in a process-scoped `OnceLock` so
-they remain resident for the lifetime of the process:
+**Resolution.** The plugin is installed inside the app-controlled asset cache
+(SPEC-0013 v0.8) and registered by its **exact absolute path** through the
+ONNX Runtime environment:
 
-- **Windows x64:** Once a DLL is loaded by absolute path via `libloading`
-  (`LoadLibraryExW` with `LOAD_WITH_ALTERED_SEARCH_PATH` / default module
-  table), the Windows PE loader resolves subsequent imports by module filename
-  against already-loaded modules in the process without consulting `PATH`.
-- **Linux x64:** Loading each `.so` by absolute path with `RTLD_NOW | RTLD_GLOBAL`
-  (via `libloading::os::unix::Library::open`) places its symbols in the process
-  global symbol table so subsequent `dlopen` calls (including ORT's internal
-  load of `libonnxruntime_providers_cuda.so`) resolve against the preloaded
-  libraries without `LD_LIBRARY_PATH`.
+1. `Environment::register_ep_library("webgpu", <absolute plugin path>)` once per
+   process, on the first WebGPU session. The call is behind a `OnceLock`; a
+   failure is cached and reported as `LoadFailed`, never retried per session.
+2. `Environment::devices()` discovers the `OrtEpDevice` whose EP name is
+   `WebGpuExecutionProvider` and whose hardware device type is GPU.
+3. `SessionBuilder::with_devices([device], options)` attaches that device to the
+   session. ORT keeps the CPU execution provider available for graph nodes the
+   WebGPU kernels do not implement, so a WebGPU session is never a CPU-only
+   graph and never all-or-nothing at the graph level.
+4. The session is created from the same `.onnx` file as CPU; no model, variant,
+   precision, or `space_key` changes. Parity-on-load (SPEC-0005-R17) decides
+   whether its output may serve.
 
-Topological preload order (leaves first; exact cuDNN 9 sub-library filenames
-verified against ORT 1.22.0's import table in WP-5.8 / WP-6.7, §7 Q12):
+**Platform backend and options (R44).** Every WebGPU session sets:
 
-| Order | Component | Windows x64 | Linux x64 |
-|---|---|---|---|
-| 1 | CUDA runtime | `cudart64_12.dll` | `libcudart.so.12` |
-| 2 | cuBLASLt | `cublasLt64_12.dll` | `libcublasLt.so.12` |
-| 3 | cuBLAS | `cublas64_12.dll` | `libcublas.so.12` |
-| 4 | cuFFT | `cufft64_11.dll` | `libcufft.so.11` |
-| 5 | cuDNN core | `cudnn64_9.dll` | `libcudnn.so.9` |
-| 6 | cuDNN sub-libraries | `cudnn_ops64_9.dll`, `cudnn_cnn64_9.dll`, `cudnn_adv64_9.dll`, `cudnn_graph64_9.dll`, `cudnn_engines_runtime_compiled64_9.dll`, `cudnn_engines_precompiled64_9.dll`, `cudnn_heuristic64_9.dll` | `libcudnn_ops.so.9`, `libcudnn_cnn.so.9`, `libcudnn_adv.so.9`, `libcudnn_graph.so.9`, `libcudnn_engines_runtime_compiled.so.9`, `libcudnn_engines_precompiled.so.9`, `libcudnn_heuristic.so.9` |
-| 7 | ORT provider shared + CUDA EP | `onnxruntime_providers_shared.dll`, `onnxruntime_providers_cuda.dll` | `libonnxruntime_providers_shared.so`, `libonnxruntime_providers_cuda.so` |
+| Option | Value | Why |
+|---|---|---|
+| `WebGpuExecutionProvider.dawnBackendType` | `D3D12` on Windows, `Vulkan` on Linux, `Metal` on macOS | The platform's supported Dawn backend; no runtime probing needed |
+| `WebGpuExecutionProvider.powerPreference` | `high-performance` | Dawn orders adapters for a discrete GPU; the user opted in |
+| `WebGpuExecutionProvider.adapterIndex` | omitted for the default adapter; `n` only for a future multi-GPU override | The first adapter is the 1.0 default; `deviceId` is an ORT context id, not a physical adapter selector |
 
-**Process-wide ORT runtime choice (R31).** ONNX Runtime is loaded once per
-process (`ort` `load-dynamic`). At startup, if the CUDA pack is installed and
-its local `vendor_user_accepted` acceptance matches the manifest's `terms_id`
-and `terms_version` (R30), the engine loads the CUDA-enabled ORT build from the
-asset cache; otherwise it loads the CPU ORT build. Because the CUDA-enabled ORT
-build also includes the CPU execution provider, installing or removing the pack
-takes effect at the next start, while switching `ProviderPolicy` between `Auto`,
-`Cpu`, and `Cuda` continues to apply to new sessions without a restart (R12).
+No exhaustive autotuning, `validationMode`, graph-capture, or memory-ceiling
+option is set in 1.0: they either add first-run variance that risks R6/parity or
+have no measured benefit on the deployed graphs. A future option needs its own
+measured justification and a spec change, never a silent default.
 
-**CUDA EP session options (R36).** Every CUDA session sets:
-- `cudnn_conv_algo_search = Heuristic`: avoids `Exhaustive` multi-second
-  autotuning on first inference (which would breach R6 ≤ 3 s cold start and
-  introduce run-to-run kernel variance that risks parity drift).
-- `arena_extend_strategy = SameAsRequested`: allocates only what each tensor
-  request needs rather than doubling the arena (`NextPowerOfTwo`), keeping peak
-  VRAM predictable on 4–8 GB consumer GPUs.
-- `gpu_mem_limit`: bounded by `providers.cuda_mem_limit_bytes` (default `0` =
-  auto-bounded to at most 50 % of free VRAM at session creation, or an explicit
-  byte cap), preventing Seeky from starving the desktop compositor or user
-  applications.
-- `do_copy_in_default_stream = true`: avoids cross-stream synchronization races
-  on shared query/indexing sessions, preserving deterministic parity.
+**Runtime version (R39).** ONNX Runtime 1.32.x is the single shipped runtime for
+CPU and WebGPU; installing the pack adds the plugin, it does not replace the
+core runtime. Installing or removing the pack takes effect at the next
+application start because the plugin stays loaded once registered; switching
+`ProviderPolicy` between `Auto`, `Cpu`, and `WebGpu` continues to apply to new
+sessions without a restart (R12). The Rust binding is `ort` 2.0.0-rc.15
+(API-31); a `hw-tests` build check proves the 1.32 CPU provider reproduces the
+previous CPU reference vectors before the upgrade ships.
+
+**Platform prerequisites.** On Linux the system Vulkan loader
+(`libvulkan.so.1`) must be installed; the app reports a typed `NotPresent` /
+`LoadFailed` refusal and serves CPU when it is absent. On Windows the pack
+carries DXC and, when needed, the Agility SDK files next to the plugin; Dawn
+falls back to the system D3D12 runtime when Agility is unavailable (the probe
+observed this on a machine without Developer Mode). On macOS arm64, Metal is a
+system framework. No package manager, subprocess, or driver install is invoked
+by Seeky.
+
+**Containment.** In a release build the plugin path must start with the asset
+cache root; a path outside it is refused before `register_ep_library` is called
+(R2). The plugin is never copied into the application directory, loaded from a
+user-chosen path, or discovered by scanning an installation.
 
 ## 6. Acceptance
 
@@ -773,36 +786,34 @@ Written before implementation; hardware-free unless marked `hw-tests`.
 | `qnn_parity_on_snapdragon_x` | `hw-tests` | R19 |
 | `vitisai_parity_on_ryzen_ai` | `hw-tests` | R20 |
 | `coreml_parity_on_apple_silicon` | `hw-tests` | R21 |
-| `cuda_pack_allows_gpu_for_indexing_on_ac_when_enabled` | unit | R9 (v0.5) |
-| `cuda_pack_refuses_gpu_for_indexing_on_battery_in_default_mode` | unit | R9 (v0.5) |
-| `cuda_pack_refuses_gpu_for_indexing_when_setting_off` | unit | R9 (v0.5) |
-| `cuda_offer_requires_supported_platform_and_minimum_driver` | unit | R10 (v0.5) |
-| `cuda_offer_is_not_emitted_when_pack_installed` | unit | R10 (v0.5) |
-| `vendor_user_accepted_cuda_lib_refused_without_acceptance` | unit | R30 (v0.5) |
-| `vendor_user_accepted_cuda_lib_refused_on_terms_version_mismatch` | unit | R30 (v0.5) |
-| `vendor_user_accepted_cuda_lib_allowed_with_matching_acceptance` | unit | R30 (v0.5) |
-| `cuda_pack_selects_gpu_ort_build_at_startup` | unit | R31 |
-| `missing_or_unaccepted_pack_loads_cpu_ort_build` | unit | R31 |
-| `cuda_ep_loads_only_from_asset_cache_in_release` | unit | R31, R2 |
-| `cuda_init_never_mutates_process_environment` | unit (env snapshot compare) | R31, R2 |
-| `cuda_ort_cpu_provider_matches_cpu_ort_vectors` | `hw-tests` | R31 |
-| `nvidia_preload_order_is_topologically_valid_per_platform` | unit | R32 |
-| `nvidia_preload_rejects_path_outside_asset_cache` | unit | R32, R2 |
-| `nvidia_preload_failure_falls_back_to_cpu` | unit (fake loader) | R32, R7 |
-| `cuda_preload_and_registration_succeed_without_path_mutation` | `hw-tests` | R32 |
-| `cuda_parity_failure_disables_only_failing_component` | unit (fake session) | R33, R6 |
-| `cuda_parity_reuses_spec0005_tuple_and_tolerance` | unit | R33, R6 |
-| `cuda_default_embedder_meets_parity_tolerance` | `hw-tests` | R33, R38 |
-| `auto_selects_cuda_only_when_measured_faster_than_cpu` | unit | R34, R4 |
-| `auto_keeps_cpu_for_query_when_cuda_is_slower_on_batch1` | unit | R34, R4 |
-| `explicit_cuda_and_backend_cuda_resolve_to_cuda_with_cpu_fallback` | unit | R34, R7, R8 |
-| `cuda_refused_not_present_without_nvidia_gpu` | unit | R35 |
-| `cuda_refused_not_present_on_unsupported_platform` | unit | R35 |
-| `cuda_refused_driver_unsupported_below_minimum` | unit | R35 |
-| `cuda_ep_options_use_heuristic_cudnn_and_same_as_requested_arena` | unit | R36 |
-| `cuda_ep_options_apply_bounded_memory_limit_and_default_stream_copy` | unit | R36 |
-| `no_cuda_poc_feature_or_freeze_refusal_in_workspace` | inspection | R37 |
-| `cuda_gate_verdict_checks_all_decision9_criteria` | unit | R38 |
+| `webgpu_pack_allows_gpu_for_indexing_on_ac_when_enabled` | unit | R9 |
+| `webgpu_pack_refuses_gpu_for_indexing_on_battery_in_default_mode` | unit | R9 |
+| `webgpu_pack_refuses_gpu_for_indexing_when_setting_off` | unit | R9 |
+| `webgpu_offer_requires_supported_platform` | unit | R10 |
+| `webgpu_offer_is_not_emitted_when_pack_installed` | unit | R10 |
+| `webgpu_default_embedder_matches_cpu_reference` | unit | R39 |
+| `webgpu_pack_absent_leaves_cpu_sessions_unchanged` | unit | R39 |
+| `webgpu_init_never_mutates_process_environment` | unit (env snapshot compare) | R39, R2 |
+| `webgpu_cpu_provider_matches_cpu_reference` | `hw-tests` | R39 |
+| `webgpu_is_supported_on_the_shipped_platforms` | unit | R40 |
+| `webgpu_is_supported_on_the_shipped_platforms` | unit | R40 |
+| `webgpu_refuses_a_machine_without_a_gpu` | unit | R40 |
+| `webgpu_is_supported_on_the_shipped_platforms` | unit | R40 |
+| `webgpu_reports_not_provisioned_until_the_plugin_is_configured` | unit | R41 |
+| `webgpu_registration_failure_falls_back_to_cpu` | unit | R41 |
+| `webgpu_no_device_falls_back_to_cpu` | unit | R41 |
+| `webgpu_parity_failure_disables_only_failing_component` | unit (fake session) | R42, R6 |
+| `webgpu_parity_reuses_spec0005_tuple_and_tolerance` | unit | R42, R6 |
+| `webgpu_default_embedder_meets_parity_tolerance` | `hw-tests` | R42, R46 |
+| `auto_selects_webgpu_only_when_measured_faster_than_cpu` | unit | R43, R4 |
+| `auto_keeps_cpu_for_query_when_webgpu_is_slower_on_batch1` | unit | R43, R4 |
+| `explicit_webgpu_and_backend_webgpu_resolve_to_webgpu_with_cpu_fallback` | unit | R43, R7, R8 |
+| `ep_options_use_the_platform_backend_and_high_performance` | unit | R44 |
+| `webgpu_ep_options_do_not_change_precision_or_parity` | unit | R44 |
+| `no_cuda_implementation_or_1_0_surface` | inspection | R45 |
+| `provider_kind_serializes_webgpu_and_has_no_cuda` | unit | R45 |
+| `backend_parse_accepts_webgpu_and_rejects_cuda` | unit | R45 |
+| `webgpu_gate_verdict_checks_all_decision10_criteria` | unit | R46 |
 
 `hw-tests` never gate CI (AGENTS §5). Every rule they cover also has a
 hardware-free test with a fake `EpLoader` or a recorded `HardwareProfile`
@@ -821,10 +832,10 @@ has an explicit verification row. R18 is inspection-only, which the
 | NPU vector parity | committed `parity.jsonl` per graph and bucket | Intel NPU (WP-5.2), QNN/VitisAI/CoreML (their WPs) | manifest `load_check_tolerance`, `min_mean_cosine` ≥ 0.99, `min_neighbor_recall_at_100` ≥ 0.98 | WP-0.6 K3 (currently failing) |
 | Auto speed floor | measured table, `sdc-s` query set and indexing stream | every validated provider | `Auto` selects an accelerator for a workload only when it beats CPU by ≥ `providers.auto_min_improvement` (default 10 %) on that workload's measurement; otherwise CPU is selected | WP-5.2 report |
 | Native-OpenVINO margin | same graph, device, driver | Intel NPU | methodology §8.6: ≥ 2× throughput at equal quality, or +3.0 nDCG@10 | WP-5.2 report |
-| CUDA 1.0 pack gate (ADR-0050 decision 9) | `sdc-s` indexing & query, committed `parity.jsonl` per component, `sdc-v2 dev` quality check | Maintainer workstation NVIDIA GPU (measured separately from T1 CPU budgets) | Default embedder passes SPEC-0005 §4.1 parity (reranker and OCR reported per component); CUDA indexing passages/s ≥ 2.0× T2 CPU (95 % CI); S5 ≤ 1.5 with CUDA indexing active; R6 ≤ 3 s warm cache; peak RSS, peak VRAM, and per-platform pack sizes reported | WP-5.9 report |
+| WebGPU 1.0 pack gate (ADR-0053 decision 10) | `sdc-s` indexing & query, committed `parity.jsonl` per component, `sdc-v2 dev` quality check | Maintainer workstation GPU (measured separately from T1 CPU budgets) | Default embedder passes SPEC-0005 §4.1 parity (reranker and OCR reported per component); WebGPU indexing passages/s ≥ 2.0× T2 CPU (95 % CI); S5 ≤ 1.5 with WebGPU indexing active; R6 ≤ 3 s warm cache; peak RSS, peak VRAM, and per-platform pack download/installed sizes reported | WP-5.11 report |
 
 Reports live in `docs/benchmarks/results/<date>-npu-<vendor>/` (NPU) and
-`docs/benchmarks/results/<date>-cuda-gate/` (WP-5.9); a gate result is
+`docs/benchmarks/results/<date>-webgpu-gate/` (WP-5.11); a gate result is
 `Verified` only with the report committed and linked here.
 
 ### 6.3 Inspection
@@ -837,16 +848,16 @@ Reports live in `docs/benchmarks/results/<date>-npu-<vendor>/` (NPU) and
   SPEC-0005 §5.6 overrides remain debug/bench-only (R2, §5.13).
 - Parity-on-load and the EP-context cache path still match SPEC-0005-R17/R18;
   no second parity cache and no second cache layout exist (§5.5, §5.7).
-- The `cuda-poc` feature, `cuda_poc.rs`, `ProviderKind::frozen_refusal`, and
-  `ProviderRefusal::CudaFrozen` are deleted from the workspace (R37).
-- The NVIDIA preloading `unsafe` module in `seeky-infer` is isolated to one
-  audited module with `// SAFETY:` comments on every `unsafe` block and never
-  mutates `PATH` or `LD_LIBRARY_PATH` (R2, R32).
+- The `cuda-poc` feature, `cuda_poc.rs`, `ProviderKind::Cuda`,
+  `Backend::Cuda`, `ProviderKind::frozen_refusal`, and
+  `ProviderRefusal::CudaFrozen` are absent from the workspace (R45).
+- The WebGPU plugin is registered only from an absolute path inside the asset
+  cache, through the audited `seeky-infer/src/webgpu.rs` module, and never
+  mutates `PATH` or `LD_LIBRARY_PATH` (R2, R39).
 - The workspace has no native OpenVINO dependency, no bundled `.bin`/`.xml` IR,
   and no model LFS rule (R18).
 - Every redistributed EP binary asset carries an ADR-0022 record with an
-  `allowed` status, and every `vendor_user_accepted` NVIDIA runtime library is
-  gated on a matching local acceptance record before load (R30).
+  `allowed` status; the WebGPU plugin and ORT are MIT (R30).
 - The provider UI shows the active provider per workload and its refusal reason,
   states that an accelerator did not help when that is the measured outcome, and
   renders the GPU-tier offer (SPEC-0014, WP-7.6); none of that is part of
@@ -859,7 +870,7 @@ Reports live in `docs/benchmarks/results/<date>-npu-<vendor>/` (NPU) and
 | ID | Question / risk | Owner, when | Blocking? |
 |---|---|---|---|
 | Q1 | **Resolved in §4.1:** Windows ML is a *supplier over* a `ProviderKind`, not a new manifest provider value, so SPEC-0005's `ProviderKind` stays unchanged. If WP-5.6 later needs a distinct manifest value, that is a SPEC-0005 change, not a SPEC-0012 one. | WP-5.6 report; decision-log entry | No |
-| Q2 | **Resolved by [ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md) (v0.5).** Release 1.0 ships an opt-in NVIDIA CUDA acceleration pack (same models, Windows/Linux x64); installing the pack counts as the ADR-0025 item 3 GPU opt-in, so R9 permits background indexing on AC power when `providers.use_gpu_for_background_indexing` is true and full-speed indexing may use the discrete GPU on battery. The GPU *quality tier* (larger GPU-only models, ADR-0025 item 6) remains post-1.0. | ADR-0050 | No |
+| Q2 | **Resolved by [ADR-0053](../adr/0053-webgpu-replaces-cuda.md) (v0.6).** Release 1.0 ships an opt-in native WebGPU acceleration pack (same models, Windows x64/Linux x64/macOS arm64); installing the pack counts as the ADR-0025 item 3 GPU opt-in, so R9 permits background indexing on AC power when `providers.use_gpu_for_background_indexing` is true and full-speed indexing may use the discrete GPU on battery. The GPU *quality tier* (larger GPU-only models, ADR-0025 item 6) remains post-1.0. | ADR-0053 | No |
 | Q3 | **No locked budget covers hardware-conditional EP libraries.** D2 counts the CPU default download only; an NPU EP adds tens of megabytes on matching hardware. This spec requires per-platform reporting and no default download; a ceiling needs the budgets ADR. Added to plan §16 now. | maintainer / budgets ADR | No (report-only until then) |
 | Q4 | `providers.auto_min_improvement` = 10 % is a placeholder. Locking it changes what `Auto` does on marginal hardware. | WP-5.2 report + budgets ADR | No |
 | Q5 | **K3 currently fires**: the Intel NPU reaches the graph but fails embedder parity on OpenVINO 2025.1 / driver 32.0.100.3717 (`2026-11-27-ort-gate`). This spec keeps `Auto` CPU-only until a later run passes R17; the re-test trigger is a newer ORT OpenVINO EP or NPU driver. If no stack passes, Phase 5 exit evidence ("at least Intel NPU validated") is not met and the plan's Phase 5 exit needs a maintainer decision. Proposed for plan §16 (Q10). | WP-5.2; maintainer if it persists | No (audit row) |
@@ -869,8 +880,8 @@ Reports live in `docs/benchmarks/results/<date>-npu-<vendor>/` (NPU) and
 | Q9 | **Vendor EP redistribution terms are not established** (Qualcomm's QNN SDK in particular). R30 gates it: unclear terms stop the WP and go to the maintainer queue; nothing ships on an assumption. The gate report must record the licence and status per EP. | maintainer (hard stop, AGENTS §4) + WP-5.2–5.5 | No, but WP-5.3/5.4 cannot complete without it |
 | Q10 | Plan §16 maintainer-queue items **proposed**, not applied: (a) K3 re-test and the Phase 5 exit decision if no stack passes; (b) no locked budget covers hardware-conditional EP libraries. The orchestrator adds them together with the acceptance records. | orchestrator, with the acceptance records | No |
 | Q11 | **Proposed SPEC-0005 v1.1 row**, needed before WP-5.2: R16 rejects a `StaticBuckets` variant whose largest `seq_lengths` is below `tokenizer.max_tokens`, which narrows the set SPEC-0005-R1 accepts. The tightening belongs in SPEC-0005's manifest validity, recorded here so it is not an undeclared amendment. | WP-5.2 author + SPEC-0005 owner | No (must land before the rule ships) |
-| Q12 | **Exact cuDNN 9 sub-library list and ORT 1.22.0 import table.** §5.15 lists the standard cuDNN 9 split libraries (`cudnn_ops`, `cudnn_cnn`, `cudnn_adv`, `cudnn_graph`, `cudnn_engines_runtime_compiled`, `cudnn_engines_precompiled`, `cudnn_heuristic`). WP-5.8 and WP-6.7 shall verify the exact dynamic import table of the pinned ORT 1.22.0 `onnxruntime_providers_cuda` binary on Windows x64 and Linux x64 and trim any sub-library ORT does not load; if ORT links an NVIDIA component outside ADR-0050 decision 7 (for example `cuda_nvrtc`), that stops the WP and requires amending ADR-0050 rather than silently adding a component. | WP-5.8 / WP-6.7 | No |
-| Q13 | **Minimum NVIDIA driver version for CUDA 12.x.** The exact minimum driver string checked by R10 and R35 depends on the exact CUDA 12 minor version WP-6.7 pins from NVIDIA's `redistrib_*.json` (per NVIDIA's CUDA 12 minor-version compatibility table, e.g., ≥ 525.60.13 on Linux / ≥ 527.41 on Windows for CUDA 12.0 baseline, or the corresponding floor for the pinned CUDA 12.x minor). Recommendation: store `driver_min` in the manifest's `hardware` requirement (SPEC-0013 §4.2) and read it dynamically rather than hardcoding a driver string in `seeky-infer`. | WP-6.7 + WP-5.8 | No |
+| Q12 | **Windows install tree and Vulkan loader.** The plugin archive is 18.1 MB on Windows x64, but the installed tree also contains DXC (~18 MB) and the optional Agility files; WP-6.8 measures the installed bytes and decides which files the pack must carry. On Linux, `libvulkan.so.1` is a system prerequisite; WP-6.8 records the supported distributions and the typed refusal when it is absent. | WP-6.8 + WP-5.11 | No |
+| Q13 | **Linux and macOS gate coverage.** The probe covered Windows x64 (D3D12 and Vulkan). The WP-5.11 gate must run on Linux x64 (Vulkan) and macOS arm64 (Metal) before the pack is offered there; until then those platforms report the pack as unvalidated rather than claiming parity. | WP-5.11 (hardware lanes) | No |
 
 Non-blocking questions must still be closed (answered, or moved to a decision
 log entry) before this spec is marked `Implemented`.
@@ -879,6 +890,7 @@ log entry) before this spec is marked `Implemented`.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.6 | 2026-11-30 | **Revision for [ADR-0053](../adr/0053-webgpu-replaces-cuda.md) (maintainer direction).** Supersedes the v0.5 CUDA revision: R31–R38 are marked Superseded and R23/R24 stay historical; amends R9 (WebGPU background-indexing rule), R10 (one-time WebGPU offer on the supported platforms), R30 (WebGPU/ORT are MIT `allowed` assets; no `vendor_user_accepted` runtime), and adds §3.7 R39–R46 for WP-5.10/WP-5.11 (EP-plugin registration with ORT 1.32.x and `ort` 2.0.0-rc.15, platform backends D3D12/Vulkan/Metal, typed refusals, unchanged parity, measured `Auto` and `Explicit(WebGpu)`, EP options, complete CUDA removal, and the WP-5.11 gate); replaces §5.15 with plugin registration/options, updates §4.1/§4.5/§5.3/§5.9/§6.1–§6.3 and Q2/Q12/Q13. |
 | 0.5 | 2026-11-30 | **Draft v0.5 revision for [ADR-0050](../adr/0050-opt-in-cuda-acceleration-pack-in-1-0.md) (Lane CU1).** Supersedes R23 and R24 (CUDA freeze; IDs retained, never reused); amends R9 (AC-power background indexing with `providers.use_gpu_for_background_indexing`), R10 (one-time CUDA pack offer on Windows/Linux x64 with sufficient driver), and R30 (`vendor_user_accepted` local acceptance gate before loading any NVIDIA library); adds §3.7 (R31–R38) for WP-5.8/WP-5.9 (process-wide CUDA ORT selection with restart-on-pack-change, topological asset-cache-only NVIDIA preloading without `PATH`/`LD_LIBRARY_PATH` in an audited `unsafe` module per D-0144, per-component parity-on-load via SPEC-0005-R17, measured `Auto` and `Explicit(Cuda)`/`Backend::Cuda`, typed `NotPresent`/`DriverUnsupported` refusals, deterministic bounded CUDA EP options, deletion of `cuda-poc` and `CudaFrozen`, and WP-5.9 shipping gate); adds `driver_version` to `GpuInfo`, `use_gpu_for_background_indexing` to `SelectionInputs`, §4.5 keys, §5.15, §6.1 tests, §6.2 WP-5.9 gate, and §7 Q12–Q13. |
 | 0.4 | 2026-11-29 | Delegated acceptance (ADR-0029) after the third review of v0.4: status set to `Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029)`; no requirement text changed. Decision log D-0023, D-0028. |
 | 0.4 | 2026-11-29 | Third-review corrections: §4.3 keeps exactly one forwarding rule (ProviderEvent is provider diagnostics, delivered to an optional ProviderEventSink and retained in ProviderDiagnostics; it is not a v1 Tauri event and EngineEvents gains no variant), names the sink and the ModelRegistry accessors, and cites SPEC-0002 v2 (WP-4.3) instead of the v1.1 §9; R9's battery rule now uses §5.3's measured-energy order with the metric and CPU as fall-through, so CPU may beat an NPU whose energy is unmeasured. |

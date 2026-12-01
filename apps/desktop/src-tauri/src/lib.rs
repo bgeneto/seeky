@@ -1,7 +1,11 @@
 use anyhow::Context;
 use seeky_engine::{
     Engine, EngineConfig, EngineEvents, EngineInfo, EngineStatus, IndexHealth, IndexProgress,
-    IndexSummary, Root, SearchRequest, SearchResponse, SessionId, SessionMessage,
+    IndexSummary, ProvisioningLink, Root, SearchRequest, SearchResponse, SessionId, SessionMessage,
+};
+use seeky_provision::{
+    DEFAULT_CHANNEL, ProvisionConfig, Provisioner, SystemClock, UreqOptions, UreqTransport,
+    embedded_manifest_bytes, parse_manifest,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -282,6 +286,49 @@ fn spawn_startup_show_fallback(app: AppHandle) {
     });
 }
 
+/// The version the first shipping build reports to the asset manifest
+/// (SPEC-0015-R18 aligns this with the release version). A release pipeline
+/// may override it at compile time.
+const PROVISION_APP_VERSION: &str = match option_env!("SEEKY_RELEASE_VERSION") {
+    Some(version) => version,
+    None => "0.6.0",
+};
+
+/// Open the provisioner over the embedded manifest and attach it to the engine
+/// (SPEC-0013-R17–R19, WP-6.8). The provisioner never runs until the user
+/// installs a pack or the first-run plan is applied.
+fn attach_provisioning(engine: &Engine, data_dir: &Path) -> anyhow::Result<()> {
+    let bytes = embedded_manifest_bytes(DEFAULT_CHANNEL)
+        .context("the embedded asset manifest is missing")?;
+    let manifest = parse_manifest(bytes).context("the embedded asset manifest is invalid")?;
+    let source = format!(
+        "https://github.com/bgeneto/seeky/releases/download/assets-{}",
+        manifest.manifest_id
+    );
+    let config = ProvisionConfig::new(
+        data_dir.to_path_buf(),
+        source,
+        PROVISION_APP_VERSION,
+        DEFAULT_CHANNEL,
+    );
+    let link = Arc::new(ProvisioningLink::new(Arc::new(())));
+    let provisioner = Provisioner::open(
+        config,
+        Arc::new(UreqTransport::new(UreqOptions::default())),
+        Arc::new(SystemClock) as Arc<dyn seeky_provision::Clock>,
+    )
+    .context("open the provisioner")?
+    // SPEC-0013-R17/R18: the link is the provisioner's sink, so every pack
+    // event reaches the shell exactly once.
+    .with_sink(link.sink());
+    provisioner
+        .load_manifest()
+        .context("load the embedded asset manifest")?;
+    link.attach(Arc::new(provisioner));
+    engine.attach_provisioning(link);
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -291,13 +338,16 @@ pub fn run() {
             spawn_startup_show_fallback(app.handle().clone());
             let data_dir = app.path().app_data_dir().context("resolve app data dir")?;
             let config = EngineConfig {
-                data_dir,
+                data_dir: data_dir.clone(),
                 resource_dir: app.path().resource_dir().ok(),
             };
             let events = Arc::new(TauriEvents {
                 app: app.handle().clone(),
             });
             let engine = Engine::open(config, events).context("open seeky engine")?;
+            if let Err(error) = attach_provisioning(&engine, &data_dir) {
+                let _ = app.emit("provisioning-unavailable", error.to_string());
+            }
             // SPEC-0014 §4.8.2: the `provider-diagnostics` channel. Additive to
             // the frozen v1 `index-progress`/`index-health` sink above, which it
             // neither replaces nor duplicates.
@@ -334,9 +384,11 @@ pub fn run() {
             projections::get_code_indexing,
             projections::set_code_indexing,
             projections::set_provider_policy,
-            projections::dismiss_cuda_pack_offer,
-            projections::reset_cuda_pack_offer,
-            projections::set_use_gpu_for_background_indexing
+            projections::dismiss_webgpu_pack_offer,
+            projections::reset_webgpu_pack_offer,
+            projections::set_use_gpu_for_background_indexing,
+            projections::install_webgpu_pack,
+            projections::remove_webgpu_pack
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -471,9 +523,11 @@ mod tests {
             "get_code_indexing",
             "set_code_indexing",
             "set_provider_policy",
-            "dismiss_cuda_pack_offer",
-            "reset_cuda_pack_offer",
+            "dismiss_webgpu_pack_offer",
+            "reset_webgpu_pack_offer",
             "set_use_gpu_for_background_indexing",
+            "install_webgpu_pack",
+            "remove_webgpu_pack",
             "get_capabilities",
             "get_provider_diagnostics",
         ] {

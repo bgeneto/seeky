@@ -39,8 +39,8 @@ pub(crate) const KEY_ENERGY_REPORTING: &str = "providers.energy_reporting";
 /// `providers.use_gpu_for_background_indexing` (SPEC-0012-R9, ADR-0050).
 pub(crate) const KEY_USE_GPU_FOR_BACKGROUND_INDEXING: &str =
     "providers.use_gpu_for_background_indexing";
-/// User dismissal of the CUDA pack offer (SPEC-0012-R10, SPEC-0014-R69).
-pub(crate) const KEY_CUDA_OFFER_DISMISSED: &str = "providers.cuda_offer_dismissed";
+/// User dismissal of the WebGPU pack offer (SPEC-0012-R10, SPEC-0014-R69).
+pub(crate) const KEY_WEBGPU_OFFER_DISMISSED: &str = "providers.webgpu_offer_dismissed";
 
 /// The effective `providers.*` configuration (SPEC-0012 §4.5).
 ///
@@ -69,15 +69,15 @@ pub struct ProviderSettings {
     pub energy_reporting: bool,
     /// `providers.use_gpu_for_background_indexing` (SPEC-0012-R9).
     ///
-    /// Default `true`. The value is consulted only once a CUDA pack is
+    /// Default `true`. The value is consulted only once a WebGPU pack is
     /// installed; this build persists it and does not select a GPU from it
     /// (power and full-speed enforcement is WP-5.8).
     pub use_gpu_for_background_indexing: bool,
-    /// Whether the user dismissed the CUDA pack offer (SPEC-0012-R10).
+    /// Whether the user dismissed the WebGPU pack offer (SPEC-0012-R10).
     ///
-    /// `false` until [`Engine::dismiss_cuda_pack_offer`](crate::Engine::dismiss_cuda_pack_offer).
+    /// `false` until [`Engine::dismiss_webgpu_pack_offer`](crate::Engine::dismiss_webgpu_pack_offer).
     /// A reset clears it so the offer may be raised again.
-    pub cuda_offer_dismissed: bool,
+    pub webgpu_offer_dismissed: bool,
 }
 
 impl Default for ProviderSettings {
@@ -92,7 +92,7 @@ impl Default for ProviderSettings {
             compiled_cache_enabled: false,
             energy_reporting: true,
             use_gpu_for_background_indexing: true,
-            cuda_offer_dismissed: false,
+            webgpu_offer_dismissed: false,
         }
     }
 }
@@ -151,10 +151,10 @@ impl ProviderSettings {
         {
             settings.use_gpu_for_background_indexing = flag;
         }
-        if let Some(value) = lookup(KEY_CUDA_OFFER_DISMISSED)
+        if let Some(value) = lookup(KEY_WEBGPU_OFFER_DISMISSED)
             && let Some(flag) = parse_bool(&value)
         {
-            settings.cuda_offer_dismissed = flag;
+            settings.webgpu_offer_dismissed = flag;
         }
         settings
     }
@@ -174,7 +174,7 @@ pub(crate) fn backend_policy(backend: Backend) -> ProviderPolicy {
         // measurement can never move it off CPU (SPEC-0012-R8).
         Backend::Auto => ProviderPolicy::Auto,
         Backend::Cpu => ProviderPolicy::Explicit(ProviderKind::Cpu),
-        Backend::Cuda => ProviderPolicy::Explicit(ProviderKind::Cuda),
+        Backend::WebGpu => ProviderPolicy::Explicit(ProviderKind::WebGpu),
         Backend::Npu => ProviderPolicy::Explicit(ProviderKind::OpenVino),
     }
 }
@@ -199,7 +199,7 @@ pub(crate) fn parse_policy(value: &str) -> Option<ProviderPolicy> {
         "qnn" => Some(ProviderPolicy::Explicit(ProviderKind::Qnn)),
         "vitisai" => Some(ProviderPolicy::Explicit(ProviderKind::VitisAi)),
         "coreml" => Some(ProviderPolicy::Explicit(ProviderKind::CoreMl)),
-        "cuda" | "gpu" => Some(ProviderPolicy::Explicit(ProviderKind::Cuda)),
+        "webgpu" | "gpu" => Some(ProviderPolicy::Explicit(ProviderKind::WebGpu)),
         _ => None,
     }
 }
@@ -363,6 +363,7 @@ fn select_for(
         power,
         governor: runtime.governor,
         policy: ProviderPolicy::Auto,
+        use_gpu_for_background_indexing: settings.use_gpu_for_background_indexing,
         min_improvement: settings.auto_min_improvement,
     };
     let discrete = runtime

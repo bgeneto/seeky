@@ -45,7 +45,7 @@ fn golden(name: &str) -> serde_json::Value {
         "notices-empty-assets.json" => include_str!("golden/notices-empty-assets.json"),
         "notices-shell.json" => include_str!("golden/notices-shell.json"),
         "provider-policy.json" => include_str!("golden/provider-policy.json"),
-        "cuda-offer-dismissed.json" => include_str!("golden/cuda-offer-dismissed.json"),
+        "webgpu-offer-dismissed.json" => include_str!("golden/webgpu-offer-dismissed.json"),
         "background-gpu-off.json" => include_str!("golden/background-gpu-off.json"),
         "code-indexing-default.json" => include_str!("golden/code-indexing-default.json"),
         other => panic!("unknown golden {other}"),
@@ -207,10 +207,11 @@ fn disabling_code_indexing_removes_the_entries() -> common::TestResult {
     Ok(())
 }
 
-// SPEC-0012-R12: the policy applies in-process. Explicit CUDA is stored and
-// does not register a CUDA provider or move Auto off CPU (SPEC-0012-R4, R34).
+// SPEC-0012-R12: the policy applies in-process. Explicit WebGPU is stored and
+// does not register a WebGPU provider or move Auto off CPU (SPEC-0012-R4, R34).
 #[test]
-fn set_provider_policy_applies_without_restart_and_does_not_register_cuda() -> common::TestResult {
+fn set_provider_policy_applies_without_restart_and_does_not_register_webgpu() -> common::TestResult
+{
     let test_dir = TestDir::new("provider-policy-surface")?;
     let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
     engine.set_provider_policy(ProviderPolicy::Explicit(ProviderKind::Cpu))?;
@@ -226,16 +227,16 @@ fn set_provider_policy_applies_without_restart_and_does_not_register_cuda() -> c
             .all(|kind| *kind == ProviderKind::Cpu)
     );
 
-    engine.set_provider_policy(ProviderPolicy::Explicit(ProviderKind::Cuda))?;
+    engine.set_provider_policy(ProviderPolicy::Explicit(ProviderKind::WebGpu))?;
     assert_eq!(
         engine.provider_settings().policy,
-        Some(ProviderPolicy::Explicit(ProviderKind::Cuda))
+        Some(ProviderPolicy::Explicit(ProviderKind::WebGpu))
     );
     assert!(
         provider_kinds(&engine)
             .iter()
             .all(|kind| *kind == ProviderKind::Cpu),
-        "explicit CUDA must not register a CUDA provider: {:?}",
+        "Explicit WebGPU must not register a WebGPU provider: {:?}",
         provider_kinds(&engine)
     );
     engine.set_provider_policy(ProviderPolicy::Auto)?;
@@ -251,12 +252,12 @@ fn set_provider_policy_applies_without_restart_and_does_not_register_cuda() -> c
     engine.shutdown()?;
 
     let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
-    engine.set_provider_policy(ProviderPolicy::Explicit(ProviderKind::Cuda))?;
+    engine.set_provider_policy(ProviderPolicy::Explicit(ProviderKind::WebGpu))?;
     engine.shutdown()?;
     let reopened = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
     assert_eq!(
         reopened.provider_settings().policy,
-        Some(ProviderPolicy::Explicit(ProviderKind::Cuda))
+        Some(ProviderPolicy::Explicit(ProviderKind::WebGpu))
     );
     assert!(
         provider_kinds(&reopened)
@@ -299,28 +300,28 @@ fn set_use_gpu_for_background_indexing_persists_only() -> common::TestResult {
 // SPEC-0012-R10, SPEC-0014-R69: dismissal persists and reset allows the offer
 // again. Neither call downloads or changes capabilities.
 #[test]
-fn dismiss_cuda_pack_offer_persists_and_resets() -> common::TestResult {
-    let test_dir = TestDir::new("cuda-offer")?;
+fn dismiss_webgpu_pack_offer_persists_and_resets() -> common::TestResult {
+    let test_dir = TestDir::new("webgpu-offer")?;
     let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
-    assert!(!engine.cuda_offer_dismissed());
+    assert!(!engine.webgpu_offer_dismissed());
     let capabilities = engine.capabilities();
-    engine.dismiss_cuda_pack_offer()?;
-    assert!(engine.cuda_offer_dismissed());
+    engine.dismiss_webgpu_pack_offer()?;
+    assert!(engine.webgpu_offer_dismissed());
     assert_eq!(engine.capabilities(), capabilities);
     assert_eq!(
-        serde_json::to_value(engine.cuda_offer_dismissed())?,
-        golden("cuda-offer-dismissed.json")
+        serde_json::to_value(engine.webgpu_offer_dismissed())?,
+        golden("webgpu-offer-dismissed.json")
     );
     engine.shutdown()?;
 
     let reopened = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
-    assert!(reopened.cuda_offer_dismissed());
-    reopened.reset_cuda_pack_offer()?;
-    assert!(!reopened.cuda_offer_dismissed());
+    assert!(reopened.webgpu_offer_dismissed());
+    reopened.reset_webgpu_pack_offer()?;
+    assert!(!reopened.webgpu_offer_dismissed());
     reopened.shutdown()?;
 
     let again = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
-    assert!(!again.cuda_offer_dismissed());
+    assert!(!again.webgpu_offer_dismissed());
     again.shutdown()?;
     Ok(())
 }
@@ -369,8 +370,9 @@ fn get_notices_forwards_the_provisioner_document() -> common::TestResult {
 }
 
 // SPEC-0014-R46: pack size and licence ride on the capabilities projection.
-// This build's manifest names no OCR or visual pack, so the list is empty,
-// and reading it does not change the OCR capability or download anything.
+// This build's manifest names no OCR or visual pack, only the host's WebGPU
+// execution-provider pack, and reading it does not change the OCR capability
+// or download anything.
 #[test]
 fn optional_packs_are_on_the_capabilities_projection_and_off_by_default() -> common::TestResult {
     let test_dir = TestDir::new("optional-packs")?;
@@ -379,12 +381,17 @@ fn optional_packs_are_on_the_capabilities_projection_and_off_by_default() -> com
         engine.capabilities().state(CapabilityKind::Ocr),
         &CapabilityState::Unavailable
     );
-    let projection = serde_json::json!({
+    let mut projection = serde_json::json!({
         "capabilities": engine.capabilities(),
         "packs": engine.optional_packs(),
     });
-    assert_eq!(projection, golden("capabilities-projection.json"));
+    // The pack id names the host, so the golden keeps the platform-neutral
+    // shape; the pack itself is asserted below.
     assert_path_free(&projection);
+    assert_eq!(engine.optional_packs().len(), 1);
+    assert_eq!(engine.optional_packs()[0].kind, "webgpu");
+    projection["packs"] = serde_json::json!([]);
+    assert_eq!(projection, golden("capabilities-projection.json"));
     assert!(engine.optional_packs().iter().all(|pack| !pack.installed));
     assert!(
         engine

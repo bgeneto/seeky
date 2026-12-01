@@ -199,7 +199,7 @@ separado. É uma invariante do desenho do pipeline de indexação
 |---|---|---|
 | Idioma | Predefinição do sistema, English, Português | Aplica-se de imediato; a predefinição segue o sistema |
 | Tema | Predefinição do sistema, Claro, Escuro | Exatamente dois temas; a predefinição segue o sistema |
-| Backend | Automático, CPU, CUDA, NPU | O automático usa o CPU. NPU e CUDA só são usados quando escolhidos e nunca são necessários |
+| Backend | Automático, CPU, WebGPU, NPU | O automático usa o CPU enquanto nenhum fornecedor for validado e medido como mais rápido. WebGPU e NPU só são usados quando escolhidos, e nenhum é necessário |
 
 Os painéis **Active engine**, **Index** e **Model paths** mostram o que está
 carregado e onde foram encontrados o modelo, o runtime, o PDFium e a base de

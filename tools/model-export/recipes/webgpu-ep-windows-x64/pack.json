@@ -1,0 +1,71 @@
+{
+  "asset": "ep/webgpu/0.6.0-windows-x64",
+  "files": [
+    {
+      "path": "ep/webgpu/0.6.0/windows-x64/onnxruntime_providers_webgpu.dll",
+      "from": {
+        "wheel_member": {
+          "url": "https://files.pythonhosted.org/packages/0e/12/25312b2220bdf969a6cdc937e0faad9d6456cadbd602e88bced36f1011af/onnxruntime_ep_webgpu-0.6.0-py3-none-win_amd64.whl",
+          "sha256": "00853e242f74f4b9072e1620bce9222547c2f988265eb674b5749680c8d62fb9",
+          "member": "onnxruntime_ep_webgpu/onnxruntime_providers_webgpu.dll"
+        }
+      }
+    },
+    {
+      "path": "ep/webgpu/0.6.0/windows-x64/dxcompiler.dll",
+      "from": {
+        "wheel_member": {
+          "url": "https://files.pythonhosted.org/packages/0e/12/25312b2220bdf969a6cdc937e0faad9d6456cadbd602e88bced36f1011af/onnxruntime_ep_webgpu-0.6.0-py3-none-win_amd64.whl",
+          "sha256": "00853e242f74f4b9072e1620bce9222547c2f988265eb674b5749680c8d62fb9",
+          "member": "onnxruntime_ep_webgpu/dxcompiler.dll"
+        }
+      }
+    },
+    {
+      "path": "ep/webgpu/0.6.0/windows-x64/D3D12/D3D12Core.dll",
+      "from": {
+        "wheel_member": {
+          "url": "https://files.pythonhosted.org/packages/0e/12/25312b2220bdf969a6cdc937e0faad9d6456cadbd602e88bced36f1011af/onnxruntime_ep_webgpu-0.6.0-py3-none-win_amd64.whl",
+          "sha256": "00853e242f74f4b9072e1620bce9222547c2f988265eb674b5749680c8d62fb9",
+          "member": "onnxruntime_ep_webgpu/D3D12/D3D12Core.dll"
+        }
+      }
+    },
+    {
+      "path": "ep/webgpu/0.6.0/windows-x64/D3D12/d3d12SDKLayers.dll",
+      "from": {
+        "wheel_member": {
+          "url": "https://files.pythonhosted.org/packages/0e/12/25312b2220bdf969a6cdc937e0faad9d6456cadbd602e88bced36f1011af/onnxruntime_ep_webgpu-0.6.0-py3-none-win_amd64.whl",
+          "sha256": "00853e242f74f4b9072e1620bce9222547c2f988265eb674b5749680c8d62fb9",
+          "member": "onnxruntime_ep_webgpu/D3D12/d3d12SDKLayers.dll"
+        }
+      }
+    },
+    {
+      "path": "ep/webgpu/0.6.0/windows-x64/LICENSE.txt",
+      "from": {
+        "wheel_member": {
+          "url": "https://files.pythonhosted.org/packages/0e/12/25312b2220bdf969a6cdc937e0faad9d6456cadbd602e88bced36f1011af/onnxruntime_ep_webgpu-0.6.0-py3-none-win_amd64.whl",
+          "sha256": "00853e242f74f4b9072e1620bce9222547c2f988265eb674b5749680c8d62fb9",
+          "member": "onnxruntime_ep_webgpu-0.6.0.dist-info/licenses/LICENSE"
+        }
+      }
+    },
+    {
+      "path": "ep/webgpu/0.6.0/windows-x64/ThirdPartyNotices.txt",
+      "from": {
+        "wheel_member": {
+          "url": "https://files.pythonhosted.org/packages/0e/12/25312b2220bdf969a6cdc937e0faad9d6456cadbd602e88bced36f1011af/onnxruntime_ep_webgpu-0.6.0-py3-none-win_amd64.whl",
+          "sha256": "00853e242f74f4b9072e1620bce9222547c2f988265eb674b5749680c8d62fb9",
+          "member": "onnxruntime_ep_webgpu-0.6.0.dist-info/licenses/ThirdPartyNotices.txt"
+        }
+      }
+    },
+    {
+      "path": "ep/webgpu/0.6.0/windows-x64/SEEKY-NOTICE.txt",
+      "from": {
+        "recipe": "SEEKY-NOTICE.txt"
+      }
+    }
+  ]
+}

@@ -192,6 +192,34 @@ impl Harness {
             .with_sink(self.sink.clone())
     }
 
+    /// Add a synthetic WebGPU execution-provider pack to the manifest and the
+    /// scripted transport (SPEC-0013-R39–R41).
+    fn add_webgpu_pack(&mut self) -> AssetEntry {
+        let (mut pack, contents) = content_asset(
+            "ep/webgpu/0.6.0",
+            AssetClass::ExecutionProvider,
+            "ep/webgpu/0.6.0",
+            &[(
+                FileRole::RuntimeLib,
+                "onnxruntime_providers_webgpu.dll",
+                b"synthetic-webgpu-plugin".as_slice(),
+            )],
+        );
+        pack.provider = "webgpu".to_owned();
+        pack.version = "0.6.0".to_owned();
+        pack.platform = seeky_core::PlatformReq {
+            os: PlatformOs::Windows,
+            arch: PlatformArch::X86_64,
+            isa_min: None,
+        };
+        for (path, body) in contents {
+            self.bodies.insert(path, body);
+        }
+        self.manifest.assets.push(pack.clone());
+        self.serve_bodies();
+        pack
+    }
+
     fn asset(&self, id: &str) -> AssetEntry {
         self.manifest
             .assets
@@ -270,6 +298,197 @@ impl Harness {
     fn requests(&self) -> Vec<crate::fake::RecordedRequest> {
         self.transport.requests()
     }
+}
+
+// SPEC-0013-R39–R41
+#[test]
+fn default_plan_excludes_execution_provider_packs() {
+    let mut harness = Harness::new();
+    let pack = harness.add_webgpu_pack();
+    let provisioner = harness.provisioner();
+    let plan = harness.plan(&provisioner).expect("default plan");
+    assert!(
+        plan.to_download
+            .iter()
+            .chain(plan.already_valid.iter())
+            .all(|asset| asset.id != pack.id),
+        "the default first-run plan never installs an opt-in EP pack"
+    );
+}
+
+// SPEC-0013-R42: pack bytes stay outside the D2 default-set total and are
+// reported on the pack's own plan.
+#[test]
+fn webgpu_pack_sizes_reported_separately_outside_d2() {
+    let mut harness = Harness::new();
+    let pack = harness.add_webgpu_pack();
+    let provisioner = harness.provisioner();
+    let default_plan = harness.plan(&provisioner).expect("default plan");
+    assert!(
+        default_plan
+            .to_download
+            .iter()
+            .chain(default_plan.already_valid.iter())
+            .all(|asset| asset.id != pack.id)
+    );
+    let pack_plan = provisioner
+        .plan_pack(&harness.verified(), &harness.profile(), "webgpu")
+        .expect("the WebGPU pack is available");
+    assert_eq!(
+        pack_plan.required_bytes,
+        pack.total_bytes().expect("no overflow")
+    );
+    assert_ne!(pack_plan.required_bytes, 0);
+}
+
+// SPEC-0013-R40: no matching pack is a typed planning error, not an install.
+#[test]
+fn webgpu_pack_refuses_unsupported_host() {
+    let mut harness = Harness::new();
+    harness.add_webgpu_pack();
+    let provisioner = harness.provisioner();
+    let arm = TargetProfile::cpu(PlatformOs::Linux, PlatformArch::Aarch64, CpuIsaLevel::Neon);
+    assert!(matches!(
+        provisioner
+            .plan_pack(&harness.verified(), &arm, "webgpu")
+            .expect_err("Linux arm64 is unoffered in 1.0"),
+        ProvisionError::UnsupportedPlatform { .. }
+    ));
+}
+
+// SPEC-0013-R41: the pack installs every file before publishing it, and the
+// CPU set stays active throughout.
+#[test]
+fn webgpu_pack_install_is_atomic() {
+    let mut harness = Harness::new();
+    let pack = harness.add_webgpu_pack();
+    let provisioner = harness.provisioner();
+    let default_plan = harness.plan(&provisioner).expect("default plan");
+    provisioner
+        .apply(&default_plan, &())
+        .expect("install the default set");
+
+    let pack_plan = provisioner
+        .plan_pack(&harness.verified(), &harness.profile(), "webgpu")
+        .expect("the WebGPU pack is available");
+    assert_eq!(pack_plan.to_download.len(), 1);
+    assert_eq!(pack_plan.to_download[0].id, pack.id);
+    assert_eq!(
+        pack_plan.to_download[0].class,
+        AssetClass::ExecutionProvider
+    );
+    // SPEC-0013-R42: the pack's bytes are reported on its own plan, outside
+    // the D2 default-set total.
+    assert_eq!(
+        pack_plan.required_bytes,
+        pack.total_bytes().expect("no overflow")
+    );
+    assert!(
+        default_plan
+            .to_download
+            .iter()
+            .chain(default_plan.already_valid.iter())
+            .all(|asset| asset.id != pack.id)
+    );
+    provisioner
+        .apply(&pack_plan, &())
+        .expect("install the pack");
+    assert!(harness.destination(&pack, FileRole::RuntimeLib).is_file());
+    assert!(provisioner.installed_set().asset(&pack.id).is_some());
+    for id in [
+        "runtime/onnxruntime/1.22.0",
+        "embed/example-multilingual/2026.12",
+        "rerank/example-rerank/2026.12",
+    ] {
+        assert!(
+            provisioner
+                .installed_set()
+                .asset(&AssetId(id.to_owned()))
+                .is_some(),
+            "{id} stays installed during a pack install"
+        );
+    }
+}
+
+// SPEC-0013-R41: a crash before the pack's rename leaves the previous set
+// untouched.
+#[test]
+fn partial_webgpu_pack_install_leaves_previous_set_untouched() {
+    let mut harness = Harness::new();
+    let pack = harness.add_webgpu_pack();
+    let provisioner = harness.provisioner();
+    let default_plan = harness.plan(&provisioner).expect("default plan");
+    provisioner
+        .apply(&default_plan, &())
+        .expect("install the default set");
+    let before = provisioner.installed_set();
+
+    let pack_plan = provisioner
+        .plan_pack(&harness.verified(), &harness.profile(), "webgpu")
+        .expect("the WebGPU pack is available");
+    provisioner.arm(CrashPoint::BeforeRename);
+    let crashed = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        provisioner.apply(&pack_plan, harness.sink.as_ref())
+    }));
+    assert!(crashed.is_err(), "the armed crash point stops the run");
+
+    let reopened = harness.provisioner();
+    assert_eq!(reopened.installed_set().assets, before.assets);
+    assert!(reopened.installed_set().asset(&pack.id).is_none());
+    assert!(!harness.destination(&pack, FileRole::RuntimeLib).exists());
+}
+
+// SPEC-0013-R41: removing the pack keeps the CPU runtime and every model, so
+// the next start returns to CPU without a reindex.
+#[test]
+fn webgpu_pack_removal_preserves_cpu_runtime_and_models() {
+    let mut harness = Harness::new();
+    let pack = harness.add_webgpu_pack();
+    let provisioner = harness.provisioner();
+    let default_plan = harness.plan(&provisioner).expect("default plan");
+    provisioner
+        .apply(&default_plan, &())
+        .expect("install the default set");
+    let pack_plan = provisioner
+        .plan_pack(&harness.verified(), &harness.profile(), "webgpu")
+        .expect("the WebGPU pack is available");
+    provisioner
+        .apply(&pack_plan, &())
+        .expect("install the pack");
+
+    provisioner.remove_pack(&pack.id).expect("remove the pack");
+    assert!(!harness.destination(&pack, FileRole::RuntimeLib).is_file());
+    assert!(provisioner.installed_set().asset(&pack.id).is_none());
+    for id in [
+        "runtime/onnxruntime/1.22.0",
+        "embed/example-multilingual/2026.12",
+        "rerank/example-rerank/2026.12",
+    ] {
+        assert!(
+            provisioner
+                .installed_set()
+                .asset(&AssetId(id.to_owned()))
+                .is_some(),
+            "{id} must survive pack removal"
+        );
+    }
+}
+
+// SPEC-0013-R41 §5.7: removal is serialized by the provisioner lock.
+#[test]
+fn webgpu_removal_during_install_returns_busy() {
+    let mut harness = Harness::new();
+    let pack = harness.add_webgpu_pack();
+    let provisioner = harness.provisioner();
+    fs::write(
+        harness.directory.path().join("assets/.provisioning.lock"),
+        format!("{}\n", harness.clock.now_unix_s()),
+    )
+    .expect("hold the lock");
+    assert!(matches!(
+        provisioner.remove_pack(&pack.id).expect_err("busy"),
+        ProvisionError::Busy
+    ));
 }
 
 /// Flip one byte of a file, keeping its length.

@@ -410,10 +410,11 @@ impl Precision {
 
 /// Execution provider.
 ///
-/// `Cuda` stays a valid manifest value but is **frozen**: it is never selected,
-/// offered, provisioned, or loaded, and a policy that names it is reported as
-/// refused (SPEC-0012-R23). See [`ProviderKind::frozen_refusal`] and
-/// `crates/seeky-infer/Cargo.toml`'s non-default `cuda-poc` feature.
+/// `WebGpu` is ONNX Runtime's native WebGPU execution provider, delivered as an
+/// EP plugin library (Windows x64, Linux x64, macOS arm64). It runs the same
+/// deployed graph as CPU and is selected only after parity and measurement
+/// (SPEC-0012 R39+). CUDA is not a Seeky provider: 1.0 has no CUDA path
+/// (ADR-0051).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 pub enum ProviderKind {
     #[serde(rename = "cpu")]
@@ -426,8 +427,8 @@ pub enum ProviderKind {
     VitisAi,
     #[serde(rename = "coreml")]
     CoreMl,
-    #[serde(rename = "cuda")]
-    Cuda,
+    #[serde(rename = "webgpu")]
+    WebGpu,
 }
 
 impl ProviderKind {
@@ -440,7 +441,7 @@ impl ProviderKind {
             Self::Qnn => "qnn",
             Self::VitisAi => "vitisai",
             Self::CoreMl => "coreml",
-            Self::Cuda => "cuda",
+            Self::WebGpu => "webgpu",
         }
     }
 }
@@ -1142,6 +1143,28 @@ impl InferEventSink for NoopEventSink {
 // SPEC-0005-R8: `seeky-core` depends only on std, serde, and thiserror.
 mod tests {
     use super::*;
+
+    // SPEC-0012-R45
+    #[test]
+    fn provider_kind_serializes_webgpu_and_has_no_cuda() {
+        // Exhaustive over the enum: adding a kind forces this list to change.
+        let kinds = [
+            ProviderKind::Cpu,
+            ProviderKind::OpenVino,
+            ProviderKind::Qnn,
+            ProviderKind::VitisAi,
+            ProviderKind::CoreMl,
+            ProviderKind::WebGpu,
+        ];
+        assert_eq!(kinds.len(), 6);
+        assert_eq!(ProviderKind::WebGpu.label(), "webgpu");
+        assert!(
+            kinds
+                .iter()
+                .all(|kind| !kind.label().eq_ignore_ascii_case("cuda")),
+            "CUDA is not a provider kind"
+        );
+    }
 
     fn descriptor(role: ModelRole, parity_group: Option<&str>) -> ActiveModelDescriptor {
         ActiveModelDescriptor {

@@ -275,9 +275,47 @@ export function SettingsView({
                   <span>{t("settings.packs.licence")}</span>
                   <code>{pack.spdx}</code>
                 </div>
+                {pack.action !== null && (
+                  <button
+                    type="button"
+                    disabled={state.packAction !== null}
+                    onClick={() => {
+                      if (pack.action === "install") {
+                        void controller.installWebgpuPack();
+                      } else if (pack.action === "remove") {
+                        void controller.removeWebgpuPack();
+                      }
+                    }}
+                  >
+                    {state.packAction === "install" && pack.action === "install"
+                      ? t("settings.packs.webgpu.status.installing")
+                      : state.packAction === "remove" &&
+                          pack.action === "remove"
+                        ? t("settings.packs.webgpu.status.removing")
+                        : t(
+                            pack.action === "install"
+                              ? "settings.packs.webgpu.action.install"
+                              : "settings.packs.webgpu.action.remove",
+                          )}
+                  </button>
+                )}
               </li>
             ))}
           </ul>
+          {state.packError !== null && (
+            <p className="diagnostics-error" role="alert">
+              {t(state.packError)}
+            </p>
+          )}
+          {state.packRestart && (
+            <p className="muted">
+              {t(
+                packs.some((pack) => pack.kind === "webgpu" && pack.installed)
+                  ? "settings.packs.webgpu.notice.restartToUse"
+                  : "settings.packs.webgpu.notice.restartToCpu",
+              )}
+            </p>
+          )}
         </div>
       )}
 

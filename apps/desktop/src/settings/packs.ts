@@ -4,8 +4,8 @@
 import type { MessageKey } from "../i18n/messages.ts";
 import type { OptionalPack } from "../api/types.ts";
 
-/** The optional packs of ADR-0023; OCR today, visual when it ships. */
-export const PACK_KINDS = ["ocr", "visual"] as const;
+/** The optional packs: OCR, visual when it ships, and the WebGPU pack. */
+export const PACK_KINDS = ["ocr", "visual", "webgpu"] as const;
 export type PackKind = (typeof PACK_KINDS)[number];
 
 export type PackEntry = {
@@ -18,15 +18,20 @@ export type PackEntry = {
   spdx: string;
   installed: boolean;
   state: MessageKey;
+  /** The one action the row offers, or `null` (most packs are read-only). */
+  action: "install" | "remove" | null;
 };
 
 const LABELS: Record<PackKind, MessageKey> = {
   ocr: "settings.packs.ocr.label",
   visual: "settings.packs.visual.label",
+  webgpu: "settings.packs.webgpu.title",
 };
 
 function labelFor(kind: string): MessageKey | null {
-  return kind === "ocr" || kind === "visual" ? LABELS[kind] : null;
+  return kind === "ocr" || kind === "visual" || kind === "webgpu"
+    ? LABELS[kind]
+    : null;
 }
 
 /**
@@ -48,5 +53,7 @@ export function packEntries(
     state: pack.installed
       ? "settings.packs.state.installed"
       : "settings.packs.state.off",
+    action:
+      pack.kind === "webgpu" ? (pack.installed ? "remove" : "install") : null,
   }));
 }

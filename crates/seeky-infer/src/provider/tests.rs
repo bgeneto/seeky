@@ -485,6 +485,7 @@ fn no_indexing_selection_when_indexing_is_paused() {
         power: PowerState::Battery,
         governor: GovernorHint::default(),
         policy: ProviderPolicy::Auto,
+        use_gpu_for_background_indexing: true,
         min_improvement: 0.10,
     };
     assert!(
@@ -573,10 +574,13 @@ fn gpu_tier_offer_state_is_persisted_and_resettable() {
     assert!(reopened.gpu_tier_offered(), "a reset allows a new offer");
 }
 
-// SPEC-0012-R10, R23
+// SPEC-0012-R10, R39
 #[test]
-fn nvidia_discrete_gpu_is_never_offered_the_frozen_tier() {
-    let dir = TestDir::new("gpu-nvidia-frozen");
+fn a_discrete_gpu_is_offered_webgpu_at_most_once() {
+    if !crate::webgpu::supported_here() {
+        return;
+    }
+    let dir = TestDir::new("gpu-webgpu-offer");
     let (layer, events) = open_layer_with(&dir, ProviderConfig::new(ORT, DEVICE));
     let profile = hardware_profile(
         PowerState::Ac,
@@ -588,35 +592,30 @@ fn nvidia_discrete_gpu_is_never_offered_the_frozen_tier() {
     );
     let detected = layer.detect(Arc::new(StaticProbe { profile }));
     assert!(detected.has_discrete_gpu());
+    assert!(layer.gpu_tier_offered(), "the WebGPU offer is persisted");
     assert!(
-        !layer.gpu_tier_offered(),
-        "no CUDA tier offer is persisted for an NVIDIA GPU"
-    );
-    assert!(layer.offer_gpu_tier().is_none());
-    assert!(
-        !events
+        events
             .snapshot()
             .events
             .iter()
-            .any(|event| matches!(event, ProviderEvent::GpuTierOffered { .. })),
-        "no offer is reported when the only provider is frozen"
+            .any(|event| matches!(event, ProviderEvent::GpuTierOffered { provider } if provider.kind == ProviderKind::WebGpu)),
+        "the offer names the WebGPU provider"
     );
-    assert!(!layer.cache().gpu_tier_path().exists());
-    // A stale pre-freeze offer naming CUDA is never resurrected (R23).
+    assert!(
+        layer.offer_gpu_tier().is_none(),
+        "one offer per persisted state"
+    );
+    // An offer naming CPU is stale, never live.
     save_gpu_tier(
         &layer.cache().gpu_tier_path(),
         &GpuTierState {
             schema_version: GPU_TIER_SCHEMA_VERSION,
             offered: true,
-            provider: Some(cuda_id()),
+            provider: Some(ProviderId::cpu()),
         },
     )
     .expect("stale offer state");
-    assert!(
-        !layer.gpu_tier_offered(),
-        "an offer that names a frozen provider is stale, never live"
-    );
-    assert!(layer.offer_gpu_tier().is_none());
+    assert!(!layer.gpu_tier_offered());
 }
 
 struct LicenceLoader {
@@ -734,90 +733,73 @@ fn review_required_ep_is_refused_even_with_the_model_licence_flag() {
     ));
 }
 
-// SPEC-0012-R23
+// SPEC-0012-R39
 #[test]
-fn cuda_is_not_provisionable() {
-    struct CudaLoader;
-
-    impl EpLoader for CudaLoader {
-        fn id(&self) -> ProviderId {
-            cuda_id()
-        }
-
-        fn probe(&self, _profile: &HardwareProfile) -> ProviderState {
-            ProviderState::Provisioned
-        }
-
-        fn licence(&self) -> EpLicence {
-            EpLicence::Allowed
-        }
-
-        fn compiled_cache_dir(&self, key: &CompiledCacheKey) -> Option<PathBuf> {
-            Some(key.directory(Path::new("cache")))
-        }
-
-        fn register(
-            &self,
-            _session: &mut crate::session::SessionBuilder,
-        ) -> Result<(), ProviderError> {
-            Ok(())
-        }
-    }
-
-    let dir = TestDir::new("cuda-not-provisionable");
+fn webgpu_reports_not_provisioned_until_the_plugin_is_configured() {
+    let dir = TestDir::new("webgpu-not-provisioned");
     let layer = open_layer(&dir);
-    let cuda = cuda_id();
-    // A stale library left in the asset cache is not a provisioning path.
-    let stale = layer.cache().ep_library_path(cuda);
+    let webgpu = webgpu_id();
+    // No configured plugin: the generic EP-cache path is not a WebGPU install
+    // path, and a stale library left there is not resolved.
+    let stale = layer.cache().ep_library_path(webgpu);
     std::fs::create_dir_all(stale.parent().expect("library parent")).expect("library dir");
-    std::fs::write(&stale, b"synthetic-stale-cuda-library").expect("stale library");
+    std::fs::write(&stale, b"synthetic-stale-webgpu-library").expect("stale library");
     assert!(matches!(
-        layer.resolve_library(cuda),
+        layer.resolve_library(webgpu),
         Err(ProviderError::Library)
     ));
-    // The refusal maps onto the existing public error surface (SPEC-0012 §5.9).
-    let mapped = layer
-        .resolve_library(cuda)
-        .expect_err("frozen provider resolved a library")
-        .into_infer(ProviderKind::Cuda);
-    assert!(matches!(
-        mapped,
-        seeky_core::InferError::ProviderUnavailable {
-            provider: ProviderKind::Cuda
-        }
-    ));
-    // A registered CUDA loader is refused before licence, probe, or a session.
-    let profile = hardware_profile(PowerState::Ac, Vec::new());
-    assert!(matches!(
-        layer.prepare(&CudaLoader, &profile),
-        Err(ProviderError::Library)
-    ));
-    let loaders: Vec<Arc<dyn EpLoader>> = vec![Arc::new(CudaLoader)];
+
+    let profile = hardware_profile(
+        PowerState::Ac,
+        vec![seeky_core::GpuInfo {
+            vendor: GpuVendor::Intel,
+            is_discrete: false,
+            device_index: 0,
+        }],
+    );
+    let absent = WebGpuLoader { library: None };
+    assert_eq!(
+        absent.probe(&profile),
+        ProviderState::Refused(ProviderRefusal::NotProvisioned)
+    );
+    assert_eq!(
+        absent.probe(&hardware_profile(PowerState::Ac, Vec::new())),
+        ProviderState::Refused(ProviderRefusal::NotPresent),
+        "a machine without a GPU is refused before provisioning"
+    );
+
+    // A configured plugin is resolved, counted, and reported as provisioned.
+    let path = dir.path().join("onnxruntime_providers_webgpu.dll");
+    std::fs::write(&path, b"synthetic-webgpu-plugin").expect("plugin");
+    let mut config = ProviderConfig::new(ORT, DEVICE);
+    config.webgpu_library = Some(path.clone());
+    let (layer, _) = open_layer_with(&dir, config);
+    assert_eq!(layer.resolve_library(webgpu).expect("configured"), path);
+    let present = WebGpuLoader {
+        library: Some(path.clone()),
+    };
+    assert_eq!(present.probe(&profile), ProviderState::Provisioned);
+    let loaders: Vec<Arc<dyn EpLoader>> = vec![Arc::new(present)];
     let availability = layer.availability(&profile, &loaders);
     let entry = availability
         .iter()
-        .find(|entry| entry.id == cuda)
-        .expect("the frozen provider is reported, not omitted");
+        .find(|entry| entry.id == webgpu)
+        .expect("the WebGPU provider is reported");
+    assert_eq!(entry.state, ProviderState::Provisioned);
     assert_eq!(
-        entry.state,
-        ProviderState::Refused(ProviderRefusal::CudaFrozen)
+        entry.library_bytes,
+        path.metadata().expect("metadata").len()
     );
-    assert_eq!(entry.library_bytes, 0, "no CUDA runtime is counted");
-    assert!(
-        availability
-            .iter()
-            .all(|entry| !entry.state.is_usable() || entry.id.kind != ProviderKind::Cuda)
-    );
-    // CPU remains the only usable provider in 1.0.
+    // CPU remains the last, always-usable provider.
     assert_eq!(
         availability.last().map(|entry| entry.id),
         Some(ProviderId::cpu())
     );
 }
 
-fn cuda_id() -> ProviderId {
+fn webgpu_id() -> ProviderId {
     ProviderId {
-        kind: ProviderKind::Cuda,
+        kind: ProviderKind::WebGpu,
         supplier: EpSupplier::Native,
         device_index: 0,
     }

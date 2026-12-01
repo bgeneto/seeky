@@ -252,6 +252,7 @@ fn vision_onnx_parity_and_lazy_reload() {
         OrtRuntimeConfig {
             ort_library_path: library,
             cache_dir: cache,
+            webgpu_library_path: None,
         },
         Arc::new(seeky_core::NoopEventSink),
     )

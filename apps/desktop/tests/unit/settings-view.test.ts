@@ -220,7 +220,7 @@ describe("provider policy and diagnostics (SPEC-0014 R43)", () => {
       [
         ["auto", true],
         ["cpu", true],
-        ["cuda", false],
+        ["webgpu", false],
         ["npu", false],
       ],
     );
@@ -320,7 +320,7 @@ describe("GPU tier offer (SPEC-0014 R44)", () => {
       .click(screen.getByRole("button", { name: "Dismiss" }));
     await settle();
     assert.equal(
-      fake.commands().filter((name) => name === "dismiss_cuda_pack_offer")
+      fake.commands().filter((name) => name === "dismiss_webgpu_pack_offer")
         .length,
       1,
     );
@@ -339,7 +339,8 @@ describe("GPU tier offer (SPEC-0014 R44)", () => {
       .click(screen.getByRole("button", { name: "Reset offer" }));
     await settle();
     assert.equal(
-      fake.commands().filter((name) => name === "reset_cuda_pack_offer").length,
+      fake.commands().filter((name) => name === "reset_webgpu_pack_offer")
+        .length,
       1,
     );
     act(() => {
@@ -438,6 +439,51 @@ describe("optional packs and privacy (SPEC-0014 R46, R47)", () => {
       screen.queryAllByRole("button", { name: /install/i }).length,
       0,
     );
+  });
+
+  test("webgpu_pack_row_installs_through_the_engine", async () => {
+    const { fake } = await mountSettings("en", {
+      capabilities: {
+        capabilities: defaultCapabilities(),
+        packs: [
+          {
+            id: "ep/webgpu/0.6.0",
+            kind: "webgpu",
+            bytes: 20_000_000,
+            spdx: "MIT",
+            installed: false,
+          },
+        ],
+      },
+    });
+    assert.ok(screen.getByText("GPU acceleration (WebGPU)"));
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Install GPU pack" }));
+    await settle();
+    assert.ok(fake.commands().includes("install_webgpu_pack"));
+  });
+
+  test("webgpu_pack_row_removes_through_the_engine", async () => {
+    const { fake } = await mountSettings("en", {
+      capabilities: {
+        capabilities: defaultCapabilities(),
+        packs: [
+          {
+            id: "ep/webgpu/0.6.0",
+            kind: "webgpu",
+            bytes: 20_000_000,
+            spdx: "MIT",
+            installed: true,
+          },
+        ],
+      },
+    });
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Remove GPU pack" }));
+    await settle();
+    assert.ok(fake.commands().includes("remove_webgpu_pack"));
   });
 
   test("visual_pack_entry_is_absent_without_the_pack", async () => {

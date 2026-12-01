@@ -39,7 +39,7 @@ use crate::licensing::LicenseGate;
 #[cfg(test)]
 use crate::manifest::check_app_compatibility;
 use crate::notices::{self, NoticesError};
-use crate::selection::{SkippedAsset, TargetProfile, select_assets};
+use crate::selection::{SkippedAsset, TargetProfile, select_assets, select_pack};
 use crate::transport::{
     Clock, HttpTransport, Jitter, RetryPolicy, Sleeper, SystemJitter, ThreadSleeper,
 };
@@ -741,12 +741,19 @@ impl Provisioner {
         profile: &TargetProfile,
     ) -> Result<ProvisionPlan, ProvisionError> {
         let selection = select_assets(manifest, profile);
-        self.check_licences(selection.selected.iter())?;
+        // Execution-provider packs are opt-in: only `plan_pack` selects them,
+        // never the default first-run plan (ADR-0053 decision 9).
+        let selected: Vec<AssetEntry> = selection
+            .selected
+            .into_iter()
+            .filter(|asset| asset.class != AssetClass::ExecutionProvider)
+            .collect();
+        self.check_licences(selected.iter())?;
         let mut to_download = Vec::new();
         let mut already_valid = Vec::new();
         let mut required_bytes = 0_u64;
 
-        for asset in selection.selected {
+        for asset in selected {
             let missing = self.missing_files(&asset)?;
             if missing.is_empty() {
                 already_valid.push(asset);
@@ -783,6 +790,96 @@ impl Provisioner {
             skipped: selection.skipped,
             required_bytes,
         })
+    }
+
+    /// Plan one opt-in execution-provider pack (SPEC-0013-R39–R41).
+    ///
+    /// The pack is selected by class and provider for this platform, never by
+    /// the default plan. The returned plan always contains exactly that one
+    /// asset (or no download when it is already valid), so `apply` installs it
+    /// without touching the CPU runtime or any model.
+    ///
+    /// # Errors
+    ///
+    /// `UnsupportedPlatform` when the manifest has no matching pack for this
+    /// machine, `LicenseRefused` when its licence is not `allowed`, and
+    /// `InsufficientSpace` before a download.
+    pub fn plan_pack(
+        &self,
+        manifest: &VerifiedManifest,
+        profile: &TargetProfile,
+        provider: &str,
+    ) -> Result<ProvisionPlan, ProvisionError> {
+        let asset = select_pack(manifest, profile, AssetClass::ExecutionProvider, provider)
+            .ok_or_else(|| ProvisionError::UnsupportedPlatform {
+                asset: AssetId(format!("ep/{provider}")),
+            })?;
+        self.check_licences(std::iter::once(&asset))?;
+        let missing = self.missing_files(&asset)?;
+        let required_bytes = if missing.is_empty() {
+            0
+        } else {
+            asset
+                .files
+                .iter()
+                .filter(|file| missing.contains(&file.role))
+                .map(|file| file.bytes)
+                .fold(0_u64, u64::saturating_add)
+        };
+        if required_bytes > 0 {
+            let available = self.free_space.available_bytes(&self.config.data_dir)?;
+            let required_with_margin =
+                required_bytes.saturating_add(self.config.tuning.free_space_margin_bytes);
+            if available < required_with_margin {
+                return Err(ProvisionError::InsufficientSpace {
+                    required_bytes: required_with_margin,
+                    available_bytes: available,
+                });
+            }
+        }
+        let (to_download, already_valid) = if missing.is_empty() {
+            (Vec::new(), vec![asset])
+        } else {
+            (vec![asset], Vec::new())
+        };
+        Ok(ProvisionPlan {
+            manifest_id: manifest.manifest().manifest_id.clone(),
+            manifest_sha256: manifest.sha256(),
+            to_download,
+            already_valid,
+            skipped: Vec::new(),
+            required_bytes,
+        })
+    }
+
+    /// Remove one installed opt-in pack (SPEC-0013-R41).
+    ///
+    /// Only that asset's version directory and metadata entry are removed; the
+    /// CPU runtime, models, indexes, and every other installed asset stay. An
+    /// asset that is not installed is a no-op.
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the version directory or metadata cannot be written, and
+    /// `Busy` while another install runs.
+    pub fn remove_pack(&self, id: &AssetId) -> Result<(), ProvisionError> {
+        let _lock = InstanceLock::acquire(&self.paths, self.clock.now_unix_s())?;
+        let mut metadata = self.snapshot_metadata();
+        let Some(position) = metadata.assets.iter().position(|asset| asset.id == *id) else {
+            return Ok(());
+        };
+        let asset = metadata.assets.remove(position);
+        if let Some(previous) = metadata.previous.as_mut() {
+            previous.assets.retain(|candidate| candidate.id != *id);
+            if previous.assets.is_empty() {
+                metadata.previous = None;
+            }
+        }
+        remove_asset_version(&self.paths, asset.class, &asset.id, &asset.version)?;
+        cache::write_metadata(&self.paths, &metadata)?;
+        self.state().metadata = metadata;
+        self.recompute_capabilities(self.sink.as_ref());
+        Ok(())
     }
 
     /// Download, verify, and install everything the plan names

@@ -497,7 +497,7 @@ mod tests {
         ) -> ProviderIdentity {
             if allow_discrete_gpu && mode == GovernorMode::FullSpeed {
                 return ProviderIdentity {
-                    kind: seeky_core::ProviderKind::Cuda,
+                    kind: seeky_core::ProviderKind::WebGpu,
                     device: Some("0".into()),
                     ep: None,
                 };

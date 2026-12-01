@@ -180,10 +180,16 @@ export function fakeDesktopTransport(options: FakeTransportOptions = {}) {
         if (replies.has(command)) return replies.get(command) as T;
         return (args?.enabled === true) as T;
       }
-      if (command === "dismiss_cuda_pack_offer") {
+      if (command === "dismiss_webgpu_pack_offer") {
         return (replies.get(command) ?? true) as T;
       }
-      if (command === "reset_cuda_pack_offer") {
+      if (command === "reset_webgpu_pack_offer") {
+        return (replies.get(command) ?? false) as T;
+      }
+      if (command === "install_webgpu_pack") {
+        return (replies.get(command) ?? true) as T;
+      }
+      if (command === "remove_webgpu_pack") {
         return (replies.get(command) ?? false) as T;
       }
       if (command === "get_provider_diagnostics") {

@@ -39,6 +39,7 @@ fn engine(tag: &str) -> Option<Arc<dyn OcrEngine>> {
         OrtRuntimeConfig {
             ort_library_path: library,
             cache_dir: cache,
+            webgpu_library_path: None,
         },
         Arc::new(seeky_core::NoopEventSink),
     )

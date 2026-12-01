@@ -96,12 +96,6 @@ impl AssetCache {
         explicit: Option<&Path>,
         policy: LibraryPolicy,
     ) -> Result<PathBuf, ProviderError> {
-        // A frozen provider has no installable runtime: even a library already
-        // in the cache, or a development override, is refused before a session
-        // (SPEC-0012-R23).
-        if id.kind.frozen_refusal().is_some() {
-            return Err(ProviderError::Library);
-        }
         let cached = self.ep_library_path(id);
         let Some(override_path) = explicit else {
             return Ok(cached);

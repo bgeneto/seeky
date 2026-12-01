@@ -41,6 +41,9 @@ pub struct OrtRuntimeConfig {
     pub ort_library_path: PathBuf,
     /// `<data-dir>/cache/ort/` (R18).
     pub cache_dir: PathBuf,
+    /// Absolute path to the WebGPU EP plugin when the opt-in pack is installed
+    /// (SPEC-0012-R39); `None` leaves the CPU runtime untouched.
+    pub webgpu_library_path: Option<PathBuf>,
 }
 
 /// Verified manifests plus the runtime handle, session factory, and event sink.
@@ -67,13 +70,19 @@ impl ModelRegistry {
     /// registry. Fails closed when the library is absent or a different path
     /// was already initialized.
     pub fn init(config: OrtRuntimeConfig, events: Arc<dyn InferEventSink>) -> Result<Self> {
-        init_runtime(&config.ort_library_path)?;
-        let ort_label = "ort-2.0.0-rc.10".to_string();
+        init_runtime(
+            &config.ort_library_path,
+            config.webgpu_library_path.as_deref(),
+        )?;
+        let ort_label = "ort-2.0.0-rc.15".to_string();
         let device_fingerprint = device_fingerprint();
         let provider_events = Arc::new(DiagnosticsLog::default());
+        let mut provider_config =
+            ProviderConfig::new(ort_label.clone(), device_fingerprint.clone());
+        provider_config.webgpu_library = config.webgpu_library_path.clone();
         let provider = Arc::new(ProviderLayer::new(
             AssetCache::from_ort_cache(&config.cache_dir),
-            ProviderConfig::new(ort_label.clone(), device_fingerprint.clone()),
+            provider_config,
             Arc::clone(&provider_events),
         ));
         Ok(Self {
@@ -150,15 +159,22 @@ impl ModelRegistry {
 
     /// Providers the process can currently offer (SPEC-0012 §4.2).
     ///
-    /// WP-5.1 registers no vendor EP, so this is the CPU baseline plus an
-    /// optional GPU-tier offer; WP-5.2+ adds its loaders here.
+    /// The CPU baseline plus the WebGPU loader when the opt-in pack is
+    /// configured; NPU loaders arrive with their own work packages.
     #[must_use]
     pub fn provider_availability(&self) -> Vec<ProviderAvailability> {
         let profile = self
             .provider
             .profile()
             .unwrap_or_else(|| self.detect_hardware());
-        self.provider.availability(&profile, &[])
+        let loaders: Vec<Arc<dyn crate::provider::EpLoader>> =
+            vec![Arc::new(crate::provider::WebGpuLoader {
+                library: self
+                    .provider
+                    .webgpu_library()
+                    .map(std::path::Path::to_path_buf),
+            })];
+        self.provider.availability(&profile, &loaders)
     }
 
     /// The persisted measurement table (SPEC-0012-R5).
@@ -186,14 +202,8 @@ impl ModelRegistry {
         // which is chosen per provider inside the loop; a variant this
         // process will not load (for example an undeployed GPU pack listed
         // first) is never stat'ed or hashed.
-        self.note_frozen_policy(manifest, component, config.provider_policy);
         let mut last_error: Option<InferError> = None;
         for provider in provider_candidates(config.provider_policy) {
-            if provider.frozen_refusal().is_some() {
-                // A frozen provider never reaches a session, even when the
-                // developer feature retains the PoC candidate order (R23).
-                continue;
-            }
             let Some(variant) = select_variant(component, provider) else {
                 if provider != ProviderKind::Cpu {
                     self.fallback(
@@ -311,14 +321,8 @@ impl ModelRegistry {
             component = %component.name
         )
         .entered();
-        self.note_frozen_policy(manifest, component, config.provider_policy);
         let mut last_error: Option<InferError> = None;
         for provider in provider_candidates(config.provider_policy) {
-            if provider.frozen_refusal().is_some() {
-                // A frozen provider never reaches a session, even when the
-                // developer feature retains the PoC candidate order (R23).
-                continue;
-            }
             let Some(variant) = select_variant(component, provider) else {
                 if provider != ProviderKind::Cpu {
                     self.fallback(
@@ -445,14 +449,8 @@ impl ModelRegistry {
         config: &seeky_core::SessionConfig,
     ) -> Result<Arc<dyn CrossEncoderReranker>> {
         let component = rerank_component(manifest)?;
-        self.note_frozen_policy(manifest, component, config.provider_policy);
         let mut last_error = None;
         for provider in provider_candidates(config.provider_policy) {
-            if provider.frozen_refusal().is_some() {
-                // A frozen provider never reaches a session, even when the
-                // developer feature retains the PoC candidate order (R23).
-                continue;
-            }
             let Some(variant) = select_variant(component, provider) else {
                 if provider != ProviderKind::Cpu {
                     self.fallback(
@@ -538,14 +536,8 @@ impl ModelRegistry {
         config: &seeky_core::SessionConfig,
     ) -> Result<Arc<dyn SparseEncoder>> {
         let component = sparse_component(manifest)?;
-        self.note_frozen_policy(manifest, component, config.provider_policy);
         let mut last_error = None;
         for provider in provider_candidates(config.provider_policy) {
-            if provider.frozen_refusal().is_some() {
-                // A frozen provider never reaches a session, even when the
-                // developer feature retains the PoC candidate order (R23).
-                continue;
-            }
             let Some(variant) = select_variant(component, provider) else {
                 if provider != ProviderKind::Cpu {
                     self.fallback(
@@ -623,13 +615,8 @@ impl ModelRegistry {
             reason: seeky_core::ManifestViolation::DecodeMissing,
             field: "decode",
         })?;
-        self.note_frozen_policy(manifest, vision, config.provider_policy);
         let mut last_error = None;
         for provider in provider_candidates(config.provider_policy) {
-            if provider.frozen_refusal().is_some() {
-                // A frozen provider never reaches a session (R23).
-                continue;
-            }
             let (Some(vision_variant), Some(decoder_variant)) = (
                 select_variant(vision, provider),
                 select_variant(decoder, provider),
@@ -754,12 +741,8 @@ impl ModelRegistry {
         else {
             return Err(InferError::ComponentNotFound { component: "rec" });
         };
-        self.note_frozen_policy(manifest, rec, config.provider_policy);
         let mut last_error = None;
         for provider in provider_candidates(config.provider_policy) {
-            if provider.frozen_refusal().is_some() {
-                continue;
-            }
             let (Some(det_variant), Some(rec_variant)) =
                 (select_variant(det, provider), select_variant(rec, provider))
             else {
@@ -1167,43 +1150,6 @@ impl ModelRegistry {
         });
     }
 
-    /// Report a policy that names a frozen provider; it is never a candidate,
-    /// so nothing is registered or loaded (SPEC-0012-R23, §5.9). Reported once
-    /// per component and provider.
-    ///
-    /// The check is generic over `seeky_core::ProviderKind::frozen_refusal`, so
-    /// this file never names the frozen provider: only the non-default
-    /// `cuda-poc` module does (R24).
-    fn note_frozen_policy(
-        &self,
-        manifest: &ValidatedManifest,
-        component: &ComponentSpec,
-        policy: seeky_core::ProviderPolicy,
-    ) {
-        let seeky_core::ProviderPolicy::Explicit(kind) = policy else {
-            return;
-        };
-        let Some(reason) = kind.frozen_refusal() else {
-            return;
-        };
-        let key = format!(
-            "{}|{}|{}|{}",
-            kind.label(),
-            manifest.manifest().id,
-            manifest.manifest().revision,
-            component.name
-        );
-        if let Ok(mut seen) = self.fallbacks.lock()
-            && !seen.insert(key)
-        {
-            return;
-        }
-        self.provider_events.emit(ProviderEvent::ProviderRefused {
-            provider: provider_id(kind),
-            reason,
-        });
-    }
-
     /// Whether this provider was refused for this model in this process (R6).
     fn parity_refused(
         &self,
@@ -1372,7 +1318,19 @@ mod tests {
     use crate::session::SessionSpec;
     use crate::test_support::{TestDir, base_manifest_json, write_model_dir};
     use crate::tokens::{FakeTokenizer, TokenizerBackend};
-    use seeky_core::{CancelToken, FallbackReason, GovernorHint, ProviderPolicy, SessionConfig};
+    use seeky_core::{
+        CancelToken, FallbackReason, GovernorHint, ProviderPolicy, ProviderState, SessionConfig,
+    };
+
+    /// Rewrite the first variant's `providers` list in a generated model dir.
+    fn rewrite_variant_providers(model_dir: &Path, providers: &[&str]) {
+        let path = model_dir.join("model.json");
+        let mut value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("manifest")).expect("json");
+        value["components"][0]["variants"][0]["providers"] = serde_json::json!(providers);
+        std::fs::write(&path, serde_json::to_string_pretty(&value).expect("json"))
+            .expect("write manifest");
+    }
 
     fn registry(
         factory: FakeFactory,
@@ -2402,11 +2360,11 @@ mod tests {
         .expect("value");
         let cpu = value["components"][0]["variants"][0].clone();
         let mut gpu = cpu.clone();
-        gpu["variant_id"] = serde_json::json!("fp16-cuda");
+        gpu["variant_id"] = serde_json::json!("fp16-webgpu");
         gpu["precision"] = serde_json::json!("fp16");
-        gpu["providers"] = serde_json::json!(["cuda"]);
-        gpu["files"][0]["path"] = serde_json::json!("text_fp16_cuda.onnx");
-        gpu["files"][1]["path"] = serde_json::json!("text_fp16_cuda.onnx.data");
+        gpu["providers"] = serde_json::json!(["webgpu"]);
+        gpu["files"][0]["path"] = serde_json::json!("text_fp16_webgpu.onnx");
+        gpu["files"][1]["path"] = serde_json::json!("text_fp16_webgpu.onnx.data");
         // The GPU pack is not deployed in this fixture, so its files are
         // deliberately absent; the CPU request never selects it.
         value["components"][0]["variants"] = serde_json::json!([gpu, cpu]);
@@ -2423,9 +2381,9 @@ mod tests {
         assert_eq!(specs.lock().expect("specs").len(), 2);
     }
 
-    // SPEC-0012-R23
+    // SPEC-0012-R39
     #[test]
-    fn cuda_only_variant_is_reported_unusable() {
+    fn explicit_webgpu_selects_the_webgpu_variant() {
         let factory = FakeFactory::new(|spec: &SessionSpec| {
             Ok(Box::new(FakeRunner::embedding(
                 spec.provider,
@@ -2435,17 +2393,51 @@ mod tests {
         });
         let specs = Arc::clone(&factory.specs);
         let (registry, _, _) = registry(factory, 512);
-        let dir = TestDir::new("cuda-only");
-        let mut value = crate::test_support::base_manifest_value();
-        value["components"][0]["variants"][0]["providers"] = serde_json::json!(["cuda"]);
-        let manifest_json = serde_json::to_string_pretty(&value).expect("json");
-        let model_dir = crate::test_support::write_model_dir(&dir, "model", &manifest_json);
+        let dir = TestDir::new("webgpu-only");
+        let model_dir = crate::test_support::write_fake_parity_model(&dir, "model");
+        rewrite_variant_providers(&model_dir, &["webgpu"]);
+        let manifest = inspect_manifest(&model_dir, false).expect("manifest");
+        let embedder = registry
+            .load_text_embedder(
+                &manifest,
+                &SessionConfig {
+                    provider_policy: ProviderPolicy::Explicit(ProviderKind::WebGpu),
+                    ..SessionConfig::default()
+                },
+            )
+            .expect("the WebGPU variant loads through the injected factory");
+        assert_eq!(embedder.descriptor().provider, ProviderKind::WebGpu);
+        let created = specs.lock().expect("specs");
+        assert_eq!(created.len(), 2, "query and indexing sessions");
+        assert!(
+            created
+                .iter()
+                .all(|spec| spec.provider == ProviderKind::WebGpu),
+            "both sessions target WebGPU"
+        );
+    }
+
+    // SPEC-0012-R8
+    #[test]
+    fn cpu_refuses_a_webgpu_only_variant() {
+        let factory = FakeFactory::new(|spec: &SessionSpec| {
+            Ok(Box::new(FakeRunner::embedding(
+                spec.provider,
+                spec.workload,
+                8,
+            )))
+        });
+        let specs = Arc::clone(&factory.specs);
+        let (registry, _, _) = registry(factory, 512);
+        let dir = TestDir::new("webgpu-only-cpu");
+        let model_dir = crate::test_support::write_fake_parity_model(&dir, "model");
+        rewrite_variant_providers(&model_dir, &["webgpu"]);
         let manifest = inspect_manifest(&model_dir, false).expect("manifest");
         assert!(matches!(
             registry.load_text_embedder(
                 &manifest,
                 &SessionConfig {
-                    provider_policy: ProviderPolicy::Explicit(ProviderKind::Cuda),
+                    provider_policy: ProviderPolicy::Explicit(ProviderKind::Cpu),
                     ..SessionConfig::default()
                 }
             ),
@@ -2453,22 +2445,7 @@ mod tests {
         ));
         assert!(
             specs.lock().map(|specs| specs.is_empty()).unwrap_or(false),
-            "no session is created for a CUDA-only variant"
-        );
-        assert!(
-            registry
-                .provider_diagnostics()
-                .events
-                .iter()
-                .any(|event| matches!(
-                    event,
-                    ProviderEvent::ProviderRefused {
-                        reason: seeky_core::ProviderRefusal::CudaFrozen,
-                        provider,
-                    } if provider.kind == ProviderKind::Cuda
-                )),
-            "the frozen provider is reported before a session exists: {:?}",
-            registry.provider_diagnostics().events
+            "no session is created for a variant CPU cannot load"
         );
     }
 
@@ -2531,14 +2508,21 @@ mod tests {
                 .iter()
                 .any(|event| matches!(event, ProviderEvent::HardwareDetected { .. }))
         );
-        // Availability is the CPU baseline: WP-5.1 registers no vendor EP.
+        // Availability is the CPU baseline plus the WebGPU loader, refused
+        // until the opt-in plugin is configured (R39, R41).
         let availability = registry.provider_availability();
         assert!(
             availability
                 .iter()
                 .any(|entry| entry.id == ProviderId::cpu())
         );
-        assert_eq!(availability.len(), 1);
+        assert!(
+            availability
+                .iter()
+                .filter(|entry| entry.id.kind != ProviderKind::Cpu)
+                .all(|entry| matches!(entry.state, ProviderState::Refused(_))),
+            "an unconfigured WebGPU pack is reported refused, not usable"
+        );
         // A profile with a capable discrete GPU offers the tier, once (R10).
         let offered = registry.provider.detect(Arc::new(StaticProbe {
             profile: gpu_profile(),

@@ -150,12 +150,14 @@ de rede) ou o sistema recusou a vigilância da pasta.
 
 ## Um backend escolhido não está disponível
 
-**Sintoma.** Escolher CUDA ou NPU devolve um erro ou «indisponível».
+**Sintoma.** Escolher WebGPU ou NPU devolve um erro ou «indisponível».
 
-**Causa.** A máquina não tem o hardware, o controlador ou o runtime desse backend.
+**Causa.** A máquina não tem o hardware, o controlador ou o runtime desse backend,
+ou o pacote opcional WebGPU não está instalado.
 
 **O que fazer.** Escolha **Automático** ou **CPU**. O modo automático usa o CPU
-por desenho; a aceleração por NPU ou GPU é opcional e nunca necessária. Mudar de
+por desenho; a aceleração por NPU ou GPU é opcional e nunca necessária. No Linux,
+o WebGPU também precisa do carregador Vulkan do sistema (`libvulkan.so.1`). Mudar de
 backend não volta a gerar embeddings do índice, mas os vetores produzidos em
 backends diferentes têm de vir do mesmo espaço de modelo. Se mudar o modelo e não
 o backend, conte com uma reconstrução semântica.

@@ -116,11 +116,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum Backend {
     Auto,
     Cpu,
-    /// Legacy PoC selector. `seeky-engine` maps it to
-    /// `ProviderPolicy::Explicit(Cuda)`, which the provider layer refuses
-    /// before a session exists (SPEC-0012-R23); 1.0 has no CUDA path, so the
-    /// request resolves to CPU.
-    Cuda,
+    /// ONNX Runtime's native WebGPU execution provider (SPEC-0012 R39+).
+    WebGpu,
     Npu,
 }
 
@@ -129,7 +126,7 @@ impl Backend {
         match value.to_ascii_lowercase().as_str() {
             "auto" => Ok(Self::Auto),
             "cpu" => Ok(Self::Cpu),
-            "cuda" | "gpu" => Ok(Self::Cuda),
+            "webgpu" | "gpu" => Ok(Self::WebGpu),
             "npu" => Ok(Self::Npu),
             other => Err(Error::UnknownBackend(other.to_string())),
         }
@@ -139,7 +136,7 @@ impl Backend {
         match self {
             Self::Auto => "Auto",
             Self::Cpu => "CPU",
-            Self::Cuda => "CUDA",
+            Self::WebGpu => "WebGPU",
             Self::Npu => "NPU",
         }
     }
@@ -313,6 +310,15 @@ pub fn now_secs() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // SPEC-0012-R45
+    #[test]
+    fn backend_parse_accepts_webgpu_and_rejects_cuda() {
+        assert_eq!(Backend::parse("webgpu").expect("webgpu"), Backend::WebGpu);
+        assert_eq!(Backend::parse("gpu").expect("gpu alias"), Backend::WebGpu);
+        assert!(Backend::parse("cuda").is_err(), "CUDA is removed");
+        assert_eq!(Backend::WebGpu.label(), "WebGPU");
+    }
 
     // SPEC-0007-R27: reconcile skips a file whose size and whole-second mtime
     // are unchanged, even when sub-second timestamp noise differs.

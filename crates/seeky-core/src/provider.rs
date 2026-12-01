@@ -222,9 +222,6 @@ pub enum ProviderRefusal {
     DriverUnsupported,
     /// SPEC-0005-R17 parity failed for this model.
     ParityFailed,
-    /// A frozen provider (currently `ProviderKind::Cuda`) was requested
-    /// (SPEC-0012-R23).
-    CudaFrozen,
     /// A recorded budget was exceeded (R3 peak RSS, R6 warm start).
     BudgetExceeded,
     /// No measurement shows it faster than CPU, or none exists (R4).
@@ -235,23 +232,6 @@ pub enum ProviderRefusal {
     LoadFailed,
     /// The EP binary's ADR-0022 status is not `allowed` (R30).
     LicenceRefused,
-}
-
-impl crate::infer::ProviderKind {
-    /// The refusal reason when this provider kind is frozen, or `None` when it
-    /// may be offered to the selection policy.
-    ///
-    /// Frozen providers stay parseable manifest values so old manifests load,
-    /// but they are never selected, offered in a provider choice, provisioned,
-    /// or loaded (SPEC-0012-R23). Only `Cuda` is frozen in v1; the provider
-    /// abstraction and the NPU kinds stay available (ADR-0038 item 2).
-    #[must_use]
-    pub const fn frozen_refusal(self) -> Option<ProviderRefusal> {
-        match self {
-            Self::Cuda => Some(ProviderRefusal::CudaFrozen),
-            Self::Cpu | Self::OpenVino | Self::Qnn | Self::VitisAi | Self::CoreMl => None,
-        }
-    }
 }
 
 /// What the installed asset set and the process can currently offer (§4.2).
@@ -450,6 +430,8 @@ pub struct SelectionInputs<'a> {
     pub governor: GovernorHint,
     /// Configured policy.
     pub policy: ProviderPolicy,
+    /// `providers.use_gpu_for_background_indexing` (ADR-0053 decision 8).
+    pub use_gpu_for_background_indexing: bool,
     /// `providers.auto_min_improvement`, for example `0.10`.
     pub min_improvement: f64,
 }
@@ -486,14 +468,17 @@ fn power_refused(
     inputs: &SelectionInputs<'_>,
     profile_gpu_discrete: impl Fn(ProviderId) -> bool,
 ) -> bool {
-    // A discrete GPU under the default governor mode is never chosen for
-    // indexing, on any power source (R9, ADR-0025 item 3). WP-5.1 has no GPU
-    // provider kind, so the rule is driven by the availability list carrying a
-    // device index and the caller marking it discrete; a frozen provider is
-    // refused earlier in every case (R23).
+    // A discrete GPU under the default governor mode is refused for indexing
+    // unless the opt-in pack is installed (the provider is usable), the machine
+    // is on AC power, and the background-indexing switch is on (R9,
+    // ADR-0053 decision 8). Full-speed indexing overrides the rule.
     inputs.workload == Workload::Indexing
         && !inputs.governor.allow_discrete_gpu
         && profile_gpu_discrete(provider.id)
+        && !(provider.id.kind == ProviderKind::WebGpu
+            && provider.state.is_usable()
+            && inputs.power == PowerState::Ac
+            && inputs.use_gpu_for_background_indexing)
 }
 
 /// Select the provider for one workload (SPEC-0012-R4, R8, R9, R14).
@@ -536,52 +521,37 @@ pub fn select_with(
             // `Explicit(Cpu)` uses no accelerator at all (R8).
         }
         ProviderPolicy::Explicit(kind) => {
-            if let Some(reason) = kind.frozen_refusal() {
-                refused.push((
-                    ProviderId {
-                        kind,
-                        supplier: crate::infer::EpSupplier::Native,
-                        device_index: 0,
-                    },
-                    reason,
-                ));
-            } else {
-                let mut candidates: Vec<&ProviderAvailability> = inputs
-                    .providers
-                    .iter()
-                    .filter(|provider| provider.id.kind == kind)
-                    .collect();
-                candidates.sort_by_key(|provider| (provider.id.supplier, provider.id.device_index));
-                for provider in candidates {
-                    if let ProviderState::Refused(reason) = provider.state {
-                        refused.push((provider.id, reason));
-                        continue;
-                    }
-                    if power_refused(provider, inputs, &is_discrete_gpu) {
-                        refused.push((provider.id, ProviderRefusal::PowerPolicy));
-                        continue;
-                    }
-                    if !provider.state.is_usable() {
-                        refused.push((provider.id, ProviderRefusal::NotProvisioned));
-                        continue;
-                    }
-                    // `Explicit(kind)` is honoured for every workload, measured
-                    // or not; only availability and the power policy can stop
-                    // it (R8).
-                    return Selection {
-                        chosen: provider.id,
-                        refused,
-                    };
+            let mut candidates: Vec<&ProviderAvailability> = inputs
+                .providers
+                .iter()
+                .filter(|provider| provider.id.kind == kind)
+                .collect();
+            candidates.sort_by_key(|provider| (provider.id.supplier, provider.id.device_index));
+            for provider in candidates {
+                if let ProviderState::Refused(reason) = provider.state {
+                    refused.push((provider.id, reason));
+                    continue;
                 }
+                if !provider.state.is_usable() {
+                    refused.push((provider.id, ProviderRefusal::NotProvisioned));
+                    continue;
+                }
+                if power_refused(provider, inputs, &is_discrete_gpu) {
+                    refused.push((provider.id, ProviderRefusal::PowerPolicy));
+                    continue;
+                }
+                // `Explicit(kind)` is honoured for every workload, measured
+                // or not; only availability and the power policy can stop
+                // it (R8).
+                return Selection {
+                    chosen: provider.id,
+                    refused,
+                };
             }
         }
         ProviderPolicy::Auto => {
             for provider in inputs.providers {
                 if provider.id.kind == ProviderKind::Cpu {
-                    continue;
-                }
-                if let Some(reason) = provider.id.kind.frozen_refusal() {
-                    refused.push((provider.id, reason));
                     continue;
                 }
                 if let ProviderState::Refused(reason) = provider.state {

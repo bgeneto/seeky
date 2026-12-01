@@ -40,7 +40,6 @@ export const PROVIDER_REFUSALS: readonly ProviderRefusal[] = [
   "not_present",
   "driver_unsupported",
   "parity_failed",
-  "cuda_frozen",
   "budget_exceeded",
   "not_faster_than_cpu",
   "power_policy",
@@ -83,8 +82,6 @@ export function refusalKey(reason: ProviderRefusal): MessageKey {
       return "settings.provider.refusal.driverUnsupported";
     case "parity_failed":
       return "settings.provider.refusal.parityFailed";
-    case "cuda_frozen":
-      return "settings.provider.refusal.cudaFrozen";
     case "budget_exceeded":
       return "settings.provider.refusal.budgetExceeded";
     case "not_faster_than_cpu":

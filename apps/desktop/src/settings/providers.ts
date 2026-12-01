@@ -6,7 +6,7 @@
 // catalog keys, not engine text.
 import type { MessageKey } from "../i18n/messages.ts";
 
-export type PolicyId = "auto" | "cpu" | "cuda" | "npu";
+export type PolicyId = "auto" | "cpu" | "webgpu" | "npu";
 
 export type PolicyOption = {
   id: PolicyId;
@@ -30,10 +30,10 @@ const OPTIONS: readonly Omit<PolicyOption, "available">[] = [
     description: "settings.backend.cpu.description",
   },
   {
-    id: "cuda",
-    label: "settings.backend.cuda.label",
-    detail: "settings.backend.cuda.detail",
-    description: "settings.backend.cuda.description",
+    id: "webgpu",
+    label: "settings.backend.webgpu.label",
+    detail: "settings.backend.webgpu.detail",
+    description: "settings.backend.webgpu.description",
   },
   {
     id: "npu",
@@ -61,7 +61,7 @@ export function policyOptions(
 
 /** The selected option id, from the engine's own backend value (R48). */
 export function selectedPolicy(backend: string | null | undefined): PolicyId {
-  return backend === "cpu" || backend === "cuda" || backend === "npu"
+  return backend === "cpu" || backend === "webgpu" || backend === "npu"
     ? backend
     : "auto";
 }
