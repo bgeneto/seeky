@@ -217,7 +217,10 @@ function App({ api }: { api: DesktopApi }) {
     searchController.start();
     return () => searchController.stop();
   }, [searchController]);
-  useEffect(() => () => settingsController.dispose(), [settingsController]);
+  // The same replay rule for the Settings controller: `stop()` is reversible,
+  // so a cleanup that runs before its own setup cannot leave Settings inert
+  // (it read nothing under `tauri dev` before this).
+  useEffect(() => () => settingsController.stop(), [settingsController]);
 
   async function addFolder() {
     try {
