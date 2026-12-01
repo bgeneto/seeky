@@ -1,0 +1,41 @@
+{
+  "asset": "runtime/onnxruntime/1.32.0-windows-x64",
+  "files": [
+    {
+      "path": "runtime/onnxruntime/1.32.0/windows-x64/onnxruntime.dll",
+      "from": {
+        "wheel_member": {
+          "url": "https://files.pythonhosted.org/packages/a9/3e/27039badc39a1b01628b6b40b1ff1bf4a886e6dfb2f311c483606b7c86f7/onnxruntime-1.32.0-cp312-cp312-win_amd64.whl",
+          "sha256": "efe7456952c243a05a53d5b8732953625144642c2f3989094277f6217f0c0c40",
+          "member": "onnxruntime/capi/onnxruntime.dll"
+        }
+      }
+    },
+    {
+      "path": "runtime/onnxruntime/1.32.0/windows-x64/LICENSE.txt",
+      "from": {
+        "wheel_member": {
+          "url": "https://files.pythonhosted.org/packages/a9/3e/27039badc39a1b01628b6b40b1ff1bf4a886e6dfb2f311c483606b7c86f7/onnxruntime-1.32.0-cp312-cp312-win_amd64.whl",
+          "sha256": "efe7456952c243a05a53d5b8732953625144642c2f3989094277f6217f0c0c40",
+          "member": "onnxruntime/LICENSE"
+        }
+      }
+    },
+    {
+      "path": "runtime/onnxruntime/1.32.0/windows-x64/ThirdPartyNotices.txt",
+      "from": {
+        "wheel_member": {
+          "url": "https://files.pythonhosted.org/packages/a9/3e/27039badc39a1b01628b6b40b1ff1bf4a886e6dfb2f311c483606b7c86f7/onnxruntime-1.32.0-cp312-cp312-win_amd64.whl",
+          "sha256": "efe7456952c243a05a53d5b8732953625144642c2f3989094277f6217f0c0c40",
+          "member": "onnxruntime/ThirdPartyNotices.txt"
+        }
+      }
+    },
+    {
+      "path": "runtime/onnxruntime/1.32.0/windows-x64/SEEKY-NOTICE.txt",
+      "from": {
+        "recipe": "SEEKY-NOTICE.txt"
+      }
+    }
+  ]
+}

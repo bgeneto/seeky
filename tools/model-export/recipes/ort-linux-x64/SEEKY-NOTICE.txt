@@ -1,0 +1,44 @@
+Seeky ONNX Runtime 1.32.0 runtime asset
+=======================================
+
+This asset redistributes the ONNX Runtime 1.32.0 CPU runtime, the inference
+engine every Seeky build uses (ADR-0019). The Seeky asset is licensed MIT; the
+component licences are listed below, and the complete upstream licence and
+third-party notice texts ship beside this file as LICENSE.txt and
+ThirdPartyNotices.txt.
+
+Components
+----------
+
+* ONNX Runtime 1.32.0, including MLAS and the CPU execution provider
+  https://github.com/microsoft/onnxruntime
+  MIT License.
+
+* Eigen, used by the CPU kernels
+  https://eigen.tuxfamily.org
+  MPL 2.0, unmodified (ADR-0022 allows MPL-2.0 file-level copyleft).
+
+* Protocol Buffers
+  https://github.com/protocolbuffers/protobuf
+  BSD 3-Clause License.
+
+The remaining bundled components and their licence texts are listed in
+ThirdPartyNotices.txt. No component of this asset carries a copyleft,
+non-commercial, or research-only term that ADR-0022 forbids in a shipped
+artifact.
+
+Platform files
+--------------
+
+Windows x64:
+  onnxruntime.dll
+
+Linux x64:
+  libonnxruntime.so
+
+macOS arm64:
+  libonnxruntime.dylib
+
+The same ONNX Runtime build serves the CPU and the opt-in WebGPU provider
+(ADR-0053 decision 5): the WebGPU pack installs the plugin files only and never
+swaps this core runtime (SPEC-0013-R43).

@@ -1,0 +1,41 @@
+{
+  "asset": "runtime/onnxruntime/1.32.0-linux-x64",
+  "files": [
+    {
+      "path": "runtime/onnxruntime/1.32.0/linux-x64/libonnxruntime.so",
+      "from": {
+        "wheel_member": {
+          "url": "https://files.pythonhosted.org/packages/a3/81/55845186c20cba59f614991f4065dea148e48eeb9749893768c85ce64327/onnxruntime-1.32.0-cp312-cp312-manylinux_2_28_x86_64.whl",
+          "sha256": "99e1074c4b2197accd5073052a465361be17b89c093b8ffb6e6bd8f986c52df8",
+          "member": "onnxruntime/capi/libonnxruntime.so.1.32.0"
+        }
+      }
+    },
+    {
+      "path": "runtime/onnxruntime/1.32.0/linux-x64/LICENSE.txt",
+      "from": {
+        "wheel_member": {
+          "url": "https://files.pythonhosted.org/packages/a3/81/55845186c20cba59f614991f4065dea148e48eeb9749893768c85ce64327/onnxruntime-1.32.0-cp312-cp312-manylinux_2_28_x86_64.whl",
+          "sha256": "99e1074c4b2197accd5073052a465361be17b89c093b8ffb6e6bd8f986c52df8",
+          "member": "onnxruntime/LICENSE"
+        }
+      }
+    },
+    {
+      "path": "runtime/onnxruntime/1.32.0/linux-x64/ThirdPartyNotices.txt",
+      "from": {
+        "wheel_member": {
+          "url": "https://files.pythonhosted.org/packages/a3/81/55845186c20cba59f614991f4065dea148e48eeb9749893768c85ce64327/onnxruntime-1.32.0-cp312-cp312-manylinux_2_28_x86_64.whl",
+          "sha256": "99e1074c4b2197accd5073052a465361be17b89c093b8ffb6e6bd8f986c52df8",
+          "member": "onnxruntime/ThirdPartyNotices.txt"
+        }
+      }
+    },
+    {
+      "path": "runtime/onnxruntime/1.32.0/linux-x64/SEEKY-NOTICE.txt",
+      "from": {
+        "recipe": "SEEKY-NOTICE.txt"
+      }
+    }
+  ]
+}
