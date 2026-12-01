@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { Icon } from "../components/Icon.tsx";
 import type { MessageKey } from "../i18n/messages.ts";
 import { useI18n } from "../i18n/I18nProvider.tsx";
+import { formattingLocale } from "../i18n/locale.ts";
 import { basename } from "../lib/paths.ts";
 import type { Root } from "../types.ts";
 import type { SearchController } from "./controller.ts";
@@ -288,6 +289,7 @@ export function FilterBar({ controller, roots }: FilterBarProps) {
                   <span>{t("search.filter.date.after")}</span>
                   <input
                     type="date"
+                    lang={formattingLocale(i18n.locale)}
                     ref={modifiedAfterRef}
                     value={draft.modifiedAfter}
                     onChange={(event) =>
@@ -304,6 +306,7 @@ export function FilterBar({ controller, roots }: FilterBarProps) {
                   <span>{t("search.filter.date.before")}</span>
                   <input
                     type="date"
+                    lang={formattingLocale(i18n.locale)}
                     value={draft.modifiedBefore}
                     onChange={(event) =>
                       update({ modifiedBefore: event.target.value })

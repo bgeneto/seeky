@@ -1583,6 +1583,12 @@ body.resizing {
   font-size: 13px;
 }
 
+/* The native date control draws `dd/mm/yyyy` plus its picker button; `min-width:
+   0` let it shrink below that, which hid digits (F6). */
+.filter-field input[type="date"] {
+  min-width: 154px;
+}
+
 .filter-field input:disabled,
 .filter-field select:disabled {
   background: var(--color-disabled);
@@ -1595,7 +1601,10 @@ body.resizing {
 
 .filter-pair {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  /* F6 of the 2026-12-01 validation: at the default window with the preview
+     open the panel narrows, so a fixed two-column pair squeezed both date
+     fields until their digits were clipped. The pair wraps instead. */
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: 10px;
 }
 
