@@ -15,6 +15,7 @@ import {
   filtersEqual,
   initialHistoryCommit,
   mayRecord,
+  type AdmissionMode,
   type HistoryCommitEvent,
   type HistoryCommitResult,
   type HistoryCommitState,
@@ -22,6 +23,8 @@ import {
 
 const desktop = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const MODULE = join(desktop, "src", "search", "historyCommit.ts");
+
+type Step = HistoryCommitEvent | readonly HistoryCommitEvent[];
 
 /** The filters of one session: one extension and one size bound. */
 function filters(overrides: Partial<MetadataFilter> = {}): MetadataFilter {
@@ -42,54 +45,78 @@ function policy(enabled: boolean | null = true): HistoryCommitState {
     .state;
 }
 
-/** Applies a list of events, collecting every record request asked for. */
+/** The two events of one submission: registered, then admitted by the shell. */
+function submitted(
+  mode: AdmissionMode,
+  query: string,
+  at: MetadataFilter | null = null,
+): HistoryCommitEvent[] {
+  return [
+    { type: "admitted", mode, sessionId: null, query, filters: at },
+    { type: "confirmed", sessionId: 1 },
+  ];
+}
+
+/** The two events of a submission the shell refused. */
+function refused(
+  mode: AdmissionMode,
+  query: string,
+  at: MetadataFilter | null = null,
+): HistoryCommitEvent[] {
+  return [
+    { type: "admitted", mode, sessionId: null, query, filters: at },
+    { type: "rejected" },
+  ];
+}
+
+/** Applies steps in order, collecting every query the policy asks to record. */
 function run(
   state: HistoryCommitState,
-  events: readonly HistoryCommitEvent[],
+  steps: readonly Step[],
 ): { state: HistoryCommitState; records: string[]; last: HistoryCommitResult } {
   let current = state;
   const records: string[] = [];
   let last: HistoryCommitResult = { state, record: null };
-  for (const event of events) {
-    last = applyHistoryCommit(current, event);
-    current = last.state;
-    if (last.record !== null) records.push(last.record.query);
+  for (const step of steps) {
+    for (const event of Array.isArray(step)
+      ? step
+      : [step as HistoryCommitEvent]) {
+      last = applyHistoryCommit(current, event);
+      current = last.state;
+      if (last.record !== null) records.push(last.record.query);
+    }
   }
   return { state: current, records, last };
 }
 
-function admitted(
-  mode: "submit" | "retry" | "replay" | "filters",
-  query: string,
-  at: MetadataFilter | null = null,
-): HistoryCommitEvent {
-  return { type: "admitted", mode, sessionId: 1, query, filters: at };
-}
-
 describe("the commit rule (SPEC-0014-R75)", () => {
   test("enter_records_once_on_admission", () => {
-    const { records } = run(policy(), [admitted("submit", "budget 2026")]);
+    const { records } = run(policy(), [submitted("submit", "budget 2026")]);
     assert.deepEqual(records, ["budget 2026"], "one record at admission");
   });
 
   test("search_button_records_once_on_admission", () => {
     // The Search button is the same explicit submit path as Enter.
-    const { records } = run(policy(), [admitted("submit", "needle")]);
+    const { records } = run(policy(), [submitted("submit", "needle")]);
     assert.deepEqual(records, ["needle"]);
   });
 
   test("retry_records_on_admission", () => {
     const { records } = run(policy(), [
-      admitted("submit", "flaky query"),
-      { type: "rejected" },
-      admitted("retry", "flaky query"),
+      submitted("submit", "flaky query"),
+      refused("retry", "flaky query"),
+      submitted("retry", "flaky query"),
     ]);
-    assert.deepEqual(records, ["flaky query", "flaky query"]);
+    assert.deepEqual(
+      records,
+      ["flaky query", "flaky query"],
+      "the refused retry records nothing; the admitted one does",
+    );
   });
 
   test("whitespace_submit_records_nothing", () => {
     for (const query of ["", " ", "\t\n  "]) {
-      const { records } = run(policy(), [admitted("submit", query)]);
+      const { records } = run(policy(), [submitted("submit", query)]);
       assert.deepEqual(records, [], `${JSON.stringify(query)} records nothing`);
     }
   });
@@ -104,16 +131,17 @@ describe("the commit rule (SPEC-0014-R75)", () => {
   });
 
   test("edit_before_dwell_records_nothing", () => {
+    const filter = filters();
     const { records, state } = run(policy(), [
-      admitted("filters", "budget", filters()),
+      submitted("filters", "budget", filter),
       {
         type: "emission",
         final: true,
         query: "budget",
-        filters: filters(),
+        filters: filter,
         nowMs: 1000,
       },
-      { type: "draft", query: "budget 2026", filters: filters() },
+      { type: "draft", query: "budget 2026", filters: filter },
       { type: "tick", nowMs: 1000 + SEARCH_HISTORY_DWELL_MS },
     ]);
     assert.deepEqual(records, [], "the edit cancelled the dwell");
@@ -123,7 +151,7 @@ describe("the commit rule (SPEC-0014-R75)", () => {
   test("filter_apply_records_only_after_dwell", () => {
     const filter = filters();
     const { records, state } = run(policy(), [
-      admitted("filters", "budget", filter),
+      submitted("filters", "budget", filter),
       {
         type: "emission",
         final: true,
@@ -143,7 +171,7 @@ describe("the commit rule (SPEC-0014-R75)", () => {
     const filter = filters();
     let state = policy();
     const events: HistoryCommitEvent[] = [
-      admitted("filters", "budget", filter),
+      ...submitted("filters", "budget", filter),
       {
         type: "emission",
         final: false,
@@ -176,7 +204,7 @@ describe("the commit rule (SPEC-0014-R75)", () => {
   test("open_or_reveal_records_an_uncommitted_submission", () => {
     const filter = filters();
     const { records, state } = run(policy(), [
-      admitted("filters", "budget", filter),
+      submitted("filters", "budget", filter),
       {
         type: "emission",
         final: true,
@@ -188,15 +216,14 @@ describe("the commit rule (SPEC-0014-R75)", () => {
     ]);
     assert.deepEqual(records, ["budget"]);
     assert.equal(state.pending?.recorded, true);
-    const later = applyHistoryCommit(state, {
-      type: "reveal",
-    });
+    const later = applyHistoryCommit(state, { type: "reveal" });
     assert.equal(later.record, null, "a second reveal records nothing");
   });
 
   test("second_submit_of_the_same_query_records_again", () => {
+    const filter = filters();
     const { records } = run(policy(), [
-      admitted("submit", "budget"),
+      submitted("submit", "budget"),
       {
         type: "emission",
         final: true,
@@ -205,34 +232,22 @@ describe("the commit rule (SPEC-0014-R75)", () => {
         nowMs: 0,
       },
       { type: "tick", nowMs: 2000 },
-      admitted("submit", "budget"),
+      submitted("submit", "budget"),
     ]);
     assert.deepEqual(records, ["budget", "budget"], "a log, not a set");
   });
 
   test("failed_start_does_not_record", () => {
-    const { records, state } = run(policy(), [
-      admitted("submit", "budget"),
-      { type: "rejected" },
-    ]);
-    // Admission recorded it before the failure: that row is legitimate.
-    assert.deepEqual(records, ["budget"]);
-    const neverAdmitted = run(policy(), [
-      { type: "draft", query: "budget", filters: null },
-      { type: "rejected" },
-    ]);
-    assert.deepEqual(
-      neverAdmitted.records,
-      [],
-      "a rejected start records nothing",
-    );
-    assert.equal(state.pending, null);
+    // A submission never admitted by the shell leaves no row behind.
+    const { records, state } = run(policy(), [refused("submit", "budget")]);
+    assert.deepEqual(records, []);
+    assert.equal(state.pending, null, "the refused session is dropped");
   });
 
-  test("failed_start_without_admission_does_not_record", () => {
-    // SPEC-0014-R75: a busy or rejected `start_search` is not recorded.
-    const rejectedAfterDwell = run(policy(), [
-      admitted("filters", "budget", null),
+  test("busy_start_does_not_record", () => {
+    // `SearchBusy` is the same pre-admission failure path.
+    const { records, state } = run(policy(), [
+      submitted("filters", "budget", null),
       {
         type: "emission",
         final: true,
@@ -243,15 +258,18 @@ describe("the commit rule (SPEC-0014-R75)", () => {
       { type: "rejected" },
       { type: "tick", nowMs: 2000 },
     ]);
-    assert.deepEqual(rejectedAfterDwell.records, []);
+    assert.deepEqual(records, []);
+    assert.equal(state.pending, null);
   });
 
   test("unknown_or_disabled_flag_does_not_record", () => {
     for (const enabled of [null, false]) {
       const { records } = run(policy(enabled), [
-        admitted("submit", "budget"),
-        admitted("replay", "budget"),
+        submitted("submit", "budget"),
+        submitted("replay", "budget"),
+        submitted("filters", "budget"),
         { type: "reveal" },
+        { type: "tick", nowMs: 99_999 },
       ]);
       assert.deepEqual(
         records,
@@ -272,8 +290,16 @@ describe("the commit rule (SPEC-0014-R75)", () => {
       open: true,
     }).state;
     const during = run(state, [
-      admitted("submit", "while open"),
-      admitted("replay", "while open"),
+      submitted("submit", "while open"),
+      submitted("replay", "while open"),
+      submitted("filters", "while open", filter),
+      {
+        type: "emission",
+        final: true,
+        query: "while open",
+        filters: filter,
+        nowMs: 0,
+      },
       { type: "reveal" },
       { type: "tick", nowMs: 99_999 },
     ]);
@@ -289,7 +315,7 @@ describe("the commit rule (SPEC-0014-R75)", () => {
     }).state;
     assert.equal(mayRecord(cancelled), true);
     const after = run(cancelled, [
-      admitted("filters", "resumed", filter),
+      submitted("filters", "resumed", filter),
       {
         type: "emission",
         final: true,
@@ -308,10 +334,10 @@ describe("the commit rule (SPEC-0014-R75)", () => {
 
   test("dwell_does_not_start_a_search", async () => {
     // The module owns no timer, no transport, and no session: it can only ask
-    // for `record_search`.
+    // for `record_search`. Comments are stripped so the prose above does not
+    // count as code.
     const source = (await readFile(MODULE, "utf8"))
       .replace(/\/\*[\s\S]*?\*\//g, "")
-      .replace(/^\s*\/\/.*$/gm, "")
       .replace(/\/\/.*$/gm, "");
     for (const forbidden of [
       "start_search",
@@ -326,7 +352,7 @@ describe("the commit rule (SPEC-0014-R75)", () => {
       assert.equal(source.includes(forbidden), false, `${forbidden} is absent`);
     }
     const { records, state } = run(policy(), [
-      admitted("filters", "budget", null),
+      submitted("filters", "budget", null),
       {
         type: "emission",
         final: true,
@@ -346,15 +372,17 @@ describe("history entries as committed searches (SPEC-0014-R74)", () => {
     const filter = filters();
     const { records, state } = run(policy(), [
       // A replay of a stored entry is a new committed search (R74, R75).
-      admitted("replay", "budget 2026", filter),
+      submitted("replay", "budget 2026", filter),
     ]);
     assert.deepEqual(records, ["budget 2026"]);
     assert.deepEqual(
       state.pending,
       {
+        mode: "replay",
         sessionId: 1,
         query: "budget 2026",
         filters: filter,
+        confirmed: true,
         recorded: true,
         deadline: null,
       },
@@ -366,7 +394,7 @@ describe("history entries as committed searches (SPEC-0014-R74)", () => {
 describe("the dwell arithmetic", () => {
   test("dwell_delay_is_zero_at_the_deadline", () => {
     const state = run(policy(), [
-      admitted("filters", "budget", null),
+      submitted("filters", "budget", null),
       {
         type: "emission",
         final: true,

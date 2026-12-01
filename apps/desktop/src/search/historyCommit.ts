@@ -3,21 +3,36 @@
 // A pure state machine and the one place that decides whether a session is
 // recorded. It imports no transport, reads no wall clock, and never calls
 // `start_search`: the caller passes the events it observed and the `nowMs` of
-// its own timer, and schedules the 2,000 ms dwell itself. Recording, if any,
-// is returned as a request the caller sends through `record_search` (R75, R78).
+// its own timer, and sends the one request the policy returns through
+// `record_search` (R75, R78).
+//
+// One session's life, in events: `admitted` registers the submission before
+// the call, `confirmed` marks it admitted (and records the explicit modes),
+// `rejected` drops it, `emission`/`draft` move the dwell deadline, `reveal`
+// records an uncommitted submission, and `tick` fires the dwell.
 import type { MetadataFilter } from "../api/types.ts";
 
 /** The dwell R75 fixes. The desktop owns it; no setting changes it. */
 export const SEARCH_HISTORY_DWELL_MS = 2000;
 
+/**
+ * How a session was admitted (R75). `submit`, `retry`, and `replay` record at
+ * admission; `filters` records only through the dwell or an open/reveal.
+ */
+export type AdmissionMode = "submit" | "retry" | "replay" | "filters";
+
 /** The one session the policy is watching (R75, §5.14). */
 export type HistoryPending = {
+  /** How it was admitted, which decides whether admission records. */
+  mode: AdmissionMode;
   /** The admitted session, when the shell returned an id. */
   sessionId: number | null;
   /** The query passed to `start_search`, untrimmed. */
   query: string;
   /** The filters passed to `start_search`. */
   filters: MetadataFilter | null;
+  /** The shell admitted the call; only then may a session be recorded. */
+  confirmed: boolean;
   /** At most one record per admitted session. */
   recorded: boolean;
   /** `nowMs + SEARCH_HISTORY_DWELL_MS` once the final emission was applied. */
@@ -45,19 +60,13 @@ export type HistoryCommitResult = {
   record: HistoryRecordRequest | null;
 };
 
-/**
- * How the pending session was admitted (R75). `submit`, `retry`, and `replay`
- * record at admission; `filters` waits for the dwell or an open/reveal.
- */
-export type AdmissionMode = "submit" | "retry" | "replay" | "filters";
-
 /** The observable events of one session (SPEC-0014 §5.14). */
 export type HistoryCommitEvent =
   /** `search_history_enabled` returned, or the engine changed it (R76). */
   | { type: "flag"; enabled: boolean | null }
   /** The Settings turn-off dialog opened or closed (R76). */
   | { type: "turnOffDialog"; open: boolean }
-  /** `start_search` was admitted. */
+  /** A submission was handed to `start_search`; nothing is recorded yet. */
   | {
       type: "admitted";
       mode: AdmissionMode;
@@ -65,6 +74,8 @@ export type HistoryCommitEvent =
       query: string;
       filters: MetadataFilter | null;
     }
+  /** The shell admitted the call (the id is known); this may record. */
+  | { type: "confirmed"; sessionId: number | null }
   /** `start_search` was rejected, busy, or never admitted. */
   | { type: "rejected" }
   /** One emission of the active session was applied. */
@@ -136,6 +147,14 @@ function cancelDeadline(pending: HistoryPending | null): HistoryPending | null {
   return { ...pending, deadline: null };
 }
 
+function sameSubmission(
+  pending: HistoryPending,
+  query: string,
+  filters: MetadataFilter | null,
+): boolean {
+  return query === pending.query && filtersEqual(filters, pending.filters);
+}
+
 /**
  * Applies one event. Pure: the same state and event always give the same
  * result, and the result carries at most one `record_search` request.
@@ -162,18 +181,32 @@ export function applyHistoryCommit(
     }
     case "admitted": {
       const pending: HistoryPending = {
+        mode: event.mode,
         sessionId: event.sessionId,
         query: event.query,
         filters: event.filters,
+        confirmed: false,
         recorded: false,
         deadline: null,
       };
-      const next: HistoryCommitState = { ...state, pending };
+      return { state: { ...state, pending }, record: null };
+    }
+    case "confirmed": {
+      const pending = state.pending;
+      if (pending === null) return { state, record: null };
+      const confirmed: HistoryPending = {
+        ...pending,
+        confirmed: true,
+        sessionId: event.sessionId ?? pending.sessionId,
+      };
+      const next: HistoryCommitState = { ...state, pending: confirmed };
       const recordsNow =
-        event.mode !== "filters" &&
+        confirmed.mode !== "filters" &&
         mayRecord(next) &&
-        event.query.trim() !== "";
-      return recordsNow ? record(next, pending) : { state: next, record: null };
+        confirmed.query.trim() !== "";
+      return recordsNow
+        ? record(next, confirmed)
+        : { state: next, record: null };
     }
     case "rejected":
       // A rejected, busy, or unadmitted start records nothing (R75).
@@ -181,10 +214,10 @@ export function applyHistoryCommit(
     case "emission": {
       const pending = state.pending;
       if (pending === null) return { state, record: null };
-      const sameSubmission =
-        event.query === pending.query &&
-        filtersEqual(event.filters, pending.filters);
-      if (!sameSubmission || pending.recorded) {
+      if (
+        !sameSubmission(pending, event.query, event.filters) ||
+        pending.recorded
+      ) {
         return {
           state: { ...state, pending: cancelDeadline(pending) },
           record: null,
@@ -205,10 +238,9 @@ export function applyHistoryCommit(
     case "draft": {
       const pending = state.pending;
       if (pending === null) return { state, record: null };
-      const unchanged =
-        event.query === pending.query &&
-        filtersEqual(event.filters, pending.filters);
-      if (unchanged) return { state, record: null };
+      if (sameSubmission(pending, event.query, event.filters)) {
+        return { state, record: null };
+      }
       return {
         state: { ...state, pending: cancelDeadline(pending) },
         record: null,
@@ -216,10 +248,12 @@ export function applyHistoryCommit(
     }
     case "reveal": {
       const pending = state.pending;
-      if (pending === null || pending.recorded || !mayRecord(state)) {
+      if (pending === null || !pending.confirmed || pending.recorded) {
         return { state, record: null };
       }
-      if (pending.query.trim() === "") return { state, record: null };
+      if (!mayRecord(state) || pending.query.trim() === "") {
+        return { state, record: null };
+      }
       return record(state, pending);
     }
     case "tick": {
@@ -230,7 +264,7 @@ export function applyHistoryCommit(
       if (event.nowMs < pending.deadline) return { state, record: null };
       // The dwell records only while it may; an open turn-off dialog clears
       // the deadline and records nothing (R76).
-      if (!mayRecord(state)) {
+      if (!mayRecord(state) || !pending.confirmed) {
         return {
           state: { ...state, pending: cancelDeadline(pending) },
           record: null,
