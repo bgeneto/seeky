@@ -842,6 +842,14 @@ mod tests {
         Box::leak(Box::new(LengthConfig::default()))
     }
 
+    /// An enabled reranker config for unit tests exercising the active stage.
+    fn enabled_config() -> RerankConfig {
+        RerankConfig {
+            enabled: true,
+            ..RerankConfig::default()
+        }
+    }
+
     // ------------------------------------------------------------------
     // R44 - pair selection, floor, cap, budget
     // ------------------------------------------------------------------
@@ -937,7 +945,10 @@ mod tests {
     fn budget_below_one_batch_skips_rerank_instead_of_overrunning() {
         // SPEC-0010-R44, 5.5: S6 wins over the floor.
         let (documents, texts) = corpus(12, 2);
-        let config = RerankConfig::default();
+        let config = RerankConfig {
+            latency_budget_ms: Some(150),
+            ..enabled_config()
+        };
         let mut call = request(&config, &documents, &texts);
         call.per_pair_ms = Some(10_000.0);
         let reranker = FakeReranker::new(Behaviour::Scores);
@@ -961,7 +972,7 @@ mod tests {
         let config = RerankConfig {
             latency_budget_ms: Some(500),
             micro_batch: 2,
-            ..RerankConfig::default()
+            ..enabled_config()
         };
         let reranker = FakeReranker::new(Behaviour::Scores);
         let cache = RerankCache::new(64);
@@ -998,7 +1009,7 @@ mod tests {
         let (documents, texts) = corpus(6, 2);
         let config = RerankConfig {
             latency_budget_ms: Some(100),
-            ..RerankConfig::default()
+            ..enabled_config()
         };
         let reranker = FakeReranker::new(Behaviour::Scores);
         let cache = RerankCache::new(64);
@@ -1054,7 +1065,7 @@ mod tests {
                 texts.insert(candidate.passage.0, text);
             }
         }
-        let config = RerankConfig::default();
+        let config = enabled_config();
         let reranker = FakeReranker::new(Behaviour::Scores);
         let cache = RerankCache::new(64);
         let clock = FakeClock::new(1);
@@ -1166,7 +1177,7 @@ mod tests {
     fn skip_reason_is_recorded() {
         // SPEC-0010-R46: a skipped rerank leaves the refined ordering final.
         let (documents, texts) = corpus(2, 1);
-        let config = RerankConfig::default();
+        let config = enabled_config();
         let reranker = FakeReranker::new(Behaviour::Scores);
         let cache = RerankCache::new(8);
         let clock = FakeClock::new(1);
@@ -1191,7 +1202,7 @@ mod tests {
     fn rerank_cache_hit_avoids_inference() {
         // SPEC-0010-R47: a repeated pair never reaches the model.
         let (documents, texts) = corpus(6, 2);
-        let config = RerankConfig::default();
+        let config = enabled_config();
         let reranker = FakeReranker::new(Behaviour::Scores);
         let cache = RerankCache::new(64);
         let clock = FakeClock::new(1);
@@ -1264,7 +1275,7 @@ mod tests {
     fn absent_reranker_keeps_refined_order() {
         // SPEC-0010-R48.
         let (documents, texts) = corpus(2, 1);
-        let config = RerankConfig::default();
+        let config = enabled_config();
         let cache = RerankCache::new(8);
         let clock = FakeClock::new(1);
         let report = run(
@@ -1297,7 +1308,7 @@ mod tests {
     fn reranker_error_fails_open_with_typed_event() {
         // SPEC-0010-R48.
         let (documents, texts) = corpus(4, 2);
-        let config = RerankConfig::default();
+        let config = enabled_config();
         let reranker = FakeReranker::new(Behaviour::Error);
         let cache = RerankCache::new(8);
         let clock = FakeClock::new(1);
@@ -1324,7 +1335,7 @@ mod tests {
     fn non_finite_scores_fail_open() {
         // SPEC-0010-R48, SPEC-0005-R10: never integrate a NaN.
         let (documents, texts) = corpus(4, 2);
-        let config = RerankConfig::default();
+        let config = enabled_config();
         let reranker = FakeReranker::new(Behaviour::NonFinite);
         let cache = RerankCache::new(8);
         let clock = FakeClock::new(1);
@@ -1344,7 +1355,7 @@ mod tests {
     fn per_call_cancellation_degrades_instead_of_failing_the_pass() {
         // SPEC-0010 5.5: a per-call abandonment is `Degraded`, not `Cancelled`.
         let (documents, texts) = corpus(4, 2);
-        let config = RerankConfig::default();
+        let config = enabled_config();
         let reranker = FakeReranker::new(Behaviour::Cancelled);
         let cache = RerankCache::new(8);
         let clock = FakeClock::new(1);
@@ -1371,7 +1382,7 @@ mod tests {
     fn cancel_between_rerank_pairs_stops_work() {
         // SPEC-0010-R11: the whole pass is cancelled, no partial result.
         let (documents, texts) = corpus(6, 2);
-        let config = RerankConfig::default();
+        let config = enabled_config();
         let token = CancelToken::new();
         let reranker = FakeReranker::new(Behaviour::CancelsOuter);
         let cache = RerankCache::new(8);
@@ -1395,7 +1406,7 @@ mod tests {
         let config = RerankConfig {
             token_budget: 128,
             micro_batch: 3,
-            ..RerankConfig::default()
+            ..enabled_config()
         };
         let reranker = FakeReranker::new(Behaviour::Scores);
         let cache = RerankCache::new(64);
@@ -1422,7 +1433,7 @@ mod tests {
     fn rerank_is_deterministic_given_fixed_scores() {
         // SPEC-0010-R7: fixed component outcomes give identical results.
         let (documents, texts) = corpus(12, 2);
-        let config = RerankConfig::default();
+        let config = enabled_config();
         let first_cache = RerankCache::new(256);
         let second_cache = RerankCache::new(256);
         let first = run(
@@ -1451,7 +1462,7 @@ mod tests {
         // SPEC-0010-R44: no eligible pair is a typed skip, not an error.
         let documents: Vec<DocumentGroup> = Vec::new();
         let texts = BTreeMap::new();
-        let config = RerankConfig::default();
+        let config = enabled_config();
         let reranker = FakeReranker::new(Behaviour::Scores);
         let cache = RerankCache::new(8);
         let report = run(

@@ -2211,7 +2211,10 @@ fn reranked_order_replaces_refined_order() {
     // and the reranked emission never runs a second Document stage.
     let store = small_store();
     let config = RankingConfig {
-        rerank: RerankConfig::default(),
+        rerank: RerankConfig {
+            enabled: true,
+            ..RerankConfig::default()
+        },
         // R49 tests the rerank -> reaggregate -> diversify replacement; the
         // diversity selection itself is tested in `diversity` and by R54.
         diversity: DiversityConfig {
@@ -2298,7 +2301,10 @@ fn absent_reranker_keeps_refined_order() {
     // SPEC-0010-R48: an absent model is a typed skip with the refined hits.
     let store = small_store();
     let config = RankingConfig {
-        rerank: RerankConfig::default(),
+        rerank: RerankConfig {
+            enabled: true,
+            ..RerankConfig::default()
+        },
         ..RankingConfig::default()
     };
     let refined =
@@ -2342,7 +2348,10 @@ fn failed_rerank_call_keeps_the_refined_order() {
 
     let store = small_store();
     let config = RankingConfig {
-        rerank: RerankConfig::default(),
+        rerank: RerankConfig {
+            enabled: true,
+            ..RerankConfig::default()
+        },
         ..RankingConfig::default()
     };
     let refined =

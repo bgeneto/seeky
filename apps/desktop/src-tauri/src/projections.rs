@@ -368,6 +368,25 @@ pub(crate) fn set_code_indexing(state: State<'_, Engine>, enabled: bool) -> Resu
         .map_err(|error| error.to_string())
 }
 
+/// WP-4.8 / U5 (D-0177): the engine's `search.reranking_enabled` value. Off by default.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
+pub(crate) fn get_reranking_enabled(state: State<'_, Engine>) -> bool {
+    state.reranking_enabled()
+}
+
+/// WP-4.8 / U5 (D-0177): persist the opt-in progressive reranking toggle (10x1).
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
+pub(crate) fn set_reranking_enabled(
+    state: State<'_, Engine>,
+    enabled: bool,
+) -> Result<bool, String> {
+    state
+        .set_reranking_enabled(enabled)
+        .map_err(|error| error.to_string())
+}
+
 /// SPEC-0012-R12, SPEC-0014-R67: `auto`, `cpu`, or `webgpu` for new sessions.
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value

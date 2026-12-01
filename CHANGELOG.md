@@ -12,6 +12,11 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Opt-in progressive reranking toggle in Settings (`10×1` cross-encoder pass,
+  off by default): persisted in `seeky-engine` under `search.reranking_enabled`,
+  exposed through `get_reranking_enabled` / `set_reranking_enabled` Tauri
+  commands, and surfaced in Settings with localized `en` and `pt` copy (WP-4.8 /
+  U5, D-0177).
 - A release build can run semantic search: the committed manifest pins the ONNX
   Runtime 1.32.0 runtime asset for Windows x64, Linux x64, and macOS arm64, each
   rebuilt byte for byte from a pinned upstream wheel by a committed recipe, and
@@ -40,6 +45,11 @@ roadmap (§6), with the date.
   (`explicit_npu_request_keeps_a_typed_refusal`).
 
 ### Changed
+- `RerankConfig::default()` now defaults to opt-in `10×1` (`enabled: false`,
+  `documents: 10`, `passages_per_document: 1`, `max_pairs: 10`,
+  `latency_budget_ms: None`), moving the default schema-2 ranking config hash to
+  `d65a09106850b0462b9d70a471592375dbf1415308ffe61c302fa6b7aef30db5` (WP-4.8 /
+  U5, D-0177).
 - The ranked tie order stays what SPEC-0010-R8 specifies for the 1.0 release
   candidate: ADR-0041's checkout-independent order is Proposed, needs a
   `seeky-core` field and an R8 amendment, and runs after the release (D-0172).

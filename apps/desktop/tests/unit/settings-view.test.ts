@@ -19,6 +19,10 @@ import {
   CODE_INDEXING_DEFAULT,
   codeIndexingView,
 } from "../../src/settings/codeIndexing.ts";
+import {
+  RERANKING_DEFAULT,
+  rerankingView,
+} from "../../src/settings/reranking.ts";
 import { noticesText } from "../../src/settings/notices.ts";
 import { policyOptions, selectedPolicy } from "../../src/settings/providers.ts";
 import { SettingsView } from "../../src/settings/SettingsView.tsx";
@@ -532,10 +536,10 @@ describe("optional packs and privacy (SPEC-0014 R46, R47)", () => {
     await mountSettings("en");
     assert.equal(screen.queryAllByRole("checkbox").length, 0);
     const switches = screen.getAllByRole("switch");
-    assert.equal(switches.length, 1, "the only switch is source-code indexing");
-    assert.equal(
-      switches[0].getAttribute("aria-labelledby"),
-      "code-indexing-label",
+    assert.deepEqual(
+      switches.map((control) => control.getAttribute("aria-labelledby")),
+      ["code-indexing-label", "reranking-label"],
+      "only source-code indexing and progressive reranking switches exist",
     );
     const controls = [
       ...screen.getAllByRole("button"),
@@ -697,5 +701,43 @@ describe("code indexing and identifiers (SPEC-0014 R48, R63)", () => {
     resetDom();
     await mountSettings("pt");
     assert.ok(screen.getByText("Configurações"));
+  });
+
+  test("reranking_control_defaults_off_and_toggles_through_engine", async () => {
+    // WP-4.8 / U5 (D-0177): opt-in progressive reranking (10x1) defaults off
+    // and persists through the engine command.
+    const { fake } = await mountSettings("en");
+    const view = rerankingView(false);
+    assert.equal(view.value, RERANKING_DEFAULT);
+    assert.equal(view.value, false);
+    assert.equal(view.offered, true);
+
+    const control = screen.getByRole("switch", {
+      name: "Progressive reranking",
+    });
+    assert.equal(control.getAttribute("aria-checked"), "false");
+    assert.equal(control.textContent, "Off");
+    assert.equal(fake.commands().includes("get_reranking_enabled"), true);
+    assert.equal(fake.commands().includes("set_reranking_enabled"), false);
+
+    fake.setReply("set_reranking_enabled", true);
+    await userEvent.setup().click(control);
+    await settle();
+    assert.deepEqual(
+      fake.invocations.find((call) => call.command === "set_reranking_enabled")
+        ?.args,
+      { enabled: true },
+    );
+    assert.equal(control.getAttribute("aria-checked"), "true");
+    assert.equal(control.textContent, "On");
+
+    fake.setReply("set_reranking_enabled", false);
+    await userEvent.setup().click(control);
+    await settle();
+    const updates = fake.invocations.filter(
+      (call) => call.command === "set_reranking_enabled",
+    );
+    assert.deepEqual(updates.at(-1)?.args, { enabled: false });
+    assert.equal(control.getAttribute("aria-checked"), "false");
   });
 });

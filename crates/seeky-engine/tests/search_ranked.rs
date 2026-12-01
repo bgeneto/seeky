@@ -9,7 +9,7 @@
 mod common;
 
 use common::{TestDir, lexical_engine, repo_path};
-use seeky_core::{RankingStage, RerankOutcome, SkipReason};
+use seeky_core::{RankingStage, RerankOutcome};
 use seeky_engine::{RankedOutcome, SearchMode, SearchOptions, SearchRequest};
 use std::error::Error;
 use std::path::{Path, PathBuf};
@@ -113,12 +113,7 @@ fn bench_reads_ablation_signals_through_search_ranked() -> TestResult {
     );
     assert!(!ranked.ranking.signals.is_empty());
     assert!(ranked.ranking.dedupe.is_some());
-    assert!(matches!(
-        ranked.ranking.rerank,
-        RerankOutcome::Skipped {
-            reason: SkipReason::NoModel
-        }
-    ));
+    assert!(matches!(ranked.ranking.rerank, RerankOutcome::Disabled));
     assert!(!ranked.ranking.hits.is_empty());
     assert!(ranked.ranking.hits.iter().all(|hit| hit.score.is_finite()));
 

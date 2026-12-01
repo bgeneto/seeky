@@ -432,12 +432,14 @@ pub struct RerankConfig {
 
 impl Default for RerankConfig {
     fn default() -> Self {
+        // WP-4.8 / U5 (D-0177): reranking is opt-in (default-off) for 1.0,
+        // with the measured 10x1 = 10-pair profile when enabled in Settings.
         Self {
-            enabled: true,
-            documents: 30,
-            passages_per_document: 2,
+            enabled: false,
+            documents: 10,
+            passages_per_document: 1,
             token_budget: 192,
-            max_pairs: 60,
+            max_pairs: 10,
             micro_batch: 4,
             skip_margin: None,
             cache_capacity: 1024,
@@ -1980,7 +1982,7 @@ mod tests {
     /// A committed constant is the platform-independence check of R4 and the
     /// guard of R57: changing any default changes this hash and fails here.
     const DEFAULT_CONFIG_HASH: &str =
-        "97172b28ab3f2c666597b5b48a77e78c620534134e5d3e2c241a645df5ea49ec";
+        "d65a09106850b0462b9d70a471592375dbf1415308ffe61c302fa6b7aef30db5";
 
     fn mutated(apply: impl FnOnce(&mut RankingConfig)) -> RankingConfig {
         let mut config = RankingConfig::default();
@@ -2049,11 +2051,12 @@ mod tests {
         );
         assert_eq!(config.length.reference_tokens, 1000);
         assert_eq!(config.length.prior_gamma, 0.1);
-        assert!(config.rerank.enabled);
-        assert_eq!(config.rerank.documents, 30);
-        assert_eq!(config.rerank.passages_per_document, 2);
+        // WP-4.8 / U5 (D-0177): reranking is opt-in (default-off) with the 10x1 profile.
+        assert!(!config.rerank.enabled);
+        assert_eq!(config.rerank.documents, 10);
+        assert_eq!(config.rerank.passages_per_document, 1);
         assert_eq!(config.rerank.token_budget, 192);
-        assert_eq!(config.rerank.max_pairs, 60);
+        assert_eq!(config.rerank.max_pairs, 10);
         assert_eq!(config.rerank.micro_batch, 4);
         assert_eq!(config.rerank.skip_margin, None);
         assert_eq!(config.rerank.cache_capacity, 1024);
@@ -2239,9 +2242,16 @@ mod tests {
                 c.rerank.passages_per_document = 3;
             }),
             ("rerank.token_budget", |c| c.rerank.token_budget = 0),
-            ("rerank.max_pairs", |c| c.rerank.max_pairs = 0),
-            ("rerank.max_pairs", |c| c.rerank.max_pairs = 5),
+            ("rerank.max_pairs", |c| {
+                c.rerank.enabled = true;
+                c.rerank.max_pairs = 0;
+            }),
+            ("rerank.max_pairs", |c| {
+                c.rerank.enabled = true;
+                c.rerank.max_pairs = 5;
+            }),
             ("rerank.documents", |c| {
+                c.rerank.enabled = true;
                 c.rerank.documents = 4;
                 c.rerank.max_pairs = 10;
             }),

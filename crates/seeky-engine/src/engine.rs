@@ -1281,7 +1281,15 @@ impl Engine {
             // A build that a previous run left behind resumes here (R38).
             crate::generations::resume_build(&store)?;
         }
-        let (backend, provider_settings, last_indexed, roots, start_paused, code_indexing) = {
+        let (
+            backend,
+            provider_settings,
+            last_indexed,
+            roots,
+            start_paused,
+            code_indexing,
+            reranking_enabled,
+        ) = {
             let snapshot = store.read()?;
             let backend = snapshot
                 .get_setting("backend")?
@@ -1300,6 +1308,10 @@ impl Engine {
             let code_indexing = snapshot
                 .get_setting("index.code_indexing")?
                 .is_some_and(|value| value == "1" || value == "true");
+            // WP-4.8 / U5 (D-0177): progressive reranking is opt-in (off by default).
+            let reranking_enabled = snapshot
+                .get_setting("search.reranking_enabled")?
+                .is_some_and(|value| value == "1" || value == "true");
             (
                 backend,
                 provider_settings,
@@ -1307,6 +1319,7 @@ impl Engine {
                 roots,
                 start_paused,
                 code_indexing,
+                reranking_enabled,
             )
         };
         let (watch_tx, watch_rx) = mpsc::channel();
@@ -1409,7 +1422,11 @@ impl Engine {
             provider_events: Arc::new(ProviderEvents::default()),
             provider_registry: Mutex::new(None),
             provider_profile: RwLock::new(None),
-            ranking_config: RwLock::new(RankingConfig::default()),
+            ranking_config: RwLock::new({
+                let mut ranking = RankingConfig::default();
+                ranking.rerank.enabled = reranking_enabled;
+                ranking
+            }),
             query_cache: Mutex::new(QueryCache::new()),
             reranker: RwLock::new(None),
             rerank_dir: config.rerank_dir.clone(),
@@ -1825,6 +1842,41 @@ impl Engine {
         } else {
             remove_source_entries(&self.inner)?;
         }
+        Ok(enabled)
+    }
+
+    /// Whether opt-in progressive reranking is enabled (WP-4.8, D-0177). Off by default.
+    #[must_use]
+    pub fn reranking_enabled(&self) -> bool {
+        self.ranking_config().rerank.enabled
+    }
+
+    /// Persist `search.reranking_enabled` and apply it to new searches (WP-4.8, D-0177).
+    ///
+    /// When turned on, refreshes the reranker session if a reranker pack is installed;
+    /// when turned off, unloads the reranker session and skips the rerank stage.
+    ///
+    /// # Errors
+    ///
+    /// A typed store or lock failure.
+    pub fn set_reranking_enabled(&self, enabled: bool) -> Result<bool> {
+        self.inner
+            .store
+            .writer()
+            .submit(WriteCommand::Settings(vec![(
+                "search.reranking_enabled".to_owned(),
+                flag_setting(enabled).to_owned(),
+            )]))?
+            .wait()?;
+        {
+            let mut ranking = self
+                .inner
+                .ranking_config
+                .write()
+                .map_err(|_| internal!("ranking config lock poisoned"))?;
+            ranking.rerank.enabled = enabled;
+        }
+        install_reranker(&self.inner);
         Ok(enabled)
     }
 

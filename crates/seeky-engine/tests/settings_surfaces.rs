@@ -496,3 +496,33 @@ fn optional_packs_are_on_the_capabilities_projection_and_off_by_default() -> com
     engine.shutdown()?;
     Ok(())
 }
+
+// WP-4.8 / U5 (D-0177): progressive reranking defaults off, persists across
+// reopen, and toggles `ranking_config().rerank.enabled` (10x1 budget).
+#[test]
+fn reranking_setting_defaults_off_and_persists_across_reopen() -> common::TestResult {
+    let test_dir = TestDir::new("reranking-toggle")?;
+    let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
+    assert!(!engine.reranking_enabled());
+    assert!(!engine.ranking_config().rerank.enabled);
+    assert_eq!(engine.ranking_config().rerank.documents, 10);
+    assert_eq!(engine.ranking_config().rerank.passages_per_document, 1);
+    assert_eq!(engine.ranking_config().rerank.max_pairs, 10);
+
+    let enabled = engine.set_reranking_enabled(true)?;
+    assert!(enabled);
+    assert!(engine.reranking_enabled());
+    assert!(engine.ranking_config().rerank.enabled);
+    engine.shutdown()?;
+
+    let reopened = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
+    assert!(reopened.reranking_enabled());
+    assert!(reopened.ranking_config().rerank.enabled);
+
+    let disabled = reopened.set_reranking_enabled(false)?;
+    assert!(!disabled);
+    assert!(!reopened.reranking_enabled());
+    assert!(!reopened.ranking_config().rerank.enabled);
+    reopened.shutdown()?;
+    Ok(())
+}

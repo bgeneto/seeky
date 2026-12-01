@@ -93,6 +93,8 @@ export const COMMANDS = {
   getNotices: "get_notices",
   getCodeIndexing: "get_code_indexing",
   setCodeIndexing: "set_code_indexing",
+  getRerankingEnabled: "get_reranking_enabled",
+  setRerankingEnabled: "set_reranking_enabled",
   dismissWebgpuPackOffer: "dismiss_webgpu_pack_offer",
   resetWebgpuPackOffer: "reset_webgpu_pack_offer",
   installWebgpuPack: "install_webgpu_pack",
@@ -169,6 +171,10 @@ export interface SettingsApi {
   getCodeIndexing(): Promise<boolean>;
   /** R63: persist the setting. The reply is the engine's value. */
   setCodeIndexing(enabled: boolean): Promise<boolean>;
+  /** WP-4.8 / U5 (D-0177): the engine's `search.reranking_enabled` value. Off by default. */
+  getRerankingEnabled(): Promise<boolean>;
+  /** WP-4.8 / U5 (D-0177): persist the opt-in reranking setting. */
+  setRerankingEnabled(enabled: boolean): Promise<boolean>;
   /** R62: persist dismissal of the GPU-tier offer. Nothing is downloaded. */
   dismissWebgpuPackOffer(): Promise<boolean>;
   /** R62: clear the dismissal so the engine may raise the offer again. */
@@ -388,6 +394,22 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
       });
       if (typeof value !== "boolean") {
         throw new Error("set_code_indexing returned no value");
+      }
+      return value;
+    },
+    async getRerankingEnabled() {
+      const value = await transport.invoke<unknown>(
+        COMMANDS.getRerankingEnabled,
+      );
+      return value === true;
+    },
+    async setRerankingEnabled(enabled) {
+      const value = await transport.invoke<unknown>(
+        COMMANDS.setRerankingEnabled,
+        { enabled },
+      );
+      if (typeof value !== "boolean") {
+        throw new Error("set_reranking_enabled returned no value");
       }
       return value;
     },

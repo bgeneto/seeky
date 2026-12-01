@@ -138,6 +138,7 @@ fn rerank_failure_keeps_the_fusion_order() -> TestResult {
         )?;
     }
     let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    engine.set_reranking_enabled(true)?;
     engine.index_path(&corpus)?;
 
     let baseline = engine.search_ranked(&request("needle appears", 5), &options())?;
@@ -190,6 +191,7 @@ fn unloadable_pack_keeps_the_refined_ordering() -> TestResult {
     let corpus = test_dir.join("corpus");
     write(&corpus, "doc-0.txt", &format!("{NEEDLE} only body"))?;
     let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    engine.set_reranking_enabled(true)?;
     engine.index_path(&corpus)?;
 
     engine.set_reranker_pack_for_test(Some(test_dir.join("no-such-pack")));
@@ -212,6 +214,7 @@ fn absent_pack_keeps_the_refined_ordering() -> TestResult {
     let corpus = test_dir.join("corpus");
     write(&corpus, "doc-0.txt", &format!("{NEEDLE} only body"))?;
     let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    engine.set_reranking_enabled(true)?;
     engine.index_path(&corpus)?;
 
     let mut cache = RerankerCache::new(RerankPackConfig::new(test_dir.join("rerank-pack")));

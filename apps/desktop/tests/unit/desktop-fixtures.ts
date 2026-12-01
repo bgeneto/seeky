@@ -80,6 +80,8 @@ export type FakeTransportOptions = {
   notices?: ThirdPartyNotices;
   /** The `get_code_indexing` reply. Omitted means off (R63). */
   codeIndexing?: boolean;
+  /** The `get_reranking_enabled` reply. Omitted means off (WP-4.8 / U5, D-0177). */
+  rerankingEnabled?: boolean;
 };
 
 /** An empty notices document: no path and no timestamp (R45). */
@@ -177,6 +179,13 @@ export function fakeDesktopTransport(options: FakeTransportOptions = {}) {
         return (replies.get(command) ?? options.codeIndexing ?? false) as T;
       }
       if (command === "set_code_indexing") {
+        if (replies.has(command)) return replies.get(command) as T;
+        return (args?.enabled === true) as T;
+      }
+      if (command === "get_reranking_enabled") {
+        return (replies.get(command) ?? options.rerankingEnabled ?? false) as T;
+      }
+      if (command === "set_reranking_enabled") {
         if (replies.has(command)) return replies.get(command) as T;
         return (args?.enabled === true) as T;
       }

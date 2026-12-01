@@ -71,6 +71,8 @@ const COMMAND_INVENTORY = new Set([
   "get_notices",
   "get_code_indexing",
   "set_code_indexing",
+  "get_reranking_enabled",
+  "set_reranking_enabled",
   "dismiss_webgpu_pack_offer",
   "reset_webgpu_pack_offer",
   "install_webgpu_pack",
@@ -109,6 +111,8 @@ const METHOD_BY_COMMAND: Record<
   get_notices: "getNotices",
   get_code_indexing: "getCodeIndexing",
   set_code_indexing: "setCodeIndexing",
+  get_reranking_enabled: "getRerankingEnabled",
+  set_reranking_enabled: "setRerankingEnabled",
   dismiss_webgpu_pack_offer: "dismissWebgpuPackOffer",
   reset_webgpu_pack_offer: "resetWebgpuPackOffer",
   install_webgpu_pack: "installWebgpuPack",
@@ -129,6 +133,7 @@ const PURE_MODULES = [
   "settings/diagnostics.ts",
   "settings/packs.ts",
   "settings/codeIndexing.ts",
+  "settings/reranking.ts",
   "settings/notices.ts",
   "settings/providers.ts",
   "settings/status.ts",
@@ -283,6 +288,8 @@ describe("one typed IPC module (SPEC-0014 R53)", () => {
     });
     fake.setReply("get_code_indexing", false);
     fake.setReply("set_code_indexing", true);
+    fake.setReply("get_reranking_enabled", false);
+    fake.setReply("set_reranking_enabled", true);
     fake.setReply("dismiss_webgpu_pack_offer", true);
     fake.setReply("reset_webgpu_pack_offer", false);
     fake.setReply("install_webgpu_pack", true);
@@ -295,6 +302,8 @@ describe("one typed IPC module (SPEC-0014 R53)", () => {
     assert.equal((await api.getNotices()).manifest_id, "stable-2026.12.01");
     assert.equal(await api.getCodeIndexing(), false);
     assert.equal(await api.setCodeIndexing(true), true);
+    assert.equal(await api.getRerankingEnabled(), false);
+    assert.equal(await api.setRerankingEnabled(true), true);
     assert.equal(await api.dismissWebgpuPackOffer(), true);
     assert.equal(await api.resetWebgpuPackOffer(), false);
     assert.equal(await api.installWebgpuPack(), true);
@@ -308,6 +317,8 @@ describe("one typed IPC module (SPEC-0014 R53)", () => {
         "get_notices",
         "get_code_indexing",
         "set_code_indexing",
+        "get_reranking_enabled",
+        "set_reranking_enabled",
         "dismiss_webgpu_pack_offer",
         "reset_webgpu_pack_offer",
         "install_webgpu_pack",

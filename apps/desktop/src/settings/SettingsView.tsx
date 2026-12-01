@@ -27,6 +27,7 @@ import { codeIndexingView } from "./codeIndexing.ts";
 import { noticesAreEmpty, noticesText } from "./notices.ts";
 import { packEntries } from "./packs.ts";
 import { policyOptions, selectedPolicy } from "./providers.ts";
+import { rerankingView } from "./reranking.ts";
 import {
   engineIdentifierRows,
   pathRows,
@@ -83,6 +84,7 @@ export function SettingsView({
   const policies = policyOptions(status?.available_backends);
   const selected = selectedPolicy(status?.backend);
   const codeIndexing = codeIndexingView(state.codeIndexing);
+  const reranking = rerankingView(state.rerankingEnabled);
   const packs = packEntries(state.packs);
   const diagnostics = state.diagnostics;
   const detail = diagnosticsView(diagnostics);
@@ -248,6 +250,40 @@ export function SettingsView({
           {state.codeIndexingError !== null && (
             <p className="diagnostics-error" role="alert">
               {t(state.codeIndexingError)}
+            </p>
+          )}
+        </div>
+      </div>
+
+      {/* WP-4.8 / U5 (D-0177): opt-in progressive reranking (10x1). Off by default. */}
+      <div className="setting-card">
+        <div className="panel-heading">{t("settings.search.title")}</div>
+        <div className="code-indexing-row">
+          <div className="preference-row">
+            <span id="reranking-label">{t(reranking.label)}</span>
+            <button
+              type="button"
+              className="code-indexing-switch"
+              role="switch"
+              aria-labelledby="reranking-label"
+              aria-checked={reranking.value}
+              disabled={reranking.pending}
+              onClick={() =>
+                void controller.setRerankingEnabled(!reranking.value)
+              }
+            >
+              {t(
+                reranking.value
+                  ? "settings.search.reranking.on"
+                  : "settings.search.reranking.off",
+              )}
+            </button>
+          </div>
+          <p>{t(reranking.effect)}</p>
+          <p className="muted">{t(reranking.note)}</p>
+          {state.rerankingError !== null && (
+            <p className="diagnostics-error" role="alert">
+              {t(state.rerankingError)}
             </p>
           )}
         </div>

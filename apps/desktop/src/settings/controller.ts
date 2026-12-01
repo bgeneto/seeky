@@ -48,6 +48,12 @@ export type SettingsState = {
    */
   codeIndexing: boolean | null;
   codeIndexingError: MessageKey | null;
+  /**
+   * The engine's progressive reranking value. `null` until
+   * `get_reranking_enabled` returns; off by default (WP-4.8 / U5, D-0177).
+   */
+  rerankingEnabled: boolean | null;
+  rerankingError: MessageKey | null;
   /** A failed `set_provider_policy` (R43). */
   policyError: MessageKey | null;
   /** The in-flight WebGPU pack action (R80–R81), or `null`. */
@@ -84,6 +90,8 @@ export interface SettingsController {
   setPolicy(policy: string): Promise<void>;
   /** R63: `set_code_indexing`. The reply replaces the shown value. */
   setCodeIndexing(enabled: boolean): Promise<void>;
+  /** WP-4.8 / U5 (D-0177): `set_reranking_enabled`. The reply replaces the shown value. */
+  setRerankingEnabled(enabled: boolean): Promise<void>;
   /** R80–R81: install the opt-in WebGPU pack. */
   installWebgpuPack(): Promise<void>;
   /** R80–R81: remove the installed WebGPU pack. */
@@ -110,6 +118,8 @@ export function initialSettingsState(): SettingsState {
     noticesError: null,
     codeIndexing: null,
     codeIndexingError: null,
+    rerankingEnabled: null,
+    rerankingError: null,
     policyError: null,
     packAction: null,
     packError: null,
@@ -225,6 +235,23 @@ export function createSettingsController(api: SettingsApi): SettingsController {
     }
   }
 
+  async function readRerankingEnabled() {
+    try {
+      const rerankingEnabled = await api.getRerankingEnabled();
+      if (!stopped) {
+        publish({ ...state, rerankingEnabled, rerankingError: null });
+      }
+    } catch {
+      if (!stopped) {
+        publish({
+          ...state,
+          rerankingEnabled: false,
+          rerankingError: "errors.settings.reranking",
+        });
+      }
+    }
+  }
+
   function start() {
     // Idempotent per mount, and the way back from `stop()` after a replay.
     if (started && !stopped) return;
@@ -252,6 +279,7 @@ export function createSettingsController(api: SettingsApi): SettingsController {
     void refreshCapabilities();
     void readNotices();
     void readCodeIndexing();
+    void readRerankingEnabled();
   }
 
   async function openDiagnostics() {
@@ -337,6 +365,23 @@ export function createSettingsController(api: SettingsApi): SettingsController {
     }
   }
 
+  async function setRerankingEnabled(enabled: boolean) {
+    if (stopped || state.rerankingEnabled === null) return;
+    try {
+      const rerankingEnabled = await api.setRerankingEnabled(enabled);
+      if (!stopped) {
+        publish({ ...state, rerankingEnabled, rerankingError: null });
+      }
+    } catch {
+      if (!stopped) {
+        publish({
+          ...state,
+          rerankingError: "errors.settings.reranking",
+        });
+      }
+    }
+  }
+
   async function installWebgpuPack() {
     if (stopped || state.packAction !== null) return;
     publish({ ...state, packAction: "install", packError: null });
@@ -397,6 +442,7 @@ export function createSettingsController(api: SettingsApi): SettingsController {
     resetGpuOffer,
     setPolicy,
     setCodeIndexing,
+    setRerankingEnabled,
     installWebgpuPack,
     removeWebgpuPack,
     stop,

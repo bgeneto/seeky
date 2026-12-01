@@ -40,6 +40,7 @@ describe("settings lifecycle under Strict Mode", () => {
       "get_provider_diagnostics",
       "get_notices",
       "get_code_indexing",
+      "get_reranking_enabled",
       "get_capabilities",
     ]) {
       assert.ok(
