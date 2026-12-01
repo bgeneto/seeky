@@ -2269,6 +2269,7 @@ records these in the decision log; this draft does not edit that file.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.7 | 2026-12-01 | Records only, no requirement text changed: R82, R85 and R86 read Implemented with the Settings tests their §6.1 rows name; R80 stays Open because the engine's pack projection carries no installed-size field, and R81, R83 and R84 stay Open. The NPU option and the OpenVINO IR diagnostics row are hidden in a 1.0 build with their wire values kept (D-0175). |
 | 0.7 | 2026-12-01 | Records only: R80-R82 and R84-R86 used "In progress", which is not a requirement status, so they read Open with what is still owed; R83 stays Open. No requirement text changed. |
 | 0.7 | 2026-11-30 | **Revision for [ADR-0053](../adr/0053-webgpu-replaces-cuda.md) (maintainer direction).** Supersedes v0.5's R65–R71 (CUDA) and adds §2.2, §3.2 (R80–R86), §4.16, §5.13, §6.1 v0.7 tests, and §7.5 for WP-7.12: the WebGPU pack row with size/installed size/MIT licence (no vendor terms), install/remove/restart, `WebGPU` in the provider override, the background-indexing switch, the one-time offer, localized WebGPU refusals and pack errors, and retirement of the PoC CUDA strings. |
 | 0.6 | 2026-11-30 | **Accepted v0.6 (delegated: llm:grok@2026-11-30, 2026-11-30, ADR-0029).** No requirement text changed at acceptance. R72–R79 stay Open for WP-7.10. R65–R71 are unchanged. |

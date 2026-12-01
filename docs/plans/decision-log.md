@@ -22,6 +22,60 @@ Entry format:
 
 ## Entries
 
+### D-0174 — R39 and R42 are not Implemented while their `hw-tests` rows are missing, so WP-5.10 stays In progress (2026-12-01)
+- By: `vibe:orchestrator`, WP-5.10 records (audit B5); reviewer of the lane's own proposal
+- Question: lane A5 implemented WP-5.10's eight missing hardware-free tests and
+  proposed closing WP-5.10 as Done and marking SPEC-0012 R39 and R42
+  Implemented "for their hardware-free rows". R39 and R42 also name a
+  `hw-tests` row each (`webgpu_cpu_provider_matches_cpu_reference`,
+  `webgpu_default_embedder_meets_parity_tolerance`), and neither exists.
+- Options: (A) take the proposal as written and let the CI check fail; (B) take
+  it and excuse the two names in `tools/spec-tests/known-missing.txt`; (C) keep
+  R39 and R42 out of Implemented until their `hw-tests` rows exist, record what
+  is done in their own cells, and leave WP-5.10 In progress; (D) write the two
+  hardware tests here without hardware.
+- Chosen: (C). `tools/spec-tests --check` reads a status cell by its prefix, so
+  "Implemented (hardware-free rows…)" enforces every name the requirement
+  lists; the honest record is that the requirement is not fully proven. (B)
+  grows the debt ledger to make a check pass, which its own README forbids.
+  (D) cannot be honest: both names need a real 1.32 runtime and, for R42, the
+  WebGPU pack and a supported GPU, which is WP-5.11's lane and this
+  workstation's quiet window. The same reasoning removed the five ledger
+  entries the lane's new tests made stale, which is the only direction that
+  file may move. R40, R41, R43, R44 and R45 are Implemented with their named
+  tests, and the eight audit-B5 names exist, so WP-5.10's remainder is exactly
+  R39's and R42's hardware rows.
+- Revert: set R39/R42 to `Implemented (WP-5.10 hardware-free rows…)` and close
+  WP-5.10 in plan §15.3, and put the two names back in the ledger.
+- Links: [SPEC-0012](../specs/SPEC-0012-execution-providers-and-npu.md) §3, §6.1;
+  `tools/spec-tests/known-missing.txt`; [PR #150](https://github.com/bgeneto/seeky/pull/150);
+  audit 2026-12-01 B5
+
+### D-0175 — The 1.0 NPU surface is hidden, not deleted (2026-12-01)
+- By: `vibe:orchestrator`, WP-7.12/WP-5.10 (audit B6), under
+  [ADR-0038](../adr/0038-release-1-0-cpu-only-npu-deferred.md)
+- Question: Settings still offers "NPU — Intel AI Boost · OpenVINO" and a
+  diagnostics row for an OpenVINO IR path, although 1.0 registers no OpenVINO
+  execution provider, ships no IR, and reports an empty `npu_model`. Hide the
+  surface, or keep it as "not available in 1.0"?
+- Options: (A) hide the option and the row, keep the wire values; (B) keep both
+  and label them unavailable; (C) delete `npu` from the policy enum, the status
+  payload, and the catalogues.
+- Chosen: (A). ADR-0038 defers the NPU to post-1.0 without removing the
+  provider identity, so `policyOptions` drops the `npu` entry and `pathRows`
+  drops the IR row while `PolicyId`/`selectedPolicy` still accept `npu` and
+  `Status::npu_model` stays on the wire; the engine is untouched and
+  `seeky-infer` still answers an explicit `npu` with a typed refusal, now
+  locked by `explicit_npu_request_keeps_a_typed_refusal`. (B) advertises a
+  capability that cannot work and contradicts P6's honesty rule for the UI;
+  (C) removes a wire contract the post-1.0 bake-off (WP-5.2) will reuse and
+  makes an older shell incompatible for nothing.
+- Revert: restore the `npu` entry in `policyOptions` and the IR row in
+  `pathRows` and delete the two hiding tests.
+- Links: `apps/desktop/src/settings/providers.ts`, `status.ts`;
+  `apps/desktop/tests/unit/settings-npu.test.ts`;
+  [SPEC-0014](../specs/SPEC-0014-desktop-experience.md) R80-R86;
+  [PR #150](https://github.com/bgeneto/seeky/pull/150); audit 2026-12-01 B6
 ### D-0173 — Propose ADR-0054 (`u0b-cand-b` query-class-weighted fusion default) after U0b wins on `sdc-v3` and `sdc-smoke-v1` (2026-12-01)
 - By: maintainer-directed U0b experiment, WP-4.7
 - Question: does query-class-weighted RRF resolve the `sdc-v3` cross-lingual RRF dilution (`D-0169`) and satisfy ADR-0035 decision 3?

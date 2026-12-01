@@ -11,12 +11,29 @@ roadmap (§6), with the date.
 
 ## Unreleased
 
+### Added
+- The eight WebGPU tests the 2026-12-01 audit listed as missing now exist
+  hardware-free, with fakes for the plugin, the adapter, and the session:
+  plugin registration failure and absence, no device, parity reuse and
+  per-component disabling, `Auto` keeping the CPU for queries, the pack notice
+  and per-platform size rows, the Settings pack row, and the gate verdict
+  (SPEC-0012 R39-R45, SPEC-0013 R39-R42/R44, SPEC-0014 R82/R85/R86; audit B5,
+  [PR #150](https://github.com/bgeneto/seeky/pull/150)).
+- The Settings pack row, provider override, refusal guidance, and PoC-string
+  retirement each have the Settings test their spec names, and an explicit
+  `npu` request keeps its typed refusal
+  (`explicit_npu_request_keeps_a_typed_refusal`).
+
 ### Changed
 - The ranked tie order stays what SPEC-0010-R8 specifies for the 1.0 release
   candidate: ADR-0041's checkout-independent order is Proposed, needs a
   `seeky-core` field and an R8 amendment, and runs after the release (D-0172).
   Phase 10, the optional visual pack, is the maintainer's open scope question
   in plan §16 rather than an agent-deferred row.
+- A 1.0 build no longer offers the NPU provider option or an "OpenVINO IR"
+  diagnostics row: `npu` stays a wire value on the policy and the status
+  payload so the post-1.0 bake-off can reuse it, and the engine is untouched
+  (ADR-0038, D-0175).
 
 ### Fixed
 - The user guide no longer sends people to a local Gety installation or an
