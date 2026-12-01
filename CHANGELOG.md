@@ -27,6 +27,10 @@ roadmap (§6), with the date.
   cancelled.
 
 ### Added
+- Plan §15.1 now defines the two statuses the work-package table already used,
+  **Cancelled** (superseded before delivery) and **Deferred (post-1.0)** (moved
+  past 1.0), so a phase can be Done with them and `tools/plan-status` stops
+  listing cancelled or deferred work packages under "Ready now".
 - Agent housekeeping is now a documented part of the definition of done: each
   lane builds into `G:\seeky-targets\<branch>` and keeps scratch files under
   `G:\seeky-scratch\<branch>`, never on C:, and removes its worktree, branch

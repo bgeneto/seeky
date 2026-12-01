@@ -82,6 +82,36 @@ class PlanStatus(unittest.TestCase):
             plan_status.parse("# Plan without sections\n")
         self.assertEqual(plan_status.main(["--plan", "does-not-exist.md"]), 2)
 
+    def test_cancelled_and_deferred_work_is_settled_not_ready_not_blocked(self):
+        settled_plan = PLAN.replace(
+            "| 1.2 | Not started | | |",
+            "| 1.2 | Cancelled | | superseded |",
+        ).replace(
+            "| 1.3 | Not started | | |",
+            "| 1.3 | Deferred (post-1.0) | | after 1.0 |",
+        ).replace(
+            "| 1.5 | Not started | | |",
+            "| 1.5 | Not triggered | | condition did not fire |",
+        ).replace(
+            "| 1.4 | Not started | | |",
+            "| 1.4 | Dropped | | out of scope |",
+        )
+        result = plan_status.report(*plan_status.parse(settled_plan))
+        settled = {entry["wp"]: entry["status"] for entry in result["settled"]}
+        self.assertEqual(
+            settled,
+            {
+                "1.2": "Cancelled",
+                "1.3": "Deferred (post-1.0)",
+                "1.4": "Dropped",
+                "1.5": "Not triggered",
+            },
+        )
+        listed = [e["wp"] for key in ("ready", "waiting", "needs_a_person") for e in result[key]]
+        for wp in settled:
+            self.assertNotIn(wp, listed, f"WP-{wp} is settled; it is not work to start")
+        self.assertEqual(result["in_progress"], ["1.1"])
+
     def test_committed_plan_parses_with_no_unreadable_dependency(self):
         result = plan_status.report(*plan_status.parse(plan_status.DEFAULT_PLAN.read_text(encoding="utf-8")))
         self.assertEqual([e for e in result["waiting"] if e["unparsed"]], [])

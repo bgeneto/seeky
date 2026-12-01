@@ -11,6 +11,10 @@ Done (a spec named as a dependency is checked in docs/specs/README.md, not
 here). A WP tagged [human: ...] is listed under "needs a person" instead.
 Dependencies the parser cannot read are reported and count as unmet.
 
+Settled statuses (plan §15.1) are never work to start: Not triggered, Dropped,
+Cancelled and Deferred (post-1.0) are listed apart, not under "Ready now" and
+not as blocked.
+
 Usage: python tools/plan-status/plan_status.py [--plan PATH] [--json]
 """
 
@@ -28,6 +32,8 @@ _WP = re.compile(r"^\d+\.\d+$")
 _RANGE = re.compile(r"^(\d+)\.(\d+)\s*[–-]\s*(\d+)\.(\d+)$")
 _PHASE = re.compile(r"^Phase (\d+)$")
 _HUMAN = re.compile(r"\*\*\[human(?::\s*([^\]]*))?\]\*\*")
+# Plan §15.1 statuses that end a work package without finishing it.
+_SETTLED = ("Not triggered", "Dropped", "Cancelled", "Deferred (post-1.0)")
 
 
 class PlanError(ValueError):
@@ -141,9 +147,12 @@ def parse(text: str) -> tuple[dict[str, WorkPackage], list[tuple[str, str]], lis
 
 def report(packages: dict[str, WorkPackage], phase_rows, queue) -> dict:
     done = {wp for wp, p in packages.items() if p.status == "Done"}
-    ready, waiting, people, in_progress = [], [], [], []
+    ready, waiting, people, in_progress, settled = [], [], [], [], []
     for wp in packages.values():
         if wp.status == "Done":
+            continue
+        if wp.status in _SETTLED:
+            settled.append({"wp": wp.id, "status": wp.status, "title": wp.title})
             continue
         if wp.status == "In progress":
             in_progress.append(wp.id)
@@ -162,6 +171,7 @@ def report(packages: dict[str, WorkPackage], phase_rows, queue) -> dict:
         "in_progress": in_progress,
         "ready": ready,
         "waiting": waiting,
+        "settled": settled,
         "needs_a_person": people,
         "maintainer_queue": [row[0] for row in queue],
     }
@@ -176,6 +186,10 @@ def _print(result: dict) -> None:
     print("\nNeeds a person (ADR-0029 Maintainer queue, never blocks other work):")
     for entry in result["needs_a_person"]:
         print(f"  WP-{entry['wp']} [{entry['needs']}] {entry['title']}")
+    if result["settled"]:
+        print("\nSettled (plan §15.1; not work to start):")
+        for entry in result["settled"]:
+            print(f"  WP-{entry['wp']} [{entry['status']}] {entry['title']}")
     print("\nMaintainer queue (plan §16):")
     for item in result["maintainer_queue"]:
         print(f"  - {item}")

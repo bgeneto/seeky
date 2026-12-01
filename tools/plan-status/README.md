@@ -15,6 +15,9 @@ It prints:
 - **Needs a person**: work packages tagged `[human: …]` other than
   judgments (ADR-0026 lets a model verify those);
 - the §16 **Maintainer queue** (ADR-0029);
+- **Settled**: work packages whose §15.1 status ends them without delivering
+  them (Not triggered, Cancelled, Deferred (post-1.0), Dropped), so they never
+  appear as ready or as blocked;
 - any dependency it cannot read, which counts as unmet. Fix the plan rather
   than guess.
 

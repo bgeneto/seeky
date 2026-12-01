@@ -567,20 +567,24 @@ step 8). The §7 tables define work packages and never carry status.
 | Blocked | Cannot proceed | Notes: the blocker and who removes it (maintainer, hardware, another WP) |
 | Done | Every deliverable merged and the WP's evidence committed | Evidence: spec and version, test or report paths, ADR. Commits are found with `git log --grep "WP-x.y"` (commit trailer, AGENTS.md §9) |
 | Not triggered | Conditional WP whose condition did not occur (for example WP-2.3) | Evidence: the report or ADR showing the condition did not fire |
+| Cancelled | Superseded by an accepted ADR or a plan revision before delivery; never implemented | Evidence: the ADR that cancelled it |
+| Deferred (post-1.0) | Moved past the 1.0 release by an ADR; may be delivered later | Evidence: the ADR that deferred it and the release it moved to |
 | Dropped | Removed from scope | Evidence: the ADR or plan revision that removed it |
 
 Rules:
 
 1. A WP is **Done** only when all its deliverables (§7) are merged; partial
    delivery is **In progress** with the remainder in Notes.
-2. A phase is **Done** when every WP is Done, Not triggered, or Dropped and
-   the phase's exit evidence (§7) is committed; the phase row in §15.2 then
-   links that evidence.
+2. A phase is **Done** when every WP is Done, Not triggered, Cancelled,
+   Deferred (post-1.0), or Dropped and the phase's exit evidence (§7) is
+   committed; the phase row in §15.2 then links that evidence.
 3. Adding, splitting, or removing a WP in §7 adds, splits, or removes its row
    in §15.3 in the same commit.
 4. Changes outside any WP (bug fixes, refactors, docs, tooling) get no row;
    they are recorded in `CHANGELOG.md` and, when they close a finding, in the
    [conformance audit](../validation/poc-conformance-audit.md).
+5. Only Not started and In progress are work to start; the other values end a
+   WP and `tools/plan-status` reports them apart.
 
 ### 15.2 Milestones and phases
 
