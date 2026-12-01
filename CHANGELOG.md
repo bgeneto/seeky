@@ -27,6 +27,10 @@ roadmap (§6), with the date.
   cancelled.
 
 ### Added
+- Windows desktop manual validation for Phase 0 and WP-7.4, WP-7.5, and
+  WP-7.7. The Phase 0 smoke passed. The report records Phase 7 findings,
+  reproduction steps, and acceptance checks for each correction.
+  [Validation report](docs/validation/2026-12-01-desktop-manual-validation.md)
 - **WebGPU pack provisioning and Settings install/remove (WP-6.8, WP-7.12).**
   Three platform `execution-provider` assets are staged from the pinned
   `onnxruntime-ep-webgpu` 0.6.0 wheels with their MIT licence, upstream
