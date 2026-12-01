@@ -58,7 +58,16 @@ impl Extractor for SheetExtractor {
                     format: input.format,
                     stage: ParseStage::Parse,
                 })?;
-            builder.block(BlockKind::Heading { level: 1 }, None, None, name)?;
+            builder.block(
+                BlockKind::Heading { level: 1 },
+                Some(Locator::SheetCell {
+                    sheet,
+                    row: 0,
+                    col: 0,
+                }),
+                None,
+                name,
+            )?;
             for (row_index, row) in range.rows().enumerate() {
                 let row_number = i64::try_from(row_index).unwrap_or(0);
                 let values: Vec<String> = row

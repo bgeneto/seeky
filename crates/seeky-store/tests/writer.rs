@@ -385,6 +385,7 @@ fn writer_api_takes_prepared_data_only() {
         start: 0,
         end: 5,
         token_len: None,
+        locator: None,
     };
 }
 

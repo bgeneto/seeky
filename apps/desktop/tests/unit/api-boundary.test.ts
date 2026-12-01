@@ -82,10 +82,11 @@ const COMMAND_INVENTORY = new Set([
   "install_webgpu_pack",
   "remove_webgpu_pack",
   "set_provider_policy",
-  // SPEC-0013 §5.1 / R6 / R43: the first-run default-set commands (WP-6.8).
-  // Their SPEC-0014 §4.8.1 row is proposed in the same PR.
+  // SPEC-0013 §5.1 / R6 / R43: the first-run default-set commands (WP-6.8),
+  // plus SPEC-0014-R61 asset repair.
   "plan_first_run",
   "apply_first_run",
+  "repair_assets",
   // SPEC-0014 §4.17 / R72-R77: the six search-history commands.
   "record_search",
   "list_search_history",
@@ -135,6 +136,7 @@ const METHOD_BY_COMMAND: Record<
   set_provider_policy: "setProviderPolicy",
   plan_first_run: "planFirstRun",
   apply_first_run: "applyFirstRun",
+  repair_assets: "repairAssets",
   record_search: "recordSearch",
   list_search_history: "listSearchHistory",
   delete_search_history: "deleteSearchHistory",

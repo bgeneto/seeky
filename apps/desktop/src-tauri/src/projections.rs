@@ -217,6 +217,33 @@ pub(crate) fn tauri_provider_sink(
     }
 }
 
+/// Tauri event name for live `IndexerEvent` push updates (SPEC-0014 §4.8.2).
+pub(crate) const INDEX_EVENT: &str = "index-event";
+
+/// Forward `IndexerEvent` values from `receiver` until the channel closes on
+/// engine shutdown.
+pub(crate) fn forward_index_events<F>(receiver: &seeky_engine::IndexerEventReceiver, mut emit: F)
+where
+    F: FnMut(&seeky_engine::IndexerEvent),
+{
+    while let Ok(event) = receiver.recv() {
+        emit(&event);
+    }
+}
+
+/// Spawn the background thread that forwards `IndexerEvent` values onto the
+/// Tauri `"index-event"` channel (SPEC-0014 §4.8.2).
+pub(crate) fn spawn_index_event_forwarder(engine: &Engine, app: AppHandle) {
+    let receiver = engine.index_control().subscribe();
+    let _ = std::thread::Builder::new()
+        .name("seeky-index-events".into())
+        .spawn(move || {
+            forward_index_events(&receiver, |event| {
+                let _ = app.emit(INDEX_EVENT, event);
+            });
+        });
+}
+
 /// SPEC-0014-R35: the indexing surface's status, lane counts, and coverage.
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
@@ -1085,5 +1112,42 @@ mod tests {
         })
         .expect("installed");
         assert_eq!(installed.stage, "installed");
+    }
+
+    /// SPEC-0014 §4.8.2: `index-event` forwards live `IndexerEvent` payloads
+    /// with the externally tagged wire shape expected by the desktop UI.
+    #[test]
+    fn index_event_forwarder_emits_mode_changed_payload() {
+        let dir = Scratch::new("index-event");
+        let engine = Engine::open(
+            EngineConfig {
+                data_dir: dir.join("data"),
+                resource_dir: None,
+            },
+            Arc::new(NoopEvents),
+        )
+        .expect("open engine");
+        let receiver = engine.index_control().subscribe();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            forward_index_events(&receiver, |event| {
+                let _ = tx.send(serde_json::to_value(event).expect("serialize IndexerEvent"));
+            });
+        });
+
+        engine
+            .index_control()
+            .set_mode(GovernorMode::Paused)
+            .expect("pause indexing");
+        let payload = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("mode_changed event forwarded");
+        assert!(
+            payload.get("mode_changed").is_some(),
+            "expected externally tagged mode_changed payload, got {payload}"
+        );
+
+        engine.shutdown().expect("shutdown engine");
+        handle.join().expect("forwarder thread exits on shutdown");
     }
 }

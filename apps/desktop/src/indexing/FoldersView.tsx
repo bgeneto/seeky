@@ -34,6 +34,8 @@ export type FoldersViewProps = {
   onFullSpeed(): void;
   /** Start the first-run default-set download (SPEC-0013 §5.1). */
   onApplyFirstRun(): void;
+  /** Verify and repair corrupt or missing assets (SPEC-0014-R61). */
+  onRepair?(): void;
 };
 
 function CoverageBlock({ coverage }: { coverage: CoverageView }) {
@@ -87,7 +89,17 @@ function CoverageBlock({ coverage }: { coverage: CoverageView }) {
   );
 }
 
-function AssetRows({ provisioning }: { provisioning: ProvisionView }) {
+function AssetRows({
+  provisioning,
+  repairing,
+  repairOutcome,
+  onRepair,
+}: {
+  provisioning: ProvisionView;
+  repairing: boolean;
+  repairOutcome: FoldersView["repairOutcome"];
+  onRepair?: () => void;
+}) {
   const { i18n } = useI18n();
   const { t } = i18n;
   return (
@@ -119,6 +131,39 @@ function AssetRows({ provisioning }: { provisioning: ProvisionView }) {
           <strong>{t("provisioning.error.title")}</strong>
           <p>{t(provisioning.failure.key)}</p>
           <p className="health-hint">{t("provisioning.error.nextStep")}</p>
+          {onRepair && (
+            <button
+              className="secondary"
+              type="button"
+              onClick={onRepair}
+              disabled={repairing}
+            >
+              {t(
+                repairing
+                  ? "provisioning.action.repairing"
+                  : "provisioning.action.repair",
+              )}
+            </button>
+          )}
+        </div>
+      )}
+      {repairOutcome && repairOutcome.assets.length > 0 && (
+        <div className="provision-repair-outcomes">
+          {repairOutcome.assets.map((asset) => (
+            <div className="provision-asset" key={asset.id}>
+              <div className="coverage-line">
+                <span>{asset.id}</span>
+                <span>
+                  {asset.status === "repaired"
+                    ? t("provisioning.repair.repaired", {
+                        files: asset.files ?? 0,
+                        bytes: i18n.bytes(asset.bytes ?? 0),
+                      })
+                    : t(`provisioning.repair.${asset.status}`)}
+                </span>
+              </div>
+            </div>
+          ))}
         </div>
       )}
     </div>
@@ -138,6 +183,7 @@ export function FoldersView({
   onResume,
   onFullSpeed,
   onApplyFirstRun,
+  onRepair,
 }: FoldersViewProps) {
   const { i18n } = useI18n();
   const { t } = i18n;
@@ -319,8 +365,15 @@ export function FoldersView({
         <FirstRunPanel view={view.firstRun} onApply={onApplyFirstRun} />
       )}
 
-      {(view.provisioning.assets.length > 0 || view.provisioning.failure) && (
-        <AssetRows provisioning={view.provisioning} />
+      {(view.provisioning.assets.length > 0 ||
+        view.provisioning.failure ||
+        (view.repairOutcome && view.repairOutcome.assets.length > 0)) && (
+        <AssetRows
+          provisioning={view.provisioning}
+          repairing={view.repairing}
+          repairOutcome={view.repairOutcome}
+          onRepair={onRepair}
+        />
       )}
 
       <div className="health-panel">

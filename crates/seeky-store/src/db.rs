@@ -80,6 +80,9 @@ pub struct PassageRecord {
     pub end: i64,
     /// Versioned token estimate, when the caller computed one (SPEC-0007-R16).
     pub token_len: Option<u32>,
+    /// Passage locator inside its document, when extraction supplied one
+    /// (SPEC-0006 §4.2, SPEC-0011-R21).
+    pub locator: Option<Locator>,
 }
 
 /// Retrieval-unit kind of a vector entry.

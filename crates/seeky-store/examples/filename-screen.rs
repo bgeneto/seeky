@@ -333,6 +333,7 @@ variants:
                 start: 0,
                 end: 4,
                 token_len: None,
+                locator: None,
             };
             store
                 .writer()

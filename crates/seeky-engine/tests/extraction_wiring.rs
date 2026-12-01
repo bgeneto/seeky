@@ -441,3 +441,54 @@ fn passages_carry_the_versioned_token_estimate() -> common::TestResult {
     store.shutdown()?;
     Ok(())
 }
+
+// SPEC-0011-R21, SPEC-0014-R51 (F5): extracted passage locators survive
+// storage and reach the search session's `HitSnippet.locator` in the wire
+// shape `{ "kind": ... }` the desktop parses.
+#[test]
+fn passages_preserve_extracted_locators_through_search_emissions() -> common::TestResult {
+    let test_dir = TestDir::new("extraction-locators")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let fixtures = fixtures_dir();
+    for name in ["plain.txt", "budget.xlsx", "deck.pptx"] {
+        std::fs::copy(fixtures.join(name), corpus.join(name))?;
+    }
+
+    let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    engine.index_path(&corpus)?;
+
+    let cases: &[(&str, &str)] = &[
+        ("plainmarmot", "line"),
+        ("xlsxmarmot", "sheet_cell"),
+        ("pptxmarmot", "slide"),
+    ];
+    for &(query, expected_kind) in cases {
+        let session = engine.start_search(
+            &SearchRequest {
+                query: query.to_string(),
+                limit: Some(10),
+            },
+            &seeky_core::SearchSessionOptions::default(),
+        )?;
+        let mut final_snippets = Vec::new();
+        while let seeky_engine::SearchPoll::Update(update) = session.next() {
+            if !update.snippets.is_empty() {
+                final_snippets = update.snippets;
+            }
+        }
+        assert!(
+            !final_snippets.is_empty(),
+            "expected a snippet for query {query}"
+        );
+        let wire = serde_json::to_value(final_snippets[0].locator)?;
+        assert_eq!(
+            wire.get("kind").and_then(serde_json::Value::as_str),
+            Some(expected_kind),
+            "query {query} emitted unexpected locator wire shape: {wire}"
+        );
+    }
+
+    engine.shutdown()?;
+    Ok(())
+}

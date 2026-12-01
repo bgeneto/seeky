@@ -38,18 +38,17 @@ export type Highlight = {
 
 /** A passage's place in its file (SPEC-0006; SPEC-0011-R21). */
 export type Locator =
-  | { page: { page: number } }
-  | { slide: { slide: number } }
-  | { sheet_cell: { sheet: number; row: number; col: number } }
-  | { line: { line: number } }
+  | { kind: "page"; page: number }
+  | { kind: "slide"; slide: number }
+  | { kind: "sheet_cell"; sheet: number; row: number; col: number }
+  | { kind: "line"; line: number }
   | {
-      region: {
-        page: number;
-        x: number;
-        y: number;
-        width: number;
-        height: number;
-      };
+      kind: "region";
+      page: number;
+      x: number;
+      y: number;
+      width: number;
+      height: number;
     };
 
 /** One structured snippet of one hit (SPEC-0002 §10.4.1). */
@@ -441,6 +440,21 @@ export type ProvisionEvent = {
     error: string;
     [extra: string]: unknown;
   };
+};
+
+/** One asset's repair outcome, path-free (SPEC-0014-R61). */
+export type RepairAssetOutcome = {
+  id: string;
+  status: "valid" | "repaired" | "failed";
+  files: number | null;
+  bytes: number | null;
+  reason: string | null;
+};
+
+/** The `repair_assets` reply, path-free (SPEC-0014-R61). */
+export type RepairOutcome = {
+  assets: RepairAssetOutcome[];
+  bytes_downloaded: number;
 };
 
 // ------------------------------------------------------------------ WP-7.6

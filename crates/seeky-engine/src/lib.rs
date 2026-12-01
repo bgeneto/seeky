@@ -43,16 +43,19 @@ pub use seeky_core::{
     DeliveryStage, DependencyLicense, DepthReport, DocId, DocumentView, EngineInfo, EngineStatus,
     FileSignature, FilterApplication, FilterKind, FilterMode, FilterReport, FilterSupport,
     FolderFilter, GovernorMode, GovernorStatus, HardwareProfile, HitSnippet, IndexHealth,
-    IndexProgress, IndexStatus, IndexSummary, MeasurementTable, MetadataFilter, ModelIdentity,
-    PROVIDER_DIAGNOSTICS_SCHEMA_VERSION, ProviderAvailability, ProviderDiagnostics, ProviderEvent,
-    ProviderEventSink, ProviderId, ProviderKind, ProviderPolicy, ProviderRefusal, ProviderState,
-    ProvisionCapabilities, QueryCacheConfig, QueryEmbeddingProbe, QueryEmbeddingTiming,
-    RankedOutcome, RankingDiagnostics, ReindexScope, Root, RootCoverage, RootId, SearchHit,
-    SearchMode, SearchOptions, SearchOutcome, SearchRequest, SearchResponse, SearchSessionOptions,
-    SearchStage, SearchTelemetry, SearchUpdate, SessionId, StageTiming, Supersession,
-    ThirdPartyNotices, Workload,
+    IndexProgress, IndexStatus, IndexSummary, IndexerEvent, IndexerEventReceiver, MeasurementTable,
+    MetadataFilter, ModelIdentity, PROVIDER_DIAGNOSTICS_SCHEMA_VERSION, ProviderAvailability,
+    ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId, ProviderKind,
+    ProviderPolicy, ProviderRefusal, ProviderState, ProvisionCapabilities, QueryCacheConfig,
+    QueryEmbeddingProbe, QueryEmbeddingTiming, RankedOutcome, RankingDiagnostics, ReindexScope,
+    Root, RootCoverage, RootId, SearchHit, SearchMode, SearchOptions, SearchOutcome, SearchRequest,
+    SearchResponse, SearchSessionOptions, SearchStage, SearchTelemetry, SearchUpdate, SessionId,
+    StageTiming, Supersession, ThirdPartyNotices, Workload,
 };
-pub use seeky_provision::{ProvisionEvent, ProvisionEventSink, ProvisionSnapshot, SemanticParity};
+pub use seeky_provision::{
+    AssetRepair, ProvisionEvent, ProvisionEventSink, ProvisionSnapshot, RepairOutcome,
+    SemanticParity,
+};
 // WP-3.9: the shell and the engine tests name the analyzer route through
 // `seeky-engine`, so they never depend on `seeky-store` directly.
 pub use seeky_store::{AnalyzerLanguage, AnalyzerPolicy, AnalyzerRouting};

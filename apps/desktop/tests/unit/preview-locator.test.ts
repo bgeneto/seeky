@@ -22,16 +22,16 @@ const desktop = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const locales = join(desktop, "src", "i18n", "locales");
 
 const KINDS: [Locator, string, Record<string, string | number>][] = [
-  [{ page: { page: 4 } }, "preview.locator.page", { page: 4 }],
-  [{ slide: { slide: 7 } }, "preview.locator.slide", { slide: 7 }],
+  [{ kind: "page", page: 4 }, "preview.locator.page", { page: 4 }],
+  [{ kind: "slide", slide: 7 }, "preview.locator.slide", { slide: 7 }],
   [
-    { sheet_cell: { sheet: 2, row: 5, col: 3 } },
+    { kind: "sheet_cell", sheet: 2, row: 5, col: 3 },
     "preview.locator.sheetCell",
     { sheet: 2, cell: "5:3" },
   ],
-  [{ line: { line: 120 } }, "preview.locator.line", { line: 120 }],
+  [{ kind: "line", line: 120 }, "preview.locator.line", { line: 120 }],
   [
-    { region: { page: 3, x: 10, y: 20, width: 30, height: 40 } },
+    { kind: "region", page: 3, x: 10, y: 20, width: 30, height: 40 },
     "preview.locator.region",
     {},
   ],
@@ -44,7 +44,7 @@ async function catalog(name: string): Promise<Record<string, unknown>> {
 describe("preview locators (SPEC-0014 R51)", () => {
   test("locator_labels_are_localized_per_kind", async () => {
     for (const [locator, key, values] of KINDS) {
-      assert.equal(locatorKind(locator), Object.keys(locator)[0]);
+      assert.equal(locatorKind(locator), locator.kind);
       assert.equal(locatorLabel(locator), key);
       assert.deepEqual(locatorView(locator)?.values, values);
     }
@@ -63,9 +63,9 @@ describe("preview locators (SPEC-0014 R51)", () => {
     }
     // A malformed locator renders no label at all.
     assert.equal(locatorView(null), null);
-    assert.equal(locatorView({ page: {} }), null);
-    assert.equal(locatorView({ page: { page: "four" } }), null);
-    assert.equal(locatorView({ nonsense: {} }), null);
+    assert.equal(locatorView({ kind: "page" }), null);
+    assert.equal(locatorView({ kind: "page", page: "four" }), null);
+    assert.equal(locatorView({ kind: "nonsense" }), null);
     assert.equal(locatorLabel({} as Locator), "preview.locator.unknown");
   });
 
@@ -78,10 +78,14 @@ describe("preview locators (SPEC-0014 R51)", () => {
       null,
     );
     // A locator is passed through unchanged, not shifted by any offset.
-    assert.deepEqual(locatorView({ page: { page: 4 } })?.values, { page: 4 });
-    assert.deepEqual(locatorView({ line: { line: 9 } })?.values, { line: 9 });
+    assert.deepEqual(locatorView({ kind: "page", page: 4 })?.values, {
+      page: 4,
+    });
+    assert.deepEqual(locatorView({ kind: "line", line: 9 })?.values, {
+      line: 9,
+    });
     // When a locator exists it is shown even if the v1 page field disagrees.
-    assert.deepEqual(placeLabel({ page: { page: 4 } }, 99), {
+    assert.deepEqual(placeLabel({ kind: "page", page: 4 }, 99), {
       key: "preview.locator.page",
       values: { page: 4 },
     });
@@ -111,8 +115,14 @@ describe("preview locators (SPEC-0014 R51)", () => {
     }
     assert.equal(supportsOpenAtLocator(null), false);
     // The gate is the declared per-format list, not a hardcoded kind.
-    assert.equal(supportsOpenAtLocator({ page: { page: 1 } }, ["page"]), true);
-    assert.equal(supportsOpenAtLocator({ page: { page: 1 } }, ["line"]), false);
+    assert.equal(
+      supportsOpenAtLocator({ kind: "page", page: 1 }, ["page"]),
+      true,
+    );
+    assert.equal(
+      supportsOpenAtLocator({ kind: "page", page: 1 }, ["line"]),
+      false,
+    );
     // Every kind is addressable by the same closed list the labels use.
     assert.deepEqual([...LOCATOR_KINDS].sort(), [
       "line",

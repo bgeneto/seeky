@@ -295,6 +295,7 @@ mod probe {
                         start: 0,
                         end: 4,
                         token_len: None,
+                        locator: None,
                     }],
                     jobs_done: Vec::new(),
                 })?

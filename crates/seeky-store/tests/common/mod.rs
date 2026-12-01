@@ -109,6 +109,7 @@ pub fn passages(content: &str) -> Vec<PassageRecord> {
             start: 0,
             end: line.len() as i64,
             token_len: None,
+            locator: None,
         })
         .collect()
 }

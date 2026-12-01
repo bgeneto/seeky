@@ -43,15 +43,15 @@ function integer(value: unknown): number | null {
 }
 
 /**
- * The kind of a locator, or null when the value is not exactly one known
- * externally tagged variant (SPEC-0002's `Locator` shape).
+ * The kind of a locator, or null when the value is not a known internally
+ * tagged variant (`#[serde(rename_all = "snake_case", tag = "kind")]` in
+ * `seeky_core::Locator`).
  */
 export function locatorKind(locator: unknown): LocatorKind | null {
   if (locator === null || typeof locator !== "object") return null;
-  const keys = Object.keys(locator);
-  if (keys.length !== 1) return null;
-  const kind = keys[0];
-  return (LOCATOR_KINDS as readonly string[]).includes(kind)
+  const kind = (locator as { kind?: unknown }).kind;
+  return typeof kind === "string" &&
+    (LOCATOR_KINDS as readonly string[]).includes(kind)
     ? (kind as LocatorKind)
     : null;
 }
@@ -63,27 +63,25 @@ export function locatorKind(locator: unknown): LocatorKind | null {
 export function locatorView(locator: unknown): LocatorView | null {
   const kind = locatorKind(locator);
   if (kind === null) return null;
-  const payload = (locator as Record<string, unknown>)[kind];
-  if (payload === null || typeof payload !== "object") return null;
+  const payload = locator as Record<string, unknown>;
 
   switch (kind) {
     case "page": {
-      const page = integer((payload as { page?: unknown }).page);
+      const page = integer(payload.page);
       return page === null
         ? null
         : { kind, key: "preview.locator.page", values: { page } };
     }
     case "slide": {
-      const slide = integer((payload as { slide?: unknown }).slide);
+      const slide = integer(payload.slide);
       return slide === null
         ? null
         : { kind, key: "preview.locator.slide", values: { slide } };
     }
     case "sheet_cell": {
-      const cell = payload as { sheet?: unknown; row?: unknown; col?: unknown };
-      const sheet = integer(cell.sheet);
-      const row = integer(cell.row);
-      const col = integer(cell.col);
+      const sheet = integer(payload.sheet);
+      const row = integer(payload.row);
+      const col = integer(payload.col);
       if (sheet === null || row === null || col === null) return null;
       return {
         kind,
@@ -92,7 +90,7 @@ export function locatorView(locator: unknown): LocatorView | null {
       };
     }
     case "line": {
-      const line = integer((payload as { line?: unknown }).line);
+      const line = integer(payload.line);
       return line === null
         ? null
         : { kind, key: "preview.locator.line", values: { line } };

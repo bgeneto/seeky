@@ -818,20 +818,28 @@ pub fn file_record_of(root_id: &str, prepared: &crate::indexer::PreparedFile) ->
 }
 
 /// The passages of one prepared file, with the chunker's token estimate
-/// (SPEC-0007-R16).
+/// (SPEC-0007-R16) and extracted locator (SPEC-0011-R21).
 #[must_use]
 pub fn passage_records_of(prepared: &crate::indexer::PreparedFile) -> Vec<PassageRecord> {
     prepared
         .chunks
         .iter()
         .enumerate()
-        .map(|(ordinal, (text, start, end))| PassageRecord {
-            ordinal: ordinal as i64,
-            text: text.clone(),
-            page: None,
-            start: *start as i64,
-            end: *end as i64,
-            token_len: Some(seeky_extract::estimate_tokens(text)),
+        .map(|(ordinal, (text, start, end))| {
+            let locator = prepared.chunk_locators.get(ordinal).copied().flatten();
+            let page = match locator {
+                Some(seeky_core::Locator::Page { page }) => Some(page),
+                _ => None,
+            };
+            PassageRecord {
+                ordinal: ordinal as i64,
+                text: text.clone(),
+                page,
+                start: *start as i64,
+                end: *end as i64,
+                token_len: Some(seeky_extract::estimate_tokens(text)),
+                locator,
+            }
         })
         .collect()
 }

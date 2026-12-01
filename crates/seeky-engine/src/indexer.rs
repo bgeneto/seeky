@@ -37,6 +37,8 @@ pub struct PreparedFile {
     pub content: String,
     /// Chunks as `(text, start, end)`.
     pub chunks: Vec<(String, usize, usize)>,
+    /// Optional locator per chunk, aligned 1-to-1 with `chunks` (SPEC-0008, SPEC-0011-R21).
+    pub chunk_locators: Vec<Option<seeky_core::Locator>>,
 }
 
 /// Why one file could not be prepared, typed and free of user text
@@ -141,24 +143,39 @@ pub fn prepare_file(
     if document.text.trim().chars().count() < 20 {
         return Err(PrepareError::TooShort);
     }
-    let (content, chunks) = match plan {
+    let (content, chunks, chunk_locators) = match plan {
         None => {
-            let text = document.text.trim().to_string();
+            let trimmed_start = document.text.trim_start();
+            let leading_bytes = document.text.len() - trimmed_start.len();
+            let leading_chars = document.text[..leading_bytes].chars().count();
+            let text = trimmed_start.trim_end().to_string();
             let chunks = {
                 let _span =
                     tracing::info_span!("index.chunk", characters = text.chars().count()).entered();
                 seeky_extract::chunk_text(&text)
             };
-            (text, chunks)
+            let locators = chunks
+                .iter()
+                .map(|(_, start, end)| {
+                    locator_for_char_span(
+                        &document.blocks,
+                        leading_chars + *start,
+                        leading_chars + *end,
+                    )
+                })
+                .collect();
+            (text, chunks, locators)
         }
         Some(plan) => {
-            let chunks = {
+            let planned = {
                 let _span =
                     tracing::info_span!("index.chunk", characters = document.text.chars().count())
                         .entered();
                 seeky_extract::chunk_with_plan(&document, plan, cancel).0
             };
-            let chunks = chunks
+            let locators: Vec<Option<seeky_core::Locator>> =
+                planned.iter().map(|chunk| chunk.locator).collect();
+            let chunks = planned
                 .iter()
                 .map(|chunk| {
                     (
@@ -168,7 +185,7 @@ pub fn prepare_file(
                     )
                 })
                 .collect();
-            (document.text.clone(), chunks)
+            (document.text.clone(), chunks, locators)
         }
     };
     if chunks.is_empty() {
@@ -191,7 +208,24 @@ pub fn prepare_file(
         });
     prepared.content = content;
     prepared.chunks = chunks;
+    prepared.chunk_locators = chunk_locators;
     Ok(prepared)
+}
+
+/// Find the locator of the first extracted block overlapping `[start, end)`.
+fn locator_for_char_span(
+    blocks: &[seeky_core::Block],
+    start: usize,
+    end: usize,
+) -> Option<seeky_core::Locator> {
+    let start_u32 = u32::try_from(start).unwrap_or(u32::MAX);
+    let end_u32 = u32::try_from(end).unwrap_or(u32::MAX);
+    blocks
+        .iter()
+        .find(|block| {
+            block.locator.is_some() && block.span.start < end_u32 && block.span.end > start_u32
+        })
+        .and_then(|block| block.locator)
 }
 
 /// The file-row fields of one path, with no extracted text or chunks.
@@ -233,6 +267,7 @@ pub fn file_row(path: &Path, metadata: &std::fs::Metadata) -> PreparedFile {
         language: None,
         content: String::new(),
         chunks: Vec::new(),
+        chunk_locators: Vec::new(),
     }
 }
 

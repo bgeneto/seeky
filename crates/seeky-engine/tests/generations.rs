@@ -456,6 +456,7 @@ fn build_resumes_after_restart_without_reembedding() -> common::TestResult {
                     page: None,
                     start: start as i64,
                     end: end as i64,
+                    locator: None,
                 })
                 .collect();
             store

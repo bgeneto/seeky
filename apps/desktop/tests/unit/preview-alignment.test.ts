@@ -14,8 +14,10 @@ import {
 } from "./search-fixtures.ts";
 
 function locatorPage(row: { snippet: { locator: unknown } | null }): number {
-  const locator = row.snippet?.locator as { page?: { page?: number } };
-  return locator.page?.page ?? -1;
+  const locator = row.snippet?.locator as { kind?: string; page?: number };
+  return locator?.kind === "page" && typeof locator.page === "number"
+    ? locator.page
+    : -1;
 }
 
 describe("snippet alignment (SPEC-0014 R50)", () => {
@@ -27,8 +29,8 @@ describe("snippet alignment (SPEC-0014 R50)", () => {
       makeUpdate({
         hits: [first, second],
         snippets: [
-          makeSnippet(0, [], { locator: { page: { page: 2 } } }),
-          makeSnippet(1, [], { locator: { page: { page: 9 } } }),
+          makeSnippet(0, [], { locator: { kind: "page", page: 2 } }),
+          makeSnippet(1, [], { locator: { kind: "page", page: 9 } }),
         ],
       }),
     );
@@ -49,8 +51,8 @@ describe("snippet alignment (SPEC-0014 R50)", () => {
         is_final: true,
         hits: [second, first],
         snippets: [
-          makeSnippet(0, [], { locator: { page: { page: 9 } } }),
-          makeSnippet(1, [], { locator: { page: { page: 2 } } }),
+          makeSnippet(0, [], { locator: { kind: "page", page: 9 } }),
+          makeSnippet(1, [], { locator: { kind: "page", page: 2 } }),
         ],
       }),
     );
@@ -69,10 +71,10 @@ describe("snippet alignment (SPEC-0014 R50)", () => {
       makeUpdate({
         hits: [hit],
         snippets: [
-          makeSnippet(1, [], { locator: { page: { page: 7 } } }), // out of range
-          makeSnippet(-1, [], { locator: { page: { page: 8 } } }),
-          makeSnippet(0, [], { locator: { page: { page: 3 } } }), // first wins
-          makeSnippet(0, [], { locator: { page: { page: 4 } } }),
+          makeSnippet(1, [], { locator: { kind: "page", page: 7 } }), // out of range
+          makeSnippet(-1, [], { locator: { kind: "page", page: 8 } }),
+          makeSnippet(0, [], { locator: { kind: "page", page: 3 } }), // first wins
+          makeSnippet(0, [], { locator: { kind: "page", page: 4 } }),
         ],
       }),
     );

@@ -6,6 +6,7 @@ import type {
   GovernorStatus,
   IndexStatus,
   ProvisionCapabilities,
+  RepairOutcome,
   RootCoverage,
 } from "../api/types.ts";
 import type { MessageKey } from "../i18n/messages.ts";
@@ -62,6 +63,10 @@ export type FoldersView = {
   provisioning: ProvisionView;
   /** The first-run plan panel, or null when this build cannot plan. */
   firstRun: FirstRunView | null;
+  /** True while `repair_assets` is in flight (SPEC-0014-R61). */
+  repairing: boolean;
+  /** Latest per-asset repair outcome (SPEC-0014-R61). */
+  repairOutcome: RepairOutcome | null;
   progress: ProgressView | null;
   reindexAllPending: boolean;
 };
@@ -78,6 +83,8 @@ export type FoldersViewInput = {
   provisioning: ProvisionView;
   /** The first-run state the controller holds (SPEC-0013 §5.1). */
   firstRun?: FirstRunState | null;
+  repairing?: boolean;
+  repairOutcome?: RepairOutcome | null;
   pendingScope: string | null;
   progress?: IndexProgress | null;
 };
@@ -124,6 +131,8 @@ export function foldersView(input: FoldersViewInput): FoldersView {
     search: searchAvailability(input.capabilities),
     provisioning: input.provisioning,
     firstRun: firstRunView(input.firstRun),
+    repairing: input.repairing ?? false,
+    repairOutcome: input.repairOutcome ?? null,
     progress: progressView(input.progress),
     reindexAllPending: isReindexPending(input.pendingScope, "all"),
   };

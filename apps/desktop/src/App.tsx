@@ -107,6 +107,8 @@ function App({ api }: { api: DesktopApi }) {
         capabilities: indexing.capabilities,
         provisioning: indexing.provisioning,
         firstRun: indexing.firstRun,
+        repairing: indexing.repairing,
+        repairOutcome: indexing.repairOutcome,
         pendingScope: indexing.pendingScope,
         progress: indexing.progress,
       }),
@@ -408,6 +410,10 @@ function App({ api }: { api: DesktopApi }) {
                 }
               }}
               placeholder={t("search.input.placeholder")}
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="off"
+              aria-autocomplete="none"
               spellCheck={false}
               autoFocus
             />
@@ -527,6 +533,7 @@ function App({ api }: { api: DesktopApi }) {
                 onResume={() => void indexingController.resume()}
                 onFullSpeed={() => void indexingController.fullSpeed()}
                 onApplyFirstRun={() => void indexingController.applyFirstRun()}
+                onRepair={() => void indexingController.repairAssets()}
               />
             )}
 

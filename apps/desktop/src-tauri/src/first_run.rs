@@ -10,7 +10,7 @@
 //! previous asset set active. The plan is path-free — an asset ID, a class, a
 //! version, a licence, and bytes — so no user path reaches the webview.
 
-use seeky_engine::{DefaultSetPlan, Engine};
+use seeky_engine::{AssetRepair, DefaultSetPlan, Engine, RepairOutcome};
 use serde::Serialize;
 use tauri::State;
 
@@ -53,6 +53,78 @@ pub(crate) async fn apply_first_run(state: State<'_, Engine>) -> Result<bool, St
         .map_err(|error| format!("first-run task failed: {error}"))?
         .map_err(|error| error.to_string())?;
     Ok(true)
+}
+
+/// One asset's repair outcome, path-free (SPEC-0014-R61).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct RepairAssetView {
+    /// Asset identifier (`<class>/<name>/<version>`).
+    pub id: String,
+    /// `"valid"`, `"repaired"`, or `"failed"`.
+    pub status: &'static str,
+    /// Replaced file count when `status == "repaired"`.
+    pub files: Option<usize>,
+    /// Fetched bytes when `status == "repaired"`.
+    pub bytes: Option<u64>,
+    /// Typed failure token when `status == "failed"`.
+    pub reason: Option<String>,
+}
+
+/// The `repair_assets` payload, path-free (SPEC-0014-R61).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct RepairOutcomeView {
+    /// Per-asset outcomes, ordered by asset ID.
+    pub assets: Vec<RepairAssetView>,
+    /// Total bytes downloaded during the repair.
+    pub bytes_downloaded: u64,
+}
+
+impl RepairOutcomeView {
+    pub(crate) fn from_outcome(outcome: &RepairOutcome) -> Self {
+        let assets = outcome
+            .assets
+            .iter()
+            .map(|(id, repair)| match repair {
+                AssetRepair::Valid => RepairAssetView {
+                    id: id.as_str().to_string(),
+                    status: "valid",
+                    files: None,
+                    bytes: None,
+                    reason: None,
+                },
+                AssetRepair::Repaired { files, bytes } => RepairAssetView {
+                    id: id.as_str().to_string(),
+                    status: "repaired",
+                    files: Some(*files),
+                    bytes: Some(*bytes),
+                    reason: None,
+                },
+                AssetRepair::Failed { reason } => RepairAssetView {
+                    id: id.as_str().to_string(),
+                    status: "failed",
+                    files: None,
+                    bytes: None,
+                    reason: Some(format!("{reason:?}").to_ascii_lowercase()),
+                },
+            })
+            .collect();
+        Self {
+            assets,
+            bytes_downloaded: outcome.bytes_downloaded,
+        }
+    }
+}
+
+/// Verify installed assets and repair corrupt or missing files without
+/// interrupting search (SPEC-0013-R12, SPEC-0014-R61).
+#[tauri::command]
+pub(crate) async fn repair_assets(state: State<'_, Engine>) -> Result<RepairOutcomeView, String> {
+    let engine = state.inner().clone();
+    let outcome = tauri::async_runtime::spawn_blocking(move || engine.repair_assets())
+        .await
+        .map_err(|error| format!("repair task failed: {error}"))?
+        .map_err(|error| error.to_string())?;
+    Ok(RepairOutcomeView::from_outcome(&outcome))
 }
 
 #[cfg(test)]

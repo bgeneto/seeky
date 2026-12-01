@@ -57,7 +57,7 @@ export function makeSnippet(
     highlights,
     leading_truncated: false,
     trailing_truncated: false,
-    locator: { page: { page: 1 } },
+    locator: { kind: "page", page: 1 },
     strategy: "heuristic",
     ...overrides,
   };

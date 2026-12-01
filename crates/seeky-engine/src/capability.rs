@@ -26,8 +26,8 @@ use seeky_core::{
 };
 use seeky_provision::{
     InstalledAssets, LicenseGate, NoticesError, ProvisionError, ProvisionEvent, ProvisionEventSink,
-    ProvisionOutcome, ProvisionPlan, ProvisionSnapshot, Provisioner, SemanticParity, TargetProfile,
-    build_notices, embedded_manifest_bytes, parse_manifest,
+    ProvisionOutcome, ProvisionPlan, ProvisionSnapshot, Provisioner, RepairOutcome, SemanticParity,
+    TargetProfile, build_notices, embedded_manifest_bytes, parse_manifest,
 };
 use seeky_store::GenerationSnapshot;
 
@@ -354,6 +354,15 @@ pub trait ProvisionStatusSource: Send + Sync + 'static {
         })
     }
 
+    /// Verify installed assets and re-download missing or corrupt files
+    /// without touching valid ones (SPEC-0013-R12, SPEC-0014-R61).
+    fn repair(&self, _sink: &dyn ProvisionEventSink) -> Result<RepairOutcome, ProvisionError> {
+        Err(ProvisionError::ManifestUnavailable {
+            asset: None,
+            status: None,
+        })
+    }
+
     /// Remove one installed pack (SPEC-0013-R41).
     fn remove_pack(&self, _id: &AssetId) -> Result<(), ProvisionError> {
         Err(ProvisionError::ManifestUnavailable {
@@ -462,6 +471,10 @@ impl ProvisionStatusSource for Provisioner {
         sink: &dyn ProvisionEventSink,
     ) -> Result<ProvisionOutcome, ProvisionError> {
         Provisioner::apply(self, plan, sink)
+    }
+
+    fn repair(&self, sink: &dyn ProvisionEventSink) -> Result<RepairOutcome, ProvisionError> {
+        Provisioner::repair(self, sink)
     }
 
     fn webgpu_library(&self) -> Option<PathBuf> {
@@ -637,6 +650,19 @@ impl ProvisioningLink {
                     .as_ref()
                     .map(|source| source.apply_default_set(plan, sink))
             })
+            .unwrap_or(Err(ProvisionError::ManifestUnavailable {
+                asset: None,
+                status: None,
+            }))
+    }
+
+    /// Verify installed assets and repair corrupt or missing files through the
+    /// attached provisioner (SPEC-0013-R12, SPEC-0014-R61).
+    pub fn repair(&self, sink: &dyn ProvisionEventSink) -> Result<RepairOutcome, ProvisionError> {
+        self.source
+            .read()
+            .ok()
+            .and_then(|source| source.as_ref().map(|source| source.repair(sink)))
             .unwrap_or(Err(ProvisionError::ManifestUnavailable {
                 asset: None,
                 status: None,

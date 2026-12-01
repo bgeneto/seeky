@@ -479,6 +479,7 @@ fn index_store(
                     start: 0,
                     end: text.len() as i64,
                     token_len: None,
+                    locator: None,
                 })
                 .collect();
             indexed += records.len();

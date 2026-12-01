@@ -2325,6 +2325,26 @@ impl Engine {
         Ok(outcome)
     }
 
+    /// Verify installed assets and re-download missing or corrupt files
+    /// without touching valid assets and without interrupting search
+    /// (SPEC-0013-R12, SPEC-0014-R61).
+    ///
+    /// # Errors
+    ///
+    /// `ModelUnavailable` when no provisioner is attached, and the provisioner's
+    /// typed failure token when the repair cannot run.
+    pub fn repair_assets(&self) -> Result<seeky_provision::RepairOutcome> {
+        let link = provisioning(&self.inner).ok_or_else(|| {
+            EngineError::ModelUnavailable("no provisioner is attached".to_string())
+        })?;
+        let sink = link.sink();
+        let outcome = link
+            .repair(sink.as_ref())
+            .map_err(|error| EngineError::ProvisionFailed(error.kind().as_str()))?;
+        self.activate_installed_ocr();
+        Ok(outcome)
+    }
+
     /// The profile the first-run planner uses (SPEC-0013 §5.1 step 2).
     ///
     /// The compile-time host platform, plus the CPU ISA level a probe has
@@ -3513,7 +3533,226 @@ fn run_session_worker(inner: &Arc<Inner>, job: &SessionJob, state: &Arc<SessionS
     inner.sessions.worker_exited();
 }
 
-/// One progressive pass over the session's pinned read snapshot.
+/// Short-lived per-read adapter over a session's pinned [`seeky_store::GenerationLease`]
+/// (SPEC-0002-R31).
+///
+/// Each store call opens a pooled WAL read snapshot for that call alone and
+/// drops it before returning, so no SQLite read transaction is ever held across
+/// query-embedding or reranker inference while the lease still pins the exact
+/// generation for the session's lifetime.
+struct LeasedReader<'a> {
+    store: &'a Store,
+    lease: &'a Arc<seeky_store::GenerationLease>,
+    lexical: Option<seeky_core::BackendDescriptor>,
+    filename: Option<seeky_core::BackendDescriptor>,
+    vector: Option<(seeky_core::BackendDescriptor, seeky_core::VectorSpace)>,
+}
+
+struct LeasedLexical<'a> {
+    reader: &'a LeasedReader<'a>,
+    descriptor: &'a seeky_core::BackendDescriptor,
+}
+
+struct LeasedFilename<'a> {
+    reader: &'a LeasedReader<'a>,
+    descriptor: &'a seeky_core::BackendDescriptor,
+}
+
+struct LeasedVector<'a> {
+    reader: &'a LeasedReader<'a>,
+    descriptor: &'a seeky_core::BackendDescriptor,
+    space: &'a seeky_core::VectorSpace,
+}
+
+impl LeasedReader<'_> {
+    fn open_snapshot(
+        &self,
+        kind: seeky_core::IndexKind,
+    ) -> std::result::Result<seeky_store::ReadSnapshot, seeky_core::IndexError> {
+        self.store
+            .read_leased(self.lease)
+            .map_err(|_| seeky_core::IndexError::Unavailable { kind })
+    }
+
+    fn lexical_adapter(&self) -> Option<LeasedLexical<'_>> {
+        self.lexical.as_ref().map(|descriptor| LeasedLexical {
+            reader: self,
+            descriptor,
+        })
+    }
+
+    fn filename_adapter(&self) -> Option<LeasedFilename<'_>> {
+        self.filename.as_ref().map(|descriptor| LeasedFilename {
+            reader: self,
+            descriptor,
+        })
+    }
+
+    fn vector_adapter(&self) -> Option<LeasedVector<'_>> {
+        self.vector
+            .as_ref()
+            .map(|(descriptor, space)| LeasedVector {
+                reader: self,
+                descriptor,
+                space,
+            })
+    }
+}
+
+impl seeky_core::LexicalIndex for LeasedLexical<'_> {
+    fn descriptor(&self) -> &seeky_core::BackendDescriptor {
+        self.descriptor
+    }
+
+    fn search(
+        &self,
+        query: &seeky_core::LexicalQuery,
+        filter: seeky_core::UnitFilter<'_>,
+        limit: usize,
+    ) -> std::result::Result<Vec<seeky_core::Scored<seeky_core::PassageId>>, seeky_core::IndexError>
+    {
+        let snapshot = self.reader.open_snapshot(seeky_core::IndexKind::Lexical)?;
+        let index = snapshot
+            .lexical()
+            .map_err(|_| seeky_core::IndexError::Unavailable {
+                kind: seeky_core::IndexKind::Lexical,
+            })?
+            .ok_or(seeky_core::IndexError::Unavailable {
+                kind: seeky_core::IndexKind::Lexical,
+            })?;
+        index.search(query, filter, limit)
+    }
+
+    fn search_with_bm25(
+        &self,
+        query: &seeky_core::LexicalQuery,
+        bm25: Option<seeky_core::Bm25Parameters>,
+        filter: seeky_core::UnitFilter<'_>,
+        limit: usize,
+    ) -> std::result::Result<Vec<seeky_core::Scored<seeky_core::PassageId>>, seeky_core::IndexError>
+    {
+        let snapshot = self.reader.open_snapshot(seeky_core::IndexKind::Lexical)?;
+        let index = snapshot
+            .lexical()
+            .map_err(|_| seeky_core::IndexError::Unavailable {
+                kind: seeky_core::IndexKind::Lexical,
+            })?
+            .ok_or(seeky_core::IndexError::Unavailable {
+                kind: seeky_core::IndexKind::Lexical,
+            })?;
+        index.search_with_bm25(query, bm25, filter, limit)
+    }
+}
+
+impl seeky_core::FilenameIndex for LeasedFilename<'_> {
+    fn descriptor(&self) -> &seeky_core::BackendDescriptor {
+        self.descriptor
+    }
+
+    fn search(
+        &self,
+        query: &seeky_core::FilenameQuery,
+        filter: seeky_core::UnitFilter<'_>,
+        limit: usize,
+    ) -> std::result::Result<Vec<seeky_core::Scored<seeky_core::FileId>>, seeky_core::IndexError>
+    {
+        let snapshot = self.reader.open_snapshot(seeky_core::IndexKind::Filename)?;
+        let index = snapshot
+            .filename()
+            .map_err(|_| seeky_core::IndexError::Unavailable {
+                kind: seeky_core::IndexKind::Filename,
+            })?
+            .ok_or(seeky_core::IndexError::Unavailable {
+                kind: seeky_core::IndexKind::Filename,
+            })?;
+        index.search(query, filter, limit)
+    }
+}
+
+impl seeky_core::VectorIndex for LeasedVector<'_> {
+    fn descriptor(&self) -> &seeky_core::BackendDescriptor {
+        self.descriptor
+    }
+
+    fn space(&self) -> &seeky_core::VectorSpace {
+        self.space
+    }
+
+    fn search(
+        &self,
+        query: &seeky_core::QueryVector<'_>,
+        filter: seeky_core::UnitFilter<'_>,
+        limit: usize,
+    ) -> std::result::Result<Vec<seeky_core::Scored<seeky_core::UnitRef>>, seeky_core::IndexError>
+    {
+        let snapshot = self.reader.open_snapshot(seeky_core::IndexKind::Vector)?;
+        let index = snapshot
+            .vector(seeky_core::Modality::Text)
+            .map_err(|_| seeky_core::IndexError::Unavailable {
+                kind: seeky_core::IndexKind::Vector,
+            })?
+            .ok_or(seeky_core::IndexError::Unavailable {
+                kind: seeky_core::IndexKind::Vector,
+            })?;
+        index.search(query, filter, limit)
+    }
+}
+
+impl seeky_core::Hydration for LeasedReader<'_> {
+    fn hydrate(
+        &self,
+        ids: &[seeky_core::PassageId],
+    ) -> std::result::Result<Vec<seeky_core::ChunkContext>, seeky_core::StoreError> {
+        let snapshot = self.store.read_leased(self.lease)?;
+        snapshot.hydrate(ids)
+    }
+
+    fn ordinal_zero_passages(
+        &self,
+        files: &[seeky_core::FileId],
+    ) -> std::result::Result<Vec<Option<seeky_core::PassageId>>, seeky_core::StoreError> {
+        let snapshot = self.store.read_leased(self.lease)?;
+        snapshot.ordinal_zero_passages(files)
+    }
+}
+
+impl seeky_core::DedupeHydration for LeasedReader<'_> {
+    fn passage_digests(
+        &self,
+        passages: &[seeky_core::PassageId],
+    ) -> std::result::Result<Vec<seeky_core::PassageDigest>, seeky_core::StoreError> {
+        let snapshot = self.store.read_leased(self.lease)?;
+        snapshot.passage_digests(passages)
+    }
+
+    fn document_digests(
+        &self,
+        documents: &[String],
+    ) -> std::result::Result<Vec<seeky_core::DocumentDigest>, seeky_core::StoreError> {
+        let snapshot = self.store.read_leased(self.lease)?;
+        snapshot.document_digests(documents)
+    }
+
+    fn passage_document_frequencies(
+        &self,
+        hashes: &[[u8; 32]],
+    ) -> std::result::Result<Vec<([u8; 32], u32)>, seeky_core::StoreError> {
+        let snapshot = self.store.read_leased(self.lease)?;
+        snapshot.passage_document_frequencies(hashes)
+    }
+
+    fn passage_vectors(
+        &self,
+        passages: &[seeky_core::PassageId],
+    ) -> std::result::Result<Vec<(seeky_core::PassageId, Vec<f32>)>, seeky_core::StoreError> {
+        let snapshot = self.store.read_leased(self.lease)?;
+        snapshot.passage_vectors(passages)
+    }
+}
+
+/// One progressive pass over the session's pinned generation lease, opening
+/// short-lived WAL snapshots per read so no snapshot is held across inference
+/// (SPEC-0002-R31).
 fn run_session_pass(
     inner: &Arc<Inner>,
     job: &SessionJob,
@@ -3529,18 +3768,47 @@ fn run_session_pass(
         .store
         .lease()
         .map_err(|error| SessionError::from_store(&error))?;
-    let snapshot = inner
-        .store
-        .read_leased(&lease)
-        .map_err(|error| SessionError::from_store(&error))?;
-    let allowed = match &job.filter {
-        Some(filter) => Some(
-            snapshot
-                .filter_file_set(filter)
-                .map_err(|error| SessionError::from_store(&error))?,
-        ),
-        None => None,
+    // Open one short-lived snapshot to capture the filter file set and backend
+    // metadata, then drop it immediately before any inference can run (R31).
+    let (allowed, reader) = {
+        let snapshot = inner
+            .store
+            .read_leased(&lease)
+            .map_err(|error| SessionError::from_store(&error))?;
+        let allowed = match &job.filter {
+            Some(filter) => Some(
+                snapshot
+                    .filter_file_set(filter)
+                    .map_err(|error| SessionError::from_store(&error))?,
+            ),
+            None => None,
+        };
+        let lexical = snapshot
+            .lexical()
+            .map_err(|error| SessionError::from_store(&error))?
+            .map(|index| index.descriptor().clone());
+        let filename = snapshot
+            .filename()
+            .map_err(|error| SessionError::from_store(&error))?
+            .map(|index| index.descriptor().clone());
+        let vector = snapshot
+            .vector(seeky_core::Modality::Text)
+            .map_err(|error| SessionError::from_store(&error))?
+            .map(|index| (index.descriptor().clone(), index.space().clone()));
+        (
+            allowed,
+            LeasedReader {
+                store: &inner.store,
+                lease: &lease,
+                lexical,
+                filename,
+                vector,
+            },
+        )
     };
+    let lexical_adapter = reader.lexical_adapter();
+    let filename_adapter = reader.filename_adapter();
+    let vector_adapter = reader.vector_adapter();
     let depths = CandidateDepths {
         filename: job.ranking.candidate.filename,
         lexical: job.ranking.candidate.lexical,
@@ -3555,18 +3823,18 @@ fn run_session_pass(
         filter_support: FilterSupport::FULL,
         allowed_files: allowed.as_ref(),
         first_stage: seeky_search::FirstStage {
-            lexical: snapshot
-                .lexical()
-                .map_err(|error| SessionError::from_store(&error))?,
-            filename: snapshot
-                .filename()
-                .map_err(|error| SessionError::from_store(&error))?,
-            vector: snapshot
-                .vector(seeky_core::Modality::Text)
-                .map_err(|error| SessionError::from_store(&error))?,
+            lexical: lexical_adapter
+                .as_ref()
+                .map(|adapter| adapter as &dyn seeky_core::LexicalIndex),
+            filename: filename_adapter
+                .as_ref()
+                .map(|adapter| adapter as &dyn seeky_core::FilenameIndex),
+            vector: vector_adapter
+                .as_ref()
+                .map(|adapter| adapter as &dyn seeky_core::VectorIndex),
         },
-        hydration: &snapshot,
-        dedupe_hydration: Some(&snapshot),
+        hydration: &reader,
+        dedupe_hydration: Some(&reader),
         telemetry: job.options.search.telemetry,
     };
     let reranker = inner.reranker.read().ok().and_then(|slot| slot.clone());

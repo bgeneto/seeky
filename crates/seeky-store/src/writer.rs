@@ -903,11 +903,23 @@ fn commit_file(
         // The passage hash is the content key later generations reuse
         // (SPEC-0007 §5.5); the text itself is never in the cache key.
         let text_hash = blake3::hash(passage.text.as_bytes());
+        let locator_json = passage
+            .locator
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|_| StoreError::Corrupt {
+                component: seeky_core::StoreComponent::Index,
+            })?;
+        let page = passage.page.or(match passage.locator {
+            Some(seeky_core::Locator::Page { page }) => Some(page),
+            _ => None,
+        });
         conn.execute(
             "INSERT INTO passages(
                file_id, chunking_id, ordinal, text, start_offset, end_offset, page,
                locator, heading_path, token_len, text_hash, source
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, NULL, ?8, ?9, 'extracted')",
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, ?9, ?10, 'extracted')",
             params![
                 file_id,
                 chunking_id,
@@ -915,7 +927,8 @@ fn commit_file(
                 passage.text,
                 passage.start,
                 passage.end,
-                passage.page,
+                page,
+                locator_json,
                 passage.token_len,
                 text_hash.as_bytes().as_slice()
             ],
@@ -1335,6 +1348,7 @@ mod tests {
                 start: 0,
                 end: 1,
                 token_len: None,
+                locator: None,
             })
             .collect();
         WriteCommand::CommitFile {

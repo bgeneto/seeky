@@ -53,7 +53,7 @@ describe("preview highlights (SPEC-0014 R49, R55)", () => {
     const text = "safe <b>bold</b> tail";
     const hit = makeHit("a", 1, 1, { snippet: text });
     const snippet = makeSnippet(0, [makeHighlight(8, 12, "exact")], {
-      locator: { page: { page: 3 } },
+      locator: { kind: "page", page: 3 },
     });
     const { container } = renderPreview(hit, snippet);
 
@@ -113,7 +113,9 @@ describe("preview highlights (SPEC-0014 R49, R55)", () => {
     for (const locale of ["en", "pt"] as const) {
       resetDom();
       const hit = makeHit("a", 1, 1, { snippet: "text" });
-      const snippet = makeSnippet(0, [], { locator: { page: { page: 4 } } });
+      const snippet = makeSnippet(0, [], {
+        locator: { kind: "page", page: 4 },
+      });
       const { container, unmount } = renderPreview(hit, snippet, locale);
       assert.match(
         container.textContent ?? "",

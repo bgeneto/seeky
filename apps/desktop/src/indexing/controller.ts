@@ -11,6 +11,7 @@ import type {
   IndexStatusView,
   ProvisionCapabilities,
   ProvisionEvent,
+  RepairOutcome,
 } from "../api/types.ts";
 import { addFolderErrorKey, OPERATION_ERROR_KEYS } from "../i18n/operations.ts";
 import type { MessageKey, MessageValues } from "../i18n/messages.ts";
@@ -40,6 +41,10 @@ export type IndexingState = {
   provisioning: ProvisionView;
   /** The first-run default-set plan and its install state (SPEC-0013 §5.1). */
   firstRun: FirstRunState;
+  /** True while a `repair_assets` call is in flight (SPEC-0014-R61). */
+  repairing: boolean;
+  /** Per-asset result of the latest repair run (SPEC-0014-R61). */
+  repairOutcome: RepairOutcome | null;
   progress: IndexProgress | null;
   /** `"all"` or a root id while a reindex call is in flight. */
   pendingScope: string | null;
@@ -60,6 +65,8 @@ export interface IndexingController {
   refreshFirstRun(): Promise<void>;
   /** Download and install the default set; search stays usable throughout. */
   applyFirstRun(): Promise<void>;
+  /** Verify and repair installed assets without interrupting search (R61). */
+  repairAssets(): Promise<void>;
   addRoot(path: string): Promise<void>;
   removeRoot(root: Root): Promise<void>;
   setWatching(root: Root): Promise<void>;
@@ -86,6 +93,8 @@ function initialState(): IndexingState {
     capabilities: [],
     provisioning: { assets: [], failure: null },
     firstRun: FIRST_RUN_IDLE,
+    repairing: false,
+    repairOutcome: null,
     progress: null,
     pendingScope: null,
     notice: null,
@@ -195,6 +204,35 @@ export function createIndexingController(
     }
     // The plan is recomputed either way: a partial install leaves the rest, and
     // a failure leaves the previous set active.
+    await refreshFirstRun();
+    await refreshCapabilities();
+  }
+
+  /** Verify installed assets and repair corrupt or missing files (R61). */
+  async function repairAssets(): Promise<void> {
+    if (api.repairAssets === undefined) return;
+    if (state.repairing) return;
+    publish({ ...state, repairing: true, error: null });
+    try {
+      const outcome = await api.repairAssets();
+      const anyFailed = outcome.assets.some(
+        (asset) => asset.status === "failed",
+      );
+      publish({
+        ...state,
+        repairing: false,
+        repairOutcome: outcome,
+        provisioning: anyFailed
+          ? state.provisioning
+          : { ...state.provisioning, failure: null },
+      });
+    } catch (error) {
+      publish({
+        ...state,
+        repairing: false,
+        error: firstRunErrorKey(error),
+      });
+    }
     await refreshFirstRun();
     await refreshCapabilities();
   }
@@ -405,6 +443,7 @@ export function createIndexingController(
     reindexAll: () => reindex("all"),
     cancelIndex,
     applyFirstRun,
+    repairAssets,
     pause: () => setMode("paused"),
     resume: () => setMode("default"),
     fullSpeed: () => setMode("full_speed"),

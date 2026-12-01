@@ -27,6 +27,7 @@ import type {
   ProviderPolicyView,
   ProvisionCapabilities,
   ProvisionEvent,
+  RepairOutcome,
   ProvisioningProgress,
   SearchUpdate,
   SessionFailureCause,
@@ -107,6 +108,7 @@ export const COMMANDS = {
   removeWebgpuPack: "remove_webgpu_pack",
   planFirstRun: "plan_first_run",
   applyFirstRun: "apply_first_run",
+  repairAssets: "repair_assets",
   setProviderPolicy: "set_provider_policy",
   // SPEC-0014 §4.17 / R72-R77: one command per engine history call.
   recordSearch: "record_search",
@@ -706,6 +708,8 @@ export interface IndexingApi {
   planFirstRun?(): Promise<unknown>;
   /** Download, verify, and install the default set (SPEC-0013-R8-R11). */
   applyFirstRun?(): Promise<boolean>;
+  /** Verify installed assets and repair corrupt/missing files (SPEC-0014-R61). */
+  repairAssets?(): Promise<RepairOutcome>;
 }
 
 /** Builds the typed indexing API over a transport. */
@@ -782,6 +786,9 @@ export function createIndexingApi(transport: DesktopTransport): IndexingApi {
     },
     async applyFirstRun() {
       return transport.invoke<boolean>(COMMANDS.applyFirstRun);
+    },
+    async repairAssets() {
+      return transport.invoke<RepairOutcome>(COMMANDS.repairAssets);
     },
   };
 }

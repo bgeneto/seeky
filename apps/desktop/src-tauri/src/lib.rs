@@ -430,12 +430,12 @@ fn spawn_startup_show_fallback(app: AppHandle) {
     });
 }
 
-/// The version the first shipping build reports to the asset manifest
-/// (SPEC-0015-R18 aligns this with the release version). A release pipeline
-/// may override it at compile time.
+/// The version this build reports to the asset manifest (SPEC-0015-R18):
+/// `SEEKY_RELEASE_VERSION` when set by a release pipeline, otherwise the
+/// workspace `CARGO_PKG_VERSION`.
 const PROVISION_APP_VERSION: &str = match option_env!("SEEKY_RELEASE_VERSION") {
     Some(version) => version,
-    None => "0.6.0",
+    None => env!("CARGO_PKG_VERSION"),
 };
 
 /// Open the provisioner over the embedded manifest and attach it to the engine
@@ -504,12 +504,13 @@ pub fn run() {
                 let engine = engine.clone();
                 std::thread::spawn(move || engine.activate_installed_ocr());
             }
-            // SPEC-0014 §4.8.2: the `provider-diagnostics` channel. Additive to
-            // the frozen v1 `index-progress`/`index-health` sink above, which it
-            // neither replaces nor duplicates.
+            // SPEC-0014 §4.8.2: the `provider-diagnostics` and `index-event`
+            // channels. Additive to the frozen v1 `index-progress`/`index-health`
+            // sink above, which they neither replace nor duplicate.
             engine.set_provider_event_sink(Arc::new(projections::tauri_provider_sink(
                 app.handle().clone(),
             )));
+            projections::spawn_index_event_forwarder(&engine, app.handle().clone());
             app.manage(engine);
             app.manage(Arc::new(SessionRegistry::default()));
             Ok(())
@@ -558,6 +559,7 @@ pub fn run() {
             projections::remove_webgpu_pack,
             first_run::plan_first_run,
             first_run::apply_first_run,
+            first_run::repair_assets,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -740,6 +742,7 @@ mod tests {
             "remove_webgpu_pack",
             "plan_first_run",
             "apply_first_run",
+            "repair_assets",
             "get_capabilities",
             "get_provider_diagnostics",
             // SPEC-0014 §4.17 / R72-R77: the six search-history commands.

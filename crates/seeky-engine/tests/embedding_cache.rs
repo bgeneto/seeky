@@ -695,6 +695,7 @@ fn seed_semantic_job(
             page: None,
             start: start as i64,
             end: end as i64,
+            locator: None,
         })
         .collect();
     let total = passages.len();
