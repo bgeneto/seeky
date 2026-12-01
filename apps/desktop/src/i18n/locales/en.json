@@ -502,5 +502,11 @@
   "provisioning.error.webgpuPackUnavailable": "This platform has no WebGPU pack. Seeky will use the CPU.",
   "provisioning.error.webgpuPackIncomplete": "A required GPU pack file is missing or corrupt. Try installing again.",
   "errors.settings.pack": "Couldn’t update the GPU pack.",
-  "settings.packs.webgpu.status.removing": "Removing GPU pack…"
+  "settings.packs.webgpu.status.removing": "Removing GPU pack…",
+  "settings.indexing.ocr.label": "Scan text in images and PDFs (OCR)",
+  "settings.indexing.ocr.on": "On",
+  "settings.indexing.ocr.off": "Off",
+  "settings.indexing.ocr.effect": "Extracts text from scanned PDFs and images locally using the CPU OCR pack.",
+  "settings.indexing.ocr.note": "Turning this off stops new OCR work and keeps text-layer and filename search unchanged.",
+  "errors.settings.ocr": "Couldn’t save the OCR setting."
 }

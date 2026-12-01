@@ -502,5 +502,11 @@
   "provisioning.error.webgpuPackUnavailable": "Esta plataforma não tem pacote WebGPU. O Seeky usará a CPU.",
   "provisioning.error.webgpuPackIncomplete": "Um arquivo obrigatório do pacote de GPU está ausente ou corrompido. Tente instalar novamente.",
   "errors.settings.pack": "Não foi possível atualizar o pacote de GPU.",
-  "settings.packs.webgpu.status.removing": "Removendo pacote de GPU…"
+  "settings.packs.webgpu.status.removing": "Removendo pacote de GPU…",
+  "settings.indexing.ocr.label": "Reconhecer texto em imagens e PDFs (OCR)",
+  "settings.indexing.ocr.on": "Ativado",
+  "settings.indexing.ocr.off": "Desativado",
+  "settings.indexing.ocr.effect": "Extrai texto de PDFs digitalizados e imagens localmente usando o pacote de OCR em CPU.",
+  "settings.indexing.ocr.note": "Desativar interrompe novos trabalhos de OCR e mantém a busca em texto e nomes de arquivo inalterada.",
+  "errors.settings.ocr": "Não foi possível salvar a configuração de OCR."
 }

@@ -151,6 +151,18 @@ impl InstalledAssets {
         self.file_path(&asset.id, FileRole::ModelJson).map(|_| dir)
     }
 
+    /// The CPU OCR pack directory of the installed set, resolved by asset ID
+    /// (SPEC-0009-R6, SPEC-0013-R22, ADR-0049).
+    ///
+    /// Returns `None` when no OCR pack is installed; scanned pages stay
+    /// `ImageOnly` until the pack arrives.
+    #[must_use]
+    pub fn ocr_pack_dir(&self) -> Option<PathBuf> {
+        let asset = self.of_class(AssetClass::OcrPack).next()?;
+        let dir = self.paths.asset_dir(asset.class, &asset.id, &asset.version);
+        dir.is_dir().then_some(dir)
+    }
+
     /// The PDFium library of the installed set, when one is installed
     /// (SPEC-0013-R22).
     ///

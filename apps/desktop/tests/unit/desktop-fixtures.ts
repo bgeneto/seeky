@@ -83,6 +83,8 @@ export type FakeTransportOptions = {
   codeIndexing?: boolean;
   /** The `get_reranking_enabled` reply. Omitted means off (WP-4.8 / U5, D-0177). */
   rerankingEnabled?: boolean;
+  /** The `get_ocr_enabled` reply. Omitted means on (WP-3.8 slice 4, ADR-0049). */
+  ocrEnabled?: boolean;
   /** The `get_use_gpu_for_background_indexing` reply. Omitted means on (R83). */
   useGpuForBackgroundIndexing?: boolean;
   /** The initial `search_history_enabled` reply. Omitted means on (R76). */
@@ -196,6 +198,13 @@ export function fakeDesktopTransport(options: FakeTransportOptions = {}) {
         return (replies.get(command) ?? options.rerankingEnabled ?? false) as T;
       }
       if (command === "set_reranking_enabled") {
+        if (replies.has(command)) return replies.get(command) as T;
+        return (args?.enabled === true) as T;
+      }
+      if (command === "get_ocr_enabled") {
+        return (replies.get(command) ?? options.ocrEnabled ?? true) as T;
+      }
+      if (command === "set_ocr_enabled") {
         if (replies.has(command)) return replies.get(command) as T;
         return (args?.enabled === true) as T;
       }
