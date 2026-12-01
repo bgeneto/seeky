@@ -1052,12 +1052,13 @@ fn claim(inner: &Arc<Inner>, lane: Lane) -> Option<seeky_core::IndexJob> {
     if lane == Lane::Semantic {
         // The active generation's backlog strictly first; a building
         // generation's fills idle capacity (SPEC-0007-R21).
+        // The building generations by id only: `coverage()` counts every
+        // passage's vectors, which on every claim made indexing quadratic.
         let building: Vec<i64> = snapshot
-            .coverage()
+            .building_generations()
             .unwrap_or_default()
             .into_iter()
-            .filter(|coverage| !coverage.active)
-            .map(|coverage| coverage.generation.0)
+            .map(|generation| generation.0)
             .collect();
         if let Some(active) = active {
             candidates.extend(

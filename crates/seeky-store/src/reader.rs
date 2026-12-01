@@ -835,6 +835,28 @@ impl ReadSnapshot {
         self.with(|connection| crate::ocr::reocr_candidates(connection, active))
     }
 
+    /// The generations in `building` state, by id: the background rebuilds
+    /// the semantic lane fills behind the active backlog (SPEC-0007-R21).
+    ///
+    /// One indexed read; unlike [`Self::coverage`] it counts nothing, so the
+    /// scheduler can call it on every claim.
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn building_generations(&self) -> Result<Vec<GenerationId>> {
+        self.with(|connection| {
+            let mut statement = connection
+                .prepare_cached("SELECT id FROM generations WHERE state = 'building' ORDER BY id")
+                .map_err(crate::error::sqlite_to_store_error)?;
+            statement
+                .query_map([], |row| row.get::<_, i64>(0).map(GenerationId))
+                .map_err(crate::error::sqlite_to_store_error)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(crate::error::sqlite_to_store_error)
+        })
+    }
+
     /// Coverage of every live generation, active first (SPEC-0007-R14, R17).
     ///
     /// # Errors

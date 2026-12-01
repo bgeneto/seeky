@@ -12,6 +12,11 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Changed
+- Semantic indexing is about 3.8× faster on `sdc-s`: picking the next job
+  no longer recounts every passage's vectors (`coverage()`) on each claim,
+  which made indexing quadratic in the number of files; it reads only the ids
+  of building generations, and the per-candidate job reads use cached
+  statements. Measured on the batch-sweep report.
 - Semantic indexing batches across files (SPEC-0007-R19 v0.6, D-0182): when a
   file's cache-missing passages do not fill an `embed_passages` window, the
   window is topped up with passages of the next ready files of the same

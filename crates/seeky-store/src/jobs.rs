@@ -248,7 +248,7 @@ pub(crate) fn ready(
 ) -> Result<Vec<IndexJob>> {
     let generation = generation.map(|generation| generation.0).unwrap_or(0);
     let mut statement = conn
-        .prepare(&format!(
+        .prepare_cached(&format!(
             "{JOB_SELECT}
              WHERE lane = ?1 AND state = 'pending' AND generation_id = ?2
                AND (not_before IS NULL OR not_before <= ?3)
@@ -350,11 +350,13 @@ pub fn job_for_key(
     lane: Lane,
     generation: GenerationId,
 ) -> Result<Option<IndexJob>> {
-    conn.query_row(
-        &format!(
-            "{JOB_SELECT}
-             WHERE root_id = ?1 AND rel_path = ?2 AND lane = ?3 AND generation_id = ?4"
-        ),
+    // Cached: the scheduler checks one row per claim candidate.
+    conn.prepare_cached(&format!(
+        "{JOB_SELECT}
+         WHERE root_id = ?1 AND rel_path = ?2 AND lane = ?3 AND generation_id = ?4"
+    ))
+    .map_err(sqlite_to_store_error)?
+    .query_row(
         params![root_id, rel_path, lane.as_str(), generation.0],
         job_from_row,
     )

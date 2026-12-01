@@ -1420,3 +1420,20 @@ fn backend_defaults_match_the_helper_recipes() {
     );
     let _ = IndexKind::Vector;
 }
+
+// SPEC-0007-R21: the scheduler's per-claim read lists exactly the building
+// generations, never the active one, and is empty when nothing is building.
+#[test]
+fn building_generations_lists_only_the_building_generation() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let active = begin(&store, recipe_in_space("space/a", 4));
+    promote(&store, active)?;
+    assert!(store.read()?.building_generations()?.is_empty());
+    let building = begin(&store, recipe_in_space("space/b", 4));
+    let listed = store.read()?.building_generations()?;
+    assert_eq!(listed, vec![building]);
+    assert!(!listed.contains(&active));
+    store.shutdown()?;
+    Ok(())
+}
