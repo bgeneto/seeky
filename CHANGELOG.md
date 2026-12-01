@@ -11,6 +11,15 @@ roadmap (§6), with the date.
 
 ## Unreleased
 
+### Added
+- **Refreshed `sdc-v3` dev judgment set and same-index Q1/Q2 evaluation (D-0169):**
+  published `bench/qrels/sdc/sdc-v3/` (`pool_unjudged: 0`, +2,398 document /
+  +2,706 passage judgments over `sdc-v2` covering the 8,110-doc structured
+  extractor index, `test` untouched) and updated `tools/sdc-v2` to carry over
+  prior pools and `excluded_queries`. Same-index evaluation at `0.00%` unjudged
+  confirms Q1 (`q1-mmr-off` 51.92 vs BM25-only 44.62 and dense-only 35.70) and
+  isolates true cross-lingual RRF dilution (`dense-only` 48.16 vs RRF 12.80).
+
 ### Changed
 - The plan's status table is true again (v2.3): §15.2 has one row per phase in
   order instead of six phases reading "Not started" while §15.3 carried their

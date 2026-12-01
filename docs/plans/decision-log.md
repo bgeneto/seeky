@@ -22,6 +22,14 @@ Entry format:
 
 ## Entries
 
+### D-0169 — Publish `sdc-v3` dev pool (`pool_unjudged = 0` on 8,110-doc index) and isolate cross-lingual RRF dilution (2026-12-01)
+- By: maintainer-directed pool refresh, WP-1.4/WP-4.9
+- Question: after eliminating `sdc-v2` pooling bias (D-0151) on the 8,110-document structured-extractor index, what do the same-index Q1/Q2 numbers show?
+- Evidence: pooled top-20 across 5 same-index runs (`new-lexical-only`, `new-dense-only`, `q1-mmr-off`, `structure-384-48`, `q1-fusion-ident-mmr-off`), drafted 3,178 delta pairs (`Inkling-2-Mini`), reviewed 209/211 (`deepseek-v4.1-flash`), adjudicated 1,515/1,515 (`gemini-4-neon`), and published `bench/qrels/sdc/sdc-v3/` (`state: frozen`, `pool_unjudged: 0`, +2,398 doc / +2,706 passage judgments, `test` untouched). On `sdc-v3` dev (`0.00%` unjudged@10): `q1-mmr-off` scores **51.92** (+7.30 vs BM25-only 44.62, +16.22 vs dense-only 35.70, +1.74 vs MMR-0.25 50.18), and `q1-fusion-ident-mmr-off` scores **58.08** (+6.16 over `q1-mmr-off`). On `cross_language`, `new-dense-only` scores **48.16** vs **12.80** for equal-weight 3-channel RRF (`−35.36`), proving same-language `lexical`+`filename` matches bury single-channel `dense` cross-lingual hits.
+- Chosen: publish `sdc-v3` as the clean dev judgment set for the 8,110-document index, and target the real cross-lingual RRF dilution (`dense-only 48.16` vs `RRF 12.80`) plus the identifier-emphasis fusion candidate (`58.08`) in the next measured ranking experiment.
+- Revert: keep `sdc-v2` as the active dev set (`sdc-v2` is untouched).
+- Links: [`2026-12-01-sdc-v3-q1/report.md`](../benchmarks/results/2026-12-01-sdc-v3-q1/report.md), `bench/qrels/sdc/sdc-v3/`, D-0151.
+
 ### D-0168 — This run delivers a Windows 1.0 release candidate; WP-8.3 stays a 1.0 target (2026-12-01)
 - By: `vibe:orchestrator`, no work package: scope, ADR-0029
 - Question: the 2026-12-01 audit orders the remaining work without saying which

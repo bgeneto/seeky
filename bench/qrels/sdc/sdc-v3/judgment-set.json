@@ -1,0 +1,652 @@
+{
+  "compatible_corpus_hashes": [
+    "3dbc2e22c47dd221c23688a55df762d4d0ffb41cc9b3b92f28a37f51c5c6c4a4"
+  ],
+  "excluded_queries": [
+    {
+      "query_id": "q-sdc-v1-000081",
+      "reason": "the single 2026-11-30 adjudication pass left 3 grade 2/3 without a pooled evidence citation; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000085",
+      "reason": "the single 2026-11-30 adjudication pass left 1 grade 2/3 without a pooled evidence citation; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000091",
+      "reason": "the single 2026-11-30 adjudication pass left 16 grade 2/3 without a pooled evidence citation; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000097",
+      "reason": "the single 2026-11-30 adjudication pass left 11 grade 2/3 without a pooled evidence citation; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000106",
+      "reason": "the single 2026-11-30 adjudication pass left 1 verified document(s) with an undecided evidence passage; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000115",
+      "reason": "the single 2026-11-30 adjudication pass left 6 grade 2/3 without a pooled evidence citation; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000116",
+      "reason": "the single 2026-11-30 adjudication pass left 2 grade 2/3 without a pooled evidence citation; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000118",
+      "reason": "the single 2026-11-30 adjudication pass left 1 grade 2/3 without a pooled evidence citation; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000127",
+      "reason": "the single 2026-11-30 adjudication pass left 8 grade 2/3 without a pooled evidence citation; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000128",
+      "reason": "the single 2026-11-30 adjudication pass left 1 grade 2/3 without a pooled evidence citation; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000143",
+      "reason": "the single 2026-11-30 adjudication pass left 2 grade 2/3 without a pooled evidence citation; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000154",
+      "reason": "the single 2026-11-30 adjudication pass left 2 grade 2/3 without a pooled evidence citation; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000190",
+      "reason": "the single 2026-11-30 adjudication pass left 2 grade 2/3 without a pooled evidence citation; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000223",
+      "reason": "the single 2026-11-30 adjudication pass left 1 grade 2/3 without a pooled evidence citation; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000336",
+      "reason": "the single 2026-11-30 adjudication pass left 6 exploratory grade 2/3 without subtopic labels; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000356",
+      "reason": "the single 2026-11-30 adjudication pass left 4 exploratory grade 2/3 without subtopic labels; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000386",
+      "reason": "the single 2026-11-30 adjudication pass left 4 exploratory grade 2/3 without subtopic labels; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000402",
+      "reason": "the single 2026-11-30 adjudication pass left 1 grade 2/3 without a pooled evidence citation; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000405",
+      "reason": "the single 2026-11-30 adjudication pass left 2 grade 2/3 without a pooled evidence citation; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000417",
+      "reason": "the single 2026-11-30 adjudication pass left 2 grade 2/3 without a pooled evidence citation; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000419",
+      "reason": "the single 2026-11-30 adjudication pass left 1 grade 2/3 without a pooled evidence citation; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000450",
+      "reason": "the single 2026-11-30 adjudication pass left 1 grade 2/3 without a pooled evidence citation; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000462",
+      "reason": "the single 2026-11-30 adjudication pass left 1 grade 2/3 without a pooled evidence citation; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000465",
+      "reason": "the single 2026-11-30 adjudication pass left 2 grade 2/3 without a pooled evidence citation; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000470",
+      "reason": "the single 2026-11-30 adjudication pass left 3 unjudgeable and 1 grade 2/3 without a pooled evidence citation; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000576",
+      "reason": "the single 2026-11-30 adjudication pass left 1 grade 2/3 without a pooled evidence citation; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000585",
+      "reason": "the single 2026-11-30 adjudication pass left 4 grade 2/3 without a pooled evidence citation; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000608",
+      "reason": "the single 2026-11-30 adjudication pass left 2 grade 2/3 without a pooled evidence citation; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000610",
+      "reason": "the single 2026-11-30 adjudication pass left 1 grade 2/3 without a pooled evidence citation; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000690",
+      "reason": "the single 2026-11-30 adjudication pass left 12 grade 2/3 without a pooled evidence citation; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000701",
+      "reason": "the single 2026-11-30 adjudication pass left 2 grade 2/3 without a pooled evidence citation; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000725",
+      "reason": "the single 2026-11-30 adjudication pass left 2 grade 2/3 without a pooled evidence citation; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000742",
+      "reason": "the single 2026-11-30 adjudication pass left 1 grade 2/3 without a pooled evidence citation; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000771",
+      "reason": "the single 2026-11-30 adjudication pass left 2 grade 2/3 without a pooled evidence citation; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000779",
+      "reason": "the single 2026-11-30 adjudication pass left 2 unjudgeable; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000874",
+      "reason": "the single 2026-11-30 adjudication pass left 5 unjudgeable; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000891",
+      "reason": "the single 2026-11-30 adjudication pass left 1 grade 2/3 without a pooled evidence citation; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000911",
+      "reason": "the single 2026-11-30 adjudication pass left 1 grade 2/3 without a pooled evidence citation; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000926",
+      "reason": "the single 2026-11-30 adjudication pass left 9 grade 2/3 without a pooled evidence citation; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000977",
+      "reason": "the single 2026-11-30 adjudication pass left 1 grade 2/3 without a pooled evidence citation; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000983",
+      "reason": "the single 2026-11-30 adjudication pass left 1 unjudgeable; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000988",
+      "reason": "the single 2026-11-30 adjudication pass left 1 grade 2/3 without a pooled evidence citation; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-001000",
+      "reason": "the single 2026-11-30 adjudication pass left 20 exploratory grade 2/3 without subtopic labels; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-001001",
+      "reason": "the single 2026-11-30 adjudication pass left 20 exploratory grade 2/3 without subtopic labels; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-001008",
+      "reason": "the single 2026-11-30 adjudication pass left 20 exploratory grade 2/3 without subtopic labels; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-001010",
+      "reason": "the single 2026-11-30 adjudication pass left 4 exploratory grade 2/3 without subtopic labels; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-001021",
+      "reason": "the single 2026-11-30 adjudication pass left 6 exploratory grade 2/3 without subtopic labels; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-001023",
+      "reason": "the single 2026-11-30 adjudication pass left 4 exploratory grade 2/3 without subtopic labels; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-001027",
+      "reason": "the single 2026-11-30 adjudication pass left 4 exploratory grade 2/3 without subtopic labels; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-001028",
+      "reason": "the single 2026-11-30 adjudication pass left 3 verified document(s) with an undecided evidence passage; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-001034",
+      "reason": "the single 2026-11-30 adjudication pass left 1 exploratory grade 2/3 without subtopic labels; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-001045",
+      "reason": "the single 2026-11-30 adjudication pass left 3 verified document(s) with an undecided evidence passage; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-001048",
+      "reason": "the single 2026-11-30 adjudication pass left 6 exploratory grade 2/3 without subtopic labels; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-001054",
+      "reason": "the single 2026-11-30 adjudication pass left 8 exploratory grade 2/3 without subtopic labels; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000968",
+      "reason": "assemble refused a verified document whose cited evidence has no decided positive passage after the single 2026-11-30 pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000979",
+      "reason": "assemble refused a verified document whose cited evidence has no decided positive passage after the single 2026-11-30 pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-001030",
+      "reason": "assemble refused a verified document whose cited evidence has no decided positive passage after the single 2026-11-30 pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000580",
+      "reason": "assemble refused a verified document whose cited evidence has no decided positive passage after the single 2026-11-30 pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000093",
+      "reason": "the reviewer changed only the evidence of a document it had drafted, so no other family can verify it without a new pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000094",
+      "reason": "the reviewer changed only the evidence of a document it had drafted, so no other family can verify it without a new pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000103",
+      "reason": "the reviewer changed only the evidence of a document it had drafted, so no other family can verify it without a new pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000113",
+      "reason": "the reviewer changed only the evidence of a document it had drafted, so no other family can verify it without a new pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000189",
+      "reason": "the reviewer changed only the evidence of a document it had drafted, so no other family can verify it without a new pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000202",
+      "reason": "the reviewer changed only the evidence of a document it had drafted, so no other family can verify it without a new pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000205",
+      "reason": "the reviewer changed only the evidence of a document it had drafted, so no other family can verify it without a new pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000226",
+      "reason": "the reviewer changed only the evidence of a document it had drafted, so no other family can verify it without a new pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000236",
+      "reason": "the reviewer changed only the evidence of a document it had drafted, so no other family can verify it without a new pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000420",
+      "reason": "the reviewer changed only the evidence of a document it had drafted, so no other family can verify it without a new pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000433",
+      "reason": "the reviewer changed only the evidence of a document it had drafted, so no other family can verify it without a new pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000445",
+      "reason": "the reviewer changed only the evidence of a document it had drafted, so no other family can verify it without a new pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000469",
+      "reason": "the reviewer changed only the evidence of a document it had drafted, so no other family can verify it without a new pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000575",
+      "reason": "the reviewer changed only the evidence of a document it had drafted, so no other family can verify it without a new pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000591",
+      "reason": "the reviewer changed only the evidence of a document it had drafted, so no other family can verify it without a new pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000601",
+      "reason": "the reviewer changed only the evidence of a document it had drafted, so no other family can verify it without a new pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000617",
+      "reason": "the reviewer changed only the evidence of a document it had drafted, so no other family can verify it without a new pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000618",
+      "reason": "the reviewer changed only the evidence of a document it had drafted, so no other family can verify it without a new pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000620",
+      "reason": "the reviewer changed only the evidence of a document it had drafted, so no other family can verify it without a new pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000634",
+      "reason": "the reviewer changed only the evidence of a document it had drafted, so no other family can verify it without a new pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000638",
+      "reason": "the reviewer changed only the evidence of a document it had drafted, so no other family can verify it without a new pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000919",
+      "reason": "the reviewer changed only the evidence of a document it had drafted, so no other family can verify it without a new pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000920",
+      "reason": "the reviewer changed only the evidence of a document it had drafted, so no other family can verify it without a new pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000939",
+      "reason": "the reviewer changed only the evidence of a document it had drafted, so no other family can verify it without a new pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000942",
+      "reason": "the reviewer changed only the evidence of a document it had drafted, so no other family can verify it without a new pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000954",
+      "reason": "the reviewer changed only the evidence of a document it had drafted, so no other family can verify it without a new pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000999",
+      "reason": "the reviewer changed only the evidence of a document it had drafted, so no other family can verify it without a new pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-001004",
+      "reason": "the reviewer changed only the evidence of a document it had drafted, so no other family can verify it without a new pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-001005",
+      "reason": "the reviewer changed only the evidence of a document it had drafted, so no other family can verify it without a new pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-001006",
+      "reason": "the reviewer changed only the evidence of a document it had drafted, so no other family can verify it without a new pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-001017",
+      "reason": "the reviewer changed only the evidence of a document it had drafted, so no other family can verify it without a new pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-001020",
+      "reason": "the reviewer changed only the evidence of a document it had drafted, so no other family can verify it without a new pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-001025",
+      "reason": "the reviewer changed only the evidence of a document it had drafted, so no other family can verify it without a new pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-001029",
+      "reason": "the reviewer changed only the evidence of a document it had drafted, so no other family can verify it without a new pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-001035",
+      "reason": "the reviewer changed only the evidence of a document it had drafted, so no other family can verify it without a new pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-001046",
+      "reason": "the reviewer changed only the evidence of a document it had drafted, so no other family can verify it without a new pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-001049",
+      "reason": "the reviewer changed only the evidence of a document it had drafted, so no other family can verify it without a new pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-001052",
+      "reason": "the reviewer changed only the evidence of a document it had drafted, so no other family can verify it without a new pass; excluded from sdc-v2 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000252",
+      "reason": "evidence passage not verified or draft pair unresolved after 2026-12-01 pass; excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000275",
+      "reason": "evidence passage not verified or draft pair unresolved after 2026-12-01 pass; excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000290",
+      "reason": "evidence passage not verified or draft pair unresolved after 2026-12-01 pass; excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000295",
+      "reason": "evidence passage not verified or draft pair unresolved after 2026-12-01 pass; excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000304",
+      "reason": "evidence passage not verified or draft pair unresolved after 2026-12-01 pass; excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000398",
+      "reason": "the single 2026-12-01 adjudication pass left unresolved items (exploratory_grade_ge_2=1); excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000401",
+      "reason": "evidence passage not verified or draft pair unresolved after 2026-12-01 pass; excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000403",
+      "reason": "evidence passage not verified or draft pair unresolved after 2026-12-01 pass; excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000404",
+      "reason": "evidence passage not verified or draft pair unresolved after 2026-12-01 pass; excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000410",
+      "reason": "evidence passage not verified or draft pair unresolved after 2026-12-01 pass; excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000416",
+      "reason": "evidence passage not verified or draft pair unresolved after 2026-12-01 pass; excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000429",
+      "reason": "evidence passage not verified or draft pair unresolved after 2026-12-01 pass; excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000430",
+      "reason": "evidence passage not verified or draft pair unresolved after 2026-12-01 pass; excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000431",
+      "reason": "evidence passage not verified or draft pair unresolved after 2026-12-01 pass; excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000439",
+      "reason": "evidence passage not verified or draft pair unresolved after 2026-12-01 pass; excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000441",
+      "reason": "evidence passage not verified or draft pair unresolved after 2026-12-01 pass; excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000442",
+      "reason": "evidence passage not verified or draft pair unresolved after 2026-12-01 pass; excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000451",
+      "reason": "evidence passage not verified or draft pair unresolved after 2026-12-01 pass; excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000452",
+      "reason": "review timed out on 2026-12-01; excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000454",
+      "reason": "evidence passage not verified or draft pair unresolved after 2026-12-01 pass; excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000459",
+      "reason": "evidence passage not verified or draft pair unresolved after 2026-12-01 pass; excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000460",
+      "reason": "review timed out on 2026-12-01; excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000471",
+      "reason": "evidence passage not verified or draft pair unresolved after 2026-12-01 pass; excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000571",
+      "reason": "evidence passage not verified or draft pair unresolved after 2026-12-01 pass; excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000583",
+      "reason": "evidence passage not verified or draft pair unresolved after 2026-12-01 pass; excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000593",
+      "reason": "evidence passage not verified or draft pair unresolved after 2026-12-01 pass; excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000600",
+      "reason": "evidence passage not verified or draft pair unresolved after 2026-12-01 pass; excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000628",
+      "reason": "evidence passage not verified or draft pair unresolved after 2026-12-01 pass; excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000633",
+      "reason": "evidence passage not verified or draft pair unresolved after 2026-12-01 pass; excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000635",
+      "reason": "evidence passage not verified or draft pair unresolved after 2026-12-01 pass; excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000640",
+      "reason": "evidence passage not verified or draft pair unresolved after 2026-12-01 pass; excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000641",
+      "reason": "evidence passage not verified or draft pair unresolved after 2026-12-01 pass; excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000644",
+      "reason": "evidence passage not verified or draft pair unresolved after 2026-12-01 pass; excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000648",
+      "reason": "evidence passage not verified or draft pair unresolved after 2026-12-01 pass; excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000768",
+      "reason": "evidence passage not verified or draft pair unresolved after 2026-12-01 pass; excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000800",
+      "reason": "evidence passage not verified or draft pair unresolved after 2026-12-01 pass; excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000860",
+      "reason": "the single 2026-12-01 adjudication pass left unresolved items (unjudgeable=1); excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000905",
+      "reason": "the single 2026-12-01 adjudication pass left unresolved items (no_pooled_evidence=9); excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000907",
+      "reason": "the single 2026-12-01 adjudication pass left unresolved items (no_pooled_evidence=5); excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000908",
+      "reason": "the single 2026-12-01 adjudication pass left unresolved items (no_pooled_evidence=3); excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000912",
+      "reason": "the single 2026-12-01 adjudication pass left unresolved items (no_pooled_evidence=5); excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000931",
+      "reason": "evidence passage not verified or draft pair unresolved after 2026-12-01 pass; excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000937",
+      "reason": "the single 2026-12-01 adjudication pass left unresolved items (no_pooled_evidence=15); excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000940",
+      "reason": "the single 2026-12-01 adjudication pass left unresolved items (no_pooled_evidence=8); excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000941",
+      "reason": "evidence passage not verified or draft pair unresolved after 2026-12-01 pass; excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000944",
+      "reason": "the single 2026-12-01 adjudication pass left unresolved items (no_pooled_evidence=1); excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000945",
+      "reason": "the single 2026-12-01 adjudication pass left unresolved items (unjudgeable=1); excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000949",
+      "reason": "the single 2026-12-01 adjudication pass left unresolved items (no_pooled_evidence=9); excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000951",
+      "reason": "the single 2026-12-01 adjudication pass left unresolved items (no_pooled_evidence=19); excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000961",
+      "reason": "the single 2026-12-01 adjudication pass left unresolved items (no_pooled_evidence=6); excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000970",
+      "reason": "the single 2026-12-01 adjudication pass left unresolved items (no_pooled_evidence=12); excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000982",
+      "reason": "the single 2026-12-01 adjudication pass left unresolved items (no_pooled_evidence=8); excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000986",
+      "reason": "the single 2026-12-01 adjudication pass left unresolved items (no_pooled_evidence=12); excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000991",
+      "reason": "the single 2026-12-01 adjudication pass left unresolved items (no_pooled_evidence=1); excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-000992",
+      "reason": "the single 2026-12-01 adjudication pass left unresolved items (no_pooled_evidence=3); excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-001009",
+      "reason": "the single 2026-12-01 adjudication pass left unresolved items (exploratory_grade_ge_2=1); excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-001012",
+      "reason": "the single 2026-12-01 adjudication pass left unresolved items (exploratory_grade_ge_2=5, no_pooled_evidence=5); excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    },
+    {
+      "query_id": "q-sdc-v1-001016",
+      "reason": "evidence passage not verified or draft pair unresolved after 2026-12-01 pass; excluded from sdc-v3 dev, not graded 0, may return in a later set"
+    }
+  ],
+  "file_sha256": {
+    "pools.dev.jsonl": "1a0feeae95c98ba8122d5dcb67b2c967e9c73f85e5ff7857edcf6e665ca619a4",
+    "pools.test.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "qrels.dev.documents.jsonl": "a62511df05b72fbb26e6858cffc28bedecc2cc051fb85a0301e20f8ef56119d6",
+    "qrels.dev.passages.jsonl": "e498f2725d7bd06bdc3b354a5f0ca0c103d5e37b3a91ac5ba39a0cb93550b726",
+    "qrels.test.documents.jsonl": "c67cb92f6d01821e8d68c6a7ffabaa5ef1cec232a7c259679c8cf66338eb136b",
+    "qrels.test.passages.jsonl": "99b86361f6b6e4e03f1347fb7aaf5e17e4d4e74aa3b10808e4aa90fad1913276",
+    "queries.dev.jsonl": "9b0fcdd76a483ab964503a778ed8508c59404735cbb7fe2f52273fe05372378d",
+    "queries.test.jsonl": "4a564bfc0ff1783b7a4b57deb95d1241fe931a6feee87e4c2a9524d0fae09b57"
+  },
+  "judgment_set_id": "sdc-v3",
+  "query_counts": {
+    "dev": 206,
+    "test": 360
+  },
+  "query_file_sha256": {
+    "dev": "9b0fcdd76a483ab964503a778ed8508c59404735cbb7fe2f52273fe05372378d",
+    "test": "4a564bfc0ff1783b7a4b57deb95d1241fe931a6feee87e4c2a9524d0fae09b57"
+  },
+  "schema_version": 1,
+  "split_seed": "sdc-v1-split-v1",
+  "state": "frozen",
+  "supersedes": "sdc-v2",
+  "test_exposure": "unexposed",
+  "test_pool_system_ids": [
+    "b0-poc-cpu",
+    "b0-poc-lexical",
+    "b0-dense-only"
+  ]
+}

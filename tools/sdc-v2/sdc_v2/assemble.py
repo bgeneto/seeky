@@ -78,6 +78,7 @@ SET_MANIFEST_KEYS = {
     "supersedes",
     "test_exposure",
 }
+OPTIONAL_MANIFEST_KEYS = {"excluded_queries"}
 DENSE_ONLY_SYSTEM_ID = "b0-dense-only"
 SET_STATES = ("draft", "split_frozen")
 UNSUPPORTED_V1_POOLS = "UNSUPPORTED_V1_POOLS"
@@ -111,6 +112,7 @@ class Carried:
     queries: list[dict[str, Any]] = field(default_factory=list)
     documents: list[dict[str, Any]] = field(default_factory=list)
     passages: list[dict[str, Any]] = field(default_factory=list)
+    pools: list[dict[str, Any]] = field(default_factory=list)
     categories: dict[str, str] = field(default_factory=dict)
     splits: dict[str, str] = field(default_factory=dict)
 
@@ -156,7 +158,7 @@ def _load_v1(root: Path) -> Carried:
     if not isinstance(manifest, dict):
         raise fail(SCHEMA_INVALID, "judgment-set.json must be an object", file="judgment-set.json")
     missing = SET_MANIFEST_KEYS - set(manifest)
-    unknown = set(manifest) - SET_MANIFEST_KEYS
+    unknown = set(manifest) - SET_MANIFEST_KEYS - OPTIONAL_MANIFEST_KEYS
     if missing or unknown:
         raise fail(
             SCHEMA_INVALID,
@@ -311,12 +313,7 @@ def _load_v1(root: Path) -> Carried:
 
         pool_rows = read_jsonl(root / names[3])
         if pool_rows:
-            raise fail(
-                UNSUPPORTED_V1_POOLS,
-                f"--v1 already carries {len(pool_rows)} pool row(s) in {names[3]}; "
-                "assembling a delta pool needs a set whose pools are empty",
-                file=names[3],
-            )
+            carried.pools.extend(pool_rows)
 
     for split in SPLITS:
         actual = sum(1 for value in carried.splits.values() if value == split)
@@ -633,8 +630,10 @@ def _manifest(
         "supersedes": carried.set_id,
         "test_exposure": "unexposed",
     }
-    if excluded:
-        manifest["excluded_queries"] = list(excluded)
+    carried_excluded = list(carried.manifest.get("excluded_queries") or [])
+    all_excluded = carried_excluded + list(excluded or [])
+    if all_excluded:
+        manifest["excluded_queries"] = all_excluded
     if options.state == "split_frozen":
         published = carried.manifest.get("query_file_sha256") or {}
         if set(published) != set(SPLITS):
@@ -698,12 +697,20 @@ def assemble(options: Options) -> dict[str, Any]:
     disclosure = _unjudged(pooled, documents)
     manifest, per_split = _manifest(carried, pooled, options, excluded)
 
+    merged_pools_map: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for row in carried.pools:
+        if row.get("query_id") in carried.splits:
+            merged_pools_map[pool_key(row)] = row
+    for row in pooled.rows:
+        merged_pools_map[pool_key(row)] = row
+    all_pool_rows = [merged_pools_map[k] for k in sorted(merged_pools_map)]
+
     query_bytes, _ = _query_bytes(carried)
     files = {
         "queries.draft.jsonl": query_bytes,
         "qrels.draft.documents.jsonl": jsonl_bytes(documents),
         "qrels.draft.passages.jsonl": jsonl_bytes(passages),
-        "pools.draft.jsonl": jsonl_bytes(sorted(pooled.rows, key=pool_key)),
+        "pools.draft.jsonl": jsonl_bytes(all_pool_rows),
         "judgment-set.json": pretty_json_bytes(manifest),
     }
 
@@ -714,7 +721,7 @@ def assemble(options: Options) -> dict[str, Any]:
 
     preview: list[str] = []
     if options.published_preview is not None:
-        preview_files = _published_files(carried, documents, passages, pooled.rows)
+        preview_files = _published_files(carried, documents, passages, all_pool_rows)
         if options.dry_run:
             preview = sorted(preview_files)
         else:
