@@ -207,6 +207,85 @@ fn disabling_code_indexing_removes_the_entries() -> common::TestResult {
     Ok(())
 }
 
+// SPEC-0008-R6: a source file's job that an enabled session queued, and a lane
+// claims after the setting was turned off, settles as skipped with no
+// extraction and leaves no row and no filename entry behind.
+#[test]
+fn code_job_claimed_after_disabling_creates_no_row() -> common::TestResult {
+    let test_dir = TestDir::new("code-index-lane-gate")?;
+    let corpus = write_corpus(&test_dir);
+    std::fs::remove_file(corpus.join("note.txt"))?;
+    {
+        let store = open_store(&test_dir)?;
+        store
+            .writer()
+            .submit(seeky_store::WriteCommand::AddRoot {
+                path: corpus.to_string_lossy().to_string(),
+            })?
+            .wait()?;
+        let root_id = store
+            .read()?
+            .list_roots()?
+            .into_iter()
+            .next()
+            .ok_or("the root was not recorded")?
+            .id;
+        store
+            .writer()
+            .submit(seeky_store::WriteCommand::EnqueueJobs(vec![
+                seeky_core::NewJob {
+                    root_id,
+                    rel_path: seeky_core::RelPath("main.rs".into()),
+                    lane: Lane::Fast,
+                    trigger: seeky_core::JobTrigger::BulkScan,
+                    priority: BAND_BULK,
+                    generation: GenerationId(0),
+                    enqueued_at_ms: seeky_engine::indexing::now_ms(),
+                },
+            ]))?
+            .wait()?;
+        store.shutdown()?;
+    }
+
+    let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
+    assert!(!engine.code_indexing(), "the setting defaults off");
+    let _ = engine
+        .index_control()
+        .wait_for_reconcile(std::time::Duration::from_secs(30));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
+        let status = engine.index_control().status();
+        if status.queued_since_ms.is_none()
+            && status
+                .lanes
+                .iter()
+                .all(|lane| lane.pending == 0 && lane.in_flight == 0)
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    let source = engine.search(&SearchRequest {
+        query: "coderustmarmot".into(),
+        limit: Some(5),
+    })?;
+    assert!(
+        source.hits.is_empty(),
+        "a claimed source file was indexed while the setting was off: {source:?}"
+    );
+    let by_name = engine.search(&SearchRequest {
+        query: "main".into(),
+        limit: Some(5),
+    })?;
+    assert!(
+        by_name.hits.is_empty(),
+        "the source file kept a filename entry: {by_name:?}"
+    );
+    engine.shutdown()?;
+    Ok(())
+}
+
 // SPEC-0012-R12: the policy applies in-process. Explicit WebGPU is stored and
 // does not register a WebGPU provider or move Auto off CPU (SPEC-0012-R4, R34).
 #[test]
