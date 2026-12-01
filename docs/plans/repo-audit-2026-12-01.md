@@ -59,7 +59,7 @@ wrong), **Maintainer** (an ADR-0029 hard stop, in plan §16), **Out of scope**
 | C-D5 | Done | conformance findings A6, A10 and A11 are closed with the work package and the test |
 | C-D6 | Maintainer | the Unreleased block is still long because no phase has been versioned; the version scheme is §16's |
 | C-D7 | Done | `settings.backendNotes.body` is rewritten in en and pt |
-| B1 | In progress | lane A1 (WP-6.8): the ONNX Runtime 1.32 runtime asset, R22 resolution by asset ID, and the first-run default set |
+| B1 | Done | [PR #149](https://github.com/bgeneto/seeky/pull/149): the committed manifest pins one ONNX Runtime 1.32.0 `runtime` asset per platform with committed byte-identical recipes, `InstalledAssets` resolves runtime, model, reranker, PDFium, and WebGPU plugin by asset ID, `plan_first_run`/`apply_first_run` with the Folders first-run panel, and the proof `release_engine_reaches_semantic_search_with_no_environment_variable`; the manifest is staged, and the first publish waits in the Maintainer queue |
 | B2 | In progress | queued behind B1 because both own `crates/seeky-engine/src/engine.rs` (D-0167) |
 | B3 | In progress | the version scheme is a §16 next action |
 | B4 | Done | `tools/plan-status` reports the four settled statuses apart, with a test |

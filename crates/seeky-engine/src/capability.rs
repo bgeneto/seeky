@@ -25,7 +25,7 @@ use seeky_core::{
     SpaceRecipe, ThirdPartyNotices,
 };
 use seeky_provision::{
-    LicenseGate, NoticesError, ProvisionError, ProvisionEvent, ProvisionEventSink,
+    InstalledAssets, LicenseGate, NoticesError, ProvisionError, ProvisionEvent, ProvisionEventSink,
     ProvisionOutcome, ProvisionPlan, ProvisionSnapshot, Provisioner, SemanticParity, TargetProfile,
     build_notices, embedded_manifest_bytes, parse_manifest,
 };
@@ -64,6 +64,106 @@ impl OptionalPack {
             (platform.os == PlatformOs::Any || platform.os == os)
                 && (platform.arch == PlatformArch::Any || platform.arch == arch)
         })
+    }
+}
+
+/// One asset of the first-run default set, as the shell renders it.
+///
+/// Path-free by construction: the asset ID, its class token, the version, the
+/// SPDX licence, the declared bytes, and whether the installed set already holds
+/// it (SPEC-0013-R11, R6, R43). The digest and the manifest's file path stay in
+/// the manifest: the shell names an asset, never a file.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DefaultSetRow {
+    /// Manifest asset identifier.
+    pub id: String,
+    /// `runtime`, `embedding-model`, or `reranker-model`.
+    pub class: String,
+    /// The asset version, for display only.
+    pub version: String,
+    /// SPDX licence expression from the manifest.
+    pub spdx: String,
+    /// Sum of the manifest file sizes, in bytes.
+    pub bytes: u64,
+    /// Whether the installed set already holds this asset.
+    pub installed: bool,
+}
+
+/// One asset the manifest names but this machine cannot run (SPEC-0013-R7).
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DefaultSetSkipped {
+    /// Manifest asset identifier.
+    pub id: String,
+    /// `platform_mismatch` or `hardware_mismatch`.
+    pub reason: String,
+}
+
+/// The first-run default set a plan would install (SPEC-0013 §5.1, R6, R43).
+///
+/// It answers "what is missing, how big is it, and under which licence", so the
+/// Folders screen can show the plan before anything is downloaded. ADR-0018:
+/// nothing here gates the app — filename and lexical search are already usable.
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DefaultSetPlan {
+    /// The manifest the plan was made from.
+    pub manifest_id: String,
+    /// One row per asset of the default set, ordered by asset ID.
+    pub rows: Vec<DefaultSetRow>,
+    /// Assets this plan would download.
+    pub download_count: usize,
+    /// Bytes still to fetch, excluding the free-space margin.
+    pub download_bytes: u64,
+    /// Assets the manifest names but this machine cannot run, with the reason
+    /// token (`platform_mismatch`, `hardware_mismatch`).
+    pub skipped: Vec<DefaultSetSkipped>,
+}
+
+impl DefaultSetPlan {
+    /// Whether the installed set already holds everything the plan needs.
+    #[must_use]
+    pub fn is_complete(&self) -> bool {
+        self.download_count == 0
+    }
+}
+
+/// Project one provisioner plan into the path-free first-run view.
+#[must_use]
+pub fn default_set_plan_of(plan: &ProvisionPlan) -> DefaultSetPlan {
+    let installing: HashSet<&str> = plan
+        .to_download
+        .iter()
+        .map(|asset| asset.id.as_str())
+        .collect();
+    let mut rows: Vec<DefaultSetRow> = plan
+        .to_download
+        .iter()
+        .chain(plan.already_valid.iter())
+        .map(|asset| DefaultSetRow {
+            id: asset.id.to_string(),
+            class: asset.class.as_str().to_owned(),
+            version: asset.version.clone(),
+            spdx: asset.license.spdx.clone(),
+            bytes: asset.total_bytes().unwrap_or(u64::MAX),
+            installed: !installing.contains(asset.id.as_str()),
+        })
+        .collect();
+    rows.sort_by(|left, right| left.id.cmp(&right.id));
+    DefaultSetPlan {
+        manifest_id: plan.manifest_id.clone(),
+        rows,
+        download_count: plan.to_download.len(),
+        download_bytes: plan.required_bytes,
+        skipped: plan
+            .skipped
+            .iter()
+            .map(|skipped| DefaultSetSkipped {
+                id: skipped.id.to_string(),
+                reason: skipped.reason.as_str().to_owned(),
+            })
+            .collect(),
     }
 }
 
@@ -225,6 +325,30 @@ pub trait ProvisionStatusSource: Send + Sync + 'static {
         })
     }
 
+    /// Plan the first-run default set for a target profile (SPEC-0013-R6,
+    /// R43).
+    ///
+    /// The default refuses: a test double that only knows capabilities does not
+    /// pretend to plan an install.
+    fn plan_default_set(&self, _profile: &TargetProfile) -> Result<ProvisionPlan, ProvisionError> {
+        Err(ProvisionError::ManifestUnavailable {
+            asset: None,
+            status: None,
+        })
+    }
+
+    /// Download, verify, and install a default-set plan (SPEC-0013-R8-R11).
+    fn apply_default_set(
+        &self,
+        _plan: &ProvisionPlan,
+        _sink: &dyn ProvisionEventSink,
+    ) -> Result<ProvisionOutcome, ProvisionError> {
+        Err(ProvisionError::ManifestUnavailable {
+            asset: None,
+            status: None,
+        })
+    }
+
     /// Remove one installed pack (SPEC-0013-R41).
     fn remove_pack(&self, _id: &AssetId) -> Result<(), ProvisionError> {
         Err(ProvisionError::ManifestUnavailable {
@@ -236,6 +360,26 @@ pub trait ProvisionStatusSource: Send + Sync + 'static {
     /// The installed WebGPU plugin path, when the pack is present
     /// (SPEC-0012-R39).
     fn webgpu_library(&self) -> Option<PathBuf> {
+        None
+    }
+
+    /// The installed ONNX Runtime library, resolved by asset ID
+    /// (SPEC-0013-R22, R43).
+    ///
+    /// The default is `None`, so a test double that only knows capabilities
+    /// keeps working; the real [`Provisioner`] answers from the installed set.
+    fn runtime_library(&self) -> Option<PathBuf> {
+        None
+    }
+
+    /// The installed model pack directory, resolved by asset ID
+    /// (SPEC-0013-R22).
+    fn model_dir(&self) -> Option<PathBuf> {
+        None
+    }
+
+    /// The installed PDFium library, resolved by asset ID (SPEC-0013-R22).
+    fn pdfium_library(&self) -> Option<PathBuf> {
         None
     }
 }
@@ -299,6 +443,22 @@ impl ProvisionStatusSource for Provisioner {
         Provisioner::remove_pack(self, id)
     }
 
+    fn plan_default_set(&self, profile: &TargetProfile) -> Result<ProvisionPlan, ProvisionError> {
+        let manifest = self.manifest().ok_or(ProvisionError::ManifestUnavailable {
+            asset: None,
+            status: None,
+        })?;
+        Provisioner::plan(self, &manifest, profile)
+    }
+
+    fn apply_default_set(
+        &self,
+        plan: &ProvisionPlan,
+        sink: &dyn ProvisionEventSink,
+    ) -> Result<ProvisionOutcome, ProvisionError> {
+        Provisioner::apply(self, plan, sink)
+    }
+
     fn webgpu_library(&self) -> Option<PathBuf> {
         let installed = self.installed_set();
         let asset = installed.assets.iter().find(|asset| {
@@ -307,6 +467,20 @@ impl ProvisionStatusSource for Provisioner {
         })?;
         asset.file(FileRole::RuntimeLib)?;
         self.file_path(&asset.id, FileRole::RuntimeLib)
+    }
+
+    fn runtime_library(&self) -> Option<PathBuf> {
+        // SPEC-0013-R22: the installed set, by asset ID, exactly as the engine
+        // resolves it before the provisioner is attached.
+        InstalledAssets::read(&self.config().data_dir).runtime_library()
+    }
+
+    fn model_dir(&self) -> Option<PathBuf> {
+        InstalledAssets::read(&self.config().data_dir).embedding_model_dir()
+    }
+
+    fn pdfium_library(&self) -> Option<PathBuf> {
+        InstalledAssets::read(&self.config().data_dir).pdfium_library()
     }
 }
 
@@ -423,6 +597,47 @@ impl ProvisioningLink {
             }))
     }
 
+    /// Plan the first-run default set through the attached provisioner
+    /// (SPEC-0013-R6, R43).
+    pub fn plan_default_set(
+        &self,
+        profile: &TargetProfile,
+    ) -> Result<ProvisionPlan, ProvisionError> {
+        self.source
+            .read()
+            .ok()
+            .and_then(|source| {
+                source
+                    .as_ref()
+                    .map(|source| source.plan_default_set(profile))
+            })
+            .unwrap_or(Err(ProvisionError::ManifestUnavailable {
+                asset: None,
+                status: None,
+            }))
+    }
+
+    /// Download, verify, and install a default-set plan through the attached
+    /// provisioner (SPEC-0013-R8-R11).
+    pub fn apply_default_set(
+        &self,
+        plan: &ProvisionPlan,
+        sink: &dyn ProvisionEventSink,
+    ) -> Result<ProvisionOutcome, ProvisionError> {
+        self.source
+            .read()
+            .ok()
+            .and_then(|source| {
+                source
+                    .as_ref()
+                    .map(|source| source.apply_default_set(plan, sink))
+            })
+            .unwrap_or(Err(ProvisionError::ManifestUnavailable {
+                asset: None,
+                status: None,
+            }))
+    }
+
     /// Remove one installed pack through the attached provisioner.
     pub fn remove_pack(&self, id: &AssetId) -> Result<(), ProvisionError> {
         self.source
@@ -442,6 +657,36 @@ impl ProvisioningLink {
             .read()
             .ok()
             .and_then(|source| source.as_ref().and_then(|source| source.webgpu_library()))
+    }
+
+    /// The installed ONNX Runtime library (SPEC-0013-R22, R43).
+    ///
+    /// Read after a first-run install, so an engine that opened with nothing
+    /// provisioned can still load the runtime once it arrives.
+    #[must_use]
+    pub fn runtime_library(&self) -> Option<PathBuf> {
+        self.source
+            .read()
+            .ok()
+            .and_then(|source| source.as_ref().and_then(|source| source.runtime_library()))
+    }
+
+    /// The installed model pack directory (SPEC-0013-R22).
+    #[must_use]
+    pub fn model_dir(&self) -> Option<PathBuf> {
+        self.source
+            .read()
+            .ok()
+            .and_then(|source| source.as_ref().and_then(|source| source.model_dir()))
+    }
+
+    /// The installed PDFium library (SPEC-0013-R22).
+    #[must_use]
+    pub fn pdfium_library(&self) -> Option<PathBuf> {
+        self.source
+            .read()
+            .ok()
+            .and_then(|source| source.as_ref().and_then(|source| source.pdfium_library()))
     }
 
     /// Whether a provisioner is attached.

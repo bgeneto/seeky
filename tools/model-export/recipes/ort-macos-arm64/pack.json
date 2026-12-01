@@ -1,0 +1,41 @@
+{
+  "asset": "runtime/onnxruntime/1.32.0-macos-arm64",
+  "files": [
+    {
+      "path": "runtime/onnxruntime/1.32.0/macos-arm64/libonnxruntime.dylib",
+      "from": {
+        "wheel_member": {
+          "url": "https://files.pythonhosted.org/packages/6f/a4/480cd367bc135dd9951c89d461cc6af6be9302cd2ce91e231f6cb0e7ee1b/onnxruntime-1.32.0-cp312-cp312-macosx_14_0_arm64.whl",
+          "sha256": "d52510bbbcc880c13b826f7d75cdf33ac5cf0bb864d960000fc29ce73f0cb83e",
+          "member": "onnxruntime/capi/libonnxruntime.1.32.0.dylib"
+        }
+      }
+    },
+    {
+      "path": "runtime/onnxruntime/1.32.0/macos-arm64/LICENSE.txt",
+      "from": {
+        "wheel_member": {
+          "url": "https://files.pythonhosted.org/packages/6f/a4/480cd367bc135dd9951c89d461cc6af6be9302cd2ce91e231f6cb0e7ee1b/onnxruntime-1.32.0-cp312-cp312-macosx_14_0_arm64.whl",
+          "sha256": "d52510bbbcc880c13b826f7d75cdf33ac5cf0bb864d960000fc29ce73f0cb83e",
+          "member": "onnxruntime/LICENSE"
+        }
+      }
+    },
+    {
+      "path": "runtime/onnxruntime/1.32.0/macos-arm64/ThirdPartyNotices.txt",
+      "from": {
+        "wheel_member": {
+          "url": "https://files.pythonhosted.org/packages/6f/a4/480cd367bc135dd9951c89d461cc6af6be9302cd2ce91e231f6cb0e7ee1b/onnxruntime-1.32.0-cp312-cp312-macosx_14_0_arm64.whl",
+          "sha256": "d52510bbbcc880c13b826f7d75cdf33ac5cf0bb864d960000fc29ce73f0cb83e",
+          "member": "onnxruntime/ThirdPartyNotices.txt"
+        }
+      }
+    },
+    {
+      "path": "runtime/onnxruntime/1.32.0/macos-arm64/SEEKY-NOTICE.txt",
+      "from": {
+        "recipe": "SEEKY-NOTICE.txt"
+      }
+    }
+  ]
+}

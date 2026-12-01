@@ -8,12 +8,15 @@
 
 use seeky_core::{AssetClass, CpuIsaLevel, FileRole, LicenseStatus, PlatformArch, PlatformOs};
 use seeky_provision::{
-    DEFAULT_CHANNEL, DEFAULT_SET_LIMIT_BYTES, LicenseGate, ManifestSource, TargetProfile,
-    load_trusted_manifest, select_default_set,
+    DEFAULT_CHANNEL, DEFAULT_SET_LIMIT_BYTES, LicenseGate, ManifestSource, SkipReason,
+    TargetProfile, load_trusted_manifest, select_default_set,
 };
 
 /// The exact bytes compiled into the build.
 const COMMITTED: &[u8] = include_bytes!("../manifests/stable.json");
+
+/// The workspace manifest, for the `ort` binding pin (SPEC-0013-R43).
+const WORKSPACE: &str = include_str!("../../../Cargo.toml");
 
 /// The asset ID ADR-0043 names.
 const PACK: &str = "embed/bekko-a8m/c721113d";
@@ -85,8 +88,9 @@ fn committed_manifest_pins_the_default_embedder_pack() {
     let assets = &verified.manifest().assets;
     assert_eq!(
         assets.len(),
-        4,
-        "the stable channel pins the embedder and three WebGPU packs"
+        7,
+        "the stable channel pins the ONNX Runtime asset per platform, the \
+         embedder, and three WebGPU packs"
     );
     let asset = assets
         .iter()
@@ -153,18 +157,33 @@ fn committed_default_set_is_the_pack_and_fits_d2() {
         set.embedder.as_ref().map(|asset| asset.id.as_str()),
         Some(PACK)
     );
-    assert!(set.runtime.is_none(), "no runtime asset is pinned yet");
+    // SPEC-0013-R43: the default set now carries the ONNX Runtime asset for
+    // this platform, so a release build has a runtime to load.
+    assert_eq!(
+        set.runtime.as_ref().map(|asset| asset.id.as_str()),
+        Some(RUNTIME_WINDOWS)
+    );
     assert!(set.reranker.is_none(), "no reranker asset is pinned yet");
     // The default set has no optional pack; the other platforms' WebGPU packs
-    // are reported as skipped, never selected.
-    assert!(
-        set.skipped
-            .iter()
-            .all(|skipped| skipped.id.as_str().starts_with("ep/webgpu/"))
-    );
+    // and runtime assets are reported as skipped, never selected.
+    for skipped in &set.skipped {
+        assert!(
+            skipped.id.as_str().starts_with("ep/webgpu/")
+                || skipped.id.as_str().starts_with("runtime/onnxruntime/"),
+            "{} is not an optional or off-platform asset",
+            skipped.id
+        );
+        assert_eq!(skipped.reason, SkipReason::PlatformMismatch);
+    }
 
-    // The ONNX Runtime CPU asset the WP-0.6 gate measured (SPEC-0013 4.1).
-    let runtime_bytes = 14_877_304_u64;
+    // The ONNX Runtime 1.32.0 runtime asset this machine installs.
+    let runtime_bytes = set
+        .runtime
+        .as_ref()
+        .expect("runtime")
+        .total_bytes()
+        .expect("no overflow");
+    assert_eq!(runtime_bytes, 23_012_181);
     let pack_bytes = set.embedder.as_ref().expect("embedder").total_bytes();
     assert_eq!(pack_bytes, Some(164_668_758));
     assert_eq!(DEFAULT_SET_LIMIT_BYTES, 350_000_000);
@@ -297,4 +316,194 @@ fn committed_manifest_is_in_canonical_form() {
         canonical, COMMITTED,
         "the committed manifest must be canonical (sorted keys, compact)"
     );
+}
+
+/// The one ONNX Runtime 1.32.0 asset per platform (SPEC-0013-R43).
+const RUNTIME: [(&str, &str, &str, &str); 3] = [
+    (
+        "runtime/onnxruntime/1.32.0-windows-x64",
+        "windows",
+        "x86_64",
+        "onnxruntime.dll",
+    ),
+    (
+        "runtime/onnxruntime/1.32.0-linux-x64",
+        "linux",
+        "x86_64",
+        "libonnxruntime.so",
+    ),
+    (
+        "runtime/onnxruntime/1.32.0-macos-arm64",
+        "macos",
+        "aarch64",
+        "libonnxruntime.dylib",
+    ),
+];
+
+/// The asset this machine's default set installs.
+const RUNTIME_WINDOWS: &str = "runtime/onnxruntime/1.32.0-windows-x64";
+
+fn runtime_asset<'a>(
+    verified: &'a seeky_provision::VerifiedManifest,
+    id: &str,
+) -> &'a seeky_core::AssetEntry {
+    verified
+        .manifest()
+        .assets
+        .iter()
+        .find(|asset| asset.id.as_str() == id && asset.class == AssetClass::Runtime)
+        .unwrap_or_else(|| panic!("{id} is pinned as a runtime asset"))
+}
+
+fn file_with_role(
+    asset: &seeky_core::AssetEntry,
+    role: FileRole,
+) -> Option<&seeky_core::AssetFile> {
+    asset.files.iter().find(|file| file.role == role)
+}
+
+// SPEC-0013-R43: one ONNX Runtime 1.32.0 asset per platform, MIT, pinned by
+// SHA-256, carrying the single core library the `ort` binding loads for both
+// the CPU and the opt-in WebGPU provider.
+#[test]
+fn onnxruntime_asset_is_1_32_for_cpu_and_webgpu() {
+    let verified = trusted();
+    for (id, os, arch, library) in RUNTIME {
+        let asset = runtime_asset(&verified, id);
+        assert_eq!(asset.class, AssetClass::Runtime);
+        assert_eq!(asset.version, "1.32.0");
+        assert_eq!(asset.provider, "cpu");
+        assert_eq!(asset.platform.os.as_str(), os);
+        assert_eq!(asset.platform.arch.as_str(), arch);
+        assert!(asset.platform.isa_min.is_none());
+        assert!(asset.hardware.is_none());
+        assert_eq!(asset.license.spdx, "MIT");
+        assert_eq!(asset.license.status, LicenseStatus::Allowed);
+        assert_eq!(
+            LicenseGate::new().check_asset(asset),
+            Ok(LicenseStatus::Allowed)
+        );
+        assert!(!asset.has_model_json(), "a runtime is not a model");
+
+        // Exactly one core library, named as SPEC-0013 §4.9 pins it, and the
+        // licence/notice files the asset declares are part of the asset.
+        let libraries: Vec<&str> = asset
+            .files
+            .iter()
+            .filter(|file| file.role == FileRole::RuntimeLib)
+            .map(|file| file.path.as_str())
+            .collect();
+        assert_eq!(libraries.len(), 1, "{id} pins one core library");
+        assert!(
+            libraries[0].ends_with(&format!("/{library}")),
+            "{} is the pinned library name",
+            libraries[0]
+        );
+        let paths: Vec<&str> = asset.files.iter().map(|file| file.path.as_str()).collect();
+        assert!(paths.contains(&asset.license.license_file.as_str()));
+        assert!(paths.contains(&asset.license.notice_file.as_str()));
+        assert!(
+            asset
+                .files
+                .iter()
+                .any(|file| file.role == FileRole::ThirdPartyNotice),
+            "{id} ships the upstream third-party notices"
+        );
+        // The pin is a real digest, not a placeholder.
+        let library_file = file_with_role(asset, FileRole::RuntimeLib).expect("core library");
+        assert!(library_file.bytes > 1_000_000, "a real shared library");
+        assert!(
+            verified.pins_file(&library_file.sha256),
+            "{id}'s core library is pinned by the embedded manifest"
+        );
+    }
+
+    // ADR-0053 decision 5: the WebGPU provider never swaps the core runtime, so
+    // the CPU default set and a WebGPU-capable profile select the same asset.
+    let webgpu_profile = TargetProfile {
+        os: PlatformOs::Windows,
+        arch: PlatformArch::X86_64,
+        isa: CpuIsaLevel::Avx2,
+        hardware_vendors: vec!["gpu-webgpu".to_string()],
+    };
+    let cpu = select_default_set(&verified, &cpu_profile());
+    let webgpu = select_default_set(&verified, &webgpu_profile);
+    assert_eq!(
+        cpu.runtime.as_ref().map(|asset| asset.id.as_str()),
+        Some(RUNTIME_WINDOWS)
+    );
+    assert_eq!(
+        webgpu.runtime.as_ref().map(|asset| asset.id.as_str()),
+        Some(RUNTIME_WINDOWS),
+        "the same shared library serves CPU and the WebGPU provider"
+    );
+
+    // The binding this asset version is pinned to (SPEC-0013-R43).
+    assert!(
+        WORKSPACE.contains("ort = { version = \"=2.0.0-rc.15\""),
+        "the workspace pins ort 2.0.0-rc.15"
+    );
+    assert!(
+        WORKSPACE.contains("\"api-31\""),
+        "the workspace pins ORT API level 31"
+    );
+}
+
+// SPEC-0013-R43 inspection: never two ONNX Runtime runtime assets for one
+// platform, and never a per-provider core runtime.
+#[test]
+fn no_second_ort_runtime_asset() {
+    let verified = trusted();
+    let profiles = [
+        TargetProfile::cpu(PlatformOs::Windows, PlatformArch::X86_64, CpuIsaLevel::Avx2),
+        TargetProfile::cpu(PlatformOs::Linux, PlatformArch::X86_64, CpuIsaLevel::Avx2),
+        TargetProfile::cpu(PlatformOs::MacOs, PlatformArch::Aarch64, CpuIsaLevel::Neon),
+    ];
+    for profile in &profiles {
+        let matching: Vec<&str> = verified
+            .manifest()
+            .assets
+            .iter()
+            .filter(|asset| asset.class == AssetClass::Runtime)
+            .filter(|asset| profile.rejection(asset).is_none())
+            .map(|asset| asset.id.as_str())
+            .collect();
+        assert_eq!(
+            matching.len(),
+            1,
+            "{profile:?} must match exactly one runtime asset, found {matching:?}"
+        );
+    }
+
+    // Every runtime asset is the CPU core runtime of ONNX Runtime: no
+    // per-provider core runtime, no second inference engine, and one library.
+    let names = [
+        "onnxruntime.dll",
+        "libonnxruntime.so",
+        "libonnxruntime.dylib",
+    ];
+    for asset in verified
+        .manifest()
+        .assets
+        .iter()
+        .filter(|asset| asset.class == AssetClass::Runtime)
+    {
+        assert!(
+            asset.id.as_str().starts_with("runtime/onnxruntime/1.32.0"),
+            "{} is an ONNX Runtime 1.32.0 asset",
+            asset.id
+        );
+        assert_eq!(asset.provider, "cpu", "no per-provider core runtime");
+        let library = file_with_role(asset, FileRole::RuntimeLib).expect("core library");
+        let name = library.path.rsplit('/').next().unwrap_or_default();
+        assert!(names.contains(&name), "{name} is an ORT core library name");
+        assert!(
+            !asset
+                .files
+                .iter()
+                .any(|file| file.role == FileRole::RuntimeData),
+            "{} carries no second runtime component",
+            asset.id
+        );
+    }
 }

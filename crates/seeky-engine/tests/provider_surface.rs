@@ -53,12 +53,13 @@ fn provider_surface_starts_cpu_only() -> common::TestResult {
     );
     assert!(diagnostics.events.is_empty());
     assert_eq!(engine.provider_settings().policy, None);
-    // The v1 lexical engine has no runtime to probe with: a typed error, never
-    // a panic or a fabricated profile.
-    assert!(matches!(
-        engine.detect_hardware(),
-        Err(EngineError::ModelUnavailable(_))
-    ));
+    // The v1 lexical engine has no installed runtime to probe with: a typed
+    // error that names the missing asset (SPEC-0013-R22), never a panic, a
+    // fabricated profile, or a message about an environment variable.
+    match engine.detect_hardware() {
+        Err(EngineError::AssetUnavailable(asset)) => assert_eq!(asset, "runtime"),
+        other => panic!("expected a typed asset error, got {other:?}"),
+    }
     engine.shutdown()?;
     Ok(())
 }

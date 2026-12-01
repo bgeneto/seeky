@@ -97,6 +97,8 @@ export const COMMANDS = {
   resetWebgpuPackOffer: "reset_webgpu_pack_offer",
   installWebgpuPack: "install_webgpu_pack",
   removeWebgpuPack: "remove_webgpu_pack",
+  planFirstRun: "plan_first_run",
+  applyFirstRun: "apply_first_run",
   setProviderPolicy: "set_provider_policy",
 } as const;
 
@@ -506,6 +508,16 @@ export interface IndexingApi {
   onProvisioningProgress(
     listener: (event: ProvisionEvent) => void,
   ): Promise<Unsubscribe>;
+  /**
+   * The first-run default-set plan: what is missing, its size, and its licence
+   * (SPEC-0013 §5.1, R6, R43). The reply is parsed by
+   * `src/provisioning/first-run.ts`, which is the one place the wire shape
+   * becomes render data; an older shell without the command leaves it
+   * undefined and the panel stays hidden.
+   */
+  planFirstRun?(): Promise<unknown>;
+  /** Download, verify, and install the default set (SPEC-0013-R8-R11). */
+  applyFirstRun?(): Promise<boolean>;
 }
 
 /** Builds the typed indexing API over a transport. */
@@ -576,6 +588,12 @@ export function createIndexingApi(transport: DesktopTransport): IndexingApi {
         INDEX_EVENTS.provisioningProgress,
         listener,
       );
+    },
+    async planFirstRun() {
+      return transport.invoke<unknown>(COMMANDS.planFirstRun);
+    },
+    async applyFirstRun() {
+      return transport.invoke<boolean>(COMMANDS.applyFirstRun);
     },
   };
 }

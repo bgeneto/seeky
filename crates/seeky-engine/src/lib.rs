@@ -20,8 +20,9 @@ mod session;
 
 pub use analyzer::{ANALYZER_POLICY_ENV, resolve_policy};
 pub use capability::{
-    OptionalPack, ProvisionStatusSource, ProvisioningLink, lexical_first_capabilities,
-    notices_from_embedded, optional_packs_from_embedded, optional_packs_of,
+    DefaultSetPlan, DefaultSetRow, DefaultSetSkipped, OptionalPack, ProvisionStatusSource,
+    ProvisioningLink, lexical_first_capabilities, notices_from_embedded,
+    optional_packs_from_embedded, optional_packs_of,
 };
 pub use chunker::{PROFILE_ENV, resolve_plan};
 pub use config_snapshot::EngineConfigSnapshot;

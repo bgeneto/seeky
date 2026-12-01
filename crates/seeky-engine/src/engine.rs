@@ -1,5 +1,5 @@
 use crate::Result;
-use crate::capability::{ProvisioningLink, lexical_first_capabilities};
+use crate::capability::{DefaultSetPlan, ProvisioningLink, lexical_first_capabilities};
 use crate::config_snapshot::EngineConfigSnapshot;
 use crate::indexer;
 use crate::indexing::{
@@ -29,7 +29,9 @@ use seeky_core::{
     TextEmbedder,
 };
 use seeky_infer::{ModelRegistry, OrtRuntimeConfig};
-use seeky_provision::{ProvisionSnapshot, SemanticParity, TargetProfile};
+use seeky_provision::{
+    BuildKind, InstalledAssets, ProvisionOutcome, ProvisionSnapshot, SemanticParity, TargetProfile,
+};
 use seeky_search::{
     DenseQuery, DenseQuerySource, EmissionObserver, EmissionPayload, ProgressiveOptions,
     QueryEnvironment, RerankWiring, SnippetWiring,
@@ -224,7 +226,30 @@ pub enum EngineError {
     /// document content over the network (ADR-0052, P3). Carries no path.
     #[error("network folder refused")]
     NetworkRoot,
+    /// A release build needs an installed asset it cannot resolve
+    /// (SPEC-0013-R22): the ONNX Runtime library, the model pack, or PDFium.
+    ///
+    /// The payload is a stable asset-class token (`runtime`, `model`,
+    /// `pdfium`), never a path, so the shell localizes it and no user path
+    /// reaches a log or the webview.
+    #[error("asset unavailable: {0}")]
+    AssetUnavailable(&'static str),
+    /// The provisioner refused or failed a first-run install
+    /// (SPEC-0013 §5.6, §6.1).
+    ///
+    /// The payload is the provisioner's stable kind token (`offline`,
+    /// `checksum_mismatch`, `license_refused`, …), never a path or a server
+    /// message, so the shell localizes it and nothing user-derived crosses the
+    /// boundary.
+    #[error("provision failed: {0}")]
+    ProvisionFailed(&'static str),
 }
+
+/// The asset tokens [`EngineError::AssetUnavailable`] carries
+/// (SPEC-0013-R22).
+pub const ASSET_RUNTIME: &str = "runtime";
+/// The model pack token (SPEC-0013-R22).
+pub const ASSET_MODEL: &str = "model";
 
 /// ADR-0052 §1: whether `path` starts with a UNC or device prefix. Only the
 /// `C:` and `\\?\C:` disk forms (and prefix-less paths) are local.
@@ -292,24 +317,48 @@ pub struct ResolvedEngineConfig {
     pub rerank_dir: Option<PathBuf>,
 }
 
-/// Development path overrides are compiled into debug builds only
-/// (SPEC-0013-R22): a release build resolves assets from its own directories.
-const DEV_PATH_OVERRIDES: bool = cfg!(debug_assertions);
-
 impl EngineConfig {
+    /// Resolve the paths this build uses (SPEC-0013-R22).
+    ///
+    /// The installed asset set is the release path: the ONNX Runtime library,
+    /// the model pack, PDFium, the reranker pack, and the WebGPU plugin are
+    /// resolved by asset ID from what the provisioner installed under
+    /// `<data-dir>/assets`, so a release build needs no environment variable and
+    /// discovers nothing in another installation. A debug build may additionally
+    /// name any of them with the documented override; a release build ignores
+    /// those variables.
     pub fn resolve(&self) -> Result<ResolvedEngineConfig> {
+        self.resolve_for(BuildKind::CURRENT)
+    }
+
+    /// Resolve for an explicit build kind.
+    ///
+    /// Additive internal surface: it lets a hardware-free test prove the release
+    /// rule (an installed asset set resolves, an override does not) in a debug
+    /// test binary, without mutating the process environment (R22).
+    #[doc(hidden)]
+    pub fn resolve_for(&self, build: BuildKind) -> Result<ResolvedEngineConfig> {
+        let allow_overrides = matches!(build, BuildKind::Debug);
+        // SPEC-0013-R22: the installed set, by asset ID. Reading it is cheap and
+        // never fails: a data directory with no installed set resolves nothing.
+        let installed = InstalledAssets::read(&self.data_dir);
         Ok(ResolvedEngineConfig {
             db_path: self.data_dir.join("seeky.db"),
-            model_dir: dev_path_override(std::env::var_os("SEEKY_MODEL_DIR"), DEV_PATH_OVERRIDES),
-            ort_lib: dev_path_override(std::env::var_os("SEEKY_ORT_LIB"), DEV_PATH_OVERRIDES),
-            webgpu_lib: dev_path_override(std::env::var_os("SEEKY_WEBGPU_LIB"), DEV_PATH_OVERRIDES),
+            model_dir: dev_path_override(std::env::var_os("SEEKY_MODEL_DIR"), allow_overrides)
+                .or_else(|| installed.embedding_model_dir()),
+            ort_lib: dev_path_override(std::env::var_os("SEEKY_ORT_LIB"), allow_overrides)
+                .or_else(|| installed.runtime_library()),
+            webgpu_lib: dev_path_override(std::env::var_os("SEEKY_WEBGPU_LIB"), allow_overrides)
+                .or_else(|| installed.webgpu_library()),
             cache_dir: self.data_dir.join("cache").join("ort"),
             pdfium_dll: resolve_pdfium(
                 self.resource_dir.as_deref(),
-                DEV_PATH_OVERRIDES,
+                allow_overrides,
                 std::env::var_os("SEEKY_PDFIUM_DLL"),
+                installed.pdfium_library(),
             ),
-            rerank_dir: dev_path_override(std::env::var_os("SEEKY_RERANK_DIR"), DEV_PATH_OVERRIDES),
+            rerank_dir: dev_path_override(std::env::var_os("SEEKY_RERANK_DIR"), allow_overrides)
+                .or_else(|| installed.rerank_model_dir()),
             data_dir: self.data_dir.clone(),
         })
     }
@@ -341,20 +390,32 @@ pub fn pdfium_library_name() -> &'static str {
     }
 }
 
-/// Resolve the PDFium library next to the application binary (SPEC-0013-R24).
+/// Resolve the PDFium library (SPEC-0013-R22, R24).
 ///
-/// The installer ships PDFium as a Tier-0 extraction dependency, so the library
-/// is looked up under the shell-provided resource directory, never on `PATH`,
-/// in the current directory, or in another application's installation. A debug
-/// build may point at a copy with `SEEKY_PDFIUM_DLL`; a release build ignores
-/// that override (SPEC-0013-R22). With no copy at all the result is `None` and
-/// PDF extraction reports its typed error, so filename and lexical search still
-/// work on a machine with no provisioned asset (SPEC-0013-R24).
+/// Three sources, in this order: a documented development override, which only
+/// a debug build honours; the `pdfium/` asset of the installed asset set, which
+/// is how a release build resolves a provisioned PDFium by asset ID
+/// (SPEC-0013-R22); and the copy the installer ships as a Tier-0 extraction
+/// dependency, looked up under the shell-provided resource directory, never on
+/// `PATH`, in the current directory, or in another application's installation
+/// (SPEC-0013-R24). With no copy at all the result is `None` and PDF extraction
+/// reports its typed error, so filename and lexical search still work on a
+/// machine with no provisioned asset (SPEC-0013-R24).
 fn resolve_pdfium(
     resource_dir: Option<&Path>,
     allow_overrides: bool,
     override_value: Option<std::ffi::OsString>,
+    installed: Option<PathBuf>,
 ) -> Option<PathBuf> {
+    if let Some(override_path) = dev_path_override(override_value, allow_overrides)
+        && override_path.is_file()
+    {
+        return Some(override_path);
+    }
+    // The resolver already checks that the installed file exists.
+    if installed.is_some() {
+        return installed;
+    }
     let name = pdfium_library_name();
     if let Some(directory) = resource_dir {
         // Tauri keeps a listed bundle resource under `resources/` on Windows and
@@ -369,7 +430,7 @@ fn resolve_pdfium(
             }
         }
     }
-    dev_path_override(override_value, allow_overrides).filter(|path| path.is_file())
+    None
 }
 
 pub trait EngineEvents: Send + Sync + 'static {
@@ -706,6 +767,17 @@ fn dense_space_matches(state: &Inner, snapshot: &ReadSnapshot) -> bool {
     crate::capability::model_matches_generation(embedder.descriptor(), snapshot.text())
 }
 
+/// The PDFium library this process uses (SPEC-0013-R22).
+///
+/// The resolved path, or the installed set's `pdfium/` asset when the library
+/// arrived after the open. A report only; nothing is loaded here.
+fn pdfium_library(state: &Inner) -> Option<PathBuf> {
+    state
+        .pdfium_dll
+        .clone()
+        .or_else(|| provisioning(state).and_then(|link| link.pdfium_library()))
+}
+
 /// Tell the provisioner what parity-on-load found, so the capability follows
 /// the model that is actually serving (SPEC-0005-R17, SPEC-0013-R17, R21).
 fn report_semantic_parity(state: &Inner, backend: Backend, passed: bool) {
@@ -739,9 +811,11 @@ fn provider_registry(state: &Inner) -> Result<Arc<ModelRegistry>> {
     {
         return Ok(Arc::clone(registry));
     }
-    let ort_lib = state.ort_lib.as_ref().ok_or_else(|| {
-        EngineError::ModelUnavailable("ONNX Runtime not configured; set SEEKY_ORT_LIB".into())
-    })?;
+    let ort_lib = state
+        .ort_lib
+        .clone()
+        .or_else(|| provisioning(state).and_then(|link| link.runtime_library()))
+        .ok_or(EngineError::AssetUnavailable(ASSET_RUNTIME))?;
     let webgpu_library = state
         .webgpu_lib
         .clone()
@@ -862,11 +936,13 @@ fn ensure_engine(state: &Inner) -> Result<()> {
     if slot.is_some() {
         return Ok(());
     }
-    let model_dir = state.model_dir.as_ref().ok_or_else(|| {
-        EngineError::ModelUnavailable("no model manifest configured; set SEEKY_MODEL_DIR".into())
-    })?;
+    let model_dir = state
+        .model_dir
+        .clone()
+        .or_else(|| provisioning(state).and_then(|link| link.model_dir()))
+        .ok_or(EngineError::AssetUnavailable(ASSET_MODEL))?;
     let registry = provider_registry(state)?;
-    let manifest = registry.inspect_manifest(model_dir, false)?;
+    let manifest = registry.inspect_manifest(&model_dir, false)?;
     let backend = backend_from_state(state)?;
     let settings = state
         .provider_settings
@@ -1074,9 +1150,7 @@ fn status_of(state: &Inner) -> Result<EngineStatus> {
             .as_ref()
             .map(|path| path.to_string_lossy().to_string()),
         npu_model: String::new(),
-        pdfium: state
-            .pdfium_dll
-            .as_ref()
+        pdfium: pdfium_library(state)
             .map(|path| path.to_string_lossy().into_owned())
             .unwrap_or_default(),
         db_path: state.db_path.to_string_lossy().to_string(),
@@ -1831,6 +1905,72 @@ impl Engine {
         link.install_pack(&plan, sink.as_ref())
             .map_err(|error| EngineError::ModelUnavailable(error.to_string()))?;
         Ok(())
+    }
+
+    /// Plan the first-run default set (SPEC-0013 §5.1, R6, R43).
+    ///
+    /// The plan says what is missing, its size, and its licence, and it gates
+    /// nothing: filename and lexical search are already usable (ADR-0018). It
+    /// never initializes ONNX Runtime — that is what the plan installs — so it
+    /// works on a machine where nothing has ever been provisioned.
+    ///
+    /// # Errors
+    ///
+    /// `ModelUnavailable` when no provisioner is attached, and the provisioner's
+    /// typed reason (a refused licence, too little free space, no manifest) when
+    /// it cannot plan.
+    pub fn plan_first_run(&self) -> Result<DefaultSetPlan> {
+        let link = provisioning(&self.inner).ok_or_else(|| {
+            EngineError::ModelUnavailable("no provisioner is attached".to_string())
+        })?;
+        let profile = self.first_run_profile();
+        let plan = link
+            .plan_default_set(&profile)
+            .map_err(|error| EngineError::ProvisionFailed(error.kind().as_str()))?;
+        Ok(crate::capability::default_set_plan_of(&plan))
+    }
+
+    /// Download, verify, and install the first-run default set (SPEC-0013 §5.1,
+    /// R8-R11, R43).
+    ///
+    /// The plan is recomputed here, so the call fetches only what is still
+    /// missing: a partial install resumes, and a complete one downloads nothing.
+    /// A failure leaves the previous state usable — the provisioner keeps the
+    /// active set until a new one is verified — so lexical search never stops.
+    ///
+    /// # Errors
+    ///
+    /// As [`Engine::plan_first_run`], plus the provisioner's typed download,
+    /// checksum, or activation failure.
+    pub fn apply_first_run(&self) -> Result<ProvisionOutcome> {
+        let link = provisioning(&self.inner).ok_or_else(|| {
+            EngineError::ModelUnavailable("no provisioner is attached".to_string())
+        })?;
+        let profile = self.first_run_profile();
+        let plan = link
+            .plan_default_set(&profile)
+            .map_err(|error| EngineError::ProvisionFailed(error.kind().as_str()))?;
+        let sink = link.sink();
+        link.apply_default_set(&plan, sink.as_ref())
+            .map_err(|error| EngineError::ProvisionFailed(error.kind().as_str()))
+    }
+
+    /// The profile the first-run planner uses (SPEC-0013 §5.1 step 2).
+    ///
+    /// The compile-time host platform, plus the CPU ISA level a probe has
+    /// already reported. It never initializes ONNX Runtime: the plan is what
+    /// installs the runtime, so requiring it here would plan nothing on a fresh
+    /// install.
+    fn first_run_profile(&self) -> TargetProfile {
+        let (os, arch) = Self::current_platform();
+        let isa = provider_profile(&self.inner)
+            .map_or(seeky_core::CpuIsaLevel::Baseline, |profile| profile.cpu.isa);
+        TargetProfile {
+            os,
+            arch,
+            isa,
+            hardware_vendors: Vec::new(),
+        }
     }
 
     /// Remove the installed WebGPU pack through the attached provisioner
@@ -3482,6 +3622,126 @@ mod tests {
         assert_eq!(cache.len(), 0);
     }
 
+    /// Write one fixture asset under `<data_dir>/assets/` and return the
+    /// metadata entry the provisioner would record (§4.6).
+    fn install_fixture_asset(
+        data_dir: &Path,
+        class: seeky_core::AssetClass,
+        id: &str,
+        version: &str,
+        files: &[(seeky_core::FileRole, &str, &[u8])],
+    ) -> (seeky_provision::InstalledAsset, PathBuf) {
+        let paths = seeky_provision::AssetPaths::new(data_dir.to_path_buf());
+        let asset_id = seeky_core::AssetId(id.to_owned());
+        let directory = paths.asset_dir(class, &asset_id, version);
+        std::fs::create_dir_all(&directory).expect("asset directory");
+        let mut installed = Vec::with_capacity(files.len());
+        for (role, name, bytes) in files {
+            std::fs::write(directory.join(name), bytes).expect("asset file");
+            installed.push(seeky_provision::InstalledFile {
+                role: *role,
+                rel_path: (*name).to_owned(),
+                bytes: bytes.len() as u64,
+                sha256: [0u8; 32],
+            });
+        }
+        let asset = seeky_provision::InstalledAsset {
+            id: asset_id,
+            class,
+            version: version.to_owned(),
+            files: installed,
+            installed_at_unix_s: 1_764_547_200,
+        };
+        (asset, directory)
+    }
+
+    /// Record the fixture assets as the active installed set.
+    fn write_fixture_metadata(data_dir: &Path, assets: Vec<seeky_provision::InstalledAsset>) {
+        let paths = seeky_provision::AssetPaths::new(data_dir.to_path_buf());
+        std::fs::create_dir_all(paths.root()).expect("cache root");
+        let metadata = seeky_provision::ProvisionedMetadata {
+            assets,
+            ..seeky_provision::ProvisionedMetadata::empty(seeky_provision::DEFAULT_CHANNEL)
+        };
+        std::fs::write(
+            paths.metadata_path(),
+            serde_json::to_vec(&metadata).expect("metadata serializes"),
+        )
+        .expect("write metadata");
+    }
+
+    // SPEC-0013-R22: a release build resolves the ONNX Runtime library and
+    // PDFium from the installed asset set by asset ID, with no environment
+    // variable, and a provisioned PDFium wins over the installer's copy.
+    #[test]
+    fn pdfium_and_runtime_load_from_asset_ids_only() {
+        assert!(
+            std::env::var_os("SEEKY_ORT_LIB").is_none()
+                && std::env::var_os("SEEKY_PDFIUM_DLL").is_none(),
+            "the test proves resolution without the documented overrides"
+        );
+        let root = scratch_dir("r22-installed-assets");
+        let data_dir = root.join("data");
+        let (runtime, runtime_dir) = install_fixture_asset(
+            &data_dir,
+            seeky_core::AssetClass::Runtime,
+            "runtime/onnxruntime/1.32.0-windows-x64",
+            "1.32.0",
+            &[(
+                seeky_core::FileRole::RuntimeLib,
+                seeky_provision::onnxruntime_library_name(),
+                b"installed runtime",
+            )],
+        );
+        let (pdfium, pdfium_dir) = install_fixture_asset(
+            &data_dir,
+            seeky_core::AssetClass::Runtime,
+            "pdfium/1.0.0-windows-x64",
+            "1.0.0",
+            &[(
+                seeky_core::FileRole::RuntimeLib,
+                pdfium_library_name(),
+                b"installed pdfium",
+            )],
+        );
+        write_fixture_metadata(&data_dir, vec![runtime, pdfium]);
+
+        // The installer also ships a PDFium copy: the provisioned asset wins.
+        let resources = root.join("resources");
+        let bundled = resources.join("pdfium").join(pdfium_library_name());
+        std::fs::create_dir_all(bundled.parent().expect("parent")).expect("resource dir");
+        std::fs::write(&bundled, b"bundled pdfium").expect("bundled copy");
+
+        let config = EngineConfig {
+            data_dir: data_dir.clone(),
+            resource_dir: Some(resources),
+        };
+        for build in [BuildKind::Release, BuildKind::Debug] {
+            let resolved = config.resolve_for(build).expect("resolution succeeds");
+            assert_eq!(
+                resolved.ort_lib,
+                Some(runtime_dir.join(seeky_provision::onnxruntime_library_name())),
+                "{build:?} resolves the runtime by asset ID"
+            );
+            assert_eq!(
+                resolved.pdfium_dll,
+                Some(pdfium_dir.join(pdfium_library_name())),
+                "{build:?} resolves PDFium by asset ID"
+            );
+            assert!(resolved.model_dir.is_none(), "no model is installed");
+            assert!(resolved.webgpu_lib.is_none(), "no pack is installed");
+            assert!(
+                resolved
+                    .ort_lib
+                    .as_ref()
+                    .expect("runtime")
+                    .starts_with(data_dir.join("assets")),
+                "every resolved path stays inside the installed asset cache"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn release_build_ignores_path_env_overrides() {
         let value = Some(std::ffi::OsString::from("C:/models/override"));
@@ -3515,11 +3775,12 @@ mod tests {
             Some(std::ffi::OsString::from(
                 std::env::temp_dir().join("elsewhere-pdfium"),
             )),
+            None,
         );
         assert_eq!(resolved, Some(bundled.clone()));
         std::fs::remove_file(&bundled).expect("remove bundled copy");
         assert_eq!(
-            resolve_pdfium(Some(root.as_path()), true, None),
+            resolve_pdfium(Some(root.as_path()), true, None, None),
             Some(flat.clone()),
             "the resource root is the fallback the installer layout implies"
         );
@@ -3531,19 +3792,20 @@ mod tests {
         std::fs::write(&override_path, b"dev").expect("write dev pdfium");
         let value = Some(override_path.clone().into_os_string());
         assert_eq!(
-            resolve_pdfium(None, true, value.clone()),
+            resolve_pdfium(None, true, value.clone(), None),
             Some(override_path.clone())
         );
-        assert_eq!(resolve_pdfium(None, false, value), None);
+        assert_eq!(resolve_pdfium(None, false, value, None), None);
 
         // Nothing resolvable is `None`, never a fabricated path: the engine then
         // refuses a PDF with the typed error instead of claiming a library.
-        assert_eq!(resolve_pdfium(None, true, None), None);
+        assert_eq!(resolve_pdfium(None, true, None, None), None);
         assert_eq!(
             resolve_pdfium(
                 Some(root.as_path()),
                 true,
-                Some(std::ffi::OsString::from("C:/missing/pdfium"))
+                Some(std::ffi::OsString::from("C:/missing/pdfium")),
+                None
             ),
             Some(flat.clone()),
             "the resource copy wins over a missing override"

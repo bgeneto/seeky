@@ -12,6 +12,21 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- A release build can run semantic search: the committed manifest pins the ONNX
+  Runtime 1.32.0 runtime asset for Windows x64, Linux x64, and macOS arm64, each
+  rebuilt byte for byte from a pinned upstream wheel by a committed recipe, and
+  the engine resolves the runtime, the model pack, PDFium, the reranker, and the
+  WebGPU plugin from the installed asset set by asset ID with no environment
+  variable (SPEC-0013-R22, R43; audit B1,
+  [PR #149](https://github.com/bgeneto/seeky/pull/149)). Nothing is published:
+  the manifest change waits in the maintainer queue.
+- First-run provisioning: `plan_first_run` reports what the default set needs,
+  its size, and its licence; `apply_first_run` installs only what is missing;
+  the Folders screen shows the plan and starts the download while filename and
+  keyword search stay usable (ADR-0018).
+- The R43 hardware check the spec names: `cpu_provider_of_1_32_matches_previous_reference`
+  re-embeds the pack's reference vectors on the 1.32 CPU provider with
+  SPEC-0005's tolerance, compiled only under `hw-tests`.
 - The eight WebGPU tests the 2026-12-01 audit listed as missing now exist
   hardware-free, with fakes for the plugin, the adapter, and the session:
   plugin registration failure and absence, no device, parity reuse and
@@ -30,6 +45,11 @@ roadmap (§6), with the date.
   `seeky-core` field and an R8 amendment, and runs after the release (D-0172).
   Phase 10, the optional visual pack, is the maintainer's open scope question
   in plan §16 rather than an agent-deferred row.
+- A missing runtime, model, or PDFium is a typed `asset unavailable: <asset>`
+  error, localized in English and Portuguese, instead of a message naming an
+  environment variable; a debug build keeps its documented overrides, and a
+  provisioned PDFium asset now takes precedence over the installer's bundled
+  copy (SPEC-0013-R22, R24).
 - A 1.0 build no longer offers the NPU provider option or an "OpenVINO IR"
   diagnostics row: `npu` stays a wire value on the policy and the status
   payload so the post-1.0 bake-off can reuse it, and the engine is untouched

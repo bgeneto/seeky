@@ -22,6 +22,30 @@ Entry format:
 
 ## Entries
 
+### D-0176 — SPEC-0014's command inventory names the two first-run commands, editorially (2026-12-01)
+- By: `vibe:orchestrator`, WP-6.8/WP-7.4 records (audit B1)
+- Question: `plan_first_run` and `apply_first_run` are declared by SPEC-0013
+  §5.1 and registered in the typed client, but SPEC-0014 §4.8.1's inventory of
+  commands did not list them, and §7.4 Q2 says the transport addendum "is
+  exactly these eight items, and nothing else". Name them in SPEC-0014, or
+  leave the inventory short of the client?
+- Options: (A) add them as ordinary inventory rows and extend the addendum;
+  (B) add a clarification paragraph that names them, says SPEC-0013 §5.1 owns
+  their payload, and keeps the addendum at eight items; (C) leave the spec
+  alone and let the boundary test carry a comment.
+- Chosen: (B). The commands exist to make the first run possible (ADR-0018,
+  ADR-0042) and their payload is specified in SPEC-0013, so SPEC-0014 owns
+  nothing new here; naming them keeps the inventory matching the typed client
+  without reopening a scope list a reviewer closed. (A) would enlarge the
+  addendum, which is an amendment with its own review; (C) leaves a reader of
+  SPEC-0014 unable to find a command the app registers.
+- Revert: delete the paragraph and the changelog row; no requirement text
+  changes either way.
+- Links: [SPEC-0014](../specs/SPEC-0014-desktop-experience.md) §4.8.1;
+  [SPEC-0013](../specs/SPEC-0013-provisioning-and-distribution.md) §5.1;
+  `apps/desktop/tests/unit/api-boundary.test.ts`;
+  [PR #149](https://github.com/bgeneto/seeky/pull/149)
+
 ### D-0174 — R39 and R42 are not Implemented while their `hw-tests` rows are missing, so WP-5.10 stays In progress (2026-12-01)
 - By: `vibe:orchestrator`, WP-5.10 records (audit B5); reviewer of the lane's own proposal
 - Question: lane A5 implemented WP-5.10's eight missing hardware-free tests and

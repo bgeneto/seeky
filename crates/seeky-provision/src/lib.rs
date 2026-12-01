@@ -51,6 +51,7 @@ mod provision;
 /// step without a second copy or a doc correction.
 #[path = "trust_report.rs"]
 pub mod release_tool;
+mod resolver;
 mod selection;
 mod signature;
 mod transport;
@@ -86,6 +87,7 @@ pub use provision::{
     Provisioner, ProvisioningRecord, RecordAsset, RecordCapability, RepairOffer, RepairOutcome,
     StageTiming,
 };
+pub use resolver::{InstalledAssets, onnxruntime_library_name};
 pub use selection::{
     AssetSelection, BudgetCheck, ByteReport, DEFAULT_SET_LIMIT_BYTES, DefaultSet, DefaultSetReport,
     INSTALLER_LIMIT_BYTES, OCR_PACK_LIMIT_BYTES, SkipReason, SkippedAsset, TargetProfile,
