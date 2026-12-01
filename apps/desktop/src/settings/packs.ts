@@ -20,6 +20,11 @@ export type PackEntry = {
   state: MessageKey;
   /** The one action the row offers, or `null` (most packs are read-only). */
   action: "install" | "remove" | null;
+  /**
+   * A plain statement of what installing changes, or `null` when the kind has
+   * none. The WebGPU pack states that results do not change (SPEC-0014-R80).
+   */
+  description: MessageKey | null;
 };
 
 const LABELS: Record<PackKind, MessageKey> = {
@@ -27,6 +32,11 @@ const LABELS: Record<PackKind, MessageKey> = {
   visual: "settings.packs.visual.label",
   webgpu: "settings.packs.webgpu.title",
 };
+
+/** The model-neutral statement a kind states before its install action. */
+function descriptionFor(kind: string): MessageKey | null {
+  return kind === "webgpu" ? "settings.packs.webgpu.description" : null;
+}
 
 function labelFor(kind: string): MessageKey | null {
   return kind === "ocr" || kind === "visual" || kind === "webgpu"
@@ -55,5 +65,6 @@ export function packEntries(
       : "settings.packs.state.off",
     action:
       pack.kind === "webgpu" ? (pack.installed ? "remove" : "install") : null,
+    description: descriptionFor(pack.kind),
   }));
 }

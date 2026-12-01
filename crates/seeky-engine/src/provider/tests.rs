@@ -606,3 +606,281 @@ fn engine_events_carry_no_paths_or_content() {
         );
     }
 }
+
+fn webgpu() -> ProviderId {
+    ProviderId {
+        kind: ProviderKind::WebGpu,
+        supplier: EpSupplier::Native,
+        device_index: 0,
+    }
+}
+
+fn measured_webgpu() -> Vec<ProviderAvailability> {
+    vec![
+        availability(webgpu(), ProviderState::Provisioned),
+        availability(ProviderId::cpu(), ProviderState::Loaded),
+    ]
+}
+
+fn refused_webgpu(reason: ProviderRefusal) -> Vec<ProviderAvailability> {
+    vec![
+        availability(webgpu(), ProviderState::Refused(reason)),
+        availability(ProviderId::cpu(), ProviderState::Loaded),
+    ]
+}
+
+/// Batch-1 query against CPU, and indexing throughput in the same direction:
+/// the pack is slower per query and faster per passage, which is the measured
+/// reality ADR-0025 exists for.
+fn mixed_webgpu_table() -> MeasurementTable {
+    MeasurementTable {
+        schema_version: MEASUREMENT_SCHEMA_VERSION,
+        records: vec![
+            record(
+                ProviderId::cpu(),
+                Workload::Query,
+                WorkloadMetric::QueryLatency {
+                    p50_us: 2_000,
+                    p95_us: 3_000,
+                },
+                EnergySample::unavailable(),
+            ),
+            record(
+                webgpu(),
+                Workload::Query,
+                WorkloadMetric::QueryLatency {
+                    p50_us: 8_000,
+                    p95_us: 12_000,
+                },
+                EnergySample::measured(60),
+            ),
+            record(
+                ProviderId::cpu(),
+                Workload::Indexing,
+                WorkloadMetric::IndexingThroughput {
+                    items_per_second: 100.0,
+                },
+                EnergySample::unavailable(),
+            ),
+            record(
+                webgpu(),
+                Workload::Indexing,
+                WorkloadMetric::IndexingThroughput {
+                    items_per_second: 500.0,
+                },
+                EnergySample::measured(140),
+            ),
+        ],
+    }
+}
+
+// SPEC-0012-R43, R4: `Auto` has no GPU-first order. When the pack's measured
+// batch-1 query latency is worse than CPU, the query workload keeps CPU even
+// though the same provider is faster for indexing, and the refusal says why.
+#[test]
+fn auto_keeps_cpu_for_query_when_webgpu_is_slower_on_batch1() {
+    let settings = ProviderSettings::default();
+    let providers = measured_webgpu();
+    let decision = decide(
+        &settings,
+        ProviderPolicy::Auto,
+        &profile(vec![discrete_intel()], PowerState::Ac),
+        &providers,
+        &mixed_webgpu_table(),
+        GovernorHint::default(),
+        true,
+    );
+    let query = decision
+        .selections
+        .iter()
+        .find(|(workload, _)| *workload == Workload::Query)
+        .map(|(_, selection)| selection)
+        .expect("the query workload was evaluated");
+    assert_eq!(
+        query.chosen,
+        ProviderId::cpu(),
+        "a slower batch-1 query must not move off CPU"
+    );
+    assert!(
+        query
+            .refused
+            .iter()
+            .any(|(id, reason)| *id == webgpu() && *reason == ProviderRefusal::NotFasterThanCpu),
+        "the refusal records why the pack is not used for queries"
+    );
+    // One `SessionConfig` serves both workloads, so the conservative answer
+    // wins: the divergence keeps the whole component on CPU (§4.5, R12).
+    assert_eq!(decision.policy, ProviderPolicy::Explicit(ProviderKind::Cpu));
+
+    // The same table does select the pack for the workload it is faster at.
+    let indexing = decision
+        .selections
+        .iter()
+        .find(|(workload, _)| *workload == Workload::Indexing)
+        .map(|(_, selection)| selection)
+        .expect("the indexing workload was evaluated");
+    assert_eq!(
+        indexing.chosen,
+        webgpu(),
+        "measured-faster indexing is offered the pack"
+    );
+
+    // A table whose batch-1 query is faster selects WebGPU for both.
+    let mut faster = mixed_webgpu_table();
+    faster.records[1].metric = WorkloadMetric::QueryLatency {
+        p50_us: 1_000,
+        p95_us: 1_500,
+    };
+    let selected = decide(
+        &settings,
+        ProviderPolicy::Auto,
+        &profile(vec![discrete_intel()], PowerState::Ac),
+        &providers,
+        &faster,
+        GovernorHint::default(),
+        true,
+    );
+    assert_eq!(
+        selected.policy,
+        ProviderPolicy::Explicit(ProviderKind::WebGpu),
+        "a measured-faster provider is selected per workload"
+    );
+}
+
+// SPEC-0012-R43, R7, R8: an explicit WebGPU request — the `Backend::WebGpu`
+// selector or `providers.policy = webgpu` — targets WebGPU and is handed to
+// `seeky-infer` unchanged, which owns the attempt and the CPU fallback. With
+// no pack or no supported GPU the engine's `Auto` answer is CPU with a
+// reported refusal, never a failed search.
+#[test]
+fn explicit_webgpu_and_backend_webgpu_resolve_to_webgpu_with_cpu_fallback() {
+    assert_eq!(
+        backend_policy(Backend::WebGpu),
+        ProviderPolicy::Explicit(ProviderKind::WebGpu)
+    );
+    assert_eq!(
+        parse_policy("webgpu"),
+        Some(ProviderPolicy::Explicit(ProviderKind::WebGpu))
+    );
+    assert_eq!(
+        parse_policy("gpu"),
+        Some(ProviderPolicy::Explicit(ProviderKind::WebGpu))
+    );
+    assert_eq!(
+        policy_setting(ProviderPolicy::Explicit(ProviderKind::WebGpu)),
+        "webgpu"
+    );
+
+    // The stored policy wins over the v1 selector, and both reach the decision.
+    let explicit = settings_with(&[(KEY_POLICY, "webgpu")]);
+    for backend in [Backend::Auto, Backend::Cpu, Backend::WebGpu] {
+        assert_eq!(
+            explicit.policy_for(backend),
+            ProviderPolicy::Explicit(ProviderKind::WebGpu)
+        );
+    }
+    for (providers, label) in [
+        (measured_webgpu(), "measured"),
+        (
+            refused_webgpu(ProviderRefusal::NotProvisioned),
+            "not provisioned",
+        ),
+        (refused_webgpu(ProviderRefusal::NotPresent), "no usable GPU"),
+    ] {
+        for indexing_running in [true, false] {
+            let decision = decide(
+                &explicit,
+                ProviderPolicy::Explicit(ProviderKind::WebGpu),
+                &profile(vec![discrete_intel()], PowerState::Ac),
+                &providers,
+                &mixed_webgpu_table(),
+                GovernorHint::default(),
+                indexing_running,
+            );
+            assert_eq!(
+                decision.policy,
+                ProviderPolicy::Explicit(ProviderKind::WebGpu),
+                "an explicit request reaches `seeky-infer` with {label}"
+            );
+            assert!(
+                decision.refusals.is_empty(),
+                "`seeky-infer` reports an explicit request's fallback, not the engine"
+            );
+        }
+    }
+
+    // Under `Auto` the same refusals keep the component on CPU and are
+    // reported, so the diagnostics explain the CPU answer.
+    let decision = decide(
+        &ProviderSettings::default(),
+        ProviderPolicy::Auto,
+        &profile(vec![discrete_intel()], PowerState::Ac),
+        &refused_webgpu(ProviderRefusal::NotProvisioned),
+        &mixed_webgpu_table(),
+        GovernorHint::default(),
+        true,
+    );
+    assert_eq!(decision.policy, ProviderPolicy::Explicit(ProviderKind::Cpu));
+    assert!(
+        decision
+            .refusals
+            .iter()
+            .any(|(id, reason)| *id == webgpu() && *reason == ProviderRefusal::NotProvisioned)
+    );
+}
+
+// ADR-0038 decisions 1 and 3: 1.0 offers no NPU, but an explicit NPU request
+// still parses and still reaches a typed refusal instead of a silent CPU swap
+// (SPEC-0012-R8, §5.9). Settings hides the option; the engine keeps the alias.
+#[test]
+fn explicit_npu_request_keeps_a_typed_refusal() {
+    assert_eq!(
+        parse_policy("npu"),
+        Some(ProviderPolicy::Explicit(ProviderKind::OpenVino))
+    );
+    assert_eq!(
+        backend_policy(Backend::Npu),
+        ProviderPolicy::Explicit(ProviderKind::OpenVino)
+    );
+    let settings = settings_with(&[(KEY_POLICY, "npu")]);
+    let decision = decide(
+        &settings,
+        ProviderPolicy::Explicit(ProviderKind::OpenVino),
+        &cpu_profile(),
+        &measured_npu(),
+        &faster_table(),
+        GovernorHint::default(),
+        true,
+    );
+    assert_eq!(
+        decision.policy,
+        ProviderPolicy::Explicit(ProviderKind::OpenVino),
+        "`seeky-infer` receives the request and refuses it with a typed error"
+    );
+    // Nothing selects an NPU on its own in 1.0: the runtime registers a loader
+    // for WebGPU and CPU only, so the availability `Auto` reads names no NPU
+    // and the answer is CPU even with a faster NPU table (ADR-0038 decision 1).
+    let installed = cpu_only_availability();
+    assert_eq!(
+        installed
+            .iter()
+            .filter(|entry| entry.id.kind != ProviderKind::Cpu)
+            .count(),
+        0,
+        "1.0 provisions no NPU execution provider"
+    );
+    let auto = decide(
+        &ProviderSettings::default(),
+        ProviderPolicy::Auto,
+        &cpu_profile(),
+        &installed,
+        &faster_table(),
+        GovernorHint::default(),
+        true,
+    );
+    assert_eq!(
+        auto.policy,
+        ProviderPolicy::Explicit(ProviderKind::Cpu),
+        "`Auto` stays CPU-only in 1.0 (ADR-0038 decision 1)"
+    );
+}

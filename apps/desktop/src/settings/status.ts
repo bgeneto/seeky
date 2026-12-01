@@ -41,16 +41,19 @@ export function engineIdentifierRows(status: Status | null): IdentifierRow[] {
   ];
 }
 
-/** The v1 model paths, moved inside the diagnostics disclosure (R42). */
+/**
+ * The v1 model paths, moved inside the diagnostics disclosure (R42).
+ *
+ * 1.0 ships no OpenVINO IR (ADR-0053 decision 2, ADR-0038 decision 1), so the
+ * IR row is not rendered. `status.npu_model` stays on the wire for the engine,
+ * but a path the build never installs is not presented as a Seeky model path
+ * (ADR-0012 minimal UI), and no row can leak it into the diagnostics.
+ */
 export function pathRows(status: Status | null): IdentifierRow[] {
   return [
     {
       label: "settings.paths.embeddingModel",
       value: status?.model_root ?? null,
-    },
-    {
-      label: "settings.paths.openvinoIr",
-      value: status?.npu_model ? status.npu_model : null,
     },
     {
       label: "settings.paths.pdfium",

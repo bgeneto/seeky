@@ -10,7 +10,6 @@ SPEC-0004-R20 adjudication_requires_distinct_humans_and_adjudicator  # not writt
 SPEC-0013-R23 adr_0007_is_marked_deprecated  # not written yet
 SPEC-0015-R26 advertised_provisioned_runtime_is_reviewed  # not written yet
 SPEC-0015-R11 artifacts_contain_no_build_paths_or_wall_clock_timestamps  # not written yet
-SPEC-0012-R43 auto_keeps_cpu_for_query_when_webgpu_is_slower_on_batch1  # not written yet
 SPEC-0005-R16 auto_provider_resolves_to_cpu_in_v1  # not written yet
 SPEC-0004-R11 boilerplate_counts_and_families_match_profile  # not written yet
 SPEC-0015-R10 build_config_hashes_agree  # not written yet
@@ -63,7 +62,6 @@ SPEC-0007-R9 done_job_rearms_on_a_signature_change  # not written yet
 SPEC-0004-R22 draft_judgment_set_is_not_benchmark_eligible  # not written yet
 SPEC-0004-R9 duplicate_injection_counts_and_clusters_match_profile  # not written yet
 SPEC-0004-R10 each_version_has_distinct_document_id  # not written yet
-SPEC-0012-R43 explicit_webgpu_and_backend_webgpu_resolve_to_webgpu_with_cpu_fallback  # not written yet
 SPEC-0004-R25 explicit_zero_is_distinct_from_unjudged  # not written yet
 SPEC-0007-R16 fast_commit_uses_one_writer_transaction_per_batch  # not written yet
 SPEC-0004-R24 frozen_pool_has_no_unjudged_candidate  # not written yet
@@ -181,6 +179,3 @@ SPEC-0004-R22 unverified_item_never_enters_test  # not written yet
 SPEC-0007-R39 v1_index_progress_payload_is_the_only_path_bearing_event  # not written yet
 SPEC-0004-R10 version_groups_are_ordered_and_changed_spans_are_valid  # not written yet
 SPEC-0015-R8 version_sources_agree  # not written yet
-SPEC-0012-R39 webgpu_init_never_mutates_process_environment  # likely renamed: closest existing test provider_init_never_mutates_process_environment
-SPEC-0012-R42 webgpu_parity_failure_disables_only_failing_component  # not written yet
-SPEC-0012-R42 webgpu_parity_reuses_spec0005_tuple_and_tolerance  # not written yet

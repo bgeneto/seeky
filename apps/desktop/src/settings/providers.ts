@@ -1,9 +1,15 @@
 // The provider-policy options (SPEC-0014-R42, R43, §5.11.2):
-// `Auto`, `CPU`, and each validated backend the engine reports as available.
+// `Auto`, `CPU`, and `WebGPU` when the engine reports it as available.
 // A change is dispatched as an intent; the app calls the v1 `probe_backend`
 // boundary, which selects the policy and probes it, so the next session uses
 // it without a restart (SPEC-0012-R12). The options are stable wire names and
 // catalog keys, not engine text.
+//
+// 1.0 offers no NPU option (ADR-0038 decision 1: it is not selected, shipped,
+// or downloaded, and a control that does nothing is not shown, ADR-0012). The
+// engine still parses an explicit `npu` request and refuses it with a typed
+// error (SPEC-0012-R8, §5.9), so `npu` stays a wire value `selectedPolicy`
+// can report; it is simply never offered as a choice.
 import type { MessageKey } from "../i18n/messages.ts";
 
 export type PolicyId = "auto" | "cpu" | "webgpu" | "npu";
@@ -34,12 +40,6 @@ const OPTIONS: readonly Omit<PolicyOption, "available">[] = [
     label: "settings.backend.webgpu.label",
     detail: "settings.backend.webgpu.detail",
     description: "settings.backend.webgpu.description",
-  },
-  {
-    id: "npu",
-    label: "settings.backend.npu.label",
-    detail: "settings.backend.npu.detail",
-    description: "settings.backend.npu.description",
   },
 ];
 

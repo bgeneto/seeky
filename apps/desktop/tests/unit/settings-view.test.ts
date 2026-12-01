@@ -215,13 +215,15 @@ describe("provider policy and diagnostics (SPEC-0014 R43)", () => {
     assert.equal(screen.queryByText(/restart/i), null);
     // The engine's own value selects the option; no second vocabulary.
     assert.equal(selectedPolicy("cpu"), "cpu");
+    // ADR-0038 decision 1: 1.0 offers no NPU option, so the list holds the
+    // three paths the build can actually take (the WebGPU one gated by the
+    // engine's own availability, R82).
     assert.deepEqual(
       policyOptions(["cpu"]).map((option) => [option.id, option.available]),
       [
         ["auto", true],
         ["cpu", true],
         ["webgpu", false],
-        ["npu", false],
       ],
     );
   });

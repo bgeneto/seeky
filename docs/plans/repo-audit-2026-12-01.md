@@ -41,7 +41,7 @@ wrong), **Maintainer** (an ADR-0029 hard stop, in plan §16), **Out of scope**
 | C-S1 | Done | SPEC-0006 reads Implemented in its header and in the specs index |
 | C-S2 | Done | the SPEC-0014 index row lists WP-7.10 and the v0.6 addendum |
 | C-S3 | Done | SPEC-0014 R80-R82 and R84-R86 read Open, not the undefined In progress |
-| C-S4 | In progress | the CI inspection landed (`tools/spec-tests`, `Spec-named tests exist` job, a debt ledger, now 179 names with a reason each); the sweep points five stale §6.1 names at the tests that exist and records the renames in the four specs |
+| C-S4 | In progress | the CI inspection runs (`tools/spec-tests`, `Spec-named tests exist` job, a debt ledger with a reason per name): the sweep pointed five stale §6.1 names at the tests that exist, and lane A5's work removed five more entries, so the ledger is 174 names at 880 enforced with the reasons kept |
 | C-A1 | In progress | ADR-0041 was reviewed by a separate session and kept Proposed with twelve required edits (D-0164); the rework needs a `seeky-core` field and a SPEC-0010 R8 amendment, so it runs after the release candidate while R8 stays the order in force (D-0172) |
 | C-A2 | Done | the same status-line repair as C-W1 |
 | C-W1 | Done | ADR-0016, 0022, 0025, 0038 and 0042 name ADR-0050 as superseded and ADR-0053 as the amendment in force |
@@ -63,8 +63,8 @@ wrong), **Maintainer** (an ADR-0029 hard stop, in plan §16), **Out of scope**
 | B2 | In progress | queued behind B1 because both own `crates/seeky-engine/src/engine.rs` (D-0167) |
 | B3 | In progress | the version scheme is a §16 next action |
 | B4 | Done | `tools/plan-status` reports the four settled statuses apart, with a test |
-| B5 | In progress | lane A5 writes the missing WP-5.10/WP-6.8/WP-7.12 named tests |
-| B6 | In progress | lane A5 hides the NPU surface under ADR-0038 |
+| B5 | Done | the eight WP-5.10 names and the WP-6.8/WP-7.12 pack, size, notice and Settings rows exist hardware-free with fakes in [PR #150](https://github.com/bgeneto/seeky/pull/150); SPEC-0012 R40/R41/R43/R44/R45, SPEC-0013 R39-R42/R44 and SPEC-0014 R82/R85/R86 are Implemented with them, and R39/R42 wait for their `hw-tests` rows in WP-5.11 (D-0174) |
+| B6 | Done | the NPU option and the OpenVINO IR diagnostics row are hidden in a 1.0 build while `PolicyId`/`selectedPolicy` and `Status::npu_model` keep their wire values, and an explicit `npu` still returns a typed refusal (D-0175, ADR-0038); `settings-npu.test.ts` proves both |
 | B7 | In progress | lane A3 (WP-7.10) adds the history commands and the view after A1 merges |
 | B8 | In progress | the duplicate-crate warnings are a §16 next action |
 | U0 | In progress | the `sdc-v3` review run is finishing in this checkout; the owner assembles and re-evaluates Q1/Q2 |
@@ -88,7 +88,7 @@ wrong), **Maintainer** (an ADR-0029 hard stop, in plan §16), **Out of scope**
 | R4 | In progress | the unsigned Windows dry run and R11 rebuild equality are wave D; signing and publishing are Maintainer |
 | R5 | Maintainer | WP-6.6 clean-machine validation needs VMs |
 | N1 | Done | the user guide, English and Portuguese, no longer names a local Gety installation or an OpenVINO IR; it names `tools/seeky-pdfium`, the engine's `resources/pdfium/` lookup, and the explicit model and runtime paths |
-| N2 | In progress | Settings still carries an `OpenVINO IR` path row that always renders `-` because `npu_model` is empty; the ADR-0038 NPU-surface decision (B6, lane A5) removes or keeps it |
+| N2 | Done | the `OpenVINO IR` diagnostics row is gone from a 1.0 build (`openvino_ir_path_row_is_hidden_in_a_1_0_build`), and its key is unused rather than deleted, ready for the post-1.0 NPU bake-off (D-0175) |
 
 Rows prefixed **N** are findings this run added after the audit; the original
 sections keep their original IDs.
