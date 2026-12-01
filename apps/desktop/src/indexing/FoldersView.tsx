@@ -5,7 +5,7 @@ import { Icon } from "../components/Icon.tsx";
 import { useI18n } from "../i18n/I18nProvider";
 import type { MessageKey } from "../i18n/messages";
 import { FirstRunPanel } from "../provisioning/FirstRunPanel.tsx";
-import type { ProvisionView } from "../provisioning/status.ts";
+import { downloadView } from "../onboarding/onboarding.ts";
 import type { CoverageView } from "./status.ts";
 import type { FoldersView } from "./folders.ts";
 
@@ -87,44 +87,6 @@ function CoverageBlock({ coverage }: { coverage: CoverageView }) {
   );
 }
 
-function AssetRows({ provisioning }: { provisioning: ProvisionView }) {
-  const { i18n } = useI18n();
-  const { t } = i18n;
-  return (
-    <div className="provision-panel">
-      <div className="panel-heading">{t("provisioning.download.title")}</div>
-      {provisioning.assets.map((asset) => (
-        <div className="provision-asset" key={asset.id}>
-          <div className="coverage-line">
-            <span>{t(`provisioning.download.state.${asset.state}`)}</span>
-            <span className="coverage-percent">
-              {t("provisioning.download.progress", {
-                received: i18n.bytes(asset.received),
-                total: i18n.bytes(asset.total),
-              })}
-            </span>
-            {asset.percent !== null && (
-              <span className="coverage-bar" aria-hidden="true">
-                <span
-                  className="coverage-fill"
-                  style={{ width: `${asset.percent}%` }}
-                />
-              </span>
-            )}
-          </div>
-        </div>
-      ))}
-      {provisioning.failure && (
-        <div className="provision-failure">
-          <strong>{t("provisioning.error.title")}</strong>
-          <p>{t(provisioning.failure.key)}</p>
-          <p className="health-hint">{t("provisioning.error.nextStep")}</p>
-        </div>
-      )}
-    </div>
-  );
-}
-
 export function FoldersView({
   view,
   busy,
@@ -142,6 +104,13 @@ export function FoldersView({
   const { i18n } = useI18n();
   const { t } = i18n;
   const governor = view.governor;
+  // One download figure for the whole first-run set (no row per file).
+  const download = downloadView({
+    plan: view.firstRun?.plan ?? null,
+    busy: view.firstRun?.busy ?? false,
+    errorKey: view.firstRun?.errorKey ?? null,
+    provisioning: view.provisioning,
+  });
 
   return (
     <div className="page">
@@ -165,6 +134,14 @@ export function FoldersView({
           </button>
         </div>
       </div>
+
+      {view.firstRun !== null && (!download.ready || download.busy) && (
+        <FirstRunPanel
+          plan={view.firstRun.plan}
+          download={download}
+          onApply={onApplyFirstRun}
+        />
+      )}
 
       <div className="root-list">
         {view.empty && (
@@ -314,14 +291,6 @@ export function FoldersView({
           <p className="health-hint">{t(view.search.noteKey)}</p>
         )}
       </div>
-
-      {view.firstRun && (
-        <FirstRunPanel view={view.firstRun} onApply={onApplyFirstRun} />
-      )}
-
-      {(view.provisioning.assets.length > 0 || view.provisioning.failure) && (
-        <AssetRows provisioning={view.provisioning} />
-      )}
 
       <div className="health-panel">
         <div className="health-heading">

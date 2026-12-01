@@ -12,6 +12,14 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Changed
+- First run opens a short welcome tour: what Seeky does, how to search
+  (phrases, AND/OR, +/-, `ext:`, `in:`, dates), one Download button with
+  one progress bar for the whole default set, and adding the first
+  folder. It can be closed at any step and opens by itself only while
+  the search model is missing. "Search tips" on the search page reopens
+  it. The Local Files page replaces its per-file download tables with a
+  compact setup card (components and licences under "What's included"),
+  shown only while something is missing.
 - Settings redesign: on/off settings (code indexing, OCR, reranking,
   search history, GPU background indexing) are real switches beside their
   description instead of text buttons. When the GPU pack is not installed,
