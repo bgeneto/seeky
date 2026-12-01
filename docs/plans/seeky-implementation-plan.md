@@ -726,16 +726,14 @@ run, and every measurement below states the platform it was taken on.
 
 | ID | Action | Unlocks |
 |---|---|---|
-| A1 / B1 | The release asset path: the ONNX Runtime 1.32 runtime asset per platform with its recipe and manifest entry (SPEC-0013-R43), the engine resolving runtime, model, and PDFium from the installed asset set by asset ID (R22), and the first-run default-set plan/apply command with its Folders UI (ADR-0018, ADR-0042). Proof: a release-config engine reaches semantic search from an installed fixture set with no environment variables. **Do not publish**; the changed manifest goes to the Maintainer queue | A release build that can search semantically at all; WP-6.8, WP-6.4's R22, WP-5.11 |
 | A2 / U1 | OCR slice 3 (WP-3.8, N1c): scheduling, typed outcomes, provenance, `source='ocr'` passages | Scanned pages stop being `ImageOnly` |
 | A3 / U2 | Search history in the shell (WP-7.10, N3c): the six commands, the History view, the Settings switch, and the SPEC-0014 R72–R79 named tests | WP-7.10 |
-| A5 / B5, B6 | The missing WP-5.10, WP-6.8, and WP-7.12 named tests (hardware-free, with fakes), then the spec statuses; the NPU surface decision (hide it in 1.0 under ADR-0038) | WP-5.10 Done, WP-7.12 Done |
 | A4 / B2 | The query environment: the engine supplies the clock, the indexed extension set, and the roots, so `ext:`, `in:`, and pt/en relative dates work in the app (SPEC-0010 R13–R22) | WP-4.2 |
-| B | After A1: the rest of U3 (WP-6.8 R45 sizes, WP-7.12 R83 and byte progress), U1 slice 4 (the `OcrPack` manifest entry and switch), then U8 (the `sdc-s` reruns with the deployed embedder) | WP-6.8, WP-7.12, WP-3.1/3.2/3.4/3.7 |
+| B | Wave B: the rest of U3 (WP-6.8 R45 sizes, WP-7.12 R80 installed-size field and R83 byte progress), U1 slice 4 (the `OcrPack` manifest entry and switch), then U8 (the `sdc-s` reruns with the deployed embedder) | WP-6.8, WP-7.12, WP-3.1/3.2/3.4/3.7 |
 | U4 | The WebGPU gate report (WP-5.11) on this workstation's GPU: parity per component, ≥ 2× indexing on `sdc-s`, S5, R6, RSS/VRAM, pack bytes | WP-5.11; the pack can be offered |
 | U1 (slice 5) | OCR Stage B/C on `dev` (O1–O4, S2/S5) with the CPU finalists | ADR-0049 confirmation |
 | C-A1 | The twelve edits the ADR-0041 review requires, then a second review (D-0164). Scheduled after the release candidate: SPEC-0010-R8 stays the order in force meanwhile (D-0172) | A checkout-independent tie order, which D-0099 needs |
-| C-S4 | The traceability sweep: the CI inspection now runs (`tools/spec-tests`, a committed debt ledger in `known-missing.txt`); the sweep itself works that ledger down — 184 names, 17 of them a likely rename — by writing the test or correcting the spec row | Honest spec statuses |
+| C-S4 | The traceability sweep: the CI inspection now runs (`tools/spec-tests`, a committed debt ledger in `known-missing.txt`); the sweep itself works that ledger down — 174 names at 886 enforced — by writing the test or correcting the spec row | Honest spec statuses |
 | B3 | The version scheme: derive the provisioning app version from `CARGO_PKG_VERSION` instead of a hard-coded 0.6.0 (SPEC-0015-R18) | One version everywhere |
 | B8 | `cargo deny` duplicate-crate warnings: dedupe where a `cargo update` can, no ban change | Supply-chain tidiness |
 
