@@ -12,6 +12,19 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Local search history in the desktop shell and UI: six one-call Tauri commands
+  (`record_search`, `list_search_history`, `delete_search_history`,
+  `clear_search_history`, `search_history_enabled`, `set_search_history_enabled`),
+  the keyboard-accessible History disclosure in Search, the Settings toggle with
+  turn-off confirmation dialog, 18 en/pt catalog keys, and all SPEC-0014 R72–R79
+  named tests (WP-7.10, ADR-0045, audit U2/B7,
+  [PR #159](https://github.com/bgeneto/seeky/pull/159)).
+- Semantic-lane OCR scheduling and provenance (WP-3.8 slice 3): typed per-page
+  and per-file OCR outcomes, schema migration step 5 (`user_version` 5)
+  provenance tables, transactional `source='ocr'` passage persistence,
+  governor/concurrency/session lifecycle, `JobFinished.ocr` event summaries, and
+  all 32 SPEC-0009 R11–R15/R19–R22/R25–R28 named tests (audit U1,
+  [PR #158](https://github.com/bgeneto/seeky/pull/158)).
 - Engine-supplied `QueryEnvironment` on both `Engine::search_ranked` and the
   progressive session path: resolves UTC `now` from the engine clock seam,
   distinct indexed `files.ext` values cached per store commit sequence, and
