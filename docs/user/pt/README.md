@@ -15,10 +15,12 @@ enviado para fora.
 | Quero… | Ler |
 |---|---|
 | Iniciar o Seeky, adicionar uma pasta e pesquisar | [Primeiros passos](getting-started.md) |
+| Compilar e instalar o Seeky no Windows | [Build and install on Windows](../build-and-install-windows.md) (em inglês) |
 | Saber o que fica no meu computador e o que usa a rede | [Privacidade](privacy.md) |
 | Resolver um erro ou um índice lento | [Resolução de problemas](troubleshooting.md) |
 
-Versão em inglês: [English](../README.md).
+Versão em inglês: [English](../README.md). O guia de compilação e instalação
+para Windows está disponível apenas em inglês.
 
 ## Estado atual
 

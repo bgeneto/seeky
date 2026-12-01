@@ -12,6 +12,9 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- A Windows build and install guide: prerequisites, PDFium staging, MSI/NSIS
+  output, install and first-run checks, and troubleshooting
+  ([`docs/user/build-and-install-windows.md`](docs/user/build-and-install-windows.md)).
 - CPU OCR pack surface checks and Settings OCR switch (WP-3.8 slice 4):
   `InstalledAssets::ocr_pack_dir()` asset-ID resolution, SPEC-0009-R6 manifest
   licence/O3/forbidden-candidate tests, persisted `ocr.enabled` toggle (default

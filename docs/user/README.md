@@ -14,10 +14,12 @@ is sent anywhere.
 | I want to… | Read |
 |---|---|
 | Launch Seeky, add a folder, and search | [Getting started](getting-started.md) |
+| Build and install Seeky on Windows from source | [Build and install on Windows](build-and-install-windows.md) |
 | Know what stays on my machine and what uses the network | [Privacy](privacy.md) |
 | Fix an error or a slow index | [Troubleshooting](troubleshooting.md) |
 
-Portuguese (European) versions: [Português](pt/README.md).
+Portuguese (European) versions of the user guides: [Português](pt/README.md).
+The Windows build and install guide is English only.
 
 ## Current status
 

@@ -42,6 +42,10 @@ npm install
 npm run tauri dev
 ```
 
+The full Windows build and install procedure, including the PDFium staging step
+and the MSI/NSIS output, is in
+[`docs/user/build-and-install-windows.md`](docs/user/build-and-install-windows.md).
+
 ## Checks
 
 ```powershell

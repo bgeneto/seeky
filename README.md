@@ -81,6 +81,9 @@ Smoke test: add `apps\desktop\demo` as a folder, click **Index**, search
 `contract renewal notice`, then create/rename/delete a file in that folder and
 watch the index update.
 
+Step-by-step Windows build and install (prerequisites, MSI/NSIS output,
+first-run checks): [`docs/user/build-and-install-windows.md`](docs/user/build-and-install-windows.md).
+
 ## Documentation
 
 | Start here | |

@@ -38,6 +38,10 @@ npm install          # also installs the versioned Git hooks
 npm run tauri dev    # the app, with the frontend dev server
 ```
 
+The full Windows build and install procedure (toolchain, PDFium staging, MSI and
+NSIS output, first-run checks) is in
+[`docs/user/build-and-install-windows.md`](../../docs/user/build-and-install-windows.md).
+
 Checks (the same ones CI runs; see [`AGENTS.md`](../../AGENTS.md) §5):
 
 ```powershell
@@ -50,12 +54,15 @@ npm run test:unit
 
 ## Where the engine gets its runtime, model, and PDFium
 
-A **release build** must resolve all three from the installed asset set, by
-asset ID ([SPEC-0013](../../docs/specs/SPEC-0013-provisioning-and-distribution.md)
-R22, R43). That wiring — the ONNX Runtime runtime asset, the embedder pack, and
-the first-run default-set plan/apply command — is the open release blocker
-(WP-6.8): a release build today starts, indexes, and searches **lexically**,
-and reports the semantic model as not ready.
+A **release build** resolves the ONNX Runtime runtime asset, the embedder pack,
+PDFium, the reranker, and the WebGPU plugin by asset ID: from what the
+provisioner installed, or — for PDFium — the copy the installer bundles
+([SPEC-0013](../../docs/specs/SPEC-0013-provisioning-and-distribution.md) R22,
+R43; WP-6.8). `plan_first_run`/`apply_first_run` report and install the missing
+default set. The first public asset set is still a maintainer publish step (plan
+§16 maintainer queue), so a locally built installer can start, index, and search
+**lexically** and report the semantic model as not ready until that set is
+available.
 
 A **debug build** may point at local files instead. These overrides are
 compiled in only for debug, and a release build ignores them:
