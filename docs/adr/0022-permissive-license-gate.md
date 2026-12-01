@@ -1,6 +1,6 @@
 # ADR-0022 — Permissive-license gate for code, models, and data
 
-- **Status:** Accepted (amended by [ADR-0050](0050-opt-in-cuda-acceleration-pack-in-1-0.md): vendor-fetched, user-accepted runtimes)
+- **Status:** Accepted (amended by [ADR-0050](0050-opt-in-cuda-acceleration-pack-in-1-0.md) (superseded) and [ADR-0053](0053-webgpu-replaces-cuda.md): vendor-fetched, user-accepted runtimes)
 - **Date:** 2026-11-27
 
 ## Decision

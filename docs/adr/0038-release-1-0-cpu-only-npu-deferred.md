@@ -1,6 +1,6 @@
 # ADR-0038 — Release 1.0 ships CPU-only; NPU acceleration is deferred
 
-- **Status:** Accepted (maintainer decision, 2026-11-29); decisions 1 and 3 amended by [ADR-0050](0050-opt-in-cuda-acceleration-pack-in-1-0.md) (opt-in CUDA pack in 1.0; NPU stays deferred)
+- **Status:** Accepted (maintainer decision, 2026-11-29); decisions 1 and 3 amended by [ADR-0050](0050-opt-in-cuda-acceleration-pack-in-1-0.md) (superseded) and [ADR-0053](0053-webgpu-replaces-cuda.md) (opt-in WebGPU pack in 1.0; NPU stays deferred)
 - **Date:** 2026-11-29
 - **Related:** [vision](../product/vision.md) P1, P2, §7;
   [ADR-0016](0016-cpu-first-npu-ready-execution.md);
