@@ -22,6 +22,33 @@ Entry format:
 
 ## Entries
 
+### D-0163 — The abandoned code-indexing-toggle branch is reduced to a bug fix against SPEC-0008-R6 (2026-12-01)
+- By: `vibe:orchestrator` (audit H2, U14), no work package: a bug fix
+- Question: the unmerged branch `wp/7.6-code-indexing-toggle` carries SPEC-0002
+  v2.2 and SPEC-0014 v0.6 "code-indexing transport" requirements, an engine
+  accessor/setter and a Settings switch. `main` delivered the same feature under
+  PRs #141/#144, and D-0151 and SPEC-0014 v0.6 now mean other things there
+  (SPEC-0002 R50-R60 are search history). What is salvaged?
+- Options: (A) renumber the whole amendment as a new spec revision and merge
+  it; (B) salvage only what `main` lacks and express it as the bug it is
+  against the requirement text `main` already has; (C) drop the branch.
+- Chosen: (B). `main` already has `Engine::code_indexing`/`set_code_indexing`,
+  the two shell commands and the Settings control (SPEC-0014-R63), and
+  SPEC-0008-R6 already requires that a source file is never extracted, chunked,
+  embedded, or indexed while the setting is off. The one behaviour `main`
+  misses is enforcement on the lane: a `Code` job queued by an enabled session
+  and claimed after the setting was turned off was executed, so a source file
+  gained a row while the setting was off, and a job that committed while the
+  disable path was reading kept its row. Both are fixed inside R6 with the
+  regression test `code_job_claimed_after_disabling_creates_no_row`
+  (`crates/seeky-engine/tests/settings_surfaces.rs`); no requirement text
+  changes, so no acceptance reviewer is needed, and R6's status note records
+  where its tests live and the SPEC-0007 §7 Q11 limit of the removal. Option (A)
+  would rewrite numbers for behaviour that is already specified, which is the
+  lower document claiming more than the higher one (AGENTS section 2).
+- Revert: delete the `wp/7.6-code-indexing-gate` branch. The abandoned worktree
+  and the `wp/7.6-code-indexing-toggle` branch are removed in every option.
+- Links: audit 2026-12-01 H2, U14; SPEC-0008 v0.7 R6; `wp/7.6-code-indexing-gate`
 ### D-0167 — Wave A runs three lanes and A3 waits for A1 on one shared file (2026-12-01)
 - By: `vibe:orchestrator` (audit Wave A), ADR-0029, AGENTS.md §4 "Parallel agents" rule 2
 - Question: the audit's Wave A pairs A1 (the release asset path, which must own

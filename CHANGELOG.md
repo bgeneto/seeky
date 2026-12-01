@@ -37,6 +37,12 @@ roadmap (§6), with the date.
   **Cancelled** (superseded before delivery) and **Deferred (post-1.0)** (moved
   past 1.0), so a phase can be Done with them and `tools/plan-status` stops
   listing cancelled or deferred work packages under "Ready now".
+- The source-code setting now holds on the lane, not only at accept time: a
+  `Code` job that an enabled session queued and a lane claims after the setting
+  was turned off settles as skipped without extraction, and a job that commits
+  while the setting is being turned off removes what it wrote. No source file
+  gains a row while the setting is off (SPEC-0008-R6,
+  `code_job_claimed_after_disabling_creates_no_row`).
 - Agent housekeeping is now a documented part of the definition of done: each
   lane builds into `G:\seeky-targets\<branch>` and keeps scratch files under
   `G:\seeky-scratch\<branch>`, never on C:, and removes its worktree, branch

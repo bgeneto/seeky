@@ -803,6 +803,9 @@ fn walk_root(
     root: &seeky_core::Root,
 ) -> Result<(), IndexerError> {
     let root_path = PathBuf::from(&root.path);
+    // One value per walk, so a flip mid-walk cannot leave the walk inconsistent
+    // with the jobs it enqueued (SPEC-0008-R6).
+    let code_indexing = inner.code_indexing.load(Ordering::Acquire);
     let files = crate::indexer::scan_root(&root_path);
     tracker.scanned(files.len());
     for path in &files {
@@ -810,8 +813,7 @@ fn walk_root(
         let Some(class) = super::ingress::class_of_rel_path(rel_path.as_str()) else {
             continue;
         };
-        if class == super::ingress::FileClass::Code && !inner.code_indexing.load(Ordering::Acquire)
-        {
+        if class == super::ingress::FileClass::Code && !code_indexing {
             continue;
         }
         let Ok(metadata) = std::fs::metadata(path) else {
@@ -1081,7 +1083,31 @@ fn fast_committed_or_settled(
 /// Run one job, record its outcome, and notify the scopes it belongs to.
 fn run_job(inner: &Arc<Inner>, lane: Lane, job: &seeky_core::IndexJob) {
     let started = Instant::now();
-    let execution = inner.executor.execute(job);
+    // The lane gate (SPEC-0008-R6): a source file's job claimed while code
+    // indexing is off is settled as skipped, with no extraction and no row, so
+    // a job queued by an earlier enabled session cannot index a source file
+    // after the setting was turned off.
+    let code_job = super::ingress::class_of_rel_path(job.rel_path.as_str())
+        == Some(super::ingress::FileClass::Code);
+    let gated = code_job && !inner.code_indexing.load(Ordering::Acquire);
+    let execution = if gated {
+        super::JobExecution::uncommitted(JobOutcome::Skipped {
+            reason: seeky_core::JobErrorKind::Unsupported,
+        })
+    } else {
+        inner.executor.execute(job)
+    };
+    if code_job && !gated && !inner.code_indexing.load(Ordering::Acquire) {
+        // The setting was turned off while this job ran. The disable path may
+        // already have read the stored rows, so remove whatever this job
+        // committed; the writer re-reads them inside its transaction.
+        if let Ok(pending) = inner.store.writer().submit(WriteCommand::RemovePath {
+            root_id: job.root_id.clone(),
+            rel_path: job.rel_path.as_str().to_string(),
+        }) {
+            let _ = pending.wait();
+        }
+    }
     if execution.interrupted || execution.partial {
         // The lane stopped at a batch boundary (a query preempted it, or its
         // scope was cancelled) or committed one window of a longer file: the
