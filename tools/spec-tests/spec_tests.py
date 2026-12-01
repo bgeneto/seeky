@@ -140,13 +140,20 @@ def source_index(root: Path = ROOT) -> dict[str, str]:
     for path in root.rglob("*"):
         if path.suffix not in SOURCE_SUFFIXES or not path.is_file():
             continue
-        if any(part in SKIP_DIRS for part in path.parts):
+        # The skip list applies to the tree below the root, never to the root's
+        # own path: a checkout under `.../.claude/worktrees/<lane>` or inside a
+        # directory named `bench` must still be scanned.
+        try:
+            relative = path.relative_to(root)
+        except ValueError:
+            continue
+        if any(part in SKIP_DIRS for part in relative.parts):
             continue
         try:
             text = path.read_text(encoding="utf-8", errors="ignore")
         except OSError:
             continue
-        relative = path.relative_to(root).as_posix()
+        relative = relative.as_posix()
         for regex in (_RUST_FN, _PY_FN, _TEST_TITLE):
             for match in regex.finditer(text):
                 found.setdefault(match.group("name"), relative)

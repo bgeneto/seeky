@@ -112,6 +112,30 @@ class SpecTests(unittest.TestCase):
         )
         self.assertEqual([e["name"] for e in self._result()["missing"]], [])
 
+    def test_a_root_under_a_skipped_directory_name_is_still_scanned(self):
+        # `.claude`, `target`, `bench` and friends are skipped *inside* the tree;
+        # a checkout that lives under one of those names must still be scanned,
+        # or every lane worktree and every nested checkout reports every
+        # enforced name as missing.
+        nested = self.root / ".claude" / "worktrees" / "lane"
+        (nested / "docs" / "specs").mkdir(parents=True)
+        (nested / "docs" / "specs" / "SPEC-9999-fixture.md").write_text(SPEC, encoding="utf-8")
+        (nested / "crates").mkdir()
+        (nested / "crates" / "lib.rs").write_text(
+            "#[test]\nfn written_test() {}\n", encoding="utf-8"
+        )
+        (nested / "target").mkdir()
+        (nested / "target" / "generated.rs").write_text(
+            "#[test]\nfn missing_test() {}\n", encoding="utf-8"
+        )
+        cases, _ = spec_tests.evaluate(nested / "docs" / "specs", nested)
+        result = spec_tests.report(cases, spec_tests.allow_entries(self.allow))
+        self.assertEqual(
+            [entry["name"] for entry in result["missing"]],
+            ["missing_test"],
+            "a test under the root counts, one under a skipped directory does not",
+        )
+
     def test_the_committed_tree_reports_no_unlisted_gap(self):
         cases, _ = spec_tests.evaluate()
         allow = spec_tests.allow_entries(spec_tests.DEFAULT_ALLOW)
