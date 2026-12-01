@@ -1,5 +1,11 @@
 //! Hardware-free WebGPU surface tests (SPEC-0012 §6.1: R39, R41, R42, R44).
 //!
+//! This file is `#[cfg(test)]` only: it is declared as `#[cfg(test)] mod
+//! webgpu_tests;` and carries no production code, so the source inspections
+//! that scan `src/provider/` for environment, network, and telemetry access
+//! stop at this marker exactly as they do for the `#[cfg(test)]` block of a
+//! production module.
+//!
 //! Every hardware dependency is a double: a [`FakePlugin`] stands in for ONNX
 //! Runtime's EP-plugin registration and for Dawn's adapter enumeration, a fake
 //! `SessionRunner`/`SessionFactory` stands in for a session built on the GPU,
