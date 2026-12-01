@@ -27,6 +27,14 @@ roadmap (§6), with the date.
   cancelled.
 
 ### Added
+- Agent housekeeping is now a documented part of the definition of done: each
+  lane builds into `G:\seeky-targets\<branch>` and keeps scratch files under
+  `G:\seeky-scratch\<branch>`, never on C:, and removes its worktree, branch
+  (local and remote), target, and scratch directories once its PR is merged.
+  The orchestrator checks this after every merge. See
+  [`agent-briefs.md`](docs/plans/agent-briefs.md) §1 and §3.
+- `npm run theme:check` is listed with the other checks in `AGENTS.md` §5 and
+  `CONTRIBUTING.md`; CI already runs it.
 - Windows desktop manual validation for Phase 0 and WP-7.4, WP-7.5, and
   WP-7.7. The Phase 0 smoke passed. The report records Phase 7 findings,
   reproduction steps, and acceptance checks for each correction.

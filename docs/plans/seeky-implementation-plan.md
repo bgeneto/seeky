@@ -739,9 +739,9 @@ finished items and add the next ones, so this list never points at done work.
   filter counts and fields, stale search and preview state, locators, Settings
   contrast, and WebView query suggestions. The [Windows desktop validation](../validation/2026-12-01-desktop-manual-validation.md)
   gives reproduction and acceptance checks for F1–F8.
-- Repeat affected checks in the native shell after the fixes. Complete the
-  remaining SPEC-0014 §6.4 provisioning, reranked-reorder, and hardware
-  checks before closing WP-7.4, WP-7.5, or WP-7.7.
+- Repeat the affected native checks after the fixes. Close each WP after
+  its own §6.4 checks pass. WP-7.4 still needs provisioning and AC-loss
+  evidence. WP-7.7 still needs the reranked-reorder check.
 
 ### Maintainer queue (ADR-0029)
 

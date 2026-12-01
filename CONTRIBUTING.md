@@ -55,6 +55,7 @@ cargo deny check             # bans, licenses, advisories, sources
 cd apps\desktop
 npm run build
 npm run format:check      # Prettier; `npm run format` fixes
+npm run theme:check       # exactly two themes, no stray colours
 npm run i18n:check        # en/pt catalog parity
 npm run test:unit         # frontend unit tests (node --test)
 ```

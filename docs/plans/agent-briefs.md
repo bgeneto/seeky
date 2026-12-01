@@ -123,6 +123,14 @@ LOOP
    e. If review fails: comment on the PR with exact required changes and
       send them to the worker; never fix a worker's code yourself unless the
       fix is a one-line record or formatting issue.
+   f. After the merge, verify the worker's housekeeping yourself:
+      `git worktree list`, G:\seeky-targets, G:\seeky-scratch, and that the
+      branch is gone locally and on origin. Finish whatever it skipped.
+      Every lane builds into G:\seeky-targets\<branch> and keeps temporary
+      files under G:\seeky-scratch\<branch>, never on C:; stop a lane whose
+      drive drops below 30 GB free. Never delete another lane's worktree,
+      untracked data, or the bench inputs under %LOCALAPPDATA%\seeky-dev
+      (publish-*, wp17m, llm, datasets).
 6. Spec and ADR PRs: start an acceptance reviewer in a separate session
    (a different model family when available) with AGENTS §4 step 2. On
    approval, set the delegated status line, add a decision-log entry, and
@@ -264,6 +272,24 @@ Rules:
   secrets. Use <repo>, %APPDATA%, %LOCALAPPDATA% in docs.
 - Fresh worktree setup: `npm --prefix apps/desktop install` (enables the
   hooks and Prettier). The first Rust build takes a while.
+
+HOUSEKEEPING (mandatory, part of the definition of done):
+- Build into one target directory per lane, on a drive with space
+  (G:\seeky-targets\<branch>), never C:. Put temporary files under
+  G:\seeky-scratch\<branch>. Stop and report if the drive has < 30 GB free.
+- When your PR is merged (or abandoned), in this order:
+  1. git -C <worktree> status --short   -> must be empty; otherwise stop.
+  2. git rev-list --count origin/main..<branch> -> 0, or the PR is MERGED.
+  3. git worktree remove <worktree>; git worktree prune
+  4. git branch -D <branch>; git push origin --delete <branch>
+  5. Remove G:\seeky-targets\<branch> and G:\seeky-scratch\<branch>.
+- Never delete: another lane's worktree or untracked data, bench inputs under
+  %LOCALAPPDATA%\seeky-dev (publish-*, wp17m, llm, datasets), or anything a
+  running process writes to.
+- Your final report ends with "Housekeeping: done (<GB> freed)" or the reason
+  it was not done. The orchestrator checks `git worktree list` and the
+  target/scratch roots after every merge and finishes what you skip.
+
 - When done: open a PR with .github/pull_request_template.md filled in,
   titled "WP-x.y: <summary>" (or "SPEC-NNNN: draft"). Body: summary;
   a table of requirement ID → test name; the commands you ran and their
