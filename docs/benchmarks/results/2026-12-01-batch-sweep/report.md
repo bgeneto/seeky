@@ -86,8 +86,12 @@ Lexical-only floor (no embedder): 8110 documents, 8344 passages in 17.7 s (471.0
 ## 4. Decision and follow-ups
 
 Ship `DEFAULT_INDEXING_BATCH_SIZE = 128` and `DEFAULT_INDEXING_BATCH_TOKENS =
-32_768`, used by `GovernorHint`, `SessionConfig`, and the embedder's initial
-caps (D-0184). The remaining semantic-lane time is per-job store work (about
+32_768` for the pipeline window (`GovernorHint`, D-0184). What the sweep varied
+is that window only: the embedder kept its 32-passage / 8,192-token
+micro-batches throughout, because no production code calls
+`apply_governor_hint`. A follow-up run that also raised the micro-batch to 128
+was slower (CPU 73.7–75.7, WebGPU 137.1–141.7 passages/s, three runs each), so
+the micro-batch stays at 32. The remaining semantic-lane time is per-job store work (about
 24 s of the 55 s run outside embedding, companions, and commits). That is the
 next lever after 1.0.
 

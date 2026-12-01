@@ -749,8 +749,8 @@ impl Default for SessionConfig {
             query_intra_op_threads: default_query_threads(),
             indexing_intra_op_threads: default_indexing_threads(),
             inter_op_threads: 1,
-            indexing_max_batch_size: indexing_batch_defaults().0,
-            indexing_max_batch_tokens: indexing_batch_defaults().1,
+            indexing_max_batch_size: 32,
+            indexing_max_batch_tokens: 8192,
             truncation_dimension: None,
             allow_review_required_license: false,
         }

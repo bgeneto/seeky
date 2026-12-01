@@ -671,8 +671,8 @@ pub struct SessionConfig {
     pub query_intra_op_threads: usize,    // provisional default: min(physical_cores, 8)
     pub indexing_intra_op_threads: usize, // provisional default: max(1, physical_cores / 2)
     pub inter_op_threads: usize,          // default: 1
-    pub indexing_max_batch_size: usize,   // default: 128 (ADR-0056)
-    pub indexing_max_batch_tokens: usize, // default: 32768 (ADR-0056)
+    pub indexing_max_batch_size: usize,   // default: 32
+    pub indexing_max_batch_tokens: usize, // default: 8192
     pub truncation_dimension: Option<u32>,// optional Matryoshka dimension
     pub allow_review_required_license: bool, // default: false
 }
@@ -1430,7 +1430,6 @@ Per `AGENTS.md` §2, conflicts are reported rather than silently resolved:
 
 | Version | Date | Change |
 |---|---|---|
-| 1.2 | 2026-12-01 | Records only: the §4 `SessionConfig` default comments now read 128 passages / 32,768 tokens ([ADR-0056](../adr/0056-indexing-batch-window-default.md)); no requirement text changes. |
 | 1.2 | 2026-12-01 | Traceability (audit C-S4): R16 names the existing test `auto_is_cpu_only_without_measurements` (`crates/seeky-core/src/provider/tests.rs`; SPEC-0012 now owns the Auto resolution) instead of the unwritten `auto_provider_resolves_to_cpu_in_v1`; no requirement text changes |
 | 1.2 | 2026-11-30 | Replaces the removed `Cuda` provider kind with `WebGpu` in R16 and the §4.1 enum, following [ADR-0053](../adr/0053-webgpu-replaces-cuda.md); no manifest field, parity tuple, or index-generation rule changes. |
 | 1.1 | 2026-11-29 | `OcrEngine` extended additively for [SPEC-0009](SPEC-0009-ocr-asset-pack.md) (that spec's §7.1 A-1, decision log D-0040): required `identity() -> &OcrCapabilityIdentity` as the provenance source, `descriptor()` narrowed to `Option<&ActiveModelDescriptor>` with a `None` default, `tier()` → `CpuDefault`, `supported_languages()` → `&[]` ("not declared"), `unload()` → no-op, and required `recognize_page_detailed() -> OcrPageText` with `recognize_page` kept as a delegating provided method; new core types `OcrLine`, `OcrPageText`, `OcrTier`, and `OcrCapabilityIdentity`, so the OS component reports an identifier and no model descriptor. **Source-breaking** for a v1.0 implementer; no implementation exists in the workspace and nothing else in the manifest, parity, or adapter contracts changes. No sampling or user-prompt API. No requirement ID added or changed; the §6.1 rows of SPEC-0009 verify the behavior. |
