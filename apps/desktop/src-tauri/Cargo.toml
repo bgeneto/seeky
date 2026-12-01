@@ -35,6 +35,9 @@ tauri-build = { workspace = true }
 [dependencies]
 anyhow = { workspace = true }
 seeky-engine = { path = "../../../crates/seeky-engine" }
+# WP-6.8: the shell owns the provisioner and its real transport; the engine
+# only reads the capability/pack surface. `http` is the OS-trust transport.
+seeky-provision = { path = "../../../crates/seeky-provision", features = ["http"] }
 serde = { workspace = true }
 # `EngineConfigSnapshot` is not `Serialize`; the shell carries its canonical
 # document as a JSON value (SPEC-0014 §4.8.2). Already in the workspace lock.

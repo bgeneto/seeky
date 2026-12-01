@@ -1,0 +1,41 @@
+{
+  "asset": "ep/webgpu/0.6.0-macos-arm64",
+  "files": [
+    {
+      "path": "ep/webgpu/0.6.0/macos-arm64/libonnxruntime_providers_webgpu.dylib",
+      "from": {
+        "wheel_member": {
+          "url": "https://files.pythonhosted.org/packages/b7/36/87398c782af00f7f49efbff0b2e17f650b22788939e9b440a3e576ff73db/onnxruntime_ep_webgpu-0.6.0-py3-none-macosx_14_0_universal2.whl",
+          "sha256": "a4cb7f57f74dcebf6b420413dbc6c7624fa8153ff546dbff2a21109935274cc5",
+          "member": "onnxruntime_ep_webgpu/libonnxruntime_providers_webgpu.dylib"
+        }
+      }
+    },
+    {
+      "path": "ep/webgpu/0.6.0/macos-arm64/LICENSE.txt",
+      "from": {
+        "wheel_member": {
+          "url": "https://files.pythonhosted.org/packages/b7/36/87398c782af00f7f49efbff0b2e17f650b22788939e9b440a3e576ff73db/onnxruntime_ep_webgpu-0.6.0-py3-none-macosx_14_0_universal2.whl",
+          "sha256": "a4cb7f57f74dcebf6b420413dbc6c7624fa8153ff546dbff2a21109935274cc5",
+          "member": "onnxruntime_ep_webgpu-0.6.0.dist-info/licenses/LICENSE"
+        }
+      }
+    },
+    {
+      "path": "ep/webgpu/0.6.0/macos-arm64/ThirdPartyNotices.txt",
+      "from": {
+        "wheel_member": {
+          "url": "https://files.pythonhosted.org/packages/b7/36/87398c782af00f7f49efbff0b2e17f650b22788939e9b440a3e576ff73db/onnxruntime_ep_webgpu-0.6.0-py3-none-macosx_14_0_universal2.whl",
+          "sha256": "a4cb7f57f74dcebf6b420413dbc6c7624fa8153ff546dbff2a21109935274cc5",
+          "member": "onnxruntime_ep_webgpu-0.6.0.dist-info/licenses/ThirdPartyNotices.txt"
+        }
+      }
+    },
+    {
+      "path": "ep/webgpu/0.6.0/macos-arm64/SEEKY-NOTICE.txt",
+      "from": {
+        "recipe": "SEEKY-NOTICE.txt"
+      }
+    }
+  ]
+}

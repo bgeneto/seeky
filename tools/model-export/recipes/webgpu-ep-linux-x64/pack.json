@@ -1,0 +1,41 @@
+{
+  "asset": "ep/webgpu/0.6.0-linux-x64",
+  "files": [
+    {
+      "path": "ep/webgpu/0.6.0/linux-x64/libonnxruntime_providers_webgpu.so",
+      "from": {
+        "wheel_member": {
+          "url": "https://files.pythonhosted.org/packages/98/57/656e7b4071d754674fc9f749bcd9dc0229efc685b084ca71932a34d7cad4/onnxruntime_ep_webgpu-0.6.0-py3-none-manylinux_2_28_x86_64.whl",
+          "sha256": "791d991f2779ae23cdd273d4689413e798080cfa4b736012ec53da8cd14a7c79",
+          "member": "onnxruntime_ep_webgpu/libonnxruntime_providers_webgpu.so"
+        }
+      }
+    },
+    {
+      "path": "ep/webgpu/0.6.0/linux-x64/LICENSE.txt",
+      "from": {
+        "wheel_member": {
+          "url": "https://files.pythonhosted.org/packages/98/57/656e7b4071d754674fc9f749bcd9dc0229efc685b084ca71932a34d7cad4/onnxruntime_ep_webgpu-0.6.0-py3-none-manylinux_2_28_x86_64.whl",
+          "sha256": "791d991f2779ae23cdd273d4689413e798080cfa4b736012ec53da8cd14a7c79",
+          "member": "onnxruntime_ep_webgpu-0.6.0.dist-info/licenses/LICENSE"
+        }
+      }
+    },
+    {
+      "path": "ep/webgpu/0.6.0/linux-x64/ThirdPartyNotices.txt",
+      "from": {
+        "wheel_member": {
+          "url": "https://files.pythonhosted.org/packages/98/57/656e7b4071d754674fc9f749bcd9dc0229efc685b084ca71932a34d7cad4/onnxruntime_ep_webgpu-0.6.0-py3-none-manylinux_2_28_x86_64.whl",
+          "sha256": "791d991f2779ae23cdd273d4689413e798080cfa4b736012ec53da8cd14a7c79",
+          "member": "onnxruntime_ep_webgpu-0.6.0.dist-info/licenses/ThirdPartyNotices.txt"
+        }
+      }
+    },
+    {
+      "path": "ep/webgpu/0.6.0/linux-x64/SEEKY-NOTICE.txt",
+      "from": {
+        "recipe": "SEEKY-NOTICE.txt"
+      }
+    }
+  ]
+}

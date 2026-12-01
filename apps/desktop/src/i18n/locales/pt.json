@@ -400,7 +400,7 @@
   "settings.packs.state.failed": "Requer atenção",
   "settings.packs.size": "Tamanho do download",
   "settings.packs.licence": "Licença",
-  "settings.packs.note": "Opcional. Nada é baixado por esta tela.",
+  "settings.packs.note": "Opcional. O pacote de GPU só é baixado quando você escolhe Instalar.",
   "settings.notices.title": "Avisos de terceiros",
   "settings.notices.description": "Licenças dos componentes neste computador. Nada é buscado para mostrar esta lista.",
   "settings.notices.empty": "Não há avisos registrados para esta instalação.",
@@ -452,5 +452,7 @@
   "settings.packs.webgpu.offer.action.openSettings": "Abrir Configurações",
   "settings.provider.option.webgpu": "WebGPU (qualquer GPU compatível)",
   "provisioning.error.webgpuPackUnavailable": "Esta plataforma não tem pacote WebGPU. O Seeky usará a CPU.",
-  "provisioning.error.webgpuPackIncomplete": "Um arquivo obrigatório do pacote de GPU está ausente ou corrompido. Tente instalar novamente."
+  "provisioning.error.webgpuPackIncomplete": "Um arquivo obrigatório do pacote de GPU está ausente ou corrompido. Tente instalar novamente.",
+  "errors.settings.pack": "Não foi possível atualizar o pacote de GPU.",
+  "settings.packs.webgpu.status.removing": "Removendo pacote de GPU…"
 }

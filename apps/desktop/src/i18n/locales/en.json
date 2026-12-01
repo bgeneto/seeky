@@ -400,7 +400,7 @@
   "settings.packs.state.failed": "Needs attention",
   "settings.packs.size": "Download size",
   "settings.packs.licence": "Licence",
-  "settings.packs.note": "Optional. Nothing is downloaded from this screen.",
+  "settings.packs.note": "Optional. The GPU pack downloads only when you choose Install.",
   "settings.notices.title": "Third-party notices",
   "settings.notices.description": "Licences for the components on this computer. Nothing is fetched to show this list.",
   "settings.notices.empty": "No notices are recorded for this installation.",
@@ -452,5 +452,7 @@
   "settings.packs.webgpu.offer.action.openSettings": "Open Settings",
   "settings.provider.option.webgpu": "WebGPU (any supported GPU)",
   "provisioning.error.webgpuPackUnavailable": "This platform has no WebGPU pack. Seeky will use the CPU.",
-  "provisioning.error.webgpuPackIncomplete": "A required GPU pack file is missing or corrupt. Try installing again."
+  "provisioning.error.webgpuPackIncomplete": "A required GPU pack file is missing or corrupt. Try installing again.",
+  "errors.settings.pack": "Couldn’t update the GPU pack.",
+  "settings.packs.webgpu.status.removing": "Removing GPU pack…"
 }

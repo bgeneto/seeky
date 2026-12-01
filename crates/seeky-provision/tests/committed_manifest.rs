@@ -6,7 +6,7 @@
 //! fixture is the committed file, not a synthetic one: it is the artifact the
 //! publisher will upload and the client will install.
 
-use seeky_core::{CpuIsaLevel, FileRole, LicenseStatus, PlatformArch, PlatformOs};
+use seeky_core::{AssetClass, CpuIsaLevel, FileRole, LicenseStatus, PlatformArch, PlatformOs};
 use seeky_provision::{
     DEFAULT_CHANNEL, DEFAULT_SET_LIMIT_BYTES, LicenseGate, ManifestSource, TargetProfile,
     load_trusted_manifest, select_default_set,
@@ -83,8 +83,15 @@ fn hex(digest: &[u8; 32]) -> String {
 fn committed_manifest_pins_the_default_embedder_pack() {
     let verified = trusted();
     let assets = &verified.manifest().assets;
-    assert_eq!(assets.len(), 1, "the stable channel pins exactly one asset");
-    let asset = &assets[0];
+    assert_eq!(
+        assets.len(),
+        4,
+        "the stable channel pins the embedder and three WebGPU packs"
+    );
+    let asset = assets
+        .iter()
+        .find(|asset| asset.id.as_str() == PACK)
+        .expect("the embedder asset is pinned");
     assert_eq!(asset.id.as_str(), PACK);
     assert_eq!(asset.class, seeky_core::AssetClass::EmbeddingModel);
     assert_eq!(asset.version, "c721113d");
@@ -116,7 +123,12 @@ fn committed_manifest_pins_the_default_embedder_pack() {
 #[test]
 fn committed_pack_licence_is_allowed_and_self_contained() {
     let verified = trusted();
-    let asset = &verified.manifest().assets[0];
+    let asset = verified
+        .manifest()
+        .assets
+        .iter()
+        .find(|asset| asset.id.as_str() == PACK)
+        .expect("the embedder asset is pinned");
     assert_eq!(asset.license.spdx, "MIT");
     assert_eq!(asset.license.status, LicenseStatus::Allowed);
     assert_eq!(
@@ -143,7 +155,13 @@ fn committed_default_set_is_the_pack_and_fits_d2() {
     );
     assert!(set.runtime.is_none(), "no runtime asset is pinned yet");
     assert!(set.reranker.is_none(), "no reranker asset is pinned yet");
-    assert!(set.skipped.is_empty());
+    // The default set has no optional pack; the other platforms' WebGPU packs
+    // are reported as skipped, never selected.
+    assert!(
+        set.skipped
+            .iter()
+            .all(|skipped| skipped.id.as_str().starts_with("ep/webgpu/"))
+    );
 
     // The ONNX Runtime CPU asset the WP-0.6 gate measured (SPEC-0013 4.1).
     let runtime_bytes = 14_877_304_u64;
@@ -154,6 +172,118 @@ fn committed_default_set_is_the_pack_and_fits_d2() {
         pack_bytes.expect("no overflow") + runtime_bytes < DEFAULT_SET_LIMIT_BYTES,
         "pack plus CPU runtime must fit D2"
     );
+}
+
+/// The three platform packs SPEC-0013-R40 names.
+const WEBGPU: [(&str, &str, &str); 3] = [
+    ("ep/webgpu/0.6.0-windows-x64", "windows", "x86_64"),
+    ("ep/webgpu/0.6.0-linux-x64", "linux", "x86_64"),
+    ("ep/webgpu/0.6.0-macos-arm64", "macos", "aarch64"),
+];
+
+// SPEC-0013-R39: each pack is a normal MIT execution-provider asset with the
+// standard Seeky origin, no vendor terms, and no archive member.
+#[test]
+fn webgpu_pack_is_a_normal_allowed_asset() {
+    let verified = trusted();
+    for (id, os, arch) in WEBGPU {
+        let asset = verified
+            .manifest()
+            .assets
+            .iter()
+            .find(|asset| asset.id.as_str() == id)
+            .unwrap_or_else(|| panic!("{id} is pinned"));
+        assert_eq!(asset.class, AssetClass::ExecutionProvider);
+        assert_eq!(asset.provider, "webgpu");
+        assert_eq!(asset.version, "0.6.0");
+        assert_eq!(asset.platform.os.as_str(), os);
+        assert_eq!(asset.platform.arch.as_str(), arch);
+        assert!(asset.platform.isa_min.is_none());
+        assert!(asset.hardware.is_none());
+        assert_eq!(asset.license.spdx, "MIT");
+        assert_eq!(asset.license.status, LicenseStatus::Allowed);
+        assert_eq!(
+            LicenseGate::new().check_asset(asset),
+            Ok(LicenseStatus::Allowed)
+        );
+        let paths: Vec<&str> = asset.files.iter().map(|file| file.path.as_str()).collect();
+        assert!(paths.contains(&asset.license.license_file.as_str()));
+        assert!(paths.contains(&asset.license.notice_file.as_str()));
+        assert!(
+            asset
+                .files
+                .iter()
+                .any(|file| file.role == FileRole::RuntimeLib)
+        );
+        assert!(!asset.has_model_json(), "a pack is not a model");
+    }
+}
+
+// SPEC-0013-R39: every pack file is fetched as `<source>/<sha256>`; the
+// manifest never names a vendor archive, a second origin, or terms.
+#[test]
+fn webgpu_pack_files_are_content_addressed() {
+    let verified = trusted();
+    let mut digests = std::collections::HashSet::new();
+    for asset in verified
+        .manifest()
+        .assets
+        .iter()
+        .filter(|asset| asset.class == AssetClass::ExecutionProvider)
+    {
+        for file in &asset.files {
+            assert!(
+                !file.path.ends_with(".zip")
+                    && !file.path.ends_with(".tar")
+                    && !file.path.ends_with(".whl")
+                    && !file.path.ends_with(".7z"),
+                "{} must be a plain file, not an archive",
+                file.path
+            );
+            assert!(
+                !file.path.contains("http"),
+                "{} must be a POSIX-relative path",
+                file.path
+            );
+            let digest = hex(&file.sha256);
+            assert_eq!(digest.len(), 64);
+            assert!(
+                digest
+                    .chars()
+                    .all(|character| character.is_ascii_hexdigit()
+                        && !character.is_ascii_uppercase()),
+                "the release name is lowercase SHA-256"
+            );
+            digests.insert(digest);
+        }
+    }
+    // 15 pack files collapse to 11 content-addressed release names: the Seeky
+    // notice is shared by all three platforms, and the Linux/macOS licence and
+    // upstream notice are each shared by two.
+    assert_eq!(digests.len(), 11);
+}
+
+// SPEC-0013-R39: the committed pack has no vendor origin, vendor terms, or
+// vendor acceptance field.
+#[test]
+fn webgpu_pack_has_no_vendor_origin_or_terms() {
+    let text = std::str::from_utf8(COMMITTED)
+        .expect("utf-8")
+        .to_ascii_lowercase();
+    for forbidden in [
+        "nvidia",
+        "cuda",
+        "vendor_user_accepted",
+        "vendor-accept",
+        "redist_origin",
+        "acceptance.json",
+        "developer.nvidia.com",
+    ] {
+        assert!(
+            !text.contains(forbidden),
+            "the committed manifest must not name `{forbidden}`"
+        );
+    }
 }
 
 // The publisher re-emits the manifest as canonical JSON (sorted keys, compact,

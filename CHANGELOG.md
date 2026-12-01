@@ -27,6 +27,16 @@ roadmap (§6), with the date.
   cancelled.
 
 ### Added
+- **WebGPU pack provisioning and Settings install/remove (WP-6.8, WP-7.12).**
+  Three platform `execution-provider` assets are staged from the pinned
+  `onnxruntime-ep-webgpu` 0.6.0 wheels with their MIT licence, upstream
+  third-party notices, and a Seeky component notice naming ONNX Runtime,
+  Dawn, DXC, and the Agility SDK; published as 17 content-addressed files to
+  the draft `assets-stable-2026.12.01` release and pinned in the committed
+  manifest. `Provisioner::plan_pack`/`remove_pack`, the engine pack control,
+  the shell commands, and the Settings buttons now install, remove, and report
+  the restart requirement. The ONNX Runtime 1.32 runtime asset and the
+  first-run default-set wiring remain open.
 - Settings commands for notices, optional-pack size and licence, source-code
   indexing, the provider policy, the CUDA offer dismissal, and whether the
   GPU may be used for background indexing. Settings now shows notices, pack

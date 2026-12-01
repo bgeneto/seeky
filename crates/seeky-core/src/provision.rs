@@ -90,12 +90,21 @@ impl AssetClass {
 #[serde(rename_all = "snake_case")]
 pub enum FileRole {
     RuntimeLib,
+    /// A runtime data file that sits beside the main library, such as the DXC
+    /// shader compiler the Windows WebGPU plugin loads (SPEC-0013-R39).
+    RuntimeData,
+    /// A secondary runtime file, such as the Agility SDK core (SPEC-0013-R39).
+    RuntimeAuxiliary,
     ModelJson,
     Tokenizer,
     Onnx,
     Parity,
     License,
+    /// The Seeky asset's own NOTICE.
     Notice,
+    /// An upstream third-party notice that ships beside the asset's own
+    /// NOTICE, such as the WebGPU plugin's `ThirdPartyNotices.txt`.
+    ThirdPartyNotice,
     Other,
 }
 
@@ -105,12 +114,15 @@ impl FileRole {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::RuntimeLib => "runtime_lib",
+            Self::RuntimeData => "runtime_data",
+            Self::RuntimeAuxiliary => "runtime_auxiliary",
             Self::ModelJson => "model_json",
             Self::Tokenizer => "tokenizer",
             Self::Onnx => "onnx",
             Self::Parity => "parity",
             Self::License => "license",
             Self::Notice => "notice",
+            Self::ThirdPartyNotice => "third_party_notice",
             Self::Other => "other",
         }
     }

@@ -441,6 +441,51 @@ describe("optional packs and privacy (SPEC-0014 R46, R47)", () => {
     );
   });
 
+  test("webgpu_pack_row_installs_through_the_engine", async () => {
+    const { fake } = await mountSettings("en", {
+      capabilities: {
+        capabilities: defaultCapabilities(),
+        packs: [
+          {
+            id: "ep/webgpu/0.6.0",
+            kind: "webgpu",
+            bytes: 20_000_000,
+            spdx: "MIT",
+            installed: false,
+          },
+        ],
+      },
+    });
+    assert.ok(screen.getByText("GPU acceleration (WebGPU)"));
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Install GPU pack" }));
+    await settle();
+    assert.ok(fake.commands().includes("install_webgpu_pack"));
+  });
+
+  test("webgpu_pack_row_removes_through_the_engine", async () => {
+    const { fake } = await mountSettings("en", {
+      capabilities: {
+        capabilities: defaultCapabilities(),
+        packs: [
+          {
+            id: "ep/webgpu/0.6.0",
+            kind: "webgpu",
+            bytes: 20_000_000,
+            spdx: "MIT",
+            installed: true,
+          },
+        ],
+      },
+    });
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Remove GPU pack" }));
+    await settle();
+    assert.ok(fake.commands().includes("remove_webgpu_pack"));
+  });
+
   test("visual_pack_entry_is_absent_without_the_pack", async () => {
     const capabilities = defaultCapabilities().map(([kind, state]) =>
       kind === "ocr" ? [kind, "ready"] : [kind, state],

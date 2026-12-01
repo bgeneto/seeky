@@ -98,17 +98,26 @@ not the end-to-end `sdc-s` gate.
 
 ## 5. Pack size and licence
 
-| Item | Windows x64 | Linux x64 |
-|---|---:|---:|
-| `onnxruntime-ep-webgpu` 0.6.0 archive | 18.1 MB | 7.2 MB |
-| `onnxruntime_providers_webgpu` library | 14.0 MB | not measured |
-| DXC (`dxcompiler.dll`) | 18.0 MB | — |
-| Agility files (`D3D12Core`, `d3d12SDKLayers`) | 5.8 + 5.7 MB | — |
-| CUDA stack (ADR-0050 estimate, for scale) | 1.5–2.5 GB installed | 1.5–2.5 GB |
+| Item | Windows x64 | Linux x64 | macOS arm64 |
+|---|---:|---:|---:|
+| `onnxruntime-ep-webgpu` 0.6.0 wheel | 18,122,790 B (18.1 MB) | 7,244,584 B (7.2 MB) | 5,069,045 B (5.1 MB) |
+| `onnxruntime_providers_webgpu` library | 14,026,040 B | 17,387,560 B | 15,024,432 B |
+| DXC (`dxcompiler.dll`) | 17,986,360 B | — | — |
+| Agility files (`D3D12Core`, `d3d12SDKLayers`) | 5,814,072 + 5,680,992 B | — | — |
+| Licence + notices (upstream + Seeky component notice) | 343,577 B | 337,231 B | 337,231 B |
+| **Installed pack** | **43,851,041 B (43.9 MB)** | **17,724,791 B (17.7 MB)** | **15,361,663 B (15.4 MB)** |
+| CUDA stack (ADR-0050 estimate, for scale) | 1.5–2.5 GB installed | 1.5–2.5 GB | — |
 
-The Windows installed tree is therefore larger than the archive; WP-6.8
-measures the exact published pack and WP-5.11 reports it. The plugin and ORT are
-MIT; there is no vendor terms acceptance.
+The pack is a normal MIT `ExecutionProvider` asset in the committed manifest
+(`stable-2026.12.01`, canonical SHA-256 `a65cf942…`) and is uploaded to the
+draft `assets-stable-2026.12.01` release as 17 content-addressed files (21
+manifest files, including the model). The plugin, DXC, and Agility files come
+from the same pinned PyPI wheels; the recipes reproduce them byte-for-byte in
+CI. Each pack also carries `SEEKY-NOTICE.txt`, which names ONNX Runtime, Dawn,
+DXC, and the Agility SDK together with the upstream `ThirdPartyNotices.txt`.
+The ONNX Runtime 1.32 runtime asset is not yet in the manifest, so the full
+first-run set is a separate WP-6.8 remainder. There is no vendor terms
+acceptance.
 
 ## 6. Gate status (WP-5.11)
 
@@ -119,7 +128,7 @@ MIT; there is no vendor terms acceptance.
 | S5 interference ≤ 1.5 with WebGPU indexing | **Not measured** |
 | R6 warm-cache cold start ≤ 3 s | **Not measured** |
 | Peak RSS / peak VRAM | **Not measured** |
-| Pack download/installed bytes per platform | Partially measured (archive + local tree; Linux/macOS pending) |
+| Pack download/installed bytes per platform | **Measured** for Windows, Linux, and macOS; published to the draft asset release |
 | Linux x64 (Vulkan) and macOS arm64 (Metal) | Not run in this report |
 
 The pack must not be described as passing the 1.0 shipping gate until the

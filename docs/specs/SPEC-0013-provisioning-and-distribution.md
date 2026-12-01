@@ -271,7 +271,11 @@ Rules:
 pub struct AssetId(pub String);          // e.g. "embed/example-multilingual/2026.12"
 
 pub enum AssetClass { Runtime, ExecutionProvider, EmbeddingModel, RerankerModel, OcrPack, VisualPack, Notices }
-pub enum FileRole { RuntimeLib, ModelJson, Tokenizer, Onnx, Parity, License, Notice, Other }
+pub enum FileRole {
+    RuntimeLib, RuntimeData, RuntimeAuxiliary,
+    ModelJson, Tokenizer, Onnx, Parity,
+    License, Notice, ThirdPartyNotice, Other,
+}
 
 pub struct AssetFile { pub role: FileRole, pub path: String, pub bytes: u64, pub sha256: [u8; 32] }
 

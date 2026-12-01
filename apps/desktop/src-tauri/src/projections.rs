@@ -416,6 +416,28 @@ pub(crate) fn set_use_gpu_for_background_indexing(
         .map_err(|error| error.to_string())
 }
 
+/// SPEC-0013-R39–R41, SPEC-0014-R80–R81: install the opt-in WebGPU pack.
+#[tauri::command]
+pub(crate) async fn install_webgpu_pack(state: State<'_, Engine>) -> Result<bool, String> {
+    let engine = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || engine.install_webgpu_pack())
+        .await
+        .map_err(|error| format!("install task failed: {error}"))?
+        .map_err(|error| error.to_string())?;
+    Ok(true)
+}
+
+/// SPEC-0013-R41, SPEC-0014-R81: remove the installed WebGPU pack.
+#[tauri::command]
+pub(crate) async fn remove_webgpu_pack(state: State<'_, Engine>) -> Result<bool, String> {
+    let engine = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || engine.remove_webgpu_pack())
+        .await
+        .map_err(|error| format!("remove task failed: {error}"))?
+        .map_err(|error| error.to_string())?;
+    Ok(false)
+}
+
 /// SPEC-0014-R52: the preview's secondary action; reveals, never opens.
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
@@ -823,7 +845,19 @@ mod tests {
     fn settings_projections_match_the_golden_json() {
         let scratch = Scratch::new("settings-golden");
         let engine = open_lexical(&scratch, "data");
-        let capabilities = serde_json::to_value(capabilities_projection(&engine)).expect("json");
+        let mut capabilities =
+            serde_json::to_value(capabilities_projection(&engine)).expect("json");
+        // The WebGPU pack is platform-specific; the golden keeps the stable
+        // capability shape, and the pack list is asserted separately below.
+        assert_eq!(
+            engine
+                .optional_packs()
+                .iter()
+                .filter(|pack| pack.kind == "webgpu")
+                .count(),
+            1
+        );
+        capabilities["packs"] = serde_json::json!([]);
         assert_eq!(capabilities, golden("capabilities-projection.json"));
         let diagnostics = serde_json::to_value(provider_diagnostics_view(&engine)).expect("json");
         assert_eq!(diagnostics, golden("provider-diagnostics-view.json"));

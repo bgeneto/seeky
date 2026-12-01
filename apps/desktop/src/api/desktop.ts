@@ -95,6 +95,8 @@ export const COMMANDS = {
   setCodeIndexing: "set_code_indexing",
   dismissWebgpuPackOffer: "dismiss_webgpu_pack_offer",
   resetWebgpuPackOffer: "reset_webgpu_pack_offer",
+  installWebgpuPack: "install_webgpu_pack",
+  removeWebgpuPack: "remove_webgpu_pack",
   setProviderPolicy: "set_provider_policy",
 } as const;
 
@@ -169,6 +171,10 @@ export interface SettingsApi {
   dismissWebgpuPackOffer(): Promise<boolean>;
   /** R62: clear the dismissal so the engine may raise the offer again. */
   resetWebgpuPackOffer(): Promise<boolean>;
+  /** R80-R81: install the opt-in WebGPU pack. The reply is `installed`. */
+  installWebgpuPack(): Promise<boolean>;
+  /** R80-R81: remove the installed WebGPU pack. The reply is `installed`. */
+  removeWebgpuPack(): Promise<boolean>;
   /** R43: policy for new sessions. Does not register a WebGPU provider. */
   setProviderPolicy(policy: ProviderPolicyName): Promise<ProviderPolicyView>;
   /** R46: a capability transition re-reads the projection (§4.8.2). */
@@ -393,6 +399,14 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
       const value = await transport.invoke<unknown>(
         COMMANDS.resetWebgpuPackOffer,
       );
+      return value === true;
+    },
+    async installWebgpuPack() {
+      const value = await transport.invoke<unknown>(COMMANDS.installWebgpuPack);
+      return value === true;
+    },
+    async removeWebgpuPack() {
+      const value = await transport.invoke<unknown>(COMMANDS.removeWebgpuPack);
       return value === true;
     },
     async setProviderPolicy(policy) {

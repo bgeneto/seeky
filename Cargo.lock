@@ -4708,6 +4708,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "seeky-engine",
+ "seeky-provision",
  "serde",
  "serde_json",
  "tauri",

@@ -41,8 +41,7 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-#[test]
-fn no_cuda_implementation_or_1_0_surface() {
+fn assert_no_removed_cuda_surface() {
     let root = workspace_root();
     let mut files = Vec::new();
     for tree in [
@@ -74,4 +73,15 @@ fn no_cuda_implementation_or_1_0_surface() {
             );
         }
     }
+}
+
+#[test]
+fn no_cuda_implementation_or_1_0_surface() {
+    assert_no_removed_cuda_surface();
+}
+
+// SPEC-0013-R44 / SPEC-0012-R45.
+#[test]
+fn no_cuda_or_vendor_runtime_asset_in_1_0() {
+    assert_no_removed_cuda_surface();
 }

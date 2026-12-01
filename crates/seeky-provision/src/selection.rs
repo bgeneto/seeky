@@ -253,6 +253,31 @@ pub fn select_default_set(manifest: &VerifiedManifest, profile: &TargetProfile) 
     set
 }
 
+/// The compatible asset of one optional class and provider, if any
+/// (SPEC-0013-R39, R40).
+///
+/// The caller plans and installs it explicitly; the default first-run plan
+/// never includes an `ExecutionProvider` asset.
+#[must_use]
+pub fn select_pack(
+    manifest: &VerifiedManifest,
+    profile: &TargetProfile,
+    class: AssetClass,
+    provider: &str,
+) -> Option<AssetEntry> {
+    manifest
+        .manifest()
+        .assets
+        .iter()
+        .filter(|asset| {
+            asset.class == class
+                && asset.provider.eq_ignore_ascii_case(provider)
+                && profile.rejection(asset).is_none()
+        })
+        .min_by(|left, right| left.id.cmp(&right.id))
+        .cloned()
+}
+
 /// Every compatible asset, with the incompatible ones reported (SPEC-0013-R7).
 #[must_use]
 pub fn select_assets(manifest: &VerifiedManifest, profile: &TargetProfile) -> AssetSelection {
@@ -588,5 +613,114 @@ mod tests {
                 .all(|(class, _)| *class != AssetClass::OcrPack)
         );
         let _ = file(FileRole::Other, "misc/file.bin", 1, 0x01);
+    }
+
+    /// The three platform packs the committed manifest pins (SPEC-0013-R40).
+    fn webgpu_packs() -> Vec<AssetEntry> {
+        vec![
+            asset(
+                "ep/webgpu/0.6.0-windows-x64",
+                AssetClass::ExecutionProvider,
+                "webgpu",
+                PlatformOs::Windows,
+                PlatformArch::X86_64,
+                None,
+                vec![file(
+                    FileRole::RuntimeLib,
+                    "ep/webgpu/0.6.0/windows-x64/onnxruntime_providers_webgpu.dll",
+                    14_026_040,
+                    0x21,
+                )],
+            ),
+            asset(
+                "ep/webgpu/0.6.0-linux-x64",
+                AssetClass::ExecutionProvider,
+                "webgpu",
+                PlatformOs::Linux,
+                PlatformArch::X86_64,
+                None,
+                vec![file(
+                    FileRole::RuntimeLib,
+                    "ep/webgpu/0.6.0/linux-x64/libonnxruntime_providers_webgpu.so",
+                    17_387_560,
+                    0x22,
+                )],
+            ),
+            asset(
+                "ep/webgpu/0.6.0-macos-arm64",
+                AssetClass::ExecutionProvider,
+                "webgpu",
+                PlatformOs::MacOs,
+                PlatformArch::Aarch64,
+                None,
+                vec![file(
+                    FileRole::RuntimeLib,
+                    "ep/webgpu/0.6.0/macos-arm64/libonnxruntime_providers_webgpu.dylib",
+                    15_024_432,
+                    0x23,
+                )],
+            ),
+        ]
+    }
+
+    fn select_webgpu(os: PlatformOs, arch: PlatformArch) -> Option<AssetEntry> {
+        let mut manifest = sample_manifest();
+        manifest.assets.extend(webgpu_packs());
+        let profile = TargetProfile::cpu(os, arch, CpuIsaLevel::Avx2);
+        select_pack(
+            &trusted(&manifest),
+            &profile,
+            AssetClass::ExecutionProvider,
+            "webgpu",
+        )
+    }
+
+    // SPEC-0013-R40: the Windows pack carries the plugin and its shader files.
+    #[test]
+    fn webgpu_pack_selects_windows_x64_files() {
+        let selected =
+            select_webgpu(PlatformOs::Windows, PlatformArch::X86_64).expect("Windows pack");
+        assert_eq!(selected.id.as_str(), "ep/webgpu/0.6.0-windows-x64");
+        assert_eq!(
+            selected.files[0].path,
+            "ep/webgpu/0.6.0/windows-x64/onnxruntime_providers_webgpu.dll"
+        );
+    }
+
+    // SPEC-0013-R40: Linux gets the plugin only; the system Vulkan loader is not
+    // bundled.
+    #[test]
+    fn webgpu_pack_selects_linux_x64_system_vulkan() {
+        let selected = select_webgpu(PlatformOs::Linux, PlatformArch::X86_64).expect("Linux pack");
+        assert_eq!(selected.id.as_str(), "ep/webgpu/0.6.0-linux-x64");
+        assert_eq!(
+            selected.files[0].path,
+            "ep/webgpu/0.6.0/linux-x64/libonnxruntime_providers_webgpu.so"
+        );
+        assert!(
+            selected
+                .files
+                .iter()
+                .all(|file| !file.path.contains("vulkan")),
+            "the system Vulkan loader stays outside the pack"
+        );
+    }
+
+    // SPEC-0013-R40: macOS arm64 gets the Metal-backed dylib.
+    #[test]
+    fn webgpu_pack_selects_macos_arm64_dylib() {
+        let selected = select_webgpu(PlatformOs::MacOs, PlatformArch::Aarch64).expect("macOS pack");
+        assert_eq!(selected.id.as_str(), "ep/webgpu/0.6.0-macos-arm64");
+        assert_eq!(
+            selected.files[0].path,
+            "ep/webgpu/0.6.0/macos-arm64/libonnxruntime_providers_webgpu.dylib"
+        );
+    }
+
+    // SPEC-0013-R40: Windows arm64 and Linux arm64 remain unoffered in 1.0.
+    #[test]
+    fn webgpu_pack_refuses_unsupported_host() {
+        assert!(select_webgpu(PlatformOs::Windows, PlatformArch::Aarch64).is_none());
+        assert!(select_webgpu(PlatformOs::Linux, PlatformArch::Aarch64).is_none());
     }
 }

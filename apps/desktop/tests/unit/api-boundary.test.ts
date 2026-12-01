@@ -73,6 +73,8 @@ const COMMAND_INVENTORY = new Set([
   "set_code_indexing",
   "dismiss_webgpu_pack_offer",
   "reset_webgpu_pack_offer",
+  "install_webgpu_pack",
+  "remove_webgpu_pack",
   "set_provider_policy",
 ]);
 
@@ -105,6 +107,8 @@ const METHOD_BY_COMMAND: Record<
   set_code_indexing: "setCodeIndexing",
   dismiss_webgpu_pack_offer: "dismissWebgpuPackOffer",
   reset_webgpu_pack_offer: "resetWebgpuPackOffer",
+  install_webgpu_pack: "installWebgpuPack",
+  remove_webgpu_pack: "removeWebgpuPack",
   set_provider_policy: "setProviderPolicy",
 };
 
@@ -275,6 +279,8 @@ describe("one typed IPC module (SPEC-0014 R53)", () => {
     fake.setReply("set_code_indexing", true);
     fake.setReply("dismiss_webgpu_pack_offer", true);
     fake.setReply("reset_webgpu_pack_offer", false);
+    fake.setReply("install_webgpu_pack", true);
+    fake.setReply("remove_webgpu_pack", false);
     fake.setReply("set_provider_policy", { policy: "cpu" });
     const api = createDesktopApi(fake.transport);
 
@@ -285,6 +291,8 @@ describe("one typed IPC module (SPEC-0014 R53)", () => {
     assert.equal(await api.setCodeIndexing(true), true);
     assert.equal(await api.dismissWebgpuPackOffer(), true);
     assert.equal(await api.resetWebgpuPackOffer(), false);
+    assert.equal(await api.installWebgpuPack(), true);
+    assert.equal(await api.removeWebgpuPack(), false);
     assert.deepEqual(await api.setProviderPolicy("cpu"), { policy: "cpu" });
     assert.deepEqual(
       fake.invocations.map((call) => call.command),
@@ -296,6 +304,8 @@ describe("one typed IPC module (SPEC-0014 R53)", () => {
         "set_code_indexing",
         "dismiss_webgpu_pack_offer",
         "reset_webgpu_pack_offer",
+        "install_webgpu_pack",
+        "remove_webgpu_pack",
         "set_provider_policy",
       ],
     );

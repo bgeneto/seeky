@@ -370,8 +370,9 @@ fn get_notices_forwards_the_provisioner_document() -> common::TestResult {
 }
 
 // SPEC-0014-R46: pack size and licence ride on the capabilities projection.
-// This build's manifest names no OCR or visual pack, so the list is empty,
-// and reading it does not change the OCR capability or download anything.
+// This build's manifest names no OCR or visual pack, only the host's WebGPU
+// execution-provider pack, and reading it does not change the OCR capability
+// or download anything.
 #[test]
 fn optional_packs_are_on_the_capabilities_projection_and_off_by_default() -> common::TestResult {
     let test_dir = TestDir::new("optional-packs")?;
@@ -380,12 +381,17 @@ fn optional_packs_are_on_the_capabilities_projection_and_off_by_default() -> com
         engine.capabilities().state(CapabilityKind::Ocr),
         &CapabilityState::Unavailable
     );
-    let projection = serde_json::json!({
+    let mut projection = serde_json::json!({
         "capabilities": engine.capabilities(),
         "packs": engine.optional_packs(),
     });
-    assert_eq!(projection, golden("capabilities-projection.json"));
+    // The pack id names the host, so the golden keeps the platform-neutral
+    // shape; the pack itself is asserted below.
     assert_path_free(&projection);
+    assert_eq!(engine.optional_packs().len(), 1);
+    assert_eq!(engine.optional_packs()[0].kind, "webgpu");
+    projection["packs"] = serde_json::json!([]);
+    assert_eq!(projection, golden("capabilities-projection.json"));
     assert!(engine.optional_packs().iter().all(|pack| !pack.installed));
     assert!(
         engine

@@ -22,6 +22,34 @@ Entry format:
 
 ## Entries
 
+### D-0160 — The WebGPU pack is staged from pinned PyPI wheels and published to the draft asset release (2026-11-30)
+- By: `llm:deepseek-v4.1-flash`, ADR-0053, SPEC-0013 v0.8, SPEC-0014 v0.7
+- Question: how does WP-6.8 obtain the MIT WebGPU plugin without committing a
+  binary or accepting a vendor runtime, and how is it installed?
+- Options: (A) commit the plugin/DXC/Agility files under a recipe; (B) add a
+  `wheel_member` staging source that downloads the pinned PyPI wheel, verifies
+  the wheel SHA-256, and extracts only the named members; (C) require a manual
+  upload outside the publisher.
+- Evidence: the three platform wheels are on PyPI (Windows 18,122,790 B;
+  Linux x86_64 7,244,584 B; macOS universal2 5,069,045 B), and staging the
+  committed recipes reproduced all 21 manifest files byte-for-byte. The local
+  publisher wrote the same canonical manifest (`a65cf942…`) and the draft
+  `assets-stable-2026.12.01` release now holds 17 content-addressed files.
+  Each pack carries a Seeky-authored `SEEKY-NOTICE.txt` naming ONNX Runtime,
+  Dawn, DXC, and the Agility SDK; the upstream `ThirdPartyNotices.txt` still
+  ships as an extra file. The ONNX Runtime and plugin are MIT; no NVIDIA origin
+  or terms acceptance is involved.
+- Chosen: (B). It keeps the repository free of binaries, makes the CI publish
+  workflow reproducible, and keeps the pack a normal `allowed` asset.
+  `FileRole::RuntimeData`/`RuntimeAuxiliary` were added for DXC and the Agility
+  core so a pack can carry several non-model runtime files without duplicate
+  roles.
+- Revert: remove the three `ep/webgpu/…` manifest assets and recipes, delete the
+  draft release files, and remove the `wheel_member` staging source; the CPU
+  product is unchanged.
+- Links: ADR-0053, SPEC-0013-R39–R42, `tools/model-export/recipes/webgpu-ep-*`,
+  `docs/benchmarks/results/2026-11-30-webgpu-bekko/summary.md`.
+
 ### D-0159 — CUDA is removed and WebGPU is the only 1.0 GPU path (2026-11-30)
 - By: `llm:deepseek-v4.1-flash`, ADR-0053, SPEC-0012 v0.6, SPEC-0013 v0.8, SPEC-0014 v0.6
 - Question: should 1.0 keep the accepted but unimplemented CUDA pack, add

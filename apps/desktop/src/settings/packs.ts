@@ -18,6 +18,8 @@ export type PackEntry = {
   spdx: string;
   installed: boolean;
   state: MessageKey;
+  /** The one action the row offers, or `null` (most packs are read-only). */
+  action: "install" | "remove" | null;
 };
 
 const LABELS: Record<PackKind, MessageKey> = {
@@ -51,5 +53,7 @@ export function packEntries(
     state: pack.installed
       ? "settings.packs.state.installed"
       : "settings.packs.state.off",
+    action:
+      pack.kind === "webgpu" ? (pack.installed ? "remove" : "install") : null,
   }));
 }

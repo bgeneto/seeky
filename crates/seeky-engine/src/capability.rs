@@ -14,17 +14,20 @@
 //! start ([ADR-0018](../../../docs/adr/0018-lexical-first-availability.md)),
 //! so the engine reports them ready even when no provisioner is attached.
 
+use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
 use std::collections::HashSet;
 
 use seeky_core::{
-    ActiveModelDescriptor, AssetClass, AssetEntry, CapabilityKind, CapabilityState,
-    DependencyLicense, ProvisionCapabilities, SpaceRecipe, ThirdPartyNotices,
+    ActiveModelDescriptor, AssetClass, AssetEntry, AssetId, CapabilityKind, CapabilityState,
+    DependencyLicense, FileRole, PlatformArch, PlatformOs, PlatformReq, ProvisionCapabilities,
+    SpaceRecipe, ThirdPartyNotices,
 };
 use seeky_provision::{
-    LicenseGate, NoticesError, ProvisionEvent, ProvisionEventSink, ProvisionSnapshot, Provisioner,
-    SemanticParity, build_notices, embedded_manifest_bytes, parse_manifest,
+    LicenseGate, NoticesError, ProvisionError, ProvisionEvent, ProvisionEventSink,
+    ProvisionOutcome, ProvisionPlan, ProvisionSnapshot, Provisioner, SemanticParity, TargetProfile,
+    build_notices, embedded_manifest_bytes, parse_manifest,
 };
 use seeky_store::GenerationSnapshot;
 
@@ -47,13 +50,29 @@ pub struct OptionalPack {
     pub spdx: String,
     /// Whether the provisioner reports the asset installed. Default is off.
     pub installed: bool,
+    /// The manifest platform, used by the engine to hide packs for another OS
+    /// or architecture. Not part of the shell's path-free projection.
+    #[serde(skip)]
+    pub platform: Option<PlatformReq>,
+}
+
+impl OptionalPack {
+    /// Whether this pack's manifest entry can run on `os`/`arch`.
+    #[must_use]
+    pub fn is_for(&self, os: PlatformOs, arch: PlatformArch) -> bool {
+        self.platform.as_ref().is_none_or(|platform| {
+            (platform.os == PlatformOs::Any || platform.os == os)
+                && (platform.arch == PlatformArch::Any || platform.arch == arch)
+        })
+    }
 }
 
 /// Optional packs named by a manifest (SPEC-0014-R46).
 ///
-/// Only `ocr-pack` and `visual-pack` are settings packs. Every other class is
-/// ignored. The list is ordered by kind, then asset id. An asset whose sizes
-/// overflow `u64` is omitted rather than wrapping.
+/// The settings packs are the CPU OCR pack, the visual pack, and the WebGPU
+/// execution-provider pack. Every other class is ignored. The list is ordered
+/// by kind, then asset id. An asset whose sizes overflow `u64` is omitted
+/// rather than wrapping.
 #[must_use]
 pub fn optional_packs_of(assets: &[AssetEntry], installed: &HashSet<String>) -> Vec<OptionalPack> {
     let mut packs = Vec::new();
@@ -61,6 +80,9 @@ pub fn optional_packs_of(assets: &[AssetEntry], installed: &HashSet<String>) -> 
         let kind = match asset.class {
             AssetClass::OcrPack => "ocr",
             AssetClass::VisualPack => "visual",
+            AssetClass::ExecutionProvider if asset.provider.eq_ignore_ascii_case("webgpu") => {
+                "webgpu"
+            }
             _ => continue,
         };
         let Some(bytes) = asset.total_bytes() else {
@@ -72,6 +94,7 @@ pub fn optional_packs_of(assets: &[AssetEntry], installed: &HashSet<String>) -> 
             bytes,
             spdx: asset.license.spdx.clone(),
             installed: installed.contains(asset.id.as_str()),
+            platform: Some(asset.platform.clone()),
         });
     }
     packs.sort_by(|left, right| {
@@ -174,6 +197,47 @@ pub trait ProvisionStatusSource: Send + Sync + 'static {
     fn optional_packs(&self) -> Vec<OptionalPack> {
         Vec::new()
     }
+
+    /// Plan one opt-in pack by provider (SPEC-0013-R39–R41).
+    ///
+    /// The default refuses: a test double that only knows capabilities does
+    /// not pretend to install a pack.
+    fn plan_pack(
+        &self,
+        _profile: &TargetProfile,
+        _provider: &str,
+    ) -> Result<ProvisionPlan, ProvisionError> {
+        Err(ProvisionError::ManifestUnavailable {
+            asset: None,
+            status: None,
+        })
+    }
+
+    /// Install a pack plan atomically (SPEC-0013-R41).
+    fn install_pack(
+        &self,
+        _plan: &ProvisionPlan,
+        _sink: &dyn ProvisionEventSink,
+    ) -> Result<ProvisionOutcome, ProvisionError> {
+        Err(ProvisionError::ManifestUnavailable {
+            asset: None,
+            status: None,
+        })
+    }
+
+    /// Remove one installed pack (SPEC-0013-R41).
+    fn remove_pack(&self, _id: &AssetId) -> Result<(), ProvisionError> {
+        Err(ProvisionError::ManifestUnavailable {
+            asset: None,
+            status: None,
+        })
+    }
+
+    /// The installed WebGPU plugin path, when the pack is present
+    /// (SPEC-0012-R39).
+    fn webgpu_library(&self) -> Option<PathBuf> {
+        None
+    }
 }
 
 impl ProvisionStatusSource for Provisioner {
@@ -209,6 +273,40 @@ impl ProvisionStatusSource for Provisioner {
             .map(|asset| asset.id.as_str().to_owned())
             .collect();
         optional_packs_of(&verified.manifest().assets, &installed)
+    }
+
+    fn plan_pack(
+        &self,
+        profile: &TargetProfile,
+        provider: &str,
+    ) -> Result<ProvisionPlan, ProvisionError> {
+        let manifest = self.manifest().ok_or(ProvisionError::ManifestUnavailable {
+            asset: None,
+            status: None,
+        })?;
+        Provisioner::plan_pack(self, &manifest, profile, provider)
+    }
+
+    fn install_pack(
+        &self,
+        plan: &ProvisionPlan,
+        sink: &dyn ProvisionEventSink,
+    ) -> Result<ProvisionOutcome, ProvisionError> {
+        Provisioner::apply(self, plan, sink)
+    }
+
+    fn remove_pack(&self, id: &AssetId) -> Result<(), ProvisionError> {
+        Provisioner::remove_pack(self, id)
+    }
+
+    fn webgpu_library(&self) -> Option<PathBuf> {
+        let installed = self.installed_set();
+        let asset = installed.assets.iter().find(|asset| {
+            asset.class == AssetClass::ExecutionProvider
+                && asset.id.as_str().starts_with("ep/webgpu/")
+        })?;
+        asset.file(FileRole::RuntimeLib)?;
+        self.file_path(&asset.id, FileRole::RuntimeLib)
     }
 }
 
@@ -283,6 +381,67 @@ impl ProvisioningLink {
             .ok()
             .and_then(|source| source.as_ref().map(|source| source.optional_packs()))
             .unwrap_or_default()
+    }
+
+    /// Plan one opt-in pack by provider (SPEC-0013-R39–R41).
+    pub fn plan_pack(
+        &self,
+        profile: &TargetProfile,
+        provider: &str,
+    ) -> Result<ProvisionPlan, ProvisionError> {
+        self.source
+            .read()
+            .ok()
+            .and_then(|source| {
+                source
+                    .as_ref()
+                    .map(|source| source.plan_pack(profile, provider))
+            })
+            .unwrap_or(Err(ProvisionError::ManifestUnavailable {
+                asset: None,
+                status: None,
+            }))
+    }
+
+    /// Install a pack plan through the attached provisioner.
+    pub fn install_pack(
+        &self,
+        plan: &ProvisionPlan,
+        sink: &dyn ProvisionEventSink,
+    ) -> Result<ProvisionOutcome, ProvisionError> {
+        self.source
+            .read()
+            .ok()
+            .and_then(|source| {
+                source
+                    .as_ref()
+                    .map(|source| source.install_pack(plan, sink))
+            })
+            .unwrap_or(Err(ProvisionError::ManifestUnavailable {
+                asset: None,
+                status: None,
+            }))
+    }
+
+    /// Remove one installed pack through the attached provisioner.
+    pub fn remove_pack(&self, id: &AssetId) -> Result<(), ProvisionError> {
+        self.source
+            .read()
+            .ok()
+            .and_then(|source| source.as_ref().map(|source| source.remove_pack(id)))
+            .unwrap_or(Err(ProvisionError::ManifestUnavailable {
+                asset: None,
+                status: None,
+            }))
+    }
+
+    /// The installed WebGPU plugin path, if the pack is present.
+    #[must_use]
+    pub fn webgpu_library(&self) -> Option<PathBuf> {
+        self.source
+            .read()
+            .ok()
+            .and_then(|source| source.as_ref().and_then(|source| source.webgpu_library()))
     }
 
     /// Whether a provisioner is attached.
@@ -572,5 +731,32 @@ mod tests {
         let mut installed = std::collections::HashSet::new();
         installed.insert("ocr/example".to_owned());
         assert!(optional_packs_of(&assets, &installed)[0].installed);
+    }
+
+    // SPEC-0013-R39–R40, SPEC-0014-R80: the WebGPU execution-provider pack is
+    // a settings pack, and its manifest platform never crosses the wire.
+    #[test]
+    fn webgpu_pack_entry_is_platform_filtered() {
+        use seeky_core::{AssetClass, PlatformArch, PlatformOs, PlatformReq};
+        let mut webgpu = pack(
+            AssetClass::ExecutionProvider,
+            "ep/webgpu/0.6.0-windows-x64",
+            43_000_000,
+            "MIT",
+        );
+        webgpu.provider = "webgpu".to_owned();
+        webgpu.platform = PlatformReq {
+            os: PlatformOs::Windows,
+            arch: PlatformArch::X86_64,
+            isa_min: None,
+        };
+        let packs = optional_packs_of(&[webgpu], &std::collections::HashSet::new());
+        assert_eq!(packs.len(), 1);
+        assert_eq!(packs[0].kind, "webgpu");
+        assert_eq!(packs[0].spdx, "MIT");
+        assert!(packs[0].is_for(PlatformOs::Windows, PlatformArch::X86_64));
+        assert!(!packs[0].is_for(PlatformOs::Linux, PlatformArch::X86_64));
+        let json = serde_json::to_string(&packs).expect("serializes");
+        assert!(!json.contains("platform"), "the platform stays internal");
     }
 }

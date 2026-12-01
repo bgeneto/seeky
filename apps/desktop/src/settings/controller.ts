@@ -50,6 +50,12 @@ export type SettingsState = {
   codeIndexingError: MessageKey | null;
   /** A failed `set_provider_policy` (R43). */
   policyError: MessageKey | null;
+  /** The in-flight WebGPU pack action (R80–R81), or `null`. */
+  packAction: "install" | "remove" | null;
+  /** A failed WebGPU pack action. */
+  packError: MessageKey | null;
+  /** Whether the user must restart to pick up the installed/removed pack. */
+  packRestart: boolean;
   /** The one GPU-tier offer of this app session, if the engine sent one. */
   offer: ProviderId | null;
   offerDismissed: boolean;
@@ -78,6 +84,10 @@ export interface SettingsController {
   setPolicy(policy: string): Promise<void>;
   /** R63: `set_code_indexing`. The reply replaces the shown value. */
   setCodeIndexing(enabled: boolean): Promise<void>;
+  /** R80–R81: install the opt-in WebGPU pack. */
+  installWebgpuPack(): Promise<void>;
+  /** R80–R81: remove the installed WebGPU pack. */
+  removeWebgpuPack(): Promise<void>;
   dispose(): void;
 }
 
@@ -96,6 +106,9 @@ export function initialSettingsState(): SettingsState {
     codeIndexing: null,
     codeIndexingError: null,
     policyError: null,
+    packAction: null,
+    packError: null,
+    packRestart: false,
     offer: null,
     offerDismissed: false,
     offerError: null,
@@ -317,6 +330,46 @@ export function createSettingsController(api: SettingsApi): SettingsController {
     }
   }
 
+  async function installWebgpuPack() {
+    if (disposed || state.packAction !== null) return;
+    publish({ ...state, packAction: "install", packError: null });
+    try {
+      await api.installWebgpuPack();
+      await refreshCapabilities();
+      if (!disposed) {
+        publish({ ...state, packAction: null, packRestart: true });
+      }
+    } catch {
+      if (!disposed) {
+        publish({
+          ...state,
+          packAction: null,
+          packError: "errors.settings.pack",
+        });
+      }
+    }
+  }
+
+  async function removeWebgpuPack() {
+    if (disposed || state.packAction !== null) return;
+    publish({ ...state, packAction: "remove", packError: null });
+    try {
+      await api.removeWebgpuPack();
+      await refreshCapabilities();
+      if (!disposed) {
+        publish({ ...state, packAction: null, packRestart: true });
+      }
+    } catch {
+      if (!disposed) {
+        publish({
+          ...state,
+          packAction: null,
+          packError: "errors.settings.pack",
+        });
+      }
+    }
+  }
+
   function dispose() {
     disposed = true;
     for (const off of unlisteners.splice(0)) off();
@@ -336,6 +389,8 @@ export function createSettingsController(api: SettingsApi): SettingsController {
     resetGpuOffer,
     setPolicy,
     setCodeIndexing,
+    installWebgpuPack,
+    removeWebgpuPack,
     dispose,
   };
 }

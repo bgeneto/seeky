@@ -11,7 +11,10 @@ from the ``pack.json`` of the recipe whose ``asset`` matches, so that
   file and checks its digest;
 * ``{"wrap_published": {"url": ..., "sha256": ..., "pooling": "mean"|"cls"}}``
   downloads a pinned vendor ONNX graph, checks its digest, and appends the
-  manifest's pooling and L2 normalisation (``wrap_published.py``).
+  manifest's pooling and L2 normalisation (``wrap_published.py``);
+* ``{"wheel_member": {"url": ..., "sha256": ..., "member": "<path>"}}``
+  downloads a pinned Python wheel, checks its digest, and extracts one member
+  (the WebGPU plugin and its DXC/Agility files).
 
 Every staged file is then checked against the manifest's ``bytes`` and
 ``sha256`` before anything is uploaded. A file that does not rebuild byte for
@@ -32,6 +35,7 @@ import shutil
 import sys
 import tempfile
 import urllib.request
+import zipfile
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 
@@ -116,15 +120,33 @@ def _wrap(source: Path, destination: Path, pooling: str) -> None:
 def _build(
     recipe_dir: Path, source: dict, destination: Path, scratch: Path, fetch: Fetch, label: str
 ) -> None:
-    kinds = [kind for kind in ("recipe", "url", "wrap_published") if kind in source]
+    kinds = [
+        kind
+        for kind in ("recipe", "url", "wrap_published", "wheel_member")
+        if kind in source
+    ]
     if len(kinds) != 1:
-        raise StageError(f"{label}: exactly one of recipe, url, wrap_published is required")
+        raise StageError(
+            f"{label}: exactly one of recipe, url, wrap_published, wheel_member is required"
+        )
     kind = kinds[0]
     if kind == "recipe":
         relative = _relative(source["recipe"])
         shutil.copyfile(recipe_dir.joinpath(*relative.parts), destination)
     elif kind == "url":
         shutil.copyfile(_download_pinned(source, scratch, fetch, label), destination)
+    elif kind == "wheel_member":
+        spec = source["wheel_member"]
+        member = spec.get("member")
+        if not isinstance(member, str):
+            raise StageError(f"{label}: wheel_member needs a 'member'")
+        archive = _download_pinned(spec, scratch, fetch, label)
+        try:
+            with zipfile.ZipFile(archive) as wheel:
+                with wheel.open(member) as source_file, destination.open("wb") as out:
+                    shutil.copyfileobj(source_file, out, CHUNK)
+        except (KeyError, zipfile.BadZipFile) as error:
+            raise StageError(f"{label}: cannot read {member!r} from the wheel: {error}") from error
     else:
         wrapped = source["wrap_published"]
         pooling = wrapped.get("pooling")

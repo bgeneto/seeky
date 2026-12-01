@@ -186,6 +186,12 @@ export function fakeDesktopTransport(options: FakeTransportOptions = {}) {
       if (command === "reset_webgpu_pack_offer") {
         return (replies.get(command) ?? false) as T;
       }
+      if (command === "install_webgpu_pack") {
+        return (replies.get(command) ?? true) as T;
+      }
+      if (command === "remove_webgpu_pack") {
+        return (replies.get(command) ?? false) as T;
+      }
       if (command === "get_provider_diagnostics") {
         return (replies.get(command) ??
           options.providerDiagnostics ?? {

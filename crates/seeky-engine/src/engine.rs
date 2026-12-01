@@ -20,15 +20,16 @@ use seeky_core::{
     Backend, CandidateDepths, CapabilityFailure, CapabilityKind, CapabilityState, DeliveryStage,
     DocId, EngineInfo, EngineStatus, EpSupplier, ExtractionService, FilterSupport,
     GovernorCeilings, HardwareProfile, HitSnippet, IndexHealth, IndexProgress, IndexSummary,
-    MeasurementTable, MetadataFilter, ProviderAvailability, ProviderDiagnostics, ProviderEvent,
-    ProviderEventSink, ProviderId, ProviderKind, ProviderPolicy, ProvisionCapabilities,
-    QueryCacheConfig, QueryEmbeddingProbe, QueryEmbeddingTiming, RankedOutcome, RankingConfig,
-    ReindexScope, ResolvedFilter, Root, RootCoverage, RootId, SearchMode, SearchOptions,
-    SearchOutcome, SearchRequest, SearchResponse, SearchSessionOptions, SearchTelemetry,
-    SearchUpdate, SessionConfig, SessionId, Supersession, TextEmbedder,
+    MeasurementTable, MetadataFilter, PlatformArch, PlatformOs, ProviderAvailability,
+    ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId, ProviderKind,
+    ProviderPolicy, ProvisionCapabilities, QueryCacheConfig, QueryEmbeddingProbe,
+    QueryEmbeddingTiming, RankedOutcome, RankingConfig, ReindexScope, ResolvedFilter, Root,
+    RootCoverage, RootId, SearchMode, SearchOptions, SearchOutcome, SearchRequest, SearchResponse,
+    SearchSessionOptions, SearchTelemetry, SearchUpdate, SessionConfig, SessionId, Supersession,
+    TextEmbedder,
 };
 use seeky_infer::{ModelRegistry, OrtRuntimeConfig};
-use seeky_provision::{ProvisionSnapshot, SemanticParity};
+use seeky_provision::{ProvisionSnapshot, SemanticParity, TargetProfile};
 use seeky_search::{
     DenseQuery, DenseQuerySource, EmissionObserver, EmissionPayload, ProgressiveOptions,
     QueryEnvironment, RerankWiring, SnippetWiring,
@@ -741,11 +742,15 @@ fn provider_registry(state: &Inner) -> Result<Arc<ModelRegistry>> {
     let ort_lib = state.ort_lib.as_ref().ok_or_else(|| {
         EngineError::ModelUnavailable("ONNX Runtime not configured; set SEEKY_ORT_LIB".into())
     })?;
+    let webgpu_library = state
+        .webgpu_lib
+        .clone()
+        .or_else(|| provisioning(state).and_then(|link| link.webgpu_library()));
     let registry = Arc::new(ModelRegistry::init(
         OrtRuntimeConfig {
             ort_library_path: ort_lib.clone(),
             cache_dir: state.cache_dir.clone(),
-            webgpu_library_path: state.webgpu_lib.clone(),
+            webgpu_library_path: webgpu_library,
         },
         Arc::new(seeky_core::NoopEventSink),
     )?);
@@ -1782,12 +1787,104 @@ impl Engine {
     /// and the OCR capability is not changed (ADR-0049).
     #[must_use]
     pub fn optional_packs(&self) -> Vec<crate::capability::OptionalPack> {
-        if let Some(link) = provisioning(&self.inner)
+        let profile = provider_profile(&self.inner).or_else(|| self.detect_hardware().ok());
+        let packs = if let Some(link) = provisioning(&self.inner)
             && link.is_attached()
         {
-            return link.optional_packs();
+            link.optional_packs()
+        } else {
+            crate::capability::optional_packs_from_embedded()
+        };
+        let (os, arch) = profile
+            .as_ref()
+            .map_or_else(Self::current_platform, |profile| (profile.os, profile.arch));
+        packs
+            .into_iter()
+            .filter(|pack| pack.is_for(os, arch))
+            .collect()
+    }
+
+    /// Install the opt-in WebGPU pack through the attached provisioner
+    /// (SPEC-0013-R39–R41, ADR-0053).
+    ///
+    /// The pack takes effect at the next application start because the plugin
+    /// is registered once per process (SPEC-0012-R39). Nothing is installed
+    /// when no compatible pack exists for this platform.
+    pub fn install_webgpu_pack(&self) -> Result<()> {
+        let link = provisioning(&self.inner).ok_or_else(|| {
+            EngineError::ModelUnavailable("no provisioner is attached".to_string())
+        })?;
+        if !self
+            .optional_packs()
+            .iter()
+            .any(|pack| pack.kind == "webgpu" && !pack.installed)
+        {
+            return Err(EngineError::ModelUnavailable(
+                "no WebGPU pack is available for this platform".into(),
+            ));
         }
-        crate::capability::optional_packs_from_embedded()
+        let profile = self.target_profile()?;
+        let plan = link
+            .plan_pack(&profile, "webgpu")
+            .map_err(|error| EngineError::ModelUnavailable(error.to_string()))?;
+        let sink = link.sink();
+        link.install_pack(&plan, sink.as_ref())
+            .map_err(|error| EngineError::ModelUnavailable(error.to_string()))?;
+        Ok(())
+    }
+
+    /// Remove the installed WebGPU pack through the attached provisioner
+    /// (SPEC-0013-R41, ADR-0053). CPU search is untouched and the next start
+    /// returns to CPU.
+    pub fn remove_webgpu_pack(&self) -> Result<()> {
+        let link = provisioning(&self.inner).ok_or_else(|| {
+            EngineError::ModelUnavailable("no provisioner is attached".to_string())
+        })?;
+        let pack = self
+            .optional_packs()
+            .into_iter()
+            .find(|pack| pack.kind == "webgpu" && pack.installed)
+            .ok_or_else(|| {
+                EngineError::ModelUnavailable("the WebGPU pack is not installed".to_string())
+            })?;
+        link.remove_pack(&seeky_core::AssetId(pack.id))
+            .map_err(|error| EngineError::ModelUnavailable(error.to_string()))?;
+        Ok(())
+    }
+
+    fn target_profile(&self) -> Result<TargetProfile> {
+        let profile = match provider_profile(&self.inner) {
+            Some(profile) => profile,
+            None => self.detect_hardware()?,
+        };
+        Ok(TargetProfile {
+            os: profile.os,
+            arch: profile.arch,
+            isa: profile.cpu.isa,
+            hardware_vendors: Vec::new(),
+        })
+    }
+
+    /// The compile-time host platform, used to filter optional packs before a
+    /// hardware profile exists (for example in lexical-only mode).
+    fn current_platform() -> (PlatformOs, PlatformArch) {
+        let os = if cfg!(target_os = "windows") {
+            PlatformOs::Windows
+        } else if cfg!(target_os = "macos") {
+            PlatformOs::MacOs
+        } else if cfg!(target_os = "linux") {
+            PlatformOs::Linux
+        } else {
+            PlatformOs::Other
+        };
+        let arch = if cfg!(target_arch = "x86_64") {
+            PlatformArch::X86_64
+        } else if cfg!(target_arch = "aarch64") {
+            PlatformArch::Aarch64
+        } else {
+            PlatformArch::Other
+        };
+        (os, arch)
     }
 
     /// Feed one event through the engine's forwarding surface (tests only).
