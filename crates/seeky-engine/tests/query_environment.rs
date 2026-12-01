@@ -1,0 +1,453 @@
+//! SPEC-0010-R13 to R22 acceptance for the query environment the engine
+//! supplies (WP-4.2; audit B2).
+//!
+//! `seeky-search` reads no ambient state: the analyzer takes a caller-supplied
+//! [`QueryEnvironment`] with the UTC instant, the extension registry, and the
+//! registered roots. These tests prove the engine resolves all three from its
+//! own sources — the clock seam (R18), the extensions the index actually holds
+//! (R16), and `Engine::list_roots` projected for `in:` (R17) — and passes the
+//! environment at both call sites, [`Engine::search_ranked`] and the
+//! progressive session path.
+//!
+//! Hardware-free: lexical engines, synthetic corpora, and a `FakeClock`; no
+//! model, no PDFium, no network, no wall clock. `ext:pdf` cannot be exercised
+//! here because PDF extraction needs PDFium (SPEC-0008, `hw-tests`), so the
+//! `ext:` assertions filter the plain-text formats the lexical engine indexes;
+//! the predicate path (`MetadataFilter.extensions` → store filter) is exactly
+//! the one `ext:pdf` takes.
+
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use common::{NoopEvents, TestDir, lexical_engine};
+use seeky_core::{FilterKind, QueryClass, QueryRule};
+use seeky_engine::indexing::{Clock, FakeClock};
+use seeky_engine::{
+    Engine, RankedOutcome, SearchMode, SearchOptions, SearchPoll, SearchRequest, SearchSession,
+    SearchSessionOptions, SearchUpdate,
+};
+use std::error::Error;
+use std::fs::FileTimes;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+const NEEDLE: &str =
+    "The needle appears in every document of this corpus so lexical retrieval can find it. ";
+
+/// 2026-05-14T12:00:00Z in milliseconds: the one instant the relative-date
+/// tests resolve against, so `yesterday` and `today` never depend on the day
+/// the suite runs.
+const NOW_MS: i64 = 1_778_760_000_000;
+/// 2026-05-13T12:00:00Z in whole seconds: inside `yesterday` when the clock
+/// reads [`NOW_MS`].
+const YESTERDAY_SECS: u64 = 1_778_673_600;
+/// 2026-05-14T09:00:00Z in whole seconds: `today` for [`NOW_MS`], so the same
+/// file is outside `yesterday` and inside it one day later.
+const TODAY_SECS: u64 = 1_778_749_200;
+/// One UTC day in milliseconds.
+const ONE_DAY_MS: i64 = 86_400_000;
+
+fn write(
+    root: &Path,
+    relative: &str,
+    content: &str,
+    modified: u64,
+) -> Result<PathBuf, Box<dyn Error>> {
+    let path = root.join(relative);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&path, content)?;
+    let file = std::fs::OpenOptions::new().write(true).open(&path)?;
+    file.set_times(FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(modified)))?;
+    Ok(path)
+}
+
+/// A lexical engine whose analyzer clock is the caller's fake (R18).
+fn engine_at(test_dir: &TestDir, clock: &Arc<FakeClock>) -> Result<Engine, Box<dyn Error>> {
+    let engine = lexical_engine(test_dir, Arc::new(NoopEvents))?;
+    let clock: Arc<dyn Clock> = clock.clone();
+    engine.set_clock_for_test(clock);
+    Ok(engine)
+}
+
+fn eval_request(query: &str, limit: usize) -> SearchRequest {
+    SearchRequest {
+        query: query.to_string(),
+        limit: Some(limit),
+    }
+}
+
+fn eval_options() -> SearchOptions {
+    SearchOptions {
+        mode: SearchMode::Evaluation,
+        filters: None,
+        telemetry: false,
+    }
+}
+
+fn ranked(engine: &Engine, query: &str) -> Result<RankedOutcome, Box<dyn Error>> {
+    Ok(engine.search_ranked(&eval_request(query, 10), &eval_options())?)
+}
+
+/// The absolute paths the ranked outcome returned, sorted for set comparison.
+fn paths(outcome: &RankedOutcome) -> Vec<String> {
+    let mut paths: Vec<String> = outcome
+        .outcome
+        .response
+        .hits
+        .iter()
+        .map(|hit| hit.path.clone())
+        .collect();
+    paths.sort();
+    paths
+}
+
+/// Every observation of one analysis pass, as one comparable string: the
+/// class, the budget, the rules that fired, the emphasis, the filter report,
+/// and the ranked hits with their scores. R18 asserts two passes agree on all
+/// of it; nothing here is query text.
+fn analysis_fingerprint(outcome: &RankedOutcome) -> String {
+    let ranking = &outcome.ranking;
+    let mut fingerprint = format!(
+        "class={:?} budget={:?} rules={:?} emphasis={:?} filter={:?}",
+        ranking.query_class,
+        ranking.stage_budget,
+        ranking.query_rules,
+        ranking.query_emphasis,
+        outcome.outcome.filter,
+    );
+    for hit in &outcome.outcome.response.hits {
+        fingerprint.push_str(&format!("|{}={}", hit.path, hit.score));
+    }
+    fingerprint
+}
+
+/// SPEC-0010-R16, R17: `ext:` reaches a `MetadataFilter` and the pipeline
+/// returns only files of that extension. The corpus holds three plain-text
+/// formats so the extension is the only difference between the candidates.
+#[test]
+fn ext_filter_returns_only_the_matching_extension() -> TestResult {
+    let test_dir = TestDir::new("query-env-ext")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    write(&corpus, "notes.txt", &format!("{NEEDLE}notes"), TODAY_SECS)?;
+    write(&corpus, "memo.txt", &format!("{NEEDLE}memo"), TODAY_SECS)?;
+    write(&corpus, "plan.md", &format!("{NEEDLE}plan"), TODAY_SECS)?;
+    write(&corpus, "run.log", &format!("{NEEDLE}run"), TODAY_SECS)?;
+    let clock = Arc::new(FakeClock::new(NOW_MS));
+    let engine = engine_at(&test_dir, &clock)?;
+    engine.index_path(&corpus)?;
+
+    // The unfiltered query sees all four files, so the filter is the only
+    // reason a hit disappears.
+    let all = ranked(&engine, "needle")?;
+    assert_eq!(
+        all.outcome.response.hits.len(),
+        4,
+        "corpus is not complete: {:?}",
+        paths(&all)
+    );
+
+    let filtered = ranked(&engine, "needle ext:txt")?;
+    let mut exts: Vec<&str> = filtered
+        .outcome
+        .response
+        .hits
+        .iter()
+        .map(|hit| hit.ext.as_str())
+        .collect();
+    exts.sort_unstable();
+    assert_eq!(exts, vec!["txt", "txt"], "ext:txt returned {exts:?}");
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// SPEC-0010-R17: `in:<folder>` resolves against the registered roots the
+/// engine supplies, so one root's subfolder is scoped out of a corpus with two
+/// registered roots.
+#[test]
+fn in_filter_scopes_to_one_registered_root() -> TestResult {
+    let test_dir = TestDir::new("query-env-in")?;
+    let alpha = test_dir.join("alpha");
+    let beta = test_dir.join("beta");
+    std::fs::create_dir_all(&alpha)?;
+    std::fs::create_dir_all(&beta)?;
+    write(&alpha, "top.txt", &format!("{NEEDLE}alpha top"), TODAY_SECS)?;
+    write(
+        &alpha,
+        "reports/q1.txt",
+        &format!("{NEEDLE}alpha reports"),
+        TODAY_SECS,
+    )?;
+    write(&beta, "notes.txt", &format!("{NEEDLE}beta"), TODAY_SECS)?;
+    let clock = Arc::new(FakeClock::new(NOW_MS));
+    let engine = engine_at(&test_dir, &clock)?;
+    engine.index_path(&alpha)?;
+    engine.index_path(&beta)?;
+
+    let roots = engine.list_roots()?;
+    assert_eq!(roots.len(), 2, "two roots must be registered");
+    let alpha_root = roots
+        .iter()
+        .find(|root| root.path.contains("alpha"))
+        .ok_or("alpha root missing")?;
+
+    let all = ranked(&engine, "needle")?;
+    assert_eq!(all.outcome.response.hits.len(), 3, "corpus is not complete");
+
+    let scoped = ranked(&engine, &format!("needle in:{}/reports", alpha_root.id))?;
+    let hits = paths(&scoped);
+    assert_eq!(hits.len(), 1, "in: did not scope to one folder: {hits:?}");
+    assert!(
+        hits[0].contains("alpha") && hits[0].contains("reports"),
+        "in: resolved to the wrong root: {hits:?}"
+    );
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// SPEC-0010-R18: a relative date resolves against the instant the engine
+/// supplies, on both sides of one file's timestamp: `yesterday` matches the
+/// file the day before the clock reads, and the day after it does not.
+#[test]
+fn relative_date_resolves_against_the_supplied_now() -> TestResult {
+    let test_dir = TestDir::new("query-env-relative")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    write(&corpus, "old.txt", &format!("{NEEDLE}old"), YESTERDAY_SECS)?;
+    write(&corpus, "new.txt", &format!("{NEEDLE}new"), TODAY_SECS)?;
+    let clock = Arc::new(FakeClock::new(NOW_MS));
+    let engine = engine_at(&test_dir, &clock)?;
+    engine.index_path(&corpus)?;
+
+    let before = paths(&ranked(&engine, "needle yesterday")?);
+    assert_eq!(before.len(), 1, "yesterday returned {before:?}");
+    assert!(
+        before[0].contains("old.txt"),
+        "yesterday returned {before:?}"
+    );
+
+    // One day later the same expression must move with the clock: the file it
+    // matched is now two days old and the file it skipped is one day old.
+    clock.advance(ONE_DAY_MS);
+    let after = paths(&ranked(&engine, "needle yesterday")?);
+    assert_eq!(after.len(), 1, "yesterday returned {after:?}");
+    assert!(after[0].contains("new.txt"), "yesterday returned {after:?}");
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// SPEC-0010-R18 (determinism, with R7): the same query with the same supplied
+/// instant yields the identical analysis and the identical ranked output, so
+/// nothing on the path reads the wall clock.
+#[test]
+fn analysis_is_identical_twice_with_a_fixed_clock() -> TestResult {
+    let test_dir = TestDir::new("query-env-deterministic")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    for index in 0..4 {
+        write(
+            &corpus,
+            &format!("doc-{index}.txt"),
+            &format!("{NEEDLE}body {index}"),
+            YESTERDAY_SECS + u64::try_from(index)? * 60,
+        )?;
+    }
+    let clock = Arc::new(FakeClock::new(NOW_MS));
+    let engine = engine_at(&test_dir, &clock)?;
+    engine.index_path(&corpus)?;
+
+    let first_outcome = ranked(&engine, "needle last 7 days")?;
+    // The relative expression must actually resolve against the supplied
+    // instant, or `last 7 days` is literal text and nothing is being compared.
+    let report = first_outcome
+        .outcome
+        .filter
+        .as_ref()
+        .ok_or("the relative date did not become a filter")?;
+    assert!(
+        report
+            .applications
+            .iter()
+            .any(|application| application.kind == FilterKind::Modified),
+        "the relative date did not apply a modified predicate: {report:?}"
+    );
+    let first = analysis_fingerprint(&first_outcome);
+    let second = analysis_fingerprint(&ranked(&engine, "needle last 7 days")?);
+    assert_eq!(first, second, "the analysis is not deterministic");
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// SPEC-0010-R21: a malformed filter value stays literal query text, so a typo
+/// never filters a search and never fails it.
+#[test]
+fn a_typo_in_a_filter_stays_literal_text() -> TestResult {
+    let test_dir = TestDir::new("query-env-typo")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    write(&corpus, "a.txt", &format!("{NEEDLE}a"), TODAY_SECS)?;
+    write(&corpus, "b.txt", &format!("{NEEDLE}b"), TODAY_SECS)?;
+    let clock = Arc::new(FakeClock::new(NOW_MS));
+    let engine = engine_at(&test_dir, &clock)?;
+    engine.index_path(&corpus)?;
+
+    let plain = paths(&ranked(&engine, "needle")?);
+    assert_eq!(plain.len(), 2);
+    // `ext:pdf!` is not a valid extension value and `in:../outside` escapes the
+    // root: both must stay text, and both must leave the result set alone.
+    for query in ["needle ext:pdf!", "needle in:../outside"] {
+        let outcome = ranked(&engine, query)?;
+        assert_eq!(
+            paths(&outcome),
+            plain,
+            "{query} was treated as a filter instead of literal text"
+        );
+    }
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// SPEC-0010-R16, R19: the extension registry is what the index holds, never a
+/// hardcoded list (P8): a `.md` token is filename-like in a corpus with
+/// Markdown files and is not in a corpus without them.
+#[test]
+fn extension_registry_comes_from_the_index() -> TestResult {
+    let test_dir = TestDir::new("query-env-registry")?;
+    let with_markdown = test_dir.join("with-markdown");
+    let without_markdown = test_dir.join("without-markdown");
+    std::fs::create_dir_all(&with_markdown)?;
+    std::fs::create_dir_all(&without_markdown)?;
+    write(
+        &with_markdown,
+        "notes.md",
+        &format!("{NEEDLE}md"),
+        TODAY_SECS,
+    )?;
+    write(
+        &without_markdown,
+        "notes.txt",
+        &format!("{NEEDLE}txt"),
+        TODAY_SECS,
+    )?;
+    let clock = Arc::new(FakeClock::new(NOW_MS));
+    let engine = engine_at(&test_dir, &clock)?;
+    engine.index_path(&with_markdown)?;
+    engine.index_path(&without_markdown)?;
+
+    let known = ranked(&engine, "notes.md")?;
+    assert!(
+        known
+            .ranking
+            .query_rules
+            .contains(&QueryRule::FilenameExtension),
+        "an indexed extension is not filename-like: {:?}",
+        known.ranking.query_rules
+    );
+    assert_eq!(known.ranking.query_class, QueryClass::Navigational);
+    engine.shutdown()?;
+
+    // The same query over an index that holds no Markdown is not filename-like.
+    let other_dir = TestDir::new("query-env-registry-cold")?;
+    let plain = other_dir.join("corpus");
+    std::fs::create_dir_all(&plain)?;
+    write(&plain, "notes.txt", &format!("{NEEDLE}txt"), TODAY_SECS)?;
+    let cold_clock = Arc::new(FakeClock::new(NOW_MS));
+    let cold = engine_at(&other_dir, &cold_clock)?;
+    cold.index_path(&plain)?;
+    let unknown = ranked(&cold, "notes.md")?;
+    assert!(
+        !unknown
+            .ranking
+            .query_rules
+            .contains(&QueryRule::FilenameExtension),
+        "an extension the index does not hold was recognized: {:?}",
+        unknown.ranking.query_rules
+    );
+    cold.shutdown()?;
+    Ok(())
+}
+
+/// SPEC-0010-R18, R21: an empty index supplies an empty environment — no
+/// instant problem, no extension, no root — and the search still succeeds.
+#[test]
+fn empty_index_supplies_an_empty_environment_without_error() -> TestResult {
+    let test_dir = TestDir::new("query-env-empty")?;
+    let clock = Arc::new(FakeClock::new(NOW_MS));
+    let engine = engine_at(&test_dir, &clock)?;
+    assert!(engine.list_roots()?.is_empty(), "the index is not empty");
+
+    let outcome = ranked(&engine, "needle ext:pdf in:anything yesterday")?;
+    assert!(
+        outcome.outcome.response.hits.is_empty(),
+        "an empty index returned hits"
+    );
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// SPEC-0010-R18: the progressive session path supplies the same environment as
+/// the blocking evaluation path, so a session resolves a relative date against
+/// the engine's clock instead of leaving it literal text.
+#[test]
+fn progressive_session_supplies_the_query_environment() -> TestResult {
+    let test_dir = TestDir::new("query-env-session")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    write(&corpus, "one.txt", &format!("{NEEDLE}old"), YESTERDAY_SECS)?;
+    write(&corpus, "two.md", &format!("{NEEDLE}new"), TODAY_SECS)?;
+    let clock = Arc::new(FakeClock::new(NOW_MS));
+    let engine = engine_at(&test_dir, &clock)?;
+    engine.index_path(&corpus)?;
+
+    let request = SearchRequest {
+        query: "needle yesterday".to_string(),
+        limit: Some(10),
+    };
+    let session = engine.start_search(&request, &SearchSessionOptions::default())?;
+    let (updates, _outcome) = drain(&session);
+    let final_update = updates
+        .iter()
+        .find(|update| update.is_final)
+        .ok_or("the session delivered no final emission")?;
+    let seen: Vec<&str> = final_update
+        .response
+        .hits
+        .iter()
+        .map(|hit| hit.path.as_str())
+        .collect();
+    assert_eq!(
+        seen.len(),
+        1,
+        "the session did not resolve `yesterday`: {seen:?}"
+    );
+    assert!(
+        seen[0].contains("one.txt"),
+        "the session returned the wrong document: {seen:?}"
+    );
+    engine.shutdown()?;
+    Ok(())
+}
+
+/// Drain one session to its terminal outcome with a bounded wait per step; no
+/// test sleeps to synchronize.
+fn drain(session: &SearchSession) -> (Vec<SearchUpdate>, ()) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut updates = Vec::new();
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "the session did not finish in time"
+        );
+        match session.next_timeout(Duration::from_millis(50)) {
+            SearchPoll::Update(update) => updates.push(*update),
+            SearchPoll::Timeout => {}
+            SearchPoll::Finished(_) => return (updates, ()),
+        }
+    }
+}

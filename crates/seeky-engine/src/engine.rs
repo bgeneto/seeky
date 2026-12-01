@@ -3,7 +3,7 @@ use crate::capability::{DefaultSetPlan, ProvisioningLink, lexical_first_capabili
 use crate::config_snapshot::EngineConfigSnapshot;
 use crate::indexer;
 use crate::indexing::{
-    ChangeKind as IndexChangeKind, Control, EmbedderSource, EventBus, FileChangeEvent,
+    ChangeKind as IndexChangeKind, Clock, Control, EmbedderSource, EventBus, FileChangeEvent,
     FileLaneExecutor, Governor, IndexControl, IndexerError, InstanceLock, InstanceLockError,
     Scheduler, SchedulerConfig,
 };
@@ -34,7 +34,7 @@ use seeky_provision::{
 };
 use seeky_search::{
     DenseQuery, DenseQuerySource, EmissionObserver, EmissionPayload, ProgressiveOptions,
-    QueryEnvironment, RerankWiring, SnippetWiring,
+    QueryEnvironment, QueryRoot, RerankWiring, SnippetWiring,
 };
 use seeky_store::{
     AnalyzerPolicy, AnalyzerRouting, BackendDefaults, GenerationRecipe, ReadSnapshot, Store,
@@ -512,6 +512,16 @@ struct Inner {
     /// [`AnalyzerPolicy::Uniform`] is the shipped default (D-0131); a benchmark
     /// may override it for the lifetime of the open.
     analyzer_policy: RwLock<AnalyzerPolicy>,
+    /// The engine's clock seam (WP-4.2): the indexing stages and the query
+    /// analyzer read the same clock, so a test can freeze the instant a
+    /// relative date resolves against (SPEC-0010-R18).
+    clock: RwLock<Arc<dyn Clock>>,
+    /// The analyzer's extension registry, cached per store commit (WP-4.2).
+    ///
+    /// The set is the index's own `files.ext` values (R16, P8); a search reads
+    /// it from the cache, and any committed write invalidates it by moving the
+    /// commit sequence.
+    extensions: Mutex<Option<(u64, Arc<Vec<String>>)>>,
 }
 
 /// Bounded process-local LRU of query embeddings (SPEC-0002 §10.5.6).
@@ -575,6 +585,125 @@ impl QueryCache {
 
     fn len(&self) -> usize {
         self.entries.len()
+    }
+}
+
+/// Nanoseconds in one millisecond: the clock seam counts milliseconds and
+/// SPEC-0010's date bounds count nanoseconds.
+const NS_PER_MS: i64 = 1_000_000;
+
+/// The analyzer's external inputs, resolved once per search (SPEC-0010-R13 to
+/// R22; WP-4.2).
+///
+/// Owns the strings a [`QueryEnvironment`] borrows, so one environment lives
+/// exactly one search and carries no ambient state. Three sources, all of them
+/// the engine's own:
+///
+/// - the instant comes from the engine's clock seam, so freezing the clock
+///   fixes every relative date (R18) and the analyzer never reads the wall
+///   clock;
+/// - the extension registry is the `files.ext` set the index holds, never a
+///   hardcoded list (R16, P8);
+/// - the roots are [`Engine::list_roots`] projected to the analyzer's
+///   [`QueryRoot`], absolute and forward-slashed (R17).
+struct QueryEnvironmentSources {
+    /// Supplied UTC instant in nanoseconds; `None` leaves relative dates
+    /// literal, which is the documented behaviour of a caller with no clock.
+    now_ns: Option<i64>,
+    /// Lowercase, dotless extensions in the index, in sorted order.
+    extensions: Arc<Vec<String>>,
+    /// `(root id, absolute prefix ending in '/')`, in listing order.
+    roots: Vec<(String, String)>,
+}
+
+impl QueryEnvironmentSources {
+    /// The `in:` registry of this search, borrowing the owned prefixes.
+    fn query_roots(&self) -> Vec<QueryRoot<'_>> {
+        self.roots
+            .iter()
+            .map(|(id, absolute_prefix)| QueryRoot {
+                id,
+                absolute_prefix,
+            })
+            .collect()
+    }
+
+    /// The environment of this search over the roots of [`Self::query_roots`].
+    fn environment<'a>(&'a self, roots: &'a [QueryRoot<'a>]) -> QueryEnvironment<'a> {
+        QueryEnvironment {
+            now_ns: self.now_ns,
+            extensions: self.extensions.as_slice(),
+            roots,
+        }
+    }
+}
+
+/// Resolve the analyzer's external inputs from the engine's own sources.
+///
+/// One snapshot supplies the roots and the commit sequence the extension cache
+/// is keyed by; the readings are cheap (a handful of root rows, an index scan
+/// of `files.ext` only on a cache miss), and no lock is held across either.
+fn query_environment(state: &Inner) -> Result<QueryEnvironmentSources> {
+    let (roots, commit) = {
+        let snapshot = state.store.read()?;
+        let roots = snapshot
+            .list_roots()?
+            .into_iter()
+            .map(|root| (root.id, root_prefix(&root.path)))
+            .collect();
+        (roots, snapshot.commit_seq().0)
+    };
+    // A poisoned clock lock is not a search failure: the documented behaviour of
+    // a caller without an instant is that relative dates stay literal text.
+    let now_ns = state
+        .clock
+        .read()
+        .ok()
+        .map(|clock| clock.now_ms().saturating_mul(NS_PER_MS));
+    let extensions = corpus_extensions(state, commit)?;
+    Ok(QueryEnvironmentSources {
+        now_ns,
+        extensions,
+        roots,
+    })
+}
+
+/// The extension registry of the index, cached per store commit sequence.
+///
+/// A committed write moves the sequence, so the next search re-reads the set
+/// (WP-4.2). The cache keeps the search path off the `files` table: reading the
+/// distinct extensions costs one index scan, and no ranking budget pays for it
+/// once per search.
+fn corpus_extensions(state: &Inner, commit: u64) -> Result<Arc<Vec<String>>> {
+    {
+        let cached = state
+            .extensions
+            .lock()
+            .map_err(|_| internal!("extension cache lock poisoned"))?;
+        if let Some((cached_commit, extensions)) = cached.as_ref()
+            && *cached_commit == commit
+        {
+            return Ok(Arc::clone(extensions));
+        }
+    }
+    let extensions = Arc::new(state.store.read()?.file_extensions()?);
+    let mut cached = state
+        .extensions
+        .lock()
+        .map_err(|_| internal!("extension cache lock poisoned"))?;
+    *cached = Some((commit, Arc::clone(&extensions)));
+    Ok(extensions)
+}
+
+/// One registered root as the analyzer's `in:` prefix: absolute, forward
+/// slashes, exactly one trailing separator.
+fn root_prefix(path: &str) -> String {
+    let normalized = path.replace('\\', "/");
+    let trimmed = normalized.trim_end_matches('/');
+    if trimmed.is_empty() {
+        "/".to_string()
+    } else {
+        format!("{trimmed}/")
     }
 }
 
@@ -1332,6 +1461,10 @@ impl Engine {
             Arc::new(Mutex::new(injected_embedder));
         let events_bus = Arc::new(EventBus::default());
         let control_channel = Control::new();
+        // One clock for the whole open: the indexing stages read it, and so does
+        // the query analyzer's `now` (WP-4.2; SPEC-0010-R18). A test replaces it
+        // with a `FakeClock`, which both paths then honor.
+        let clock: Arc<dyn Clock> = Arc::new(crate::indexing::SystemClock);
         // The benchmark chunking profile is read once, before any file work, so
         // a mistyped profile fails the open instead of the index (WP-2.10).
         let chunk_plan = crate::chunker::resolve_plan(
@@ -1352,7 +1485,7 @@ impl Engine {
             Arc::new(crate::indexing::CpuOnlyProvider),
             events_bus.clone(),
             control_channel.clone(),
-            Arc::new(crate::indexing::SystemClock),
+            clock.clone(),
             start_paused,
         );
         let embedder_source: EmbedderSource = {
@@ -1366,7 +1499,7 @@ impl Engine {
             store.clone(),
             governor.clone(),
             events_bus.clone(),
-            Arc::new(crate::indexing::SystemClock),
+            clock.clone(),
             scheduler_config.reconcile,
             Arc::clone(&code_indexing),
         );
@@ -1380,7 +1513,7 @@ impl Engine {
                 metrics.clone(),
                 Arc::new(crate::extraction::GuardedExtraction::new(
                     extraction,
-                    Arc::new(crate::indexing::SystemClock),
+                    clock.clone(),
                     Arc::new(crate::extraction::ProcessMemory),
                 )),
                 test_lexical,
@@ -1389,7 +1522,7 @@ impl Engine {
             )),
             events_bus.clone(),
             control_channel,
-            Arc::new(crate::indexing::SystemClock),
+            clock.clone(),
             scheduler_config,
             code_indexing,
             metrics,
@@ -1438,6 +1571,8 @@ impl Engine {
             rerank_cache: seeky_search::RerankCache::new(1024),
             sessions: Arc::new(SessionRegistry::default()),
             analyzer_policy: RwLock::new(analyzer_policy),
+            clock: RwLock::new(clock),
+            extensions: Mutex::new(None),
         });
         let engine = Engine {
             inner,
@@ -2660,6 +2795,12 @@ impl Engine {
             .read()
             .ok()
             .and_then(|slot| slot.clone());
+        // WP-4.2: the analyzer's instant, extension registry, and roots come
+        // from the engine, so `ext:`, `in:`, and relative dates resolve instead
+        // of staying literal text (SPEC-0010-R16, R17, R18).
+        let environment_sources = query_environment(&self.inner)?;
+        let environment_roots = environment_sources.query_roots();
+        let environment = environment_sources.environment(&environment_roots);
         let outcome = {
             let snapshot = self.inner.store.read()?;
             let allowed = filter
@@ -2696,7 +2837,7 @@ impl Engine {
                 },
                 &ranking,
                 None,
-                &QueryEnvironment::default(),
+                &environment,
                 &wiring,
             )
             .map_err(|error| map_search_error(error.into()))?
@@ -2928,6 +3069,20 @@ impl Engine {
     #[must_use]
     pub fn session_active_interactive_for_test(&self) -> Option<SessionId> {
         self.inner.sessions.active_interactive()
+    }
+
+    /// Replace the engine's clock seam (WP-4.2).
+    ///
+    /// Hidden: the indexing stages and the query analyzer read the same clock,
+    /// so a hardware-free test passes a `FakeClock` and gets a deterministic
+    /// instant for every relative date (SPEC-0010-R18). The instant is the only
+    /// input the analyzer takes from the clock; it never reads the wall clock on
+    /// its own.
+    #[doc(hidden)]
+    pub fn set_clock_for_test(&self, clock: Arc<dyn Clock>) {
+        if let Ok(mut slot) = self.inner.clock.write() {
+            *slot = clock;
+        }
     }
 
     /// Install a cross-encoder the session path may use (WP-4.8 wiring).
@@ -3220,6 +3375,14 @@ fn run_session_pass(
         per_pair_ms: None,
         clock: None,
     };
+    // WP-4.2: a session analyzes with the same environment as the blocking
+    // path, so `ext:`, `in:`, and relative dates resolve here too.
+    let environment_sources = query_environment(inner).map_err(|error| match error {
+        EngineError::Storage(error) => SessionError::from_store(&error),
+        _ => SessionError::Internal("query environment unavailable"),
+    })?;
+    let environment_roots = environment_sources.query_roots();
+    let environment = environment_sources.environment(&environment_roots);
     let mut dense = SessionDense {
         inner,
         query: &job.query,
@@ -3243,7 +3406,7 @@ fn run_session_pass(
         &params,
         &job.ranking,
         Some(state.cancel_token()),
-        &QueryEnvironment::default(),
+        &environment,
         &wiring,
         &SnippetWiring::none(),
         &mut options,
