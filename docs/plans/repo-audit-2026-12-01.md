@@ -24,7 +24,7 @@ wrong), **Maintainer** (an ADR-0029 hard stop, in plan §16), **Out of scope**
 | H0 | Done | the H0 guardrail is honoured; the pool_drafter run and the publish/wp17m/llm/datasets inputs are untouched |
 | H1 | Done | removed 2026-12-01 with the maintainer's approval, before this run |
 | H2 | In progress | the salvage landed as PR #147 and the abandoned worktree and branch are gone; `<repo>/target` (101 GB on C:) and the `%LOCALAPPDATA%\seeky-dev` export dirs still wait for a quiet window |
-| H3 | Done | 73 local and 13 remote merged branches deleted, `git worktree prune` run; enabling auto-delete of merged head branches is a repository setting (§16, Maintainer) |
+| H3 | Done | 73 local and 13 remote merged branches deleted, `git worktree prune` run, and the F1 branch `codex/wp-7.3-f1` removed again after its PR #148 merged (worktree, local branch, remote branch); zero merged remote branches remain and the only other worktree outside this session's is a lane with uncommitted work. Enabling auto-delete of merged head branches is a repository setting (§16, Maintainer) |
 | H4 | Done | the housekeeping block is in `agent-briefs.md` §1 and §3 and in the orchestrator prompt; `npm run theme:check` is in AGENTS §5 and CONTRIBUTING |
 | C-P1 | Done | §15.2 is one row per phase, in order, built from §15.3 |
 | C-P2 | Done | the Phase 2 note states ADR-0030/0031 Accepted and WP-2.7/2.8 Done |
