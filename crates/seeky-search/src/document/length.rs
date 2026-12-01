@@ -96,7 +96,9 @@ pub fn dense_calibrate(
 ///
 /// A neutral bucket table is the identity; there is no separate gate because
 /// §5.4 makes the bucket table itself the switch (all factors `1.0` ship as the
-/// off state, R38).
+/// off state, R38). Cross-encoders with `output_activation: none` emit signed
+/// raw logits, so negative finite scores are preserved before downstream
+/// min-max normalization; only non-finite products are rejected (R39).
 ///
 /// # Errors
 ///
@@ -106,7 +108,13 @@ pub fn rerank_calibrate(
     tokens: usize,
     config: &LengthConfig,
 ) -> Result<f64, RankingError> {
-    calibrate(score, bucket_factor(tokens, config), "rerank")
+    let calibrated = score * bucket_factor(tokens, config);
+    if !calibrated.is_finite() {
+        return Err(RankingError::NonFiniteScore {
+            retriever: "rerank",
+        });
+    }
+    Ok(calibrated)
 }
 
 /// The document length prior of §5.4 (R37).
@@ -414,6 +422,15 @@ mod tests {
                 retriever: "rerank"
             }
         ));
+    }
+
+    #[test]
+    fn rerank_calibrate_accepts_negative_cross_encoder_logits() {
+        // Cross-encoders with `output_activation: none` (e.g. hs-rerank-1) emit
+        // signed raw logits; finite negative logits must pass calibration.
+        let config = LengthConfig::default();
+        let calibrated = rerank_calibrate(-4.25, 128, &config).expect("negative logit is finite");
+        assert!((calibrated - (-4.25)).abs() < 1e-12);
     }
 
     #[test]
