@@ -12,6 +12,7 @@ mod governor;
 mod ingress;
 mod lanes;
 mod lock;
+mod ocr;
 mod reconcile;
 mod scheduler;
 
@@ -24,6 +25,13 @@ pub use governor::{
 pub use ingress::{FileClass, class_of_ext, class_of_rel_path};
 pub use lanes::{EmbedderSource, FileLaneExecutor, embedding_input};
 pub use lock::{InstanceLock, InstanceLockError};
+pub use ocr::{
+    MAX_OCR_CONCURRENCY, NoMemoryPressure, OcrActiveIdentity, OcrAvailability, OcrEngineSlot,
+    OcrFileProvenance, OcrFinished, OcrInterrupt, OcrJobSummary, OcrMemorySignal, OcrOutcome,
+    OcrPageProvenance, OcrPageSource, OcrPass, OcrPassRequest, OcrPassage, OcrProvenance,
+    OcrProvenanceStore, OcrRunConfig, OcrWrite, OcrWriteError, RasterPages, RawOcrFileRow,
+    RawOcrPageRow, decode_provenance, outcome_label, page_hashes, write_error_kind,
+};
 pub(crate) use reconcile::ReconcileCoordinator;
 pub use reconcile::{JournalMode, ReconcileConfig, ReconcileScope};
 pub use scheduler::{Scheduler, SchedulerConfig, ShutdownReport};

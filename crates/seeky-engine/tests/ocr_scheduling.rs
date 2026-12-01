@@ -1,0 +1,1109 @@
+//! The OCR pass's requirement tests (SPEC-0009 R11-R15, R19-R22, R25-R28).
+//!
+//! Hardware-free: a fake `OcrEngine`, a fake page source, a fake provenance
+//! store, a fake governor mode, a fake clock, and a fake memory signal. No
+//! sleep is ever a synchronization point, no network is touched, and every
+//! fixture is synthetic. The fake engine encodes the page number in the first
+//! pixel byte, so a call count per page is observable.
+
+use seeky_core::{
+    CancelToken, GovernorMode, ImageInput, InferError, OcrCapabilityIdentity, OcrEngine, OcrLine,
+    OcrPageText, OcrTier,
+};
+use seeky_engine::indexing::{
+    Clock, FakeClock, NoMemoryPressure, OcrAvailability, OcrEngineSlot, OcrFileProvenance,
+    OcrFinished, OcrInterrupt, OcrJobSummary, OcrMemorySignal, OcrOutcome, OcrPageProvenance,
+    OcrPageSource, OcrPass, OcrPassRequest, OcrProvenanceStore, OcrRunConfig, OcrWrite,
+    OcrWriteError, RawOcrFileRow, RawOcrPageRow, decode_provenance, outcome_label, page_hashes,
+};
+use seeky_extract::{
+    OcrFailure, OcrFileOutcome, OcrPageOutcome, OcrUnavailableReason, PageImage, RasterError,
+};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// The lazy loader an `OcrEngineSlot` is built over.
+type EngineLoader = Arc<dyn Fn() -> Option<Arc<dyn OcrEngine>> + Send + Sync>;
+
+/// A page source that renders synthetic pages: `rgb[0]` is the page number.
+struct FakePages {
+    rendered: Mutex<Vec<u32>>,
+    cancel_on: Option<u32>,
+    cancel: Option<Arc<CancelToken>>,
+}
+
+impl FakePages {
+    fn new() -> Self {
+        Self {
+            rendered: Mutex::new(Vec::new()),
+            cancel_on: None,
+            cancel: None,
+        }
+    }
+
+    fn cancelling_on(page: u32, cancel: &Arc<CancelToken>) -> Self {
+        Self {
+            cancel_on: Some(page),
+            cancel: Some(Arc::clone(cancel)),
+            ..Self::new()
+        }
+    }
+
+    fn rendered(&self) -> Vec<u32> {
+        self.rendered.lock().expect("rendered").clone()
+    }
+}
+
+/// The synthetic raster of one page.
+fn page_image(page: u32) -> PageImage {
+    PageImage::new(
+        page,
+        1,
+        1,
+        vec![u8::try_from(page).unwrap_or(0), 7, 9],
+        300,
+        1,
+    )
+    .expect("a 1x1 raster")
+}
+
+/// The raster hash of the synthetic page the fake source renders.
+fn raster_of(page: u32) -> [u8; 32] {
+    page_hashes(&page_image(page), "").0
+}
+
+impl OcrPageSource for FakePages {
+    fn page(&self, page: u32) -> Result<PageImage, RasterError> {
+        if self.cancel_on == Some(page)
+            && let Some(cancel) = &self.cancel
+        {
+            cancel.cancel();
+        }
+        self.rendered.lock().expect("rendered").push(page);
+        Ok(page_image(page))
+    }
+}
+
+/// A counting OCR engine. `rgb[0]` selects the page's text; a blank page has
+/// none; `fail_on` returns a runtime error.
+struct FakeEngine {
+    identity: OcrCapabilityIdentity,
+    calls: Mutex<Vec<u32>>,
+    languages: Vec<String>,
+    blank: Vec<u32>,
+    fail_on: Option<u32>,
+}
+
+impl FakeEngine {
+    fn new() -> Self {
+        Self {
+            identity: OcrCapabilityIdentity::Asset {
+                asset_id: "ocr/ppocrv6-tiny".into(),
+                revision: "2ba1506".into(),
+            },
+            calls: Mutex::new(Vec::new()),
+            languages: vec!["pt".into(), "en".into()],
+            blank: Vec::new(),
+            fail_on: None,
+        }
+    }
+
+    fn calls(&self) -> Vec<u32> {
+        self.calls.lock().expect("calls").clone()
+    }
+}
+
+impl OcrEngine for FakeEngine {
+    fn identity(&self) -> &OcrCapabilityIdentity {
+        &self.identity
+    }
+
+    fn supported_languages(&self) -> &[String] {
+        &self.languages
+    }
+
+    fn recognize_page_detailed(
+        &self,
+        image: ImageInput<'_>,
+        cancel: &CancelToken,
+    ) -> Result<OcrPageText, InferError> {
+        let ImageInput::Rgb8 { bytes, .. } = image else {
+            return Err(InferError::Cancelled);
+        };
+        let page = u32::from(*bytes.first().unwrap_or(&0));
+        self.calls.lock().expect("calls").push(page);
+        if cancel.is_cancelled() {
+            return Err(InferError::Cancelled);
+        }
+        if self.fail_on == Some(page) {
+            return Err(InferError::NonFiniteOutput);
+        }
+        if self.blank.contains(&page) {
+            return Ok(OcrPageText {
+                text: "   ".into(),
+                lines: Vec::new(),
+                mean_confidence: None,
+            });
+        }
+        let text = format!("page {page} verbatim text");
+        Ok(OcrPageText {
+            text: text.clone(),
+            lines: vec![OcrLine {
+                text,
+                confidence: Some(0.9),
+            }],
+            mean_confidence: Some(0.9),
+        })
+    }
+}
+
+/// A provenance store in memory.
+#[derive(Default)]
+struct FakeStore {
+    file: Mutex<Option<RawOcrFileRow>>,
+    pages: Mutex<Vec<RawOcrPageRow>>,
+    writes: Mutex<Vec<OcrWrite>>,
+    fail_writes: AtomicBool,
+}
+
+impl FakeStore {
+    fn with_provenance(file: RawOcrFileRow, pages: Vec<RawOcrPageRow>) -> Self {
+        Self {
+            file: Mutex::new(Some(file)),
+            pages: Mutex::new(pages),
+            ..Self::default()
+        }
+    }
+
+    fn writes(&self) -> Vec<OcrWrite> {
+        self.writes.lock().expect("writes").clone()
+    }
+}
+
+impl OcrProvenanceStore for FakeStore {
+    fn read_file_row(&self, _file_id: i64) -> Option<RawOcrFileRow> {
+        self.file.lock().expect("file").clone()
+    }
+
+    fn read_page_rows(&self, _file_id: i64) -> Vec<RawOcrPageRow> {
+        self.pages.lock().expect("pages").clone()
+    }
+
+    fn commit_ocr(&self, write: OcrWrite) -> Result<(), OcrWriteError> {
+        if self.fail_writes.load(Ordering::SeqCst) {
+            return Err(OcrWriteError::Store);
+        }
+        // Like the real writer, a commit replaces the replaced pages and the
+        // file row, so a following pass sees what this one stored.
+        *self.file.lock().expect("file") = Some(RawOcrFileRow {
+            engine_id: write.file.engine_id.clone(),
+            engine_revision: write.file.engine_revision.clone(),
+            preprocessing_version: i64::from(write.file.preprocessing_version),
+            outcome: outcome_label(write.file.outcome.unwrap_or(OcrFileOutcome::TextOnly)).into(),
+            pages_total: i64::from(write.file.pages_total),
+            pages_ocred: i64::from(write.file.pages_ocred),
+        });
+        let mut pages = self.pages.lock().expect("pages");
+        pages.retain(|row| {
+            !write
+                .replaced_pages
+                .contains(&u32::try_from(row.page).unwrap_or(0))
+        });
+        for page in &write.pages {
+            pages.push(page_row_of(page, &write));
+        }
+        drop(pages);
+        self.writes.lock().expect("writes").push(write);
+        Ok(())
+    }
+}
+
+fn steady(mode: GovernorMode) -> Arc<dyn Fn() -> GovernorMode + Send + Sync> {
+    Arc::new(move || mode)
+}
+
+struct Pressure(AtomicBool);
+
+impl OcrMemorySignal for Pressure {
+    fn under_pressure(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+struct Harness {
+    pass: OcrPass,
+    engine: Arc<FakeEngine>,
+    slot: Arc<OcrEngineSlot>,
+    clock: Arc<FakeClock>,
+    loads: Arc<AtomicUsize>,
+    pressure: Arc<Pressure>,
+}
+
+impl Harness {
+    fn with(
+        config: OcrRunConfig,
+        availability: OcrAvailability,
+        mode: GovernorMode,
+        loader: Option<EngineLoader>,
+    ) -> Self {
+        let engine = Arc::new(FakeEngine::new());
+        let loads = Arc::new(AtomicUsize::new(0));
+        let slot = Arc::new(match loader {
+            Some(loader) => OcrEngineSlot::new(loader),
+            None => {
+                let counting = Arc::clone(&engine);
+                let loads_for_loader = Arc::clone(&loads);
+                OcrEngineSlot::new(Arc::new(move || {
+                    loads_for_loader.fetch_add(1, Ordering::SeqCst);
+                    Some(Arc::clone(&counting) as Arc<dyn OcrEngine>)
+                }))
+            }
+        });
+        let clock = Arc::new(FakeClock::new(1_000));
+        let pressure = Arc::new(Pressure(AtomicBool::new(false)));
+        let pass = OcrPass::new(
+            config,
+            availability,
+            vec!["pt".into(), "en".into()],
+            steady(mode),
+            Arc::clone(&clock) as Arc<dyn Clock>,
+            Arc::clone(&pressure) as Arc<dyn OcrMemorySignal>,
+            Arc::clone(&slot),
+        );
+        Self {
+            pass,
+            engine,
+            slot,
+            clock,
+            loads,
+            pressure,
+        }
+    }
+
+    fn plain() -> Self {
+        Self::with(
+            OcrRunConfig::default(),
+            OcrAvailability::Ready,
+            GovernorMode::Default,
+            None,
+        )
+    }
+
+    fn run(&self, file_id: i64, pages: &[u32], chars: &[u32], store: &FakeStore) -> OcrOutcome {
+        self.run_with(file_id, pages, chars, Some("en"), &FakePages::new(), store)
+    }
+
+    fn run_with(
+        &self,
+        file_id: i64,
+        pages: &[u32],
+        chars: &[u32],
+        language: Option<&str>,
+        source: &FakePages,
+        store: &FakeStore,
+    ) -> OcrOutcome {
+        let cancel = CancelToken::new();
+        self.pass.run(OcrPassRequest {
+            file_id,
+            pages,
+            chars_per_page: chars,
+            language,
+            source,
+            store,
+            cancel: &cancel,
+        })
+    }
+}
+
+fn finished(outcome: OcrOutcome) -> OcrFinished {
+    match outcome {
+        OcrOutcome::Finished(finished) => finished,
+        OcrOutcome::Deferred { interrupt } => panic!("expected a finished pass, got {interrupt:?}"),
+    }
+}
+
+/// The raw row a commit leaves behind for one page.
+fn page_row_of(page: &OcrPageProvenance, write: &OcrWrite) -> RawOcrPageRow {
+    RawOcrPageRow {
+        page: i64::from(page.page),
+        mean_confidence: page.mean_confidence,
+        raster_sha256: page.raster_sha256.to_vec(),
+        text_sha256: page.text_sha256.to_vec(),
+        characters: i64::from(page.characters),
+        stored_text: write
+            .passages
+            .iter()
+            .find(|passage| passage.page == page.page)
+            .map(|passage| passage.text.clone()),
+    }
+}
+
+fn active_identity_row() -> RawOcrFileRow {
+    RawOcrFileRow {
+        engine_id: "ocr/ppocrv6-tiny".into(),
+        engine_revision: "2ba1506".into(),
+        preprocessing_version: 1,
+        outcome: "ocred".into(),
+        pages_total: 2,
+        pages_ocred: 2,
+    }
+}
+
+fn page_row(page: u32, raster: [u8; 32], characters: i64) -> RawOcrPageRow {
+    RawOcrPageRow {
+        page: i64::from(page),
+        mean_confidence: Some(0.8),
+        raster_sha256: raster.to_vec(),
+        text_sha256: [1_u8; 32].to_vec(),
+        characters,
+        stored_text: Some(format!("page {page} verbatim text")),
+    }
+}
+
+// SPEC-0009-R11: a page at or above the threshold is never transcribed, so a
+// page never carries both a text-layer passage and an OCR duplicate.
+#[test]
+fn page_above_threshold_is_never_ocrd() {
+    let harness = Harness::plain();
+    let source = FakePages::new();
+    let store = FakeStore::default();
+    // Page 1 has 1,200 characters, page 2 has 3: only page 2 is a candidate.
+    let outcome = finished(harness.run_with(1, &[1, 2], &[1_200, 3], Some("en"), &source, &store));
+    assert_eq!(source.rendered(), vec![2]);
+    assert_eq!(harness.engine.calls(), vec![2]);
+    assert_eq!(
+        outcome.pages,
+        vec![OcrPageOutcome::Transcribed { chars: 20 }]
+    );
+    assert_eq!(outcome.file_outcome, OcrFileOutcome::Ocred { pages: 1 });
+
+    // Both pages carry a text layer: no render, no call, no write.
+    let source = FakePages::new();
+    let store = FakeStore::default();
+    let outcome =
+        finished(harness.run_with(2, &[1, 2], &[1_200, 900], Some("en"), &source, &store));
+    assert!(source.rendered().is_empty());
+    assert_eq!(harness.engine.calls(), vec![2]);
+    assert_eq!(outcome.file_outcome, OcrFileOutcome::TextOnly);
+    assert!(store.writes().is_empty());
+}
+
+// SPEC-0009-R12: the candidate mark is derived at extraction time, so a
+// threshold change re-marks candidates on the next pass and creates no
+// generation, re-embeds nothing, and rewrites no stored text.
+#[test]
+fn threshold_change_marks_candidates_on_the_next_pass() {
+    let strict = Harness::with(
+        OcrRunConfig {
+            text_threshold_chars_per_page: 10,
+            ..OcrRunConfig::default()
+        },
+        OcrAvailability::Ready,
+        GovernorMode::Default,
+        None,
+    );
+    let source = FakePages::new();
+    let store = FakeStore::default();
+    // Both pages are above a threshold of 10 characters: nothing to do.
+    let outcome = finished(strict.run_with(1, &[1, 2], &[12, 30], Some("en"), &source, &store));
+    assert_eq!(outcome.file_outcome, OcrFileOutcome::TextOnly);
+    assert!(strict.engine.calls().is_empty());
+    // No generation, no vector, and no stored text of its own.
+    assert!(store.writes().is_empty());
+
+    // The same document under the 40-character default marks both pages.
+    let loose = Harness::plain();
+    let source = FakePages::new();
+    let store = FakeStore::default();
+    let outcome = finished(loose.run_with(1, &[1, 2], &[12, 30], Some("en"), &source, &store));
+    assert_eq!(source.rendered(), vec![1, 2]);
+    assert_eq!(outcome.file_outcome, OcrFileOutcome::Ocred { pages: 2 });
+    assert_eq!(store.writes().len(), 1);
+}
+
+// SPEC-0009-R13: a page with no recognised text is `NoText`, not a failure, and
+// never makes the file partial on its own.
+#[test]
+fn blank_page_is_no_text_not_a_failure() {
+    let mut engine = FakeEngine::new();
+    engine.blank = vec![1];
+    let engine = Arc::new(engine);
+    let pass = OcrPass::new(
+        OcrRunConfig::default(),
+        OcrAvailability::Ready,
+        vec!["en".into()],
+        steady(GovernorMode::Default),
+        Arc::new(FakeClock::new(0)),
+        Arc::new(NoMemoryPressure),
+        Arc::new(OcrEngineSlot::fixed(
+            Arc::clone(&engine) as Arc<dyn OcrEngine>
+        )),
+    );
+    let source = FakePages::new();
+    let store = FakeStore::default();
+    let outcome = finished(pass.run(OcrPassRequest {
+        file_id: 1,
+        pages: &[1],
+        chars_per_page: &[0],
+        language: Some("en"),
+        source: &source,
+        store: &store,
+        cancel: &CancelToken::new(),
+    }));
+    assert_eq!(outcome.pages, vec![OcrPageOutcome::NoText]);
+    assert_eq!(outcome.file_outcome, OcrFileOutcome::Ocred { pages: 0 });
+    let writes = store.writes();
+    assert_eq!(writes.len(), 1);
+    // No text means no passage, but the page's provenance is still recorded.
+    assert!(writes[0].passages.is_empty());
+    assert_eq!(writes[0].pages.len(), 1);
+    assert_eq!(writes[0].pages[0].characters, 0);
+}
+
+// SPEC-0009-R14: with no pack, a candidate page produces no passages, the file
+// records `ImageOnly` once, no engine is called, and nothing is retried.
+#[test]
+fn scanned_page_without_the_pack_is_image_only_and_not_retried() {
+    let harness = Harness::with(
+        OcrRunConfig::default(),
+        OcrAvailability::NotReady(OcrUnavailableReason::PackAbsent),
+        GovernorMode::Default,
+        None,
+    );
+    let source = FakePages::new();
+    let store = FakeStore::default();
+    let outcome = finished(harness.run_with(1, &[1, 2], &[0, 0], Some("en"), &source, &store));
+    assert!(harness.engine.calls().is_empty());
+    assert!(source.rendered().is_empty());
+    assert_eq!(
+        outcome.pages,
+        vec![OcrPageOutcome::ImageOnly, OcrPageOutcome::ImageOnly]
+    );
+    assert_eq!(outcome.file_outcome, OcrFileOutcome::ImageOnly);
+    assert!(outcome.file_outcome.is_permanent_skip());
+    assert!(store.writes().is_empty());
+    assert_eq!(harness.loads.load(Ordering::SeqCst), 0);
+
+    // A recoverable state is `Unavailable`, never the permanent skip.
+    let harness = Harness::with(
+        OcrRunConfig::default(),
+        OcrAvailability::NotReady(OcrUnavailableReason::LanguagePackMissing),
+        GovernorMode::Default,
+        None,
+    );
+    let store = FakeStore::default();
+    let outcome = finished(harness.run_with(1, &[1], &[0], Some("en"), &FakePages::new(), &store));
+    assert_eq!(
+        outcome.file_outcome,
+        OcrFileOutcome::Unavailable {
+            reason: OcrUnavailableReason::LanguagePackMissing
+        }
+    );
+    assert!(!outcome.file_outcome.is_permanent_skip());
+    assert!(harness.engine.calls().is_empty());
+}
+
+// SPEC-0009-R15: a language outside a declared set is skipped as a typed,
+// counted outcome and never transcribed.
+#[test]
+fn unsupported_language_is_skipped_not_transcribed() {
+    let mut engine = FakeEngine::new();
+    engine.languages = vec!["en".into()];
+    let engine = Arc::new(engine);
+    let pass = OcrPass::new(
+        OcrRunConfig::default(),
+        OcrAvailability::Ready,
+        vec!["en".into()],
+        steady(GovernorMode::Default),
+        Arc::new(FakeClock::new(0)),
+        Arc::new(NoMemoryPressure),
+        Arc::new(OcrEngineSlot::fixed(
+            Arc::clone(&engine) as Arc<dyn OcrEngine>
+        )),
+    );
+    let source = FakePages::new();
+    let store = FakeStore::default();
+    let outcome = finished(pass.run(OcrPassRequest {
+        file_id: 1,
+        pages: &[1, 2],
+        chars_per_page: &[0, 0],
+        language: Some("de"),
+        source: &source,
+        store: &store,
+        cancel: &CancelToken::new(),
+    }));
+    assert!(engine.calls().is_empty());
+    assert!(source.rendered().is_empty());
+    assert_eq!(
+        outcome.pages,
+        vec![
+            OcrPageOutcome::UnsupportedLanguage {
+                language: "de".into()
+            };
+            2
+        ]
+    );
+    assert_eq!(
+        outcome.file_outcome,
+        OcrFileOutcome::PartialOcred {
+            pages: 0,
+            pages_skipped: 2
+        }
+    );
+    assert_eq!(outcome.summary.pages_skipped, 2);
+    assert!(store.writes().is_empty());
+}
+
+// SPEC-0009-R19: provenance keeps page granularity, with the raster and text
+// hashes this spec adds.
+#[test]
+fn ocr_provenance_records_page_granularity() {
+    let harness = Harness::plain();
+    let source = FakePages::new();
+    let store = FakeStore::default();
+    let outcome = finished(harness.run_with(7, &[1, 2], &[0, 0], Some("en"), &source, &store));
+    assert!(outcome.written);
+    let writes = store.writes();
+    let write = &writes[0];
+    assert_eq!(write.file_id, 7);
+    assert_eq!(write.pages.len(), 2);
+    assert_eq!(write.pages[0].page, 1);
+    assert_eq!(write.pages[1].page, 2);
+    assert_eq!(write.pages[0].mean_confidence, Some(0.9));
+    assert_eq!(write.pages[0].raster_sha256, raster_of(1));
+    assert_ne!(write.pages[0].text_sha256, write.pages[1].text_sha256);
+    assert_eq!(write.file.pages_total, 2);
+    assert_eq!(write.file.pages_ocred, 2);
+    // The passage is the verbatim page text with its page number (R10, R21).
+    assert_eq!(write.passages.len(), 2);
+    assert_eq!(write.passages[0].page, 1);
+    assert_eq!(write.passages[0].text, "page 1 verbatim text");
+}
+
+// SPEC-0009-R19: the stored identity is `OcrEngine::identity()`, so no
+// fabricated model identity is persisted.
+#[test]
+fn provenance_identity_comes_from_the_engine_identity() {
+    let harness = Harness::plain();
+    let store = FakeStore::default();
+    let _ = finished(harness.run(1, &[1], &[0], &store));
+    let writes = store.writes();
+    let identity = harness.engine.identity();
+    assert_eq!(writes[0].file.engine_id, identity.engine_id());
+    assert_eq!(writes[0].file.engine_revision, identity.engine_revision());
+    assert_eq!(writes[0].file.preprocessing_version, 1);
+}
+
+// SPEC-0009-R19: the hashes are content only, so the same pixels and text hash
+// identically whatever the file id, name, or path.
+#[test]
+fn provenance_hashes_are_this_specs_addition_and_path_independent() {
+    let first = Harness::plain();
+    let one = FakeStore::default();
+    let _ = finished(first.run_with(1, &[1], &[0], None, &FakePages::new(), &one));
+    let second = Harness::plain();
+    let two = FakeStore::default();
+    let _ = finished(second.run_with(9_999, &[1], &[0], None, &FakePages::new(), &two));
+    let one = one.writes();
+    let two = two.writes();
+    assert_eq!(one[0].pages[0].raster_sha256, two[0].pages[0].raster_sha256);
+    assert_eq!(one[0].pages[0].text_sha256, two[0].pages[0].text_sha256);
+    assert_eq!(one[0].pages[0].raster_sha256, raster_of(1));
+
+    // Different pixels hash differently.
+    let third = Harness::plain();
+    let other = FakeStore::default();
+    let _ = finished(third.run_with(1, &[1, 2], &[1_200, 0], None, &FakePages::new(), &other));
+    assert_ne!(other.writes()[0].pages[0].raster_sha256, raster_of(1));
+    assert_eq!(other.writes()[0].pages[0].page, 2);
+}
+
+// SPEC-0009-R19: a missing, malformed, or unknown provenance record is treated
+// as absent — a re-OCR candidate — and never panics or aborts the job.
+#[test]
+fn malformed_provenance_is_treated_as_absent() {
+    let malformed = [
+        // The preprocessing version is not a `u32`.
+        RawOcrFileRow {
+            preprocessing_version: -1,
+            ..active_identity_row()
+        },
+        // The outcome label is free text, not one of the six labels.
+        RawOcrFileRow {
+            outcome: "half-transcribed, ask a human".into(),
+            ..active_identity_row()
+        },
+    ];
+    for row in malformed {
+        let harness = Harness::plain();
+        let store = FakeStore::with_provenance(
+            row,
+            vec![RawOcrPageRow {
+                page: 0,
+                mean_confidence: None,
+                raster_sha256: vec![0, 1, 2],
+                text_sha256: vec![3],
+                characters: -5,
+                stored_text: None,
+            }],
+        );
+        let outcome = finished(harness.run(1, &[1], &[0], &store));
+        // The page was transcribed again rather than reused or failed.
+        assert_eq!(harness.engine.calls(), vec![1]);
+        assert_eq!(outcome.file_outcome, OcrFileOutcome::Ocred { pages: 1 });
+    }
+
+    // An unknown outcome label decodes without inventing a typed reason, and a
+    // negative preprocessing version makes the whole record absent.
+    let decoded = decode_provenance(
+        Some(RawOcrFileRow {
+            outcome: "unavailable".into(),
+            pages_ocred: 0,
+            ..active_identity_row()
+        }),
+        Vec::new(),
+    )
+    .expect("the identity is still readable");
+    assert!(decoded.file.outcome.is_none());
+    assert_eq!(decoded.file.engine_id, "ocr/ppocrv6-tiny");
+    assert!(
+        decode_provenance(
+            Some(RawOcrFileRow {
+                preprocessing_version: -1,
+                ..active_identity_row()
+            }),
+            Vec::new()
+        )
+        .is_none()
+    );
+    assert!(decode_provenance(None, Vec::new()).is_none());
+}
+
+// SPEC-0009-R20: an unchanged page reuses its stored text without any engine
+// call.
+#[test]
+fn unchanged_pages_reuse_stored_text_without_engine_calls() {
+    let harness = Harness::plain();
+    let store = FakeStore::with_provenance(
+        active_identity_row(),
+        vec![page_row(1, raster_of(1), 20), page_row(2, [9_u8; 32], 20)],
+    );
+    let outcome = finished(harness.run(1, &[1, 2], &[0, 0], &store));
+    // Page 1's raster hash matches: page 2 alone is transcribed.
+    assert_eq!(harness.engine.calls(), vec![2]);
+    assert_eq!(
+        outcome.pages,
+        vec![
+            OcrPageOutcome::Transcribed { chars: 20 },
+            OcrPageOutcome::Transcribed { chars: 20 }
+        ]
+    );
+    assert_eq!(outcome.file_outcome, OcrFileOutcome::Ocred { pages: 2 });
+    let writes = store.writes();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].pages.len(), 1);
+    assert_eq!(writes[0].pages[0].page, 2);
+    assert_eq!(writes[0].replaced_pages, vec![2]);
+}
+
+// SPEC-0009-R20: a changed page alone is re-transcribed, and its old passages
+// are replaced in the one write.
+#[test]
+fn changed_page_is_reocred_alone_and_its_old_passages_replaced() {
+    let harness = Harness::plain();
+    let store = FakeStore::with_provenance(
+        active_identity_row(),
+        // Page 1's recorded raster is stale; page 2's is current.
+        vec![page_row(1, [4_u8; 32], 20), page_row(2, raster_of(2), 20)],
+    );
+    let outcome = finished(harness.run(1, &[1, 2], &[0, 0], &store));
+    assert_eq!(harness.engine.calls(), vec![1]);
+    let writes = store.writes();
+    let write = &writes[0];
+    assert_eq!(
+        write.pages.iter().map(|row| row.page).collect::<Vec<_>>(),
+        vec![1]
+    );
+    assert_eq!(write.passages.len(), 1);
+    assert_eq!(write.passages[0].page, 1);
+    assert_eq!(write.replaced_pages, vec![1]);
+    assert_eq!(outcome.file_outcome, OcrFileOutcome::Ocred { pages: 2 });
+}
+
+// SPEC-0009-R20: a changed engine revision or preprocessing version re-OCRs the
+// file, and an unchanged one does not.
+#[test]
+fn engine_change_reocrs_only_affected_files() {
+    // The recorded engine differs: every candidate is transcribed again.
+    let first = Harness::plain();
+    let stale = FakeStore::with_provenance(
+        RawOcrFileRow {
+            engine_revision: "old-revision".into(),
+            ..active_identity_row()
+        },
+        vec![page_row(1, raster_of(1), 20)],
+    );
+    let outcome = finished(first.run(1, &[1], &[0], &stale));
+    assert_eq!(first.engine.calls(), vec![1]);
+    assert!(outcome.written);
+    assert_eq!(stale.writes()[0].pages.len(), 1);
+
+    // The same identity and preprocessing version: nothing is transcribed and
+    // nothing is rewritten.
+    let settled = Harness::plain();
+    let current =
+        FakeStore::with_provenance(active_identity_row(), vec![page_row(1, raster_of(1), 20)]);
+    let outcome = finished(settled.run(1, &[1], &[0], &current));
+    assert!(settled.engine.calls().is_empty());
+    assert!(!outcome.written);
+    assert!(current.writes().is_empty());
+
+    // A different preprocessing version is a re-OCR too.
+    let upgraded = OcrPass::new(
+        OcrRunConfig {
+            preprocessing_version: 2,
+            ..OcrRunConfig::default()
+        },
+        OcrAvailability::Ready,
+        vec!["en".into()],
+        steady(GovernorMode::Default),
+        Arc::new(FakeClock::new(0)),
+        Arc::new(NoMemoryPressure),
+        Arc::new(OcrEngineSlot::fixed(
+            Arc::new(FakeEngine::new()) as Arc<dyn OcrEngine>
+        )),
+    );
+    let store =
+        FakeStore::with_provenance(active_identity_row(), vec![page_row(1, raster_of(1), 20)]);
+    let _ = finished(upgraded.run(OcrPassRequest {
+        file_id: 1,
+        pages: &[1],
+        chars_per_page: &[0],
+        language: Some("en"),
+        source: &FakePages::new(),
+        store: &store,
+        cancel: &CancelToken::new(),
+    }));
+    assert_eq!(store.writes()[0].pages.len(), 1);
+}
+
+// SPEC-0009-R22: a paused governor starts no page at all and commits nothing.
+#[test]
+fn paused_governor_starts_no_ocr_page() {
+    let harness = Harness::with(
+        OcrRunConfig::default(),
+        OcrAvailability::Ready,
+        GovernorMode::Paused,
+        None,
+    );
+    let source = FakePages::new();
+    let store = FakeStore::default();
+    let outcome = harness.run_with(1, &[1, 2], &[0, 0], Some("en"), &source, &store);
+    assert_eq!(
+        outcome,
+        OcrOutcome::Deferred {
+            interrupt: OcrInterrupt::Paused
+        }
+    );
+    assert!(source.rendered().is_empty());
+    assert!(harness.engine.calls().is_empty());
+    assert!(store.writes().is_empty());
+    assert_eq!(harness.loads.load(Ordering::SeqCst), 0);
+}
+
+// SPEC-0009-R22: `full_speed` may raise concurrency to the maximum but never
+// changes the tier or relaxes the CPU bounds.
+#[test]
+fn full_speed_raises_concurrency_but_not_the_tier() {
+    let default = Harness::plain();
+    assert_eq!(default.pass.effective_concurrency(), 1);
+    let fast = Harness::with(
+        OcrRunConfig::default(),
+        OcrAvailability::Ready,
+        GovernorMode::FullSpeed,
+        None,
+    );
+    assert_eq!(fast.pass.effective_concurrency(), 2);
+    assert_eq!(
+        fast.engine.tier(),
+        OcrTier::CpuDefault,
+        "full_speed never changes the OCR tier"
+    );
+    // A wider configured value is clamped to the maximum the spec allows.
+    let wide = Harness::with(
+        OcrRunConfig {
+            concurrency: 8,
+            ..OcrRunConfig::default()
+        },
+        OcrAvailability::Ready,
+        GovernorMode::Default,
+        None,
+    );
+    assert_eq!(wide.pass.effective_concurrency(), 2);
+}
+
+// SPEC-0009-R22: a page's image is never held beyond the concurrency cap.
+#[test]
+fn ocr_never_exceeds_the_configured_concurrency() {
+    for concurrency in [1_u8, 2] {
+        let harness = Harness::with(
+            OcrRunConfig {
+                concurrency,
+                ..OcrRunConfig::default()
+            },
+            OcrAvailability::Ready,
+            GovernorMode::Default,
+            None,
+        );
+        let store = FakeStore::default();
+        let outcome = finished(harness.run(1, &[1, 2, 3], &[0, 0, 0], &store));
+        assert!(
+            outcome.in_flight_high <= u32::from(concurrency),
+            "in-flight {} exceeded the configured {concurrency}",
+            outcome.in_flight_high
+        );
+        assert_eq!(outcome.pages.len(), 3);
+    }
+}
+
+// SPEC-0009-R25: a cancelled pass commits no passage and no provenance for the
+// file, so it leaves no partial file behind.
+#[test]
+fn cancelled_ocr_leaves_no_partial_file() {
+    let harness = Harness::plain();
+    let cancel = Arc::new(CancelToken::new());
+    let source = FakePages::cancelling_on(2, &cancel);
+    let store = FakeStore::default();
+    let outcome = harness.pass.run(OcrPassRequest {
+        file_id: 1,
+        pages: &[1, 2],
+        chars_per_page: &[0, 0],
+        language: Some("en"),
+        source: &source,
+        store: &store,
+        cancel: &cancel,
+    });
+    assert_eq!(
+        outcome,
+        OcrOutcome::Deferred {
+            interrupt: OcrInterrupt::Cancelled
+        }
+    );
+    // Page 2's call honours the cancel inside the decoder; page 1's work is
+    // discarded with it, because the file commits nothing.
+    assert_eq!(harness.engine.calls(), vec![1, 2]);
+    assert!(store.writes().is_empty());
+}
+
+// SPEC-0009-R25: on resume only the pages without committed text are
+// transcribed.
+#[test]
+fn resume_reocrs_only_uncommitted_pages() {
+    let harness = Harness::plain();
+    // Page 1 is committed from an earlier pass; page 2 is not.
+    let store =
+        FakeStore::with_provenance(active_identity_row(), vec![page_row(1, raster_of(1), 20)]);
+    let outcome = finished(harness.run(1, &[1, 2], &[0, 0], &store));
+    assert_eq!(harness.engine.calls(), vec![2]);
+    assert_eq!(outcome.file_outcome, OcrFileOutcome::Ocred { pages: 2 });
+    let writes = store.writes();
+    assert_eq!(writes[0].pages.len(), 1);
+    assert_eq!(writes[0].pages[0].page, 2);
+}
+
+// SPEC-0009-R26: sessions are released after the idle window and on memory
+// pressure.
+#[test]
+fn ocr_sessions_unload_on_idle_and_pressure() {
+    let harness = Harness::plain();
+    let store = FakeStore::default();
+    let _ = finished(harness.run(1, &[1], &[0], &store));
+    assert!(harness.slot.is_loaded());
+    // One second before the idle window nothing is released.
+    harness.clock.set(1_000 + 119_000);
+    assert!(!harness.pass.release_if_idle());
+    assert!(harness.slot.is_loaded());
+    // At the window the session is dropped.
+    harness.clock.set(1_000 + 120_000);
+    assert!(harness.pass.release_if_idle());
+    assert!(!harness.slot.is_loaded());
+
+    // A memory-pressure signal releases it without waiting for idleness.
+    let store = FakeStore::default();
+    let _ = finished(harness.run(1, &[1], &[0], &store));
+    assert!(harness.slot.is_loaded());
+    assert!(!harness.pass.release_on_pressure());
+    harness.pressure.0.store(true, Ordering::SeqCst);
+    assert!(harness.pass.release_on_pressure());
+    assert!(!harness.slot.is_loaded());
+}
+
+// SPEC-0009-R26: the next job after an unload reloads the session and reports
+// the cold load.
+#[test]
+fn next_ocr_job_reloads_after_unload_and_reports_cold_load() {
+    let harness = Harness::plain();
+    let first = finished(harness.run(1, &[1], &[0], &FakeStore::default()));
+    assert!(first.cold_load, "the first pass loads the session");
+    assert_eq!(harness.loads.load(Ordering::SeqCst), 1);
+    let warm = finished(harness.run(1, &[1], &[0], &FakeStore::default()));
+    assert!(!warm.cold_load, "a loaded session is not a cold load");
+    assert_eq!(harness.loads.load(Ordering::SeqCst), 1);
+    assert!(harness.slot.unload());
+    let cold = finished(harness.run(1, &[1], &[0], &FakeStore::default()));
+    assert!(cold.cold_load);
+    assert_eq!(harness.loads.load(Ordering::SeqCst), 2);
+}
+
+// SPEC-0009-R27: a load failure degrades the candidate pages to `ImageOnly`,
+// reports once, and never retries the load in a loop.
+#[test]
+fn engine_load_failure_degrades_to_image_only() {
+    let loads = Arc::new(AtomicUsize::new(0));
+    let counting = Arc::clone(&loads);
+    let loader: EngineLoader = Arc::new(move || {
+        counting.fetch_add(1, Ordering::SeqCst);
+        None
+    });
+    let harness = Harness::with(
+        OcrRunConfig::default(),
+        OcrAvailability::Ready,
+        GovernorMode::Default,
+        Some(loader),
+    );
+    let store = FakeStore::default();
+    let outcome = finished(harness.run(1, &[1, 2], &[0, 0], &store));
+    assert_eq!(
+        outcome.pages,
+        vec![OcrPageOutcome::ImageOnly, OcrPageOutcome::ImageOnly]
+    );
+    assert_eq!(
+        outcome.file_outcome,
+        OcrFileOutcome::Failed {
+            reason: OcrFailure::EngineLoad
+        }
+    );
+    assert_eq!(outcome.failure, Some(OcrFailure::EngineLoad));
+    assert!(store.writes().is_empty());
+    // A second job reports the cached failure without a second load attempt.
+    let second = finished(harness.run(1, &[1], &[0], &store));
+    assert_eq!(second.failure, Some(OcrFailure::EngineLoad));
+    assert_eq!(loads.load(Ordering::SeqCst), 1);
+}
+
+// SPEC-0009-R27: a runtime failure is a typed file failure, reported once, and
+// the page is not retried.
+#[test]
+fn runtime_failure_is_reported_once_and_not_retried() {
+    let mut engine = FakeEngine::new();
+    engine.fail_on = Some(1);
+    let engine = Arc::new(engine);
+    let pass = OcrPass::new(
+        OcrRunConfig::default(),
+        OcrAvailability::Ready,
+        vec!["en".into()],
+        steady(GovernorMode::Default),
+        Arc::new(FakeClock::new(0)),
+        Arc::new(NoMemoryPressure),
+        Arc::new(OcrEngineSlot::fixed(
+            Arc::clone(&engine) as Arc<dyn OcrEngine>
+        )),
+    );
+    let store = FakeStore::default();
+    let outcome = finished(pass.run(OcrPassRequest {
+        file_id: 1,
+        pages: &[1],
+        chars_per_page: &[0],
+        language: Some("en"),
+        source: &FakePages::new(),
+        store: &store,
+        cancel: &CancelToken::new(),
+    }));
+    assert_eq!(
+        outcome.file_outcome,
+        OcrFileOutcome::Failed {
+            reason: OcrFailure::EngineRuntime
+        }
+    );
+    assert_eq!(outcome.failure, Some(OcrFailure::EngineRuntime));
+    assert_eq!(engine.calls(), vec![1], "one attempt, no retry loop");
+}
+
+// SPEC-0009-R28: the per-file detail is counts and a typed outcome only — no
+// text, no file name, no path.
+#[test]
+fn ocr_job_summary_carries_no_text_name_or_path() {
+    let harness = Harness::plain();
+    let store = FakeStore::default();
+    let outcome = finished(harness.run(4242, &[1], &[0], &store));
+    let summary = outcome.summary;
+    assert_eq!(summary.pages_total, 1);
+    assert_eq!(summary.pages_ocrd, 1);
+    assert_eq!(summary.pages_skipped, 0);
+    let rendered = format!("{summary:?}");
+    // The transcribed text and the file are not in the payload.
+    assert!(!rendered.contains("verbatim"), "{rendered}");
+    assert!(!rendered.contains("4242"), "{rendered}");
+    assert!(!rendered.contains('/'), "{rendered}");
+    assert!(!rendered.contains('\\'), "{rendered}");
+    // The type itself carries nothing but counts and a typed outcome.
+    let typed: OcrJobSummary = OcrJobSummary {
+        pages_total: 0,
+        pages_ocrd: 0,
+        pages_skipped: 0,
+        outcome: OcrFileOutcome::TextOnly,
+    };
+    assert_eq!(typed.outcome, OcrFileOutcome::TextOnly);
+}
+
+// SPEC-0009-R19/R21: the write carries provenance and OCR passages and nothing
+// else — no generation, channel, vector, or file row.
+#[test]
+fn ocr_write_carries_only_provenance_and_ocr_passages() {
+    let harness = Harness::plain();
+    let store = FakeStore::default();
+    let _ = finished(harness.run(3, &[1], &[0], &store));
+    let writes = store.writes();
+    let write = &writes[0];
+    let file: OcrFileProvenance = write.file.clone();
+    assert_eq!(file.pages_total, 1);
+    let pages: Vec<&OcrPageProvenance> = write.pages.iter().collect();
+    assert_eq!(pages.len(), 1);
+    assert_eq!(write.passages.len(), 1);
+    // Nothing older to replace on a first pass.
+    assert!(write.replaced_pages.is_empty());
+    let as_port: &dyn OcrProvenanceStore = &store;
+    assert!(as_port.read_file_row(3).is_some());
+}
+
+// SPEC-0009-R14: a store fault leaves nothing written and does not panic; the
+// pass reports that it did not write.
+#[test]
+fn failed_store_write_leaves_no_partial_file() {
+    let harness = Harness::plain();
+    let store = FakeStore::default();
+    store.fail_writes.store(true, Ordering::SeqCst);
+    let outcome = finished(harness.run(1, &[1], &[0], &store));
+    assert!(!outcome.written);
+    assert!(store.writes().is_empty());
+    assert_eq!(outcome.file_outcome, OcrFileOutcome::Ocred { pages: 1 });
+}
+
+// Determinism: two identical passes agree exactly, counts and hashes.
+#[test]
+fn identical_passes_agree_deterministically() {
+    let first = Harness::plain();
+    let one = FakeStore::default();
+    let a = finished(first.run(1, &[1, 2], &[0, 0], &one));
+    let second = Harness::plain();
+    let two = FakeStore::default();
+    let b = finished(second.run(1, &[1, 2], &[0, 0], &two));
+    assert_eq!(a.pages, b.pages);
+    assert_eq!(a.summary, b.summary);
+    assert_eq!(one.writes()[0].pages, two.writes()[0].pages);
+    assert_eq!(
+        one.writes()[0].passages,
+        two.writes()[0].passages,
+        "the same page pixels produce byte-identical text"
+    );
+}
