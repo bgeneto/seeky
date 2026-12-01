@@ -33,6 +33,40 @@ fn table_exists(test_dir: &TestDir, name: &str) -> bool {
         .is_ok()
 }
 
+// SPEC-0008-R15 (inspection): block languages are extraction-time metadata
+// only; `passages` has no language column in v1, while `files.language`
+// persists the document language.
+#[test]
+fn passages_have_no_language_column() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    drop(store);
+    let connection = raw(&test_dir);
+    let columns = |table: &str| -> Vec<String> {
+        let mut statement = connection
+            .prepare(&format!("PRAGMA table_info({table})"))
+            .unwrap();
+        statement
+            .query_map([], |row| row.get::<_, String>(1))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let passages = columns("passages");
+    assert!(!passages.is_empty(), "the passages table exists");
+    assert!(
+        passages
+            .iter()
+            .all(|column| !column.to_ascii_lowercase().contains("lang")),
+        "passages carries no language column: {passages:?}"
+    );
+    assert!(
+        columns("files").iter().any(|column| column == "language"),
+        "the document language lives on files"
+    );
+    Ok(())
+}
+
 #[test]
 fn empty_db_gets_latest_schema() -> TestResult {
     // SPEC-0006-R2

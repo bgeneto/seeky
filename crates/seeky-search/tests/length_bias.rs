@@ -892,3 +892,50 @@ fn length_report_has_one_row_per_bucket_in_the_outcome() {
     assert!(short.bias > 0.0, "short bucket bias: {}", short.bias);
     assert!(long.bias < 0.0, "long bucket bias: {}", long.bias);
 }
+
+#[test]
+fn dense_calibration_does_not_rescale_lexical_or_filename() {
+    // SPEC-0010-R35: the dense length calibration rescales dense scores only.
+    // With the dense retriever off, a strongly discounting bucket table and the
+    // dense gate on leave a lexical + filename pass identical, hit for hit and
+    // score for score; with the dense retriever on, the same table moves the
+    // dense ranking (so the control is not vacuous).
+    let corpus = Corpus::new();
+    let shipped = RankingConfig::default();
+    let mut neutral = baseline();
+    neutral.candidate.lexical = shipped.candidate.lexical;
+    neutral.candidate.filename = shipped.candidate.filename;
+    neutral.candidate.dense = 0;
+    let mut calibrated = neutral.clone();
+    calibrated.length.dense_min_tokens = Some(1);
+    calibrated.length.buckets = bucket_table().buckets;
+    assert!(neutral.candidate.lexical > 0 && neutral.candidate.filename > 0);
+
+    let mut dense_moved = false;
+    for (query, _) in QUERIES {
+        let first = run(&corpus, query, &neutral, None);
+        let second = run(&corpus, query, &calibrated, None);
+        assert!(
+            !first.hits.is_empty(),
+            "{query}: lexical/filename find hits"
+        );
+        assert_eq!(first.hits.len(), second.hits.len(), "{query}");
+        for (left, right) in first.hits.iter().zip(&second.hits) {
+            assert_eq!(left.chunk_id, right.chunk_id, "{query}");
+            assert_eq!(left.score, right.score, "{query}");
+        }
+
+        let dense_only = baseline();
+        let mut dense_calibrated = baseline();
+        dense_calibrated.length.dense_min_tokens = Some(1);
+        dense_calibrated.length.buckets = bucket_table().buckets;
+        let plain = run(&corpus, query, &dense_only, None);
+        let moved = run(&corpus, query, &dense_calibrated, None);
+        dense_moved |= plain
+            .hits
+            .iter()
+            .zip(&moved.hits)
+            .any(|(left, right)| left.chunk_id != right.chunk_id || left.score != right.score);
+    }
+    assert!(dense_moved, "the same table does rescale the dense ranking");
+}
