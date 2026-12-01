@@ -76,4 +76,4 @@ Template: [`_template.md`](_template.md).
 | [0051](0051-progressive-ranking-default.md) | MMR is off in the 1.0 progressive default (supersedes the MMR part of 0048/SPEC-0010; the fusion candidate remains unselected) | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) |
 | [0052](0052-network-roots-are-refused.md) | Network (UNC and device) roots are refused | Accepted (maintainer decision, 2026-11-30) |
 | [0053](0053-webgpu-replaces-cuda.md) | WebGPU replaces CUDA as the 1.0 GPU acceleration path (supersedes 0050) | Accepted (maintainer direction, 2026-11-30) |
-| [0054](0054-query-class-weighted-fusion-default.md) | Query-class-weighted RRF (`u0b-cand-b`) as the 1.0 progressive fusion default (supersedes progressive fusion part of 0035/0051) | Proposed |
+| [0054](0054-query-class-weighted-fusion-default.md) | Query-class-weighted RRF (`u0b-cand-b`) as the 1.0 progressive fusion default (supersedes progressive fusion part of 0035/0051) | Accepted (maintainer decision, 2026-12-01) |

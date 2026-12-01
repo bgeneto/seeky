@@ -50,6 +50,15 @@ roadmap (§6), with the date.
   isolates true cross-lingual RRF dilution (`dense-only` 48.16 vs RRF 12.80).
 
 ### Changed
+- **Query-class-weighted RRF (`u0b-cand-b`) is now the 1.0 progressive fusion default (ADR-0054, maintainer-approved 2026-12-01):**
+  `FusionConfig::default()` now uses `FusionKind::QueryClassWeighted` (`k = 60`,
+  `Conceptual: dense=3.0 / lexical=1.0 / filename=0.1`,
+  `Identifier: dense=1.0 / lexical=1.0 / filename=0.1`, `Mixed`/`Navigational`:
+  equal `1.0`). Measured `+8.93 [+5.74, +12.45]` weighted nDCG@10 (`60.85` vs
+  `51.92`) and `+16.62` cross-lingual on `0%`-unjudged `sdc-v3` dev, confirmed
+  on `sdc-smoke-v1` (`+11.56` pt, `+5.49` en, `+7.12` cross-lingual). The frozen
+  v1 path (`baseline_config`) stays equal-weight `Rrf`. Needs a WP-1.8
+  `smoke-rebaseline: ADR-0054` label on the next PR.
 - The plan's status table is true again (v2.3): §15.2 has one row per phase in
   order instead of six phases reading "Not started" while §15.3 carried their
   work, WP-2.6, 2.11, 2.12, 3.9, 4.1 and 4.9 close as Done with their

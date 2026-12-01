@@ -589,6 +589,7 @@ fn identifier_weights_reach_the_fusion_stage() {
     let fixture = Fixture::new();
     let mut config = RankingConfig::default();
     config.fusion.kind = seeky_core::FusionKind::QueryClassWeighted;
+    config.fusion.class_weights = seeky_core::ClassWeights::default();
     let query = "INV20240017";
     let equal = fixture.run(query, &config, &fixture.environment());
     config.fusion.class_weights.identifier.lexical = 5.0;

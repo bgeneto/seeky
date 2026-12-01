@@ -1,6 +1,6 @@
 # ADR-0054 — Query-class-weighted RRF (`u0b-cand-b`) as the 1.0 progressive fusion default
 
-- **Status:** Proposed
+- **Status:** Accepted (maintainer decision, 2026-12-01)
 - **Date:** 2026-12-01
 - **Supersedes:** the progressive-path fusion default (`FusionKind::Rrf`) of
   [ADR-0035](0035-fusion-default.md) and [ADR-0051](0051-progressive-ranking-default.md);
@@ -66,9 +66,9 @@ table:
 
 ## Consequences
 
-- Once accepted, updating `FusionConfig::default()` changes the schema-2
-  ranking config hash, requiring a WP-1.8 `smoke-rebaseline: ADR-0054` PR with
-  the `smoke-rebaseline` label.
+- Updating `FusionConfig::default()` moves the schema-2 ranking config hash to
+  `97172b28ab3f2c666597b5b48a77e78c620534134e5d3e2c241a645df5ea49ec`, requiring
+  a WP-1.8 `smoke-rebaseline: ADR-0054` PR with the `smoke-rebaseline` label.
 - P4: `QueryClassWeighted` adds only an O(1) class-table lookup inside `fuse()`
   with zero extra candidate fetches, I/O, or inference.
 - No new dependency, model, dataset, or licence impact.

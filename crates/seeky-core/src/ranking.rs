@@ -146,11 +146,26 @@ pub struct FusionConfig {
 
 impl Default for FusionConfig {
     fn default() -> Self {
+        // ADR-0054 (2026-12-01): 1.0 progressive fusion default (`u0b-cand-b`).
         Self {
-            kind: FusionKind::Rrf,
+            kind: FusionKind::QueryClassWeighted,
             k: 60.0,
             weights: FusionWeights::default(),
-            class_weights: ClassWeights::default(),
+            class_weights: ClassWeights {
+                conceptual: FusionWeights {
+                    dense: 3.0,
+                    lexical: 1.0,
+                    filename: 0.1,
+                    visual: 1.0,
+                },
+                identifier: FusionWeights {
+                    dense: 1.0,
+                    lexical: 1.0,
+                    filename: 0.1,
+                    visual: 1.0,
+                },
+                ..ClassWeights::default()
+            },
         }
     }
 }
@@ -1965,7 +1980,7 @@ mod tests {
     /// A committed constant is the platform-independence check of R4 and the
     /// guard of R57: changing any default changes this hash and fails here.
     const DEFAULT_CONFIG_HASH: &str =
-        "0365e03e1321d1aef792846ab09367a4a5734d583bb0f061fca598804cbae42e";
+        "97172b28ab3f2c666597b5b48a77e78c620534134e5d3e2c241a645df5ea49ec";
 
     fn mutated(apply: impl FnOnce(&mut RankingConfig)) -> RankingConfig {
         let mut config = RankingConfig::default();
@@ -1996,7 +2011,7 @@ mod tests {
                 visual: 0,
             }
         );
-        assert_eq!(config.fusion.kind, FusionKind::Rrf);
+        assert_eq!(config.fusion.kind, FusionKind::QueryClassWeighted);
         assert_eq!(config.fusion.k, 60.0);
         assert_eq!(config.fusion.weights, FusionWeights::default());
         assert!(config.document.enabled);
@@ -2125,13 +2140,16 @@ mod tests {
 
     #[test]
     fn identifier_emphasis_candidate_is_selectable_and_not_the_default() {
-        // SPEC-0010-R15, R42, R57: the WP-4.7 candidate activates the class
-        // table and down-weights only the filename channel of the identifier
-        // class; the ADR-0003 default is untouched.
+        // SPEC-0010-R15, R42, R57 / ADR-0054: the progressive default is
+        // `QueryClassWeighted` (`u0b-cand-b`, conceptual dense=3.0/filename=0.1,
+        // identifier filename=0.1), while `identifier_emphasis_candidate()`
+        // keeps conceptual at equal weights for ablation reproducibility.
         let default = FusionConfig::default();
-        assert_eq!(default.kind, FusionKind::Rrf);
+        assert_eq!(default.kind, FusionKind::QueryClassWeighted);
         assert_eq!(default.weights, FusionWeights::default());
-        assert_eq!(default.class_weights.identifier, FusionWeights::default());
+        assert_eq!(default.class_weights.conceptual.dense, 3.0);
+        assert_eq!(default.class_weights.conceptual.filename, 0.1);
+        assert_eq!(default.class_weights.identifier.filename, 0.1);
         let candidate = FusionConfig::identifier_emphasis_candidate();
         assert_eq!(candidate.kind, FusionKind::QueryClassWeighted);
         assert_eq!(candidate.k, default.k);
@@ -2146,6 +2164,7 @@ mod tests {
         );
         assert_eq!(candidate.class_weights.conceptual, FusionWeights::default());
         assert_eq!(candidate.class_weights.mixed, FusionWeights::default());
+        assert_ne!(candidate, default);
         let config = RankingConfig {
             fusion: candidate,
             ..RankingConfig::default()
@@ -2153,7 +2172,10 @@ mod tests {
         config
             .validate()
             .expect("the identifier candidate is valid");
-        assert_eq!(RankingConfig::default().fusion.kind, FusionKind::Rrf);
+        assert_eq!(
+            RankingConfig::default().fusion.kind,
+            FusionKind::QueryClassWeighted
+        );
         assert_ne!(config.config_hash(), RankingConfig::default().config_hash());
     }
 
@@ -2322,7 +2344,7 @@ mod tests {
         ));
         assert!(json.contains("\"fusion\":{\"class_weights\":{\"conceptual\":"));
         assert!(json.contains("\"k\":60,"));
-        assert!(json.contains("\"kind\":\"rrf\""));
+        assert!(json.contains("\"kind\":\"query_class_weighted\""));
         assert!(json.contains("\"simhash_hamming_threshold\":null"));
         assert!(json.contains("\"date_locales\":[\"pt\",\"en\"]"));
         assert!(json.contains("\"fallback_similarity\":\"jaccard_shingles\""));

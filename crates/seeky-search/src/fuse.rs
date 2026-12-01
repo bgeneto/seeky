@@ -223,9 +223,10 @@ mod tests {
 
     #[test]
     fn fusion_strategy_enum_is_closed() {
-        // SPEC-0010-R42: every strategy is selectable and the default is RRF.
+        // SPEC-0010-R42 / ADR-0054: every strategy is selectable and the
+        // progressive default is `QueryClassWeighted` (`u0b-cand-b`).
         let config = FusionConfig::default();
-        assert_eq!(config.kind, FusionKind::Rrf);
+        assert_eq!(config.kind, FusionKind::QueryClassWeighted);
         assert_eq!(config.weights, FusionWeights::default());
         let inputs = [
             ranking(RetrieverKind::Filename, &[3, 1]),
@@ -267,14 +268,18 @@ mod tests {
 
     #[test]
     fn identifier_emphasis_candidate_down_weights_the_filename_channel() {
-        // SPEC-0010-R15, R42, R57: the WP-4.7 candidate activates the class
-        // table and lowers only the identifier class's filename contribution;
-        // every other class keeps the equal-weight baseline.
+        // SPEC-0010-R15, R42, R57 / ADR-0054: the WP-4.7 candidate activates
+        // the class table and lowers only the identifier class's filename
+        // contribution; every other class keeps the equal-weight RRF baseline.
         let filename = ranking(RetrieverKind::Filename, &[1]);
         let lexical = ranking(RetrieverKind::Lexical, &[2]);
         let inputs = [filename, lexical];
-        let default = fuse(&inputs, &FusionConfig::default(), QueryClass::Identifier);
-        assert_eq!(order_of(&default), vec![1, 2]);
+        let equal_rrf = FusionConfig {
+            kind: FusionKind::Rrf,
+            ..FusionConfig::default()
+        };
+        let baseline = fuse(&inputs, &equal_rrf, QueryClass::Identifier);
+        assert_eq!(order_of(&baseline), vec![1, 2]);
         let candidate = FusionConfig::identifier_emphasis_candidate();
         let emphasized = fuse(&inputs, &candidate, QueryClass::Identifier);
         assert_eq!(order_of(&emphasized), vec![2, 1]);
@@ -287,7 +292,7 @@ mod tests {
         ] {
             assert_eq!(
                 fuse(&inputs, &candidate, class),
-                fuse(&inputs, &FusionConfig::default(), class),
+                fuse(&inputs, &equal_rrf, class),
                 "{class:?}"
             );
         }

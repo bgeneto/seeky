@@ -743,7 +743,6 @@ run, and every measurement below states the platform it was taken on.
 
 | ID | Run | Unlocks |
 |---|---|---|
-| U0b | Accept [ADR-0054](../adr/0054-query-class-weighted-fusion-default.md) (independent review per ADR-0029) and flip `FusionConfig::default()` to `u0b-cand-b` (`60.85` on `sdc-v3` dev, +8.93 over `q1-mmr-off`, confirmed on `sdc-smoke-v1`; `D-0173`) | +8.93 weighted nDCG@10 & +16.62 cross-lingual default |
 | U5 | Q6/S6 with the `hs-rerank-1` pack (WP-4.8): adopt or confirm default-off; WP-2.3 only if the 10-pair p95 exceeds 1.5 s | WP-4.8, the reranker decision |
 | U6 | S1–S6 on `sdc-m` (WP-4.3) with proptest invariants at fixed seeds and the R31 WAL snapshot | WP-4.3 |
 | U7 | The B3 report (WP-4.12): leave-one-out ablations at `sdc-m` | Phase 4 exit |

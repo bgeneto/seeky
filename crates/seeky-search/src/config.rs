@@ -4,7 +4,7 @@
 //! derives a config from the v1 inputs so the as-built pipeline keeps its
 //! behavior (SPEC-0010-R1).
 
-use seeky_core::{CandidateDepths, RankingConfig};
+use seeky_core::{CandidateDepths, ClassWeights, FusionKind, RankingConfig};
 
 /// The as-built v1 pipeline as a [`RankingConfig`].
 ///
@@ -20,6 +20,8 @@ pub fn baseline_config(depths: CandidateDepths) -> RankingConfig {
     config.candidate.lexical = depths.lexical;
     config.candidate.dense = depths.dense;
     config.candidate.visual = 0;
+    config.fusion.kind = FusionKind::Rrf;
+    config.fusion.class_weights = ClassWeights::default();
     config.document.enabled = false;
     config.dedupe.enabled = false;
     config.rerank.enabled = false;
