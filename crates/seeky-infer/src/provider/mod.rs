@@ -10,6 +10,11 @@
 
 #![allow(dead_code)] // WP-5.2 wires measurement/compile into session creation.
 
+/// The WebGPU 1.0 pack gate (SPEC-0012-R46, ADR-0053 decision 10). WP-5.11's
+/// report tool reads [`gate::evaluate`]; the rule lives with the provider whose
+/// ship decision it is.
+#[allow(dead_code)]
+mod gate;
 mod library;
 pub(crate) mod measurement;
 mod probe;
@@ -593,3 +598,5 @@ fn save_gpu_tier(path: &Path, state: &GpuTierState) -> Result<(), ProviderError>
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod webgpu_tests;

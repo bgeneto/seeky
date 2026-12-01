@@ -13,8 +13,8 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::mpsc;
 use std::time::Instant;
 
-const ORT: &str = "ort-2.0.0-rc.10";
-const DEVICE: &str = "windows-x86_64";
+pub(super) const ORT: &str = "ort-2.0.0-rc.10";
+pub(super) const DEVICE: &str = "windows-x86_64";
 
 fn open_layer(dir: &TestDir) -> Arc<ProviderLayer> {
     Arc::new(ProviderLayer::new(
@@ -24,7 +24,7 @@ fn open_layer(dir: &TestDir) -> Arc<ProviderLayer> {
     ))
 }
 
-fn open_layer_with(
+pub(super) fn open_layer_with(
     dir: &TestDir,
     config: ProviderConfig,
 ) -> (Arc<ProviderLayer>, Arc<DiagnosticsLog>) {
@@ -419,7 +419,10 @@ fn compiled_blob_cache_reuses_spec0005_path() {
     );
 }
 
-fn hardware_profile(power: PowerState, gpus: Vec<seeky_core::GpuInfo>) -> HardwareProfile {
+pub(super) fn hardware_profile(
+    power: PowerState,
+    gpus: Vec<seeky_core::GpuInfo>,
+) -> HardwareProfile {
     HardwareProfile {
         os: seeky_core::Os::Windows,
         arch: seeky_core::Arch::X86_64,
@@ -797,7 +800,7 @@ fn webgpu_reports_not_provisioned_until_the_plugin_is_configured() {
     );
 }
 
-fn webgpu_id() -> ProviderId {
+pub(super) fn webgpu_id() -> ProviderId {
     ProviderId {
         kind: ProviderKind::WebGpu,
         supplier: EpSupplier::Native,
