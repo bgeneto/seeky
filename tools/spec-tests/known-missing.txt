@@ -9,7 +9,6 @@ SPEC-0007-R9 active_and_building_generations_hold_separate_jobs  # not written y
 SPEC-0004-R20 adjudication_requires_distinct_humans_and_adjudicator  # not written yet
 SPEC-0013-R23 adr_0007_is_marked_deprecated  # not written yet
 SPEC-0015-R11 artifacts_contain_no_build_paths_or_wall_clock_timestamps  # not written yet
-SPEC-0005-R16 auto_provider_resolves_to_cpu_in_v1  # not written yet
 SPEC-0015-R34 builder_images_are_pinned_and_recorded  # not written yet
 SPEC-0015-R20 built_artifact_has_no_update_or_release_manifest_fetch  # not written yet
 SPEC-0007-R11 bulk_jobs_run_between_user_work  # not written yet
@@ -19,14 +18,11 @@ SPEC-0007-R12 cancelled_lane_resumes_without_rework  # not written yet
 SPEC-0015-R25 cargo_deny_licenses_green_at_tag  # not written yet
 SPEC-0004-R25 changed_target_text_invalidates_qrel  # not written yet
 SPEC-0004-R12 code_queries_require_code_enabled_configuration  # not written yet
-SPEC-0003-R16 config_hash_is_stable_and_path_independent  # likely renamed: closest existing test ranking_config_hash_is_stable_and_platform_independent
 SPEC-0003-R24 constructed_cross_lingual_pairs_are_stable  # not written yet
 SPEC-0007-R24 copy_of_an_indexed_file_embeds_no_new_passages  # not written yet
 SPEC-0003-R23 dataset_download_rejects_hash_or_terms_mismatch  # not written yet
 SPEC-0003-R23 dataset_manifest_requires_license_source_and_hashes  # not written yet
-SPEC-0010-R20 dedupe_never_resurrects_filtered_document  # not written yet
 SPEC-0007-R42 deleted_file_is_absent_from_the_next_snapshot  # not written yet
-SPEC-0010-R35 dense_calibration_does_not_rescale_lexical_or_filename  # not written yet
 SPEC-0015-R26 deny_ignores_have_justification_and_expiry  # not written yet
 SPEC-0015-R30 dev_overrides_absent_from_release  # not written yet; the provision signature test covers R14, not the release scan
 SPEC-0004-R18 document_qrels_validate_grades_and_references  # not written yet
@@ -53,7 +49,6 @@ SPEC-0004-R24 medium_test_freeze_requires_scale_specific_pool_topup  # not writt
 SPEC-0004-R15 mixed_metadata_queries_have_structured_filters  # not written yet
 SPEC-0007-R7 mode_change_keeps_model_and_generation  # not written yet
 SPEC-0013-R27 no_account_or_key_prompt_in_provisioning  # not written yet
-SPEC-0012-R1 no_ort_type_crosses_seeky_infer  # not written yet
 SPEC-0013-R29 no_self_update_of_app_binary  # not written yet
 SPEC-0004-R17 non_latin_queries_are_non_regression_only  # not written yet
 SPEC-0012-R6 npu_parity_gate_on_real_device  # not written yet
@@ -61,7 +56,6 @@ SPEC-0009-R17 ocr_image_decode_never_panics  # not written yet
 SPEC-0004-R16 odd_split_stratum_is_rejected_before_freeze  # not written yet
 SPEC-0009-R2 os_component_tier_loads_no_graph_and_no_session  # not written yet
 SPEC-0004-R19 passage_qrels_validate_grades_and_target_hashes  # not written yet
-SPEC-0008-R15 passages_have_no_language_column  # not written yet
 SPEC-0007-R20 pipeline_backpressure_is_bounded  # not written yet
 SPEC-0007-R36 pipeline_errors_are_typed_without_free_text  # not written yet
 SPEC-0003-R32 post_filtering_does_not_hide_truncated_depth  # not written yet
@@ -83,7 +77,6 @@ SPEC-0010-R45 rerank_call_uses_configured_options  # not written yet
 SPEC-0010-R49 reranked_pass_reports_reaggregate_not_document  # not written yet
 SPEC-0010-R45 search_completes_while_reranker_holds_a_barrier  # not written yet
 SPEC-0012-R7 search_succeeds_when_every_accelerator_fails  # not written yet
-SPEC-0012-R11 seeky_infer_has_no_network_dependency  # not written yet
 SPEC-0004-R12 smoke_default_and_code_runs_use_disjoint_configurations  # not written yet
 SPEC-0004-R26 smoke_has_no_test_split  # not written yet
 SPEC-0004-R26 smoke_queries_cover_every_category_five_times  # not written yet
@@ -91,7 +84,6 @@ SPEC-0004-R19 snippet_spans_are_ordered_in_bounds_and_exact  # not written yet
 SPEC-0004-R16 split_assignment_is_stratified_deterministic_and_predates_pools  # not written yet
 SPEC-0004-R16 split_freeze_precedes_pool_rows_and_blocks_query_reassignment  # not written yet
 SPEC-0003-R21 test_never_loads_queries_in_index_or_perf  # not written yet
-SPEC-0008-R15 unknown_language_still_indexes_with_the_active_analyzer  # likely renamed: closest existing test unknown_language_routes_to_the_neutral_analyzer
 SPEC-0007-R36 unreadable_and_vanished_files_yield_typed_outcomes  # not written yet
 SPEC-0004-R22 unverified_item_never_enters_test  # not written yet
 SPEC-0007-R39 v1_index_progress_payload_is_the_only_path_bearing_event  # not written yet

@@ -2766,3 +2766,91 @@ fn filter_report_returned_counts_the_emitted_hits() {
         "`returned` counts the hits the response carries"
     );
 }
+
+#[test]
+fn dedupe_never_resurrects_filtered_document() {
+    // SPEC-0010-R20: "a" is the top-scored member of an exact-duplicate pair
+    // and would be the canonical result, but the request filter excludes it.
+    // The backends ignore the filter (no pushdown), so the pipeline's own
+    // filter must keep "a" out of the hits, the documents, and every dedupe
+    // cluster, and "b" must not be collapsed into a document that was never
+    // eligible.
+    let chunks = vec![
+        context(1, "a", 0, 10, "txt"),
+        context(3, "b", 0, 10, "md"),
+        context(4, "c", 0, 10, "md"),
+    ];
+    let digests = std::collections::HashMap::from([
+        ("a".to_string(), identity("a", [7; 32], 7, "txt")),
+        ("b".to_string(), identity("b", [7; 32], 7, "md")),
+    ]);
+    let store = FakeStore::new(
+        chunks,
+        vec![(1, 4.0), (3, 2.0), (4, 1.0)],
+        Vec::new(),
+        Vec::new(),
+        false,
+    )
+    .with_digests(digests);
+    let config = RankingConfig {
+        candidate: seeky_core::RankingCandidateDepths {
+            filename: 0,
+            lexical: 8,
+            dense: 0,
+            visual: 0,
+        },
+        document: DocumentConfig {
+            enabled: true,
+            ..DocumentConfig::default()
+        },
+        dedupe: DedupeConfig {
+            enabled: true,
+            ..DedupeConfig::default()
+        },
+        diversity: DiversityConfig {
+            enabled: true,
+            ..DiversityConfig::default()
+        },
+        rerank: RerankConfig {
+            enabled: false,
+            ..RerankConfig::default()
+        },
+        ..RankingConfig::default()
+    };
+
+    // Control: unfiltered, "a" is canonical and hides "b".
+    let unfiltered = run_ranking(&store, "any", None, 10, &config, None).expect("ranking");
+    assert!(
+        unfiltered
+            .duplicates
+            .iter()
+            .any(|cluster| cluster.canonical == "a" && cluster.alternates == ["b"]),
+        "the fixture forms the duplicate pair"
+    );
+
+    let filter = ResolvedFilter {
+        extensions: vec!["md".into()],
+        ..ResolvedFilter::default()
+    };
+    let outcome =
+        run_ranking_filtered(&store, "any", 10, &config, &filter).expect("filtered ranking");
+    assert!(outcome.hits.iter().all(|hit| hit.doc_id != "a"), "no hit");
+    assert!(
+        outcome
+            .documents
+            .iter()
+            .all(|document| document.doc_id != "a"),
+        "no document result"
+    );
+    assert!(
+        outcome.duplicates.iter().all(|cluster| {
+            cluster.canonical != "a" && cluster.alternates.iter().all(|doc| doc != "a")
+        }),
+        "no dedupe cluster: {:?}",
+        outcome.duplicates
+    );
+    assert!(
+        outcome.hits.iter().any(|hit| hit.doc_id == "b"),
+        "the eligible duplicate is returned, not hidden behind the filtered one"
+    );
+}
