@@ -661,14 +661,56 @@ pub struct GovernorHint {
     pub allow_discrete_gpu: bool,
 }
 
+/// Default indexing batch size (passages per `embed_passages` window).
+pub const DEFAULT_INDEXING_BATCH_SIZE: usize = 32;
+/// Default indexing token budget per window.
+pub const DEFAULT_INDEXING_BATCH_TOKENS: usize = 8192;
+/// Benchmark knob for the batch-size sweep (SPEC-0007-R19 v0.6): a positive
+/// integer replaces the default batch size and scales the token budget with it
+/// (256 estimated tokens per passage). Like `SEEKY_CHUNK_PROFILE`, it exists so
+/// `seeky-bench` can measure candidates; the shipped default is the constant.
+pub const INDEXING_BATCH_ENV: &str = "SEEKY_INDEX_BATCH_SIZE";
+
+/// The `(batch size, token budget)` defaults, honoring [`INDEXING_BATCH_ENV`].
+#[must_use]
+pub fn indexing_batch_defaults() -> (usize, usize) {
+    static DEFAULTS: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
+    *DEFAULTS.get_or_init(|| batch_defaults_from(std::env::var(INDEXING_BATCH_ENV).ok().as_deref()))
+}
+
+fn batch_defaults_from(value: Option<&str>) -> (usize, usize) {
+    match value.and_then(|text| text.trim().parse::<usize>().ok()) {
+        Some(size) if size > 0 => (
+            size,
+            DEFAULT_INDEXING_BATCH_TOKENS.max(size.saturating_mul(256)),
+        ),
+        _ => (DEFAULT_INDEXING_BATCH_SIZE, DEFAULT_INDEXING_BATCH_TOKENS),
+    }
+}
+
 impl Default for GovernorHint {
     fn default() -> Self {
+        let (size, tokens) = indexing_batch_defaults();
         Self {
             indexing_threads: default_indexing_threads(),
-            indexing_max_batch_size: 32,
-            indexing_max_batch_tokens: 8192,
+            indexing_max_batch_size: size,
+            indexing_max_batch_tokens: tokens,
             allow_discrete_gpu: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod batch_default_tests {
+    use super::*;
+
+    #[test]
+    fn batch_knob_scales_tokens_and_ignores_invalid_values() {
+        assert_eq!(batch_defaults_from(None), (32, 8192));
+        assert_eq!(batch_defaults_from(Some("0")), (32, 8192));
+        assert_eq!(batch_defaults_from(Some("abc")), (32, 8192));
+        assert_eq!(batch_defaults_from(Some("8")), (8, 8192));
+        assert_eq!(batch_defaults_from(Some("128")), (128, 32_768));
     }
 }
 

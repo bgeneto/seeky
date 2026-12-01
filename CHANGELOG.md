@@ -11,6 +11,14 @@ roadmap (§6), with the date.
 
 ## Unreleased
 
+### Changed
+- Semantic indexing batches across files (SPEC-0007-R19 v0.6, D-0182): when a
+  file's cache-missing passages do not fill an `embed_passages` window, the
+  window is topped up with passages of the next ready files of the same
+  generation and no lower priority. Their vectors fill the embedding cache only,
+  so every file still commits on its own. Small files no longer cost one model
+  call each. `SEEKY_INDEX_BATCH_SIZE` lets `seeky-bench` sweep the batch size.
+
 ### Fixed
 - OCR now actually runs in the app: the engine loads the installed PP-OCRv6
   tiny pack (`Engine::load_installed_ocr`) at startup (off the startup path),

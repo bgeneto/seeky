@@ -691,7 +691,7 @@ fn search_completes_while_semantic_batch_is_embedding() -> common::TestResult {
 }
 
 // ---------------------------------------------------------------------------
-// R19: one file per window, passage order, each passage once and unmodified
+// R19: contiguous files per window, passage order, each passage once and unmodified
 // ---------------------------------------------------------------------------
 
 fn two_file_corpus(test_dir: &TestDir) -> Result<PathBuf, Box<dyn std::error::Error>> {
@@ -705,10 +705,11 @@ fn two_file_corpus(test_dir: &TestDir) -> Result<PathBuf, Box<dyn std::error::Er
     Ok(corpus)
 }
 
-// SPEC-0007-R19: a window carries exactly one file's cache-missing passages in
-// passage order.
+// SPEC-0007-R19 (v0.6): a window holds whole runs of files: the head file's
+// cache-missing passages first, then companions', each file's passages
+// contiguous and in passage order.
 #[test]
-fn file_window_contains_one_file_in_passage_order() -> common::TestResult {
+fn window_keeps_each_file_contiguous_in_passage_order() -> common::TestResult {
     let test_dir = TestDir::new("two-speed-window-one-file")?;
     let corpus = two_file_corpus(&test_dir)?;
     let recorder = Arc::new(Recorder::default());
@@ -718,27 +719,95 @@ fn file_window_contains_one_file_in_passage_order() -> common::TestResult {
     engine.shutdown()?;
 
     let calls = recorder.calls.lock().unwrap().clone();
-    assert_eq!(calls.len(), 2, "one window per file: {calls:?}");
+    assert!(
+        (1..=2).contains(&calls.len()),
+        "two small files need at most one window each: {calls:?}"
+    );
     for call in &calls {
-        assert!(!call.is_empty());
-        let (file, _) = passage_location(&test_dir, &call[0]);
-        for text in call {
-            assert_eq!(
-                passage_location(&test_dir, text).0,
-                file,
-                "a window never mixes two files"
-            );
-        }
-        // Passage order inside the window.
-        let ordinals = call
-            .iter()
-            .map(|text| passage_location(&test_dir, text).1)
-            .collect::<Vec<_>>();
-        let mut sorted = ordinals.clone();
-        sorted.sort_unstable();
-        assert_eq!(ordinals, sorted, "passages stay in passage order");
+        assert_file_runs_in_passage_order(&test_dir, call);
     }
     Ok(())
+}
+
+// SPEC-0007-R19 (v0.6): a head file that does not fill the window is topped up
+// with the next ready files' cache-missing passages, whose jobs then commit
+// from the cache without a second embedder call.
+#[test]
+fn small_files_share_one_window() -> common::TestResult {
+    let test_dir = TestDir::new("two-speed-window-cross-file")?;
+    let corpus = test_dir.join("corpus");
+    for (name, from) in [("alpha.txt", 0), ("beta.txt", 10), ("gamma.txt", 20)] {
+        let text = (from..from + 2).map(paragraph).collect::<String>();
+        write(&corpus.join(name), &text)?;
+    }
+    let recorder = Arc::new(Recorder::default());
+    let gate = Gate::new();
+    let embedder = FakeEmbedder::new(recorder.clone()).park_at(0, gate.clone());
+    let engine = fake_engine(&test_dir, Arc::new(embedder))?;
+    let root = engine.add_root(&corpus)?;
+    let control = engine.index_control();
+    // The first file's window parks in inference while the fast lane commits
+    // the other two, so they are ready companions for the next window.
+    submit(&engine, &root.id, "alpha.txt", ChangeKind::Created);
+    assert!(gate.wait_entered(Duration::from_secs(20)));
+    submit(&engine, &root.id, "beta.txt", ChangeKind::Created);
+    submit(&engine, &root.id, "gamma.txt", ChangeKind::Created);
+    assert!(wait_until(|| {
+        let status = control.status();
+        status.lanes[0].pending == 0
+            && status.lanes[0].in_flight == 0
+            && status
+                .coverage
+                .iter()
+                .any(|coverage| coverage.files_total >= 3)
+    }));
+    gate.release();
+    assert!(wait_until(|| coverage_complete(&engine, 3)));
+    engine.shutdown()?;
+
+    let calls = recorder.calls.lock().unwrap().clone();
+    assert_eq!(
+        calls.len(),
+        2,
+        "the second window carries both files: {calls:?}"
+    );
+    let files: std::collections::BTreeSet<String> = calls[1]
+        .iter()
+        .map(|text| passage_location(&test_dir, text).0)
+        .collect();
+    assert_eq!(files.len(), 2, "a window may mix files: {calls:?}");
+    for call in &calls {
+        assert_file_runs_in_passage_order(&test_dir, call);
+    }
+    Ok(())
+}
+
+/// Each file appears as one contiguous run, its passages in passage order.
+fn assert_file_runs_in_passage_order(test_dir: &TestDir, call: &[String]) {
+    assert!(!call.is_empty());
+    let located: Vec<(String, i64)> = call
+        .iter()
+        .map(|text| passage_location(test_dir, text))
+        .collect();
+    let mut finished = std::collections::HashSet::new();
+    for (index, (file, ordinal)) in located.iter().enumerate() {
+        if index > 0 && located[index - 1].0 != *file {
+            assert!(
+                finished.insert(located[index - 1].0.clone()),
+                "a file's passages stay contiguous: {located:?}"
+            );
+            assert!(
+                !finished.contains(file),
+                "a file's passages stay contiguous"
+            );
+        }
+        if index > 0 && located[index - 1].0 == *file {
+            assert!(
+                located[index - 1].1 < *ordinal,
+                "passages stay in passage order"
+            );
+        }
+    }
 }
 
 /// The file name and ordinal that own one exact embedding input.

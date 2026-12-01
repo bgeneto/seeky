@@ -365,3 +365,74 @@ fn corrupt_cache_row_is_a_miss_not_a_hit() -> TestResult {
     store.shutdown()?;
     Ok(())
 }
+
+// SPEC-0007-R19 (v0.6): a companion's vectors fill the cache only. The next
+// lookup of the same input is a hit, and no vector entry or job completion is
+// written, so the companion's own job still commits its file (R17, R22).
+#[test]
+fn cache_embeddings_fills_the_cache_without_vector_entries() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let root = add_root(&store, &test_dir.join("corpus"))?;
+    let path = test_dir.join("corpus/companion.txt");
+    write_file(
+        &store,
+        &root,
+        &path,
+        "companion",
+        "A companion passage embedded in another file's window.\n",
+    )?;
+    let generation = begin_and_promote(&store, semantic_recipe(4));
+    let space = space_of(&store, generation);
+    let passage = first_passage(&store, &root, &path);
+    let input = "A companion passage embedded in another file's window.";
+    assert!(matches!(
+        lookup(&store, &space, passage, input),
+        CacheLookup::Miss
+    ));
+
+    store
+        .writer()
+        .submit(WriteCommand::CacheEmbeddings {
+            generation,
+            entries: vec![(input.to_string(), vec![0.5, 0.5, 0.5, 0.5])],
+        })?
+        .wait()?;
+
+    assert!(matches!(
+        lookup(&store, &space, passage, input),
+        CacheLookup::Hit(_)
+    ));
+    let connection = raw(&test_dir);
+    let vectors: i64 =
+        connection.query_row("SELECT COUNT(*) FROM vector_entries", [], |row| row.get(0))?;
+    assert_eq!(vectors, 0, "the cache write adds no vector entry");
+    store.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0007-R19 (v0.6): a vector of the wrong dimension is refused, never
+// cached, so a companion can never poison the cache.
+#[test]
+fn cache_embeddings_rejects_a_wrong_dimension() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let generation = begin_and_promote(&store, semantic_recipe(4));
+    let result = store
+        .writer()
+        .submit(WriteCommand::CacheEmbeddings {
+            generation,
+            entries: vec![("wrong".to_string(), vec![1.0, 0.0])],
+        })?
+        .wait();
+    assert!(
+        result.is_err(),
+        "a 2-dimensional vector in a 4-dimensional space"
+    );
+    let connection = raw(&test_dir);
+    let rows: i64 =
+        connection.query_row("SELECT COUNT(*) FROM embedding_cache", [], |row| row.get(0))?;
+    assert_eq!(rows, 0);
+    store.shutdown()?;
+    Ok(())
+}

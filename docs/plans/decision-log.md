@@ -22,6 +22,14 @@ Entry format:
 
 ## Entries
 
+### D-0182 — Cross-file batch windows (SPEC-0007-R19 v0.6) before 1.0 (2026-12-01)
+- By: maintainer decision (relayed in session), WP-3.2 / WP-5.11
+- Question: the U4 WebGPU gate measured 0.88× CPU indexing throughput on an RTX 3090 while the GPU was genuinely in use. `sdc-s` averages about 1.03 passages per file, and R19 allowed one file per window, so almost every `embed_passages` call carried one passage and paid the per-call overhead. Keep R19, or let windows cross files?
+- Options: keep one file per window (and accept that no accelerator ever sees a full batch); merge files into one commit (breaks per-file commit atomicity, R17/R22); fill the window with other ready files' passages and write their vectors to the cache only.
+- Chosen: the cache-only fill, at the maintainer's direction that it land before 1.0. The head file's last window is topped up with cache-missing passages from the next ready semantic jobs of the same generation and no lower priority whose fast job has settled (not source files, not cancelled), within the batch size and token budget. Companion vectors go through the new `WriteCommand::CacheEmbeddings` (cache rows only), so each companion job still commits its own file through the cache-hit path, and the R19 intent (no low-priority ride-along) holds. The acceptance is the maintainer's own (not a delegated review). The batch-size default is not chosen by argument: `SEEKY_INDEX_BATCH_SIZE` lets `seeky-bench` sweep it, and the sweep report sets the shipped constant.
+- Revert: drop the companion fill in `semantic_windows`; R19 returns to v0.5.
+- Links: SPEC-0007-R19 v0.6 and §5.4, ADR-0053 decision 10, `docs/benchmarks/results/2026-12-01-u4-webgpu-gate/`.
+
 ### D-0181 — Ship the CPU OCR pack in the manifest and load it in production (2026-12-01)
 - By: Wave C session (maintainer-directed release push), WP-3.8 / WP-6.8
 - Question: ADR-0049 makes PP-OCRv6 tiny the default with OCR on, and first-run planning already puts an `ocr-pack` asset in the default set, but (1) the `stable` manifest named no OCR asset, (2) the draft asset release lacked the `runtime/onnxruntime/1.32.0` files the manifest names, and (3) no production code called `ModelRegistry::load_ocr_engine`, so the shipped app could never OCR.

@@ -492,9 +492,13 @@ impl FileLaneExecutor {
             if self.interrupted(job) {
                 return JobExecution::interrupted();
             }
-            // One file per window, cache-missing passages in passage order,
-            // bounded by the governor's batch size and token budget
-            // (SPEC-0007-R19, §5.4). The seam never mixes two files.
+            // The head file's cache-missing passages in passage order, bounded
+            // by the governor's batch size and token budget (SPEC-0007-R19
+            // v0.6, §5.4). When they do not fill the window, it is topped up
+            // with cache-missing passages of the next ready semantic jobs of
+            // the same generation and no lower priority; their vectors only
+            // fill the embedding cache, so those jobs later commit through the
+            // cache-hit path in their own transactions (R17, R22).
             let window_texts: Vec<String> = misses[cursor..]
                 .iter()
                 .map(|index| inputs[*index].clone())
@@ -504,9 +508,26 @@ impl FileLaneExecutor {
                 break;
             }
             let slice = &misses[cursor..cursor + window.len()];
-            let texts: Vec<&str> = slice.iter().map(|index| inputs[*index].as_str()).collect();
+            let head_len = slice.len();
+            let room = hint.indexing_max_batch_size.saturating_sub(head_len);
+            let companions = if cursor + head_len == misses.len() && room > 0 {
+                let head_inputs: std::collections::HashSet<&str> =
+                    misses.iter().map(|index| inputs[*index].as_str()).collect();
+                let mut candidates =
+                    self.companion_inputs(job, generation, &space_key, room, &head_inputs);
+                let mut combined: Vec<String> =
+                    slice.iter().map(|index| inputs[*index].clone()).collect();
+                combined.extend(candidates.iter().cloned());
+                let fit = plan_window(&combined, &hint).len().saturating_sub(head_len);
+                candidates.truncate(fit);
+                candidates
+            } else {
+                Vec::new()
+            };
+            let mut texts: Vec<&str> = slice.iter().map(|index| inputs[*index].as_str()).collect();
+            texts.extend(companions.iter().map(String::as_str));
             let cancel = CancelToken::new();
-            let vectors = match embedder.embed_passages(&texts, &cancel) {
+            let mut vectors = match embedder.embed_passages(&texts, &cancel) {
                 Ok(vectors) => vectors,
                 Err(error) => {
                     return JobExecution::uncommitted(JobOutcome::Failed {
@@ -524,6 +545,7 @@ impl FileLaneExecutor {
                     attempts: job.attempts,
                 });
             }
+            let companion_vectors = vectors.split_off(head_len);
             let entries: Vec<EmbeddedUnit> = slice
                 .iter()
                 .zip(vectors)
@@ -535,7 +557,7 @@ impl FileLaneExecutor {
                 })
                 .collect();
             embedded += u32::try_from(entries.len()).unwrap_or(u32::MAX);
-            cursor += texts.len();
+            cursor += head_len;
             let last = cursor == misses.len();
             let outcome = last.then(|| JobOutcome::Done {
                 passages: u32::try_from(passages.len()).unwrap_or(u32::MAX),
@@ -543,6 +565,9 @@ impl FileLaneExecutor {
                 cached: hits,
             });
             let execution = self.commit_vectors(job, generation, entries, outcome, true);
+            if !companions.is_empty() {
+                self.cache_companions(generation, companions, companion_vectors);
+            }
             if execution.partial {
                 // This window committed; the next one continues in passage
                 // order until every cache-missing passage has a vector
@@ -556,6 +581,135 @@ impl FileLaneExecutor {
             embedded,
             cached: hits,
         })
+    }
+
+    /// Cache-missing embedding inputs of the next ready semantic jobs that may
+    /// share the head job's window (SPEC-0007-R19 v0.6): the same generation
+    /// (a bind-on-claim row counts when the generation is active), no lower
+    /// priority than the head, not cancelled, not a source file, and with its
+    /// fast job settled, so the passages are the committed version. At most
+    /// `room` inputs, in claim order, without inputs the head already embeds.
+    fn companion_inputs(
+        &self,
+        job: &IndexJob,
+        generation: GenerationId,
+        space_key: &str,
+        room: usize,
+        head_inputs: &std::collections::HashSet<&str>,
+    ) -> Vec<String> {
+        let Ok(snapshot) = self.store.read() else {
+            return Vec::new();
+        };
+        let limit = room.saturating_mul(2).clamp(8, 256);
+        let mut candidates = snapshot
+            .ready_jobs(Lane::Semantic, Some(generation), limit)
+            .unwrap_or_default();
+        if snapshot.text().map(|text| text.generation) == Some(generation) {
+            candidates.extend(
+                snapshot
+                    .ready_jobs(Lane::Semantic, None, limit)
+                    .unwrap_or_default(),
+            );
+        }
+        candidates.retain(|candidate| {
+            candidate.id != job.id
+                && candidate.priority <= job.priority
+                && !self.control.is_cancelled(&JobKey::of(candidate))
+                && super::ingress::class_of_rel_path(candidate.rel_path.as_str())
+                    != Some(super::ingress::FileClass::Code)
+        });
+        candidates
+            .sort_by_key(|candidate| (candidate.priority, candidate.enqueued_at_ms, candidate.id));
+        candidates.dedup_by_key(|candidate| candidate.id);
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for candidate in candidates {
+            if out.len() >= room {
+                break;
+            }
+            let fast_pending = matches!(
+                snapshot.job_row(
+                    &candidate.root_id,
+                    candidate.rel_path.as_str(),
+                    Lane::Fast,
+                    GenerationId(0),
+                ),
+                Ok(Some(ref fast)) if fast.state == seeky_core::JobState::Pending
+            );
+            if fast_pending {
+                continue;
+            }
+            let Ok(Some(root)) = snapshot.get_root(&candidate.root_id) else {
+                continue;
+            };
+            let mut path = PathBuf::from(root.path);
+            for component in candidate.rel_path.as_str().split('/') {
+                if !component.is_empty() {
+                    path.push(component);
+                }
+            }
+            let Some(file) = snapshot
+                .file_ids_under_path(&candidate.root_id, &path)
+                .ok()
+                .and_then(|files| files.first().copied())
+            else {
+                continue;
+            };
+            let Ok(passages) = snapshot.passages_for_file(file) else {
+                continue;
+            };
+            let requests: Vec<EmbedRequest> = passages
+                .iter()
+                .map(|passage| EmbedRequest {
+                    unit: seeky_core::UnitRef::Passage(seeky_core::PassageId(passage.id)),
+                    input: embedding_input(passage.heading_path.as_deref(), &passage.text),
+                })
+                .collect();
+            let Ok(lookups) = snapshot.lookup_embeddings(space_key, &requests) else {
+                continue;
+            };
+            for (request, lookup) in requests.into_iter().zip(lookups) {
+                if out.len() >= room {
+                    break;
+                }
+                if matches!(lookup, seeky_store::CacheLookup::Miss)
+                    && !head_inputs.contains(request.input.as_str())
+                    && seen.insert(request.input.clone())
+                {
+                    out.push(request.input);
+                }
+            }
+        }
+        out
+    }
+
+    /// Store the companions' vectors in the embedding cache only: no vector
+    /// entry and no job completion, so each companion job still commits its
+    /// own file through the cache-hit path (SPEC-0007-R19 v0.6, R22). A failed
+    /// write only costs that job a re-embedding, so it is logged, not raised.
+    fn cache_companions(
+        &self,
+        generation: GenerationId,
+        inputs: Vec<String>,
+        vectors: Vec<seeky_core::TaggedVector>,
+    ) {
+        let entries: Vec<(String, Vec<f32>)> = inputs
+            .into_iter()
+            .zip(vectors)
+            .map(|(input, vector)| (input, vector.values))
+            .collect();
+        // Waited for, so the next claim of a companion job sees the cache.
+        if let Err(error) = self
+            .store
+            .writer()
+            .submit(WriteCommand::CacheEmbeddings {
+                generation,
+                entries,
+            })
+            .and_then(seeky_store::Pending::wait)
+        {
+            tracing::warn!(error = %error, "companion embeddings were not cached");
+        }
     }
 
     /// One `CommitEmbeddings` for one window. `outcome` is `Some` only for the

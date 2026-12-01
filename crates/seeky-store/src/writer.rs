@@ -49,6 +49,17 @@ pub enum WriteCommand {
         /// Jobs whose data this transaction completes.
         jobs_done: Vec<JobId>,
     },
+    /// Cache-only write for passages embedded ahead of their own job
+    /// (SPEC-0007-R19 v0.6 cross-file windows): one `embedding_cache` row per
+    /// `(input, vector)` in every text vector space of `generation`. It writes
+    /// no vector entry and completes no job, so a file's coverage still comes
+    /// only from its own `CommitEmbeddings` (R17, R22).
+    CacheEmbeddings {
+        /// Generation whose text spaces key the rows.
+        generation: GenerationId,
+        /// The exact embedding input and the vector the embedder returned.
+        entries: Vec<(String, Vec<f32>)>,
+    },
     /// Write one file's OCR result: the `source = 'ocr'` passages and the
     /// per-page and per-file provenance, in one transaction (SPEC-0009-R19,
     /// R20). Replaces the changed pages' prior OCR text and touches no other
@@ -146,6 +157,7 @@ impl WriteCommand {
         match self {
             Self::CommitFile { passages, .. } => 1 + passages.len(),
             Self::CommitEmbeddings { entries, .. } => 1 + entries.len(),
+            Self::CacheEmbeddings { entries, .. } => 1 + entries.len(),
             Self::EnqueueJobs(jobs) => 1 + jobs.len(),
             Self::Settings(pairs) => 1 + pairs.len(),
             Self::PruneMissing { keep, .. } => 1 + keep.len(),
@@ -635,6 +647,10 @@ fn apply_one(
                 outbox,
             )
         }
+        WriteCommand::CacheEmbeddings {
+            generation,
+            entries,
+        } => cache_embeddings(conn, *generation, entries),
         WriteCommand::EnqueueJobs(jobs) => jobs::enqueue(conn, jobs).map(|_| ()),
         WriteCommand::FinishJob { id, outcome } => jobs::finish(conn, *id, outcome),
         WriteCommand::DeferJob {
@@ -1114,6 +1130,53 @@ struct VectorInstanceRow {
     dimension: Option<i64>,
     modality: Option<String>,
     location: String,
+}
+
+/// Cache rows only, for every text vector space of `generation`
+/// (SPEC-0007-R19 v0.6). Same keying and validation as [`commit_embeddings`].
+fn cache_embeddings(
+    conn: &Connection,
+    generation: GenerationId,
+    entries: &[(String, Vec<f32>)],
+) -> Result<()> {
+    let spaces: Vec<(String, Option<i64>)> = {
+        let mut statement = conn
+            .prepare(
+                "SELECT i.space_key, i.dimension, i.modality
+                 FROM index_instances i
+                 JOIN generation_components gc ON gc.instance_id = i.id
+                 WHERE gc.generation_id = ?1 AND i.kind = 'vector'",
+            )
+            .map_err(sqlite_to_store_error)?;
+        statement
+            .query_map(params![generation.0], |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, Option<i64>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })
+            .map_err(sqlite_to_store_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sqlite_to_store_error)?
+            .into_iter()
+            .filter(|(_, _, modality)| {
+                modality.as_deref().and_then(modality_from_str) == Some(Modality::Text)
+            })
+            .filter_map(|(space, dimension, _)| space.map(|space| (space, dimension)))
+            .collect()
+    };
+    for (input, values) in entries {
+        let embed_key = *blake3::hash(input.as_bytes()).as_bytes();
+        for (space_key, dimension) in &spaces {
+            validate_vector(
+                values,
+                dimension.and_then(|value| u32::try_from(value).ok()),
+            )?;
+            write_cache(conn, space_key, &embed_key, values)?;
+        }
+    }
+    Ok(())
 }
 
 /// The semantic-lane commit (SPEC-0007-R22): cache rows and vector entries for
