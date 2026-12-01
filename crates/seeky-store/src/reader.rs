@@ -262,6 +262,34 @@ impl ReadSnapshot {
         })
     }
 
+    /// The distinct file extensions the index holds, lowercase, dotless, sorted
+    /// (WP-4.2).
+    ///
+    /// This is the analyzer's extension registry (SPEC-0010 §5.2, R16): a
+    /// filename-like rule recognizes an extension token only when the corpus
+    /// holds that extension, because the pipeline may never carry a hardcoded
+    /// extension list (P8). An empty index yields an empty set, never an error.
+    ///
+    /// # Errors
+    ///
+    /// A typed store failure.
+    pub fn file_extensions(&self) -> Result<Vec<String>> {
+        self.with(|connection| {
+            let mut statement = connection
+                .prepare(
+                    "SELECT DISTINCT ext FROM files
+                     WHERE ext != ''
+                     ORDER BY ext",
+                )
+                .map_err(sqlite_to_store_error)?;
+            statement
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(sqlite_to_store_error)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(sqlite_to_store_error)
+        })
+    }
+
     /// The lexical backend of the text channel's active generation (R20).
     ///
     /// # Errors
