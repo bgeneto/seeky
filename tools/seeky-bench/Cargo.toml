@@ -19,7 +19,10 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+seeky-core = { path = "../../crates/seeky-core" }
 seeky-engine = { path = "../../crates/seeky-engine" }
+seeky-extract = { path = "../../crates/seeky-extract" }
+seeky-infer = { path = "../../crates/seeky-infer" }
 seeky-eval = { path = "../../crates/seeky-eval" }
 serde.workspace = true
 serde_json.workspace = true

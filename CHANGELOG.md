@@ -26,6 +26,10 @@ roadmap (§6), with the date.
   (`ocr/ppocrv6-tiny/2ba1506c-2612ab37`, Apache-2.0, 6.3 MB) with its pack
   recipe (`tools/model-export/recipes/ppocrv6-tiny/`), so first run installs it
   with the default set.
+- `seeky-bench ocr`: the OCR Stage B measurement on the product OCR engine
+  (O1 page p95, O2 added RSS, O4b on a fixed-seed synthetic no-text slice, and
+  S2/S5 while OCR runs on an existing index). It never records file names,
+  paths, or recognized text.
 - A Windows build and install guide: prerequisites, PDFium staging, MSI/NSIS
   output, install and first-run checks, and troubleshooting
   ([`docs/user/build-and-install-windows.md`](docs/user/build-and-install-windows.md)).

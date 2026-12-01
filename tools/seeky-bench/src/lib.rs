@@ -12,6 +12,7 @@ pub mod corpus;
 pub mod engine;
 pub mod environment;
 pub mod gate;
+pub mod ocr;
 pub mod perf;
 pub mod smoke_gate;
 
@@ -208,6 +209,7 @@ pub fn run_with_paths(paths: &BenchPaths, args: Vec<String>) -> Result<()> {
         "index" => command_index(paths, rest),
         "eval" => command_eval(paths, rest),
         "perf" => command_perf(paths, rest),
+        "ocr" => command_ocr(paths, rest),
         "compare" => command_compare(paths, rest),
         "bakeoff" => bakeoff::command(paths, rest),
         "report" => command_report(rest),
@@ -654,6 +656,74 @@ fn command_perf(paths: &BenchPaths, args: &[String]) -> Result<()> {
     perf::run(
         paths, &corpus, &dataset, &config, &data_dir, &output, &options, args,
     )
+}
+
+// ---------------------------------------------------------------------------
+// ocr
+// ---------------------------------------------------------------------------
+
+/// `seeky-bench ocr`: OCR Stage B (WP-3.8 slice 5). With `--corpus`,
+/// `--config`, and `--data-dir` it also measures S2/S5 while OCR runs.
+fn command_ocr(paths: &BenchPaths, args: &[String]) -> Result<()> {
+    let mut allowed = vec![
+        "--pages",
+        "--output",
+        "--repetitions",
+        "--no-text",
+        "--corpus",
+        "--config",
+        "--data-dir",
+        "--queries",
+        "--search-repetitions",
+    ];
+    common_metadata_allowed(&mut allowed);
+    let parsed = parse_flags(args, &allowed)?;
+    let options = ocr::OcrOptions {
+        pages: PathBuf::from(parsed.required("--pages")?),
+        output: PathBuf::from(parsed.required("--output")?),
+        repetitions: match parsed.value("--repetitions") {
+            Some(value) => perf::parse_positive("--repetitions", value, 1_000)?,
+            None => 5,
+        },
+        no_text: match parsed.value("--no-text") {
+            Some(value) => perf::parse_positive("--no-text", value, 100_000)? as usize,
+            None => 200,
+        },
+        seed: seed_of(&parsed),
+    };
+    let search = match parsed.value("--data-dir") {
+        None => None,
+        Some(data_dir) => {
+            let config = environment::load_run_config(Path::new(parsed.required("--config")?))?;
+            let corpus = corpus::resolve(paths, parsed.required("--corpus")?, false)?;
+            let configuration = corpus.evaluation_configuration(false);
+            let loaded = corpus::load_dataset(&corpus, Split::Dev, configuration, None)
+                .map_err(|error| Failure::dataset(error.to_string()))?;
+            let dataset = corpus::PerfDataset::from_dataset(&loaded, &corpus.visibility)?;
+            let limit = match parsed.value("--queries") {
+                Some(value) => perf::parse_positive("--queries", value, 10_000)? as usize,
+                None => 100,
+            };
+            Some(ocr::SearchSide {
+                adapter: engine::EngineAdapter::open(Path::new(data_dir), &config)?,
+                queries: dataset.queries.iter().take(limit).cloned().collect(),
+                repetitions: match parsed.value("--search-repetitions") {
+                    Some(value) => perf::parse_positive("--search-repetitions", value, 1_000)?,
+                    None => 3,
+                },
+            })
+        }
+    };
+    let result = ocr::run(&options, search)?;
+    println!(
+        "ocr: {} pages, O1 p95 {:.1} ms, O2 added {} bytes, O4b {}/{}",
+        result["pages"]["count"],
+        result["O1"]["p95_ms"].as_f64().unwrap_or(f64::NAN),
+        result["O2"]["added_rss_bytes"],
+        result["O4b"]["images_with_text"],
+        result["O4b"]["images"],
+    );
+    Ok(())
 }
 
 /// Hidden child process for the cold-start suite (never documented).
