@@ -2863,8 +2863,11 @@ scheduling), A5 = B5 + B6 (the missing named tests and the NPU surface).
 
 **A3 = U2 (search history in the shell) moves to Wave B** (D-0167): it needs
 `apps/desktop/src-tauri/src/lib.rs` for its six command registrations, and A1
-owns that file in Wave A to register the first-run command. Nothing else of A3
-collides, so it starts the moment A1 merges.
+owns that file in Wave A to register the first-run command. It also needs
+`apps/desktop/src/settings/**`, which A5 owns until it merges. A3's brief is
+below with both start conditions; **A4 = B2 (the query environment)** is there
+too, and it cannot start before A1 because both edit
+`crates/seeky-engine/src/engine.rs`.
 
 Paths are disjoint on purpose; `Cargo.toml` (root), `deny.toml`, CI, plan
 §15/§16, `CHANGELOG.md`, the spec and ADR indexes, the decision log, and the
@@ -3079,4 +3082,149 @@ REPORT: PR link, requirement-to-test table (existing or new test), what the NPU
 removal changed, commands and results, PROPOSED RECORDS (plan §15.3 WP-5.10,
 WP-6.8 and WP-7.12 rows, §15.2 Phases 5-7, CHANGELOG, spec index, audit rows,
 the en/pt keys), and "Housekeeping: done (<GB> freed)".
+```
+
+### Lane A3: WP-7.10/B7, search history in the shell and the UI
+
+```text
+WP: WP-7.10, the shell and UI half (SPEC-0014 v0.7 R72-R79; SPEC-0002 R50-R60
+are the engine API and already implemented). Audit ID U2 / B7. ADR-0045.
+BRANCH: wp/7.10-history-ui
+STARTS WHEN: lane A1 has merged (it registers its first-run command in
+apps/desktop/src-tauri/src/lib.rs) and lane A5 has merged (it owns
+apps/desktop/src/settings/**). Nothing else waits on A3.
+
+WHY: the history store and engine API shipped (crates/seeky-engine/src/history.rs:
+record_search, list_search_history, delete_search_history, clear_search_history,
+search_history_enabled, set_search_history_enabled, with tests in
+crates/seeky-engine/tests/history.rs), and nothing in the app calls any of it:
+`grep history apps/desktop/src-tauri/src/lib.rs` is empty, the Search view has no
+History disclosure, Settings has no switch. SPEC-0014 R72-R79 are all Open.
+
+OWNED PATHS: apps/desktop/src-tauri/src/lib.rs (the six command registrations
+only), apps/desktop/src/api/desktop.ts, apps/desktop/src/search/**,
+apps/desktop/src/settings/** (the one switch), apps/desktop/src/i18n/locales/
+en.json and pt.json, apps/desktop/tests/unit/**; the §3 Status cells of SPEC-0014
+R72-R79. No engine crate, no store crate, no provisioning.
+
+DO, in this order:
+1. The six shell commands, each one engine call, added to lib.rs and to
+   src/api/desktop.ts and nowhere else (SPEC-0014 §4.17 names both the command
+   and the engine call): record_search, list_search_history,
+   delete_search_history, clear_search_history, search_history_enabled,
+   set_search_history_enabled. Project SPEC-0002 §11.4.5 shapes; never store or
+   transform history in the shell.
+2. The pure commit-policy module apps/desktop/src/search/historyCommit.ts: it
+   does not import Tauri, does not read a wall clock, and does not call
+   start_search; the component schedules the 2,000 ms dwell and passes an
+   injected nowMs (R75).
+3. The History disclosure in the Search view: collapsed at first render and not
+   persisted, one row per entry in the engine's order, query as a text node and
+   the local time through the existing dateTime helper, no chart, count, badge,
+   grouping, suggestion, or autocomplete, and no list_search_history call while
+   the user types (R72). Keyboard-only operation with a visible focus indicator
+   in both themes (R73). Activating an entry puts its query and its filters back
+   into the view without starting a search on its own (R74). Delete on the
+   active entry without a second confirmation (R77). No history write to
+   localStorage, sessionStorage, cookies, or the URL (R78). R30 and R41 keep
+   holding: a restart or leaving the Search view discards the draft (R79).
+4. The Settings switch, checked from search_history_enabled(), writing through
+   set_search_history_enabled (R76).
+5. Exactly the catalog keys SPEC-0014 §4.17 lists, in en and pt, and no other
+   user-facing string.
+
+TESTS FIRST, and every one named in SPEC-0014 §6.1: the six component tests of
+R72 (history_list_renders_query_and_local_time, history_list_keeps_engine_order,
+history_rows_are_not_grouped, history_view_has_no_chart_count_or_suggestion,
+history_list_renders_in_both_themes), the unit
+typing_does_not_request_history_suggestions, and the R73-R79 tests §6.1 names.
+Component tests mock IPC (apps/desktop/tests/unit/**). A test that passes before
+your change without testing it is not a regression test: say so in the PR.
+
+GREEN: AGENTS.md §5, with CARGO_TARGET_DIR=G:\seeky-targets\wp-7.10-history-ui:
+cargo fmt --all --check, cargo clippy --workspace --all-targets -- -D warnings,
+cargo test --workspace, cargo deny check; in apps/desktop: npm run build,
+format:check, i18n:check, theme:check, test:unit.
+
+DO NOT TOUCH: crates/** (the API exists; a missing engine capability is a report,
+not an edit), the plan §15/§16, CHANGELOG.md, the spec indexes, the ADR index,
+the decision log, the conformance audit, Cargo.toml, deny.toml, .github,
+apps/desktop/src/provisioning/**, apps/desktop/src-tauri/src/projections.rs.
+
+DONE: the nine tests exist and pass; R72-R79 are Implemented in SPEC-0014 §3
+with their tests; every string is in en and pt; both themes checked by hand and
+the manual matrix written into the PR for the maintainer.
+
+STOP AND REPORT: an engine capability the API does not have; a requirement whose
+text you would have to change; anything outside the owned paths; a check that
+fails and that your change did not cause.
+
+REPORT: PR link, requirement-to-test table, the catalog keys you added, the
+manual-matrix results, PROPOSED RECORDS (SPEC-0014 §3 rows, plan §15.3 WP-7.10,
+§15.2 Phase 7, CHANGELOG, audit U2/B7), and "Housekeeping: done (<GB> freed)".
+```
+
+### Lane A4: WP-4.2/B2, the query environment the engine never supplies
+
+```text
+WP: WP-4.2 (SPEC-0010 R13-R22). Audit ID B2. ADR-0007, ADR-0015.
+BRANCH: wp/4.2-query-environment
+STARTS WHEN: lane A1 has merged. Both edit crates/seeky-engine/src/engine.rs;
+A1 owns it until then (D-0167).
+
+WHY: inline filters never work in the app. Engine::search and the evaluator path
+pass `&QueryEnvironment::default()` (crates/seeky-engine/src/engine.rs:2507 and
+:3054), and that default recognizes no extension, no root, and no relative date
+(crates/seeky-search/src/query/mod.rs:31-47), so `ext:pdf`, `in:<folder>`, and
+`ontem`/`yesterday` stay literal query text. WP-4.2 is marked Done.
+
+OWNED PATHS: crates/seeky-engine/src/engine.rs (the two call sites and the
+environment builder), crates/seeky-engine/src/** (a new module if you want one),
+crates/seeky-engine/tests/**, crates/seeky-store/src/reader.rs (one read-only
+method, only if the extension set needs it), the §3 Status cells of SPEC-0010
+R13-R22.
+
+DO:
+1. Build one QueryEnvironment per search, from three sources and no ambient
+   state: the instant from the existing clock seam (crates/seeky-engine/src/
+   indexing/mod.rs `Clock`, `SystemClock::now_ms` converted to nanoseconds) so
+   tests can pass a FakeClock; the extension set the index actually holds
+   (`files.ext`, lowercase and dotless, from a read-only reader query); and the
+   registered roots (`Engine::list_roots` projected to `QueryRoot { id,
+   absolute_prefix }`, forward slashes, trailing slash).
+2. Pass it at both call sites. seeky-search still reads no clock and no store:
+   the engine resolves, analysis stays total and deterministic (R18, R21).
+3. Keep the default environment's behavior for callers that pass nothing, and do
+   not change any requirement text.
+
+TESTS FIRST, hardware-free, hardware-free fakes, named in the PR against their
+requirement: an engine-level test that `ext:pdf` returns only PDFs;
+`in:<folder>` scoped to one root while a second root is registered; a relative
+date resolved against a FakeClock on both sides of a timestamp; the same query
+with the clock fixed twice giving the identical analysis (determinism, R18); a
+typo'd filter staying literal text (R21); and one test that an empty index
+supplies an empty environment without error. Reference SPEC-0010-R13 to R22 in
+the test names or their doc comments.
+
+GREEN: AGENTS.md §5, with CARGO_TARGET_DIR=G:\seeky-targets\wp-4.2-query-env:
+cargo fmt --all --check, cargo clippy --workspace --all-targets -- -D warnings,
+cargo test --workspace, cargo deny check.
+
+DO NOT TOUCH: crates/seeky-search/** (behavior is already specified; a needed
+change there is a report), apps/desktop/**, the plan §15/§16, CHANGELOG.md, the
+spec indexes, the decision log, the conformance audit, Cargo.toml, deny.toml,
+.github.
+
+DONE: the tests above exist and pass; SPEC-0010 R13-R22 show Implemented for the
+rows the change closes, with the test named in §6.1 pointing at the test that
+exists; no requirement text changed.
+
+STOP AND REPORT: a change that needs seeky-search or a schema change (that is a
+spec amendment and my call, not yours); a filter that cannot be resolved without
+ambient state; anything outside the owned paths.
+
+REPORT: PR link, requirement-to-test table, what each source contributes, the
+commands and results, PROPOSED RECORDS (SPEC-0010 §3 and §6.1 rows, plan §15.3
+WP-4.2 and WP-4.3 if the evaluator path changed, §15.2 Phase 4, CHANGELOG, audit
+B2), and "Housekeeping: done (<GB> freed)".
 ```
