@@ -565,7 +565,7 @@
   "search.tour.welcome.local.title": "Privado por princípio",
   "search.tour.welcome.local.body": "Seus arquivos, nomes e buscas nunca saem deste computador. Sem conta, sem nuvem, sem rastreamento.",
   "search.tour.welcome.cpu.title": "Roda em qualquer PC",
-  "search.tour.welcome.cpu.body": "Não precisa de placa de vídeo. Uma GPU, se houver, só deixa a indexação mais rápida.",
+  "search.tour.welcome.cpu.body": "Não precisa de placa de vídeo. Uma GPU, se houver, pode deixar tudo mais rápido.",
   "search.tour.tips.title": "Como buscar",
   "search.tour.tips.body": "Escreva naturalmente. Quando precisar de precisão, combine:",
   "search.tour.tips.plain.example": "contrato de aluguel",
