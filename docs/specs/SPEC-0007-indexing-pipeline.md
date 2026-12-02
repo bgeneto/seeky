@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029). v0.6 amends R19 at the maintainer's direction (cross-file batch windows, decision log D-0182). v0.5 is an additive amendment for [SPEC-0009](SPEC-0009-ocr-asset-pack.md) §7.1 A-3 (an optional `ocr` field on `JobFinished` and the `CapabilityReady` trigger); no requirement text changes |
-| Version | 0.6 |
+| Version | 0.7 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 3 — WP-3.1, WP-3.2, WP-3.3, WP-3.6 |
 | Crates touched | `seeky-engine` (scheduler, lanes, reconcile, governor, instance lock), `seeky-store` (job rows, cache protocol; storage stays SPEC-0006's), `seeky-core` (types, errors, events), `seeky-infer` (sessions, governor hints; intra-batch work is SPEC-0005's) |
@@ -282,7 +282,7 @@ pub struct LaneStatus {
     pub pending: u64,
     pub in_flight: u64,
     pub failed: u64,
-    pub throughput_per_s: f32,          // EWMA; 0 when idle
+    pub throughput_per_s: f32,          // jobs settled per wall-clock second, 10 s window; 0 when idle or paused
     pub paused: Option<PauseReason>,
 }
 pub enum PauseReason {
@@ -1068,6 +1068,7 @@ confirmed by the first reviewer (2026-11-29) and are kept for the record.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.7 | 2026-12-02 | Clarifies §4.4 `LaneStatus::throughput_per_s` (decision log D-0186); no requirement text changed. It is jobs that left the queue per wall-clock second over a 10 s window, in the same unit as `pending`, floored at a one-second span so a burst never overstates it, and `0` when the lane is idle or paused. It was an EWMA of each job's own speed, which a thousand 1 ms jobs could push to ~1,200/s while a lane drained a few files per second, and which never decayed. |
 | 0.6 | 2026-12-01 | **R19 amended at the maintainer's direction (D-0182).** A window may hold several files: the head file's cache-missing passages first, then companions' from the next ready semantic jobs of the same generation and no lower priority, each file contiguous and in passage order; companions' vectors go to the embedding cache only (`WriteCommand::CacheEmbeddings`), so every job still commits its own file (R17, R22). §5.4, the §5 config table, §6.1, and Q8 updated; `file_window_contains_one_file_in_passage_order` is replaced by `window_keeps_each_file_contiguous_in_passage_order` and `small_files_share_one_window`. The batch-size default is set by the sweep report. |
 | 0.5 | 2026-12-01 | Records only: section 6.1 now names the test that exists for R9 (`pending_jobs_replay_after_a_restart`), as `tools/spec-tests` reports it; no requirement text changed. |
 | 0.5 | 2026-11-29 | Additive amendment for [SPEC-0009](SPEC-0009-ocr-asset-pack.md) v0.3 §7.1 A-3 (decision log D-0041): `IndexerEvent::JobFinished` gains `ocr: Option<OcrJobSummary>` — the only shape change, with `JobOutcome` unchanged, `None` for every job that ran no OCR step (all fast/visual jobs and non-OCR semantic jobs), `OcrJobSummary::pages_total` = the candidate count, and a `Done` job permitted to carry `Unavailable { .. }` because the text layer was indexed and only the OCR step deferred; `JobTrigger::CapabilityReady` is added for SPEC-0009-R14's re-enqueue through the existing `NewJob`/`EnqueueJobs` path (band 3, no new lane, rule, or priority field); §5.2 and §6.1 record both. No requirement ID or requirement text changed. |

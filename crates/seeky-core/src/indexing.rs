@@ -809,7 +809,8 @@ pub struct LaneStatus {
     pub in_flight: u64,
     /// Jobs that ended `failed`.
     pub failed: u64,
-    /// Exponentially weighted throughput; `0` when idle.
+    /// Jobs that left the queue per wall-clock second over a recent window,
+    /// in the same unit as `pending`; `0` when the lane is idle or paused.
     pub throughput_per_s: f32,
     /// Why the lane is not starting work, if it is not.
     pub paused: Option<PauseReason>,

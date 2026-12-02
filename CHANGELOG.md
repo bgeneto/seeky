@@ -108,6 +108,14 @@ roadmap (§6), with the date.
   call each. `SEEKY_INDEX_BATCH_SIZE` lets `seeky-bench` sweep the batch size.
 
 ### Fixed
+- The per-lane rate in the folders view no longer overstates the queue's
+  speed. With `3,582 pending` it read `1,197.6/s` while the lane took
+  minutes: it averaged each job's own speed (so many tiny jobs outweighed one
+  slow file, the time between jobs was left out, and passages were added to a
+  figure meant for files) and it never fell back when the lane stalled or
+  drained. It is now the jobs that left the queue per wall-clock second over
+  the last 10 s, in the same unit as `pending`, never above the real drain
+  rate, and `0` when the lane is idle or paused (SPEC-0007 §4.4 v0.7).
 - Installing the optional WebGPU pack from Settings (either via the "Install
   GPU pack" button or the WebGPU backend card) no longer fails when ONNX
   Runtime is not yet provisioned: `Engine::install_webgpu_pack` now plans

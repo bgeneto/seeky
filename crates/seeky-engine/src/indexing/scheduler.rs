@@ -13,6 +13,7 @@ use super::{
     LaneExecutor,
 };
 use crate::indexing::governor::Governor;
+use crate::indexing::rate::RateMeter;
 use seeky_core::{
     FileSignature, GenerationId, IndexStatus, IndexSummary, IndexerEvent, JobId, JobOutcome,
     JobTrigger, Lane, LaneStatus, NewJob, ReindexScope, RelPath, band_for_change,
@@ -227,7 +228,9 @@ struct Inner {
     /// In-flight jobs and their lanes, so the status reports each lane's own
     /// count (SPEC-0007-R14).
     in_flight: Mutex<std::collections::HashMap<JobId, Lane>>,
-    throughput: Mutex<[f32; 3]>,
+    /// Per-lane wall-clock throughput: jobs settled per second, so it divides
+    /// into `pending` (SPEC-0007-R14).
+    rates: Mutex<[RateMeter; 3]>,
     drained: Mutex<[bool; 3]>,
     /// Live `index.code_indexing` flag (ADR-0024). Shared with reconcile so a
     /// settings change is visible to the next accept and the next walk.
@@ -271,7 +274,7 @@ impl Scheduler {
             intake,
             trackers: Mutex::new(Vec::new()),
             in_flight: Mutex::new(std::collections::HashMap::new()),
-            throughput: Mutex::new([0.0; 3]),
+            rates: Mutex::new(Default::default()),
             drained: Mutex::new([false; 3]),
             code_indexing,
             reconcile,
@@ -590,11 +593,12 @@ impl Scheduler {
                 in_flight[lane_slot(*lane)] += 1;
             }
         }
+        let now_ms = self.inner.clock.now_ms();
         let throughput = self
             .inner
-            .throughput
+            .rates
             .lock()
-            .map(|values| *values)
+            .map(|meters| [0, 1, 2].map(|index| meters[index].per_second(now_ms)))
             .unwrap_or([0.0; 3]);
         let mut lanes = [
             LaneStatus::idle(Lane::Fast),
@@ -611,6 +615,10 @@ impl Scheduler {
                 paused: None,
             };
             lanes[index] = self.inner.governor.lane_status(lane, lanes[index]);
+            // A paused lane drains nothing, whatever it did a moment ago.
+            if lanes[index].paused.is_some() {
+                lanes[index].throughput_per_s = 0.0;
+            }
         }
         IndexStatus {
             governor: self.inner.governor.status(),
@@ -985,7 +993,18 @@ struct InFlightCommit {
     outcome: JobOutcome,
     ocr: Option<seeky_core::OcrJobSummary>,
     companions: Vec<(seeky_core::IndexJob, JobOutcome)>,
-    started: Instant,
+}
+
+/// Whether `outcome` took `job` out of the pending queue.
+///
+/// A transient failure with attempts left is only deferred to a later retry
+/// (the condition `run_job` defers on), so it is still pending.
+fn left_queue(inner: &Inner, job: &seeky_core::IndexJob, outcome: JobOutcome) -> bool {
+    !matches!(
+        outcome,
+        JobOutcome::Failed { reason, .. }
+            if reason.is_transient() && job.attempts + 1 < inner.config.max_attempts
+    )
 }
 
 fn finalize_settled_jobs(
@@ -995,7 +1014,6 @@ fn finalize_settled_jobs(
     outcome: JobOutcome,
     ocr: Option<seeky_core::OcrJobSummary>,
     companions: &[(seeky_core::IndexJob, JobOutcome)],
-    started: Instant,
 ) {
     if lane == Lane::Semantic
         && (matches!(outcome, JobOutcome::Done { .. })
@@ -1011,25 +1029,23 @@ fn finalize_settled_jobs(
             ids.remove(&comp.id);
         }
     }
-    let mut total_passages = match outcome {
-        JobOutcome::Done { passages, .. } => u64::from(passages),
-        _ => 0,
-    };
-    for (_, comp_outcome) in companions {
-        if let JobOutcome::Done { passages, .. } = *comp_outcome {
-            total_passages += u64::from(passages);
-        }
-    }
-    let total_files = (1 + companions.len()) as f32;
-    let seconds = started.elapsed().as_secs_f32().max(0.001);
-    if let Ok(mut throughput) = inner.throughput.lock() {
-        let slot = &mut throughput[lane_slot(lane)];
-        let sample = (total_files + total_passages as f32) / seconds;
-        *slot = if *slot == 0.0 {
-            sample
-        } else {
-            0.8 * *slot + 0.2 * sample
-        };
+    // Throughput counts jobs that left the queue, in wall-clock time, so the
+    // figure divides into `pending` (SPEC-0007-R14).
+    let settled = std::iter::once(left_queue(inner, job, outcome))
+        .chain(
+            companions
+                .iter()
+                .map(|(comp, comp_outcome)| left_queue(inner, comp, *comp_outcome)),
+        )
+        .filter(|left| *left)
+        .count();
+    if settled > 0
+        && let Ok(mut meters) = inner.rates.lock()
+    {
+        meters[lane_slot(lane)].settle(
+            inner.clock.now_ms(),
+            u32::try_from(settled).unwrap_or(u32::MAX),
+        );
     }
     let key = JobKey::of(job);
     inner
@@ -1070,7 +1086,6 @@ fn flush_commit(inner: &Arc<Inner>, lane: Lane, slot: &mut Option<InFlightCommit
                 commit.outcome,
                 commit.ocr,
                 &commit.companions,
-                commit.started,
             );
         }
         Err(error) => {
@@ -1126,6 +1141,9 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
             continue;
         };
         clear_drained(inner, lane);
+        if let Ok(mut meters) = inner.rates.lock() {
+            meters[index].start(inner.clock.now_ms());
+        }
         run_job(inner, lane, &job, &mut in_flight_commit);
     }
 }
@@ -1294,7 +1312,6 @@ fn run_job(
     job: &seeky_core::IndexJob,
     in_flight_commit: &mut Option<InFlightCommit>,
 ) {
-    let started = Instant::now();
     let code_job = super::ingress::class_of_rel_path(job.rel_path.as_str())
         == Some(super::ingress::FileClass::Code);
     let gated = code_job && !inner.code_indexing.load(Ordering::Acquire);
@@ -1329,7 +1346,6 @@ fn run_job(
             execution.outcome,
             execution.ocr,
             &batch.companions,
-            started,
         );
         return;
     }
@@ -1352,7 +1368,6 @@ fn run_job(
             outcome: execution.outcome,
             ocr: execution.ocr,
             companions: batch.companions,
-            started,
         });
         return;
     }
@@ -1399,15 +1414,7 @@ fn run_job(
     }) {
         let _ = pending.wait();
     }
-    finalize_settled_jobs(
-        inner,
-        lane,
-        job,
-        outcome,
-        execution.ocr,
-        &batch.companions,
-        started,
-    );
+    finalize_settled_jobs(inner, lane, job, outcome, execution.ocr, &batch.companions);
 }
 
 /// `min(base * 4^(n-1), cap)` with a deterministic ±20 % jitter per job.
@@ -1454,6 +1461,11 @@ fn mark_drained(inner: &Arc<Inner>, lane: Lane) {
     drained[index] = true;
     let both = drained[0] && drained[1];
     drop(drained);
+    // Nothing pending and nothing in flight: the lane drains zero per second
+    // (SPEC-0007 §4.4), not whatever it did while busy.
+    if let Ok(mut meters) = inner.rates.lock() {
+        meters[index].stop();
+    }
     inner.events.emit(IndexerEvent::BacklogDrained { lane });
     if both {
         inner.governor.on_backlogs_drained();
@@ -1915,6 +1927,144 @@ mod tests {
             "the lane records the outcome"
         );
         let _ = harness.store.clone().shutdown();
+        Ok(())
+    }
+
+    /// Blocks on the event bus until a `JobFinished` whose outcome satisfies
+    /// `wanted` arrives; the event is emitted after the job's throughput is
+    /// recorded, so it is a deterministic sync point.
+    fn wait_for_finished(
+        events: &Receiver<IndexerEvent>,
+        wanted: impl Fn(&JobOutcome) -> bool,
+    ) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            match events.recv_timeout(left) {
+                Ok(IndexerEvent::JobFinished { outcome, .. }) if wanted(&outcome) => return true,
+                Ok(_) => {}
+                Err(_) => return false,
+            }
+        }
+        false
+    }
+
+    /// A busy fast lane: one job settled, one transient failure deferred to a
+    /// retry an hour away. The scheduler clock is frozen, so the one settled
+    /// job reads over the one-second floor, and the deferred row keeps the
+    /// lane from counting as drained.
+    fn lane_with_one_settled_and_one_deferred(
+        name: &str,
+    ) -> Result<Harness, Box<dyn std::error::Error>> {
+        let gate = Gate::new();
+        let config = SchedulerConfig {
+            max_attempts: 5,
+            backoff_base_ms: 3_600_000,
+            backoff_cap_ms: 3_600_000,
+            poll_ms: 1,
+            ..SchedulerConfig::default()
+        };
+        let harness = Harness::new(
+            name,
+            config,
+            vec![Reply::Done, Reply::Fail(JobErrorKind::Busy)],
+            Reply::Done,
+            Some(gate.clone()),
+            false,
+        )?;
+        let events = harness.scheduler.subscribe();
+        harness
+            .store
+            .writer()
+            .submit(WriteCommand::EnqueueJobs(vec![NewJob {
+                root_id: harness.root.clone(),
+                rel_path: RelPath("deferred.txt".into()),
+                lane: Lane::Fast,
+                trigger: JobTrigger::Watcher,
+                priority: seeky_core::BAND_WATCHER,
+                generation: GenerationId(0),
+                enqueued_at_ms: now_ms(),
+            }]))?
+            .wait()?;
+        gate.release();
+        assert!(
+            wait_for_finished(&events, |outcome| matches!(
+                outcome,
+                JobOutcome::Failed { .. }
+            )),
+            "the second job fails and is deferred"
+        );
+        Ok(harness)
+    }
+
+    // SPEC-0007-R14: the lane rate is jobs that left the queue per wall-clock
+    // second; a deferred retry is still queued and does not count.
+    #[test]
+    fn lane_throughput_counts_jobs_that_left_the_queue_not_deferred_retries()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let harness = lane_with_one_settled_and_one_deferred("throughput-count")?;
+        assert_eq!(
+            harness.counts()?[0].in_backoff,
+            1,
+            "the failed job waits for its retry"
+        );
+        let lane = harness.scheduler.status().lanes[0];
+        assert_eq!(
+            lane.throughput_per_s, 1.0,
+            "one job settled; the deferred retry is not throughput"
+        );
+        harness.finish();
+        Ok(())
+    }
+
+    // SPEC-0007-R14: a paused lane drains nothing, so it reports zero.
+    #[test]
+    fn paused_lane_reports_zero_throughput() -> Result<(), Box<dyn std::error::Error>> {
+        let harness = lane_with_one_settled_and_one_deferred("throughput-paused")?;
+        assert_eq!(harness.scheduler.status().lanes[0].throughput_per_s, 1.0);
+        harness
+            .scheduler
+            .inner
+            .governor
+            .set_lane_pause_and_emit(Lane::Fast, Some(seeky_core::PauseReason::UserPaused));
+        let lane = harness.scheduler.status().lanes[0];
+        assert_eq!(lane.paused, Some(seeky_core::PauseReason::UserPaused));
+        assert_eq!(lane.throughput_per_s, 0.0, "paused means not draining");
+        harness.finish();
+        Ok(())
+    }
+
+    // SPEC-0007 §4.4 (`0 when idle`): once the backlog drains the lane reads
+    // zero, not the speed it had while busy. The clock is frozen, so only the
+    // lane going idle can bring the rate back to zero.
+    #[test]
+    fn drained_lane_reports_zero_throughput() -> Result<(), Box<dyn std::error::Error>> {
+        let gate = Gate::new();
+        let harness = Harness::new(
+            "throughput-drained",
+            retry_config(5),
+            Vec::new(),
+            Reply::Done,
+            Some(gate.clone()),
+            false,
+        )?;
+        let events = harness.scheduler.subscribe();
+        gate.release();
+        assert!(
+            wait_for_finished(&events, |outcome| matches!(
+                outcome,
+                JobOutcome::Done { .. }
+            )),
+            "the job finishes"
+        );
+        assert!(
+            wait_until(|| {
+                let lane = harness.scheduler.status().lanes[0];
+                lane.pending == 0 && lane.in_flight == 0 && lane.throughput_per_s == 0.0
+            }),
+            "an idle lane reports zero throughput: {:?}",
+            harness.scheduler.status().lanes[0]
+        );
+        harness.finish();
         Ok(())
     }
 }

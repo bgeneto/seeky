@@ -19,6 +19,7 @@ mod ocr;
 pub mod ocr_benchmark;
 mod ocr_lane;
 mod ocr_store;
+mod rate;
 mod reconcile;
 mod scheduler;
 

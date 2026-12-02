@@ -22,6 +22,25 @@ Entry format:
 
 ## Entries
 
+### D-0186 — Lane throughput is wall-clock jobs settled per second (2026-12-02)
+- By: claude-sonnet-5-5, bug fix (SPEC-0007 §4.4, R14)
+- Options: keep the per-job EWMA of `(files + passages) / job busy time`;
+  a wall-clock sliding window of jobs that left the queue, plus an ETA; the
+  same window without an ETA
+- Chosen: the wall-clock window (10 s, one-second floor, zero when idle or
+  paused), no ETA yet. The folders view showed `3,582 pending` next to
+  `1,197.6/s` while the lane needed minutes: the EWMA averaged each job's own
+  speed, so a thousand 1 ms jobs outweighed one slow file, the time between
+  jobs was excluded, passages were added to a figure divided into a file
+  count, and the value never decayed when the lane stalled or drained
+  (§4.4 already says `0 when idle`). A figure a user divides into `pending`
+  must be the same unit and the same clock as the queue (vision: no
+  misleading numbers; ADR-0012 minimal UI). An ETA is a separate UI/spec
+  change and waits for the maintainer's call.
+- Revert: restore the EWMA block in `finalize_settled_jobs` and drop
+  `indexing/rate.rs`
+- Links: SPEC-0007 v0.7, `crates/seeky-engine/src/indexing/rate.rs`
+
 ### D-0185 — The WebGPU pack ships in 1.0 at 1.65× (2026-12-01)
 - By: maintainer decision (relayed in session), WP-5.11
 - Question: the U4 gate measured WebGPU `sdc-s` indexing at 1.6455× T2 CPU (95 % CI 1.5397–1.7071) against ADR-0053's 2.0×; parity, S5 (1.21) and R6 (2.63 s) pass. ADR-0053 decision 10 says a failed gate means the pack is not offered in 1.0. Follow it, or ship?
