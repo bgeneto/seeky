@@ -11,11 +11,13 @@ import type { FoldersView } from "./folders.ts";
 
 const SUPPORTED_TYPES: readonly [MessageKey, MessageKey][] = [
   ["folders.supported.pdf.label", "folders.supported.pdf"],
-  ["folders.supported.docx.label", "folders.supported.docx"],
-  ["folders.supported.xlsx.label", "folders.supported.xlsx"],
-  ["folders.supported.pptx.label", "folders.supported.pptx"],
+  ["folders.supported.documents.label", "folders.supported.documents"],
+  ["folders.supported.spreadsheets.label", "folders.supported.spreadsheets"],
+  ["folders.supported.presentations.label", "folders.supported.presentations"],
+  ["folders.supported.ebooks.label", "folders.supported.ebooks"],
+  ["folders.supported.email.label", "folders.supported.email"],
   ["folders.supported.text.label", "folders.supported.text"],
-  ["folders.supported.html.label", "folders.supported.html"],
+  ["folders.supported.structured.label", "folders.supported.structured"],
   ["folders.supported.code.label", "folders.supported.code"],
 ];
 

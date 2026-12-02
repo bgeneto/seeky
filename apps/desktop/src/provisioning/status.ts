@@ -176,8 +176,10 @@ const CAPABILITY_KEYS: Record<string, MessageKey> = {
   rerank: "provisioning.capability.rerank",
   ocr: "provisioning.capability.ocr",
   visual: "provisioning.capability.visual",
-  npu: "provisioning.capability.npu",
 };
+
+/** Capabilities that do not ship in 1.0 and must never be shown (ADR-0038). */
+const UNSHIPPED_CAPABILITIES = new Set<string>(["npu"]);
 
 export type CapabilityStateName =
   "ready" | "provisioning" | "unavailable" | "failed";
@@ -230,10 +232,20 @@ export function capabilityStatement(
   for (const entry of capabilities ?? []) {
     if (!Array.isArray(entry) || entry.length !== 2) continue;
     const [kind, state] = entry;
-    if (typeof kind !== "string" || !Object.hasOwn(CAPABILITY_KEYS, kind)) {
+    if (
+      typeof kind !== "string" ||
+      UNSHIPPED_CAPABILITIES.has(kind) ||
+      !Object.hasOwn(CAPABILITY_KEYS, kind)
+    ) {
       continue;
     }
     const name = stateName(state);
+    // Optional capabilities that do not ship in 1.0 (such as visual/image
+    // search) are omitted while unavailable so the UI never displays dead
+    // "Not installed" chips for features the user cannot install (ADR-0012).
+    if (kind === "visual" && name === "unavailable") {
+      continue;
+    }
     rows.push({
       kind: kind as CapabilityKind,
       labelKey: CAPABILITY_KEYS[kind],

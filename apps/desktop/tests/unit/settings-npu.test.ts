@@ -9,6 +9,7 @@ import userEvent from "@testing-library/user-event";
 
 import { createDesktopApi } from "../../src/api/desktop.ts";
 import en from "../../src/i18n/locales/en.json" with { type: "json" };
+import pt from "../../src/i18n/locales/pt.json" with { type: "json" };
 import { createSettingsController } from "../../src/settings/controller.ts";
 import { policyOptions } from "../../src/settings/providers.ts";
 import { pathRows } from "../../src/settings/status.ts";
@@ -98,19 +99,27 @@ describe("1.0 offers no NPU surface (ADR-0038, ADR-0012)", () => {
       settingsStatus({ backend: "npu", available_backends: ["cpu", "npu"] }),
     );
     assert.equal(
-      screen.queryByText(en["settings.backend.npu.label"]),
+      screen.queryByText(/\bNPU\b/i),
       null,
       "the NPU option is not rendered",
     );
     assert.equal(
-      screen.queryByText(en["settings.backend.npu.detail"]),
+      screen.queryByText(/OpenVINO/i),
       null,
       "the OpenVINO detail line is not rendered",
     );
-    assert.equal(
-      screen.queryByText(en["settings.backend.npu.description"]),
-      null,
-    );
+    // Neither catalog carries retired NPU or OpenVINO copy.
+    for (const [name, catalog] of [
+      ["en", en],
+      ["pt", pt],
+    ] as const) {
+      const serialized = JSON.stringify(catalog);
+      assert.equal(
+        /\bNPU\b|OpenVINO|Intel AI Boost/i.test(serialized),
+        false,
+        `${name} catalog contains no retired NPU/OpenVINO copy`,
+      );
+    }
   });
 
   // ADR-0053 decision 2 and ADR-0038 decision 1: 1.0 ships no OpenVINO IR, so
@@ -124,7 +133,7 @@ describe("1.0 offers no NPU surface (ADR-0038, ADR-0012)", () => {
     });
     const rows = pathRows(status);
     assert.equal(
-      rows.some((row) => row.label === "settings.paths.openvinoIr"),
+      rows.some((row) => String(row.label).includes("openvino")),
       false,
       "no OpenVINO IR row",
     );
@@ -147,7 +156,7 @@ describe("1.0 offers no NPU surface (ADR-0038, ADR-0012)", () => {
     await mountSettings("en", status);
     await openDisclosure();
     assert.equal(
-      screen.queryByText(en["settings.paths.openvinoIr"]),
+      screen.queryByText(/OpenVINO IR/i),
       null,
       "the view renders no OpenVINO IR row",
     );

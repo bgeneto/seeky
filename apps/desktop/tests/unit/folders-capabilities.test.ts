@@ -107,4 +107,26 @@ describe("lexical-first availability (SPEC-0014-R33)", () => {
     );
     controller.stop();
   });
+
+  test("unshipped_npu_and_unavailable_visual_are_omitted_from_rows", () => {
+    const capabilities = sampleCapabilities({
+      filename: "ready",
+      lexical: "ready",
+      semantic: "ready",
+      ocr: "ready",
+      visual: "unavailable",
+      npu: "unavailable",
+    });
+    const kinds = capabilityStatement(capabilities).rows.map((row) => row.kind);
+    assert.equal(kinds.includes("npu"), false, "npu is never shown in 1.0");
+    assert.equal(
+      kinds.includes("visual"),
+      false,
+      "unavailable visual pack is not shown as a dead chip",
+    );
+    assert.ok(kinds.includes("filename"));
+    assert.ok(kinds.includes("lexical"));
+    assert.ok(kinds.includes("semantic"));
+    assert.ok(kinds.includes("ocr"));
+  });
 });

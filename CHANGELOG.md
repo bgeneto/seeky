@@ -12,6 +12,14 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Changed
+- Desktop UI copy and capability cleanup: removed unshipped NPU and
+  unavailable visual chips from Search capabilities on Local Files,
+  retired dead NPU/OpenVINO strings from the `en`/`pt` catalogs, updated
+  the Local Files supported-formats panel to reflect all 9 indexed format
+  groups (`PDF` with OCR, `DOCX`/`ODT`/`RTF`, `XLSX`/`XLS`/`CSV`, `PPTX`,
+  `EPUB`, `EML`/`MBOX`, `TXT`/`MD`/`RST`, `HTML`/`JSON`/`YAML`/`XML`, and
+  opt-in `CODE`), aligned CPU/OCR copy with engine behavior, and refined
+  search hero and keyword-tag wording.
 - First run opens a short welcome tour: what Seeky does, how to search
   (phrases, AND/OR, +/-, `ext:`, `in:`, dates), one Download button with
   one progress bar for the whole default set, and adding the first
@@ -56,6 +64,12 @@ roadmap (§6), with the date.
   call each. `SEEKY_INDEX_BATCH_SIZE` lets `seeky-bench` sweep the batch size.
 
 ### Fixed
+- Installing the optional WebGPU pack from Settings (either via the "Install
+  GPU pack" button or the WebGPU backend card) no longer fails when ONNX
+  Runtime is not yet provisioned: `Engine::install_webgpu_pack` now plans
+  against `first_run_profile()` instead of calling `detect_hardware()` (which
+  required a loaded runtime). Failed installs from the WebGPU backend card
+  also surface their error alert inside the Compute backend panel.
 - Semantic indexing no longer stalls with "model_unavailable" failures.
   The semantic lane only read an already-loaded model, and a backend or
   provider-policy change empties that slot, so every file it claimed
