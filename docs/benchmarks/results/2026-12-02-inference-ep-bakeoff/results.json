@@ -1,0 +1,2003 @@
+[
+  {
+    "backend": "ort-1.32-cpu",
+    "role": "bekko",
+    "variant": "published_mixed",
+    "model_file": "text_published_mixed.onnx",
+    "model_bytes": 130099924,
+    "ort_version": "1.32.0",
+    "active_providers": [
+      "CPUExecutionProvider"
+    ],
+    "init_ms": 168.54,
+    "parity": {
+      "n": 16,
+      "min_cosine": 0.99977,
+      "mean_cosine": 0.999867,
+      "pass_0_99": true
+    },
+    "shapes": {
+      "b1_s64": {
+        "runs": 25,
+        "mean_ms": 2.431,
+        "p50_ms": 2.428,
+        "p95_ms": 2.563,
+        "items_per_sec": 411.42
+      },
+      "b1_s256": {
+        "runs": 20,
+        "mean_ms": 7.468,
+        "p50_ms": 7.419,
+        "p95_ms": 7.815,
+        "items_per_sec": 133.91
+      },
+      "b1_s512": {
+        "runs": 15,
+        "mean_ms": 15.38,
+        "p50_ms": 15.406,
+        "p95_ms": 15.779,
+        "items_per_sec": 65.02
+      },
+      "b8_s256": {
+        "runs": 12,
+        "mean_ms": 50.723,
+        "p50_ms": 50.249,
+        "p95_ms": 53.226,
+        "items_per_sec": 157.72
+      },
+      "b32_s256": {
+        "runs": 8,
+        "mean_ms": 228.75,
+        "p50_ms": 229.43,
+        "p95_ms": 231.401,
+        "items_per_sec": 139.89
+      },
+      "b8_s512": {
+        "runs": 10,
+        "mean_ms": 130.758,
+        "p50_ms": 130.287,
+        "p95_ms": 133.791,
+        "items_per_sec": 61.18
+      }
+    },
+    "rss_after_mb": 530.6,
+    "rss_delta_mb": 479.3,
+    "vram_after_mib": 3114,
+    "vram_delta_mib": 0
+  },
+  {
+    "backend": "ort-1.32-cpu",
+    "role": "bekko",
+    "variant": "fp32",
+    "model_file": "text_fp32.onnx",
+    "model_bytes": 424008593,
+    "ort_version": "1.32.0",
+    "active_providers": [
+      "CPUExecutionProvider"
+    ],
+    "init_ms": 616.06,
+    "parity": {
+      "n": 16,
+      "min_cosine": 1.0,
+      "mean_cosine": 1.0,
+      "pass_0_99": true
+    },
+    "shapes": {
+      "b1_s64": {
+        "runs": 25,
+        "mean_ms": 2.484,
+        "p50_ms": 2.485,
+        "p95_ms": 2.766,
+        "items_per_sec": 402.54
+      },
+      "b1_s256": {
+        "runs": 20,
+        "mean_ms": 7.512,
+        "p50_ms": 7.49,
+        "p95_ms": 8.368,
+        "items_per_sec": 133.12
+      },
+      "b1_s512": {
+        "runs": 15,
+        "mean_ms": 15.196,
+        "p50_ms": 15.1,
+        "p95_ms": 15.683,
+        "items_per_sec": 65.81
+      },
+      "b8_s256": {
+        "runs": 12,
+        "mean_ms": 49.356,
+        "p50_ms": 49.353,
+        "p95_ms": 50.443,
+        "items_per_sec": 162.09
+      },
+      "b32_s256": {
+        "runs": 8,
+        "mean_ms": 234.812,
+        "p50_ms": 235.417,
+        "p95_ms": 237.282,
+        "items_per_sec": 136.28
+      },
+      "b8_s512": {
+        "runs": 10,
+        "mean_ms": 130.78,
+        "p50_ms": 129.365,
+        "p95_ms": 136.435,
+        "items_per_sec": 61.17
+      }
+    },
+    "rss_after_mb": 813.4,
+    "rss_delta_mb": 738.8,
+    "vram_after_mib": 3115,
+    "vram_delta_mib": 0
+  },
+  {
+    "backend": "ort-1.32-cpu",
+    "role": "rerank",
+    "variant": "published_mixed",
+    "model_file": "cross_encoder_published_mixed.onnx",
+    "model_bytes": 160582339,
+    "ort_version": "1.32.0",
+    "active_providers": [
+      "CPUExecutionProvider"
+    ],
+    "init_ms": 224.0,
+    "parity": {
+      "n": 8,
+      "kendall_tau_b": 1.0,
+      "pearson_r": 0.999997,
+      "max_abs_diff": 0.047483,
+      "mean_abs_diff": 0.015464
+    },
+    "shapes": {
+      "pairs10_b4_s192": {
+        "runs": 10,
+        "mean_ms": 95.281,
+        "p50_ms": 95.112,
+        "p95_ms": 96.063,
+        "items_per_sec": 104.95
+      },
+      "pairs10_b10_s192": {
+        "runs": 10,
+        "mean_ms": 92.962,
+        "p50_ms": 92.91,
+        "p95_ms": 94.454,
+        "items_per_sec": 107.57
+      },
+      "pairs30_b10_s192": {
+        "runs": 8,
+        "mean_ms": 282.107,
+        "p50_ms": 279.768,
+        "p95_ms": 291.102,
+        "items_per_sec": 106.34
+      },
+      "pairs50_b10_s256": {
+        "runs": 6,
+        "mean_ms": 663.306,
+        "p50_ms": 666.299,
+        "p95_ms": 669.806,
+        "items_per_sec": 75.38
+      }
+    },
+    "rss_after_mb": 340.3,
+    "rss_delta_mb": 256.1,
+    "vram_after_mib": 3108,
+    "vram_delta_mib": -7
+  },
+  {
+    "backend": "ort-1.32-cpu",
+    "role": "rerank",
+    "variant": "fp32",
+    "model_file": "cross_encoder_fp32.onnx",
+    "model_bytes": 455405593,
+    "ort_version": "1.32.0",
+    "active_providers": [
+      "CPUExecutionProvider"
+    ],
+    "init_ms": 665.2,
+    "parity": {
+      "n": 8,
+      "kendall_tau_b": 1.0,
+      "pearson_r": 1.0,
+      "max_abs_diff": 2e-06,
+      "mean_abs_diff": 1e-06
+    },
+    "shapes": {
+      "pairs10_b4_s192": {
+        "runs": 10,
+        "mean_ms": 94.968,
+        "p50_ms": 95.023,
+        "p95_ms": 95.984,
+        "items_per_sec": 105.3
+      },
+      "pairs10_b10_s192": {
+        "runs": 10,
+        "mean_ms": 91.528,
+        "p50_ms": 91.451,
+        "p95_ms": 92.771,
+        "items_per_sec": 109.26
+      },
+      "pairs30_b10_s192": {
+        "runs": 8,
+        "mean_ms": 274.561,
+        "p50_ms": 275.773,
+        "p95_ms": 278.726,
+        "items_per_sec": 109.27
+      },
+      "pairs50_b10_s256": {
+        "runs": 6,
+        "mean_ms": 668.195,
+        "p50_ms": 666.529,
+        "p95_ms": 677.58,
+        "items_per_sec": 74.83
+      }
+    },
+    "rss_after_mb": 625.6,
+    "rss_delta_mb": 540.4,
+    "vram_after_mib": 3079,
+    "vram_delta_mib": -29
+  },
+  {
+    "backend": "ort-1.32-cpu",
+    "role": "ocr_det",
+    "variant": "fp32",
+    "model_file": "det.onnx",
+    "model_bytes": 1780590,
+    "ort_version": "1.32.0",
+    "active_providers": [
+      "CPUExecutionProvider"
+    ],
+    "init_ms": 15.74,
+    "parity": {
+      "reference_saved": true,
+      "shape": [
+        1,
+        1,
+        960,
+        736
+      ],
+      "cosine": 1.0,
+      "max_abs_diff": 0.0
+    },
+    "shapes": {
+      "page_1x960x736": {
+        "runs": 12,
+        "mean_ms": 14.517,
+        "p50_ms": 14.578,
+        "p95_ms": 14.988,
+        "items_per_sec": 68.88
+      }
+    },
+    "rss_after_mb": 218.1,
+    "rss_delta_mb": 128.8,
+    "vram_after_mib": 3079,
+    "vram_delta_mib": 0
+  },
+  {
+    "backend": "ort-1.32-cpu",
+    "role": "ocr_rec",
+    "variant": "fp32",
+    "model_file": "rec.onnx",
+    "model_bytes": 4462639,
+    "ort_version": "1.32.0",
+    "active_providers": [
+      "CPUExecutionProvider"
+    ],
+    "init_ms": 15.77,
+    "parity": {
+      "reference_saved": true,
+      "shape": [
+        1,
+        40,
+        6906
+      ],
+      "cosine": 1.0,
+      "max_abs_diff": 0.0
+    },
+    "shapes": {
+      "line_b1_48x320": {
+        "runs": 20,
+        "mean_ms": 0.98,
+        "p50_ms": 0.962,
+        "p95_ms": 1.05,
+        "items_per_sec": 1020.08
+      },
+      "lines_b16_48x320": {
+        "runs": 12,
+        "mean_ms": 8.679,
+        "p50_ms": 8.646,
+        "p95_ms": 9.147,
+        "items_per_sec": 1843.6
+      }
+    },
+    "rss_after_mb": 178.6,
+    "rss_delta_mb": 90.6,
+    "vram_after_mib": 3079,
+    "vram_delta_mib": 0
+  },
+  {
+    "backend": "ort-ov-ep-cpu",
+    "role": "bekko",
+    "variant": "published_mixed",
+    "model_file": "text_published_mixed.onnx",
+    "model_bytes": 130099924,
+    "ort_version": "1.24.1",
+    "active_providers": [
+      "OpenVINOExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "init_ms": 608.41,
+    "parity": {
+      "n": 16,
+      "min_cosine": 0.99977,
+      "mean_cosine": 0.999867,
+      "pass_0_99": true
+    },
+    "shapes": {
+      "b1_s64": {
+        "runs": 25,
+        "mean_ms": 2.054,
+        "p50_ms": 1.896,
+        "p95_ms": 2.68,
+        "items_per_sec": 486.84
+      },
+      "b1_s256": {
+        "runs": 20,
+        "mean_ms": 6.247,
+        "p50_ms": 6.033,
+        "p95_ms": 7.19,
+        "items_per_sec": 160.09
+      },
+      "b1_s512": {
+        "runs": 15,
+        "mean_ms": 12.678,
+        "p50_ms": 12.713,
+        "p95_ms": 13.841,
+        "items_per_sec": 78.88
+      },
+      "b8_s256": {
+        "runs": 12,
+        "mean_ms": 43.101,
+        "p50_ms": 42.646,
+        "p95_ms": 46.838,
+        "items_per_sec": 185.61
+      },
+      "b32_s256": {
+        "runs": 8,
+        "mean_ms": 187.366,
+        "p50_ms": 187.708,
+        "p95_ms": 192.028,
+        "items_per_sec": 170.79
+      },
+      "b8_s512": {
+        "runs": 10,
+        "mean_ms": 99.578,
+        "p50_ms": 98.704,
+        "p95_ms": 106.668,
+        "items_per_sec": 80.34
+      }
+    },
+    "rss_after_mb": 689.0,
+    "rss_delta_mb": 623.8,
+    "vram_after_mib": 3126,
+    "vram_delta_mib": -34
+  },
+  {
+    "backend": "ort-ov-ep-cpu",
+    "role": "bekko",
+    "variant": "fp32",
+    "model_file": "text_fp32.onnx",
+    "model_bytes": 424008593,
+    "ort_version": "1.24.1",
+    "active_providers": [
+      "OpenVINOExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "init_ms": 1868.57,
+    "parity": {
+      "n": 16,
+      "min_cosine": 1.0,
+      "mean_cosine": 1.0,
+      "pass_0_99": true
+    },
+    "shapes": {
+      "b1_s64": {
+        "runs": 25,
+        "mean_ms": 1.985,
+        "p50_ms": 1.908,
+        "p95_ms": 2.526,
+        "items_per_sec": 503.7
+      },
+      "b1_s256": {
+        "runs": 20,
+        "mean_ms": 6.276,
+        "p50_ms": 6.043,
+        "p95_ms": 7.739,
+        "items_per_sec": 159.33
+      },
+      "b1_s512": {
+        "runs": 15,
+        "mean_ms": 12.872,
+        "p50_ms": 13.129,
+        "p95_ms": 13.583,
+        "items_per_sec": 77.69
+      },
+      "b8_s256": {
+        "runs": 12,
+        "mean_ms": 43.343,
+        "p50_ms": 42.9,
+        "p95_ms": 47.563,
+        "items_per_sec": 184.57
+      },
+      "b32_s256": {
+        "runs": 8,
+        "mean_ms": 187.058,
+        "p50_ms": 185.172,
+        "p95_ms": 199.921,
+        "items_per_sec": 171.07
+      },
+      "b8_s512": {
+        "runs": 10,
+        "mean_ms": 95.978,
+        "p50_ms": 95.986,
+        "p95_ms": 99.11,
+        "items_per_sec": 83.35
+      }
+    },
+    "rss_after_mb": 1205.2,
+    "rss_delta_mb": 1104.0,
+    "vram_after_mib": 3157,
+    "vram_delta_mib": 31
+  },
+  {
+    "backend": "ort-ov-ep-cpu",
+    "role": "rerank",
+    "variant": "published_mixed",
+    "model_file": "cross_encoder_published_mixed.onnx",
+    "model_bytes": 160582339,
+    "ort_version": "1.24.1",
+    "active_providers": [
+      "OpenVINOExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "init_ms": 764.4,
+    "parity": {
+      "n": 8,
+      "kendall_tau_b": 1.0,
+      "pearson_r": 0.999997,
+      "max_abs_diff": 0.047482,
+      "mean_abs_diff": 0.015465
+    },
+    "shapes": {
+      "pairs10_b4_s192": {
+        "runs": 10,
+        "mean_ms": 81.419,
+        "p50_ms": 81.737,
+        "p95_ms": 82.689,
+        "items_per_sec": 122.82
+      },
+      "pairs10_b10_s192": {
+        "runs": 10,
+        "mean_ms": 78.994,
+        "p50_ms": 77.015,
+        "p95_ms": 89.816,
+        "items_per_sec": 126.59
+      },
+      "pairs30_b10_s192": {
+        "runs": 8,
+        "mean_ms": 237.517,
+        "p50_ms": 229.281,
+        "p95_ms": 267.104,
+        "items_per_sec": 126.31
+      },
+      "pairs50_b10_s256": {
+        "runs": 6,
+        "mean_ms": 535.446,
+        "p50_ms": 534.876,
+        "p95_ms": 560.779,
+        "items_per_sec": 93.38
+      }
+    },
+    "rss_after_mb": 563.1,
+    "rss_delta_mb": 454.1,
+    "vram_after_mib": 3093,
+    "vram_delta_mib": -69
+  },
+  {
+    "backend": "ort-ov-ep-cpu",
+    "role": "rerank",
+    "variant": "fp32",
+    "model_file": "cross_encoder_fp32.onnx",
+    "model_bytes": 455405593,
+    "ort_version": "1.24.1",
+    "active_providers": [
+      "OpenVINOExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "init_ms": 1984.33,
+    "parity": {
+      "n": 8,
+      "kendall_tau_b": 1.0,
+      "pearson_r": 1.0,
+      "max_abs_diff": 2e-06,
+      "mean_abs_diff": 1e-06
+    },
+    "shapes": {
+      "pairs10_b4_s192": {
+        "runs": 10,
+        "mean_ms": 82.269,
+        "p50_ms": 80.692,
+        "p95_ms": 89.427,
+        "items_per_sec": 121.55
+      },
+      "pairs10_b10_s192": {
+        "runs": 10,
+        "mean_ms": 76.393,
+        "p50_ms": 75.739,
+        "p95_ms": 80.056,
+        "items_per_sec": 130.9
+      },
+      "pairs30_b10_s192": {
+        "runs": 8,
+        "mean_ms": 226.372,
+        "p50_ms": 227.75,
+        "p95_ms": 237.895,
+        "items_per_sec": 132.53
+      },
+      "pairs50_b10_s256": {
+        "runs": 6,
+        "mean_ms": 528.908,
+        "p50_ms": 530.401,
+        "p95_ms": 539.86,
+        "items_per_sec": 94.53
+      }
+    },
+    "rss_after_mb": 889.2,
+    "rss_delta_mb": 773.8,
+    "vram_after_mib": 3093,
+    "vram_delta_mib": 0
+  },
+  {
+    "backend": "ort-ov-ep-cpu",
+    "role": "ocr_det",
+    "variant": "fp32",
+    "model_file": "det.onnx",
+    "model_bytes": 1780590,
+    "ort_version": "1.24.1",
+    "active_providers": [
+      "OpenVINOExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "init_ms": 147.07,
+    "parity": {
+      "shape": [
+        1,
+        1,
+        960,
+        736
+      ],
+      "cosine": 0.999997,
+      "max_abs_diff": 3e-06,
+      "mean_abs_diff": 0.0
+    },
+    "shapes": {
+      "page_1x960x736": {
+        "runs": 12,
+        "mean_ms": 12.404,
+        "p50_ms": 12.578,
+        "p95_ms": 13.027,
+        "items_per_sec": 80.62
+      }
+    },
+    "rss_after_mb": 268.0,
+    "rss_delta_mb": 146.0,
+    "vram_after_mib": 3093,
+    "vram_delta_mib": 0
+  },
+  {
+    "backend": "ort-ov-ep-cpu",
+    "role": "ocr_rec",
+    "variant": "fp32",
+    "model_file": "rec.onnx",
+    "model_bytes": 4462639,
+    "ort_version": "1.24.1",
+    "active_providers": [
+      "OpenVINOExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "init_ms": 92.27,
+    "parity": {
+      "shape": [
+        1,
+        40,
+        6906
+      ],
+      "cosine": 1.0,
+      "max_abs_diff": 1.7e-05,
+      "mean_abs_diff": 0.0,
+      "argmax_agree": 1.0
+    },
+    "shapes": {
+      "line_b1_48x320": {
+        "runs": 20,
+        "mean_ms": 0.891,
+        "p50_ms": 0.839,
+        "p95_ms": 1.225,
+        "items_per_sec": 1122.83
+      },
+      "lines_b16_48x320": {
+        "runs": 12,
+        "mean_ms": 8.945,
+        "p50_ms": 8.909,
+        "p95_ms": 9.797,
+        "items_per_sec": 1788.65
+      }
+    },
+    "rss_after_mb": 210.0,
+    "rss_delta_mb": 88.5,
+    "vram_after_mib": 3093,
+    "vram_delta_mib": 0
+  },
+  {
+    "backend": "ov-native-cpu",
+    "role": "bekko",
+    "variant": "published_mixed_onnx",
+    "model_file": "text_published_mixed.onnx",
+    "model_bytes": 130099924,
+    "ov_version": "2026.5.0-23836-f36b4c17f38-releases/2026/5",
+    "init_ms": 322.88,
+    "parity": {
+      "n": 16,
+      "min_cosine": 0.99977,
+      "mean_cosine": 0.999867,
+      "pass_0_99": true
+    },
+    "shapes": {
+      "b1_s64": {
+        "runs": 25,
+        "mean_ms": 1.988,
+        "p50_ms": 1.844,
+        "p95_ms": 2.753,
+        "items_per_sec": 503.12
+      },
+      "b1_s256": {
+        "runs": 20,
+        "mean_ms": 6.227,
+        "p50_ms": 5.899,
+        "p95_ms": 7.61,
+        "items_per_sec": 160.59
+      },
+      "b1_s512": {
+        "runs": 15,
+        "mean_ms": 12.395,
+        "p50_ms": 12.535,
+        "p95_ms": 13.051,
+        "items_per_sec": 80.68
+      },
+      "b8_s256": {
+        "runs": 12,
+        "mean_ms": 41.146,
+        "p50_ms": 41.025,
+        "p95_ms": 42.685,
+        "items_per_sec": 194.43
+      },
+      "b32_s256": {
+        "runs": 8,
+        "mean_ms": 189.518,
+        "p50_ms": 186.3,
+        "p95_ms": 211.712,
+        "items_per_sec": 168.85
+      },
+      "b8_s512": {
+        "runs": 10,
+        "mean_ms": 95.382,
+        "p50_ms": 95.196,
+        "p95_ms": 98.039,
+        "items_per_sec": 83.87
+      }
+    },
+    "rss_after_mb": 661.1,
+    "rss_delta_mb": 611.8
+  },
+  {
+    "backend": "ov-native-cpu",
+    "role": "bekko",
+    "variant": "fp32_onnx",
+    "model_file": "text_fp32.onnx",
+    "model_bytes": 424008593,
+    "ov_version": "2026.5.0-23836-f36b4c17f38-releases/2026/5",
+    "init_ms": 848.9,
+    "parity": {
+      "n": 16,
+      "min_cosine": 1.0,
+      "mean_cosine": 1.0,
+      "pass_0_99": true
+    },
+    "shapes": {
+      "b1_s64": {
+        "runs": 25,
+        "mean_ms": 1.957,
+        "p50_ms": 1.822,
+        "p95_ms": 2.478,
+        "items_per_sec": 510.87
+      },
+      "b1_s256": {
+        "runs": 20,
+        "mean_ms": 6.188,
+        "p50_ms": 5.916,
+        "p95_ms": 7.596,
+        "items_per_sec": 161.61
+      },
+      "b1_s512": {
+        "runs": 15,
+        "mean_ms": 12.531,
+        "p50_ms": 12.416,
+        "p95_ms": 14.261,
+        "items_per_sec": 79.8
+      },
+      "b8_s256": {
+        "runs": 12,
+        "mean_ms": 40.951,
+        "p50_ms": 40.509,
+        "p95_ms": 42.892,
+        "items_per_sec": 195.35
+      },
+      "b32_s256": {
+        "runs": 8,
+        "mean_ms": 182.791,
+        "p50_ms": 181.266,
+        "p95_ms": 190.079,
+        "items_per_sec": 175.06
+      },
+      "b8_s512": {
+        "runs": 10,
+        "mean_ms": 96.861,
+        "p50_ms": 94.819,
+        "p95_ms": 107.797,
+        "items_per_sec": 82.59
+      }
+    },
+    "rss_after_mb": 1180.9,
+    "rss_delta_mb": 1102.4
+  },
+  {
+    "backend": "ov-native-cpu",
+    "role": "bekko",
+    "variant": "ov_ir_default",
+    "model_file": "openvino_model.xml",
+    "model_bytes": 130189759,
+    "ov_version": "2026.5.0-23836-f36b4c17f38-releases/2026/5",
+    "init_ms": 112.96,
+    "parity": {
+      "n": 16,
+      "min_cosine": 0.99977,
+      "mean_cosine": 0.999867,
+      "pass_0_99": true
+    },
+    "shapes": {
+      "b1_s64": {
+        "runs": 25,
+        "mean_ms": 2.023,
+        "p50_ms": 1.818,
+        "p95_ms": 2.927,
+        "items_per_sec": 494.24
+      },
+      "b1_s256": {
+        "runs": 20,
+        "mean_ms": 6.209,
+        "p50_ms": 6.182,
+        "p95_ms": 7.108,
+        "items_per_sec": 161.05
+      },
+      "b1_s512": {
+        "runs": 15,
+        "mean_ms": 13.337,
+        "p50_ms": 13.097,
+        "p95_ms": 16.362,
+        "items_per_sec": 74.98
+      },
+      "b8_s256": {
+        "runs": 12,
+        "mean_ms": 44.311,
+        "p50_ms": 44.316,
+        "p95_ms": 46.703,
+        "items_per_sec": 180.54
+      },
+      "b32_s256": {
+        "runs": 8,
+        "mean_ms": 192.938,
+        "p50_ms": 191.583,
+        "p95_ms": 199.46,
+        "items_per_sec": 165.86
+      },
+      "b8_s512": {
+        "runs": 10,
+        "mean_ms": 102.985,
+        "p50_ms": 102.432,
+        "p95_ms": 108.123,
+        "items_per_sec": 77.68
+      }
+    },
+    "rss_after_mb": 705.5,
+    "rss_delta_mb": 619.2
+  },
+  {
+    "backend": "ov-native-cpu",
+    "role": "bekko",
+    "variant": "ov_ir_fp16",
+    "model_file": "openvino_model_fp16_not_default.xml",
+    "model_bytes": 212141899,
+    "ov_version": "2026.5.0-23836-f36b4c17f38-releases/2026/5",
+    "init_ms": 99.13,
+    "parity": {
+      "n": 16,
+      "min_cosine": 1.0,
+      "mean_cosine": 1.0,
+      "pass_0_99": true
+    },
+    "shapes": {
+      "b1_s64": {
+        "runs": 25,
+        "mean_ms": 2.484,
+        "p50_ms": 2.301,
+        "p95_ms": 3.284,
+        "items_per_sec": 402.6
+      },
+      "b1_s256": {
+        "runs": 20,
+        "mean_ms": 6.831,
+        "p50_ms": 6.538,
+        "p95_ms": 8.455,
+        "items_per_sec": 146.39
+      },
+      "b1_s512": {
+        "runs": 15,
+        "mean_ms": 14.419,
+        "p50_ms": 14.313,
+        "p95_ms": 16.554,
+        "items_per_sec": 69.35
+      },
+      "b8_s256": {
+        "runs": 12,
+        "mean_ms": 48.394,
+        "p50_ms": 47.793,
+        "p95_ms": 53.198,
+        "items_per_sec": 165.31
+      },
+      "b32_s256": {
+        "runs": 8,
+        "mean_ms": 193.699,
+        "p50_ms": 196.499,
+        "p95_ms": 200.154,
+        "items_per_sec": 165.2
+      },
+      "b8_s512": {
+        "runs": 10,
+        "mean_ms": 108.343,
+        "p50_ms": 107.08,
+        "p95_ms": 115.245,
+        "items_per_sec": 73.84
+      }
+    },
+    "rss_after_mb": 742.3,
+    "rss_delta_mb": 645.2
+  },
+  {
+    "backend": "ov-native-cpu",
+    "role": "bekko",
+    "variant": "ov_ir_qint8",
+    "model_file": "openvino_model_qint8_not_recommended.xml",
+    "model_bytes": 107378036,
+    "ov_version": "2026.5.0-23836-f36b4c17f38-releases/2026/5",
+    "init_ms": 444.77,
+    "parity": {
+      "n": 16,
+      "min_cosine": 0.938057,
+      "mean_cosine": 0.968659,
+      "pass_0_99": false
+    },
+    "shapes": {
+      "b1_s64": {
+        "runs": 25,
+        "mean_ms": 1.014,
+        "p50_ms": 0.97,
+        "p95_ms": 1.296,
+        "items_per_sec": 985.94
+      },
+      "b1_s256": {
+        "runs": 20,
+        "mean_ms": 3.324,
+        "p50_ms": 3.073,
+        "p95_ms": 4.739,
+        "items_per_sec": 300.82
+      },
+      "b1_s512": {
+        "runs": 15,
+        "mean_ms": 6.335,
+        "p50_ms": 6.344,
+        "p95_ms": 6.773,
+        "items_per_sec": 157.85
+      },
+      "b8_s256": {
+        "runs": 12,
+        "mean_ms": 19.944,
+        "p50_ms": 19.824,
+        "p95_ms": 20.968,
+        "items_per_sec": 401.13
+      },
+      "b32_s256": {
+        "runs": 8,
+        "mean_ms": 103.283,
+        "p50_ms": 101.948,
+        "p95_ms": 110.135,
+        "items_per_sec": 309.83
+      },
+      "b8_s512": {
+        "runs": 10,
+        "mean_ms": 50.866,
+        "p50_ms": 50.458,
+        "p95_ms": 55.114,
+        "items_per_sec": 157.27
+      }
+    },
+    "rss_after_mb": 1239.9,
+    "rss_delta_mb": 1134.3
+  },
+  {
+    "backend": "ov-native-cpu",
+    "role": "rerank",
+    "variant": "published_mixed_onnx",
+    "model_file": "cross_encoder_published_mixed.onnx",
+    "model_bytes": 160582339,
+    "ov_version": "2026.5.0-23836-f36b4c17f38-releases/2026/5",
+    "init_ms": 449.42,
+    "parity": {
+      "n": 8,
+      "kendall_tau_b": 1.0,
+      "pearson_r": 0.999997,
+      "max_abs_diff": 0.047483,
+      "mean_abs_diff": 0.015464
+    },
+    "shapes": {
+      "pairs10_b4_s192": {
+        "runs": 10,
+        "mean_ms": 80.727,
+        "p50_ms": 80.242,
+        "p95_ms": 85.622,
+        "items_per_sec": 123.87
+      },
+      "pairs10_b10_s192": {
+        "runs": 10,
+        "mean_ms": 75.232,
+        "p50_ms": 74.529,
+        "p95_ms": 78.498,
+        "items_per_sec": 132.92
+      },
+      "pairs30_b10_s192": {
+        "runs": 8,
+        "mean_ms": 223.017,
+        "p50_ms": 224.833,
+        "p95_ms": 231.771,
+        "items_per_sec": 134.52
+      },
+      "pairs50_b10_s256": {
+        "runs": 6,
+        "mean_ms": 529.229,
+        "p50_ms": 529.057,
+        "p95_ms": 543.811,
+        "items_per_sec": 94.48
+      }
+    },
+    "rss_after_mb": 572.5,
+    "rss_delta_mb": 458.0
+  },
+  {
+    "backend": "ov-native-cpu",
+    "role": "rerank",
+    "variant": "fp32_onnx",
+    "model_file": "cross_encoder_fp32.onnx",
+    "model_bytes": 455405593,
+    "ov_version": "2026.5.0-23836-f36b4c17f38-releases/2026/5",
+    "init_ms": 953.67,
+    "parity": {
+      "n": 8,
+      "kendall_tau_b": 1.0,
+      "pearson_r": 1.0,
+      "max_abs_diff": 2e-06,
+      "mean_abs_diff": 1e-06
+    },
+    "shapes": {
+      "pairs10_b4_s192": {
+        "runs": 10,
+        "mean_ms": 77.234,
+        "p50_ms": 78.259,
+        "p95_ms": 79.816,
+        "items_per_sec": 129.48
+      },
+      "pairs10_b10_s192": {
+        "runs": 10,
+        "mean_ms": 74.709,
+        "p50_ms": 74.776,
+        "p95_ms": 76.229,
+        "items_per_sec": 133.85
+      },
+      "pairs30_b10_s192": {
+        "runs": 8,
+        "mean_ms": 225.915,
+        "p50_ms": 224.671,
+        "p95_ms": 234.64,
+        "items_per_sec": 132.79
+      },
+      "pairs50_b10_s256": {
+        "runs": 6,
+        "mean_ms": 522.672,
+        "p50_ms": 522.203,
+        "p95_ms": 532.208,
+        "items_per_sec": 95.66
+      }
+    },
+    "rss_after_mb": 883.5,
+    "rss_delta_mb": 766.7
+  },
+  {
+    "backend": "ov-native-cpu",
+    "role": "ocr_det",
+    "variant": "fp32_onnx",
+    "model_file": "det.onnx",
+    "model_bytes": 1780590,
+    "ov_version": "2026.5.0-23836-f36b4c17f38-releases/2026/5",
+    "init_ms": 144.6,
+    "parity": {
+      "shape": [
+        1,
+        1,
+        960,
+        736
+      ],
+      "cosine": 0.999997,
+      "max_abs_diff": 3e-06,
+      "mean_abs_diff": 0.0
+    },
+    "shapes": {
+      "page_1x960x736": {
+        "runs": 12,
+        "mean_ms": 14.62,
+        "p50_ms": 14.692,
+        "p95_ms": 15.484,
+        "items_per_sec": 68.4
+      }
+    },
+    "rss_after_mb": 276.8,
+    "rss_delta_mb": 153.6
+  },
+  {
+    "backend": "ov-native-cpu",
+    "role": "ocr_rec",
+    "variant": "fp32_onnx",
+    "model_file": "rec.onnx",
+    "model_bytes": 4462639,
+    "ov_version": "2026.5.0-23836-f36b4c17f38-releases/2026/5",
+    "init_ms": 74.18,
+    "parity": {
+      "shape": [
+        1,
+        40,
+        6906
+      ],
+      "cosine": 1.0,
+      "max_abs_diff": 1.7e-05,
+      "mean_abs_diff": 0.0,
+      "argmax_agree": 1.0
+    },
+    "shapes": {
+      "line_b1_48x320": {
+        "runs": 20,
+        "mean_ms": 2.062,
+        "p50_ms": 2.033,
+        "p95_ms": 2.277,
+        "items_per_sec": 484.91
+      },
+      "lines_b16_48x320": {
+        "runs": 12,
+        "mean_ms": 19.268,
+        "p50_ms": 19.038,
+        "p95_ms": 20.539,
+        "items_per_sec": 830.38
+      }
+    },
+    "rss_after_mb": 192.3,
+    "rss_delta_mb": 71.2
+  },
+  {
+    "backend": "webgpu-d3d12",
+    "role": "bekko",
+    "variant": "published_mixed",
+    "model_file": "text_published_mixed.onnx",
+    "model_bytes": 130099924,
+    "ort_version": "1.32.0",
+    "active_providers": [
+      "WebGpuExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "init_ms": 416.32,
+    "parity": {
+      "n": 16,
+      "min_cosine": 0.99977,
+      "mean_cosine": 0.999867,
+      "pass_0_99": true
+    },
+    "shapes": {
+      "b1_s64": {
+        "runs": 25,
+        "mean_ms": 2.6,
+        "p50_ms": 2.563,
+        "p95_ms": 2.847,
+        "items_per_sec": 384.65
+      },
+      "b1_s256": {
+        "runs": 20,
+        "mean_ms": 3.041,
+        "p50_ms": 2.911,
+        "p95_ms": 3.436,
+        "items_per_sec": 328.89
+      },
+      "b1_s512": {
+        "runs": 15,
+        "mean_ms": 4.485,
+        "p50_ms": 4.396,
+        "p95_ms": 4.877,
+        "items_per_sec": 222.98
+      },
+      "b8_s256": {
+        "runs": 12,
+        "mean_ms": 9.859,
+        "p50_ms": 9.935,
+        "p95_ms": 10.077,
+        "items_per_sec": 811.47
+      },
+      "b32_s256": {
+        "runs": 8,
+        "mean_ms": 41.334,
+        "p50_ms": 40.964,
+        "p95_ms": 43.096,
+        "items_per_sec": 774.18
+      },
+      "b8_s512": {
+        "runs": 10,
+        "mean_ms": 25.937,
+        "p50_ms": 25.754,
+        "p95_ms": 26.824,
+        "items_per_sec": 308.43
+      }
+    },
+    "node_placement": {
+      "CPUExecutionProvider": 95,
+      "WebGpuExecutionProvider": 221
+    },
+    "rss_after_mb": 435.1,
+    "rss_delta_mb": 382.5,
+    "vram_after_mib": 4284,
+    "vram_delta_mib": 1142
+  },
+  {
+    "backend": "webgpu-d3d12",
+    "role": "bekko",
+    "variant": "fp16_wrapped",
+    "model_bytes": 212096178,
+    "error": "Fail: [ONNXRuntimeError] : 1 : FAIL : Load model from %LOCALAPPDATA%\\seeky-dev\\ep-bakeoff\\models\\bekko_fp16.onnx failed:Type Error: Type (tensor(float16)) of output arg (/Cast_output_0) of node (/Cast) does not match expected type (tensor(float))."
+  },
+  {
+    "backend": "webgpu-d3d12",
+    "role": "bekko",
+    "variant": "fp16_hf_official",
+    "model_file": "model_fp16_not_default.onnx",
+    "model_bytes": 227378629,
+    "ort_version": "1.32.0",
+    "active_providers": [
+      "WebGpuExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "init_ms": 380.92,
+    "parity": {
+      "n": 16,
+      "min_cosine": 1.0,
+      "mean_cosine": 1.0,
+      "pass_0_99": true
+    },
+    "shapes": {
+      "b1_s64": {
+        "runs": 25,
+        "mean_ms": 3.991,
+        "p50_ms": 3.991,
+        "p95_ms": 4.748,
+        "items_per_sec": 250.55
+      },
+      "b1_s256": {
+        "runs": 20,
+        "mean_ms": 4.442,
+        "p50_ms": 4.319,
+        "p95_ms": 4.879,
+        "items_per_sec": 225.14
+      },
+      "b1_s512": {
+        "runs": 15,
+        "mean_ms": 5.858,
+        "p50_ms": 5.667,
+        "p95_ms": 7.673,
+        "items_per_sec": 170.72
+      },
+      "b8_s256": {
+        "runs": 12,
+        "mean_ms": 10.009,
+        "p50_ms": 10.004,
+        "p95_ms": 10.347,
+        "items_per_sec": 799.31
+      },
+      "b32_s256": {
+        "runs": 8,
+        "mean_ms": 41.685,
+        "p50_ms": 41.279,
+        "p95_ms": 44.473,
+        "items_per_sec": 767.65
+      },
+      "b8_s512": {
+        "runs": 10,
+        "mean_ms": 28.161,
+        "p50_ms": 28.622,
+        "p95_ms": 28.801,
+        "items_per_sec": 284.08
+      }
+    },
+    "node_placement": {
+      "WebGpuExecutionProvider": 207,
+      "CPUExecutionProvider": 94
+    },
+    "rss_after_mb": 753.5,
+    "rss_delta_mb": 443.4,
+    "vram_after_mib": 4439,
+    "vram_delta_mib": 1290
+  },
+  {
+    "backend": "webgpu-d3d12",
+    "role": "rerank",
+    "variant": "published_mixed",
+    "model_file": "cross_encoder_published_mixed.onnx",
+    "model_bytes": 160582339,
+    "ort_version": "1.32.0",
+    "active_providers": [
+      "WebGpuExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "init_ms": 275.62,
+    "parity": {
+      "n": 8,
+      "kendall_tau_b": 1.0,
+      "pearson_r": 0.999997,
+      "max_abs_diff": 0.047481,
+      "mean_abs_diff": 0.015465
+    },
+    "shapes": {
+      "pairs10_b4_s192": {
+        "runs": 10,
+        "mean_ms": 34.184,
+        "p50_ms": 32.276,
+        "p95_ms": 44.044,
+        "items_per_sec": 292.54
+      },
+      "pairs10_b10_s192": {
+        "runs": 10,
+        "mean_ms": 19.648,
+        "p50_ms": 19.641,
+        "p95_ms": 19.863,
+        "items_per_sec": 508.97
+      },
+      "pairs30_b10_s192": {
+        "runs": 8,
+        "mean_ms": 59.79,
+        "p50_ms": 59.405,
+        "p95_ms": 61.381,
+        "items_per_sec": 501.76
+      },
+      "pairs50_b10_s256": {
+        "runs": 6,
+        "mean_ms": 121.414,
+        "p50_ms": 121.215,
+        "p95_ms": 123.052,
+        "items_per_sec": 411.81
+      }
+    },
+    "node_placement": {
+      "CPUExecutionProvider": 171,
+      "WebGpuExecutionProvider": 468
+    },
+    "rss_after_mb": 626.4,
+    "rss_delta_mb": 228.4,
+    "vram_after_mib": 3808,
+    "vram_delta_mib": 676
+  },
+  {
+    "backend": "webgpu-d3d12",
+    "role": "rerank",
+    "variant": "fp32",
+    "model_file": "cross_encoder_fp32.onnx",
+    "model_bytes": 455405593,
+    "ort_version": "1.32.0",
+    "active_providers": [
+      "WebGpuExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "init_ms": 788.77,
+    "parity": {
+      "n": 8,
+      "kendall_tau_b": 1.0,
+      "pearson_r": 1.0,
+      "max_abs_diff": 3e-06,
+      "mean_abs_diff": 1e-06
+    },
+    "shapes": {
+      "pairs10_b4_s192": {
+        "runs": 10,
+        "mean_ms": 36.033,
+        "p50_ms": 34.705,
+        "p95_ms": 45.363,
+        "items_per_sec": 277.52
+      },
+      "pairs10_b10_s192": {
+        "runs": 10,
+        "mean_ms": 22.683,
+        "p50_ms": 22.717,
+        "p95_ms": 22.964,
+        "items_per_sec": 440.86
+      },
+      "pairs30_b10_s192": {
+        "runs": 8,
+        "mean_ms": 69.292,
+        "p50_ms": 68.984,
+        "p95_ms": 70.901,
+        "items_per_sec": 432.95
+      },
+      "pairs50_b10_s256": {
+        "runs": 6,
+        "mean_ms": 135.472,
+        "p50_ms": 135.264,
+        "p95_ms": 136.381,
+        "items_per_sec": 369.08
+      }
+    },
+    "node_placement": {
+      "WebGpuExecutionProvider": 477,
+      "CPUExecutionProvider": 185
+    },
+    "rss_after_mb": 282.8,
+    "rss_delta_mb": -127.1,
+    "vram_after_mib": 4420,
+    "vram_delta_mib": 1274
+  },
+  {
+    "backend": "webgpu-d3d12",
+    "role": "rerank",
+    "variant": "fp16",
+    "model_bytes": 227895704,
+    "error": "Fail: [ONNXRuntimeError] : 1 : FAIL : Load model from %LOCALAPPDATA%\\seeky-dev\\ep-bakeoff\\models\\rerank_fp16.onnx failed:Type Error: Type (tensor(float16)) of output arg (/model/model/layers.0/attn/Cast_4_output_0) of node (/model/model/layers.0/attn/Cast_4) does not match expected type (tensor(float))."
+  },
+  {
+    "backend": "webgpu-d3d12",
+    "role": "ocr_det",
+    "variant": "fp32",
+    "model_file": "det.onnx",
+    "model_bytes": 1780590,
+    "ort_version": "1.32.0",
+    "active_providers": [
+      "WebGpuExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "init_ms": 81.6,
+    "parity": {
+      "shape": [
+        1,
+        1,
+        960,
+        736
+      ],
+      "cosine": 0.999997,
+      "max_abs_diff": 3e-06,
+      "mean_abs_diff": 0.0
+    },
+    "shapes": {
+      "page_1x960x736": {
+        "runs": 12,
+        "mean_ms": 5.501,
+        "p50_ms": 5.419,
+        "p95_ms": 5.914,
+        "items_per_sec": 181.8
+      }
+    },
+    "node_placement": {
+      "WebGpuExecutionProvider": 158
+    },
+    "rss_after_mb": 305.5,
+    "rss_delta_mb": 80.8,
+    "vram_after_mib": 3350,
+    "vram_delta_mib": 192
+  },
+  {
+    "backend": "webgpu-d3d12",
+    "role": "ocr_det",
+    "variant": "fp16",
+    "model_file": "ocr_det_fp16.onnx",
+    "model_bytes": 927431,
+    "ort_version": "1.32.0",
+    "active_providers": [
+      "WebGpuExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "init_ms": 91.29,
+    "parity": {
+      "shape": [
+        1,
+        1,
+        960,
+        736
+      ],
+      "cosine": 0.931366,
+      "max_abs_diff": 0.002191,
+      "mean_abs_diff": 1.4e-05
+    },
+    "shapes": {
+      "page_1x960x736": {
+        "runs": 12,
+        "mean_ms": 6.63,
+        "p50_ms": 6.58,
+        "p95_ms": 6.959,
+        "items_per_sec": 150.83
+      }
+    },
+    "node_placement": {
+      "WebGpuExecutionProvider": 172
+    },
+    "rss_after_mb": 332.8,
+    "rss_delta_mb": 54.1,
+    "vram_after_mib": 3282,
+    "vram_delta_mib": 139
+  },
+  {
+    "backend": "webgpu-d3d12",
+    "role": "ocr_rec",
+    "variant": "fp32",
+    "model_file": "rec.onnx",
+    "model_bytes": 4462639,
+    "ort_version": "1.32.0",
+    "active_providers": [
+      "WebGpuExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "init_ms": 56.56,
+    "parity": {
+      "shape": [
+        1,
+        40,
+        6906
+      ],
+      "cosine": 1.0,
+      "max_abs_diff": 1e-05,
+      "mean_abs_diff": 0.0,
+      "argmax_agree": 1.0
+    },
+    "shapes": {
+      "line_b1_48x320": {
+        "runs": 20,
+        "mean_ms": 1.322,
+        "p50_ms": 1.284,
+        "p95_ms": 1.438,
+        "items_per_sec": 756.56
+      },
+      "lines_b16_48x320": {
+        "runs": 12,
+        "mean_ms": 5.071,
+        "p50_ms": 5.065,
+        "p95_ms": 5.261,
+        "items_per_sec": 3155.15
+      }
+    },
+    "node_placement": {
+      "WebGpuExecutionProvider": 70
+    },
+    "rss_after_mb": 351.2,
+    "rss_delta_mb": 45.6,
+    "vram_after_mib": 3310,
+    "vram_delta_mib": 167
+  },
+  {
+    "backend": "webgpu-d3d12",
+    "role": "ocr_rec",
+    "variant": "fp16",
+    "model_file": "ocr_rec_fp16.onnx",
+    "model_bytes": 2253959,
+    "ort_version": "1.32.0",
+    "active_providers": [
+      "WebGpuExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "init_ms": 57.34,
+    "parity": {
+      "shape": [
+        1,
+        40,
+        6906
+      ],
+      "cosine": 0.999684,
+      "max_abs_diff": 0.046088,
+      "mean_abs_diff": 4e-06,
+      "argmax_agree": 1.0
+    },
+    "shapes": {
+      "line_b1_48x320": {
+        "runs": 20,
+        "mean_ms": 1.272,
+        "p50_ms": 1.237,
+        "p95_ms": 1.481,
+        "items_per_sec": 786.01
+      },
+      "lines_b16_48x320": {
+        "runs": 12,
+        "mean_ms": 4.489,
+        "p50_ms": 4.494,
+        "p95_ms": 4.805,
+        "items_per_sec": 3564.18
+      }
+    },
+    "node_placement": {
+      "WebGpuExecutionProvider": 72
+    },
+    "rss_after_mb": 356.0,
+    "rss_delta_mb": 41.0,
+    "vram_after_mib": 3246,
+    "vram_delta_mib": 111
+  },
+  {
+    "backend": "webgpu-vulkan",
+    "role": "bekko",
+    "variant": "published_mixed",
+    "model_file": "text_published_mixed.onnx",
+    "model_bytes": 130099924,
+    "ort_version": "1.32.0",
+    "active_providers": [
+      "WebGpuExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "init_ms": 204.93,
+    "parity": {
+      "n": 16,
+      "min_cosine": 0.99977,
+      "mean_cosine": 0.999867,
+      "pass_0_99": true
+    },
+    "shapes": {
+      "b1_s64": {
+        "runs": 25,
+        "mean_ms": 4.206,
+        "p50_ms": 4.101,
+        "p95_ms": 4.676,
+        "items_per_sec": 237.75
+      },
+      "b1_s256": {
+        "runs": 20,
+        "mean_ms": 4.993,
+        "p50_ms": 5.368,
+        "p95_ms": 5.872,
+        "items_per_sec": 200.26
+      },
+      "b1_s512": {
+        "runs": 15,
+        "mean_ms": 4.388,
+        "p50_ms": 4.363,
+        "p95_ms": 4.596,
+        "items_per_sec": 227.89
+      },
+      "b8_s256": {
+        "runs": 12,
+        "mean_ms": 9.652,
+        "p50_ms": 9.701,
+        "p95_ms": 9.767,
+        "items_per_sec": 828.83
+      },
+      "b32_s256": {
+        "runs": 8,
+        "mean_ms": 39.975,
+        "p50_ms": 39.795,
+        "p95_ms": 41.562,
+        "items_per_sec": 800.5
+      },
+      "b8_s512": {
+        "runs": 10,
+        "mean_ms": 25.058,
+        "p50_ms": 24.937,
+        "p95_ms": 25.781,
+        "items_per_sec": 319.26
+      }
+    },
+    "node_placement": {
+      "CPUExecutionProvider": 95,
+      "WebGpuExecutionProvider": 221
+    },
+    "rss_after_mb": 560.1,
+    "rss_delta_mb": 241.4,
+    "vram_after_mib": 4266,
+    "vram_delta_mib": 1131
+  },
+  {
+    "backend": "webgpu-vulkan",
+    "role": "bekko",
+    "variant": "fp16_wrapped",
+    "model_bytes": 212096178,
+    "error": "Fail: [ONNXRuntimeError] : 1 : FAIL : Load model from %LOCALAPPDATA%\\seeky-dev\\ep-bakeoff\\models\\bekko_fp16.onnx failed:Type Error: Type (tensor(float16)) of output arg (/Cast_output_0) of node (/Cast) does not match expected type (tensor(float))."
+  },
+  {
+    "backend": "webgpu-vulkan",
+    "role": "bekko",
+    "variant": "fp16_hf_official",
+    "model_file": "model_fp16_not_default.onnx",
+    "model_bytes": 227378629,
+    "ort_version": "1.32.0",
+    "active_providers": [
+      "WebGpuExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "init_ms": 374.11,
+    "parity": {
+      "n": 16,
+      "min_cosine": 1.0,
+      "mean_cosine": 1.0,
+      "pass_0_99": true
+    },
+    "shapes": {
+      "b1_s64": {
+        "runs": 25,
+        "mean_ms": 4.043,
+        "p50_ms": 3.922,
+        "p95_ms": 4.582,
+        "items_per_sec": 247.37
+      },
+      "b1_s256": {
+        "runs": 20,
+        "mean_ms": 4.944,
+        "p50_ms": 5.167,
+        "p95_ms": 5.687,
+        "items_per_sec": 202.26
+      },
+      "b1_s512": {
+        "runs": 15,
+        "mean_ms": 4.302,
+        "p50_ms": 4.251,
+        "p95_ms": 4.539,
+        "items_per_sec": 232.44
+      },
+      "b8_s256": {
+        "runs": 12,
+        "mean_ms": 9.87,
+        "p50_ms": 9.852,
+        "p95_ms": 10.051,
+        "items_per_sec": 810.53
+      },
+      "b32_s256": {
+        "runs": 8,
+        "mean_ms": 41.116,
+        "p50_ms": 41.024,
+        "p95_ms": 42.347,
+        "items_per_sec": 778.29
+      },
+      "b8_s512": {
+        "runs": 10,
+        "mean_ms": 28.072,
+        "p50_ms": 28.525,
+        "p95_ms": 28.965,
+        "items_per_sec": 284.99
+      }
+    },
+    "node_placement": {
+      "WebGpuExecutionProvider": 207,
+      "CPUExecutionProvider": 94
+    },
+    "rss_after_mb": 913.8,
+    "rss_delta_mb": 515.0,
+    "vram_after_mib": 4425,
+    "vram_delta_mib": 1301
+  },
+  {
+    "backend": "webgpu-vulkan",
+    "role": "rerank",
+    "variant": "published_mixed",
+    "model_file": "cross_encoder_published_mixed.onnx",
+    "model_bytes": 160582339,
+    "ort_version": "1.32.0",
+    "active_providers": [
+      "WebGpuExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "init_ms": 268.66,
+    "parity": {
+      "n": 8,
+      "kendall_tau_b": 1.0,
+      "pearson_r": 0.999997,
+      "max_abs_diff": 0.047481,
+      "mean_abs_diff": 0.015465
+    },
+    "shapes": {
+      "pairs10_b4_s192": {
+        "runs": 10,
+        "mean_ms": 31.615,
+        "p50_ms": 25.84,
+        "p95_ms": 52.14,
+        "items_per_sec": 316.31
+      },
+      "pairs10_b10_s192": {
+        "runs": 10,
+        "mean_ms": 19.653,
+        "p50_ms": 19.645,
+        "p95_ms": 19.766,
+        "items_per_sec": 508.83
+      },
+      "pairs30_b10_s192": {
+        "runs": 8,
+        "mean_ms": 59.949,
+        "p50_ms": 59.072,
+        "p95_ms": 61.881,
+        "items_per_sec": 500.43
+      },
+      "pairs50_b10_s256": {
+        "runs": 6,
+        "mean_ms": 119.774,
+        "p50_ms": 119.256,
+        "p95_ms": 122.322,
+        "items_per_sec": 417.45
+      }
+    },
+    "node_placement": {
+      "CPUExecutionProvider": 171,
+      "WebGpuExecutionProvider": 468
+    },
+    "rss_after_mb": 664.5,
+    "rss_delta_mb": 96.1,
+    "vram_after_mib": 3773,
+    "vram_delta_mib": 654
+  },
+  {
+    "backend": "webgpu-vulkan",
+    "role": "rerank",
+    "variant": "fp32",
+    "model_file": "cross_encoder_fp32.onnx",
+    "model_bytes": 455405593,
+    "ort_version": "1.32.0",
+    "active_providers": [
+      "WebGpuExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "init_ms": 799.48,
+    "parity": {
+      "n": 8,
+      "kendall_tau_b": 1.0,
+      "pearson_r": 1.0,
+      "max_abs_diff": 3e-06,
+      "mean_abs_diff": 1e-06
+    },
+    "shapes": {
+      "pairs10_b4_s192": {
+        "runs": 10,
+        "mean_ms": 30.965,
+        "p50_ms": 30.905,
+        "p95_ms": 32.277,
+        "items_per_sec": 322.95
+      },
+      "pairs10_b10_s192": {
+        "runs": 10,
+        "mean_ms": 23.264,
+        "p50_ms": 23.235,
+        "p95_ms": 24.021,
+        "items_per_sec": 429.85
+      },
+      "pairs30_b10_s192": {
+        "runs": 8,
+        "mean_ms": 69.291,
+        "p50_ms": 69.125,
+        "p95_ms": 70.804,
+        "items_per_sec": 432.96
+      },
+      "pairs50_b10_s256": {
+        "runs": 6,
+        "mean_ms": 135.946,
+        "p50_ms": 136.087,
+        "p95_ms": 137.447,
+        "items_per_sec": 367.79
+      }
+    },
+    "node_placement": {
+      "WebGpuExecutionProvider": 477,
+      "CPUExecutionProvider": 185
+    },
+    "rss_after_mb": 456.0,
+    "rss_delta_mb": -16.3,
+    "vram_after_mib": 4464,
+    "vram_delta_mib": 1353
+  },
+  {
+    "backend": "webgpu-vulkan",
+    "role": "rerank",
+    "variant": "fp16",
+    "model_bytes": 227895704,
+    "error": "Fail: [ONNXRuntimeError] : 1 : FAIL : Load model from %LOCALAPPDATA%\\seeky-dev\\ep-bakeoff\\models\\rerank_fp16.onnx failed:Type Error: Type (tensor(float16)) of output arg (/model/model/layers.0/attn/Cast_4_output_0) of node (/model/model/layers.0/attn/Cast_4) does not match expected type (tensor(float))."
+  },
+  {
+    "backend": "webgpu-vulkan",
+    "role": "ocr_det",
+    "variant": "fp32",
+    "model_file": "det.onnx",
+    "model_bytes": 1780590,
+    "ort_version": "1.32.0",
+    "active_providers": [
+      "WebGpuExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "init_ms": 78.87,
+    "parity": {
+      "shape": [
+        1,
+        1,
+        960,
+        736
+      ],
+      "cosine": 0.999997,
+      "max_abs_diff": 3e-06,
+      "mean_abs_diff": 0.0
+    },
+    "shapes": {
+      "page_1x960x736": {
+        "runs": 12,
+        "mean_ms": 5.476,
+        "p50_ms": 5.363,
+        "p95_ms": 5.958,
+        "items_per_sec": 182.6
+      }
+    },
+    "node_placement": {
+      "WebGpuExecutionProvider": 158
+    },
+    "rss_after_mb": 482.9,
+    "rss_delta_mb": 76.4,
+    "vram_after_mib": 3406,
+    "vram_delta_mib": 207
+  },
+  {
+    "backend": "webgpu-vulkan",
+    "role": "ocr_det",
+    "variant": "fp16",
+    "model_file": "ocr_det_fp16.onnx",
+    "model_bytes": 927431,
+    "ort_version": "1.32.0",
+    "active_providers": [
+      "WebGpuExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "init_ms": 76.05,
+    "parity": {
+      "shape": [
+        1,
+        1,
+        960,
+        736
+      ],
+      "cosine": 0.931366,
+      "max_abs_diff": 0.002191,
+      "mean_abs_diff": 1.4e-05
+    },
+    "shapes": {
+      "page_1x960x736": {
+        "runs": 12,
+        "mean_ms": 7.042,
+        "p50_ms": 6.928,
+        "p95_ms": 7.341,
+        "items_per_sec": 142.0
+      }
+    },
+    "node_placement": {
+      "WebGpuExecutionProvider": 172
+    },
+    "rss_after_mb": 498.2,
+    "rss_delta_mb": 27.3,
+    "vram_after_mib": 3332,
+    "vram_delta_mib": 133
+  },
+  {
+    "backend": "webgpu-vulkan",
+    "role": "ocr_rec",
+    "variant": "fp32",
+    "model_file": "rec.onnx",
+    "model_bytes": 4462639,
+    "ort_version": "1.32.0",
+    "active_providers": [
+      "WebGpuExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "init_ms": 56.17,
+    "parity": {
+      "shape": [
+        1,
+        40,
+        6906
+      ],
+      "cosine": 1.0,
+      "max_abs_diff": 1e-05,
+      "mean_abs_diff": 0.0,
+      "argmax_agree": 1.0
+    },
+    "shapes": {
+      "line_b1_48x320": {
+        "runs": 20,
+        "mean_ms": 1.704,
+        "p50_ms": 1.68,
+        "p95_ms": 1.967,
+        "items_per_sec": 586.78
+      },
+      "lines_b16_48x320": {
+        "runs": 12,
+        "mean_ms": 5.145,
+        "p50_ms": 5.051,
+        "p95_ms": 5.488,
+        "items_per_sec": 3109.84
+      }
+    },
+    "node_placement": {
+      "WebGpuExecutionProvider": 70
+    },
+    "rss_after_mb": 533.6,
+    "rss_delta_mb": 47.3,
+    "vram_after_mib": 3360,
+    "vram_delta_mib": 169
+  },
+  {
+    "backend": "webgpu-vulkan",
+    "role": "ocr_rec",
+    "variant": "fp16",
+    "model_file": "ocr_rec_fp16.onnx",
+    "model_bytes": 2253959,
+    "ort_version": "1.32.0",
+    "active_providers": [
+      "WebGpuExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "init_ms": 61.65,
+    "parity": {
+      "shape": [
+        1,
+        40,
+        6906
+      ],
+      "cosine": 0.999684,
+      "max_abs_diff": 0.046088,
+      "mean_abs_diff": 4e-06,
+      "argmax_agree": 1.0
+    },
+    "shapes": {
+      "line_b1_48x320": {
+        "runs": 20,
+        "mean_ms": 1.5,
+        "p50_ms": 1.4,
+        "p95_ms": 1.852,
+        "items_per_sec": 666.63
+      },
+      "lines_b16_48x320": {
+        "runs": 12,
+        "mean_ms": 4.458,
+        "p50_ms": 4.423,
+        "p95_ms": 4.674,
+        "items_per_sec": 3588.68
+      }
+    },
+    "node_placement": {
+      "WebGpuExecutionProvider": 72
+    },
+    "rss_after_mb": 534.8,
+    "rss_delta_mb": 32.2,
+    "vram_after_mib": 3300,
+    "vram_delta_mib": 111
+  }
+]
