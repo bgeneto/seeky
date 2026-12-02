@@ -108,9 +108,7 @@ export function Onboarding({
 
         {step === "welcome" && (
           <div className="onboarding-body">
-            <div className="onboarding-mark" aria-hidden="true">
-              s
-            </div>
+            <img className="onboarding-mark" src="/seeky.png" alt="" />
             <h2 id="onboarding-title">{t("search.tour.welcome.title")}</h2>
             <p className="onboarding-lead">{t("search.tour.welcome.body")}</p>
             <ul className="onboarding-points">

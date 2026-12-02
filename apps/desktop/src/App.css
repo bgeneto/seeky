@@ -66,16 +66,9 @@ button {
 }
 
 .brand-mark {
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
-  background: var(--color-accent);
-  color: var(--color-onAccent);
-  font-weight: 800;
-  font-size: 18px;
-  box-shadow: 0 4px 20px var(--color-shadow);
+  display: block;
+  width: 32px;
+  height: 32px;
 }
 
 .brand-name {
@@ -2189,16 +2182,10 @@ body.resizing {
 }
 
 .onboarding-mark {
-  display: grid;
-  place-items: center;
-  width: 44px;
-  height: 44px;
-  margin-bottom: 18px;
-  border-radius: 12px;
-  background: var(--color-accent);
-  color: var(--color-onAccent);
-  font-size: 24px;
-  font-weight: 700;
+  display: block;
+  width: 56px;
+  height: 56px;
+  margin-bottom: 16px;
 }
 
 .onboarding-points {

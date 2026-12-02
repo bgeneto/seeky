@@ -401,7 +401,7 @@ function App({ api }: { api: DesktopApi }) {
     <div className="shell">
       <aside className="sidebar">
         <div className="brand">
-          <span className="brand-mark">s</span>
+          <img className="brand-mark" src="/seeky.png" alt="" />
           <span className="brand-name">
             seeky<span className="brand-dot">.</span>
           </span>
