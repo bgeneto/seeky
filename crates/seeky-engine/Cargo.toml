@@ -10,6 +10,7 @@ authors.workspace = true
 publish = false
 
 [features]
+bench-ocr = []
 hw-tests = ["seeky-extract/hw-tests", "seeky-infer/hw-tests"]
 
 [dependencies]

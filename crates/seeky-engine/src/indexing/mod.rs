@@ -14,6 +14,9 @@ mod ingress;
 mod lanes;
 mod lock;
 mod ocr;
+#[cfg(feature = "bench-ocr")]
+#[doc(hidden)]
+pub mod ocr_benchmark;
 mod ocr_lane;
 mod ocr_store;
 mod reconcile;

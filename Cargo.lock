@@ -4685,11 +4685,8 @@ name = "seeky-bench"
 version = "0.7.0"
 dependencies = [
  "anyhow",
- "seeky-core",
  "seeky-engine",
  "seeky-eval",
- "seeky-extract",
- "seeky-infer",
  "serde",
  "serde_json",
  "sha2 0.10.9",

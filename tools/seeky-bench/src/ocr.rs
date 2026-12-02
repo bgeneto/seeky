@@ -20,11 +20,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use seeky_core::{CancelToken, ImageInput, OcrEngine, SessionConfig};
-use seeky_extract::{
-    ImageDecodeCaps, OcrRasterConfig, PageRasterizer, PdfiumRasterizer, decode_image_file,
+use seeky_engine::indexing::ocr_benchmark::{
+    CancelToken, ImageDecodeCaps, ImageInput, OcrEngine, OcrRasterConfig, PageRasterizer,
+    PdfiumRasterizer, decode_image_file, load_cpu_ocr,
 };
-use seeky_infer::{ModelRegistry, OrtRuntimeConfig};
 use serde_json::json;
 
 use crate::perf::platform::current_rss_bytes;
@@ -204,21 +203,8 @@ fn load_engine(cache: &Path) -> Result<(Arc<dyn OcrEngine>, f64)> {
     let dir = env_path("SEEKY_OCR_DIR")
         .ok_or_else(|| Failure::usage("set SEEKY_OCR_DIR to the OCR manifest directory"))?;
     let start = Instant::now();
-    let registry = ModelRegistry::init(
-        OrtRuntimeConfig {
-            ort_library_path: ort,
-            cache_dir: cache.to_path_buf(),
-            webgpu_library_path: None,
-        },
-        Arc::new(seeky_core::NoopEventSink),
-    )
-    .map_err(|error| Failure::engine(error.to_string()))?;
-    let manifest = registry
-        .inspect_manifest(&dir, false)
-        .map_err(|error| Failure::engine(error.to_string()))?;
-    let engine = registry
-        .load_ocr_engine(&manifest, &SessionConfig::default())
-        .map_err(|error| Failure::engine(error.to_string()))?;
+    let engine =
+        load_cpu_ocr(&ort, &dir, cache).map_err(|error| Failure::engine(error.to_string()))?;
     Ok((engine, start.elapsed().as_secs_f64() * 1_000.0))
 }
 
