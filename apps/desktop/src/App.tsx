@@ -43,6 +43,7 @@ import { PreviewPane } from "./preview/PreviewPane.tsx";
 import { browserStorage, createPreferenceStore } from "./preferences";
 import type { ResultRow } from "./search/emissions.ts";
 import { createSearchController } from "./search/controller.ts";
+import { createFileIconStore } from "./search/fileIcons.ts";
 import { SearchView } from "./search/SearchView.tsx";
 import { isSearching } from "./search/store.ts";
 import { useSearchState } from "./search/useSearchState.ts";
@@ -101,6 +102,11 @@ function App({ api }: { api: DesktopApi }) {
 
   // The search view runs over the injected typed client (SPEC-0014-R18-R30).
   const searchController = useMemo(() => createSearchController(api), [api]);
+  // SPEC-0014-R90: one in-memory icon store per app run.
+  const fileIcons = useMemo(
+    () => createFileIconStore((extension) => api.getFileTypeIcon(extension)),
+    [api],
+  );
   const search = useSearchState(searchController);
   // The Settings surface's diagnostics/offer controller (R42-R44); it lives
   // for the app session so the one GPU offer is dismissed once (R44).
@@ -571,6 +577,7 @@ function App({ api }: { api: DesktopApi }) {
                 controller={searchController}
                 onOpenPreview={openPreview}
                 roots={status?.roots ?? []}
+                icons={fileIcons}
                 idle={
                   <div className="search-start">
                     <div className="search-start-icon">

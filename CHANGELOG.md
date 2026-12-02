@@ -12,6 +12,11 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Search results show the icon your operating system uses for each file
+  type (Windows and macOS), in place of the generic file glyph. Seeky asks
+  the OS by extension only, so no file is opened and no path leaves the
+  shell; each type is looked up once per run. Linux keeps the generic glyph
+  for now (SPEC-0014 R88–R92, WP-7.13).
 - Time remaining per indexing lane in the folders view ("about 2 minutes
   left at this speed"; en and pt). The engine offers `LaneStatus::eta_s`
   only while it can stand behind it: the lane has been busy for 5 s with at

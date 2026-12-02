@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Implemented |
-| Version | 0.4 |
+| Version | 0.5 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 0 — WP-0.1 (boundaries also bind WP-0.2 and WP-0.3) |
 | Crates touched | new: `seeky-core`, `seeky-extract`, `seeky-infer`, `seeky-store`, `seeky-search`, `seeky-engine`, `seeky-provision`, `seeky-eval`; renamed: `apps/seeky` → `apps/desktop` |
@@ -217,6 +217,7 @@ The shell keeps no hardware tests after WP-0.2.
 | `crates/seeky-infer/src/inference.rs`, runtime library path setup (`prepend_path`, reached from PoC `prepare_cuda_paths` and `prepare_openvino_path`) | `std::env::set_var("PATH", …)` | Needed for the PoC to locate CUDA/OpenVINO libraries from a Gety installation (both gone: the OpenVINO path left with WP-6.4 and the CUDA path with ADR-0053). `set_var` is unsound if another thread reads the environment concurrently; the `// SAFETY:` comment must state this residual risk (audit A9) | WP-2.1 loads provider libraries by explicit path and deletes this code (done) |
 | `tools/seeky-bench/src/perf/platform.rs`, Windows `current_rss_bytes`, `total_memory_bytes`, `process_affinity` (WP-1.6) | `K32GetProcessMemoryInfo`, `GlobalMemoryStatusEx`, and `GetProcessAffinityMask` through `windows-sys` | SPEC-0003 R27/R28 need process RSS, installed memory, and the pinned CPU set on Windows; each call writes only into a live, zero-initialized local whose size it is given, on the always-valid current-process pseudo-handle. Internal tool, never shipped | None planned; remove if a reviewed process-metrics crate replaces it |
 | `crates/seeky-engine/src/indexing/energy.rs`, Windows `platform::read` and its `extern` declaration (WP-8.5) | `GetSystemPowerStatus` (kernel32) through a hand-written `#[repr(C)]` `SYSTEM_POWER_STATUS` and an `unsafe extern "system"` block, without a new dependency | SPEC-0007-R5 and §5.8 need the AC/battery state on Windows; the call writes only into a live, zero-initialised local with the documented layout, takes no handle, and keeps no pointer. Every other platform and a failed call report `Unknown` (behaves as AC) | Replace with `windows-sys` when a dependency change is reviewed, or a reviewed power crate |
+| `apps/desktop/src-tauri/src/file_icon/windows.rs` and `macos.rs`, the OS file-type icon providers (WP-7.13, SPEC-0014-R88/R92) | Windows: `CoInitializeEx`, `SHGetFileInfoW` with `SHGFI_USEFILEATTRIBUTES`, `SHGetImageList`/`IImageList::GetIcon`, `GetIconInfo`, `GetObjectW`, `GetDIBits`, `GetDC`/`ReleaseDC`, `DestroyIcon`, `DeleteObject` through `windows` 0.62; macOS: `NSBitmapImageRep` allocation, the `NSDeviceRGBColorSpace` static, and `representationUsingType:properties:` through objc2 | SPEC-0014-R88 needs the icon the OS shows for a file type. Each call takes the type alone (no file is opened), writes only into live locals whose sizes it is given, and every handle is owned by a guard that releases it on every path; `windows_icon_lookup_releases_its_handles` counts GDI and USER objects across repeated lookups, and `unsafe_is_confined_to_the_file_icon_module` keeps `unsafe` out of the rest of the shell | None planned |
 
 ### 5.4 What does not change
 
@@ -271,3 +272,4 @@ measured in Phase 0 beyond the golden test.
 | 0.2 | 2026-11-27 | §5.3 adds the `tools/seeky-bench/src/perf/platform.rs` windows-sys exemption (WP-1.6, maintainer-approved) |
 | 0.3 | 2026-11-29 | R8: release `panic` moves from `abort` to `unwind` per [ADR-0032](../adr/0032-release-builds-unwind-for-extraction-isolation.md); the other profile values are unchanged, the Verification cell names the non-test release gate, and §7 open question 1 is resolved |
 | 0.4 | 2026-12-01 | §5.3 adds the `crates/seeky-engine/src/indexing/energy.rs` `GetSystemPowerStatus` exemption (WP-8.5); no requirement text changes |
+| 0.5 | 2026-12-02 | §5.3 adds the `apps/desktop/src-tauri/src/file_icon/` OS file-type icon exemption (WP-7.13, SPEC-0014-R92, which requires and bounds it); no requirement text changes |
