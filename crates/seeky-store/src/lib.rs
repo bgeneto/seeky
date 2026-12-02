@@ -1044,7 +1044,9 @@ fn apply_pragmas(connection: &Connection) -> Result<()> {
         .execute_batch(
             "PRAGMA journal_mode=WAL;
              PRAGMA synchronous=NORMAL;
-             PRAGMA foreign_keys=ON;",
+             PRAGMA foreign_keys=ON;
+             PRAGMA temp_store=MEMORY;
+             PRAGMA cache_size=-32000;",
         )
         .map_err(error::sqlite_to_store_error)?;
     Ok(())

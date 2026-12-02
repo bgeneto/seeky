@@ -372,6 +372,31 @@ impl JobExecution {
     }
 }
 
+/// Result of executing one head job plus any companion jobs bundled into the
+/// same store transaction, and an optional in-flight writer handle for 1-deep
+/// commit overlap.
+pub struct BatchExecution {
+    /// Execution result of the head job.
+    pub head: JobExecution,
+    /// Whole companion jobs committed in the same transaction as `head`.
+    pub companions: Vec<(seeky_core::IndexJob, JobOutcome)>,
+    /// Unwaited writer handle when the commit was submitted asynchronously for
+    /// 1-deep overlap with the next GPU/CPU batch.
+    pub pending_commit: Option<seeky_store::Pending<seeky_core::ChangeSeq>>,
+}
+
+impl BatchExecution {
+    /// Wrap a single-job synchronous execution.
+    #[must_use]
+    pub fn single(head: JobExecution) -> Self {
+        Self {
+            head,
+            companions: Vec::new(),
+            pending_commit: None,
+        }
+    }
+}
+
 /// One lane's work for one job.
 ///
 /// The executor commits its data with the lane's store command and reports
@@ -381,6 +406,17 @@ impl JobExecution {
 pub trait LaneExecutor: Send + Sync {
     /// Process one job. Failures are typed and never panic.
     fn execute(&self, job: &seeky_core::IndexJob) -> JobExecution;
+
+    /// Process one head job and optionally bundle whole companion jobs into the
+    /// same transaction, skipping any job id in `skip_ids` (already in flight).
+    fn execute_batch(
+        &self,
+        job: &seeky_core::IndexJob,
+        skip_ids: &std::collections::HashSet<seeky_core::JobId>,
+    ) -> BatchExecution {
+        let _ = skip_ids;
+        BatchExecution::single(self.execute(job))
+    }
 }
 
 /// A scope's completion handle; it mirrors the v1 `IndexSummary` shape

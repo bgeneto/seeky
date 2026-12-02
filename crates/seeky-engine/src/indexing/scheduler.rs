@@ -979,11 +979,119 @@ fn enqueue_path(
     )
 }
 
+struct InFlightCommit {
+    pending: seeky_store::Pending<seeky_core::ChangeSeq>,
+    job: seeky_core::IndexJob,
+    outcome: JobOutcome,
+    ocr: Option<seeky_core::OcrJobSummary>,
+    companions: Vec<(seeky_core::IndexJob, JobOutcome)>,
+    started: Instant,
+}
+
+fn finalize_settled_jobs(
+    inner: &Arc<Inner>,
+    lane: Lane,
+    job: &seeky_core::IndexJob,
+    outcome: JobOutcome,
+    ocr: Option<seeky_core::OcrJobSummary>,
+    companions: &[(seeky_core::IndexJob, JobOutcome)],
+    started: Instant,
+) {
+    if lane == Lane::Semantic
+        && (matches!(outcome, JobOutcome::Done { .. })
+            || companions
+                .iter()
+                .any(|(_, o)| matches!(o, JobOutcome::Done { .. })))
+    {
+        let _ = crate::generations::try_promote(&inner.store);
+    }
+    if let Ok(mut ids) = inner.in_flight.lock() {
+        ids.remove(&job.id);
+        for (comp, _) in companions {
+            ids.remove(&comp.id);
+        }
+    }
+    let mut total_passages = match outcome {
+        JobOutcome::Done { passages, .. } => u64::from(passages),
+        _ => 0,
+    };
+    for (_, comp_outcome) in companions {
+        if let JobOutcome::Done { passages, .. } = *comp_outcome {
+            total_passages += u64::from(passages);
+        }
+    }
+    let total_files = (1 + companions.len()) as f32;
+    let seconds = started.elapsed().as_secs_f32().max(0.001);
+    if let Ok(mut throughput) = inner.throughput.lock() {
+        let slot = &mut throughput[lane_slot(lane)];
+        let sample = (total_files + total_passages as f32) / seconds;
+        *slot = if *slot == 0.0 {
+            sample
+        } else {
+            0.8 * *slot + 0.2 * sample
+        };
+    }
+    let key = JobKey::of(job);
+    inner
+        .events
+        .emit(IndexerEvent::JobFinished { lane, outcome, ocr });
+    inner.control.uncancel(&key);
+    if let Ok(trackers) = inner.trackers.lock() {
+        for tracker in trackers.iter() {
+            tracker.on_job(&key, &outcome);
+        }
+    }
+    for (comp, comp_outcome) in companions {
+        let comp_key = JobKey::of(comp);
+        inner.events.emit(IndexerEvent::JobFinished {
+            lane,
+            outcome: *comp_outcome,
+            ocr: None,
+        });
+        inner.control.uncancel(&comp_key);
+        if let Ok(trackers) = inner.trackers.lock() {
+            for tracker in trackers.iter() {
+                tracker.on_job(&comp_key, comp_outcome);
+            }
+        }
+    }
+}
+
+fn flush_commit(inner: &Arc<Inner>, lane: Lane, slot: &mut Option<InFlightCommit>) {
+    let Some(commit) = slot.take() else {
+        return;
+    };
+    match commit.pending.wait() {
+        Ok(_) => {
+            finalize_settled_jobs(
+                inner,
+                lane,
+                &commit.job,
+                commit.outcome,
+                commit.ocr,
+                &commit.companions,
+                commit.started,
+            );
+        }
+        Err(error) => {
+            tracing::warn!(error = %error, "overlapped semantic commit failed");
+            if let Ok(mut ids) = inner.in_flight.lock() {
+                ids.remove(&commit.job.id);
+                for (comp, _) in &commit.companions {
+                    ids.remove(&comp.id);
+                }
+            }
+        }
+    }
+}
+
 fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
     let span = tracing::info_span!("index.lane", lane = lane.as_str());
     let _entered = span.enter();
+    let mut in_flight_commit: Option<InFlightCommit> = None;
     loop {
         if inner.control.is_stopping() {
+            flush_commit(inner, lane, &mut in_flight_commit);
             break;
         }
         // The memory ceiling is two-sided: the gauge pauses the semantic and
@@ -1000,12 +1108,17 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
         let pauses = inner.governor.lane_pauses();
         let index = lane_slot(lane);
         if status.mode == seeky_core::GovernorMode::Paused || pauses[index].is_some() {
+            flush_commit(inner, lane, &mut in_flight_commit);
             inner
                 .control
                 .wait_for_work(Duration::from_millis(inner.config.poll_ms));
             continue;
         }
+        if lane != Lane::Fast && inner.control.query_active() {
+            flush_commit(inner, lane, &mut in_flight_commit);
+        }
         let Some(job) = claim(inner, lane) else {
+            flush_commit(inner, lane, &mut in_flight_commit);
             mark_drained(inner, lane);
             inner
                 .control
@@ -1013,7 +1126,7 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
             continue;
         };
         clear_drained(inner, lane);
-        run_job(inner, lane, &job);
+        run_job(inner, lane, &job, &mut in_flight_commit);
     }
 }
 
@@ -1175,38 +1288,76 @@ fn fast_committed_or_settled(
 }
 
 /// Run one job, record its outcome, and notify the scopes it belongs to.
-fn run_job(inner: &Arc<Inner>, lane: Lane, job: &seeky_core::IndexJob) {
+fn run_job(
+    inner: &Arc<Inner>,
+    lane: Lane,
+    job: &seeky_core::IndexJob,
+    in_flight_commit: &mut Option<InFlightCommit>,
+) {
     let started = Instant::now();
-    // The lane gate (SPEC-0008-R6): a source file's job claimed while code
-    // indexing is off is settled as skipped, with no extraction and no row, so
-    // a job queued by an earlier enabled session cannot index a source file
-    // after the setting was turned off.
     let code_job = super::ingress::class_of_rel_path(job.rel_path.as_str())
         == Some(super::ingress::FileClass::Code);
     let gated = code_job && !inner.code_indexing.load(Ordering::Acquire);
-    let execution = if gated {
-        super::JobExecution::uncommitted(JobOutcome::Skipped {
+    let skip_ids: std::collections::HashSet<seeky_core::JobId> = inner
+        .in_flight
+        .lock()
+        .map(|ids| ids.keys().copied().collect())
+        .unwrap_or_default();
+    let batch = if gated {
+        super::BatchExecution::single(super::JobExecution::uncommitted(JobOutcome::Skipped {
             reason: seeky_core::JobErrorKind::Unsupported,
-        })
+        }))
     } else {
-        inner.executor.execute(job)
+        inner.executor.execute_batch(job, &skip_ids)
     };
+    let execution = batch.head;
     if code_job && !gated && !inner.code_indexing.load(Ordering::Acquire) {
-        // The setting was turned off while this job ran. The disable path may
-        // already have read the stored rows, so remove whatever this job
-        // committed; the writer re-reads them inside its transaction.
+        if let Some(pending) = batch.pending_commit {
+            let _ = pending.wait();
+        }
         if let Ok(pending) = inner.store.writer().submit(WriteCommand::RemovePath {
             root_id: job.root_id.clone(),
             rel_path: job.rel_path.as_str().to_string(),
         }) {
             let _ = pending.wait();
         }
+        flush_commit(inner, lane, in_flight_commit);
+        finalize_settled_jobs(
+            inner,
+            lane,
+            job,
+            execution.outcome,
+            execution.ocr,
+            &batch.companions,
+            started,
+        );
+        return;
     }
+    if let Some(pending) = batch.pending_commit {
+        // Keep all companion ids in `in_flight` while their commit is in flight
+        // so the next `claim()` and `collect_companions()` skip them.
+        if !batch.companions.is_empty()
+            && let Ok(mut ids) = inner.in_flight.lock()
+        {
+            for (comp, _) in &batch.companions {
+                ids.insert(comp.id, lane);
+            }
+        }
+        // Complete the previous overlapped commit before storing this one
+        // (1-deep backpressure).
+        flush_commit(inner, lane, in_flight_commit);
+        *in_flight_commit = Some(InFlightCommit {
+            pending,
+            job: job.clone(),
+            outcome: execution.outcome,
+            ocr: execution.ocr,
+            companions: batch.companions,
+            started,
+        });
+        return;
+    }
+    flush_commit(inner, lane, in_flight_commit);
     if execution.interrupted || execution.partial {
-        // The lane stopped at a batch boundary (a query preempted it, or its
-        // scope was cancelled) or committed one window of a longer file: the
-        // job keeps `pending` state and no outcome is recorded, so nothing is
-        // marked failed and nothing is lost (SPEC-0007-R12, R17, R18).
         if let Ok(mut ids) = inner.in_flight.lock() {
             ids.remove(&job.id);
         }
@@ -1217,15 +1368,10 @@ fn run_job(inner: &Arc<Inner>, lane: Lane, job: &seeky_core::IndexJob) {
         }
         return;
     }
-    let passages = match execution.outcome {
-        JobOutcome::Done { passages, .. } => u64::from(passages),
-        _ => 0,
-    };
     let outcome = if let JobOutcome::Failed { reason, .. } = execution.outcome
         && reason.is_transient()
         && job.attempts + 1 < inner.config.max_attempts
     {
-        // A transient failure backs off instead of ending (SPEC-0007-R10).
         let attempts = job.attempts + 1;
         let not_before = inner.clock.now_ms() + backoff_ms(inner.config, job, attempts);
         let deferred = inner.store.writer().submit(WriteCommand::DeferJob {
@@ -1253,41 +1399,15 @@ fn run_job(inner: &Arc<Inner>, lane: Lane, job: &seeky_core::IndexJob) {
     }) {
         let _ = pending.wait();
     }
-    // A completed semantic job may have been the last unit of a background
-    // build: promotion is requested here, on the lane thread, and never by a
-    // search (SPEC-0006-R35, R36).
-    if lane == Lane::Semantic && matches!(outcome, JobOutcome::Done { .. }) {
-        let _ = crate::generations::try_promote(&inner.store);
-    }
-    if let Ok(mut ids) = inner.in_flight.lock() {
-        ids.remove(&job.id);
-    }
-    let seconds = started.elapsed().as_secs_f32().max(0.001);
-    if let Ok(mut throughput) = inner.throughput.lock() {
-        let slot = &mut throughput[lane_slot(lane)];
-        let sample = (1.0 + passages as f32) / seconds;
-        *slot = if *slot == 0.0 {
-            sample
-        } else {
-            0.8 * *slot + 0.2 * sample
-        };
-    }
-    let key = JobKey::of(job);
-    // The event is published before the scope tracker resolves, so a caller
-    // that waits on the scope (v1 `index_path`) can drain the typed event
-    // without racing the lane thread.
-    inner.events.emit(IndexerEvent::JobFinished {
+    finalize_settled_jobs(
+        inner,
         lane,
+        job,
         outcome,
-        ocr: execution.ocr,
-    });
-    // A settled job is no longer part of a cancelled scope (SPEC-0007-R12).
-    inner.control.uncancel(&key);
-    if let Ok(trackers) = inner.trackers.lock() {
-        for tracker in trackers.iter() {
-            tracker.on_job(&key, &outcome);
-        }
-    }
+        execution.ocr,
+        &batch.companions,
+        started,
+    );
 }
 
 /// `min(base * 4^(n-1), cap)` with a deterministic ±20 % jitter per job.

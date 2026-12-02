@@ -28,6 +28,18 @@ roadmap (§6), with the date.
   restart required), and allows removing the pack in Optional packs.
 
 ### Changed
+- Semantic indexing pipeline and SQLite writer throughput optimizations
+  (`crates/seeky-engine`, `crates/seeky-store`): whole companion files
+  bundled into a semantic window now commit in a single multi-file
+  `CommitEmbeddings` transaction with 1-deep asynchronous overlap between
+  inference and SQLite writes, `collect_companions` batches `roots` and
+  `lookup_embeddings` queries per window, and the SQLite writer sets
+  `temp_store=MEMORY` and `cache_size=-32000`. Measured on `sdc-s`
+  (8,110 docs / 8,344 chunks, RTX 3090 + Core Ultra 7 265KF): WebGPU
+  end-to-end indexing dropped from 52.47 s to **29.45 s** (**1.78×**
+  faster, 283.3 chunks/s) and CPU indexing dropped from 83.33 s to
+  **73.77 s** (**1.13×** faster); see
+  `docs/benchmarks/results/2026-12-02-semantic-pipeline-opt/report.md`.
 - WebGPU acceleration now runs on the shipped CPU-declared ONNX graphs
   (`bekko-a8m`, `hs-rerank-1`, and `ppocrv6-tiny`) without manifest edits
   (ADR-0053 decisions 1, 6, 11); `Engine::load_installed_ocr` honors the

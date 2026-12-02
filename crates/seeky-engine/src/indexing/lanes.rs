@@ -227,23 +227,33 @@ impl FileLaneExecutor {
     }
 
     fn semantic(&self, job: &IndexJob) -> JobExecution {
+        let batch = self.semantic_batch(job, &std::collections::HashSet::new());
+        if let Some(pending) = batch.pending_commit
+            && let Err(error) = pending.wait()
+        {
+            return commit_failure(&error, job.attempts);
+        }
+        batch.head
+    }
+
+    fn semantic_batch(
+        &self,
+        job: &IndexJob,
+        skip_ids: &std::collections::HashSet<seeky_core::JobId>,
+    ) -> super::BatchExecution {
         if self.lexical_only {
-            return JobExecution::uncommitted(JobOutcome::Skipped {
+            return super::BatchExecution::single(JobExecution::uncommitted(JobOutcome::Skipped {
                 reason: JobErrorKind::ModelUnavailable,
-            });
+            }));
         }
         if self.interrupted(job) {
-            return JobExecution::interrupted();
+            return super::BatchExecution::single(JobExecution::interrupted());
         }
         let Some(path) = self.absolute(job) else {
-            return JobExecution::uncommitted(JobOutcome::Skipped {
+            return super::BatchExecution::single(JobExecution::uncommitted(JobOutcome::Skipped {
                 reason: JobErrorKind::Vanished,
-            });
+            }));
         };
-        // The OCR step is this file's semantic work, not a fourth lane
-        // (SPEC-0009-R22, §4.4; D-0171). It runs before the windows so the
-        // transcribed pages are embedded by the same job, and it holds no store
-        // lock and no snapshot across a page (R23).
         let mut ocr = None;
         if let Some(lane) = &self.ocr
             && self.ocr_candidate(job)
@@ -251,14 +261,16 @@ impl FileLaneExecutor {
             let store = super::StoreOcrProvenance::new(self.store.clone());
             let (cancel, _guard) = self.control.cancel_token(job);
             match lane.step(self.file_id_of(job), &path, &store, &cancel) {
-                // A paused governor or a cancelled scope starts no page: the
-                // job stays pending and nothing is committed (R22, R25).
-                super::OcrStep::Deferred => return JobExecution::interrupted(),
+                super::OcrStep::Deferred => {
+                    return super::BatchExecution::single(JobExecution::interrupted());
+                }
                 super::OcrStep::NotRun => {}
                 super::OcrStep::Ran(summary) => ocr = Some(summary),
             }
         }
-        self.semantic_windows(job, &path, ocr).with_ocr(ocr)
+        let mut batch = self.semantic_windows_batch(job, &path, ocr, skip_ids);
+        batch.head = batch.head.with_ocr(ocr);
+        batch
     }
 
     /// The file id of one job's path, for the provenance rows (SPEC-0009-R19).
@@ -303,20 +315,23 @@ impl FileLaneExecutor {
         )
     }
 
-    fn semantic_windows(
+    fn semantic_windows_batch(
         &self,
         job: &IndexJob,
         path: &std::path::Path,
         ocr: Option<seeky_core::OcrJobSummary>,
-    ) -> JobExecution {
+        skip_ids: &std::collections::HashSet<seeky_core::JobId>,
+    ) -> super::BatchExecution {
         let (generation, space_key, passages) = {
             let snapshot = match self.store.read() {
                 Ok(snapshot) => snapshot,
                 Err(error) => {
-                    return JobExecution::uncommitted(JobOutcome::Failed {
-                        reason: super::store_error_kind(&error),
-                        attempts: job.attempts,
-                    });
+                    return super::BatchExecution::single(JobExecution::uncommitted(
+                        JobOutcome::Failed {
+                            reason: super::store_error_kind(&error),
+                            attempts: job.attempts,
+                        },
+                    ));
                 }
             };
             // Bind-on-claim: generation `0` means "the active text generation"
@@ -325,9 +340,11 @@ impl FileLaneExecutor {
                 match snapshot.text() {
                     Some(text) => text.generation,
                     None => {
-                        return JobExecution::uncommitted(JobOutcome::Skipped {
-                            reason: JobErrorKind::ModelUnavailable,
-                        });
+                        return super::BatchExecution::single(JobExecution::uncommitted(
+                            JobOutcome::Skipped {
+                                reason: JobErrorKind::ModelUnavailable,
+                            },
+                        ));
                     }
                 }
             } else {
@@ -339,54 +356,63 @@ impl FileLaneExecutor {
                 Ok(Some(info)) if info.live => info.space_key,
                 Ok(_) => None,
                 Err(error) => {
-                    return JobExecution::uncommitted(JobOutcome::Failed {
-                        reason: super::store_error_kind(&error),
-                        attempts: job.attempts,
-                    });
+                    return super::BatchExecution::single(JobExecution::uncommitted(
+                        JobOutcome::Failed {
+                            reason: super::store_error_kind(&error),
+                            attempts: job.attempts,
+                        },
+                    ));
                 }
             };
             let Some(space_key) = space_key else {
-                return JobExecution::uncommitted(JobOutcome::Skipped {
-                    reason: JobErrorKind::ModelUnavailable,
-                });
+                return super::BatchExecution::single(JobExecution::uncommitted(
+                    JobOutcome::Skipped {
+                        reason: JobErrorKind::ModelUnavailable,
+                    },
+                ));
             };
             let files = match snapshot.file_ids_under_path(&job.root_id, path) {
                 Ok(files) => files,
                 Err(error) => {
-                    return JobExecution::uncommitted(JobOutcome::Failed {
-                        reason: super::store_error_kind(&error),
-                        attempts: job.attempts,
-                    });
+                    return super::BatchExecution::single(JobExecution::uncommitted(
+                        JobOutcome::Failed {
+                            reason: super::store_error_kind(&error),
+                            attempts: job.attempts,
+                        },
+                    ));
                 }
             };
             let Some(file) = files.first().copied() else {
                 // The fast lane settled the path without a file row (a skip).
-                return JobExecution::uncommitted(JobOutcome::Skipped {
-                    reason: JobErrorKind::Vanished,
-                });
+                return super::BatchExecution::single(JobExecution::uncommitted(
+                    JobOutcome::Skipped {
+                        reason: JobErrorKind::Vanished,
+                    },
+                ));
             };
             let passages = match snapshot.passages_for_file(file) {
                 Ok(passages) => passages,
                 Err(error) => {
-                    return JobExecution::uncommitted(JobOutcome::Failed {
-                        reason: super::store_error_kind(&error),
-                        attempts: job.attempts,
-                    });
+                    return super::BatchExecution::single(JobExecution::uncommitted(
+                        JobOutcome::Failed {
+                            reason: super::store_error_kind(&error),
+                            attempts: job.attempts,
+                        },
+                    ));
                 }
             };
             (generation, space_key, passages)
         };
         if passages.is_empty() {
-            // A file whose OCR step resolved `ImageOnly` is SPEC-0008-R24's
-            // permanent skip, not a generic empty file, and the typed reason
-            // rides the same event as the summary (SPEC-0009-R14, R28).
             let reason = match ocr {
                 Some(summary) if summary.outcome == OcrFileOutcome::ImageOnly => {
                     JobErrorKind::ImageOnly
                 }
                 _ => JobErrorKind::Empty,
             };
-            return JobExecution::uncommitted(JobOutcome::Skipped { reason }).with_ocr(ocr);
+            return super::BatchExecution::single(
+                JobExecution::uncommitted(JobOutcome::Skipped { reason }).with_ocr(ocr),
+            );
         }
         let inputs: Vec<String> = passages
             .iter()
@@ -407,19 +433,16 @@ impl FileLaneExecutor {
         {
             Ok(lookups) => lookups,
             Err(error) => {
-                return JobExecution::uncommitted(JobOutcome::Failed {
-                    reason: super::store_error_kind(&error),
-                    attempts: job.attempts,
-                });
+                return super::BatchExecution::single(JobExecution::uncommitted(
+                    JobOutcome::Failed {
+                        reason: super::store_error_kind(&error),
+                        attempts: job.attempts,
+                    },
+                ));
             }
         };
         let mut misses = Vec::new();
         let mut hits = 0u32;
-        // A cache hit means "no inference", not "no vector entry": a
-        // re-committed file has new passage ids whose vectors the old commit
-        // deleted with the old row, so the cached values are re-materialized
-        // for the current ids in one `CommitEmbeddings` (SPEC-0007-R17, R22,
-        // R24). Without this the file would stay partially covered forever.
         let mut cached_entries = Vec::with_capacity(passages.len());
         for (index, lookup) in lookups.iter().enumerate() {
             match lookup {
@@ -449,34 +472,30 @@ impl FileLaneExecutor {
                 .fetch_add(u64::from(hits), Ordering::Relaxed);
         }
         if misses.is_empty() {
-            // Every passage is cached: no inference, and one commit that writes
-            // the vectors for this file's ids and carries the completion
-            // (SPEC-0007-R22).
-            return self.commit_vectors(
+            let outcome = JobOutcome::Done {
+                passages: u32::try_from(passages.len()).unwrap_or(u32::MAX),
+                embedded: 0,
+                cached: hits,
+            };
+            return self.commit_batch_async(
                 job,
                 generation,
                 cached_entries,
-                Some(JobOutcome::Done {
-                    passages: u32::try_from(passages.len()).unwrap_or(u32::MAX),
-                    embedded: 0,
-                    cached: hits,
-                }),
-                false,
+                outcome,
+                Vec::new(),
+                ocr,
             );
         }
         let Some(embedder) = (self.embedder)() else {
-            return JobExecution::uncommitted(JobOutcome::Failed {
+            return super::BatchExecution::single(JobExecution::uncommitted(JobOutcome::Failed {
                 reason: JobErrorKind::ModelUnavailable,
                 attempts: job.attempts,
-            });
+            }));
         };
-        // The cache hits' vectors are materialized for this file's ids first, in
-        // their own transaction, so a crash between it and the windows still
-        // leaves a consistent (if partial) generation (SPEC-0007-R17, R37).
         if !cached_entries.is_empty() {
             let execution = self.commit_vectors(job, generation, cached_entries, None, false);
             if execution.interrupted || (!execution.partial && !execution.completion_committed) {
-                return execution;
+                return super::BatchExecution::single(execution);
             }
         }
         let hint = self.governor.hint();
@@ -484,21 +503,12 @@ impl FileLaneExecutor {
         let mut cursor = 0_usize;
         while cursor < misses.len() {
             if self.interrupted(job) {
-                // Earlier windows are committed and cached; the rest replays
-                // from durable state (SPEC-0007-R12, R22).
-                return JobExecution::interrupted();
+                return super::BatchExecution::single(JobExecution::interrupted());
             }
             self.yield_to_queries();
             if self.interrupted(job) {
-                return JobExecution::interrupted();
+                return super::BatchExecution::single(JobExecution::interrupted());
             }
-            // The head file's cache-missing passages in passage order, bounded
-            // by the governor's batch size and token budget (SPEC-0007-R19
-            // v0.6, §5.4). When they do not fill the window, it is topped up
-            // with cache-missing passages of the next ready semantic jobs of
-            // the same generation and no lower priority; their vectors only
-            // fill the embedding cache, so those jobs later commit through the
-            // cache-hit path in their own transactions (R17, R22).
             let window_texts: Vec<String> = misses[cursor..]
                 .iter()
                 .map(|index| inputs[*index].clone())
@@ -509,94 +519,139 @@ impl FileLaneExecutor {
             }
             let slice = &misses[cursor..cursor + window.len()];
             let head_len = slice.len();
+            let last = cursor + head_len == misses.len();
             let room = hint.indexing_max_batch_size.saturating_sub(head_len);
-            let companions = if cursor + head_len == misses.len() && room > 0 {
-                let head_inputs: std::collections::HashSet<&str> =
-                    misses.iter().map(|index| inputs[*index].as_str()).collect();
-                let mut candidates =
-                    self.companion_inputs(job, generation, &space_key, room, &head_inputs);
+            let companions = if last && room > 0 {
                 let mut combined: Vec<String> =
                     slice.iter().map(|index| inputs[*index].clone()).collect();
-                combined.extend(candidates.iter().cloned());
-                let fit = plan_window(&combined, &hint).len().saturating_sub(head_len);
-                candidates.truncate(fit);
-                candidates
+                self.collect_companions(
+                    job,
+                    generation,
+                    &space_key,
+                    room,
+                    &hint,
+                    &mut combined,
+                    skip_ids,
+                )
             } else {
                 Vec::new()
             };
             let mut texts: Vec<&str> = slice.iter().map(|index| inputs[*index].as_str()).collect();
-            texts.extend(companions.iter().map(String::as_str));
+            for comp in &companions {
+                for (_, input) in &comp.miss_units {
+                    texts.push(input.as_str());
+                }
+            }
             let cancel = CancelToken::new();
             let mut vectors = match embedder.embed_passages(&texts, &cancel) {
                 Ok(vectors) => vectors,
                 Err(error) => {
-                    return JobExecution::uncommitted(JobOutcome::Failed {
-                        reason: match error {
-                            seeky_core::InferError::Cancelled => JobErrorKind::Busy,
-                            _ => JobErrorKind::Inference,
+                    return super::BatchExecution::single(JobExecution::uncommitted(
+                        JobOutcome::Failed {
+                            reason: match error {
+                                seeky_core::InferError::Cancelled => JobErrorKind::Busy,
+                                _ => JobErrorKind::Inference,
+                            },
+                            attempts: job.attempts,
                         },
-                        attempts: job.attempts,
-                    });
+                    ));
                 }
             };
             if vectors.len() != texts.len() {
-                return JobExecution::uncommitted(JobOutcome::Failed {
-                    reason: JobErrorKind::Inference,
-                    attempts: job.attempts,
-                });
+                return super::BatchExecution::single(JobExecution::uncommitted(
+                    JobOutcome::Failed {
+                        reason: JobErrorKind::Inference,
+                        attempts: job.attempts,
+                    },
+                ));
             }
-            let companion_vectors = vectors.split_off(head_len);
-            let entries: Vec<EmbeddedUnit> = slice
-                .iter()
-                .zip(vectors)
-                .map(|(index, vector)| EmbeddedUnit {
+            let mut rest_vectors = vectors.split_off(head_len).into_iter();
+            let mut entries: Vec<EmbeddedUnit> = Vec::with_capacity(
+                head_len
+                    + companions
+                        .iter()
+                        .map(|c| c.cached_entries.len() + c.miss_units.len())
+                        .sum::<usize>(),
+            );
+            for (index, vector) in slice.iter().zip(vectors) {
+                entries.push(EmbeddedUnit {
                     unit: seeky_core::UnitRef::Passage(seeky_core::PassageId(passages[*index].id)),
                     parity_group: String::new(),
                     input: inputs[*index].clone(),
                     values: vector.values,
-                })
-                .collect();
-            embedded += u32::try_from(entries.len()).unwrap_or(u32::MAX);
+                });
+            }
+            embedded += u32::try_from(head_len).unwrap_or(u32::MAX);
             cursor += head_len;
-            let last = cursor == misses.len();
-            let outcome = last.then(|| JobOutcome::Done {
+            if last {
+                let mut companion_completions = Vec::with_capacity(companions.len());
+                for comp in companions {
+                    let comp_embedded = u32::try_from(comp.miss_units.len()).unwrap_or(u32::MAX);
+                    let comp_cached = u32::try_from(comp.cached_entries.len()).unwrap_or(u32::MAX);
+                    entries.extend(comp.cached_entries);
+                    for (passage_id, input) in comp.miss_units {
+                        if let Some(vector) = rest_vectors.next() {
+                            entries.push(EmbeddedUnit {
+                                unit: seeky_core::UnitRef::Passage(passage_id),
+                                parity_group: String::new(),
+                                input,
+                                values: vector.values,
+                            });
+                        }
+                    }
+                    companion_completions.push((
+                        comp.job,
+                        JobOutcome::Done {
+                            passages: u32::try_from(comp.passages).unwrap_or(u32::MAX),
+                            embedded: comp_embedded,
+                            cached: comp_cached,
+                        },
+                    ));
+                }
+                let outcome = JobOutcome::Done {
+                    passages: u32::try_from(passages.len()).unwrap_or(u32::MAX),
+                    embedded,
+                    cached: hits,
+                };
+                return self.commit_batch_async(
+                    job,
+                    generation,
+                    entries,
+                    outcome,
+                    companion_completions,
+                    ocr,
+                );
+            }
+            let execution = self.commit_vectors(job, generation, entries, None, true);
+            if execution.partial {
+                continue;
+            }
+            return super::BatchExecution::single(execution);
+        }
+        super::BatchExecution::single(
+            JobExecution::uncommitted(JobOutcome::Done {
                 passages: u32::try_from(passages.len()).unwrap_or(u32::MAX),
                 embedded,
                 cached: hits,
-            });
-            let execution = self.commit_vectors(job, generation, entries, outcome, true);
-            if !companions.is_empty() {
-                self.cache_companions(generation, companions, companion_vectors);
-            }
-            if execution.partial {
-                // This window committed; the next one continues in passage
-                // order until every cache-missing passage has a vector
-                // (SPEC-0007-R17, R19).
-                continue;
-            }
-            return execution;
-        }
-        JobExecution::uncommitted(JobOutcome::Done {
-            passages: u32::try_from(passages.len()).unwrap_or(u32::MAX),
-            embedded,
-            cached: hits,
-        })
+            })
+            .with_ocr(ocr),
+        )
     }
 
-    /// Cache-missing embedding inputs of the next ready semantic jobs that may
-    /// share the head job's window (SPEC-0007-R19 v0.6): the same generation
-    /// (a bind-on-claim row counts when the generation is active), no lower
-    /// priority than the head, not cancelled, not a source file, and with its
-    /// fast job settled, so the passages are the committed version. At most
-    /// `room` inputs, in claim order, without inputs the head already embeds.
-    fn companion_inputs(
+    /// Whole companion semantic jobs whose cache-missing passages fit in `room`
+    /// and the current token budget, so they can be embedded and committed in
+    /// the same `CommitEmbeddings` transaction as the head job.
+    #[allow(clippy::too_many_arguments)]
+    fn collect_companions(
         &self,
         job: &IndexJob,
         generation: GenerationId,
         space_key: &str,
         room: usize,
-        head_inputs: &std::collections::HashSet<&str>,
-    ) -> Vec<String> {
+        hint: &seeky_core::GovernorHint,
+        combined_texts: &mut Vec<String>,
+        skip_ids: &std::collections::HashSet<seeky_core::JobId>,
+    ) -> Vec<CompanionJob> {
         let Ok(snapshot) = self.store.read() else {
             return Vec::new();
         };
@@ -613,6 +668,7 @@ impl FileLaneExecutor {
         }
         candidates.retain(|candidate| {
             candidate.id != job.id
+                && !skip_ids.contains(&candidate.id)
                 && candidate.priority <= job.priority
                 && !self.control.is_cancelled(&JobKey::of(candidate))
                 && super::ingress::class_of_rel_path(candidate.rel_path.as_str())
@@ -621,10 +677,21 @@ impl FileLaneExecutor {
         candidates
             .sort_by_key(|candidate| (candidate.priority, candidate.enqueued_at_ms, candidate.id));
         candidates.dedup_by_key(|candidate| candidate.id);
-        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let mut out = Vec::new();
+
+        let mut roots: std::collections::HashMap<seeky_core::RootId, PathBuf> =
+            std::collections::HashMap::new();
+        struct PreparedCandidate {
+            job: IndexJob,
+            passages: Vec<(seeky_core::PassageId, String)>,
+            req_start: usize,
+            req_len: usize,
+        }
+        let mut prepared = Vec::new();
+        let mut all_requests: Vec<EmbedRequest> = Vec::new();
+        let passage_cap = room.saturating_mul(2).max(16);
+
         for candidate in candidates {
-            if out.len() >= room {
+            if all_requests.len() >= passage_cap {
                 break;
             }
             let fast_pending = matches!(
@@ -639,10 +706,17 @@ impl FileLaneExecutor {
             if fast_pending {
                 continue;
             }
-            let Ok(Some(root)) = snapshot.get_root(&candidate.root_id) else {
-                continue;
+            let root_path = if let Some(path) = roots.get(&candidate.root_id) {
+                path.clone()
+            } else {
+                let Ok(Some(root)) = snapshot.get_root(&candidate.root_id) else {
+                    continue;
+                };
+                let p = PathBuf::from(root.path);
+                roots.insert(candidate.root_id.clone(), p.clone());
+                p
             };
-            let mut path = PathBuf::from(root.path);
+            let mut path = root_path;
             for component in candidate.rel_path.as_str().split('/') {
                 if !component.is_empty() {
                     path.push(component);
@@ -658,57 +732,116 @@ impl FileLaneExecutor {
             let Ok(passages) = snapshot.passages_for_file(file) else {
                 continue;
             };
-            let requests: Vec<EmbedRequest> = passages
-                .iter()
-                .map(|passage| EmbedRequest {
-                    unit: seeky_core::UnitRef::Passage(seeky_core::PassageId(passage.id)),
-                    input: embedding_input(passage.heading_path.as_deref(), &passage.text),
-                })
-                .collect();
-            let Ok(lookups) = snapshot.lookup_embeddings(space_key, &requests) else {
+            if passages.is_empty() || passages.len() > room {
                 continue;
-            };
-            for (request, lookup) in requests.into_iter().zip(lookups) {
-                if out.len() >= room {
-                    break;
+            }
+            let req_start = all_requests.len();
+            let mut pairs = Vec::with_capacity(passages.len());
+            for passage in passages {
+                let pid = seeky_core::PassageId(passage.id);
+                let input = embedding_input(passage.heading_path.as_deref(), &passage.text);
+                all_requests.push(EmbedRequest {
+                    unit: seeky_core::UnitRef::Passage(pid),
+                    input: input.clone(),
+                });
+                pairs.push((pid, input));
+            }
+            let req_len = pairs.len();
+            prepared.push(PreparedCandidate {
+                job: candidate,
+                passages: pairs,
+                req_start,
+                req_len,
+            });
+        }
+
+        if all_requests.is_empty() {
+            return Vec::new();
+        }
+        let Ok(lookups) = snapshot.lookup_embeddings(space_key, &all_requests) else {
+            return Vec::new();
+        };
+
+        let mut out = Vec::new();
+        let mut used_misses = 0usize;
+        for cand in prepared {
+            let slice = &lookups[cand.req_start..cand.req_start + cand.req_len];
+            let mut cached_entries = Vec::new();
+            let mut miss_units = Vec::new();
+            for ((pid, input), lookup) in cand.passages.into_iter().zip(slice.iter()) {
+                match lookup {
+                    seeky_store::CacheLookup::Hit(values) => {
+                        cached_entries.push(EmbeddedUnit {
+                            unit: seeky_core::UnitRef::Passage(pid),
+                            parity_group: String::new(),
+                            input,
+                            values: values.as_ref().to_vec(),
+                        });
+                    }
+                    seeky_store::CacheLookup::Miss => {
+                        miss_units.push((pid, input));
+                    }
                 }
-                if matches!(lookup, seeky_store::CacheLookup::Miss)
-                    && !head_inputs.contains(request.input.as_str())
-                    && seen.insert(request.input.clone())
-                {
-                    out.push(request.input);
-                }
+            }
+            if used_misses + miss_units.len() > room {
+                continue;
+            }
+            let prev_len = combined_texts.len();
+            for (_, input) in &miss_units {
+                combined_texts.push(input.clone());
+            }
+            if plan_window(combined_texts, hint).len() < combined_texts.len() {
+                combined_texts.truncate(prev_len);
+                break;
+            }
+            used_misses += miss_units.len();
+            let comp_hits = cached_entries.len() as u64;
+            let comp_misses = miss_units.len() as u64;
+            self.metrics.hits.fetch_add(comp_hits, Ordering::Relaxed);
+            self.metrics
+                .misses
+                .fetch_add(comp_misses, Ordering::Relaxed);
+            if comp_hits > 0 {
+                self.metrics.reused.fetch_add(comp_hits, Ordering::Relaxed);
+            }
+            out.push(CompanionJob {
+                job: cand.job,
+                passages: cand.req_len,
+                cached_entries,
+                miss_units,
+            });
+            if used_misses >= room {
+                break;
             }
         }
         out
     }
 
-    /// Store the companions' vectors in the embedding cache only: no vector
-    /// entry and no job completion, so each companion job still commits its
-    /// own file through the cache-hit path (SPEC-0007-R19 v0.6, R22). A failed
-    /// write only costs that job a re-embedding, so it is logged, not raised.
-    fn cache_companions(
+    fn commit_batch_async(
         &self,
+        job: &IndexJob,
         generation: GenerationId,
-        inputs: Vec<String>,
-        vectors: Vec<seeky_core::TaggedVector>,
-    ) {
-        let entries: Vec<(String, Vec<f32>)> = inputs
-            .into_iter()
-            .zip(vectors)
-            .map(|(input, vector)| (input, vector.values))
-            .collect();
-        // Waited for, so the next claim of a companion job sees the cache.
-        if let Err(error) = self
-            .store
-            .writer()
-            .submit(WriteCommand::CacheEmbeddings {
-                generation,
-                entries,
-            })
-            .and_then(seeky_store::Pending::wait)
-        {
-            tracing::warn!(error = %error, "companion embeddings were not cached");
+        entries: Vec<EmbeddedUnit>,
+        outcome: JobOutcome,
+        companions: Vec<(IndexJob, JobOutcome)>,
+        ocr: Option<seeky_core::OcrJobSummary>,
+    ) -> super::BatchExecution {
+        let mut jobs_done = Vec::with_capacity(1 + companions.len());
+        jobs_done.push(job.id);
+        for (comp, _) in &companions {
+            jobs_done.push(comp.id);
+        }
+        match self.store.writer().submit(WriteCommand::CommitEmbeddings {
+            generation,
+            entries,
+            jobs_done,
+        }) {
+            Ok(pending) => super::BatchExecution {
+                head: JobExecution::committed(outcome).with_ocr(ocr),
+                companions,
+                pending_commit: Some(pending),
+            },
+            Err(error) => super::BatchExecution::single(commit_failure(&error, job.attempts)),
         }
     }
 
@@ -757,6 +890,13 @@ impl FileLaneExecutor {
     }
 }
 
+struct CompanionJob {
+    job: IndexJob,
+    passages: usize,
+    cached_entries: Vec<EmbeddedUnit>,
+    miss_units: Vec<(seeky_core::PassageId, String)>,
+}
+
 impl LaneExecutor for FileLaneExecutor {
     fn execute(&self, job: &IndexJob) -> JobExecution {
         let _span = tracing::info_span!(
@@ -774,6 +914,29 @@ impl LaneExecutor for FileLaneExecutor {
                 JobExecution::uncommitted(JobOutcome::Skipped {
                     reason: JobErrorKind::Unsupported,
                 })
+            }
+        }
+    }
+
+    fn execute_batch(
+        &self,
+        job: &IndexJob,
+        skip_ids: &std::collections::HashSet<seeky_core::JobId>,
+    ) -> super::BatchExecution {
+        let _span = tracing::info_span!(
+            "index.job",
+            lane = job.lane.as_str(),
+            trigger = job.trigger.as_str(),
+            attempts = job.attempts,
+        )
+        .entered();
+        match job.lane {
+            Lane::Fast => super::BatchExecution::single(self.fast(job)),
+            Lane::Semantic => self.semantic_batch(job, skip_ids),
+            Lane::Visual => {
+                super::BatchExecution::single(JobExecution::uncommitted(JobOutcome::Skipped {
+                    reason: JobErrorKind::Unsupported,
+                }))
             }
         }
     }

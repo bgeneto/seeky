@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-02",
+  "title": "Semantic lane and SQLite writer pipeline optimization (sdc-s before/after)",
+  "baseline_commit": "b827c23",
+  "corpus": {
+    "id": "sdc-s",
+    "documents": 8110,
+    "chunks": 8344
+  },
+  "host": {
+    "os": "Windows 11 x64",
+    "cpu": "Intel Core Ultra 7 265KF (20 threads)",
+    "gpu": "NVIDIA GeForce RTX 3090 (24 GiB, driver 610.88)",
+    "ort_provider_webgpu": "0.6.0 (D3D12)",
+    "model": "bekko-a8m/c721113d (text-published_mixed)"
+  },
+  "optimizations": [
+    "Multi-file CommitEmbeddings in a single SQLite transaction (head + whole companions)",
+    "1-deep asynchronous overlap between semantic embedding and SQLite writer commit",
+    "Eliminated N+1 store lookups in companion_inputs (per-window root map + batched lookup_embeddings)",
+    "SQLite writer PRAGMAs: temp_store=MEMORY, cache_size=-32000"
+  ],
+  "before": {
+    "cpu": {
+      "config": "tools/seeky-bench/configs/b0-poc-cpu.json",
+      "runs": [
+        { "run": 1, "engine_ms": 82034, "wall_s": 88.91, "documents": 8110, "chunks": 8344, "chunks_per_s": 101.7 },
+        { "run": 2, "engine_ms": 84635, "wall_s": 87.66, "documents": 8110, "chunks": 8344, "chunks_per_s": 98.6 }
+      ],
+      "mean_engine_ms": 83335,
+      "mean_wall_s": 88.29,
+      "mean_chunks_per_s": 100.1
+    },
+    "webgpu": {
+      "config": "tools/seeky-bench/configs/webgpu-bekko.json",
+      "runs": [
+        { "run": 1, "engine_ms": 52350, "wall_s": 55.56, "documents": 8110, "chunks": 8344, "chunks_per_s": 159.4 },
+        { "run": 2, "engine_ms": 52595, "wall_s": 55.69, "documents": 8110, "chunks": 8344, "chunks_per_s": 158.6 }
+      ],
+      "mean_engine_ms": 52473,
+      "mean_wall_s": 55.63,
+      "mean_chunks_per_s": 159.0
+    }
+  },
+  "after": {
+    "cpu": {
+      "config": "tools/seeky-bench/configs/b0-poc-cpu.json",
+      "runs": [
+        { "run": 1, "engine_ms": 75004, "wall_s": 82.05, "documents": 8110, "chunks": 8344, "chunks_per_s": 111.2 },
+        { "run": 2, "engine_ms": 72534, "wall_s": 75.55, "documents": 8110, "chunks": 8344, "chunks_per_s": 115.0 }
+      ],
+      "mean_engine_ms": 73769,
+      "mean_wall_s": 78.80,
+      "mean_chunks_per_s": 113.1
+    },
+    "webgpu": {
+      "config": "tools/seeky-bench/configs/webgpu-bekko.json",
+      "runs": [
+        { "run": 1, "engine_ms": 30127, "wall_s": 33.29, "documents": 8110, "chunks": 8344, "chunks_per_s": 277.0, "gpu_util_mean_pct": 27.8, "gpu_util_max_pct": 79, "vram_peak_mib": 6533 },
+        { "run": 2, "engine_ms": 28781, "wall_s": 32.09, "documents": 8110, "chunks": 8344, "chunks_per_s": 289.9, "gpu_util_mean_pct": 20.1, "gpu_util_max_pct": 47, "vram_peak_mib": 6056 }
+      ],
+      "mean_engine_ms": 29454,
+      "mean_wall_s": 32.69,
+      "mean_chunks_per_s": 283.3
+    }
+  },
+  "delta": {
+    "cpu_engine_time_pct": -11.5,
+    "cpu_throughput_speedup": 1.13,
+    "webgpu_engine_time_pct": -43.9,
+    "webgpu_throughput_speedup": 1.78,
+    "webgpu_vs_cpu_before": 1.59,
+    "webgpu_vs_cpu_after": 2.50
+  }
+}

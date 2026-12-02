@@ -782,6 +782,76 @@ fn small_files_share_one_window() -> common::TestResult {
     Ok(())
 }
 
+// SPEC-0007-R19: whole companion files bundled into one semantic window commit
+// in the same store transaction as the head job and each emits JobFinished.
+#[test]
+fn companions_commit_in_single_transaction_and_emit_job_finished() -> common::TestResult {
+    let test_dir = TestDir::new("two-speed-companion-batch-commit")?;
+    let corpus = test_dir.join("corpus");
+    for (name, from) in [
+        ("alpha.txt", 0),
+        ("beta.txt", 10),
+        ("gamma.txt", 20),
+        ("delta.txt", 30),
+    ] {
+        let text = (from..from + 2).map(paragraph).collect::<String>();
+        write(&corpus.join(name), &text)?;
+    }
+    let recorder = Arc::new(Recorder::default());
+    let gate = Gate::new();
+    let embedder = FakeEmbedder::new(recorder.clone()).park_at(0, gate.clone());
+    let engine = fake_engine(&test_dir, Arc::new(embedder))?;
+    let root = engine.add_root(&corpus)?;
+    let control = engine.index_control();
+    let events = control.subscribe();
+
+    submit(&engine, &root.id, "alpha.txt", ChangeKind::Created);
+    assert!(gate.wait_entered(Duration::from_secs(20)));
+    for name in ["beta.txt", "gamma.txt", "delta.txt"] {
+        submit(&engine, &root.id, name, ChangeKind::Created);
+    }
+    assert!(wait_until(|| {
+        let status = control.status();
+        status.lanes[0].pending == 0
+            && status.lanes[0].in_flight == 0
+            && status
+                .coverage
+                .iter()
+                .any(|coverage| coverage.files_total >= 4)
+    }));
+    gate.release();
+    assert!(wait_until(|| coverage_complete(&engine, 4)));
+    assert!(wait_until(|| {
+        let status = control.status();
+        status.lanes[1].pending == 0 && status.lanes[1].in_flight == 0
+    }));
+    engine.shutdown()?;
+
+    let calls = recorder.calls.lock().unwrap().clone();
+    assert_eq!(
+        calls.len(),
+        2,
+        "beta, gamma, and delta share one semantic window: {calls:?}"
+    );
+    let mut semantic_done = 0usize;
+    while let Ok(event) = events.try_recv() {
+        if matches!(
+            event,
+            seeky_core::IndexerEvent::JobFinished {
+                lane: seeky_core::Lane::Semantic,
+                ..
+            }
+        ) {
+            semantic_done += 1;
+        }
+    }
+    assert_eq!(
+        semantic_done, 4,
+        "head and every bundled companion must emit JobFinished after commit"
+    );
+    Ok(())
+}
+
 /// Each file appears as one contiguous run, its passages in passage order.
 fn assert_file_runs_in_passage_order(test_dir: &TestDir, call: &[String]) {
     assert!(!call.is_empty());
