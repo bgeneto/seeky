@@ -28,6 +28,14 @@ roadmap (§6), with the date.
   restart required), and allows removing the pack in Optional packs.
 
 ### Changed
+- Reworked the desktop search workspace with compact top navigation, a
+  search-only query bar, denser result rows, and a resizable preview.
+  Search history is available before typing and Ctrl+K or Command+K
+  focuses the search field from any view. Search tips sit in the status
+  bar. Local Files gives folder management priority over the optional
+  semantic model download.
+- Folder and provider confirmations now appear in a nine-second toast with
+  a countdown bar that pauses while hovered or focused.
 - Semantic indexing pipeline and SQLite writer throughput optimizations
   (`crates/seeky-engine`, `crates/seeky-store`): whole companion files
   bundled into a semantic window now commit in a single multi-file

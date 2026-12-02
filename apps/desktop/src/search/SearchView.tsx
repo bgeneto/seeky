@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
 } from "react";
 import { Icon } from "../components/Icon.tsx";
 import { useI18n } from "../i18n/I18nProvider.tsx";
@@ -48,12 +49,13 @@ type SearchViewProps = {
   onOpenPreview: (row: ResultRow) => void;
   /** The roots the folder filter can scope to. */
   roots: readonly Root[];
+  idle?: ReactNode;
 };
 
 function pageSizeOf(list: HTMLDivElement | null): number {
   const first = list?.querySelector<HTMLElement>("[role='option']");
   if (!list || !first) return DEFAULT_PAGE_SIZE;
-  const row = first.getBoundingClientRect().height + 8; // + .result-list gap
+  const row = first.getBoundingClientRect().height;
   if (row <= 0) return DEFAULT_PAGE_SIZE;
   return Math.max(1, Math.floor(list.clientHeight / row));
 }
@@ -84,6 +86,7 @@ export function SearchView({
   controller,
   onOpenPreview,
   roots,
+  idle,
 }: SearchViewProps) {
   const { i18n } = useI18n();
   const { t } = i18n;
@@ -98,6 +101,14 @@ export function SearchView({
 
   const listRef = useRef<HTMLDivElement>(null);
   const retryRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (selectedIndex >= 0 && document.activeElement === listRef.current) {
+      document
+        .getElementById(`search-row-${selectedIndex}`)
+        ?.scrollIntoView?.({ block: "nearest" });
+    }
+  }, [selectedIndex]);
 
   // R58: one polite live region, announced once per stage settle and once for
   // the final count. The visible line may update with every emission, but the
@@ -163,19 +174,23 @@ export function SearchView({
   }
 
   function open(rowKey: string, row: ResultRow) {
+    listRef.current?.focus();
     controller.select(rowKey);
     controller.recordReveal();
     onOpenPreview(row);
   }
 
   const line = statusText(i18n, state);
+  const hasQuery = state.draft.trim() !== "";
 
   return (
     <div className="search-view">
-      {/* R58: one heading order; the list follows the page's h1 and h2. */}
-      <h2 className="sr-only">{t("search.results.label")}</h2>
-      <FilterBar controller={controller} roots={roots} />
-      <HistoryDisclosure controller={controller} />
+      <FilterBar
+        controller={controller}
+        roots={roots}
+        history={<HistoryDisclosure controller={controller} />}
+      />
+      {!hasQuery && idle}
 
       {notices.busy !== null && (
         <div className="banner notice" role="status">
@@ -210,10 +225,15 @@ export function SearchView({
         {announcement}
       </span>
 
-      <div className="results-head">
-        <span>{line}</span>
-        {searching && <span className="spinner" />}
-      </div>
+      {hasQuery && (
+        <div className="results-head">
+          <h2>{t("search.results.label")}</h2>
+          <div className="result-meta">
+            <span>{line}</span>
+            {searching && <span className="spinner" aria-hidden="true" />}
+          </div>
+        </div>
+      )}
 
       {searching && rows.length === 0 && (
         <div className="empty-state" aria-busy="true">
@@ -233,7 +253,7 @@ export function SearchView({
         </div>
       )}
 
-      {rows.length > 0 && (
+      {hasQuery && rows.length > 0 && (
         <div
           ref={listRef}
           id="search-results"
@@ -266,21 +286,28 @@ export function SearchView({
                 </div>
                 <div className="result-body">
                   <div className="result-title-row">
-                    <span className="result-title">{hit.title}</span>
-                    <span className="score">
+                    <span className="result-title" title={hit.title}>
+                      {hit.title}
+                    </span>
+                    <span className="score" title={t("search.result.score")}>
                       {i18n.number(hit.score, {
                         minimumFractionDigits: 2,
                         maximumFractionDigits: 2,
                       })}
                     </span>
                   </div>
-                  <div className="result-path">
-                    {parentPath(hit.path)} · {hit.ext.toUpperCase()}
+                  <div className="result-detail">
+                    <span className="result-format">
+                      {hit.ext.toUpperCase()}
+                    </span>
                     {hit.page
-                      ? ` · ${t("search.result.page", {
+                      ? t("search.result.page", {
                           page: i18n.number(hit.page, { useGrouping: false }),
-                        })}`
-                      : ""}
+                        })
+                      : null}
+                    <span className="result-path" title={hit.path}>
+                      {parentPath(hit.path)}
+                    </span>
                   </div>
                   {/* The engine's snippet is plain text: no markup, no
                       client-side re-slicing (WP-7.7 adds segments). */}

@@ -9,6 +9,7 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
+import { Icon } from "../components/Icon.tsx";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import type { SearchController } from "./controller.ts";
 import {
@@ -195,11 +196,12 @@ export function HistoryDisclosure({ controller }: HistoryDisclosureProps) {
         ref={disclosureRef}
         id="search-history-toggle"
         type="button"
-        className="history-toggle"
+        className="ghost-button history-toggle"
         aria-expanded={state.historyOpen}
         aria-controls="search-history-panel"
         onClick={() => void controller.toggleHistory()}
       >
+        <Icon name="history" />
         {t("search.history.label")}
       </button>
 
@@ -276,12 +278,13 @@ export function HistoryDisclosure({ controller }: HistoryDisclosureProps) {
                         className="history-delete"
                         tabIndex={-1}
                         aria-label={t("search.history.action.delete")}
+                        title={t("search.history.action.delete")}
                         onClick={(event) => {
                           event.stopPropagation();
                           void deleteRow(index, entry.id);
                         }}
                       >
-                        {t("search.history.action.delete")}
+                        <Icon name="x" />
                       </button>
                     </div>
                   );

@@ -10,9 +10,10 @@ export function basename(path: string): string {
 
 /** The last two parent segments of an engine path, for the result subtitle. */
 export function parentPath(path: string): string {
-  const parts = path.split(/[\\/]/);
+  const windows = !path.startsWith("/") && path.includes("\\");
+  const parts = windows ? path.split(/[\\/]/) : path.split("/");
   parts.pop();
-  return parts.slice(-2).join("\\");
+  return parts.slice(-2).join(windows ? "\\" : "/");
 }
 
 /** Strips a Windows verbatim prefix so a displayed path reads normally. */

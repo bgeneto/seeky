@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -10,8 +11,9 @@ import {
 import "./App.css";
 import type { DesktopApi } from "./api/desktop.ts";
 import type { HitSnippet } from "./api/types.ts";
-import { engineName, noticeText, type Notice } from "./app/viewModel.ts";
+import { noticeText, type Notice } from "./app/viewModel.ts";
 import { Icon } from "./components/Icon.tsx";
+import { Toast } from "./components/Toast.tsx";
 import { useI18n } from "./i18n/I18nProvider";
 import type { MessageKey } from "./i18n/messages";
 import { OPERATION_ERROR_KEYS } from "./i18n/operations";
@@ -29,7 +31,7 @@ import {
   maxPreviewWidth,
   parsePreviewWidth,
 } from "./layout/previewWidth";
-import { basename, cleanPath } from "./lib/paths.ts";
+import { basename } from "./lib/paths.ts";
 import { Onboarding } from "./onboarding/Onboarding.tsx";
 import {
   ONBOARDING_KEY,
@@ -65,9 +67,21 @@ function App({ api }: { api: DesktopApi }) {
   const theme = useTheme();
   const { t } = i18n;
   const [view, setView] = useState<View>("search");
+  const queryRef = useRef<HTMLInputElement>(null);
+  const helpRef = useRef<HTMLButtonElement>(null);
+  const openedHelp = useRef(false);
   // Raw IPC errors are diagnostic data; the UI shows an operation message (R8).
   const [error, setError] = useState<MessageKey | null>(null);
-  const [notice, setNotice] = useState<Notice | null>(null);
+  const [toast, setToast] = useState<{ id: number; notice: Notice } | null>(
+    null,
+  );
+  const toastSequence = useRef(0);
+  const showToast = useCallback((notice: Notice) => {
+    setToast({ id: ++toastSequence.current, notice });
+  }, []);
+  const dismissToast = useCallback((id: number) => {
+    setToast((current) => (current?.id === id ? null : current));
+  }, []);
   const [selected, setSelected] = useState<DocumentView | null>(null);
   // The preview target: a hit identity plus the snippet of its last emission
   // (R49, R50). It follows the identity, so a reorder never shows the wrong
@@ -103,6 +117,9 @@ function App({ api }: { api: DesktopApi }) {
     [api],
   );
   const indexing = useIndexingState(indexingController);
+  useEffect(() => {
+    if (indexing.notice !== null) showToast(indexing.notice);
+  }, [indexing.notice, showToast]);
   const status = indexing.status;
   const health = status?.health;
   const progress = indexing.progress;
@@ -151,6 +168,12 @@ function App({ api }: { api: DesktopApi }) {
   function closeTour() {
     layoutStore.write(ONBOARDING_KEY, "done");
     setTour(null);
+    if (openedHelp.current) {
+      openedHelp.current = false;
+      helpRef.current?.focus();
+    } else {
+      queryRef.current?.focus();
+    }
   }
 
   function contentWidth() {
@@ -243,6 +266,25 @@ function App({ api }: { api: DesktopApi }) {
   }, [search.busy]);
 
   useEffect(() => {
+    function focusSearch(event: KeyboardEvent) {
+      if (
+        !(event.ctrlKey || event.metaKey) ||
+        event.altKey ||
+        event.shiftKey ||
+        event.key.toLowerCase() !== "k" ||
+        document.querySelector('[role="dialog"][aria-modal="true"]')
+      ) {
+        return;
+      }
+      event.preventDefault();
+      setView("search");
+      queryRef.current?.focus();
+    }
+    document.addEventListener("keydown", focusSearch);
+    return () => document.removeEventListener("keydown", focusSearch);
+  }, []);
+
+  useEffect(() => {
     if (view !== "search") {
       setSelected(null);
       setPreview(null);
@@ -322,7 +364,7 @@ function App({ api }: { api: DesktopApi }) {
     try {
       const info = await api.probeBackend(backend);
       await indexingController.refresh();
-      setNotice({
+      showToast({
         key: "settings.backend.noticeReady",
         values: { backend: info.backend, device: info.device },
       });
@@ -390,34 +432,37 @@ function App({ api }: { api: DesktopApi }) {
 
   const counts = status?.counts;
   const documents = counts?.documents ?? 0;
-  const chunks = counts?.chunks ?? 0;
-  const engineLabel = engineName(i18n, status);
-  // The Folders controller owns its own notices and errors; one banner shows
-  // whichever arrived last, and dismissing clears both.
-  const bannerError = error ?? indexing.error;
-  const bannerNotice = notice ?? indexing.notice;
+  const hasFolders = indexing.roots.length > 0;
+  const indexingActive = progress !== null || Boolean(health?.indexing);
+  const indexIssue =
+    folders.health.hasRecordedError || folders.health.errors > 0;
+  const mac = navigator.platform.startsWith("Mac");
+  const bannerError = error ?? (view === "files" ? indexing.error : null);
 
   return (
     <div className="shell">
-      <aside className="sidebar">
+      <header className="app-header">
         <div className="brand">
           <img className="brand-mark" src="/seeky.png" alt="" />
           <span className="brand-name">
             seeky<span className="brand-dot">.</span>
           </span>
         </div>
-        <div className="brand-tag">{t("common.brand.tagline")}</div>
-
-        <nav className="nav">
+        <nav className="nav" aria-label={t("nav.label")}>
           <button
             className={view === "search" ? "nav-item active" : "nav-item"}
-            onClick={() => setView("search")}
+            aria-current={view === "search" ? "page" : undefined}
+            onClick={() => {
+              setView("search");
+              queryRef.current?.focus();
+            }}
           >
             <Icon name="search" />
             {t("nav.search")}
           </button>
           <button
             className={view === "files" ? "nav-item active" : "nav-item"}
+            aria-current={view === "files" ? "page" : undefined}
             onClick={() => setView("files")}
           >
             <Icon name="folder" />
@@ -425,75 +470,75 @@ function App({ api }: { api: DesktopApi }) {
           </button>
           <button
             className={view === "settings" ? "nav-item active" : "nav-item"}
+            aria-current={view === "settings" ? "page" : undefined}
             onClick={() => setView("settings")}
           >
             <Icon name="sliders" />
             {t("nav.settings")}
           </button>
         </nav>
-
-        <div className="sidebar-spacer" />
-        <div className="backend-card">
-          <div className="backend-card-label">
-            <Icon name="bolt" />
-            {t("common.inference.label")}
-          </div>
-          <div className="backend-card-value">{engineLabel}</div>
-          <div className="backend-card-detail">
-            {status?.engine?.detail ?? t("common.status.notLoaded")}
-          </div>
-        </div>
-        <div className="sidebar-foot">
-          <span>{t("common.count.files", { count: documents })}</span>
-          <span>{t("common.count.chunks", { count: chunks })}</span>
-        </div>
-      </aside>
+      </header>
 
       <main className="main">
         {/* R58: every view shares one h1 and one heading order. */}
         <h1 className="sr-only">{t("window.title")}</h1>
-        <header className="topbar">
-          <div className="searchbox">
-            <Icon name="search" />
-            <input
-              id="search-query"
-              value={query}
-              onChange={(event) =>
-                searchController.setDraft(event.target.value)
-              }
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  void searchController.submit();
-                } else if (event.key === "Escape") {
-                  event.preventDefault();
-                  void searchController.escape();
+        {view === "search" && (
+          <div className="topbar" role="search">
+            <div className="searchbox">
+              <Icon name="search" />
+              <input
+                id="search-query"
+                ref={queryRef}
+                value={query}
+                onChange={(event) =>
+                  searchController.setDraft(event.target.value)
                 }
-              }}
-              placeholder={t("search.input.placeholder")}
-              autoComplete="off"
-              autoCorrect="off"
-              autoCapitalize="off"
-              aria-autocomplete="none"
-              spellCheck={false}
-              autoFocus
-            />
-            {searching && <span className="spinner" />}
-            {query && !searching && (
-              <button
-                className="clear"
-                onClick={() => void searchController.clear()}
-                aria-label={t("search.input.action.clear")}
-              >
-                <Icon name="x" />
-              </button>
-            )}
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing) return;
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    void searchController.submit();
+                  } else if (event.key === "Escape") {
+                    event.preventDefault();
+                    void searchController.escape();
+                  } else if (event.key === "ArrowDown") {
+                    const list = document.getElementById("search-results");
+                    if (list) {
+                      event.preventDefault();
+                      list.focus();
+                    }
+                  }
+                }}
+                aria-label={t("search.input.label")}
+                aria-keyshortcuts="Control+K Meta+K"
+                placeholder={t("search.input.placeholder")}
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="off"
+                aria-autocomplete="none"
+                spellCheck={false}
+                autoFocus
+              />
+              {searching && <span className="spinner" />}
+              {query && !searching && (
+                <button
+                  type="button"
+                  className="clear"
+                  onClick={() => {
+                    queryRef.current?.focus();
+                    void searchController.clear();
+                  }}
+                  aria-label={t("search.input.action.clear")}
+                >
+                  <Icon name="x" />
+                </button>
+              )}
+              <kbd aria-hidden="true">
+                {mac ? "⌘ K" : t("search.shortcut.control")}
+              </kbd>
+            </div>
           </div>
-          <button className="ghost-button" onClick={() => setView("files")}>
-            <Icon name="folder" />
-            {t("search.action.addFolder")}
-          </button>
-        </header>
+        )}
 
         {bannerError && (
           <div className="banner error" role="alert">
@@ -509,21 +554,6 @@ function App({ api }: { api: DesktopApi }) {
             </button>
           </div>
         )}
-        {bannerNotice && (
-          <div className="banner notice" role="status">
-            <span>{noticeText(i18n, bannerNotice)}</span>
-            <button
-              type="button"
-              onClick={() => {
-                setNotice(null);
-                indexingController.dismissNotice();
-              }}
-            >
-              {t("common.action.dismiss")}
-            </button>
-          </div>
-        )}
-
         <div
           ref={contentRef}
           className={
@@ -531,56 +561,46 @@ function App({ api }: { api: DesktopApi }) {
           }
           style={{ "--preview-width": `${previewWidth}px` } as CSSProperties}
         >
-          <section className="results-area">
+          <section
+            className={
+              view === "search" ? "results-area search-area" : "results-area"
+            }
+          >
             {view === "search" && (
-              <>
-                {!query.trim() && (
-                  <div className="hero">
-                    <div className="hero-kicker">{t("search.hero.kicker")}</div>
-                    <h2>{t("search.hero.title")}</h2>
-                    <p>{t("search.hero.body")}</p>
-                    <div className="hero-actions">
+              <SearchView
+                controller={searchController}
+                onOpenPreview={openPreview}
+                roots={status?.roots ?? []}
+                idle={
+                  <div className="search-start">
+                    <div className="search-start-icon">
+                      <Icon name={hasFolders ? "search" : "folder"} />
+                    </div>
+                    <h2>
+                      {t(
+                        hasFolders
+                          ? "search.start.readyTitle"
+                          : "search.start.setupTitle",
+                      )}
+                    </h2>
+                    <p>
+                      {t(
+                        hasFolders
+                          ? "search.start.readyBody"
+                          : "search.start.setupBody",
+                      )}
+                    </p>
+                    {!hasFolders && (
                       <button
                         className="primary"
                         onClick={() => void addFolder()}
                       >
                         {t("search.hero.action.addFolder")}
                       </button>
-                      <button
-                        className="secondary"
-                        onClick={() => setTour("search")}
-                      >
-                        {t("search.hero.action.tips")}
-                      </button>
-                    </div>
-                    <div className="hero-stats">
-                      <div>
-                        <strong>{i18n.number(documents)}</strong>
-                        <span>{t("search.hero.stats.filesIndexed")}</span>
-                      </div>
-                      <div>
-                        <strong>{i18n.number(chunks)}</strong>
-                        <span>{t("search.hero.stats.semanticChunks")}</span>
-                      </div>
-                      <div>
-                        <strong>
-                          {status?.engine?.backend ??
-                            t("common.status.notAvailable")}
-                        </strong>
-                        <span>{t("search.hero.stats.activeBackend")}</span>
-                      </div>
-                    </div>
+                    )}
                   </div>
-                )}
-
-                {query.trim() && (
-                  <SearchView
-                    controller={searchController}
-                    onOpenPreview={openPreview}
-                    roots={status?.roots ?? []}
-                  />
-                )}
-              </>
+                }
+              />
             )}
 
             {view === "files" && (
@@ -616,7 +636,16 @@ function App({ api }: { api: DesktopApi }) {
           </section>
 
           {preview && view === "search" && (
-            <aside className="preview">
+            <aside
+              className="preview"
+              aria-label={t("preview.kicker")}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  closePreview();
+                }
+              }}
+            >
               <div
                 className="preview-resizer"
                 role="separator"
@@ -644,39 +673,61 @@ function App({ api }: { api: DesktopApi }) {
         </div>
 
         <footer className="statusbar">
-          <div className="status-left">
-            <span className="dot" />
-            {progress || health?.indexing ? (
+          <button
+            type="button"
+            className="status-left"
+            onClick={() => setView("files")}
+            title={t("status.openFolders")}
+          >
+            <span
+              className={`dot ${indexingActive ? "busy" : indexIssue ? "issue" : documents > 0 ? "ready" : ""}`}
+            />
+            {indexingActive ? (
               <span>
                 {progress
                   ? `${t("status.indexingFolder", { folder: basename(progress.file) })} · ${t(bar?.phaseKey ?? "common.state.working")}`
                   : `${t("status.watching")} · ${
                       health?.current_file
-                        ? cleanPath(health.current_file)
+                        ? basename(health.current_file)
                         : t("common.state.applyingChanges")
                     }`}
               </span>
             ) : (
               <span>
-                {t("status.filesSearchable", { count: documents })} ·{" "}
-                {t("common.count.chunks", { count: chunks })}
+                {indexIssue
+                  ? t("status.indexIssue")
+                  : t("status.filesSearchable", { count: documents })}
               </span>
             )}
-          </div>
+          </button>
           {bar?.percent !== null && bar?.percent !== undefined && (
             <div className="progress">
               <div style={{ width: `${bar.percent}%` }} />
             </div>
           )}
-          <div className="status-right">
-            <span>{engineLabel}</span>
-            <span className="status-sep">·</span>
-            <span>
-              {status?.engine?.detail ?? t("common.status.notAvailable")}
-            </span>
-          </div>
+          <button
+            ref={helpRef}
+            type="button"
+            className="icon-button status-help"
+            aria-label={t("search.hero.action.tips")}
+            title={t("search.hero.action.tips")}
+            onClick={() => {
+              openedHelp.current = true;
+              setTour("search");
+            }}
+          >
+            <Icon name="help" />
+          </button>
         </footer>
       </main>
+
+      <Toast
+        notification={
+          toast && { id: toast.id, message: noticeText(i18n, toast.notice) }
+        }
+        dismissLabel={t("common.action.dismiss")}
+        onDismiss={dismissToast}
+      />
 
       {tour !== null && (
         <Onboarding

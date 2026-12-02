@@ -2,7 +2,7 @@
 // as native, keyboard-operable controls and removable chips, and dispatches
 // intents to the controller; it performs no filtering and formats only through
 // the I18n helpers. The list itself is always the engine's.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Icon } from "../components/Icon.tsx";
 import type { MessageKey } from "../i18n/messages.ts";
 import { useI18n } from "../i18n/I18nProvider.tsx";
@@ -42,9 +42,10 @@ type FilterBarProps = {
   controller: SearchController;
   /** The roots the folder predicate can scope to, from `get_status`. */
   roots: readonly Root[];
+  history?: ReactNode;
 };
 
-export function FilterBar({ controller, roots }: FilterBarProps) {
+export function FilterBar({ controller, roots, history }: FilterBarProps) {
   const { i18n } = useI18n();
   const { t } = i18n;
   const state = useSearchState(controller);
@@ -168,8 +169,10 @@ export function FilterBar({ controller, roots }: FilterBarProps) {
           aria-controls="search-filter-panel"
           onClick={() => setOpen((value) => !value)}
         >
+          <Icon name="sliders" />
           {t("search.filter.action.show")}
         </button>
+        {history}
 
         {chips.length > 0 && (
           <div

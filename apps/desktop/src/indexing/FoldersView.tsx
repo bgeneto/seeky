@@ -170,6 +170,7 @@ export function FoldersView({
   const { i18n } = useI18n();
   const { t } = i18n;
   const governor = view.governor;
+  const indexIssue = view.health.hasRecordedError || view.health.errors > 0;
   // One download figure for the whole first-run set (no row per file).
   const download = downloadView({
     plan: view.firstRun?.plan ?? null,
@@ -183,7 +184,6 @@ export function FoldersView({
     <div className="page">
       <div className="page-head">
         <div>
-          <div className="eyebrow">{t("folders.eyebrow")}</div>
           <h2>{t("folders.title")}</h2>
           <p>{t("folders.description")}</p>
         </div>
@@ -202,14 +202,6 @@ export function FoldersView({
         </div>
       </div>
 
-      {view.firstRun !== null && (!download.ready || download.busy) && (
-        <FirstRunPanel
-          plan={view.firstRun.plan}
-          download={download}
-          onApply={onApplyFirstRun}
-        />
-      )}
-
       <div className="root-list">
         {view.empty && (
           <div className="empty-state">
@@ -225,7 +217,9 @@ export function FoldersView({
             </div>
             <div className="root-body">
               <div className="root-title">{row.name}</div>
-              <div className="root-path">{row.path}</div>
+              <div className="root-path" title={row.path}>
+                {row.path}
+              </div>
               <div className="root-meta">
                 {t("folders.root.meta.documents", {
                   count: row.documents,
@@ -265,6 +259,90 @@ export function FoldersView({
           </div>
         ))}
       </div>
+
+      <div className="health-panel">
+        <div className="health-heading">
+          <div>
+            <div className="panel-heading">{t("folders.health.title")}</div>
+          </div>
+          <div className="health-actions">
+            {view.health.indexing && (
+              <button className="ghost-button" onClick={onCancel}>
+                {t("folders.health.action.cancel")}
+              </button>
+            )}
+            <span
+              className={`health-state ${view.health.indexing || indexIssue ? "busy" : ""}`}
+            >
+              {t(
+                indexIssue && !view.health.indexing
+                  ? "folders.health.state.issue"
+                  : view.health.stateKey,
+              )}
+            </span>
+          </div>
+        </div>
+        <div className="health-grid health-metrics">
+          <div>
+            <span>{t("folders.health.pending")}</span>
+            <strong>{i18n.number(view.health.pending)}</strong>
+          </div>
+          <div>
+            <span>{t("folders.health.skipped")}</span>
+            <strong>{i18n.number(view.health.skipped)}</strong>
+          </div>
+          <div>
+            <span>{t("folders.health.errors")}</span>
+            <strong>{i18n.number(view.health.errors)}</strong>
+          </div>
+          <div>
+            <span>{t("folders.health.lastIndexed")}</span>
+            <strong>
+              {view.health.lastIndexedAt === null
+                ? t("common.time.never")
+                : i18n.dateTime(view.health.lastIndexedAt)}
+            </strong>
+          </div>
+          <div>
+            <span>{t("folders.health.issues")}</span>
+            <strong>
+              {t("folders.health.extractionIssues", {
+                count: view.health.extractionIssues,
+              })}
+            </strong>
+          </div>
+        </div>
+        {view.health.indexing && view.progress && (
+          <div className="health-current">
+            {t(view.progress.phaseKey)}
+            {view.progress.percent !== null && (
+              <span
+                className="coverage-bar"
+                role="progressbar"
+                aria-label={t(view.progress.phaseKey)}
+                aria-valuenow={view.progress.percent}
+              >
+                <span
+                  className="coverage-fill"
+                  style={{ width: `${view.progress.percent}%` }}
+                />
+              </span>
+            )}
+          </div>
+        )}
+        {view.health.hasRecordedError && (
+          <div className="health-error">{t("folders.health.lastError")}</div>
+        )}
+        <p className="health-hint">{t("folders.health.hint")}</p>
+      </div>
+
+      {view.firstRun !== null && (!download.ready || download.busy) && (
+        <FirstRunPanel
+          plan={view.firstRun.plan}
+          download={download}
+          onApply={onApplyFirstRun}
+        />
+      )}
 
       <div className="health-panel">
         <div className="health-heading">
@@ -368,73 +446,6 @@ export function FoldersView({
           onRepair={onRepair}
         />
       )}
-
-      <div className="health-panel">
-        <div className="health-heading">
-          <div>
-            <div className="panel-heading">{t("folders.health.title")}</div>
-          </div>
-          <div className="health-actions">
-            {view.health.indexing && (
-              <button className="ghost-button" onClick={onCancel}>
-                {t("folders.health.action.cancel")}
-              </button>
-            )}
-            <span
-              className={`health-state ${view.health.indexing ? "busy" : ""}`}
-            >
-              {t(view.health.stateKey)}
-            </span>
-          </div>
-        </div>
-        <div className="health-grid">
-          <div>
-            <span>{t("folders.health.pending")}</span>
-            <strong>{i18n.number(view.health.pending)}</strong>
-          </div>
-          <div>
-            <span>{t("folders.health.skipped")}</span>
-            <strong>{i18n.number(view.health.skipped)}</strong>
-          </div>
-          <div>
-            <span>{t("folders.health.errors")}</span>
-            <strong>{i18n.number(view.health.errors)}</strong>
-          </div>
-          <div>
-            <span>{t("folders.health.lastIndexed")}</span>
-            <strong>
-              {view.health.lastIndexedAt === null
-                ? t("common.time.never")
-                : i18n.dateTime(view.health.lastIndexedAt)}
-            </strong>
-          </div>
-          <div>
-            <span>{t("folders.health.issues")}</span>
-            <strong>
-              {t("folders.health.extractionIssues", {
-                count: view.health.extractionIssues,
-              })}
-            </strong>
-          </div>
-        </div>
-        {view.health.indexing && view.progress && (
-          <div className="health-current">
-            {t(view.progress.phaseKey)}
-            {view.progress.percent !== null && (
-              <span className="coverage-bar" aria-hidden="true">
-                <span
-                  className="coverage-fill"
-                  style={{ width: `${view.progress.percent}%` }}
-                />
-              </span>
-            )}
-          </div>
-        )}
-        {view.health.hasRecordedError && (
-          <div className="health-error">{t("folders.health.lastError")}</div>
-        )}
-        <p className="health-hint">{t("folders.health.hint")}</p>
-      </div>
 
       <div className="type-panel">
         <div className="panel-heading">{t("folders.supported.title")}</div>

@@ -21,6 +21,9 @@ export function FirstRunPanel({ plan, download, onApply }: FirstRunPanelProps) {
       <div className="setup-card-main">
         <div>
           <strong>{t("provisioning.firstRun.title")}</strong>
+          {plan !== null && (
+            <p className="muted">{t("provisioning.firstRun.optional")}</p>
+          )}
           <p className="muted">
             {download.busy && download.percent !== null
               ? t("search.tour.download.progress", {
@@ -37,7 +40,7 @@ export function FirstRunPanel({ plan, download, onApply }: FirstRunPanelProps) {
         </div>
         <button
           type="button"
-          className="primary"
+          className="secondary"
           onClick={onApply}
           disabled={download.busy || plan === null || plan.complete}
         >

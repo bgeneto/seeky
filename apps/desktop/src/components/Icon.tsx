@@ -8,6 +8,8 @@ export type IconName =
   | "bolt"
   | "file"
   | "x"
+  | "history"
+  | "help"
   | "arrow";
 
 const PATHS: Record<IconName, string> = {
@@ -21,6 +23,8 @@ const PATHS: Record<IconName, string> = {
   bolt: "M13 2 3 14h7l-1 8 10-12h-7l1-8Z",
   file: "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6Z M14 2v6h6",
   x: "M18 6 6 18M6 6l12 12",
+  history: "M3 12a9 9 0 1 1 2.64 6.36M3 6v6h6m3-5v5l3 2",
+  help: "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM9 9a3 3 0 0 1 6 0c0 2-3 2.5-3 4.5m0 3.5h.01",
   arrow: "M5 12h14M12 5l7 7-7 7",
 };
 

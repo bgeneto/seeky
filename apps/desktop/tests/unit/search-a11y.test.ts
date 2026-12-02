@@ -143,8 +143,7 @@ describe("focus, motion, and landmarks (SPEC-0014 R58)", () => {
     assert.match(globalRule, /outline-offset:\s*2px/);
 
     // The only suppressed outlines are paired with a visible replacement:
-    // the search box paints its border ring on `:focus-within`, and the
-    // resizer paints an accent indicator in its `::after`.
+    // the search box, the active result, and the resizer each paint their own.
     const css = await readFile(APP_CSS, "utf8");
     const suppressed = new Set<string>();
     for (const match of css.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
@@ -153,6 +152,7 @@ describe("focus, motion, and landmarks (SPEC-0014 R58)", () => {
     }
     assert.deepEqual([...suppressed].sort(), [
       ".preview-resizer:focus-visible",
+      ".result-list:focus-visible:has(.result.selected)",
       ".searchbox input",
     ]);
     assert.match(
@@ -164,6 +164,11 @@ describe("focus, motion, and landmarks (SPEC-0014 R58)", () => {
       css,
       /\.preview-resizer:focus-visible::after[\s\S]{0,200}background:\s*var\(--color-accent\)/,
       "the resizer keeps a visible focus indicator",
+    );
+    assert.match(
+      css,
+      /\.result-list:focus-visible \.result\.selected\s*\{[^}]*outline:\s*2px solid var\(--color-focusRing\)/,
+      "the active result visibly represents list focus",
     );
 
     // The ring meets the 3:1 non-text target on every surface (R15/R60).
@@ -208,20 +213,23 @@ describe("focus, motion, and landmarks (SPEC-0014 R58)", () => {
     assert.ok(screen.getByRole("navigation"), "the nav is a landmark");
     assert.ok(screen.getByRole("contentinfo"), "the status bar is a landmark");
     assert.ok(
-      screen.getAllByRole("complementary").length >= 1,
-      "the sidebar is a landmark",
+      screen.getByRole("banner"),
+      "the application header is a landmark",
     );
+    assert.ok(screen.getByRole("search"), "the query has a search landmark");
     assertHeadingOrder("search");
 
     await user.click(
       screen.getByRole("button", { name: catalog["nav.folders"] }),
     );
     assertHeadingOrder("folders");
+    assert.equal(screen.queryByRole("search"), null);
 
     await user.click(
       screen.getByRole("button", { name: catalog["nav.settings"] }),
     );
     assertHeadingOrder("settings");
+    assert.equal(screen.queryByRole("search"), null);
 
     await user.click(
       screen.getByRole("button", { name: catalog["nav.search"] }),

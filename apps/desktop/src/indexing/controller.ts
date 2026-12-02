@@ -76,7 +76,6 @@ export interface IndexingController {
   pause(): Promise<void>;
   resume(): Promise<void>;
   fullSpeed(): Promise<void>;
-  dismissNotice(): void;
   dismissError(): void;
 }
 
@@ -259,6 +258,7 @@ export function createIndexingController(
         publish({
           ...state,
           status: state.status ? { ...state.status, health } : state.status,
+          progress: health.indexing ? state.progress : null,
         });
         if (!health.indexing) void refresh();
       })
@@ -340,11 +340,16 @@ export function createIndexingController(
   async function addRoot(path: string): Promise<void> {
     try {
       const root = await api.addRoot(path);
-      setStateNotice({
-        key: root.watch_enabled
-          ? "folders.notice.addedWatching"
-          : "folders.notice.addedWatchFailed",
-      });
+      if (root.watch_enabled) {
+        setStateNotice({ key: "folders.notice.addedWatching" });
+      } else {
+        // The user still needs to check the index and run indexing manually.
+        publish({
+          ...state,
+          notice: null,
+          error: "folders.notice.addedWatchFailed",
+        });
+      }
       await refresh();
     } catch (error) {
       publish({ ...state, error: addFolderErrorKey(error) });
@@ -447,9 +452,6 @@ export function createIndexingController(
     pause: () => setMode("paused"),
     resume: () => setMode("default"),
     fullSpeed: () => setMode("full_speed"),
-    dismissNotice() {
-      publish({ ...state, notice: null });
-    },
     dismissError() {
       publish({ ...state, error: null });
     },

@@ -97,9 +97,10 @@ export function PreviewPane({
     <>
       <div className="preview-head">
         <div>
-          <div className="preview-kicker">{t("preview.kicker")}</div>
           <h3>{hit.title}</h3>
-          <div className="preview-path">{cleanPath(hit.path)}</div>
+          <div className="preview-path" title={cleanPath(hit.path)}>
+            {cleanPath(hit.path)}
+          </div>
         </div>
         <button
           className="icon-button"

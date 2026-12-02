@@ -172,7 +172,6 @@ export function SettingsView({
     <div className="page">
       <div className="page-head">
         <div>
-          <div className="eyebrow">{t("settings.eyebrow")}</div>
           <h2>{t("settings.title")}</h2>
           <p>{t("settings.description")}</p>
         </div>
@@ -376,7 +375,7 @@ export function SettingsView({
             </div>
             <button
               type="button"
-              className="secondary-button"
+              className="secondary"
               disabled={state.benchmarkRunning}
               onClick={() => {
                 void controller.runProviderBenchmark();
@@ -467,7 +466,7 @@ export function SettingsView({
           {rerankPack !== null && !rerankPack.installed ? (
             <button
               type="button"
-              className="pack-action primary"
+              className="pack-action secondary"
               disabled={state.packAction !== null}
               onClick={() => void controller.installAndEnableRerankerPack()}
             >
@@ -640,7 +639,7 @@ export function SettingsView({
                 {pack.action !== null && (
                   <button
                     type="button"
-                    className={`pack-action ${pack.action === "install" ? "primary" : "secondary"}`}
+                    className="pack-action secondary"
                     disabled={state.packAction !== null}
                     onClick={() => {
                       if (pack.kind === "rerank") {
