@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (maintainer direction, 2026-11-30, ADR-0029; v0.7 revision for [ADR-0053](../adr/0053-webgpu-replaces-cuda.md) / WP-7.12, superseding the v0.5 CUDA revision; v0.6 search-history addendum Accepted (delegated: llm:grok@2026-11-30, 2026-11-30, ADR-0029); v1 R1–R17 and v2 R18–R64 remain unchanged; v0.10 file-type badge and OS icon addendum R87–R92 **Draft, not Accepted**) |
-| Version | 0.10 (Draft addendum: R87–R92 file-type badge and OS icons, WP-7.13, D-0189; 0.9: R81 drops the restart-to-use notice, D-0188; 0.8: R35 adds the lane time-remaining estimate, D-0187; 0.7 adds WP-7.12 WebGPU pack Settings: R80–R86, §2.2, §3.2, §4.16, §5.13, §6.1 v0.7 tests, §7.5; R65–R71 are Superseded; v0.6 R72–R79, v1 R1–R17, and v2 R18–R64 unchanged) |
+| Status | Accepted (maintainer direction, 2026-11-30, ADR-0029; v0.7 revision for [ADR-0053](../adr/0053-webgpu-replaces-cuda.md) / WP-7.12, superseding the v0.5 CUDA revision; v0.6 search-history addendum Accepted (delegated: llm:grok@2026-11-30, 2026-11-30, ADR-0029); v1 R1–R17 and v2 R18–R64 remain unchanged; v0.10 file-type badge and OS icon addendum R87–R92 Accepted (delegated: llm:claude-opus-5-5@2026-12-02, 2026-12-02, ADR-0029)) |
+| Version | 0.10 (Accepted addendum: R87–R92 file-type badge and OS icons, WP-7.13, D-0189; 0.9: R81 drops the restart-to-use notice, D-0188; 0.8: R35 adds the lane time-remaining estimate, D-0187; 0.7 adds WP-7.12 WebGPU pack Settings: R80–R86, §2.2, §3.2, §4.16, §5.13, §6.1 v0.7 tests, §7.5; R65–R71 are Superseded; v0.6 R72–R79, v1 R1–R17, and v2 R18–R64 unchanged) |
 | Owner | Maintainer (v0.7 revision written by an agent under [ADR-0029](../adr/0029-autonomous-agent-operation.md); v0.5/v0.6 drafts written the same way) |
-| Phase / work packages | Phase 7 — WP-7.1, WP-7.2 (v1, implemented); WP-7.3–WP-7.9 (v2); WP-7.10 (search history); WP-7.12 (WebGPU pack in Settings); WP-7.13 (file-type badge and OS icons, Draft) |
+| Phase / work packages | Phase 7 — WP-7.1, WP-7.2 (v1, implemented); WP-7.3–WP-7.9 (v2); WP-7.10 (search history); WP-7.12 (WebGPU pack in Settings); WP-7.13 (file-type badge and OS icons) |
 | Crates touched | `seeky-desktop` only (`apps/desktop` React UI, its typed frontend API, the Tauri shell command set and capability file). v0.6 adds six shell commands that project SPEC-0002 §11 and does not implement storage. v0.10 adds one shell-owned command, `get_file_type_icon`, that calls the OS file-type icon service by extension only. No engine crate is edited by this spec. |
 | Governing docs | [vision](../product/vision.md) §2 P1–P8, §4, §5.2–§5.3, §6; [ADR-0006](../adr/0006-narrow-webview-capabilities.md); [ADR-0012](../adr/0012-two-themes-minimal-ui-en-pt.md); [ADR-0015](../adr/0015-engine-first-architecture.md); [ADR-0018](../adr/0018-lexical-first-availability.md); [ADR-0021](../adr/0021-no-generative-models-in-product.md); [ADR-0022](../adr/0022-permissive-license-gate.md); [ADR-0023](../adr/0023-multimodal-ready-engine.md); [ADR-0024](../adr/0024-source-code-indexing-opt-in.md); [ADR-0025](../adr/0025-automatic-provider-opt-in-gpu-tier-full-speed.md); [ADR-0027](../adr/0027-progressive-reranking-budget.md); [ADR-0029](../adr/0029-autonomous-agent-operation.md); [ADR-0045](../adr/0045-local-search-history.md); [ADR-0053](../adr/0053-webgpu-replaces-cuda.md); [architecture overview](../architecture/overview.md) §3, §6; [SPEC-0002](SPEC-0002-engine-api.md) §4.3–§4.4, §5.4, §9.4.3–§9.4.5, §10 (v2), §11 (search history); [SPEC-0007](SPEC-0007-indexing-pipeline.md) §4.4–§4.5; [SPEC-0011](SPEC-0011-snippet-engine.md) §4.1, §5.5; [SPEC-0012](SPEC-0012-execution-providers-and-npu.md) v0.6 §4.2–§4.3; [SPEC-0013](SPEC-0013-provisioning-and-distribution.md) v0.8 §4.3–§4.5; [SPEC-0008](SPEC-0008-document-extraction.md) §4 (locators, code-indexing setting) |
 | Benchmark gates | None locked and none claimed. No retrieval, indexing, inference, provisioning, or asset-size behavior changes. v2 records UI-side timings as diagnostics for its own report (§6.2); it claims no S*/I*/R*/D*/O*/V*/Q* row |
@@ -168,7 +168,7 @@ Settings (WP-7.6).
 > the view or restarts. Activating a history entry is a new user action that
 > fills the draft; it is not the draft surviving. R65–R71 are not amended.
 
-### 2.4 File-type badge and OS file-type icons scope (WP-7.13, Draft v0.10)
+### 2.4 File-type badge and OS file-type icons scope (WP-7.13, Accepted v0.10)
 
 v0.10 adds **WP-7.13**: each result row names its file type with a coloured
 badge, and shows the operating system's default icon for that file type in
@@ -336,7 +336,7 @@ unit tests of `historyCommit.ts` and do not sleep.
 | SPEC-0014-R78 | The desktop shall not write a history query, filter, entry, or enabled flag to `localStorage`, `sessionStorage`, the console, a log, a diagnostic, or an error notice, and shall not add a webview capability. History commands shall go through `src/api/desktop.ts` only. A history failure shall show the localized generic history error and shall not include the query, a path, or a raw engine string. The §4.17 keys shall exist in `en` and `pt` with the same placeholders, and `npm run i18n:check` and `npm run theme:check` shall pass. The history UI shall add no "AI" badge, chart, or decorative metric. | unit `history_adds_no_local_storage_key`; unit `history_commands_go_through_desktop_api`; component `history_error_does_not_include_the_query`†; component `history_strings_render_in_english_and_portuguese`†; inspection `history_adds_no_webview_capability`; `npm run i18n:check`; `npm run theme:check` | Implemented (WP-7.10) |
 | SPEC-0014-R79 | The desktop shall keep R30 and R41 for the webview: a restart or leaving the Search view shall discard the query draft and the filter draft, and shall not restore them from webview storage. A history entry shall be applied only when the user activates that entry. No preference key shall be added beyond v1 §4.2. | unit `restart_does_not_restore_a_query_or_filter_draft`; unit `history_restore_requires_activating_an_entry`; unit `history_adds_no_preference_key` | Implemented (WP-7.10) |
 
-### 3.4 File-type badge and OS file-type icon requirements (WP-7.13, Draft v0.10)
+### 3.4 File-type badge and OS file-type icon requirements (WP-7.13, Accepted v0.10)
 
 R87–R92 are additive. They change no R1–R86 row. A `†` row needs a document
 and runs in the WP-7.8 harness (§4.14). R87's code landed before this draft
@@ -857,7 +857,7 @@ provider-selection, or path logic (ADR-0015, SPEC-0002-R46).
 | `get_provider_diagnostics` | v2 **projection** (addendum) | `ProviderDiagnostics`, SPEC-0012 §4.3 (`ModelRegistry::provider_diagnostics()`), forwarded by the engine | WP-7.6 |
 | `benchmark_providers` | v2 **projection** | `ProviderBenchmarkReport`, `Engine::benchmark_providers()` (SPEC-0012-R4, R5) | WP-7.6 / WP-7.12 |
 | `reveal_document` | v2, shell-owned (addendum) | ADR-0006 pattern (§5.10) | WP-7.7 |
-| `get_file_type_icon` | v0.10 Draft, shell-owned; takes an extension, never a path; projects no engine type | this spec, §4.18 (R88–R89) | WP-7.13 |
+| `get_file_type_icon` | v0.10, shell-owned; takes an extension, never a path; projects no engine type | this spec, §4.18 (R88–R89) | WP-7.13 |
 
 Two commands are declared by [SPEC-0013](SPEC-0013-provisioning-and-distribution.md) §5.1 rather
 than by this spec, and are listed here only so the inventory matches the typed
@@ -1364,7 +1364,7 @@ module an injected `nowMs`.
 requires: it says the existing entries will be deleted. `{when}` is the
 string already produced by `dateTime`, not a second format.
 
-### 4.18 File-type badge and OS icon contract (WP-7.13, Draft v0.10)
+### 4.18 File-type badge and OS icon contract (WP-7.13, Accepted v0.10)
 
 **Badge families (R87).** `formatBadge(ext)` normalises the extension (trim,
 strip leading dots, lowercase), returns `null` for an empty one, and otherwise
@@ -2442,6 +2442,7 @@ Nothing here blocks acceptance; each row picks the conservative option.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.10 | 2026-12-02 | **Accepted v0.10 (delegated: llm:claude-opus-5-5@2026-12-02, 2026-12-02, ADR-0029; D-0190).** No requirement text changed at acceptance. R87–R92 stay Open for WP-7.13 (R87's code and tests are in `cb2c9e6`; recording it Implemented is WP-7.13's). Seven non-blocking findings for the implementer are in D-0190: the raw `tauri::ipc::Response` arrives as an `ArrayBuffer` that `desktop.ts` wraps in a `Uint8Array`; the existing tile is 30 × 32 px, not 32 × 32; downscale a lookup larger than 64 px; build RGBA from the icon mask when the colour bitmap has no alpha; draw the macOS icon into its own bitmap context off the main thread; coalesce in-flight lookups past the 256-entry bound too; prove handle release by counting GDI objects. R1–R86 are unchanged. |
 | 0.10 | 2026-12-02 | **Draft file-type badge and OS icon addendum for WP-7.13 (D-0189).** Adds §2.4, §3.4 (R87–R92), the `get_file_type_icon` row in §4.8.1, §4.18, §5.15, §6.1 v0.10 tests, a §6.4 manual row, and §7.7. The shell returns the OS default icon for an extension only (Windows `SHGetFileInfoW` with `SHGFI_USEFILEATTRIBUTES`, macOS `NSWorkspace`; none on Linux), cached per extension; the result row shows it in the existing icon tile after the generic glyph, plus a coloured format badge on existing token pairs. No capability, CSP, engine, or ranking change. R1–R86 are unchanged. Not Accepted. |
 | 0.9 | 2026-12-02 | **R81 amended at the maintainer's direction (D-0188).** Installing the WebGPU pack needs no restart (SPEC-0012-R39 v0.8): the "Restart Seeky to use the GPU" notice, its `settings.packs.webgpu.notice.restartToUse` key, and the backend card's "Restart to use" pill are removed; an installed pack the engine still does not offer reads "Unavailable". The test is renamed `webgpu_pack_installed_is_usable_without_restart_and_offers_remove`. |
 | 0.8 | 2026-12-02 | **R35 amended at the maintainer's direction (D-0187).** The lane cell shows a time-remaining estimate when, and only when, the engine reports `eta_s` (SPEC-0007 v0.8 R44): a coarse duration rounded up, stated as holding at the current speed (`folders.lane.eta`, `folders.lane.etaSoon`, en and pt); the UI never computes one from `pending` and the rate. Additive: the other R35 behavior is unchanged. |

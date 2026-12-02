@@ -22,6 +22,53 @@ Entry format:
 
 ## Entries
 
+### D-0190 — Accept the SPEC-0014 v0.10 file-type icon addendum (2026-12-02)
+- By: llm:claude-opus-5-5@2026-12-02, delegated acceptance reviewer under
+  ADR-0029, in a session separate from the drafter's; WP-7.13. Same model
+  family as the drafter (AGENTS.md §4 prefers, not requires, a different one).
+- Options: accept SPEC-0014 v0.10 (R87–R92) as written; return it with
+  required changes.
+- Chosen: **Accepted** (`Accepted (delegated:
+  llm:claude-opus-5-5@2026-12-02, 2026-12-02, ADR-0029)`). The §4 step 2
+  checklist passes. Vision: P3 holds (only an extension crosses IPC, nothing
+  is logged or stored), P6 holds (decorative type icons, no generated
+  content), P4 is stated as a provisional measurement, not a gate, and no
+  other principle is touched. ADR-0015 and §4.8 hold: the command takes an
+  extension, never a path, and `SHGFI_USEFILEATTRIBUTES` / `UTType` resolve
+  the type without opening a file. ADR-0006: `build.rs` declares no app
+  command manifest, so a new app command needs no capability, and §4.15's
+  shipped `img-src 'self' asset: data:` matches `tauri.conf.json`, so a
+  `data:image/png` URL needs no CSP change. ADR-0012 and §4.11: the badge
+  reuses token pairs that `check-theme.mjs` already checks; no setting is
+  added. ADR-0022: `windows` 0.62 (MIT OR Apache-2.0, already in the lock),
+  the objc2 crates (Zlib OR Apache-2.0 OR MIT; `objc2-uniform-type-identifiers`
+  is new to the lock) and the workspace `image` crate are all allowed by
+  `deny.toml` with no exception. Every R87–R92 row names §6.1 tests; R87's
+  four tests exist in `tests/unit/search-format-badge.test.ts`. Scope is
+  `seeky-desktop` only, no locked budget moves, and §7.7 Q1–Q6 are each
+  resolved conservatively. Technical claims checked: `SHGetFileInfoW` needs
+  COM initialised on the calling thread, which R89 requires;
+  `SHGFI_SYSICONINDEX` plus `SHGetImageList(SHIL_EXTRALARGE)` gives the
+  48 px icon; `iconForContentType:` and `UTType` are macOS 11+, below the
+  12.0 minimum in `tauri.macos.conf.json`; Tauri 2.12's IPC delivers a raw
+  `tauri::ipc::Response` to `invoke` as an `ArrayBuffer`
+  (`scripts/ipc-protocol.js`). Non-blocking findings for WP-7.13, no
+  requirement text changed: (1) `invoke` resolves to an `ArrayBuffer`;
+  `desktop.ts` wraps it in a `Uint8Array` and the fake transport returns the
+  same shape; (2) §5.15 says a 32 × 32 tile but `.result-icon` is 30 × 32 px;
+  R90's "existing fixed-size icon tile" governs; (3) `SHIL_EXTRALARGE` is
+  nominally 48 px but not guaranteed, so downscale anything above 64 px to
+  keep R88; (4) an icon whose colour bitmap has no alpha needs its AND mask
+  applied when building RGBA; (5) on macOS draw into an `NSBitmapImageRep`
+  with its own graphics context so the lookup stays off the main thread;
+  (6) R89's one-lookup-per-extension rule also applies past the 256-entry
+  bound, where the outcome is not stored; (7) `windows_icon_lookup_releases_its_handles`
+  can count `GetGuiResources(GR_GDIOBJECTS)` across repeated uncached
+  lookups (destroy the `HICON`, delete `hbmColor` and `hbmMask`).
+- Revert: set the SPEC-0014 header, §2.4, §3.4, §4.8.1, and §4.18 back to
+  Draft, drop the acceptance changelog row and the index text.
+- Links: SPEC-0014 v0.10, D-0189, commits `8550165` and `cb2c9e6`
+
 ### D-0189 — OS file-type icons come from the shell, by extension only (2026-12-02)
 - By: claude-opus-5-5, at the maintainer's request in chat (SPEC-0014 v0.10
   draft, WP-7.13)
