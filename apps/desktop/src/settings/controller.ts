@@ -557,7 +557,8 @@ export function createSettingsController(
           packAction: null,
           packActionKind: null,
           packProgress: null,
-          packRestart: true,
+          // The pack is usable at once (SPEC-0012-R39): no restart notice.
+          packRestart: false,
         });
       }
     } catch {

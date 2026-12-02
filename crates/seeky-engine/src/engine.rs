@@ -947,7 +947,10 @@ fn provider_registry(state: &Inner) -> Result<Arc<ModelRegistry>> {
     if let Ok(slot) = state.provider_registry.lock()
         && let Some(registry) = slot.as_ref()
     {
-        return Ok(Arc::clone(registry));
+        let registry = Arc::clone(registry);
+        drop(slot);
+        attach_installed_webgpu(state, &registry);
+        return Ok(registry);
     }
     let ort_lib = state
         .ort_lib
@@ -983,6 +986,42 @@ fn provider_registry(state: &Inner) -> Result<Arc<ModelRegistry>> {
     }
     *slot = Some(Arc::clone(&registry));
     Ok(registry)
+}
+
+/// Hand a WebGPU pack installed after the registry started to the registry,
+/// so the GPU is usable without restarting the app (SPEC-0012-R39).
+fn attach_installed_webgpu(state: &Inner, registry: &ModelRegistry) {
+    if registry.has_webgpu_library() {
+        return;
+    }
+    let library = state
+        .webgpu_lib
+        .clone()
+        .or_else(|| provisioning(state).and_then(|link| link.webgpu_library()));
+    if let Some(library) = library {
+        registry.attach_webgpu_library(&library);
+    }
+}
+
+/// The backends `get_status` offers: CPU always, and WebGPU only when the
+/// provider layer reports it usable on this machine (ADR-0025 item 2). With no
+/// runtime installed nothing but CPU is offered.
+fn available_backends(state: &Inner) -> Vec<String> {
+    let mut available = vec!["cpu".to_string()];
+    if state.test_lexical {
+        return available;
+    }
+    let Ok(registry) = provider_registry(state) else {
+        return available;
+    };
+    let webgpu_usable = registry
+        .provider_availability()
+        .iter()
+        .any(|provider| provider.id.kind == ProviderKind::WebGpu && provider.state.is_usable());
+    if webgpu_usable {
+        available.push("webgpu".to_string());
+    }
+    available
 }
 
 /// The cached hardware profile, if detection has run (SPEC-0012-R3).
@@ -1301,7 +1340,7 @@ fn status_of(state: &Inner) -> Result<EngineStatus> {
         .map_err(|_| internal!("engine lock poisoned"))?
         .as_ref()
         .map(|engine| engine_info(engine.as_ref()));
-    let available = vec!["cpu".to_string()];
+    let available = available_backends(state);
     let mut health = state
         .health
         .lock()
@@ -2432,9 +2471,10 @@ impl Engine {
     /// Install the opt-in WebGPU pack through the attached provisioner
     /// (SPEC-0013-R39–R41, ADR-0053).
     ///
-    /// The pack takes effect at the next application start because the plugin
-    /// is registered once per process (SPEC-0012-R39). Nothing is installed
-    /// when no compatible pack exists for this platform.
+    /// The pack is usable as soon as it is installed: its path is handed to
+    /// the running provider registry, and the plugin is registered on the
+    /// first WebGPU session (SPEC-0012-R39). Nothing is installed when no
+    /// compatible pack exists for this platform.
     pub fn install_webgpu_pack(&self) -> Result<()> {
         let link = provisioning(&self.inner).ok_or_else(|| {
             EngineError::ModelUnavailable("no provisioner is attached".to_string())
@@ -2455,6 +2495,9 @@ impl Engine {
         let sink = link.sink();
         link.install_pack(&plan, sink.as_ref())
             .map_err(|error| EngineError::ModelUnavailable(error.to_string()))?;
+        if let Ok(registry) = provider_registry(&self.inner) {
+            attach_installed_webgpu(&self.inner, &registry);
+        }
         Ok(())
     }
 

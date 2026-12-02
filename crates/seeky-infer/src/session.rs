@@ -125,7 +125,10 @@ impl SessionFactory for OrtFactory {
 pub(crate) struct OrtRuntime {
     path: PathBuf,
     environment: Environment,
-    webgpu_library: Option<PathBuf>,
+    /// Set at init when the pack is already installed, or later when it is
+    /// installed while the app runs. The plugin itself is registered lazily, on
+    /// the first WebGPU session, so attaching a path never loads anything.
+    webgpu_library: OnceLock<PathBuf>,
 }
 
 impl OrtRuntime {
@@ -136,7 +139,13 @@ impl OrtRuntime {
 
     /// The configured WebGPU plugin, if any.
     pub(crate) fn webgpu_library(&self) -> Option<&Path> {
-        self.webgpu_library.as_deref()
+        self.webgpu_library.get().map(PathBuf::as_path)
+    }
+
+    /// Record the WebGPU plugin installed after the runtime started. The
+    /// first path wins: a process registers one plugin (SPEC-0012-R39).
+    pub(crate) fn attach_webgpu_library(&self, library: &Path) {
+        let _ = self.webgpu_library.set(library.to_path_buf());
     }
 }
 
@@ -169,10 +178,14 @@ pub(crate) fn init_runtime(path: &Path, webgpu_library: Option<&Path>) -> Result
         .map_err(|_| runtime_error(-1))?
         .build()
         .map_err(|_| runtime_error(-1))?;
+    let slot = OnceLock::new();
+    if let Some(library) = webgpu_library {
+        let _ = slot.set(library.to_path_buf());
+    }
     let _ = ORT_RUNTIME.set(OrtRuntime {
         path: canonical,
         environment,
-        webgpu_library: webgpu_library.map(Path::to_path_buf),
+        webgpu_library: slot,
     });
     Ok(())
 }

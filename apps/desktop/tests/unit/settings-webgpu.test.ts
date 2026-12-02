@@ -69,6 +69,7 @@ async function mountSettings(
   const fake = fakeDesktopTransport(options);
   const controller = createSettingsController(createDesktopApi(fake.transport));
   const chosen: string[] = [];
+  const statusRefreshes = { count: 0 };
   const status = options.status ?? settingsStatus();
   const view = renderLocalized(
     createElement(SettingsView, {
@@ -80,11 +81,14 @@ async function mountSettings(
       onThemePreference: () => undefined,
       probing: null,
       onChoosePolicy: (policy: string) => chosen.push(policy),
+      onRefreshStatus: () => {
+        statusRefreshes.count += 1;
+      },
     }),
     locale,
   );
   await settle();
-  return { fake, controller, chosen, status, view };
+  return { fake, controller, chosen, status, view, statusRefreshes };
 }
 
 function packRow(): HTMLElement {
@@ -234,7 +238,7 @@ describe("provider override (SPEC-0014 R82)", () => {
       "the switch dispatches the policy intent",
     );
     assert.equal(
-      screen.queryByText(en["settings.packs.webgpu.notice.restartToUse"]),
+      screen.queryByText(/restart/i),
       null,
       "a policy change needs no restart notice",
     );
@@ -368,7 +372,6 @@ describe("localized WebGPU messages (SPEC-0014 R85, R86)", () => {
         "settings.packs.webgpu.downloadSize",
         "settings.packs.webgpu.installedSize",
         "settings.packs.webgpu.licence",
-        "settings.packs.webgpu.notice.restartToUse",
         "settings.packs.webgpu.notice.restartToCpu",
         "settings.provider.refusal.driverUnsupported",
         "settings.provider.refusal.notPresent",
@@ -497,10 +500,11 @@ describe("WebGPU pack install, progress, and removal (SPEC-0014 R81)", () => {
     assert.equal(document.querySelector(".pack-progress"), null);
   });
 
-  // SPEC-0014-R81: once installed, the row shows the restart-to-use notice and
-  // the Remove action.
-  test("webgpu_pack_installed_shows_restart_notice_and_remove_action", async () => {
-    const { fake } = await mountSettings("en", {
+  // SPEC-0014-R81: once installed, the pack is usable at once (SPEC-0012-R39):
+  // no restart notice, the shared status is re-read so the WebGPU card follows
+  // the engine, and the row offers the Remove action.
+  test("webgpu_pack_installed_is_usable_without_restart_and_offers_remove", async () => {
+    const { fake, statusRefreshes } = await mountSettings("en", {
       capabilities: withPacks([WEBGPU_PACK]),
     });
     fake.setReply(
@@ -514,9 +518,15 @@ describe("WebGPU pack install, progress, and removal (SPEC-0014 R81)", () => {
     );
     await settle();
 
-    assert.ok(
-      screen.getByText(en["settings.packs.webgpu.notice.restartToUse"]),
-      "shows Restart Seeky to use the GPU notice",
+    assert.equal(
+      screen.queryByText(/restart/i),
+      null,
+      "installing the pack needs no restart",
+    );
+    assert.equal(
+      statusRefreshes.count,
+      1,
+      "the status is re-read once so WebGPU is offered without a restart",
     );
     assert.ok(
       screen.getByRole("button", {

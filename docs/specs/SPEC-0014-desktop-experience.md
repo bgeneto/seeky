@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Accepted (maintainer direction, 2026-11-30, ADR-0029; v0.7 revision for [ADR-0053](../adr/0053-webgpu-replaces-cuda.md) / WP-7.12, superseding the v0.5 CUDA revision; v0.6 search-history addendum Accepted (delegated: llm:grok@2026-11-30, 2026-11-30, ADR-0029); v1 R1–R17 and v2 R18–R64 remain unchanged) |
-| Version | 0.8 (R35 adds the lane time-remaining estimate, D-0187; 0.7 adds WP-7.12 WebGPU pack Settings: R80–R86, §2.2, §3.2, §4.16, §5.13, §6.1 v0.7 tests, §7.5; R65–R71 are Superseded; v0.6 R72–R79, v1 R1–R17, and v2 R18–R64 unchanged) |
+| Version | 0.9 (R81 drops the restart-to-use notice, D-0188; 0.8: R35 adds the lane time-remaining estimate, D-0187; 0.7 adds WP-7.12 WebGPU pack Settings: R80–R86, §2.2, §3.2, §4.16, §5.13, §6.1 v0.7 tests, §7.5; R65–R71 are Superseded; v0.6 R72–R79, v1 R1–R17, and v2 R18–R64 unchanged) |
 | Owner | Maintainer (v0.7 revision written by an agent under [ADR-0029](../adr/0029-autonomous-agent-operation.md); v0.5/v0.6 drafts written the same way) |
 | Phase / work packages | Phase 7 — WP-7.1, WP-7.2 (v1, implemented); WP-7.3–WP-7.9 (v2); WP-7.10 (search history); WP-7.12 (WebGPU pack in Settings) |
 | Crates touched | `seeky-desktop` only (`apps/desktop` React UI, its typed frontend API, the Tauri shell command set and capability file). v0.6 adds six shell commands that project SPEC-0002 §11 and does not implement storage. No engine crate is edited by this spec. |
@@ -130,8 +130,8 @@ pack, [ADR-0053](../adr/0053-webgpu-replaces-cuda.md)). It depends on WP-5.10
 - **In:** the "GPU acceleration (WebGPU)" pack row in Settings (shown only on
   Windows x64, Linux x64, and macOS arm64 with a supported GPU), download and
   installed size, plain statement that results do not change, SPDX MIT licence
-  (no vendor terms or acceptance step), install progress, removal, "restart to
-  use the GPU" / "restart to return to CPU" notices, `WebGPU` in the provider
+  (no vendor terms or acceptance step), install progress, removal, the
+  "restart to return to CPU" notice, `WebGPU` in the provider
   override when installed, the "Use the GPU for background indexing" switch,
   the one-time dismissible offer, localized refusals and pack errors,
   retirement of the PoC `settings.backend.cuda.*` strings and "FP16 Gety
@@ -291,7 +291,7 @@ transport (§4.14, §6.1).
 | SPEC-0014-R70 | (Superseded) Localized CUDA refusals and pack errors. | — | Superseded (ADR-0053) |
 | SPEC-0014-R71 | (Superseded) Retirement of the PoC CUDA strings and replacement with the CUDA pack catalog. | — | Superseded (ADR-0053) |
 | SPEC-0014-R80 | Settings shall render a "GPU acceleration (WebGPU)" optional pack row **only** on Windows x64, Linux x64, and macOS arm64 when the engine's hardware profile reports a supported GPU; on another platform/architecture or without a GPU, the row shall not be rendered. Before installation, the row shall show the exact formatted download and installed size (v1 §4.2), the SPDX `MIT` licence, and a plain localized statement that search results do not change (same models, no reindex); there is no vendor terms checkbox or acceptance step. The Install button starts the action of R81. | component `webgpu_pack_row_shown_only_on_supported_platform_with_gpu`†; component `webgpu_pack_row_shows_size_mit_and_no_result_change`†; component `webgpu_pack_row_has_no_vendor_terms_gate`† | Implemented (WP-7.12) |
-| SPEC-0014-R81 | When the user confirms installation, the desktop shall call the engine pack API (`install_webgpu_pack`) and render live download progress (`received`/`total`) and verification/install state without blocking search. Once installed, the row shall display a localized "Restart Seeky to use the GPU" notice until the next process start (SPEC-0012-R39) and shall offer a Remove action (`remove_webgpu_pack`) that removes the pack and displays a localized "Restart Seeky to return to CPU" notice (never claiming a reindex is needed). | component `webgpu_pack_install_shows_progress`†; component `webgpu_pack_installed_shows_restart_notice_and_remove_action`†; component `webgpu_pack_remove_calls_engine_and_shows_restart_notice`† | Implemented (WP-7.12) |
+| SPEC-0014-R81 | When the user confirms installation, the desktop shall call the engine pack API (`install_webgpu_pack`) and render live download progress (`received`/`total`) and verification/install state without blocking search. Once installed, the pack shall be usable without a restart (SPEC-0012-R39 v0.8): the desktop shall show no restart notice, shall re-read the shared status so the `WebGPU` policy follows `available_backends`, and shall offer a Remove action (`remove_webgpu_pack`) that removes the pack and displays a localized "Restart Seeky to return to CPU" notice (never claiming a reindex is needed). | component `webgpu_pack_install_shows_progress`†; component `webgpu_pack_installed_is_usable_without_restart_and_offers_remove`†; component `webgpu_pack_remove_calls_engine_and_shows_restart_notice`† | Implemented (WP-7.12) |
 | SPEC-0014-R82 | When the WebGPU pack is installed and a supported GPU is present, the Settings provider policy selector shall include `WebGPU` (`Explicit(WebGpu)`) alongside `Auto` and `CPU`, and switching between them shall apply to new sessions without a restart notice (SPEC-0012-R12, R43). When the pack is not installed or no supported GPU is present, `WebGPU` shall not be offered as a selectable override. | component `provider_override_includes_webgpu_only_when_pack_installed`†; component `provider_override_switches_without_restart_notice`† | Implemented (WP-7.12) |
 | SPEC-0014-R83 | While the WebGPU pack is installed, Settings shall show the "Use the GPU for background indexing" switch (`providers.use_gpu_for_background_indexing`, default on once installed, ADR-0053 decision 8), reading its value from the engine and persisting updates through `set_use_gpu_for_background_indexing`, accompanied by a localized note stating that background indexing uses the GPU on AC power only (unless Full speed is active). When the pack is not installed, the switch shall not be shown. | component `background_indexing_gpu_switch_defaults_on_when_installed`†; component `background_indexing_gpu_switch_calls_engine_and_explains_ac_rule`† | Implemented (WP-7.12) |
 | SPEC-0014-R84 | When the engine emits `ProviderEvent::GpuTierOffered` for `ProviderKind::WebGpu` (SPEC-0012-R10), the desktop shall show at most one dismissible offer banner stating that optional GPU acceleration is available and offering a link to Settings; dismissing it shall persist the dismissal through `dismiss_webgpu_pack_offer` so it does not reappear, and hardware detection alone shall never trigger a download or install. | component `webgpu_pack_offer_shown_once_and_dismissal_persists`†; component `webgpu_pack_offer_never_starts_download_directly`† | Implemented (WP-7.12) |
@@ -1265,7 +1265,6 @@ segments `settings` and `provisioning`):**
 | `settings.packs.webgpu.action.remove` | Remove GPU pack | Remover pacote de GPU |
 | `settings.packs.webgpu.status.installing` | Installing GPU pack… | Instalando pacote de GPU… |
 | `settings.packs.webgpu.status.installed` | Installed | Instalado |
-| `settings.packs.webgpu.notice.restartToUse` | Restart Seeky to use the GPU. | Reinicie o Seeky para usar a GPU. |
 | `settings.packs.webgpu.notice.restartToCpu` | GPU pack removed. Restart Seeky to return to CPU. | Pacote de GPU removido. Reinicie o Seeky para voltar à CPU. |
 | `settings.packs.webgpu.backgroundIndexing.label` | Use the GPU for background indexing | Usar a GPU para indexação em segundo plano |
 | `settings.packs.webgpu.backgroundIndexing.hint` | Used on AC power only; on battery Seeky uses the CPU unless Full speed is active. | Usada somente na energia elétrica; na bateria o Seeky usa a CPU, exceto em Velocidade máxima. |
@@ -1634,11 +1633,11 @@ of these messages.
    formatted download and installed sizes, the SPDX `MIT` licence, and the
    plain statement that search results do not change and no reindex is needed.
    There is no vendor terms checkbox; Install is enabled immediately (R80).
-3. **Install and restart.** Clicking Install calls `install_webgpu_pack`. Live
+3. **Install.** Clicking Install calls `install_webgpu_pack`. Live
    progress renders from `provisioning-progress` without blocking Search or
-   Folders. When installation succeeds, the row shows "Restart Seeky to use the
-   GPU" until the next start, because the plugin is registered once per process
-   (SPEC-0012-R39, R81).
+   Folders. When installation succeeds, the pack is usable at once: the
+   desktop re-reads the status and `WebGPU` becomes selectable with no restart
+   (SPEC-0012-R39 v0.8, R81).
 4. **Remove and restart.** Clicking Remove calls `remove_webgpu_pack` and shows
    "Restart Seeky to return to CPU", keeping the CPU runtime and all indexes
    intact (R81).
@@ -1968,7 +1967,7 @@ name the missing surface.
 | `webgpu_pack_row_shows_size_mit_and_no_result_change`† | R80 |
 | `webgpu_pack_row_has_no_vendor_terms_gate`† | R80 |
 | `webgpu_pack_install_shows_progress`† | R81 |
-| `webgpu_pack_installed_shows_restart_notice_and_remove_action`† | R81 |
+| `webgpu_pack_installed_is_usable_without_restart_and_offers_remove`† | R81 |
 | `webgpu_pack_remove_calls_engine_and_shows_restart_notice`† | R81 |
 | `provider_override_includes_webgpu_only_when_pack_installed`† | R82 |
 | `provider_override_switches_without_restart_notice`† | R82 |
@@ -2283,6 +2282,7 @@ records these in the decision log; this draft does not edit that file.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.9 | 2026-12-02 | **R81 amended at the maintainer's direction (D-0188).** Installing the WebGPU pack needs no restart (SPEC-0012-R39 v0.8): the "Restart Seeky to use the GPU" notice, its `settings.packs.webgpu.notice.restartToUse` key, and the backend card's "Restart to use" pill are removed; an installed pack the engine still does not offer reads "Unavailable". The test is renamed `webgpu_pack_installed_is_usable_without_restart_and_offers_remove`. |
 | 0.8 | 2026-12-02 | **R35 amended at the maintainer's direction (D-0187).** The lane cell shows a time-remaining estimate when, and only when, the engine reports `eta_s` (SPEC-0007 v0.8 R44): a coarse duration rounded up, stated as holding at the current speed (`folders.lane.eta`, `folders.lane.etaSoon`, en and pt); the UI never computes one from `pending` and the rate. Additive: the other R35 behavior is unchanged. |
 | 0.7 | 2026-12-01 | Editorial, no requirement text changed: §4.8.1 names `plan_first_run` and `apply_first_run`, which [SPEC-0013](SPEC-0013-provisioning-and-distribution.md) §5.1 declares and the first-run Folders surface uses, so the inventory matches the typed client and `api-boundary.test.ts` (D-0176). |
 | 0.7 | 2026-12-01 | Records only, no requirement text changed: R82, R85 and R86 read Implemented with the Settings tests their §6.1 rows name; R80 stays Open because the engine's pack projection carries no installed-size field, and R81, R83 and R84 stay Open. The NPU option and the OpenVINO IR diagnostics row are hidden in a 1.0 build with their wire values kept (D-0175). |

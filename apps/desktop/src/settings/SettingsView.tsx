@@ -69,6 +69,11 @@ export type SettingsViewProps = {
   probing: string | null;
   /** The app calls `probe_backend`, so a new session uses the policy. */
   onChoosePolicy(policy: string): void;
+  /**
+   * Re-read the shared `Status`: installing or removing the WebGPU pack
+   * changes `available_backends` while the app runs (SPEC-0012-R39).
+   */
+  onRefreshStatus?(): void;
 };
 
 export function SettingsView({
@@ -80,6 +85,7 @@ export function SettingsView({
   onThemePreference,
   probing,
   onChoosePolicy,
+  onRefreshStatus,
 }: SettingsViewProps) {
   const { i18n } = useI18n();
   const { t } = i18n;
@@ -94,6 +100,18 @@ export function SettingsView({
   // R43: read the provider snapshot and follow both push channels while the
   // view is mounted; `start` is idempotent for the app session.
   useEffect(() => controller.start(), [controller]);
+
+  // The WebGPU pack takes effect without a restart, so the backend cards must
+  // follow the engine's status as soon as the pack appears or goes.
+  const webgpuInstalled = (state.packs ?? []).some(
+    (pack) => pack.kind === "webgpu" && pack.installed,
+  );
+  const seenWebgpuInstalled = useRef(webgpuInstalled);
+  useEffect(() => {
+    if (seenWebgpuInstalled.current === webgpuInstalled) return;
+    seenWebgpuInstalled.current = webgpuInstalled;
+    onRefreshStatus?.();
+  }, [webgpuInstalled, onRefreshStatus]);
 
   useEffect(() => {
     if (state.searchHistoryDisableDialogOpen) {
@@ -258,13 +276,13 @@ export function SettingsView({
           {policies.map((policy) => {
             const active = selected === policy.id;
             // WebGPU on a machine the engine offers the pack for: the card is
-            // the install action until the pack is installed, then it asks
-            // for the restart that loads the GPU provider.
+            // the install action until the pack is installed. An installed
+            // pack is usable at once (SPEC-0012-R39), so once the engine still
+            // does not offer WebGPU the card is simply unavailable.
             const gpuPack =
               policy.id === "webgpu" && !policy.available ? webgpuPack : null;
             const installable = gpuPack !== null && !gpuPack.installed;
             const installing = installable && state.packAction === "install";
-            const needsRestart = gpuPack !== null && gpuPack.installed;
             return (
               <button
                 key={policy.id}
@@ -298,12 +316,7 @@ export function SettingsView({
                       )}
                     </span>
                   )}
-                  {needsRestart && (
-                    <span className="pill muted">
-                      {t("settings.backend.webgpu.restart")}
-                    </span>
-                  )}
-                  {!policy.available && gpuPack === null && (
+                  {!policy.available && !installable && (
                     <span className="pill muted">
                       {t("settings.backend.unavailable")}
                     </span>
@@ -692,11 +705,7 @@ export function SettingsView({
           )}
           {state.packRestart && (
             <p className="muted">
-              {t(
-                packs.some((pack) => pack.kind === "webgpu" && pack.installed)
-                  ? "settings.packs.webgpu.notice.restartToUse"
-                  : "settings.packs.webgpu.notice.restartToCpu",
-              )}
+              {t("settings.packs.webgpu.notice.restartToCpu")}
             </p>
           )}
           {/* SPEC-0014-R83: shown only while the WebGPU pack is installed. */}

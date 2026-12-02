@@ -855,3 +855,68 @@ fn webgpu_init_never_mutates_process_environment() {
         "the WebGPU provider path left the process environment untouched"
     );
 }
+
+// SPEC-0012-R40, R41 — the default probe has no GPU query, so its GPU field is
+// `Unknown`. An unknown field must not refuse WebGPU as "no GPU" (that hid an
+// RTX 3090 behind "No compatible GPU"); the EP's own adapter enumeration
+// decides at session creation. A field that answered with no GPU still
+// refuses.
+#[test]
+fn webgpu_unknown_gpu_field_is_not_a_missing_gpu() {
+    let dir = TestDir::new("webgpu-unknown-gpu");
+    let plugin = write_plugin(&dir);
+    let loader = WebGpuLoader {
+        library: Some(plugin),
+    };
+
+    let mut unknown = hardware_profile(PowerState::Ac, Vec::new());
+    unknown.probed = seeky_core::ProbeCompleteness::Partial {
+        missing: vec![seeky_core::ProbeField::Gpu],
+    };
+    assert_eq!(
+        loader.probe(&unknown),
+        ProviderState::Provisioned,
+        "an unknown GPU field defers to the EP"
+    );
+
+    let none = hardware_profile(PowerState::Ac, Vec::new());
+    assert_eq!(
+        loader.probe(&none),
+        ProviderState::Refused(ProviderRefusal::NotPresent),
+        "a GPU field that answered with no GPU refuses"
+    );
+}
+
+// SPEC-0012-R39 — a pack installed while the app runs is usable without a
+// restart: attaching its plugin path makes the layer resolve and offer it,
+// and a plugin configured at start is never replaced.
+#[test]
+fn webgpu_pack_installed_after_start_is_usable_without_restart() {
+    let dir = TestDir::new("webgpu-attach-late");
+    let (layer, _) = open_layer_with(&dir, ProviderConfig::new(ORT, DEVICE));
+    assert!(layer.webgpu_library().is_none());
+
+    let plugin = write_plugin(&dir);
+    layer.attach_webgpu_library(&plugin);
+    assert_eq!(layer.webgpu_library(), Some(plugin.as_path()));
+    assert_eq!(
+        layer.resolve_library(webgpu_id()).expect("attached plugin"),
+        plugin
+    );
+    let profile = hardware_profile(PowerState::Ac, vec![discrete_gpu()]);
+    let loader = WebGpuLoader {
+        library: layer.webgpu_library().map(Path::to_path_buf),
+    };
+    assert_eq!(loader.probe(&profile), ProviderState::Provisioned);
+    assert!(
+        layer.offer_gpu_tier().is_none(),
+        "an installed pack is never offered again"
+    );
+
+    let mut config = ProviderConfig::new(ORT, DEVICE);
+    config.webgpu_library = Some(plugin.clone());
+    let other = TestDir::new("webgpu-attach-configured");
+    let (configured, _) = open_layer_with(&other, config);
+    configured.attach_webgpu_library(Path::new("elsewhere.dll"));
+    assert_eq!(configured.webgpu_library(), Some(plugin.as_path()));
+}

@@ -33,7 +33,7 @@ use seeky_core::{
     Selection, SelectionInputs, Workload, WorkloadMeasurement, select_with,
 };
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 /// Upper bound on retained diagnostics; the surface is a status view, not a log
@@ -273,6 +273,8 @@ pub(crate) struct ProviderLayer {
     profile: RwLock<Option<HardwareProfile>>,
     events: Arc<DiagnosticsLog>,
     state: Mutex<()>,
+    /// The WebGPU plugin installed after this layer was built (SPEC-0012-R39).
+    attached_webgpu: OnceLock<PathBuf>,
 }
 
 impl ProviderLayer {
@@ -288,6 +290,7 @@ impl ProviderLayer {
             profile: RwLock::new(None),
             events,
             state: Mutex::new(()),
+            attached_webgpu: OnceLock::new(),
         }
     }
 
@@ -298,7 +301,18 @@ impl ProviderLayer {
 
     /// The configured WebGPU plugin, if the opt-in pack is installed.
     pub(crate) fn webgpu_library(&self) -> Option<&Path> {
-        self.config.webgpu_library.as_deref()
+        self.config
+            .webgpu_library
+            .as_deref()
+            .or_else(|| self.attached_webgpu.get().map(PathBuf::as_path))
+    }
+
+    /// Record a WebGPU plugin installed while the process runs, so the pack is
+    /// usable without a restart. A configured plugin is never replaced.
+    pub(crate) fn attach_webgpu_library(&self, library: &Path) {
+        if self.config.webgpu_library.is_none() {
+            let _ = self.attached_webgpu.set(library.to_path_buf());
+        }
     }
 
     /// Detected profile, if detection has run.
@@ -427,7 +441,7 @@ impl ProviderLayer {
     /// Offer the GPU tier at most once; the offer persists until reset (R10).
     pub(crate) fn offer_gpu_tier(&self) -> Option<ProviderId> {
         // An installed pack means the opt-in already happened; no second offer.
-        if self.config.webgpu_library.is_some() {
+        if self.webgpu_library().is_some() {
             return None;
         }
         let profile = self.profile()?;
@@ -463,9 +477,8 @@ impl ProviderLayer {
     pub(crate) fn resolve_library(&self, id: ProviderId) -> Result<PathBuf, ProviderError> {
         if id.kind == ProviderKind::WebGpu {
             return self
-                .config
-                .webgpu_library
-                .clone()
+                .webgpu_library()
+                .map(Path::to_path_buf)
                 .ok_or(ProviderError::Library);
         }
         self.cache.resolve_library(
@@ -560,9 +573,16 @@ impl EpLoader for WebGpuLoader {
     }
 
     fn probe(&self, profile: &HardwareProfile) -> ProviderState {
-        if let Some(reason) =
-            crate::webgpu::refusal(profile.os, profile.arch, !profile.gpus.is_empty())
-        {
+        // The default probe has no GPU query, so its GPU field is `Unknown`,
+        // not "none": only a GPU field that answered with no GPU refuses here.
+        // An unknown field defers to the WebGPU EP's own adapter enumeration
+        // at session creation, which fails closed to CPU with an event (R7).
+        let gpu_possible = !profile.gpus.is_empty()
+            || profile
+                .probed
+                .missing()
+                .contains(&seeky_core::ProbeField::Gpu);
+        if let Some(reason) = crate::webgpu::refusal(profile.os, profile.arch, gpu_possible) {
             return ProviderState::Refused(reason);
         }
         let Some(library) = &self.library else {

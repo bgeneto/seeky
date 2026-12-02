@@ -157,6 +157,25 @@ impl ModelRegistry {
             .detect(Arc::new(PlatformProbe) as Arc<dyn HardwareProbe>)
     }
 
+    /// Make a WebGPU plugin installed after this registry started usable
+    /// without a restart (SPEC-0012-R39).
+    ///
+    /// Only the path is recorded; the plugin is registered on the first WebGPU
+    /// session, exactly as for a pack present at start, so a broken plugin
+    /// still falls back to CPU with an event (R7). The first plugin wins.
+    pub fn attach_webgpu_library(&self, library: &Path) {
+        self.provider.attach_webgpu_library(library);
+        if let Ok(runtime) = crate::session::runtime() {
+            runtime.attach_webgpu_library(library);
+        }
+    }
+
+    /// Whether a WebGPU plugin is configured for this registry.
+    #[must_use]
+    pub fn has_webgpu_library(&self) -> bool {
+        self.provider.webgpu_library().is_some()
+    }
+
     /// Providers the process can currently offer (SPEC-0012 §4.2).
     ///
     /// The CPU baseline plus the WebGPU loader when the opt-in pack is

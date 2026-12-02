@@ -22,6 +22,24 @@ Entry format:
 
 ## Entries
 
+### D-0188 — Installing the WebGPU pack needs no restart (2026-12-02)
+- By: claude-opus-5-5, at the maintainer's direction in chat (SPEC-0012-R39,
+  SPEC-0014-R81)
+- Options: keep "takes effect at the next start"; attach the installed
+  plugin to the running registry; rebuild the registry on install.
+- Chosen: attach. ONNX Runtime registers the plugin lazily on the first
+  WebGPU session, so recording its path after start changes nothing that is
+  already loaded and still registers one plugin per process. The engine's
+  `available_backends` now reports `webgpu` from the provider layer's real
+  availability instead of a hardcoded `["cpu"]`, which had made "Restart to
+  use" permanent. The WebGPU loader no longer reads the default probe's
+  `Unknown` GPU field as "no GPU" (an RTX 3090 was refused); the EP's adapter
+  enumeration decides, failing closed to CPU. Removal still applies at the
+  next start.
+- Revert: restore SPEC-0012-R39 v0.7 and SPEC-0014-R81 v0.8 wording and the
+  restart notice.
+- Links: SPEC-0012 v0.8, SPEC-0014 v0.9
+
 ### D-0187 — Lanes show a time-remaining estimate only when it is earned (2026-12-02)
 - By: claude-sonnet-5-5, at the maintainer's direction in chat (SPEC-0007 §4.4, SPEC-0014 R35)
 - Options: no estimate; the UI divides `pending` by the rate; the engine

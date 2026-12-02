@@ -40,6 +40,10 @@ roadmap (§6), with the date.
   violet, spreadsheets green, presentations orange, everything else neutral)
   instead of plain text. The badge reuses the contrast-checked semantic
   token pairs, adds no palette, and still spells out the format.
+- Installing the WebGPU pack takes effect without restarting Seeky; the
+  "Restart Seeky to use the GPU" notice is gone (SPEC-0012-R39 v0.8,
+  SPEC-0014-R81 v0.9, D-0188). Removing the pack still applies at the next
+  start.
 - Reworked the desktop search workspace with compact top navigation, a
   search-only query bar, denser result rows, and a resizable preview.
   Search history is available before typing and Ctrl+K or Command+K
@@ -142,6 +146,10 @@ roadmap (§6), with the date.
   but the published packs keep `model.json` under
   `models/<kind>/<name>/<revision>/`, so no model could load. The embedder and
   reranker directories now resolve to the folder holding `model.json`.
+- WebGPU is offered on machines with a supported GPU. `get_status` reported
+  only `cpu`, and the WebGPU loader treated the default probe's unknown GPU
+  field as "no compatible GPU", so an installed pack showed "Restart to use"
+  forever, even after a restart.
 - The per-lane rate in the folders view no longer overstates the queue's
   speed. With `3,582 pending` it read `1,197.6/s` while the lane took
   minutes: it averaged each job's own speed (so many tiny jobs outweighed one

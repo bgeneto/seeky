@@ -631,6 +631,7 @@ function App({ api }: { api: DesktopApi }) {
                 onThemePreference={theme.setPreference}
                 probing={probing}
                 onChoosePolicy={(policy) => void chooseBackend(policy)}
+                onRefreshStatus={() => void indexingController.refresh()}
               />
             )}
           </section>
