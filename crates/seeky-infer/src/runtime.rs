@@ -183,6 +183,46 @@ impl ModelRegistry {
         self.provider.measurements()
     }
 
+    /// Persist one workload measurement into the provider cache (SPEC-0012-R5).
+    pub fn record_measurement(&self, record: seeky_core::WorkloadMeasurement) -> Result<()> {
+        self.provider
+            .record_measurement(record)
+            .map_err(|_| InferError::Runtime {
+                provider: ProviderKind::Cpu,
+                code: -2,
+            })
+    }
+
+    /// ONNX Runtime version label used in measurement tuples.
+    #[must_use]
+    pub fn ort_version(&self) -> &str {
+        &self.ort_label
+    }
+
+    /// Public hardware device fingerprint used in measurement tuples.
+    #[must_use]
+    pub fn device_fingerprint(&self) -> &str {
+        &self.device_fingerprint
+    }
+
+    /// Run a quick CPU-vs-WebGPU speed check across installed components and
+    /// persist the measured tuples into the provider cache (SPEC-0012-R4, R5).
+    pub fn benchmark_providers(
+        &self,
+        embedder_dir: &Path,
+        reranker_dir: Option<&Path>,
+        ocr_dir: Option<&Path>,
+        min_improvement: f64,
+    ) -> Result<seeky_core::ProviderBenchmarkReport> {
+        crate::benchmark::run_provider_benchmark(
+            self,
+            embedder_dir,
+            reranker_dir,
+            ocr_dir,
+            min_improvement,
+        )
+    }
+
     /// Load only the text component; never opens or stats vision assets (R22).
     pub fn load_text_embedder(
         &self,

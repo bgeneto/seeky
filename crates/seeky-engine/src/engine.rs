@@ -1038,6 +1038,27 @@ fn session_decision_for(
     model_revision: &str,
     variant_id: &str,
 ) -> SessionDecision {
+    let indexing_running = state.control.mode().mode != seeky_core::GovernorMode::Paused;
+    session_decision_for_workload(
+        state,
+        registry,
+        settings,
+        backend,
+        model_revision,
+        variant_id,
+        indexing_running,
+    )
+}
+
+fn session_decision_for_workload(
+    state: &Inner,
+    registry: &Arc<ModelRegistry>,
+    settings: &ProviderSettings,
+    backend: Backend,
+    model_revision: &str,
+    variant_id: &str,
+    indexing_running: bool,
+) -> SessionDecision {
     let snapshot = provider_snapshot(state, Some(registry));
     let governor_status = state.control.mode();
     let runtime = ProviderRuntime {
@@ -1046,9 +1067,6 @@ fn session_decision_for(
         measurements: &snapshot.measurements,
         governor: governor_status.hint(),
     };
-    // A paused governor does not run indexing, so it does not select for it
-    // (SPEC-0012-R9, §5.3).
-    let indexing_running = governor_status.mode != seeky_core::GovernorMode::Paused;
     session_decision(
         &runtime,
         settings,
@@ -1162,7 +1180,24 @@ fn install_reranker_pack(state: &Inner, pack: crate::rerank::RerankPackConfig) {
         .map(|settings| settings.clone())
         .unwrap_or_default();
     let backend = backend_from_state(state).unwrap_or(Backend::Cpu);
-    let decision = session_decision_for(state, &registry, &settings, backend, "", "");
+    let (rev, var) = pack
+        .dir
+        .as_deref()
+        .and_then(|dir| registry.inspect_manifest(dir, false).ok())
+        .map(|manifest| {
+            let rev = manifest.manifest().revision.clone();
+            let var = manifest
+                .manifest()
+                .components
+                .first()
+                .and_then(|c| c.variants.first())
+                .map(|v| v.variant_id.clone())
+                .unwrap_or_default();
+            (rev, var)
+        })
+        .unwrap_or_default();
+    let decision =
+        session_decision_for_workload(state, &registry, &settings, backend, &rev, &var, false);
     let loader =
         crate::rerank::RegistryRerankLoader::new(&registry, session_config_for(decision.policy));
     let instance = {
@@ -2003,7 +2038,80 @@ impl Engine {
             }
             install_reranker(&self.inner);
         }
+        if self.inner.ocr.active_identity().is_some() {
+            let _ = self.load_installed_ocr_inner(true);
+        }
         self.status()
+    }
+
+    /// Run a quick CPU-vs-WebGPU speed check across installed components
+    /// (embedder, plus reranker and OCR when installed), persist the measured
+    /// tuples into the provider measurement table so `Auto` uses real hardware
+    /// data (SPEC-0012-R4, R5), and return a simple path-free summary.
+    ///
+    /// # Errors
+    ///
+    /// `ModelUnavailable` if the default embedder or the WebGPU pack is not
+    /// installed, or a typed runtime error if CPU inference fails.
+    pub fn benchmark_providers(&self) -> Result<seeky_core::ProviderBenchmarkReport> {
+        let embedder_dir =
+            self.inner.model_dir.clone().ok_or_else(|| {
+                EngineError::ModelUnavailable("no embedding model installed".into())
+            })?;
+        let has_webgpu = self.inner.webgpu_lib.is_some()
+            || provisioning(&self.inner)
+                .and_then(|link| link.webgpu_library())
+                .is_some();
+        if !has_webgpu {
+            return Err(EngineError::ModelUnavailable(
+                "the WebGPU pack is not installed".into(),
+            ));
+        }
+        let reranker_dir = self
+            .inner
+            .rerank_dir
+            .read()
+            .ok()
+            .and_then(|slot| slot.clone());
+        let ocr_dir = if self.ocr_enabled() {
+            let installed_dir = self
+                .inner
+                .db_path
+                .parent()
+                .and_then(|data_dir| InstalledAssets::read(data_dir).ocr_pack_dir());
+            seeky_infer::dev_ocr_dir_override().or(installed_dir)
+        } else {
+            None
+        };
+        let registry = provider_registry(&self.inner)?;
+        let min_improvement = self.provider_settings().auto_min_improvement;
+        let report = registry.benchmark_providers(
+            &embedder_dir,
+            reranker_dir.as_deref(),
+            ocr_dir.as_deref(),
+            min_improvement,
+        )?;
+        // Invalidate cached sessions so `Auto` picks up the newly persisted
+        // measurements without requiring a restart.
+        if let Ok(mut slot) = self.inner.engine.lock() {
+            *slot = None;
+        }
+        let reranker_loaded = self
+            .inner
+            .reranker
+            .read()
+            .map(|slot| slot.is_some())
+            .unwrap_or(false);
+        if reranker_loaded {
+            if let Ok(mut cache) = self.inner.reranker_cache.lock() {
+                cache.invalidate();
+            }
+            install_reranker(&self.inner);
+        }
+        if self.inner.ocr.active_identity().is_some() {
+            let _ = self.load_installed_ocr_inner(true);
+        }
+        Ok(report)
     }
 
     /// Change the provider policy from its setting string
@@ -2225,7 +2333,11 @@ impl Engine {
     ///
     /// A typed runtime or manifest failure when an installed pack cannot load.
     pub fn load_installed_ocr(&self) -> Result<bool> {
-        if !self.ocr_enabled() || self.inner.ocr.active_identity().is_some() {
+        self.load_installed_ocr_inner(false)
+    }
+
+    fn load_installed_ocr_inner(&self, reload: bool) -> Result<bool> {
+        if !self.ocr_enabled() || (!reload && self.inner.ocr.active_identity().is_some()) {
             return Ok(false);
         }
         let installed_dir = self

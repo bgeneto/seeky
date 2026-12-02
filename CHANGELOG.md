@@ -12,6 +12,14 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Quick CPU-vs-WebGPU hardware speed check (`Engine::benchmark_providers`,
+  `benchmark_providers` Tauri command, and Settings "Test speed (CPU vs
+  GPU)" action in `en`/`pt`): benchmarks installed models (embedder 60%,
+  reranker 25%, OCR 15%, renormalized via weighted geometric mean),
+  persists real `WorkloadMeasurement` rows into `MeasurementStore` so
+  `Auto` uses measured local hardware data (SPEC-0012-R4, R5), reloads
+  active OCR and reranker sessions on policy change without restart, and
+  displays a plain percentage/factor summary for users.
 - Opt-in progressive reranker pack (`rerank/hs-rerank-1/6bc7caf4`, MIT,
   ~195 MB `published_mixed` ONNX) pinned in `stable.json` outside the
   first-run default download (D-0177). Settings now offers a one-click

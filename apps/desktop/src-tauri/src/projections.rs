@@ -590,6 +590,19 @@ pub(crate) async fn remove_webgpu_pack(state: State<'_, Engine>) -> Result<bool,
     Ok(false)
 }
 
+/// SPEC-0012-R4, R5: run the quick CPU-vs-WebGPU speed check across installed
+/// models and persist the measured tuples for `Auto`.
+#[tauri::command]
+pub(crate) async fn benchmark_providers(
+    state: State<'_, Engine>,
+) -> Result<seeky_engine::ProviderBenchmarkReport, String> {
+    let engine = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || engine.benchmark_providers())
+        .await
+        .map_err(|error| format!("benchmark task failed: {error}"))?
+        .map_err(|error| error.to_string())
+}
+
 /// WP-4.8 / D-0177: install the opt-in CPU reranker pack.
 #[tauri::command]
 pub(crate) async fn install_reranker_pack(state: State<'_, Engine>) -> Result<bool, String> {

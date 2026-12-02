@@ -23,6 +23,7 @@ import type {
   IndexStatusView,
   CapabilitiesProjection,
   MetadataFilter,
+  ProviderBenchmarkReport,
   ProviderDiagnostics,
   ProviderPolicyView,
   ProvisionCapabilities,
@@ -106,6 +107,7 @@ export const COMMANDS = {
   setUseGpuForBackgroundIndexing: "set_use_gpu_for_background_indexing",
   installWebgpuPack: "install_webgpu_pack",
   removeWebgpuPack: "remove_webgpu_pack",
+  benchmarkProviders: "benchmark_providers",
   installRerankerPack: "install_reranker_pack",
   removeRerankerPack: "remove_reranker_pack",
   planFirstRun: "plan_first_run",
@@ -279,6 +281,8 @@ export interface SettingsApi {
   installWebgpuPack(): Promise<boolean>;
   /** R80-R81: remove the installed WebGPU pack. The reply is `installed`. */
   removeWebgpuPack(): Promise<boolean>;
+  /** SPEC-0012-R4, R5: run quick CPU vs WebGPU speed check and persist measurements. */
+  benchmarkProviders?(): Promise<ProviderBenchmarkReport>;
   /** WP-4.8 / D-0177: install the opt-in CPU reranker pack. */
   installRerankerPack(): Promise<boolean>;
   /** WP-4.8 / D-0177: remove the installed opt-in CPU reranker pack. */
@@ -556,6 +560,11 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
     async removeWebgpuPack() {
       const value = await transport.invoke<unknown>(COMMANDS.removeWebgpuPack);
       return value === true;
+    },
+    async benchmarkProviders() {
+      return transport.invoke<ProviderBenchmarkReport>(
+        COMMANDS.benchmarkProviders,
+      );
     },
     async installRerankerPack() {
       const value = await transport.invoke<unknown>(

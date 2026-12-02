@@ -62,12 +62,13 @@ pub use ocr::{
     OcrUnavailableReason,
 };
 pub use provider::{
-    Arch, CpuInfo, EnergySample, GpuInfo, GpuVendor, HardwareProfile, MEASUREMENT_SCHEMA_VERSION,
-    MeasurementTable, NoopProviderEventSink, NpuInfo, NpuVendor, Os,
-    PROVIDER_DIAGNOSTICS_SCHEMA_VERSION, PowerState, ProbeCompleteness, ProbeField,
-    ProviderAvailability, ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderRefusal,
-    ProviderState, Selection, SelectionInputs, WorkloadMeasurement, WorkloadMetric,
-    select_provider, select_with,
+    Arch, BenchmarkComponentKind, BenchmarkWinner, ComponentBenchmarkResult, CpuInfo, EnergySample,
+    GpuInfo, GpuVendor, HardwareProfile, MEASUREMENT_SCHEMA_VERSION, MeasurementTable,
+    NoopProviderEventSink, NpuInfo, NpuVendor, Os, PROVIDER_DIAGNOSTICS_SCHEMA_VERSION, PowerState,
+    ProbeCompleteness, ProbeField, ProviderAvailability, ProviderBenchmarkReport,
+    ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderRefusal, ProviderState,
+    Selection, SelectionInputs, WorkloadMeasurement, WorkloadMetric, select_provider, select_with,
+    summarize_provider_benchmark,
 };
 pub use provision::{
     ASSET_MANIFEST_SCHEMA_VERSION, AssetClass, AssetEntry, AssetFile, AssetId, AssetLicense,

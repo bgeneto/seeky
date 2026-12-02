@@ -14,6 +14,7 @@ import type { MessageKey } from "../i18n/messages.ts";
 import type {
   ConfigSnapshotView,
   OptionalPack,
+  ProviderBenchmarkReport,
   ProviderDiagnostics,
   ProviderId,
   ProvisionCapabilities,
@@ -90,6 +91,12 @@ export type SettingsState = {
   offer: ProviderId | null;
   offerDismissed: boolean;
   offerError: MessageKey | null;
+  /** True while the quick CPU-vs-WebGPU speed check is running. */
+  benchmarkRunning: boolean;
+  /** Result of the most recent CPU-vs-WebGPU speed check, or `null`. */
+  benchmarkReport: ProviderBenchmarkReport | null;
+  /** Localized error key if the speed check failed. */
+  benchmarkError: MessageKey | null;
 };
 
 export interface SettingsController {
@@ -138,6 +145,8 @@ export interface SettingsController {
   removeRerankerPack(): Promise<void>;
   /** R83: persist `providers.use_gpu_for_background_indexing`. */
   setUseGpuForBackgroundIndexing(enabled: boolean): Promise<void>;
+  /** SPEC-0012-R4, R5: run quick CPU-vs-WebGPU speed check and persist measurements. */
+  runProviderBenchmark(): Promise<void>;
   /**
    * Teardown: drops both push subscriptions and ignores later calls.
    * Reversible through `start()`, because React StrictMode's development
@@ -178,6 +187,9 @@ export function initialSettingsState(): SettingsState {
     offer: null,
     offerDismissed: false,
     offerError: null,
+    benchmarkRunning: false,
+    benchmarkReport: null,
+    benchmarkError: null,
   };
 }
 
@@ -793,6 +805,34 @@ export function createSettingsController(
     }
   }
 
+  async function runProviderBenchmark() {
+    if (stopped || state.benchmarkRunning || !api.benchmarkProviders) return;
+    publish({
+      ...state,
+      benchmarkRunning: true,
+      benchmarkError: null,
+    });
+    try {
+      const report = await api.benchmarkProviders();
+      if (!stopped) {
+        publish({
+          ...state,
+          benchmarkRunning: false,
+          benchmarkReport: report,
+          benchmarkError: null,
+        });
+      }
+    } catch {
+      if (!stopped) {
+        publish({
+          ...state,
+          benchmarkRunning: false,
+          benchmarkError: "settings.benchmark.error",
+        });
+      }
+    }
+  }
+
   function stop() {
     if (stopped) return;
     stopped = true;
@@ -828,6 +868,7 @@ export function createSettingsController(
     installAndEnableRerankerPack,
     removeRerankerPack,
     setUseGpuForBackgroundIndexing,
+    runProviderBenchmark,
     stop,
   };
 }

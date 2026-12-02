@@ -1128,3 +1128,42 @@ fn measurement_record_is_keyed_by_tuple() {
         "a schema change invalidates the record"
     );
 }
+
+#[test]
+fn summarize_provider_benchmark_weights_geometric_mean_and_renormalizes() {
+    // Embedder only: weight renormalizes to 1.0, 5.0x -> WebGpu winner.
+    let embed_only = summarize_provider_benchmark(
+        &[(BenchmarkComponentKind::Embedder, 50.0, Some(10.0))],
+        0.15,
+        250,
+    );
+    assert_eq!(embed_only.winner, BenchmarkWinner::WebGpu);
+    assert!((embed_only.weighted_speedup - 5.0).abs() < 1e-6);
+    assert!((embed_only.components[0].weight - 1.0).abs() < 1e-6);
+
+    // Slow iGPU (0.5x on embedder, 0.7x on OCR) -> Cpu winner.
+    let slow_igpu = summarize_provider_benchmark(
+        &[
+            (BenchmarkComponentKind::Embedder, 40.0, Some(80.0)),
+            (BenchmarkComponentKind::Ocr, 14.0, Some(20.0)),
+        ],
+        0.15,
+        300,
+    );
+    assert_eq!(slow_igpu.winner, BenchmarkWinner::Cpu);
+    assert!(slow_igpu.weighted_speedup < 0.87);
+
+    // Within 15% margin -> Tie.
+    let tie = summarize_provider_benchmark(
+        &[(BenchmarkComponentKind::Embedder, 100.0, Some(95.0))],
+        0.15,
+        150,
+    );
+    assert_eq!(tie.winner, BenchmarkWinner::Tie);
+
+    // WebGPU unavailable for all components -> Cpu winner with 0.0 ratio.
+    let failed =
+        summarize_provider_benchmark(&[(BenchmarkComponentKind::Embedder, 50.0, None)], 0.15, 100);
+    assert_eq!(failed.winner, BenchmarkWinner::Cpu);
+    assert_eq!(failed.weighted_speedup, 0.0);
+}

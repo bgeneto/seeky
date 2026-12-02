@@ -10,6 +10,10 @@
 // engine still parses an explicit `npu` request and refuses it with a typed
 // error (SPEC-0012-R8, §5.9), so `npu` stays a wire value `selectedPolicy`
 // can report; it is simply never offered as a choice.
+import type {
+  ComponentBenchmarkResult,
+  ProviderBenchmarkReport,
+} from "../api/types.ts";
 import type { MessageKey } from "../i18n/messages.ts";
 
 export type PolicyId = "auto" | "cpu" | "webgpu" | "npu";
@@ -64,4 +68,71 @@ export function selectedPolicy(backend: string | null | undefined): PolicyId {
   return backend === "cpu" || backend === "webgpu" || backend === "npu"
     ? backend
     : "auto";
+}
+
+export type BenchmarkSummaryLine = {
+  key: MessageKey;
+  pct?: string;
+  factor?: number;
+};
+
+/** Pure projection of a `ProviderBenchmarkReport` into catalog key + params. */
+export function benchmarkHeadline(
+  report: ProviderBenchmarkReport,
+): BenchmarkSummaryLine {
+  if (report.winner === "web_gpu" && report.weighted_speedup > 1) {
+    return {
+      key: "settings.benchmark.result.webgpu",
+      pct: String(Math.max(1, Math.round((report.weighted_speedup - 1) * 100))),
+      factor: Math.round(report.weighted_speedup * 10) / 10,
+    };
+  }
+  if (report.winner === "cpu" && report.weighted_speedup > 0) {
+    const inv = 1 / report.weighted_speedup;
+    return {
+      key: "settings.benchmark.result.cpu",
+      pct: String(Math.max(1, Math.round((inv - 1) * 100))),
+      factor: Math.round(inv * 10) / 10,
+    };
+  }
+  if (report.winner === "cpu") {
+    return { key: "settings.benchmark.result.cpuOnly" };
+  }
+  return { key: "settings.benchmark.result.tie" };
+}
+
+export type BenchmarkComponentChip = {
+  nameKey: MessageKey;
+  statusKey: MessageKey;
+  pct?: string;
+};
+
+/** Pure per-component summary chip for the quick speed check. */
+export function benchmarkComponentChip(
+  entry: ComponentBenchmarkResult,
+): BenchmarkComponentChip {
+  const nameKey: MessageKey =
+    entry.component === "embedder"
+      ? "settings.benchmark.component.embedder"
+      : entry.component === "reranker"
+        ? "settings.benchmark.component.reranker"
+        : "settings.benchmark.component.ocr";
+  if (entry.speedup_ratio === null) {
+    return { nameKey, statusKey: "settings.benchmark.component.cpuOnly" };
+  }
+  if (entry.speedup_ratio >= 1.15) {
+    return {
+      nameKey,
+      statusKey: "settings.benchmark.component.gpuFaster",
+      pct: String(Math.round((entry.speedup_ratio - 1) * 100)),
+    };
+  }
+  if (entry.speedup_ratio <= 1 / 1.15) {
+    return {
+      nameKey,
+      statusKey: "settings.benchmark.component.cpuFaster",
+      pct: String(Math.round((1 / entry.speedup_ratio - 1) * 100)),
+    };
+  }
+  return { nameKey, statusKey: "settings.benchmark.component.tie" };
 }

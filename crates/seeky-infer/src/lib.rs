@@ -7,6 +7,7 @@
 //! and SPEC-0005. `ort` and `tokenizers` stay inside this crate; no runtime
 //! type appears in a public signature (SPEC-0005-R8, ADR-0019).
 
+mod benchmark;
 mod embedder;
 mod manifest;
 mod ocr;

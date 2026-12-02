@@ -335,6 +335,20 @@ impl ProviderLayer {
         MeasurementStore::in_cache(&self.cache).load()
     }
 
+    /// Persist one completed workload measurement and emit a diagnostic event
+    /// (SPEC-0012-R5).
+    pub(crate) fn record_measurement(
+        &self,
+        record: WorkloadMeasurement,
+    ) -> Result<(), ProviderError> {
+        let _guard = self.state.lock().map_err(|_| ProviderError::Measure)?;
+        MeasurementStore::in_cache(&self.cache).upsert(record.clone())?;
+        self.events.emit(ProviderEvent::ProviderMeasured {
+            measurement: record,
+        });
+        Ok(())
+    }
+
     /// The record for `key`, if present and current.
     pub(crate) fn measurement(&self, key: &MeasurementKey) -> Option<WorkloadMeasurement> {
         MeasurementStore::in_cache(&self.cache).lookup(key)

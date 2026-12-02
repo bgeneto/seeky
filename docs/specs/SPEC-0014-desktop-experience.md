@@ -819,6 +819,7 @@ provider-selection, or path logic (ADR-0015, SPEC-0002-R46).
 | `set_index_mode` | v2 **projection** (addendum) | `Engine::index_control().set_mode()`, SPEC-0007 §4.5, published by SPEC-0002-R49 | WP-7.4 |
 | `reindex` | v2 **projection** (addendum) | `Engine::index_control().reindex()`, SPEC-0007 §4.5 | WP-7.4, WP-7.6 |
 | `get_provider_diagnostics` | v2 **projection** (addendum) | `ProviderDiagnostics`, SPEC-0012 §4.3 (`ModelRegistry::provider_diagnostics()`), forwarded by the engine | WP-7.6 |
+| `benchmark_providers` | v2 **projection** | `ProviderBenchmarkReport`, `Engine::benchmark_providers()` (SPEC-0012-R4, R5) | WP-7.6 / WP-7.12 |
 | `reveal_document` | v2, shell-owned (addendum) | ADR-0006 pattern (§5.10) | WP-7.7 |
 
 Two commands are declared by [SPEC-0013](SPEC-0013-provisioning-and-distribution.md) §5.1 rather
@@ -1235,6 +1236,7 @@ the provider policy surface:
 | `get_webgpu_pack_status` | Pack availability (platform/GPU eligible, installed, active in this process, download bytes, installed bytes, SPDX `MIT`, restart-pending flag) | R80, R81, R82, R83 |
 | `install_webgpu_pack` | `Provisioner::install_webgpu_pack` (SPEC-0013-R41); progress streams over `provisioning-progress` | R81 |
 | `remove_webgpu_pack` | `Provisioner::remove_webgpu_pack` (SPEC-0013-R41) | R81 |
+| `benchmark_providers` | `Engine::benchmark_providers` (SPEC-0012-R4, R5); quick CPU-vs-WebGPU speed check that persists measurements for `Auto` | R43, R82 |
 | `set_provider_policy` | Engine provider policy setter (`Auto`, `Cpu`, `WebGpu`) (SPEC-0012-R8, R12, R43) | R82 |
 | `set_use_gpu_for_background_indexing` | `providers.use_gpu_for_background_indexing` setter (SPEC-0012-R9) | R83 |
 | `dismiss_webgpu_pack_offer` | Persists dismissal of `ProviderEvent::GpuTierOffered` for `WebGpu` (SPEC-0012-R10) | R84 |

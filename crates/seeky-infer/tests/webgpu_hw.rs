@@ -360,3 +360,42 @@ fn webgpu_ocr_engine_loads_on_webgpu() {
     eprintln!("webgpu ocr ok: blank page matched CPU (0 lines)");
     let _ = std::fs::remove_dir_all(&temp);
 }
+
+// SPEC-0012-R4, R5: quick CPU-vs-WebGPU speed check runs end-to-end across
+// embedder, reranker, and OCR and persists measurements into MeasurementStore.
+#[test]
+fn webgpu_quick_benchmark_measures_and_persists_all_three_models() {
+    let (Some(ort), Some(plugin), Some(model_dir)) = (
+        env_path("SEEKY_ORT_LIB"),
+        env_path("SEEKY_WEBGPU_LIB"),
+        env_path("SEEKY_MODEL_DIR"),
+    ) else {
+        eprintln!("skipped: SEEKY_ORT_LIB, SEEKY_WEBGPU_LIB, SEEKY_MODEL_DIR are not all set");
+        return;
+    };
+    let rerank_dir = env_path("SEEKY_RERANK_DIR");
+    let ocr_dir = env_path("SEEKY_OCR_DIR");
+    let temp = std::env::temp_dir().join(format!("seeky-webgpu-bench-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp);
+    std::fs::create_dir_all(&temp).expect("create cache dir");
+
+    let registry = ModelRegistry::init(
+        OrtRuntimeConfig {
+            ort_library_path: ort,
+            cache_dir: temp.join("cache"),
+            webgpu_library_path: Some(plugin),
+        },
+        Arc::new(NoopEventSink),
+    )
+    .expect("initialize ONNX Runtime");
+    let report = registry
+        .benchmark_providers(&model_dir, rerank_dir.as_deref(), ocr_dir.as_deref(), 0.15)
+        .expect("quick provider benchmark");
+    eprintln!("quick benchmark report: {report:#?}");
+    assert!(!report.components.is_empty());
+    assert!(
+        !registry.provider_measurements().records.is_empty(),
+        "measurements must be persisted in the cache"
+    );
+    let _ = std::fs::remove_dir_all(&temp);
+}

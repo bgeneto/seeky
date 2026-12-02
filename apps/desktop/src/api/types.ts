@@ -584,6 +584,29 @@ export type ProviderPolicyView = {
   policy: "auto" | "cpu" | "webgpu";
 };
 
+/** One component benchmarked by `benchmark_providers`. */
+export type BenchmarkComponentKind = "embedder" | "reranker" | "ocr";
+
+/** Recommended provider from `benchmark_providers`. */
+export type BenchmarkWinner = "web_gpu" | "cpu" | "tie";
+
+/** One component's CPU vs WebGPU timing from `benchmark_providers`. */
+export type ComponentBenchmarkResult = {
+  component: BenchmarkComponentKind;
+  weight: number;
+  cpu_ms: number;
+  webgpu_ms: number | null;
+  speedup_ratio: number | null;
+};
+
+/** Path-free summary returned by `benchmark_providers`. */
+export type ProviderBenchmarkReport = {
+  winner: BenchmarkWinner;
+  weighted_speedup: number;
+  components: ComponentBenchmarkResult[];
+  elapsed_ms: number;
+};
+
 /**
  * The `config_snapshot` payload (SPEC-0014 §4.8.2, R42): the engine's
  * canonical schema-2 document and the digest it computed. The desktop never

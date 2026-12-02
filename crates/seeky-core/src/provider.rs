@@ -723,5 +723,145 @@ impl ProviderEventSink for NoopProviderEventSink {
     fn on_provider_event(&self, _event: &ProviderEvent) {}
 }
 
+/// One component benchmarked in the quick CPU-vs-WebGPU speed check.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BenchmarkComponentKind {
+    /// Text embedding model (`bekko-a8m`).
+    Embedder,
+    /// Cross-encoder reranker (`hs-rerank-1`), when installed.
+    Reranker,
+    /// Optical character recognition (`ppocrv6-tiny`), when installed.
+    Ocr,
+}
+
+impl BenchmarkComponentKind {
+    /// Default relative weight before renormalizing over installed components.
+    #[must_use]
+    pub const fn default_weight(self) -> f64 {
+        match self {
+            Self::Embedder => 0.60,
+            Self::Reranker => 0.25,
+            Self::Ocr => 0.15,
+        }
+    }
+}
+
+/// Which provider won the quick CPU-vs-WebGPU speed check.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BenchmarkWinner {
+    /// WebGPU beat CPU by at least the improvement threshold.
+    WebGpu,
+    /// CPU beat WebGPU by at least the improvement threshold (or WebGPU failed).
+    Cpu,
+    /// Within the improvement threshold; `Auto` stays on CPU.
+    Tie,
+}
+
+/// One component's CPU vs WebGPU measurement in the quick speed check.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ComponentBenchmarkResult {
+    /// Which component was measured.
+    pub component: BenchmarkComponentKind,
+    /// Normalized weight used in the overall score (sums to 1.0 across
+    /// measured components).
+    pub weight: f64,
+    /// Mean CPU time for the probe workload, in milliseconds.
+    pub cpu_ms: f64,
+    /// Mean WebGPU time for the probe workload, in milliseconds (`None` if
+    /// WebGPU could not load or failed parity for this component).
+    pub webgpu_ms: Option<f64>,
+    /// `cpu_ms / webgpu_ms` when WebGPU succeeded (`> 1.0` means WebGPU is
+    /// faster).
+    pub speedup_ratio: Option<f64>,
+}
+
+/// Result of the quick CPU vs WebGPU speed check.
+///
+/// Path-free and privacy-safe: carries only component kinds, timings, ratios,
+/// and the recommended winner.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProviderBenchmarkReport {
+    /// Recommended provider based on the weighted geometric mean across
+    /// installed components.
+    pub winner: BenchmarkWinner,
+    /// Weighted geometric-mean speedup ratio (`cpu / webgpu`; `> 1.0` means
+    /// WebGPU is faster, `< 1.0` means CPU is faster).
+    pub weighted_speedup: f64,
+    /// Per-component breakdown (embedder, plus reranker/OCR when installed).
+    pub components: Vec<ComponentBenchmarkResult>,
+    /// Total wall time spent running the speed check, in milliseconds.
+    pub elapsed_ms: u64,
+}
+
+/// Combine per-component `(kind, cpu_ms, webgpu_ms)` timings into a
+/// [`ProviderBenchmarkReport`] using renormalized weights and geometric mean.
+///
+/// `min_improvement` is the fractional margin (e.g. `0.15` for 15%) required
+/// for either side to be declared the winner instead of [`BenchmarkWinner::Tie`].
+#[must_use]
+pub fn summarize_provider_benchmark(
+    samples: &[(BenchmarkComponentKind, f64, Option<f64>)],
+    min_improvement: f64,
+    elapsed_ms: u64,
+) -> ProviderBenchmarkReport {
+    let total_weight: f64 = samples
+        .iter()
+        .map(|(kind, _, _)| kind.default_weight())
+        .sum();
+    let mut components = Vec::with_capacity(samples.len());
+    let mut log_sum = 0.0_f64;
+    let mut gpu_weight_sum = 0.0_f64;
+
+    for &(component, cpu_ms, webgpu_ms) in samples {
+        let weight = if total_weight > 0.0 {
+            component.default_weight() / total_weight
+        } else {
+            0.0
+        };
+        let speedup_ratio = webgpu_ms.and_then(|gpu_ms| {
+            if cpu_ms > 0.0 && gpu_ms > 0.0 && cpu_ms.is_finite() && gpu_ms.is_finite() {
+                Some(cpu_ms / gpu_ms)
+            } else {
+                None
+            }
+        });
+        if let Some(ratio) = speedup_ratio {
+            log_sum += weight * ratio.ln();
+            gpu_weight_sum += weight;
+        }
+        components.push(ComponentBenchmarkResult {
+            component,
+            weight,
+            cpu_ms,
+            webgpu_ms,
+            speedup_ratio,
+        });
+    }
+
+    let threshold = 1.0 + min_improvement.clamp(0.0, 1.0);
+    let (winner, weighted_speedup) = if gpu_weight_sum <= 0.0 {
+        (BenchmarkWinner::Cpu, 0.0)
+    } else {
+        let geo = (log_sum / gpu_weight_sum).exp();
+        let winner = if geo >= threshold {
+            BenchmarkWinner::WebGpu
+        } else if geo <= 1.0 / threshold {
+            BenchmarkWinner::Cpu
+        } else {
+            BenchmarkWinner::Tie
+        };
+        (winner, geo)
+    };
+
+    ProviderBenchmarkReport {
+        winner,
+        weighted_speedup,
+        components,
+        elapsed_ms,
+    }
+}
+
 #[cfg(test)]
 mod tests;

@@ -32,7 +32,12 @@ import {
 import { codeIndexingView } from "./codeIndexing.ts";
 import { noticesAreEmpty, noticesText } from "./notices.ts";
 import { packEntries } from "./packs.ts";
-import { policyOptions, selectedPolicy } from "./providers.ts";
+import {
+  benchmarkComponentChip,
+  benchmarkHeadline,
+  policyOptions,
+  selectedPolicy,
+} from "./providers.ts";
 import { rerankingView } from "./reranking.ts";
 import {
   engineIdentifierRows,
@@ -332,6 +337,57 @@ export function SettingsView({
               {t(state.packError)}
             </p>
           )}
+        {policies.some((p) => p.id === "webgpu" && p.available) && (
+          <div className="setting-row">
+            <div className="setting-row-text">
+              <div className="setting-row-detail">
+                {state.benchmarkReport === null
+                  ? t("settings.benchmark.hint")
+                  : (() => {
+                      const headline = benchmarkHeadline(state.benchmarkReport);
+                      return headline.pct !== undefined &&
+                        headline.factor !== undefined
+                        ? t(headline.key, {
+                            pct: headline.pct,
+                            factor: i18n.number(headline.factor),
+                          })
+                        : t(headline.key);
+                    })()}
+              </div>
+              {state.benchmarkReport !== null &&
+                state.benchmarkReport.components.length > 0 && (
+                  <div className="muted">
+                    {state.benchmarkReport.components
+                      .map((entry) => {
+                        const chip = benchmarkComponentChip(entry);
+                        const name = t(chip.nameKey);
+                        return chip.pct !== undefined
+                          ? t(chip.statusKey, { name, pct: chip.pct })
+                          : t(chip.statusKey, { name });
+                      })
+                      .join(" · ")}
+                  </div>
+                )}
+              {state.benchmarkError !== null && (
+                <p className="diagnostics-error" role="alert">
+                  {t(state.benchmarkError)}
+                </p>
+              )}
+            </div>
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={state.benchmarkRunning}
+              onClick={() => {
+                void controller.runProviderBenchmark();
+              }}
+            >
+              {state.benchmarkRunning
+                ? t("settings.benchmark.running")
+                : t("settings.benchmark.action")}
+            </button>
+          </div>
+        )}
       </div>
 
       {/* R63: the engine's value. Off until that read says otherwise. */}

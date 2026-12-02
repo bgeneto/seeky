@@ -39,18 +39,19 @@ pub use rerank::{
 // re-exported here so the shell names them through `seeky-engine` and never
 // depends on `seeky-core` directly (deny.toml's wrapper matrix).
 pub use seeky_core::{
-    Backend, CandidateDepths, CapabilityFailure, CapabilityKind, CapabilityState, Counts,
-    DeliveryStage, DependencyLicense, DepthReport, DocId, DocumentView, EngineInfo, EngineStatus,
-    FileSignature, FilterApplication, FilterKind, FilterMode, FilterReport, FilterSupport,
-    FolderFilter, GovernorMode, GovernorStatus, HardwareProfile, HitSnippet, IndexHealth,
-    IndexProgress, IndexStatus, IndexSummary, IndexerEvent, IndexerEventReceiver, MeasurementTable,
+    Backend, BenchmarkComponentKind, BenchmarkWinner, CandidateDepths, CapabilityFailure,
+    CapabilityKind, CapabilityState, ComponentBenchmarkResult, Counts, DeliveryStage,
+    DependencyLicense, DepthReport, DocId, DocumentView, EngineInfo, EngineStatus, FileSignature,
+    FilterApplication, FilterKind, FilterMode, FilterReport, FilterSupport, FolderFilter,
+    GovernorMode, GovernorStatus, HardwareProfile, HitSnippet, IndexHealth, IndexProgress,
+    IndexStatus, IndexSummary, IndexerEvent, IndexerEventReceiver, MeasurementTable,
     MetadataFilter, ModelIdentity, PROVIDER_DIAGNOSTICS_SCHEMA_VERSION, ProviderAvailability,
-    ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId, ProviderKind,
-    ProviderPolicy, ProviderRefusal, ProviderState, ProvisionCapabilities, QueryCacheConfig,
-    QueryEmbeddingProbe, QueryEmbeddingTiming, RankedOutcome, RankingDiagnostics, ReindexScope,
-    Root, RootCoverage, RootId, SearchHit, SearchMode, SearchOptions, SearchOutcome, SearchRequest,
-    SearchResponse, SearchSessionOptions, SearchStage, SearchTelemetry, SearchUpdate, SessionId,
-    StageTiming, Supersession, ThirdPartyNotices, Workload,
+    ProviderBenchmarkReport, ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId,
+    ProviderKind, ProviderPolicy, ProviderRefusal, ProviderState, ProvisionCapabilities,
+    QueryCacheConfig, QueryEmbeddingProbe, QueryEmbeddingTiming, RankedOutcome, RankingDiagnostics,
+    ReindexScope, Root, RootCoverage, RootId, SearchHit, SearchMode, SearchOptions, SearchOutcome,
+    SearchRequest, SearchResponse, SearchSessionOptions, SearchStage, SearchTelemetry,
+    SearchUpdate, SessionId, StageTiming, Supersession, ThirdPartyNotices, Workload,
 };
 pub use seeky_provision::{
     AssetRepair, ProvisionEvent, ProvisionEventSink, ProvisionSnapshot, RepairOutcome,
