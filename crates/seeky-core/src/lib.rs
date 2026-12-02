@@ -40,10 +40,11 @@ pub use indexing::{
 };
 pub use infer::{
     ActiveModelDescriptor, ArtifactFile, AssetKind, CancelToken, ChannelId, ColorSpace,
-    ComponentIo, ComponentSpec, CrossEncoderReranker, CtcRecognizerSpec, DbDetectorSpec,
-    EncodedImageFormat, EpHints, EpSupplier, FallbackReason, GovernorHint, GreedyDecodeSpec,
-    GreedyStrategy, ImageErrorReason, ImageInput, ImageLayout, ImagePreprocessingSpec, InferError,
-    InferEvent, InferEventSink, Interpolation, LicenseInfo, LicenseStatus,
+    ComponentIo, ComponentSpec, CrossEncoderReranker, CtcRecognizerSpec,
+    DEFAULT_INDEXING_BATCH_SIZE, DEFAULT_INDEXING_BATCH_TOKENS, DbDetectorSpec, EncodedImageFormat,
+    EpHints, EpSupplier, FallbackReason, GovernorHint, GreedyDecodeSpec, GreedyStrategy,
+    INDEXING_BATCH_ENV, ImageErrorReason, ImageInput, ImageLayout, ImagePreprocessingSpec,
+    InferError, InferEvent, InferEventSink, Interpolation, LicenseInfo, LicenseStatus,
     MODEL_MANIFEST_SCHEMA_VERSION, ManifestViolation, Metric, Modality, ModelManifest, ModelRole,
     ModelVariant, NoopEventSink, OcrComponentSpec, OcrEngine, OcrLine, OcrPageText, OcrTier,
     OcrTranscriber, OcrTranscription, OutputActivation, PaddingSide, PairFormat, ParityMetric,
@@ -51,6 +52,7 @@ pub use infer::{
     ProviderKind, ProviderPolicy, RerankOptions, ResizePolicy, SessionConfig, ShapeMode,
     SpaceRecipe, SparseEncoder, SparseVector, TaggedVector, TensorDtype, TensorRole, TensorSpec,
     TextEmbedder, TokenizerErrorKind, TokenizerSpec, VisionEmbedder, Workload,
+    indexing_batch_defaults,
 };
 pub use notice::{
     DependencyLicense, NoticeEntry, NoticeKind, THIRD_PARTY_NOTICES_FORMAT, ThirdPartyNotices,

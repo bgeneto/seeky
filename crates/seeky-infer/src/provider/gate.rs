@@ -7,13 +7,15 @@
 //! pass.
 //!
 //! "If the gate fails, the pack still exists in the code but is not offered in
-//! 1.0, through a superseding ADR, never silently" (ADR-0053 decision 10), so
+//! 1.0, through a superseding ADR, never silently" (ADR-0053 decision 10; its
+//! throughput threshold is superseded by ADR-0057), so
 //! [`WebGpuGateVerdict::ships`] is the single answer the report and the offer
 //! read.
 
 /// Indexing throughput the pack must reach against the T2 CPU figure measured
-/// in the same report (ADR-0053 decision 10).
-pub(crate) const MIN_INDEXING_RATIO: f64 = 2.0;
+/// in the same report. ADR-0057 superseded ADR-0053 decision 10's 2.0× with
+/// this floor after the WP-5.11 report measured 1.65× (95 % CI 1.54–1.71).
+pub(crate) const MIN_INDEXING_RATIO: f64 = 1.5;
 
 /// S5 interference ceiling with WebGPU indexing active.
 pub(crate) const MAX_INTERFERENCE_S5: f64 = 1.5;
@@ -185,7 +187,8 @@ pub(crate) fn evaluate(report: &WebGpuGateReport) -> WebGpuGateVerdict {
         None => unreported(WebGpuGateCriterion::Parity),
     }
 
-    // Throughput: ≥ 2.0× the T2 CPU figure with a reported 95 % CI.
+    // Throughput: ≥ MIN_INDEXING_RATIO × the T2 CPU figure with a reported
+    // 95 % CI (ADR-0057).
     match report.throughput {
         None => unreported(WebGpuGateCriterion::Throughput),
         Some(throughput) => {
@@ -397,6 +400,31 @@ mod tests {
                 WebGpuGateCriterion::PlatformSizes,
             ],
             "a non-finite or zero figure never passes"
+        );
+    }
+
+    // SPEC-0012-R46 v0.7, ADR-0057: the committed WP-5.11 figures (RTX 3090,
+    // D3D12) ship the pack, and a ratio just under the floor still does not.
+    #[test]
+    fn webgpu_gate_ships_the_measured_wp_5_11_report() {
+        let mut measured = passing_report();
+        measured.throughput = Some(Throughput {
+            webgpu_items_per_second: 158.995,
+            cpu_items_per_second: 96.627,
+            ratio_ci_low: Some(1.5397),
+            ratio_ci_high: Some(1.7071),
+        });
+        measured.interference_s5 = Some(1.2112);
+        measured.cold_start_secs = Some(2.6271);
+        assert!(evaluate(&measured).ships(), "1.65× clears the 1.5× floor");
+
+        if let Some(throughput) = measured.throughput.as_mut() {
+            throughput.webgpu_items_per_second = 96.627 * 1.49;
+        }
+        assert_eq!(
+            evaluate(&measured).blocking(),
+            vec![WebGpuGateCriterion::Throughput],
+            "1.49× is below the floor"
         );
     }
 }

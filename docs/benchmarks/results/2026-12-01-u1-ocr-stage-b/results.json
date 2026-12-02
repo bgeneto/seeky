@@ -1,0 +1,159 @@
+{
+  "O1": {
+    "budget_ms": 2000.0,
+    "p95_ms": 550.0627850000001,
+    "pass": true
+  },
+  "O2": {
+    "added_rss_bytes": 1064210432,
+    "baseline_rss_bytes": 90722304,
+    "budget_bytes": 1000000000,
+    "note": "sessions loaded; the after-idle-unload sample is not taken by this harness",
+    "pass": false,
+    "peak_rss_bytes": 1154932736
+  },
+  "O4a": {
+    "measured": false,
+    "reason": "the page set has no ground-truth transcription"
+  },
+  "O4b": {
+    "budget_share": 0.01,
+    "images": 200,
+    "images_with_text": 0,
+    "latency_ms": {
+      "ci95": {
+        "p50": [
+          104.13697874999998,
+          105.4133
+        ],
+        "p95": [
+          112.42702,
+          117.0909
+        ],
+        "p99": [
+          116.60280199999998,
+          123.29729999999999
+        ]
+      },
+      "p50": 104.8624,
+      "p95": 114.27208,
+      "p99": 118.945674
+    },
+    "pass": true,
+    "share": 0.0,
+    "slice": "synthetic: flat white/gray/black, low and heavy noise, gradients; fixed seed"
+  },
+  "engine": {
+    "id": "ocr/ppocrv6-tiny",
+    "load_ms": 90.0025,
+    "revision": "2ba1506c-2612ab37",
+    "session": "SessionConfig::default()"
+  },
+  "kind": "ocr-stage-b",
+  "pages": {
+    "count": 4,
+    "labels": [
+      "image-1",
+      "image-2",
+      "pdf-1/page-1",
+      "pdf-2/page-1"
+    ],
+    "latency_ms": {
+      "ci95": {
+        "p50": [
+          274.50559999999996,
+          499.161
+        ],
+        "p95": [
+          503.79580000000004,
+          553.6345
+        ],
+        "p99": [
+          528.4422569999999,
+          553.6345
+        ]
+      },
+      "p50": 403.46465,
+      "p95": 550.0627850000001,
+      "p99": 552.920157
+    },
+    "repetitions": 5,
+    "samples": 20,
+    "with_text": 4
+  },
+  "raster": {
+    "dpi": 300,
+    "ms_per_page": [
+      14.6652,
+      8.8719,
+      61.2637,
+      85.78529999999999
+    ]
+  },
+  "schema_version": 1,
+  "search_during_ocr": {
+    "S2": {
+      "budget_ms": 120.0,
+      "p95_ms": 138.86402,
+      "pass": false
+    },
+    "S5": {
+      "budget": 1.5,
+      "pass": false,
+      "ratio": 1.8215719241006558
+    },
+    "during_ocr_latency_ms": {
+      "ci95": {
+        "p50": [
+          85.210845,
+          93.85095749999998
+        ],
+        "p95": [
+          131.31993000000003,
+          148.397275
+        ],
+        "p99": [
+          149.00188299999996,
+          168.65629799999996
+        ]
+      },
+      "p50": 89.1137,
+      "p95": 138.86402,
+      "p99": 161.787344
+    },
+    "during_ocr_samples": 300,
+    "idle_latency_ms": {
+      "ci95": {
+        "p50": [
+          48.4258,
+          52.19195
+        ],
+        "p95": [
+          71.81459000000001,
+          79.36481500000001
+        ],
+        "p99": [
+          79.639495,
+          83.133
+        ]
+      },
+      "p50": 50.92165,
+      "p95": 76.23307000000001,
+      "p99": 82.0159
+    },
+    "idle_samples": 300,
+    "interference_ratio": {
+      "ci95": [
+        1.6973754362580618,
+        1.9664930792568565
+      ],
+      "idle_p95_ms": 76.23307000000001,
+      "indexing_p95_ms": 138.86402,
+      "value": 1.8215719241006558
+    },
+    "ocr_pages_during": 43,
+    "queries": 100,
+    "repetitions": 3
+  },
+  "warnings": []
+}

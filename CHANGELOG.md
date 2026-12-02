@@ -12,6 +12,42 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Changed
+- First run opens a short welcome tour: what Seeky does, how to search
+  (phrases, AND/OR, +/-, `ext:`, `in:`, dates), one Download button with
+  one progress bar for the whole default set, and adding the first
+  folder. It can be closed at any step and opens by itself only while
+  the search model is missing. "Search tips" on the search page reopens
+  it. The Local Files page replaces its per-file download tables with a
+  compact setup card (components and licences under "What's included"),
+  shown only while something is missing.
+- Settings redesign: on/off settings (code indexing, OCR, reranking,
+  search history, GPU background indexing) are real switches beside their
+  description instead of text buttons. When the GPU pack is not installed,
+  the WebGPU card downloads it in one click and then asks for a restart.
+  The GPU notice uses plain wording ("Show GPU tips again" instead of
+  "Reset offer") and its reset link appears only after a dismissal.
+  Pack, dialog, and diagnostics buttons are styled and sized consistently,
+  and the advanced-diagnostics icon is sized to the row.
+- The application version is 0.7.0. Release 0.6.1 shipped the welcome
+  tour, the Settings redesign, and the semantic-indexing fix; 0.6.0 was
+  the first Windows release. The published asset manifest requires at
+  least 0.6.0. Installers are `Seeky_0.7.0_x64-setup.exe` and
+  `Seeky_0.7.0_x64_en-US.msi`.
+- The opt-in WebGPU acceleration pack is offered in 1.0 (ADR-0057). The
+  WP-5.11 gate on an RTX 3090 measured `sdc-s` indexing at 1.65× the CPU
+  speed (95 % CI 1.54–1.71) against ADR-0053's 2.0×, with parity, search
+  interference (1.21) and cold start (2.63 s) passing. The maintainer chose
+  to ship it; the gate's throughput criterion is now a 1.5× floor
+  (SPEC-0012 v0.7 R46). No speedup above 1.65× is claimed.
+- The default indexing window is 128 passages and 32,768 tokens (was 32 and
+  8,192), chosen by the `sdc-s` batch sweep (ADR-0056): from 8 to 128,
+  throughput rises on CPU and WebGPU, then stays flat. The embedder still
+  splits each window into micro-batches of 32 passages, as measured.
+- Semantic indexing is about 3.8× faster on `sdc-s`: picking the next job
+  no longer recounts every passage's vectors (`coverage()`) on each claim,
+  which made indexing quadratic in the number of files; it reads only the ids
+  of building generations, and the per-candidate job reads use cached
+  statements. Measured on the batch-sweep report.
 - Semantic indexing batches across files (SPEC-0007-R19 v0.6, D-0182): when a
   file's cache-missing passages do not fill an `embed_passages` window, the
   window is topped up with passages of the next ready files of the same
@@ -20,6 +56,18 @@ roadmap (§6), with the date.
   call each. `SEEKY_INDEX_BATCH_SIZE` lets `seeky-bench` sweep the batch size.
 
 ### Fixed
+- Semantic indexing no longer stalls with "model_unavailable" failures.
+  The semantic lane only read an already-loaded model, and a backend or
+  provider-policy change empties that slot, so every file it claimed
+  failed until a search happened to reload the model. The lane now loads
+  the model itself (retrying a failed load every 30 s), and files that
+  failed only for that reason are queued again once the model loads.
+- The first-run download no longer crashes the app: the HTTPS transport now
+  selects the platform TLS stack (SChannel on Windows) and the OS trust store
+  explicitly. Before, ureq fell back to its default Rustls provider, which
+  this build does not compile in, and panicked on the first request. Checked
+  against the published `assets-stable-2026.12.01` release: the 194 MB
+  default set (runtime, model, OCR pack) downloads, verifies, and installs.
 - OCR now actually runs in the app: the engine loads the installed PP-OCRv6
   tiny pack (`Engine::load_installed_ocr`) at startup (off the startup path),
   after first-run provisioning, and when OCR is switched back on. Before this,

@@ -22,6 +22,31 @@ Entry format:
 
 ## Entries
 
+### D-0185 — The WebGPU pack ships in 1.0 at 1.65× (2026-12-01)
+- By: maintainer decision (relayed in session), WP-5.11
+- Question: the U4 gate measured WebGPU `sdc-s` indexing at 1.6455× T2 CPU (95 % CI 1.5397–1.7071) against ADR-0053's 2.0×; parity, S5 (1.21) and R6 (2.63 s) pass. ADR-0053 decision 10 says a failed gate means the pack is not offered in 1.0. Follow it, or ship?
+- Options: not offer the pack in 1.0 (ADR-0053 as written); ship with the criterion lowered to a floor; drop the criterion.
+- Chosen: ship, at the maintainer's instruction ("write an ADR that ships it at 1.65×"). ADR-0057 supersedes only the throughput criterion with a ≥ 1.5× floor, under the measured lower CI bound, so a regression toward CPU speed still fails the gate; no claim above the measured figure.
+- Revert: a superseding ADR restoring 2.0×, `MIN_INDEXING_RATIO = 2.0`, and the pack's offer withheld.
+- Links: ADR-0057, SPEC-0012 v0.7 R46, `docs/benchmarks/results/2026-12-01-u4-webgpu-gate/report.md`.
+
+### D-0184 — Indexing window default 128 passages / 32,768 tokens, chosen by the sweep (2026-12-01)
+- By: Wave C session, maintainer-directed ("won't a bench decide?"), WP-3.2 / WP-5.11
+- Question: which default batch window should 1.0 ship, now that cross-file windows can fill it?
+- Options: keep 32/8,192; take the fastest measured point (256); take the smallest size on the plateau (128).
+- Chosen: 128 passages and 32,768 tokens (ADR-0056). The sweep after the claim fix shows a clear rise up to 128 on both backends and a flat plateau above it, inside single-run noise; the smaller window yields to queries sooner. The sweep also exposed the quadratic `coverage()` call in `claim()`, fixed in `f6e5168`.
+- Correction (same day): the sweep's window fed the embedder's unchanged 32-passage / 8,192-token micro-batches, because no production code calls `apply_governor_hint`. A first U4 rerun with the micro-batch also raised to 128 measured slower (CPU 73.7–75.7, WebGPU 137.1–141.7 passages/s over three runs each) and was stopped; the micro-batch stays 32/8,192. The missing `apply_governor_hint` call (which also drops the `indexing_threads` hint) is a post-1.0 fix with its own measurement.
+- Revert: set the two constants back; tests use longer fixtures either way.
+- Links: `docs/benchmarks/results/2026-12-01-batch-sweep/report.md`, ADR-0056, SPEC-0007-R19 v0.6.
+
+### D-0183 — OCR Stage B: ADR-0049 stands for 1.0 with O2 and S2/S5 misses reported (2026-12-01)
+- By: Wave C session (U1 slice 5), WP-3.8
+- Question: the OCR Stage B report measured O1 550 ms p95 (pass), O3 6.29 MB (pass), O4b 0/200 (pass), but O2 1.064 GB added RSS against 1.0 GB and, while OCR ran back to back on a normal-priority thread, S2 138.9 ms p95 against 120 ms and S5 1.82 against 1.5. O4a could not be measured (no ground truth). Does PP-OCRv6 tiny stay the default?
+- Options: keep ADR-0049's default and report the misses; ship OCR default-off; shrink the detector input to cut memory.
+- Chosen: keep the default, the conservative choice under the maintainer's direction that OCR work in 1.0. The S2/S5 load is an upper bound (the product runs OCR one file at a time inside the governed semantic lane); shrinking the detector would trade recall the page set cannot measure. No locked budget changes; the misses stay open in the report.
+- Revert: set OCR default-off in the settings default; the pack stays optional.
+- Links: `docs/benchmarks/results/2026-12-01-u1-ocr-stage-b/report.md`, ADR-0049, methodology O1–O4, S2, S5.
+
 ### D-0182 — Cross-file batch windows (SPEC-0007-R19 v0.6) before 1.0 (2026-12-01)
 - By: maintainer decision (relayed in session), WP-3.2 / WP-5.11
 - Question: the U4 WebGPU gate measured 0.88× CPU indexing throughput on an RTX 3090 while the GPU was genuinely in use. `sdc-s` averages about 1.03 passages per file, and R19 allowed one file per window, so almost every `embed_passages` call carried one passage and paid the per-call overhead. Keep R19, or let windows cross files?

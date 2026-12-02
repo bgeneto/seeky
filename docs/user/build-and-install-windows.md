@@ -1,14 +1,14 @@
 # Build and install Seeky on Windows
 
-Seeky 0.1.0 is installed by building it from source on Windows x64: no signed
+Seeky 0.7.0 is installed by building it from source on Windows x64: no signed
 installer is published yet. This page builds the MSI and NSIS packages, installs
 one, and verifies the result. It also covers running the app directly from the
 source tree while developing.
 
 | | |
 |---|---|
-| Applies to | Seeky 0.1.0, Windows 10/11 x64 |
-| Result | `Seeky_0.1.0_x64_en-US.msi` and `Seeky_0.1.0_x64-setup.exe` |
+| Applies to | Seeky 0.7.0, Windows 10/11 x64 |
+| Result | `Seeky_0.7.0_x64_en-US.msi` and `Seeky_0.7.0_x64-setup.exe` |
 | Time | The first release build takes several minutes; later builds are faster |
 | Not covered | macOS, Linux, and Windows ARM64 (configured but unverified) |
 
@@ -16,7 +16,7 @@ source tree while developing.
 
 | Requirement | Notes |
 |---|---|
-| Windows 10/11 x64 | The only supported build and run platform at 0.1.0 |
+| Windows 10/11 x64 | The only supported build and run platform at 0.7.0 |
 | Visual Studio Build Tools 2022 | Select **Desktop development with C++**, which provides the MSVC v143 toolset and the Windows SDK. A full Visual Studio installation works too |
 | Rust via [rustup](https://rustup.rs) | The repository's `rust-toolchain.toml` pins `1.99.1` and rustup selects it automatically. The `x86_64-pc-windows-msvc` target must be installed |
 | Node.js 20 or newer | CI uses Node 24. Confirm with `node --version` |
@@ -105,8 +105,8 @@ Build output, relative to the repository root:
 
 | Path | What it is |
 |---|---|
-| `target\release\bundle\msi\Seeky_0.1.0_x64_en-US.msi` | Windows Installer package |
-| `target\release\bundle\nsis\Seeky_0.1.0_x64-setup.exe` | NSIS setup program |
+| `target\release\bundle\msi\Seeky_0.7.0_x64_en-US.msi` | Windows Installer package |
+| `target\release\bundle\nsis\Seeky_0.7.0_x64-setup.exe` | NSIS setup program |
 | `target\release\seeky.exe` | The release binary |
 
 The raw `seeky.exe` is not a portable build: it expects the resources that the
@@ -117,8 +117,8 @@ does not build the frontend, copy bundle resources, or produce installers.
 
 ## 4. Install
 
-1. Run `Seeky_0.1.0_x64-setup.exe` for a per-user install without administrator
-   rights, or `Seeky_0.1.0_x64_en-US.msi` for a standard Windows Installer
+1. Run `Seeky_0.7.0_x64-setup.exe` for a per-user install without administrator
+   rights, or `Seeky_0.7.0_x64_en-US.msi` for a standard Windows Installer
    package, which may ask for elevation.
 2. The installers are unsigned. Windows SmartScreen may show "Windows protected
    your PC"; choose **More info**, then **Run anyway**. This warning is expected
@@ -157,11 +157,11 @@ semantic stage needs the provisioned ONNX Runtime and embedding model. The
 **Folders** screen shows the first-run plan, its download size, and its licence,
 and starts the verified download when the published asset set is available.
 
-No asset set has been published yet (the first publish is tracked in the
-implementation plan's
-[maintainer queue](../plans/seeky-implementation-plan.md#maintainer-queue-adr-0029)),
-so a locally built release can report the semantic model as not ready and keep
-returning `BM25 only`. Nothing about lexical or PDF search depends on it.
+The asset set `assets-stable-2026.12.01` is published on GitHub Releases: the
+first-run download fetches the ONNX Runtime 1.32 runtime, the embedding model,
+and the CPU OCR pack (about 194 MB, each file checked against its pinned
+SHA-256). Until that download finishes, results say `BM25 only`; nothing about
+lexical or PDF search depends on it.
 
 A **debug** build may point at local files instead; a release build ignores
 these variables by design

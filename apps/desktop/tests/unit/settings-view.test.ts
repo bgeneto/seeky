@@ -298,7 +298,8 @@ describe("GPU tier offer (SPEC-0014 R44)", () => {
     });
     assert.equal(screen.getAllByRole("status").length, 1);
     assert.ok(screen.getByText("Faster search is possible"));
-    assert.ok(screen.getByText("vitisai/native/0"));
+    // The notice speaks plain language; no raw provider identifier.
+    assert.equal(screen.queryByText("vitisai/native/0"), null);
 
     await userEvent
       .setup()
@@ -342,7 +343,7 @@ describe("GPU tier offer (SPEC-0014 R44)", () => {
 
     await userEvent
       .setup()
-      .click(screen.getByRole("button", { name: "Reset offer" }));
+      .click(screen.getByRole("button", { name: "Show GPU tips again" }));
     await settle();
     assert.equal(
       fake.commands().filter((name) => name === "reset_webgpu_pack_offer")

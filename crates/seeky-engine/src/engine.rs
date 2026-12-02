@@ -597,6 +597,9 @@ impl QueryCache {
 /// SPEC-0010's date bounds count nanoseconds.
 const NS_PER_MS: i64 = 1_000_000;
 
+/// How long the semantic lane waits before it retries a failed model load.
+const MODEL_LOAD_RETRY: Duration = Duration::from_secs(30);
+
 /// The analyzer's external inputs, resolved once per search (SPEC-0010-R13 to
 /// R22; WP-4.2).
 ///
@@ -1113,6 +1116,10 @@ fn ensure_engine(state: &Inner) -> Result<()> {
     // Only now can a dense query be answered, so only now does the capability
     // flip to `Ready` (one event; SPEC-0013-R18).
     report_semantic_parity(state, backend, true);
+    // Files whose semantic job failed only because no model was loaded get a
+    // fresh run now that one is. A failed re-arm leaves them failed; it never
+    // fails the load.
+    let _ = state.scheduler.reenqueue_model_failures();
     Ok(())
 }
 
@@ -1566,9 +1573,34 @@ impl Engine {
             clock.clone(),
             start_paused,
         );
+        // The semantic lane loads the model itself when the slot is empty (at
+        // open, or after a backend or provider-policy change emptied it), so
+        // indexing never depends on a search having loaded it first. The
+        // engine state is bound below, once it exists; a failed load is
+        // retried at most every `MODEL_LOAD_RETRY`.
+        let engine_state: Arc<std::sync::OnceLock<std::sync::Weak<Inner>>> =
+            Arc::new(std::sync::OnceLock::new());
         let embedder_source: EmbedderSource = {
             let slot = engine_slot.clone();
-            Arc::new(move || slot.lock().ok().and_then(|slot| slot.clone()))
+            let engine_state = engine_state.clone();
+            let last_failure: Mutex<Option<Instant>> = Mutex::new(None);
+            Arc::new(move || {
+                if let Some(embedder) = slot.lock().ok().and_then(|slot| slot.clone()) {
+                    return Some(embedder);
+                }
+                let state = engine_state.get()?.upgrade()?;
+                let mut last = last_failure.lock().ok()?;
+                if last.is_some_and(|at| at.elapsed() < MODEL_LOAD_RETRY) {
+                    return None;
+                }
+                if ensure_engine(&state).is_err() {
+                    *last = Some(Instant::now());
+                    return None;
+                }
+                *last = None;
+                drop(last);
+                slot.lock().ok().and_then(|slot| slot.clone())
+            })
         };
         let metrics = Arc::new(crate::indexing::IndexMetrics::default());
         let scheduler_config = SchedulerConfig::default();
@@ -1681,6 +1713,7 @@ impl Engine {
             ocr,
             ocr_enabled: AtomicBool::new(ocr_enabled),
         });
+        let _ = engine_state.set(Arc::downgrade(&inner));
         let engine = Engine {
             inner,
             lock: Arc::new(Mutex::new(Some(instance_lock))),

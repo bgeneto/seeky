@@ -57,7 +57,15 @@ impl UreqTransport {
     /// Build a transport with the given options.
     #[must_use]
     pub fn new(options: UreqOptions) -> Self {
+        // ureq's default provider is Rustls, which this build does not compile
+        // in: an `https` request would panic inside ureq. Name the platform
+        // stack and the platform trust store explicitly.
+        let tls = ureq::tls::TlsConfig::builder()
+            .provider(ureq::tls::TlsProvider::NativeTls)
+            .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+            .build();
         let config = ureq::Agent::config_builder()
+            .tls_config(tls)
             .timeout_connect(Some(options.connect_timeout))
             .timeout_global(Some(options.request_timeout))
             .timeout_recv_body(Some(options.read_timeout))
@@ -180,6 +188,19 @@ mod tests {
         // The trait object the provisioner stores is satisfiable.
         let boxed: Arc<dyn HttpTransport> = Arc::new(transport);
         assert_eq!(Arc::strong_count(&boxed), 1);
+    }
+
+    // Regression: the agent used ureq's default Rustls provider, which this
+    // build does not compile, so the first `https` download panicked.
+    #[test]
+    fn transport_uses_the_platform_tls_stack() {
+        let transport = UreqTransport::default();
+        let tls = transport.agent.config().tls_config();
+        assert_eq!(tls.provider(), ureq::tls::TlsProvider::NativeTls);
+        assert!(matches!(
+            tls.root_certs(),
+            ureq::tls::RootCerts::PlatformVerifier
+        ));
     }
 
     #[test]

@@ -75,6 +75,8 @@ Template: [`_template.md`](_template.md).
 | [0050](0050-opt-in-cuda-acceleration-pack-in-1-0.md) | Release 1.0 offers an opt-in NVIDIA CUDA acceleration pack (amends 0016, 0022, 0025, 0038, 0042) | Superseded by 0053 |
 | [0051](0051-progressive-ranking-default.md) | MMR is off in the 1.0 progressive default (supersedes the MMR part of 0048/SPEC-0010; the fusion candidate remains unselected) | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) |
 | [0052](0052-network-roots-are-refused.md) | Network (UNC and device) roots are refused | Accepted (maintainer decision, 2026-11-30) |
-| [0053](0053-webgpu-replaces-cuda.md) | WebGPU replaces CUDA as the 1.0 GPU acceleration path (supersedes 0050) | Accepted (maintainer direction, 2026-11-30) |
+| [0053](0053-webgpu-replaces-cuda.md) | WebGPU replaces CUDA as the 1.0 GPU acceleration path (supersedes 0050) | Accepted (maintainer direction, 2026-11-30; decision 10 throughput criterion superseded by 0057) |
 | [0054](0054-query-class-weighted-fusion-default.md) | Query-class-weighted RRF (`u0b-cand-b`) as the 1.0 progressive fusion default (supersedes progressive fusion part of 0035/0051) | Accepted (maintainer decision, 2026-12-01) |
 | [0055](0055-strict-boolean-and-phrase-search.md) | Strict Boolean and exact-phrase search (amends SPEC-0010 R14) | Accepted (maintainer decision, 2026-12-01) |
+| [0056](0056-indexing-batch-window-default.md) | Indexing batch window default: 128 passages, 32,768 tokens (by the batch sweep) | Accepted (maintainer-directed, 2026-12-01) |
+| [0057](0057-webgpu-pack-ships-at-measured-ratio.md) | The WebGPU pack ships in 1.0 at the measured 1.65× indexing ratio (supersedes 0053 decision 10's 2.0× criterion) | Accepted (maintainer decision, 2026-12-01) |

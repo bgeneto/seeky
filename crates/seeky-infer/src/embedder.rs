@@ -24,11 +24,19 @@ pub(crate) struct BatchCaps {
     pub max_batch_tokens: usize,
 }
 
+/// The micro-batch inside one `embed_passages` call (SPEC-0005-R12). It is
+/// not the pipeline window (ADR-0056): the batch sweep measured the 128-passage
+/// window feeding micro-batches of this size, and nothing in production raises
+/// it (`apply_governor_hint` has no production caller).
+const MICRO_BATCH_SIZE: usize = 32;
+/// Token cap of one micro-batch.
+const MICRO_BATCH_TOKENS: usize = 8192;
+
 impl Default for BatchCaps {
     fn default() -> Self {
         Self {
-            max_batch_size: 32,
-            max_batch_tokens: 8192,
+            max_batch_size: MICRO_BATCH_SIZE,
+            max_batch_tokens: MICRO_BATCH_TOKENS,
         }
     }
 }

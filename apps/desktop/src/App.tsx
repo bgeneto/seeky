@@ -30,6 +30,13 @@ import {
   parsePreviewWidth,
 } from "./layout/previewWidth";
 import { basename, cleanPath } from "./lib/paths.ts";
+import { Onboarding } from "./onboarding/Onboarding.tsx";
+import {
+  ONBOARDING_KEY,
+  downloadView,
+  onboardingDue,
+  type OnboardingStep,
+} from "./onboarding/onboarding.ts";
 import { PreviewPane } from "./preview/PreviewPane.tsx";
 import { browserStorage, createPreferenceStore } from "./preferences";
 import type { ResultRow } from "./search/emissions.ts";
@@ -73,6 +80,10 @@ function App({ api }: { api: DesktopApi }) {
   const [previewWidth, setPreviewWidth] = useState(() =>
     parsePreviewWidth(layoutStore.read(PREVIEW_WIDTH_KEY)),
   );
+  // The welcome tour opens by itself until it is finished or closed once;
+  // the search tips reopen it on its search step.
+  const [tour, setTour] = useState<OnboardingStep | null>(null);
+  const tourOffered = useRef(false);
 
   // The search view runs over the injected typed client (SPEC-0014-R18-R30).
   const searchController = useMemo(() => createSearchController(api), [api]);
@@ -114,6 +125,33 @@ function App({ api }: { api: DesktopApi }) {
       }),
     [indexing],
   );
+
+  const download = downloadView({
+    plan: indexing.firstRun.plan,
+    busy: indexing.firstRun.busy,
+    errorKey: indexing.firstRun.errorKey,
+    provisioning: indexing.provisioning,
+  });
+
+  // First run: once the plan shows the search model is missing, the tour
+  // opens by itself, once, until it is finished or closed. An installation
+  // that already has everything never sees it unasked.
+  const firstRunPlan = indexing.firstRun.plan;
+  useEffect(() => {
+    if (tourOffered.current || firstRunPlan === null) return;
+    tourOffered.current = true;
+    if (
+      !firstRunPlan.complete &&
+      onboardingDue(layoutStore.read(ONBOARDING_KEY))
+    ) {
+      setTour("welcome");
+    }
+  }, [firstRunPlan]);
+
+  function closeTour() {
+    layoutStore.write(ONBOARDING_KEY, "done");
+    setTour(null);
+  }
 
   function contentWidth() {
     return contentRef.current?.getBoundingClientRect().width ?? 0;
@@ -251,14 +289,16 @@ function App({ api }: { api: DesktopApi }) {
   // (it read nothing under `tauri dev` before this).
   useEffect(() => () => settingsController.stop(), [settingsController]);
 
-  async function addFolder() {
+  async function addFolder(): Promise<boolean> {
     try {
       const picked = await api.pickFolder(t("folders.dialog.addTitle"));
-      if (!picked) return;
+      if (!picked) return false;
       await indexingController.addRoot(picked);
       setView("files");
+      return true;
     } catch {
       setError(OPERATION_ERROR_KEYS.addFolder);
+      return false;
     }
   }
 
@@ -500,14 +540,17 @@ function App({ api }: { api: DesktopApi }) {
                     <h2>{t("search.hero.title")}</h2>
                     <p>{t("search.hero.body")}</p>
                     <div className="hero-actions">
-                      <button className="primary" onClick={addFolder}>
+                      <button
+                        className="primary"
+                        onClick={() => void addFolder()}
+                      >
                         {t("search.hero.action.addFolder")}
                       </button>
                       <button
                         className="secondary"
-                        onClick={() => setView("settings")}
+                        onClick={() => setTour("search")}
                       >
-                        {t("search.hero.action.chooseBackend")}
+                        {t("search.hero.action.tips")}
                       </button>
                     </div>
                     <div className="hero-stats">
@@ -634,6 +677,22 @@ function App({ api }: { api: DesktopApi }) {
           </div>
         </footer>
       </main>
+
+      {tour !== null && (
+        <Onboarding
+          initialStep={tour}
+          download={download}
+          downloadAvailable={indexing.firstRun.plan !== null}
+          folderCount={indexing.roots.length}
+          onDownload={() => void indexingController.applyFirstRun()}
+          onAddFolder={() => {
+            void addFolder().then((added) => {
+              if (added) closeTour();
+            });
+          }}
+          onClose={closeTour}
+        />
+      )}
     </div>
   );
 }

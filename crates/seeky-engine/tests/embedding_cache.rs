@@ -814,7 +814,7 @@ fn kill_after_embedding_commit_replays_without_a_second_embedding() -> common::T
     let total = seed_semantic_job(
         &test_dir,
         CountingEmbedder::new("fake/cache-crash-after").space(),
-        &long_document(200),
+        &long_document(800),
     )?;
     run_crash_child(
         "kill_after_embedding_commit_replays_without_a_second_embedding",
@@ -860,7 +860,7 @@ fn kill_between_embed_and_commit_embeds_again_on_replay() -> common::TestResult 
     let total = seed_semantic_job(
         &test_dir,
         CountingEmbedder::new("fake/cache-crash-between").space(),
-        &long_document(200),
+        &long_document(800),
     )?;
     run_crash_child(
         "kill_between_embed_and_commit_embeds_again_on_replay",

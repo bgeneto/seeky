@@ -5,10 +5,10 @@
     "provider": "cpu",
     "documents": 8110,
     "chunks": 8344,
-    "elapsed_ms": 243570,
-    "passages_per_s": 34.2571,
-    "peak_vram_mib": 1591.0,
-    "baseline_vram_mib": 1562
+    "elapsed_ms": 87626,
+    "passages_per_s": 95.2229,
+    "peak_vram_mib": 1712.0,
+    "baseline_vram_mib": 1712
   },
   {
     "backend": "webgpu",
@@ -16,10 +16,10 @@
     "provider": "webgpu",
     "documents": 8110,
     "chunks": 8344,
-    "elapsed_ms": 285773,
-    "passages_per_s": 29.198,
-    "peak_vram_mib": 2571.0,
-    "baseline_vram_mib": 1465
+    "elapsed_ms": 59967,
+    "passages_per_s": 139.1432,
+    "peak_vram_mib": 3770.0,
+    "baseline_vram_mib": 1712
   },
   {
     "backend": "cpu",
@@ -27,10 +27,10 @@
     "provider": "cpu",
     "documents": 8110,
     "chunks": 8344,
-    "elapsed_ms": 237791,
-    "passages_per_s": 35.0896,
-    "peak_vram_mib": 1647.0,
-    "baseline_vram_mib": 1631
+    "elapsed_ms": 85973,
+    "passages_per_s": 97.0537,
+    "peak_vram_mib": 1712.0,
+    "baseline_vram_mib": 1712
   },
   {
     "backend": "webgpu",
@@ -38,10 +38,10 @@
     "provider": "webgpu",
     "documents": 8110,
     "chunks": 8344,
-    "elapsed_ms": 291983,
-    "passages_per_s": 28.577,
-    "peak_vram_mib": 2162.0,
-    "baseline_vram_mib": 1584
+    "elapsed_ms": 51133,
+    "passages_per_s": 163.1823,
+    "peak_vram_mib": 3674.0,
+    "baseline_vram_mib": 1712
   },
   {
     "backend": "cpu",
@@ -49,10 +49,10 @@
     "provider": "cpu",
     "documents": 8110,
     "chunks": 8344,
-    "elapsed_ms": 276881,
-    "passages_per_s": 30.1357,
-    "peak_vram_mib": 1631.0,
-    "baseline_vram_mib": 1592
+    "elapsed_ms": 85927,
+    "passages_per_s": 97.1057,
+    "peak_vram_mib": 1712.0,
+    "baseline_vram_mib": 1712
   },
   {
     "backend": "webgpu",
@@ -60,10 +60,10 @@
     "provider": "webgpu",
     "documents": 8110,
     "chunks": 8344,
-    "elapsed_ms": 299624,
-    "passages_per_s": 27.8482,
-    "peak_vram_mib": 2149.0,
-    "baseline_vram_mib": 1631
+    "elapsed_ms": 50594,
+    "passages_per_s": 164.9207,
+    "peak_vram_mib": 3691.0,
+    "baseline_vram_mib": 1712
   },
   {
     "backend": "cpu",
@@ -71,10 +71,10 @@
     "provider": "cpu",
     "documents": 8110,
     "chunks": 8344,
-    "elapsed_ms": 309435,
-    "passages_per_s": 26.9653,
-    "peak_vram_mib": 1631.0,
-    "baseline_vram_mib": 1631
+    "elapsed_ms": 86286,
+    "passages_per_s": 96.7017,
+    "peak_vram_mib": 1712.0,
+    "baseline_vram_mib": 1712
   },
   {
     "backend": "webgpu",
@@ -82,10 +82,10 @@
     "provider": "webgpu",
     "documents": 8110,
     "chunks": 8344,
-    "elapsed_ms": 301141,
-    "passages_per_s": 27.708,
-    "peak_vram_mib": 2149.0,
-    "baseline_vram_mib": 1631
+    "elapsed_ms": 50694,
+    "passages_per_s": 164.5954,
+    "peak_vram_mib": 3674.0,
+    "baseline_vram_mib": 1712
   },
   {
     "backend": "cpu",
@@ -93,10 +93,10 @@
     "provider": "cpu",
     "documents": 8110,
     "chunks": 8344,
-    "elapsed_ms": 264937,
-    "passages_per_s": 31.4943,
-    "peak_vram_mib": 1798.0,
-    "baseline_vram_mib": 1631
+    "elapsed_ms": 85977,
+    "passages_per_s": 97.0492,
+    "peak_vram_mib": 1712.0,
+    "baseline_vram_mib": 1712
   },
   {
     "backend": "webgpu",
@@ -104,9 +104,9 @@
     "provider": "webgpu",
     "documents": 8110,
     "chunks": 8344,
-    "elapsed_ms": 282709,
-    "passages_per_s": 29.5144,
-    "peak_vram_mib": 2172.0,
-    "baseline_vram_mib": 1616
+    "elapsed_ms": 51149,
+    "passages_per_s": 163.1312,
+    "peak_vram_mib": 3698.0,
+    "baseline_vram_mib": 1712
   }
 ]

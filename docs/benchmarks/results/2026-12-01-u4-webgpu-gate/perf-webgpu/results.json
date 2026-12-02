@@ -1,0 +1,263 @@
+{
+  "schema_version": 1,
+  "run_id": "20261201210040-perf",
+  "kind": "performance",
+  "generated_at": "2026-12-01T21:00:40Z",
+  "report": {
+    "work_package": "WP-1.6",
+    "spec": "SPEC-0003",
+    "area": "sdc-s",
+    "title": "perf sdc-s T2",
+    "hypothesis": "",
+    "gate_ids": []
+  },
+  "tool": {
+    "name": "seeky-bench",
+    "version": "0.1.0",
+    "eval_version": "0.1.0"
+  },
+  "commit": {
+    "sha": "2c7b20a8019972c84eaded367b918b7df92c6f32",
+    "dirty": true
+  },
+  "environment": {
+    "captured_at": "2026-12-01T20:52:46Z",
+    "cpu": {
+      "features": [
+        "avx2"
+      ],
+      "logical_cores": 20,
+      "model": null,
+      "physical_cores": null,
+      "vendor": null
+    },
+    "devices": {
+      "gpu": null,
+      "npu": null
+    },
+    "emulation": null,
+    "memory_bytes": 68398948352,
+    "os": {
+      "arch": "x86_64",
+      "build": null,
+      "family": "windows",
+      "version": null
+    },
+    "power": null,
+    "process": {
+      "sampling_interval_ms": 50,
+      "scope": "engine_headless"
+    },
+    "quiet_window": {
+      "heavy_processes": [
+        "node"
+      ],
+      "verified": false
+    },
+    "runtime": {
+      "ort_version": null,
+      "rustc": null,
+      "seeky_version": "0.1.0"
+    },
+    "schema_version": 1,
+    "tier": "T2"
+  },
+  "dataset": {
+    "id": "sdc-s",
+    "split": "dev",
+    "configuration": "default",
+    "corpus_hash": "3dbc2e22c47dd221c23688a55df762d4d0ffb41cc9b3b92f28a37f51c5c6c4a4",
+    "fingerprint": "a248e7c541cf704b27df2b6a1a91d6cf508fa5cb7767f10ea2f2ced1228b2660",
+    "judgment_set_id": "sdc-v1",
+    "judgment_set_hash": "64ae5c256bcfb688a0e39e4e1ddd7ef983967f9cf46421f3a76435a5497a0c9b",
+    "query_count": 322,
+    "query_set_sha256": "1c40e0980d68ade433ba34ccbc00364a2fe63474255dbe047358f5fbdfb6503b",
+    "visibility": "public"
+  },
+  "system": {
+    "system_id": "d3df79a3",
+    "config_hash": "d3df79a3f8ecd27130658f9b8767dd1a460c03991206f4e07f1ad90a345068ac",
+    "models": [
+      {
+        "id": "bekko-a8m/c721113d",
+        "task": "embedder",
+        "variant": "text-published_mixed",
+        "sha256": "5f9c543bc1ca125809c7f17e7b0a1a8e9cb7905390aeef0f533c04590982a4f8",
+        "provider": "webgpu"
+      }
+    ],
+    "provider": "webgpu"
+  },
+  "command": [
+    "seeky-bench",
+    "--corpus",
+    "sdc-s",
+    "--config",
+    "tools\\seeky-bench\\configs\\webgpu-bekko.json",
+    "--data-dir",
+    "<data-dir>",
+    "--output",
+    "<output>",
+    "--suite",
+    "all",
+    "--tier",
+    "T2",
+    "--repetitions",
+    "10"
+  ],
+  "quality": null,
+  "performance": {
+    "tier": "T2",
+    "qualifies_for_budget": false,
+    "search": [
+      {
+        "stage": "single",
+        "condition": "warm_idle",
+        "queries": 3220,
+        "repetitions": 10,
+        "latency_ms": {
+          "p50": 41.03235,
+          "p95": 53.33400499999999,
+          "p99": 58.20585199999999,
+          "ci95": {
+            "p50": [
+              40.642399999999995,
+              41.5011
+            ],
+            "p95": [
+              52.6389,
+              54.03186999999997
+            ],
+            "p99": [
+              57.2589,
+              59.060852999999994
+            ]
+          }
+        }
+      },
+      {
+        "stage": "single",
+        "condition": "warm_indexing",
+        "queries": 3220,
+        "repetitions": 10,
+        "latency_ms": {
+          "p50": 48.21365,
+          "p95": 60.91219999999999,
+          "p99": 67.988214,
+          "ci95": {
+            "p50": [
+              47.5325,
+              48.7187
+            ],
+            "p95": [
+              60.3569,
+              61.77676499999997
+            ],
+            "p99": [
+              67.07579299999996,
+              70.24695999999997
+            ]
+          }
+        }
+      }
+    ],
+    "query_embedding": {
+      "batch": 1,
+      "samples": 3220,
+      "latency_ms": {
+        "p50": 3.0167,
+        "p95": 3.185945,
+        "p99": 3.422735,
+        "ci95": {
+          "p50": [
+            3.0124,
+            3.0214
+          ],
+          "p95": [
+            3.1708599999999993,
+            3.19991
+          ],
+          "p99": [
+            3.366734,
+            3.537067999999999
+          ]
+        }
+      }
+    },
+    "indexing": {
+      "files_per_s": 329.89615706936104,
+      "extract_mb_per_s": 0.8048520679327048,
+      "passages_per_s": 339.414739159895,
+      "provider": "webgpu",
+      "samples": 1
+    },
+    "time_to_searchable": {
+      "lexical_ms": {
+        "samples": 5,
+        "p50": 145.8302,
+        "p95": 155.52743999999998
+      },
+      "semantic_ms": {
+        "samples": 5,
+        "p50": 171.6574,
+        "p95": 190.5284
+      }
+    },
+    "interference_ratio": {
+      "value": 1.2112148358217918,
+      "idle_p95_ms": 50.290169999999996,
+      "indexing_p95_ms": 60.91219999999999,
+      "ci95": [
+        1.1979426766817594,
+        1.2300143871137494
+      ]
+    },
+    "resources": {
+      "idle_rss_bytes": 658075648,
+      "peak_rss_bytes": 917274624,
+      "page_cache_bytes": null,
+      "index_bytes": 603643608,
+      "disk_bytes_per_1k_passages": 72344631.83125599,
+      "scope": "engine_headless",
+      "sampling_interval_ms": 50
+    },
+    "startup": {
+      "cold": true,
+      "os_cache": "uncontrolled",
+      "instant_capable_ms": 2623.4055,
+      "semantic_capable_ms": 2627.1418
+    },
+    "distribution": null,
+    "ocr": null,
+    "visual": null,
+    "energy": null,
+    "warnings": [
+      "startup.os_cache uncontrolled: the OS page cache was not flushed",
+      "indexing.samples is 1: one bulk run; extraction and embedding share one timed pass",
+      "time_to_searchable measures a single changed file indexed explicitly (watching off, no debounce)",
+      "resources.page_cache_bytes unavailable: the OS exposes no per-index page-cache figure to the harness",
+      "distribution unavailable: no installer package is part of this run",
+      "ocr unavailable: no OCR pack is installed",
+      "visual unavailable: no visual pack is installed",
+      "energy unavailable: energy is not measurable by the harness",
+      "not budget-eligible: tier T2 never verifies a budget",
+      "not budget-eligible: quiet window not verified (exploratory run)"
+    ]
+  },
+  "comparisons": [],
+  "gates": [],
+  "decision": {
+    "status": "not_applicable",
+    "text": "Not budget-eligible: 2 reason(s) listed in performance.warnings"
+  },
+  "artifacts": {
+    "run": null,
+    "passage_run": null,
+    "config_snapshot": "config.snapshot.json",
+    "environment": "environment.json",
+    "checksums": "checksums.sha256",
+    "index": null,
+    "exposure": null,
+    "pareto": null
+  }
+}
