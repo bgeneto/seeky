@@ -136,6 +136,12 @@ roadmap (§6), with the date.
   call each. `SEEKY_INDEX_BATCH_SIZE` lets `seeky-bench` sweep the batch size.
 
 ### Fixed
+- Choosing Auto, CPU, or WebGPU in Settings no longer fails with "Couldn't
+  load that backend", and the configuration snapshot reads again. The
+  installed-asset resolver returned the asset root as the model directory,
+  but the published packs keep `model.json` under
+  `models/<kind>/<name>/<revision>/`, so no model could load. The embedder and
+  reranker directories now resolve to the folder holding `model.json`.
 - The per-lane rate in the folders view no longer overstates the queue's
   speed. With `3,582 pending` it read `1,197.6/s` while the lane took
   minutes: it averaged each job's own speed (so many tiny jobs outweighed one

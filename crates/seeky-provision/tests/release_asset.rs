@@ -247,3 +247,58 @@ fn torn_or_stale_metadata_resolves_nothing() {
         "a metadata entry whose file is gone does not resolve"
     );
 }
+
+// SPEC-0013-R22: the published packs nest their files below the asset
+// directory (`models/<kind>/<name>/<revision>/model.json`, licences under
+// `licenses/`). The model directory a Model Manifest v1 load takes is the one
+// that holds the installed `model.json`, not the asset root — returning the
+// root made every model load fail, so no backend could be chosen and the
+// configuration snapshot could not be read.
+#[test]
+fn nested_pack_layout_resolves_the_directory_holding_model_json() {
+    let scratch = Scratch::new("nested");
+    let model = install(
+        scratch.path(),
+        AssetClass::EmbeddingModel,
+        "embed/bekko-a8m/c721113d",
+        "c721113d",
+        vec![
+            file(
+                FileRole::ModelJson,
+                "models/embedding/bekko-a8m/c721113d/model.json",
+                b"{\"revision\":\"x\"}",
+            ),
+            file(
+                FileRole::Onnx,
+                "models/embedding/bekko-a8m/c721113d/text_published_mixed.onnx",
+                b"graph",
+            ),
+            file(
+                FileRole::License,
+                "licenses/embed-bekko-a8m/LICENSE.txt",
+                b"MIT",
+            ),
+        ],
+    );
+    let reranker = install(
+        scratch.path(),
+        AssetClass::RerankerModel,
+        "rerank/hs-rerank-1/6bc7caf4",
+        "6bc7caf4",
+        vec![file(
+            FileRole::ModelJson,
+            "models/reranker/hs-rerank-1/6bc7caf4/model.json",
+            b"{\"revision\":\"y\"}",
+        )],
+    );
+    write_metadata(scratch.path(), vec![model, reranker]);
+    let installed = InstalledAssets::read(scratch.path());
+
+    let model_dir = installed.embedding_model_dir().expect("model directory");
+    assert!(model_dir.join("model.json").is_file());
+    assert!(model_dir.ends_with("models/embedding/bekko-a8m/c721113d"));
+
+    let rerank_dir = installed.rerank_model_dir().expect("reranker directory");
+    assert!(rerank_dir.join("model.json").is_file());
+    assert!(rerank_dir.ends_with("models/reranker/hs-rerank-1/6bc7caf4"));
+}

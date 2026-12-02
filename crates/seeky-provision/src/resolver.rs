@@ -128,14 +128,13 @@ impl InstalledAssets {
     /// The embedding-model directory of the installed set (SPEC-0013-R22).
     ///
     /// The directory is what a Model Manifest v1 load takes, and its
-    /// `model.json` is the pin the manifest carries (R1).
+    /// `model.json` is the pin the manifest carries (R1). A pack may nest its
+    /// files below the asset directory (the published packs place `model.json`
+    /// under `models/<kind>/<name>/<revision>/`), so the manifest directory is
+    /// the one that holds the installed `model.json`, never the asset root.
     #[must_use]
     pub fn embedding_model_dir(&self) -> Option<PathBuf> {
-        let asset = self
-            .of_class(AssetClass::EmbeddingModel)
-            .find(|asset| asset.file(FileRole::ModelJson).is_some())?;
-        let dir = self.paths.asset_dir(asset.class, &asset.id, &asset.version);
-        self.file_path(&asset.id, FileRole::ModelJson).map(|_| dir)
+        self.model_json_dir(AssetClass::EmbeddingModel)
     }
 
     /// The reranker pack directory of the installed set, when one is installed.
@@ -144,11 +143,17 @@ impl InstalledAssets {
     /// the delivered default, not an error.
     #[must_use]
     pub fn rerank_model_dir(&self) -> Option<PathBuf> {
+        self.model_json_dir(AssetClass::RerankerModel)
+    }
+
+    /// The directory holding the installed `model.json` of the first asset of
+    /// `class` that has one, when that file is on disk.
+    fn model_json_dir(&self, class: AssetClass) -> Option<PathBuf> {
         let asset = self
-            .of_class(AssetClass::RerankerModel)
+            .of_class(class)
             .find(|asset| asset.file(FileRole::ModelJson).is_some())?;
-        let dir = self.paths.asset_dir(asset.class, &asset.id, &asset.version);
-        self.file_path(&asset.id, FileRole::ModelJson).map(|_| dir)
+        let model_json = self.file_path(&asset.id, FileRole::ModelJson)?;
+        model_json.parent().map(Path::to_path_buf)
     }
 
     /// The CPU OCR pack directory of the installed set, resolved by asset ID
