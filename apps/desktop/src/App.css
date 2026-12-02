@@ -540,6 +540,19 @@ button {
   color: var(--color-accentText);
 }
 
+/* SPEC-0014-R90: an OS icon fills the same fixed tile, without the frame. */
+.result-icon.os-icon {
+  border-color: transparent;
+  background: transparent;
+}
+
+.result-icon img {
+  display: block;
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+}
+
 .result-icon svg {
   width: 16px;
   height: 16px;

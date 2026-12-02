@@ -45,6 +45,41 @@ serde_json = { workspace = true }
 tauri = { workspace = true }
 tauri-plugin-dialog = { workspace = true }
 tauri-plugin-opener = { workspace = true }
+# SPEC-0014-R92: PNG encoding of OS file-type icons reuses the workspace
+# `image` crate (already in the lock through the engine).
+image = { workspace = true }
+
+# SPEC-0014-R88/R92: the OS file-type icon lookups, target-gated. Both crates
+# are already in the lock through Tauri (`windows` 0.62, `MIT OR Apache-2.0`;
+# objc2, `Zlib OR Apache-2.0 OR MIT`), except `objc2-uniform-type-identifiers`,
+# from the same objc2 project and licence (SPEC-0014 §7.7 Q3/Q4).
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Threading",
+    "Win32_UI_Controls",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSDictionary", "NSGeometry", "NSString"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSBitmapImageRep",
+    "NSGraphics",
+    "NSGraphicsContext",
+    "NSImage",
+    "NSImageRep",
+    "NSWorkspace",
+    "objc2-core-foundation",
+    "objc2-uniform-type-identifiers",
+] }
+objc2-uniform-type-identifiers = { version = "0.3", default-features = false, features = ["std", "UTType"] }
 
 [lints]
 workspace = true

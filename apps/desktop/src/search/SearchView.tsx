@@ -18,8 +18,10 @@ import type { Root } from "../types.ts";
 import type { SearchController } from "./controller.ts";
 import { matchTagKeys, stageKey, type ResultRow } from "./emissions.ts";
 import { FilterBar } from "./FilterBar.tsx";
+import type { FileIconStore } from "./fileIcons.ts";
 import { formatBadge } from "./formatBadge.ts";
 import { HistoryDisclosure } from "./HistoryDisclosure.tsx";
+import { ResultIcon } from "./ResultIcon.tsx";
 import { DEFAULT_PAGE_SIZE, type SelectionKey } from "./selection.ts";
 import {
   isEmptyResult,
@@ -51,6 +53,8 @@ type SearchViewProps = {
   /** The roots the folder filter can scope to. */
   roots: readonly Root[];
   idle?: ReactNode;
+  /** OS file-type icons (R90); without it every row keeps the glyph. */
+  icons?: FileIconStore;
 };
 
 function pageSizeOf(list: HTMLDivElement | null): number {
@@ -88,6 +92,7 @@ export function SearchView({
   onOpenPreview,
   roots,
   idle,
+  icons,
 }: SearchViewProps) {
   const { i18n } = useI18n();
   const { t } = i18n;
@@ -283,9 +288,7 @@ export function SearchView({
                 className={selected ? "result selected" : "result"}
                 onClick={() => open(row.key, row)}
               >
-                <div className="result-icon">
-                  <Icon name="file" />
-                </div>
+                <ResultIcon extension={hit.ext} icons={icons} />
                 <div className="result-body">
                   <div className="result-title-row">
                     <span className="result-title" title={hit.title}>

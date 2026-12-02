@@ -89,6 +89,8 @@ export const COMMANDS = {
   probeBackend: "probe_backend",
   openDocument: "open_document",
   revealDocument: "reveal_document",
+  // SPEC-0014 §4.18 / R88: the OS icon for a file type, by extension only.
+  getFileTypeIcon: "get_file_type_icon",
   startSearch: "start_search",
   cancelSearch: "cancel_search",
   getCapabilities: "get_capabilities",
@@ -328,6 +330,11 @@ export interface DesktopApi
    * document in the system file manager, never opens it.
    */
   revealDocument(documentId: string): Promise<void>;
+  /**
+   * The OS default icon for a file type (SPEC-0014-R88, §4.18): PNG bytes, or
+   * empty bytes for none. It takes the extension only, never a path.
+   */
+  getFileTypeIcon(extension: string): Promise<Uint8Array>;
   /** The native folder dialog; a component only passes the localized title. */
   pickFolder(title: string): Promise<string | null>;
   onIndexProgress(
@@ -448,6 +455,17 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
     },
     async revealDocument(documentId) {
       await transport.invoke<void>(COMMANDS.revealDocument, { id: documentId });
+    },
+    async getFileTypeIcon(extension) {
+      // A raw `tauri::ipc::Response` reaches `invoke` as an ArrayBuffer
+      // (D-0190 note 1); a fake may answer with a typed array.
+      const reply = await transport.invoke<ArrayBuffer | Uint8Array | null>(
+        COMMANDS.getFileTypeIcon,
+        { extension },
+      );
+      if (reply instanceof Uint8Array) return reply;
+      if (reply instanceof ArrayBuffer) return new Uint8Array(reply);
+      return new Uint8Array(0);
     },
     pickFolder(title) {
       return transport.pickDirectory(title);

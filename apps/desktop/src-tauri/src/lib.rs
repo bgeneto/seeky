@@ -14,6 +14,7 @@ use std::time::Duration;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State};
 
+mod file_icon;
 mod first_run;
 mod projections;
 mod sessions;
@@ -514,6 +515,8 @@ pub fn run() {
             projections::spawn_index_event_forwarder(&engine, app.handle().clone());
             app.manage(engine);
             app.manage(Arc::new(SessionRegistry::default()));
+            // SPEC-0014-R88/R89: OS file-type icons, cached per extension.
+            app.manage(Arc::new(file_icon::FileTypeIcons::system()));
             tray::setup_tray(app.handle()).context("set up system tray")?;
             Ok(())
         })
@@ -566,6 +569,7 @@ pub fn run() {
             first_run::plan_first_run,
             first_run::apply_first_run,
             first_run::repair_assets,
+            file_icon::get_file_type_icon,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
