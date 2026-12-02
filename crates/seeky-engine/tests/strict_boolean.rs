@@ -144,8 +144,30 @@ fn hybrid_engine(
         Arc::new(embedder),
     )?;
     engine.index_path(&root)?;
+    wait_for_idle(&engine);
     engine.set_ranking_config(RankingConfig::default())?;
     Ok((engine, queries))
+}
+
+/// `index_path` returns once the fast lane has committed; the semantic lane
+/// may still be embedding. A dense-ranking assertion made before it drains
+/// sees some passages without vectors and orders them by BM25 alone, which
+/// made `strict_boolean_ranks_survivors_with_semantic_complement` flaky on
+/// Linux CI. Yields between checks instead of sleeping.
+fn wait_for_idle(engine: &Engine) {
+    let control = engine.index_control();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let settled = || {
+        control
+            .status()
+            .lanes
+            .iter()
+            .all(|lane| lane.pending == 0 && lane.in_flight == 0)
+    };
+    while !settled() && std::time::Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    assert!(settled(), "lanes did not settle: {:?}", control.status());
 }
 
 fn ranked_names(engine: &Engine, query: &str) -> Result<Vec<String>, Box<dyn Error>> {
