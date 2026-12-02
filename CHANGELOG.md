@@ -12,6 +12,14 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Time remaining per indexing lane in the folders view ("about 2 minutes
+  left at this speed"; en and pt). The engine offers `LaneStatus::eta_s`
+  only while it can stand behind it: the lane has been busy for 5 s with at
+  least 5 jobs settled, its speed was steady across that span, it is not
+  paused, no folder walk can still add files, and (for the semantic lane)
+  the fast lane has nothing ready. Otherwise nothing is shown. The figure is
+  the jobs ready now over the measured rate, rounded up, and shown as coarse
+  minutes or hours, never seconds (SPEC-0007-R44, SPEC-0014-R35 v0.8).
 - Quick CPU-vs-WebGPU hardware speed check (`Engine::benchmark_providers`,
   `benchmark_providers` Tauri command, and Settings "Test speed (CPU vs
   GPU)" action in `en`/`pt`): benchmarks installed models (embedder 60%,

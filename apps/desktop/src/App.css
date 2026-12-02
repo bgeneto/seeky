@@ -1145,7 +1145,8 @@ body.resizing {
   font-weight: 600;
 }
 
-.lane-throughput {
+.lane-throughput,
+.lane-eta {
   color: var(--color-muted);
   font-size: 11px;
 }

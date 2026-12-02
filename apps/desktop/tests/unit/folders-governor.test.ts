@@ -30,6 +30,7 @@ describe("governor and lanes (SPEC-0014-R35)", () => {
             in_flight: 1,
             failed: 0,
             throughput_per_s: 12.5,
+            eta_s: null,
             paused: "user_paused",
           },
           {
@@ -38,6 +39,7 @@ describe("governor and lanes (SPEC-0014-R35)", () => {
             in_flight: 2,
             failed: 3,
             throughput_per_s: 3.25,
+            eta_s: null,
             paused: null,
           },
           {
@@ -46,6 +48,7 @@ describe("governor and lanes (SPEC-0014-R35)", () => {
             in_flight: 0,
             failed: 0,
             throughput_per_s: 0,
+            eta_s: null,
             paused: "not-a-reason",
           },
         ],

@@ -6,6 +6,7 @@ import { useI18n } from "../i18n/I18nProvider";
 import type { MessageKey } from "../i18n/messages";
 import { FirstRunPanel } from "../provisioning/FirstRunPanel.tsx";
 import { downloadView } from "../onboarding/onboarding.ts";
+import { etaText } from "./eta.ts";
 import type { CoverageView } from "./status.ts";
 import type { FoldersView } from "./folders.ts";
 
@@ -383,28 +384,34 @@ export function FoldersView({
         </p>
 
         <div className="lane-grid">
-          {governor.lanes.map((lane) => (
-            <div className="lane-cell" key={lane.lane}>
-              <span className="lane-label">{t(lane.labelKey)}</span>
-              <strong className="lane-counts">
-                {t("folders.lane.counts", {
-                  pending: lane.pending,
-                  inFlight: lane.inFlight,
-                  failed: lane.failed,
-                })}
-              </strong>
-              <span className="lane-throughput">
-                {t("folders.lane.throughput", {
-                  rate: i18n.number(lane.throughputPerSecond, {
-                    maximumFractionDigits: 1,
-                  }),
-                })}
-              </span>
-              {lane.pausedKey && (
-                <span className="lane-paused">{t(lane.pausedKey)}</span>
-              )}
-            </div>
-          ))}
+          {governor.lanes.map((lane) => {
+            // The engine's estimate, worded; absent unless the engine has a
+            // steady rate to base it on (SPEC-0007-R44).
+            const eta = etaText(i18n, lane.etaSeconds);
+            return (
+              <div className="lane-cell" key={lane.lane}>
+                <span className="lane-label">{t(lane.labelKey)}</span>
+                <strong className="lane-counts">
+                  {t("folders.lane.counts", {
+                    pending: lane.pending,
+                    inFlight: lane.inFlight,
+                    failed: lane.failed,
+                  })}
+                </strong>
+                <span className="lane-throughput">
+                  {t("folders.lane.throughput", {
+                    rate: i18n.number(lane.throughputPerSecond, {
+                      maximumFractionDigits: 1,
+                    }),
+                  })}
+                </span>
+                {eta && <span className="lane-eta">{eta}</span>}
+                {lane.pausedKey && (
+                  <span className="lane-paused">{t(lane.pausedKey)}</span>
+                )}
+              </div>
+            );
+          })}
         </div>
 
         <div className="health-grid">

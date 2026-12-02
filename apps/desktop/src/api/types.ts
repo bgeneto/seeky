@@ -331,6 +331,8 @@ export type LaneStatus = {
   in_flight: number;
   failed: number;
   throughput_per_s: number;
+  /** Seconds until the ready jobs drain at a steady rate; null otherwise. */
+  eta_s: number | null;
   paused: PauseReason | null;
 };
 

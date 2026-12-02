@@ -812,6 +812,10 @@ pub struct LaneStatus {
     /// Jobs that left the queue per wall-clock second over a recent window,
     /// in the same unit as `pending`; `0` when the lane is idle or paused.
     pub throughput_per_s: f32,
+    /// Seconds until the jobs ready now drain at the measured rate, rounded
+    /// up. `None` unless the rate is steady and the backlog is final
+    /// (SPEC-0007-R44): never a guess.
+    pub eta_s: Option<u32>,
     /// Why the lane is not starting work, if it is not.
     pub paused: Option<PauseReason>,
 }
@@ -826,6 +830,7 @@ impl LaneStatus {
             in_flight: 0,
             failed: 0,
             throughput_per_s: 0.0,
+            eta_s: None,
             paused: None,
         }
     }

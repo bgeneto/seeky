@@ -1,4 +1,4 @@
-//! Wall-clock lane throughput (SPEC-0007 §4.4, R14).
+//! Wall-clock lane throughput (SPEC-0007 §4.4, R43, R44).
 //!
 //! The rate a user reads next to a lane's `pending` count must let them
 //! divide one by the other and get the real time left. So it is measured the
@@ -25,6 +25,21 @@ pub(crate) const RATE_WINDOW_MS: i64 = 10_000;
 /// read as thousands per second. Dividing by at least one second means the
 /// figure can understate a burst but never overstates the drain.
 pub(crate) const RATE_MIN_SPAN_MS: i64 = 1_000;
+
+/// An estimate needs at least this much observed time...
+pub(crate) const ETA_MIN_SPAN_MS: i64 = 5_000;
+
+/// ...and at least this many settled jobs inside it.
+pub(crate) const ETA_MIN_JOBS: u64 = 5;
+
+/// The older and the newer half of the observed span must each have settled
+/// jobs, and neither may have settled more than this many times the other's.
+/// A lane whose speed halved or doubled within the window is not steady.
+pub(crate) const ETA_MAX_HALF_RATIO: u64 = 2;
+
+/// No estimate is offered beyond this: a ten-second window cannot vouch for a
+/// day-long extrapolation.
+pub(crate) const ETA_MAX_S: u64 = 86_400;
 
 /// One lane's sliding-window throughput meter.
 #[derive(Debug, Default)]
@@ -96,6 +111,43 @@ impl RateMeter {
         (jobs as f64 * 1_000.0 / span_ms as f64) as f32
     }
 
+    /// [`Self::per_second`], but only when it is steady enough to extrapolate
+    /// into a time-remaining figure (SPEC-0007-R44).
+    ///
+    /// The lane must have been busy for [`ETA_MIN_SPAN_MS`] with at least
+    /// [`ETA_MIN_JOBS`] settled in that span, and the two halves of the span
+    /// must agree within [`ETA_MAX_HALF_RATIO`]. A lane that has just started,
+    /// just stalled, or changed speed returns `None`.
+    pub(crate) fn steady_per_second(&self, now_ms: i64) -> Option<f32> {
+        let since_ms = self.busy_since_ms?;
+        if now_ms < since_ms {
+            return None;
+        }
+        let horizon_ms = now_ms - RATE_WINDOW_MS;
+        let start_ms = horizon_ms.max(since_ms);
+        let observed_ms = now_ms - start_ms;
+        if observed_ms < ETA_MIN_SPAN_MS {
+            return None;
+        }
+        let middle_ms = start_ms + observed_ms / 2;
+        let (mut older, mut newer) = (0_u64, 0_u64);
+        for (settled_ms, jobs) in &self.settled {
+            if *settled_ms <= horizon_ms || *settled_ms < since_ms || *settled_ms > now_ms {
+                continue;
+            }
+            if *settled_ms <= middle_ms {
+                older += u64::from(*jobs);
+            } else {
+                newer += u64::from(*jobs);
+            }
+        }
+        let (low, high) = (older.min(newer), older.max(newer));
+        if older + newer < ETA_MIN_JOBS || low == 0 || high > low * ETA_MAX_HALF_RATIO {
+            return None;
+        }
+        Some(self.per_second(now_ms))
+    }
+
     fn prune(&mut self, now_ms: i64) {
         let horizon_ms = now_ms - RATE_WINDOW_MS;
         while self
@@ -108,10 +160,28 @@ impl RateMeter {
     }
 }
 
+/// Seconds until `ready` jobs drain at `steady_rate_per_s`, rounded up so the
+/// estimate is never earlier than the measurement supports (SPEC-0007-R44).
+///
+/// `None` when there is nothing ready, no steady rate, or the answer is beyond
+/// [`ETA_MAX_S`].
+pub(crate) fn eta_seconds(ready: u64, steady_rate_per_s: Option<f32>) -> Option<u32> {
+    let rate = f64::from(steady_rate_per_s?);
+    if ready == 0 || !rate.is_finite() || rate <= 0.0 {
+        return None;
+    }
+    let seconds = (ready as f64 / rate).ceil();
+    if seconds > ETA_MAX_S as f64 {
+        return None;
+    }
+    Some(seconds as u32)
+}
+
 #[cfg(test)]
 mod tests {
-    //! SPEC-0007-R14: the lane rate is wall-clock throughput, `0` when idle,
-    //! and it never reads higher than the queue actually drained.
+    //! SPEC-0007-R43, R44: the lane rate is wall-clock throughput, `0` when
+    //! idle, and it never reads higher than the queue actually drained; the
+    //! estimate exists only while that rate is steady.
 
     use super::*;
 
@@ -219,5 +289,105 @@ mod tests {
         // The 1,000 files settled 19 s ago are outside the 10 s window.
         let rate = meter.per_second(20_000);
         assert!((rate - 0.1).abs() < 1e-6, "rate was {rate}");
+    }
+
+    /// A lane that settles `per_second` jobs every second from `from_s` to
+    /// `to_s`, one settlement per second.
+    fn settle_every_second(meter: &mut RateMeter, from_s: i64, to_s: i64, per_second: u32) {
+        for second in from_s..=to_s {
+            meter.settle(second * 1_000, per_second);
+        }
+    }
+
+    #[test]
+    fn steady_lane_offers_its_rate() {
+        let mut meter = RateMeter::default();
+        meter.start(0);
+        settle_every_second(&mut meter, 1, 10, 2);
+        let rate = meter.steady_per_second(10_000);
+        assert!(
+            rate.is_some_and(|rate| (rate - 2.0).abs() < 0.01),
+            "{rate:?}"
+        );
+    }
+
+    #[test]
+    fn eta_needs_five_seconds_of_observation() {
+        let mut meter = RateMeter::default();
+        meter.start(0);
+        for step in 1..=9 {
+            meter.settle(step * 500, 1);
+        }
+        // 4.5 s in, ten jobs/s is not yet evidence for a time remaining.
+        assert_eq!(meter.steady_per_second(4_500), None);
+        meter.settle(5_000, 1);
+        assert!(meter.steady_per_second(5_000).is_some());
+    }
+
+    #[test]
+    fn eta_needs_at_least_five_settled_jobs() {
+        let mut meter = RateMeter::default();
+        meter.start(0);
+        meter.settle(1_000, 2);
+        meter.settle(8_000, 2);
+        assert_eq!(meter.steady_per_second(10_000), None, "four jobs");
+        meter.settle(9_000, 1);
+        assert!(meter.steady_per_second(10_000).is_some(), "five jobs");
+    }
+
+    #[test]
+    fn eta_is_withheld_when_the_lane_changed_speed() {
+        let mut slowed = RateMeter::default();
+        slowed.start(0);
+        settle_every_second(&mut slowed, 1, 5, 2);
+        for second in [6, 8, 10] {
+            slowed.settle(second * 1_000, 1);
+        }
+        assert_eq!(slowed.steady_per_second(10_000), None, "10 then 3");
+
+        let mut sped_up = RateMeter::default();
+        sped_up.start(0);
+        for second in [1, 3, 5] {
+            sped_up.settle(second * 1_000, 1);
+        }
+        settle_every_second(&mut sped_up, 6, 10, 2);
+        assert_eq!(sped_up.steady_per_second(10_000), None, "3 then 10");
+    }
+
+    #[test]
+    fn eta_is_withheld_when_the_lane_just_stalled() {
+        let mut meter = RateMeter::default();
+        meter.start(0);
+        settle_every_second(&mut meter, 1, 5, 2);
+        // Nothing settled in the newer half: the rate is a memory, not a fact.
+        assert_eq!(meter.steady_per_second(10_000), None);
+    }
+
+    #[test]
+    fn idle_or_clock_skewed_meter_offers_no_steady_rate() {
+        let mut meter = RateMeter::default();
+        assert_eq!(meter.steady_per_second(10_000), None);
+        meter.start(10_000);
+        settle_every_second(&mut meter, 11, 20, 2);
+        assert_eq!(meter.steady_per_second(5_000), None, "clock before start");
+        meter.stop();
+        assert_eq!(meter.steady_per_second(20_000), None, "stopped");
+    }
+
+    #[test]
+    fn eta_rounds_up_and_needs_a_rate_and_ready_jobs() {
+        assert_eq!(eta_seconds(30, Some(2.0)), Some(15));
+        assert_eq!(eta_seconds(31, Some(2.0)), Some(16), "15.5 s is not 15 s");
+        assert_eq!(eta_seconds(1, Some(1_000.0)), Some(1), "never zero");
+        assert_eq!(eta_seconds(0, Some(2.0)), None, "nothing ready");
+        assert_eq!(eta_seconds(30, None), None, "no steady rate");
+        assert_eq!(eta_seconds(30, Some(0.0)), None);
+        assert_eq!(eta_seconds(30, Some(f32::NAN)), None);
+    }
+
+    #[test]
+    fn eta_beyond_a_day_is_withheld() {
+        assert_eq!(eta_seconds(86_400, Some(1.0)), Some(86_400));
+        assert_eq!(eta_seconds(86_401, Some(1.0)), None);
     }
 }

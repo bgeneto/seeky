@@ -22,6 +22,27 @@ Entry format:
 
 ## Entries
 
+### D-0187 — Lanes show a time-remaining estimate only when it is earned (2026-12-02)
+- By: claude-sonnet-5-5, at the maintainer's direction in chat (SPEC-0007 §4.4, SPEC-0014 R35)
+- Options: no estimate; the UI divides `pending` by the rate; the engine
+  offers `eta_s` only under stated evidence and the UI words it
+- Chosen: the engine computes `eta_s` (R44) and the UI words it (R35 v0.8).
+  The maintainer asked for an estimate that is precise rather than
+  expectation-setting, so it exists only while it can be defended: at
+  least 5 s busy and 5 jobs settled, the two halves of that span agreeing
+  within 2x, not paused, reconcile `Idle` (a walk can still add jobs), the
+  semantic lane only once the fast lane has nothing ready (its backlog and
+  speed both change as the fast lane drains), and at most 24 h. It counts
+  jobs ready now (pending minus those in backoff) over the measured rate,
+  rounds up, and the UI shows a coarse minutes/hours figure worded "at this
+  speed", never seconds. The UI never computes one: ADR-0015 keeps the
+  decision in the engine, and a division in the UI would skip the evidence
+  rules.
+- Revert: drop `eta_s` from `LaneStatus`, `steady_per_second`/`eta_seconds`
+  from `indexing/rate.rs`, `eta_offered` from the scheduler, and
+  `indexing/eta.ts` with the two `folders.lane.eta*` strings
+- Links: SPEC-0007 v0.8 R44, SPEC-0014 v0.8 R35, D-0186
+
 ### D-0186 — Lane throughput is wall-clock jobs settled per second (2026-12-02)
 - By: claude-sonnet-5-5, bug fix (SPEC-0007 §4.4, R14)
 - Options: keep the per-job EWMA of `(files + passages) / job busy time`;

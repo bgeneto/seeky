@@ -225,6 +225,8 @@
   "folders.lane.unknown": "Indexing lane",
   "folders.lane.counts": "{pending} pending · {inFlight} in flight · {failed} failed",
   "folders.lane.throughput": "{rate}/s",
+  "folders.lane.eta": "about {time} left at this speed",
+  "folders.lane.etaSoon": "less than a minute left at this speed",
   "folders.pause.userPaused": "paused by you",
   "folders.pause.batteryPolicy": "paused on battery",
   "folders.pause.memoryPressure": "paused: memory pressure",

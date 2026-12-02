@@ -13,7 +13,7 @@ use super::{
     LaneExecutor,
 };
 use crate::indexing::governor::Governor;
-use crate::indexing::rate::RateMeter;
+use crate::indexing::rate::{RateMeter, eta_seconds};
 use seeky_core::{
     FileSignature, GenerationId, IndexStatus, IndexSummary, IndexerEvent, JobId, JobOutcome,
     JobTrigger, Lane, LaneStatus, NewJob, ReindexScope, RelPath, band_for_change,
@@ -229,7 +229,7 @@ struct Inner {
     /// count (SPEC-0007-R14).
     in_flight: Mutex<std::collections::HashMap<JobId, Lane>>,
     /// Per-lane wall-clock throughput: jobs settled per second, so it divides
-    /// into `pending` (SPEC-0007-R14).
+    /// into `pending` (SPEC-0007-R43).
     rates: Mutex<[RateMeter; 3]>,
     drained: Mutex<[bool; 3]>,
     /// Live `index.code_indexing` flag (ADR-0024). Shared with reconcile so a
@@ -594,12 +594,23 @@ impl Scheduler {
             }
         }
         let now_ms = self.inner.clock.now_ms();
-        let throughput = self
+        let (throughput, steady) = self
             .inner
             .rates
             .lock()
-            .map(|meters| [0, 1, 2].map(|index| meters[index].per_second(now_ms)))
-            .unwrap_or([0.0; 3]);
+            .map(|meters| {
+                (
+                    [0, 1, 2].map(|index| meters[index].per_second(now_ms)),
+                    [0, 1, 2].map(|index| meters[index].steady_per_second(now_ms)),
+                )
+            })
+            .unwrap_or(([0.0; 3], [None; 3]));
+        let reconcile = self.inner.reconcile.state();
+        let ready = |index: usize| {
+            counts[index]
+                .pending
+                .saturating_sub(counts[index].in_backoff)
+        };
         let mut lanes = [
             LaneStatus::idle(Lane::Fast),
             LaneStatus::idle(Lane::Semantic),
@@ -612,6 +623,7 @@ impl Scheduler {
                 in_flight: in_flight[index],
                 failed: counts[index].failed,
                 throughput_per_s: throughput[index],
+                eta_s: None,
                 paused: None,
             };
             lanes[index] = self.inner.governor.lane_status(lane, lanes[index]);
@@ -619,13 +631,18 @@ impl Scheduler {
             if lanes[index].paused.is_some() {
                 lanes[index].throughput_per_s = 0.0;
             }
+            // The estimate is the jobs ready now over a steady measured rate,
+            // and only while the backlog is final (SPEC-0007-R44).
+            if eta_offered(lane, lanes[index].paused.is_some(), &reconcile, ready(0)) {
+                lanes[index].eta_s = eta_seconds(ready(index), steady[index]);
+            }
         }
         IndexStatus {
             governor: self.inner.governor.status(),
             lanes,
             coverage,
             cache: self.inner.metrics.counters(),
-            reconcile: self.inner.reconcile.state(),
+            reconcile,
             queued_since_ms: queued_since,
         }
     }
@@ -1047,7 +1064,7 @@ fn finalize_settled_jobs(
         }
     }
     // Throughput counts jobs that left the queue, in wall-clock time, so the
-    // figure divides into `pending` (SPEC-0007-R14).
+    // figure divides into `pending` (SPEC-0007-R43).
     let settled = std::iter::once(left_queue(inner, job, outcome))
         .chain(
             companions
@@ -1171,6 +1188,24 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
         }
         run_job(inner, lane, &job, &mut in_flight_commit);
     }
+}
+
+/// Whether a lane's backlog is final enough for a time-remaining figure
+/// (SPEC-0007-R44).
+///
+/// Not while the lane is paused, and not while a walk or journal replay may
+/// still be adding jobs. The semantic lane also waits for the fast lane: a
+/// semantic job is not ready while its fast sibling is, so its measured speed
+/// and its backlog both change as the fast lane drains.
+fn eta_offered(
+    lane: Lane,
+    paused: bool,
+    reconcile: &seeky_core::ReconcileState,
+    fast_ready: u64,
+) -> bool {
+    !paused
+        && matches!(reconcile, seeky_core::ReconcileState::Idle)
+        && !(lane == Lane::Semantic && fast_ready > 0)
 }
 
 fn lane_slot(lane: Lane) -> usize {
@@ -1621,6 +1656,11 @@ mod tests {
         calls: AtomicUsize,
         completed: AtomicUsize,
         gate: Option<Arc<Gate>>,
+        /// Advances the scheduler's fake clock by this much on every call, so
+        /// jobs settle at deterministic instants.
+        step: Mutex<Option<(Arc<FakeClock>, i64)>>,
+        /// Parks the call with this 1-based number, after the clock step.
+        park_at: Mutex<Option<(usize, Arc<Gate>)>>,
     }
 
     impl ScriptedExecutor {
@@ -1631,6 +1671,8 @@ mod tests {
                 calls: AtomicUsize::new(0),
                 completed: AtomicUsize::new(0),
                 gate,
+                step: Mutex::new(None),
+                park_at: Mutex::new(None),
             }
         }
 
@@ -1641,8 +1683,18 @@ mod tests {
 
     impl LaneExecutor for ScriptedExecutor {
         fn execute(&self, job: &IndexJob) -> JobExecution {
-            self.calls.fetch_add(1, Ordering::SeqCst);
+            let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
             if let Some(gate) = &self.gate {
+                gate.park();
+            }
+            let step = self.step.lock().ok().and_then(|step| step.clone());
+            if let Some((clock, step_ms)) = step {
+                clock.advance(step_ms);
+            }
+            let park = self.park_at.lock().ok().and_then(|park| park.clone());
+            if let Some((at, gate)) = park
+                && at == call
+            {
                 gate.park();
             }
             let reply = self
@@ -1672,6 +1724,7 @@ mod tests {
         scheduler: Scheduler,
         store: Store,
         executor: Arc<ScriptedExecutor>,
+        clock: Arc<FakeClock>,
         root: String,
         _dir: TestDir,
     }
@@ -1777,6 +1830,7 @@ mod tests {
                 scheduler,
                 store,
                 executor,
+                clock,
                 root,
                 _dir: dir,
             })
@@ -2050,7 +2104,7 @@ mod tests {
         Ok(harness)
     }
 
-    // SPEC-0007-R14: the lane rate is jobs that left the queue per wall-clock
+    // SPEC-0007-R43: the lane rate is jobs that left the queue per wall-clock
     // second; a deferred retry is still queued and does not count.
     #[test]
     fn lane_throughput_counts_jobs_that_left_the_queue_not_deferred_retries()
@@ -2070,7 +2124,7 @@ mod tests {
         Ok(())
     }
 
-    // SPEC-0007-R14: a paused lane drains nothing, so it reports zero.
+    // SPEC-0007-R43: a paused lane drains nothing, so it reports zero.
     #[test]
     fn paused_lane_reports_zero_throughput() -> Result<(), Box<dyn std::error::Error>> {
         let harness = lane_with_one_settled_and_one_deferred("throughput-paused")?;
@@ -2120,5 +2174,141 @@ mod tests {
         );
         harness.finish();
         Ok(())
+    }
+
+    // SPEC-0007-R44: with a steady measured rate the lane reports the jobs
+    // still ready over that rate, rounded up, and withdraws it when it pauses
+    // or drains. The executor advances the fake clock one second per job and
+    // parks on the tenth, so nine jobs settle at +1 s … +9 s.
+    #[test]
+    fn steady_lane_reports_jobs_ready_over_its_measured_rate()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let gate = Gate::new();
+        let park = Gate::new();
+        let harness = Harness::new(
+            "eta-steady",
+            retry_config(5),
+            Vec::new(),
+            Reply::Done,
+            Some(gate.clone()),
+            false,
+        )?;
+        let queued: Vec<NewJob> = (1..30)
+            .map(|index| NewJob {
+                root_id: harness.root.clone(),
+                rel_path: RelPath(format!("job-{index}.txt")),
+                lane: Lane::Fast,
+                trigger: JobTrigger::Watcher,
+                priority: seeky_core::BAND_WATCHER,
+                generation: GenerationId(0),
+                enqueued_at_ms: now_ms(),
+            })
+            .collect();
+        harness
+            .store
+            .writer()
+            .submit(WriteCommand::EnqueueJobs(queued))?
+            .wait()?;
+        let started_ms = harness.clock.now_ms();
+        if let Ok(mut step) = harness.executor.step.lock() {
+            *step = Some((harness.clock.clone(), 1_000));
+        }
+        if let Ok(mut park_at) = harness.executor.park_at.lock() {
+            *park_at = Some((10, park.clone()));
+        }
+        gate.release();
+        assert!(
+            wait_until(|| harness.clock.now_ms() == started_ms + 10_000),
+            "nine jobs settled and the tenth is parked"
+        );
+
+        // 9 jobs over the 10 s the lane has been busy: 0.9/s. Of 30 queued,
+        // 21 remain (the parked one is still pending): ceil(21 / 0.9) = 24 s.
+        let lane = harness.scheduler.status().lanes[0];
+        assert_eq!(lane.pending, 21);
+        assert!(
+            (lane.throughput_per_s - 0.9).abs() < 0.001,
+            "{}",
+            lane.throughput_per_s
+        );
+        assert_eq!(lane.eta_s, Some(24));
+        assert_eq!(
+            harness.scheduler.status().lanes[1].eta_s,
+            None,
+            "the semantic lane has no backlog"
+        );
+
+        // A paused lane drains nothing and promises nothing.
+        harness
+            .scheduler
+            .inner
+            .governor
+            .set_lane_pause_and_emit(Lane::Fast, Some(seeky_core::PauseReason::UserPaused));
+        let paused = harness.scheduler.status().lanes[0];
+        assert_eq!(paused.eta_s, None);
+        assert_eq!(paused.throughput_per_s, 0.0);
+        harness
+            .scheduler
+            .inner
+            .governor
+            .set_lane_pause_and_emit(Lane::Fast, None);
+
+        // Once the queue drains there is nothing left to estimate.
+        park.release();
+        assert!(
+            wait_until(|| harness.counts().is_ok_and(|counts| counts[0].done == 30)),
+            "the lane drains: {:?}",
+            harness.counts()
+        );
+        assert!(
+            wait_until(|| {
+                let lane = harness.scheduler.status().lanes[0];
+                lane.pending == 0 && lane.eta_s.is_none() && lane.throughput_per_s == 0.0
+            }),
+            "a drained lane reports no estimate: {:?}",
+            harness.scheduler.status().lanes[0]
+        );
+        harness.finish();
+        Ok(())
+    }
+
+    // SPEC-0007-R44: one settled job in no time is not evidence for an estimate.
+    #[test]
+    fn thin_evidence_offers_no_estimate() -> Result<(), Box<dyn std::error::Error>> {
+        let harness = lane_with_one_settled_and_one_deferred("eta-thin")?;
+        let lane = harness.scheduler.status().lanes[0];
+        assert_eq!(lane.throughput_per_s, 1.0);
+        assert_eq!(lane.eta_s, None, "{lane:?}");
+        harness.finish();
+        Ok(())
+    }
+
+    // SPEC-0007-R44: the backlog must be final before it is promised.
+    #[test]
+    fn estimate_is_offered_only_while_the_backlog_is_final() {
+        use seeky_core::ReconcileState;
+        let idle = ReconcileState::Idle;
+        assert!(eta_offered(Lane::Fast, false, &idle, 100));
+        assert!(eta_offered(Lane::Semantic, false, &idle, 0));
+        assert!(
+            !eta_offered(Lane::Fast, true, &idle, 100),
+            "a paused lane promises nothing"
+        );
+        for walking in [
+            ReconcileState::Walking { scanned: 10 },
+            ReconcileState::JournalReplay { since: 1 },
+            ReconcileState::Failed {
+                reason: JobErrorKind::Busy,
+            },
+        ] {
+            assert!(
+                !eta_offered(Lane::Fast, false, &walking, 100),
+                "jobs may still be added: {walking:?}"
+            );
+        }
+        assert!(
+            !eta_offered(Lane::Semantic, false, &idle, 1),
+            "semantic waits on the fast lane while it has ready jobs"
+        );
     }
 }

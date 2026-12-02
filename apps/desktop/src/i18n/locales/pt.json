@@ -225,6 +225,8 @@
   "folders.lane.unknown": "Fila de indexação",
   "folders.lane.counts": "{pending} na fila · {inFlight} em andamento · {failed} com falha",
   "folders.lane.throughput": "{rate}/s",
+  "folders.lane.eta": "faltam cerca de {time} neste ritmo",
+  "folders.lane.etaSoon": "falta menos de um minuto neste ritmo",
   "folders.pause.userPaused": "pausada por você",
   "folders.pause.batteryPolicy": "pausada na bateria",
   "folders.pause.memoryPressure": "pausada: pressão de memória",

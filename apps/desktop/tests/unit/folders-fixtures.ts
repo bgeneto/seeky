@@ -83,6 +83,7 @@ export function sampleIndexStatus(
         in_flight: 1,
         failed: 0,
         throughput_per_s: 12.5,
+        eta_s: null,
         paused: null,
       },
       {
@@ -91,6 +92,7 @@ export function sampleIndexStatus(
         in_flight: 2,
         failed: 1,
         throughput_per_s: 3.25,
+        eta_s: null,
         paused: null,
       },
       {
@@ -99,6 +101,7 @@ export function sampleIndexStatus(
         in_flight: 0,
         failed: 0,
         throughput_per_s: 0,
+        eta_s: null,
         paused: null,
       },
     ],

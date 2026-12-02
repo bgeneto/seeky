@@ -166,6 +166,12 @@ export type LaneView = {
   inFlight: number;
   failed: number;
   throughputPerSecond: number;
+  /**
+   * The engine's `eta_s`, verbatim: whole seconds, or null when the engine
+   * offers no estimate. It is never derived from `pending` and the rate here
+   * (SPEC-0014-R35, SPEC-0007-R44).
+   */
+  etaSeconds: number | null;
   /** The typed reason token, kept as data and never rendered as copy. */
   paused: string | null;
   pausedKey: MessageKey | null;
@@ -181,6 +187,12 @@ function laneView(lane: LaneStatus): LaneView {
     inFlight: lane.in_flight ?? 0,
     failed: lane.failed ?? 0,
     throughputPerSecond: lane.throughput_per_s ?? 0,
+    etaSeconds:
+      typeof lane.eta_s === "number" &&
+      Number.isFinite(lane.eta_s) &&
+      lane.eta_s > 0
+        ? lane.eta_s
+        : null,
     paused,
     pausedKey:
       paused === null
