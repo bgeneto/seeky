@@ -148,6 +148,7 @@ export function SettingsView({
   // The WebGPU card installs the pack directly when the engine offers it but
   // it is not installed yet; the pack row below stays the detailed view.
   const webgpuPack = packs.find((pack) => pack.kind === "webgpu") ?? null;
+  const rerankPack = packs.find((pack) => pack.kind === "rerank") ?? null;
   const diagnostics = state.diagnostics;
   const detail = diagnosticsView(diagnostics);
   const detailSupported = diagnosticsSupported(diagnostics);
@@ -407,23 +408,44 @@ export function SettingsView({
             <p>{t(reranking.effect)}</p>
             <p className="muted">{t(reranking.note)}</p>
           </div>
-          <Switch
-            checked={reranking.value}
-            labelledBy="reranking-label"
-            stateLabel={t(
-              reranking.value
-                ? "settings.search.reranking.on"
-                : "settings.search.reranking.off",
-            )}
-            disabled={reranking.pending}
-            onToggle={() =>
-              void controller.setRerankingEnabled(!reranking.value)
-            }
-          />
+          {rerankPack !== null && !rerankPack.installed ? (
+            <button
+              type="button"
+              className="pack-action primary"
+              disabled={state.packAction !== null}
+              onClick={() => void controller.installAndEnableRerankerPack()}
+            >
+              {state.packAction === "install" &&
+              state.packActionKind === "rerank"
+                ? state.packProgress?.stage === "downloading" &&
+                  state.packProgress.received !== undefined &&
+                  state.packProgress.total !== undefined
+                  ? `${i18n.bytes(state.packProgress.received)} / ${i18n.bytes(state.packProgress.total)}`
+                  : t("settings.packs.rerank.status.installing")
+                : t("settings.packs.rerank.action.installAndEnable", {
+                    size: i18n.bytes(rerankPack.bytes),
+                  })}
+            </button>
+          ) : (
+            <Switch
+              checked={reranking.value}
+              labelledBy="reranking-label"
+              stateLabel={t(
+                reranking.value
+                  ? "settings.search.reranking.on"
+                  : "settings.search.reranking.off",
+              )}
+              disabled={reranking.pending}
+              onToggle={() =>
+                void controller.setRerankingEnabled(!reranking.value)
+              }
+            />
+          )}
         </div>
-        {state.rerankingError !== null && (
+        {(state.rerankingError !== null ||
+          state.packError === "errors.settings.rerankPack") && (
           <p className="diagnostics-error" role="alert">
-            {t(state.rerankingError)}
+            {t(state.rerankingError ?? state.packError!)}
           </p>
         )}
       </div>
@@ -543,15 +565,20 @@ export function SettingsView({
                   <span>{t("settings.packs.licence")}</span>
                   <code>{pack.spdx}</code>
                 </div>
-                {pack.kind === "webgpu" &&
+                {(pack.kind === "webgpu" || pack.kind === "rerank") &&
                   state.packAction === "install" &&
+                  state.packActionKind === pack.kind &&
                   state.packProgress !== null && (
                     <div className="pack-progress" role="status">
                       {state.packProgress.stage === "downloading" &&
                       state.packProgress.received !== undefined &&
                       state.packProgress.total !== undefined
                         ? `${i18n.bytes(state.packProgress.received)} / ${i18n.bytes(state.packProgress.total)}`
-                        : t("settings.packs.webgpu.status.installing")}
+                        : t(
+                            pack.kind === "rerank"
+                              ? "settings.packs.rerank.status.installing"
+                              : "settings.packs.webgpu.status.installing",
+                          )}
                     </div>
                   )}
                 {pack.action !== null && (
@@ -560,22 +587,43 @@ export function SettingsView({
                     className={`pack-action ${pack.action === "install" ? "primary" : "secondary"}`}
                     disabled={state.packAction !== null}
                     onClick={() => {
-                      if (pack.action === "install") {
+                      if (pack.kind === "rerank") {
+                        if (pack.action === "install") {
+                          void controller.installRerankerPack();
+                        } else if (pack.action === "remove") {
+                          void controller.removeRerankerPack();
+                        }
+                      } else if (pack.action === "install") {
                         void controller.installWebgpuPack();
                       } else if (pack.action === "remove") {
                         void controller.removeWebgpuPack();
                       }
                     }}
                   >
-                    {state.packAction === "install" && pack.action === "install"
-                      ? t("settings.packs.webgpu.status.installing")
+                    {state.packAction === "install" &&
+                    state.packActionKind === pack.kind &&
+                    pack.action === "install"
+                      ? t(
+                          pack.kind === "rerank"
+                            ? "settings.packs.rerank.status.installing"
+                            : "settings.packs.webgpu.status.installing",
+                        )
                       : state.packAction === "remove" &&
+                          state.packActionKind === pack.kind &&
                           pack.action === "remove"
-                        ? t("settings.packs.webgpu.status.removing")
+                        ? t(
+                            pack.kind === "rerank"
+                              ? "settings.packs.rerank.status.removing"
+                              : "settings.packs.webgpu.status.removing",
+                          )
                         : t(
-                            pack.action === "install"
-                              ? "settings.packs.webgpu.action.install"
-                              : "settings.packs.webgpu.action.remove",
+                            pack.kind === "rerank"
+                              ? pack.action === "install"
+                                ? "settings.packs.rerank.action.install"
+                                : "settings.packs.rerank.action.remove"
+                              : pack.action === "install"
+                                ? "settings.packs.webgpu.action.install"
+                                : "settings.packs.webgpu.action.remove",
                           )}
                   </button>
                 )}

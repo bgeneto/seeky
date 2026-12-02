@@ -88,9 +88,10 @@ fn committed_manifest_pins_the_default_embedder_pack() {
     let assets = &verified.manifest().assets;
     assert_eq!(
         assets.len(),
-        8,
+        9,
         "the stable channel pins the ONNX Runtime asset per platform, the \
-         embedder, three WebGPU packs, and the ADR-0049 CPU OCR pack"
+         embedder, three WebGPU packs, the ADR-0049 CPU OCR pack, and the \
+         D-0177 opt-in CPU reranker pack"
     );
     let asset = assets
         .iter()
@@ -120,6 +121,86 @@ fn committed_manifest_pins_the_default_embedder_pack() {
     // ADR-0042: the pinned manifest names no signing key.
     assert!(verified.signing_key_id().is_none());
     assert!(verified.pins_file(&files[2].sha256));
+}
+
+/// The opt-in CPU reranker asset ID (WP-4.8, D-0177).
+const RERANKER_PACK: &str = "rerank/hs-rerank-1/6bc7caf4";
+
+/// The six files of the opt-in hs-rerank-1 published_mixed pack.
+const RERANKER_FILES: [(FileRole, &str, u64, &str); 6] = [
+    (
+        FileRole::ModelJson,
+        "models/reranker/hs-rerank-1/6bc7caf4/model.json",
+        3_221,
+        "66171a43e0718454442e9568e6d56a06462d2eea9ff65b8893b7956e63c4663f",
+    ),
+    (
+        FileRole::Tokenizer,
+        "models/reranker/hs-rerank-1/6bc7caf4/tokenizer.json",
+        34_363_188,
+        "609d8f4c067cd3950f88594c5a802616cea245823836ef5848ee4fc40aab5b6f",
+    ),
+    (
+        FileRole::Onnx,
+        "models/reranker/hs-rerank-1/6bc7caf4/cross_encoder_published_mixed.onnx",
+        160_582_339,
+        "c866580692c6bf274b11ca622db4329f4cbfd6f08f96af964badc31d748ef243",
+    ),
+    (
+        FileRole::Parity,
+        "models/reranker/hs-rerank-1/6bc7caf4/parity_cross_encoder.jsonl",
+        3_089,
+        "f0e6756328d1e529c2c71301ed14a8f4c23b109fda0cabbd51063c4abfbc714b",
+    ),
+    (
+        FileRole::License,
+        "licenses/rerank-hs-rerank-1/LICENSE.txt",
+        1_081,
+        "c169fe9682eeb08bad0c76204b1ced38d3eb0bb814ed63aab578fceb71395bf2",
+    ),
+    (
+        FileRole::Notice,
+        "licenses/rerank-hs-rerank-1/NOTICE.txt",
+        945,
+        "b846d22427b1b246e02b8e434a3340cef8c33eb6b001853b98278fc1cb195f13",
+    ),
+];
+
+// WP-4.8 / D-0177: the committed manifest pins hs-rerank-1 as an opt-in CPU
+// reranker pack with MIT licence and exact SHA-256s, outside the default set.
+#[test]
+fn committed_manifest_pins_the_opt_in_reranker_pack() {
+    let verified = trusted();
+    let asset = verified
+        .manifest()
+        .assets
+        .iter()
+        .find(|asset| asset.id.as_str() == RERANKER_PACK)
+        .expect("the opt-in reranker asset is pinned");
+    assert_eq!(asset.class, AssetClass::RerankerModel);
+    assert_eq!(asset.version, "6bc7caf4");
+    assert_eq!(asset.provider, "cpu");
+    assert_eq!(asset.platform.os, PlatformOs::Any);
+    assert_eq!(asset.platform.arch, PlatformArch::Any);
+    assert!(asset.platform.isa_min.is_none());
+    assert!(asset.hardware.is_none());
+    assert!(asset.has_model_json());
+    assert_eq!(asset.total_bytes(), Some(194_953_863));
+    assert_eq!(asset.license.spdx, "MIT");
+    assert_eq!(asset.license.status, LicenseStatus::Allowed);
+    assert_eq!(
+        LicenseGate::new().check_asset(asset),
+        Ok(LicenseStatus::Allowed)
+    );
+
+    assert_eq!(asset.files.len(), RERANKER_FILES.len());
+    for (index, (role, path, bytes, sha256)) in RERANKER_FILES.iter().enumerate() {
+        let file = &asset.files[index];
+        assert_eq!(file.role, *role);
+        assert_eq!(file.path, *path);
+        assert_eq!(file.bytes, *bytes);
+        assert_eq!(hex(&file.sha256), *sha256);
+    }
 }
 
 // SPEC-0013-R25 / ADR-0022: the pack's licence metadata clears the gate, and
@@ -163,7 +244,10 @@ fn committed_default_set_is_the_pack_and_fits_d2() {
         set.runtime.as_ref().map(|asset| asset.id.as_str()),
         Some(RUNTIME_WINDOWS)
     );
-    assert!(set.reranker.is_none(), "no reranker asset is pinned yet");
+    assert!(
+        set.reranker.is_none(),
+        "reranker is opt-in outside the default set (D-0137, D-0177)"
+    );
     // The default set has no optional pack; the other platforms' WebGPU packs
     // and runtime assets are reported as skipped, never selected.
     for skipped in &set.skipped {

@@ -741,12 +741,18 @@ impl Provisioner {
         profile: &TargetProfile,
     ) -> Result<ProvisionPlan, ProvisionError> {
         let selection = select_assets(manifest, profile);
-        // Execution-provider packs are opt-in: only `plan_pack` selects them,
-        // never the default first-run plan (ADR-0053 decision 9).
+        // Execution-provider and reranker packs are opt-in: only `plan_pack` /
+        // `plan_reranker_pack` select them, never the default first-run plan
+        // (ADR-0053 decision 9; D-0137 / D-0177).
         let selected: Vec<AssetEntry> = selection
             .selected
             .into_iter()
-            .filter(|asset| asset.class != AssetClass::ExecutionProvider)
+            .filter(|asset| {
+                !matches!(
+                    asset.class,
+                    AssetClass::ExecutionProvider | AssetClass::RerankerModel
+                )
+            })
             .collect();
         self.check_licences(selected.iter())?;
         let mut to_download = Vec::new();
@@ -810,10 +816,40 @@ impl Provisioner {
         profile: &TargetProfile,
         provider: &str,
     ) -> Result<ProvisionPlan, ProvisionError> {
-        let asset = select_pack(manifest, profile, AssetClass::ExecutionProvider, provider)
-            .ok_or_else(|| ProvisionError::UnsupportedPlatform {
-                asset: AssetId(format!("ep/{provider}")),
-            })?;
+        self.plan_optional_pack(manifest, profile, AssetClass::ExecutionProvider, provider)
+    }
+
+    /// Plan the opt-in CPU reranker pack (WP-4.8, D-0177).
+    ///
+    /// Never included in the default first-run plan; installed on demand when
+    /// the user opts into progressive reranking.
+    ///
+    /// # Errors
+    ///
+    /// `UnsupportedPlatform` when the manifest names no compatible CPU reranker,
+    /// `LicenseRefused` when its licence is not `allowed`, and
+    /// `InsufficientSpace` before a download.
+    pub fn plan_reranker_pack(
+        &self,
+        manifest: &VerifiedManifest,
+        profile: &TargetProfile,
+    ) -> Result<ProvisionPlan, ProvisionError> {
+        self.plan_optional_pack(manifest, profile, AssetClass::RerankerModel, "cpu")
+    }
+
+    /// Plan one opt-in pack of the given class and provider.
+    pub fn plan_optional_pack(
+        &self,
+        manifest: &VerifiedManifest,
+        profile: &TargetProfile,
+        class: AssetClass,
+        provider: &str,
+    ) -> Result<ProvisionPlan, ProvisionError> {
+        let asset = select_pack(manifest, profile, class, provider).ok_or_else(|| {
+            ProvisionError::UnsupportedPlatform {
+                asset: AssetId(format!("{}/{provider}", class.as_str())),
+            }
+        })?;
         self.check_licences(std::iter::once(&asset))?;
         let missing = self.missing_files(&asset)?;
         let required_bytes = if missing.is_empty() {

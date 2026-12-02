@@ -81,6 +81,8 @@ const COMMAND_INVENTORY = new Set([
   "set_use_gpu_for_background_indexing",
   "install_webgpu_pack",
   "remove_webgpu_pack",
+  "install_reranker_pack",
+  "remove_reranker_pack",
   "set_provider_policy",
   // SPEC-0013 §5.1 / R6 / R43: the first-run default-set commands (WP-6.8),
   // plus SPEC-0014-R61 asset repair.
@@ -133,6 +135,8 @@ const METHOD_BY_COMMAND: Record<
   set_use_gpu_for_background_indexing: "setUseGpuForBackgroundIndexing",
   install_webgpu_pack: "installWebgpuPack",
   remove_webgpu_pack: "removeWebgpuPack",
+  install_reranker_pack: "installRerankerPack",
+  remove_reranker_pack: "removeRerankerPack",
   set_provider_policy: "setProviderPolicy",
   plan_first_run: "planFirstRun",
   apply_first_run: "applyFirstRun",

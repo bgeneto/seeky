@@ -184,6 +184,7 @@ pub fn optional_packs_of(assets: &[AssetEntry], installed: &HashSet<String>) -> 
         let kind = match asset.class {
             AssetClass::OcrPack => "ocr",
             AssetClass::VisualPack => "visual",
+            AssetClass::RerankerModel => "rerank",
             AssetClass::ExecutionProvider if asset.provider.eq_ignore_ascii_case("webgpu") => {
                 "webgpu"
             }
@@ -318,6 +319,17 @@ pub trait ProvisionStatusSource: Send + Sync + 'static {
         })
     }
 
+    /// Plan the opt-in CPU reranker pack (WP-4.8, D-0177).
+    fn plan_reranker_pack(
+        &self,
+        _profile: &TargetProfile,
+    ) -> Result<ProvisionPlan, ProvisionError> {
+        Err(ProvisionError::ManifestUnavailable {
+            asset: None,
+            status: None,
+        })
+    }
+
     /// Install a pack plan atomically (SPEC-0013-R41).
     fn install_pack(
         &self,
@@ -396,6 +408,11 @@ pub trait ProvisionStatusSource: Send + Sync + 'static {
     fn pdfium_library(&self) -> Option<PathBuf> {
         None
     }
+
+    /// The installed reranker pack directory, resolved by asset ID (WP-4.8, D-0177).
+    fn rerank_model_dir(&self) -> Option<PathBuf> {
+        None
+    }
 }
 
 impl ProvisionStatusSource for Provisioner {
@@ -443,6 +460,14 @@ impl ProvisionStatusSource for Provisioner {
             status: None,
         })?;
         Provisioner::plan_pack(self, &manifest, profile, provider)
+    }
+
+    fn plan_reranker_pack(&self, profile: &TargetProfile) -> Result<ProvisionPlan, ProvisionError> {
+        let manifest = self.manifest().ok_or(ProvisionError::ManifestUnavailable {
+            asset: None,
+            status: None,
+        })?;
+        Provisioner::plan_reranker_pack(self, &manifest, profile)
     }
 
     fn install_pack(
@@ -499,6 +524,10 @@ impl ProvisionStatusSource for Provisioner {
 
     fn pdfium_library(&self) -> Option<PathBuf> {
         InstalledAssets::read(&self.config().data_dir).pdfium_library()
+    }
+
+    fn rerank_model_dir(&self) -> Option<PathBuf> {
+        InstalledAssets::read(&self.config().data_dir).rerank_model_dir()
     }
 }
 
@@ -593,6 +622,34 @@ impl ProvisioningLink {
                 asset: None,
                 status: None,
             }))
+    }
+
+    /// Plan the opt-in CPU reranker pack through the attached provisioner (WP-4.8, D-0177).
+    pub fn plan_reranker_pack(
+        &self,
+        profile: &TargetProfile,
+    ) -> Result<ProvisionPlan, ProvisionError> {
+        self.source
+            .read()
+            .ok()
+            .and_then(|source| {
+                source
+                    .as_ref()
+                    .map(|source| source.plan_reranker_pack(profile))
+            })
+            .unwrap_or(Err(ProvisionError::ManifestUnavailable {
+                asset: None,
+                status: None,
+            }))
+    }
+
+    /// The installed reranker pack directory from the attached provisioner.
+    #[must_use]
+    pub fn rerank_model_dir(&self) -> Option<PathBuf> {
+        self.source
+            .read()
+            .ok()
+            .and_then(|source| source.as_ref().and_then(|source| source.rerank_model_dir()))
     }
 
     /// Install a pack plan through the attached provisioner.

@@ -499,8 +499,9 @@ struct Inner {
     /// (SPEC-0002-R40).
     reranker: RwLock<Option<Arc<dyn seeky_core::CrossEncoderReranker>>>,
     /// The provisioned reranker pack (WP-4.8). `None` is the delivered default,
-    /// and construction runs once at open, never on the search path.
-    rerank_dir: Option<PathBuf>,
+    /// updated at runtime when the opt-in reranker pack is installed or removed
+    /// (D-0177).
+    rerank_dir: RwLock<Option<PathBuf>>,
     /// The engine-owned instance cache (WP-4.8). Construction takes the lock
     /// once at open; a search only clones the installed `Arc`.
     reranker_cache: Mutex<crate::rerank::RerankerCache>,
@@ -1131,10 +1132,14 @@ fn ensure_engine(state: &Inner) -> Result<()> {
 /// degrade) and keeps its refined ordering (SPEC-0010-R48). A broken pack never
 /// fails the open or a search, and no pack path is logged.
 fn install_reranker(state: &Inner) {
-    let Some(dir) = state.rerank_dir.as_ref() else {
+    let dir = state.rerank_dir.read().ok().and_then(|slot| slot.clone());
+    let Some(dir) = dir else {
+        if let Ok(mut slot) = state.reranker.write() {
+            *slot = None;
+        }
         return;
     };
-    install_reranker_pack(state, crate::rerank::RerankPackConfig::new(dir.clone()));
+    install_reranker_pack(state, crate::rerank::RerankPackConfig::new(dir));
 }
 
 /// Construct one pack through the process provider registry and install it.
@@ -1699,7 +1704,7 @@ impl Engine {
             }),
             query_cache: Mutex::new(QueryCache::new()),
             reranker: RwLock::new(None),
-            rerank_dir: config.rerank_dir.clone(),
+            rerank_dir: RwLock::new(config.rerank_dir.clone()),
             reranker_cache: Mutex::new(crate::rerank::RerankerCache::new(
                 crate::rerank::RerankPackConfig {
                     dir: config.rerank_dir,
@@ -2302,6 +2307,60 @@ impl Engine {
         let sink = link.sink();
         link.install_pack(&plan, sink.as_ref())
             .map_err(|error| EngineError::ModelUnavailable(error.to_string()))?;
+        Ok(())
+    }
+
+    /// Download, verify, and install the opt-in CPU reranker pack (WP-4.8,
+    /// D-0177) and hot-activate it when progressive reranking is enabled.
+    pub fn install_reranker_pack(&self) -> Result<()> {
+        let link = provisioning(&self.inner).ok_or_else(|| {
+            EngineError::ModelUnavailable("no provisioner is attached".to_string())
+        })?;
+        if !self
+            .optional_packs()
+            .iter()
+            .any(|pack| pack.kind == "rerank" && !pack.installed)
+        {
+            return Err(EngineError::ModelUnavailable(
+                "no reranker pack is available to install".into(),
+            ));
+        }
+        let profile = self.first_run_profile();
+        let plan = link
+            .plan_reranker_pack(&profile)
+            .map_err(|error| EngineError::ModelUnavailable(error.to_string()))?;
+        let sink = link.sink();
+        link.install_pack(&plan, sink.as_ref())
+            .map_err(|error| EngineError::ModelUnavailable(error.to_string()))?;
+        if let Some(dir) = link.rerank_model_dir()
+            && let Ok(mut slot) = self.inner.rerank_dir.write()
+        {
+            *slot = Some(dir);
+        }
+        install_reranker(&self.inner);
+        Ok(())
+    }
+
+    /// Remove the installed opt-in reranker pack (WP-4.8, D-0177) and unload
+    /// the in-memory reranker session without affecting default search.
+    pub fn remove_reranker_pack(&self) -> Result<()> {
+        let link = provisioning(&self.inner).ok_or_else(|| {
+            EngineError::ModelUnavailable("no provisioner is attached".to_string())
+        })?;
+        let pack = self
+            .optional_packs()
+            .into_iter()
+            .find(|pack| pack.kind == "rerank" && pack.installed)
+            .ok_or_else(|| {
+                EngineError::ModelUnavailable("the reranker pack is not installed".to_string())
+            })?;
+        link.remove_pack(&seeky_core::AssetId(pack.id))
+            .map_err(|error| EngineError::ModelUnavailable(error.to_string()))?;
+        if let Ok(mut slot) = self.inner.rerank_dir.write() {
+            *slot = None;
+        }
+        self.inner.rerank_cache.clear();
+        let _ = self.set_reranking_enabled(false);
         Ok(())
     }
 

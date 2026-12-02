@@ -776,4 +776,39 @@ describe("code indexing and identifiers (SPEC-0014 R48, R63)", () => {
     assert.deepEqual(updates.at(-1)?.args, { enabled: false });
     assert.equal(control.getAttribute("aria-checked"), "false");
   });
+
+  test("reranking_shows_install_button_until_pack_is_installed", async () => {
+    const { fake } = await mountSettings("en", {
+      capabilities: {
+        capabilities: defaultCapabilities(),
+        packs: [
+          {
+            id: "rerank/hs-rerank-1/6bc7caf4",
+            kind: "rerank",
+            bytes: 194_953_863,
+            spdx: "MIT",
+            installed: false,
+          },
+        ],
+      },
+    });
+    assert.equal(
+      screen.queryByRole("switch", { name: "Progressive reranking" }),
+      null,
+      "no placebo switch while the reranker pack is missing",
+    );
+    const installButton = screen.getByRole("button", {
+      name: /Install & enable/i,
+    });
+    fake.setReply("install_reranker_pack", true);
+    fake.setReply("set_reranking_enabled", true);
+    await userEvent.setup().click(installButton);
+    await settle();
+    assert.equal(fake.commands().includes("install_reranker_pack"), true);
+    assert.deepEqual(
+      fake.invocations.find((call) => call.command === "set_reranking_enabled")
+        ?.args,
+      { enabled: true },
+    );
+  });
 });

@@ -470,7 +470,7 @@ fn optional_packs_are_on_the_capabilities_projection_and_off_by_default() -> com
     let packs = engine.optional_packs();
     let mut kinds: Vec<&str> = packs.iter().map(|pack| pack.kind.as_str()).collect();
     kinds.sort_unstable();
-    assert_eq!(kinds, ["ocr", "webgpu"]);
+    assert_eq!(kinds, ["ocr", "rerank", "webgpu"]);
     projection["packs"] = serde_json::json!([]);
     assert_eq!(projection, golden("capabilities-projection.json"));
     assert!(engine.optional_packs().iter().all(|pack| !pack.installed));

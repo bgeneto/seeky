@@ -4,8 +4,8 @@
 import type { MessageKey } from "../i18n/messages.ts";
 import type { OptionalPack } from "../api/types.ts";
 
-/** The optional packs: OCR, visual when it ships, and the WebGPU pack. */
-export const PACK_KINDS = ["ocr", "visual", "webgpu"] as const;
+/** The optional packs: OCR, reranker, visual when it ships, and the WebGPU pack. */
+export const PACK_KINDS = ["ocr", "rerank", "visual", "webgpu"] as const;
 export type PackKind = (typeof PACK_KINDS)[number];
 
 export type PackEntry = {
@@ -31,17 +31,23 @@ export type PackEntry = {
 
 const LABELS: Record<PackKind, MessageKey> = {
   ocr: "settings.packs.ocr.label",
+  rerank: "settings.packs.rerank.label",
   visual: "settings.packs.visual.label",
   webgpu: "settings.packs.webgpu.title",
 };
 
 /** The model-neutral statement a kind states before its install action. */
 function descriptionFor(kind: string): MessageKey | null {
-  return kind === "webgpu" ? "settings.packs.webgpu.description" : null;
+  if (kind === "webgpu") return "settings.packs.webgpu.description";
+  if (kind === "rerank") return "settings.packs.rerank.description";
+  return null;
 }
 
 function labelFor(kind: string): MessageKey | null {
-  return kind === "ocr" || kind === "visual" || kind === "webgpu"
+  return kind === "ocr" ||
+    kind === "rerank" ||
+    kind === "visual" ||
+    kind === "webgpu"
     ? LABELS[kind]
     : null;
 }
@@ -67,7 +73,11 @@ export function packEntries(
       ? "settings.packs.state.installed"
       : "settings.packs.state.off",
     action:
-      pack.kind === "webgpu" ? (pack.installed ? "remove" : "install") : null,
+      pack.kind === "webgpu" || pack.kind === "rerank"
+        ? pack.installed
+          ? "remove"
+          : "install"
+        : null,
     description: descriptionFor(pack.kind),
   }));
 }

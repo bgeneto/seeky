@@ -245,7 +245,8 @@ pub fn select_default_set(manifest: &VerifiedManifest, profile: &TargetProfile) 
         match asset.class {
             AssetClass::Runtime => offer(&mut set.runtime, asset),
             AssetClass::EmbeddingModel => offer(&mut set.embedder, asset),
-            AssetClass::RerankerModel => offer(&mut set.reranker, asset),
+            // D-0137 / D-0177: the reranker is an opt-in pack outside D2,
+            // never part of the default first-run download.
             _ => {}
         }
     }
@@ -430,7 +431,7 @@ mod tests {
                 .collect::<Vec<_>>()
         );
 
-        // Runtime, CPU embedder, and CPU reranker, and nothing else.
+        // Runtime and CPU embedder; the reranker is opt-in outside D2 (D-0137, D-0177).
         assert_eq!(
             first.set.runtime.as_ref().map(|a| a.id.as_str()),
             Some("runtime/onnxruntime/1.22.0")
@@ -439,27 +440,25 @@ mod tests {
             first.set.embedder.as_ref().map(|a| a.id.as_str()),
             Some("embed/example-multilingual/2026.12")
         );
-        assert_eq!(
-            first.set.reranker.as_ref().map(|a| a.id.as_str()),
-            Some("rerank/example-rerank/2026.12")
-        );
+        assert!(first.set.reranker.is_none());
 
-        // Exact bytes: runtime + embedder + reranker, no rounding.
-        assert_eq!(first.default_set_bytes.total, 314_017_674);
+        // Exact bytes: runtime + embedder, no rounding (reranker is opt-in).
+        assert_eq!(first.default_set_bytes.total, 149_205_859);
         assert_eq!(
             first.default_set_bytes.per_class,
             vec![
                 (AssetClass::Runtime, 14_877_304),
                 (AssetClass::EmbeddingModel, 134_328_555),
-                (AssetClass::RerankerModel, 164_811_815),
             ]
         );
-        // D2 (350 MB since ADR-0037) fits this set; the superseded 250 MB
-        // target would have reported a miss, which is the fact ADR-0037
-        // records. The exact byte totals above are unchanged.
         assert!(first.d2.fits());
         assert_eq!(first.d2.limit_bytes, DEFAULT_SET_LIMIT_BYTES);
-        assert!(first.default_set_bytes.total > 250_000_000);
+        // The reranker is selectable explicitly via `select_pack`.
+        let reranker = select_pack(&manifest, &profile(), AssetClass::RerankerModel, "cpu");
+        assert_eq!(
+            reranker.as_ref().map(|a| a.id.as_str()),
+            Some("rerank/example-rerank/2026.12")
+        );
         // The OCR pack is reported separately against O3.
         assert_eq!(first.ocr_pack_bytes.total, 44_229_476);
         assert!(first.o3.fits());
@@ -503,10 +502,10 @@ mod tests {
                 reason: SkipReason::PlatformMismatch,
             }]
         );
-        // The rest of the set is unaffected.
+        // The rest of the set is unaffected (reranker is opt-in, not in default set).
         assert!(report.set.runtime.is_some());
         assert!(report.set.embedder.is_some());
-        assert!(report.set.reranker.is_some());
+        assert!(report.set.reranker.is_none());
         // A GPU provider variant is opt-in, not skipped.
         assert!(
             report

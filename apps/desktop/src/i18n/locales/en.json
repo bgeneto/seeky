@@ -511,6 +511,7 @@
   "settings.packs.rerank.label": "Progressive reranker (hs-rerank-1)",
   "settings.packs.rerank.description": "Optional local cross-encoder that refines the top 10 results when Progressive reranking is enabled.",
   "settings.packs.rerank.action.install": "Install reranker pack",
+  "settings.packs.rerank.action.installAndEnable": "Install & enable ({size})",
   "settings.packs.rerank.action.remove": "Remove reranker pack",
   "settings.packs.rerank.status.installing": "Installing reranker pack…",
   "settings.packs.rerank.status.removing": "Removing reranker pack…",

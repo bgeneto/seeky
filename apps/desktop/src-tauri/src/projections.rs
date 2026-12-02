@@ -590,6 +590,28 @@ pub(crate) async fn remove_webgpu_pack(state: State<'_, Engine>) -> Result<bool,
     Ok(false)
 }
 
+/// WP-4.8 / D-0177: install the opt-in CPU reranker pack.
+#[tauri::command]
+pub(crate) async fn install_reranker_pack(state: State<'_, Engine>) -> Result<bool, String> {
+    let engine = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || engine.install_reranker_pack())
+        .await
+        .map_err(|error| format!("install task failed: {error}"))?
+        .map_err(|error| error.to_string())?;
+    Ok(true)
+}
+
+/// WP-4.8 / D-0177: remove the installed opt-in CPU reranker pack.
+#[tauri::command]
+pub(crate) async fn remove_reranker_pack(state: State<'_, Engine>) -> Result<bool, String> {
+    let engine = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || engine.remove_reranker_pack())
+        .await
+        .map_err(|error| format!("remove task failed: {error}"))?
+        .map_err(|error| error.to_string())?;
+    Ok(false)
+}
+
 /// SPEC-0014-R52: the preview's secondary action; reveals, never opens.
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value

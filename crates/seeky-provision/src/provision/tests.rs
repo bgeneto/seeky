@@ -324,23 +324,23 @@ fn first_run_plan_with_nothing_installed_lists_the_default_set() {
     let provisioner = harness.provisioner();
     let plan = harness.plan(&provisioner).expect("the first-run plan");
 
-    // Runtime, embedder, reranker, and the CPU OCR pack, which ADR-0049 made a
-    // default asset rather than an opt-in pack.
+    // Runtime, embedder, and the CPU OCR pack (ADR-0049); reranker and
+    // execution-provider packs are opt-in (D-0137, D-0177, ADR-0053).
     assert!(plan.already_valid.is_empty(), "nothing is installed yet");
     let classes: Vec<AssetClass> = plan.to_download.iter().map(|asset| asset.class).collect();
     for class in [
         AssetClass::Runtime,
         AssetClass::EmbeddingModel,
-        AssetClass::RerankerModel,
         AssetClass::OcrPack,
     ] {
         assert!(classes.contains(&class), "{class:?} is in the default set");
     }
     assert!(
-        plan.to_download
-            .iter()
-            .all(|asset| asset.class != AssetClass::ExecutionProvider),
-        "an opt-in execution-provider pack is never in the default set"
+        plan.to_download.iter().all(|asset| !matches!(
+            asset.class,
+            AssetClass::ExecutionProvider | AssetClass::RerankerModel
+        )),
+        "opt-in execution-provider and reranker packs are never in the default set"
     );
     let expected: u64 = plan
         .to_download
@@ -383,11 +383,7 @@ fn first_run_plan_after_a_partial_install_lists_only_the_rest() {
         plan.to_download.iter().all(|asset| asset.id != runtime.id),
         "an installed asset is not downloaded again"
     );
-    assert_eq!(
-        plan.to_download.len(),
-        3,
-        "embedder, reranker, and OCR pack"
-    );
+    assert_eq!(plan.to_download.len(), 2, "embedder and OCR pack");
 }
 
 // SPEC-0013-R8: the apply a first-run command requests fetches only what the
@@ -424,7 +420,7 @@ fn first_run_apply_fetches_only_what_is_missing() {
             .all(|id| id.as_str() != runtime.id.as_str()),
         "the runtime is left exactly as it was"
     );
-    assert_eq!(outcome.installed.len(), 3);
+    assert_eq!(outcome.installed.len(), 2);
     // The set is complete: a third plan downloads nothing.
     let after = harness.plan(&provisioner).expect("the third plan");
     assert!(after.to_download.is_empty());
@@ -547,7 +543,6 @@ fn webgpu_pack_install_is_atomic() {
     for id in [
         "runtime/onnxruntime/1.22.0",
         "embed/example-multilingual/2026.12",
-        "rerank/example-rerank/2026.12",
     ] {
         assert!(
             provisioner
@@ -611,7 +606,6 @@ fn webgpu_pack_removal_preserves_cpu_runtime_and_models() {
     for id in [
         "runtime/onnxruntime/1.22.0",
         "embed/example-multilingual/2026.12",
-        "rerank/example-rerank/2026.12",
     ] {
         assert!(
             provisioner
@@ -621,6 +615,52 @@ fn webgpu_pack_removal_preserves_cpu_runtime_and_models() {
             "{id} must survive pack removal"
         );
     }
+}
+
+// WP-4.8 / D-0177: the reranker pack is opt-in, installed via `plan_reranker_pack`
+// and removable without touching the default set.
+#[test]
+fn reranker_pack_is_opt_in_and_installs_and_removes_atomically() {
+    let harness = Harness::new();
+    let provisioner = harness.provisioner();
+    let default_plan = harness.plan(&provisioner).expect("default plan");
+    assert!(
+        default_plan
+            .to_download
+            .iter()
+            .all(|asset| asset.class != AssetClass::RerankerModel),
+        "first-run plan never includes the reranker"
+    );
+    provisioner
+        .apply(&default_plan, &())
+        .expect("install the default set");
+
+    let reranker_plan = provisioner
+        .plan_reranker_pack(&harness.verified(), &harness.profile())
+        .expect("reranker pack is available");
+    assert_eq!(reranker_plan.to_download.len(), 1);
+    assert_eq!(
+        reranker_plan.to_download[0].class,
+        AssetClass::RerankerModel
+    );
+    let reranker_id = reranker_plan.to_download[0].id.clone();
+
+    provisioner
+        .apply(&reranker_plan, &())
+        .expect("install the reranker pack");
+    assert!(provisioner.installed_set().asset(&reranker_id).is_some());
+
+    provisioner
+        .remove_pack(&reranker_id)
+        .expect("remove the reranker pack");
+    assert!(provisioner.installed_set().asset(&reranker_id).is_none());
+    assert!(
+        provisioner
+            .installed_set()
+            .asset(&AssetId("embed/example-multilingual/2026.12".to_owned()))
+            .is_some(),
+        "removing the reranker keeps the embedder"
+    );
 }
 
 // SPEC-0013-R41 §5.7: removal is serialized by the provisioner lock.
@@ -668,7 +708,7 @@ fn apply_installs_verified_assets() {
     let provisioner = harness.provisioner();
     let outcome = install_everything(&harness, &provisioner);
 
-    assert_eq!(outcome.installed.len(), 4);
+    assert_eq!(outcome.installed.len(), 3);
     assert!(outcome.bytes_downloaded > 0);
     assert_eq!(
         outcome
@@ -679,13 +719,12 @@ fn apply_installs_verified_assets() {
         vec![
             "embed/example-multilingual/2026.12",
             "ocr/example-ocr/2026.12",
-            "rerank/example-rerank/2026.12",
             "runtime/onnxruntime/1.22.0",
         ]
     );
 
     let set = provisioner.installed_set();
-    assert_eq!(set.assets.len(), 4);
+    assert_eq!(set.assets.len(), 3);
     assert_eq!(set.channel, "stable");
     assert_eq!(set.manifest_id, "stable-2026.12.01");
     assert_eq!(set.manifest_sha256, harness.verified().sha256());
@@ -776,7 +815,7 @@ fn space_check_subtracts_already_valid_assets() {
     assert_eq!(plan.required_bytes, onnx_bytes);
     assert_eq!(plan.to_download.len(), 1);
     assert_eq!(plan.to_download[0].id, embedder.id);
-    assert_eq!(plan.already_valid.len(), 3);
+    assert_eq!(plan.already_valid.len(), 2);
 
     // One byte less than the margin plus the missing file fails.
     harness
@@ -837,10 +876,13 @@ fn crash_after_rename_before_metadata_write_is_recovered() {
     let recovered = install_everything(&harness, &reopened);
     // The asset whose file had already been renamed is now valid without a new
     // download, and every asset is in the active set.
-    assert!(recovered.installed.len() <= 3);
-    assert_eq!(reopened.installed_set().assets.len(), 4);
-    // Every file verifies after recovery.
+    assert!(recovered.installed.len() <= 2);
+    assert_eq!(reopened.installed_set().assets.len(), 3);
+    // Every default-set file verifies after recovery.
     for asset in &harness.manifest.assets {
+        if asset.class == AssetClass::RerankerModel {
+            continue;
+        }
         for file in &asset.files {
             let path = harness.destination(asset, file.role);
             assert!(path.is_file(), "{} is installed", file.path);
@@ -882,7 +924,10 @@ fn previous_set_survives_failed_update() {
     assert_eq!(after.manifest_id, before.manifest_id);
     // The old set still hashes correctly.
     for asset in &harness.manifest.assets {
-        if asset.class == AssetClass::EmbeddingModel {
+        if matches!(
+            asset.class,
+            AssetClass::EmbeddingModel | AssetClass::RerankerModel
+        ) {
             continue;
         }
         for file in &asset.files {
@@ -1457,7 +1502,7 @@ fn capability_state_survives_restart_from_installed_set() {
 
     let restarted = harness.provisioner();
     let set = restarted.installed_set();
-    assert_eq!(set.assets.len(), 4, "the set is read back from the cache");
+    assert_eq!(set.assets.len(), 3, "the set is read back from the cache");
     let capabilities = restarted.capabilities();
     assert!(capabilities.is_ready(CapabilityKind::Lexical));
     assert_eq!(
@@ -1481,8 +1526,8 @@ fn capability_event_contains_no_paths_or_content() {
     harness.sink.clear();
     provisioner.set_semantic_parity(SemanticParity::Passed);
     let events = harness.sink.named("capability_changed");
-    // Semantic and rerank both need parity, so both transition once.
-    assert_eq!(events.len(), 2);
+    // Semantic transitions once (reranker is opt-in and not in the default set).
+    assert_eq!(events.len(), 1);
     for event in &events {
         let text = format!("{event:?}");
         assert!(!text.contains("assets/"));
@@ -1610,7 +1655,7 @@ fn torn_metadata_is_rebuilt_from_the_cache() {
         "nothing is trusted"
     );
     let rebuilt = restarted.rebuild_from_cache().expect("rebuild");
-    assert_eq!(rebuilt.assets.len(), 4);
+    assert_eq!(rebuilt.assets.len(), 3);
     assert_eq!(
         rebuild_versions(&rebuilt),
         rebuild_versions(&provisioner.installed_set())
@@ -1639,7 +1684,7 @@ fn provisioning_record_is_complete_and_path_free() {
     assert_eq!(record.channel, "stable");
     assert_eq!(record.manifest_id, "stable-2026.12.01");
     assert_eq!(record.manifest_sha256.len(), 64);
-    assert_eq!(record.assets.len(), 4);
+    assert_eq!(record.assets.len(), 3);
     assert!(record.assets.iter().all(|asset| asset.sha256.len() == 64));
     assert!(
         record
@@ -1963,8 +2008,8 @@ fn parallel_install_is_bounded_and_complete() {
     assert_eq!(ProvisionTuning::default().max_concurrency, 3);
     let provisioner = harness.provisioner_with(3);
     let outcome = install_everything(&harness, &provisioner);
-    assert_eq!(outcome.installed.len(), 4);
-    assert_eq!(provisioner.installed_set().assets.len(), 4);
+    assert_eq!(outcome.installed.len(), 3);
+    assert_eq!(provisioner.installed_set().assets.len(), 3);
 }
 
 // SPEC-0013-R25: an asset whose licence or notice metadata is missing is
@@ -2068,7 +2113,7 @@ fn notices_cover_the_installed_set() {
     let notices = provisioner
         .notices(&dependencies, LicenseGate::new())
         .expect("the installed set has a complete notices document");
-    assert_eq!(notices.assets.len(), 4);
+    assert_eq!(notices.assets.len(), 3);
     assert_eq!(notices.dependencies.len(), 1);
     assert_eq!(notices.manifest_id, "stable-2026.12.01");
     assert!(notices.is_complete());

@@ -220,6 +220,12 @@ export function fakeDesktopTransport(options: FakeTransportOptions = {}) {
       if (command === "remove_webgpu_pack") {
         return (replies.get(command) ?? false) as T;
       }
+      if (command === "install_reranker_pack") {
+        return (replies.get(command) ?? true) as T;
+      }
+      if (command === "remove_reranker_pack") {
+        return (replies.get(command) ?? false) as T;
+      }
       if (command === "get_use_gpu_for_background_indexing") {
         return (replies.get(command) ??
           options.useGpuForBackgroundIndexing ??

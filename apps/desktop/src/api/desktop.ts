@@ -106,6 +106,8 @@ export const COMMANDS = {
   setUseGpuForBackgroundIndexing: "set_use_gpu_for_background_indexing",
   installWebgpuPack: "install_webgpu_pack",
   removeWebgpuPack: "remove_webgpu_pack",
+  installRerankerPack: "install_reranker_pack",
+  removeRerankerPack: "remove_reranker_pack",
   planFirstRun: "plan_first_run",
   applyFirstRun: "apply_first_run",
   repairAssets: "repair_assets",
@@ -277,6 +279,10 @@ export interface SettingsApi {
   installWebgpuPack(): Promise<boolean>;
   /** R80-R81: remove the installed WebGPU pack. The reply is `installed`. */
   removeWebgpuPack(): Promise<boolean>;
+  /** WP-4.8 / D-0177: install the opt-in CPU reranker pack. */
+  installRerankerPack(): Promise<boolean>;
+  /** WP-4.8 / D-0177: remove the installed opt-in CPU reranker pack. */
+  removeRerankerPack(): Promise<boolean>;
   /** R83: read `providers.use_gpu_for_background_indexing` (default on). */
   getUseGpuForBackgroundIndexing(): Promise<boolean>;
   /** R83: persist `providers.use_gpu_for_background_indexing`. */
@@ -549,6 +555,18 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
     },
     async removeWebgpuPack() {
       const value = await transport.invoke<unknown>(COMMANDS.removeWebgpuPack);
+      return value === true;
+    },
+    async installRerankerPack() {
+      const value = await transport.invoke<unknown>(
+        COMMANDS.installRerankerPack,
+      );
+      return value === true;
+    },
+    async removeRerankerPack() {
+      const value = await transport.invoke<unknown>(
+        COMMANDS.removeRerankerPack,
+      );
       return value === true;
     },
     async getUseGpuForBackgroundIndexing() {

@@ -11,6 +11,14 @@ roadmap (§6), with the date.
 
 ## Unreleased
 
+### Added
+- Opt-in progressive reranker pack (`rerank/hs-rerank-1/6bc7caf4`, MIT,
+  ~195 MB `published_mixed` ONNX) pinned in `stable.json` outside the
+  first-run default download (D-0177). Settings now offers a one-click
+  "Install & enable" button in Search options when the pack is not
+  installed, switches to an instant on/off toggle once installed (no
+  restart required), and allows removing the pack in Optional packs.
+
 ### Changed
 - Desktop UI copy and capability cleanup: removed unshipped NPU and
   unavailable visual chips from Search capabilities on Local Files,

@@ -73,11 +73,13 @@ export type SettingsState = {
   searchHistoryDisableDialogOpen: boolean;
   /** A failed `set_provider_policy` (R43). */
   policyError: MessageKey | null;
-  /** The in-flight WebGPU pack action (R80–R81), or `null`. */
+  /** The in-flight optional pack action (R80–R81, D-0177), or `null`. */
   packAction: "install" | "remove" | null;
+  /** Which optional pack has an in-flight action, or `null`. */
+  packActionKind: "webgpu" | "rerank" | null;
   /** Live byte-level progress while installing a pack (R81), or `null`. */
   packProgress: ProvisioningProgress | null;
-  /** A failed WebGPU pack action. */
+  /** A failed optional pack action. */
   packError: MessageKey | null;
   /** Whether the user must restart to pick up the installed/removed pack. */
   packRestart: boolean;
@@ -128,6 +130,12 @@ export interface SettingsController {
   installWebgpuPack(): Promise<void>;
   /** R80–R81: remove the installed WebGPU pack. */
   removeWebgpuPack(): Promise<void>;
+  /** WP-4.8 / D-0177: install the opt-in CPU reranker pack. */
+  installRerankerPack(): Promise<void>;
+  /** WP-4.8 / D-0177: install the reranker pack and turn progressive reranking on. */
+  installAndEnableRerankerPack(): Promise<void>;
+  /** WP-4.8 / D-0177: remove the installed opt-in CPU reranker pack. */
+  removeRerankerPack(): Promise<void>;
   /** R83: persist `providers.use_gpu_for_background_indexing`. */
   setUseGpuForBackgroundIndexing(enabled: boolean): Promise<void>;
   /**
@@ -161,6 +169,7 @@ export function initialSettingsState(): SettingsState {
     searchHistoryDisableDialogOpen: false,
     policyError: null,
     packAction: null,
+    packActionKind: null,
     packProgress: null,
     packError: null,
     packRestart: false,
@@ -523,6 +532,7 @@ export function createSettingsController(
     publish({
       ...state,
       packAction: "install",
+      packActionKind: "webgpu",
       packProgress: null,
       packError: null,
     });
@@ -533,6 +543,7 @@ export function createSettingsController(
         publish({
           ...state,
           packAction: null,
+          packActionKind: null,
           packProgress: null,
           packRestart: true,
         });
@@ -542,6 +553,7 @@ export function createSettingsController(
         publish({
           ...state,
           packAction: null,
+          packActionKind: null,
           packProgress: null,
           packError: "errors.settings.pack",
         });
@@ -554,6 +566,7 @@ export function createSettingsController(
     publish({
       ...state,
       packAction: "remove",
+      packActionKind: "webgpu",
       packProgress: null,
       packError: null,
     });
@@ -564,6 +577,7 @@ export function createSettingsController(
         publish({
           ...state,
           packAction: null,
+          packActionKind: null,
           packProgress: null,
           packRestart: true,
         });
@@ -573,8 +587,113 @@ export function createSettingsController(
         publish({
           ...state,
           packAction: null,
+          packActionKind: null,
           packProgress: null,
           packError: "errors.settings.pack",
+        });
+      }
+    }
+  }
+
+  async function installRerankerPack() {
+    if (stopped || state.packAction !== null || !api.installRerankerPack)
+      return;
+    publish({
+      ...state,
+      packAction: "install",
+      packActionKind: "rerank",
+      packProgress: null,
+      packError: null,
+    });
+    try {
+      await api.installRerankerPack();
+      await refreshCapabilities();
+      if (!stopped) {
+        publish({
+          ...state,
+          packAction: null,
+          packActionKind: null,
+          packProgress: null,
+        });
+      }
+    } catch {
+      if (!stopped) {
+        publish({
+          ...state,
+          packAction: null,
+          packActionKind: null,
+          packProgress: null,
+          packError: "errors.settings.rerankPack",
+        });
+      }
+    }
+  }
+
+  async function installAndEnableRerankerPack() {
+    if (stopped || state.packAction !== null || !api.installRerankerPack)
+      return;
+    publish({
+      ...state,
+      packAction: "install",
+      packActionKind: "rerank",
+      packProgress: null,
+      packError: null,
+      rerankingError: null,
+    });
+    try {
+      await api.installRerankerPack();
+      await refreshCapabilities();
+      if (!stopped) {
+        publish({
+          ...state,
+          packAction: null,
+          packActionKind: null,
+          packProgress: null,
+        });
+        await setRerankingEnabled(true);
+      }
+    } catch {
+      if (!stopped) {
+        publish({
+          ...state,
+          packAction: null,
+          packActionKind: null,
+          packProgress: null,
+          packError: "errors.settings.rerankPack",
+        });
+      }
+    }
+  }
+
+  async function removeRerankerPack() {
+    if (stopped || state.packAction !== null || !api.removeRerankerPack) return;
+    publish({
+      ...state,
+      packAction: "remove",
+      packActionKind: "rerank",
+      packProgress: null,
+      packError: null,
+    });
+    try {
+      await api.removeRerankerPack();
+      await refreshCapabilities();
+      if (!stopped) {
+        publish({
+          ...state,
+          rerankingEnabled: false,
+          packAction: null,
+          packActionKind: null,
+          packProgress: null,
+        });
+      }
+    } catch {
+      if (!stopped) {
+        publish({
+          ...state,
+          packAction: null,
+          packActionKind: null,
+          packProgress: null,
+          packError: "errors.settings.rerankPack",
         });
       }
     }
@@ -705,6 +824,9 @@ export function createSettingsController(
     enableSearchHistory,
     installWebgpuPack,
     removeWebgpuPack,
+    installRerankerPack,
+    installAndEnableRerankerPack,
+    removeRerankerPack,
     setUseGpuForBackgroundIndexing,
     stop,
   };
