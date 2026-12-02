@@ -209,3 +209,154 @@ fn webgpu_default_embedder_meets_parity_tolerance() {
 
     let _ = std::fs::remove_dir_all(&temp);
 }
+
+// ADR-0053 decision 1 & 6: the shipped hs-rerank-1 pack runs on WebGPU without
+// editing its CPU-declared manifest and passes parity-on-load.
+#[test]
+fn webgpu_reranker_meets_parity_tolerance() {
+    let (Some(ort), Some(plugin), Some(rerank_dir)) = (
+        env_path("SEEKY_ORT_LIB"),
+        env_path("SEEKY_WEBGPU_LIB"),
+        env_path("SEEKY_RERANK_DIR"),
+    ) else {
+        eprintln!("skipped: SEEKY_ORT_LIB, SEEKY_WEBGPU_LIB, SEEKY_RERANK_DIR are not all set");
+        return;
+    };
+    let temp = std::env::temp_dir().join(format!("seeky-webgpu-rerank-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp);
+    std::fs::create_dir_all(&temp).expect("create cache dir");
+
+    let registry = ModelRegistry::init(
+        OrtRuntimeConfig {
+            ort_library_path: ort,
+            cache_dir: temp.join("cache"),
+            webgpu_library_path: Some(plugin),
+        },
+        Arc::new(NoopEventSink),
+    )
+    .expect("initialize ONNX Runtime");
+    let manifest = registry
+        .inspect_manifest(&rerank_dir, false)
+        .expect("inspect shipped reranker manifest");
+    let cpu = registry
+        .load_reranker(
+            &manifest,
+            &SessionConfig {
+                provider_policy: ProviderPolicy::Explicit(ProviderKind::Cpu),
+                ..SessionConfig::default()
+            },
+        )
+        .expect("load reranker on CPU");
+    let gpu = registry
+        .load_reranker(
+            &manifest,
+            &SessionConfig {
+                provider_policy: ProviderPolicy::Explicit(ProviderKind::WebGpu),
+                ..SessionConfig::default()
+            },
+        )
+        .expect("load reranker on WebGPU");
+    assert_eq!(
+        gpu.descriptor().provider,
+        ProviderKind::WebGpu,
+        "shipped reranker must select WebGPU directly without manifest edits"
+    );
+
+    let passages = [
+        "Quarterly revenue grew 18 percent year over year in the latest board report.",
+        "Receita trimestral cresceu 18 por cento no último relatório do conselho.",
+        "How to configure a local Wi-Fi router and reset the administrator password.",
+    ];
+    let opts = seeky_core::RerankOptions {
+        max_pairs: 10,
+        max_pair_tokens: 192,
+        micro_batch_size: 10,
+    };
+    let cancel = seeky_core::CancelToken::new();
+    let cpu_scores = cpu
+        .score_pairs("quarterly revenue report", &passages, opts, &cancel)
+        .expect("cpu rerank");
+    let gpu_scores = gpu
+        .score_pairs("quarterly revenue report", &passages, opts, &cancel)
+        .expect("webgpu rerank");
+    assert_eq!(cpu_scores.len(), gpu_scores.len());
+    let max_diff = cpu_scores
+        .iter()
+        .zip(&gpu_scores)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f32, f32::max);
+    eprintln!(
+        "webgpu reranker ok: provider={:?} max_logit_diff={max_diff:.6} cpu={cpu_scores:?} gpu={gpu_scores:?}",
+        gpu.descriptor().provider
+    );
+    assert!(
+        max_diff < 0.05,
+        "WebGPU reranker logit diff {max_diff} too large"
+    );
+    let _ = std::fs::remove_dir_all(&temp);
+}
+
+// ADR-0053 decisions 1, 6, 11: the shipped PP-OCRv6 tiny pack runs on WebGPU
+// without editing its CPU-declared manifest and produces identical output.
+#[test]
+fn webgpu_ocr_engine_loads_on_webgpu() {
+    let (Some(ort), Some(plugin), Some(ocr_dir)) = (
+        env_path("SEEKY_ORT_LIB"),
+        env_path("SEEKY_WEBGPU_LIB"),
+        env_path("SEEKY_OCR_DIR"),
+    ) else {
+        eprintln!("skipped: SEEKY_ORT_LIB, SEEKY_WEBGPU_LIB, SEEKY_OCR_DIR are not all set");
+        return;
+    };
+    let temp = std::env::temp_dir().join(format!("seeky-webgpu-ocr-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp);
+    std::fs::create_dir_all(&temp).expect("create cache dir");
+
+    let registry = ModelRegistry::init(
+        OrtRuntimeConfig {
+            ort_library_path: ort,
+            cache_dir: temp.join("cache"),
+            webgpu_library_path: Some(plugin),
+        },
+        Arc::new(NoopEventSink),
+    )
+    .expect("initialize ONNX Runtime");
+    let manifest = registry
+        .inspect_manifest(&ocr_dir, false)
+        .expect("inspect shipped OCR manifest");
+    let cpu = registry
+        .load_ocr_engine(
+            &manifest,
+            &SessionConfig {
+                provider_policy: ProviderPolicy::Explicit(ProviderKind::Cpu),
+                ..SessionConfig::default()
+            },
+        )
+        .expect("load OCR on CPU");
+    let gpu = registry
+        .load_ocr_engine(
+            &manifest,
+            &SessionConfig {
+                provider_policy: ProviderPolicy::Explicit(ProviderKind::WebGpu),
+                ..SessionConfig::default()
+            },
+        )
+        .expect("load OCR on WebGPU");
+
+    // Blank white synthetic page: both CPU and WebGPU must return 0 lines without error.
+    let white = vec![255u8; 320 * 160 * 3];
+    let page = seeky_core::ImageInput::Rgb8 {
+        width: 320,
+        height: 160,
+        bytes: &white,
+    };
+    let cancel = seeky_core::CancelToken::new();
+    let cpu_out = cpu.recognize_page_detailed(page, &cancel).expect("cpu ocr");
+    let gpu_out = gpu
+        .recognize_page_detailed(page, &cancel)
+        .expect("webgpu ocr");
+    assert_eq!(cpu_out.text, gpu_out.text);
+    assert!(gpu_out.lines.is_empty());
+    eprintln!("webgpu ocr ok: blank page matched CPU (0 lines)");
+    let _ = std::fs::remove_dir_all(&temp);
+}

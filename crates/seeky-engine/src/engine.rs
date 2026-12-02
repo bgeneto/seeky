@@ -1991,6 +1991,18 @@ impl Engine {
             .engine
             .lock()
             .map_err(|_| internal!("engine lock poisoned"))? = None;
+        let reranker_loaded = self
+            .inner
+            .reranker
+            .read()
+            .map(|slot| slot.is_some())
+            .unwrap_or(false);
+        if reranker_loaded {
+            if let Ok(mut cache) = self.inner.reranker_cache.lock() {
+                cache.invalidate();
+            }
+            install_reranker(&self.inner);
+        }
         self.status()
     }
 
@@ -2226,7 +2238,31 @@ impl Engine {
         };
         let registry = provider_registry(&self.inner)?;
         let manifest = registry.inspect_manifest(&dir, false)?;
-        let engine = registry.load_ocr_engine(&manifest, &seeky_core::SessionConfig::default())?;
+        let settings = self
+            .inner
+            .provider_settings
+            .read()
+            .map(|settings| settings.clone())
+            .unwrap_or_default();
+        let backend = backend_from_state(&self.inner).unwrap_or(Backend::Cpu);
+        let revision = manifest.manifest().revision.clone();
+        let variant_id = manifest
+            .manifest()
+            .components
+            .first()
+            .and_then(|component| component.variants.first())
+            .map(|variant| variant.variant_id.clone())
+            .unwrap_or_default();
+        let decision = session_decision_for(
+            &self.inner,
+            &registry,
+            &settings,
+            backend,
+            &revision,
+            &variant_id,
+        );
+        report_provider_refusals(&self.inner, &decision);
+        let engine = registry.load_ocr_engine(&manifest, &session_config_for(decision.policy))?;
         self.install_ocr_engine(engine)?;
         Ok(true)
     }

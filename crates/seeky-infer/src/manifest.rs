@@ -1055,6 +1055,16 @@ pub fn select_variant(component: &ComponentSpec, provider: ProviderKind) -> Opti
         .iter()
         .filter(|variant| variant.providers.contains(&provider))
         .collect();
+    // ADR-0053 decisions 1, 6, 11: WebGPU accelerates the same shipped CPU
+    // graphs without requiring a separate GPU-only variant; parity-on-load
+    // decides per component on the user's machine.
+    if candidates.is_empty() && provider == ProviderKind::WebGpu {
+        candidates = component
+            .variants
+            .iter()
+            .filter(|variant| variant.providers.contains(&ProviderKind::Cpu))
+            .collect();
+    }
     candidates.sort_by(|left, right| {
         let left_grouped = left.parity_group.is_some();
         let right_grouped = right.parity_group.is_some();

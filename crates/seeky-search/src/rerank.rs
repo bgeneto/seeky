@@ -475,14 +475,26 @@ pub fn run(
     let mut scored = cache_hits;
     let mut reduced_by_budget = 0;
     let mut measured_per_pair = request.per_pair_ms;
+    // 2026-12-02 inference EP bake-off: WebGPU cross-encoder inference is ~2.2x
+    // faster at 10 pairs per dispatch than 4 (19.9 ms vs 44.0 ms on RTX 3090),
+    // while CPU keeps the configured micro-batch unchanged.
+    const WEBGPU_MIN_RERANK_BATCH: usize = 10;
+    let micro_batch = if reranker.descriptor().provider == seeky_core::ProviderKind::WebGpu {
+        config
+            .micro_batch
+            .max(WEBGPU_MIN_RERANK_BATCH)
+            .min(config.max_pairs.max(1))
+    } else {
+        config.micro_batch.max(1)
+    };
     let _span = tracing::info_span!(
         "search.rerank",
         pairs = pairs.len(),
         cached = cache_hits,
-        micro_batch = config.micro_batch
+        micro_batch = micro_batch
     )
     .entered();
-    for (batch_index, batch) in uncached.chunks(config.micro_batch.max(1)).enumerate() {
+    for (batch_index, batch) in uncached.chunks(micro_batch).enumerate() {
         if cancel.is_some_and(CancelToken::is_cancelled) {
             // R11: the whole pass is cancelled, never a partial result.
             return Err(RankingError::Cancelled);
@@ -504,7 +516,7 @@ pub fn run(
             RerankOptions {
                 max_pairs: batch.len(),
                 max_pair_tokens: config.token_budget,
-                micro_batch_size: config.micro_batch,
+                micro_batch_size: micro_batch,
             },
             cancel.unwrap_or(&CancelToken::new()),
         );
@@ -739,6 +751,11 @@ mod tests {
                 calls: AtomicUsize::new(0),
                 batches: Mutex::new(Vec::new()),
             }
+        }
+
+        fn with_provider(mut self, provider: ProviderKind) -> Self {
+            self.descriptor.provider = provider;
+            self
         }
 
         fn calls(&self) -> usize {
@@ -1423,6 +1440,44 @@ mod tests {
         let batches = reranker.batches();
         assert_eq!(batches.iter().sum::<usize>(), report.selected);
         assert!(batches.iter().all(|size| *size <= config.micro_batch));
+    }
+
+    #[test]
+    fn webgpu_reranker_batches_up_to_10_pairs_while_cpu_keeps_config() {
+        // 2026-12-02 inference EP bake-off: WebGPU reranking is 2.2x faster at
+        // micro_batch=10 than micro_batch=4, while CPU keeps config.micro_batch.
+        let (documents, texts) = corpus(10, 1);
+        let config = RerankConfig {
+            documents: 10,
+            passages_per_document: 1,
+            max_pairs: 10,
+            micro_batch: 4,
+            ..enabled_config()
+        };
+        let cpu = FakeReranker::new(Behaviour::Scores).with_provider(ProviderKind::Cpu);
+        let cpu_report = run(
+            &request(&config, &documents, &texts),
+            Some(&cpu),
+            None,
+            &RerankCache::new(64),
+            &FakeClock::new(1),
+        )
+        .expect("cpu");
+        assert!(cpu_report.applied);
+        assert_eq!(cpu.batches(), vec![4, 4, 2]);
+
+        let gpu = FakeReranker::new(Behaviour::Scores).with_provider(ProviderKind::WebGpu);
+        let gpu_report = run(
+            &request(&config, &documents, &texts),
+            Some(&gpu),
+            None,
+            &RerankCache::new(64),
+            &FakeClock::new(1),
+        )
+        .expect("webgpu");
+        assert!(gpu_report.applied);
+        assert_eq!(gpu.batches(), vec![10]);
+        assert_eq!(cpu_report.outcome, gpu_report.outcome);
     }
 
     // ------------------------------------------------------------------

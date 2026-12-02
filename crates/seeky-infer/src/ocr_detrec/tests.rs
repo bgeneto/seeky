@@ -720,3 +720,63 @@ fn ocr_dir_override_is_debug_only() {
     );
     assert_eq!(ocr_dir_override(None, true), None);
 }
+
+// ADR-0053 decisions 1, 6, 11; SPEC-0012-R39, R42: WebGPU runs the shipped CPU
+// OCR graphs and falls back cleanly to CPU when a WebGPU session fails to load.
+#[test]
+fn explicit_webgpu_reuses_cpu_ocr_variant_and_falls_back_on_failure() {
+    let root = TestDir::new("ocr-webgpu");
+    let dir = write_ocr_dir(&root, &ocr_manifest_value());
+    let factory = Arc::new(FakeFactory::new(|_spec: &SessionSpec| {
+        Ok(Box::new(fake_detector(DetScript::Blank)) as Box<dyn SessionRunner>)
+    }));
+    let reg = registry(&root, Arc::clone(&factory));
+    let manifest = reg.inspect_manifest(&dir, false).expect("manifest");
+    let _engine = reg
+        .load_ocr_engine(
+            &manifest,
+            &SessionConfig {
+                provider_policy: seeky_core::ProviderPolicy::Explicit(ProviderKind::WebGpu),
+                ..SessionConfig::default()
+            },
+        )
+        .expect("WebGPU loads the shipped CPU OCR graphs");
+    let specs = factory.specs();
+    assert_eq!(specs.len(), 2, "detector and recognizer sessions");
+    assert!(
+        specs.iter().all(|s| s.provider == ProviderKind::WebGpu),
+        "both OCR sessions must target WebGPU"
+    );
+
+    // Fallback: if WebGPU session creation fails, load_ocr_engine falls back to CPU.
+    let failing = Arc::new(FakeFactory::new(|spec: &SessionSpec| {
+        if spec.provider == ProviderKind::WebGpu {
+            return Err(InferError::ProviderUnavailable {
+                provider: ProviderKind::WebGpu,
+            });
+        }
+        Ok(Box::new(fake_detector(DetScript::Blank)) as Box<dyn SessionRunner>)
+    }));
+    let reg_fallback = registry(&root, Arc::clone(&failing));
+    let manifest = reg_fallback
+        .inspect_manifest(&dir, false)
+        .expect("manifest");
+    let _engine = reg_fallback
+        .load_ocr_engine(
+            &manifest,
+            &SessionConfig {
+                provider_policy: seeky_core::ProviderPolicy::Explicit(ProviderKind::WebGpu),
+                ..SessionConfig::default()
+            },
+        )
+        .expect("falls back to CPU when WebGPU fails");
+    let fb_specs = failing.specs();
+    assert!(
+        fb_specs
+            .iter()
+            .filter(|s| s.provider == ProviderKind::Cpu)
+            .count()
+            == 2,
+        "both OCR sessions fall back to CPU"
+    );
+}

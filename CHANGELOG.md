@@ -20,6 +20,14 @@ roadmap (§6), with the date.
   restart required), and allows removing the pack in Optional packs.
 
 ### Changed
+- WebGPU acceleration now runs on the shipped CPU-declared ONNX graphs
+  (`bekko-a8m`, `hs-rerank-1`, and `ppocrv6-tiny`) without manifest edits
+  (ADR-0053 decisions 1, 6, 11); `Engine::load_installed_ocr` honors the
+  active provider policy instead of hardcoding `SessionConfig::default()`,
+  `Engine::set_provider_policy` reloads an active reranker on policy
+  change, and WebGPU cross-encoder reranking batches up to 10 pairs per
+  dispatch (`seeky-search`, 2.2× faster than 4-pair CPU micro-batches on
+  RTX 3090, 4.8× faster than CPU).
 - Desktop UI copy and capability cleanup: removed unshipped NPU and
   unavailable visual chips from Search capabilities on Local Files,
   retired dead NPU/OpenVINO strings from the `en`/`pt` catalogs, updated

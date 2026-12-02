@@ -746,6 +746,9 @@ impl ModelRegistry {
             let (Some(det_variant), Some(rec_variant)) =
                 (select_variant(det, provider), select_variant(rec, provider))
             else {
+                if provider != ProviderKind::Cpu {
+                    self.fallback(manifest, rec, provider, FallbackReason::Unsupported);
+                }
                 continue;
             };
             if provider != ProviderKind::Cpu
@@ -2446,6 +2449,43 @@ mod tests {
         assert!(
             specs.lock().map(|specs| specs.is_empty()).unwrap_or(false),
             "no session is created for a variant CPU cannot load"
+        );
+    }
+
+    // ADR-0053 decision 1 & 6, SPEC-0012-R39: WebGPU accelerates the same
+    // shipped CPU graph without requiring a separate GPU-only variant; parity
+    // on load decides per component.
+    #[test]
+    fn explicit_webgpu_reuses_cpu_variant_without_manifest_edit() {
+        let factory = FakeFactory::new(|spec: &SessionSpec| {
+            Ok(Box::new(FakeRunner::embedding(
+                spec.provider,
+                spec.workload,
+                8,
+            )))
+        });
+        let specs = Arc::clone(&factory.specs);
+        let (registry, _, _) = registry(factory, 512);
+        let dir = TestDir::new("webgpu-reuses-cpu");
+        let model_dir = crate::test_support::write_fake_parity_model(&dir, "model");
+        let manifest = inspect_manifest(&model_dir, false).expect("manifest");
+        let embedder = registry
+            .load_text_embedder(
+                &manifest,
+                &SessionConfig {
+                    provider_policy: ProviderPolicy::Explicit(ProviderKind::WebGpu),
+                    ..SessionConfig::default()
+                },
+            )
+            .expect("WebGPU must reuse the shipped CPU graph");
+        assert_eq!(embedder.descriptor().provider, ProviderKind::WebGpu);
+        let created = specs.lock().expect("specs");
+        assert_eq!(created.len(), 2);
+        assert!(
+            created
+                .iter()
+                .all(|spec| spec.provider == ProviderKind::WebGpu),
+            "both sessions target WebGPU"
         );
     }
 
