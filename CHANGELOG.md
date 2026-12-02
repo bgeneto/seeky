@@ -36,6 +36,22 @@ roadmap (§6), with the date.
   semantic model download.
 - Folder and provider confirmations now appear in a nine-second toast with
   a countdown bar that pauses while hovered or focused.
+- Indexing SQL, O(1) unit counts, and job-queue optimizations
+  (`crates/seeky-store`, `crates/seeky-engine`): replaced O(N²)
+  `file_ids_under_path` table scans and N+1 companion probes with indexed
+  `file_id_by_rel_path`, `ready_semantic_jobs`, and
+  `ready_semantic_companions` SQL queries; batched `walk_root`
+  `EnqueueJobs` into 256-job transactions; replaced O(N²)
+  `SELECT COUNT(*)` scans in `apply_units` with O(1) incremental
+  `WriterState` counts; added queue-epoch fast-lane claim prefetch
+  (`Store::job_queue_seq`), single-snapshot root+signature lookup in
+  `fast()`, zero-allocation `job_from_row`, and `prepare_cached` on hot
+  queries. Measured on `sdc-s` (8,110 docs / 8,344 chunks, RTX 3090 +
+  Core Ultra 7 265KF): WebGPU indexing dropped from 29.45 s to **22.58 s**
+  (**-57.0% / 2.32×** vs original 52.47 s baseline, 369.5 chunks/s) and
+  CPU indexing dropped from 73.77 s to **61.70 s** (**-26.0% / 1.35×** vs
+  original 83.33 s baseline); see
+  `docs/benchmarks/results/2026-12-02-indexing-sql-and-queue-opt/report.md`.
 - Semantic indexing pipeline and SQLite writer throughput optimizations
   (`crates/seeky-engine`, `crates/seeky-store`): whole companion files
   bundled into a semantic window now commit in a single multi-file

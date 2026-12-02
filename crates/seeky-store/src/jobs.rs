@@ -192,24 +192,30 @@ pub(crate) fn prune(conn: &Connection, root_id: &str) -> Result<usize> {
 }
 
 fn job_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<IndexJob> {
-    let lane = row.get::<_, String>(3)?;
-    let state = row.get::<_, String>(4)?;
-    let trigger = row.get::<_, String>(5)?;
-    let lane = Lane::parse(&lane).ok_or(rusqlite::Error::InvalidColumnType(
+    let lane_str = row.get_ref(3)?.as_str()?;
+    let state_str = row.get_ref(4)?.as_str()?;
+    let trigger_str = row.get_ref(5)?.as_str()?;
+    let lane = Lane::parse(lane_str).ok_or(rusqlite::Error::InvalidColumnType(
         3,
         "lane".into(),
         rusqlite::types::Type::Text,
     ))?;
-    let state = JobState::parse(&state).ok_or(rusqlite::Error::InvalidColumnType(
+    let state = JobState::parse(state_str).ok_or(rusqlite::Error::InvalidColumnType(
         4,
         "state".into(),
         rusqlite::types::Type::Text,
     ))?;
-    let trigger = JobTrigger::parse(&trigger).ok_or(rusqlite::Error::InvalidColumnType(
+    let trigger = JobTrigger::parse(trigger_str).ok_or(rusqlite::Error::InvalidColumnType(
         5,
         "trigger".into(),
         rusqlite::types::Type::Text,
     ))?;
+    let last_error = match row.get_ref(10)? {
+        rusqlite::types::ValueRef::Text(bytes) => std::str::from_utf8(bytes)
+            .ok()
+            .and_then(JobErrorKind::parse),
+        _ => None,
+    };
     Ok(IndexJob {
         id: JobId(row.get(0)?),
         root_id: row.get::<_, RootId>(1)?,
@@ -221,9 +227,7 @@ fn job_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<IndexJob> {
         generation: GenerationId(row.get(7)?),
         attempts: row.get::<_, i64>(8)?.clamp(0, i64::from(u32::MAX)) as u32,
         not_before_ms: row.get(9)?,
-        last_error: row
-            .get::<_, Option<String>>(10)?
-            .and_then(|value| JobErrorKind::parse(&value)),
+        last_error,
         enqueued_at_ms: row.get(11)?,
     })
 }
@@ -270,6 +274,94 @@ pub(crate) fn ready(
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(sqlite_to_store_error)?;
     Ok(jobs)
+}
+
+/// Ready semantic jobs whose fast-lane sibling is not pending (SPEC-0007 §5.3).
+///
+/// Filters out semantic rows still gated by a pending fast job inside SQL using
+/// `idx_jobs_ready` and `UNIQUE(root_id, rel_path, lane, generation_id)`, avoiding
+/// per-candidate `job_row` N+1 probes in the scheduler.
+pub(crate) fn ready_semantic(
+    conn: &Connection,
+    generation: Option<GenerationId>,
+    now_ms: i64,
+    limit: usize,
+) -> Result<Vec<IndexJob>> {
+    let generation = generation.map(|generation| generation.0).unwrap_or(0);
+    let mut statement = conn
+        .prepare_cached(
+            "SELECT j.id, j.root_id, j.rel_path, j.lane, j.state, j.trigger, j.priority,
+                    j.generation_id, j.attempts, j.not_before, j.last_error_kind, j.enqueued_at
+             FROM jobs j
+             WHERE j.lane = 'semantic' AND j.state = 'pending' AND j.generation_id = ?1
+               AND (j.not_before IS NULL OR j.not_before <= ?2)
+               AND NOT EXISTS (
+                   SELECT 1 FROM jobs f
+                   WHERE f.root_id = j.root_id AND f.rel_path = j.rel_path
+                     AND f.lane = 'fast' AND f.generation_id = 0 AND f.state = 'pending'
+               )
+             ORDER BY j.priority, j.enqueued_at, j.id
+             LIMIT ?3",
+        )
+        .map_err(sqlite_to_store_error)?;
+    let jobs = statement
+        .query_map(
+            params![generation, now_ms, i64::try_from(limit).unwrap_or(i64::MAX)],
+            job_from_row,
+        )
+        .map_err(sqlite_to_store_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)?;
+    Ok(jobs)
+}
+
+/// Ready semantic companion jobs joined directly with their committed `files.id`,
+/// gated on fast-lane settlement and priority bound inside a single indexed SQL query.
+pub(crate) fn ready_semantic_companions(
+    conn: &Connection,
+    generation: Option<GenerationId>,
+    max_priority: i32,
+    now_ms: i64,
+    limit: usize,
+) -> Result<Vec<(IndexJob, seeky_core::FileId)>> {
+    let generation = generation.map(|generation| generation.0).unwrap_or(0);
+    let mut statement = conn
+        .prepare_cached(
+            "SELECT j.id, j.root_id, j.rel_path, j.lane, j.state, j.trigger, j.priority,
+                    j.generation_id, j.attempts, j.not_before, j.last_error_kind, j.enqueued_at,
+                    fi.id
+             FROM jobs j
+             JOIN files fi ON fi.root_id = j.root_id AND fi.rel_path = j.rel_path
+             WHERE j.lane = 'semantic' AND j.state = 'pending' AND j.generation_id = ?1
+               AND j.priority <= ?2
+               AND (j.not_before IS NULL OR j.not_before <= ?3)
+               AND NOT EXISTS (
+                   SELECT 1 FROM jobs f
+                   WHERE f.root_id = j.root_id AND f.rel_path = j.rel_path
+                     AND f.lane = 'fast' AND f.generation_id = 0 AND f.state = 'pending'
+               )
+             ORDER BY j.priority, j.enqueued_at, j.id
+             LIMIT ?4",
+        )
+        .map_err(sqlite_to_store_error)?;
+    let rows = statement
+        .query_map(
+            params![
+                generation,
+                i64::from(max_priority),
+                now_ms,
+                i64::try_from(limit).unwrap_or(i64::MAX)
+            ],
+            |row| {
+                let job = job_from_row(row)?;
+                let file_id = seeky_core::FileId(row.get(12)?);
+                Ok((job, file_id))
+            },
+        )
+        .map_err(sqlite_to_store_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sqlite_to_store_error)?;
+    Ok(rows)
 }
 
 /// Per-lane job counts (SPEC-0007-R14).

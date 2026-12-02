@@ -460,6 +460,26 @@ impl ReadSnapshot {
         self.with(db::last_indexed_at)
     }
 
+    /// Look up one file's identifier by its `(root_id, rel_path)` unique key in
+    /// `O(log N)` using `UNIQUE (root_id, rel_path)`.
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn file_id_by_rel_path(&self, root_id: &str, rel_path: &str) -> Result<Option<FileId>> {
+        self.with(|connection| {
+            let mut statement = connection
+                .prepare_cached("SELECT id FROM files WHERE root_id = ?1 AND rel_path = ?2")
+                .map_err(sqlite_to_store_error)?;
+            statement
+                .query_row(params![root_id, rel_path], |row| {
+                    Ok(FileId(row.get::<_, i64>(0)?))
+                })
+                .optional()
+                .map_err(sqlite_to_store_error)
+        })
+    }
+
     /// Files of one root that are the path or live under it.
     ///
     /// # Errors
@@ -615,6 +635,38 @@ impl ReadSnapshot {
         self.with(|connection| crate::jobs::ready(connection, lane, generation, now, limit))
     }
 
+    /// Ready semantic jobs whose fast-lane sibling is not pending (SPEC-0007 §5.3).
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn ready_semantic_jobs(
+        &self,
+        generation: Option<GenerationId>,
+        limit: usize,
+    ) -> Result<Vec<seeky_core::IndexJob>> {
+        let now = crate::schema::now_ms();
+        self.with(|connection| crate::jobs::ready_semantic(connection, generation, now, limit))
+    }
+
+    /// Ready semantic companion jobs joined with their committed `FileId`,
+    /// filtered by priority bound and fast-lane settlement in a single SQL query.
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn ready_semantic_companions(
+        &self,
+        generation: Option<GenerationId>,
+        max_priority: i32,
+        limit: usize,
+    ) -> Result<Vec<(seeky_core::IndexJob, FileId)>> {
+        let now = crate::schema::now_ms();
+        self.with(|connection| {
+            crate::jobs::ready_semantic_companions(connection, generation, max_priority, now, limit)
+        })
+    }
+
     /// Per-lane job counts (SPEC-0007-R14).
     ///
     /// # Errors
@@ -650,7 +702,7 @@ impl ReadSnapshot {
     ) -> Result<Vec<crate::db::CacheLookup>> {
         self.with(|connection| {
             let mut statement = connection
-                .prepare(
+                .prepare_cached(
                     "SELECT vector FROM embedding_cache WHERE space_key = ?1 AND embed_key = ?2",
                 )
                 .map_err(sqlite_to_store_error)?;

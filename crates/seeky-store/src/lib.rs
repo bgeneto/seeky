@@ -437,6 +437,12 @@ pub(crate) struct StoreInner {
     /// Open read snapshots per generation (SPEC-0006-R37).
     pub(crate) generation_readers: Arc<GenerationReaders>,
     pub(crate) commit_seq: AtomicU64,
+    /// Monotonic counter incremented whenever the jobs queue changes outside a
+    /// routine `CommitFile` / `CommitEmbeddings` completion (`EnqueueJobs`,
+    /// `DeferJob`, `FinishJob`, `RemovePath`, `PruneJobs`, `PruneMissing`,
+    /// `RemoveRoot`). Lets the scheduler's fast lane safely prefetch ready jobs
+    /// without polling SQLite on every file.
+    pub(crate) job_queue_seq: AtomicU64,
     pub(crate) subscribers: Mutex<Vec<std::sync::mpsc::Sender<StorageEvent>>>,
     pub(crate) paused: Arc<AtomicBool>,
     pub(crate) external: Option<Arc<dyn ExternalIndexApplier>>,
@@ -609,6 +615,7 @@ impl Store {
             published: RwLock::new(Arc::new(published)),
             generation_readers: Arc::new(GenerationReaders::default()),
             commit_seq: AtomicU64::new(commit_seq),
+            job_queue_seq: AtomicU64::new(0),
             subscribers: Mutex::new(Vec::new()),
             paused: paused.clone(),
             external: hooks.external.clone(),
@@ -687,6 +694,13 @@ impl Store {
             Arc::clone(lease),
             self.inner.backend_counts.clone(),
         ))
+    }
+
+    /// Monotonic counter bumped whenever job-queue membership or ordering
+    /// changes (`EnqueueJobs`, `DeferJob`, `FinishJob`, removals, root pruning).
+    #[must_use]
+    pub fn job_queue_seq(&self) -> u64 {
+        self.inner.job_queue_seq.load(Ordering::Acquire)
     }
 
     /// Open one read snapshot of the last committed state (R11).

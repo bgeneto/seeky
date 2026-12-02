@@ -437,3 +437,102 @@ fn filename_channel_orders_by_whole_seconds_like_the_poc() -> TestResult {
     assert_eq!(titles, vec!["alpha-beta", "alpha-zeta"]);
     Ok(())
 }
+
+#[test]
+fn ready_semantic_queries_and_queue_seq_filter_fast_siblings_and_track_counts() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let root_id = add_root(&store, &corpus)?;
+
+    let seq_before = store.job_queue_seq();
+    // Enqueue both fast + semantic for doc A (fast pending) and semantic-only for doc B.
+    store
+        .writer()
+        .submit(WriteCommand::EnqueueJobs(vec![
+            seeky_core::NewJob {
+                root_id: root_id.clone(),
+                rel_path: seeky_core::RelPath("a.txt".into()),
+                lane: seeky_core::Lane::Fast,
+                trigger: seeky_core::JobTrigger::BulkScan,
+                priority: seeky_core::BAND_BULK,
+                generation: GenerationId(0),
+                enqueued_at_ms: 1,
+            },
+            seeky_core::NewJob {
+                root_id: root_id.clone(),
+                rel_path: seeky_core::RelPath("a.txt".into()),
+                lane: seeky_core::Lane::Semantic,
+                trigger: seeky_core::JobTrigger::BulkScan,
+                priority: seeky_core::BAND_BULK,
+                generation: GenerationId(0),
+                enqueued_at_ms: 1,
+            },
+            seeky_core::NewJob {
+                root_id: root_id.clone(),
+                rel_path: seeky_core::RelPath("b.txt".into()),
+                lane: seeky_core::Lane::Semantic,
+                trigger: seeky_core::JobTrigger::BulkScan,
+                priority: seeky_core::BAND_BULK,
+                generation: GenerationId(0),
+                enqueued_at_ms: 2,
+            },
+        ]))?
+        .wait()?;
+    let seq_after_enqueue = store.job_queue_seq();
+    assert!(
+        seq_after_enqueue > seq_before,
+        "EnqueueJobs bumps job_queue_seq"
+    );
+
+    // Commit B's file row (no pending fast job); CommitFile must NOT bump job_queue_seq.
+    let b_file = file_record(&root_id, &corpus.join("b.txt"), "b", "ready semantic body");
+    store
+        .writer()
+        .submit(WriteCommand::CommitFile {
+            file: b_file,
+            passages: passages("ready semantic body"),
+            jobs_done: Vec::new(),
+        })?
+        .wait()?;
+    assert_eq!(
+        store.job_queue_seq(),
+        seq_after_enqueue,
+        "routine CommitFile does not invalidate fast prefetch epoch"
+    );
+
+    let snapshot = store.read()?;
+    let b_id = snapshot
+        .file_id_by_rel_path(&root_id, "b.txt")?
+        .expect("b.txt committed");
+    assert!(
+        snapshot
+            .file_id_by_rel_path(&root_id, "missing.txt")?
+            .is_none()
+    );
+
+    // `a.txt` has a pending Fast job, so both ready_semantic_jobs and
+    // ready_semantic_companions must exclude it and return only `b.txt`.
+    let sem_jobs = snapshot.ready_semantic_jobs(None, 16)?;
+    assert_eq!(sem_jobs.len(), 1);
+    assert_eq!(sem_jobs[0].rel_path.as_str(), "b.txt");
+
+    let companions = snapshot.ready_semantic_companions(None, seeky_core::BAND_BULK, 16)?;
+    assert_eq!(companions.len(), 1);
+    assert_eq!(companions[0].0.rel_path.as_str(), "b.txt");
+    assert_eq!(companions[0].1, b_id);
+
+    // Verify O(1) incremental unit counts match exact table counts across upsert + delete.
+    assert_eq!(snapshot.counts()?.documents, 1);
+    assert_eq!(snapshot.counts()?.chunks, 1);
+    drop(snapshot);
+    store
+        .writer()
+        .submit(WriteCommand::DeleteFile(b_id))?
+        .wait()?;
+    let snapshot = store.read()?;
+    assert_eq!(snapshot.counts()?.documents, 0);
+    assert_eq!(snapshot.counts()?.chunks, 0);
+    Ok(())
+}

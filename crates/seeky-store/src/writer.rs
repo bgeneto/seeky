@@ -218,6 +218,24 @@ pub(crate) struct InFlight {
     reply: Sender<std::result::Result<ChangeSeq, StoreError>>,
 }
 
+/// Per-command or per-batch exact deltas for `files` and `passages` row counts.
+#[derive(Clone, Copy, Debug, Default)]
+struct UnitDelta {
+    files: i64,
+    passages: i64,
+    recount: bool,
+    queue_changed: bool,
+}
+
+impl UnitDelta {
+    fn fold(&mut self, other: Self) {
+        self.files += other.files;
+        self.passages += other.passages;
+        self.recount |= other.recount;
+        self.queue_changed |= other.queue_changed;
+    }
+}
+
 /// Writer-thread state.
 pub(crate) struct WriterState {
     conn: Connection,
@@ -225,6 +243,10 @@ pub(crate) struct WriterState {
     paused: bool,
     /// One-shot full-volume fault injected by a test hook.
     fail_sqlite_full: bool,
+    /// Cached exact `COUNT(*) FROM files` and `COUNT(*) FROM passages` so
+    /// `apply_units` runs in O(1) instead of O(N) table scans on every commit.
+    file_count: Option<i64>,
+    passage_count: Option<i64>,
 }
 
 /// Run the writer loop until shutdown, draining the queue on the way out.
@@ -393,6 +415,7 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
     let mut touched_vectors: BTreeSet<i64> = BTreeSet::new();
     let mut outbox: Vec<(i64, UnitKind, i64, &'static str)> = Vec::new();
     let mut events: Vec<StorageEvent> = Vec::new();
+    let mut batch_delta = UnitDelta::default();
     let mut resolved: Vec<(InFlight, Result<()>)> = Vec::with_capacity(batch.len());
 
     for flight in batch {
@@ -406,6 +429,7 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
             ));
             continue;
         }
+        let mut cmd_delta = UnitDelta::default();
         let outcome = apply_one(
             &state.conn,
             inner,
@@ -414,10 +438,12 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
             &mut touched_vectors,
             &mut outbox,
             &mut events,
+            &mut cmd_delta,
         );
         match outcome {
             Ok(()) => {
                 let _ = state.conn.execute_batch("RELEASE cmd");
+                batch_delta.fold(cmd_delta);
                 resolved.push((flight, Ok(())));
             }
             Err(error) => {
@@ -427,7 +453,14 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
         }
     }
 
-    match commit_batch(inner, state, &touched, &touched_vectors, &outbox) {
+    match commit_batch(
+        inner,
+        state,
+        &touched,
+        &touched_vectors,
+        &outbox,
+        batch_delta,
+    ) {
         Ok(new_seq) => {
             if inner.hooks.fail_point == Some(FailPoint::AfterSqliteCommit) {
                 std::process::abort();
@@ -469,6 +502,7 @@ fn commit_batch(
     touched: &BTreeSet<i64>,
     touched_vectors: &BTreeSet<i64>,
     outbox: &[(i64, UnitKind, i64, &'static str)],
+    delta: UnitDelta,
 ) -> Result<ChangeSeq> {
     let new_seq = ChangeSeq(state.commit_seq.saturating_add(1));
     if state.fail_sqlite_full {
@@ -482,7 +516,31 @@ fn commit_batch(
         // Parks the writer inside its transaction (SPEC-0006-R9 test).
         hook();
     }
-    db::apply_units(&state.conn, touched, touched_vectors)?;
+    let next_counts = if !touched.is_empty() || !touched_vectors.is_empty() {
+        let (files, passages) = if !delta.recount
+            && let (Some(f), Some(p)) = (state.file_count, state.passage_count)
+        {
+            ((f + delta.files).max(0), (p + delta.passages).max(0))
+        } else {
+            let files: i64 = state
+                .conn
+                .query_row("SELECT COUNT(*) FROM files", [], |row| row.get(0))
+                .map_err(sqlite_to_store_error)?;
+            let passages: i64 = state
+                .conn
+                .query_row("SELECT COUNT(*) FROM passages", [], |row| row.get(0))
+                .map_err(sqlite_to_store_error)?;
+            (files, passages)
+        };
+        db::apply_units(&state.conn, touched, touched_vectors, files, passages)?;
+        Some((files, passages))
+    } else if delta.recount {
+        None
+    } else if let (Some(f), Some(p)) = (state.file_count, state.passage_count) {
+        Some(((f + delta.files).max(0), (p + delta.passages).max(0)))
+    } else {
+        None
+    };
     crate::schema::write_commit_seq(&state.conn, new_seq.0)?;
     for (instance_id, unit_kind, unit_id, op) in outbox {
         state
@@ -502,17 +560,31 @@ fn commit_batch(
     }
     // In-SQLite instances are durable with this commit; external ones advance
     // only after their own apply (SPEC-0006-R17).
-    state
-        .conn
-        .execute(
-            "UPDATE index_instances SET applied_through = ?1 WHERE location = 'sqlite'",
-            params![i64::try_from(new_seq.0).unwrap_or(i64::MAX)],
-        )
-        .map_err(sqlite_to_store_error)?;
+    {
+        let mut update_applied = state
+            .conn
+            .prepare_cached(
+                "UPDATE index_instances SET applied_through = ?1 WHERE location = 'sqlite'",
+            )
+            .map_err(sqlite_to_store_error)?;
+        update_applied
+            .execute(params![i64::try_from(new_seq.0).unwrap_or(i64::MAX)])
+            .map_err(sqlite_to_store_error)?;
+    }
     if let Err(error) = state.conn.execute_batch("COMMIT") {
         return Err(sqlite_to_store_error(error));
     }
     state.commit_seq = new_seq.0;
+    if let Some((files, passages)) = next_counts {
+        state.file_count = Some(files);
+        state.passage_count = Some(passages);
+    } else if delta.recount {
+        state.file_count = None;
+        state.passage_count = None;
+    }
+    if delta.queue_changed {
+        inner.job_queue_seq.fetch_add(1, Ordering::Release);
+    }
     inner.commit_seq.store(new_seq.0, Ordering::SeqCst);
     Ok(new_seq)
 }
@@ -541,6 +613,7 @@ fn apply_one(
     touched_vectors: &mut BTreeSet<i64>,
     outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
     events: &mut Vec<StorageEvent>,
+    delta: &mut UnitDelta,
 ) -> Result<()> {
     match command {
         WriteCommand::CommitFile {
@@ -555,6 +628,7 @@ fn apply_one(
             touched,
             touched_vectors,
             outbox,
+            delta,
         ),
         WriteCommand::CommitOcr(commit) => {
             let live = live_instances(conn)?;
@@ -565,10 +639,14 @@ fn apply_one(
                 })
                 .map(|instance| instance.id)
                 .collect();
+            delta.recount = true;
             crate::ocr::commit(conn, commit, &lexical, touched_vectors)
         }
-        WriteCommand::DeleteFile(id) => delete_file(conn, id.0, touched, touched_vectors, outbox),
+        WriteCommand::DeleteFile(id) => {
+            delete_file(conn, id.0, touched, touched_vectors, outbox, delta)
+        }
         WriteCommand::RemovePath { root_id, rel_path } => {
+            delta.queue_changed = true;
             let jobs: Vec<i64> = {
                 let mut statement = conn
                     .prepare("SELECT id FROM jobs WHERE root_id = ?1 AND rel_path = ?2")
@@ -599,7 +677,7 @@ fn apply_one(
                     .map_err(sqlite_to_store_error)?
             };
             for id in files {
-                delete_file(conn, id, touched, touched_vectors, outbox)?;
+                delete_file(conn, id, touched, touched_vectors, outbox, delta)?;
             }
             Ok(())
         }
@@ -651,15 +729,27 @@ fn apply_one(
             generation,
             entries,
         } => cache_embeddings(conn, *generation, entries),
-        WriteCommand::EnqueueJobs(jobs) => jobs::enqueue(conn, jobs).map(|_| ()),
-        WriteCommand::FinishJob { id, outcome } => jobs::finish(conn, *id, outcome),
+        WriteCommand::EnqueueJobs(jobs) => {
+            delta.queue_changed = true;
+            jobs::enqueue(conn, jobs).map(|_| ())
+        }
+        WriteCommand::FinishJob { id, outcome } => {
+            delta.queue_changed = true;
+            jobs::finish(conn, *id, outcome)
+        }
         WriteCommand::DeferJob {
             id,
             attempts,
             not_before_ms,
             reason,
-        } => jobs::defer(conn, *id, *attempts, *not_before_ms, *reason),
-        WriteCommand::PruneJobs { root_id } => jobs::prune(conn, root_id).map(|_| ()),
+        } => {
+            delta.queue_changed = true;
+            jobs::defer(conn, *id, *attempts, *not_before_ms, *reason)
+        }
+        WriteCommand::PruneJobs { root_id } => {
+            delta.queue_changed = true;
+            jobs::prune(conn, root_id).map(|_| ())
+        }
         WriteCommand::BeginGeneration(recipe) => {
             let lifecycle = generations::begin_generation(
                 conn,
@@ -708,10 +798,15 @@ fn apply_one(
             db::insert_root(conn, path)?;
             Ok(())
         }
-        WriteCommand::RemoveRoot { id } => db::remove_root(conn, id),
+        WriteCommand::RemoveRoot { id } => {
+            delta.recount = true;
+            delta.queue_changed = true;
+            db::remove_root(conn, id)
+        }
         WriteCommand::SetRootWatching { id, enabled } => db::set_root_watching(conn, id, *enabled),
         WriteCommand::PruneMissing { root_id, keep } => {
-            prune_missing(conn, root_id, keep, touched, touched_vectors, outbox)
+            delta.queue_changed = true;
+            prune_missing(conn, root_id, keep, touched, touched_vectors, outbox, delta)
         }
     }
 }
@@ -834,6 +929,7 @@ fn require_pending_jobs(conn: &Connection, jobs_done: &[JobId]) -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn commit_file(
     conn: &Connection,
     file: &FileRecord,
@@ -842,6 +938,7 @@ fn commit_file(
     touched: &mut BTreeSet<i64>,
     touched_vectors: &mut BTreeSet<i64>,
     outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
+    delta: &mut UnitDelta,
 ) -> Result<()> {
     let path = file.path.to_string_lossy().to_string();
     require_pending_jobs(conn, jobs_done)?;
@@ -857,7 +954,7 @@ fn commit_file(
         .optional()
         .map_err(sqlite_to_store_error)?;
     if let Some(id) = existing {
-        delete_file(conn, id, touched, touched_vectors, outbox)?;
+        delete_file(conn, id, touched, touched_vectors, outbox, delta)?;
     }
 
     let chunking_id = active_text_chunking(conn)?;
@@ -945,6 +1042,8 @@ fn commit_file(
             touched_vectors.insert(*instance);
         }
     }
+    delta.files += 1;
+    delta.passages += i64::try_from(passages.len()).unwrap_or(0);
     for id in jobs_done {
         jobs::finish(
             conn,
@@ -1053,6 +1152,7 @@ fn delete_file(
     touched: &mut BTreeSet<i64>,
     touched_vectors: &mut BTreeSet<i64>,
     outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
+    delta: &mut UnitDelta,
 ) -> Result<()> {
     let live = live_instances(conn)?;
     let lexical: Vec<i64> = live
@@ -1100,8 +1200,11 @@ fn delete_file(
             }
         }
     }
-    conn.execute("DELETE FROM files WHERE id = ?1", params![file_id])
+    let deleted = conn
+        .execute("DELETE FROM files WHERE id = ?1", params![file_id])
         .map_err(sqlite_to_store_error)?;
+    delta.files -= i64::try_from(deleted).unwrap_or(0);
+    delta.passages -= i64::try_from(passages.len()).unwrap_or(0);
     touched.insert(file_id);
     Ok(())
 }
@@ -1113,6 +1216,7 @@ fn prune_missing(
     touched: &mut BTreeSet<i64>,
     touched_vectors: &mut BTreeSet<i64>,
     outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
+    delta: &mut UnitDelta,
 ) -> Result<()> {
     let keep: std::collections::HashSet<String> = keep
         .iter()
@@ -1130,7 +1234,7 @@ fn prune_missing(
     };
     for (id, path) in existing {
         if !keep.contains(&path) {
-            delete_file(conn, id, touched, touched_vectors, outbox)?;
+            delete_file(conn, id, touched, touched_vectors, outbox, delta)?;
         }
     }
     Ok(())
@@ -1322,6 +1426,8 @@ pub(crate) fn writer_state(
         commit_seq,
         paused: false,
         fail_sqlite_full,
+        file_count: None,
+        passage_count: None,
     }
 }
 

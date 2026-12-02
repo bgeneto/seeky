@@ -1,0 +1,100 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-02",
+  "title": "Indexing SQL, O(1) unit counts, and job-queue prefetch optimization (sdc-s)",
+  "baseline_commit": "b827c23",
+  "round1_commit": "784e8bb",
+  "corpus": {
+    "id": "sdc-s",
+    "documents": 8110,
+    "chunks": 8344
+  },
+  "host": {
+    "os": "Windows 11 x64",
+    "cpu": "Intel Core Ultra 7 265KF (20 threads)",
+    "gpu": "NVIDIA GeForce RTX 3090 (24 GiB, driver 610.88)",
+    "ort_provider_webgpu": "0.6.0 (D3D12)",
+    "model": "bekko-a8m/c721113d (text-published_mixed)"
+  },
+  "optimizations": [
+    "Single-SQL ready_semantic_companions JOIN (jobs + files + NOT EXISTS pending fast) and O(log N) file_id_by_rel_path replacing O(N^2) file_ids_under_path table scans and N+1 probes",
+    "Batched walk_root EnqueueJobs (256 jobs/tx instead of 1 tx/file) and skip PruneMissing when root has 0 prior files",
+    "O(1) incremental file/passage counts in WriterState for apply_units (eliminating O(N^2) SELECT COUNT(*) scans on every CommitFile)",
+    "Queue-epoch-validated fast-lane claim prefetch (Store::job_queue_seq), single ReadSnapshot for root+signature in fast(), zero-alloc job_from_row, and prepare_cached on hot queries"
+  ],
+  "baseline_b827c23": {
+    "cpu_mean_engine_ms": 83335,
+    "cpu_mean_chunks_per_s": 100.1,
+    "webgpu_mean_engine_ms": 52473,
+    "webgpu_mean_chunks_per_s": 159.0
+  },
+  "round1_784e8bb": {
+    "cpu_mean_engine_ms": 73769,
+    "cpu_mean_chunks_per_s": 113.1,
+    "webgpu_mean_engine_ms": 29454,
+    "webgpu_mean_chunks_per_s": 283.3
+  },
+  "round2_after": {
+    "cpu": {
+      "config": "tools/seeky-bench/configs/b0-poc-cpu.json",
+      "runs": [
+        { "run": 1, "engine_ms": 59967, "wall_s": 67.91, "documents": 8110, "chunks": 8344, "chunks_per_s": 139.1 },
+        { "run": 2, "engine_ms": 63437, "wall_s": 66.69, "documents": 8110, "chunks": 8344, "chunks_per_s": 131.5 }
+      ],
+      "mean_engine_ms": 61702,
+      "mean_wall_s": 67.30,
+      "mean_chunks_per_s": 135.2
+    },
+    "webgpu": {
+      "config": "tools/seeky-bench/configs/webgpu-bekko.json",
+      "runs": [
+        { "run": 1, "engine_ms": 22539, "wall_s": 25.73, "documents": 8110, "chunks": 8344, "chunks_per_s": 370.2, "gpu_util_mean_pct": 29.8, "gpu_util_max_pct": 77, "vram_peak_mib": 6450 },
+        { "run": 2, "engine_ms": 22617, "wall_s": 25.67, "documents": 8110, "chunks": 8344, "chunks_per_s": 368.9, "gpu_util_mean_pct": 31.0, "gpu_util_max_pct": 51, "vram_peak_mib": 6714 }
+      ],
+      "mean_engine_ms": 22578,
+      "mean_wall_s": 25.70,
+      "mean_chunks_per_s": 369.5
+    }
+  },
+  "stage_profile_webgpu_ms": {
+    "before_round2": {
+      "total_engine_ms": 32872,
+      "fast_claim_ms": 4167.1,
+      "fast_meta_sig_ms": 3725.7,
+      "fast_prepare_ms": 5934.2,
+      "fast_commit_wait_ms": 9826.9,
+      "sem_claim_ms": 2310.5,
+      "sem_companions_ms": 12063.6,
+      "sem_embed_ms": 10492.5,
+      "sem_flush_wait_ms": 1040.9,
+      "writer_tx_count": 18733,
+      "writer_other_cmds": 10637,
+      "writer_commit_batch_ms": 9748.7,
+      "writer_publish_ms": 1485.6
+    },
+    "after_round2": {
+      "total_engine_ms": 22238,
+      "fast_claim_ms": 597.7,
+      "fast_meta_sig_ms": 4641.3,
+      "fast_prepare_ms": 5579.6,
+      "fast_commit_wait_ms": 8110.9,
+      "sem_claim_ms": 5253.4,
+      "sem_companions_ms": 1852.2,
+      "sem_embed_ms": 10357.8,
+      "sem_flush_wait_ms": 352.7,
+      "writer_tx_count": 10483,
+      "writer_other_cmds": 1756,
+      "writer_commit_batch_ms": 5986.4,
+      "writer_publish_ms": 823.8
+    }
+  },
+  "delta": {
+    "cpu_vs_baseline_pct": -26.0,
+    "cpu_vs_baseline_speedup": 1.35,
+    "cpu_vs_round1_pct": -16.4,
+    "webgpu_vs_baseline_pct": -57.0,
+    "webgpu_vs_baseline_speedup": 2.32,
+    "webgpu_vs_round1_pct": -23.3,
+    "webgpu_vs_cpu_after": 2.73
+  }
+}

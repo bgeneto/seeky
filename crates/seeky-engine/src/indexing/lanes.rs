@@ -108,10 +108,25 @@ impl FileLaneExecutor {
             return JobExecution::interrupted();
         }
         maybe_abort("fast-commit");
-        let Some(path) = self.absolute(job) else {
-            return JobExecution::uncommitted(JobOutcome::Skipped {
-                reason: JobErrorKind::Vanished,
-            });
+        let (path, committed_sig) = {
+            let Ok(snapshot) = self.store.read() else {
+                return JobExecution::uncommitted(JobOutcome::Skipped {
+                    reason: JobErrorKind::Vanished,
+                });
+            };
+            let Some(root) = snapshot.get_root(&job.root_id).ok().flatten() else {
+                return JobExecution::uncommitted(JobOutcome::Skipped {
+                    reason: JobErrorKind::Vanished,
+                });
+            };
+            let mut path = PathBuf::from(root.path);
+            for component in job.rel_path.as_str().split('/') {
+                if !component.is_empty() {
+                    path.push(component);
+                }
+            }
+            let sig = snapshot.document_signature(&path).ok().flatten();
+            (path, sig)
         };
         let metadata = match std::fs::metadata(&path) {
             Ok(metadata) if metadata.is_file() => metadata,
@@ -140,20 +155,12 @@ impl FileLaneExecutor {
         let observed = FileSignature::from_metadata(&metadata);
         // The committed signature is the replay guard: nothing to write, and the
         // scheduler records the completion (SPEC-0007-R10, §5.2).
-        match self
-            .store
-            .read()
-            .ok()
-            .and_then(|snapshot| snapshot.document_signature(&path).ok().flatten())
-        {
-            Some(committed) if committed == observed => {
-                return JobExecution::uncommitted(JobOutcome::Done {
-                    passages: 0,
-                    embedded: 0,
-                    cached: 0,
-                });
-            }
-            _ => {}
+        if matches!(committed_sig, Some(committed) if committed == observed) {
+            return JobExecution::uncommitted(JobOutcome::Done {
+                passages: 0,
+                embedded: 0,
+                cached: 0,
+            });
         }
         let prepared = match crate::indexer::prepare_file(
             &path,
@@ -249,15 +256,17 @@ impl FileLaneExecutor {
         if self.interrupted(job) {
             return super::BatchExecution::single(JobExecution::interrupted());
         }
-        let Some(path) = self.absolute(job) else {
-            return super::BatchExecution::single(JobExecution::uncommitted(JobOutcome::Skipped {
-                reason: JobErrorKind::Vanished,
-            }));
-        };
         let mut ocr = None;
         if let Some(lane) = &self.ocr
             && self.ocr_candidate(job)
         {
+            let Some(path) = self.absolute(job) else {
+                return super::BatchExecution::single(JobExecution::uncommitted(
+                    JobOutcome::Skipped {
+                        reason: JobErrorKind::Vanished,
+                    },
+                ));
+            };
             let store = super::StoreOcrProvenance::new(self.store.clone());
             let (cancel, _guard) = self.control.cancel_token(job);
             match lane.step(self.file_id_of(job), &path, &store, &cancel) {
@@ -268,7 +277,7 @@ impl FileLaneExecutor {
                 super::OcrStep::Ran(summary) => ocr = Some(summary),
             }
         }
-        let mut batch = self.semantic_windows_batch(job, &path, ocr, skip_ids);
+        let mut batch = self.semantic_windows_batch(job, ocr, skip_ids);
         batch.head = batch.head.with_ocr(ocr);
         batch
     }
@@ -280,10 +289,10 @@ impl FileLaneExecutor {
             .ok()
             .and_then(|snapshot| {
                 snapshot
-                    .file_ids_under_path(&job.root_id, &self.absolute(job)?)
+                    .file_id_by_rel_path(&job.root_id, job.rel_path.as_str())
                     .ok()
+                    .flatten()
             })
-            .and_then(|files| files.first().copied())
             .map_or(-1, |file| file.0)
     }
 
@@ -318,7 +327,6 @@ impl FileLaneExecutor {
     fn semantic_windows_batch(
         &self,
         job: &IndexJob,
-        path: &std::path::Path,
         ocr: Option<seeky_core::OcrJobSummary>,
         skip_ids: &std::collections::HashSet<seeky_core::JobId>,
     ) -> super::BatchExecution {
@@ -371,8 +379,8 @@ impl FileLaneExecutor {
                     },
                 ));
             };
-            let files = match snapshot.file_ids_under_path(&job.root_id, path) {
-                Ok(files) => files,
+            let file = match snapshot.file_id_by_rel_path(&job.root_id, job.rel_path.as_str()) {
+                Ok(file) => file,
                 Err(error) => {
                     return super::BatchExecution::single(JobExecution::uncommitted(
                         JobOutcome::Failed {
@@ -382,7 +390,7 @@ impl FileLaneExecutor {
                     ));
                 }
             };
-            let Some(file) = files.first().copied() else {
+            let Some(file) = file else {
                 // The fast lane settled the path without a file row (a skip).
                 return super::BatchExecution::single(JobExecution::uncommitted(
                     JobOutcome::Skipped {
@@ -655,31 +663,32 @@ impl FileLaneExecutor {
         let Ok(snapshot) = self.store.read() else {
             return Vec::new();
         };
-        let limit = room.saturating_mul(2).clamp(8, 256);
+        let limit = room
+            .saturating_add(skip_ids.len())
+            .saturating_add(8)
+            .clamp(16, 256);
         let mut candidates = snapshot
-            .ready_jobs(Lane::Semantic, Some(generation), limit)
+            .ready_semantic_companions(Some(generation), job.priority, limit)
             .unwrap_or_default();
         if snapshot.text().map(|text| text.generation) == Some(generation) {
             candidates.extend(
                 snapshot
-                    .ready_jobs(Lane::Semantic, None, limit)
+                    .ready_semantic_companions(None, job.priority, limit)
                     .unwrap_or_default(),
             );
         }
-        candidates.retain(|candidate| {
+        candidates.retain(|(candidate, _)| {
             candidate.id != job.id
                 && !skip_ids.contains(&candidate.id)
-                && candidate.priority <= job.priority
                 && !self.control.is_cancelled(&JobKey::of(candidate))
                 && super::ingress::class_of_rel_path(candidate.rel_path.as_str())
                     != Some(super::ingress::FileClass::Code)
         });
-        candidates
-            .sort_by_key(|candidate| (candidate.priority, candidate.enqueued_at_ms, candidate.id));
-        candidates.dedup_by_key(|candidate| candidate.id);
+        candidates.sort_by_key(|(candidate, _)| {
+            (candidate.priority, candidate.enqueued_at_ms, candidate.id)
+        });
+        candidates.dedup_by_key(|(candidate, _)| candidate.id);
 
-        let mut roots: std::collections::HashMap<seeky_core::RootId, PathBuf> =
-            std::collections::HashMap::new();
         struct PreparedCandidate {
             job: IndexJob,
             passages: Vec<(seeky_core::PassageId, String)>,
@@ -690,45 +699,10 @@ impl FileLaneExecutor {
         let mut all_requests: Vec<EmbedRequest> = Vec::new();
         let passage_cap = room.saturating_mul(2).max(16);
 
-        for candidate in candidates {
+        for (candidate, file) in candidates {
             if all_requests.len() >= passage_cap {
                 break;
             }
-            let fast_pending = matches!(
-                snapshot.job_row(
-                    &candidate.root_id,
-                    candidate.rel_path.as_str(),
-                    Lane::Fast,
-                    GenerationId(0),
-                ),
-                Ok(Some(ref fast)) if fast.state == seeky_core::JobState::Pending
-            );
-            if fast_pending {
-                continue;
-            }
-            let root_path = if let Some(path) = roots.get(&candidate.root_id) {
-                path.clone()
-            } else {
-                let Ok(Some(root)) = snapshot.get_root(&candidate.root_id) else {
-                    continue;
-                };
-                let p = PathBuf::from(root.path);
-                roots.insert(candidate.root_id.clone(), p.clone());
-                p
-            };
-            let mut path = root_path;
-            for component in candidate.rel_path.as_str().split('/') {
-                if !component.is_empty() {
-                    path.push(component);
-                }
-            }
-            let Some(file) = snapshot
-                .file_ids_under_path(&candidate.root_id, &path)
-                .ok()
-                .and_then(|files| files.first().copied())
-            else {
-                continue;
-            };
             let Ok(passages) = snapshot.passages_for_file(file) else {
                 continue;
             };

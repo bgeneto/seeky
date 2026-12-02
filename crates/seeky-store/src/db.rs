@@ -254,19 +254,19 @@ pub(crate) fn document_signature(
     conn: &Connection,
     path: &std::path::Path,
 ) -> Result<Option<seeky_core::FileSignature>> {
-    let path = path.to_string_lossy().to_string();
-    conn.query_row(
-        "SELECT size, modified_ns FROM files WHERE path = ?1",
-        params![path],
-        |row| {
+    let path = path.to_string_lossy();
+    let mut statement = conn
+        .prepare_cached("SELECT size, modified_ns FROM files WHERE path = ?1")
+        .map_err(sqlite_to_store_error)?;
+    statement
+        .query_row(params![path.as_ref()], |row| {
             Ok(seeky_core::FileSignature {
                 size: row.get(0)?,
                 modified_ns: row.get(1)?,
             })
-        },
-    )
-    .optional()
-    .map_err(sqlite_to_store_error)
+        })
+        .optional()
+        .map_err(sqlite_to_store_error)
 }
 
 /// Committed file signatures of one root, for the startup reconcile
@@ -1306,31 +1306,33 @@ pub(crate) fn apply_units(
     conn: &Connection,
     touched_files: &std::collections::BTreeSet<i64>,
     touched_vectors: &std::collections::BTreeSet<i64>,
+    files: i64,
+    passages: i64,
 ) -> Result<()> {
     if touched_files.is_empty() && touched_vectors.is_empty() {
         return Ok(());
     }
-    let files: i64 = conn
-        .query_row("SELECT COUNT(*) FROM files", [], |row| row.get(0))
+    let mut update_filename = conn
+        .prepare_cached("UPDATE index_instances SET units = ?1 WHERE kind = 'filename'")
         .map_err(sqlite_to_store_error)?;
-    let passages: i64 = conn
-        .query_row("SELECT COUNT(*) FROM passages", [], |row| row.get(0))
+    update_filename
+        .execute(params![files])
         .map_err(sqlite_to_store_error)?;
-    conn.execute(
-        "UPDATE index_instances SET units = ?1 WHERE kind = 'filename'",
-        params![files],
-    )
-    .map_err(sqlite_to_store_error)?;
-    for instance in touched_vectors {
-        conn.execute(
-            "UPDATE index_instances SET units = CASE kind
-               WHEN 'lexical' THEN ?1
-               WHEN 'vector' THEN (SELECT COUNT(*) FROM vector_entries WHERE instance_id = ?2)
-               ELSE units END
-             WHERE id = ?2",
-            params![passages, instance],
-        )
-        .map_err(sqlite_to_store_error)?;
+    if !touched_vectors.is_empty() {
+        let mut update_instance = conn
+            .prepare_cached(
+                "UPDATE index_instances SET units = CASE kind
+                   WHEN 'lexical' THEN ?1
+                   WHEN 'vector' THEN (SELECT COUNT(*) FROM vector_entries WHERE instance_id = ?2)
+                   ELSE units END
+                 WHERE id = ?2",
+            )
+            .map_err(sqlite_to_store_error)?;
+        for instance in touched_vectors {
+            update_instance
+                .execute(params![passages, instance])
+                .map_err(sqlite_to_store_error)?;
+        }
     }
     Ok(())
 }
@@ -1353,7 +1355,7 @@ pub struct FilePassage {
 /// The passages of one file in ordinal order.
 pub(crate) fn passages_for_file(conn: &Connection, file_id: i64) -> Result<Vec<FilePassage>> {
     let mut statement = conn
-        .prepare(
+        .prepare_cached(
             "SELECT id, text, heading_path, token_len FROM passages
              WHERE file_id = ?1 ORDER BY ordinal",
         )

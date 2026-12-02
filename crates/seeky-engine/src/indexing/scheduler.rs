@@ -905,6 +905,8 @@ fn walk_root(
     let code_indexing = inner.code_indexing.load(Ordering::Acquire);
     let files = crate::indexer::scan_root(&root_path);
     tracker.scanned(files.len());
+    const WALK_ENQUEUE_BATCH: usize = 256;
+    let mut pending_jobs: Vec<NewJob> = Vec::with_capacity(WALK_ENQUEUE_BATCH);
     for path in &files {
         let rel_path = rel_path_of(&root_path, path);
         let Some(class) = super::ingress::class_of_rel_path(rel_path.as_str()) else {
@@ -944,26 +946,41 @@ fn walk_root(
         // The keys are registered before the enqueue: a lane may finish a job
         // before `walk_root` returns (SPEC-0007 §5.2).
         tracker.add(jobs.iter().map(JobKey::of_new));
+        pending_jobs.extend(jobs);
+        if pending_jobs.len() >= WALK_ENQUEUE_BATCH {
+            let batch = std::mem::take(&mut pending_jobs);
+            inner
+                .store
+                .writer()
+                .submit(WriteCommand::EnqueueJobs(batch))?
+                .wait()?;
+            inner.control.wake();
+        }
+    }
+    if !pending_jobs.is_empty() {
         inner
             .store
             .writer()
-            .submit(WriteCommand::EnqueueJobs(jobs))?
+            .submit(WriteCommand::EnqueueJobs(pending_jobs))?
             .wait()?;
+        inner.control.wake();
     }
     // Files whose rows are gone from the walk leave the index (v1 behavior).
-    let keep: Vec<PathBuf> = files.clone();
     let removed_before = snapshot.file_paths_under_root(&root.id)?.len();
-    inner
-        .store
-        .writer()
-        .submit(WriteCommand::PruneMissing {
-            root_id: root.id.clone(),
-            keep,
-        })?
-        .wait()?;
-    let removed_after = inner.store.read()?.file_paths_under_root(&root.id)?.len();
-    if removed_before > removed_after {
-        tracker.removed(removed_before - removed_after);
+    if removed_before > 0 {
+        let keep: Vec<PathBuf> = files.clone();
+        inner
+            .store
+            .writer()
+            .submit(WriteCommand::PruneMissing {
+                root_id: root.id.clone(),
+                keep,
+            })?
+            .wait()?;
+        let removed_after = inner.store.read()?.file_paths_under_root(&root.id)?.len();
+        if removed_before > removed_after {
+            tracker.removed(removed_before - removed_after);
+        }
     }
     Ok(())
 }
@@ -1104,6 +1121,8 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
     let span = tracing::info_span!("index.lane", lane = lane.as_str());
     let _entered = span.enter();
     let mut in_flight_commit: Option<InFlightCommit> = None;
+    let mut fast_prefetch: (u64, std::collections::VecDeque<seeky_core::IndexJob>) =
+        (u64::MAX, std::collections::VecDeque::new());
     loop {
         if inner.control.is_stopping() {
             flush_commit(inner, lane, &mut in_flight_commit);
@@ -1124,6 +1143,7 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
         let index = lane_slot(lane);
         if status.mode == seeky_core::GovernorMode::Paused || pauses[index].is_some() {
             flush_commit(inner, lane, &mut in_flight_commit);
+            fast_prefetch.1.clear();
             inner
                 .control
                 .wait_for_work(Duration::from_millis(inner.config.poll_ms));
@@ -1132,7 +1152,12 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
         if lane != Lane::Fast && inner.control.query_active() {
             flush_commit(inner, lane, &mut in_flight_commit);
         }
-        let Some(job) = claim(inner, lane) else {
+        let job = if lane == Lane::Fast {
+            claim_fast(inner, &mut fast_prefetch)
+        } else {
+            claim(inner, lane)
+        };
+        let Some(job) = job else {
             flush_commit(inner, lane, &mut in_flight_commit);
             mark_drained(inner, lane);
             inner
@@ -1208,17 +1233,74 @@ fn disk_loop(inner: &Arc<Inner>) {
     }
 }
 
+/// Claim the next fast-lane job using a queue-epoch-validated prefetch buffer
+/// so steady bulk scans read SQLite once per 64 files instead of once per file.
+fn claim_fast(
+    inner: &Arc<Inner>,
+    prefetch: &mut (u64, std::collections::VecDeque<seeky_core::IndexJob>),
+) -> Option<seeky_core::IndexJob> {
+    let seq = inner.store.job_queue_seq();
+    let now = inner.clock.now_ms();
+    if prefetch.0 == seq {
+        while let Some(job) = prefetch.1.pop_front() {
+            if inner.control.is_cancelled(&JobKey::of(&job)) {
+                continue;
+            }
+            if job.not_before_ms.is_some_and(|nb| nb > now) {
+                continue;
+            }
+            if let Ok(mut ids) = inner.in_flight.lock() {
+                if ids.contains_key(&job.id) {
+                    continue;
+                }
+                ids.insert(job.id, Lane::Fast);
+            }
+            return Some(job);
+        }
+    } else {
+        prefetch.1.clear();
+    }
+
+    let seq_before = inner.store.job_queue_seq();
+    let snapshot = inner.store.read().ok()?;
+    let window = inner.config.ready_window.max(1);
+    let mut candidates = snapshot.ready_jobs(Lane::Fast, None, window).ok()?;
+    drop(snapshot);
+    let mut seen = std::collections::HashSet::with_capacity(candidates.len());
+    candidates.retain(|job| seen.insert(job.id));
+    let in_flight = inner.in_flight.lock().ok()?;
+    candidates.retain(|job| !in_flight.contains_key(&job.id));
+    drop(in_flight);
+    candidates.retain(|job| !inner.control.is_cancelled(&JobKey::of(job)));
+    let aging_ms = inner.config.aging_ms;
+    let mut indexed: Vec<(usize, seeky_core::IndexJob)> =
+        candidates.into_iter().enumerate().collect();
+    indexed.sort_by_key(|(index, job)| (job.sort_key(now, aging_ms), *index));
+    let mut iter = indexed.into_iter().map(|(_, job)| job);
+    let first = iter.next()?;
+    prefetch.0 = seq_before;
+    prefetch.1.extend(iter);
+    if let Ok(mut ids) = inner.in_flight.lock() {
+        ids.insert(first.id, Lane::Fast);
+    }
+    Some(first)
+}
+
 /// The next ready job, active generation first, aging applied (R11, R21).
 fn claim(inner: &Arc<Inner>, lane: Lane) -> Option<seeky_core::IndexJob> {
     let snapshot = inner.store.read().ok()?;
     let window = inner.config.ready_window.max(1);
     let active = snapshot.text().map(|text| text.generation.0);
-    let mut candidates = snapshot.ready_jobs(lane, None, window).ok()?;
+    let mut candidates = if lane == Lane::Semantic {
+        snapshot.ready_semantic_jobs(None, window).ok()?
+    } else {
+        snapshot.ready_jobs(lane, None, window).ok()?
+    };
     if lane == Lane::Semantic {
         // The active generation's backlog strictly first; a building
         // generation's fills idle capacity (SPEC-0007-R21).
-        // The building generations by id only: `coverage()` counts every
-        // passage's vectors, which on every claim made indexing quadratic.
+        // Fast-lane settlement is filtered directly in SQL by `ready_semantic_jobs`
+        // (SPEC-0007 §5.3), avoiding per-candidate `job_row` N+1 lookups.
         let building: Vec<i64> = snapshot
             .building_generations()
             .unwrap_or_default()
@@ -1228,22 +1310,17 @@ fn claim(inner: &Arc<Inner>, lane: Lane) -> Option<seeky_core::IndexJob> {
         if let Some(active) = active {
             candidates.extend(
                 snapshot
-                    .ready_jobs(lane, Some(GenerationId(active)), window)
+                    .ready_semantic_jobs(Some(GenerationId(active)), window)
                     .ok()?,
             );
         }
         for generation in building {
             candidates.extend(
                 snapshot
-                    .ready_jobs(lane, Some(GenerationId(generation)), window)
+                    .ready_semantic_jobs(Some(GenerationId(generation)), window)
                     .ok()?,
             );
         }
-        // Fast before semantic for the same path (SPEC-0007 §5.3): a semantic
-        // job waits while its fast job is still pending, so it never embeds a
-        // version the fast lane has not committed yet, and never skips because
-        // the fast batch happened to be slower.
-        candidates.retain(|job| fast_committed_or_settled(&snapshot, job));
     }
     // A row can be returned by more than one generation query only if the
     // generations collide, which the store forbids; dedupe keeps the choice
@@ -1280,29 +1357,6 @@ fn claim(inner: &Arc<Inner>, lane: Lane) -> Option<seeky_core::IndexJob> {
         ids.insert(cursor.id, lane);
     }
     Some(cursor)
-}
-
-/// Whether a semantic job may run: its fast sibling is not pending anymore.
-///
-/// A fast job that is `done`, `skipped`, or `failed` has settled the path's
-/// content for this version; a pending (or backing-off) fast job has not, and a
-/// semantic job must not embed a stale or absent file row.
-fn fast_committed_or_settled(
-    snapshot: &seeky_store::ReadSnapshot,
-    job: &seeky_core::IndexJob,
-) -> bool {
-    match snapshot.job_row(
-        &job.root_id,
-        job.rel_path.as_str(),
-        Lane::Fast,
-        GenerationId(0),
-    ) {
-        Ok(Some(fast)) => fast.state != seeky_core::JobState::Pending,
-        // No fast row: nothing gates it (a generation build or a restored row).
-        Ok(None) => true,
-        // A read failure must not strand the lane; the executor reports it.
-        Err(_) => true,
-    }
 }
 
 /// Run one job, record its outcome, and notify the scopes it belongs to.
