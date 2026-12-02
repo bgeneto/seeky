@@ -580,3 +580,131 @@ fn first_run_commands_without_a_provisioner_are_typed() {
     );
     engine.shutdown().expect("shutdown");
 }
+
+/// A provisioner stub that exposes one installable WebGPU pack for the current
+/// host platform and records `plan_pack` / `install_pack` calls.
+struct WebgpuPackSource {
+    pack: seeky_engine::OptionalPack,
+    plan: ProvisionPlan,
+    planned_profiles: std::sync::Mutex<Vec<TargetProfile>>,
+    installed_count: AtomicUsize,
+}
+
+impl ProvisionStatusSource for WebgpuPackSource {
+    fn capabilities(&self) -> ProvisionCapabilities {
+        seeky_engine::lexical_first_capabilities()
+    }
+
+    fn set_semantic_parity(&self, _parity: SemanticParity) {}
+
+    fn optional_packs(&self) -> Vec<seeky_engine::OptionalPack> {
+        vec![self.pack.clone()]
+    }
+
+    fn plan_pack(
+        &self,
+        profile: &TargetProfile,
+        provider: &str,
+    ) -> Result<ProvisionPlan, seeky_provision::ProvisionError> {
+        assert_eq!(provider, "webgpu");
+        self.planned_profiles
+            .lock()
+            .expect("lock")
+            .push(profile.clone());
+        Ok(self.plan.clone())
+    }
+
+    fn install_pack(
+        &self,
+        plan: &ProvisionPlan,
+        _sink: &dyn ProvisionEventSink,
+    ) -> Result<ProvisionOutcome, seeky_provision::ProvisionError> {
+        self.installed_count.fetch_add(1, Ordering::SeqCst);
+        Ok(ProvisionOutcome {
+            installed: plan
+                .to_download
+                .iter()
+                .map(|asset| asset.id.clone())
+                .collect(),
+            verified_sha256: Vec::new(),
+            bytes_downloaded: plan.required_bytes,
+            elapsed_ms: 0,
+            capabilities: seeky_engine::lexical_first_capabilities(),
+        })
+    }
+}
+
+/// Regression: installing the opt-in WebGPU pack must not require ONNX Runtime
+/// to be installed first (SPEC-0013-R39–R41). Previously `install_webgpu_pack`
+/// called `detect_hardware()` via `target_profile()`, which failed with
+/// `AssetUnavailable("runtime")` on a fresh lexical-only install.
+#[test]
+fn webgpu_pack_installs_without_onnx_runtime() {
+    let scratch = Scratch::new("webgpu-without-ort");
+    let (os, arch) = (
+        if cfg!(target_os = "windows") {
+            seeky_core::PlatformOs::Windows
+        } else if cfg!(target_os = "macos") {
+            seeky_core::PlatformOs::MacOs
+        } else {
+            seeky_core::PlatformOs::Linux
+        },
+        if cfg!(target_arch = "aarch64") {
+            seeky_core::PlatformArch::Aarch64
+        } else {
+            seeky_core::PlatformArch::X86_64
+        },
+    );
+    let mut entry = planned_asset(
+        "ep/webgpu/0.6.0-host",
+        AssetClass::ExecutionProvider,
+        "0.6.0",
+        42_000_000,
+    );
+    entry.provider = "webgpu".to_owned();
+    entry.platform = seeky_core::PlatformReq {
+        os,
+        arch,
+        isa_min: None,
+    };
+    let source = Arc::new(WebgpuPackSource {
+        pack: seeky_engine::OptionalPack {
+            id: entry.id.as_str().to_owned(),
+            kind: "webgpu".to_owned(),
+            bytes: 42_000_000,
+            installed_bytes: 0,
+            spdx: "MIT".to_owned(),
+            installed: false,
+            platform: Some(seeky_core::PlatformReq {
+                os,
+                arch,
+                isa_min: None,
+            }),
+        },
+        plan: plan_with(vec![entry]),
+        planned_profiles: std::sync::Mutex::new(Vec::new()),
+        installed_count: AtomicUsize::new(0),
+    });
+    let link = Arc::new(seeky_engine::ProvisioningLink::new(Arc::new(())));
+    link.attach(Arc::clone(&source) as Arc<dyn ProvisionStatusSource>);
+
+    let engine = Engine::open_lexical(
+        EngineConfig {
+            data_dir: scratch.path().join("data"),
+            resource_dir: None,
+        },
+        Arc::new(NoopEvents),
+    )
+    .expect("lexical engine");
+    engine.attach_provisioning(link);
+
+    engine
+        .install_webgpu_pack()
+        .expect("WebGPU pack installs without requiring ORT to be provisioned first");
+    assert_eq!(source.installed_count.load(Ordering::SeqCst), 1);
+    let profiles = source.planned_profiles.lock().expect("lock");
+    assert_eq!(profiles.len(), 1);
+    assert_eq!(profiles[0].os, os);
+    assert_eq!(profiles[0].arch, arch);
+    engine.shutdown().expect("shutdown");
+}

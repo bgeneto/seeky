@@ -471,6 +471,36 @@ describe("optional packs and privacy (SPEC-0014 R46, R47)", () => {
     assert.ok(fake.commands().includes("install_webgpu_pack"));
   });
 
+  test("webgpu_backend_card_surfaces_pack_install_error", async () => {
+    const { fake } = await mountSettings("en", {
+      capabilities: {
+        capabilities: defaultCapabilities(),
+        packs: [
+          {
+            id: "ep/webgpu/0.6.0",
+            kind: "webgpu",
+            bytes: 42_000_000,
+            spdx: "MIT",
+            installed: false,
+          },
+        ],
+      },
+    });
+    fake.failNext("install_webgpu_pack", new Error("network unavailable"));
+    const backendCard = screen.getByRole("button", { name: /WebGPU/i });
+    await userEvent.setup().click(backendCard);
+    await settle();
+    assert.ok(fake.commands().includes("install_webgpu_pack"));
+    const providerPanel = backendCard.closest(".setting-card");
+    assert.ok(providerPanel, "WebGPU card lives inside the provider card");
+    assert.ok(
+      providerPanel
+        .querySelector('[role="alert"]')
+        ?.textContent?.includes("Couldn’t update the GPU pack."),
+      "failed install from the WebGPU card shows the error in the Compute backend panel",
+    );
+  });
+
   test("webgpu_pack_row_removes_through_the_engine", async () => {
     const { fake } = await mountSettings("en", {
       capabilities: {

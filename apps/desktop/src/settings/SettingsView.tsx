@@ -324,6 +324,13 @@ export function SettingsView({
             {t(state.policyError)}
           </p>
         )}
+        {state.packError !== null &&
+          webgpuPack !== null &&
+          !webgpuPack.installed && (
+            <p className="diagnostics-error" role="alert">
+              {t(state.packError)}
+            </p>
+          )}
       </div>
 
       {/* R63: the engine's value. Off until that read says otherwise. */}

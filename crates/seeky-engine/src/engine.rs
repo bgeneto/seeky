@@ -2295,7 +2295,7 @@ impl Engine {
                 "no WebGPU pack is available for this platform".into(),
             ));
         }
-        let profile = self.target_profile()?;
+        let profile = self.first_run_profile();
         let plan = link
             .plan_pack(&profile, "webgpu")
             .map_err(|error| EngineError::ModelUnavailable(error.to_string()))?;
@@ -2378,12 +2378,13 @@ impl Engine {
         Ok(outcome)
     }
 
-    /// The profile the first-run planner uses (SPEC-0013 §5.1 step 2).
+    /// The profile the first-run and optional-pack planners use
+    /// (SPEC-0013 §5.1 step 2, R39–R41).
     ///
     /// The compile-time host platform, plus the CPU ISA level a probe has
-    /// already reported. It never initializes ONNX Runtime: the plan is what
-    /// installs the runtime, so requiring it here would plan nothing on a fresh
-    /// install.
+    /// already reported. It never initializes ONNX Runtime: first-run installs
+    /// the runtime, and optional packs (such as WebGPU) must be installable
+    /// before the runtime is loaded.
     fn first_run_profile(&self) -> TargetProfile {
         let (os, arch) = Self::current_platform();
         let isa = provider_profile(&self.inner)
@@ -2413,19 +2414,6 @@ impl Engine {
         link.remove_pack(&seeky_core::AssetId(pack.id))
             .map_err(|error| EngineError::ModelUnavailable(error.to_string()))?;
         Ok(())
-    }
-
-    fn target_profile(&self) -> Result<TargetProfile> {
-        let profile = match provider_profile(&self.inner) {
-            Some(profile) => profile,
-            None => self.detect_hardware()?,
-        };
-        Ok(TargetProfile {
-            os: profile.os,
-            arch: profile.arch,
-            isa: profile.cpu.isa,
-            hardware_vendors: Vec::new(),
-        })
     }
 
     /// The compile-time host platform, used to filter optional packs before a
