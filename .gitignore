@@ -68,3 +68,7 @@ bench/qrels/sdc/drafts/
 # OS-generated archives
 *.zip
 *.7z
+
+# Local AI agent skills
+.agents/
+skills-lock.json
