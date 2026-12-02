@@ -194,6 +194,21 @@ export const TEXT_PAIRS = [
       [["bg", tint]],
     ),
   ),
+  // The result row's file-type badge: a tint over every row state.
+  ...[["danger", "dangerBg"], ...TAGS].flatMap(([fg, tint]) =>
+    pairs(
+      "text",
+      "result file-type badge",
+      [fg],
+      STATE_SURFACES.map((surface) => [surface, tint]),
+    ),
+  ),
+  ...pairs(
+    "text",
+    "result file-type badge (neutral)",
+    ["muted"],
+    ["panelRaised"],
+  ),
   ...pairs("text", "hovered/selected results and backend options", CARD_TEXT, [
     "hover",
     "selected",

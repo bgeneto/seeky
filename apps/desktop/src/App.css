@@ -581,15 +581,48 @@ button {
 }
 
 .result-detail {
+  align-items: center;
   margin-top: 2px;
   color: var(--color-subtle);
   font-size: 12px;
 }
 
-.result-format {
+/* The file-type badge reuses the semantic tint pairs (§4.11, no new palette);
+   the label still names the format, so colour is never the only cue. */
+.format-badge {
   flex: none;
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1.5;
+}
+
+.format-badge.tone-danger {
+  background: var(--color-dangerBg);
+  color: var(--color-danger);
+}
+
+.format-badge.tone-info {
+  background: var(--color-infoBg);
+  color: var(--color-info);
+}
+
+.format-badge.tone-success {
+  background: var(--color-successBg);
+  color: var(--color-success);
+}
+
+.format-badge.tone-warning {
+  background: var(--color-warningBg);
+  color: var(--color-warning);
+}
+
+.format-badge.tone-neutral {
+  background: var(--color-panelRaised);
+  box-shadow: inset 0 0 0 1px var(--color-border);
   color: var(--color-muted);
-  font-weight: 650;
 }
 
 .result-snippet {

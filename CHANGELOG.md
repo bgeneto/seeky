@@ -36,6 +36,10 @@ roadmap (§6), with the date.
   restart required), and allows removing the pack in Optional packs.
 
 ### Changed
+- Search results show the file type as a coloured badge (PDF red, Word
+  violet, spreadsheets green, presentations orange, everything else neutral)
+  instead of plain text. The badge reuses the contrast-checked semantic
+  token pairs, adds no palette, and still spells out the format.
 - Reworked the desktop search workspace with compact top navigation, a
   search-only query bar, denser result rows, and a resizable preview.
   Search history is available before typing and Ctrl+K or Command+K

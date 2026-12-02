@@ -18,6 +18,7 @@ import type { Root } from "../types.ts";
 import type { SearchController } from "./controller.ts";
 import { matchTagKeys, stageKey, type ResultRow } from "./emissions.ts";
 import { FilterBar } from "./FilterBar.tsx";
+import { formatBadge } from "./formatBadge.ts";
 import { HistoryDisclosure } from "./HistoryDisclosure.tsx";
 import { DEFAULT_PAGE_SIZE, type SelectionKey } from "./selection.ts";
 import {
@@ -270,6 +271,7 @@ export function SearchView({
           {rows.map((row, index) => {
             const hit = row.hit;
             const selected = row.key === state.selection.selected;
+            const badge = formatBadge(hit.ext);
             return (
               // The key is the hit identity, so a reorder moves the node
               // instead of remounting it (R20, R29).
@@ -297,9 +299,11 @@ export function SearchView({
                     </span>
                   </div>
                   <div className="result-detail">
-                    <span className="result-format">
-                      {hit.ext.toUpperCase()}
-                    </span>
+                    {badge !== null && (
+                      <span className={`format-badge tone-${badge.tone}`}>
+                        {badge.label}
+                      </span>
+                    )}
                     {hit.page
                       ? t("search.result.page", {
                           page: i18n.number(hit.page, { useGrouping: false }),
