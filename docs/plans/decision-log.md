@@ -22,6 +22,23 @@ Entry format:
 
 ## Entries
 
+### D-0189 — OS file-type icons come from the shell, by extension only (2026-12-02)
+- By: claude-opus-5-5, at the maintainer's request in chat (SPEC-0014 v0.10
+  draft, WP-7.13)
+- Options: per-file icons from the document path; type icons from the
+  extension in the shell; icons bundled with the app per format; no icons.
+- Chosen: type icons by extension in the shell. The maintainer asked for the
+  icons the user's OS shows. Per-file icons need a path over IPC and a read
+  of the user's file, which §4.8.1 and ADR-0015 forbid; a bundled set is not
+  the OS's. `SHGetFileInfoW` with `SHGFI_USEFILEATTRIBUTES` and macOS
+  `NSWorkspace` resolve a type from a name alone, so no user file is touched.
+  Linux keeps the generic glyph in v0.10 (§7.7 Q1). The badge tones reuse the
+  notice token pairs instead of adding tokens (§7.7 Q5). Drafted as an
+  addendum so R1–R86 stay Accepted; it needs a delegated acceptance review.
+- Revert: drop SPEC-0014 §2.4, §3.4, §4.18, §5.15 and the §4.8.1 row, and the
+  WP-7.13 plan rows.
+- Links: SPEC-0014 v0.10, commit `cb2c9e6` (the badge)
+
 ### D-0188 — Installing the WebGPU pack needs no restart (2026-12-02)
 - By: claude-opus-5-5, at the maintainer's direction in chat (SPEC-0012-R39,
   SPEC-0014-R81)

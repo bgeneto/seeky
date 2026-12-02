@@ -1,12 +1,12 @@
-# SPEC-0014 — Desktop experience (v1: localization and themes; v2: progressive search UI, folders, filters, settings, preview, tests, security; v0.6: search history)
+# SPEC-0014 — Desktop experience (v1: localization and themes; v2: progressive search UI, folders, filters, settings, preview, tests, security; v0.6: search history; v0.10: file-type badge and OS icons)
 
 | Field | Value |
 |---|---|
-| Status | Accepted (maintainer direction, 2026-11-30, ADR-0029; v0.7 revision for [ADR-0053](../adr/0053-webgpu-replaces-cuda.md) / WP-7.12, superseding the v0.5 CUDA revision; v0.6 search-history addendum Accepted (delegated: llm:grok@2026-11-30, 2026-11-30, ADR-0029); v1 R1–R17 and v2 R18–R64 remain unchanged) |
-| Version | 0.9 (R81 drops the restart-to-use notice, D-0188; 0.8: R35 adds the lane time-remaining estimate, D-0187; 0.7 adds WP-7.12 WebGPU pack Settings: R80–R86, §2.2, §3.2, §4.16, §5.13, §6.1 v0.7 tests, §7.5; R65–R71 are Superseded; v0.6 R72–R79, v1 R1–R17, and v2 R18–R64 unchanged) |
+| Status | Accepted (maintainer direction, 2026-11-30, ADR-0029; v0.7 revision for [ADR-0053](../adr/0053-webgpu-replaces-cuda.md) / WP-7.12, superseding the v0.5 CUDA revision; v0.6 search-history addendum Accepted (delegated: llm:grok@2026-11-30, 2026-11-30, ADR-0029); v1 R1–R17 and v2 R18–R64 remain unchanged; v0.10 file-type badge and OS icon addendum R87–R92 **Draft, not Accepted**) |
+| Version | 0.10 (Draft addendum: R87–R92 file-type badge and OS icons, WP-7.13, D-0189; 0.9: R81 drops the restart-to-use notice, D-0188; 0.8: R35 adds the lane time-remaining estimate, D-0187; 0.7 adds WP-7.12 WebGPU pack Settings: R80–R86, §2.2, §3.2, §4.16, §5.13, §6.1 v0.7 tests, §7.5; R65–R71 are Superseded; v0.6 R72–R79, v1 R1–R17, and v2 R18–R64 unchanged) |
 | Owner | Maintainer (v0.7 revision written by an agent under [ADR-0029](../adr/0029-autonomous-agent-operation.md); v0.5/v0.6 drafts written the same way) |
-| Phase / work packages | Phase 7 — WP-7.1, WP-7.2 (v1, implemented); WP-7.3–WP-7.9 (v2); WP-7.10 (search history); WP-7.12 (WebGPU pack in Settings) |
-| Crates touched | `seeky-desktop` only (`apps/desktop` React UI, its typed frontend API, the Tauri shell command set and capability file). v0.6 adds six shell commands that project SPEC-0002 §11 and does not implement storage. No engine crate is edited by this spec. |
+| Phase / work packages | Phase 7 — WP-7.1, WP-7.2 (v1, implemented); WP-7.3–WP-7.9 (v2); WP-7.10 (search history); WP-7.12 (WebGPU pack in Settings); WP-7.13 (file-type badge and OS icons, Draft) |
+| Crates touched | `seeky-desktop` only (`apps/desktop` React UI, its typed frontend API, the Tauri shell command set and capability file). v0.6 adds six shell commands that project SPEC-0002 §11 and does not implement storage. v0.10 adds one shell-owned command, `get_file_type_icon`, that calls the OS file-type icon service by extension only. No engine crate is edited by this spec. |
 | Governing docs | [vision](../product/vision.md) §2 P1–P8, §4, §5.2–§5.3, §6; [ADR-0006](../adr/0006-narrow-webview-capabilities.md); [ADR-0012](../adr/0012-two-themes-minimal-ui-en-pt.md); [ADR-0015](../adr/0015-engine-first-architecture.md); [ADR-0018](../adr/0018-lexical-first-availability.md); [ADR-0021](../adr/0021-no-generative-models-in-product.md); [ADR-0022](../adr/0022-permissive-license-gate.md); [ADR-0023](../adr/0023-multimodal-ready-engine.md); [ADR-0024](../adr/0024-source-code-indexing-opt-in.md); [ADR-0025](../adr/0025-automatic-provider-opt-in-gpu-tier-full-speed.md); [ADR-0027](../adr/0027-progressive-reranking-budget.md); [ADR-0029](../adr/0029-autonomous-agent-operation.md); [ADR-0045](../adr/0045-local-search-history.md); [ADR-0053](../adr/0053-webgpu-replaces-cuda.md); [architecture overview](../architecture/overview.md) §3, §6; [SPEC-0002](SPEC-0002-engine-api.md) §4.3–§4.4, §5.4, §9.4.3–§9.4.5, §10 (v2), §11 (search history); [SPEC-0007](SPEC-0007-indexing-pipeline.md) §4.4–§4.5; [SPEC-0011](SPEC-0011-snippet-engine.md) §4.1, §5.5; [SPEC-0012](SPEC-0012-execution-providers-and-npu.md) v0.6 §4.2–§4.3; [SPEC-0013](SPEC-0013-provisioning-and-distribution.md) v0.8 §4.3–§4.5; [SPEC-0008](SPEC-0008-document-extraction.md) §4 (locators, code-indexing setting) |
 | Benchmark gates | None locked and none claimed. No retrieval, indexing, inference, provisioning, or asset-size behavior changes. v2 records UI-side timings as diagnostics for its own report (§6.2); it claims no S*/I*/R*/D*/O*/V*/Q* row |
 
@@ -168,6 +168,26 @@ Settings (WP-7.6).
 > the view or restarts. Activating a history entry is a new user action that
 > fills the draft; it is not the draft surviving. R65–R71 are not amended.
 
+### 2.4 File-type badge and OS file-type icons scope (WP-7.13, Draft v0.10)
+
+v0.10 adds **WP-7.13**: each result row names its file type with a coloured
+badge, and shows the operating system's default icon for that file type in
+place of the generic file glyph. It depends on WP-7.3 (result rows) and WP-7.8
+(typed `DesktopApi` and the fake transport).
+
+- **In:** the format badge (label and tone from a pure module, existing token
+  pairs only); one shell-owned command, `get_file_type_icon`, that takes an
+  **extension only** and returns the OS default icon for that type as PNG
+  bytes; Windows and macOS lookups; a bounded per-extension cache in the shell
+  and an in-memory per-extension cache in the webview; the generic glyph as
+  the placeholder and fallback; component tests with the fake transport.
+- **Out:** per-file icons (an executable's own icon, a shortcut's target, a
+  folder's custom icon, document thumbnails), because each needs the file's
+  path or content and the shell does not touch user files (ADR-0015); a Linux
+  lookup in v0.10 (§7.7 Q1); icons in the preview header or the Folders view;
+  a user setting to turn icons off (ADR-0012); any change to ranking, the
+  engine API, the webview capabilities, or the CSP.
+
 ## 3. Requirements (EARS)
 
 | ID | Requirement | Verification | Status |
@@ -315,6 +335,22 @@ unit tests of `historyCommit.ts` and do not sleep.
 | SPEC-0014-R77 | The user shall be able to delete the active history entry without a second confirmation, by the Delete key or the row's delete button, which shall call `delete_search_history` for that id only. Focus shall move to the next row, or to the previous row if the deleted row was last, or to the History disclosure if the list is empty. Clear shall be a separate action on the history list: it shall ask for confirmation, and only the confirm action shall call `clear_search_history`. Cancelling clear shall keep every entry. Clear shall not turn history off. | component `delete_entry_calls_the_engine_and_removes_the_row`†; component `history_delete_key_removes_the_active_entry`†; component `clear_history_asks_then_calls_clear`†; component `cancelling_clear_keeps_the_entries`†; component `delete_moves_focus_to_a_neighbour`† | Implemented (WP-7.10) |
 | SPEC-0014-R78 | The desktop shall not write a history query, filter, entry, or enabled flag to `localStorage`, `sessionStorage`, the console, a log, a diagnostic, or an error notice, and shall not add a webview capability. History commands shall go through `src/api/desktop.ts` only. A history failure shall show the localized generic history error and shall not include the query, a path, or a raw engine string. The §4.17 keys shall exist in `en` and `pt` with the same placeholders, and `npm run i18n:check` and `npm run theme:check` shall pass. The history UI shall add no "AI" badge, chart, or decorative metric. | unit `history_adds_no_local_storage_key`; unit `history_commands_go_through_desktop_api`; component `history_error_does_not_include_the_query`†; component `history_strings_render_in_english_and_portuguese`†; inspection `history_adds_no_webview_capability`; `npm run i18n:check`; `npm run theme:check` | Implemented (WP-7.10) |
 | SPEC-0014-R79 | The desktop shall keep R30 and R41 for the webview: a restart or leaving the Search view shall discard the query draft and the filter draft, and shall not restore them from webview storage. A history entry shall be applied only when the user activates that entry. No preference key shall be added beyond v1 §4.2. | unit `restart_does_not_restore_a_query_or_filter_draft`; unit `history_restore_requires_activating_an_entry`; unit `history_adds_no_preference_key` | Implemented (WP-7.10) |
+
+### 3.4 File-type badge and OS file-type icon requirements (WP-7.13, Draft v0.10)
+
+R87–R92 are additive. They change no R1–R86 row. A `†` row needs a document
+and runs in the WP-7.8 harness (§4.14). R87's code landed before this draft
+as a non-spec UI change (`cb2c9e6`); the row stays `Open` until the addendum
+is Accepted, then moves to `Implemented` with no code change.
+
+| ID | Requirement | Verification | Status |
+|---|---|---|---|
+| SPEC-0014-R87 | Each result row shall show the hit's extension as an uppercase label in a pill whose tone `formatBadge` in `src/search/formatBadge.ts` chooses from the §4.18 family table; an unlisted extension shall get the `neutral` tone and an empty extension no pill. The pill shall use only semantic token pairs enumerated in `check-theme.mjs` over every row state (`panel`, `hover`, `selected`), shall add no palette literal (§4.11), and its label shall name the format so tone is never the only cue (WCAG 1.4.1). | unit `office_families_get_their_conventional_tone`; unit `unknown_extensions_are_neutral`; unit `extension_is_normalised_before_lookup`; unit `empty_extension_renders_no_badge`; `npm run theme:check` | Open |
+| SPEC-0014-R88 | The shell shall expose `get_file_type_icon(extension)`, which accepts only a value matching the SPEC-0002 §9.4.3 extension grammar after lowercasing and never a path, file name, or document id. It shall return the OS default icon for that file type as one square PNG image of at most 64 px, or an empty response when the input is invalid, the platform has no lookup (Linux in v0.10), or the lookup fails; it shall never return an error string. The lookup shall be by type alone: on Windows `SHGetFileInfoW` with `SHGFI_USEFILEATTRIBUTES` on the synthetic name `x.<extension>`; on macOS `NSWorkspace` for the content type of that extension. It shall not open, stat, or enumerate any file, and shall not log the extension. | unit `icon_request_rejects_a_path_or_invalid_extension`; unit `icon_provider_receives_only_the_extension`; unit `failed_lookup_returns_empty_not_an_error`; unit `linux_has_no_icon_lookup` (Linux CI); unit `windows_icon_for_txt_is_a_square_png_of_at_most_64_px` (Windows CI); inspection `macos_icon_lookup_uses_the_content_type_only` (macOS compile check) | Open |
+| SPEC-0014-R89 | The shell shall cache each lookup's outcome, including an empty one, per normalised extension for the life of the process, holding at most 256 entries; concurrent requests for one extension shall make one OS call; and a lookup shall run off the main thread with any per-thread initialisation the OS requires (COM on Windows), so it never blocks a search command, an event, or the window. | unit `icon_lookup_is_cached_per_extension`; unit `empty_outcome_is_cached_too`; unit `icon_cache_holds_at_most_256_entries`; unit `concurrent_requests_share_one_lookup` | Open |
+| SPEC-0014-R90 | A result row shall render the generic file glyph at once and shall replace it with the OS icon only when non-empty bytes arrive for the row's extension. The webview shall request an extension at most once per app run, through `src/api/desktop.ts` only, holding results in an in-memory map in the pure module `src/search/fileIcons.ts`; an empty response or a rejection shall keep the generic glyph and show no notice. The icon shall be decorative (`alt=""`, hidden from assistive technology, since R87 names the type), shall occupy the existing fixed-size icon tile so a row's size never changes, and rendering, selection, and emission handling shall never wait on an icon. | unit `icon_is_requested_once_per_extension`; unit `empty_or_failed_icon_keeps_the_generic_glyph`; unit `icon_requests_go_through_desktop_api`; component `result_row_shows_the_generic_glyph_until_the_os_icon_arrives`†; component `os_icon_is_decorative`†; component `os_icon_fills_the_fixed_icon_tile`† | Open |
+| SPEC-0014-R91 | The icon feature shall add no webview capability and no CSP source: the webview shows the bytes as a `data:image/png` URL, which the §4.15 `img-src` already allows. Only the extension shall cross IPC toward the shell; no icon byte or extension shall be written to `localStorage`, `sessionStorage`, the console, a log, or a diagnostic. | unit `icon_cache_adds_no_storage_key`; unit `csp_policy_is_unchanged_by_icons`; inspection `icons_add_no_webview_capability` | Open |
+| SPEC-0014-R92 | The OS bindings shall be target-gated dependencies of `seeky-desktop` only, licensed per ADR-0022 and passing `cargo deny check`; PNG encoding shall reuse the workspace `image` crate; and every `unsafe` block shall sit in `apps/desktop/src-tauri/src/file_icon/` with a `// SAFETY:` comment, releasing each OS handle it acquires on every path. | `cargo deny check`; inspection `unsafe_is_confined_to_the_file_icon_module`; unit `windows_icon_lookup_releases_its_handles` (Windows CI) | Open |
 
 ## 4. Interfaces
 
@@ -821,6 +857,7 @@ provider-selection, or path logic (ADR-0015, SPEC-0002-R46).
 | `get_provider_diagnostics` | v2 **projection** (addendum) | `ProviderDiagnostics`, SPEC-0012 §4.3 (`ModelRegistry::provider_diagnostics()`), forwarded by the engine | WP-7.6 |
 | `benchmark_providers` | v2 **projection** | `ProviderBenchmarkReport`, `Engine::benchmark_providers()` (SPEC-0012-R4, R5) | WP-7.6 / WP-7.12 |
 | `reveal_document` | v2, shell-owned (addendum) | ADR-0006 pattern (§5.10) | WP-7.7 |
+| `get_file_type_icon` | v0.10 Draft, shell-owned; takes an extension, never a path; projects no engine type | this spec, §4.18 (R88–R89) | WP-7.13 |
 
 Two commands are declared by [SPEC-0013](SPEC-0013-provisioning-and-distribution.md) §5.1 rather
 than by this spec, and are listed here only so the inventory matches the typed
@@ -1327,6 +1364,64 @@ module an injected `nowMs`.
 requires: it says the existing entries will be deleted. `{when}` is the
 string already produced by `dateTime`, not a second format.
 
+### 4.18 File-type badge and OS icon contract (WP-7.13, Draft v0.10)
+
+**Badge families (R87).** `formatBadge(ext)` normalises the extension (trim,
+strip leading dots, lowercase), returns `null` for an empty one, and otherwise
+returns `{ label: EXT, tone }`:
+
+| Tone | Token pair | Extensions |
+|---|---|---|
+| `danger` | `danger` on `dangerBg` | `pdf` |
+| `info` | `info` on `infoBg` | `doc`, `docx`, `odt`, `rtf` |
+| `success` | `success` on `successBg` | `xls`, `xlsx`, `ods`, `csv` |
+| `warning` | `warning` on `warningBg` | `ppt`, `pptx`, `odp` |
+| `neutral` | `muted` on `panelRaised`, `border` outline | everything else |
+
+The label is a file-format acronym, which §4.6 exempts from translation. The
+tones borrow the notice hues for their familiar format colours, not for their
+notice meaning; the label, not the hue, carries the information. Adding a
+family is a spec change; adding an extension to a family is too.
+
+**Command (R88–R89).**
+
+```rust
+// apps/desktop/src-tauri/src/file_icon/mod.rs (shell-owned)
+#[tauri::command]
+async fn get_file_type_icon(extension: String) -> tauri::ipc::Response;
+// Body: PNG bytes, or zero bytes for "no icon". Never an Err.
+```
+
+```ts
+// src/api/desktop.ts
+getFileTypeIcon(extension: string): Promise<Uint8Array>; // empty = no icon
+```
+
+- Input: the normalised extension; anything outside the SPEC-0002 §9.4.3
+  grammar, or containing a path separator, `.`, `:`, or NUL, returns empty
+  before any OS call.
+- The OS call sits behind a `FileTypeIconProvider` trait in the shell
+  (`fn icon_png(&self, ext: &str) -> Option<Vec<u8>>`), so cache, validation,
+  and concurrency are tested with a fake provider and no OS.
+- Windows: `SHGetFileInfoW(L"x.<ext>", FILE_ATTRIBUTE_NORMAL, …,
+  SHGFI_USEFILEATTRIBUTES | SHGFI_SYSICONINDEX)`, then the system image
+  list's extra-large (48 px) icon, converted to straight-alpha RGBA and encoded
+  as PNG. `SHGFI_USEFILEATTRIBUTES` makes the shell resolve the type from the
+  name alone; it reads the OS's file-type associations, never a user file. COM
+  is initialised (apartment-threaded) on the worker thread that runs lookups.
+- macOS: `NSWorkspace.iconForContentType:` for
+  `UTType.typeWithFilenameExtension:`, drawn at 64 × 64 px and encoded as PNG.
+- Linux: no lookup in v0.10; the provider returns `None` (§7.7 Q1).
+- Cache: a `Mutex`-guarded map from extension to `Option<Arc<[u8]>>`, at most
+  256 entries; at the bound a new extension is looked up and returned but not
+  stored. One in-flight lookup per extension (later callers await it).
+
+**Webview (R90–R91).** `src/search/fileIcons.ts` holds
+`Map<string, "pending" | "none" | string>` (the string is the `data:` URL),
+exposes `iconFor(ext)` and `subscribe`, and is reset only by a restart. The
+result row reads it through a hook and never awaits it. No new `en`/`pt` key
+is needed: the icon is decorative and the badge label is exempt.
+
 ## 5. Behavior details
 
 ### 5.1 Locale resolution and changes
@@ -1711,6 +1806,26 @@ Clear leaves recording on.
 Neither dialog, nor the list, writes to `localStorage`. No new preference
 key is added (R79).
 
+### 5.15 File-type icons on result rows (WP-7.13, R87–R92)
+
+1. An emission renders its rows immediately, each with its badge and the
+   generic glyph.
+2. For each distinct extension in the rows that `fileIcons.ts` has not seen,
+   the webview marks it `pending` and calls `getFileTypeIcon` once. A page of
+   50 hits with four types makes at most four calls, for the whole run.
+3. The shell answers from its cache, or validates, looks up on the icon worker,
+   caches the outcome, and answers. Bytes become a `data:image/png;base64,` URL
+   in the webview; empty bytes or a rejection become `none`.
+4. Every visible row with that extension swaps the glyph for the image in the
+   same 32 × 32 CSS px tile (the up-to-64 px source keeps it sharp at 200 %
+   scaling). The row does not move, resize, or re-announce; the live region
+   (R58) is not touched.
+5. A later search reuses the map; no extension is requested twice in one run.
+
+Provisional expectation, measured in WP-7.13's report and not a gate: an
+uncached Windows lookup takes at most 15 ms at P95 on the reference machine,
+and the webview map stays under 2 MiB for 256 types.
+
 ## 6. Acceptance
 
 ### 6.1 Tests
@@ -2026,6 +2141,37 @@ name the missing surface.
 | `restart_does_not_restore_a_query_or_filter_draft` | R79 |
 | `history_restore_requires_activating_an_entry` | R79 |
 | `history_adds_no_preference_key` | R79 |
+| **WP-7.13 (v0.10 file-type badge and OS icons)** | |
+| `office_families_get_their_conventional_tone` | R87 |
+| `unknown_extensions_are_neutral` | R87 |
+| `extension_is_normalised_before_lookup` | R87 |
+| `empty_extension_renders_no_badge` | R87 |
+| `icon_request_rejects_a_path_or_invalid_extension` | R88 |
+| `icon_provider_receives_only_the_extension` | R88 |
+| `failed_lookup_returns_empty_not_an_error` | R88 |
+| `linux_has_no_icon_lookup` (Linux CI) | R88 |
+| `windows_icon_for_txt_is_a_square_png_of_at_most_64_px` (Windows CI) | R88 |
+| `macos_icon_lookup_uses_the_content_type_only` (inspection, macOS compile) | R88 |
+| `icon_lookup_is_cached_per_extension` | R89 |
+| `empty_outcome_is_cached_too` | R89 |
+| `icon_cache_holds_at_most_256_entries` | R89 |
+| `concurrent_requests_share_one_lookup` | R89 |
+| `icon_is_requested_once_per_extension` | R90 |
+| `empty_or_failed_icon_keeps_the_generic_glyph` | R90 |
+| `icon_requests_go_through_desktop_api` | R90 |
+| `result_row_shows_the_generic_glyph_until_the_os_icon_arrives`† | R90 |
+| `os_icon_is_decorative`† | R90 |
+| `os_icon_fills_the_fixed_icon_tile`† | R90 |
+| `icon_cache_adds_no_storage_key` | R91 |
+| `csp_policy_is_unchanged_by_icons` | R91 |
+| `icons_add_no_webview_capability` (inspection) | R91 |
+| `unsafe_is_confined_to_the_file_icon_module` (inspection) | R92 |
+| `windows_icon_lookup_releases_its_handles` (Windows CI) | R92 |
+
+The R88 OS tests are not hardware tests: they need only the OS of the CI
+runner that already runs the hardware-free suite, so they are `#[cfg]`-gated
+by target, not behind `hw-tests`. v0.10 claims no benchmark gate; it changes
+no retrieval, indexing, or inference behavior.
 
 v0.6 claims no benchmark gate. History does not change retrieval, indexing,
 or the provisional P-UI timings. The manual two-theme and two-locale check
@@ -2128,6 +2274,7 @@ shrinks to native-window and assistive-technology rows afterwards.
 | WP-7.8 | Every view renders from the fake transport in both locales; keyboard paths of R28/R41 run in component tests; the WebDriver smoke job (if enabled) passes on Windows; a review of `src` finds no `invoke`/`listen` outside `src/api/desktop.ts` |
 | WP-7.9 | CSP: a remote script, a remote stylesheet, and `eval` are all blocked, while the app works; keyboard-only traversal of every v2 surface shows a visible focus ring in both themes; a screen reader announces the result count once per settled emission and the stage change; dialog focus is trapped and restored; reduced motion removes reorder animation; both themes and both locales pass the expanded contrast matrix |
 | WP-7.10 | Keyboard-only: open History, move through entries, activate one (the query and filters return and a search runs), delete one, clear with confirm and with cancel, open the turn-off dialog (a search committed while it is open is not recorded) and cancel (entries remain and recording resumes), then confirm and see the list empty; both themes and both locales show the query, the local time, and no untranslated string; the query field offers no history suggestions; Escape closes History before it cancels a search |
+| WP-7.13 | On Windows, a search over PDF, DOCX, XLSX, PPTX, HTML, TXT, and an unknown type shows each row's badge, then the icon Explorer shows for that type (the generic glyph for a type with no association); rows do not jump when icons arrive; light and dark both keep the badge legible over normal, hovered, and selected rows; with a screen reader, a row is read without an icon description; the same check on macOS; on Linux the generic glyph stays and nothing errors |
 
 The named manual checks that the requirement rows cite are exercised in the rows
 above: `search_stays_usable_while_indexing_and_downloading` (WP-7.4),
@@ -2278,10 +2425,24 @@ records these in the decision log; this draft does not edit that file.
 | 5 | **Escape.** R22 uses Escape to cancel the active search. | When the history list or a history dialog is open, Escape closes that layer first and does not cancel the search (R73). | Acceptance reviewer | No |
 | 6 | **When recording stops.** ADR-0045 decision 6: turning history off stops recording immediately, and deletes existing entries only after a confirmation. | Opening the turn-off dialog stops recording immediately and does not delete. Cancel leaves every entry and resumes recording. Only confirm calls `set_search_history_enabled(false)`, which deletes the rows (R76, SPEC-0002 R56). | Acceptance reviewer | No |
 
+### 7.7 v0.10 open questions (WP-7.13 file-type badge and OS icons)
+
+Nothing here blocks acceptance; each row picks the conservative option.
+
+| # | Item | Chosen in this draft | Decides | Blocks acceptance? |
+|---|---|---|---|---|
+| 1 | **Linux icons.** Linux has no single OS call: it means resolving the MIME type through shared-mime-info and the icon through the user's freedesktop icon theme (SVG or PNG files on disk, desktop-specific). | No lookup in v0.10; the generic glyph stays. A later revision may add it behind the same trait once a bake-off of the theme-resolution approach exists. | Acceptance reviewer | No |
+| 2 | **Per-file icons.** Explorer and Finder show an executable's own icon, a shortcut's target icon, and thumbnails. | Out. Each needs the file's path or content, which the shell does not read (ADR-0015), and would send a path over IPC, which §4.8.1 forbids. Type icons need only the extension. | Acceptance reviewer | No |
+| 3 | **macOS API.** `iconForContentType:` (macOS 11+) needs `objc2-uniform-type-identifiers`; the older `iconForFileType:` takes the extension directly but is deprecated. | `iconForContentType:`. The bundle's minimum is macOS 12.0 (`tauri.macos.conf.json`), so it is always present. The objc2 crates are `Zlib OR Apache-2.0 OR MIT`, all allowed by `deny.toml` (ADR-0022, R92). | WP-7.13 | No |
+| 4 | **New Windows dependency.** The workspace lock already carries `windows` 0.62 through Tauri, but `seeky-desktop` does not name it. | Name it as a Windows-only dependency of `seeky-desktop` with only the `Win32_UI_Shell`, `Win32_UI_WindowsAndMessaging`, `Win32_UI_Controls`, `Win32_Graphics_Gdi`, `Win32_Storage_FileSystem`, and `Win32_System_Com` features; `MIT OR Apache-2.0`. The PR states the binary-size change. | WP-7.13 | No |
+| 5 | **Badge tones.** The tones reuse notice hues (red PDF reads like "danger"). | Reuse them: no new tokens, the pairs are already contrast-checked, and the colours match the formats' familiar ones. New `format*` tokens would be a §4.11 change for no user gain. | Acceptance reviewer | No |
+| 6 | **A setting to hide icons.** | None (ADR-0012 keeps Settings minimal); revisit only on user request. | Acceptance reviewer | No |
+
 ## 8. Changelog
 
 | Version | Date | Change |
 |---|---|---|
+| 0.10 | 2026-12-02 | **Draft file-type badge and OS icon addendum for WP-7.13 (D-0189).** Adds §2.4, §3.4 (R87–R92), the `get_file_type_icon` row in §4.8.1, §4.18, §5.15, §6.1 v0.10 tests, a §6.4 manual row, and §7.7. The shell returns the OS default icon for an extension only (Windows `SHGetFileInfoW` with `SHGFI_USEFILEATTRIBUTES`, macOS `NSWorkspace`; none on Linux), cached per extension; the result row shows it in the existing icon tile after the generic glyph, plus a coloured format badge on existing token pairs. No capability, CSP, engine, or ranking change. R1–R86 are unchanged. Not Accepted. |
 | 0.9 | 2026-12-02 | **R81 amended at the maintainer's direction (D-0188).** Installing the WebGPU pack needs no restart (SPEC-0012-R39 v0.8): the "Restart Seeky to use the GPU" notice, its `settings.packs.webgpu.notice.restartToUse` key, and the backend card's "Restart to use" pill are removed; an installed pack the engine still does not offer reads "Unavailable". The test is renamed `webgpu_pack_installed_is_usable_without_restart_and_offers_remove`. |
 | 0.8 | 2026-12-02 | **R35 amended at the maintainer's direction (D-0187).** The lane cell shows a time-remaining estimate when, and only when, the engine reports `eta_s` (SPEC-0007 v0.8 R44): a coarse duration rounded up, stated as holding at the current speed (`folders.lane.eta`, `folders.lane.etaSoon`, en and pt); the UI never computes one from `pending` and the rate. Additive: the other R35 behavior is unchanged. |
 | 0.7 | 2026-12-01 | Editorial, no requirement text changed: §4.8.1 names `plan_first_run` and `apply_first_run`, which [SPEC-0013](SPEC-0013-provisioning-and-distribution.md) §5.1 declares and the first-run Folders surface uses, so the inventory matches the typed client and `api-boundary.test.ts` (D-0176). |
