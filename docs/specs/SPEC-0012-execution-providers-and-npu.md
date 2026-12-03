@@ -924,9 +924,9 @@ Written before implementation; hardware-free unless marked `hw-tests`.
 | `refusal_from_selection_names_component_and_workload` | unit | R47 |
 | `refusal_outside_a_selection_has_no_scope` | unit | R47 |
 | `refusal_is_reported_once_per_scope` | unit | R47 |
-| `unmeasured_accelerator_is_refused_as_not_measured` | unit | R48, R4 |
+| `unmeasured_accelerator_is_refused_as_not_measured` | unit | R48 |
 | `missing_cpu_baseline_is_refused_as_not_measured` | unit | R48 |
-| `slower_measured_accelerator_is_refused_as_not_faster` | unit | R48, R43 |
+| `slower_measured_accelerator_is_refused_as_not_faster` | unit | R48 |
 | `split_selection_reports_workload_split_for_the_winning_workload` | unit | R49 |
 | `agreeing_selections_report_no_workload_split` | unit | R49 |
 | `measurement_loads_emit_no_provider_selected` | unit (fake runtime) | R50 |
