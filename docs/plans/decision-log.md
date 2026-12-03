@@ -22,6 +22,27 @@ Entry format:
 
 ## Entries
 
+### D-0191 — Provider diagnostics are rearranged in the UI before the engine scopes refusals (2026-12-02)
+- By: claude-opus-5-5, at the maintainer's request in chat (SPEC-0014 v0.11
+  draft, WP-7.14)
+- Options: (A) UI only now, on the schema-1 events, then a SPEC-0012 revision
+  that scopes `ProviderRefused` to a model and workload and adds a "not
+  measured yet" reason; (B) engine first, then the UI; (C) hide refusals and
+  energy lines.
+- Chosen: (A), the maintainer's order. The maintainer found the section
+  unreadable: an accelerator chosen by `Auto` carried a "Not measured faster
+  than the CPU" pill, each workload appeared twice with no model named, and
+  every line ended in a bare "Not measured" that is about energy. The events
+  already carry `model_revision`, `variant_id`, `model_id`, and `component`,
+  so grouping and the "In use" rule need no engine change. (C) would drop
+  R43's refusal and energy statements. No "faster" marker is added (§7.8 Q1):
+  `Auto` decides with a margin, and a marker on any difference would again
+  contradict its choice. Drafted as an addendum so R1–R92 stay Accepted; it
+  needs a delegated acceptance review.
+- Revert: drop SPEC-0014 §2.5, §3.5, §4.19, §5.16, §7.8, the §6.1 v0.11 rows,
+  the §6.4 WP-7.14 row, and the WP-7.14 plan rows.
+- Links: SPEC-0014 v0.11
+
 ### D-0190 — Accept the SPEC-0014 v0.10 file-type icon addendum (2026-12-02)
 - By: llm:claude-opus-5-5@2026-12-02, delegated acceptance reviewer under
   ADR-0029, in a session separate from the drafter's; WP-7.13. Same model

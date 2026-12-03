@@ -1,11 +1,11 @@
-# SPEC-0014 — Desktop experience (v1: localization and themes; v2: progressive search UI, folders, filters, settings, preview, tests, security; v0.6: search history; v0.10: file-type badge and OS icons)
+# SPEC-0014 — Desktop experience (v1: localization and themes; v2: progressive search UI, folders, filters, settings, preview, tests, security; v0.6: search history; v0.10: file-type badge and OS icons; v0.11: readable provider diagnostics)
 
 | Field | Value |
 |---|---|
-| Status | Accepted (maintainer direction, 2026-11-30, ADR-0029; v0.7 revision for [ADR-0053](../adr/0053-webgpu-replaces-cuda.md) / WP-7.12, superseding the v0.5 CUDA revision; v0.6 search-history addendum Accepted (delegated: llm:grok@2026-11-30, 2026-11-30, ADR-0029); v1 R1–R17 and v2 R18–R64 remain unchanged; v0.10 file-type badge and OS icon addendum R87–R92 Accepted (delegated: llm:claude-opus-5-5@2026-12-02, 2026-12-02, ADR-0029)) |
-| Version | 0.10 (Accepted addendum: R87–R92 file-type badge and OS icons, WP-7.13, D-0189; 0.9: R81 drops the restart-to-use notice, D-0188; 0.8: R35 adds the lane time-remaining estimate, D-0187; 0.7 adds WP-7.12 WebGPU pack Settings: R80–R86, §2.2, §3.2, §4.16, §5.13, §6.1 v0.7 tests, §7.5; R65–R71 are Superseded; v0.6 R72–R79, v1 R1–R17, and v2 R18–R64 unchanged) |
+| Status | Accepted (maintainer direction, 2026-11-30, ADR-0029; v0.7 revision for [ADR-0053](../adr/0053-webgpu-replaces-cuda.md) / WP-7.12, superseding the v0.5 CUDA revision; v0.6 search-history addendum Accepted (delegated: llm:grok@2026-11-30, 2026-11-30, ADR-0029); v1 R1–R17 and v2 R18–R64 remain unchanged; v0.10 file-type badge and OS icon addendum R87–R92 Accepted (delegated: llm:claude-opus-5-5@2026-12-02, 2026-12-02, ADR-0029); v0.11 readable provider diagnostics addendum R93–R97 Draft) |
+| Version | 0.11 (Draft addendum: R93–R97 readable provider diagnostics, WP-7.14, D-0191; 0.10 Accepted addendum: R87–R92 file-type badge and OS icons, WP-7.13, D-0189; 0.9: R81 drops the restart-to-use notice, D-0188; 0.8: R35 adds the lane time-remaining estimate, D-0187; 0.7 adds WP-7.12 WebGPU pack Settings: R80–R86, §2.2, §3.2, §4.16, §5.13, §6.1 v0.7 tests, §7.5; R65–R71 are Superseded; v0.6 R72–R79, v1 R1–R17, and v2 R18–R64 unchanged) |
 | Owner | Maintainer (v0.7 revision written by an agent under [ADR-0029](../adr/0029-autonomous-agent-operation.md); v0.5/v0.6 drafts written the same way) |
-| Phase / work packages | Phase 7 — WP-7.1, WP-7.2 (v1, implemented); WP-7.3–WP-7.9 (v2); WP-7.10 (search history); WP-7.12 (WebGPU pack in Settings); WP-7.13 (file-type badge and OS icons) |
+| Phase / work packages | Phase 7 — WP-7.1, WP-7.2 (v1, implemented); WP-7.3–WP-7.9 (v2); WP-7.10 (search history); WP-7.12 (WebGPU pack in Settings); WP-7.13 (file-type badge and OS icons); WP-7.14 (readable provider diagnostics) |
 | Crates touched | `seeky-desktop` only (`apps/desktop` React UI, its typed frontend API, the Tauri shell command set and capability file). v0.6 adds six shell commands that project SPEC-0002 §11 and does not implement storage. v0.10 adds one shell-owned command, `get_file_type_icon`, that calls the OS file-type icon service by extension only. No engine crate is edited by this spec. |
 | Governing docs | [vision](../product/vision.md) §2 P1–P8, §4, §5.2–§5.3, §6; [ADR-0006](../adr/0006-narrow-webview-capabilities.md); [ADR-0012](../adr/0012-two-themes-minimal-ui-en-pt.md); [ADR-0015](../adr/0015-engine-first-architecture.md); [ADR-0018](../adr/0018-lexical-first-availability.md); [ADR-0021](../adr/0021-no-generative-models-in-product.md); [ADR-0022](../adr/0022-permissive-license-gate.md); [ADR-0023](../adr/0023-multimodal-ready-engine.md); [ADR-0024](../adr/0024-source-code-indexing-opt-in.md); [ADR-0025](../adr/0025-automatic-provider-opt-in-gpu-tier-full-speed.md); [ADR-0027](../adr/0027-progressive-reranking-budget.md); [ADR-0029](../adr/0029-autonomous-agent-operation.md); [ADR-0045](../adr/0045-local-search-history.md); [ADR-0053](../adr/0053-webgpu-replaces-cuda.md); [architecture overview](../architecture/overview.md) §3, §6; [SPEC-0002](SPEC-0002-engine-api.md) §4.3–§4.4, §5.4, §9.4.3–§9.4.5, §10 (v2), §11 (search history); [SPEC-0007](SPEC-0007-indexing-pipeline.md) §4.4–§4.5; [SPEC-0011](SPEC-0011-snippet-engine.md) §4.1, §5.5; [SPEC-0012](SPEC-0012-execution-providers-and-npu.md) v0.6 §4.2–§4.3; [SPEC-0013](SPEC-0013-provisioning-and-distribution.md) v0.8 §4.3–§4.5; [SPEC-0008](SPEC-0008-document-extraction.md) §4 (locators, code-indexing setting) |
 | Benchmark gates | None locked and none claimed. No retrieval, indexing, inference, provisioning, or asset-size behavior changes. v2 records UI-side timings as diagnostics for its own report (§6.2); it claims no S*/I*/R*/D*/O*/V*/Q* row |
@@ -188,6 +188,33 @@ place of the generic file glyph. It depends on WP-7.3 (result rows) and WP-7.8
   a user setting to turn icons off (ADR-0012); any change to ranking, the
   engine API, the webview capabilities, or the CSP.
 
+### 2.5 Readable provider diagnostics scope (WP-7.14, Draft v0.11)
+
+v0.11 adds **WP-7.14**: the advanced-diagnostics provider section (R43) is
+rearranged so a person can read it. In v0.10 a provider card shows a refusal
+pill that an earlier event set even after the provider was chosen, lists every
+measurement without the model it belongs to (so each workload appears once per
+installed model with no way to tell them apart), and ends every measurement
+line with a bare "Not measured" that is about the energy counter, not the
+speed. Every value needed to fix this is already in the schema-1
+`ProviderDiagnostics` stream: `ProviderMeasured` carries `model_revision` and
+`variant_id`, and `ProviderSelected` carries `model_id`, `revision`, and
+`component`.
+
+- **In:** a "Measured speed" section that groups measurement records by model
+  and variant and sets each provider's latest record side by side per
+  workload; a provider pill that reads "In use" while the provider is the
+  latest choice for some model and workload, with its last refusal kept as a
+  labelled note; "Chosen for" derived from the latest choice per model,
+  component, and workload; energy stated once when no record has a sample;
+  query latency in milliseconds; new `en`/`pt` keys; unit tests on the pure
+  view model in `src/settings/diagnostics.ts`.
+- **Out:** any engine, shell, or event-schema change (the engine side —
+  scoping `ProviderRefused` to a model and workload and a distinct
+  "not measured yet" reason — is a later SPEC-0012 revision); a "faster"
+  marker or a computed speed-up (§7.8 Q1); a new theme token; any change to
+  the provider policy control, the benchmark action, or the GPU offer.
+
 ## 3. Requirements (EARS)
 
 | ID | Requirement | Verification | Status |
@@ -353,6 +380,22 @@ manual row.
 | SPEC-0014-R90 | A result row shall render the generic file glyph at once and shall replace it with the OS icon only when non-empty bytes arrive for the row's extension. The webview shall request an extension at most once per app run, through `src/api/desktop.ts` only, holding results in an in-memory map in the pure module `src/search/fileIcons.ts`; an empty response or a rejection shall keep the generic glyph and show no notice. The icon shall be decorative (`alt=""`, hidden from assistive technology, since R87 names the type), shall occupy the existing fixed-size icon tile so a row's size never changes, and rendering, selection, and emission handling shall never wait on an icon. | unit `icon_is_requested_once_per_extension`; unit `empty_or_failed_icon_keeps_the_generic_glyph`; unit `icon_requests_go_through_desktop_api`; component `result_row_shows_the_generic_glyph_until_the_os_icon_arrives`†; component `os_icon_is_decorative`†; component `os_icon_fills_the_fixed_icon_tile`† | Implemented (WP-7.13) |
 | SPEC-0014-R91 | The icon feature shall add no webview capability and no CSP source: the webview shows the bytes as a `data:image/png` URL, which the §4.15 `img-src` already allows. Only the extension shall cross IPC toward the shell; no icon byte or extension shall be written to `localStorage`, `sessionStorage`, the console, a log, or a diagnostic. | unit `icon_cache_adds_no_storage_key`; unit `csp_policy_is_unchanged_by_icons`; inspection `icons_add_no_webview_capability` | Implemented (WP-7.13) |
 | SPEC-0014-R92 | The OS bindings shall be target-gated dependencies of `seeky-desktop` only, licensed per ADR-0022 and passing `cargo deny check`; PNG encoding shall reuse the workspace `image` crate; and every `unsafe` block shall sit in `apps/desktop/src-tauri/src/file_icon/` with a `// SAFETY:` comment, releasing each OS handle it acquires on every path. | `cargo deny check`; inspection `unsafe_is_confined_to_the_file_icon_module`; unit `windows_icon_lookup_releases_its_handles` (Windows CI) | Implemented (WP-7.13) |
+
+### 3.5 Readable provider diagnostics requirements (WP-7.14, Draft v0.11)
+
+R93–R97 are additive and refine how the data R43 already requires is laid
+out; they change no R1–R92 row. R43's named tests keep their names and assert
+the same engine values through the new view model. All rows are proven on the
+pure view model; the manual two-theme and two-locale check is the §6.4
+WP-7.14 row.
+
+| ID | Requirement | Verification | Status |
+|---|---|---|---|
+| SPEC-0014-R93 | The diagnostics surface shall show measurement records in a "Measured speed" section grouped by model, one group per distinct (`model_revision`, `variant_id`), labelled with engine identifiers only (§4.19): the `model_id` of a `ProviderSelected` event with the same `revision` when one exists, otherwise the revision, followed by the variant id. Within a group, for each provider and workload only the latest record shall be shown (greatest `measured_at_unix_s`, a tie going to the later event), so a repeated speed test replaces rather than adds lines. | unit `measurements_are_grouped_by_model_and_variant`; unit `newer_measurement_replaces_older_for_the_same_tuple`; unit `speed_group_is_labelled_with_engine_identifiers` | Open |
+| SPEC-0014-R94 | Within a group, each workload shall be one line with one cell per provider that has a record in any group, in provider-list order (§4.19), so the CPU and accelerator values for the same model and workload sit side by side. A provider with no record for that line shall show the localized "not available" value, never an estimate or a value from another model. The surface shall not mark a winner or compute a ratio (§7.8 Q1). | unit `cpu_and_gpu_measurements_sit_side_by_side_per_workload`; unit `missing_measurement_is_stated_not_estimated`; unit `speed_view_computes_no_ratio_or_winner` | Open |
+| SPEC-0014-R95 | A provider card's pill shall read "In use" while that provider is the provider of the latest `ProviderSelected` event for at least one (`model_id`, `revision`, `component`, `workload`); its "Chosen for" list and the section's chosen summary shall be derived from those latest selections only, each summary entry naming the model and component. When such a provider has a `ProviderRefused` event, its latest refusal reason shall be shown as a labelled note ("Last refusal: …") instead of the pill. A provider that is not in use keeps the v0.10 rule: a refusal is its state, otherwise the most specific listed or measured state. | unit `provider_in_use_shows_in_use_over_a_refusal`; unit `refusal_without_a_current_choice_stays_the_state`; unit `chosen_for_follows_the_latest_selection_per_model_and_workload` | Open |
+| SPEC-0014-R96 | Energy shall be stated, never estimated, with its subject named: when no record in the stream has an energy sample, the "Measured speed" section shall state once that energy use is not measured on this computer and no cell shall carry an energy line; when at least one record has a sample, each cell shall show "{value} µJ per item" or the labelled "Energy: not measured". No line shall read a bare "Not measured". | unit `energy_unavailable_everywhere_is_stated_once`; unit `energy_sample_is_shown_with_its_subject`; unit `unavailable_energy_is_stated_not_estimated` | Open |
+| SPEC-0014-R97 | Query latency shall be shown in milliseconds (the engine's microseconds divided by 1,000, at most two fraction digits, locale-formatted), as one value when p50 equals p95 and as "p50 … ms · p95 … ms" otherwise; indexing throughput keeps "{rate} items/s". | unit `query_latency_is_shown_in_milliseconds`; unit `equal_p50_and_p95_show_one_value` | Open |
 
 ## 4. Interfaces
 
@@ -1427,6 +1470,61 @@ exposes `iconFor(ext)` and `subscribe`, and is reset only by a restart. The
 result row reads it through a hook and never awaits it. No new `en`/`pt` key
 is needed: the icon is decorative and the badge label is exempt.
 
+### 4.19 Readable provider diagnostics contract (WP-7.14, Draft v0.11)
+
+`diagnosticsView(diagnostics)` keeps its signature and adds `speed` and
+`energyMeasured`; `chosen` entries gain `model`. `ProviderRow.measurements`
+is removed (the records move to `speed`), and `ProviderRow` gains `inUse` and
+`lastRefusal`. All values are engine values or message keys; the component
+formats them with the `I18n` helpers.
+
+```ts
+type ChosenEntry = { model: string; workload: Workload; provider: string };
+// model = `${model_id} · ${component}` from the latest ProviderSelected.
+
+type SpeedCell = {
+  provider: string;                       // providerLabel(), never translated
+  latency: { p50_us: number; p95_us: number } | null;
+  throughput: number | null;
+  energy: number | null;                  // µJ per item, or null
+} | null;                                 // null: no record (R94)
+
+type SpeedLine = { workload: Workload; label: MessageKey; cells: SpeedCell[] };
+type SpeedGroup = { model: string; lines: SpeedLine[] };
+// model = `${model_id ?? revision} · ${variant_id}` (R93).
+
+type DiagnosticsView = {
+  rows: ProviderRow[];
+  chosen: ChosenEntry[];
+  offer: ProviderId | null;
+  speedProviders: string[];   // column order: provider-list order, then first event
+  speed: SpeedGroup[];        // group order: first record in the stream
+  energyMeasured: boolean;    // any record with a sample (R96)
+};
+```
+
+Lines inside a group are ordered Query, then Indexing. Helpers stay pure:
+`latencyMs(us)` returns `us / 1000`; `latencyKey(latency)` returns
+`settings.provider.latencySingle` when p50 equals p95, else
+`settings.provider.latencyMs`.
+
+New or changed `en` / `pt` keys:
+
+| Key | en | pt |
+|---|---|---|
+| `settings.provider.state.inUse` | In use | Em uso |
+| `settings.provider.lastRefusal` | Last refusal: {reason} | Última recusa: {reason} |
+| `settings.provider.chosenByModel` | {model} — chosen for {workload}: {provider} | {model} — escolhido para {workload}: {provider} |
+| `settings.provider.speedTitle` | Measured speed | Velocidade medida |
+| `settings.provider.speedWorkload` | Workload | Tarefa |
+| `settings.provider.latencyMs` | p50 {p50} ms · p95 {p95} ms | p50 {p50} ms · p95 {p95} ms |
+| `settings.provider.latencySingle` | {value} ms | {value} ms |
+| `settings.provider.energyUnavailable` (changed) | Energy: not measured | Energia: não medida |
+| `settings.provider.energyNotMeasuredHere` | Energy use is not measured on this computer. | O consumo de energia não é medido neste computador. |
+
+`settings.provider.chosen` and `settings.provider.latency` become unused and
+are removed from both catalogs.
+
 ## 5. Behavior details
 
 ### 5.1 Locale resolution and changes
@@ -1832,6 +1930,25 @@ Provisional expectation, measured in WP-7.13's report and not a gate: an
 uncached Windows lookup takes at most 15 ms at P95 on the reference machine,
 and the webview map stays under 2 MiB for 256 types.
 
+### 5.16 Reading provider diagnostics (WP-7.14, R93–R97)
+
+1. The provider cards keep their order and their identity lines (id, driver,
+   library, "Chosen for"). Their pill follows R95; the measurement lines leave
+   the cards.
+2. Below the cards, "Measured speed" shows one small table per model group:
+   the first column names the workload, then one column per provider id.
+   With the embedder and reranker installed and the speed test run, the
+   embedder group has a Query and an Indexing line and the reranker group a
+   Query line, each with a CPU and a WebGPU cell.
+3. A cell shows the latency or throughput of R97; an absent record shows the
+   "not available" value. Energy follows R96; on Windows today, with no
+   counter, one sentence under the section says so.
+4. A new `provider-diagnostics` event re-derives the view; a newer record for
+   the same tuple replaces its cell in place.
+5. No line ranks the providers. Whether `Auto` uses an accelerator is the
+   engine's decision against its `auto_min_improvement` margin, shown by the
+   pill and "Chosen for", not by the speed table.
+
 ## 6. Acceptance
 
 ### 6.1 Tests
@@ -2174,6 +2291,24 @@ name the missing surface.
 | `unsafe_is_confined_to_the_file_icon_module` (inspection) | R92 |
 | `windows_icon_lookup_releases_its_handles` (Windows CI) | R92 |
 
+| **WP-7.14 (v0.11 readable provider diagnostics)** | |
+| `measurements_are_grouped_by_model_and_variant` | R93 |
+| `newer_measurement_replaces_older_for_the_same_tuple` | R93 |
+| `speed_group_is_labelled_with_engine_identifiers` | R93, R48 |
+| `cpu_and_gpu_measurements_sit_side_by_side_per_workload` | R94 |
+| `missing_measurement_is_stated_not_estimated` | R94 |
+| `speed_view_computes_no_ratio_or_winner` | R94 |
+| `provider_in_use_shows_in_use_over_a_refusal` | R95 |
+| `refusal_without_a_current_choice_stays_the_state` | R95, R43 |
+| `chosen_for_follows_the_latest_selection_per_model_and_workload` | R95 |
+| `energy_unavailable_everywhere_is_stated_once` | R96 |
+| `energy_sample_is_shown_with_its_subject` | R96 |
+| `query_latency_is_shown_in_milliseconds` | R97 |
+| `equal_p50_and_p95_show_one_value` | R97 |
+
+v0.11 claims no benchmark gate; it changes no engine behavior and no value
+the engine reports.
+
 The R88 OS tests are not hardware tests: they need only the OS of the CI
 runner that already runs the hardware-free suite, so they are `#[cfg]`-gated
 by target, not behind `hw-tests`. v0.10 claims no benchmark gate; it changes
@@ -2281,6 +2416,7 @@ shrinks to native-window and assistive-technology rows afterwards.
 | WP-7.9 | CSP: a remote script, a remote stylesheet, and `eval` are all blocked, while the app works; keyboard-only traversal of every v2 surface shows a visible focus ring in both themes; a screen reader announces the result count once per settled emission and the stage change; dialog focus is trapped and restored; reduced motion removes reorder animation; both themes and both locales pass the expanded contrast matrix |
 | WP-7.10 | Keyboard-only: open History, move through entries, activate one (the query and filters return and a search runs), delete one, clear with confirm and with cancel, open the turn-off dialog (a search committed while it is open is not recorded) and cancel (entries remain and recording resumes), then confirm and see the list empty; both themes and both locales show the query, the local time, and no untranslated string; the query field offers no history suggestions; Escape closes History before it cancels a search |
 | WP-7.13 | On Windows, a search over PDF, DOCX, XLSX, PPTX, HTML, TXT, and an unknown type shows each row's badge, then the icon Explorer shows for that type (the generic glyph for a type with no association); rows do not jump when icons arrive; light and dark both keep the badge legible over normal, hovered, and selected rows; with a screen reader, a row is read without an icon description; the same check on macOS; on Linux the generic glyph stays and nothing errors |
+| WP-7.14 | After "Test speed (CPU vs GPU)" with the embedder and reranker installed, the provider section shows one "Measured speed" table per model with CPU and WebGPU side by side and one Query line per model; running the test again replaces the values instead of adding lines; the provider chosen by `Auto` reads "In use" (a stale refusal shows only as "Last refusal: …"); with no energy counter one sentence says so and no line reads a bare "Not measured"; checked in light and dark and in `en` and `pt`. |
 
 The named manual checks that the requirement rows cite are exercised in the rows
 above: `search_stays_usable_while_indexing_and_downloading` (WP-7.4),
@@ -2444,10 +2580,22 @@ Nothing here blocks acceptance; each row picks the conservative option.
 | 5 | **Badge tones.** The tones reuse notice hues (red PDF reads like "danger"). | Reuse them: no new tokens, the pairs are already contrast-checked, and the colours match the formats' familiar ones. New `format*` tokens would be a §4.11 change for no user gain. | Acceptance reviewer | No |
 | 6 | **A setting to hide icons.** | None (ADR-0012 keeps Settings minimal); revisit only on user request. | Acceptance reviewer | No |
 
+### 7.8 v0.11 open questions (WP-7.14 readable provider diagnostics)
+
+Nothing here blocks acceptance; each row picks the conservative option.
+
+| # | Item | Chosen in this draft | Decides | Blocks acceptance? |
+|---|---|---|---|---|
+| 1 | **A "faster" marker or speed-up figure.** It would answer "which is faster" at a glance. | None. `Auto` decides with a margin (`auto_min_improvement`); a marker on any difference would contradict the engine's choice again, which is the confusion this addendum removes. The numbers sit side by side. | Acceptance reviewer | No |
+| 2 | **Refusals have no scope.** `ProviderRefused` names no model or workload, and `Auto` emits `not_faster_than_cpu` both after a losing measurement and before any measurement exists. | The UI states the latest refusal as a note on an in-use provider and claims no scope. Scoping the event and a separate "not measured yet" reason are a later SPEC-0012 revision (schema 2). | WP-7.14 / later SPEC-0012 | No |
+| 3 | **Friendly component names** ("Embedding model", "Reranker"). | Not in v0.11: component names come from manifests and are identifiers (R48); a fixed mapping would be a guess. Groups show `model_id · variant_id`. | Acceptance reviewer | No |
+| 4 | **Records that never had a selection** (for example OCR measured by the speed test before it loads). | Labelled by revision · variant (R93); still grouped and shown. | WP-7.14 | No |
+
 ## 8. Changelog
 
 | Version | Date | Change |
 |---|---|---|
+| 0.11 | 2026-12-02 | **Draft readable provider diagnostics addendum for WP-7.14 (D-0191).** Adds §2.5, §3.5 (R93–R97), §4.19, §5.16, §6.1 v0.11 tests, a §6.4 manual row, and §7.8. The advanced-diagnostics provider section groups measurements by model and variant with providers side by side, shows "In use" over a stale refusal (kept as a labelled note), derives "Chosen for" from the latest choice per model and workload, states unmeasured energy once, and shows query latency in milliseconds. UI only; no engine, shell, or schema change. R1–R92 are unchanged. Not Accepted. |
 | 0.10 | 2026-12-02 | **WP-7.13 implemented.** R87–R92 read Implemented with the §6.1 tests: `apps/desktop/src-tauri/src/file_icon/` (cache, validation, Windows and macOS providers), `src/search/fileIcons.ts`, `src/search/ResultIcon.tsx`, `tests/unit/search-file-icons.test.ts`. Doc corrections, no requirement text changed: §5.15 names the real 30 × 32 px tile (D-0190 note 2), and §4.18 records that Windows lookups are serialised by one lock (the shell's icon cache fails intermittently on concurrent first lookups). The §6.4 WP-7.13 manual row is still owed. |
 | 0.10 | 2026-12-02 | **Accepted v0.10 (delegated: llm:claude-opus-5-5@2026-12-02, 2026-12-02, ADR-0029; D-0190).** No requirement text changed at acceptance. R87–R92 stay Open for WP-7.13 (R87's code and tests are in `cb2c9e6`; recording it Implemented is WP-7.13's). Seven non-blocking findings for the implementer are in D-0190: the raw `tauri::ipc::Response` arrives as an `ArrayBuffer` that `desktop.ts` wraps in a `Uint8Array`; the existing tile is 30 × 32 px, not 32 × 32; downscale a lookup larger than 64 px; build RGBA from the icon mask when the colour bitmap has no alpha; draw the macOS icon into its own bitmap context off the main thread; coalesce in-flight lookups past the 256-entry bound too; prove handle release by counting GDI objects. R1–R86 are unchanged. |
 | 0.10 | 2026-12-02 | **Draft file-type badge and OS icon addendum for WP-7.13 (D-0189).** Adds §2.4, §3.4 (R87–R92), the `get_file_type_icon` row in §4.8.1, §4.18, §5.15, §6.1 v0.10 tests, a §6.4 manual row, and §7.7. The shell returns the OS default icon for an extension only (Windows `SHGetFileInfoW` with `SHGFI_USEFILEATTRIBUTES`, macOS `NSWorkspace`; none on Linux), cached per extension; the result row shows it in the existing icon tile after the generic glyph, plus a coloured format badge on existing token pairs. No capability, CSP, engine, or ranking change. R1–R86 are unchanged. Not Accepted. |
