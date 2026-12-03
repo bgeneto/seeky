@@ -12,6 +12,41 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Seeky now keeps a local log. Every run writes to
+  `%LOCALAPPDATA%\ai.seeky.desktop\logs` (Windows; the platform log folder
+  elsewhere): one line per engine event, rolled daily and at 10 MiB, kept for
+  7 days and at most 50 MiB. Paths are replaced by per-install tokens such as
+  `<path:1a2b3c4d.pdf>`, a panic writes a `crash-*.log` file, and `SEEKY_LOG`
+  (for example `warn,seeky_engine=debug`) sets the levels. Nothing is ever
+  uploaded. Before, release builds discarded every warning and error
+  (SPEC-0017 R1–R3, R5, R9; WP-8.6).
+- The log now opens each run with one `startup` line (app version, build,
+  git commit, OS and OS version, CPU ISA and cores, total and available RAM,
+  GPUs, NPUs, power, ORT version, provider policy and available providers,
+  the loaded model, store schema version, root/file/passage counts with
+  embedding coverage, and free disk space on the data volume), reports real
+  process RSS on Windows in `index.summary`, and warns `index.stall` when
+  files have no vector and no queued embedding job, the state behind field
+  bug F2 (SPEC-0017 R7, R10, R12; WP-8.6).
+- The log now records what changed and how indexing and search perform:
+  model loads and load failures (by error kind), provider choices and
+  refusals, governor mode and power changes, and index generations begun,
+  promoted, and collected; an `index.summary` line at most once a minute
+  while work is queued (per-lane pending, in flight, failed, settled and
+  rate, passages embedded, coverage, mode, power, memory); a
+  `search.summary` line every 15 minutes of searching and at shutdown
+  (count, failures, p50/p95 per stage); and an `index.root_unscanned`
+  warning for a folder never scanned 5 minutes after it was added
+  (SPEC-0017 R8, R10, R11, R13; WP-8.6).
+- Settings › Advanced diagnostics now has a Logs block: a "Detailed
+  logging" switch (Seeky's debug events for this run only), "Open logs
+  folder", and "Copy diagnostics", which copies the startup record, the
+  latest indexing and search summaries, and the last 200 warnings and
+  errors, all already redacted, to the clipboard; nothing is sent. Error
+  messages and folder notices the app shows are logged by message key
+  only. A full test session proves no document text, file name, query,
+  path, user, or host name reaches the log (SPEC-0017 R4, R6, R14–R16;
+  WP-8.6).
 - Single-instance enforcement on desktop via `tauri-plugin-single-instance`.
   Launching Seeky while an instance is already running now restores and focuses
   the existing main window (including from the system tray or taskbar) instead
@@ -50,6 +85,19 @@ roadmap (§6), with the date.
   restart required), and allows removing the pack in Optional packs.
 
 ### Changed
+- Advanced diagnostics now say what each refusal is about. Every
+  "not used" reason names the model, component and workload it was decided
+  for ("bekko-a8m · text · Query: Not measured yet"), and a provider card
+  lists the latest reason per scope under "Refusals" instead of one
+  "Last refusal" note. A provider that was never measured reads "Not
+  measured yet"; "Measured, but not faster than the CPU" is kept for one
+  that was measured and lost (en and pt). The speed test's probe sessions
+  no longer show up as the provider in use; afterwards the embedder is
+  reloaded under the configured policy, and only WebGPU results that really
+  ran on WebGPU, on the variant the selection looks up, are recorded.
+  Diagnostics schema 2 numbers every event (`first_seq`), so a repeated
+  choice after a reload is shown and the read and the live stream never
+  double-list an event (SPEC-0012 R47–R51, SPEC-0014 R98–R100, WP-5.12).
 - Folders refreshes less often while idle, pauses its status checks in the
   system tray, and refreshes immediately when the window returns.
 - Desktop settings, folder changes, preview actions and search history run off
@@ -176,6 +224,34 @@ roadmap (§6), with the date.
   call each. `SEEKY_INDEX_BATCH_SIZE` lets `seeky-bench` sweep the batch size.
 
 ### Fixed
+- Indexing power gating now falls back to the probed hardware power state when
+  the live governor power source is `Unknown` and checks every GPU (not only
+  `device_index == 0`) for discrete adapters; transient CPU fallback sessions
+  are released when AC power returns (SPEC-0012-R9/R52, D-0209).
+- The Settings speed-test panel now keeps the overall speedup headline (and the
+  GPU-unavailable message when WebGPU fails to run) alongside the independent
+  Query/Indexing embedder winners; `set_backend`, `set_search_history_enabled`,
+  and the tray Pause/Resume action share the serialized async settings path.
+- `walk_root` now computes missing files immediately before `PruneMissing` so
+  concurrent fast-lane inserts during a walk cannot undercount removed files.
+- Explicit `Store::shutdown` now always attempts a `TRUNCATE` WAL checkpoint so
+  the clean-shutdown stamp is written reliably after heavy indexing.
+- Model packs no longer repeat their model directory inside the asset cache.
+  The pack files (`model.json`, tokenizer, ONNX, parity) now sit directly
+  under `assets/embedding-model/<id>/<version>/` and
+  `assets/reranker-model/<id>/<version>/`, while `licenses/` keeps its own
+  path. A cache written the old way is compacted in place when the app opens,
+  before the engine resolves a model from it.
+- `seeky-bench perf` records latency at the requested progressive search
+  emission and uses Hybrid for the corresponding indexing interference run.
+  Use `--interference-corpus` to measure a separate background indexing corpus.
+- Update Calamine to 0.39.0 for RustSec advisory RUSTSEC-2026-0628,
+  which covers crashes and excessive memory use while reading malformed spreadsheets.
+- A folder nothing has been indexed from no longer reads "fully embedded
+  100 %". With no indexed document, its card now says "no documents indexed
+  yet" (pt: "nenhum documento indexado ainda"), with no percentage, bar, or
+  counts; a folder whose documents have no text still reads complete (field
+  bug F3, SPEC-0014-R32 v0.13, D-0205).
 - Search results no longer repeat the same file multiple times with different
   scores when several chunks of one file match (`crates/seeky-search`,
   SPEC-0010-R9). When the document layer is enabled (`document.enabled = true`),

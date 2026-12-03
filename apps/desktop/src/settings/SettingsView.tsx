@@ -360,26 +360,29 @@ export function SettingsView({
           <div className="setting-row">
             <div className="setting-row-text">
               <div className="setting-row-detail">
-                {embedderWinners !== null
-                  ? t("settings.benchmark.embedderWinners", {
+                {state.benchmarkReport === null
+                  ? t("settings.benchmark.hint")
+                  : (() => {
+                      const headline = benchmarkHeadline(state.benchmarkReport);
+                      return headline.pct !== undefined &&
+                        headline.factor !== undefined
+                        ? t(headline.key, {
+                            pct: headline.pct,
+                            factor: i18n.number(headline.factor),
+                          })
+                        : t(headline.key);
+                    })()}
+              </div>
+              {embedderWinners !== null &&
+                state.benchmarkReport !== null &&
+                state.benchmarkReport.weighted_speedup > 0 && (
+                  <div className="muted">
+                    {t("settings.benchmark.embedderWinners", {
                       query: t(embedderWinners.query),
                       indexing: t(embedderWinners.indexing),
-                    })
-                  : state.benchmarkReport === null
-                    ? t("settings.benchmark.hint")
-                    : (() => {
-                        const headline = benchmarkHeadline(
-                          state.benchmarkReport,
-                        );
-                        return headline.pct !== undefined &&
-                          headline.factor !== undefined
-                          ? t(headline.key, {
-                              pct: headline.pct,
-                              factor: i18n.number(headline.factor),
-                            })
-                          : t(headline.key);
-                      })()}
-              </div>
+                    })}
+                  </div>
+                )}
               {state.benchmarkReport !== null &&
                 state.benchmarkReport.components.length > 0 && (
                   <div className="muted">
@@ -387,6 +390,7 @@ export function SettingsView({
                       .filter(
                         (entry) =>
                           embedderWinners === null ||
+                          state.benchmarkReport?.weighted_speedup === 0 ||
                           entry.component !== "embedder",
                       )
                       .map((entry) => {
@@ -804,6 +808,63 @@ export function SettingsView({
 
         {open && (
           <div id="settings-diagnostics" className="diagnostics-body">
+            {/* SPEC-0017 R6, R15: the local log, read and copied only here. */}
+            <h3>{t("settings.logs.title")}</h3>
+            <p className="muted">{t("settings.logs.description")}</p>
+            <div className="setting-row">
+              <div className="setting-row-text">
+                <div id="detailed-logging-label" className="setting-row-label">
+                  {t("settings.logs.detailed")}
+                </div>
+                <p className="muted">{t("settings.logs.detailedHint")}</p>
+              </div>
+              <Switch
+                checked={state.detailedLogging === true}
+                labelledBy="detailed-logging-label"
+                stateLabel={t(
+                  state.detailedLogging === true
+                    ? "settings.logs.detailedOn"
+                    : "settings.logs.detailedOff",
+                )}
+                disabled={state.detailedLogging === null}
+                onToggle={() =>
+                  void controller.setDetailedLogging(
+                    state.detailedLogging !== true,
+                  )
+                }
+              />
+            </div>
+            <div className="logs-actions">
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => void controller.openLogsFolder()}
+              >
+                {t("settings.logs.openFolder")}
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() =>
+                  void controller.copyDiagnostics((text) =>
+                    navigator.clipboard.writeText(text),
+                  )
+                }
+              >
+                {t("settings.logs.copy")}
+              </button>
+            </div>
+            {state.diagnosticsCopied && (
+              <p className="muted" role="status">
+                {t("settings.logs.copied")}
+              </p>
+            )}
+            {state.logsError !== null && (
+              <p className="diagnostics-error" role="alert">
+                {t(state.logsError)}
+              </p>
+            )}
+
             <h3>{t("settings.engine.title")}</h3>
             <dl className="diagnostics-table">
               {engineIdentifierRows(status).map((row) => (
@@ -912,13 +973,23 @@ export function SettingsView({
                           </span>
                         </div>
                       )}
-                      {row.lastRefusal !== null && (
-                        <div className="provider-meta">
-                          <span>
-                            {t("settings.provider.lastRefusal", {
-                              reason: t(row.lastRefusal),
-                            })}
-                          </span>
+                      {row.refusals.length > 0 && (
+                        <div className="provider-meta provider-refusals">
+                          <span>{t("settings.provider.refusals")}</span>
+                          <ul>
+                            {row.refusals.map((line, index) => (
+                              // One line per scope, in first-refused order.
+                              <li key={index}>
+                                {line.scope === null || line.workload === null
+                                  ? t(line.reason)
+                                  : t("settings.provider.refusalScoped", {
+                                      scope: line.scope,
+                                      workload: t(line.workload),
+                                      reason: t(line.reason),
+                                    })}
+                              </li>
+                            ))}
+                          </ul>
                         </div>
                       )}
                     </li>

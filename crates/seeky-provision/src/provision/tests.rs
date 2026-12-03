@@ -11,8 +11,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use seeky_core::{
-    ASSET_MANIFEST_SCHEMA_VERSION, AssetClass, AssetEntry, AssetId, AssetManifest, CapabilityKind,
-    CapabilityState, CpuIsaLevel, FileRole, LicenseStatus, PlatformArch, PlatformOs,
+    ASSET_MANIFEST_SCHEMA_VERSION, AssetClass, AssetEntry, AssetFile, AssetId, AssetManifest,
+    CapabilityKind, CapabilityState, CpuIsaLevel, FileRole, LicenseStatus, PlatformArch,
+    PlatformOs,
 };
 
 use super::*;
@@ -770,6 +771,48 @@ fn apply_installs_verified_assets() {
     assert!(capabilities.is_ready(CapabilityKind::Ocr));
     // The installed system is idempotent: a second plan has nothing to do.
     assert!(harness.plan(&provisioner).expect("plan").is_empty());
+}
+
+// Regression: the shipped model pack also carries `licenses/` outside its
+// model directory. A fresh install roots the model files at the version
+// directory instead of repeating `models/<kind>/<name>/<revision>/`.
+#[test]
+fn model_pack_with_licences_installs_at_the_version_root() {
+    let mut harness = Harness::new();
+    let license_path = "licenses/example/LICENSE.txt";
+    let license_body = b"MIT".to_vec();
+    let embedder_index = harness
+        .manifest
+        .assets
+        .iter()
+        .position(|asset| asset.class == AssetClass::EmbeddingModel)
+        .expect("embedder");
+    harness.manifest.assets[embedder_index]
+        .files
+        .push(AssetFile {
+            role: FileRole::License,
+            path: license_path.to_owned(),
+            bytes: license_body.len() as u64,
+            sha256: crate::fixture::digest_bytes(&license_body),
+        });
+    harness.bodies.insert(license_path.to_owned(), license_body);
+    harness.serve_bodies();
+
+    let provisioner = harness.provisioner();
+    install_everything(&harness, &provisioner);
+
+    let embedder = harness.asset("embed/example-multilingual/2026.12");
+    let directory = harness.version_dir(&embedder);
+    assert!(directory.join("model.json").is_file());
+    assert_eq!(
+        provisioner.file_path(&embedder.id, FileRole::ModelJson),
+        Some(directory.join("model.json"))
+    );
+    assert!(directory.join(license_path).is_file());
+    assert!(
+        !directory.join("models").exists(),
+        "the model directory is the version directory"
+    );
 }
 
 // SPEC-0013-R14: insufficient space fails before any request.
@@ -1634,6 +1677,72 @@ impl ProvisionEventSink for CorruptOnInstall {
                 corrupt(&path);
             }
         }
+    }
+}
+
+// Regression: an older build recorded the model directory under the version
+// directory. Opening the provisioner compacts the files and the metadata.
+#[test]
+fn open_compacts_a_duplicated_model_directory() {
+    let mut harness = Harness::new();
+    let mut model = harness.asset("embed/example-multilingual/2026.12");
+    let license_path = "licenses/example/LICENSE.txt";
+    let license_body = b"MIT".to_vec();
+    model.files.push(AssetFile {
+        role: FileRole::License,
+        path: license_path.to_owned(),
+        bytes: license_body.len() as u64,
+        sha256: crate::fixture::digest_bytes(&license_body),
+    });
+    harness.bodies.insert(license_path.to_owned(), license_body);
+
+    let paths = harness.paths();
+    let directory = harness.version_dir(&model);
+    let mut files = Vec::new();
+    for file in &model.files {
+        let body = harness.body(&file.path).expect("the harness serves it");
+        let target = directory.join(&file.path);
+        fs::create_dir_all(target.parent().expect("file parent")).expect("directories");
+        fs::write(&target, &body).expect("write the legacy file");
+        files.push(InstalledFile {
+            role: file.role,
+            rel_path: file.path.clone(),
+            bytes: file.bytes,
+            sha256: file.sha256,
+        });
+    }
+    let mut metadata = ProvisionedMetadata::empty("stable");
+    metadata.assets.push(InstalledAsset {
+        id: model.id.clone(),
+        class: model.class,
+        version: model.version.clone(),
+        files,
+        installed_at_unix_s: 1,
+    });
+    crate::cache::write_metadata(&paths, &metadata).expect("write the legacy metadata");
+
+    let _provisioner = harness.provisioner();
+
+    for file in &model.files {
+        let relative = crate::cache::relative_file_path(&model, file);
+        assert!(
+            directory.join(&relative).is_file(),
+            "{} did not move to the version root",
+            file.role.as_str()
+        );
+    }
+    assert!(
+        !directory.join("models").exists(),
+        "the repeated model directory is gone"
+    );
+    let read = crate::cache::read_metadata(&paths).expect("the metadata reads");
+    let record = read.asset(&model.id).expect("the asset record");
+    for file in &record.files {
+        assert!(
+            !file.rel_path.starts_with("models/"),
+            "the metadata still repeats the model directory: {}",
+            file.rel_path
+        );
     }
 }
 

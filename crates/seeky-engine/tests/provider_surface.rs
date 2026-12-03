@@ -9,8 +9,8 @@ mod common;
 
 use common::{NoopEvents, TestDir, lexical_engine, write_documents};
 use seeky_engine::{
-    Engine, EngineError, MAX_RETAINED_PROVIDER_EVENTS, ProviderEvent, ProviderEventSink,
-    ProviderKind, ProviderPolicy, ProviderRefusal, ProviderState, SearchRequest,
+    Engine, EngineError, MAX_RETAINED_PROVIDER_EVENTS, ProviderEvent, ProviderKind, ProviderPolicy,
+    ProviderRefusal, ProviderState, SearchRequest, SequencedProviderEventSink,
 };
 use std::sync::{Arc, Mutex};
 
@@ -20,13 +20,13 @@ fn open_engine(test_dir: &TestDir) -> Result<Engine, Box<dyn std::error::Error>>
 
 #[derive(Default)]
 struct CaptureSink {
-    events: Mutex<Vec<ProviderEvent>>,
+    events: Mutex<Vec<(u64, ProviderEvent)>>,
 }
 
-impl ProviderEventSink for CaptureSink {
-    fn on_provider_event(&self, event: &ProviderEvent) {
+impl SequencedProviderEventSink for CaptureSink {
+    fn on_provider_event(&self, seq: u64, event: &ProviderEvent) {
         if let Ok(mut events) = self.events.lock() {
-            events.push(event.clone());
+            events.push((seq, event.clone()));
         }
     }
 }
@@ -71,7 +71,7 @@ fn provider_events_forward_and_diagnostics_are_bounded() -> common::TestResult {
     let test_dir = TestDir::new("provider-forwarding")?;
     let engine = open_engine(&test_dir)?;
     let sink = Arc::new(CaptureSink::default());
-    engine.set_provider_event_sink(Arc::clone(&sink) as Arc<dyn ProviderEventSink>);
+    engine.set_provider_event_sink(Arc::clone(&sink) as Arc<dyn SequencedProviderEventSink>);
     let total = MAX_RETAINED_PROVIDER_EVENTS + 5;
     for index in 0..total {
         engine.emit_provider_event_for_test(&ProviderEvent::CompiledCacheMiss {
@@ -79,9 +79,19 @@ fn provider_events_forward_and_diagnostics_are_bounded() -> common::TestResult {
             variant_id: format!("variant-{index}"),
         });
     }
-    assert_eq!(sink.events.lock().expect("sink").len(), total);
+    let forwarded = sink.events.lock().expect("sink").clone();
+    assert_eq!(forwarded.len(), total);
+    assert!(
+        forwarded.windows(2).all(|pair| pair[1].0 == pair[0].0 + 1),
+        "events reach the shell in sequence order (R47)"
+    );
     let diagnostics = engine.provider_diagnostics();
     assert_eq!(diagnostics.events.len(), MAX_RETAINED_PROVIDER_EVENTS);
+    assert_eq!(
+        diagnostics.first_seq,
+        forwarded[total - MAX_RETAINED_PROVIDER_EVENTS].0,
+        "first_seq numbers the oldest retained event (R47)"
+    );
     engine.shutdown()?;
     Ok(())
 }
@@ -169,8 +179,8 @@ fn status_keys(status: &seeky_engine::EngineStatus) -> Vec<String> {
 
 struct NoopProviderSink;
 
-impl ProviderEventSink for NoopProviderSink {
-    fn on_provider_event(&self, _event: &ProviderEvent) {}
+impl SequencedProviderEventSink for NoopProviderSink {
+    fn on_provider_event(&self, _seq: u64, _event: &ProviderEvent) {}
 }
 
 // SPEC-0012-R12: a policy change persists, applies to sessions created
@@ -234,6 +244,7 @@ fn forwarded_refusals_carry_public_identifiers_only() -> common::TestResult {
     engine.emit_provider_event_for_test(&ProviderEvent::ProviderRefused {
         provider: seeky_engine::ProviderId::cpu(),
         reason: ProviderRefusal::NotProvisioned,
+        scope: None,
     });
     let json = serde_json::to_string(&engine.provider_diagnostics())?;
     for banned in [

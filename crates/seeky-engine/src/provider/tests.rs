@@ -312,7 +312,7 @@ fn auto_is_cpu_only_without_measurements() {
     assert!(
         decision
             .refusals
-            .contains(&(npu(), ProviderRefusal::NotFasterThanCpu)),
+            .contains(&(Workload::Query, npu(), ProviderRefusal::NotMeasured)),
         "the unmeasured provider is reported: {:?}",
         decision.refusals
     );
@@ -534,14 +534,37 @@ fn no_indexing_selection_when_indexing_is_paused() {
 }
 
 struct CaptureProviderSink {
-    events: StdMutex<Vec<ProviderEvent>>,
+    events: StdMutex<Vec<(u64, ProviderEvent)>>,
 }
 
-impl ProviderEventSink for CaptureProviderSink {
-    fn on_provider_event(&self, event: &ProviderEvent) {
+impl CaptureProviderSink {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            events: StdMutex::new(Vec::new()),
+        })
+    }
+
+    fn events(&self) -> Vec<(u64, ProviderEvent)> {
+        self.events
+            .lock()
+            .map(|events| events.clone())
+            .unwrap_or_default()
+    }
+}
+
+impl SequencedProviderEventSink for CaptureProviderSink {
+    fn on_provider_event(&self, seq: u64, event: &ProviderEvent) {
         if let Ok(mut events) = self.events.lock() {
-            events.push(event.clone());
+            events.push((seq, event.clone()));
         }
+    }
+}
+
+fn unscoped_refusal(reason: ProviderRefusal) -> ProviderEvent {
+    ProviderEvent::ProviderRefused {
+        provider: npu(),
+        reason,
+        scope: None,
     }
 }
 
@@ -550,17 +573,12 @@ impl ProviderEventSink for CaptureProviderSink {
 #[test]
 fn forwarded_events_reach_the_shell_sink() {
     let log = ProviderEvents::default();
-    let sink = Arc::new(CaptureProviderSink {
-        events: StdMutex::new(Vec::new()),
-    });
-    log.install(Arc::clone(&sink) as Arc<dyn ProviderEventSink>);
-    log.emit_refusal_once(npu(), ProviderRefusal::NotProvisioned);
+    let sink = CaptureProviderSink::new();
+    log.install(Arc::clone(&sink) as Arc<dyn SequencedProviderEventSink>);
+    log.emit(unscoped_refusal(ProviderRefusal::NotProvisioned));
     assert_eq!(
-        *sink.events.lock().expect("sink"),
-        vec![ProviderEvent::ProviderRefused {
-            provider: npu(),
-            reason: ProviderRefusal::NotProvisioned,
-        }]
+        sink.events(),
+        vec![(0, unscoped_refusal(ProviderRefusal::NotProvisioned))]
     );
     let diagnostics = log.diagnostics();
     assert_eq!(
@@ -570,14 +588,181 @@ fn forwarded_events_reach_the_shell_sink() {
     assert_eq!(diagnostics.events.len(), 1);
 }
 
-// SPEC-0012-R11: a refusal puts one event on the wire per process, per tuple.
+// SPEC-0012-R47: a load decision's refusals name the component about to load
+// and the workload whose selection refused the provider.
 #[test]
-fn refusal_is_emitted_once_per_process() {
+fn refusal_from_selection_names_component_and_workload() {
+    let decision = decide(
+        &ProviderSettings::default(),
+        ProviderPolicy::Auto,
+        &cpu_profile(),
+        &measured_npu(),
+        &MeasurementTable::empty(),
+        GovernorHint::default(),
+        true,
+    );
+    let events = refusal_events(&decision.refusals, "embed/model", "r1", "text");
+    let scoped: Vec<(Workload, ProviderRefusal, String)> = events
+        .iter()
+        .filter_map(|event| match event {
+            ProviderEvent::ProviderRefused {
+                provider,
+                reason,
+                scope: Some(scope),
+            } if *provider == npu() => {
+                assert_eq!(scope.model_id, "embed/model");
+                assert_eq!(scope.revision, "r1");
+                Some((scope.workload, *reason, scope.component.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        scoped,
+        vec![
+            (Workload::Query, ProviderRefusal::NotMeasured, "text".into()),
+            (
+                Workload::Indexing,
+                ProviderRefusal::NotMeasured,
+                "text".into()
+            ),
+        ],
+        "one scoped refusal per workload: {events:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .all(|event| matches!(event, ProviderEvent::ProviderRefused { scope: Some(_), .. })),
+        "every selection refusal is scoped"
+    );
+}
+
+// SPEC-0012-R47: refusals are reported with every load decision, never once
+// per process, so a repeated or changed reason reaches the shell again.
+#[test]
+fn refusals_are_reported_with_every_load_decision() {
     let log = ProviderEvents::default();
-    log.emit_refusal_once(npu(), ProviderRefusal::NotProvisioned);
-    log.emit_refusal_once(npu(), ProviderRefusal::NotProvisioned);
-    log.emit_refusal_once(npu(), ProviderRefusal::ParityFailed);
-    assert_eq!(log.len(), 2);
+    let refusals = [(Workload::Query, npu(), ProviderRefusal::NotMeasured)];
+    log.emit_all(refusal_events(&refusals, "m", "r1", "text"));
+    log.emit_all(refusal_events(&refusals, "m", "r1", "text"));
+    let changed = [(Workload::Query, npu(), ProviderRefusal::NotFasterThanCpu)];
+    log.emit_all(refusal_events(&changed, "m", "r1", "text"));
+    assert_eq!(log.len(), 3, "each load decision reports its refusals");
+}
+
+// SPEC-0012-R47: events are numbered under the retention lock, forwarded in
+// order, and the envelope's `first_seq` names the oldest retained event.
+#[test]
+fn diagnostics_events_carry_monotonic_sequence_numbers() {
+    let log = ProviderEvents::default();
+    assert_eq!(log.diagnostics().first_seq, 0, "an empty log starts at 0");
+    let sink = CaptureProviderSink::new();
+    log.install(Arc::clone(&sink) as Arc<dyn SequencedProviderEventSink>);
+    let total = MAX_RETAINED_PROVIDER_EVENTS + 4;
+    for index in 0..total {
+        log.emit(ProviderEvent::CompiledCacheMiss {
+            provider: npu(),
+            variant_id: format!("variant-{index}"),
+        });
+    }
+    let seqs: Vec<u64> = sink.events().iter().map(|(seq, _)| *seq).collect();
+    let expected: Vec<u64> = (0..total as u64).collect();
+    assert_eq!(seqs, expected, "forwarded in sequence order, never reused");
+    let diagnostics = log.diagnostics();
+    assert_eq!(diagnostics.first_seq, 4, "four oldest events were evicted");
+    match &diagnostics.events[0] {
+        ProviderEvent::CompiledCacheMiss { variant_id, .. } => {
+            assert_eq!(variant_id, "variant-4", "events[0] has number first_seq");
+        }
+        other => panic!("unexpected first event: {other:?}"),
+    }
+}
+
+// SPEC-0012-R49: a shared-session component whose workloads chose different
+// providers serves CPU and reports `WorkloadSplit` for the winner, scoped to
+// the workload it won.
+#[test]
+fn split_selection_reports_workload_split_for_the_winning_workload() {
+    let decision = decide(
+        &ProviderSettings::default(),
+        ProviderPolicy::Auto,
+        &profile(vec![discrete_intel()], PowerState::Ac),
+        &measured_webgpu(),
+        &mixed_webgpu_table(),
+        GovernorHint::default(),
+        true,
+    );
+    assert_eq!(
+        decision.shared_policy(),
+        ProviderPolicy::Explicit(ProviderKind::Cpu)
+    );
+    let split: Vec<_> = decision
+        .shared_session_refusals()
+        .into_iter()
+        .filter(|(_, _, reason)| *reason == ProviderRefusal::WorkloadSplit)
+        .collect();
+    assert_eq!(
+        split,
+        vec![(Workload::Indexing, webgpu(), ProviderRefusal::WorkloadSplit)]
+    );
+    assert!(
+        !decision
+            .refusals
+            .iter()
+            .any(|(_, _, reason)| *reason == ProviderRefusal::WorkloadSplit),
+        "the text embedder's own refusals carry no split (R52)"
+    );
+}
+
+// SPEC-0012-R49: selections that agree report no `WorkloadSplit`.
+#[test]
+fn agreeing_selections_report_no_workload_split() {
+    let mut faster = mixed_webgpu_table();
+    faster.records[1].metric = WorkloadMetric::QueryLatency {
+        p50_us: 1_000,
+        p95_us: 1_500,
+    };
+    let decision = decide(
+        &ProviderSettings::default(),
+        ProviderPolicy::Auto,
+        &profile(vec![discrete_intel()], PowerState::Ac),
+        &measured_webgpu(),
+        &faster,
+        GovernorHint::default(),
+        true,
+    );
+    assert_eq!(
+        decision.shared_policy(),
+        ProviderPolicy::Explicit(ProviderKind::WebGpu)
+    );
+    assert!(
+        !decision
+            .shared_session_refusals()
+            .iter()
+            .any(|(_, _, reason)| *reason == ProviderRefusal::WorkloadSplit)
+    );
+}
+
+// SPEC-0012-R49: a decision that selected one workload (indexing paused)
+// reports no `WorkloadSplit`.
+#[test]
+fn paused_indexing_reports_no_workload_split() {
+    let decision = decide(
+        &ProviderSettings::default(),
+        ProviderPolicy::Auto,
+        &profile(vec![discrete_intel()], PowerState::Ac),
+        &measured_webgpu(),
+        &mixed_webgpu_table(),
+        GovernorHint::default(),
+        false,
+    );
+    assert_eq!(decision.selections.len(), 1);
+    assert!(
+        !decision
+            .shared_session_refusals()
+            .iter()
+            .any(|(_, _, reason)| *reason == ProviderRefusal::WorkloadSplit)
+    );
 }
 
 // SPEC-0012-R11: diagnostics are bounded, newest kept, oldest dropped.
@@ -610,7 +795,12 @@ fn provider_diagnostics_are_bounded() {
 #[test]
 fn engine_events_carry_no_paths_or_content() {
     let log = ProviderEvents::default();
-    log.emit_refusal_once(npu(), ProviderRefusal::PowerPolicy);
+    log.emit_all(refusal_events(
+        &[(Workload::Indexing, npu(), ProviderRefusal::PowerPolicy)],
+        "embed/model",
+        "r1",
+        "text",
+    ));
     let json = serde_json::to_string(&log.diagnostics()).expect("serialize diagnostics");
     for banned in ["C:\\", "/home/", "\\\\?\\", "Documents", "Users"] {
         assert!(
@@ -888,7 +1078,7 @@ fn explicit_webgpu_and_backend_webgpu_resolve_to_webgpu_with_cpu_fallback() {
         decision
             .refusals
             .iter()
-            .any(|(id, reason)| *id == webgpu() && *reason == ProviderRefusal::NotProvisioned)
+            .any(|(_, id, reason)| *id == webgpu() && *reason == ProviderRefusal::NotProvisioned)
     );
 }
 

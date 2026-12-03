@@ -8,6 +8,7 @@ mod analyzer;
 mod capability;
 mod chunker;
 mod config_snapshot;
+mod diagnostics;
 mod engine;
 pub mod extraction;
 mod generations;
@@ -49,9 +50,10 @@ pub use seeky_core::{
     ProviderBenchmarkReport, ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId,
     ProviderKind, ProviderPolicy, ProviderRefusal, ProviderState, ProvisionCapabilities,
     QueryCacheConfig, QueryEmbeddingProbe, QueryEmbeddingTiming, RankedOutcome, RankingDiagnostics,
-    ReindexScope, Root, RootCoverage, RootId, SearchHit, SearchMode, SearchOptions, SearchOutcome,
-    SearchRequest, SearchResponse, SearchSessionOptions, SearchStage, SearchTelemetry,
-    SearchUpdate, SessionId, StageTiming, Supersession, ThirdPartyNotices, Workload,
+    RefusalScope, ReindexScope, Root, RootCoverage, RootId, SearchHit, SearchMode, SearchOptions,
+    SearchOutcome, SearchRequest, SearchResponse, SearchSessionOptions, SearchStage,
+    SearchTelemetry, SearchUpdate, SequencedProviderEventSink, SessionId, StageTiming,
+    Supersession, ThirdPartyNotices, Workload,
 };
 pub use seeky_provision::{
     AssetRepair, ProvisionEvent, ProvisionEventSink, ProvisionSnapshot, RepairOutcome,
@@ -60,10 +62,18 @@ pub use seeky_provision::{
 // WP-3.9: the shell and the engine tests name the analyzer route through
 // `seeky-engine`, so they never depend on `seeky-store` directly.
 pub use seeky_store::{AnalyzerLanguage, AnalyzerPolicy, AnalyzerRouting};
+// SPEC-0017-R7: the startup record names the store schema an open engine
+// runs on (an open migrates to it or refuses a newer one) and the ONNX
+// Runtime binding.
+pub use seeky_infer::ORT_LABEL;
+pub use seeky_store::LATEST_SCHEMA_VERSION as STORE_SCHEMA_VERSION;
 pub use session::{
     SearchPoll, SearchSession, SessionError, SessionFailure, SessionFailureCause, SessionMessage,
     SessionOutcome,
 };
+
+#[doc(hidden)]
+pub use generations::disable_backfill_for_test;
 
 pub type Error = EngineError;
 pub type Result<T> = std::result::Result<T, EngineError>;

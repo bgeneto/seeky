@@ -248,8 +248,8 @@ fn torn_or_stale_metadata_resolves_nothing() {
     );
 }
 
-// SPEC-0013-R22: the published packs nest their files below the asset
-// directory (`models/<kind>/<name>/<revision>/model.json`, licences under
+// SPEC-0013-R22: a record written by an older build nests its files below the
+// asset directory (`models/<kind>/<name>/<revision>/model.json`, licences under
 // `licenses/`). The model directory a Model Manifest v1 load takes is the one
 // that holds the installed `model.json`, not the asset root — returning the
 // root made every model load fail, so no backend could be chosen and the

@@ -50,6 +50,7 @@ function CoverageBlock({ coverage }: { coverage: CoverageView }) {
 
   const counts =
     coverage.state !== "not_ready" &&
+    coverage.state !== "not_indexed" &&
     coverage.total !== null &&
     coverage.embedded !== null
       ? t("folders.coverage.counts", {

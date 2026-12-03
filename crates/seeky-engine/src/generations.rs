@@ -17,6 +17,18 @@ use seeky_core::{
     StoreError,
 };
 use seeky_store::{Store, WriteCommand};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Test hook: when set, [`backfill_active`] queues nothing, so a test can hold
+/// the field-bug F2 state (files with no vector and no semantic job) open
+/// (SPEC-0017-R12). Process-wide; only a test binary of its own sets it.
+static BACKFILL_DISABLED: AtomicBool = AtomicBool::new(false);
+
+/// Turn the active-generation backfill off for the rest of the process.
+#[doc(hidden)]
+pub fn disable_backfill_for_test() {
+    BACKFILL_DISABLED.store(true, Ordering::SeqCst);
+}
 
 /// Enqueue one semantic job per file that still lacks a vector in `generation`.
 ///
@@ -87,7 +99,7 @@ fn building_text(store: &Store) -> Result<Option<GenerationId>> {
 /// on every open writes nothing once the backlog is queued. Returns how many
 /// files it queued.
 pub(crate) fn backfill_active(store: &Store) -> Result<usize> {
-    if building_text(store)?.is_some() {
+    if BACKFILL_DISABLED.load(Ordering::SeqCst) || building_text(store)?.is_some() {
         return Ok(0);
     }
     let targets = {
@@ -102,6 +114,66 @@ pub(crate) fn backfill_active(store: &Store) -> Result<usize> {
         (active, snapshot.backfill_targets(active)?)
     };
     enqueue_semantic(store, targets.0, targets.1)
+}
+
+/// Files the active generation has no vector for and no pending semantic
+/// job (SPEC-0017-R12): work nothing will ever do. `None` while a `building`
+/// generation exists (it is the one being filled) or the active generation has
+/// no embedding space; otherwise the generation and the file count.
+///
+/// The F2 backfill queues these at open and at every model load, so a count
+/// above zero at run time means a path that strands files again.
+pub(crate) fn unqueued_backlog(store: &Store) -> Result<Option<(GenerationId, usize)>> {
+    if building_text(store)?.is_some() {
+        return Ok(None);
+    }
+    let snapshot = store.read()?;
+    let Some(active) = snapshot
+        .text()
+        .filter(|text| text.space_key.is_some())
+        .map(|text| text.generation)
+    else {
+        return Ok(None);
+    };
+    let files = snapshot.backfill_targets(active)?.len();
+    Ok((files > 0).then_some((active, files)))
+}
+
+/// Throttles and de-duplicates the R12 warning: the check runs at most once
+/// per [`StallMonitor::INTERVAL_MS`], and a warning repeats only when the
+/// stranded count changes.
+#[derive(Debug, Default)]
+pub(crate) struct StallMonitor {
+    next_check_ms: i64,
+    reported: Option<usize>,
+}
+
+impl StallMonitor {
+    /// The shortest time between two checks.
+    pub(crate) const INTERVAL_MS: i64 = 60_000;
+
+    /// Whether a check is due at `now_ms`; a due check arms the next one.
+    pub(crate) fn due(&mut self, now_ms: i64) -> bool {
+        if now_ms < self.next_check_ms {
+            return false;
+        }
+        self.next_check_ms = now_ms.saturating_add(Self::INTERVAL_MS);
+        true
+    }
+
+    /// The count to warn about after a check found `count` stranded files:
+    /// `Some` once per distinct non-zero count; zero re-arms the warning.
+    pub(crate) fn observe(&mut self, count: usize) -> Option<usize> {
+        if count == 0 {
+            self.reported = None;
+            return None;
+        }
+        if self.reported == Some(count) {
+            return None;
+        }
+        self.reported = Some(count);
+        Some(count)
+    }
 }
 
 /// Resume the text channel's background build, if there is one (R34, R38),
@@ -169,5 +241,36 @@ pub(crate) fn try_promote(store: &Store) -> Result<Option<GenerationId>> {
             GenerationConflict::BelowCoverage(_) | GenerationConflict::NotCaughtUp(_),
         )) => Ok(None),
         Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // SPEC-0017-R12: at most one check per interval.
+    #[test]
+    fn stall_checks_are_throttled_to_the_interval() {
+        let mut monitor = StallMonitor::default();
+        assert!(monitor.due(1_000));
+        assert!(!monitor.due(1_000 + StallMonitor::INTERVAL_MS - 1));
+        assert!(monitor.due(1_000 + StallMonitor::INTERVAL_MS));
+    }
+
+    // SPEC-0017-R12: one warning per distinct stranded count; a cleared
+    // backlog re-arms it.
+    #[test]
+    fn stall_warning_repeats_only_when_the_count_changes() {
+        let mut monitor = StallMonitor::default();
+        assert_eq!(monitor.observe(0), None);
+        assert_eq!(monitor.observe(4_630), Some(4_630));
+        assert_eq!(monitor.observe(4_630), None, "same count, no repeat");
+        assert_eq!(monitor.observe(12), Some(12), "a new count warns again");
+        assert_eq!(monitor.observe(0), None);
+        assert_eq!(
+            monitor.observe(12),
+            Some(12),
+            "cleared, then stranded again"
+        );
     }
 }

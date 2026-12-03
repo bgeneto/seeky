@@ -52,6 +52,22 @@ export function summaryText(i18n: I18n, summary: IndexSummary): string {
 }
 
 /** The text of a notice, from its key or its index summary. */
+/**
+ * The level and key `log_ui_event` writes for one shown error or notice
+ * (SPEC-0017-R14), or `null` for anything it does not log. Only the key
+ * leaves the view; its interpolated values (which may name a folder) never do.
+ */
+export function uiLogEntry(
+  shown: Notice | MessageKey,
+): { level: "info" | "error"; key: string } | null {
+  const key =
+    typeof shown === "string" ? shown : "key" in shown ? shown.key : null;
+  if (key === null) return null;
+  if (key.startsWith("errors.")) return { level: "error", key };
+  if (key.startsWith("folders.notice.")) return { level: "info", key };
+  return null;
+}
+
 export function noticeText(i18n: I18n, notice: Notice): string {
   return "summary" in notice
     ? summaryText(i18n, notice.summary)

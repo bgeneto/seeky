@@ -465,8 +465,11 @@ export type RepairOutcome = {
 // §10.4.6). Every value arrives from the engine unchanged and is rendered as
 // engine data, never as translated copy.
 
-/** The schema this build understands; a newer value hides the detail. */
-export const PROVIDER_DIAGNOSTICS_SCHEMA_VERSION = 1;
+/** The newest schema this build understands (SPEC-0012 v0.9, R47). */
+export const PROVIDER_DIAGNOSTICS_SCHEMA_VERSION = 2;
+
+/** Every schema this build interprets; any other hides the detail (R98). */
+export const SUPPORTED_PROVIDER_DIAGNOSTICS_SCHEMAS: readonly number[] = [1, 2];
 
 /** Execution-provider identity (SPEC-0012 §4.1), serialized by `label()`. */
 export type ProviderKind =
@@ -492,7 +495,17 @@ export type ProviderRefusal =
   | "not_faster_than_cpu"
   | "power_policy"
   | "load_failed"
-  | "licence_refused";
+  | "licence_refused"
+  | "not_measured"
+  | "workload_split";
+
+/** The component and workload a refusal was decided for (SPEC-0012-R47). */
+export type RefusalScope = {
+  model_id: string;
+  revision: string;
+  component: string;
+  workload: Workload;
+};
 
 /** Roll-up state of one provider (SPEC-0012 §4.2, §5.1). */
 export type ProviderState =
@@ -560,7 +573,14 @@ export type ProviderEvent =
         provider: ProviderId;
       };
     }
-  | { provider_refused: { provider: ProviderId; reason: ProviderRefusal } }
+  | {
+      provider_refused: {
+        provider: ProviderId;
+        reason: ProviderRefusal;
+        /** Absent on schema 1 and on a refusal not tied to a component. */
+        scope?: RefusalScope;
+      };
+    }
   | { gpu_tier_offered: { provider: ProviderId } }
   | { compiled_cache_hit: { provider: ProviderId; variant_id: string } }
   | { compiled_cache_miss: { provider: ProviderId; variant_id: string } };
@@ -576,6 +596,11 @@ export type ProviderAvailability = {
 /** The versioned provider diagnostic surface (SPEC-0012 §4.3). */
 export type ProviderDiagnostics = {
   schema_version: number;
+  /**
+   * Schema 2: the engine's sequence number of `events[0]`; each later event
+   * is `first_seq + index` (SPEC-0012-R47). Absent on schema 1.
+   */
+  first_seq?: number;
   events: ProviderEvent[];
   /** Present on the command's initial read (SPEC-0014-R43). */
   providers?: ProviderAvailability[];

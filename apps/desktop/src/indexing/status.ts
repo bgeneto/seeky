@@ -65,7 +65,8 @@ export function displayRatio(ratio: number): number {
   return Math.floor(ratio * 1000) / 1000;
 }
 
-export type CoverageState = "unknown" | "not_ready" | "partial" | "complete";
+export type CoverageState =
+  "unknown" | "not_ready" | "not_indexed" | "partial" | "complete";
 
 export type CoverageView = {
   state: CoverageState;
@@ -86,6 +87,7 @@ export type CoverageView = {
 const COVERAGE_KEYS: Record<CoverageState, MessageKey> = {
   unknown: "folders.coverage.notReported",
   not_ready: "folders.coverage.notReady",
+  not_indexed: "folders.coverage.notIndexed",
   partial: "folders.coverage.partial",
   complete: "folders.coverage.complete",
 };
@@ -94,7 +96,10 @@ const COVERAGE_KEYS: Record<CoverageState, MessageKey> = {
  * The per-root coverage state (SPEC-0014-R32, SPEC-0013-R19).
  *
  * A missing generation is the "semantic not ready" state; an empty root is
- * complete; nothing here is an error state.
+ * complete, unless the shell says it holds no indexed document, which is the
+ * "not indexed yet" state (F3, SPEC-0014-R32 v0.13): the engine's `1.0` for a
+ * root with no passages never reads as "fully embedded 100 %" for a folder
+ * nothing was indexed from. Nothing here is an error state.
  */
 export function coverageView(
   coverage:
@@ -106,6 +111,8 @@ export function coverageView(
       }
     | null
     | undefined,
+  /** The root's indexed document count, when the caller knows it. */
+  documents?: number,
 ): CoverageView {
   if (!coverage) {
     return {
@@ -135,6 +142,8 @@ export function coverageView(
   let state: CoverageState;
   if (generationId === null) {
     state = "not_ready";
+  } else if (total === 0 && documents === 0) {
+    state = "not_indexed";
   } else if (total === 0) {
     state = "complete";
   } else if (ratio !== null && ratio >= 1) {
@@ -146,7 +155,9 @@ export function coverageView(
   // Without a generation there is nothing to measure: the row shows the
   // localized state and its explanation, never `0 %`, an empty bar, or `0 of 0`
   // counts (SPEC-0014-R32, §5.9; F2 of the 2026-12-01 validation).
-  const measurable = state !== "not_ready" && ratio !== null;
+  // Nothing indexed is likewise nothing to measure: no `100 %`, no full bar.
+  const measurable =
+    state !== "not_ready" && state !== "not_indexed" && ratio !== null;
   return {
     state,
     stateKey: COVERAGE_KEYS[state],

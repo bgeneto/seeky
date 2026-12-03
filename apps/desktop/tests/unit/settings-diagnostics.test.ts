@@ -125,7 +125,7 @@ describe("provider diagnostics rows (SPEC-0014 R43)", () => {
 
   test("diagnostics_schema_unknown_hides_detail", async () => {
     const fake = fakeDesktopTransport({
-      providerDiagnostics: { schema_version: 2, events: [measuredQuery] },
+      providerDiagnostics: { schema_version: 3, events: [measuredQuery] },
     });
     const controller = createSettingsController(
       createDesktopApi(fake.transport),

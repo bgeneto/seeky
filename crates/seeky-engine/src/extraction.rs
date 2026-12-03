@@ -227,13 +227,12 @@ fn from_text(format: DocumentFormat, text: String, bytes: u64) -> ExtractedDocum
     document
 }
 
-/// The process's resident bytes where a safe source exists.
+/// The process's resident bytes where an audited or safe source exists.
 ///
-/// Linux exposes them in `/proc/self/status`; every other platform reports `0`
-/// ("unknown"), exactly as [`crate::indexing::UnknownMemory`] documents for the
-/// governor, because reading the resident size elsewhere needs an unaudited OS
-/// call and SPEC-0001 §5.3 allows none here. The guard's retained-bytes floor is
-/// the platform-independent half of the cap.
+/// Linux reads `VmRSS` from `/proc/self/status`; Windows reads the working set
+/// from `K32GetProcessMemoryInfo` (audited in SPEC-0001 §5.3). Every other
+/// platform reports `0` ("unknown"), matching [`crate::indexing::UnknownMemory`].
+/// The guard's retained-bytes floor is the platform-independent half of the cap.
 #[derive(Debug, Default)]
 pub struct ProcessMemory;
 
@@ -243,7 +242,11 @@ impl MemoryGauge for ProcessMemory {
         {
             resident_bytes().unwrap_or(0)
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        {
+            windows_rss::resident_bytes().unwrap_or(0)
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
         {
             0
         }
@@ -265,6 +268,63 @@ fn resident_bytes() -> Option<u64> {
         .parse()
         .ok()?;
     kilobytes.checked_mul(1024)
+}
+
+#[cfg(windows)]
+mod windows_rss {
+    use std::ffi::c_void;
+
+    /// `PROCESS_MEMORY_COUNTERS` from psapi.h: documented field order and
+    /// widths; `cb` must hold the structure's size before the call.
+    #[repr(C)]
+    #[derive(Default)]
+    struct ProcessMemoryCounters {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+    }
+
+    // SAFETY: declarations match `HANDLE GetCurrentProcess()` (processthreadsapi.h)
+    // and `BOOL K32GetProcessMemoryInfo(HANDLE, PPROCESS_MEMORY_COUNTERS, DWORD)`
+    // (psapi.h) in kernel32 under the `system` calling convention. Audited in
+    // SPEC-0001 §5.3.
+    #[allow(unsafe_code)]
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn K32GetProcessMemoryInfo(
+            process: *mut c_void,
+            counters: *mut ProcessMemoryCounters,
+            cb: u32,
+        ) -> i32;
+    }
+
+    /// Current process working set in bytes, or `None` if the call fails.
+    #[allow(unsafe_code)]
+    pub(super) fn resident_bytes() -> Option<u64> {
+        let size = u32::try_from(std::mem::size_of::<ProcessMemoryCounters>()).ok()?;
+        let mut counters = ProcessMemoryCounters {
+            cb: size,
+            ..ProcessMemoryCounters::default()
+        };
+        // SAFETY: `GetCurrentProcess` returns an always-valid pseudo-handle
+        // that needs no closing. `K32GetProcessMemoryInfo` writes only into
+        // the caller-owned `ProcessMemoryCounters` whose byte size is passed
+        // in both `cb` and the third argument; `counters` is a live,
+        // zero-initialised local and nothing retains the pointer afterwards.
+        // Audited in SPEC-0001 §5.3.
+        let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &raw mut counters, size) };
+        (ok != 0)
+            .then(|| u64::try_from(counters.working_set_size).ok())
+            .flatten()
+    }
 }
 
 /// The canonical extension of a format, for tests and diagnostics.
@@ -653,5 +713,18 @@ mod tests {
             class_of(Path::new("a.PDF")),
             Some((DocumentFormat::Pdf, FileClass::Document))
         );
+    }
+
+    // SPEC-0017-R10 / SPEC-0007-R31: ProcessMemory reports a non-zero resident
+    // set size on supported platforms (Windows and Linux) so `index.summary`
+    // does not log `rss_mb=0`.
+    #[test]
+    fn process_memory_reads_nonzero_on_supported_platforms() {
+        if cfg!(any(windows, target_os = "linux")) {
+            assert!(
+                ProcessMemory.used_bytes() > 0,
+                "resident bytes should be positive on Windows/Linux"
+            );
+        }
     }
 }

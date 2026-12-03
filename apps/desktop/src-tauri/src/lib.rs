@@ -15,10 +15,16 @@ use std::time::{Duration, Instant};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State};
 
+mod diagnostics;
 mod file_icon;
 mod first_run;
+mod log_commands;
+#[cfg(test)]
+mod log_privacy_tests;
+mod logging;
 mod projections;
 mod sessions;
+mod system_info;
 mod tray;
 
 use sessions::{CancelOutcome, SearchFilters, SessionRegistry};
@@ -44,6 +50,17 @@ async fn run_blocking<T: Send + 'static>(
     tauri::async_runtime::spawn_blocking(run)
         .await
         .map_err(|error| format!("{command} task failed: {error}"))?
+}
+
+// Async commands can overlap. Serialize mutations that publish persisted
+// settings and replace runtime state so an older write cannot win in memory.
+pub(crate) async fn run_settings_change<T: Send + 'static>(
+    command: &'static str,
+    run: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    static SETTINGS: tauri::async_runtime::Mutex<()> = tauri::async_runtime::Mutex::const_new(());
+    let _guard = SETTINGS.lock().await;
+    run_blocking(command, run).await
 }
 
 #[tauri::command]
@@ -125,7 +142,7 @@ async fn set_root_watching(
 #[tauri::command]
 async fn set_backend(state: State<'_, Engine>, backend: String) -> Result<EngineStatus, String> {
     let engine = state.inner().clone();
-    run_blocking("set_backend", move || {
+    run_settings_change("set_backend", move || {
         engine
             .set_backend_from_str(&backend)
             .map_err(|error| error.to_string())
@@ -378,7 +395,7 @@ async fn search_history_enabled(state: State<'_, Engine>) -> Result<bool, String
 #[tauri::command]
 async fn set_search_history_enabled(state: State<'_, Engine>, enabled: bool) -> Result<(), String> {
     let engine = state.inner().clone();
-    run_blocking("set_search_history_enabled", move || {
+    run_settings_change("set_search_history_enabled", move || {
         engine
             .set_search_history_enabled(enabled)
             .map_err(|error| error.to_string())
@@ -535,14 +552,19 @@ const PROVISION_APP_VERSION: &str = match option_env!("SEEKY_RELEASE_VERSION") {
     None => env!("CARGO_PKG_VERSION"),
 };
 
-/// Open the provisioner over the embedded manifest and attach it to the engine
-/// (SPEC-0013-R17–R19, WP-6.8). The provisioner never runs until the user
-/// installs a pack or the first-run plan is applied.
-fn attach_provisioning(
-    engine: &Engine,
-    data_dir: &Path,
-    app: tauri::AppHandle,
-) -> anyhow::Result<()> {
+/// An open provisioner and the link that will attach it to the engine.
+struct OpenedProvisioning {
+    provisioner: Provisioner,
+    link: Arc<ProvisioningLink>,
+}
+
+/// Open the provisioner over the embedded manifest (SPEC-0013-R17–R19,
+/// WP-6.8). The provisioner never runs until the user installs a pack or the
+/// first-run plan is applied.
+///
+/// This runs before [`Engine::open`] so the provisioner can compact an older
+/// cache layout before the engine resolves any model path from it.
+fn open_provisioning(data_dir: &Path, app: tauri::AppHandle) -> anyhow::Result<OpenedProvisioning> {
     let bytes = embedded_manifest_bytes(DEFAULT_CHANNEL)
         .context("the embedded asset manifest is missing")?;
     let manifest = parse_manifest(bytes).context("the embedded asset manifest is invalid")?;
@@ -571,26 +593,19 @@ fn attach_provisioning(
     provisioner
         .load_manifest()
         .context("load the embedded asset manifest")?;
-    link.attach(Arc::new(provisioner));
-    engine.attach_provisioning(link);
-    Ok(())
+    Ok(OpenedProvisioning { provisioner, link })
 }
 
-fn init_startup_logging() {
-    if cfg!(debug_assertions)
-        || std::env::var_os("SEEKY_STARTUP_LOG").is_some_and(|value| value == "1")
-    {
-        let _ = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::INFO)
-            .with_target(true)
-            .with_writer(std::io::stderr)
-            .try_init();
-    }
+/// Attach an open provisioner to the engine.
+fn attach_provisioning(engine: &Engine, opened: OpenedProvisioning) {
+    opened.link.attach(Arc::new(opened.provisioner));
+    engine.attach_provisioning(opened.link);
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    init_startup_logging();
+    // SPEC-0017-R1: the log file is in place before Tauri and the engine.
+    logging::init();
     let app_started = Instant::now();
     tracing::info!(target: "seeky::startup", step = "app.run_enter");
     let mut builder = tauri::Builder::default();
@@ -621,6 +636,21 @@ pub fn run() {
             let events = Arc::new(TauriEvents {
                 app: app.handle().clone(),
             });
+            // Open provisioning before the engine so an older asset cache is
+            // compacted before any model path is resolved from it.
+            let step = Instant::now();
+            let provisioning = match open_provisioning(&data_dir, app.handle().clone()) {
+                Ok(opened) => Some(opened),
+                Err(error) => {
+                    let _ = app.emit("provisioning-unavailable", error.to_string());
+                    None
+                }
+            };
+            tracing::info!(
+                target: "seeky::startup",
+                step = "setup.open_provisioning",
+                elapsed_ms = step.elapsed().as_millis() as u64,
+            );
             let step = Instant::now();
             let engine = Engine::open(config, events).context("open seeky engine")?;
             tracing::info!(
@@ -628,15 +658,9 @@ pub fn run() {
                 step = "setup.engine_open",
                 elapsed_ms = step.elapsed().as_millis() as u64,
             );
-            let step = Instant::now();
-            if let Err(error) = attach_provisioning(&engine, &data_dir, app.handle().clone()) {
-                let _ = app.emit("provisioning-unavailable", error.to_string());
+            if let Some(opened) = provisioning {
+                attach_provisioning(&engine, opened);
             }
-            tracing::info!(
-                target: "seeky::startup",
-                step = "setup.attach_provisioning",
-                elapsed_ms = step.elapsed().as_millis() as u64,
-            );
             spawn_startup_show_fallback(app.handle().clone(), app_started, engine.clone());
             // SPEC-0014 §4.8.2: the `provider-diagnostics` and `index-event`
             // channels. Additive to the frozen v1 `index-progress`/`index-health`
@@ -645,6 +669,8 @@ pub fn run() {
                 app.handle().clone(),
             )));
             projections::spawn_index_event_forwarder(&engine, app.handle().clone());
+            // SPEC-0017-R7: what this run is on, off the setup thread.
+            diagnostics::spawn_startup_record(engine.clone(), data_dir.clone());
             app.manage(engine);
             app.manage(Arc::new(SessionRegistry::default()));
             // SPEC-0014-R88/R89: OS file-type icons, cached per extension.
@@ -720,6 +746,12 @@ pub fn run() {
             first_run::apply_first_run,
             first_run::repair_assets,
             file_icon::get_file_type_icon,
+            // SPEC-0017 R6, R14, R15: the log's desktop surface.
+            log_commands::log_ui_event,
+            log_commands::get_diagnostics_text,
+            log_commands::open_logs_folder,
+            log_commands::get_detailed_logging,
+            log_commands::set_detailed_logging,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

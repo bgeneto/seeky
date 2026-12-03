@@ -89,6 +89,9 @@ impl SessionRunner for ResilientRunner {
 
     fn set_accelerator_allowed(&mut self, allowed: bool) {
         self.accelerator_allowed = allowed;
+        if allowed && !self.failed {
+            self.fallback = None;
+        }
     }
 
     fn serving_cpu_fallback(&self) -> bool {
@@ -209,5 +212,41 @@ mod tests {
         );
         assert!(runner.run(inputs(), &outputs()).is_err());
         assert_eq!(fallbacks.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn reallowing_accelerator_drops_transient_cpu_fallback_session() {
+        let armed = Arc::new(AtomicBool::new(true));
+        let created = Arc::new(AtomicUsize::new(0));
+        let created_clone = Arc::clone(&created);
+        let mut runner = ResilientRunner::new(
+            Box::new(FakeRunner::embedding(
+                ProviderKind::WebGpu,
+                Workload::Indexing,
+                2,
+            )),
+            Box::new(move || {
+                created_clone.fetch_add(1, Ordering::SeqCst);
+                Ok(Box::new(FakeRunner::embedding(
+                    ProviderKind::Cpu,
+                    Workload::Indexing,
+                    2,
+                )))
+            }),
+            Box::new(|| {}),
+            armed,
+        );
+        runner.set_accelerator_allowed(false);
+        assert!(runner.serving_cpu_fallback());
+        let _ = runner.run(inputs(), &outputs()).expect("cpu fallback");
+        assert_eq!(created.load(Ordering::SeqCst), 1);
+        assert!(runner.fallback.is_some());
+
+        // Returning to AC drops the transient CPU fallback session.
+        runner.set_accelerator_allowed(true);
+        assert!(!runner.serving_cpu_fallback());
+        assert!(runner.fallback.is_none());
+        let _ = runner.run(inputs(), &outputs()).expect("webgpu resumed");
+        assert_eq!(created.load(Ordering::SeqCst), 1);
     }
 }
