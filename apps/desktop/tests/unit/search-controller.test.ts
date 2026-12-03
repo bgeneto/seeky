@@ -528,7 +528,7 @@ describe("capabilities and the stage line (SPEC-0014 R24, R25)", () => {
     fake.emit(0, makeUpdate({ sequence: 0, hits: [] }));
     assert.equal(
       statusLine(controller.getState())?.key,
-      "search.status.searchingStage",
+      "search.status.refining",
     );
     fake.emit(
       0,

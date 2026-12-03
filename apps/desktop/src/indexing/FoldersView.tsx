@@ -70,10 +70,16 @@ function CoverageBlock({ coverage }: { coverage: CoverageView }) {
     <div className="coverage-block">
       <div className="coverage-line">
         <span>{t("folders.coverage.label")}</span>
-        <span className={`coverage-state ${coverage.state}`}>
-          {t(coverage.stateKey)}
-        </span>
-        {percent !== null && (
+        {counts !== null && <span className="coverage-counts">{counts}</span>}
+        {/* One statement plus the bar when complete; the adjective and the
+            percentage only earn their place when something is missing
+            (F23 of the 2026-12-03 critique). */}
+        {coverage.state !== "complete" && (
+          <span className={`coverage-state ${coverage.state}`}>
+            {t(coverage.stateKey)}
+          </span>
+        )}
+        {percent !== null && coverage.state !== "complete" && (
           <span className="coverage-percent">{percent}</span>
         )}
         {coverage.barPercent !== null && (
@@ -85,7 +91,6 @@ function CoverageBlock({ coverage }: { coverage: CoverageView }) {
           </span>
         )}
       </div>
-      {counts !== null && <span className="coverage-counts">{counts}</span>}
       {coverage.state === "not_ready" && (
         <p className="coverage-detail">
           {t("folders.coverage.notReadyDetail")}
@@ -298,35 +303,34 @@ export function FoldersView({
             </span>
           </div>
         </div>
-        <div className="health-grid health-metrics">
-          <div>
-            <span>{t("folders.health.pending")}</span>
-            <strong>{i18n.number(view.health.pending)}</strong>
-          </div>
-          <div>
-            <span>{t("folders.health.skipped")}</span>
-            <strong>{i18n.number(view.health.skipped)}</strong>
-          </div>
-          <div>
-            <span>{t("folders.health.errors")}</span>
-            <strong>{i18n.number(view.health.errors)}</strong>
-          </div>
-          <div>
-            <span>{t("folders.health.lastIndexed")}</span>
-            <strong>
-              {view.health.lastIndexedAt === null
-                ? t("common.time.never")
-                : i18n.dateTime(view.health.lastIndexedAt)}
-            </strong>
-          </div>
-          <div>
-            <span>{t("folders.health.issues")}</span>
-            <strong>
-              {t("folders.health.extractionIssues", {
-                count: view.health.extractionIssues,
-              })}
-            </strong>
-          </div>
+        {/* One line answers "is my content indexed?"; the full metric grid was
+            a dashboard the product forbids (ADR-0012, F3). */}
+        <div className="health-summary">
+          <span>
+            {t("folders.health.lastIndexed")}:{" "}
+            {view.health.lastIndexedAt === null
+              ? t("common.time.never")
+              : i18n.dateTime(view.health.lastIndexedAt)}
+          </span>
+          <span>
+            {t("folders.health.errors")}: {i18n.number(view.health.errors)}
+          </span>
+          {view.health.pending > 0 && (
+            <span>
+              {t("folders.health.pending")}: {i18n.number(view.health.pending)}
+            </span>
+          )}
+          {view.health.skipped > 0 && (
+            <span>
+              {t("folders.health.skipped")}: {i18n.number(view.health.skipped)}
+            </span>
+          )}
+          {view.health.extractionIssues > 0 && (
+            <span>
+              {t("folders.health.issues")}:{" "}
+              {i18n.number(view.health.extractionIssues)}
+            </span>
+          )}
         </div>
         {view.health.indexing && view.progress && (
           <div className="health-current">
@@ -469,8 +473,10 @@ export function FoldersView({
         />
       )}
 
-      <div className="type-panel">
-        <div className="panel-heading">{t("folders.supported.title")}</div>
+      <details className="type-panel types-disclosure">
+        <summary className="panel-heading">
+          {t("folders.supported.title")}
+        </summary>
         <div className="type-grid">
           {SUPPORTED_TYPES.map(([label, detail]) => (
             <div className="type-chip" key={label}>
@@ -479,7 +485,7 @@ export function FoldersView({
             </div>
           ))}
         </div>
-      </div>
+      </details>
 
       <div className="callout">
         <Icon name="database" />

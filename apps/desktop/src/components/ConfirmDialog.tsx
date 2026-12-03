@@ -73,13 +73,18 @@ export function ConfirmDialog({
         <h3 id={`${id}-title`}>{title}</h3>
         <p id={`${id}-body`}>{body}</p>
         <div className="history-dialog-actions">
-          <button ref={cancelRef} type="button" onClick={onCancel}>
+          <button
+            ref={cancelRef}
+            type="button"
+            className="secondary"
+            onClick={onCancel}
+          >
             {cancelLabel}
           </button>
           <button
             ref={confirmRef}
             type="button"
-            className="primary"
+            className="danger"
             onClick={onConfirm}
           >
             {confirmLabel}

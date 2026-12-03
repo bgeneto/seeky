@@ -18,8 +18,6 @@ import {
   filterErrorControl,
   filterErrorKey,
   filterLabelKey,
-  filterModeKey,
-  filterReportText,
   type FilterChip,
   type FilterDraft,
   type FilterError,
@@ -238,18 +236,6 @@ export function FilterBar({ controller, roots, history }: FilterBarProps) {
         </div>
       )}
 
-      {notices.report !== null && (
-        <div className="filter-report">
-          <span role="status">
-            {filterReportText(i18n, notices.report)} ·{" "}
-            {t(filterModeKey(notices.report.mode))}
-          </span>
-          {notices.incomplete && (
-            <span className="filter-hint">{t("search.filter.incomplete")}</span>
-          )}
-        </div>
-      )}
-
       {open && (
         <div
           id="search-filter-panel"
@@ -259,72 +245,71 @@ export function FilterBar({ controller, roots, history }: FilterBarProps) {
           aria-describedby={describedBy("empty")}
         >
           <div className="filter-fields">
-            <div className="filter-field">
-              <label>
-                <span>{t("search.filter.extension.label")}</span>
-                <input
-                  type="text"
-                  ref={extensionRef}
-                  value={extensionText}
-                  placeholder={t("search.filter.extension.placeholder")}
-                  onChange={(event) => setExtensionText(event.target.value)}
-                  onBlur={commitExtensions}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") {
-                      event.preventDefault();
-                      apply();
-                    }
-                  }}
-                  aria-label={t("search.filter.extension.label")}
-                  aria-invalid={
-                    state.filterErrors.includes("extensionGrammar") || undefined
+            <label className="filter-field">
+              <span>{t("search.filter.extension.label")}</span>
+              <input
+                type="text"
+                ref={extensionRef}
+                value={extensionText}
+                placeholder={t("search.filter.extension.placeholder")}
+                onChange={(event) => setExtensionText(event.target.value)}
+                onBlur={commitExtensions}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    apply();
                   }
-                  aria-describedby={describedBy("extensionGrammar")}
-                  spellCheck={false}
+                }}
+                aria-label={t("search.filter.extension.label")}
+                aria-invalid={
+                  state.filterErrors.includes("extensionGrammar") || undefined
+                }
+                aria-describedby={describedBy("extensionGrammar")}
+                spellCheck={false}
+              />
+            </label>
+
+            <div
+              className="filter-field filter-field-pair"
+              role="group"
+              aria-label={t("search.filter.date.label")}
+            >
+              <label>
+                <span>{t("search.filter.date.afterLabel")}</span>
+                <input
+                  type="date"
+                  lang={formattingLocale(i18n.locale)}
+                  ref={modifiedAfterRef}
+                  value={draft.modifiedAfter}
+                  onChange={(event) =>
+                    update({ modifiedAfter: event.target.value })
+                  }
+                  aria-label={t("search.filter.date.afterLabel")}
+                  aria-invalid={
+                    state.filterErrors.includes("dateOrder") || undefined
+                  }
+                  aria-describedby={describedBy("dateOrder")}
+                />
+              </label>
+              <label>
+                <span>{t("search.filter.date.beforeLabel")}</span>
+                <input
+                  type="date"
+                  lang={formattingLocale(i18n.locale)}
+                  value={draft.modifiedBefore}
+                  onChange={(event) =>
+                    update({ modifiedBefore: event.target.value })
+                  }
+                  aria-label={t("search.filter.date.beforeLabel")}
+                  aria-invalid={
+                    state.filterErrors.includes("dateOrder") || undefined
+                  }
+                  aria-describedby={describedBy("dateOrder")}
                 />
               </label>
             </div>
 
-            <fieldset className="filter-field">
-              <legend>{t("search.filter.date.label")}</legend>
-              <div className="filter-pair">
-                <label>
-                  <span>{t("search.filter.date.after")}</span>
-                  <input
-                    type="date"
-                    lang={formattingLocale(i18n.locale)}
-                    ref={modifiedAfterRef}
-                    value={draft.modifiedAfter}
-                    onChange={(event) =>
-                      update({ modifiedAfter: event.target.value })
-                    }
-                    aria-label={t("search.filter.date.afterLabel")}
-                    aria-invalid={
-                      state.filterErrors.includes("dateOrder") || undefined
-                    }
-                    aria-describedby={describedBy("dateOrder")}
-                  />
-                </label>
-                <label>
-                  <span>{t("search.filter.date.before")}</span>
-                  <input
-                    type="date"
-                    lang={formattingLocale(i18n.locale)}
-                    value={draft.modifiedBefore}
-                    onChange={(event) =>
-                      update({ modifiedBefore: event.target.value })
-                    }
-                    aria-label={t("search.filter.date.beforeLabel")}
-                    aria-invalid={
-                      state.filterErrors.includes("dateOrder") || undefined
-                    }
-                    aria-describedby={describedBy("dateOrder")}
-                  />
-                </label>
-              </div>
-            </fieldset>
-
-            <div className="filter-field">
+            <div className="filter-field filter-field-pair">
               <label>
                 <span>{t("search.filter.folder.label")}</span>
                 <select
@@ -367,97 +352,102 @@ export function FilterBar({ controller, roots, history }: FilterBarProps) {
               </label>
             </div>
 
-            <fieldset className="filter-field">
-              <legend>{t("search.filter.size.label")}</legend>
-              <div className="filter-pair filter-size">
-                <label>
-                  <span>{t("search.filter.size.min")}</span>
-                  <span className="filter-size-row">
-                    <input
-                      type="number"
-                      ref={sizeMinRef}
-                      min="0"
-                      step="any"
-                      value={draft.minSize.value}
-                      onChange={(event) =>
-                        update({
-                          minSize: {
-                            ...draft.minSize,
-                            value: event.target.value,
-                          },
-                        })
-                      }
-                      aria-label={t("search.filter.size.minLabel")}
-                      aria-invalid={
-                        state.filterErrors.includes("sizeOrder") || undefined
-                      }
-                      aria-describedby={describedBy("sizeOrder")}
-                    />
-                    <select
-                      value={draft.minSize.unit}
-                      onChange={(event) =>
-                        update({
-                          minSize: {
-                            ...draft.minSize,
-                            unit: event.target.value as SizeUnit,
-                          },
-                        })
-                      }
-                      aria-label={t("search.filter.size.minUnit")}
-                    >
-                      {SIZE_UNITS.map((unit) => (
-                        <option key={unit} value={unit}>
-                          {t(SIZE_UNIT_KEYS[unit])}
-                        </option>
-                      ))}
-                    </select>
-                  </span>
-                </label>
-                <label>
-                  <span>{t("search.filter.size.max")}</span>
-                  <span className="filter-size-row">
-                    <input
-                      type="number"
-                      min="0"
-                      step="any"
-                      value={draft.maxSize.value}
-                      onChange={(event) =>
-                        update({
-                          maxSize: {
-                            ...draft.maxSize,
-                            value: event.target.value,
-                          },
-                        })
-                      }
-                      aria-label={t("search.filter.size.maxLabel")}
-                      aria-invalid={
-                        state.filterErrors.includes("sizeOrder") || undefined
-                      }
-                      aria-describedby={describedBy("sizeOrder")}
-                    />
-                    <select
-                      value={draft.maxSize.unit}
-                      onChange={(event) =>
-                        update({
-                          maxSize: {
-                            ...draft.maxSize,
-                            unit: event.target.value as SizeUnit,
-                          },
-                        })
-                      }
-                      aria-label={t("search.filter.size.maxUnit")}
-                    >
-                      {SIZE_UNITS.map((unit) => (
-                        <option key={unit} value={unit}>
-                          {t(SIZE_UNIT_KEYS[unit])}
-                        </option>
-                      ))}
-                    </select>
-                  </span>
-                </label>
-              </div>
-            </fieldset>
+            <div
+              className="filter-field filter-field-pair"
+              role="group"
+              aria-label={t("search.filter.size.label")}
+            >
+              <label>
+                <span>{t("search.filter.size.minLabel")}</span>
+                <span className="filter-size-row">
+                  <input
+                    type="number"
+                    ref={sizeMinRef}
+                    min="0"
+                    step="any"
+                    value={draft.minSize.value}
+                    onChange={(event) =>
+                      update({
+                        minSize: {
+                          ...draft.minSize,
+                          value: event.target.value,
+                        },
+                      })
+                    }
+                    aria-label={t("search.filter.size.minLabel")}
+                    aria-invalid={
+                      state.filterErrors.includes("sizeOrder") || undefined
+                    }
+                    aria-describedby={describedBy("sizeOrder")}
+                  />
+                  <select
+                    value={draft.minSize.unit}
+                    onChange={(event) =>
+                      update({
+                        minSize: {
+                          ...draft.minSize,
+                          unit: event.target.value as SizeUnit,
+                        },
+                      })
+                    }
+                    aria-label={t("search.filter.size.minUnit")}
+                  >
+                    {SIZE_UNITS.map((unit) => (
+                      <option key={unit} value={unit}>
+                        {t(SIZE_UNIT_KEYS[unit])}
+                      </option>
+                    ))}
+                  </select>
+                </span>
+              </label>
+              <label>
+                <span>{t("search.filter.size.maxLabel")}</span>
+                <span className="filter-size-row">
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={draft.maxSize.value}
+                    onChange={(event) =>
+                      update({
+                        maxSize: {
+                          ...draft.maxSize,
+                          value: event.target.value,
+                        },
+                      })
+                    }
+                    aria-label={t("search.filter.size.maxLabel")}
+                    aria-invalid={
+                      state.filterErrors.includes("sizeOrder") || undefined
+                    }
+                    aria-describedby={describedBy("sizeOrder")}
+                  />
+                  <select
+                    value={draft.maxSize.unit}
+                    onChange={(event) =>
+                      update({
+                        maxSize: {
+                          ...draft.maxSize,
+                          unit: event.target.value as SizeUnit,
+                        },
+                      })
+                    }
+                    aria-label={t("search.filter.size.maxUnit")}
+                  >
+                    {SIZE_UNITS.map((unit) => (
+                      <option key={unit} value={unit}>
+                        {t(SIZE_UNIT_KEYS[unit])}
+                      </option>
+                    ))}
+                  </select>
+                </span>
+              </label>
+            </div>
           </div>
+
+          {notices.incomplete && (
+            <p className="filter-note">{t("search.filter.incomplete")}</p>
+          )}
 
           {state.filterErrors.length > 0 && (
             <div className="filter-errors">

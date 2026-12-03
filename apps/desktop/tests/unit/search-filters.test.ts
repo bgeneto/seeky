@@ -556,4 +556,37 @@ describe("filter drafts are in memory only (SPEC-0014-R41)", () => {
       );
     }
   });
+
+  // F1 of the 2026-12-03 critique: leaving Search drops the filter, so a list
+  // the filter produced must not stay behind with no chip and no way to clear
+  // it. An unfiltered list still survives the view switch.
+  test("returning_to_search_drops_a_list_that_a_filter_produced", async () => {
+    const fake = fakeSearchApi();
+    const controller = createSearchController(fake.api);
+    controller.setDraft("needle");
+    controller.setFilterDraft(draft({ extensions: ["pdf"] }));
+    await controller.applyFilters();
+    fake.emit(0, makeUpdate({ sequence: 0, hits: [makeHit("a", 1)] }));
+    assert.equal(controller.rows().length, 1);
+
+    controller.leave();
+
+    const state = controller.getState();
+    assert.equal(state.filters, null);
+    assert.equal(state.view, null);
+    assert.deepEqual(controller.rows(), []);
+  });
+
+  test("returning_to_search_keeps_an_unfiltered_list", async () => {
+    const fake = fakeSearchApi();
+    const controller = createSearchController(fake.api);
+    controller.setDraft("needle");
+    await controller.submit();
+    fake.emit(0, makeUpdate({ sequence: 0, hits: [makeHit("a", 1)] }));
+    assert.equal(controller.rows().length, 1);
+
+    controller.leave();
+
+    assert.equal(controller.rows().length, 1);
+  });
 });

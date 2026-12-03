@@ -480,9 +480,12 @@ describe("delete and clear history (SPEC-0014-R77)", () => {
     const { fake } = await mountSearchWithHistory(entries, "en");
     const { user } = await openHistory("en");
 
-    const deleteButtons = screen.getAllByRole("button", {
-      name: en["search.history.action.delete"],
-    });
+    // The per-row control is pointer-only: a listbox option may not contain a
+    // focusable button, so Delete on the selected row is the keyboard path
+    // (F25). Sighted mouse users still get the visible control.
+    const deleteButtons = screen.getAllByTitle(
+      en["search.history.action.delete"],
+    );
     await user.click(deleteButtons[0]);
 
     assert.equal(

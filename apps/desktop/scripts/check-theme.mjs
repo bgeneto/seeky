@@ -172,6 +172,10 @@ export const TEXT_PAIRS = [
     ["onAccent"],
     ["accent", "accentHover"],
   ),
+  // The destructive confirm: danger text on its tint at rest, onAccent on the
+  // solid danger fill on hover.
+  ...pairs("text", "danger button", ["danger"], [["bg", "dangerBg"]]),
+  ...pairs("text", "danger button hover", ["onAccent"], ["danger"]),
   ...pairs("text", "error banner", ["danger"], [["bg", "dangerBg"]]),
   ...pairs("text", "notice banner", ["success"], [["bg", "successBg"]]),
   ...pairs(
