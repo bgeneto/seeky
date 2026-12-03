@@ -32,15 +32,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let started = Instant::now();
     let document = service.extract(&input, &limits, &CancelToken::new())?;
     println!(
-        "{{\"elapsed_ms\":{},\"file_bytes\":{},\"pages\":{},\"chars\":{},\"blocks\":{},\"complete\":{},\"next_page\":{:?},\"reason\":{:?}}}",
-        started.elapsed().as_millis(),
-        document.stats.bytes_read,
-        document.stats.pages,
-        document.stats.chars,
-        document.stats.blocks,
-        document.partial.coverage.complete,
-        document.partial.coverage.next_page,
-        document.partial.coverage.reason,
+        "{}",
+        serde_json::json!({
+            "elapsed_ms": started.elapsed().as_millis(),
+            "file_bytes": document.stats.bytes_read,
+            "pages": document.stats.pages,
+            "chars": document.stats.chars,
+            "blocks": document.stats.blocks,
+            "complete": document.partial.coverage.complete,
+            "next_page": document.partial.coverage.next_page,
+            "reason": document.partial.coverage.reason,
+        })
     );
     Ok(())
 }
