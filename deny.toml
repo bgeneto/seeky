@@ -97,9 +97,11 @@ deny = [
         "tauri-plugin-dialog",
         "tauri-plugin-fs",
         "tauri-plugin-opener",
+        "tauri-plugin-single-instance",
     ] },
     { crate = "tauri-plugin-dialog", wrappers = ["seeky-desktop"] },
     { crate = "tauri-plugin-opener", wrappers = ["seeky-desktop"] },
+    { crate = "tauri-plugin-single-instance", wrappers = ["seeky-desktop"] },
 
     # --- Owners of heavy dependencies (SPEC-0001 R13) ---------------------
     { crate = "rusqlite", wrappers = ["seeky-store"] },

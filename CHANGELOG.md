@@ -12,6 +12,10 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Single-instance enforcement on desktop via `tauri-plugin-single-instance`.
+  Launching Seeky while an instance is already running now restores and focuses
+  the existing main window (including from the system tray or taskbar) instead
+  of opening a second process.
 - Removing a folder now asks first. The ✕ on a folder card opens a dialog
   that names the folder, says how many indexed documents leave the search
   index, and that files on disk are not touched; focus starts on Cancel,

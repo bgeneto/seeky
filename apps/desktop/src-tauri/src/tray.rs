@@ -84,12 +84,38 @@ fn is_portuguese_env() -> bool {
     false
 }
 
+/// The three window operations required to bring a hidden or minimized main
+/// window back to the foreground (faked in tests).
+trait RestoreWindow {
+    fn unminimize(&self);
+    fn show(&self);
+    fn set_focus(&self);
+}
+
+impl RestoreWindow for tauri::WebviewWindow {
+    fn unminimize(&self) {
+        let _ = tauri::WebviewWindow::unminimize(self);
+    }
+
+    fn show(&self) {
+        let _ = tauri::WebviewWindow::show(self);
+    }
+
+    fn set_focus(&self) {
+        let _ = tauri::WebviewWindow::set_focus(self);
+    }
+}
+
+fn restore_and_focus(window: &impl RestoreWindow) {
+    window.unminimize();
+    window.show();
+    window.set_focus();
+}
+
 /// Show, unminimize, and focus the main window.
 pub(crate) fn show_and_focus_main(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
+        restore_and_focus(&window);
     }
 }
 
@@ -223,5 +249,34 @@ mod tests {
         assert_ne!(en.pause, pt.pause);
         assert_ne!(en.resume, pt.resume);
         assert_ne!(en.exit, pt.exit);
+    }
+
+    #[test]
+    fn restore_and_focus_unminimizes_shows_then_focuses() {
+        use std::cell::RefCell;
+
+        struct RecordingWindow {
+            calls: RefCell<Vec<&'static str>>,
+        }
+
+        impl RestoreWindow for RecordingWindow {
+            fn unminimize(&self) {
+                self.calls.borrow_mut().push("unminimize");
+            }
+
+            fn show(&self) {
+                self.calls.borrow_mut().push("show");
+            }
+
+            fn set_focus(&self) {
+                self.calls.borrow_mut().push("set_focus");
+            }
+        }
+
+        let window = RecordingWindow {
+            calls: RefCell::new(Vec::new()),
+        };
+        restore_and_focus(&window);
+        assert_eq!(*window.calls.borrow(), ["unminimize", "show", "set_focus"]);
     }
 }

@@ -484,7 +484,17 @@ fn attach_provisioning(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    // Register the single-instance plugin first so secondary launches exit
+    // before any other plugin or `setup()` runs, restoring the primary window
+    // from the tray or taskbar instead.
+    #[cfg(desktop)]
+    {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            tray::show_and_focus_main(app);
+        }));
+    }
+    builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
@@ -780,5 +790,28 @@ mod tests {
         let config = include_str!("../tauri.conf.json");
         assert!(config.contains("default-src 'self'"));
         assert!(!config.contains("unsafe-eval"));
+    }
+
+    /// `tauri-plugin-single-instance` must be registered before every other
+    /// plugin so a secondary launch hands control to the primary instance and
+    /// exits before `setup()` or other plugins initialize.
+    #[test]
+    fn single_instance_plugin_is_registered_first() {
+        let source = include_str!("lib.rs");
+        let run_fn = source
+            .split("pub fn run()")
+            .nth(1)
+            .expect("run() definition exists");
+        let single_instance = run_fn
+            .find("tauri_plugin_single_instance::init")
+            .expect("single-instance plugin is registered");
+        let opener = run_fn
+            .find("tauri_plugin_opener::init")
+            .expect("opener plugin is registered");
+        let dialog = run_fn
+            .find("tauri_plugin_dialog::init")
+            .expect("dialog plugin is registered");
+        assert!(single_instance < opener);
+        assert!(single_instance < dialog);
     }
 }
