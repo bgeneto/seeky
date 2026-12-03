@@ -25,4 +25,4 @@ deploys it; GitHub Pages is configured for workflow builds.
 - `assets/seeky-icon-*.png` come from `apps/desktop/src-tauri/icons/1024x1024.png`.
 - `assets/og.png` is the social card, rendered from the same brand and screenshot.
 - `assets/fonts/` contains the self-hosted Archivo and Spline Sans Mono WOFF2
-  subsets (SIL Open Font License).
+  subsets (SIL Open Font License); the full licence texts are beside them.
