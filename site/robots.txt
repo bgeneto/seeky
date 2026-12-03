@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://bgeneto.github.io/seeky/sitemap.xml

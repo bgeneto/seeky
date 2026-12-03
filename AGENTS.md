@@ -69,6 +69,7 @@ tools/                    internal tooling, never shipped: the two workspace
                           qrels-drafter, sdc-generator, and sdc-v2; and the
                           record checkers plan-status and spec-tests
 bench/                    evaluation corpora, qrels, and benchmark inputs
+site/                     static landing page (bgeneto.github.io/seeky), not shipped
 docs/
   product/vision.md       principles, scope, product decisions
   adr/                    one decision per file (0001–0053 …)

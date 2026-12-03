@@ -12,6 +12,10 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- A static landing page in `site/`, published to
+  <https://bgeneto.github.io/seeky/> by the Pages workflow. It presents the
+  current Windows build, the local-only model, supported formats, privacy, and
+  download links; the page has no analytics and no build step.
 - Seeky now keeps a local log. Every run writes to
   `%LOCALAPPDATA%\ai.seeky.desktop\logs` (Windows; the platform log folder
   elsewhere): one line per engine event, rolled daily and at 10 MiB, kept for

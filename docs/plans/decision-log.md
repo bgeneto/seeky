@@ -22,6 +22,24 @@ Entry format:
 
 ## Entries
 
+### D-0212 - Where the public landing page lives (2026-12-03)
+- By: deepseek-v4.1-flash, site work at the maintainer's request (no WP)
+- Options: (A) publish from a separate site repository; (B) keep a static
+  `site/` in this repository and deploy it with GitHub Pages; (C) add the page
+  to the existing `bgeneto.github.io` user site.
+- Chosen: B. The page documents the product and must stay next to the release
+  assets, screenshots, brand, and privacy note it describes. It is plain HTML,
+  CSS, and one small script, with no build step and no workspace membership, so
+  it does not enter the engine, the installer, or the runtime budget. A
+  dedicated `site/README.md` records the preview and asset provenance. No ADR:
+  the page changes no product boundary, dependency, or runtime behavior, and
+  the top-level directory is a delivery surface, not a crate or tool.
+- Revert: delete `site/` and `.github/workflows/pages.yml`, then disable Pages
+  in the repository settings.
+- Links: [`site/README.md`](../../site/README.md),
+  [`.github/workflows/pages.yml`](../../.github/workflows/pages.yml),
+  <https://bgeneto.github.io/seeky/>
+
 ### D-0211 — Full speed has no way back to the default speed (2026-12-03)
 - By: maintainer, in chat ("make full speed a toggle-like button"), recorded
   and implemented by claude-opus-5-5, WP-7.4

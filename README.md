@@ -112,6 +112,7 @@ tools/           internal tooling, never shipped: the two workspace members
                  checkers plan-status and spec-tests
 bench/           evaluation corpora, qrels, and benchmark inputs
 docs/            product, architecture, ADRs, specs, benchmarks, plans, validation, research
+site/            static landing page published to bgeneto.github.io/seeky
 AGENTS.md        agent operating manual (CLAUDE.md imports it)
 CONTRIBUTING.md  contributor workflow
 NOTICE.md        third-party, clean-room, and privacy notes
