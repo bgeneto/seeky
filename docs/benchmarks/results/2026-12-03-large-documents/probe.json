@@ -1,0 +1,16 @@
+{
+  "blocks": 15660,
+  "chars": 1233728,
+  "complete": true,
+  "elapsed_ms": 336,
+  "file_bytes": 271673848,
+  "next_page": null,
+  "pages": 1305,
+  "reason": null,
+  "peak_working_set_bytes": 36651008,
+  "peak_working_set_mib": 35.0,
+  "cpu": "Intel(R) Core(TM) Ultra 7 265KF",
+  "os": "Microsoft Windows 11 Pro 10.0.26300",
+  "pdfium_version": "160.0.8179.0",
+  "measured_at": "2026-12-03T16:17:14.9386110-03:00"
+}

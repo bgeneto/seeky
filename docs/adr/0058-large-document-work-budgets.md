@@ -251,9 +251,14 @@ After the Phase 1/2 implementation, the same file under the ADR's limits
 (512 MiB input, 1 GiB PDF memory, 5M chars, 2,000 pages) extracts in 1.83 s
 with 1,163,375 characters, 21,179 blocks, complete coverage, and a 581 MiB peak
 working set. A one-page range probe returned `next_page = 2` and committed the
-first two pages before stopping, confirming the range path. This is not a
-substitute for a committed benchmark report; acceptance requires a synthetic
-fixture with the same page/byte/text ratio and a report under the methodology.
+first two pages before stopping, confirming the range path.
+
+The committed synthetic report is
+[`2026-12-03-large-documents`](../benchmarks/results/2026-12-03-large-documents/report.md):
+271,673,848 bytes, 1,305 pages, 1,233,728 characters, 336 ms, 35.0 MiB peak on
+the synthetic text fixture, plus the soft-memory and range tests. It supports
+the provisional values but does not lock them; an image-only OCR scan and the
+same-binary worker remain follow-ups.
 
 ### Code and arithmetic
 

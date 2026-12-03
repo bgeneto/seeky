@@ -28,3 +28,9 @@ The first WebGPU validation (ADR-0053) is in
 CPU/Vulkan/D3D12 timings and parity for the deployed Bekko A8M graph, the
 product-path `hw-tests` check, and an `sdc-smoke dev` CPU-vs-WebGPU smoke
 evaluation with identical ranking quality. It is **not** the WP-5.11 gate.
+
+The ADR-0058 large-document budget probe is in
+[`2026-12-03-large-documents/`](2026-12-03-large-documents/report.md): a
+synthetic 259 MiB / 1,305-page text-layer PDF, the private image-heavy probe,
+page/text range checks, and the soft-memory tests. It supports the provisional
+512 MiB/1 GiB values; it is not a retrieval-quality gate.
