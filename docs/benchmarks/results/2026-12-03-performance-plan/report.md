@@ -117,12 +117,22 @@ embedding misses. Their workload includes growth in the searchable index.
 | WebGPU | 340 | 92.9 / 527.7 | 5.68 [5.21, 5.89] |
 | Measured Auto | 340 | 90.0 / 831.6 | 9.24 [8.09, 9.68] |
 
-All three fresh-background observations exceeded the S5 target of 1.5.
-Measured Auto remains unverified for WP-5.13. On CPU the warm Instant p95
-was 26.1 ms and the warm Hybrid p95 was 92.9 ms. Refined p95 was 95.4 ms
-across 250 of 340 executions, with 90 executions ending at an earlier
-stage. These runs used a T2 workstation, a nonquiet window, and 10
-repetitions; they leave T1 budget qualification open.
+All three fresh-background observations exceeded the S5 target of 1.5, and
+Measured Auto remains unverified for WP-5.13. **Confound note:** because
+`--interference-corpus sdc-m` (93,396 passages) is indexed into the same live
+SQLite store as the warm `sdc-s` index (9,347 passages) and `ExactF32VectorIndex`
+scans every `vector_entries` row linearly, the active Hybrid latency combines
+background contention with up to ~10× linear-scan growth—which paradoxically
+penalizes faster indexers (WebGPU and Measured Auto insert passages faster,
+growing the scanned vector table faster during the query loop). These numbers
+therefore do **not** isolate pure CPU/GPU/SQLite contention; unconfounded S5
+verification requires either a spec-level root filter (current
+`MetadataFilter::validate()` rejects an empty `relative_prefix`) or a sublinear
+vector backend (WP-2.9). On CPU the warm Instant p95 was 26.1 ms and the warm
+Hybrid p95 was 92.9 ms. Refined p95 was 95.4 ms across 250 of 340 executions,
+with 90 executions ending at an earlier stage. These runs used a T2
+workstation, a nonquiet window, and 10 repetitions; they leave T1 budget
+qualification open.
 
 ## 3. Analysis
 

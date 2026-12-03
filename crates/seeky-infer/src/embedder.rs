@@ -582,14 +582,17 @@ impl TextEmbedder for OrtTextEmbedder {
             if let Some(next) = self
                 .pending_limits
                 .lock()
-                .map_err(|_| poisoned(self.provider()))?
+                .map_err(|_| poisoned(self.indexing_provider))?
                 .take()
             {
                 self.indexing
                     .lock()
-                    .map_err(|_| poisoned(self.provider()))?
+                    .map_err(|_| poisoned(self.indexing_provider))?
                     .reconfigure(next)?;
-                *self.limits.lock().map_err(|_| poisoned(self.provider()))? = next;
+                *self
+                    .limits
+                    .lock()
+                    .map_err(|_| poisoned(self.indexing_provider))? = next;
             }
             let batch_encodings: Vec<Encoded> = batch_indices
                 .iter()
@@ -603,7 +606,7 @@ impl TextEmbedder for OrtTextEmbedder {
                 let mut session = self
                     .indexing
                     .lock()
-                    .map_err(|_| poisoned(self.provider()))?;
+                    .map_err(|_| poisoned(self.indexing_provider))?;
                 tracing::info_span!("infer.indexing.run", batch_size = batch_encodings.len())
                     .in_scope(|| {
                         Self::run_batch(

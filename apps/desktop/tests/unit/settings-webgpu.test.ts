@@ -211,6 +211,26 @@ describe("provider override (SPEC-0014 R82)", () => {
     assert.ok(await screen.findByText(/Busca: CPU · Indexação: WebGPU/));
   });
 
+  test("provider_report_keeps_cpu_only_headline_when_gpu_failed_to_run", async () => {
+    const { fake } = await mountSettings("en", {
+      status: settingsStatus({ available_backends: ["cpu", "webgpu"] }),
+      capabilities: withPacks([{ ...WEBGPU_PACK, installed: true }]),
+    });
+    fake.setReply("benchmark_providers", {
+      winner: "cpu",
+      weighted_speedup: 0,
+      components: [],
+      elapsed_ms: 100,
+      embedder_winners: { query: "cpu", indexing: "cpu" },
+    });
+    await userEvent.setup().click(
+      screen.getByRole("button", {
+        name: en["settings.benchmark.action"],
+      }),
+    );
+    assert.ok(await screen.findByText(en["settings.benchmark.result.cpuOnly"]));
+  });
+
   // R82: `WebGPU` is a selectable override only when the engine offers it —
   // that is, with the pack installed and a supported GPU present.
   test("provider_override_includes_webgpu_only_when_pack_installed", async () => {

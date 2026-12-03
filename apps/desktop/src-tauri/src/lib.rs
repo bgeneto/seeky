@@ -52,6 +52,17 @@ async fn run_blocking<T: Send + 'static>(
         .map_err(|error| format!("{command} task failed: {error}"))?
 }
 
+// Async commands can overlap. Serialize mutations that publish persisted
+// settings and replace runtime state so an older write cannot win in memory.
+pub(crate) async fn run_settings_change<T: Send + 'static>(
+    command: &'static str,
+    run: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    static SETTINGS: tauri::async_runtime::Mutex<()> = tauri::async_runtime::Mutex::const_new(());
+    let _guard = SETTINGS.lock().await;
+    run_blocking(command, run).await
+}
+
 #[tauri::command]
 async fn get_status(state: State<'_, Engine>) -> Result<EngineStatus, String> {
     static FIRST_CALL: AtomicBool = AtomicBool::new(true);
@@ -131,7 +142,7 @@ async fn set_root_watching(
 #[tauri::command]
 async fn set_backend(state: State<'_, Engine>, backend: String) -> Result<EngineStatus, String> {
     let engine = state.inner().clone();
-    run_blocking("set_backend", move || {
+    run_settings_change("set_backend", move || {
         engine
             .set_backend_from_str(&backend)
             .map_err(|error| error.to_string())
@@ -384,7 +395,7 @@ async fn search_history_enabled(state: State<'_, Engine>) -> Result<bool, String
 #[tauri::command]
 async fn set_search_history_enabled(state: State<'_, Engine>, enabled: bool) -> Result<(), String> {
     let engine = state.inner().clone();
-    run_blocking("set_search_history_enabled", move || {
+    run_settings_change("set_search_history_enabled", move || {
         engine
             .set_search_history_enabled(enabled)
             .map_err(|error| error.to_string())

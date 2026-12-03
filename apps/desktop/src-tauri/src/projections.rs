@@ -296,15 +296,11 @@ pub(crate) async fn get_index_status(state: State<'_, Engine>) -> Result<IndexSt
     result
 }
 
-// Async commands can overlap. Serialize mutations that publish persisted
-// settings and replace runtime state so an older write cannot win in memory.
 async fn run_settings_change<T: Send + 'static>(
     command: &'static str,
     run: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
-    static SETTINGS: tauri::async_runtime::Mutex<()> = tauri::async_runtime::Mutex::const_new(());
-    let _guard = SETTINGS.lock().await;
-    crate::run_blocking(command, run).await
+    crate::run_settings_change(command, run).await
 }
 
 /// SPEC-0014-R35: Pause, Resume, and Full speed; the engine's reply is returned.

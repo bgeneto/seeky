@@ -22,6 +22,45 @@ Entry format:
 
 ## Entries
 
+### D-0209 — PR #168/#169/#170 review fixes and S5 interference confound (2026-12-03)
+- By: Antigravity, post-merge review follow-up (WP-3.2, WP-5.13, WP-1.6)
+- Options and choices:
+  1. **Power permission parity (`crates/seeky-engine/src/engine.rs`):**
+     `indexing_embedder_power` previously diverged from `session_decision_for_workload`
+     by rejecting `PowerSource::Unknown` instead of falling back to `profile.power`,
+     and by checking only `gpu.device_index == 0 && gpu.is_discrete` (missing
+     discrete GPUs on hybrid-GPU laptops). Chosen: share `effective_power()` and
+     check `profile.gpus.iter().any(|gpu| gpu.is_discrete)` so runtime power
+     gating matches initial selection and enforces SPEC-0012-R9 on hybrid laptops.
+  2. **Transient CPU fallback memory (`crates/seeky-infer/src/provider/router.rs`):**
+     When battery power temporarily disallowed an accelerator, `ResilientRunner`
+     kept the lazily-created CPU fallback session resident even after AC returned.
+     Chosen: drop `self.fallback` in `set_accelerator_allowed(true)` when
+     `!self.failed`, protecting R3 memory budgets while keeping permanent runtime
+     failures on CPU.
+  3. **Speed-test UI headline (`apps/desktop/src/settings/SettingsView.tsx`):**
+     Because `run_provider_benchmark` always populates `embedder_winners`, gating
+     `benchmarkHeadline` on `embedderWinners === null` hid `cpuOnly` failures and
+     speedup percentages on every real run. Chosen: always render `benchmarkHeadline`
+     and render `embedderWinners` alongside it only when `weighted_speedup > 0`.
+  4. **Settings serialization & `walk_root` race:**
+     Shared `run_settings_change` from `apps/desktop/src-tauri/src/lib.rs` across
+     `set_backend`, `set_search_history_enabled`, `projections.rs`, and
+     `TrayAction::TogglePause` (offloaded via `tauri::async_runtime::spawn`).
+     In `crates/seeky-engine/src/indexing/scheduler.rs`, compute missing paths
+     against `keep_set` right before `PruneMissing` so concurrent fast-lane inserts
+     cannot skew `tracker.removed(...)`.
+  5. **S5 interference with `--interference-corpus` (`SPEC-0003`, `report.md`):**
+     Attempting to scope `interference_suite` queries to the primary root via
+     `FolderFilter { relative_prefix: "" }` is rejected by `MetadataFilter::validate()`,
+     which requires a non-empty subfolder prefix. Chosen: keep `MetadataFilter`
+     validation unchanged and explicitly document in `SPEC-0003` and the
+     2026-12-03 performance report that `--interference-corpus` on an exact
+     linear-scan backend confounds S5 with index-size growth (penalizing faster
+     indexers) until root-level scoping or WP-2.9 lands.
+- Revert: revert the single review-fix commit.
+- Links: PR #168, PR #169, PR #170, [SPEC-0003](../specs/SPEC-0003-evaluation-harness.md), [SPEC-0012](../specs/SPEC-0012-execution-providers-and-npu.md), [2026-12-03 performance report](../benchmarks/results/2026-12-03-performance-plan/report.md).
+
 ### D-0208 — Startup record OS/runtime fields and Windows RSS gauge (2026-12-03)
 - By: claude-opus-5-5 + antigravity, WP-8.6
 - Options and choices for the remaining SPEC-0017-R7 fields and Windows RSS:

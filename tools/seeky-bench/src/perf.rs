@@ -959,23 +959,28 @@ fn interference_suite(
         joined.map_err(engine_failure)?;
         samples
     })?;
-    record_latency_samples(collected, &indexing, stage, "warm_indexing", seed)?;
     if semantic && engine.index_control().status().cache.misses == cache_misses_before {
         collected.eligibility.reject(
             "not budget-eligible: interference indexing reused embeddings without cache misses",
         );
     }
+    if indexing.samples_ms.is_empty() && indexing.missing == 0 {
+        collected.eligibility.check_samples(
+            &format!("search {} warm_indexing", stage_label(stage)),
+            0,
+            0,
+        );
+        collected.warn(
+            "interference_ratio unavailable: bulk indexing finished before any query completed",
+        );
+        return Ok(());
+    }
+    record_latency_samples(collected, &indexing, stage, "warm_indexing", seed)?;
     if idle.missing > 0 || indexing.missing > 0 {
         collected.eligibility.reject(
             "not budget-eligible: interference comparison lacks a common set of stage results",
         );
         collected.warn("interference_ratio unavailable: some queries skipped the measured stage");
-        return Ok(());
-    }
-    if indexing.samples_ms.is_empty() {
-        collected.warn(
-            "interference_ratio unavailable: bulk indexing finished before any query completed",
-        );
         return Ok(());
     }
     match stats::interference_ratio(

@@ -211,6 +211,18 @@ roadmap (§6), with the date.
   call each. `SEEKY_INDEX_BATCH_SIZE` lets `seeky-bench` sweep the batch size.
 
 ### Fixed
+- Indexing power gating now falls back to the probed hardware power state when
+  the live governor power source is `Unknown` and checks every GPU (not only
+  `device_index == 0`) for discrete adapters; transient CPU fallback sessions
+  are released when AC power returns (SPEC-0012-R9/R52, D-0209).
+- The Settings speed-test panel now keeps the overall speedup headline (and the
+  GPU-unavailable message when WebGPU fails to run) alongside the independent
+  Query/Indexing embedder winners; `set_backend`, `set_search_history_enabled`,
+  and the tray Pause/Resume action share the serialized async settings path.
+- `walk_root` now computes missing files immediately before `PruneMissing` so
+  concurrent fast-lane inserts during a walk cannot undercount removed files.
+- Explicit `Store::shutdown` now always attempts a `TRUNCATE` WAL checkpoint so
+  the clean-shutdown stamp is written reliably after heavy indexing.
 - Model packs no longer repeat their model directory inside the asset cache.
   The pack files (`model.json`, tokenizer, ONNX, parity) now sit directly
   under `assets/embedding-model/<id>/<version>/` and

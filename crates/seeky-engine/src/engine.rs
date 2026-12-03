@@ -1107,6 +1107,36 @@ fn session_decision_for(
     )
 }
 
+fn effective_power(
+    governor_power: seeky_core::PowerSource,
+    profile_power: seeky_core::PowerState,
+) -> seeky_core::PowerState {
+    match governor_power {
+        seeky_core::PowerSource::Ac => seeky_core::PowerState::Ac,
+        seeky_core::PowerSource::Battery => seeky_core::PowerState::Battery,
+        seeky_core::PowerSource::Unknown => profile_power,
+    }
+}
+
+fn indexing_accelerator_allowed(
+    status: &seeky_core::GovernorStatus,
+    profile: Option<&seeky_core::HardwareProfile>,
+    settings: &ProviderSettings,
+    backend: Backend,
+) -> bool {
+    if status.hint().allow_discrete_gpu {
+        return true;
+    }
+    let discrete = profile.is_some_and(|profile| profile.gpus.iter().any(|gpu| gpu.is_discrete));
+    if !discrete {
+        return true;
+    }
+    let profile_power = profile.map_or(seeky_core::PowerState::Unknown, |profile| profile.power);
+    let power = effective_power(status.power, profile_power);
+    settings.policy_for(backend) != ProviderPolicy::Auto
+        || (power == seeky_core::PowerState::Ac && settings.use_gpu_for_background_indexing)
+}
+
 fn session_decision_for_workload(
     state: &Inner,
     registry: &Arc<ModelRegistry>,
@@ -1119,11 +1149,7 @@ fn session_decision_for_workload(
     let mut snapshot = provider_snapshot(state, Some(registry));
     let governor_status = state.control.mode();
     if let Some(profile) = snapshot.profile.as_mut() {
-        profile.power = match governor_status.power {
-            seeky_core::PowerSource::Ac => seeky_core::PowerState::Ac,
-            seeky_core::PowerSource::Battery => seeky_core::PowerState::Battery,
-            seeky_core::PowerSource::Unknown => profile.power,
-        };
+        profile.power = effective_power(governor_status.power, profile.power);
     }
     let runtime = ProviderRuntime {
         profile: snapshot.profile.as_ref(),
@@ -1144,25 +1170,14 @@ fn session_decision_for_workload(
 fn indexing_embedder_power(state: &Inner, embedder: &dyn TextEmbedder) {
     embedder.refresh_indexing_power_permission(&|| {
         let status = state.control.mode();
-        if status.hint().allow_discrete_gpu {
-            return true;
-        }
-        let discrete = state.provider_profile.read().is_ok_and(|profile| {
-            profile.as_ref().is_some_and(|profile| {
-                profile
-                    .gpus
-                    .iter()
-                    .any(|gpu| gpu.device_index == 0 && gpu.is_discrete)
-            })
-        });
-        if !discrete {
-            return true;
-        }
+        let profile = state
+            .provider_profile
+            .read()
+            .ok()
+            .and_then(|profile| profile.clone());
         let backend = backend_from_state(state).unwrap_or(Backend::Auto);
         state.provider_settings.read().is_ok_and(|settings| {
-            settings.policy_for(backend) != ProviderPolicy::Auto
-                || (status.power == seeky_core::PowerSource::Ac
-                    && settings.use_gpu_for_background_indexing)
+            indexing_accelerator_allowed(&status, profile.as_ref(), &settings, backend)
         })
     });
 }
@@ -2307,8 +2322,8 @@ impl Engine {
 
     /// Persist `providers.use_gpu_for_background_indexing` (SPEC-0012-R9).
     ///
-    /// Does not register an execution provider, load a GPU library, or change
-    /// which provider `Auto` selects.
+    /// When the value changes under `Auto`, invalidates the cached text
+    /// embedder and wakes the scheduler so indexing re-evaluates its provider.
     ///
     /// # Errors
     ///
@@ -5045,5 +5060,67 @@ mod tests {
         assert_eq!(find("C:/docs/new-name.txt"), Some(ChangeKind::Upsert));
         assert_eq!(find("C:/docs/old-any.txt"), Some(ChangeKind::Remove));
         assert_eq!(find("C:/docs/new-any.txt"), Some(ChangeKind::Upsert));
+    }
+
+    #[test]
+    fn indexing_power_permission_falls_back_to_profile_and_checks_all_discrete_gpus() {
+        let hybrid_profile = |power| seeky_core::HardwareProfile {
+            os: seeky_core::Os::Windows,
+            arch: seeky_core::Arch::X86_64,
+            cpu: seeky_core::CpuInfo {
+                isa: seeky_core::CpuIsaLevel::Avx2,
+                physical_cores: 8,
+                logical_cores: 16,
+            },
+            gpus: vec![
+                seeky_core::GpuInfo {
+                    vendor: seeky_core::GpuVendor::Intel,
+                    device_index: 0,
+                    is_discrete: false,
+                },
+                seeky_core::GpuInfo {
+                    vendor: seeky_core::GpuVendor::Nvidia,
+                    device_index: 1,
+                    is_discrete: true,
+                },
+            ],
+            npus: vec![],
+            power,
+            probed: seeky_core::ProbeCompleteness::Complete,
+        };
+        let settings = ProviderSettings {
+            use_gpu_for_background_indexing: true,
+            ..ProviderSettings::default()
+        };
+        let unknown_governor = seeky_core::GovernorStatus {
+            mode: seeky_core::GovernorMode::Default,
+            power: seeky_core::PowerSource::Unknown,
+            ..seeky_core::GovernorStatus::default()
+        };
+        // Unknown governor power falls back to profile.power (AC), matching session_decision.
+        assert!(indexing_accelerator_allowed(
+            &unknown_governor,
+            Some(&hybrid_profile(seeky_core::PowerState::Ac)),
+            &settings,
+            Backend::Auto,
+        ));
+        assert!(!indexing_accelerator_allowed(
+            &unknown_governor,
+            Some(&hybrid_profile(seeky_core::PowerState::Battery)),
+            &settings,
+            Backend::Auto,
+        ));
+        // Hybrid laptop on battery must refuse discrete GPU even when device_index == 0 is integrated.
+        let battery_governor = seeky_core::GovernorStatus {
+            mode: seeky_core::GovernorMode::Default,
+            power: seeky_core::PowerSource::Battery,
+            ..seeky_core::GovernorStatus::default()
+        };
+        assert!(!indexing_accelerator_allowed(
+            &battery_governor,
+            Some(&hybrid_profile(seeky_core::PowerState::Ac)),
+            &settings,
+            Backend::Auto,
+        ));
     }
 }

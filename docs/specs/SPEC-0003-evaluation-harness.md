@@ -1013,7 +1013,14 @@ indexing makes no embedding cache misses, the interference result describes
 cache reuse and cannot verify the inference-under-indexing budget.
 Use `--interference-corpus <id>` to index a distinct prepared corpus during
 the active condition. The report records that corpus's ID and manifest hash.
-The fixed queries and the warm index still use the primary corpus.
+The fixed queries and the warm index still use the primary corpus. Because the
+background corpus is added to the same live index, active latency under an
+exact linear-scan vector backend (`ExactF32VectorIndex`) includes vector-table
+growth in addition to CPU/GPU/SQLite contention (faster indexers grow the
+scanned set faster). Reports using `--interference-corpus` on an exact backend
+must disclose this confound and must not treat the ratio as isolated S5
+contention until either root-level query scoping or a sublinear vector backend
+(WP-2.9) is in place.
 
 Methodology §3.2 fields are reported as follows: stage latency, query-embedding
 latency, indexing throughput (extraction files/MB, embedding passages),

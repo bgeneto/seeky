@@ -1019,7 +1019,6 @@ fn walk_root(
     let code_indexing = inner.code_indexing.load(Ordering::Acquire);
     let files = crate::indexer::scan_root(&root_path);
     tracker.scanned(files.len());
-    let removed_before = inner.store.read()?.file_paths_under_root(&root.id)?.len();
     for paths in files.chunks(128) {
         let observed = paths
             .iter()
@@ -1074,7 +1073,17 @@ fn walk_root(
         }
     }
     // Files whose rows are gone from the walk leave the index (v1 behavior).
-    if removed_before > 0 {
+    // Compute missing paths right before pruning so concurrent fast-lane
+    // inserts from this walk cannot skew the removed count.
+    let keep_set: std::collections::HashSet<&Path> = files.iter().map(PathBuf::as_path).collect();
+    let missing = inner
+        .store
+        .read()?
+        .file_paths_under_root(&root.id)?
+        .into_iter()
+        .filter(|path| !keep_set.contains(Path::new(path)))
+        .count();
+    if missing > 0 {
         inner
             .store
             .writer()
@@ -1083,10 +1092,7 @@ fn walk_root(
                 keep: files,
             })?
             .wait()?;
-        let removed_after = inner.store.read()?.file_paths_under_root(&root.id)?.len();
-        if removed_before > removed_after {
-            tracker.removed(removed_before - removed_after);
-        }
+        tracker.removed(missing);
     }
     Ok(())
 }

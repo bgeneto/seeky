@@ -360,26 +360,29 @@ export function SettingsView({
           <div className="setting-row">
             <div className="setting-row-text">
               <div className="setting-row-detail">
-                {embedderWinners !== null
-                  ? t("settings.benchmark.embedderWinners", {
+                {state.benchmarkReport === null
+                  ? t("settings.benchmark.hint")
+                  : (() => {
+                      const headline = benchmarkHeadline(state.benchmarkReport);
+                      return headline.pct !== undefined &&
+                        headline.factor !== undefined
+                        ? t(headline.key, {
+                            pct: headline.pct,
+                            factor: i18n.number(headline.factor),
+                          })
+                        : t(headline.key);
+                    })()}
+              </div>
+              {embedderWinners !== null &&
+                state.benchmarkReport !== null &&
+                state.benchmarkReport.weighted_speedup > 0 && (
+                  <div className="muted">
+                    {t("settings.benchmark.embedderWinners", {
                       query: t(embedderWinners.query),
                       indexing: t(embedderWinners.indexing),
-                    })
-                  : state.benchmarkReport === null
-                    ? t("settings.benchmark.hint")
-                    : (() => {
-                        const headline = benchmarkHeadline(
-                          state.benchmarkReport,
-                        );
-                        return headline.pct !== undefined &&
-                          headline.factor !== undefined
-                          ? t(headline.key, {
-                              pct: headline.pct,
-                              factor: i18n.number(headline.factor),
-                            })
-                          : t(headline.key);
-                      })()}
-              </div>
+                    })}
+                  </div>
+                )}
               {state.benchmarkReport !== null &&
                 state.benchmarkReport.components.length > 0 && (
                   <div className="muted">
@@ -387,6 +390,7 @@ export function SettingsView({
                       .filter(
                         (entry) =>
                           embedderWinners === null ||
+                          state.benchmarkReport?.weighted_speedup === 0 ||
                           entry.component !== "embedder",
                       )
                       .map((entry) => {
