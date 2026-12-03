@@ -30,7 +30,7 @@ function renderFolders(removed: string[], locale: CatalogLocale = "en") {
     roots: [
       sampleRoot({
         id: "root-1",
-        path: "C:\\Users\\example\\Bernhard",
+        path: "C:\\Users\\example\\Projects",
         documents: 624,
       }),
     ],
@@ -76,7 +76,7 @@ describe("folder removal asks for confirmation", () => {
 
     const dialog = screen.getByRole("dialog");
     assert.equal(dialog.getAttribute("aria-modal"), "true");
-    assert.match(dialog.textContent ?? "", /Remove Bernhard\?/);
+    assert.match(dialog.textContent ?? "", /Remove Projects\?/);
     assert.match(dialog.textContent ?? "", /624 indexed documents/);
     assert.match(dialog.textContent ?? "", /not touched/);
     assert.deepEqual(removed, [], "nothing is removed before confirming");
@@ -122,7 +122,7 @@ describe("folder removal asks for confirmation", () => {
     renderFolders([], "pt");
     fireEvent.click(removeButton("pt"));
     const dialog = screen.getByRole("dialog");
-    assert.match(dialog.textContent ?? "", /Remover Bernhard\?/);
+    assert.match(dialog.textContent ?? "", /Remover Projects\?/);
     assert.match(dialog.textContent ?? "", /Cancelar/);
   });
 });
