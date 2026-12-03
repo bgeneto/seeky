@@ -431,7 +431,7 @@ refusal: …") with a per-scope list; R95's pill rule is unchanged.
 
 | ID | Requirement | Verification | Status |
 |---|---|---|---|
-| SPEC-0014-R98 | The desktop shall interpret `ProviderDiagnostics` of schema 1 and schema 2 (SPEC-0012 v0.9 §4.6): its typed mirror in `src/api/types.ts` shall carry the optional `scope` of `provider_refused` and the `not_measured` and `workload_split` reasons, a schema-1 envelope shall render as in v0.11 (every refusal unscoped), and any other version shall still hide the detail (R43). | unit `diagnostics_schema_2_is_supported`; unit `schema_1_envelope_renders_its_refusals_unscoped`; unit `diagnostics_schema_unknown_hides_detail` | Open |
+| SPEC-0014-R98 | The desktop shall interpret `ProviderDiagnostics` of schema 1 and schema 2 (SPEC-0012 v0.9 §4.6) in both `diagnosticsSupported` and `mergeProviderDiagnostics`: its typed mirror in `src/api/types.ts` shall carry `first_seq`, the optional `scope` of `provider_refused` (absent when unscoped), and the `not_measured` and `workload_split` reasons; a schema-1 envelope shall render as in v0.11 (every refusal unscoped); any other version shall still hide the detail (R43). For schema 2, merging shall append only events whose sequence number is above the last one held, so an event identical to an earlier one (a repeated `ProviderSelected` after a rebuild) is kept; content-based de-duplication shall remain only for schema 1. | unit `diagnostics_schema_2_is_supported`; unit `schema_1_envelope_renders_its_refusals_unscoped`; unit `schema_2_merge_keeps_a_repeated_event_and_drops_overlap_by_sequence`; unit `diagnostics_schema_unknown_hides_detail` | Open |
 | SPEC-0014-R99 | Every `ProviderRefusal` value of SPEC-0012 v0.9, including `not_measured` and `workload_split`, shall have an `en` and a `pt` string through the closed enum list of §4.10. | unit `provider_state_and_refusals_are_localized`; `npm run i18n:check` | Open |
 | SPEC-0014-R100 | A provider card shall list its refusals as the latest refusal per scope, in the order each scope was first refused: a scoped line reads `{model_id} · {component} · {workload}: {reason}` (identifiers per R48, the workload localized), and an unscoped refusal is one line with the reason alone. A provider not in use (R95) keeps its latest refusal's reason as the pill and the list below it; a provider in use shows "In use" and the list. | unit `scoped_refusals_are_listed_per_scope`; unit `latest_refusal_per_scope_wins`; unit `unscoped_refusal_is_one_line` | Open |
 
@@ -1577,6 +1577,7 @@ type RefusalScope = {
 // ProviderEvent: { provider_refused: { provider; reason; scope?: RefusalScope | null } }
 // ProviderRefusal gains "not_measured" | "workload_split".
 // PROVIDER_DIAGNOSTICS_SCHEMA_VERSIONS = [1, 2] (the supported set).
+// ProviderDiagnostics gains first_seq: number (schema 2).
 
 type RefusalLine = {
   scope: string | null;          // `${model_id} · ${component}`, or null
@@ -2382,6 +2383,8 @@ name the missing surface.
 | **WP-5.12 (v0.12 scoped refusals, desktop half)** | |
 | `diagnostics_schema_2_is_supported` | R98 |
 | `schema_1_envelope_renders_its_refusals_unscoped` | R98 |
+| `schema_2_merge_keeps_a_repeated_event_and_drops_overlap_by_sequence` | R98 |
+| `provider_state_and_refusals_are_localized` | R99, R43 |
 | `scoped_refusals_are_listed_per_scope` | R100 |
 | `latest_refusal_per_scope_wins` | R100 |
 | `unscoped_refusal_is_one_line` | R100 |
@@ -2496,7 +2499,7 @@ shrinks to native-window and assistive-technology rows afterwards.
 | WP-7.9 | CSP: a remote script, a remote stylesheet, and `eval` are all blocked, while the app works; keyboard-only traversal of every v2 surface shows a visible focus ring in both themes; a screen reader announces the result count once per settled emission and the stage change; dialog focus is trapped and restored; reduced motion removes reorder animation; both themes and both locales pass the expanded contrast matrix |
 | WP-7.10 | Keyboard-only: open History, move through entries, activate one (the query and filters return and a search runs), delete one, clear with confirm and with cancel, open the turn-off dialog (a search committed while it is open is not recorded) and cancel (entries remain and recording resumes), then confirm and see the list empty; both themes and both locales show the query, the local time, and no untranslated string; the query field offers no history suggestions; Escape closes History before it cancels a search |
 | WP-7.13 | On Windows, a search over PDF, DOCX, XLSX, PPTX, HTML, TXT, and an unknown type shows each row's badge, then the icon Explorer shows for that type (the generic glyph for a type with no association); rows do not jump when icons arrive; light and dark both keep the badge legible over normal, hovered, and selected rows; with a screen reader, a row is read without an icon description; the same check on macOS; on Linux the generic glyph stays and nothing errors |
-| WP-5.12 (v0.12) | After "Test speed (CPU vs GPU)" (no search needed), the embedder's provider reads "In use" as `Auto` chose it; a never-measured accelerator reads "Not measured yet"; an accelerator that won only indexing lists "… · Indexing: Faster for only one workload …"; each refusal line names its model, component, and workload; both themes and both locales. |
+| WP-5.12 (v0.12) | With indexing not paused, after "Test speed (CPU vs GPU)" (no search needed), the embedder's provider reads "In use" as `Auto` chose it; a never-measured accelerator reads "Not measured yet"; an accelerator that won only indexing lists "… · Indexing: Faster for only one workload …"; each refusal line names its model, component, and workload; both themes and both locales. |
 | WP-7.14 | After "Test speed (CPU vs GPU)" with the embedder and reranker installed, the provider section shows one "Measured speed" table per model with CPU and WebGPU side by side and one Query line per model; running the test again replaces the values instead of adding lines; after one search following the test, the provider the embedder loaded under `Auto` reads "In use" (a stale refusal shows only as "Last refusal: …"); with no energy counter one sentence says so and no line reads a bare "Not measured"; checked in light and dark and in `en` and `pt`. |
 
 The named manual checks that the requirement rows cite are exercised in the rows
@@ -2677,6 +2680,7 @@ Nothing here blocks acceptance; each row picks the conservative option.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.12 | 2026-12-02 | **Draft revised after a returned review.** R98 also covers `mergeProviderDiagnostics`: schema-2 envelopes merge by sequence number (`first_seq`), so a repeated identical event after a rebuild is kept and R95/R100 read the true latest; §6.1 adds that test and maps `provider_state_and_refusals_are_localized` to R99; the §6.4 row needs indexing not paused. |
 | 0.12 | 2026-12-02 | **Draft scoped refusals addendum, the desktop half of SPEC-0012 v0.9 / WP-5.12 (D-0193).** Adds §2.6, §3.6 (R98–R100), §4.20, §6.1 v0.12 tests, and a §6.4 row. The desktop reads diagnostics schema 1 and 2, localizes `not_measured` and `workload_split`, and lists each provider's latest refusal per model, component, and workload instead of v0.11's single "Last refusal" note. R1–R97 are unchanged except that R100 replaces R95's note format. Not Accepted. |
 | 0.11 | 2026-12-02 | **WP-7.14 implemented.** R93–R97 read Implemented with the §6.1 tests: `src/settings/diagnostics.ts` (speed groups, latest-choice rows, `latencyKey`/`latencyMs`), `SettingsView.tsx` ("Measured speed" tables, "Last refusal" note, per-model chosen lines), the §4.19 `en`/`pt` keys, `tests/unit/settings-diagnostics-speed.test.ts`, and the R43 tests rewritten as §3.5 says (`settings-diagnostics.test.ts`, `settings-view.test.ts`). The §6.4 WP-7.14 manual row is still owed. |
 | 0.11 | 2026-12-02 | **Accepted v0.11 (delegated: llm:claude-opus-5-5@2026-12-02, 2026-12-02, ADR-0029; D-0192).** Accepted after one returned review (speed-test loads emit `ProviderSelected`; R95 now states that "In use" is the latest load on schema 1, with the engine follow-up in §7.8 Q5). No requirement text changed at acceptance. R93–R97 stay Open for WP-7.14. R1–R92 are unchanged. |

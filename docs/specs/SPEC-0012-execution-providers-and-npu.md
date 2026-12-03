@@ -6,7 +6,7 @@
 | Version | 0.9 (Draft revision: R47–R51 scoped provider diagnostics and the speed test, WP-5.12, D-0193; 0.8 Accepted) |
 | Owner | Maintainer (v0.6 revision written by an agent under [ADR-0029](../adr/0029-autonomous-agent-operation.md)) |
 | Phase / work packages | Phase 5 — WP-5.1, WP-5.2, WP-5.3, WP-5.4, WP-5.5, WP-5.6, WP-5.7 (superseded by WP-5.10), WP-5.10, WP-5.11, WP-5.12 |
-| Crates touched | `seeky-core` (public types), `seeky-infer` (provider layer and WebGPU EP plugin registration), `seeky-engine` (policy/config forwarding and event forwarding only); `tools/seeky-bench` reports the numbers, never ships |
+| Crates touched | `seeky-core` (public types), `seeky-infer` (provider layer and WebGPU EP plugin registration), `seeky-engine` (policy/config forwarding and event forwarding; from v0.9 also refusal scoping, `WorkloadSplit` reporting, and the post-speed-test rebuild, R47–R51); `tools/seeky-bench` reports the numbers, never ships |
 | Governing docs | vision P1, P2, P4, P8; [ADR-0016](../adr/0016-cpu-first-npu-ready-execution.md), [ADR-0019](../adr/0019-single-inference-engine.md), [ADR-0022](../adr/0022-permissive-license-gate.md), [ADR-0025](../adr/0025-automatic-provider-opt-in-gpu-tier-full-speed.md), [ADR-0038](../adr/0038-release-1-0-cpu-only-npu-deferred.md), [ADR-0053](../adr/0053-webgpu-replaces-cuda.md); [`architecture/inference-and-models.md`](../architecture/inference-and-models.md) §2–§3, §7; [`architecture/overview.md`](../architecture/overview.md) §4; [SPEC-0005](SPEC-0005-model-manifest-and-ort-adapter.md) §4.1–§4.4, [SPEC-0006](SPEC-0006-storage-index-backends-and-generations.md) §4.3 |
 | Benchmark gates | R3, R6, S5 (methodology §5); NPU vector parity (SPEC-0005 §4.1 thresholds, kill criterion K3); new-engine margin for the native OpenVINO path (methodology §8.6); WebGPU 1.0 pack gate (ADR-0053 decision 10, WP-5.11: embedder parity, ≥ 1.5× T2 CPU indexing throughput (ADR-0057; was 2.0×) with 95 % CI, S5 ≤ 1.5, R6 ≤ 3 s warm cache, peak RSS and peak VRAM reported, per-platform pack sizes) |
 
@@ -222,11 +222,11 @@ shape.
 
 | ID | Requirement | Verification | Status |
 |---|---|---|---|
-| SPEC-0012-R47 | Every `ProviderEvent::ProviderRefused` that results from a selection for a component about to load shall carry `scope: Some(RefusalScope { model_id, revision, component, workload })` naming that component and the workload the selection was for; a refusal not tied to one component (for example `NotProvisioned` read from the availability list) shall carry `scope: None`. The engine shall report each distinct (provider, reason, scope) at most once per process. `PROVIDER_DIAGNOSTICS_SCHEMA_VERSION` shall be 2, and the JSON golden of R11 shall cover a scoped and an unscoped refusal. | unit `refusal_from_selection_names_component_and_workload`; unit `refusal_outside_a_selection_has_no_scope`; unit `refusal_is_reported_once_per_scope`; unit `provider_diagnostics_roundtrips_every_variant`; unit `diagnostics_schema_version_covers_every_variant` | Open |
+| SPEC-0012-R47 | Every `ProviderEvent::ProviderRefused` that results from a selection for a component about to load (every emitter today, including the reranker's, whose refusals v0.8 computed but never reported) shall carry `scope: Some(RefusalScope { model_id, revision, component, workload })` naming that component (the §5.16 selection key) and the workload the selection was for; `scope: None` is reserved for a future refusal not tied to one component and is omitted from the JSON when absent. The engine shall report a load decision's refusals with every load decision (startup, policy change, pack install, speed-test rebuild) rather than once per process, so a changed reason and an evicted event are both reported again. `ProviderDiagnostics` shall carry `first_seq: u64`, the process-monotonic sequence number of its first event (each later event is `first_seq + index`; a channel envelope carries its one event's number), so a consumer can drop overlap by sequence and never by content. `PROVIDER_DIAGNOSTICS_SCHEMA_VERSION` shall be 2, and the JSON golden of R11 shall cover a scoped and an unscoped refusal and `first_seq`. | unit `refusal_from_selection_names_component_and_workload`; unit `unscoped_refusal_omits_scope_in_json`; unit `refusals_are_reported_with_every_load_decision`; unit `diagnostics_events_carry_monotonic_sequence_numbers`; unit `provider_diagnostics_roundtrips_every_variant`; unit `diagnostics_schema_version_covers_every_variant` | Open |
 | SPEC-0012-R48 | Under `Auto`, an accelerator with no measurement record for the selection's tuple, or whose tuple has no CPU baseline record, shall be refused with `ProviderRefusal::NotMeasured`; `NotFasterThanCpu` shall be used only when both records exist and the accelerator's improvement over CPU is below `providers.auto_min_improvement` (or is not finite). CPU serves in both cases (R4 unchanged). | unit `unmeasured_accelerator_is_refused_as_not_measured`; unit `missing_cpu_baseline_is_refused_as_not_measured`; unit `slower_measured_accelerator_is_refused_as_not_faster`; unit `auto_is_cpu_only_without_measurements` | Open |
-| SPEC-0012-R49 | When `Auto` selects an accelerator for one workload of a component and another provider for the other workload, and the engine therefore serves the component on CPU, it shall report `ProviderRefused { reason: WorkloadSplit }` for that accelerator, scoped (R47) to the workload it won; selections that agree shall report no `WorkloadSplit`. | unit `split_selection_reports_workload_split_for_the_winning_workload`; unit `agreeing_selections_report_no_workload_split` | Open |
-| SPEC-0012-R50 | The speed test (`ModelRegistry::benchmark_providers`) shall load components with a measurement-purpose session configuration that emits no `ProviderEvent::ProviderSelected`; for every component it measures (text embedder, reranker, OCR) it shall persist an accelerator record only when the measured session's descriptor reports the requested provider, and shall key each record by the variant id of the session it measured. | unit `measurement_loads_emit_no_provider_selected`; unit `speed_test_keeps_only_records_of_the_requested_provider`; unit `speed_test_records_the_measured_session_variant` | Open |
-| SPEC-0012-R51 | After the speed test persists its records, `Engine::benchmark_providers` shall rebuild the text embedder under the configured policy before it returns, as it already does for a loaded reranker and OCR engine, so the next `ProviderSelected` for each component reflects that policy and the new measurements; a rebuild failure shall not fail the returned report, and the next search or indexing job shall retry the load. The extra load is bounded by one component load plus parity-on-load (R6). | integration `speed_test_leaves_the_embedder_loaded_under_the_configured_policy`; unit `speed_test_report_survives_a_failed_rebuild` | Open |
+| SPEC-0012-R49 | When a load decision selected both workloads of a component — the engine selects `Indexing` only while the governor is not `Paused`, and never for the reranker, whose loads select `Query` only — and `Auto` chose an accelerator for one workload and another provider for the other, so the engine serves the component on CPU, it shall report `ProviderRefused { reason: WorkloadSplit }` for that accelerator, scoped (R47) to the workload it won. Selections that agree, and decisions that selected one workload only, shall report no `WorkloadSplit`. | unit `split_selection_reports_workload_split_for_the_winning_workload`; unit `agreeing_selections_report_no_workload_split`; unit `paused_indexing_reports_no_workload_split` | Open |
+| SPEC-0012-R50 | The speed test (`ModelRegistry::benchmark_providers`) shall load components with a measurement-purpose session configuration that emits no `ProviderEvent::ProviderSelected`. It shall key every record by the component's selection key — the (revision, variant id) the engine's selection looks up for that component (§5.16), computed by one shared function on both sides — and, for every component it measures (text embedder, reranker, OCR), shall persist an accelerator record only when the measured session reports the requested provider and ran the variant of that key; a session whose descriptor is absent (an OCR engine may have none) or differs records nothing for the accelerator. | unit `measurement_loads_emit_no_provider_selected`; unit `speed_test_keeps_only_records_of_the_requested_provider`; unit `speed_test_skips_a_session_without_a_descriptor`; unit `speed_test_keys_records_by_the_selection_key` | Open |
+| SPEC-0012-R51 | After the speed test persists its records, `Engine::benchmark_providers` shall run one post-measurement rebuild step that loads the text embedder under the configured policy before it returns (the reranker and OCR are already reloaded), so the next `ProviderSelected` for each component reflects that policy and the new measurements. The step is the same load a search would make next, with the same lock, cost (bounded by R6's 3 s warm start), parity check, and capability reporting (SPEC-0013-R17): it adds no new failure state, and a failure leaves the returned report intact and is retried by the next search or indexing job. The rebuild step shall be a separate engine function testable with a fake embedder; the full speed-test path is `hw-tests`. | unit `post_measurement_rebuild_loads_the_embedder_under_the_policy`; unit `speed_test_report_survives_a_failed_rebuild`; `hw-tests` `speed_test_leaves_the_embedder_loaded_under_the_configured_policy` | Open |
 
 ## 4. Interfaces
 
@@ -485,7 +485,14 @@ pub struct RefusalScope {
 pub enum ProviderEvent {
     // … unchanged variants …
     ProviderRefused { provider: ProviderId, reason: ProviderRefusal,
+                      #[serde(default, skip_serializing_if = "Option::is_none")]
                       scope: Option<RefusalScope> },   // R47
+}
+
+pub struct ProviderDiagnostics {
+    pub schema_version: u16,
+    pub first_seq: u64,          // sequence number of events[0] (R47)
+    pub events: Vec<ProviderEvent>,
 }
 
 pub const PROVIDER_DIAGNOSTICS_SCHEMA_VERSION: u16 = 2;   // was 1 (R47)
@@ -493,7 +500,9 @@ pub const PROVIDER_DIAGNOSTICS_SCHEMA_VERSION: u16 = 2;   // was 1 (R47)
 
 `Selection.refused` keeps its shape; the engine attaches the scope when it
 reports a selection's refusals, because only it knows the component being
-loaded. A measurement-purpose load (R50) is a `seeky-infer` session-config
+loaded. The sequence counter lives with the retained events in
+`seeky-infer`; it starts at 0 each process and is never persisted (the
+diagnostics are in memory only). A measurement-purpose load (R50) is a `seeky-infer` session-config
 flag, not a new public policy: `ProviderPolicy` is unchanged, and a serving
 load never sets the flag. `MEASUREMENT_SCHEMA_VERSION` stays 1; the record's
 fields do not change, only which variant id the speed test writes.
@@ -767,6 +776,15 @@ user-chosen path, or discovered by scanning an installation.
 `Engine::benchmark_providers` runs only on the user's request (SPEC-0014 R43
 "Test speed"); it needs the default embedder and the WebGPU pack installed.
 
+**Selection key.** For each component kind the engine selects with one
+(revision, variant id) and one component name, and the speed test records
+under the same key: the text embedder uses its text component and that
+component's first variant; the reranker and OCR use the manifest's first
+component and its first variant (for OCR that is the first of its two
+sessions, while `ProviderSelected` names the recognition component, as
+today). One shared function computes the key for the engine and the speed
+test, so a record can never be stored where the lookup misses it.
+
 1. For the text embedder, then the reranker and OCR when installed, load the
    component with a measurement-purpose `Explicit(Cpu)` session, time the
    query and/or indexing probe on synthetic inputs (one warm-up, then the mean
@@ -920,19 +938,22 @@ Written before implementation; hardware-free unless marked `hw-tests`.
 | `backend_parse_accepts_webgpu_and_rejects_cuda` | unit | R45 |
 | `webgpu_gate_verdict_checks_all_decision10_criteria` | unit | R46 |
 | `webgpu_gate_ships_the_measured_wp_5_11_report` | unit | R46 |
-
 | `refusal_from_selection_names_component_and_workload` | unit | R47 |
-| `refusal_outside_a_selection_has_no_scope` | unit | R47 |
-| `refusal_is_reported_once_per_scope` | unit | R47 |
+| `unscoped_refusal_omits_scope_in_json` | unit | R47 |
+| `refusals_are_reported_with_every_load_decision` | unit | R47 |
+| `diagnostics_events_carry_monotonic_sequence_numbers` | unit | R47 |
 | `unmeasured_accelerator_is_refused_as_not_measured` | unit | R48 |
 | `missing_cpu_baseline_is_refused_as_not_measured` | unit | R48 |
 | `slower_measured_accelerator_is_refused_as_not_faster` | unit | R48 |
 | `split_selection_reports_workload_split_for_the_winning_workload` | unit | R49 |
 | `agreeing_selections_report_no_workload_split` | unit | R49 |
+| `paused_indexing_reports_no_workload_split` | unit | R49 |
 | `measurement_loads_emit_no_provider_selected` | unit (fake runtime) | R50 |
 | `speed_test_keeps_only_records_of_the_requested_provider` | unit (pure helper) | R50 |
-| `speed_test_records_the_measured_session_variant` | unit (pure helper) | R50 |
-| `speed_test_leaves_the_embedder_loaded_under_the_configured_policy` | integration (fake models) | R51 |
+| `speed_test_skips_a_session_without_a_descriptor` | unit (pure helper) | R50 |
+| `speed_test_keys_records_by_the_selection_key` | unit | R50 |
+| `post_measurement_rebuild_loads_the_embedder_under_the_policy` | unit (fake embedder) | R51 |
+| `speed_test_leaves_the_embedder_loaded_under_the_configured_policy` | `hw-tests` | R51 |
 | `speed_test_report_survives_a_failed_rebuild` | unit | R51 |
 `hw-tests` never gate CI (AGENTS §5). Every rule they cover also has a
 hardware-free test with a fake `EpLoader` or a recorded `HardwareProfile`
@@ -1011,6 +1032,7 @@ log entry) before this spec is marked `Implemented`.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.9 | 2026-12-02 | **Draft revised after a returned review (D-0193 follow-up in the acceptance entry).** R47: `scope: None` is reserved (every emitter today is a selection, the reranker's refusals are now reported), refusals are reported with every load decision instead of once per process, and the envelope gains `first_seq` so consumers drop overlap by sequence; R49 states when both workloads are selected (not while paused, never for the reranker); R50 keys records by one shared selection key (OCR: first component, first variant) and records nothing for a session with no or a different descriptor; R51 names a separately testable rebuild step, its R6 bound, and that it adds no failure state; the header's crate row and the §6.1 table are fixed. |
 | 0.9 | 2026-12-02 | **Draft revision for WP-5.12 (D-0193).** Adds §2.1, §3.8 (R47–R51), §4.6, §5.16, §6.1 rows, and §7 Q14–Q15. `ProviderRefused` gains a `RefusalScope` (model, revision, component, workload) and `PROVIDER_DIAGNOSTICS_SCHEMA_VERSION` becomes 2; `NotMeasured` separates "never measured" from `NotFasterThanCpu`; `WorkloadSplit` reports an accelerator that won one workload of a component served on CPU; the speed test's loads emit no `ProviderSelected`, keep only records whose session ran on the requested provider and name the measured variant, and the engine rebuilds the embedder under the configured policy afterwards. `Auto`'s choices are unchanged. The desktop half is SPEC-0014 v0.12, in the same change. R1–R46 are unchanged. Not Accepted. |
 | 0.8 | 2026-12-02 | **R39 amended at the maintainer's direction (D-0188).** Installing the WebGPU pack takes effect without a restart: the plugin path is attached to the running provider registry and registered lazily on the first WebGPU session (still once per process). Removal still takes effect at the next start. The WebGPU loader refuses with `NotPresent` only when the GPU probe answered with no GPU; an `Unknown` GPU field (the default probe has no GPU query) defers to the EP's adapter enumeration at session creation, which fails closed to CPU (R7). |
 | 0.7 | 2026-12-01 | **R46 threshold by [ADR-0057](../adr/0057-webgpu-pack-ships-at-measured-ratio.md) (maintainer decision).** The WP-5.11 report measured 1.65× (95 % CI 1.54–1.71) against the 2.0× gate; the maintainer chose to ship the pack, and the throughput criterion becomes a ≥ 1.5× floor. R46 is Implemented with the report and the new unit `webgpu_gate_ships_the_measured_wp_5_11_report`; R42 is Implemented with the new `hw-tests` `webgpu_default_embedder_meets_parity_tolerance` (CPU vs WebGPU query vectors, en and pt). R39 waits for `webgpu_cpu_provider_matches_cpu_reference`. No other requirement text changed. |
