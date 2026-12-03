@@ -11,6 +11,7 @@ import { act } from "@testing-library/react";
 
 import type { CatalogLocale } from "../../src/i18n/locale.ts";
 import type { SearchHit } from "../../src/api/types.ts";
+import type { DocumentView } from "../../src/types.ts";
 import { PreviewPane } from "../../src/preview/PreviewPane.tsx";
 import en from "../../src/i18n/locales/en.json" with { type: "json" };
 import pt from "../../src/i18n/locales/pt.json" with { type: "json" };
@@ -30,12 +31,13 @@ function renderPreview(
   hit: SearchHit,
   snippet: Parameters<typeof PreviewPane>[0]["snippet"],
   locale: CatalogLocale = "en",
+  document: DocumentView | null = null,
 ) {
   return renderLocalized(
     createElement(PreviewPane, {
       hit,
       snippet,
-      document: null,
+      document,
       onClose: () => undefined,
       onOpen: () => undefined,
       onReveal: () => undefined,
@@ -75,6 +77,39 @@ describe("preview highlights (SPEC-0014 R49, R55)", () => {
       "utf8",
     );
     assert.equal(/dangerouslySetInnerHTML|\.innerHTML/.test(source), false);
+  });
+
+  test("preview_names_the_partial_reason_from_document_coverage", async () => {
+    // ADR-0058 decision 9: the persisted per-file coverage wins over the hit's
+    // additive flag, so the preview always names the stored reason.
+    const hit = makeHit("a", 1, 1, {
+      partial: true,
+      partial_reason: "char_budget",
+    });
+    const document: DocumentView = {
+      id: "a",
+      title: "title-a",
+      path: "C:\\docs\\a.pdf",
+      ext: "pdf",
+      size: 100,
+      modified: 1,
+      content: "partial text",
+      coverage: {
+        complete: false,
+        chars_indexed: 10,
+        chars_total: null,
+        pages_indexed: 0,
+        pages_total: null,
+        reason: "memory_budget",
+        next_char: null,
+        next_page: null,
+      },
+    };
+    const { container } = renderPreview(hit, null, "en", document);
+    assert.match(
+      container.textContent ?? "",
+      /Partially indexed: the memory budget was reached/,
+    );
   });
 
   test("preview_renders_highlights_from_a_fake_transport", async () => {

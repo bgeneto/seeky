@@ -573,7 +573,18 @@ fn file_coverage_round_trips_and_segment_merges() -> TestResult {
     let file = snapshot
         .file_id_by_rel_path(&root_id, "large.txt")?
         .expect("file row");
-    assert_eq!(snapshot.file_coverage(file)?, Some(partial));
+    assert_eq!(snapshot.file_coverage(file)?, Some(partial.clone()));
+    let doc_id: String = raw(&test_dir)
+        .query_row("SELECT doc_id FROM files WHERE id = ?1", [file.0], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let document = snapshot.document(&doc_id)?.expect("document projection");
+    assert_eq!(
+        document.coverage,
+        Some(partial),
+        "the public DocumentView carries the file's coverage and reason"
+    );
     assert!(
         snapshot
             .coverage()?
@@ -598,6 +609,16 @@ fn file_coverage_round_trips_and_segment_merges() -> TestResult {
 
     let snapshot = store.read()?;
     assert!(snapshot.file_coverage(file)?.expect("coverage").complete);
+    let completed_document = snapshot
+        .document(&doc_id)?
+        .expect("document projection after the segment");
+    assert!(
+        completed_document
+            .coverage
+            .expect("the projection keeps the coverage row")
+            .complete,
+        "a completed segment is presented as complete"
+    );
     assert!(
         snapshot
             .coverage()?

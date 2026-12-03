@@ -48,6 +48,15 @@ export type Status = {
   health: IndexHealth;
 };
 
+export type PartialReason =
+  | "char_budget"
+  | "page_budget"
+  | "deadline"
+  | "memory_budget"
+  | "semantic_budget"
+  | "ocr_page_budget"
+  | "hard_skip";
+
 export type SearchHit = {
   chunk_id: number;
   doc_id: string;
@@ -60,6 +69,7 @@ export type SearchHit = {
   start: number;
   end: number;
   partial?: boolean;
+  partial_reason?: PartialReason;
   matched: string[];
 };
 
@@ -70,6 +80,17 @@ export type SearchResponse = {
   took_ms: number;
 };
 
+export type Coverage = {
+  complete: boolean;
+  chars_indexed: number;
+  chars_total: number | null;
+  pages_indexed: number;
+  pages_total: number | null;
+  reason: PartialReason | null;
+  next_char: number | null;
+  next_page: number | null;
+};
+
 export type DocumentView = {
   id: string;
   title: string;
@@ -78,6 +99,7 @@ export type DocumentView = {
   size: number;
   modified: number;
   content: string;
+  coverage?: Coverage;
 };
 
 export type IndexProgress = {

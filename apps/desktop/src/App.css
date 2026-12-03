@@ -813,6 +813,11 @@ body.resizing {
   font-size: 12px;
 }
 
+.preview-partial {
+  color: var(--color-warning);
+  font-weight: 600;
+}
+
 .preview-body {
   flex: 1;
   overflow-y: auto;

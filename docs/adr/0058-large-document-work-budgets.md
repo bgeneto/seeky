@@ -260,6 +260,12 @@ the synthetic text fixture, plus the soft-memory and range tests. It supports
 the provisional values but does not lock them; an image-only OCR scan and the
 same-binary worker remain follow-ups.
 
+Decisions 9-10 are implemented by SPEC-0008 v0.10 R29-R30 (D-0216). A partial
+hit carries the typed `partial_reason`, `Engine::document` exposes the persisted
+`Coverage`, the desktop renders a localized English/Portuguese label with the
+reason, and `unchanged_lower_coverage_keeps_the_stored_version` proves that an
+unchanged file is never downgraded.
+
 ### Code and arithmetic
 
 - `crates/seeky-engine/src/indexer.rs:77,126` — the 25 MiB global guard.

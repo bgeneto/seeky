@@ -301,6 +301,7 @@ pub fn build_hits(
             start: context.start,
             end: context.end,
             partial: context.partial,
+            partial_reason: context.partial_reason,
             matched,
         });
         snippets.push(details.get(index).cloned().flatten());
@@ -437,6 +438,7 @@ mod tests {
             modified_ns: 1_000,
             modality: Modality::Text,
             partial: false,
+            partial_reason: None,
             locator: None,
         }
     }
@@ -472,6 +474,30 @@ mod tests {
         assert_eq!(order, vec![("a", 0), ("c", 0), ("c", 5)]);
         assert_eq!(built.hits[0].score, 1.0);
         assert_eq!(built.report.expect("report").computed, 3);
+    }
+
+    #[test]
+    fn partial_hit_carries_the_typed_reason() {
+        // ADR-0058 decision 9: a result-level flag carries both the partial
+        // state and the typed reason; a complete hit still omits both keys.
+        let mut chunk = context(1, "a", 0);
+        chunk.partial = true;
+        chunk.partial_reason = Some(seeky_core::PartialReason::CharBudget);
+        let pass = Pass::new(false, &[]);
+        let built =
+            build_hits(vec![(chunk, 1.0)], "chunk", &sources(), &pass.pass()).expect("hits");
+        let hit = &built.hits[0];
+        assert!(hit.partial);
+        assert_eq!(
+            hit.partial_reason,
+            Some(seeky_core::PartialReason::CharBudget)
+        );
+
+        let complete = context(2, "b", 0);
+        let built =
+            build_hits(vec![(complete, 1.0)], "chunk", &sources(), &pass.pass()).expect("hits");
+        assert!(!built.hits[0].partial);
+        assert_eq!(built.hits[0].partial_reason, None);
     }
 
     #[test]

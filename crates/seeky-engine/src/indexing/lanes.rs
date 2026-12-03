@@ -33,6 +33,19 @@ const LANE_POLL: Duration = Duration::from_millis(20);
 /// The remaining passages keep the job pending and are the next pass's work.
 const SEMANTIC_CHUNKS_PER_PASS: usize = 4_000;
 
+/// Whether a candidate coverage would cover less of an unchanged source than
+/// the stored version. A complete candidate is never lower; a partial candidate
+/// over a complete stored version always is (ADR-0058 decision 10).
+fn coverage_is_lower(candidate: &Coverage, stored: &Coverage) -> bool {
+    if candidate.complete {
+        return false;
+    }
+    if stored.complete {
+        return true;
+    }
+    candidate.chars_indexed < stored.chars_indexed || candidate.pages_indexed < stored.pages_indexed
+}
+
 /// Keep at most one pass's cache-missing passages; `true` when work remains.
 fn budget_semantic_misses(misses: &mut Vec<usize>) -> bool {
     let budgeted = misses.len() > SEMANTIC_CHUNKS_PER_PASS;
@@ -293,6 +306,28 @@ impl FileLaneExecutor {
                 return JobExecution::uncommitted(JobOutcome::Skipped { reason });
             }
         };
+        if same_version
+            && coverage_is_lower(
+                &prepared.coverage,
+                &coverage.clone().unwrap_or_else(Coverage::complete),
+            )
+        {
+            // Never replace an unchanged file with a lower-coverage pass; the
+            // scheduler still records the job as finished (ADR-0058 decision
+            // 10). The typed reason is logged, never a path or content.
+            tracing::info!(
+                reason = prepared
+                    .coverage
+                    .reason
+                    .map_or("unknown", PartialReason::label),
+                "kept the stored version; the new pass would cover less"
+            );
+            return JobExecution::uncommitted(JobOutcome::Done {
+                passages: 0,
+                embedded: 0,
+                cached: 0,
+            });
+        }
         let passages = passage_records_of(&prepared);
         let count = u32::try_from(passages.len()).unwrap_or(u32::MAX);
         let file = file_record_of(&job.root_id, &prepared);
@@ -1210,6 +1245,160 @@ mod tests {
         assert!(!budget_semantic_misses(&mut second));
         assert!(first.iter().all(|index| !second.contains(index)));
         assert_eq!(second, vec![4_000]);
+    }
+
+    struct LowerCoverageExtraction;
+
+    impl ExtractionService for LowerCoverageExtraction {
+        fn extract(
+            &self,
+            _input: &seeky_core::ExtractInput<'_>,
+            _limits: &seeky_core::ExtractLimits,
+            _cancel: &seeky_core::CancelToken,
+        ) -> Result<seeky_core::ExtractedDocument, seeky_core::ExtractError> {
+            let text = "A short partial passage from the unchanged source.";
+            let chars = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
+            let mut document =
+                seeky_core::ExtractedDocument::empty(seeky_core::DocumentFormat::PlainText);
+            document.text = text.to_string();
+            document.blocks = vec![seeky_core::Block {
+                kind: seeky_core::BlockKind::Paragraph,
+                span: seeky_core::TextSpan::new(0, chars),
+                locator: None,
+                language: None,
+            }];
+            document.partial.coverage =
+                seeky_core::Coverage::partial(seeky_core::PartialReason::CharBudget);
+            document.partial.coverage.chars_indexed = u64::from(chars);
+            document.partial.coverage.next_char = Some(u64::from(chars));
+            Ok(document)
+        }
+    }
+
+    // SPEC-0008-R25/ADR-0058 decision 10: an unchanged file is not replaced by
+    // a lower-coverage pass; the stored content and complete coverage remain.
+    #[test]
+    fn unchanged_lower_coverage_keeps_the_stored_version() {
+        let dir = std::env::temp_dir().join(format!(
+            "seeky-no-downgrade-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(
+            seeky_store::StoreConfig::new(dir.clone()),
+            Arc::new(seeky_store::VolumeDiskSpace::new(dir.clone())),
+        )
+        .unwrap();
+        store
+            .writer()
+            .submit(WriteCommand::AddRoot {
+                path: dir.to_string_lossy().to_string(),
+            })
+            .unwrap()
+            .wait()
+            .unwrap();
+        let root = store
+            .read()
+            .unwrap()
+            .list_roots()
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        let path = dir.join("unchanged.txt");
+        std::fs::write(&path, "initial content that is already indexed\n").unwrap();
+        let metadata = std::fs::metadata(&path).unwrap();
+        let mut prepared = crate::indexer::file_row(&path, &metadata);
+        prepared.content = "initial content that is already indexed".to_string();
+        let file = file_record_of(&root.id, &prepared);
+        let mut initial_coverage = Coverage::complete();
+        initial_coverage.chars_indexed = 40;
+        store
+            .writer()
+            .submit(WriteCommand::CommitFileWithCoverage {
+                file,
+                passages: vec![seeky_store::PassageRecord {
+                    ordinal: 0,
+                    text: "initial content that is already indexed".to_string(),
+                    page: None,
+                    start: 0,
+                    end: 39,
+                    token_len: None,
+                    locator: None,
+                }],
+                coverage: initial_coverage.clone(),
+                jobs_done: Vec::new(),
+            })
+            .unwrap()
+            .wait()
+            .unwrap();
+        let control = Control::new();
+        let governor = Governor::new(
+            GovernorCeilings::default(),
+            Arc::new(crate::indexing::SystemPower),
+            Arc::new(crate::indexing::CpuOnlyProvider),
+            Arc::new(crate::indexing::EventBus::default()),
+            control.clone(),
+            Arc::new(crate::indexing::SystemClock),
+            false,
+        );
+        let executor = FileLaneExecutor::new(
+            store.clone(),
+            Arc::new(|| None),
+            governor,
+            Arc::new(IndexMetrics::default()),
+            Arc::new(LowerCoverageExtraction),
+            true,
+            None,
+            control,
+            None,
+        );
+        let job = IndexJob {
+            id: seeky_core::JobId(1),
+            root_id: root.id.clone(),
+            rel_path: seeky_core::RelPath("unchanged.txt".into()),
+            lane: Lane::Fast,
+            state: seeky_core::JobState::Pending,
+            trigger: seeky_core::JobTrigger::Watcher,
+            priority: seeky_core::BAND_WATCHER,
+            generation: GenerationId(0),
+            attempts: 0,
+            not_before_ms: None,
+            last_error: None,
+            enqueued_at_ms: 0,
+        };
+        let execution = executor.fast(&job);
+        assert!(matches!(
+            execution.outcome,
+            JobOutcome::Done { passages: 0, .. }
+        ));
+        assert!(
+            !execution.completion_committed,
+            "the scheduler still records the kept version's finished job"
+        );
+        {
+            let snapshot = store.read().unwrap();
+            let file = snapshot
+                .file_id_by_rel_path(&root.id, "unchanged.txt")
+                .unwrap()
+                .unwrap();
+            assert_eq!(snapshot.passages_for_file(file).unwrap().len(), 1);
+            assert_eq!(
+                snapshot.passages_for_file(file).unwrap()[0].text,
+                "initial content that is already indexed"
+            );
+            assert_eq!(
+                snapshot.file_coverage(file).unwrap(),
+                Some(initial_coverage)
+            );
+        }
+        let _ = store.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

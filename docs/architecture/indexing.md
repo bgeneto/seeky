@@ -86,6 +86,10 @@ discover ─► change set ─► jobs (SQLite, durable) ─► extract ─► n
   `Coverage` record, keeps the filename entry, and resumes at the next range.
   Only binary, encrypted, malformed, or over-input-cap files are permanent
   skips; a memory overrun with no block that fits remains the typed fallback.
+  A partial file remains visible as partial: its search hit carries
+  `partial_reason`, `Engine::document` returns the persisted `Coverage`, and
+  the desktop shows a localized label with the reason. An unchanged file is
+  never replaced by a pass that would cover less.
 - Normalization: Unicode NFC (NFKC for matching keys), whitespace and hyphenation
   repair, boilerplate markers (repeated headers/footers).
 - Language identification per document and per block (for analyzers and

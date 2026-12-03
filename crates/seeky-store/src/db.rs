@@ -13,8 +13,9 @@ use crate::index::push_file_predicate;
 use crate::{Result, StoreError};
 use rusqlite::{Connection, OptionalExtension, params};
 use seeky_core::{
-    DocumentDigest, EntityKind, FileId, FileSet, IndexError, IndexKind, Locator, Modality,
-    PassageDigest, PassageId, ResolvedFilter, Root, StoreComponent, VectorSpace,
+    Coverage, DocumentDigest, EntityKind, FileId, FileSet, IndexError, IndexKind, Locator,
+    Modality, PartialReason, PassageDigest, PassageId, ResolvedFilter, Root, StoreComponent,
+    VectorSpace,
 };
 
 /// One chunk as the indexing pipeline prepared it.
@@ -486,20 +487,64 @@ pub(crate) fn get_document(
     conn: &Connection,
     doc_id: &str,
 ) -> Result<Option<seeky_core::DocumentView>> {
+    let record = conn
+        .query_row(
+            "SELECT f.doc_id, f.title, f.path, f.ext, f.size, f.modified, c.text, f.id
+             FROM files f LEFT JOIN file_contents c ON c.file_id = f.id
+             WHERE f.doc_id = ?1",
+            params![doc_id],
+            |row| {
+                Ok((
+                    seeky_core::DocumentView {
+                        id: row.get(0)?,
+                        title: row.get(1)?,
+                        path: row.get(2)?,
+                        ext: row.get(3)?,
+                        size: row.get(4)?,
+                        modified: row.get(5)?,
+                        content: row.get::<_, Option<String>>(6)?.unwrap_or_default(),
+                        coverage: None,
+                    },
+                    row.get::<_, i64>(7)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(sqlite_to_store_error)?;
+    let Some((mut document, file_id)) = record else {
+        return Ok(None);
+    };
+    document.coverage = file_coverage(conn, file_id)?;
+    Ok(Some(document))
+}
+
+/// One file's persisted extraction coverage (ADR-0058 decision 9).
+///
+/// An absent row means "complete" for a legacy file; the projection omits it.
+pub(crate) fn file_coverage(conn: &Connection, file_id: i64) -> Result<Option<Coverage>> {
     conn.query_row(
-        "SELECT f.doc_id, f.title, f.path, f.ext, f.size, f.modified, c.text
-         FROM files f LEFT JOIN file_contents c ON c.file_id = f.id
-         WHERE f.doc_id = ?1",
-        params![doc_id],
+        "SELECT complete, chars_indexed, chars_total, pages_indexed,
+                pages_total, reason, next_char, next_page
+         FROM file_coverage WHERE file_id = ?1",
+        params![file_id],
         |row| {
-            Ok(seeky_core::DocumentView {
-                id: row.get(0)?,
-                title: row.get(1)?,
-                path: row.get(2)?,
-                ext: row.get(3)?,
-                size: row.get(4)?,
-                modified: row.get(5)?,
-                content: row.get::<_, Option<String>>(6)?.unwrap_or_default(),
+            let complete: i64 = row.get(0)?;
+            let chars_indexed: i64 = row.get(1)?;
+            let chars_total: Option<i64> = row.get(2)?;
+            let pages_indexed: i64 = row.get(3)?;
+            let pages_total: Option<i64> = row.get(4)?;
+            let reason: Option<String> = row.get(5)?;
+            let next_char: Option<i64> = row.get(6)?;
+            let next_page: Option<i64> = row.get(7)?;
+            Ok(Coverage {
+                complete: complete != 0,
+                chars_indexed: u64::try_from(chars_indexed).unwrap_or(0),
+                chars_total: chars_total.and_then(|value| u64::try_from(value).ok()),
+                pages_indexed: u32::try_from(pages_indexed).unwrap_or(0),
+                pages_total: pages_total.and_then(|value| u32::try_from(value).ok()),
+                reason: reason.as_deref().and_then(PartialReason::parse),
+                next_char: next_char.and_then(|value| u64::try_from(value).ok()),
+                next_page: next_page.and_then(|value| u32::try_from(value).ok()),
             })
         },
     )
@@ -1018,6 +1063,7 @@ struct PassageRow {
     size: i64,
     modified_ns: i64,
     partial: bool,
+    partial_reason: Option<PartialReason>,
     locator: Option<String>,
 }
 
@@ -1030,9 +1076,12 @@ pub(crate) fn chunk_contexts(conn: &Connection, ids: &[i64]) -> Result<Vec<Chunk
     let sql = format!(
         "SELECT p.id, f.doc_id, f.title, f.path, f.ext, p.text, p.page,
                 p.start_offset, p.end_offset, f.size, f.modified_ns,
-                COALESCE(fc.complete, 1) = 0
-                  OR EXISTS(SELECT 1 FROM ocr_files o
-                            WHERE o.file_id = f.id AND o.outcome = 'partial_ocred'),
+                CASE
+                  WHEN COALESCE(fc.complete, 1) = 0 THEN COALESCE(fc.reason, 'hard_skip')
+                  WHEN EXISTS(SELECT 1 FROM ocr_files o
+                              WHERE o.file_id = f.id AND o.outcome = 'partial_ocred')
+                    THEN 'ocr_page_budget'
+                END,
                 p.locator
          FROM passages p
          JOIN files f ON f.id = p.file_id
@@ -1044,6 +1093,10 @@ pub(crate) fn chunk_contexts(conn: &Connection, ids: &[i64]) -> Result<Vec<Chunk
         ids.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
     let rows: Vec<PassageRow> = statement
         .query_map(parameters.as_slice(), |row| {
+            let partial_reason = row
+                .get::<_, Option<String>>(11)?
+                .as_deref()
+                .and_then(PartialReason::parse);
             Ok(PassageRow {
                 chunk_id: row.get(0)?,
                 doc_id: row.get(1)?,
@@ -1056,7 +1109,8 @@ pub(crate) fn chunk_contexts(conn: &Connection, ids: &[i64]) -> Result<Vec<Chunk
                 end: row.get(8)?,
                 size: row.get(9)?,
                 modified_ns: row.get(10)?,
-                partial: row.get(11)?,
+                partial: partial_reason.is_some(),
+                partial_reason,
                 locator: row.get(12)?,
             })
         })
@@ -1079,6 +1133,7 @@ pub(crate) fn chunk_contexts(conn: &Connection, ids: &[i64]) -> Result<Vec<Chunk
             modified_ns: row.modified_ns,
             modality: Modality::Text,
             partial: row.partial,
+            partial_reason: row.partial_reason,
             locator: row.locator.as_deref().map(parse_locator).transpose()?,
         });
     }

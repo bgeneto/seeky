@@ -174,6 +174,10 @@ pub struct DocumentView {
     pub size: i64,
     pub modified: i64,
     pub content: String,
+    /// Persisted extraction coverage of this file (ADR-0058 decision 9).
+    /// Omitted when the store has no row, which is the legacy complete case.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coverage: Option<Coverage>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -233,6 +237,10 @@ pub struct SearchHit {
     /// omitted from the v1 payload when false.
     #[serde(skip_serializing_if = "is_false")]
     pub partial: bool,
+    /// Why the source is partially indexed (ADR-0058). It is omitted from the
+    /// v1 payload when the hit is complete.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub partial_reason: Option<PartialReason>,
     pub matched: Vec<String>,
 }
 

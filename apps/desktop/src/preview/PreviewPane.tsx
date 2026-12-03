@@ -11,6 +11,7 @@ import { useI18n } from "../i18n/I18nProvider.tsx";
 import { cleanPath, basename, parentPath } from "../lib/paths.ts";
 import type { DocumentView } from "../types.ts";
 import { matchTags } from "../search/emissions.ts";
+import { partialReasonKey } from "../search/partial.ts";
 import { placeLabel } from "./locator.ts";
 import { relevancePercent } from "./relevance.ts";
 import {
@@ -52,6 +53,16 @@ export function PreviewPane({
       ? { leading: null, trailing: null }
       : truncationMarkers(snippet);
   const relevance = relevancePercent(hit.score);
+  // The persisted projection is authoritative when the shell offered it;
+  // otherwise the hit's additive flag carries the reason (ADR-0058 decision 9).
+  const partialReason =
+    documentView?.coverage?.reason ?? hit.partial_reason ?? null;
+  const partialDetail =
+    hit.partial === true || documentView?.coverage?.complete === false
+      ? t("search.result.partial.detail", {
+          reason: t(partialReasonKey(partialReason)),
+        })
+      : null;
 
   /** The snippet as text nodes and `<mark>`s; never parsed as markup (R49). */
   const body = (): ReactNode => {
@@ -122,6 +133,9 @@ export function PreviewPane({
           <span>{i18n.date(documentView.modified)}</span>
         )}
         {place !== null && <span>{t(place.key, place.values)}</span>}
+        {partialDetail !== null && (
+          <span className="preview-partial">{partialDetail}</span>
+        )}
         {/* The row no longer carries a bare 0-1 float; relevance is named
             and read as a percentage where the evidence lives (F12). */}
         {relevance !== null && (

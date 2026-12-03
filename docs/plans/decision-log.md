@@ -22,6 +22,27 @@ Entry format:
 
 ## Entries
 
+### D-0216 - Partial coverage is visible through additive optional fields (2026-12-03)
+- By: deepseek-v4.1-flash, WP-3.10
+- Question: ADR-0058 decision 9 requires health and result-level visibility of
+  "partially indexed" and its reason, while SPEC-0002 freezes the v1 payload
+  shapes; decision 10 also requires a no-downgrade path.
+- Options: (A) add required fields to `SearchHit`/`DocumentView`, changing every
+  v1 payload; (B) add optional fields that serialize only for a partial file,
+  and show them in a localized badge/preview; (C) expose coverage only through a
+  separate command and leave the result row without a reason.
+- Chosen: B. `SearchHit.partial_reason` and `DocumentView.coverage` are omitted
+  when absent, so a complete hit and a legacy document keep their exact v1 JSON.
+  A partial hit/preview shows the localized English/Portuguese label with the
+  typed reason. The unchanged-file guard keeps the stored version and logs only
+  the typed reason. C remains a possible richer surface but does not satisfy
+  result-level visibility.
+- Revert: remove the two optional fields, the coverage projection, the badge,
+  and the keys; restore the previous lower-coverage replacement path.
+- Links: [ADR-0058](../adr/0058-large-document-work-budgets.md) decisions 9-10,
+  [SPEC-0008](../specs/SPEC-0008-document-extraction.md) R29/R30 v0.10,
+  [plan](../plans/seeky-implementation-plan.md) WP-3.10
+
 ### D-0215 - The R25 memory budget is soft at the document boundary (2026-12-03)
 - By: deepseek-v4.1-flash, WP-3.10
 - Question: D-0214 kept the R25 memory half as a hard `MemoryLimit`; ADR-0058

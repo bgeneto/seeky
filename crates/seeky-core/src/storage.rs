@@ -282,6 +282,8 @@ pub struct ChunkContext {
     pub modality: Modality,
     /// Whether the file's source coverage is incomplete (ADR-0058).
     pub partial: bool,
+    /// Why the file's source coverage is incomplete, when known (ADR-0058).
+    pub partial_reason: Option<crate::extraction::PartialReason>,
     /// Where the unit sits inside its file, when the extractor recorded it.
     pub locator: Option<Locator>,
 }

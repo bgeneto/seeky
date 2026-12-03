@@ -21,6 +21,7 @@ import { FilterBar } from "./FilterBar.tsx";
 import type { FileIconStore } from "./fileIcons.ts";
 import { formatBadge } from "./formatBadge.ts";
 import { HistoryDisclosure } from "./HistoryDisclosure.tsx";
+import { partialReasonKey } from "./partial.ts";
 import { ResultIcon } from "./ResultIcon.tsx";
 import { DEFAULT_PAGE_SIZE, type SelectionKey } from "./selection.ts";
 import {
@@ -303,6 +304,12 @@ export function SearchView({
             const hit = row.hit;
             const selected = row.key === state.selection.selected;
             const badge = formatBadge(hit.ext);
+            const partialDetail =
+              hit.partial === true || hit.partial_reason !== undefined
+                ? t("search.result.partial.detail", {
+                    reason: t(partialReasonKey(hit.partial_reason)),
+                  })
+                : null;
             return (
               // The key is the hit identity, so a reorder moves the node
               // instead of remounting it (R20, R29).
@@ -323,6 +330,15 @@ export function SearchView({
                     {badge !== null && (
                       <span className={`format-badge tone-${badge.tone}`}>
                         {badge.label}
+                      </span>
+                    )}
+                    {partialDetail !== null && (
+                      <span
+                        className="format-badge tone-warning"
+                        title={partialDetail}
+                        aria-label={partialDetail}
+                      >
+                        {t("search.result.partial")}
                       </span>
                     )}
                   </div>

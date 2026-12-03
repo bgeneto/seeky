@@ -107,9 +107,13 @@ roadmap (§6), with the date.
   `0` (disabled), so the extraction budget is the content bound and semantic
   work is bounded by its own per-pass budget. The index schema gains
   `file_coverage` (schema version 6), coverage health counts
-  (`files_truncated`), and an optional `partial` flag on a search hit whose
-  source is incomplete (omitted when false, so the v1 payload is unchanged for
-  complete files).
+  (`files_truncated`), and two additive optional projections on a partial file:
+  `partial_reason` on a search hit and `coverage` on the document view. Both are
+  omitted when absent, so the v1 payload is unchanged for complete files. The
+  result row and preview show a localized English/Portuguese "partially
+  indexed" label with the typed reason, and an unchanged file is never replaced
+  by a pass that would cover less than the stored version (ADR-0058; SPEC-0008
+  R29/R30).
 - Folders › Indexing status: Full speed is now a toggle. While it runs, the
   button stays enabled and pressed; pressing it again returns indexing to the
   default speed instead of leaving you at full CPU until the backlog drains or

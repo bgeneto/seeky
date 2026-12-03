@@ -95,6 +95,7 @@ impl Corpus {
                 modified_ns: doc.modified_ns,
                 modality: Modality::Text,
                 partial: false,
+                partial_reason: None,
                 locator: None,
             })
             .collect()

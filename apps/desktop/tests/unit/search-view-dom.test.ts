@@ -70,6 +70,51 @@ async function selectSecondRow() {
 describe("search view over the fake transport (SPEC-0014 R55)", () => {
   afterEach(resetDom);
 
+  test("partial_hit_shows_a_localized_badge_and_reason", async () => {
+    // ADR-0058 decision 9: a partial file is never presented as complete, and
+    // the result badge names the typed reason in the active locale.
+    const en = await mountSearch("en");
+    emit(
+      en.fake,
+      makeUpdate({
+        sequence: 0,
+        stage: "instant",
+        hits: [
+          makeHit("a", 1, 1, {
+            partial: true,
+            partial_reason: "char_budget",
+          }),
+        ],
+      }),
+    );
+    const enBadge = screen.getByText("Partially indexed");
+    assert.equal(
+      enBadge.getAttribute("title"),
+      "Partially indexed: the character limit was reached",
+    );
+    en.view.unmount();
+
+    const pt = await mountSearch("pt");
+    emit(
+      pt.fake,
+      makeUpdate({
+        sequence: 0,
+        stage: "instant",
+        hits: [
+          makeHit("a", 1, 1, {
+            partial: true,
+            partial_reason: "memory_budget",
+          }),
+        ],
+      }),
+    );
+    const ptBadge = screen.getByText("Parcialmente indexado");
+    assert.equal(
+      ptBadge.getAttribute("title"),
+      "Parcialmente indexado: o limite de memória foi atingido",
+    );
+  });
+
   test("search_view_renders_each_emission_from_a_fake_transport", async () => {
     const { fake } = await mountSearch();
     assert.deepEqual(fake.commands(), ["start_search"], "one session start");

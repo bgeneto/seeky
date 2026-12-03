@@ -2,11 +2,11 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029). v0.9 completes R25's memory path (partial prefix or small-result partial; hard fallback only when no block fits) and amends R10 accordingly; R25-R28 are Implemented |
-| Version | 0.9 |
+| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029). v0.10 adds R29-R30 for ADR-0058 decisions 9-10 (coverage visibility and no silent downgrade); R25-R30 are Implemented |
+| Version | 0.10 |
 | Owner | Maintainer |
-| Phase / work packages | Phase 3 — WP-3.4, WP-3.5, WP-3.9 |
-| Crates touched | `seeky-extract` (extractors, normalization, language ID, chunker, OCR adapter contract), `seeky-core` (block, locator, chunk and error types), `seeky-engine` (file classes, the code-indexing setting, pipeline integration). **Not** `seeky-infer`: OCR transcription is WP-3.8/SPEC-0009's, and this spec only defines the value that wiring records. |
+| Phase / work packages | Phase 3 — WP-3.4, WP-3.5, WP-3.9, WP-3.10 |
+| Crates touched | `seeky-extract` (extractors, normalization, language ID, chunker, OCR adapter contract), `seeky-core` (block, locator, chunk and error types), `seeky-store` (the `file_coverage` projection), `seeky-engine` (file classes, the code-indexing setting, pipeline integration), `seeky-desktop` (the partial label). **Not** `seeky-infer`: OCR transcription is WP-3.8/SPEC-0009's, and this spec only defines the value that wiring records. |
 | Governing docs | [vision](../product/vision.md) P3, P5, P6, P8; [ADR-0018](../adr/0018-lexical-first-availability.md); [ADR-0019](../adr/0019-single-inference-engine.md); [ADR-0021](../adr/0021-no-generative-models-in-product.md); [ADR-0022](../adr/0022-permissive-license-gate.md); [ADR-0024](../adr/0024-source-code-indexing-opt-in.md); [ADR-0030](../adr/0030-lexical-engine-and-analyzer.md) (Proposed, lexical analyzer per component); [ADR-0058](../adr/0058-large-document-work-budgets.md) (per-format work budgets and bounded partial coverage); [architecture/overview](../architecture/overview.md) §1 (subsystem 2); [architecture/indexing](../architecture/indexing.md) §2.3, §2.4, §4; [methodology](../benchmarks/methodology.md) §2.5, §3.1, §5.3 |
 | Benchmark gates | I1, I3, R3 (no regression with the new extractors); extraction text fidelity (report-owned threshold); fuzz-clean (CPU-hours); OCR gates only via SPEC-0009 |
 
@@ -105,6 +105,8 @@ their acceptance is a config change, never a spec edit.
 | SPEC-0008-R26 | When an enqueued supported file is a permanent skip (`Binary`, `Encrypted`, `TooLarge`, `Timeout`, `MemoryLimit`, `Corrupt`, `Panic`, or `Unsupported`) and no previous version exists, the engine shall commit a file row and a filename entry with empty content and the typed reason, so the file stays findable by name; an existing version shall not be replaced by a skip. | integration `oversized_new_file_keeps_filename_entry`; integration `existing_version_is_not_replaced_by_a_permanent_skip` | Implemented (ADR-0058 Phase 1) |
 | SPEC-0008-R27 | PDF extraction shall read only a bounded prefix for the `%PDF-` signature and a bounded tail for the `/Encrypt` trailer hint, load the document from its path through PDFium, take encryption from PDFium's typed load error as the authority when PDFium is available, and record `bytes_read` from metadata; it shall never buffer the whole PDF in memory. | unit `pdf_probe_reads_only_a_bounded_prefix_and_tail`; inspection: `PdfExtractor` records `metadata.len()` and has no whole-file read | Implemented (ADR-0058 Phase 1) |
 | SPEC-0008-R28 | A per-file chunk cap shall be derived from `max_chars` and the active recipe's effective stride, or disabled when `max_chars` is the binding budget; it shall never silently truncate lexical content below the extraction budget, and semantic work shall be bounded separately by the pipeline. | unit `derived_chunk_cap_covers_the_extraction_budget`; unit `chunk_cap_never_drops_lexical_content_below_the_extraction_budget` | Implemented (ADR-0058) |
+| SPEC-0008-R29 | While a file has incomplete extraction or OCR coverage, the engine shall expose its typed `PartialReason` on every search hit and the persisted `Coverage` record on `Engine::document`; the desktop result row and preview shall render a localized English/Portuguese "partially indexed" label with that reason, and a partial file shall never be displayed as complete. A complete hit or a legacy document without a coverage row shall keep the v1 payload shape, because both new fields are omitted when absent. | unit `partial_hit_carries_the_typed_reason`; store `file_coverage_round_trips_and_segment_merges` (the `DocumentView` projection carries the reason); UI `partial_hit_shows_a_localized_badge_and_reason`; UI `preview_names_the_partial_reason_from_document_coverage`; `npm run i18n:check` | Implemented (ADR-0058 decision 9) |
+| SPEC-0008-R30 | When a file's content is unchanged and a new pass would cover less than the stored version, the engine shall keep the stored passages and coverage and record the typed reason instead of replacing them; a changed file may replace the stale version with its new partial coverage. | unit `unchanged_lower_coverage_keeps_the_stored_version` | Implemented (ADR-0058 decision 10) |
 
 Status: `Open` → `Implemented` (code and its test merged; the WP is named, for
 example `Implemented (WP-3.4)`) → `Verified` (benchmark gate passed; report
@@ -617,7 +619,7 @@ generation and a new cache key (SPEC-0007 R25).
 | container contradicts extension | `Malformed{Open}` or `Unsupported` | `skipped: Corrupt` or `skipped: Unsupported` |
 | encrypted PDF or archive | `Encrypted` | `skipped: Encrypted` |
 | over the per-format input cap | `TooLarge` | `skipped: TooLarge`, file row + filename entry kept for a new file (R26) |
-| over a soft character/page budget | partial `ExtractedDocument` with `Coverage` (ADR-0058, R25, Open) | `done` with a partial coverage reason, never a permanent skip |
+| over a soft character/page budget | partial `ExtractedDocument` with `Coverage` (ADR-0058, R25, Implemented) | `done` with a partial coverage reason, never a permanent skip |
 | binary content | `Binary` | `skipped: Binary` |
 | no text | `Empty` | `skipped: Empty`, file row + filename entry kept |
 | image-only, no pack | `ImageOnly` | `skipped: ImageOnly`, file row + filename entry kept |
@@ -664,6 +666,8 @@ hardware-free.
 | `oversized_new_file_keeps_filename_entry`, `existing_version_is_not_replaced_by_a_permanent_skip` | integration | R26 |
 | `pdf_probe_reads_only_a_bounded_prefix_and_tail`; inspection: `PdfExtractor` records `metadata.len()` and has no whole-file read | unit / inspection | R27 |
 | `derived_chunk_cap_covers_the_extraction_budget`, `chunk_cap_never_drops_lexical_content_below_the_extraction_budget` | unit | R28 |
+| `partial_hit_carries_the_typed_reason`, `file_coverage_round_trips_and_segment_merges`, `partial_hit_shows_a_localized_badge_and_reason`, `preview_names_the_partial_reason_from_document_coverage` | unit / store / UI | R29 |
+| `unchanged_lower_coverage_keeps_the_stored_version` | unit | R30 |
 | `image_only_pdf_keeps_its_filename_entry_with_a_typed_reason`, `empty_file_is_recorded_once` | integration / unit | R8 |
 | `extraction_stats_are_counts_and_sizes_only`, `extraction_errors_contain_no_sentinels` | unit | R9 |
 | `extractor_deadline_yields_timeout_and_keeps_the_previous_version`, `extractor_panic_is_contained_and_typed`, `extractor_memory_cap_stops_extraction`, `memory_spike_with_small_document_is_partial_not_skipped`, `memory_overrun_returns_partial_prefix` | unit (fake clock/gauge) | R10 |
@@ -853,6 +857,7 @@ were confirmed by the first reviewer (2026-11-29) and are kept for the record.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.10 | 2026-12-03 | **ADR-0058 decisions 9-10 (D-0216).** Adds R29-R30. A partial search hit now carries `partial_reason`, and `Engine::document` exposes the persisted `Coverage`; the desktop result row and preview render a localized English/Portuguese label with the reason, while complete/legacy payloads are unchanged. An unchanged file is never replaced by a lower-coverage pass. No locked budget changed. |
 | 0.9 | 2026-12-03 | **ADR-0058 memory path (D-0215).** R25 is Implemented: a successful extraction whose resident growth crosses the cap is kept and marked `Coverage::MemoryBudget`; an over-budget retained document keeps the largest prefix that fits and records the next range; `MemoryLimit` remains only when no block fits. R10 is amended accordingly and names the two new memory tests. No locked budget changed. |
 | 0.8 | 2026-12-03 | **ADR-0058 accepted (D-0213).** Adds R25-R28: soft per-pass budgets with `Coverage` instead of `TooManyChars` skips, filename entries for permanent skips, lazy PDF probing, and a derived chunk cap. Raises the provisional PDF input cap to 512 MiB and the PDF memory budget to 1 GiB, and records the 5M/2,000/derived targets. R7 now states that the engine applies the per-format cap and no global byte guard. R7/R26/R27/R28 are Implemented; R25's character/page/deadline ranges are Implemented and its memory half remains Open. |
 | 0.7 | 2026-12-01 | Traceability (audit C-S4): R15 names the existing test `unknown_language_routes_to_the_neutral_analyzer` (`crates/seeky-store/tests/language_routing.rs`) instead of the unwritten `unknown_language_still_indexes_with_the_active_analyzer`, and the inspection `passages_have_no_language_column` is now written (`crates/seeky-store/tests/schema.rs`); no requirement text changes |
