@@ -12,6 +12,7 @@ import { cleanPath, basename, parentPath } from "../lib/paths.ts";
 import type { DocumentView } from "../types.ts";
 import { matchTags } from "../search/emissions.ts";
 import { placeLabel } from "./locator.ts";
+import { relevancePercent } from "./relevance.ts";
 import {
   highlightLabel,
   segmentClass,
@@ -50,6 +51,7 @@ export function PreviewPane({
     snippet === null
       ? { leading: null, trailing: null }
       : truncationMarkers(snippet);
+  const relevance = relevancePercent(hit.score);
 
   /** The snippet as text nodes and `<mark>`s; never parsed as markup (R49). */
   const body = (): ReactNode => {
@@ -122,11 +124,9 @@ export function PreviewPane({
         {place !== null && <span>{t(place.key, place.values)}</span>}
         {/* The row no longer carries a bare 0-1 float; relevance is named
             and read as a percentage where the evidence lives (F12). */}
-        <span>
-          {t("preview.meta.relevance", {
-            percent: Math.round(hit.score * 100),
-          })}
-        </span>
+        {relevance !== null && (
+          <span>{t("preview.meta.relevance", { percent: relevance })}</span>
+        )}
       </div>
       {matchTags(hit).length > 0 && (
         <div className="preview-modes">
