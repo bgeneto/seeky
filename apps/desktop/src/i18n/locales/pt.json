@@ -280,6 +280,12 @@
     "one": "{count} problema",
     "other": "{count} problemas"
   },
+  "folders.health.partial": "Parcialmente indexados",
+  "folders.health.partialReasons": "Motivos: {reasons}",
+  "folders.health.partialReason": {
+    "one": "{reason} ({count} arquivo)",
+    "other": "{reason} ({count} arquivos)"
+  },
   "folders.health.lastIndexed": "Última indexação",
   "folders.health.skippedErrors": "Ignorados / erros",
   "folders.health.processing": "Processando",

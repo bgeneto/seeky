@@ -1046,6 +1046,12 @@ body.resizing {
   font-size: 13px;
 }
 
+.health-partial-reasons {
+  margin: 8px 0 0;
+  color: var(--color-warning);
+  font-size: 12px;
+}
+
 .health-grid > div {
   display: flex;
   flex-direction: column;

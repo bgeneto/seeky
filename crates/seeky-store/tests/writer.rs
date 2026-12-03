@@ -4,7 +4,7 @@
 mod common;
 
 use common::*;
-use seeky_core::{Coverage, PartialReason};
+use seeky_core::{Coverage, PartialReason, PartialReasonCount};
 use seeky_store::{
     ChangeSeq, FileId, GenerationId, PassageId, StoreError, TestHooks, WriteCommand,
 };
@@ -545,6 +545,57 @@ fn coverage_is_monotonic() -> TestResult {
     file_coverage_round_trips_and_segment_merges()
 }
 
+// ADR-0058 decision 9: a status snapshot groups incomplete files by typed
+// reason, and the breakdown sums to `files_truncated`.
+#[test]
+fn coverage_groups_truncated_files_by_reason() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let root_id = seed_root(&store, &corpus);
+    for (name, reason) in [
+        ("char-budget.txt", PartialReason::CharBudget),
+        ("memory-budget.txt", PartialReason::MemoryBudget),
+    ] {
+        let text = format!("{name} has a partial range");
+        let mut coverage = Coverage::partial(reason);
+        coverage.chars_indexed = text.chars().count() as u64;
+        coverage.next_char = Some(coverage.chars_indexed);
+        store
+            .writer()
+            .submit(WriteCommand::CommitFileWithCoverage {
+                file: file_record(&root_id, &corpus.join(name), name, &text),
+                passages: passages(&text),
+                coverage,
+                jobs_done: Vec::new(),
+            })?
+            .wait()?;
+    }
+
+    let snapshot = store.read()?;
+    let text = snapshot
+        .coverage()?
+        .into_iter()
+        .find(|coverage| coverage.channel.0 == "text")
+        .expect("text coverage");
+    assert_eq!(text.files_truncated, 2);
+    assert_eq!(
+        text.truncated_reasons,
+        vec![
+            PartialReasonCount {
+                reason: PartialReason::CharBudget,
+                files: 1,
+            },
+            PartialReasonCount {
+                reason: PartialReason::MemoryBudget,
+                files: 1,
+            },
+        ]
+    );
+    Ok(())
+}
+
 // ADR-0058: coverage round-trips, and a segment commit appends the range's
 // passages and text instead of replacing the first range.
 #[test]
@@ -592,6 +643,20 @@ fn file_coverage_round_trips_and_segment_merges() -> TestResult {
             .any(|coverage| coverage.files_truncated >= 1),
         "health sees the partial extraction"
     );
+    let health = snapshot.coverage()?;
+    let text = health
+        .iter()
+        .find(|coverage| coverage.channel.0 == "text")
+        .expect("text coverage");
+    assert_eq!(text.files_truncated, 1);
+    assert_eq!(
+        text.truncated_reasons,
+        vec![PartialReasonCount {
+            reason: PartialReason::CharBudget,
+            files: 1,
+        }],
+        "the health projection carries the typed reason"
+    );
 
     let second = "delta epsilon";
     let mut complete = Coverage::complete();
@@ -620,11 +685,10 @@ fn file_coverage_round_trips_and_segment_merges() -> TestResult {
         "a completed segment is presented as complete"
     );
     assert!(
-        snapshot
-            .coverage()?
-            .iter()
-            .all(|coverage| coverage.files_truncated == 0),
-        "the completed segment clears the partial health count"
+        snapshot.coverage()?.iter().all(|coverage| {
+            coverage.files_truncated == 0 && coverage.truncated_reasons.is_empty()
+        }),
+        "the completed segment clears the partial health count and its reasons"
     );
     assert_eq!(snapshot.passages_for_file(file)?.len(), 2);
     let connection = raw(&test_dir);

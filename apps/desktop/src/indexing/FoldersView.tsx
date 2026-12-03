@@ -333,7 +333,27 @@ export function FoldersView({
               {i18n.number(view.health.extractionIssues)}
             </span>
           )}
+          {view.health.partialFiles > 0 && (
+            <span>
+              {t("folders.health.partial")}:{" "}
+              {i18n.number(view.health.partialFiles)}
+            </span>
+          )}
         </div>
+        {view.health.partialReasons.length > 0 && (
+          <p className="health-partial-reasons">
+            {t("folders.health.partialReasons", {
+              reasons: i18n.list(
+                view.health.partialReasons.map((entry) =>
+                  t("folders.health.partialReason", {
+                    reason: t(entry.labelKey),
+                    count: entry.files,
+                  }),
+                ),
+              ),
+            })}
+          </p>
+        )}
         {view.health.indexing && view.progress && (
           <div className="health-current">
             {t(view.progress.phaseKey)}

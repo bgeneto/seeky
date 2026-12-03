@@ -11,6 +11,7 @@
 //! observability output (SPEC-0007-R39).
 
 use crate::RootId;
+use crate::extraction::PartialReason;
 use crate::infer::{GovernorHint, ProviderKind};
 use crate::storage::{ChannelId, GenerationId};
 use serde::{Deserialize, Serialize};
@@ -836,6 +837,16 @@ impl LaneStatus {
     }
 }
 
+/// Files whose extraction or OCR coverage stopped for one typed reason
+/// (ADR-0058 decision 9). A file counts once, under its strongest reason.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PartialReasonCount {
+    /// Why the pass stopped.
+    pub reason: PartialReason,
+    /// Files with that reason.
+    pub files: u64,
+}
+
 /// Coverage of one channel in one generation (SPEC-0007 §4.4, R17).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ChannelCoverage {
@@ -853,6 +864,9 @@ pub struct ChannelCoverage {
     pub files_partial: u64,
     /// Files with an incomplete extraction or OCR coverage row (ADR-0058).
     pub files_truncated: u64,
+    /// Per-reason breakdown of `files_truncated` (ADR-0058 decision 9).
+    #[serde(default)]
+    pub truncated_reasons: Vec<PartialReasonCount>,
     /// Passages in the generation's chunking.
     pub passages_total: u64,
     /// Passages with a committed vector.

@@ -129,7 +129,7 @@ export function foldersView(input: FoldersViewInput): FoldersView {
     rows,
     empty: rows.length === 0,
     governor: governorView(input.index, input.governor),
-    health: healthView(input.health),
+    health: healthView(input.health, input.index?.coverage),
     capabilities: capabilityStatement(input.capabilities),
     search: searchAvailability(input.capabilities),
     provisioning: input.provisioning,

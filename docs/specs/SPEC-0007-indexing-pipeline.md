@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029). v0.10 adds R45 at the maintainer's direction (ADR-0058, D-0213); R45 is Implemented. v0.9 R19 Accepted (delegated: llm:gpt-6@revision-unavailable, 2026-12-03, ADR-0029); v0.6 amends R19 at the maintainer's direction (cross-file batch windows, decision log D-0182). v0.8 adds R43-R44 at the maintainer's direction (lane rate and time-remaining estimate, D-0186, D-0187). v0.5 is an additive amendment for [SPEC-0009](SPEC-0009-ocr-asset-pack.md) §7.1 A-3 (an optional `ocr` field on `JobFinished` and the `CapabilityReady` trigger); no requirement text changes |
-| Version | 0.10 |
+| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029). v0.11 adds the per-reason `truncated_reasons` breakdown to `ChannelCoverage` (ADR-0058 decision 9); no requirement text changes. v0.10 adds R45 at the maintainer's direction (ADR-0058, D-0213); R45 is Implemented. v0.9 R19 Accepted (delegated: llm:gpt-6@revision-unavailable, 2026-12-03, ADR-0029); v0.6 amends R19 at the maintainer's direction (cross-file batch windows, decision log D-0182). v0.8 adds R43-R44 at the maintainer's direction (lane rate and time-remaining estimate, D-0186, D-0187). v0.5 is an additive amendment for [SPEC-0009](SPEC-0009-ocr-asset-pack.md) §7.1 A-3 (an optional `ocr` field on `JobFinished` and the `CapabilityReady` trigger); no requirement text changes |
+| Version | 0.11 |
 | Owner | Maintainer |
-| Phase / work packages | Phase 3 — WP-3.1, WP-3.2, WP-3.3, WP-3.6 |
+| Phase / work packages | Phase 3 — WP-3.1, WP-3.2, WP-3.3, WP-3.6, WP-3.10 |
 | Crates touched | `seeky-engine` (scheduler, lanes, reconcile, governor, instance lock), `seeky-store` (job rows, cache protocol; storage stays SPEC-0006's), `seeky-core` (types, errors, events), `seeky-infer` (sessions, governor hints; intra-batch work is SPEC-0005's) |
 | Governing docs | [vision](../product/vision.md) P1, P2, P3, P4, P5; [ADR-0005](../adr/0005-incremental-watcher.md); [ADR-0016](../adr/0016-cpu-first-npu-ready-execution.md); [ADR-0018](../adr/0018-lexical-first-availability.md); [ADR-0020](../adr/0020-pluggable-index-backends.md); [ADR-0025](../adr/0025-automatic-provider-opt-in-gpu-tier-full-speed.md); [ADR-0058](../adr/0058-large-document-work-budgets.md) (per-pass semantic budgets and backfill); [architecture/indexing](../architecture/indexing.md) §1–§2.6, §4, §5; [architecture/overview](../architecture/overview.md) §4 |
 | Benchmark gates | S5, I1–I5, R3 (from [`methodology`](../benchmarks/methodology.md) §5); cache hit-rate report (no letter). R2 is **not** a gate here: no requirement of this spec is verified by idle RSS (§6.2). |
@@ -311,6 +311,11 @@ pub enum PauseReason {
     ModelUnavailable, ProviderUnavailable, GenerationNotReady,
 }
 
+pub struct PartialReasonCount {
+    pub reason: PartialReason,
+    pub files: u64,                      // files that stopped for this reason; one reason per file
+}
+
 pub struct ChannelCoverage {
     pub channel: ChannelId,
     pub generation: GenerationId,        // coverage is always per generation (R17)
@@ -319,6 +324,7 @@ pub struct ChannelCoverage {
     pub files_complete: u64,
     pub files_partial: u64,
     pub files_truncated: u64,            // incomplete extraction/OCR coverage (ADR-0058)
+    pub truncated_reasons: Vec<PartialReasonCount>, // per-reason breakdown; sums to files_truncated
     pub passages_total: u64,
     pub passages_embedded: u64,
 }
@@ -1106,6 +1112,7 @@ confirmed by the first reviewer (2026-11-29) and are kept for the record.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.11 | 2026-12-03 | **ADR-0058 decision 9 health projection.** `ChannelCoverage` gains `truncated_reasons: Vec<PartialReasonCount>`; each file counts once under its strongest reason, and the breakdown sums to `files_truncated`. Additive field; no requirement text changes. |
 | 0.10 | 2026-12-03 | **ADR-0058 accepted (D-0213).** Adds R45: a per-pass semantic budget of 4,000 cache-missing passages, with the job left pending for the next pass, lexical passages searchable throughout, and no duplicate vectors. §5.4 records the rule; R45 remains Open until the semantic-budget phase. No existing requirement changed. |
 | 0.9 | 2026-12-03 | Doc correction (D-0203): R23 and its §6.1 row named `rename_reuses_vectors_and_embeds_nothing`; the test that proves R23 (a counting embedder sees no new passage after a rename) is `rename_keeps_vectors`, so both name it. R25 and its §6.1 row named an `hw-tests` test, `space_change_embeds_every_passage_again`, that was never written; `generation_change_misses` proves the same behavior with a counting fake (a new space embeds every passage again, zero cache hits), as the WP-3.3 embedding-cache report already records, so both name it. No requirement text or status changed. |
 | 0.9 | 2026-12-03 | R19 permits a single atomic writer commit for complete companion jobs and bounds provider micro-batches below the existing governor and ADR-0056 limits. Shared-commit, rollback and micro-batch tests added. D-0200. |

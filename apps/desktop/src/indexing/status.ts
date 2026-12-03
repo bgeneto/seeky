@@ -3,6 +3,7 @@
 // own; the module maps enum strings to localized keys and never estimates,
 // aggregates, or rounds a coverage or health value.
 import type {
+  ChannelCoverage,
   GovernorMode,
   GovernorStatus,
   IndexStatus,
@@ -13,6 +14,7 @@ import type {
 } from "../api/types.ts";
 import type { MessageKey } from "../i18n/messages.ts";
 import { progressPhaseKey } from "../i18n/operations.ts";
+import { partialReasonKey } from "../search/partial.ts";
 import type { IndexHealth, IndexProgress } from "../types.ts";
 
 const MODE_KEYS: Record<GovernorMode | "unknown", MessageKey> = {
@@ -325,6 +327,15 @@ export function governorView(
   };
 }
 
+export type HealthPartialReason = {
+  /** The engine's typed reason label. */
+  reason: string;
+  /** The localized reason. */
+  labelKey: MessageKey;
+  /** Files that stopped for this reason. */
+  files: number;
+};
+
 export type HealthView = {
   state: "no_activity" | "indexing" | "idle";
   stateKey: MessageKey;
@@ -336,17 +347,47 @@ export type HealthView = {
   errors: number;
   /** Number of issues the engine recorded; the strings stay in the engine. */
   extractionIssues: number;
+  /** Files with an incomplete extraction or OCR range. */
+  partialFiles: number;
+  /** Per-reason breakdown of `partialFiles` (ADR-0058 decision 9). */
+  partialReasons: HealthPartialReason[];
   lastIndexedAt: number | null;
   hasRecordedError: boolean;
 };
 
 /**
- * The health counts (SPEC-0014-R36, v1 R8).
+ * The health counts (SPEC-0014-R36, v1 R8; ADR-0058 decision 9).
  *
  * No `last_message`, `last_error`, `details[]`, or `current_file` value crosses
- * into the view: only counts, booleans, the timestamp, and localized keys.
+ * into the view: only counts, booleans, the timestamp, and localized keys. The
+ * coverage projection supplies the active text channel's per-reason counts;
+ * a missing or older projection is simply no reason line.
  */
-export function healthView(health: IndexHealth | null | undefined): HealthView {
+export function healthView(
+  health: IndexHealth | null | undefined,
+  coverage?: readonly ChannelCoverage[] | null,
+): HealthView {
+  const extraction =
+    coverage?.find((entry) => entry.active && entry.channel === "text") ??
+    coverage?.find((entry) => entry.active) ??
+    null;
+  const partialReasons = (extraction?.truncated_reasons ?? [])
+    .filter(
+      (entry) =>
+        entry !== null &&
+        typeof entry.reason === "string" &&
+        Number.isInteger(entry.files) &&
+        entry.files > 0,
+    )
+    .map((entry) => ({
+      reason: entry.reason,
+      labelKey: partialReasonKey(entry.reason),
+      files: entry.files,
+    }));
+  const partialFiles =
+    typeof extraction?.files_truncated === "number"
+      ? extraction.files_truncated
+      : 0;
   if (!health) {
     return {
       state: "no_activity",
@@ -358,6 +399,8 @@ export function healthView(health: IndexHealth | null | undefined): HealthView {
       skipped: 0,
       errors: 0,
       extractionIssues: 0,
+      partialFiles,
+      partialReasons,
       lastIndexedAt: null,
       hasRecordedError: false,
     };
@@ -384,6 +427,8 @@ export function healthView(health: IndexHealth | null | undefined): HealthView {
     skipped: health.skipped,
     errors: health.errors,
     extractionIssues: Array.isArray(health.details) ? health.details.length : 0,
+    partialFiles,
+    partialReasons,
     lastIndexedAt,
     hasRecordedError: typeof health.last_error === "string",
   };

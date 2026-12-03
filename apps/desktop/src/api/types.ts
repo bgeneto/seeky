@@ -365,6 +365,12 @@ export type GovernorStatus = {
   allow_discrete_gpu: boolean;
 };
 
+/** Files whose extraction or OCR coverage stopped for one typed reason. */
+export type PartialReasonCount = {
+  reason: string;
+  files: number;
+};
+
 /** Coverage of one channel in one generation (SPEC-0007 §4.4). */
 export type ChannelCoverage = {
   channel: string;
@@ -374,6 +380,7 @@ export type ChannelCoverage = {
   files_complete: number;
   files_partial: number;
   files_truncated: number;
+  truncated_reasons: PartialReasonCount[];
   passages_total: number;
   passages_embedded: number;
 };

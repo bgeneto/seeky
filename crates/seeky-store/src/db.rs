@@ -14,8 +14,8 @@ use crate::{Result, StoreError};
 use rusqlite::{Connection, OptionalExtension, params};
 use seeky_core::{
     Coverage, DocumentDigest, EntityKind, FileId, FileSet, IndexError, IndexKind, Locator,
-    Modality, PartialReason, PassageDigest, PassageId, ResolvedFilter, Root, StoreComponent,
-    VectorSpace,
+    Modality, PartialReason, PartialReasonCount, PassageDigest, PassageId, ResolvedFilter, Root,
+    StoreComponent, VectorSpace,
 };
 
 /// One chunk as the indexing pipeline prepared it.
@@ -1854,6 +1854,7 @@ pub(crate) fn coverage(conn: &Connection) -> Result<Vec<seeky_core::ChannelCover
             files_complete: 0,
             files_partial: 0,
             files_truncated: 0,
+            truncated_reasons: Vec::new(),
             passages_total: 0,
             passages_embedded: 0,
         };
@@ -1897,23 +1898,54 @@ pub(crate) fn coverage(conn: &Connection) -> Result<Vec<seeky_core::ChannelCover
                     entry.files_partial += 1;
                 }
             }
-            // ADR-0058: files whose extraction or OCR range is incomplete.
-            entry.files_truncated = conn
-                .query_row(
-                    "SELECT COUNT(DISTINCT file_id) FROM (
-                       SELECT fc.file_id
-                       FROM file_coverage fc
-                       JOIN passages p ON p.file_id = fc.file_id
-                       WHERE fc.complete = 0 AND p.chunking_id = ?1
-                       UNION
-                       SELECT o.file_id FROM ocr_files o
-                       WHERE o.outcome = 'partial_ocred'
-                     )",
-                    params![chunking],
-                    |row| row.get::<_, i64>(0),
-                )
-                .map(|count| u64::try_from(count).unwrap_or(0))
-                .unwrap_or(0);
+            // ADR-0058 decision 9: one reason per incomplete file, so the
+            // breakdown always sums to `files_truncated`. Extraction coverage
+            // wins over an OCR page budget when both apply.
+            entry.truncated_reasons = {
+                let mut statement = conn
+                    .prepare(
+                        "SELECT reason, COUNT(*) FROM (
+                           SELECT f.id AS file_id,
+                             CASE
+                               WHEN COALESCE(fc.complete, 1) = 0
+                                 THEN COALESCE(fc.reason, 'hard_skip')
+                               WHEN EXISTS(SELECT 1 FROM ocr_files o
+                                           WHERE o.file_id = f.id
+                                             AND o.outcome = 'partial_ocred')
+                                 THEN 'ocr_page_budget'
+                             END AS reason
+                           FROM files f
+                           LEFT JOIN file_coverage fc ON fc.file_id = f.id
+                           WHERE EXISTS(SELECT 1 FROM passages p
+                                        WHERE p.file_id = f.id
+                                          AND p.chunking_id = ?1)
+                              OR EXISTS(SELECT 1 FROM ocr_files o
+                                        WHERE o.file_id = f.id
+                                          AND o.outcome = 'partial_ocred')
+                         ) AS partial_files
+                         WHERE reason IS NOT NULL
+                         GROUP BY reason
+                         ORDER BY reason",
+                    )
+                    .map_err(sqlite_to_store_error)?;
+                statement
+                    .query_map(params![chunking], |row| {
+                        let label: String = row.get(0)?;
+                        let files: i64 = row.get(1)?;
+                        Ok(PartialReasonCount {
+                            reason: PartialReason::parse(&label).unwrap_or(PartialReason::HardSkip),
+                            files: u64::try_from(files).unwrap_or(0),
+                        })
+                    })
+                    .map_err(sqlite_to_store_error)?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(sqlite_to_store_error)?
+            };
+            entry.files_truncated = entry
+                .truncated_reasons
+                .iter()
+                .map(|count| count.files)
+                .sum();
         }
         coverage.push(entry);
     }

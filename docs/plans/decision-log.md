@@ -34,9 +34,10 @@ Entry format:
 - Chosen: B. `SearchHit.partial_reason` and `DocumentView.coverage` are omitted
   when absent, so a complete hit and a legacy document keep their exact v1 JSON.
   A partial hit/preview shows the localized English/Portuguese label with the
-  typed reason. The unchanged-file guard keeps the stored version and logs only
-  the typed reason. C remains a possible richer surface but does not satisfy
-  result-level visibility.
+  typed reason, and the channel coverage carries the per-reason
+  `files_truncated` breakdown for the Folders health panel. The unchanged-file
+  guard keeps the stored version and logs only the typed reason. C remains a
+  possible richer surface but does not satisfy result-level visibility.
 - Revert: remove the two optional fields, the coverage projection, the badge,
   and the keys; restore the previous lower-coverage replacement path.
 - Links: [ADR-0058](../adr/0058-large-document-work-budgets.md) decisions 9-10,
