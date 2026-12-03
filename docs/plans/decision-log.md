@@ -22,6 +22,34 @@ Entry format:
 
 ## Entries
 
+### D-0192 — Accept the SPEC-0014 v0.11 readable provider diagnostics addendum (2026-12-02)
+- By: llm:claude-opus-5-5@2026-12-02, delegated acceptance reviewer under
+  ADR-0029, in a context separate from the drafter's; WP-7.14. Same model
+  family as the drafter (AGENTS.md §4 prefers, not requires, a different
+  one).
+- Options: accept SPEC-0014 v0.11 (R93–R97); return it with required
+  changes.
+- Chosen: **Accepted** on the second pass. The first pass returned it: the
+  speed test loads each component on CPU and on WebGPU through the normal
+  loaders, which emit `ProviderSelected` on every successful load
+  (`seeky-infer` `runtime.rs`), and the engine reloads the embedder only
+  lazily, so right after a test the latest selection is the test's last
+  load. D-0191's statement that the "In use" rule needs no engine change is
+  therefore corrected here: on schema 1, "In use" means the latest load
+  (R95, §2.5, §5.16, §7.8 Q5), the §6.4 check runs after a search, and the
+  later SPEC-0012 revision owns the fix (no selection events from test
+  loads, an eager embedder reload, the loaded variant's label, and a
+  WebGPU-provider check on the OCR branch). Also addressed: the R93 label
+  takes the latest selection's `model_id`; R94 pins the column rule; §4.19
+  pins the chosen-line order; §6.1 adds
+  `several_providers_can_be_in_use_at_once` and maps
+  `unavailable_energy_is_stated_not_estimated` to R96. The checklist passes:
+  `seeky-desktop` only, no dependency, model, data, or budget change, no
+  conflict with P1–P8, ADR-0012, or ADR-0015.
+- Revert: set SPEC-0014 §2.5, §3.5, §4.19 and the header back to Draft, and
+  drop the acceptance changelog row and the index text.
+- Links: SPEC-0014 v0.11, D-0191, commits `46e984a`, `858976e`
+
 ### D-0191 — Provider diagnostics are rearranged in the UI before the engine scopes refusals (2026-12-02)
 - By: claude-opus-5-5, at the maintainer's request in chat (SPEC-0014 v0.11
   draft, WP-7.14)

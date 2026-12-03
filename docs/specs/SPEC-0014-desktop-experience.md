@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (maintainer direction, 2026-11-30, ADR-0029; v0.7 revision for [ADR-0053](../adr/0053-webgpu-replaces-cuda.md) / WP-7.12, superseding the v0.5 CUDA revision; v0.6 search-history addendum Accepted (delegated: llm:grok@2026-11-30, 2026-11-30, ADR-0029); v1 R1–R17 and v2 R18–R64 remain unchanged; v0.10 file-type badge and OS icon addendum R87–R92 Accepted (delegated: llm:claude-opus-5-5@2026-12-02, 2026-12-02, ADR-0029); v0.11 readable provider diagnostics addendum R93–R97 Draft) |
-| Version | 0.11 (Draft addendum: R93–R97 readable provider diagnostics, WP-7.14, D-0191; 0.10 Accepted addendum: R87–R92 file-type badge and OS icons, WP-7.13, D-0189; 0.9: R81 drops the restart-to-use notice, D-0188; 0.8: R35 adds the lane time-remaining estimate, D-0187; 0.7 adds WP-7.12 WebGPU pack Settings: R80–R86, §2.2, §3.2, §4.16, §5.13, §6.1 v0.7 tests, §7.5; R65–R71 are Superseded; v0.6 R72–R79, v1 R1–R17, and v2 R18–R64 unchanged) |
+| Status | Accepted (maintainer direction, 2026-11-30, ADR-0029; v0.7 revision for [ADR-0053](../adr/0053-webgpu-replaces-cuda.md) / WP-7.12, superseding the v0.5 CUDA revision; v0.6 search-history addendum Accepted (delegated: llm:grok@2026-11-30, 2026-11-30, ADR-0029); v1 R1–R17 and v2 R18–R64 remain unchanged; v0.10 file-type badge and OS icon addendum R87–R92 Accepted (delegated: llm:claude-opus-5-5@2026-12-02, 2026-12-02, ADR-0029); v0.11 readable provider diagnostics addendum R93–R97 Accepted (delegated: llm:claude-opus-5-5@2026-12-02, 2026-12-02, ADR-0029)) |
+| Version | 0.11 (Accepted addendum: R93–R97 readable provider diagnostics, WP-7.14, D-0191; 0.10 Accepted addendum: R87–R92 file-type badge and OS icons, WP-7.13, D-0189; 0.9: R81 drops the restart-to-use notice, D-0188; 0.8: R35 adds the lane time-remaining estimate, D-0187; 0.7 adds WP-7.12 WebGPU pack Settings: R80–R86, §2.2, §3.2, §4.16, §5.13, §6.1 v0.7 tests, §7.5; R65–R71 are Superseded; v0.6 R72–R79, v1 R1–R17, and v2 R18–R64 unchanged) |
 | Owner | Maintainer (v0.7 revision written by an agent under [ADR-0029](../adr/0029-autonomous-agent-operation.md); v0.5/v0.6 drafts written the same way) |
 | Phase / work packages | Phase 7 — WP-7.1, WP-7.2 (v1, implemented); WP-7.3–WP-7.9 (v2); WP-7.10 (search history); WP-7.12 (WebGPU pack in Settings); WP-7.13 (file-type badge and OS icons); WP-7.14 (readable provider diagnostics) |
 | Crates touched | `seeky-desktop` only (`apps/desktop` React UI, its typed frontend API, the Tauri shell command set and capability file). v0.6 adds six shell commands that project SPEC-0002 §11 and does not implement storage. v0.10 adds one shell-owned command, `get_file_type_icon`, that calls the OS file-type icon service by extension only. No engine crate is edited by this spec. |
@@ -188,7 +188,7 @@ place of the generic file glyph. It depends on WP-7.3 (result rows) and WP-7.8
   a user setting to turn icons off (ADR-0012); any change to ranking, the
   engine API, the webview capabilities, or the CSP.
 
-### 2.5 Readable provider diagnostics scope (WP-7.14, Draft v0.11)
+### 2.5 Readable provider diagnostics scope (WP-7.14, Accepted v0.11)
 
 v0.11 adds **WP-7.14**: the advanced-diagnostics provider section (R43) is
 rearranged so a person can read it. In v0.10 a provider card shows a refusal
@@ -388,7 +388,7 @@ manual row.
 | SPEC-0014-R91 | The icon feature shall add no webview capability and no CSP source: the webview shows the bytes as a `data:image/png` URL, which the §4.15 `img-src` already allows. Only the extension shall cross IPC toward the shell; no icon byte or extension shall be written to `localStorage`, `sessionStorage`, the console, a log, or a diagnostic. | unit `icon_cache_adds_no_storage_key`; unit `csp_policy_is_unchanged_by_icons`; inspection `icons_add_no_webview_capability` | Implemented (WP-7.13) |
 | SPEC-0014-R92 | The OS bindings shall be target-gated dependencies of `seeky-desktop` only, licensed per ADR-0022 and passing `cargo deny check`; PNG encoding shall reuse the workspace `image` crate; and every `unsafe` block shall sit in `apps/desktop/src-tauri/src/file_icon/` with a `// SAFETY:` comment, releasing each OS handle it acquires on every path. | `cargo deny check`; inspection `unsafe_is_confined_to_the_file_icon_module`; unit `windows_icon_lookup_releases_its_handles` (Windows CI) | Implemented (WP-7.13) |
 
-### 3.5 Readable provider diagnostics requirements (WP-7.14, Draft v0.11)
+### 3.5 Readable provider diagnostics requirements (WP-7.14, Accepted v0.11)
 
 R93–R97 are additive and refine how the data R43 already requires is laid
 out; they change no R1–R92 row. R43's named tests keep their names and assert
@@ -1482,7 +1482,7 @@ exposes `iconFor(ext)` and `subscribe`, and is reset only by a restart. The
 result row reads it through a hook and never awaits it. No new `en`/`pt` key
 is needed: the icon is decorative and the badge label is exempt.
 
-### 4.19 Readable provider diagnostics contract (WP-7.14, Draft v0.11)
+### 4.19 Readable provider diagnostics contract (WP-7.14, Accepted v0.11)
 
 `diagnosticsView(diagnostics)` keeps its signature and adds `speed` and
 `energyMeasured`; `chosen` entries gain `model`. `ProviderRow.measurements`
@@ -2617,6 +2617,7 @@ Nothing here blocks acceptance; each row picks the conservative option.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.11 | 2026-12-02 | **Accepted v0.11 (delegated: llm:claude-opus-5-5@2026-12-02, 2026-12-02, ADR-0029; D-0192).** Accepted after one returned review (speed-test loads emit `ProviderSelected`; R95 now states that "In use" is the latest load on schema 1, with the engine follow-up in §7.8 Q5). No requirement text changed at acceptance. R93–R97 stay Open for WP-7.14. R1–R92 are unchanged. |
 | 0.11 | 2026-12-02 | **Draft readable provider diagnostics addendum for WP-7.14 (D-0191).** Adds §2.5, §3.5 (R93–R97), §4.19, §5.16, §6.1 v0.11 tests, a §6.4 manual row, and §7.8. The advanced-diagnostics provider section groups measurements by model and variant with providers side by side, shows "In use" over a stale refusal (kept as a labelled note), derives "Chosen for" from the latest choice per model and workload, states unmeasured energy once, and shows query latency in milliseconds. UI only; no engine, shell, or schema change. R1–R92 are unchanged. Not Accepted. Revised after a returned review: R95 states that on schema 1 "In use" is the latest load, which a speed test can set (§2.5, §5.16, §7.8 Q5, engine follow-up recorded); R93 picks the latest selection's `model_id`; R94 pins the column rule; §4.19 pins the chosen-line order; §6.1 adds `several_providers_can_be_in_use_at_once` and maps `unavailable_energy_is_stated_not_estimated` to R96; §6.4 checks after a search. |
 | 0.10 | 2026-12-02 | **WP-7.13 implemented.** R87–R92 read Implemented with the §6.1 tests: `apps/desktop/src-tauri/src/file_icon/` (cache, validation, Windows and macOS providers), `src/search/fileIcons.ts`, `src/search/ResultIcon.tsx`, `tests/unit/search-file-icons.test.ts`. Doc corrections, no requirement text changed: §5.15 names the real 30 × 32 px tile (D-0190 note 2), and §4.18 records that Windows lookups are serialised by one lock (the shell's icon cache fails intermittently on concurrent first lookups). The §6.4 WP-7.13 manual row is still owed. |
 | 0.10 | 2026-12-02 | **Accepted v0.10 (delegated: llm:claude-opus-5-5@2026-12-02, 2026-12-02, ADR-0029; D-0190).** No requirement text changed at acceptance. R87–R92 stay Open for WP-7.13 (R87's code and tests are in `cb2c9e6`; recording it Implemented is WP-7.13's). Seven non-blocking findings for the implementer are in D-0190: the raw `tauri::ipc::Response` arrives as an `ArrayBuffer` that `desktop.ts` wraps in a `Uint8Array`; the existing tile is 30 × 32 px, not 32 × 32; downscale a lookup larger than 64 px; build RGBA from the icon mask when the colour bitmap has no alpha; draw the macOS icon into its own bitmap context off the main thread; coalesce in-flight lookups past the 256-entry bound too; prove handle release by counting GDI objects. R1–R86 are unchanged. |
