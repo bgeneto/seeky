@@ -5,7 +5,7 @@
 | Work package / spec | PERF-1–PERF-8, WP-3.2 / SPEC-0007 v0.9 and WP-5.13 / SPEC-0012 v0.10 |
 | Hypothesis | Reduce status, backfill and retrieval overhead while preserving ranking and search under indexing |
 | Gates | R3, R5, R6, S1–S5, I1–I3, Recall@100, nDCG@10 |
-| Decision | Initial evidence only. Locked-budget qualification remains open. |
+| Decision | Workstation throughput improved in the measured Auto arm. Fresh-background S5 exceeded the target on this workstation. Locked-budget qualification remains open. |
 | Commit | Baseline `a3774c39`. Candidate from the working tree before the final status-cache and snapshot-lifetime changes. |
 | Config hash | Dense `sdc-smoke` baseline and candidate `786786182ccb9b8918c8143f8fae7b0237042cba9cfa87ce63c09196ccf8cad1` |
 | Hardware tier | T2 Windows x64, local ONNX Runtime 1.32.0 and WebGPU EP 0.6.0 |
@@ -72,9 +72,57 @@ The writer coalesced multiple commands in
 The separate atomicity and rollback tests cover whole-file companions in a
 single embedding submission.
 
-The local `sdc-m` run stopped during input validation. Its rendered corpus
-hash does not match the available judgment-set manifest. That leaves
-medium-corpus overlap unmeasured.
+The generator verified the local `sdc-m` manifest before an indexing-only
+trace. It indexed 89,500 documents into 93,396 passages. Of 8,549 WebGPU
+inference calls, 7,962 overlapped fast extraction and 7,748 overlapped the
+writer. The writer coalesced 62 of 99,393 transactions. Tokenization and
+inference remained sequential in the semantic lane on both corpus sizes.
+The local corpus has a different hash from the available judgment set, so
+the run supplies pipeline evidence without a relevance result. The traced
+index is below the approximately one-million-passage locked-budget scale.
+[Medium-corpus trace summary](medium-overlap.json)
+
+### Interleaved workstation follow-up
+
+Six fresh T2 Windows indexing rounds rotated CPU, WebGPU, and measured Auto
+through all six orders. The `sdc-s` index contained 8,950 documents and
+9,347 passages with PDFium enabled. Indexing used `bb16f500`. Search and
+startup used a release build of the stage-aware harness at `df1fedbd`.
+The workstation used a Core Ultra 7 265KF, RTX 3090, ONNX Runtime 1.32.0 and
+WebGPU EP 0.6.0. Rates include engine open and, for fresh Auto, the provider
+probe. Confidence intervals use 10,000 paired bootstrap resamples of whole
+rounds with seed 168. [Interleaved measurements](interleaved-measurements.json)
+
+| Policy | Mean passages/s [95% CI] | Speedup over CPU [95% CI] | Batch-1 p50 / p95 (ms) | R5 / R6 (ms) | Peak RSS (GB) / device VRAM (MiB) |
+|---|---:|---:|---:|---:|---:|
+| CPU | 139.6 [121.1, 153.8] | — | 1.32 / 1.60 | 120 / 2386 | 1.11 / 2,073 |
+| WebGPU | 390.8 [340.8, 428.0] | 2.80× [2.33, 3.29] | 3.40 / 3.60 | 115 / 2352 | 0.99 / 4,932 |
+| Measured Auto | 312.7 [253.5, 358.6] | 2.24× [2.06, 2.40] | 0.84 / 1.10 | 89 / 2219 | 1.10 / 5,047 |
+
+The sample puts the Auto throughput ratio above 1.5× and observes query
+embedding latency below the CPU reference. Startup measures a fresh process
+against a populated index with an uncontrolled OS cache. RSS is headless
+and VRAM is device-wide, including desktop activity. The lowest sampled
+device usage was 2,009 MiB.
+
+Copies of `sdc-s` produced no embedding cache misses in the interference
+runs, so they sampled cache reuse. A separate run for each policy used the
+same warm `sdc-s` index and fixed dev queries while indexing the
+generator-verified `sdc-m` background corpus. All three runs incurred fresh
+embedding misses. Their workload includes growth in the searchable index.
+
+| Policy | Active Hybrid samples | Idle / active Hybrid p95 (ms) | S5 ratio [95% CI] |
+|---|---:|---:|---:|
+| CPU | 340 | 94.7 / 324.6 | 3.43 [3.30, 3.52] |
+| WebGPU | 340 | 92.9 / 527.7 | 5.68 [5.21, 5.89] |
+| Measured Auto | 340 | 90.0 / 831.6 | 9.24 [8.09, 9.68] |
+
+All three fresh-background observations exceeded the S5 target of 1.5.
+Measured Auto remains unverified for WP-5.13. On CPU the warm Instant p95
+was 26.1 ms and the warm Hybrid p95 was 92.9 ms. Refined p95 was 95.4 ms
+across 250 of 340 executions, with 90 executions ending at an earlier
+stage. These runs used a T2 workstation, a nonquiet window, and 10
+repetitions; they leave T1 budget qualification open.
 
 ## 3. Analysis
 
@@ -109,8 +157,9 @@ separate challenger-index bake-off remains outside this plan's implementation.
 
 The Windows settings responsiveness and desktop first-paint checks stay
 in the maintainer queue. Headless measurements cannot establish window
-responsiveness. Compare quiet, clean-build runs before evaluating T1
-locked budgets, the hybrid 95% confidence floor, or a rollout decision.
+responsiveness. Repeat the locked-budget checks on a quiet T1 or approved
+T1-emulated run at the required scale. The T2 interference observations
+leave the workstation gate open.
 
 The targeted hardware parity test passed on the deployed text model
 with a minimum CPU/WebGPU cosine of 1.000000000. The full optional
@@ -128,6 +177,7 @@ seeky-bench index --corpus sdc-smoke --config tools/seeky-bench/configs/b0-dense
 seeky-bench eval --corpus sdc-smoke --split dev --config tools/seeky-bench/configs/b0-dense-only.json --data-dir <scratch> --output <eval-out>
 seeky-bench index --corpus sdc-s --config <cpu, WebGPU, or measured-auto config> --data-dir <scratch> --output <index-out> --fresh
 seeky-bench perf --corpus sdc-s --config <config> --data-dir <indexed-scratch> --output <perf-out> --suite all --tier T2 --repetitions 10
+seeky-bench perf --corpus sdc-s --config <config> --data-dir <indexed-scratch> --output <perf-out> --suite interference,resources --stage hybrid --interference-corpus sdc-m --tier T2 --queries 34 --repetitions 10
 cargo test --release -p seeky-store exact_vector_scoring_microbenchmark -- --ignored --nocapture
 cargo test --release -p seeky-store --test root_coverage two_root_coverage_and_backfill_microbenchmarks -- --ignored --nocapture
 ```

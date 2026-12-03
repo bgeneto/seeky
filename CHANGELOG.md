@@ -200,6 +200,9 @@ roadmap (§6), with the date.
   call each. `SEEKY_INDEX_BATCH_SIZE` lets `seeky-bench` sweep the batch size.
 
 ### Fixed
+- `seeky-bench perf` records latency at the requested progressive search
+  emission and uses Hybrid for the corresponding indexing interference run.
+  Use `--interference-corpus` to measure a separate background indexing corpus.
 - Update Calamine to 0.39.0 for RustSec advisory RUSTSEC-2026-0628,
   which covers crashes and excessive memory use while reading malformed spreadsheets.
 - A folder nothing has been indexed from no longer reads "fully embedded

@@ -6,7 +6,7 @@
 //! indexing, time-to-searchable, and interference run on a fresh temporary
 //! data directory. Every value that was not measured is null with a warning,
 //! and `qualifies_for_budget` is false with explicit reasons whenever a sample,
-//! tier, quiet-window, or synthetic condition fails. Only the SPEC-0002 v1.1
+//! tier, quiet-window, or synthetic condition fails. Only the SPEC-0002
 //! `Engine` API is used.
 
 pub mod budget;
@@ -22,8 +22,8 @@ use crate::environment::{self, EvaluationSettings};
 use crate::{Failure, Result};
 use budget::{Eligibility, HostFacts, QuietWindow, TierDeclaration};
 use seeky_engine::{
-    Engine, EngineEvents, IndexHealth, IndexProgress, QueryEmbeddingProbe, SearchMode,
-    SearchOptions, SearchRequest,
+    Emission, Engine, EngineEvents, IndexHealth, IndexProgress, QueryEmbeddingProbe, SearchMode,
+    SearchOptions, SearchPoll, SearchRequest, SearchSessionOptions, SessionOutcome,
 };
 use seeky_eval::{
     Artifacts, CommitInfo, Decision, DecisionStatus, PerformanceReport, QueryEmbeddingMetrics,
@@ -100,12 +100,25 @@ impl Suites {
 }
 
 /// Parse `--stage`.
-pub fn parse_stage(value: &str) -> Result<String> {
+pub fn parse_stage(value: &str) -> Result<Option<Emission>> {
     match value {
-        "single" | "instant" | "hybrid" | "refined" => Ok(value.to_string()),
+        "single" => Ok(None),
+        "instant" => Ok(Some(Emission::Instant)),
+        "hybrid" => Ok(Some(Emission::Hybrid)),
+        "refined" => Ok(Some(Emission::Refined)),
         _ => Err(Failure::usage(
             "--stage must be single, instant, hybrid, or refined",
         )),
+    }
+}
+
+fn stage_label(stage: Option<Emission>) -> &'static str {
+    match stage {
+        None => "single",
+        Some(Emission::Instant) => "instant",
+        Some(Emission::Hybrid) => "hybrid",
+        Some(Emission::Refined) => "refined",
+        Some(Emission::Reranked) => "reranked",
     }
 }
 
@@ -139,7 +152,9 @@ pub struct PerfOptions {
     /// Selected suites.
     pub suites: Suites,
     /// Requested search stage.
-    pub stage: String,
+    pub stage: Option<Emission>,
+    /// An optional independent indexing corpus and its manifest hash.
+    pub interference_corpus: Option<(Corpus, String)>,
     /// Fixed-set repetitions.
     pub repetitions: u64,
     /// Dev queries in the fixed set.
@@ -184,24 +199,56 @@ pub fn record_environment(
     });
 }
 
-struct EngineTarget<'a>(&'a Engine);
+struct EngineTarget<'a> {
+    engine: &'a Engine,
+    stage: Option<Emission>,
+}
 
 impl SearchTarget for EngineTarget<'_> {
-    fn run_query(&self, query: &str) -> Result<()> {
-        self.0
-            .search(&SearchRequest {
-                query: query.to_string(),
-                limit: None,
-            })
-            .map(drop)
-            .map_err(|error| Failure::engine(error.to_string()))
+    fn run_query(&self, query: &str, clock: &dyn Clock) -> Result<Option<u64>> {
+        let request = SearchRequest {
+            query: query.to_string(),
+            limit: None,
+        };
+        let Some(stage) = self.stage else {
+            self.engine.search(&request).map_err(engine_failure)?;
+            return Ok(Some(clock.now_ns()));
+        };
+        let session = self
+            .engine
+            .start_search(
+                &request,
+                &SearchSessionOptions {
+                    stop_after: Some(stage),
+                    ..SearchSessionOptions::default()
+                },
+            )
+            .map_err(engine_failure)?;
+        let mut received = None;
+        loop {
+            match session.next() {
+                SearchPoll::Update(update) if update.stage == stage => {
+                    received = Some(clock.now_ns());
+                }
+                SearchPoll::Finished(outcome) => {
+                    return match &*outcome {
+                        SessionOutcome::Completed { .. } => Ok(received),
+                        SessionOutcome::Failed { error, .. } => Err(Failure::engine(format!(
+                            "performance search failed: {error}"
+                        ))),
+                        _ => Err(Failure::engine("performance search did not complete")),
+                    };
+                }
+                _ => {}
+            }
+        }
     }
 }
 
 impl EmbeddingTarget for EngineTarget<'_> {
     fn embed_ns(&self, query: &str) -> Result<Option<u64>> {
         match self
-            .0
+            .engine
             .probe_query_embedding(query)
             .map_err(|error| Failure::engine(error.to_string()))?
         {
@@ -273,6 +320,9 @@ pub(crate) fn run(
         &options.host,
         &quiet,
     );
+    if let Some((background, hash)) = &options.interference_corpus {
+        environment["interference_corpus"] = json!({ "id": background.id, "hash": hash });
+    }
 
     let adapter = EngineAdapter::open(data_dir, config)?;
     engine::verify_index(
@@ -320,9 +370,19 @@ pub(crate) fn run(
     };
 
     // Warm-idle search and query embedding on the existing index.
-    let target = EngineTarget(adapter.engine());
+    let target = EngineTarget {
+        engine: adapter.engine(),
+        stage: options.stage,
+    };
     if options.suites.search {
-        search_suite(&mut collected, &clock, &target, &plan, options)?;
+        let samples = suites::measure_search(&clock, &target, &plan)?;
+        record_latency_samples(
+            &mut collected,
+            &samples,
+            target.stage,
+            "warm_idle",
+            &options.seed,
+        )?;
     } else {
         collected.warn("search not measured: suite not requested");
     }
@@ -531,32 +591,37 @@ pub fn empty_performance(tier: &str) -> PerformanceReport {
     }
 }
 
-fn search_suite(
+fn record_latency_samples(
     collected: &mut Collected,
-    clock: &dyn Clock,
-    target: &dyn SearchTarget,
-    plan: &QueryPlan,
-    options: &PerfOptions,
+    samples: &suites::SearchSamples,
+    stage: Option<Emission>,
+    condition: &str,
+    seed: &str,
 ) -> Result<()> {
-    if options.stage != "single" {
-        collected.warn(format!(
-            "search stage {} unavailable: the engine delivers one blocking result list (single)",
-            options.stage
+    let stage = stage_label(stage);
+    if samples.missing > 0 {
+        collected.eligibility.reject(format!(
+            "not budget-eligible: search {stage} {condition} skipped by {} query executions",
+            samples.missing,
         ));
-        return Ok(());
     }
-    let samples = suites::measure_search(clock, target, plan)?;
     collected.eligibility.check_samples(
-        "search single warm_idle",
+        &format!("search {stage} {condition}"),
         samples.queries,
         samples.repetitions,
     );
+    if samples.samples_ms.is_empty() {
+        collected.warn(format!(
+            "search {stage} {condition} unavailable: no results received",
+        ));
+        return Ok(());
+    }
     collected.performance.search.push(SearchMeasurement {
-        stage: "single".to_string(),
-        condition: "warm_idle".to_string(),
+        stage: stage.to_string(),
+        condition: condition.to_string(),
         queries: samples.queries,
         repetitions: samples.repetitions,
-        latency_ms: stats::latency_metrics(&samples.samples_ms, &options.seed, stats::RESAMPLES)?,
+        latency_ms: stats::latency_metrics(&samples.samples_ms, seed, stats::RESAMPLES)?,
     });
     Ok(())
 }
@@ -709,9 +774,15 @@ fn fresh_index_suites(
             collected,
             clock,
             engine,
-            corpus,
+            options
+                .interference_corpus
+                .as_ref()
+                .map(|(corpus, _)| corpus),
+            &corpus.roots,
             plan,
             &options.seed,
+            options.stage.map(|_| Emission::Hybrid),
+            config.semantic,
             &progress,
             &workspace.0,
         )?;
@@ -835,27 +906,41 @@ fn interference_suite(
     collected: &mut Collected,
     clock: &dyn Clock,
     engine: &Engine,
-    corpus: &Corpus,
+    background: Option<&Corpus>,
+    search_roots: &[PathBuf],
     plan: &QueryPlan,
     seed: &str,
+    stage: Option<Emission>,
+    semantic: bool,
     progress: &ProgressCounter,
     workspace: &Path,
 ) -> Result<()> {
-    let target = EngineTarget(engine);
+    let target = EngineTarget { engine, stage };
     let idle = suites::measure_search(clock, &target, plan)?;
-    // Copies of the corpus roots are new files to the engine: real bulk work.
-    let mut copies = Vec::with_capacity(corpus.roots.len());
-    for (index, root) in corpus.roots.iter().enumerate() {
-        let copy = workspace.join(format!("interference-{index}"));
-        copy_tree(root, &copy)?;
-        add_unwatched_root(engine, &copy)?;
-        copies.push(copy);
+    let mut copies = Vec::new();
+    let roots = if let Some(background) = background {
+        &background.roots
+    } else {
+        for (index, root) in search_roots.iter().enumerate() {
+            let copy = workspace.join(format!("interference-{index}"));
+            copy_tree(root, &copy)?;
+            copies.push(copy);
+        }
+        &copies
+    };
+    for root in roots {
+        add_unwatched_root(engine, root)?;
     }
     let before = progress.events.load(Ordering::SeqCst);
     let done = AtomicBool::new(false);
+    let cache_misses_before = if semantic {
+        engine.index_control().status().cache.misses
+    } else {
+        0
+    };
     let indexing = std::thread::scope(|scope| -> Result<suites::SearchSamples> {
         let worker = scope.spawn(|| {
-            let result = copies
+            let result = roots
                 .iter()
                 .try_for_each(|copy| engine.index_path(copy).map(drop));
             done.store(true, Ordering::SeqCst);
@@ -874,24 +959,25 @@ fn interference_suite(
         joined.map_err(engine_failure)?;
         samples
     })?;
+    record_latency_samples(collected, &indexing, stage, "warm_indexing", seed)?;
+    if semantic && engine.index_control().status().cache.misses == cache_misses_before {
+        collected.eligibility.reject(
+            "not budget-eligible: interference indexing reused embeddings without cache misses",
+        );
+    }
+    if idle.missing > 0 || indexing.missing > 0 {
+        collected.eligibility.reject(
+            "not budget-eligible: interference comparison lacks a common set of stage results",
+        );
+        collected.warn("interference_ratio unavailable: some queries skipped the measured stage");
+        return Ok(());
+    }
     if indexing.samples_ms.is_empty() {
         collected.warn(
             "interference_ratio unavailable: bulk indexing finished before any query completed",
         );
         return Ok(());
     }
-    collected.eligibility.check_samples(
-        "search single warm_indexing",
-        indexing.queries,
-        indexing.repetitions,
-    );
-    collected.performance.search.push(SearchMeasurement {
-        stage: "single".to_string(),
-        condition: "warm_indexing".to_string(),
-        queries: indexing.queries,
-        repetitions: indexing.repetitions,
-        latency_ms: stats::latency_metrics(&indexing.samples_ms, seed, stats::RESAMPLES)?,
-    });
     match stats::interference_ratio(
         &idle.samples_ms,
         &indexing.samples_ms,

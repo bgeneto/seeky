@@ -361,43 +361,54 @@ pub fn corpus_hash_for_index(corpus: &Corpus) -> Result<String> {
                     load_dataset(corpus, Split::Dev, EvaluationConfiguration::Default, None)?;
                 return Ok(dataset.corpus_hash);
             }
-            let manifest_text =
-                std::fs::read_to_string(&corpus.manifest_path).map_err(|error| {
-                    Failure::dataset(format!("cannot read corpus manifest: {error}"))
-                })?;
-            let manifest: SdcManifest = serde_json::from_str(&manifest_text)
-                .map_err(|error| Failure::dataset(format!("invalid corpus manifest: {error}")))?;
-            if manifest.schema_version != 1 || manifest.corpus_id != corpus.id {
-                return Err(Failure::dataset(
-                    "SDC manifest does not match the corpus ID",
-                ));
-            }
-            if manifest.corpus_hash.len() != 64
-                || !manifest
-                    .corpus_hash
-                    .bytes()
-                    .all(|byte| byte.is_ascii_hexdigit())
-            {
-                return Err(Failure::dataset(
-                    "SDC manifest corpus_hash must be 64 hex characters",
-                ));
-            }
-            for sidecar in [
-                "corpus.jsonl",
-                "passages.jsonl",
-                "extraction-truth.jsonl",
-                "duplicate-clusters.jsonl",
-                "versions.jsonl",
-            ] {
-                if !corpus.root.join(sidecar).is_file() {
-                    return Err(Failure::dataset(format!(
-                        "SDC corpus is missing required sidecar {sidecar}"
-                    )));
-                }
-            }
-            Ok(manifest.corpus_hash)
+            sdc_index_manifest_hash(corpus)
         }
     }
+}
+
+/// Fingerprint an indexing-only background workload. SDC background documents
+/// have no bearing on the judged query set and use the corpus manifest.
+pub(crate) fn corpus_hash_for_interference(corpus: &Corpus) -> Result<String> {
+    match corpus.kind {
+        CorpusKind::Sdc => sdc_index_manifest_hash(corpus),
+        CorpusKind::Beir => corpus_hash_for_index(corpus),
+    }
+}
+
+fn sdc_index_manifest_hash(corpus: &Corpus) -> Result<String> {
+    let manifest_text = std::fs::read_to_string(&corpus.manifest_path)
+        .map_err(|error| Failure::dataset(format!("cannot read corpus manifest: {error}")))?;
+    let manifest: SdcManifest = serde_json::from_str(&manifest_text)
+        .map_err(|error| Failure::dataset(format!("invalid corpus manifest: {error}")))?;
+    if manifest.schema_version != 1 || manifest.corpus_id != corpus.id {
+        return Err(Failure::dataset(
+            "SDC manifest does not match the corpus ID",
+        ));
+    }
+    if manifest.corpus_hash.len() != 64
+        || !manifest
+            .corpus_hash
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err(Failure::dataset(
+            "SDC manifest corpus_hash must be 64 hex characters",
+        ));
+    }
+    for sidecar in [
+        "corpus.jsonl",
+        "passages.jsonl",
+        "extraction-truth.jsonl",
+        "duplicate-clusters.jsonl",
+        "versions.jsonl",
+    ] {
+        if !corpus.root.join(sidecar).is_file() {
+            return Err(Failure::dataset(format!(
+                "SDC corpus is missing required sidecar {sidecar}"
+            )));
+        }
+    }
+    Ok(manifest.corpus_hash)
 }
 
 /// Minimal dataset metadata and fixed dev queries needed by `seeky-bench perf`.

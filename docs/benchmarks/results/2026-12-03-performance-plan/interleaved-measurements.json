@@ -1,0 +1,1216 @@
+{
+  "index_commit": "bb16f500",
+  "corpus_hash": "3dbc2e22c47dd221c23688a55df762d4d0ffb41cc9b3b92f28a37f51c5c6c4a4",
+  "rounds": [
+    {
+      "round": 1,
+      "arms": {
+        "cpu": {
+          "documents": 8950,
+          "chunks": 9347,
+          "elapsed_ms": 59036,
+          "passages_per_second": 158.32712243376923,
+          "reported_model_provider": "cpu",
+          "peak_vram_mib_device": 2009
+        },
+        "webgpu": {
+          "documents": 8950,
+          "chunks": 9347,
+          "elapsed_ms": 20772,
+          "passages_per_second": 449.9807433082996,
+          "reported_model_provider": "webgpu",
+          "peak_vram_mib_device": 3950
+        },
+        "auto": {
+          "documents": 8950,
+          "chunks": 9347,
+          "elapsed_ms": 28610,
+          "passages_per_second": 326.7039496679483,
+          "reported_model_provider": "cpu",
+          "peak_vram_mib_device": 3988,
+          "provider_probe": [
+            {
+              "provider": "cpu",
+              "workload": "indexing",
+              "metric": {
+                "indexing_throughput": {
+                  "items_per_second": 160.81770442107972
+                }
+              }
+            },
+            {
+              "provider": "cpu",
+              "workload": "query",
+              "metric": {
+                "query_latency": {
+                  "p50_us": 3981,
+                  "p95_us": 3981
+                }
+              }
+            },
+            {
+              "provider": "webgpu",
+              "workload": "indexing",
+              "metric": {
+                "indexing_throughput": {
+                  "items_per_second": 1945.146858587823
+                }
+              }
+            },
+            {
+              "provider": "webgpu",
+              "workload": "query",
+              "metric": {
+                "query_latency": {
+                  "p50_us": 3527,
+                  "p95_us": 3527
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "round": 2,
+      "arms": {
+        "cpu": {
+          "documents": 8950,
+          "chunks": 9347,
+          "elapsed_ms": 73660,
+          "passages_per_second": 126.89383654629378,
+          "reported_model_provider": "cpu",
+          "peak_vram_mib_device": 2009
+        },
+        "webgpu": {
+          "documents": 8950,
+          "chunks": 9347,
+          "elapsed_ms": 24432,
+          "passages_per_second": 382.57203667321545,
+          "reported_model_provider": "webgpu",
+          "peak_vram_mib_device": 4035
+        },
+        "auto": {
+          "documents": 8950,
+          "chunks": 9347,
+          "elapsed_ms": 32745,
+          "passages_per_second": 285.4481600244312,
+          "reported_model_provider": "cpu",
+          "peak_vram_mib_device": 3782,
+          "provider_probe": [
+            {
+              "provider": "cpu",
+              "workload": "indexing",
+              "metric": {
+                "indexing_throughput": {
+                  "items_per_second": 119.17240721807408
+                }
+              }
+            },
+            {
+              "provider": "cpu",
+              "workload": "query",
+              "metric": {
+                "query_latency": {
+                  "p50_us": 3000,
+                  "p95_us": 3000
+                }
+              }
+            },
+            {
+              "provider": "webgpu",
+              "workload": "indexing",
+              "metric": {
+                "indexing_throughput": {
+                  "items_per_second": 1623.4974193155606
+                }
+              }
+            },
+            {
+              "provider": "webgpu",
+              "workload": "query",
+              "metric": {
+                "query_latency": {
+                  "p50_us": 4347,
+                  "p95_us": 4347
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "round": 3,
+      "arms": {
+        "cpu": {
+          "documents": 8950,
+          "chunks": 9347,
+          "elapsed_ms": 94759,
+          "passages_per_second": 98.6397070462964,
+          "reported_model_provider": "cpu",
+          "peak_vram_mib_device": 2013
+        },
+        "webgpu": {
+          "documents": 8950,
+          "chunks": 9347,
+          "elapsed_ms": 23633,
+          "passages_per_second": 395.5062835865104,
+          "reported_model_provider": "webgpu",
+          "peak_vram_mib_device": 3924
+        },
+        "auto": {
+          "documents": 8950,
+          "chunks": 9347,
+          "elapsed_ms": 52480,
+          "passages_per_second": 178.1059451219512,
+          "reported_model_provider": "cpu",
+          "peak_vram_mib_device": 3740,
+          "provider_probe": [
+            {
+              "provider": "cpu",
+              "workload": "indexing",
+              "metric": {
+                "indexing_throughput": {
+                  "items_per_second": 153.9604398649767
+                }
+              }
+            },
+            {
+              "provider": "cpu",
+              "workload": "query",
+              "metric": {
+                "query_latency": {
+                  "p50_us": 2508,
+                  "p95_us": 2508
+                }
+              }
+            },
+            {
+              "provider": "webgpu",
+              "workload": "indexing",
+              "metric": {
+                "indexing_throughput": {
+                  "items_per_second": 1795.3052767014258
+                }
+              }
+            },
+            {
+              "provider": "webgpu",
+              "workload": "query",
+              "metric": {
+                "query_latency": {
+                  "p50_us": 3402,
+                  "p95_us": 3402
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "round": 4,
+      "arms": {
+        "cpu": {
+          "documents": 8950,
+          "chunks": 9347,
+          "elapsed_ms": 61564,
+          "passages_per_second": 151.82574231693846,
+          "reported_model_provider": "cpu",
+          "peak_vram_mib_device": 2013
+        },
+        "webgpu": {
+          "documents": 8950,
+          "chunks": 9347,
+          "elapsed_ms": 22476,
+          "passages_per_second": 415.8658124221392,
+          "reported_model_provider": "webgpu",
+          "peak_vram_mib_device": 4047
+        },
+        "auto": {
+          "documents": 8950,
+          "chunks": 9347,
+          "elapsed_ms": 27468,
+          "passages_per_second": 340.28687927770494,
+          "reported_model_provider": "cpu",
+          "peak_vram_mib_device": 3719,
+          "provider_probe": [
+            {
+              "provider": "cpu",
+              "workload": "indexing",
+              "metric": {
+                "indexing_throughput": {
+                  "items_per_second": 131.00937262886683
+                }
+              }
+            },
+            {
+              "provider": "cpu",
+              "workload": "query",
+              "metric": {
+                "query_latency": {
+                  "p50_us": 2072,
+                  "p95_us": 2072
+                }
+              }
+            },
+            {
+              "provider": "webgpu",
+              "workload": "indexing",
+              "metric": {
+                "indexing_throughput": {
+                  "items_per_second": 1982.1769258087695
+                }
+              }
+            },
+            {
+              "provider": "webgpu",
+              "workload": "query",
+              "metric": {
+                "query_latency": {
+                  "p50_us": 3334,
+                  "p95_us": 3334
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "round": 5,
+      "arms": {
+        "cpu": {
+          "documents": 8950,
+          "chunks": 9347,
+          "elapsed_ms": 61488,
+          "passages_per_second": 152.01340098881082,
+          "reported_model_provider": "cpu",
+          "peak_vram_mib_device": 2013
+        },
+        "webgpu": {
+          "documents": 8950,
+          "chunks": 9347,
+          "elapsed_ms": 34284,
+          "passages_per_second": 272.6344650565862,
+          "reported_model_provider": "webgpu",
+          "peak_vram_mib_device": 3924
+        },
+        "auto": {
+          "documents": 8950,
+          "chunks": 9347,
+          "elapsed_ms": 24279,
+          "passages_per_second": 384.9829070390049,
+          "reported_model_provider": "cpu",
+          "peak_vram_mib_device": 3787,
+          "provider_probe": [
+            {
+              "provider": "cpu",
+              "workload": "indexing",
+              "metric": {
+                "indexing_throughput": {
+                  "items_per_second": 159.3505932157813
+                }
+              }
+            },
+            {
+              "provider": "cpu",
+              "workload": "query",
+              "metric": {
+                "query_latency": {
+                  "p50_us": 2829,
+                  "p95_us": 2829
+                }
+              }
+            },
+            {
+              "provider": "webgpu",
+              "workload": "indexing",
+              "metric": {
+                "indexing_throughput": {
+                  "items_per_second": 1920.061441966143
+                }
+              }
+            },
+            {
+              "provider": "webgpu",
+              "workload": "query",
+              "metric": {
+                "query_latency": {
+                  "p50_us": 3751,
+                  "p95_us": 3751
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "round": 6,
+      "arms": {
+        "cpu": {
+          "documents": 8950,
+          "chunks": 9347,
+          "elapsed_ms": 62233,
+          "passages_per_second": 150.19362717529285,
+          "reported_model_provider": "cpu",
+          "peak_vram_mib_device": 2013
+        },
+        "webgpu": {
+          "documents": 8950,
+          "chunks": 9347,
+          "elapsed_ms": 21825,
+          "passages_per_second": 428.27033218785795,
+          "reported_model_provider": "webgpu",
+          "peak_vram_mib_device": 4003
+        },
+        "auto": {
+          "documents": 8950,
+          "chunks": 9347,
+          "elapsed_ms": 25911,
+          "passages_per_second": 360.73482304812626,
+          "reported_model_provider": "cpu",
+          "peak_vram_mib_device": 3732,
+          "provider_probe": [
+            {
+              "provider": "cpu",
+              "workload": "indexing",
+              "metric": {
+                "indexing_throughput": {
+                  "items_per_second": 152.93891237492466
+                }
+              }
+            },
+            {
+              "provider": "cpu",
+              "workload": "query",
+              "metric": {
+                "query_latency": {
+                  "p50_us": 1749,
+                  "p95_us": 1749
+                }
+              }
+            },
+            {
+              "provider": "webgpu",
+              "workload": "indexing",
+              "metric": {
+                "indexing_throughput": {
+                  "items_per_second": 2011.7182588578464
+                }
+              }
+            },
+            {
+              "provider": "webgpu",
+              "workload": "query",
+              "metric": {
+                "query_latency": {
+                  "p50_us": 3516,
+                  "p95_us": 3516
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "bootstrap": {
+    "seed": 168,
+    "resamples": 10000,
+    "paired_unit": "round"
+  },
+  "throughput": {
+    "cpu": {
+      "mean": 139.64890608456693,
+      "ci95": [
+        121.1086834984887,
+        153.78340272289856
+      ]
+    },
+    "webgpu": {
+      "mean": 390.8049455391015,
+      "ci95": [
+        340.76859607549517,
+        427.97904116682747
+      ]
+    },
+    "auto": {
+      "mean": 312.71044402986115,
+      "ci95": [
+        253.46461628601935,
+        358.5935458265418
+      ]
+    }
+  },
+  "throughput_ratio": {
+    "webgpu": {
+      "point_estimate": 2.7984819680752993,
+      "ci95": [
+        2.325455569412004,
+        3.2902574569858998
+      ]
+    },
+    "auto": {
+      "point_estimate": 2.239261679862309,
+      "ci95": [
+        2.058710685298671,
+        2.397338766309646
+      ]
+    }
+  },
+  "observed_device_vram_mib_minimum": 2009,
+  "performance": {
+    "cpu": {
+      "commit": {
+        "sha": "489d447bf529a6c4e202c22af768a0b51ccea20c",
+        "dirty": false
+      },
+      "qualifies_for_budget": false,
+      "quiet_window": {
+        "heavy_processes": [
+          "node"
+        ],
+        "verified": false
+      },
+      "background_corpus": null,
+      "query_embedding": {
+        "batch": 1,
+        "samples": 340,
+        "latency_ms": {
+          "p50": 1.31995,
+          "p95": 1.59976,
+          "p99": 1.9088950000000002,
+          "ci95": {
+            "p50": [
+              1.3009,
+              1.33605
+            ],
+            "p95": [
+              1.5609,
+              1.6381
+            ],
+            "p99": [
+              1.6737850000000005,
+              1.9841
+            ]
+          }
+        }
+      },
+      "search": [
+        {
+          "stage": "hybrid",
+          "condition": "warm_idle",
+          "queries": 340,
+          "repetitions": 10,
+          "latency_ms": {
+            "p50": 77.84475,
+            "p95": 92.91054,
+            "p99": 98.537929,
+            "ci95": {
+              "p50": [
+                75.98285000000001,
+                79.76825
+              ],
+              "p95": [
+                92.2201,
+                95.0316
+              ],
+              "p99": [
+                95.271206,
+                457.4897
+              ]
+            }
+          }
+        },
+        {
+          "stage": "hybrid",
+          "condition": "warm_indexing",
+          "queries": 121,
+          "repetitions": 3,
+          "latency_ms": {
+            "p50": 143.3218,
+            "p95": 191.4226,
+            "p99": 206.69183999999998,
+            "ci95": {
+              "p50": [
+                138.6273,
+                151.5191
+              ],
+              "p95": [
+                182.3956,
+                204.6896
+              ],
+              "p99": [
+                195.249,
+                209.8607
+              ]
+            }
+          }
+        }
+      ],
+      "interference_ratio": {
+        "value": 2.0790617044577138,
+        "idle_p95_ms": 92.07163000000001,
+        "indexing_p95_ms": 191.4226,
+        "ci95": [
+          1.9782287635978038,
+          2.2201778447251703
+        ]
+      },
+      "resources": {
+        "idle_rss_bytes": 684773376,
+        "peak_rss_bytes": 1022509056,
+        "page_cache_bytes": null,
+        "index_bytes": 74904690,
+        "disk_bytes_per_1k_passages": 8013768.053921044,
+        "scope": "engine_headless",
+        "sampling_interval_ms": 50
+      },
+      "startup": {
+        "cold": true,
+        "os_cache": "uncontrolled",
+        "instant_capable_ms": 119.573,
+        "semantic_capable_ms": 2385.9095
+      },
+      "peak_vram_mib_device": 2013,
+      "warnings": [
+        "startup.os_cache uncontrolled: the OS page cache was not flushed",
+        "indexing and time_to_searchable not measured: suite not requested",
+        "resources.page_cache_bytes unavailable: the OS exposes no per-index page-cache figure to the harness",
+        "distribution unavailable: no installer package is part of this run",
+        "ocr unavailable: no OCR pack is installed",
+        "visual unavailable: no visual pack is installed",
+        "energy unavailable: energy is not measurable by the harness",
+        "not budget-eligible: tier T2 never verifies a budget",
+        "not budget-eligible: quiet window not verified (exploratory run)",
+        "not budget-eligible: search hybrid warm_idle undersampled (340 executions, 10 repetitions; need 1000 or 30)",
+        "not budget-eligible: query_embedding undersampled (340 executions, 10 repetitions; need 1000 or 30)",
+        "not budget-eligible: search hybrid warm_indexing undersampled (121 executions, 3 repetitions; need 1000 or 30)",
+        "not budget-eligible: interference indexing reused embeddings without cache misses"
+      ]
+    },
+    "webgpu": {
+      "commit": {
+        "sha": "6af2473725f5fc978b03bbdf6aa04dff28b35fe7",
+        "dirty": false
+      },
+      "qualifies_for_budget": false,
+      "quiet_window": {
+        "heavy_processes": [
+          "node"
+        ],
+        "verified": false
+      },
+      "background_corpus": null,
+      "query_embedding": {
+        "batch": 1,
+        "samples": 340,
+        "latency_ms": {
+          "p50": 3.3964,
+          "p95": 3.59763,
+          "p99": 3.6848350000000005,
+          "ci95": {
+            "p50": [
+              3.3847,
+              3.40855
+            ],
+            "p95": [
+              3.5713,
+              3.6104
+            ],
+            "p99": [
+              3.6241250000000003,
+              3.7733
+            ]
+          }
+        }
+      },
+      "search": [
+        {
+          "stage": "hybrid",
+          "condition": "warm_idle",
+          "queries": 340,
+          "repetitions": 10,
+          "latency_ms": {
+            "p50": 79.1104,
+            "p95": 94.50998,
+            "p99": 95.528882,
+            "ci95": {
+              "p50": [
+                76.49853125,
+                81.00115
+              ],
+              "p95": [
+                93.3619,
+                95.1162
+              ],
+              "p99": [
+                95.25851300000001,
+                96.0524
+              ]
+            }
+          }
+        },
+        {
+          "stage": "hybrid",
+          "condition": "warm_indexing",
+          "queries": 123,
+          "repetitions": 3,
+          "latency_ms": {
+            "p50": 140.1356,
+            "p95": 185.99734999999998,
+            "p99": 203.747544,
+            "ci95": {
+              "p50": [
+                134.8155,
+                144.4079
+              ],
+              "p95": [
+                175.4395,
+                199.90567
+              ],
+              "p99": [
+                186.660186,
+                217.7531
+              ]
+            }
+          }
+        }
+      ],
+      "interference_ratio": {
+        "value": 2.032214889026921,
+        "idle_p95_ms": 91.52445,
+        "indexing_p95_ms": 185.99734999999998,
+        "ci95": [
+          1.912121296671304,
+          2.187348697346078
+        ]
+      },
+      "resources": {
+        "idle_rss_bytes": 887828480,
+        "peak_rss_bytes": 1034297344,
+        "page_cache_bytes": null,
+        "index_bytes": 74904690,
+        "disk_bytes_per_1k_passages": 8013768.053921044,
+        "scope": "engine_headless",
+        "sampling_interval_ms": 50
+      },
+      "startup": {
+        "cold": true,
+        "os_cache": "uncontrolled",
+        "instant_capable_ms": 115.0783,
+        "semantic_capable_ms": 2352.173
+      },
+      "peak_vram_mib_device": 3924,
+      "warnings": [
+        "startup.os_cache uncontrolled: the OS page cache was not flushed",
+        "indexing and time_to_searchable not measured: suite not requested",
+        "resources.page_cache_bytes unavailable: the OS exposes no per-index page-cache figure to the harness",
+        "distribution unavailable: no installer package is part of this run",
+        "ocr unavailable: no OCR pack is installed",
+        "visual unavailable: no visual pack is installed",
+        "energy unavailable: energy is not measurable by the harness",
+        "not budget-eligible: tier T2 never verifies a budget",
+        "not budget-eligible: quiet window not verified (exploratory run)",
+        "not budget-eligible: search hybrid warm_idle undersampled (340 executions, 10 repetitions; need 1000 or 30)",
+        "not budget-eligible: query_embedding undersampled (340 executions, 10 repetitions; need 1000 or 30)",
+        "not budget-eligible: search hybrid warm_indexing undersampled (123 executions, 3 repetitions; need 1000 or 30)",
+        "not budget-eligible: interference indexing reused embeddings without cache misses"
+      ]
+    },
+    "auto": {
+      "commit": {
+        "sha": "6af2473725f5fc978b03bbdf6aa04dff28b35fe7",
+        "dirty": false
+      },
+      "qualifies_for_budget": false,
+      "quiet_window": {
+        "heavy_processes": [
+          "node"
+        ],
+        "verified": false
+      },
+      "background_corpus": null,
+      "query_embedding": {
+        "batch": 1,
+        "samples": 340,
+        "latency_ms": {
+          "p50": 0.8427,
+          "p95": 1.0981450000000001,
+          "p99": 1.1521470000000003,
+          "ci95": {
+            "p50": [
+              0.82665,
+              0.8571500000000001
+            ],
+            "p95": [
+              1.0798,
+              1.111085125
+            ],
+            "p99": [
+              1.1195530000000002,
+              1.1844
+            ]
+          }
+        }
+      },
+      "search": [
+        {
+          "stage": "hybrid",
+          "condition": "warm_idle",
+          "queries": 340,
+          "repetitions": 10,
+          "latency_ms": {
+            "p50": 79.0917,
+            "p95": 94.828575,
+            "p99": 97.83601200000001,
+            "ci95": {
+              "p50": [
+                76.684,
+                81.2661
+              ],
+              "p95": [
+                93.1617,
+                95.686
+              ],
+              "p99": [
+                95.73746,
+                359.9926
+              ]
+            }
+          }
+        },
+        {
+          "stage": "hybrid",
+          "condition": "warm_indexing",
+          "queries": 125,
+          "repetitions": 3,
+          "latency_ms": {
+            "p50": 142.8076,
+            "p95": 196.62622,
+            "p99": 207.848056,
+            "ci95": {
+              "p50": [
+                135.4676,
+                150.6354
+              ],
+              "p95": [
+                183.67159999999998,
+                205.13845999999998
+              ],
+              "p99": [
+                197.98230800000002,
+                214.1816
+              ]
+            }
+          }
+        }
+      ],
+      "interference_ratio": {
+        "value": 2.178833680476314,
+        "idle_p95_ms": 90.243795,
+        "indexing_p95_ms": 196.62622,
+        "ci95": [
+          2.0340082907367996,
+          2.2758832678305727
+        ]
+      },
+      "resources": {
+        "idle_rss_bytes": 892026880,
+        "peak_rss_bytes": 1069789184,
+        "page_cache_bytes": null,
+        "index_bytes": 74912882,
+        "disk_bytes_per_1k_passages": 8014644.484861453,
+        "scope": "engine_headless",
+        "sampling_interval_ms": 50
+      },
+      "startup": {
+        "cold": true,
+        "os_cache": "uncontrolled",
+        "instant_capable_ms": 88.7522,
+        "semantic_capable_ms": 2218.5777
+      },
+      "peak_vram_mib_device": 2403,
+      "warnings": [
+        "startup.os_cache uncontrolled: the OS page cache was not flushed",
+        "indexing and time_to_searchable not measured: suite not requested",
+        "resources.page_cache_bytes unavailable: the OS exposes no per-index page-cache figure to the harness",
+        "distribution unavailable: no installer package is part of this run",
+        "ocr unavailable: no OCR pack is installed",
+        "visual unavailable: no visual pack is installed",
+        "energy unavailable: energy is not measurable by the harness",
+        "not budget-eligible: tier T2 never verifies a budget",
+        "not budget-eligible: quiet window not verified (exploratory run)",
+        "not budget-eligible: search hybrid warm_idle undersampled (340 executions, 10 repetitions; need 1000 or 30)",
+        "not budget-eligible: query_embedding undersampled (340 executions, 10 repetitions; need 1000 or 30)",
+        "not budget-eligible: search hybrid warm_indexing undersampled (125 executions, 3 repetitions; need 1000 or 30)",
+        "not budget-eligible: interference indexing reused embeddings without cache misses"
+      ]
+    }
+  },
+  "independent_interference": {
+    "cpu": {
+      "commit": {
+        "sha": "6af2473725f5fc978b03bbdf6aa04dff28b35fe7",
+        "dirty": false
+      },
+      "qualifies_for_budget": false,
+      "quiet_window": {
+        "heavy_processes": [
+          "node"
+        ],
+        "verified": false
+      },
+      "background_corpus": {
+        "hash": "cdd269a343179ee29cba7d09aef1a0cef44336fd80b363eabdd5ff6b6c8f0294",
+        "id": "sdc-m"
+      },
+      "query_embedding": null,
+      "search": [
+        {
+          "stage": "hybrid",
+          "condition": "warm_indexing",
+          "queries": 340,
+          "repetitions": 10,
+          "latency_ms": {
+            "p50": 219.2303,
+            "p95": 324.580935,
+            "p99": 344.3869940000001,
+            "ci95": {
+              "p50": [
+                208.9408,
+                228.04115000000002
+              ],
+              "p95": [
+                312.5366,
+                331.4236
+              ],
+              "p99": [
+                333.4537410000001,
+                363.0594
+              ]
+            }
+          }
+        }
+      ],
+      "interference_ratio": {
+        "value": 3.426405233270512,
+        "idle_p95_ms": 94.72929,
+        "indexing_p95_ms": 324.580935,
+        "ci95": [
+          3.295095583355462,
+          3.5233184286461956
+        ]
+      },
+      "resources": {
+        "idle_rss_bytes": 48644096,
+        "peak_rss_bytes": 1106980864,
+        "page_cache_bytes": null,
+        "index_bytes": 74904690,
+        "disk_bytes_per_1k_passages": 8013768.053921044,
+        "scope": "engine_headless",
+        "sampling_interval_ms": 50
+      },
+      "startup": null,
+      "peak_vram_mib_device": 2073,
+      "warnings": [
+        "search not measured: suite not requested",
+        "query_embedding not measured: suite not requested",
+        "startup not measured: suite not requested",
+        "indexing and time_to_searchable not measured: suite not requested",
+        "resources.page_cache_bytes unavailable: the OS exposes no per-index page-cache figure to the harness",
+        "distribution unavailable: no installer package is part of this run",
+        "ocr unavailable: no OCR pack is installed",
+        "visual unavailable: no visual pack is installed",
+        "energy unavailable: energy is not measurable by the harness",
+        "not budget-eligible: tier T2 never verifies a budget",
+        "not budget-eligible: quiet window not verified (exploratory run)",
+        "not budget-eligible: search hybrid warm_indexing undersampled (340 executions, 10 repetitions; need 1000 or 30)"
+      ]
+    },
+    "webgpu": {
+      "commit": {
+        "sha": "6af2473725f5fc978b03bbdf6aa04dff28b35fe7",
+        "dirty": false
+      },
+      "qualifies_for_budget": false,
+      "quiet_window": {
+        "heavy_processes": [
+          "node"
+        ],
+        "verified": false
+      },
+      "background_corpus": {
+        "hash": "cdd269a343179ee29cba7d09aef1a0cef44336fd80b363eabdd5ff6b6c8f0294",
+        "id": "sdc-m"
+      },
+      "query_embedding": null,
+      "search": [
+        {
+          "stage": "hybrid",
+          "condition": "warm_indexing",
+          "queries": 340,
+          "repetitions": 10,
+          "latency_ms": {
+            "p50": 232.98005,
+            "p95": 527.6634650000001,
+            "p99": 588.9464820000002,
+            "ci95": {
+              "p50": [
+                221.7244,
+                245.0419
+              ],
+              "p95": [
+                486.2772,
+                548.5796
+              ],
+              "p99": [
+                557.0758020000002,
+                604.3215
+              ]
+            }
+          }
+        }
+      ],
+      "interference_ratio": {
+        "value": 5.679718904951446,
+        "idle_p95_ms": 92.903095,
+        "indexing_p95_ms": 527.6634650000001,
+        "ci95": [
+          5.205992624691809,
+          5.890049456043053
+        ]
+      },
+      "resources": {
+        "idle_rss_bytes": 48082944,
+        "peak_rss_bytes": 986812416,
+        "page_cache_bytes": null,
+        "index_bytes": 74904690,
+        "disk_bytes_per_1k_passages": 8013768.053921044,
+        "scope": "engine_headless",
+        "sampling_interval_ms": 50
+      },
+      "startup": null,
+      "peak_vram_mib_device": 4932,
+      "warnings": [
+        "search not measured: suite not requested",
+        "query_embedding not measured: suite not requested",
+        "startup not measured: suite not requested",
+        "indexing and time_to_searchable not measured: suite not requested",
+        "resources.page_cache_bytes unavailable: the OS exposes no per-index page-cache figure to the harness",
+        "distribution unavailable: no installer package is part of this run",
+        "ocr unavailable: no OCR pack is installed",
+        "visual unavailable: no visual pack is installed",
+        "energy unavailable: energy is not measurable by the harness",
+        "not budget-eligible: tier T2 never verifies a budget",
+        "not budget-eligible: quiet window not verified (exploratory run)",
+        "not budget-eligible: search hybrid warm_indexing undersampled (340 executions, 10 repetitions; need 1000 or 30)"
+      ]
+    },
+    "auto": {
+      "commit": {
+        "sha": "6af2473725f5fc978b03bbdf6aa04dff28b35fe7",
+        "dirty": false
+      },
+      "qualifies_for_budget": false,
+      "quiet_window": {
+        "heavy_processes": [
+          "node"
+        ],
+        "verified": false
+      },
+      "background_corpus": {
+        "hash": "cdd269a343179ee29cba7d09aef1a0cef44336fd80b363eabdd5ff6b6c8f0294",
+        "id": "sdc-m"
+      },
+      "query_embedding": null,
+      "search": [
+        {
+          "stage": "hybrid",
+          "condition": "warm_indexing",
+          "queries": 340,
+          "repetitions": 10,
+          "latency_ms": {
+            "p50": 267.86744999999996,
+            "p95": 831.6216000000001,
+            "p99": 905.1168350000002,
+            "ci95": {
+              "p50": [
+                248.15935,
+                287.6042937499998
+              ],
+              "p95": [
+                728.4964000000001,
+                871.6133
+              ],
+              "p99": [
+                877.8727,
+                922.6762
+              ]
+            }
+          }
+        }
+      ],
+      "interference_ratio": {
+        "value": 9.236473571332578,
+        "idle_p95_ms": 90.03670000000001,
+        "indexing_p95_ms": 831.6216000000001,
+        "ci95": [
+          8.085609855670862,
+          9.680644670451048
+        ]
+      },
+      "resources": {
+        "idle_rss_bytes": 61808640,
+        "peak_rss_bytes": 1103605760,
+        "page_cache_bytes": null,
+        "index_bytes": 74912882,
+        "disk_bytes_per_1k_passages": 8014644.484861453,
+        "scope": "engine_headless",
+        "sampling_interval_ms": 50
+      },
+      "startup": null,
+      "peak_vram_mib_device": 5047,
+      "warnings": [
+        "search not measured: suite not requested",
+        "query_embedding not measured: suite not requested",
+        "startup not measured: suite not requested",
+        "indexing and time_to_searchable not measured: suite not requested",
+        "resources.page_cache_bytes unavailable: the OS exposes no per-index page-cache figure to the harness",
+        "distribution unavailable: no installer package is part of this run",
+        "ocr unavailable: no OCR pack is installed",
+        "visual unavailable: no visual pack is installed",
+        "energy unavailable: energy is not measurable by the harness",
+        "not budget-eligible: tier T2 never verifies a budget",
+        "not budget-eligible: quiet window not verified (exploratory run)",
+        "not budget-eligible: search hybrid warm_indexing undersampled (340 executions, 10 repetitions; need 1000 or 30)"
+      ]
+    }
+  },
+  "cpu_stage_controls": {
+    "instant": {
+      "commit": {
+        "sha": "6af2473725f5fc978b03bbdf6aa04dff28b35fe7",
+        "dirty": false
+      },
+      "qualifies_for_budget": false,
+      "quiet_window": {
+        "heavy_processes": [
+          "node"
+        ],
+        "verified": false
+      },
+      "background_corpus": null,
+      "query_embedding": null,
+      "search": [
+        {
+          "stage": "instant",
+          "condition": "warm_idle",
+          "queries": 340,
+          "repetitions": 10,
+          "latency_ms": {
+            "p50": 17.332549999999998,
+            "p95": 26.08059,
+            "p99": 27.595022,
+            "ci95": {
+              "p50": [
+                16.748150000000003,
+                18.21975
+              ],
+              "p95": [
+                24.564335,
+                27.1065
+              ],
+              "p99": [
+                27.1858,
+                27.7606
+              ]
+            }
+          }
+        }
+      ],
+      "interference_ratio": null,
+      "resources": null,
+      "startup": null,
+      "peak_vram_mib_device": null,
+      "warnings": [
+        "query_embedding not measured: suite not requested",
+        "startup not measured: suite not requested",
+        "indexing and time_to_searchable not measured: suite not requested",
+        "interference_ratio not measured: suite not requested",
+        "resources not measured: suite not requested",
+        "distribution unavailable: no installer package is part of this run",
+        "ocr unavailable: no OCR pack is installed",
+        "visual unavailable: no visual pack is installed",
+        "energy unavailable: energy is not measurable by the harness",
+        "not budget-eligible: tier T2 never verifies a budget",
+        "not budget-eligible: quiet window not verified (exploratory run)",
+        "not budget-eligible: search instant warm_idle undersampled (340 executions, 10 repetitions; need 1000 or 30)"
+      ]
+    },
+    "refined": {
+      "commit": {
+        "sha": "6af2473725f5fc978b03bbdf6aa04dff28b35fe7",
+        "dirty": false
+      },
+      "qualifies_for_budget": false,
+      "quiet_window": {
+        "heavy_processes": [
+          "node"
+        ],
+        "verified": false
+      },
+      "background_corpus": null,
+      "query_embedding": null,
+      "search": [
+        {
+          "stage": "refined",
+          "condition": "warm_idle",
+          "queries": 250,
+          "repetitions": 10,
+          "latency_ms": {
+            "p50": 84.53235000000001,
+            "p95": 95.40429999999999,
+            "p99": 98.18723699999998,
+            "ci95": {
+              "p50": [
+                82.88495,
+                85.8519
+              ],
+              "p95": [
+                94.05192,
+                96.374
+              ],
+              "p99": [
+                96.374,
+                99.40849299999999
+              ]
+            }
+          }
+        }
+      ],
+      "interference_ratio": null,
+      "resources": null,
+      "startup": null,
+      "peak_vram_mib_device": null,
+      "warnings": [
+        "query_embedding not measured: suite not requested",
+        "startup not measured: suite not requested",
+        "indexing and time_to_searchable not measured: suite not requested",
+        "interference_ratio not measured: suite not requested",
+        "resources not measured: suite not requested",
+        "distribution unavailable: no installer package is part of this run",
+        "ocr unavailable: no OCR pack is installed",
+        "visual unavailable: no visual pack is installed",
+        "energy unavailable: energy is not measurable by the harness",
+        "not budget-eligible: tier T2 never verifies a budget",
+        "not budget-eligible: quiet window not verified (exploratory run)",
+        "not budget-eligible: search refined warm_idle skipped by 90 query executions",
+        "not budget-eligible: search refined warm_idle undersampled (250 executions, 10 repetitions; need 1000 or 30)"
+      ]
+    }
+  }
+}
