@@ -8,8 +8,9 @@ import type { ReactNode } from "react";
 import type { HitSnippet, SearchHit } from "../api/types.ts";
 import { Icon } from "../components/Icon.tsx";
 import { useI18n } from "../i18n/I18nProvider.tsx";
-import { cleanPath } from "../lib/paths.ts";
+import { cleanPath, basename, parentPath } from "../lib/paths.ts";
 import type { DocumentView } from "../types.ts";
+import { matchTags } from "../search/emissions.ts";
 import { placeLabel } from "./locator.ts";
 import {
   highlightLabel,
@@ -97,9 +98,11 @@ export function PreviewPane({
     <>
       <div className="preview-head">
         <div>
+          <div className="preview-kicker">{t("preview.kicker")}</div>
           <h3>{hit.title}</h3>
           <div className="preview-path" title={cleanPath(hit.path)}>
-            {cleanPath(hit.path)}
+            <span className="preview-file">{basename(hit.path)}</span>
+            <span className="preview-dir">{parentPath(hit.path)}</span>
           </div>
         </div>
         <button
@@ -117,7 +120,23 @@ export function PreviewPane({
           <span>{i18n.date(documentView.modified)}</span>
         )}
         {place !== null && <span>{t(place.key, place.values)}</span>}
+        {/* The row no longer carries a bare 0-1 float; relevance is named
+            and read as a percentage where the evidence lives (F12). */}
+        <span>
+          {t("preview.meta.relevance", {
+            percent: Math.round(hit.score * 100),
+          })}
+        </span>
       </div>
+      {matchTags(hit).length > 0 && (
+        <div className="preview-modes">
+          {t("preview.meta.matched", {
+            modes: matchTags(hit)
+              .map((tag) => t(tag.key))
+              .join(" · "),
+          })}
+        </div>
+      )}
       <div className="preview-body">{body()}</div>
       <div className="preview-foot">
         <div className="preview-actions">

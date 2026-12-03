@@ -18,8 +18,6 @@ import {
   filterErrorControl,
   filterErrorKey,
   filterLabelKey,
-  filterModeKey,
-  filterReportText,
   type FilterChip,
   type FilterDraft,
   type FilterError,
@@ -238,18 +236,6 @@ export function FilterBar({ controller, roots, history }: FilterBarProps) {
         </div>
       )}
 
-      {notices.report !== null && (
-        <div className="filter-report">
-          <span role="status">
-            {filterReportText(i18n, notices.report)} ·{" "}
-            {t(filterModeKey(notices.report.mode))}
-          </span>
-          {notices.incomplete && (
-            <span className="filter-hint">{t("search.filter.incomplete")}</span>
-          )}
-        </div>
-      )}
-
       {open && (
         <div
           id="search-filter-panel"
@@ -458,6 +444,10 @@ export function FilterBar({ controller, roots, history }: FilterBarProps) {
               </label>
             </div>
           </div>
+
+          {notices.incomplete && (
+            <p className="filter-note">{t("search.filter.incomplete")}</p>
+          )}
 
           {state.filterErrors.length > 0 && (
             <div className="filter-errors">

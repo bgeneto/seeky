@@ -16,7 +16,7 @@ import type { I18n } from "../i18n/messages.ts";
 import { parentPath } from "../lib/paths.ts";
 import type { Root } from "../types.ts";
 import type { SearchController } from "./controller.ts";
-import { matchTags, stageKey, type ResultRow } from "./emissions.ts";
+import { stageKey, type ResultRow } from "./emissions.ts";
 import { FilterBar } from "./FilterBar.tsx";
 import type { FileIconStore } from "./fileIcons.ts";
 import { formatBadge } from "./formatBadge.ts";
@@ -294,19 +294,13 @@ export function SearchView({
                     <span className="result-title" title={hit.title}>
                       {hit.title}
                     </span>
-                    <span className="score" title={t("search.result.score")}>
-                      {i18n.number(hit.score, {
-                        minimumFractionDigits: 2,
-                        maximumFractionDigits: 2,
-                      })}
-                    </span>
-                  </div>
-                  <div className="result-detail">
                     {badge !== null && (
                       <span className={`format-badge tone-${badge.tone}`}>
                         {badge.label}
                       </span>
                     )}
+                  </div>
+                  <div className="result-detail">
                     {hit.page
                       ? t("search.result.page", {
                           page: i18n.number(hit.page, { useGrouping: false }),
@@ -319,13 +313,6 @@ export function SearchView({
                   {/* The engine's snippet is plain text: no markup, no
                       client-side re-slicing (WP-7.7 adds segments). */}
                   <p className="result-snippet">{hit.snippet}</p>
-                  <div className="result-tags">
-                    {matchTags(hit).map((tag) => (
-                      <span key={tag.key} className={`tag tone-${tag.tone}`}>
-                        {t(tag.key)}
-                      </span>
-                    ))}
-                  </div>
                 </div>
               </div>
             );
