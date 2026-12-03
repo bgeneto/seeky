@@ -24,6 +24,7 @@ mod log_privacy_tests;
 mod logging;
 mod projections;
 mod sessions;
+mod system_info;
 mod tray;
 
 use sessions::{CancelOutcome, SearchFilters, SessionRegistry};
@@ -640,7 +641,7 @@ pub fn run() {
             )));
             projections::spawn_index_event_forwarder(&engine, app.handle().clone());
             // SPEC-0017-R7: what this run is on, off the setup thread.
-            diagnostics::spawn_startup_record(engine.clone());
+            diagnostics::spawn_startup_record(engine.clone(), data_dir.clone());
             app.manage(engine);
             app.manage(Arc::new(SessionRegistry::default()));
             // SPEC-0014-R88/R89: OS file-type icons, cached per extension.

@@ -61,6 +61,11 @@ pub use seeky_provision::{
 // WP-3.9: the shell and the engine tests name the analyzer route through
 // `seeky-engine`, so they never depend on `seeky-store` directly.
 pub use seeky_store::{AnalyzerLanguage, AnalyzerPolicy, AnalyzerRouting};
+// SPEC-0017-R7: the startup record names the store schema an open engine
+// runs on (an open migrates to it or refuses a newer one) and the ONNX
+// Runtime binding.
+pub use seeky_infer::ORT_LABEL;
+pub use seeky_store::LATEST_SCHEMA_VERSION as STORE_SCHEMA_VERSION;
 pub use session::{
     SearchPoll, SearchSession, SessionError, SessionFailure, SessionFailureCause, SessionMessage,
     SessionOutcome,

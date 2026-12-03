@@ -6,7 +6,7 @@
 //! process-wide default; this is the only test in the shell binary that
 //! installs one (the others use thread-local subscribers).
 
-use crate::diagnostics::{build_record, emit};
+use crate::diagnostics::{SystemReadings, build_record, emit};
 use crate::logging::{LogLimits, Redactor, build, filter_from};
 use seeky_engine::{
     Engine, EngineConfig, EngineEvents, IndexHealth, IndexProgress, SearchPoll, SearchRequest,
@@ -102,9 +102,10 @@ fn full_session_log_contains_no_sentinels() {
         format!("PK {PREFIX}garbage not a real archive").as_bytes(),
     );
 
+    let data_dir = scratch.0.join(format!("{PREFIX}datadir"));
     let engine = Engine::open_lexical(
         EngineConfig {
-            data_dir: scratch.0.join(format!("{PREFIX}datadir")),
+            data_dir: data_dir.clone(),
             resource_dir: None,
         },
         Arc::new(NoopEvents),
@@ -125,7 +126,8 @@ fn full_session_log_contains_no_sentinels() {
     engine.index_path(&corpus).expect("reindex");
     let status = engine.status().expect("status");
     let coverage = engine.semantic_coverage().unwrap_or_default();
-    emit(&build_record(&status, &coverage, None));
+    let system = SystemReadings::read(&data_dir);
+    emit(&build_record(&status, &coverage, None, &system));
     engine.shutdown().expect("shutdown");
     handle.flush(Duration::from_secs(5));
 

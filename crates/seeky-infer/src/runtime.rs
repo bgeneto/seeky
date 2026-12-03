@@ -34,6 +34,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+/// The ONNX Runtime binding label used in measurement tuples (SPEC-0005-R17)
+/// and the startup record (SPEC-0017-R7): the `ort` crate version in the lock.
+pub const ORT_LABEL: &str = "ort-2.0.0-rc.15";
+
 /// Process-wide ORT runtime configuration (SPEC-0005 §4.3).
 #[derive(Clone, Debug)]
 pub struct OrtRuntimeConfig {
@@ -74,7 +78,7 @@ impl ModelRegistry {
             &config.ort_library_path,
             config.webgpu_library_path.as_deref(),
         )?;
-        let ort_label = "ort-2.0.0-rc.15".to_string();
+        let ort_label = ORT_LABEL.to_string();
         let device_fingerprint = device_fingerprint();
         let provider_events = Arc::new(DiagnosticsLog::default());
         let mut provider_config =

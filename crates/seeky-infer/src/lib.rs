@@ -31,7 +31,7 @@ pub use manifest::{ValidatedManifest, select_variant};
 pub use ocr_detrec::dev_ocr_dir_override;
 pub use reranker::RerankPackLoad;
 pub use runtime::describe_model;
-pub use runtime::{ModelRegistry, OrtRuntimeConfig};
+pub use runtime::{ModelRegistry, ORT_LABEL, OrtRuntimeConfig};
 
 /// Inference failure type; `seeky-core` owns the variants (SPEC-0005 §4.4).
 pub type Error = seeky_core::InferError;

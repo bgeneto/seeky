@@ -20,12 +20,14 @@ roadmap (§6), with the date.
   (for example `warn,seeky_engine=debug`) sets the levels. Nothing is ever
   uploaded. Before, release builds discarded every warning and error
   (SPEC-0017 R1–R3, R5, R9; WP-8.6).
-- The log now opens each run with one `startup` line (app version and
-  build, OS, CPU ISA and cores, GPUs, NPUs, power, provider policy and
-  available providers, the loaded model, and root, file, and passage
-  counts with embedding coverage), and warns `index.stall` when files have
-  no vector and no queued embedding job, the state behind field bug F2
-  (SPEC-0017 R7 partial, R12; WP-8.6).
+- The log now opens each run with one `startup` line (app version, build,
+  git commit, OS and OS version, CPU ISA and cores, total and available RAM,
+  GPUs, NPUs, power, ORT version, provider policy and available providers,
+  the loaded model, store schema version, root/file/passage counts with
+  embedding coverage, and free disk space on the data volume), reports real
+  process RSS on Windows in `index.summary`, and warns `index.stall` when
+  files have no vector and no queued embedding job, the state behind field
+  bug F2 (SPEC-0017 R7, R10, R12; WP-8.6).
 - The log now records what changed and how indexing and search perform:
   model loads and load failures (by error kind), provider choices and
   refusals, governor mode and power changes, and index generations begun,

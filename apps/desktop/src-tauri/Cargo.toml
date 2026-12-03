@@ -52,6 +52,9 @@ tracing-subscriber = { workspace = true, features = ["fmt"] }
 # the store, getrandom through several dependencies; MIT OR Apache-2.0 / CC0).
 blake3 = { workspace = true }
 getrandom = "0.3"
+# SPEC-0017-R7: free space on the data volume for the startup record; a
+# workspace dependency already (store and provisioner; MIT OR Apache-2.0).
+fs4 = { workspace = true }
 # SPEC-0014-R92: PNG encoding of OS file-type icons reuses the workspace
 # `image` crate (already in the lock through the engine).
 image = { workspace = true }
@@ -75,6 +78,9 @@ windows = { version = "0.62", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+# SPEC-0017-R7: the OS version for the startup record, a safe read. Already
+# in the lock through Tauri (windows-rs, MIT OR Apache-2.0).
+windows-version = "0.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

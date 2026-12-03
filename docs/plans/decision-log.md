@@ -22,6 +22,33 @@ Entry format:
 
 ## Entries
 
+### D-0208 — Startup record OS/runtime fields and Windows RSS gauge (2026-12-03)
+- By: claude-opus-5-5 + antigravity, WP-8.6
+- Options and choices for the remaining SPEC-0017-R7 fields and Windows RSS:
+  1. `os_version`, `ram_total_mb`, `ram_available_mb`, `data_dir_free_mb`,
+     `ort_version`, `store_schema_version`, `git_commit`: filled using crates
+     already in `Cargo.lock` (`fs4`, `windows-version`), `build.rs`
+     (`SEEKY_GIT_COMMIT` from `git rev-parse --short=12 HEAD`), engine
+     re-exports (`ORT_LABEL`, `STORE_SCHEMA_VERSION`), and one audited Win32
+     `GlobalMemoryStatusEx` call in `apps/desktop/src-tauri/src/system_info.rs`
+     (following the WP-8.5 `GetSystemPowerStatus` pattern in SPEC-0001 §5.3).
+     Unreadable values show as `unknown`.
+  2. `quality_tier` (ADR-0025) and `ui_locale`: neither has a runtime source
+     yet in the engine or shell startup path. Chosen: keep both omitted rather
+     than faking them, leaving R7 Open (partial) until those sources exist
+     (continuing D-0204).
+  3. Engine `ProcessMemory` (`crates/seeky-engine/src/extraction.rs`) previously
+     read `/proc/self/status` on Linux only and returned `0` on Windows, so
+     `index.summary` logged `rss_mb=0` on Windows. Chosen: add one audited
+     Win32 `K32GetProcessMemoryInfo` call (same `kernel32` pattern, SPEC-0001
+     §5.3) so Windows `index.summary` and the governor memory ceiling receive
+     real working-set bytes.
+- Revert: remove `system_info.rs`, revert `build.rs`/`diagnostics.rs`/`extraction.rs`
+  and the two SPEC-0001 §5.3 rows.
+- Links: [SPEC-0017](../specs/SPEC-0017-local-diagnostics-and-logging.md) R7,
+  R10; [SPEC-0001](../specs/SPEC-0001-workspace-and-crate-boundaries.md) §5.3;
+  D-0204
+
 ### D-0207 — Detailed logging, the logs block, and UI notices in the log (2026-12-03)
 - By: claude-opus-5-5, WP-8.6
 - Options and choices, one per open point of SPEC-0017 R6/R14/R15:
