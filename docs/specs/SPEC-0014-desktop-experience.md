@@ -231,7 +231,9 @@ and two refusal reasons are added (`not_measured`, `workload_split`). Both
 halves land in one change, because a desktop that knows only schema 1 hides
 the whole provider detail of a schema-2 stream (R43).
 
-- **In:** the TypeScript mirror of the schema-2 types; reading schema 1 and 2;
+- **In:** the shell's `provider-diagnostics` channel implementing SPEC-0012's
+  `SequencedProviderEventSink`, so each pushed envelope carries the engine's
+  sequence number as `first_seq`; the TypeScript mirror of the schema-2 types; reading schema 1 and 2;
   the two reason strings in `en`/`pt`; a per-scope refusal list on each
   provider card, replacing v0.11's single "Last refusal" note.
 - **Out:** any change to the speed tables (R93, R94, R96, R97), the "In use"
