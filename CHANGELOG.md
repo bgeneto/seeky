@@ -178,6 +178,7 @@ roadmap (§6), with the date.
 ### Fixed
 - `seeky-bench perf` records latency at the requested progressive search
   emission and uses Hybrid for the corresponding indexing interference run.
+  Use `--interference-corpus` to measure a separate background indexing corpus.
 - Update Calamine to 0.39.0 for RustSec advisory RUSTSEC-2026-0628,
   which covers crashes and excessive memory use while reading malformed spreadsheets.
 - Search results no longer repeat the same file multiple times with different

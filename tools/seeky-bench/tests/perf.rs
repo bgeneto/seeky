@@ -439,6 +439,61 @@ fn perf_measures_progressive_search_stages() {
     }
 }
 
+/// SPEC-0003-R26: interference can add independently generated documents while
+/// the fixed queries still come from the idle search corpus.
+#[test]
+fn perf_records_independent_interference_corpus() {
+    let fixture = support::build();
+    let background = fixture.root.join("bench/corpora/sdc/sdc-m");
+    let hash = "a".repeat(64);
+    support::write(
+        &background.join("manifest.json"),
+        &serde_json::json!({
+            "schema_version": 1,
+            "corpus_id": "sdc-m",
+            "corpus_hash": hash,
+            "default_roots": ["files"],
+            "code_enabled_roots": ["files"],
+        })
+        .to_string(),
+    );
+    for sidecar in [
+        "corpus.jsonl",
+        "passages.jsonl",
+        "extraction-truth.jsonl",
+        "duplicate-clusters.jsonl",
+        "versions.jsonl",
+    ] {
+        support::write(&background.join(sidecar), "");
+    }
+    support::write(
+        &background.join("files/note.txt"),
+        "An independently generated background document.",
+    );
+
+    let output = fixture_perf_run(
+        &fixture,
+        &[
+            "--suite",
+            "interference",
+            "--stage",
+            "hybrid",
+            "--interference-corpus",
+            "sdc-m",
+            "--repetitions",
+            "2",
+        ],
+    );
+    let report = read_json(&output.join("results.json"));
+    assert_eq!(report["dataset"]["id"], "tiny");
+    assert_eq!(report["environment"]["interference_corpus"]["id"], "sdc-m");
+    assert_eq!(report["environment"]["interference_corpus"]["hash"], hash);
+    assert_eq!(
+        std::fs::read_to_string(background.join("files/note.txt")).unwrap(),
+        "An independently generated background document."
+    );
+}
+
 /// SPEC-0003-R27: a hermetic fixture run reproduces the full artifact shape;
 /// unavailable values are null with a warning, never zero.
 #[test]

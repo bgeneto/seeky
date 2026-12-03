@@ -153,6 +153,8 @@ pub struct PerfOptions {
     pub suites: Suites,
     /// Requested search stage.
     pub stage: Option<Emission>,
+    /// An optional independent indexing corpus and its manifest hash.
+    pub interference_corpus: Option<(Corpus, String)>,
     /// Fixed-set repetitions.
     pub repetitions: u64,
     /// Dev queries in the fixed set.
@@ -318,6 +320,9 @@ pub(crate) fn run(
         &options.host,
         &quiet,
     );
+    if let Some((background, hash)) = &options.interference_corpus {
+        environment["interference_corpus"] = json!({ "id": background.id, "hash": hash });
+    }
 
     let adapter = EngineAdapter::open(data_dir, config)?;
     engine::verify_index(
@@ -769,7 +774,11 @@ fn fresh_index_suites(
             collected,
             clock,
             engine,
-            corpus,
+            options
+                .interference_corpus
+                .as_ref()
+                .map(|(corpus, _)| corpus),
+            &corpus.roots,
             plan,
             &options.seed,
             options.stage.map(|_| Emission::Hybrid),
@@ -897,7 +906,8 @@ fn interference_suite(
     collected: &mut Collected,
     clock: &dyn Clock,
     engine: &Engine,
-    corpus: &Corpus,
+    background: Option<&Corpus>,
+    search_roots: &[PathBuf],
     plan: &QueryPlan,
     seed: &str,
     stage: Option<Emission>,
@@ -907,13 +917,19 @@ fn interference_suite(
 ) -> Result<()> {
     let target = EngineTarget { engine, stage };
     let idle = suites::measure_search(clock, &target, plan)?;
-    // Copies of the corpus roots are new files to the engine: real bulk work.
-    let mut copies = Vec::with_capacity(corpus.roots.len());
-    for (index, root) in corpus.roots.iter().enumerate() {
-        let copy = workspace.join(format!("interference-{index}"));
-        copy_tree(root, &copy)?;
-        add_unwatched_root(engine, &copy)?;
-        copies.push(copy);
+    let mut copies = Vec::new();
+    let roots = if let Some(background) = background {
+        &background.roots
+    } else {
+        for (index, root) in search_roots.iter().enumerate() {
+            let copy = workspace.join(format!("interference-{index}"));
+            copy_tree(root, &copy)?;
+            copies.push(copy);
+        }
+        &copies
+    };
+    for root in roots {
+        add_unwatched_root(engine, root)?;
     }
     let before = progress.events.load(Ordering::SeqCst);
     let done = AtomicBool::new(false);
@@ -924,7 +940,7 @@ fn interference_suite(
     };
     let indexing = std::thread::scope(|scope| -> Result<suites::SearchSamples> {
         let worker = scope.spawn(|| {
-            let result = copies
+            let result = roots
                 .iter()
                 .try_for_each(|copy| engine.index_path(copy).map(drop));
             done.store(true, Ordering::SeqCst);

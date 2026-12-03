@@ -851,7 +851,7 @@ under `<repo>`; external data directories are rendered as
 |---|---|
 | `index` | `--corpus <id> --data-dir <dir> --config <path> [--code-enabled] [--fresh]`. Adds the dataset roots, indexes headlessly, disables watching, waits for each enabled capability (lexical always; semantic when configured), and writes `<output>/index.json` plus a run summary. `--fresh` is required to reuse a nonempty data directory. |
 | `eval` | `--corpus <id> --split <dev\|test> --config <path> --data-dir <dir> [--judgment-set <id>] [--system-id <id>] [--limit <1..=1000>] [--code-enabled] [--purpose <screen\|deploy\|confirm>] [--confirmation <path>] [--baseline <results.json>] [--require-clean]`. Default `--limit` is 100; `--system-id` defaults to the config hash prefix. Dev defaults to `screen`; test requires `confirm`, `--confirmation`, clean tree, and §4.11. |
-| `perf` | `--corpus <id> --config <path> --data-dir <dir> [--suite <search,embedding,indexing,interference,resources,startup,all>] [--stage <single\|instant\|hybrid\|refined>] [--repetitions <n>] [--queries <n>] [--tier <T0\|T1\|T1-emulated\|T2>] [--cpus <list>] [--memory-limit <bytes>] [--code-enabled]`. `--split` is always `dev`; test is rejected. Defaults are `--suite all`, `--stage single`, 30 repetitions, all dev queries up to 1,000, and the tier detected from the environment. `--tier T1-emulated` requires documented CPU affinity and memory cap. |
+| `perf` | `--corpus <id> --config <path> --data-dir <dir> [--suite <search,embedding,indexing,interference,resources,startup,all>] [--stage <single\|instant\|hybrid\|refined>] [--interference-corpus <id>] [--repetitions <n>] [--queries <n>] [--tier <T0\|T1\|T1-emulated\|T2>] [--cpus <list>] [--memory-limit <bytes>] [--code-enabled]`. `--split` is always `dev`; test is rejected. Defaults are `--suite all`, `--stage single`, 30 repetitions, all dev queries up to 1,000, and the tier detected from the environment. `--tier T1-emulated` requires documented CPU affinity and memory cap. |
 | `compare` | `--baseline <results.json> --candidate <results.json> [--candidate <results.json> ...] [--repeat-candidate <results.json>] [--gate <wp1.8>] [--baseline-commit <sha>] [--output <dir>] [--seed <seed>]`. No engine is opened. One or more candidates form one Holm family; `--gate wp1.8` requires exactly one candidate, its repeat input, and the current main SHA. |
 | `report` | `--results <results.json> --output <summary.md> [--overwrite]`. Reads only report JSON and writes Markdown. |
 
@@ -1011,6 +1011,9 @@ indexing condition. Results exclude queries that complete before the requested
 emission and disclose those gaps in eligibility warnings. If semantic
 indexing makes no embedding cache misses, the interference result describes
 cache reuse and cannot verify the inference-under-indexing budget.
+Use `--interference-corpus <id>` to index a distinct prepared corpus during
+the active condition. The report records that corpus's ID and manifest hash.
+The fixed queries and the warm index still use the primary corpus.
 
 Methodology §3.2 fields are reported as follows: stage latency, query-embedding
 latency, indexing throughput (extraction files/MB, embedding passages),
