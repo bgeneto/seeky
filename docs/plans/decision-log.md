@@ -22,6 +22,22 @@ Entry format:
 
 ## Entries
 
+### D-0203 — Log filter syntax and writer without new crates (2026-12-03)
+- By: claude-opus-5-5, WP-8.6
+- Options: (A) `EnvFilter` for `SEEKY_LOG` and `tracing-appender` for files,
+  as SPEC-0017 v0.1 §4.2/§4.4 said; (B) `Targets` for `SEEKY_LOG` and an
+  in-tree rotating writer.
+- Chosen: B. `EnvFilter` needs the `env-filter` feature, which adds
+  `matchers` (not in the lock), and `tracing-appender` rolls by time only, so
+  R3's 10 MiB file cap would need a writer of our own anyway. `Targets`
+  covers what R6 asks (per-target levels, prefix match, default level) with
+  the features already in the workspace. SPEC-0017 v0.2 records the syntax;
+  no requirement's intent changes.
+- Revert: enable `env-filter`, parse `SEEKY_LOG` with `EnvFilter`, and amend
+  §4.2 back.
+- Links: [SPEC-0017](../specs/SPEC-0017-local-diagnostics-and-logging.md)
+  §4.2, §4.4; `apps/desktop/src-tauri/src/logging.rs`
+
 ### D-0202 — Accept SPEC-0017 local diagnostics (2026-12-03)
 - By: maintainer, in chat ("ADR-0029 is accepted (mark it accepted)", read
   as accepting the SPEC-0017 draft under ADR-0029); recorded by

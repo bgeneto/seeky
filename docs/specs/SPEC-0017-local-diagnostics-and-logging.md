@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Accepted (maintainer direction, 2026-12-03, ADR-0029) |
-| Version | 0.1 |
+| Version | 0.2 |
 | Owner | maintainer |
 | Phase / work packages | Phase 8 — WP-8.6 |
 | Crates touched | `apps/desktop/src-tauri` (subscriber, file writer, panic hook, commands); `seeky-engine` (startup record, periodic summaries, stall warnings — events only, no subscriber); `seeky-core` (record types); frontend (Settings diagnostics actions, en/pt) |
@@ -40,15 +40,15 @@ and warns when it stalls. Nothing is ever sent anywhere (P3).
 
 | ID | Requirement | Verification | Status |
 |---|---|---|---|
-| SPEC-0017-R1 | When the desktop app starts, the shell shall install one `tracing` subscriber that writes events at the configured level (§4.2) to a log file in the platform app-log directory (§4.1), before the engine opens. | integration test `subscriber_writes_engine_events_to_the_log_file` | Open |
-| SPEC-0017-R2 | The log writer shall not block the emitting thread: events go through a bounded non-blocking channel, and when it is full, events are dropped and counted, and the count is written once space returns. | unit `full_channel_drops_and_reports_the_count` | Open |
-| SPEC-0017-R3 | The shell shall rotate log files daily and at 10 MiB, keep at most 7 days, and keep the log directory at or below 50 MiB total, deleting the oldest files first. | unit `rotation_by_size_and_day`; unit `total_cap_deletes_oldest_first` | Open |
+| SPEC-0017-R1 | When the desktop app starts, the shell shall install one `tracing` subscriber that writes events at the configured level (§4.2) to a log file in the platform app-log directory (§4.1), before the engine opens. | integration test `subscriber_writes_engine_events_to_the_log_file` | Implemented (WP-8.6) |
+| SPEC-0017-R2 | The log writer shall not block the emitting thread: events go through a bounded non-blocking channel, and when it is full, events are dropped and counted, and the count is written once space returns. | unit `full_channel_drops_and_reports_the_count` | Implemented (WP-8.6) |
+| SPEC-0017-R3 | The shell shall rotate log files daily and at 10 MiB, keep at most 7 days, and keep the log directory at or below 50 MiB total, deleting the oldest files first. | unit `rotation_by_size_and_day`; unit `total_cap_deletes_oldest_first` | Implemented (WP-8.6) |
 | SPEC-0017-R4 | No log line shall contain document text, passage text, OCR output, query text, search-history entries, snippet text, a file name, a relative or absolute user path, the data-directory path, a user name, or a host name. | integration `full_session_log_contains_no_sentinels` (sentinel corpus: index, search, OCR-less PDF, rename, failing file; every line scanned) | Open |
-| SPEC-0017-R5 | The file writer shall redact, as defense in depth, any absolute path or path under a registered root that reaches it, replacing it with `<path:XXXXXXXX>` (first 8 hex of a BLAKE3 keyed hash with a per-install random key stored in the data directory), keeping only the extension; the same path maps to the same token within one install. | unit `paths_are_replaced_by_stable_keyed_tokens`; unit `windows_unc_and_posix_paths_are_all_caught` | Open |
-| SPEC-0017-R6 | The default level shall be `info` for Seeky crates and `warn` for dependencies; `SEEKY_LOG` (an `EnvFilter` directive) shall override it, and a Settings switch "Detailed logging" shall set `debug` for Seeky crates for the current run only. | unit `default_and_env_filter_levels`; component test for the switch | Open |
+| SPEC-0017-R5 | The file writer shall redact, as defense in depth, any absolute path or path under a registered root that reaches it, replacing it with `<path:XXXXXXXX>` (first 8 hex of a BLAKE3 keyed hash with a per-install random key stored in the data directory), keeping only the extension; the same path maps to the same token within one install. | unit `paths_are_replaced_by_stable_keyed_tokens`; unit `windows_unc_and_posix_paths_are_all_caught` | Implemented (WP-8.6) |
+| SPEC-0017-R6 | The default level shall be `info` for Seeky crates and `warn` for dependencies; `SEEKY_LOG` (a `target=level` directive list, §4.2) shall override it, and a Settings switch "Detailed logging" shall set `debug` for Seeky crates for the current run only. | unit `default_and_env_filter_levels`; component test for the switch | Open |
 | SPEC-0017-R7 | When the engine opens, it shall emit one `startup` event at `info` with exactly the §4.3 fields. | unit `startup_record_has_exactly_the_documented_fields` | Open |
 | SPEC-0017-R8 | When a model loads, a provider is chosen or refused, the governor mode or power state changes, or a generation is begun, promoted, or collected, the engine shall emit one `info` event naming the change with public identifiers only (model id, revision, variant, provider, refusal reason, generation id). | unit per transition, `transition_events_are_emitted_once` | Open |
-| SPEC-0017-R9 | When any thread panics, the shell's panic hook shall write the panic message (redacted per R5), source location, and thread name synchronously to `crash-<UTC timestamp>.log` in the log directory and emit an `error` event, then call the previous hook. | integration `panic_writes_a_crash_file_before_unwinding` (child process) | Open |
+| SPEC-0017-R9 | When any thread panics, the shell's panic hook shall write the panic message (redacted per R5), source location, and thread name synchronously to `crash-<UTC timestamp>.log` in the log directory and emit an `error` event, then call the previous hook. | integration `panic_writes_a_crash_file_before_unwinding` (child process) | Implemented (WP-8.6) |
 | SPEC-0017-R10 | While any lane has pending or in-flight work, and at most every 60 s, the engine shall emit an `index.summary` event with, per lane: pending, in flight, failed, jobs and passages settled in the interval, rate per second; plus coverage (passages embedded/total per active generation), governor mode, power state, and process RSS. | unit `summary_cadence_and_fields` (fake clock) | Open |
 | SPEC-0017-R11 | Every 15 min of a session with searches, and at shutdown, the engine shall emit a `search.summary` event with the count of searches and p50/p95 per emitted stage (Instant, Hybrid, Refined, Reranked) and the count of failures, from the counts and durations SPEC-0002 telemetry already carries. | unit `search_summary_percentiles` | Open |
 | SPEC-0017-R12 | If the active generation has passages without vectors and no semantic job is pending, in flight, or in backoff for them while the governor is not paused, then the engine shall emit one `warn` `index.stall` event naming the generation and the count of files concerned, and shall not repeat it until the count changes. | integration `unembedded_backlog_without_jobs_warns_once` (seeds the F2 state with the backfill disabled by a test hook) | Open |
@@ -70,8 +70,11 @@ and warns when it stalls. Nothing is ever sent anywhere (P3).
 
 ### 4.2 Level control
 
-`SEEKY_LOG` follows `tracing_subscriber::EnvFilter` syntax. Default:
-`warn,seeky=info,seeky_lib=info` (all `seeky_*` targets at `info`).
+`SEEKY_LOG` is a comma-separated `target=level` list with an optional bare
+default level (`tracing_subscriber::filter::Targets` syntax; targets match by
+prefix). Default: `warn,seeky=info` (every `seeky*` target at `info`). An
+unparsable value keeps the default. `EnvFilter` was not used: its
+`env-filter` feature adds a crate the lock does not have (D-0203).
 
 ### 4.3 Startup record (`startup` event fields)
 
@@ -89,10 +92,10 @@ comes from the OS memory query.
 
 ### 4.4 Dependencies (ADR-0022)
 
-`tracing-subscriber` (MIT; already in the workspace — add the `fmt` and
-`env-filter` features to the shell) and `tracing-appender` (MIT) or an
-equivalent in-tree writer if `tracing-appender` cannot meet R3's size cap.
-No other new dependency.
+`tracing-subscriber` (MIT; already in the workspace, `fmt` feature in the
+shell). The rotating writer is in-tree (`tracing-appender` has no size cap
+for R3). `blake3` and `getrandom` for R5's keyed tokens are already in the
+lock. No crate new to the lock.
 
 ## 5. Behavior details
 
@@ -146,3 +149,4 @@ sentinel test over every event and R5's writer-side redaction.
 |---|---|---|
 | 0.1 | 2026-12-02 | Initial draft (field gap F4, plan §16) |
 | 0.1 | 2026-12-03 | Accepted by the maintainer in chat (ADR-0029, D-0202); no text change |
+| 0.2 | 2026-12-03 | R6 and §4.2: `SEEKY_LOG` uses `Targets` syntax, not `EnvFilter` (no new crate); §4.4: in-tree rotating writer, `blake3`/`getrandom` from the lock (D-0203). No behavior already implemented changes |

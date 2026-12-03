@@ -196,6 +196,8 @@ pub(crate) fn setup_tray(app: &AppHandle) -> anyhow::Result<()> {
                 Some(TrayAction::Exit) => {
                     if let Some(engine) = app.try_state::<Engine>() {
                         let _ = engine.inner().clone().shutdown();
+                        // SPEC-0017 §5: queued log lines reach the file.
+                        crate::logging::flush(std::time::Duration::from_secs(2));
                     }
                     app.exit(0);
                 }

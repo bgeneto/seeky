@@ -17,6 +17,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 mod file_icon;
 mod first_run;
+mod logging;
 mod projections;
 mod sessions;
 mod tray;
@@ -576,21 +577,10 @@ fn attach_provisioning(
     Ok(())
 }
 
-fn init_startup_logging() {
-    if cfg!(debug_assertions)
-        || std::env::var_os("SEEKY_STARTUP_LOG").is_some_and(|value| value == "1")
-    {
-        let _ = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::INFO)
-            .with_target(true)
-            .with_writer(std::io::stderr)
-            .try_init();
-    }
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    init_startup_logging();
+    // SPEC-0017-R1: the log file is in place before Tauri and the engine.
+    logging::init();
     let app_started = Instant::now();
     tracing::info!(target: "seeky::startup", step = "app.run_enter");
     let mut builder = tauri::Builder::default();

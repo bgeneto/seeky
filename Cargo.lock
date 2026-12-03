@@ -4719,6 +4719,8 @@ name = "seeky-desktop"
 version = "0.7.0"
 dependencies = [
  "anyhow",
+ "blake3",
+ "getrandom 0.3.4",
  "image",
  "objc2",
  "objc2-app-kit",

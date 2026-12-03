@@ -12,6 +12,14 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Seeky now keeps a local log. Every run writes to
+  `%LOCALAPPDATA%\ai.seeky.desktop\logs` (Windows; the platform log folder
+  elsewhere): one line per engine event, rolled daily and at 10 MiB, kept for
+  7 days and at most 50 MiB. Paths are replaced by per-install tokens such as
+  `<path:1a2b3c4d.pdf>`, a panic writes a `crash-*.log` file, and `SEEKY_LOG`
+  (for example `warn,seeky_engine=debug`) sets the levels. Nothing is ever
+  uploaded. Before, release builds discarded every warning and error
+  (SPEC-0017 R1–R3, R5, R9; WP-8.6).
 - Single-instance enforcement on desktop via `tauri-plugin-single-instance`.
   Launching Seeky while an instance is already running now restores and focuses
   the existing main window (including from the system tray or taskbar) instead
