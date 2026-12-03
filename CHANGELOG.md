@@ -12,6 +12,11 @@ roadmap (§6), with the date.
 ## Unreleased
 
 ### Added
+- Removing a folder now asks first. The ✕ on a folder card opens a dialog
+  that names the folder, says how many indexed documents leave the search
+  index, and that files on disk are not touched; focus starts on Cancel,
+  and Escape or a click outside cancels (en and pt). Before, one click
+  removed the folder and its index at once.
 - Search results show the icon your operating system uses for each file
   type (Windows and macOS), in place of the generic file glyph. Seeky asks
   the OS by extension only, so no file is opened and no path leaves the

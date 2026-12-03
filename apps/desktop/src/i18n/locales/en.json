@@ -191,6 +191,13 @@
   "folders.root.action.reindex": "Reindex",
   "folders.root.action.index": "Index",
   "folders.root.action.remove": "Remove folder",
+  "folders.remove.title": "Remove {folder}?",
+  "folders.remove.body": {
+    "one": "Seeky stops watching {path} and deletes its {count} indexed document from the search index. Your files on disk are not touched, and you can add the folder again later.",
+    "other": "Seeky stops watching {path} and deletes its {count} indexed documents from the search index. Your files on disk are not touched, and you can add the folder again later."
+  },
+  "folders.remove.confirm": "Remove folder",
+  "folders.remove.cancel": "Cancel",
   "folders.coverage.label": "Semantic coverage",
   "folders.coverage.notReported": "not reported",
   "folders.coverage.notReady": "semantic not ready",

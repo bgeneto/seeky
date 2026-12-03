@@ -1,6 +1,8 @@
 // The Folders screen (SPEC-0014-R31-R36). It renders one `FoldersView`: every
 // value, count, and state comes from the engine through the view model, and the
 // component only chooses a localized message and dispatches an intent.
+import { useRef, useState } from "react";
+import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
 import { Icon } from "../components/Icon.tsx";
 import { useI18n } from "../i18n/I18nProvider";
 import type { MessageKey } from "../i18n/messages";
@@ -170,6 +172,14 @@ export function FoldersView({
 }: FoldersViewProps) {
   const { i18n } = useI18n();
   const { t } = i18n;
+  // Removing a folder deletes its indexed documents, so it asks first.
+  const [removing, setRemoving] = useState<string | null>(null);
+  const removeTrigger = useRef<HTMLButtonElement | null>(null);
+  const addRef = useRef<HTMLButtonElement>(null);
+  const removingRow =
+    removing === null
+      ? null
+      : (view.rows.find((row) => row.id === removing) ?? null);
   const governor = view.governor;
   const indexIssue = view.health.hasRecordedError || view.health.errors > 0;
   // One download figure for the whole first-run set (no row per file).
@@ -196,7 +206,7 @@ export function FoldersView({
           >
             {busy ? t("folders.reindex.pending") : t("folders.reindex.all")}
           </button>
-          <button className="primary" onClick={onAdd}>
+          <button ref={addRef} className="primary" onClick={onAdd}>
             <Icon name="folder" />
             {t("folders.action.add")}
           </button>
@@ -251,8 +261,12 @@ export function FoldersView({
               </button>
               <button
                 className="icon-button"
-                onClick={() => onRemove(row.id)}
+                onClick={(event) => {
+                  removeTrigger.current = event.currentTarget;
+                  setRemoving(row.id);
+                }}
                 aria-label={t("folders.root.action.remove")}
+                title={t("folders.root.action.remove")}
               >
                 <Icon name="x" />
               </button>
@@ -473,6 +487,29 @@ export function FoldersView({
           <p>{t("folders.how.body")}</p>
         </div>
       </div>
+
+      {removingRow !== null && (
+        <ConfirmDialog
+          id="folders-remove"
+          title={t("folders.remove.title", { folder: removingRow.name })}
+          body={t("folders.remove.body", {
+            count: removingRow.documents,
+            path: removingRow.path,
+          })}
+          confirmLabel={t("folders.remove.confirm")}
+          cancelLabel={t("folders.remove.cancel")}
+          onCancel={() => {
+            setRemoving(null);
+            removeTrigger.current?.focus();
+          }}
+          onConfirm={() => {
+            setRemoving(null);
+            onRemove(removingRow.id);
+            // The row and its button go away; focus lands on a stable control.
+            addRef.current?.focus();
+          }}
+        />
+      )}
     </div>
   );
 }

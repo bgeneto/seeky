@@ -191,6 +191,13 @@
   "folders.root.action.reindex": "Reindexar",
   "folders.root.action.index": "Indexar",
   "folders.root.action.remove": "Remover pasta",
+  "folders.remove.title": "Remover {folder}?",
+  "folders.remove.body": {
+    "one": "O Seeky deixa de monitorar {path} e remove do índice de busca {count} documento indexado. Seus arquivos no disco não são alterados, e você pode adicionar a pasta novamente depois.",
+    "other": "O Seeky deixa de monitorar {path} e remove do índice de busca {count} documentos indexados. Seus arquivos no disco não são alterados, e você pode adicionar a pasta novamente depois."
+  },
+  "folders.remove.confirm": "Remover pasta",
+  "folders.remove.cancel": "Cancelar",
   "folders.coverage.label": "Cobertura semântica",
   "folders.coverage.notReported": "não informada",
   "folders.coverage.notReady": "semântica ainda não pronta",
