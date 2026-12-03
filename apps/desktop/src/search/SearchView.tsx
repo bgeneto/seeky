@@ -69,14 +69,11 @@ function statusText(i18n: I18n, state: SearchState) {
   const line = statusLine(state);
   if (line === null) return null;
   switch (line.key) {
-    case "search.status.searchingStage":
-      return `${i18n.t(line.key, {
+    case "search.status.refining":
+      return i18n.t(line.key, {
+        count: line.count,
         stage: i18n.t(stageKey(line.stage)),
-      })} · ${i18n.t("search.status.elapsed", {
-        elapsedMs: i18n.number(state.stage?.took_ms ?? 0, {
-          useGrouping: false,
-        }),
-      })}`;
+      });
     case "search.results.count":
       return i18n.t(line.key, {
         count: line.count,
@@ -237,6 +234,15 @@ export function SearchView({
           <div className="result-meta">
             <span>{line}</span>
             {searching && <span className="spinner" aria-hidden="true" />}
+            {searching && (
+              <button
+                type="button"
+                className="link-button"
+                onClick={() => void controller.cancel()}
+              >
+                {t("search.action.stop")}
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -258,6 +264,26 @@ export function SearchView({
           )}
         </div>
       )}
+
+      {/* A cancelled session is a terminal state with a next action, never a
+          blank pane (F2 of the 2026-12-03 critique). */}
+      {hasQuery &&
+        !searching &&
+        rows.length === 0 &&
+        state.outcome === "cancelled" && (
+          <div className="empty-state">
+            <Icon name="search" />
+            <h3>{t("search.stopped.title")}</h3>
+            <p>{t("search.stopped.body")}</p>
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => void controller.submit()}
+            >
+              {t("search.action.retry")}
+            </button>
+          </div>
+        )}
 
       {hasQuery && rows.length > 0 && (
         <div

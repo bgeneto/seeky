@@ -1820,6 +1820,17 @@ body.resizing {
   border-top: 1px solid var(--color-border);
 }
 
+/* A text action beside a status line (Stop), with a 24 px pointer target. */
+.link-button {
+  min-height: 24px;
+  padding: 2px 4px;
+  border: 0;
+  background: transparent;
+  color: var(--color-accentText);
+  font-size: 12px;
+  text-decoration: underline;
+}
+
 .filter-note {
   margin: 0;
   color: var(--color-muted);

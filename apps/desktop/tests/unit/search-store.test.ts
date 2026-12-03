@@ -106,11 +106,14 @@ describe("stage narrative (SPEC-0014 R24)", () => {
   test("completion_is_shown_only_after_the_final_flag", () => {
     let state = withHits(["a", "b"]);
     let line = statusLine(state);
-    assert.equal(line?.key, "search.status.searchingStage");
+    assert.equal(line?.key, "search.status.refining");
     assert.equal(
-      line?.key === "search.status.searchingStage" && line.stage,
+      line?.key === "search.status.refining" && line.stage,
       "instant",
     );
+    // The line carries the running count, so a stalled stage still moves
+    // (F2 of the 2026-12-03 critique).
+    assert.equal(line?.key === "search.status.refining" && line.count, 2);
 
     state = applySearchUpdate(
       state,
@@ -122,9 +125,9 @@ describe("stage narrative (SPEC-0014 R24)", () => {
       }),
     );
     line = statusLine(state);
-    assert.equal(line?.key, "search.status.searchingStage");
+    assert.equal(line?.key, "search.status.refining");
     assert.equal(
-      line?.key === "search.status.searchingStage" && line.stage,
+      line?.key === "search.status.refining" && line.stage,
       "hybrid",
     );
     assert.equal(state.outcome, null);

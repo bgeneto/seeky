@@ -100,7 +100,7 @@ export type SearchState = {
 /** A status line descriptor the view localizes (never a formatted string). */
 export type StatusLine =
   | { key: "search.status.searching" }
-  | { key: "search.status.searchingStage"; stage: StageName }
+  | { key: "search.status.refining"; stage: StageName; count: number }
   | { key: "search.results.count"; count: number; elapsedMs: number }
   | { key: "search.status.noResultsYet" };
 
@@ -428,6 +428,11 @@ export function setPageSize(state: SearchState, size: number): SearchState {
  * is cancelled by the controller. The rendered list is kept in memory only.
  */
 export function leaveSearch(state: SearchState): SearchState {
+  // A retained list that a filter produced cannot outlive that filter: on
+  // return it would show rows with no chip, no count, and no way to clear
+  // them (F1 of the 2026-12-03 critique). An unfiltered list still survives
+  // the view switch, as the status line expects.
+  const filtered = state.filters !== null;
   return {
     ...state,
     status: "idle",
@@ -442,6 +447,7 @@ export function leaveSearch(state: SearchState): SearchState {
     filterDraft: emptyFilterDraft(),
     filterErrors: [],
     filterUnavailable: null,
+    view: filtered ? null : state.view,
     selection: { ...state.selection, selected: null },
     historyOpen: false,
     historyError: null,
@@ -541,7 +547,13 @@ export function showSemanticNotice(state: SearchState): boolean {
 export function statusLine(state: SearchState): StatusLine | null {
   const stage = state.stage;
   if (stage !== null && !stage.is_final) {
-    return { key: "search.status.searchingStage", stage: stage.stage };
+    // The running count, not the stage's own latency: a stage that stalls for
+    // fourteen seconds must never look frozen (F2 of the 2026-12-03 critique).
+    return {
+      key: "search.status.refining",
+      stage: stage.stage,
+      count: state.view?.rows.length ?? 0,
+    };
   }
   if (stage !== null && stage.is_final) {
     return {
