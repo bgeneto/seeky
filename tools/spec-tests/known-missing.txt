@@ -8,7 +8,6 @@
 SPEC-0007-R9 active_and_building_generations_hold_separate_jobs  # not written yet
 SPEC-0004-R20 adjudication_requires_distinct_humans_and_adjudicator  # not written yet
 SPEC-0013-R23 adr_0007_is_marked_deprecated  # not written yet
-SPEC-0007-R13 advisory_lock_is_released_on_shutdown_and_on_kill  # not written yet; advisory_lock_is_released_on_shutdown covers the shutdown half, nothing kills the process
 SPEC-0015-R11 artifacts_contain_no_build_paths_or_wall_clock_timestamps  # not written yet
 SPEC-0015-R34 builder_images_are_pinned_and_recorded  # not written yet
 SPEC-0015-R20 built_artifact_has_no_update_or_release_manifest_fetch  # not written yet
@@ -51,7 +50,6 @@ SPEC-0004-R15 mixed_metadata_queries_have_structured_filters  # not written yet
 SPEC-0007-R7 mode_change_keeps_model_and_generation  # not written yet
 SPEC-0013-R27 no_account_or_key_prompt_in_provisioning  # not written yet
 SPEC-0013-R29 no_self_update_of_app_binary  # not written yet
-SPEC-0014-R52 no_opener_or_fs_permission_is_added  # not written yet; no_new_capability_permission_is_added pins the whole permission set, but no inspection names opener/fs/shell, and lib.rs registers tauri_plugin_opener
 SPEC-0004-R17 non_latin_queries_are_non_regression_only  # not written yet
 SPEC-0012-R6 npu_parity_gate_on_real_device  # not written yet
 SPEC-0009-R17 ocr_image_decode_never_panics  # not written yet
@@ -66,7 +64,6 @@ SPEC-0004-R20 provenance_is_complete_for_human_and_llm_drafts  # not written yet
 SPEC-0012-R12 provider_change_does_not_change_space_recipe  # not written yet
 SPEC-0012-R12 provider_change_keeps_ranked_output_within_parity_tolerance  # not written yet
 SPEC-0003-R24 public_dataset_transform_is_byte_deterministic  # not written yet
-SPEC-0010-R21 query_analysis_under_one_millisecond  # not written yet; no microbenchmark exists for query analysis
 SPEC-0004-R15 query_schema_accepts_all_nine_categories  # not written yet
 SPEC-0010-R49 reaggregation_uses_same_signals_and_weights  # not written yet
 SPEC-0015-R24 release_notes_claims_match_reports  # not written yet
@@ -84,7 +81,6 @@ SPEC-0004-R12 smoke_default_and_code_runs_use_disjoint_configurations  # not wri
 SPEC-0004-R26 smoke_has_no_test_split  # not written yet
 SPEC-0004-R26 smoke_queries_cover_every_category_five_times  # not written yet
 SPEC-0004-R19 snippet_spans_are_ordered_in_bounds_and_exact  # not written yet
-SPEC-0007-R25 space_change_embeds_every_passage_again  # not written yet (hw-tests)
 SPEC-0004-R16 split_assignment_is_stratified_deterministic_and_predates_pools  # not written yet
 SPEC-0004-R16 split_freeze_precedes_pool_rows_and_blocks_query_reassignment  # not written yet
 SPEC-0003-R21 test_never_loads_queries_in_index_or_perf  # not written yet

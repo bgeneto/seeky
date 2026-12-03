@@ -28,19 +28,22 @@ Entry format:
   tests as written; (B) list the old names in
   `tools/spec-tests/known-missing.txt`; (C) rename the tests to the spec names.
 - Chosen: A. Once `spec_tests.py` read §6.1 subheadings and annotated rows,
-  four enforced names turned out to exist under other names:
+  five enforced names turned out to exist under other names:
   SPEC-0006 `v3_binary_refuses_a_v4_store` → `v4_binary_refuses_a_v5_store`,
   SPEC-0007-R23 `rename_reuses_vectors_and_embeds_nothing` →
   `rename_keeps_vectors`, SPEC-0014-R52
   `reveal_document_never_opens_a_source_file` →
   `reveal_document_reveals_an_allowlisted_file_without_opening_it`, and
   SPEC-0014-R56 `e2e_smoke_searches_previews_and_switches_theme_and_locale` →
-  the script `apps/desktop/tests/e2e/smoke.mjs`. The allow file is only for
+  the script `apps/desktop/tests/e2e/smoke.mjs`, and SPEC-0007-R25's
+  `hw-tests` row `space_change_embeds_every_passage_again` →
+  `generation_change_misses`, the hardware-free test the WP-3.3
+  embedding-cache report already names as its proof. The allow file is only for
   tests that do not exist (B would hide written tests), and renaming code (C)
   is outside a tooling fix. The known-missing ledger already names A as the
   fix for a renamed test. These are doc corrections; no requirement text or
   status changes.
-- Revert: restore the four old names in the specs and list them in
+- Revert: restore the five old names in the specs and list them in
   `known-missing.txt`.
 - Links: [PR #167](https://github.com/bgeneto/seeky/pull/167),
   [`tools/spec-tests`](../../tools/spec-tests/README.md)
