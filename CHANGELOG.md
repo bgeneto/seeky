@@ -211,6 +211,12 @@ roadmap (§6), with the date.
   call each. `SEEKY_INDEX_BATCH_SIZE` lets `seeky-bench` sweep the batch size.
 
 ### Fixed
+- Model packs no longer repeat their model directory inside the asset cache.
+  The pack files (`model.json`, tokenizer, ONNX, parity) now sit directly
+  under `assets/embedding-model/<id>/<version>/` and
+  `assets/reranker-model/<id>/<version>/`, while `licenses/` keeps its own
+  path. A cache written the old way is compacted in place when the app opens,
+  before the engine resolves a model from it.
 - `seeky-bench perf` records latency at the requested progressive search
   emission and uses Hybrid for the corresponding indexing interference run.
   Use `--interference-corpus` to measure a separate background indexing corpus.

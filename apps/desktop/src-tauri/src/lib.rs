@@ -541,14 +541,19 @@ const PROVISION_APP_VERSION: &str = match option_env!("SEEKY_RELEASE_VERSION") {
     None => env!("CARGO_PKG_VERSION"),
 };
 
-/// Open the provisioner over the embedded manifest and attach it to the engine
-/// (SPEC-0013-R17–R19, WP-6.8). The provisioner never runs until the user
-/// installs a pack or the first-run plan is applied.
-fn attach_provisioning(
-    engine: &Engine,
-    data_dir: &Path,
-    app: tauri::AppHandle,
-) -> anyhow::Result<()> {
+/// An open provisioner and the link that will attach it to the engine.
+struct OpenedProvisioning {
+    provisioner: Provisioner,
+    link: Arc<ProvisioningLink>,
+}
+
+/// Open the provisioner over the embedded manifest (SPEC-0013-R17–R19,
+/// WP-6.8). The provisioner never runs until the user installs a pack or the
+/// first-run plan is applied.
+///
+/// This runs before [`Engine::open`] so the provisioner can compact an older
+/// cache layout before the engine resolves any model path from it.
+fn open_provisioning(data_dir: &Path, app: tauri::AppHandle) -> anyhow::Result<OpenedProvisioning> {
     let bytes = embedded_manifest_bytes(DEFAULT_CHANNEL)
         .context("the embedded asset manifest is missing")?;
     let manifest = parse_manifest(bytes).context("the embedded asset manifest is invalid")?;
@@ -577,9 +582,13 @@ fn attach_provisioning(
     provisioner
         .load_manifest()
         .context("load the embedded asset manifest")?;
-    link.attach(Arc::new(provisioner));
-    engine.attach_provisioning(link);
-    Ok(())
+    Ok(OpenedProvisioning { provisioner, link })
+}
+
+/// Attach an open provisioner to the engine.
+fn attach_provisioning(engine: &Engine, opened: OpenedProvisioning) {
+    opened.link.attach(Arc::new(opened.provisioner));
+    engine.attach_provisioning(opened.link);
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -616,6 +625,21 @@ pub fn run() {
             let events = Arc::new(TauriEvents {
                 app: app.handle().clone(),
             });
+            // Open provisioning before the engine so an older asset cache is
+            // compacted before any model path is resolved from it.
+            let step = Instant::now();
+            let provisioning = match open_provisioning(&data_dir, app.handle().clone()) {
+                Ok(opened) => Some(opened),
+                Err(error) => {
+                    let _ = app.emit("provisioning-unavailable", error.to_string());
+                    None
+                }
+            };
+            tracing::info!(
+                target: "seeky::startup",
+                step = "setup.open_provisioning",
+                elapsed_ms = step.elapsed().as_millis() as u64,
+            );
             let step = Instant::now();
             let engine = Engine::open(config, events).context("open seeky engine")?;
             tracing::info!(
@@ -623,15 +647,9 @@ pub fn run() {
                 step = "setup.engine_open",
                 elapsed_ms = step.elapsed().as_millis() as u64,
             );
-            let step = Instant::now();
-            if let Err(error) = attach_provisioning(&engine, &data_dir, app.handle().clone()) {
-                let _ = app.emit("provisioning-unavailable", error.to_string());
+            if let Some(opened) = provisioning {
+                attach_provisioning(&engine, opened);
             }
-            tracing::info!(
-                target: "seeky::startup",
-                step = "setup.attach_provisioning",
-                elapsed_ms = step.elapsed().as_millis() as u64,
-            );
             spawn_startup_show_fallback(app.handle().clone(), app_started, engine.clone());
             // SPEC-0014 §4.8.2: the `provider-diagnostics` and `index-event`
             // channels. Additive to the frozen v1 `index-progress`/`index-health`
