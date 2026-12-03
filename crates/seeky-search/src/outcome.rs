@@ -159,6 +159,45 @@ pub struct BuiltHits {
     pub degraded: Vec<DegradeReason>,
 }
 
+/// The v1 score scale over one emission's list (SPEC-0002 §10.5.5).
+///
+/// A list of positive scores is divided by its maximum, as v1 always did. A
+/// list holding a zero or negative score (a cross-encoder logit, a calibrated
+/// document score) is min-max normalized instead: dividing by a non-positive
+/// maximum (clamped to `1e-12`) turned a lone `-6.27` logit into
+/// `-6.27e12`. Both maps are monotone, put the best hit at `1.0`, and keep
+/// every score in `[0, 1]`; an all-equal list maps to `1.0`. A non-finite
+/// input stays non-finite so the caller still rejects it (SPEC-0010-R56).
+enum ScoreScale {
+    DivideByMax(f64),
+    MinMax { min: f64, range: f64 },
+}
+
+impl ScoreScale {
+    fn over(scores: impl Iterator<Item = f64> + Clone) -> Self {
+        let max = scores.clone().fold(f64::NEG_INFINITY, f64::max);
+        let min = scores.fold(f64::INFINITY, f64::min);
+        if min > 0.0 {
+            Self::DivideByMax(max)
+        } else {
+            Self::MinMax {
+                min,
+                range: max - min,
+            }
+        }
+    }
+
+    fn apply(&self, score: f64) -> f64 {
+        match *self {
+            Self::DivideByMax(max) => score / max,
+            Self::MinMax { min, range } if range > 0.0 => (score - min) / range,
+            // All equal: every hit is the best one; a non-finite one stays so.
+            Self::MinMax { .. } if score.is_finite() => 1.0,
+            Self::MinMax { .. } => score,
+        }
+    }
+}
+
 /// Build the v1 hit list from hydrated candidates.
 ///
 /// The v1 `SearchHit.snippet` is exactly the snippet's `text` (R31) — the bare
@@ -232,11 +271,7 @@ pub fn build_hits(
         )
     };
 
-    let max_score = top
-        .iter()
-        .map(|(_, score)| *score)
-        .fold(f64::MIN, f64::max)
-        .max(1e-12);
+    let scale = ScoreScale::over(top.iter().map(|(_, score)| *score));
     let mut hits: Vec<SearchHit> = Vec::with_capacity(top.len());
     let mut snippets = Vec::with_capacity(top.len());
     for (index, (context, score)) in top.into_iter().enumerate() {
@@ -250,7 +285,7 @@ pub fn build_hits(
         if filename.contains(&context.chunk_id) {
             matched.push("filename".to_string());
         }
-        let score = (score / max_score * 1000.0).round() / 1000.0;
+        let score = (scale.apply(score) * 1000.0).round() / 1000.0;
         if !score.is_finite() {
             return Err(RankingError::NonFiniteScore { retriever: "fuse" });
         }
@@ -515,6 +550,66 @@ mod tests {
         assert_eq!(built.hits[0].snippet, "");
         assert_eq!(built.hits[0].matched, vec!["bm25".to_string()]);
         assert!(built.report.is_none());
+    }
+
+    #[test]
+    fn lone_negative_score_normalizes_to_one() {
+        // Regression: a single hit with a negative cross-encoder logit was
+        // divided by the 1e-12 clamp and shown as -6,270,081,996,917.73.
+        let pass = Pass::new(false, &[]);
+        let built = build_hits(
+            vec![(context(1, "a", 0), -6.270_081_996_917_73)],
+            "any",
+            &sources(),
+            &pass.pass(),
+        )
+        .expect("hits");
+        assert_eq!(built.hits[0].score, 1.0);
+    }
+
+    #[test]
+    fn lists_with_non_positive_scores_stay_in_unit_range_and_order() {
+        // Negative and mixed-sign lists: best is 1.0, worst 0.0, order kept.
+        let pass = Pass::new(false, &[]);
+        for scores in [[-2.0, -4.0, -10.0], [3.0, 0.0, -5.0], [1e-9, -1.0, -3.0]] {
+            let built = build_hits(
+                vec![
+                    (context(1, "a", 0), scores[0]),
+                    (context(2, "b", 0), scores[1]),
+                    (context(3, "c", 0), scores[2]),
+                ],
+                "any",
+                &sources(),
+                &pass.pass(),
+            )
+            .expect("hits");
+            let ids: Vec<&str> = built.hits.iter().map(|hit| hit.doc_id.as_str()).collect();
+            assert_eq!(ids, vec!["a", "b", "c"], "order for {scores:?}");
+            assert_eq!(built.hits[0].score, 1.0, "best for {scores:?}");
+            assert_eq!(built.hits[2].score, 0.0, "worst for {scores:?}");
+            assert!(
+                built
+                    .hits
+                    .iter()
+                    .all(|hit| (0.0..=1.0).contains(&hit.score)),
+                "range for {scores:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn positive_lists_keep_the_divide_by_max_scale() {
+        // The v1 scale for positive scores is unchanged (SPEC-0002 §10.5.5).
+        let pass = Pass::new(false, &[]);
+        let built = build_hits(
+            vec![(context(1, "a", 0), 4.0), (context(2, "b", 0), 1.0)],
+            "any",
+            &sources(),
+            &pass.pass(),
+        )
+        .expect("hits");
+        assert_eq!(built.hits[0].score, 1.0);
+        assert_eq!(built.hits[1].score, 0.25);
     }
 
     #[test]

@@ -160,6 +160,12 @@ roadmap (§6), with the date.
   call each. `SEEKY_INDEX_BATCH_SIZE` lets `seeky-bench` sweep the batch size.
 
 ### Fixed
+- A result's score no longer shows as a huge negative number such as
+  -6,270,081,996,917.73. When the reranker scored every hit below zero, the
+  engine divided by a near-zero maximum; such a list is now min-max
+  normalized, so the best hit reads 1.00 and every score lies between 0 and
+  1. Lists of positive scores, and the order of every list, are unchanged
+  (D-0195).
 - Semantic search now covers files that were indexed before the embedding
   model was installed. Those files got keyword indexing only, and nothing
   ever queued them for embedding: semantic coverage stopped at the few files

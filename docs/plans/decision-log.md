@@ -22,6 +22,23 @@ Entry format:
 
 ## Entries
 
+### D-0195 — The v1 score scale when an emission's best score is not positive (2026-12-02)
+- By: claude-opus-5-5, at the maintainer's request in chat (bug fix)
+- Options: (A) keep divide-by-max for all-positive lists, and min-max
+  normalize a list that holds a zero or negative score (all equal → 1.0);
+  (B) min-max every list; (C) hide the score in the UI.
+- Chosen: A. SPEC-0002 §10.5.5 defines the v1 scale as `build_hits`'s
+  divide-by-max, which assumes a positive maximum: the clamp to `1e-12`
+  turned a lone reranked hit with a `-6.27` cross-encoder logit into
+  `-6,270,081,996,917.73` in the result row. A keeps every positive list
+  byte-identical (the frozen scale, eval runs, R37 comparisons) and changes
+  only the case that was broken; both maps are monotone, so no order
+  changes. B would move every existing score for no gain; C hides the
+  symptom and leaves the payload wrong for every other caller.
+- Revert: restore the `max_score` fold in `seeky-search/src/outcome.rs`
+  and the SPEC-0002 §10.5.5 sentence.
+- Links: SPEC-0002 §10.5.5; `outcome::tests::lone_negative_score_normalizes_to_one`
+
 ### D-0194 — Who fills the active generation's backlog (field bug F2) (2026-12-02)
 - By: claude-opus-5-5, at the maintainer's request in chat (field bug F2,
   plan §16)

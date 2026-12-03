@@ -1616,7 +1616,10 @@ start_search(valid) ──> Running ──update*──> Completed
   may still gain results at Hybrid; the caller must not treat an empty Instant
   as "no results" (the `is_final` flag is the only terminal signal).
 - Scores are the frozen v1 score scale, normalized over the list of their own
-  emission (`build_hits`'s divide-by-max). A hit's score can therefore change
+  emission (`build_hits`'s divide-by-max; a list holding a zero or negative
+  score, such as cross-encoder logits, is min-max normalized instead, so the
+  best hit is always 1.0 and every score lies in [0, 1], D-0195). A hit's
+  score can therefore change
   between emissions as the list and its maximum change; the *ordering* is what
   the caller consumes, and only the final emission's scores are comparable with
   the blocking pass (R37). The shell sorts by the server order, never by a score
