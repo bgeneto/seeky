@@ -81,10 +81,11 @@ discover ─► change set ─► jobs (SQLite, durable) ─► extract ─► n
   contained in-process, extraction moves to a same-binary worker process under a
   dedicated ADR ([ADR-0008](../adr/0008-no-sidecar-no-http-api.md)).
 - **Bounded partial extraction** ([ADR-0058](../adr/0058-large-document-work-budgets.md)):
-  a soft character or page budget stops at a block/page boundary, commits what
-  it covered with a `Coverage` record, keeps the filename entry, and resumes at
-  the next range. Only binary, encrypted, malformed, or over-input-cap files
-  are permanent skips.
+  a soft character, page, deadline, or memory budget stops at a block/page
+  boundary or keeps the largest fitting prefix, commits what it covered with a
+  `Coverage` record, keeps the filename entry, and resumes at the next range.
+  Only binary, encrypted, malformed, or over-input-cap files are permanent
+  skips; a memory overrun with no block that fits remains the typed fallback.
 - Normalization: Unicode NFC (NFKC for matching keys), whitespace and hyphenation
   repair, boilerplate markers (repeated headers/footers).
 - Language identification per document and per block (for analyzers and

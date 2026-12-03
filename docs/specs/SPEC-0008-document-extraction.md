@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029). v0.8 adds R25-R28 and the ADR-0058 limit policy at the maintainer's direction (D-0213); R26-R28 are Implemented, and R25 remains Open for the memory half (character/page/deadline ranges are Implemented) |
-| Version | 0.8 |
+| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029). v0.9 completes R25's memory path (partial prefix or small-result partial; hard fallback only when no block fits) and amends R10 accordingly; R25-R28 are Implemented |
+| Version | 0.9 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 3 — WP-3.4, WP-3.5, WP-3.9 |
 | Crates touched | `seeky-extract` (extractors, normalization, language ID, chunker, OCR adapter contract), `seeky-core` (block, locator, chunk and error types), `seeky-engine` (file classes, the code-indexing setting, pipeline integration). **Not** `seeky-infer`: OCR transcription is WP-3.8/SPEC-0009's, and this spec only defines the value that wiring records. |
@@ -82,7 +82,7 @@ their acceptance is a config change, never a spec edit.
 | SPEC-0008-R8 | When a document yields no extractable text (empty file, image-only PDF, presentation of images), the engine shall record its file row and filename entry with a typed reason (`Empty` or `ImageOnly`) so the file stays findable by name and the reason is visible in health, rather than dropping it silently. | integration `image_only_pdf_keeps_its_filename_entry_with_a_typed_reason`; unit `empty_file_is_recorded_once` | Implemented (WP-3.4; named tests in `crates/seeky-engine/tests/extraction_wiring.rs`) |
 | SPEC-0008-R9 | Extraction shall report per-file statistics — format, bytes read, characters extracted, block count, failed page count, duration — and shall expose no document text, file name, or path in any error, event, span, or statistic. | unit `extraction_stats_are_counts_and_sizes_only`; unit `extraction_errors_contain_no_sentinels` | Implemented (WP-3.4) |
 | | **Hardening (WP-3.5)** | | |
-| SPEC-0008-R10 | Every extraction shall run under a wall-clock deadline, a memory cap, and panic isolation; when a limit is exceeded or a panic occurs, the engine shall return the typed `Timeout`, `MemoryLimit`, or `PanicContained` error, keep the previous version of the document, and continue with the next job. | unit with fake clock `extractor_deadline_yields_timeout_and_keeps_the_previous_version`; unit `extractor_panic_is_contained_and_typed`; unit with fake allocator gauge `extractor_memory_cap_stops_extraction` | Implemented (WP-3.5) |
+| SPEC-0008-R10 | Every extraction shall run under a wall-clock deadline, a memory cap, and panic isolation. A deadline that cannot return a cooperative partial result, a panic, or a memory overrun with no block that fits shall return the typed `Timeout`, `PanicContained`, or `MemoryLimit` error and keep the previous version; a successful extraction whose retained document or resident growth crosses the memory cap shall instead return a partial `Coverage::MemoryBudget` prefix (or the complete small result marked partial), so it is not a permanent skip. The engine shall continue with the next job in every case. | unit with fake clock `extractor_deadline_yields_timeout_and_keeps_the_previous_version`; unit `extractor_panic_is_contained_and_typed`; unit with fake allocator gauge `extractor_memory_cap_stops_extraction` (no block fits); unit `memory_spike_with_small_document_is_partial_not_skipped`; unit `memory_overrun_returns_partial_prefix` | Implemented (WP-3.5, ADR-0058) |
 | SPEC-0008-R11 | Extraction shall sit behind a transport-agnostic seam so that the in-process implementation and a same-binary worker-process implementation are interchangeable, and the extraction conformance suite shall pass against both a real in-process extractor and a fake worker transport. | unit `extractor_conformance_passes_for_in_process_and_fake_worker`; inspection: no `seeky-engine` type names the transport | Implemented (WP-3.5) |
 | SPEC-0008-R12 | The repository shall carry one `cargo-fuzz` target per format family, a committed seed corpus with malformed and truncated variants, a time-boxed CI run, and a recorded CPU-hour budget with a provisional default of 12 CPU-hours per format family per month fixed by the WP-3.5 report; a crash, abort, or untyped panic found by fuzzing shall block the release until fixed. | inspection `fuzz_targets_cover_every_format_family`; CI job report with the CPU-hour budget; corpus inspection | Open |
 | SPEC-0008-R13 | Extraction shall be side-effect free with respect to the index: it returns a value and writes nothing, so a failed or cancelled extraction never leaves a partially indexed document. | unit `failed_extraction_leaves_no_partial_document`; inspection: no store handle in `seeky-extract` | Implemented (WP-3.4) |
@@ -101,7 +101,7 @@ their acceptance is a config change, never a spec edit.
 | SPEC-0008-R23 | The engine shall mark a page or document whose extractable text is below the configured threshold as an OCR candidate, and shall define the provenance value that WP-3.8 persists per file: engine identifier, engine revision, preprocessing version, and a per-page record with the page number and mean confidence when provided; a file whose recorded provenance differs from the active engine's in any of engine, revision, or preprocessing version shall be reported as requiring re-OCR. Writing the transcribed text into passages, running OCR, and scheduling it are WP-3.8/SPEC-0009's and are not required here. | unit `scanned_page_is_marked_when_text_is_below_the_threshold`; unit `provenance_change_requires_reocr_and_equal_provenance_does_not`; unit `ocr_provenance_records_page_granularity` | Implemented (WP-3.4) |
 | SPEC-0008-R24 | Where the OCR pack is absent, a scanned page shall produce no passages and the typed `ImageOnly` reason, which the pipeline records as a permanent skip — never a failure, never a retry, and never generated text; the ADR-0021 rule that only a verbatim transcription may ever enter the index is a **cross-spec constraint on SPEC-0009/WP-3.8** (whose inspection enforces it), not a mechanism this spec builds. | integration `scanned_page_without_the_pack_is_not_an_error_and_produces_no_text`; cross-spec constraint recorded for SPEC-0009's inspection | Implemented (WP-3.4) |
 | | **Large-document work budgets (ADR-0058)** | | |
-| SPEC-0008-R25 | When an extraction reaches a soft per-pass budget (`max_chars`, `max_pages_per_pass`, or the pass deadline), it shall stop at a block or page boundary and return a partial `ExtractedDocument` carrying a `Coverage` record (`complete`, indexed counts, optional totals, and a typed reason), rather than returning `TooManyChars` or `TooLarge`; a later pass shall continue at the next uncommitted range, and a file shall be complete only when every range and every vector is committed. | unit `over_budget_text_is_partial_with_a_counted_reason`; unit `over_budget_pdf_stops_on_a_page_boundary`; unit `soft_deadline_marks_partial_with_reason`; integration `partial_extraction_resumes_without_gaps_or_duplicates`; property `coverage_is_monotonic` | Open (ADR-0058: character/page/deadline ranges implemented; the memory half stays hard under R10) |
+| SPEC-0008-R25 | When an extraction reaches a soft per-pass budget (`max_chars`, `max_pages_per_pass`, or the pass deadline), it shall stop at a block or page boundary and return a partial `ExtractedDocument` carrying a `Coverage` record (`complete`, indexed counts, optional totals, and a typed reason), rather than returning `TooManyChars` or `TooLarge`; a later pass shall continue at the next uncommitted range, and a file shall be complete only when every range and every vector is committed. | unit `over_budget_text_is_partial_with_a_counted_reason`; unit `over_budget_pdf_stops_on_a_page_boundary`; unit `soft_deadline_marks_partial_with_reason`; unit `memory_spike_with_small_document_is_partial_not_skipped`; unit `memory_overrun_returns_partial_prefix`; integration `partial_extraction_resumes_without_gaps_or_duplicates`; property `coverage_is_monotonic` | Implemented (ADR-0058; a native peak that cannot keep one block still returns the typed `MemoryLimit`) |
 | SPEC-0008-R26 | When an enqueued supported file is a permanent skip (`Binary`, `Encrypted`, `TooLarge`, `Timeout`, `MemoryLimit`, `Corrupt`, `Panic`, or `Unsupported`) and no previous version exists, the engine shall commit a file row and a filename entry with empty content and the typed reason, so the file stays findable by name; an existing version shall not be replaced by a skip. | integration `oversized_new_file_keeps_filename_entry`; integration `existing_version_is_not_replaced_by_a_permanent_skip` | Implemented (ADR-0058 Phase 1) |
 | SPEC-0008-R27 | PDF extraction shall read only a bounded prefix for the `%PDF-` signature and a bounded tail for the `/Encrypt` trailer hint, load the document from its path through PDFium, take encryption from PDFium's typed load error as the authority when PDFium is available, and record `bytes_read` from metadata; it shall never buffer the whole PDF in memory. | unit `pdf_probe_reads_only_a_bounded_prefix_and_tail`; inspection: `PdfExtractor` records `metadata.len()` and has no whole-file read | Implemented (ADR-0058 Phase 1) |
 | SPEC-0008-R28 | A per-file chunk cap shall be derived from `max_chars` and the active recipe's effective stride, or disabled when `max_chars` is the binding budget; it shall never silently truncate lexical content below the extraction budget, and semantic work shall be bounded separately by the pipeline. | unit `derived_chunk_cap_covers_the_extraction_budget`; unit `chunk_cap_never_drops_lexical_content_below_the_extraction_budget` | Implemented (ADR-0058) |
@@ -577,25 +577,30 @@ generation and a new cache key (SPEC-0007 R25).
 
 ### 5.8 Isolation and limits
 
-- **Soft work budgets (ADR-0058, R25, Open).** `max_chars`, `max_pages_per_pass`,
-  and the pass deadline are per-pass budgets. Reaching one stops at a block or
-  page boundary, commits the text and passages produced so far with a
+- **Soft work budgets (ADR-0058, R25, Implemented).** `max_chars`,
+  `max_pages_per_pass`, the pass deadline, and the memory cap are per-pass
+  budgets. Reaching one stops at a block or page boundary, or keeps the largest
+  prefix that fits, commits the text and passages produced so far with a
   `Coverage::Partial` record, and leaves the next range for a later pass. A
   `TooManyChars`/`TooLarge` permanent skip is reserved for a hard input cap;
-  a soft budget never becomes a permanent skip. The file is complete only when
-  every range and every vector is committed.
+  a soft budget never becomes a permanent skip. `MemoryLimit` remains only when
+  not even one block fits. The file is complete only when every range and every
+  vector is committed.
 - **Hard input caps (ADR-0058, R7).** The per-format caps in §4.5 are checked
   before reading; the engine has no second global byte guard. A file over its
   format cap is a typed skip, and a new file still gets a file row and filename
   entry (R26).
-- **Deadline.** Checked between pages, blocks, and files; exceeding it returns
-  `Timeout { stage }`. The budget covers one pass, not one job. Until R25 lands
-  a deadline is still a permanent typed failure (SPEC-0007 §5.2).
+- **Deadline.** Checked between pages, blocks, and files; the cooperative
+  deadline stops the builder at 85% of the pass budget and returns a partial
+  `Coverage::Deadline` document. The outer seam still returns `Timeout { stage }`
+  when no partial result was produced. The budget covers one pass, not one job.
 - **Memory.** The extractor counts what it allocates through a gauge; the cap is
-  per extraction. An allocation that would cross the cap returns
-  `MemoryLimit`, and the process is not trusted to reclaim it silently. OS-level
-  enforcement (rlimit/job object) is only required if a worker transport is
-  adopted (§7 Q2).
+  per extraction. A successful document whose resident growth crosses the cap is
+  marked `Coverage::MemoryBudget` and kept; a retained document over the cap
+  keeps the largest prefix that fits and records the next range. `MemoryLimit`
+  is returned only when no block can be kept, and the process is not trusted to
+  reclaim that case silently. OS-level enforcement (rlimit/job object) is only
+  required if a worker transport is adopted (§7 Q2).
 - **Panic.** `catch_unwind` at the service boundary maps a panic to
   `PanicContained`; the FFI boundary to PDFium is the only place a foreign
   exception can escape, and it is audited there.
@@ -617,7 +622,8 @@ generation and a new cache key (SPEC-0007 R25).
 | no text | `Empty` | `skipped: Empty`, file row + filename entry kept |
 | image-only, no pack | `ImageOnly` | `skipped: ImageOnly`, file row + filename entry kept |
 | deadline | `Timeout` | `skipped: Timeout` (permanent by decision, §7 Q14) |
-| memory cap | `MemoryLimit` | `skipped: MemoryLimit` (permanent, §7 Q14) |
+| memory overrun, a block fits | partial `Coverage::MemoryBudget` (ADR-0058) | `done` with the partial reason, never a skip |
+| memory cap, no block fits | `MemoryLimit` | `skipped: MemoryLimit` (permanent, §7 Q14) |
 | panic | `PanicContained` | `skipped: Panic` |
 | worker death | `WorkerExited` | `failed: Busy` then backoff (Q2) |
 | I/O | `Io` | transient (SPEC-0007 R10) |
@@ -654,13 +660,13 @@ hardware-free.
 | `normalization_preserves_the_raw_to_normalized_offset_map`, `pdf_line_break_hyphenation_is_rejoined_with_valid_offsets`, `repeated_page_header_is_marked_not_dropped`, `every_character_is_preserved_or_recorded_as_a_deletion` | unit / property | R5 |
 | `code_files_are_not_indexed_when_the_setting_is_off`, `enabling_code_indexing_enqueues_background_jobs`, `disabling_code_indexing_removes_the_entries` + inspection | integration / inspection | R6 |
 | `oversized_file_is_skipped_before_reading_past_the_cap`, `per_format_cap_replaces_the_global_guard`, `binary_content_is_rejected_not_lossily_decoded`, `mostly_text_with_few_bad_bytes_is_decoded_and_counted` | unit | R7 |
-| `over_budget_text_is_partial_with_a_counted_reason`, `over_budget_pdf_stops_on_a_page_boundary`, `soft_deadline_marks_partial_with_reason`, `partial_extraction_resumes_without_gaps_or_duplicates`, `coverage_is_monotonic` | unit / integration / property | R25 |
+| `over_budget_text_is_partial_with_a_counted_reason`, `over_budget_pdf_stops_on_a_page_boundary`, `soft_deadline_marks_partial_with_reason`, `memory_spike_with_small_document_is_partial_not_skipped`, `memory_overrun_returns_partial_prefix`, `partial_extraction_resumes_without_gaps_or_duplicates`, `coverage_is_monotonic` | unit / integration / property | R25 |
 | `oversized_new_file_keeps_filename_entry`, `existing_version_is_not_replaced_by_a_permanent_skip` | integration | R26 |
 | `pdf_probe_reads_only_a_bounded_prefix_and_tail`; inspection: `PdfExtractor` records `metadata.len()` and has no whole-file read | unit / inspection | R27 |
 | `derived_chunk_cap_covers_the_extraction_budget`, `chunk_cap_never_drops_lexical_content_below_the_extraction_budget` | unit | R28 |
 | `image_only_pdf_keeps_its_filename_entry_with_a_typed_reason`, `empty_file_is_recorded_once` | integration / unit | R8 |
 | `extraction_stats_are_counts_and_sizes_only`, `extraction_errors_contain_no_sentinels` | unit | R9 |
-| `extractor_deadline_yields_timeout_and_keeps_the_previous_version`, `extractor_panic_is_contained_and_typed`, `extractor_memory_cap_stops_extraction` | unit (fake clock/gauge) | R10 |
+| `extractor_deadline_yields_timeout_and_keeps_the_previous_version`, `extractor_panic_is_contained_and_typed`, `extractor_memory_cap_stops_extraction`, `memory_spike_with_small_document_is_partial_not_skipped`, `memory_overrun_returns_partial_prefix` | unit (fake clock/gauge) | R10 |
 | `extractor_conformance_passes_for_in_process_and_fake_worker` + inspection | unit | R11 |
 | `fuzz_targets_cover_every_format_family` + CI report + corpus | inspection / CI | R12 |
 | `failed_extraction_leaves_no_partial_document` + inspection | unit | R13 |
@@ -847,6 +853,7 @@ were confirmed by the first reviewer (2026-11-29) and are kept for the record.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.9 | 2026-12-03 | **ADR-0058 memory path (D-0215).** R25 is Implemented: a successful extraction whose resident growth crosses the cap is kept and marked `Coverage::MemoryBudget`; an over-budget retained document keeps the largest prefix that fits and records the next range; `MemoryLimit` remains only when no block fits. R10 is amended accordingly and names the two new memory tests. No locked budget changed. |
 | 0.8 | 2026-12-03 | **ADR-0058 accepted (D-0213).** Adds R25-R28: soft per-pass budgets with `Coverage` instead of `TooManyChars` skips, filename entries for permanent skips, lazy PDF probing, and a derived chunk cap. Raises the provisional PDF input cap to 512 MiB and the PDF memory budget to 1 GiB, and records the 5M/2,000/derived targets. R7 now states that the engine applies the per-format cap and no global byte guard. R7/R26/R27/R28 are Implemented; R25's character/page/deadline ranges are Implemented and its memory half remains Open. |
 | 0.7 | 2026-12-01 | Traceability (audit C-S4): R15 names the existing test `unknown_language_routes_to_the_neutral_analyzer` (`crates/seeky-store/tests/language_routing.rs`) instead of the unwritten `unknown_language_still_indexes_with_the_active_analyzer`, and the inspection `passages_have_no_language_column` is now written (`crates/seeky-store/tests/schema.rs`); no requirement text changes |
 | 0.7 | 2026-12-01 | R6 records where its named tests live and the lane gate that makes the off setting hold for a job an earlier enabled session queued: `code_job_claimed_after_disabling_creates_no_row` in `crates/seeky-engine/tests/settings_surfaces.rs`, where the two toggle tests are (the WP-3.4 note named the wrong file); the status note also states the SPEC-0007 §7 Q11 limit of the removal. The requirement text is unchanged. |

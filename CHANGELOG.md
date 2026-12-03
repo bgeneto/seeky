@@ -98,8 +98,11 @@ roadmap (§6), with the date.
   5,000,000 characters or 2,000 pages, commit what they covered with a
   `file_coverage` row, and continue from the next range; the semantic lane
   embeds at most 4,000 cache-missing passages per pass and the OCR lane at most
-  500 candidate pages per pass, leaving the job pending for the next pass
-  (ADR-0058; SPEC-0008 R25/R28, SPEC-0007 R45, SPEC-0009 R30).
+  500 candidate pages per pass, leaving the job pending for the next pass. An
+  extraction whose memory cap is crossed keeps the largest prefix that fits and
+  records the next range, or keeps a small result marked partial; the typed
+  `MemoryLimit` remains only when no block fits (ADR-0058; SPEC-0008 R10/R25/R28,
+  SPEC-0007 R45, SPEC-0009 R30).
 - The hardcoded 2,000-chunk cap is retired; `max_chunks_per_file` defaults to
   `0` (disabled), so the extraction budget is the content bound and semantic
   work is bounded by its own per-pass budget. The index schema gains

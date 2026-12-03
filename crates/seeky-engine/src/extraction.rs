@@ -38,7 +38,7 @@
 use crate::indexing::{Clock, MemoryGauge};
 use seeky_core::{
     CancelToken, DocumentFormat, ExtractError, ExtractInput, ExtractLimits, ExtractedDocument,
-    ExtractionService, FileClass, JobErrorKind, ParseStage,
+    ExtractionService, FileClass, JobErrorKind, ParseStage, PartialReason,
 };
 use std::panic::AssertUnwindSafe;
 use std::path::Path;
@@ -55,6 +55,122 @@ fn retained_bytes(document: &ExtractedDocument) -> u64 {
         .unwrap_or(u64::MAX)
         .saturating_mul(64);
     text.saturating_add(blocks)
+}
+
+/// Keep a prefix of a successful extraction when its retained document is over
+/// the memory budget (ADR-0058). Returns `false` when not even one block fits,
+/// which is the only remaining `MemoryLimit` case.
+fn shrink_to_memory(document: &mut ExtractedDocument, cap: u64, start_char: u64) -> bool {
+    let target = cap / 2;
+    if target == 0 {
+        return false;
+    }
+    let keep_byte = byte_before(document.text.as_str(), target);
+    if keep_byte == 0 {
+        return false;
+    }
+    document.text.truncate(keep_byte);
+    let mut keep_chars = document.text.chars().count();
+    document.blocks.retain_mut(|block| {
+        if block.span.start >= u32::try_from(keep_chars).unwrap_or(u32::MAX) {
+            return false;
+        }
+        if block.span.end > u32::try_from(keep_chars).unwrap_or(u32::MAX) {
+            block.span.end = u32::try_from(keep_chars).unwrap_or(u32::MAX);
+        }
+        true
+    });
+    while retained_bytes(document) > cap && document.blocks.len() > 1 {
+        let removed = document.blocks.pop().expect("at least two blocks");
+        let end = removed.span.start;
+        let end_byte = char_to_byte(document.text.as_str(), end);
+        document.text.truncate(end_byte);
+        keep_chars = document.text.chars().count();
+    }
+    if retained_bytes(document) > cap {
+        let max = cap.saturating_sub(64);
+        if max == 0 {
+            return false;
+        }
+        let byte = byte_before(document.text.as_str(), max);
+        if byte == 0 {
+            return false;
+        }
+        document.text.truncate(byte);
+        keep_chars = document.text.chars().count();
+        if let Some(last) = document.blocks.last_mut() {
+            last.span.end = u32::try_from(keep_chars).unwrap_or(u32::MAX);
+        }
+    }
+    let keep_chars = u32::try_from(keep_chars).unwrap_or(u32::MAX);
+    if keep_chars == 0 || document.blocks.is_empty() {
+        return false;
+    }
+    let total_chars = document.stats.chars;
+    document.stats.chars = keep_chars;
+    document.stats.blocks = u32::try_from(document.blocks.len()).unwrap_or(u32::MAX);
+    let last_page = document
+        .blocks
+        .iter()
+        .filter_map(|block| match block.locator {
+            Some(seeky_core::Locator::Page { page }) => Some(page),
+            Some(seeky_core::Locator::Slide { slide }) => Some(slide),
+            _ => None,
+        })
+        .max();
+    let coverage = &mut document.partial.coverage;
+    coverage.complete = false;
+    coverage.reason = Some(PartialReason::MemoryBudget);
+    coverage.chars_indexed = u64::from(keep_chars);
+    coverage.chars_total = coverage.chars_total.or(Some(u64::from(total_chars)));
+    if document.format.is_paginated() {
+        coverage.pages_indexed = last_page
+            .and_then(|page| u32::try_from(page).ok())
+            .unwrap_or(0);
+        coverage.next_page =
+            last_page.map(|page| u32::try_from(page.saturating_add(1)).unwrap_or(u32::MAX));
+        coverage.next_char = None;
+    } else if supports_text_range(document.format) {
+        coverage.next_char = Some(start_char.saturating_add(u64::from(keep_chars)));
+        coverage.next_page = None;
+    } else {
+        coverage.next_char = None;
+        coverage.next_page = None;
+    }
+    true
+}
+
+/// Whether this format's extractor honors `ExtractLimits::start_char`.
+fn supports_text_range(format: DocumentFormat) -> bool {
+    matches!(
+        format,
+        DocumentFormat::PlainText
+            | DocumentFormat::Log
+            | DocumentFormat::CodeText
+            | DocumentFormat::Csv
+            | DocumentFormat::Json
+            | DocumentFormat::Jsonl
+            | DocumentFormat::Xml
+            | DocumentFormat::Yaml
+            | DocumentFormat::Toml
+            | DocumentFormat::Rst
+    )
+}
+
+/// The largest character boundary at or before `limit` bytes.
+fn byte_before(text: &str, limit: u64) -> usize {
+    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+    text.char_indices()
+        .take_while(|(index, _)| *index < limit)
+        .last()
+        .map_or(0, |(index, character)| index + character.len_utf8())
+}
+
+/// The byte offset of a character index, or the text length.
+fn char_to_byte(text: &str, chars: u32) -> usize {
+    text.char_indices()
+        .nth(usize::try_from(chars).unwrap_or(usize::MAX))
+        .map_or(text.len(), |(index, _)| index)
 }
 
 /// A hardened extraction service (SPEC-0008-R10, R11).
@@ -143,25 +259,34 @@ impl GuardedExtraction {
         // success whose budget the clock says is spent becomes `Timeout`.
         let elapsed_ms = self.clock.now_ms().saturating_sub(started_ms);
         let outcome = match outcome {
-            Ok(_) if elapsed_ms >= budget_ms => Err(ExtractError::Timeout {
-                stage: ParseStage::Parse,
-            }),
+            Ok(document)
+                if elapsed_ms >= budget_ms
+                    && document.partial.coverage.reason != Some(PartialReason::Deadline) =>
+            {
+                Err(ExtractError::Timeout {
+                    stage: ParseStage::Parse,
+                })
+            }
             other => other,
         };
 
         // The cap is per extraction: the growth across the call, not the whole
         // process, is what the limit names.
         let grown = self.gauge.used_bytes().saturating_sub(baseline_bytes);
-        if grown > limits.max_memory_bytes {
+        let mut document = outcome?;
+        if retained_bytes(&document) > limits.max_memory_bytes
+            && !shrink_to_memory(&mut document, limits.max_memory_bytes, limits.start_char)
+        {
             return Err(ExtractError::MemoryLimit {
                 limit_bytes: limits.max_memory_bytes,
             });
         }
-        let document = outcome?;
-        if retained_bytes(&document) > limits.max_memory_bytes {
-            return Err(ExtractError::MemoryLimit {
-                limit_bytes: limits.max_memory_bytes,
-            });
+        if grown > limits.max_memory_bytes {
+            // A successful extraction whose resident growth crossed the budget
+            // still yields its result, marked partial; the process survived and
+            // the next pass can continue at the document's boundary.
+            document.partial.coverage.complete = false;
+            document.partial.coverage.reason = Some(PartialReason::MemoryBudget);
         }
         Ok(document)
     }
@@ -531,15 +656,11 @@ mod tests {
             GuardedExtraction::new(Arc::new(hungry), Arc::new(FakeClock::new(0)), gauge.clone());
 
         assert_eq!(
-            extract(&service, &path, limits(20_000, 1024 * 1024)).expect_err("past the memory cap"),
-            ExtractError::MemoryLimit {
-                limit_bytes: 1024 * 1024
-            }
+            extract(&service, &path, limits(20_000, 8)).expect_err("no block fits"),
+            ExtractError::MemoryLimit { limit_bytes: 8 }
         );
         assert_eq!(
-            job_error_kind(ExtractError::MemoryLimit {
-                limit_bytes: 1024 * 1024
-            }),
+            job_error_kind(ExtractError::MemoryLimit { limit_bytes: 8 }),
             JobErrorKind::MemoryLimit
         );
 
@@ -551,9 +672,31 @@ mod tests {
         );
     }
 
-    // SPEC-0008-R10: the retained document is capped even with no resident gauge.
+    // SPEC-0008-R25, ADR-0058: a resident spike whose document still fits is a
+    // partial success, not a permanent skip.
     #[test]
-    fn extractor_retained_bytes_are_capped_without_a_gauge() {
+    fn memory_spike_with_small_document_is_partial_not_skipped() {
+        let scratch = Scratch::new("memory-spike");
+        let path = scratch.write("renewal.txt", "the renewal contract is unsigned\n");
+        let gauge = Arc::new(FakeGauge::default());
+        let mut hungry = Scripted::new("the renewal contract is signed");
+        hungry.gauge = Some(gauge.clone());
+        hungry.allocate_bytes = 8 * 1024 * 1024;
+        let service = GuardedExtraction::new(Arc::new(hungry), Arc::new(FakeClock::new(0)), gauge);
+        let document = extract(&service, &path, limits(20_000, 1024 * 1024))
+            .expect("a small document is kept and marked partial");
+        assert!(!document.partial.coverage.complete);
+        assert_eq!(
+            document.partial.coverage.reason,
+            Some(PartialReason::MemoryBudget)
+        );
+    }
+
+    // SPEC-0008-R25, ADR-0058: an over-budget retained document keeps a prefix
+    // and records the next text offset; only a document with no block left is
+    // MemoryLimit.
+    #[test]
+    fn memory_overrun_returns_partial_prefix() {
         let scratch = Scratch::new("retained");
         let path = scratch.write("renewal.txt", "the renewal contract is unsigned\n");
         let big = "renewal ".repeat(4096);
@@ -563,11 +706,16 @@ mod tests {
             Arc::new(FakeClock::new(0)),
             Arc::new(crate::indexing::UnknownMemory),
         );
+        let document = extract(&service, &path, limits(20_000, 4096))
+            .expect("a prefix is kept under the retained cap");
+        assert!(!document.partial.coverage.complete);
         assert_eq!(
-            extract(&service, &path, limits(20_000, 4096))
-                .expect_err("retained bytes over the cap"),
-            ExtractError::MemoryLimit { limit_bytes: 4096 }
+            document.partial.coverage.reason,
+            Some(PartialReason::MemoryBudget)
         );
+        assert!(document.partial.coverage.next_char.is_some());
+        assert!(document.stats.chars > 0);
+        assert!(document.text.len() < 4096);
     }
 
     // SPEC-0008-R10: a panic inside the transport is `PanicContained`.

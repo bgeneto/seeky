@@ -22,6 +22,26 @@ Entry format:
 
 ## Entries
 
+### D-0215 - The R25 memory budget is soft at the document boundary (2026-12-03)
+- By: deepseek-v4.1-flash, WP-3.10
+- Question: D-0214 kept the R25 memory half as a hard `MemoryLimit`; ADR-0058
+  decision 2 asks for a per-pass soft budget.
+- Options: (A) keep D-0214's hard cap; (B) keep the largest prefix that fits
+  after a successful extraction, mark `Coverage::MemoryBudget`, and reserve
+  `MemoryLimit` for the case where no block fits; (C) a same-binary worker
+  process for native-peak isolation.
+- Chosen: B. It removes the permanent skip for a document whose content fits
+  the retained budget, keeps the next text/page range, and records a typed
+  partial reason; a resident spike whose document is small is kept and marked
+  partial rather than discarded. C remains the post-1.0 way to preempt a native
+  peak before it happens; the hard fallback still protects the no-block case.
+  D-0214's "hard cap in 1.0" outcome is thereby superseded for the soft path.
+- Revert: restore D-0214's hard `MemoryLimit` and remove the two memory tests;
+  or implement C.
+- Links: [ADR-0058](../adr/0058-large-document-work-budgets.md) decision 2,
+  [SPEC-0008](../specs/SPEC-0008-document-extraction.md) R10/R25 v0.9,
+  [plan](../plans/seeky-implementation-plan.md) WP-3.10
+
 ### D-0214 - The memory half of R25 stays a hard cap in 1.0 (2026-12-03)
 - By: deepseek-v4.1-flash, WP-3.10
 - Options: (A) truncate the returned document after a memory-cap
