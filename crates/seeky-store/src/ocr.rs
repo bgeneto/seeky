@@ -11,8 +11,9 @@
 //! page (SPEC-0009-R20), and it touches no `files`, `generations`, `channels`,
 //! or `index_instances` row (R21).
 
-use crate::db;
+use crate::db::{self, UnitKind};
 use crate::error::sqlite_to_store_error;
+use crate::writer::{LiveInstance, delete_unit_vectors};
 use crate::{Result, now_secs};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::BTreeSet;
@@ -208,12 +209,16 @@ pub(crate) fn reocr_candidates(
 ///
 /// `lexical` is every live in-SQLite lexical instance, so the new passages are
 /// searchable immediately; `touched` records the instances whose external
-/// copies the outbox must refresh (SPEC-0006-R17, SPEC-0007-R22).
+/// copies the outbox must refresh (SPEC-0006-R17, SPEC-0007-R22). A replaced
+/// passage's vectors go with it (`live`, `outbox`), so the new text never
+/// inherits the old text's vector through a reused passage id.
 pub(crate) fn commit(
     conn: &Connection,
     commit: &OcrCommit,
     lexical: &[i64],
+    live: &[LiveInstance],
     touched: &mut BTreeSet<i64>,
+    outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
 ) -> Result<()> {
     // The file must exist: an OCR row for a vanished file would be a dangling
     // record, and the write arrives from a lane that read the file earlier.
@@ -263,6 +268,7 @@ pub(crate) fn commit(
                 .map_err(sqlite_to_store_error)?;
                 touched.insert(*instance);
             }
+            delete_unit_vectors(conn, UnitKind::Passage, *id, live, touched, outbox)?;
             conn.execute("DELETE FROM passages WHERE id = ?1", params![id])
                 .map_err(sqlite_to_store_error)?;
         }
@@ -278,14 +284,16 @@ pub(crate) fn commit(
             |row| row.get(0),
         )
         .map_err(sqlite_to_store_error)?;
-    for passage in &commit.passages {
+    // Fresh ids, never one a replaced passage had (see `allocate_passage_ids`).
+    let first_id = db::allocate_passage_ids(conn, commit.passages.len())?;
+    for (passage_id, passage) in (first_id..).zip(commit.passages.iter()) {
         ordinal += 1;
         let characters = i64::from(u32::try_from(passage.text.chars().count()).unwrap_or(u32::MAX));
         conn.execute(
             "INSERT INTO passages(
                file_id, chunking_id, ordinal, text, start_offset, end_offset, page,
-               locator, heading_path, token_len, text_hash, source
-             ) VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, NULL, NULL, NULL, ?7, 'ocr')",
+               locator, heading_path, token_len, text_hash, source, id
+             ) VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, NULL, NULL, NULL, ?7, 'ocr', ?8)",
             params![
                 commit.file_id,
                 chunking_id,
@@ -293,11 +301,11 @@ pub(crate) fn commit(
                 passage.text,
                 characters,
                 i64::from(passage.page),
-                blake3::hash(passage.text.as_bytes()).as_bytes().as_slice()
+                blake3::hash(passage.text.as_bytes()).as_bytes().as_slice(),
+                passage_id
             ],
         )
         .map_err(sqlite_to_store_error)?;
-        let passage_id = conn.last_insert_rowid();
         for instance in lexical {
             let table = db::lexical_table_name(*instance);
             conn.execute(

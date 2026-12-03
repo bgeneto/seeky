@@ -680,7 +680,7 @@ fn apply_one(
                 .map(|instance| instance.id)
                 .collect();
             delta.recount = true;
-            crate::ocr::commit(conn, commit, &lexical, touched_vectors)
+            crate::ocr::commit(conn, commit, &lexical, &live, touched_vectors, outbox)
         }
         WriteCommand::DeleteFile(id) => {
             delete_file(conn, id.0, touched, touched_vectors, outbox, delta)
@@ -756,7 +756,7 @@ fn apply_one(
                     available: free,
                 });
             }
-            commit_embeddings(
+            let superseded = commit_embeddings(
                 conn,
                 *generation,
                 entries,
@@ -764,7 +764,12 @@ fn apply_one(
                 touched_vectors,
                 outbox,
                 delta,
-            )
+            )?;
+            if superseded {
+                // The jobs stayed pending; wake the lane to pick them up again.
+                delta.queue_changed = true;
+            }
+            Ok(())
         }
         WriteCommand::CacheEmbeddings {
             generation,
@@ -844,6 +849,22 @@ fn apply_one(
         WriteCommand::RemoveRoot { id } => {
             delta.recount = true;
             delta.queue_changed = true;
+            // The cascade from `roots` drops files and passages but not their
+            // lexical rows or vectors, so each file is deleted the way a
+            // vanished file is, before the root row goes.
+            let files: Vec<i64> = {
+                let mut statement = conn
+                    .prepare("SELECT id FROM files WHERE root_id = ?1")
+                    .map_err(sqlite_to_store_error)?;
+                statement
+                    .query_map(params![id], |row| row.get(0))
+                    .map_err(sqlite_to_store_error)?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(sqlite_to_store_error)?
+            };
+            for file in files {
+                delete_file(conn, file, touched, touched_vectors, outbox, delta)?;
+            }
             db::remove_root(conn, id)
         }
         WriteCommand::SetRootWatching { id, enabled } => db::set_root_watching(conn, id, *enabled),
@@ -1039,7 +1060,9 @@ fn commit_file(
     )
     .map_err(sqlite_to_store_error)?;
 
-    for passage in passages {
+    // Fresh ids, never one a deleted passage had (see `allocate_passage_ids`).
+    let first_id = db::allocate_passage_ids(conn, passages.len())?;
+    for (passage_id, passage) in (first_id..).zip(passages.iter()) {
         // The passage hash is the content key later generations reuse
         // (SPEC-0007 §5.5); the text itself is never in the cache key.
         let text_hash = blake3::hash(passage.text.as_bytes());
@@ -1058,8 +1081,8 @@ fn commit_file(
         conn.execute(
             "INSERT INTO passages(
                file_id, chunking_id, ordinal, text, start_offset, end_offset, page,
-               locator, heading_path, token_len, text_hash, source
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, ?9, ?10, 'extracted')",
+               locator, heading_path, token_len, text_hash, source, id
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, ?9, ?10, 'extracted', ?11)",
             params![
                 file_id,
                 chunking_id,
@@ -1070,11 +1093,11 @@ fn commit_file(
                 page,
                 locator_json,
                 passage.token_len,
-                text_hash.as_bytes().as_slice()
+                text_hash.as_bytes().as_slice(),
+                passage_id
             ],
         )
         .map_err(sqlite_to_store_error)?;
-        let passage_id = conn.last_insert_rowid();
         for instance in &lexical {
             let table = db::lexical_table_name(*instance);
             conn.execute(
@@ -1192,6 +1215,68 @@ fn write_cache(
     Ok(())
 }
 
+/// Delete one unit's vector entries from every vector instance.
+///
+/// A vector entry has no foreign key to its unit, so whoever deletes a passage
+/// or visual unit deletes its vectors too. Passage ids are reused once the
+/// highest rows are gone, so a leftover entry would attach a dead passage's
+/// vector to a new one. External live instances get an outbox delete.
+pub(crate) fn delete_unit_vectors(
+    conn: &Connection,
+    unit_kind: UnitKind,
+    unit_id: i64,
+    live: &[LiveInstance],
+    touched_vectors: &mut BTreeSet<i64>,
+    outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
+) -> Result<()> {
+    delete_unit_vectors_tracked(
+        conn,
+        unit_kind,
+        unit_id,
+        live,
+        touched_vectors,
+        outbox,
+        None,
+    )
+}
+
+fn delete_unit_vectors_tracked(
+    conn: &Connection,
+    unit_kind: UnitKind,
+    unit_id: i64,
+    live: &[LiveInstance],
+    touched_vectors: &mut BTreeSet<i64>,
+    outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
+    mut vector_deltas: Option<&mut BTreeMap<i64, i64>>,
+) -> Result<()> {
+    let instances: Vec<i64> = {
+        let mut statement = conn
+            .prepare_cached(
+                "DELETE FROM vector_entries WHERE unit_kind = ?1 AND unit_id = ?2
+                 RETURNING instance_id",
+            )
+            .map_err(sqlite_to_store_error)?;
+        statement
+            .query_map(params![unit_kind.as_str(), unit_id], |row| row.get(0))
+            .map_err(sqlite_to_store_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sqlite_to_store_error)?
+    };
+    for instance_id in instances {
+        touched_vectors.insert(instance_id);
+        if let Some(deltas) = vector_deltas.as_deref_mut() {
+            *deltas.entry(instance_id).or_insert(0) -= 1;
+        }
+        if live
+            .iter()
+            .any(|instance| instance.id == instance_id && instance.location != "sqlite")
+        {
+            outbox.push((instance_id, unit_kind, unit_id, "delete"));
+        }
+    }
+    Ok(())
+}
+
 fn delete_file(
     conn: &Connection,
     file_id: i64,
@@ -1227,26 +1312,37 @@ fn delete_file(
             .map_err(sqlite_to_store_error)?;
             touched_vectors.insert(*instance);
         }
-        for instance in &live {
-            if instance.kind != IndexKind::Vector {
-                continue;
-            }
-            let removed = conn
-                .execute(
-                    "DELETE FROM vector_entries
-                     WHERE instance_id = ?1 AND unit_kind = 'passage' AND unit_id = ?2",
-                    params![instance.id, passage_id],
-                )
-                .map_err(sqlite_to_store_error)?;
-            if removed > 0 {
-                touched_vectors.insert(instance.id);
-                *delta.vectors.entry(instance.id).or_insert(0) -=
-                    i64::try_from(removed).unwrap_or(0);
-                if instance.location != "sqlite" {
-                    outbox.push((instance.id, UnitKind::Passage, *passage_id, "delete"));
-                }
-            }
-        }
+        delete_unit_vectors_tracked(
+            conn,
+            UnitKind::Passage,
+            *passage_id,
+            &live,
+            touched_vectors,
+            outbox,
+            Some(&mut delta.vectors),
+        )?;
+    }
+    // Visual units go with the file row by cascade; their vectors do not.
+    let visual: Vec<i64> = {
+        let mut statement = conn
+            .prepare("SELECT id FROM visual_units WHERE file_id = ?1")
+            .map_err(sqlite_to_store_error)?;
+        statement
+            .query_map(params![file_id], |row| row.get(0))
+            .map_err(sqlite_to_store_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sqlite_to_store_error)?
+    };
+    for unit_id in visual {
+        delete_unit_vectors_tracked(
+            conn,
+            UnitKind::Visual,
+            unit_id,
+            &live,
+            touched_vectors,
+            outbox,
+            Some(&mut delta.vectors),
+        )?;
     }
     let deleted = conn
         .execute("DELETE FROM files WHERE id = ?1", params![file_id])
@@ -1346,6 +1442,11 @@ fn cache_embeddings(
 
 /// The semantic-lane commit (SPEC-0007-R22): cache rows and vector entries for
 /// one generation, plus the job completions, in the caller's transaction.
+///
+/// Returns whether the batch was superseded: some unit it embedded no longer
+/// exists because the file was re-indexed while the batch was in flight. Its
+/// jobs then stay pending, so the lane embeds the file's current passages
+/// instead of marking it done with nothing embedded.
 fn commit_embeddings(
     conn: &Connection,
     generation: GenerationId,
@@ -1354,7 +1455,7 @@ fn commit_embeddings(
     touched_vectors: &mut BTreeSet<i64>,
     outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
     delta: &mut UnitDelta,
-) -> Result<()> {
+) -> Result<bool> {
     let components: Vec<VectorInstanceRow> = {
         require_pending_jobs(conn, jobs_done)?;
         let mut statement = conn
@@ -1380,7 +1481,26 @@ fn commit_embeddings(
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(sqlite_to_store_error)?
     };
+    let mut superseded = false;
     for entry in entries {
+        // A batch embedded from rows the fast lane has since replaced (the
+        // file changed while it was in flight) names units that are gone; a
+        // vector for them would be a leak, and a reused id would inherit it.
+        // The entry is skipped and the batch is superseded (see above).
+        let (unit_table, unit_id) = match entry.unit {
+            seeky_core::UnitRef::Passage(_) => ("passages", entry.unit.id()),
+            seeky_core::UnitRef::Visual(_) => ("visual_units", entry.unit.id()),
+        };
+        let exists: Option<i64> = conn
+            .prepare_cached(&format!("SELECT 1 FROM {unit_table} WHERE id = ?1"))
+            .map_err(sqlite_to_store_error)?
+            .query_row(params![unit_id], |row| row.get(0))
+            .optional()
+            .map_err(sqlite_to_store_error)?;
+        if exists.is_none() {
+            superseded = true;
+            continue;
+        }
         // R27: vectors are partitioned by modality; a passage vector goes to
         // every text instance of the generation and a visual vector to every
         // image instance.
@@ -1461,6 +1581,9 @@ fn commit_embeddings(
             return Err(StoreError::NotFound(EntityKind::Instance));
         }
     }
+    if superseded {
+        return Ok(true);
+    }
     for id in jobs_done {
         jobs::finish(
             conn,
@@ -1472,7 +1595,7 @@ fn commit_embeddings(
             },
         )?;
     }
-    Ok(())
+    Ok(false)
 }
 
 fn modality_from_str(value: &str) -> Option<Modality> {

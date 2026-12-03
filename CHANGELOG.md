@@ -202,6 +202,16 @@ roadmap (§6), with the date.
   and `FileLaneExecutor` / `ensure_engine` now pass `GovernorHint` batch-size
   and thread budgets (including Full Speed) to
   `TextEmbedder::apply_governor_hint`.
+- Semantic coverage could read more passages embedded than exist ("12,750
+  of 11,841 embedded"). Deleting passages left their index rows behind:
+  removing a folder kept every vector and keyword-index row of its files,
+  an OCR re-run kept the replaced text's vectors, and an embedding batch
+  could land after its file was re-indexed. Since passage ids were reused,
+  new text could inherit an old passage's vector or keywords. Each path now
+  removes the rows with the passage, passage ids are never reused, a
+  superseded embedding batch leaves its job pending so the current text is
+  embedded, and opening the store repairs rows an older build leaked (it
+  logs counts only).
 - Adding a folder now indexes it. Before, the folder was only registered and
   watched, so the files already in it were never scanned and the folder sat
   at "0 documents · ready to index" until a manual Reindex or a restart. Add

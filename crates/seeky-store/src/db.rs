@@ -227,6 +227,171 @@ pub(crate) fn set_root_watching(conn: &Connection, id: &str, enabled: bool) -> R
     Ok(())
 }
 
+const PASSAGE_ID_HIGH: &str = "passage_id_high";
+
+fn passage_id_high(conn: &Connection) -> Result<i64> {
+    let value: Option<String> = conn
+        .prepare_cached("SELECT value FROM store_meta WHERE key = ?1")
+        .map_err(sqlite_to_store_error)?
+        .query_row(params![PASSAGE_ID_HIGH], |row| row.get(0))
+        .optional()
+        .map_err(sqlite_to_store_error)?;
+    match value {
+        None => Ok(0),
+        Some(text) => text.parse().map_err(|_| StoreError::Corrupt {
+            component: seeky_core::StoreComponent::Database,
+        }),
+    }
+}
+
+fn set_passage_id_high(conn: &Connection, high: i64) -> Result<()> {
+    conn.prepare_cached(
+        "INSERT INTO store_meta(key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+    .map_err(sqlite_to_store_error)?
+    .execute(params![PASSAGE_ID_HIGH, high.to_string()])
+    .map_err(sqlite_to_store_error)?;
+    Ok(())
+}
+
+/// Reserve `count` new passage ids and return the first.
+///
+/// Passage ids are never reused. `passages.id` is a plain rowid, which SQLite
+/// hands out again once the highest rows are deleted; a vector entry, a
+/// lexical row, or an embedding batch still in flight for the deleted row
+/// would then describe the new passage with another text's vector or terms.
+/// The high-water mark in `store_meta` only grows, and it never falls below
+/// the largest id in the table, so ids from a store written before the mark
+/// existed are respected too.
+pub(crate) fn allocate_passage_ids(conn: &Connection, count: usize) -> Result<i64> {
+    let largest: i64 = conn
+        .prepare_cached("SELECT COALESCE(MAX(id), 0) FROM passages")
+        .map_err(sqlite_to_store_error)?
+        .query_row([], |row| row.get(0))
+        .map_err(sqlite_to_store_error)?;
+    let first = passage_id_high(conn)?.max(largest).saturating_add(1);
+    let count = i64::try_from(count).unwrap_or(i64::MAX);
+    if count > 0 {
+        set_passage_id_high(conn, first.saturating_add(count - 1))?;
+    }
+    Ok(first)
+}
+
+/// Remove index rows whose unit no longer exists, at open.
+///
+/// Builds before this repair deleted passages without their index rows (a
+/// root removal cascaded past them; an OCR re-run replaced passages and kept
+/// their vectors), and passage ids are reused once the highest rows are gone,
+/// so a leftover row could attach a dead passage's vector or terms to a new
+/// passage. In-SQLite vector entries without their passage or visual unit are
+/// deleted, and an in-SQLite lexical table whose row count differs from
+/// `passages` is rebuilt from its content table. Returns the vector entries
+/// pruned and the lexical tables rebuilt. External instances are left to their
+/// own verification.
+pub(crate) fn prune_dead_index_rows(conn: &Connection) -> Result<(usize, usize)> {
+    conn.execute_batch("BEGIN IMMEDIATE")
+        .map_err(sqlite_to_store_error)?;
+    let repaired = (|| -> Result<(usize, usize)> {
+        // Before anything is pruned, the high-water mark covers every passage
+        // id any row still names, so none of them is handed out again.
+        let named: i64 = conn
+            .query_row(
+                "SELECT MAX(
+                   (SELECT COALESCE(MAX(id), 0) FROM passages),
+                   (SELECT COALESCE(MAX(unit_id), 0) FROM vector_entries
+                    WHERE unit_kind = 'passage'))",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(sqlite_to_store_error)?;
+        if named > passage_id_high(conn)? {
+            set_passage_id_high(conn, named)?;
+        }
+        let mut pruned = 0;
+        for (unit_kind, unit_table) in [("passage", "passages"), ("visual", "visual_units")] {
+            pruned += conn
+                .execute(
+                    &format!(
+                        "DELETE FROM vector_entries
+                         WHERE unit_kind = ?1
+                           AND instance_id IN (
+                             SELECT id FROM index_instances
+                             WHERE kind = 'vector' AND location = 'sqlite')
+                           AND NOT EXISTS (
+                             SELECT 1 FROM {unit_table} u WHERE u.id = vector_entries.unit_id)"
+                    ),
+                    params![unit_kind],
+                )
+                .map_err(sqlite_to_store_error)?;
+        }
+        if pruned > 0 {
+            conn.execute(
+                "UPDATE index_instances
+                 SET units = (SELECT COUNT(*) FROM vector_entries ve
+                              WHERE ve.instance_id = index_instances.id)
+                 WHERE kind = 'vector' AND location = 'sqlite'",
+                [],
+            )
+            .map_err(sqlite_to_store_error)?;
+        }
+
+        let passages: i64 = conn
+            .query_row("SELECT COUNT(*) FROM passages", [], |row| row.get(0))
+            .map_err(sqlite_to_store_error)?;
+        let lexical: Vec<i64> = {
+            let mut statement = conn
+                .prepare(
+                    "SELECT id FROM index_instances WHERE kind = 'lexical' AND location = 'sqlite'",
+                )
+                .map_err(sqlite_to_store_error)?;
+            statement
+                .query_map([], |row| row.get(0))
+                .map_err(sqlite_to_store_error)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(sqlite_to_store_error)?
+        };
+        let mut rebuilt = 0;
+        for instance in lexical {
+            let table = lexical_table_name(instance);
+            let docsize = format!("{table}_docsize");
+            let present: Option<String> = conn
+                .query_row(
+                    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    params![docsize],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(sqlite_to_store_error)?;
+            if present.is_none() {
+                continue;
+            }
+            let rows: i64 = conn
+                .query_row(&format!("SELECT COUNT(*) FROM \"{docsize}\""), [], |row| {
+                    row.get(0)
+                })
+                .map_err(sqlite_to_store_error)?;
+            if rows != passages {
+                conn.execute_batch(&format!("INSERT INTO {table}({table}) VALUES('rebuild');"))
+                    .map_err(sqlite_to_store_error)?;
+                rebuilt += 1;
+            }
+        }
+        Ok((pruned, rebuilt))
+    })();
+    match repaired {
+        Ok(counts) => {
+            conn.execute_batch("COMMIT")
+                .map_err(sqlite_to_store_error)?;
+            Ok(counts)
+        }
+        Err(error) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(error)
+        }
+    }
+}
+
 pub(crate) fn remove_root(conn: &Connection, id: &str) -> Result<()> {
     let changed = conn
         .execute("DELETE FROM roots WHERE id = ?1", params![id])

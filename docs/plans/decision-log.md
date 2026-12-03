@@ -22,6 +22,36 @@ Entry format:
 
 ## Entries
 
+### D-0198 — Index rows that outlive their passages, and passage id reuse (2026-12-02)
+- By: claude-opus-5-5, at the maintainer's request in chat (field report:
+  a folder card read "12,750 of 11,841 embedded"); bug fix outside any WP
+- Options: (A) count only vectors whose passage exists in the single-root
+  coverage poll; (B) stop the leaks at their sources, keep passage ids
+  monotonic, and repair leaked stores at open; (C) give `passages.id`
+  `AUTOINCREMENT` through a schema migration.
+- Chosen: B. The installed index had 0 passages and 12,750 vector entries
+  plus 140,342 lexical FTS rows after its root was removed: `DELETE FROM
+  roots` cascaded past `vector_entries` and the external-content FTS table,
+  an OCR re-run deleted replaced passages without their vectors, and a
+  semantic batch could land on rows the fast lane had just replaced. Because
+  SQLite reuses the highest deleted rowid, a new passage then inherited a
+  dead passage's vector or terms (reproduced for the OCR path). A only hides
+  the count and would cost the SPEC-0013-R19 coverage poll its 5 ms budget
+  (an anti-join per poll). B fixes every source: root removal deletes each
+  file the way a vanished file is deleted; OCR replacement deletes the old
+  vectors; a batch naming a vanished unit skips it and leaves its jobs
+  pending so the lane embeds the current passages; passage ids come from a
+  `store_meta` high-water mark that only grows; open prunes in-SQLite
+  vectors without a unit and rebuilds a lexical table whose row count
+  differs from `passages`. C needs a table rebuild with no benefit over the
+  high-water mark. Open-time cost: about 30–40 ms at 100k passages with
+  nothing to repair (ad-hoc SQLite timing, not a `seeky-bench` report).
+- Revert: drop `prune_dead_index_rows` from `Store::open_with`, insert
+  passages without an explicit id, and restore the old `RemoveRoot`, OCR, and
+  `commit_embeddings` paths; stores keep the `passage_id_high` meta row,
+  which nothing else reads.
+- Links: `crates/seeky-store/tests/index_leaks.rs`
+
 ### D-0196 — Where adding a folder starts its first scan (field bug F1) (2026-12-02)
 - By: claude-opus-5-5, at the maintainer's request in chat (field bug F1,
   plan §16)
