@@ -502,7 +502,7 @@
   "settings.backend.webgpu.installHint": "Clique para baixar o pacote de GPU ({size}). O Seeky o usa após reiniciar.",
   "settings.benchmark.action": "Testar velocidade (CPU vs GPU)",
   "settings.benchmark.running": "Testando CPU vs GPU…",
-  "settings.benchmark.hint": "Executa um teste rápido (~3 s) nos modelos instalados para o modo Automático escolher a opção mais rápida.",
+  "settings.benchmark.hint": "Executa um teste rápido nos modelos instalados para o modo Automático escolher a opção mais rápida.",
   "settings.benchmark.error": "Não foi possível executar o teste de velocidade agora.",
   "settings.benchmark.result.webgpu": "A GPU é {pct}% mais rápida ({factor}×) neste PC — o modo Automático usará GPU.",
   "settings.benchmark.result.cpu": "A CPU é {pct}% mais rápida ({factor}×) que sua GPU — o modo Automático manterá CPU.",

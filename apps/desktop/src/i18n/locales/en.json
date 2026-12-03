@@ -502,7 +502,7 @@
   "settings.backend.webgpu.installHint": "Click to download the GPU pack ({size}). Seeky uses it after a restart.",
   "settings.benchmark.action": "Test speed (CPU vs GPU)",
   "settings.benchmark.running": "Testing CPU vs GPU…",
-  "settings.benchmark.hint": "Runs a 3-second check on your installed models so Auto can pick the fastest option.",
+  "settings.benchmark.hint": "Runs a quick check on your installed models so Auto can pick the fastest option.",
   "settings.benchmark.error": "Could not run the speed test right now.",
   "settings.benchmark.result.webgpu": "GPU is {pct}% faster ({factor}×) on this PC — Auto will use GPU.",
   "settings.benchmark.result.cpu": "CPU is {pct}% faster ({factor}×) than your GPU — Auto will keep CPU.",
