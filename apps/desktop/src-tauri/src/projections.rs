@@ -14,16 +14,16 @@
 //! call, and reveals; it never opens, for any extension (R52, ADR-0024 decision
 //! 4).
 //!
-//! The `provider-diagnostics` channel is a `ProviderEventSink` that emits one
-//! versioned envelope per provider event (§4.8.2); it is additive to the frozen
-//! v1 `index-progress`/`index-health` sink and duplicates neither.
+//! The `provider-diagnostics` channel is a `SequencedProviderEventSink` that
+//! emits one versioned envelope per provider event (§4.8.2); it is additive to
+//! the frozen v1 `index-progress`/`index-health` sink and duplicates neither.
 
 use crate::{ensure_document_exists, openable_path, resolve_document_path};
 use seeky_engine::{
     DependencyLicense, Engine, EngineConfigSnapshot, GovernorMode, GovernorStatus, IndexStatus,
     OptionalPack, PROVIDER_DIAGNOSTICS_SCHEMA_VERSION, ProviderAvailability, ProviderDiagnostics,
-    ProviderEvent, ProviderEventSink, ProviderKind, ProviderPolicy, ProvisionCapabilities,
-    ReindexScope, RootCoverage, ThirdPartyNotices,
+    ProviderEvent, ProviderKind, ProviderPolicy, ProvisionCapabilities, ReindexScope, RootCoverage,
+    SequencedProviderEventSink, ThirdPartyNotices,
 };
 use serde::Serialize;
 use std::path::Path;
@@ -212,12 +212,14 @@ fn reveal_document_with(
 /// The versioned envelope of one provider event (§4.8.2).
 ///
 /// The channel's payload is `ProviderDiagnostics`, so one event rides as a
-/// one-event envelope carrying the engine's schema version; the shell never
-/// invents a version.
+/// one-event envelope carrying the engine's schema version and the engine's
+/// sequence number of that event as `first_seq` (SPEC-0012-R47); the shell
+/// never invents a version or a number.
 #[must_use]
-pub(crate) fn diagnostics_envelope(event: &ProviderEvent) -> ProviderDiagnostics {
+pub(crate) fn diagnostics_envelope(seq: u64, event: &ProviderEvent) -> ProviderDiagnostics {
     ProviderDiagnostics {
         schema_version: PROVIDER_DIAGNOSTICS_SCHEMA_VERSION,
+        first_seq: seq,
         events: vec![event.clone()],
     }
 }
@@ -227,12 +229,12 @@ pub(crate) struct ProviderDiagnosticsSink<F> {
     emit: F,
 }
 
-impl<F> ProviderEventSink for ProviderDiagnosticsSink<F>
+impl<F> SequencedProviderEventSink for ProviderDiagnosticsSink<F>
 where
     F: Fn(ProviderDiagnostics) + Send + Sync,
 {
-    fn on_provider_event(&self, event: &ProviderEvent) {
-        (self.emit)(diagnostics_envelope(event));
+    fn on_provider_event(&self, seq: u64, event: &ProviderEvent) {
+        (self.emit)(diagnostics_envelope(seq, event));
     }
 }
 
@@ -296,15 +298,11 @@ pub(crate) async fn get_index_status(state: State<'_, Engine>) -> Result<IndexSt
     result
 }
 
-// Async commands can overlap. Serialize mutations that publish persisted
-// settings and replace runtime state so an older write cannot win in memory.
 async fn run_settings_change<T: Send + 'static>(
     command: &'static str,
     run: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
-    static SETTINGS: tauri::async_runtime::Mutex<()> = tauri::async_runtime::Mutex::const_new(());
-    let _guard = SETTINGS.lock().await;
-    crate::run_blocking(command, run).await
+    crate::run_settings_change(command, run).await
 }
 
 /// SPEC-0014-R35: Pause, Resume, and Full speed; the engine's reply is returned.
@@ -378,6 +376,9 @@ pub(crate) fn capabilities_projection(engine: &Engine) -> CapabilitiesProjection
 pub(crate) struct ProviderDiagnosticsView {
     /// The engine's diagnostics schema version.
     pub schema_version: u16,
+    /// The engine's sequence number of `events[0]` (SPEC-0012-R47), so the
+    /// desktop drops overlap with the channel by number (SPEC-0014-R98).
+    pub first_seq: u64,
     /// Retained provider events, oldest first.
     pub events: Vec<ProviderEvent>,
     /// Providers this process can offer.
@@ -390,6 +391,7 @@ pub(crate) fn provider_diagnostics_view(engine: &Engine) -> ProviderDiagnosticsV
     let diagnostics = engine.provider_diagnostics();
     ProviderDiagnosticsView {
         schema_version: diagnostics.schema_version,
+        first_seq: diagnostics.first_seq,
         events: diagnostics.events,
         providers: engine.provider_availability(),
     }
@@ -1006,8 +1008,9 @@ mod tests {
         let event = ProviderEvent::ProviderRefused {
             provider: ProviderId::cpu(),
             reason: ProviderRefusal::NotFasterThanCpu,
+            scope: None,
         };
-        let envelope = diagnostics_envelope(&event);
+        let envelope = diagnostics_envelope(3, &event);
         assert_eq!(envelope.schema_version, PROVIDER_DIAGNOSTICS_SCHEMA_VERSION);
         assert_eq!(envelope.events, vec![event]);
         // Identifiers only: the envelope repeats no document, path, or content
@@ -1020,7 +1023,7 @@ mod tests {
             .map(String::as_str)
             .collect();
         keys.sort_unstable();
-        assert_eq!(keys, ["events", "schema_version"]);
+        assert_eq!(keys, ["events", "first_seq", "schema_version"]);
         assert!(json["events"][0].get("path").is_none());
         assert!(json["events"][0].get("document").is_none());
     }
@@ -1047,6 +1050,7 @@ mod tests {
         let refused = ProviderEvent::ProviderRefused {
             provider: ProviderId::cpu(),
             reason: ProviderRefusal::NotFasterThanCpu,
+            scope: None,
         };
         let compiled = ProviderEvent::CompiledCacheMiss {
             provider: ProviderId::cpu(),
@@ -1066,6 +1070,11 @@ mod tests {
         }));
         assert_eq!(seen[0].events, vec![refused]);
         assert_eq!(seen[1].events, vec![compiled]);
+        assert_eq!(
+            seen[1].first_seq,
+            seen[0].first_seq + 1,
+            "each envelope carries its event's engine sequence number"
+        );
 
         let diagnostics = engine.provider_diagnostics();
         assert_eq!(
@@ -1073,6 +1082,47 @@ mod tests {
             PROVIDER_DIAGNOSTICS_SCHEMA_VERSION
         );
         assert_eq!(diagnostics.events.len(), 2);
+        engine.shutdown().expect("shutdown");
+    }
+
+    /// SPEC-0012-R47: a channel envelope carries the engine's sequence number
+    /// of its one event, the same number the diagnostics read gives it, so the
+    /// desktop can drop overlap between the read and the stream by number.
+    #[test]
+    fn channel_envelope_carries_the_engine_sequence_number() {
+        let scratch = Scratch::new("provider-seq");
+        let engine = engine_with_corpus(&scratch);
+        let before = engine.provider_diagnostics();
+        let next = before.first_seq + before.events.len() as u64;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = {
+            let seen = Arc::clone(&seen);
+            ProviderDiagnosticsSink {
+                emit: move |diagnostics: ProviderDiagnostics| {
+                    seen.lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(diagnostics);
+                },
+            }
+        };
+        engine.set_provider_event_sink(Arc::new(sink));
+        let event = ProviderEvent::CompiledCacheMiss {
+            provider: ProviderId::cpu(),
+            variant_id: "variant-seq".to_string(),
+        };
+        engine.emit_provider_event_for_test(&event);
+        let seen = seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(
+            seen[0].first_seq, next,
+            "the engine's number, not the shell's"
+        );
+        let after = engine.provider_diagnostics();
+        let index = usize::try_from(next - after.first_seq).expect("index");
+        assert_eq!(after.events[index], event, "same number in the read");
         engine.shutdown().expect("shutdown");
     }
 
@@ -1308,16 +1358,24 @@ mod tests {
             });
         });
 
-        engine
+        let paused = engine
             .index_control()
             .set_mode(GovernorMode::Paused)
             .expect("pause indexing");
-        let payload = rx
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("mode_changed event forwarded");
-        assert!(
-            payload.get("mode_changed").is_some(),
-            "expected externally tagged mode_changed payload, got {payload}"
+        // The scheduler can publish its initial backlog events before the
+        // governor processes the pause. Match the event this test triggered.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let change = loop {
+            let payload = rx
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .expect("mode_changed event forwarded");
+            if let Some(change) = payload.get("mode_changed") {
+                break change.clone();
+            }
+        };
+        assert_eq!(
+            change["status"],
+            serde_json::to_value(paused).expect("serialize governor status")
         );
 
         engine.shutdown().expect("shutdown engine");

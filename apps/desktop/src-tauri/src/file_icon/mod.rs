@@ -400,11 +400,16 @@ mod tests {
         }
     }
 
-    /// SPEC-0014-R92 (inspection): `unsafe` in the shell lives only in the
-    /// two platform icon modules, and every block there has a SAFETY comment.
+    /// SPEC-0014-R92 / SPEC-0001 §5.3 (inspection): `unsafe` in the shell
+    /// lives only in the audited platform modules (`file_icon/` and
+    /// `system_info.rs`), and every block there has a SAFETY comment.
     #[test]
     fn unsafe_is_confined_to_the_file_icon_module() {
-        let allowed = ["file_icon/windows.rs", "file_icon/macos.rs"];
+        let allowed = [
+            "file_icon/windows.rs",
+            "file_icon/macos.rs",
+            "system_info.rs",
+        ];
         // Built at run time so this test's own source does not match them.
         let block = ["unsafe", " {"].concat();
         let function = ["unsafe", " fn"].concat();

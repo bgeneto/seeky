@@ -11,7 +11,7 @@ import {
 import "./App.css";
 import type { DesktopApi } from "./api/desktop.ts";
 import type { HitSnippet } from "./api/types.ts";
-import { noticeText, type Notice } from "./app/viewModel.ts";
+import { noticeText, uiLogEntry, type Notice } from "./app/viewModel.ts";
 import { Icon } from "./components/Icon.tsx";
 import { Toast } from "./components/Toast.tsx";
 import { useI18n } from "./i18n/I18nProvider";
@@ -77,9 +77,26 @@ function App({ api }: { api: DesktopApi }) {
     null,
   );
   const toastSequence = useRef(0);
-  const showToast = useCallback((notice: Notice) => {
-    setToast({ id: ++toastSequence.current, notice });
-  }, []);
+  // SPEC-0017-R14: a shown error or notice key also goes to the local log.
+  const logShown = useCallback(
+    (shown: Notice | MessageKey) => {
+      const entry = uiLogEntry(shown);
+      if (entry !== null) {
+        void api.logUiEvent(entry.level, entry.key).catch(() => undefined);
+      }
+    },
+    [api],
+  );
+  const showToast = useCallback(
+    (notice: Notice) => {
+      setToast({ id: ++toastSequence.current, notice });
+      logShown(notice);
+    },
+    [logShown],
+  );
+  useEffect(() => {
+    if (error !== null) logShown(error);
+  }, [error, logShown]);
   const dismissToast = useCallback((id: number) => {
     setToast((current) => (current?.id === id ? null : current));
   }, []);

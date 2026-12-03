@@ -278,7 +278,7 @@ pub(crate) fn run_writer(
         };
         match message {
             StoreMessage::Shutdown => {
-                checkpoint_if_history_deleted(inner, &state.conn);
+                checkpoint_on_shutdown(&state.conn);
                 return;
             }
             StoreMessage::History { request, reply } => {
@@ -314,7 +314,11 @@ pub(crate) fn run_writer(
                                 let result = crate::history::execute(&state.conn, request);
                                 let _ = reply.send(result);
                             }
-                            Ok(StoreMessage::Shutdown) | Err(_) => {
+                            Ok(StoreMessage::Shutdown) => {
+                                checkpoint_on_shutdown(&state.conn);
+                                return;
+                            }
+                            Err(_) => {
                                 checkpoint_if_history_deleted(inner, &state.conn);
                                 return;
                             }
@@ -330,6 +334,19 @@ fn checkpoint_if_history_deleted(inner: &StoreInner, conn: &Connection) {
     if inner.history_deleted.load(Ordering::SeqCst) {
         crate::history::checkpoint_truncate(conn);
     }
+}
+
+/// An explicit `Store::shutdown` always truncates the WAL (PERF-6).
+///
+/// SQLite removes the WAL when the last connection closes, but only when it
+/// can take the checkpoint at that moment; any connection that outlives the
+/// writer (a reader still in a caller's hands, another process) leaves a
+/// non-empty WAL behind, and the clean-shutdown stamp is then refused and the
+/// next launch pays a full `quick_check`. Readers without an open transaction
+/// do not block a `TRUNCATE` checkpoint, so the stamp is written reliably even
+/// right after heavy indexing.
+fn checkpoint_on_shutdown(conn: &Connection) {
+    crate::history::checkpoint_truncate(conn);
 }
 
 fn system_clock() -> u64 {

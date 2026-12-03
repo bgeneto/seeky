@@ -7,12 +7,13 @@
 //! path-free [`ProviderBenchmarkReport`] for Settings.
 
 use crate::Result;
+use crate::manifest::{SelectionComponent, selection_key};
 use crate::runtime::ModelRegistry;
 use seeky_core::{
-    BenchmarkComponentKind, CancelToken, EmbedderWorkloadWinners, EnergySample, ImageInput,
-    InferError, MEASUREMENT_SCHEMA_VERSION, ProviderBenchmarkReport, ProviderId, ProviderKind,
-    ProviderPolicy, RerankOptions, SessionConfig, Workload, WorkloadMeasurement, WorkloadMetric,
-    summarize_provider_benchmark,
+    ActiveModelDescriptor, BenchmarkComponentKind, CancelToken, EmbedderWorkloadWinners,
+    EnergySample, ImageInput, InferError, MEASUREMENT_SCHEMA_VERSION, ProviderBenchmarkReport,
+    ProviderId, ProviderKind, ProviderPolicy, RerankOptions, SessionConfig, Workload,
+    WorkloadMeasurement, WorkloadMetric, summarize_provider_benchmark,
 };
 use std::path::Path;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -118,11 +119,28 @@ fn time_mean_ms<E>(
     Some(elapsed_ms / runs.max(1) as f64)
 }
 
+/// A measurement-purpose load: it reports no `ProviderSelected` (R50).
 fn explicit_session(kind: ProviderKind) -> SessionConfig {
     SessionConfig {
         provider_policy: ProviderPolicy::Explicit(kind),
+        measurement: true,
         ..SessionConfig::default()
     }
+}
+
+/// Whether an accelerator measurement may be recorded under the selection
+/// key's variant: only when the measured session reports the requested
+/// provider and ran that variant. A session without a descriptor (an OCR
+/// engine may have none), or with another provider or variant, records
+/// nothing (SPEC-0012-R50).
+fn accelerator_record_allowed(
+    descriptor: Option<&ActiveModelDescriptor>,
+    requested: ProviderKind,
+    key_variant: &str,
+) -> bool {
+    descriptor.is_some_and(|descriptor| {
+        descriptor.provider == requested && descriptor.variant_id == key_variant
+    })
 }
 
 /// Run the bounded CPU-vs-WebGPU speed check across installed components and
@@ -140,10 +158,11 @@ pub(crate) fn run_provider_benchmark(
 
     // 1. Embedder (required)
     let embed_manifest = registry.inspect_manifest(embedder_dir, false)?;
-    let embed_rev = embed_manifest.manifest().revision.clone();
+    let embed_key = selection_key(embed_manifest.manifest(), SelectionComponent::TextEmbedder);
+    let embed_rev = embed_key.revision;
+    let embed_var = embed_key.variant_id;
     let cpu_embedder =
         registry.load_text_embedder(&embed_manifest, &explicit_session(ProviderKind::Cpu))?;
-    let embed_var = cpu_embedder.descriptor().variant_id.clone();
     let cpu_idx_ms = time_mean_ms(1, 3, || {
         cpu_embedder
             .embed_passages(&PROBE_PASSAGES, &cancel)
@@ -187,8 +206,11 @@ pub(crate) fn run_provider_benchmark(
         .load_text_embedder(&embed_manifest, &explicit_session(ProviderKind::WebGpu))
     {
         Ok(gpu_embedder)
-            if gpu_embedder.descriptor().provider == ProviderKind::WebGpu
-                && gpu_embedder.descriptor().variant_id == embed_var =>
+            if accelerator_record_allowed(
+                Some(gpu_embedder.descriptor()),
+                ProviderKind::WebGpu,
+                &embed_var,
+            ) =>
         {
             let idx_ms = time_mean_ms(1, 3, || {
                 gpu_embedder
@@ -235,14 +257,8 @@ pub(crate) fn run_provider_benchmark(
         && rerank_dir.join("model.json").is_file()
         && let Ok(manifest) = registry.inspect_manifest(rerank_dir, false)
     {
-        let rev = manifest.manifest().revision.clone();
-        let var = manifest
-            .manifest()
-            .components
-            .first()
-            .and_then(|c| c.variants.first())
-            .map(|v| v.variant_id.clone())
-            .unwrap_or_default();
+        let key = selection_key(manifest.manifest(), SelectionComponent::FirstComponent);
+        let (rev, var) = (key.revision, key.variant_id);
         let cpu_opts = RerankOptions {
             max_pairs: PROBE_RERANK_PASSAGES.len(),
             max_pair_tokens: 192,
@@ -275,7 +291,13 @@ pub(crate) fn run_provider_benchmark(
             drop(cpu_rr);
             let gpu_ms =
                 match registry.load_reranker(&manifest, &explicit_session(ProviderKind::WebGpu)) {
-                    Ok(gpu_rr) if gpu_rr.descriptor().provider == ProviderKind::WebGpu => {
+                    Ok(gpu_rr)
+                        if accelerator_record_allowed(
+                            Some(gpu_rr.descriptor()),
+                            ProviderKind::WebGpu,
+                            &var,
+                        ) =>
+                    {
                         let ms = time_mean_ms(1, 2, || {
                             gpu_rr
                                 .score_pairs(PROBE_QUERY, &PROBE_RERANK_PASSAGES, gpu_opts, &cancel)
@@ -308,14 +330,8 @@ pub(crate) fn run_provider_benchmark(
         && ocr_dir.join("model.json").is_file()
         && let Ok(manifest) = registry.inspect_manifest(ocr_dir, false)
     {
-        let rev = manifest.manifest().revision.clone();
-        let var = manifest
-            .manifest()
-            .components
-            .first()
-            .and_then(|c| c.variants.first())
-            .map(|v| v.variant_id.clone())
-            .unwrap_or_default();
+        let key = selection_key(manifest.manifest(), SelectionComponent::FirstComponent);
+        let (rev, var) = (key.revision, key.variant_id);
         // Lightweight synthetic 640x480 white page: exercises the full DB
         // detector graph without needing any user image.
         let bytes = vec![255u8; 640 * 480 * 3];
@@ -344,7 +360,13 @@ pub(crate) fn run_provider_benchmark(
             let gpu_ms = match registry
                 .load_ocr_engine(&manifest, &explicit_session(ProviderKind::WebGpu))
             {
-                Ok(gpu_ocr) => {
+                Ok(gpu_ocr)
+                    if accelerator_record_allowed(
+                        gpu_ocr.descriptor(),
+                        ProviderKind::WebGpu,
+                        &var,
+                    ) =>
+                {
                     let ms = time_mean_ms(1, 2, || {
                         gpu_ocr.recognize_page_detailed(page, &cancel).map(|_| ())
                     });
@@ -362,7 +384,7 @@ pub(crate) fn run_provider_benchmark(
                     }
                     ms
                 }
-                Err(_) => None,
+                _ => None,
             };
             samples.push((BenchmarkComponentKind::Ocr, cpu_ms, gpu_ms));
         }
@@ -385,4 +407,83 @@ pub(crate) fn run_provider_benchmark(
         indexing: winner(cpu_idx_ms, gpu_idx_ms),
     });
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::manifest::parse_manifest;
+    use crate::test_support::base_manifest_value;
+    use seeky_core::{Modality, ModelRole, Precision};
+
+    fn descriptor(provider: ProviderKind, variant_id: &str) -> ActiveModelDescriptor {
+        ActiveModelDescriptor {
+            role: ModelRole::Embedding,
+            id: "model".into(),
+            revision: "r1".into(),
+            component: "text".into(),
+            modality: Modality::Text,
+            variant_id: variant_id.into(),
+            precision: Precision::Fp32,
+            provider,
+            dimension: Some(8),
+            space_id: None,
+            parity_group: None,
+            tokenizer_revision: None,
+            preprocessing: String::new(),
+            sha256: String::new(),
+        }
+    }
+
+    // SPEC-0012-R50
+    #[test]
+    fn speed_test_keeps_only_records_of_the_requested_provider() {
+        let webgpu = descriptor(ProviderKind::WebGpu, "v1");
+        let fell_back = descriptor(ProviderKind::Cpu, "v1");
+        let other_variant = descriptor(ProviderKind::WebGpu, "v2");
+        assert!(accelerator_record_allowed(
+            Some(&webgpu),
+            ProviderKind::WebGpu,
+            "v1"
+        ));
+        assert!(
+            !accelerator_record_allowed(Some(&fell_back), ProviderKind::WebGpu, "v1"),
+            "a session that fell back to CPU records nothing for WebGPU"
+        );
+        assert!(
+            !accelerator_record_allowed(Some(&other_variant), ProviderKind::WebGpu, "v1"),
+            "a session that ran another variant records nothing under the key"
+        );
+    }
+
+    // SPEC-0012-R50
+    #[test]
+    fn speed_test_skips_a_session_without_a_descriptor() {
+        assert!(!accelerator_record_allowed(
+            None,
+            ProviderKind::WebGpu,
+            "v1"
+        ));
+    }
+
+    // SPEC-0012-R50
+    #[test]
+    fn speed_test_keys_records_by_the_selection_key() {
+        let manifest =
+            parse_manifest(base_manifest_value().to_string().as_bytes()).expect("manifest");
+        let text = selection_key(&manifest, SelectionComponent::TextEmbedder);
+        let component = manifest
+            .components
+            .iter()
+            .find(|component| component.tokenizer.is_some())
+            .expect("text component");
+        let cpu_variant = crate::select_variant(component, ProviderKind::Cpu).expect("variant");
+        assert_eq!(text.model_id, manifest.id);
+        assert_eq!(text.revision, manifest.revision);
+        assert_eq!(text.component, component.name);
+        assert_eq!(text.variant_id, cpu_variant.variant_id);
+        let first = selection_key(&manifest, SelectionComponent::FirstComponent);
+        assert_eq!(first.component, manifest.components[0].name);
+        assert_eq!(first.revision, manifest.revision);
+    }
 }

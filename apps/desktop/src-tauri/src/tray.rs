@@ -176,26 +176,40 @@ pub(crate) fn setup_tray(app: &AppHandle) -> anyhow::Result<()> {
                 }
                 Some(TrayAction::TogglePause) => {
                     if let Some(engine) = app.try_state::<Engine>() {
-                        let currently_paused =
-                            engine.index_control().mode().mode == GovernorMode::Paused;
-                        let next = if currently_paused {
-                            GovernorMode::Default
-                        } else {
-                            GovernorMode::Paused
-                        };
-                        if let Ok(status) = engine.index_control().set_mode(next) {
-                            let next_label = if status.mode == GovernorMode::Paused {
-                                labels.resume
-                            } else {
-                                labels.pause
-                            };
-                            let _ = toggle_handle.set_text(next_label);
-                        }
+                        let engine = engine.inner().clone();
+                        let toggle_handle = toggle_handle.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let result =
+                                crate::run_settings_change("tray_toggle_pause", move || {
+                                    let currently_paused =
+                                        engine.index_control().mode().mode == GovernorMode::Paused;
+                                    let next = if currently_paused {
+                                        GovernorMode::Default
+                                    } else {
+                                        GovernorMode::Paused
+                                    };
+                                    engine
+                                        .index_control()
+                                        .set_mode(next)
+                                        .map_err(|error| error.to_string())
+                                })
+                                .await;
+                            if let Ok(status) = result {
+                                let next_label = if status.mode == GovernorMode::Paused {
+                                    labels.resume
+                                } else {
+                                    labels.pause
+                                };
+                                let _ = toggle_handle.set_text(next_label);
+                            }
+                        });
                     }
                 }
                 Some(TrayAction::Exit) => {
                     if let Some(engine) = app.try_state::<Engine>() {
                         let _ = engine.inner().clone().shutdown();
+                        // SPEC-0017 §5: queued log lines reach the file.
+                        crate::logging::flush(std::time::Duration::from_secs(2));
                     }
                     app.exit(0);
                 }

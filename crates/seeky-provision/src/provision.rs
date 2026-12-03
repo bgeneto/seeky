@@ -445,9 +445,13 @@ impl Provisioner {
     ) -> Result<Self, ProvisionError> {
         let paths = AssetPaths::new(&config.data_dir);
         paths.ensure_layout()?;
-        cache::prune_stale_tmp(&paths, clock.now_unix_s());
+        let now = clock.now_unix_s();
+        cache::prune_stale_tmp(&paths, now);
         let metadata = cache::read_metadata(&paths)
             .unwrap_or_else(|| ProvisionedMetadata::empty(config.channel.clone()));
+        // An older build repeated the model directory under the asset's
+        // version directory; compact it before any model path is resolved.
+        let metadata = compact_model_layout(&paths, metadata, now);
         let capabilities = derive_capabilities(&metadata, &SemanticParity::NotRun);
         let bundles = cache::read_bundle_index(&paths);
         Ok(Self {
@@ -1888,6 +1892,141 @@ impl Provisioner {
     #[cfg(not(test))]
     fn armed(&self, _point: CrashPoint) -> bool {
         false
+    }
+}
+
+/// Compact the duplicated model directory an earlier build left in the cache
+/// (SPEC-0013 §4.6).
+///
+/// The version directory already ends in the model revision, so the
+/// `models/<kind>/<name>/<revision>/` prefix recorded under it is duplication.
+/// Compaction moves those files to the version root and rewrites their
+/// `rel_path` in `provisioned.json`, one asset at a time and atomically.
+///
+/// Best effort: a busy cache (another provisioner), a file mapped by a running
+/// model, or a read-only directory leaves that asset as it was. The old layout
+/// resolves, so the app still opens; the next start retries. A set with a
+/// pending rollback is left alone, because compacting it would invalidate the
+/// rollback paths; the next successful apply clears `previous`.
+fn compact_model_layout(
+    paths: &AssetPaths,
+    metadata: ProvisionedMetadata,
+    now: u64,
+) -> ProvisionedMetadata {
+    match try_compact_model_layout(paths, &metadata, now) {
+        Ok(compacted) => compacted,
+        Err(error) => {
+            tracing::warn!(
+                kind = error.kind().as_str(),
+                "asset cache layout compaction skipped"
+            );
+            metadata
+        }
+    }
+}
+
+fn try_compact_model_layout(
+    paths: &AssetPaths,
+    metadata: &ProvisionedMetadata,
+    now: u64,
+) -> Result<ProvisionedMetadata, ProvisionError> {
+    if metadata.previous.is_some()
+        || metadata
+            .assets
+            .iter()
+            .all(|asset| cache::recorded_model_root(asset).is_none())
+    {
+        return Ok(metadata.clone());
+    }
+    let _lock = match InstanceLock::acquire(paths, now) {
+        Ok(lock) => lock,
+        Err(ProvisionError::Busy) => return Ok(metadata.clone()),
+        Err(error) => return Err(error),
+    };
+
+    let mut compacted = metadata.clone();
+    for index in 0..compacted.assets.len() {
+        if let Err(error) = compact_asset_layout(paths, &mut compacted, index) {
+            tracing::warn!(
+                kind = error.kind().as_str(),
+                "asset cache layout compaction left one asset unchanged"
+            );
+        }
+    }
+    Ok(compacted)
+}
+
+/// Move one asset's files out of a repeated model directory and record it.
+fn compact_asset_layout(
+    paths: &AssetPaths,
+    metadata: &mut ProvisionedMetadata,
+    index: usize,
+) -> Result<(), ProvisionError> {
+    let asset = metadata.assets[index].clone();
+    let Some(root) = cache::recorded_model_root(&asset) else {
+        return Ok(());
+    };
+    let directory = paths.asset_dir(asset.class, &asset.id, &asset.version);
+    let mut updated = asset.clone();
+    let mut moves = Vec::new();
+
+    for file in &mut updated.files {
+        let Some(desired) = cache::relative_to_root(&file.rel_path, root) else {
+            continue;
+        };
+        let desired = desired.to_owned();
+        let from = directory.join(&file.rel_path);
+        let to = directory.join(&desired);
+        if from == to {
+            continue;
+        }
+        if to.is_file() {
+            // A previous run moved the file but crashed before the metadata
+            // write; the record only needs the new path.
+            if file_matches(&to, file.bytes, &file.sha256) {
+                file.rel_path = desired;
+                continue;
+            }
+            return Ok(());
+        }
+        if !file_matches(&from, file.bytes, &file.sha256) {
+            // Missing or corrupt: the normal repair path owns this asset.
+            return Ok(());
+        }
+        moves.push((from, to));
+        file.rel_path = desired;
+    }
+    if updated.files == asset.files {
+        return Ok(());
+    }
+
+    let mut done: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for (from, to) in &moves {
+        let moved = match to.parent() {
+            Some(parent) => fs::create_dir_all(parent).and_then(|()| fs::rename(from, to)),
+            None => fs::rename(from, to),
+        };
+        if let Err(error) = moved {
+            roll_back_moves(&done);
+            return Err(ProvisionError::io("compacting an asset directory", &error));
+        }
+        done.push((from.clone(), to.clone()));
+    }
+
+    metadata.assets[index] = updated;
+    if let Err(error) = cache::write_metadata(paths, metadata) {
+        metadata.assets[index] = asset;
+        roll_back_moves(&done);
+        return Err(error);
+    }
+    cache::prune_empty_dirs(&directory);
+    Ok(())
+}
+
+/// Undo the renames of a compaction that could not be recorded.
+fn roll_back_moves(moves: &[(PathBuf, PathBuf)]) {
+    for (from, to) in moves.iter().rev() {
+        let _ = fs::rename(to, from);
     }
 }
 

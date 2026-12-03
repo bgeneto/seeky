@@ -43,8 +43,9 @@ impl Clock for MonotonicClock {
 
 /// One end-to-end search execution.
 pub trait SearchTarget {
-    /// Execute `query` and wait for the complete result list.
-    fn run_query(&self, query: &str) -> Result<()>;
+    /// Execute `query` and return the clock reading when its requested result
+    /// arrives, or `None` if the query completes without that stage.
+    fn run_query(&self, query: &str, clock: &dyn Clock) -> Result<Option<u64>>;
 }
 
 /// One uncached batch-1 query embedding.
@@ -80,6 +81,8 @@ pub struct SearchSamples {
     pub queries: u64,
     /// Measured repetitions.
     pub repetitions: u64,
+    /// Executions that completed without emitting the requested stage.
+    pub missing: u64,
 }
 
 fn elapsed_ms(start: u64, end: u64) -> f64 {
@@ -105,20 +108,24 @@ pub fn measure_search(
 ) -> Result<SearchSamples> {
     require_queries(plan)?;
     for query in &plan.queries {
-        target.run_query(query)?;
+        target.run_query(query, clock)?;
     }
     let mut samples_ms = Vec::with_capacity(usize::try_from(plan.executions()).unwrap_or(0));
+    let mut missing = 0;
     for _ in 0..plan.repetitions {
         for query in &plan.queries {
             let start = clock.now_ns();
-            target.run_query(query)?;
-            samples_ms.push(elapsed_ms(start, clock.now_ns()));
+            match target.run_query(query, clock)? {
+                Some(end) => samples_ms.push(elapsed_ms(start, end)),
+                None => missing += 1,
+            }
         }
     }
     Ok(SearchSamples {
         queries: samples_ms.len() as u64,
         repetitions: plan.repetitions,
         samples_ms,
+        missing,
     })
 }
 
@@ -134,18 +141,21 @@ pub fn measure_search_while(
     require_queries(plan)?;
     let mut samples_ms = Vec::new();
     let mut repetitions = 0;
+    let mut missing = 0;
     'outer: for _ in 0..plan.repetitions {
         for query in &plan.queries {
             if !active() {
                 break 'outer;
             }
             let start = clock.now_ns();
-            target.run_query(query)?;
-            let end = clock.now_ns();
+            let end = target.run_query(query, clock)?;
             if !active() {
                 break 'outer;
             }
-            samples_ms.push(elapsed_ms(start, end));
+            match end {
+                Some(end) => samples_ms.push(elapsed_ms(start, end)),
+                None => missing += 1,
+            }
         }
         repetitions += 1;
     }
@@ -153,6 +163,7 @@ pub fn measure_search_while(
         queries: samples_ms.len() as u64,
         repetitions,
         samples_ms,
+        missing,
     })
 }
 
@@ -181,6 +192,7 @@ pub fn measure_embedding(
         queries: samples_ms.len() as u64,
         repetitions: plan.repetitions,
         samples_ms,
+        missing: 0,
     }))
 }
 

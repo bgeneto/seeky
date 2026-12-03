@@ -22,6 +22,248 @@ Entry format:
 
 ## Entries
 
+### D-0210 — Spec test names that point at tests written under other names (2026-12-03)
+- By: claude-opus-5-5, tooling fix (no WP; renumbered from D-0203 on merge with `main`)
+- Options: (A) correct the §6.1 rows and requirement test cells to name the
+  tests as written; (B) list the old names in
+  `tools/spec-tests/known-missing.txt`; (C) rename the tests to the spec names.
+- Chosen: A. Once `spec_tests.py` read §6.1 subheadings and annotated rows,
+  five enforced names turned out to exist under other names:
+  SPEC-0006 `v3_binary_refuses_a_v4_store` → `v4_binary_refuses_a_v5_store`,
+  SPEC-0007-R23 `rename_reuses_vectors_and_embeds_nothing` →
+  `rename_keeps_vectors`, SPEC-0014-R52
+  `reveal_document_never_opens_a_source_file` →
+  `reveal_document_reveals_an_allowlisted_file_without_opening_it`, and
+  SPEC-0014-R56 `e2e_smoke_searches_previews_and_switches_theme_and_locale` →
+  the script `apps/desktop/tests/e2e/smoke.mjs`, and SPEC-0007-R25's
+  `hw-tests` row `space_change_embeds_every_passage_again` →
+  `generation_change_misses`, the hardware-free test the WP-3.3
+  embedding-cache report already names as its proof. The allow file is only for
+  tests that do not exist (B would hide written tests), and renaming code (C)
+  is outside a tooling fix. The known-missing ledger already names A as the
+  fix for a renamed test. These are doc corrections; no requirement text or
+  status changes.
+- Revert: restore the five old names in the specs and list them in
+  `known-missing.txt`.
+- Links: [PR #167](https://github.com/bgeneto/seeky/pull/167),
+  [`tools/spec-tests`](../../tools/spec-tests/README.md)
+
+### D-0209 — PR #168/#169/#170 review fixes and S5 interference confound (2026-12-03)
+- By: Antigravity, post-merge review follow-up (WP-3.2, WP-5.13, WP-1.6)
+- Options and choices:
+  1. **Power permission parity (`crates/seeky-engine/src/engine.rs`):**
+     `indexing_embedder_power` previously diverged from `session_decision_for_workload`
+     by rejecting `PowerSource::Unknown` instead of falling back to `profile.power`,
+     and by checking only `gpu.device_index == 0 && gpu.is_discrete` (missing
+     discrete GPUs on hybrid-GPU laptops). Chosen: share `effective_power()` and
+     check `profile.gpus.iter().any(|gpu| gpu.is_discrete)` so runtime power
+     gating matches initial selection and enforces SPEC-0012-R9 on hybrid laptops.
+  2. **Transient CPU fallback memory (`crates/seeky-infer/src/provider/router.rs`):**
+     When battery power temporarily disallowed an accelerator, `ResilientRunner`
+     kept the lazily-created CPU fallback session resident even after AC returned.
+     Chosen: drop `self.fallback` in `set_accelerator_allowed(true)` when
+     `!self.failed`, protecting R3 memory budgets while keeping permanent runtime
+     failures on CPU.
+  3. **Speed-test UI headline (`apps/desktop/src/settings/SettingsView.tsx`):**
+     Because `run_provider_benchmark` always populates `embedder_winners`, gating
+     `benchmarkHeadline` on `embedderWinners === null` hid `cpuOnly` failures and
+     speedup percentages on every real run. Chosen: always render `benchmarkHeadline`
+     and render `embedderWinners` alongside it only when `weighted_speedup > 0`.
+  4. **Settings serialization & `walk_root` race:**
+     Shared `run_settings_change` from `apps/desktop/src-tauri/src/lib.rs` across
+     `set_backend`, `set_search_history_enabled`, `projections.rs`, and
+     `TrayAction::TogglePause` (offloaded via `tauri::async_runtime::spawn`).
+     In `crates/seeky-engine/src/indexing/scheduler.rs`, compute missing paths
+     against `keep_set` right before `PruneMissing` so concurrent fast-lane inserts
+     cannot skew `tracker.removed(...)`.
+  5. **S5 interference with `--interference-corpus` (`SPEC-0003`, `report.md`):**
+     Attempting to scope `interference_suite` queries to the primary root via
+     `FolderFilter { relative_prefix: "" }` is rejected by `MetadataFilter::validate()`,
+     which requires a non-empty subfolder prefix. Chosen: keep `MetadataFilter`
+     validation unchanged and explicitly document in `SPEC-0003` and the
+     2026-12-03 performance report that `--interference-corpus` on an exact
+     linear-scan backend confounds S5 with index-size growth (penalizing faster
+     indexers) until root-level scoping or WP-2.9 lands.
+- Revert: revert the single review-fix commit.
+- Links: PR #168, PR #169, PR #170, [SPEC-0003](../specs/SPEC-0003-evaluation-harness.md), [SPEC-0012](../specs/SPEC-0012-execution-providers-and-npu.md), [2026-12-03 performance report](../benchmarks/results/2026-12-03-performance-plan/report.md).
+
+### D-0208 — Startup record OS/runtime fields and Windows RSS gauge (2026-12-03)
+- By: claude-opus-5-5 + antigravity, WP-8.6
+- Options and choices for the remaining SPEC-0017-R7 fields and Windows RSS:
+  1. `os_version`, `ram_total_mb`, `ram_available_mb`, `data_dir_free_mb`,
+     `ort_version`, `store_schema_version`, `git_commit`: filled using crates
+     already in `Cargo.lock` (`fs4`, `windows-version`), `build.rs`
+     (`SEEKY_GIT_COMMIT` from `git rev-parse --short=12 HEAD`), engine
+     re-exports (`ORT_LABEL`, `STORE_SCHEMA_VERSION`), and one audited Win32
+     `GlobalMemoryStatusEx` call in `apps/desktop/src-tauri/src/system_info.rs`
+     (following the WP-8.5 `GetSystemPowerStatus` pattern in SPEC-0001 §5.3).
+     Unreadable values show as `unknown`.
+  2. `quality_tier` (ADR-0025) and `ui_locale`: neither has a runtime source
+     yet in the engine or shell startup path. Chosen: keep both omitted rather
+     than faking them, leaving R7 Open (partial) until those sources exist
+     (continuing D-0204).
+  3. Engine `ProcessMemory` (`crates/seeky-engine/src/extraction.rs`) previously
+     read `/proc/self/status` on Linux only and returned `0` on Windows, so
+     `index.summary` logged `rss_mb=0` on Windows. Chosen: add one audited
+     Win32 `K32GetProcessMemoryInfo` call (same `kernel32` pattern, SPEC-0001
+     §5.3) so Windows `index.summary` and the governor memory ceiling receive
+     real working-set bytes.
+- Revert: remove `system_info.rs`, revert `build.rs`/`diagnostics.rs`/`extraction.rs`
+  and the two SPEC-0001 §5.3 rows.
+- Links: [SPEC-0017](../specs/SPEC-0017-local-diagnostics-and-logging.md) R7,
+  R10; [SPEC-0001](../specs/SPEC-0001-workspace-and-crate-boundaries.md) §5.3;
+  D-0204
+
+### D-0207 — Detailed logging, the logs block, and UI notices in the log (2026-12-03)
+- By: claude-opus-5-5, WP-8.6
+- Options and choices, one per open point of SPEC-0017 R6/R14/R15:
+  1. R6 "Detailed logging" while `SEEKY_LOG` is set: (A) merge the two;
+     (B) the switch replaces the filter with `warn,seeky=debug` while on
+     and restores the start filter when off. Chosen: B, the simplest
+     reload; the switch is per run and never persisted.
+  2. Where the R15 actions live: in the Advanced diagnostics disclosure,
+     first, under a "Logs" heading (ADR-0012: diagnostics stay behind the
+     disclosure, no new surface).
+  3. R14 "writes it": the UI logs the keys it actually shows: the App
+     error state and toasts (`errors.*` at `error`, `folders.notice.*` at
+     `info`); the shell checks each key against the en catalog compiled
+     into the binary and logs the key only, never a value.
+  4. R4's sentinel session shows a thin log for indexing: failed
+     extractions and per-file outcomes emit nothing at `info`. That is
+     within R4 (nothing sensitive) and a gap for diagnosis; it is recorded
+     as a follow-up, not added under this spec.
+- Revert: remove `apps/desktop/src-tauri/src/log_commands.rs`, the reload
+  layer in `logging.rs`, and the Settings logs block.
+- Links: [SPEC-0017](../specs/SPEC-0017-local-diagnostics-and-logging.md)
+  R4, R6, R14, R15, R16
+
+### D-0206 — Engine diagnostics events: identities, cadence, and scope (2026-12-03)
+- By: claude-opus-5-5, WP-8.6
+- Options and choices, one per open point of SPEC-0017 R8/R10/R11/R13:
+  1. R13 names "the root's token (R5)", but the R5 key lives in the shell.
+     Chosen: the engine logs the root's opaque engine id (never a path,
+     SPEC-0013 `RootCoverage`), which the shell's diagnostics can map; no
+     key crosses into the engine.
+  2. R13 "never completed a walk": every open reconciles every root
+     (SPEC-0007-R27), so the engine tracks completed walks in memory, from
+     both the reconcile and `reindex`; no store column. A walk that is
+     running suppresses the warning (a long first walk is progress); the
+     5 minutes count from the first check that saw the root (at most one
+     minute after it was added or the engine opened).
+  3. R10 and R13 run on the fast lane's loop, so neither runs while the
+     governor pauses indexing; a summary needs a previous check for its
+     interval, so the first one comes about two minutes into a busy run.
+  4. R11 "p50/p95 per emitted stage" uses each emission's time since its
+     session started (`SearchUpdate.elapsed_ns`), the latency the user
+     sees; counts include cancelled and superseded sessions, and failures
+     count `Failed` outcomes. At most 10 000 samples per stage and window.
+  5. R8 logs a failed model load by error kind only (an error's text may
+     name a path, R4); disk-full and low-disk are logged when the pause
+     begins, not on each retry.
+- Revert: remove the calls into `crates/seeky-engine/src/diagnostics.rs`.
+- Links: [SPEC-0017](../specs/SPEC-0017-local-diagnostics-and-logging.md)
+  R8, R10, R11, R13
+
+### D-0208 — Fit WP-5.12 to independent text sessions, and its open details (2026-12-03)
+- By: claude-opus-5-5, WP-5.12
+- Options: (1) the §5.16 selection key's variant: the component's first
+  variant as written, or the variant `select_variant` picks for CPU (what the
+  engine already looked up and the speed test already recorded under);
+  (2) `WorkloadSplit` after SPEC-0012 v0.10 R52 gave the text embedder one
+  session per workload: report it for the embedder as v0.9 said, or only for
+  the shared-session components R49 now names; (3) a schema-2 envelope that
+  arrives out of order (the push before the command read): append only
+  numbers above the last held, or merge the read and the push by number;
+  (4) keep the "Not measured faster than the CPU" string, or reword it now
+  that unmeasured providers read "Not measured yet".
+- Chosen: (1) the CPU-selected variant, else the first, computed once by
+  `seeky_infer::selection_key`. It is the deployed graph WebGPU also runs
+  (ADR-0053), it is what persisted records already use, and it equals the
+  first variant for every shipped single-variant manifest; §5.16 is
+  corrected. (2) Shared-session components only, as SPEC-0012 v0.10 R49
+  reads: OCR reports it, the reranker selects `Query` only, and the text
+  embedder reports none. The SPEC-0014 §6.4 WP-5.12 row is corrected to
+  match. (3) Merge by number, keeping held events in number order and
+  anchoring `first_seq` on the newest held event: the controller subscribes
+  asynchronously, so a push can precede the read, and dropping the read's
+  older events would lose them; for in-order envelopes this is exactly
+  R98's rule. (4) Reword to "Measured, but not faster than the CPU" (pt
+  "Medido, mas não mais rápido que a CPU"), the confusion that started
+  D-0191.
+- Revert: (1) key the first variant in `selection_key`; (2) add
+  `WorkloadSplit` to the text embedder's reported refusals; (3) drop
+  incoming numbers at or below the last held; (4) restore the string.
+- Links: SPEC-0012 v0.10 §5.16, R49, R52; SPEC-0014 v0.12 R98, §6.4;
+  D-0191, D-0197, D-0199
+
+### D-0205 — Coverage of a folder nothing was indexed from (2026-12-03)
+- By: maintainer, in chat ("implement F4 then F3", with the plan §16 F3 row
+  "amend the empty-root rule"); recorded by claude-opus-5-5
+- Options: (A) change SPEC-0013-R19 so the engine reports `0.0` or "not
+  scanned" for a never-walked root, which needs a per-root walk marker and a
+  store migration; (B) keep the engine value and have the desktop show "no
+  documents indexed yet" for a root with no indexed document and no
+  passages, amending SPEC-0014-R32 only.
+- Chosen: B. R19's number is truthful (nothing to embed is fully embedded)
+  and Implemented; what misled was the desktop reading it as "fully
+  embedded 100 %" for a folder with no document. The root's document count
+  is already in the projection, so no engine, store, or IPC change is
+  needed. A walked folder with no supported file also reads "no documents
+  indexed yet", which stays true until a file is added. SPEC-0014 goes to
+  v0.13; R32 stays Open.
+- Revert: drop the `not_indexed` state from `coverageView` and restore the
+  v0.12 R32 text.
+- Links: [SPEC-0014](../specs/SPEC-0014-desktop-experience.md) R32;
+  `apps/desktop/src/indexing/status.ts`; plan §16 F3
+
+### D-0204 — Startup record with the fields the engine exposes (2026-12-03)
+- By: claude-opus-5-5, WP-8.6
+- Options: (A) hold R7 until every §4.3 field has a source; (B) emit the
+  fields the engine already exposes now, under the §4.3 names, and leave R7
+  Open for the rest; (C) emit the missing fields as `unknown`.
+- Chosen: B. The OS, CPU, GPU, NPU and power fields come from
+  `HardwareProfile`; providers, model and counts from `EngineStatus` and
+  coverage. `os_version` and RAM need an OS query (`unsafe` FFI in the shell,
+  which SPEC-0001 §5.3 does not exempt), and `ort_version`, `quality_tier`,
+  `store_schema_version`, `ui_locale`, `data_dir_free_mb` and `git_commit`
+  have no public engine or build read yet. Faking them as `unknown` (C)
+  would make a parser trust a field that never carries data. The record is
+  emitted by the shell, after the engine opens, on its own thread so the
+  hardware probe never delays the first window; `models` is one
+  `role:id:backend:device:readiness` value.
+- Revert: remove `diagnostics::spawn_startup_record` from `lib.rs`.
+- Links: [SPEC-0017](../specs/SPEC-0017-local-diagnostics-and-logging.md)
+  R7, §4.3; `apps/desktop/src-tauri/src/diagnostics.rs`
+
+### D-0203 — Log filter syntax and writer without new crates (2026-12-03)
+- By: claude-opus-5-5, WP-8.6
+- Options: (A) `EnvFilter` for `SEEKY_LOG` and `tracing-appender` for files,
+  as SPEC-0017 v0.1 §4.2/§4.4 said; (B) `Targets` for `SEEKY_LOG` and an
+  in-tree rotating writer.
+- Chosen: B. `EnvFilter` needs the `env-filter` feature, which adds
+  `matchers` (not in the lock), and `tracing-appender` rolls by time only, so
+  R3's 10 MiB file cap would need a writer of our own anyway. `Targets`
+  covers what R6 asks (per-target levels, prefix match, default level) with
+  the features already in the workspace. SPEC-0017 v0.2 records the syntax;
+  no requirement's intent changes.
+- Revert: enable `env-filter`, parse `SEEKY_LOG` with `EnvFilter`, and amend
+  §4.2 back.
+- Links: [SPEC-0017](../specs/SPEC-0017-local-diagnostics-and-logging.md)
+  §4.2, §4.4; `apps/desktop/src-tauri/src/logging.rs`
+
+### D-0202 — Accept SPEC-0017 local diagnostics (2026-12-03)
+- By: maintainer, in chat ("ADR-0029 is accepted (mark it accepted)", read
+  as accepting the SPEC-0017 draft under ADR-0029); recorded by
+  claude-opus-5-5
+- Options: accept v0.1 as written; send it to a delegated reviewer first.
+- Chosen: accept v0.1 as written. The maintainer accepted it directly, which
+  ADR-0029 allows without a delegated reviewer. WP-8.6 is added to Phase 8.
+  The open questions keep their defaults (Q1 paths always tokens, Q2 no
+  native minidumps, Q3 7 days / 50 MiB).
+- Revert: set SPEC-0017 back to Draft and remove the WP-8.6 rows.
+- Links: [SPEC-0017](../specs/SPEC-0017-local-diagnostics-and-logging.md),
+  [plan §15](seeky-implementation-plan.md)
+
 ### D-0201 — Timestamp the Instant emission in the startup benchmark (2026-12-03)
 
 - By: Codex, PERF-5 / PERF-8.

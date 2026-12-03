@@ -91,6 +91,12 @@ export const COMMANDS = {
   revealDocument: "reveal_document",
   // SPEC-0014 §4.18 / R88: the OS icon for a file type, by extension only.
   getFileTypeIcon: "get_file_type_icon",
+  // SPEC-0017 R6, R14, R15: the local log's desktop surface.
+  logUiEvent: "log_ui_event",
+  getDiagnosticsText: "get_diagnostics_text",
+  openLogsFolder: "open_logs_folder",
+  getDetailedLogging: "get_detailed_logging",
+  setDetailedLogging: "set_detailed_logging",
   startSearch: "start_search",
   cancelSearch: "cancel_search",
   getCapabilities: "get_capabilities",
@@ -247,6 +253,9 @@ export function parseHistoryEntry(value: unknown): SearchHistoryEntry | null {
 }
 
 /** The diagnostics and snapshot subset the settings controller depends on. */
+/** The levels `log_ui_event` accepts (SPEC-0017-R14). */
+export type UiLogLevel = "info" | "warn" | "error";
+
 export interface SettingsApi {
   /** R42: `EngineConfigSnapshot`, read only when the disclosure opens. */
   configSnapshot(): Promise<ConfigSnapshotView>;
@@ -275,6 +284,17 @@ export interface SettingsApi {
   getOcrEnabled(): Promise<boolean>;
   /** WP-3.8 slice 4 (ADR-0049): persist `ocr.enabled`. */
   setOcrEnabled(enabled: boolean): Promise<boolean>;
+  /**
+   * SPEC-0017-R15: the redacted log excerpt "Copy diagnostics" puts on the
+   * clipboard. Nothing is sent anywhere (R16).
+   */
+  getDiagnosticsText?(): Promise<string>;
+  /** SPEC-0017-R15: reveal the log folder; never opens a file. */
+  openLogsFolder?(): Promise<void>;
+  /** SPEC-0017-R6: whether "Detailed logging" is on for this run. */
+  getDetailedLogging?(): Promise<boolean>;
+  /** SPEC-0017-R6: turn "Detailed logging" on or off for this run only. */
+  setDetailedLogging?(enabled: boolean): Promise<boolean>;
   /** R62: persist dismissal of the GPU-tier offer. Nothing is downloaded. */
   dismissWebgpuPackOffer(): Promise<boolean>;
   /** R62: clear the dismissal so the engine may raise the offer again. */
@@ -337,6 +357,12 @@ export interface DesktopApi
   getFileTypeIcon(extension: string): Promise<Uint8Array>;
   /** The native folder dialog; a component only passes the localized title. */
   pickFolder(title: string): Promise<string | null>;
+  /**
+   * SPEC-0017-R14: write one shown error or notice key to the local log. The
+   * shell rejects any key outside the en catalog's `errors.*` and
+   * `folders.notice.*`; only the key is sent, never its values.
+   */
+  logUiEvent(level: UiLogLevel, key: string): Promise<void>;
   onIndexProgress(
     listener: (progress: IndexProgress) => void,
   ): Promise<Unsubscribe>;
@@ -455,6 +481,37 @@ export function createDesktopApi(transport: DesktopTransport): DesktopApi {
     },
     async revealDocument(documentId) {
       await transport.invoke<void>(COMMANDS.revealDocument, { id: documentId });
+    },
+    async logUiEvent(level, key) {
+      await transport.invoke<void>(COMMANDS.logUiEvent, { level, key });
+    },
+    async getDiagnosticsText() {
+      const value = await transport.invoke<unknown>(
+        COMMANDS.getDiagnosticsText,
+      );
+      if (typeof value !== "string") {
+        throw new Error("get_diagnostics_text returned no text");
+      }
+      return value;
+    },
+    async openLogsFolder() {
+      await transport.invoke<void>(COMMANDS.openLogsFolder);
+    },
+    async getDetailedLogging() {
+      const value = await transport.invoke<unknown>(
+        COMMANDS.getDetailedLogging,
+      );
+      return value === true;
+    },
+    async setDetailedLogging(enabled) {
+      const value = await transport.invoke<unknown>(
+        COMMANDS.setDetailedLogging,
+        { enabled },
+      );
+      if (typeof value !== "boolean") {
+        throw new Error("set_detailed_logging returned no value");
+      }
+      return value;
     },
     async getFileTypeIcon(extension) {
       // A raw `tauri::ipc::Response` reaches `invoke` as an ArrayBuffer

@@ -9,7 +9,7 @@ use crate::indexing::{
 };
 use crate::provider::{
     ProviderEvents, ProviderRuntime, ProviderSettings, SessionDecision, backend_policy,
-    cpu_only_availability, parse_policy_or_error, policy_setting, session_decision,
+    cpu_only_availability, parse_policy_or_error, policy_setting, refusal_events, session_decision,
 };
 use crate::session::{
     SearchSession, SessionError, SessionOutcome, SessionRegistry, SessionState, next_session_id,
@@ -22,13 +22,14 @@ use seeky_core::{
     GovernorCeilings, HardwareProfile, HitSnippet, IndexHealth, IndexProgress, IndexSummary,
     MeasurementTable, MetadataFilter, PlatformArch, PlatformOs, ProviderAvailability,
     ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId, ProviderKind,
-    ProviderPolicy, ProvisionCapabilities, QueryCacheConfig, QueryEmbeddingProbe,
+    ProviderPolicy, ProviderRefusal, ProvisionCapabilities, QueryCacheConfig, QueryEmbeddingProbe,
     QueryEmbeddingTiming, RankedOutcome, RankingConfig, ReindexScope, ResolvedFilter, Root,
     RootCoverage, RootId, SearchMode, SearchOptions, SearchOutcome, SearchRequest, SearchResponse,
-    SearchSessionOptions, SearchTelemetry, SearchUpdate, SessionConfig, SessionId, Supersession,
-    TextEmbedder,
+    SearchSessionOptions, SearchTelemetry, SearchUpdate, SequencedProviderEventSink, SessionConfig,
+    SessionId, Supersession, TextEmbedder, Workload,
 };
 use seeky_infer::{ModelRegistry, OrtRuntimeConfig};
+use seeky_infer::{SelectionComponent, SelectionKey, selection_key};
 use seeky_provision::{
     BuildKind, InstalledAssets, ProvisionOutcome, ProvisionSnapshot, SemanticParity, TargetProfile,
 };
@@ -1107,6 +1108,36 @@ fn session_decision_for(
     )
 }
 
+fn effective_power(
+    governor_power: seeky_core::PowerSource,
+    profile_power: seeky_core::PowerState,
+) -> seeky_core::PowerState {
+    match governor_power {
+        seeky_core::PowerSource::Ac => seeky_core::PowerState::Ac,
+        seeky_core::PowerSource::Battery => seeky_core::PowerState::Battery,
+        seeky_core::PowerSource::Unknown => profile_power,
+    }
+}
+
+fn indexing_accelerator_allowed(
+    status: &seeky_core::GovernorStatus,
+    profile: Option<&seeky_core::HardwareProfile>,
+    settings: &ProviderSettings,
+    backend: Backend,
+) -> bool {
+    if status.hint().allow_discrete_gpu {
+        return true;
+    }
+    let discrete = profile.is_some_and(|profile| profile.gpus.iter().any(|gpu| gpu.is_discrete));
+    if !discrete {
+        return true;
+    }
+    let profile_power = profile.map_or(seeky_core::PowerState::Unknown, |profile| profile.power);
+    let power = effective_power(status.power, profile_power);
+    settings.policy_for(backend) != ProviderPolicy::Auto
+        || (power == seeky_core::PowerState::Ac && settings.use_gpu_for_background_indexing)
+}
+
 fn session_decision_for_workload(
     state: &Inner,
     registry: &Arc<ModelRegistry>,
@@ -1119,11 +1150,7 @@ fn session_decision_for_workload(
     let mut snapshot = provider_snapshot(state, Some(registry));
     let governor_status = state.control.mode();
     if let Some(profile) = snapshot.profile.as_mut() {
-        profile.power = match governor_status.power {
-            seeky_core::PowerSource::Ac => seeky_core::PowerState::Ac,
-            seeky_core::PowerSource::Battery => seeky_core::PowerState::Battery,
-            seeky_core::PowerSource::Unknown => profile.power,
-        };
+        profile.power = effective_power(governor_status.power, profile.power);
     }
     let runtime = ProviderRuntime {
         profile: snapshot.profile.as_ref(),
@@ -1144,34 +1171,54 @@ fn session_decision_for_workload(
 fn indexing_embedder_power(state: &Inner, embedder: &dyn TextEmbedder) {
     embedder.refresh_indexing_power_permission(&|| {
         let status = state.control.mode();
-        if status.hint().allow_discrete_gpu {
-            return true;
-        }
-        let discrete = state.provider_profile.read().is_ok_and(|profile| {
-            profile.as_ref().is_some_and(|profile| {
-                profile
-                    .gpus
-                    .iter()
-                    .any(|gpu| gpu.device_index == 0 && gpu.is_discrete)
-            })
-        });
-        if !discrete {
-            return true;
-        }
+        let profile = state
+            .provider_profile
+            .read()
+            .ok()
+            .and_then(|profile| profile.clone());
         let backend = backend_from_state(state).unwrap_or(Backend::Auto);
         state.provider_settings.read().is_ok_and(|settings| {
-            settings.policy_for(backend) != ProviderPolicy::Auto
-                || (status.power == seeky_core::PowerSource::Ac
-                    && settings.use_gpu_for_background_indexing)
+            indexing_accelerator_allowed(&status, profile.as_ref(), &settings, backend)
         })
     });
 }
 
-/// Report the engine-side refusals that kept a component on CPU (SPEC-0012-R11).
-fn report_provider_refusals(state: &Inner, decision: &SessionDecision) {
-    for (provider, reason) in &decision.refusals {
-        state.provider_events.emit_refusal_once(*provider, *reason);
+/// Report the refusals of one load decision, scoped to the component about to
+/// load (SPEC-0012-R11, R47). Reported with every load decision, never once
+/// per process, so a changed reason or an evicted event is reported again.
+fn report_provider_refusals(
+    state: &Inner,
+    refusals: &[(Workload, ProviderId, ProviderRefusal)],
+    key: &SelectionKey,
+) {
+    state.provider_events.emit_all(refusal_events(
+        refusals,
+        &key.model_id,
+        &key.revision,
+        &key.component,
+    ));
+}
+
+/// The post-measurement rebuild step of the speed test (SPEC-0012-R51).
+///
+/// Drops the cached text embedder and runs `load`, the same load a search
+/// would make next (in production [`ensure_engine`]: same lock, R6 bound,
+/// parity check, SPEC-0013-R17 reporting), so the next `ProviderSelected`
+/// reflects the configured policy and the new measurements. A failure adds no
+/// failure state: it is logged, the report is returned intact, and the next
+/// search or indexing job retries the load.
+fn rebuild_after_measurement<T>(
+    report: T,
+    embedder: &Mutex<Option<Arc<dyn TextEmbedder>>>,
+    load: impl FnOnce() -> Result<()>,
+) -> T {
+    if let Ok(mut slot) = embedder.lock() {
+        *slot = None;
     }
+    if let Err(error) = load() {
+        tracing::debug!(error = %error, "post-measurement embedder load failed");
+    }
+    report
 }
 
 fn ensure_engine(state: &Inner) -> Result<()> {
@@ -1195,15 +1242,18 @@ fn ensure_engine(state: &Inner) -> Result<()> {
         .read()
         .map(|settings| settings.clone())
         .unwrap_or_default();
-    let revision = manifest.manifest().revision.clone();
-    let variant_id = manifest
-        .text_component()
-        .and_then(|component| seeky_infer::select_variant(component, ProviderKind::Cpu))
-        .map(|variant| variant.variant_id.clone())
-        .unwrap_or_default();
-    let decision =
-        session_decision_for(state, &registry, &settings, backend, &revision, &variant_id);
-    report_provider_refusals(state, &decision);
+    let key = selection_key(manifest.manifest(), SelectionComponent::TextEmbedder);
+    let decision = session_decision_for(
+        state,
+        &registry,
+        &settings,
+        backend,
+        &key.revision,
+        &key.variant_id,
+    );
+    // The text embedder serves each workload from its own session (R52), so
+    // a split selection is not a refusal here.
+    report_provider_refusals(state, &decision.refusals, &key);
     let hint = state.control.status().governor.hint();
     let mut config = session_config_with_hint(decision.policy, hint);
     config.indexing_provider_policy = decision.indexing_policy;
@@ -1214,12 +1264,15 @@ fn ensure_engine(state: &Inner) -> Result<()> {
             // the semantic capability becomes `Failed` and keeps lexical search
             // (SPEC-0013-R17, R21).
             report_semantic_parity(state, backend, false);
-            return Err(error.into());
+            let error = EngineError::from(error);
+            crate::diagnostics::model_load_failed(&key.revision, &error);
+            return Err(error);
         }
     };
     let descriptor = embedder.descriptor().clone();
     *slot = Some(embedder);
     drop(slot);
+    crate::diagnostics::model_loaded(&descriptor);
     ensure_semantic_generation(&state.store, &descriptor, analyzer_policy(state))?;
     // A restart with a `building` generation resumes it rather than starting
     // over, and fills only what is still missing (SPEC-0006-R38).
@@ -1281,24 +1334,21 @@ fn install_reranker_pack(state: &Inner, pack: crate::rerank::RerankPackConfig) {
         .map(|settings| settings.clone())
         .unwrap_or_default();
     let backend = backend_from_state(state).unwrap_or(Backend::Cpu);
-    let (rev, var) = pack
+    let key = pack
         .dir
         .as_deref()
         .and_then(|dir| registry.inspect_manifest(dir, false).ok())
-        .map(|manifest| {
-            let rev = manifest.manifest().revision.clone();
-            let var = manifest
-                .manifest()
-                .components
-                .first()
-                .and_then(|c| c.variants.first())
-                .map(|v| v.variant_id.clone())
-                .unwrap_or_default();
-            (rev, var)
-        })
+        .map(|manifest| selection_key(manifest.manifest(), SelectionComponent::FirstComponent));
+    let (rev, var) = key
+        .as_ref()
+        .map(|key| (key.revision.clone(), key.variant_id.clone()))
         .unwrap_or_default();
+    // The reranker serves queries only, so only `Query` is selected (R49).
     let decision =
         session_decision_for_workload(state, &registry, &settings, backend, &rev, &var, false);
+    if let Some(key) = &key {
+        report_provider_refusals(state, &decision.shared_session_refusals(), key);
+    }
     let loader =
         crate::rerank::RegistryRerankLoader::new(&registry, session_config_for(decision.policy));
     let instance = {
@@ -2089,8 +2139,11 @@ impl Engine {
     /// `EngineEvents` method. The sink receives every `ProviderEvent` the
     /// provider layer emits; a caller that cannot subscribe polls
     /// [`Engine::provider_diagnostics`].
+    ///
+    /// Each event arrives with its process-monotonic sequence number, in
+    /// sequence order (SPEC-0012-R47).
     #[doc(hidden)]
-    pub fn set_provider_event_sink(&self, sink: Arc<dyn ProviderEventSink>) {
+    pub fn set_provider_event_sink(&self, sink: Arc<dyn SequencedProviderEventSink>) {
         self.inner.provider_events.install(sink);
         if let Some(registry) = self
             .inner
@@ -2255,11 +2308,8 @@ impl Engine {
             ocr_dir.as_deref(),
             min_improvement,
         )?;
-        // Invalidate cached sessions so `Auto` picks up the newly persisted
+        // Rebuild cached sessions so `Auto` picks up the newly persisted
         // measurements without requiring a restart.
-        if let Ok(mut slot) = self.inner.engine.lock() {
-            *slot = None;
-        }
         let reranker_loaded = self
             .inner
             .reranker
@@ -2275,11 +2325,13 @@ impl Engine {
         if self.inner.ocr.active_identity().is_some() {
             let _ = self.load_installed_ocr_inner(true);
         }
-        // Publish the runtime choices after the probe sessions have finished.
-        if let Err(error) = ensure_engine(&self.inner) {
-            tracing::debug!(error = %error, "post-benchmark text embedder load failed");
-        }
-        Ok(report)
+        // Publish the runtime choices after the probe sessions have finished
+        // (SPEC-0012-R51).
+        Ok(rebuild_after_measurement(
+            report,
+            &self.inner.engine,
+            || ensure_engine(&self.inner),
+        ))
     }
 
     /// Change the provider policy from its setting string
@@ -2304,8 +2356,8 @@ impl Engine {
 
     /// Persist `providers.use_gpu_for_background_indexing` (SPEC-0012-R9).
     ///
-    /// Does not register an execution provider, load a GPU library, or change
-    /// which provider `Auto` selects.
+    /// When the value changes under `Auto`, invalidates the cached text
+    /// embedder and wakes the scheduler so indexing re-evaluates its provider.
     ///
     /// # Errors
     ///
@@ -2553,23 +2605,18 @@ impl Engine {
             .map(|settings| settings.clone())
             .unwrap_or_default();
         let backend = backend_from_state(&self.inner).unwrap_or(Backend::Cpu);
-        let revision = manifest.manifest().revision.clone();
-        let variant_id = manifest
-            .manifest()
-            .components
-            .first()
-            .and_then(|component| component.variants.first())
-            .map(|variant| variant.variant_id.clone())
-            .unwrap_or_default();
+        let key = selection_key(manifest.manifest(), SelectionComponent::FirstComponent);
         let decision = session_decision_for(
             &self.inner,
             &registry,
             &settings,
             backend,
-            &revision,
-            &variant_id,
+            &key.revision,
+            &key.variant_id,
         );
-        report_provider_refusals(&self.inner, &decision);
+        // OCR shares one session configuration across workloads, so a split
+        // selection serves CPU and reports `WorkloadSplit` (R49).
+        report_provider_refusals(&self.inner, &decision.shared_session_refusals(), &key);
         let engine =
             registry.load_ocr_engine(&manifest, &session_config_for(decision.shared_policy()))?;
         self.install_ocr_engine(engine)?;
@@ -3891,6 +3938,8 @@ impl Engine {
                 state.shutdown_timed_out();
             }
         }
+        // SPEC-0017-R11: the searches of the last window, before the lanes stop.
+        self.inner.sessions.flush_search_summary();
         // SPEC-0007-R38: cancel the lanes within the budget, then drain the
         // writer; unfinished jobs stay pending and replay next session.
         let _ = self.inner.control.shutdown(budget);
@@ -4723,6 +4772,86 @@ mod tests {
         directory
     }
 
+    /// A text embedder that only reports which provider loaded it (R51).
+    struct ProviderTaggedEmbedder(seeky_core::ActiveModelDescriptor);
+
+    impl ProviderTaggedEmbedder {
+        fn loaded_on(provider: ProviderKind) -> Arc<dyn TextEmbedder> {
+            let mut descriptor = crate::test_model::fake_descriptor_for_cache_test();
+            descriptor.provider = provider;
+            Arc::new(Self(descriptor))
+        }
+    }
+
+    impl TextEmbedder for ProviderTaggedEmbedder {
+        fn descriptor(&self) -> &seeky_core::ActiveModelDescriptor {
+            &self.0
+        }
+        fn dimension(&self) -> u32 {
+            4
+        }
+        fn embed_query(
+            &self,
+            _text: &str,
+        ) -> std::result::Result<seeky_core::TaggedVector, seeky_core::InferError> {
+            Err(seeky_core::InferError::Cancelled)
+        }
+        fn embed_passages(
+            &self,
+            _passages: &[&str],
+            _cancel: &seeky_core::CancelToken,
+        ) -> std::result::Result<Vec<seeky_core::TaggedVector>, seeky_core::InferError> {
+            Err(seeky_core::InferError::Cancelled)
+        }
+        fn apply_governor_hint(
+            &self,
+            _hint: seeky_core::GovernorHint,
+        ) -> std::result::Result<(), seeky_core::InferError> {
+            Ok(())
+        }
+    }
+
+    // SPEC-0012-R51: after the speed test the cached embedder (built before the
+    // new measurements) is dropped and the ordinary load runs, so the embedder
+    // in use is the one the configured policy now selects.
+    #[test]
+    fn post_measurement_rebuild_loads_the_embedder_under_the_policy() {
+        let slot: Mutex<Option<Arc<dyn TextEmbedder>>> =
+            Mutex::new(Some(ProviderTaggedEmbedder::loaded_on(ProviderKind::Cpu)));
+        let mut loads = 0;
+        let report = rebuild_after_measurement("report", &slot, || {
+            loads += 1;
+            let mut held = slot.lock().expect("slot");
+            assert!(held.is_none(), "the stale embedder is dropped first");
+            // The load under the configured policy, as `ensure_engine` makes it.
+            *held = Some(ProviderTaggedEmbedder::loaded_on(ProviderKind::WebGpu));
+            Ok(())
+        });
+        assert_eq!(report, "report");
+        assert_eq!(loads, 1, "exactly one rebuild load");
+        let held = slot.lock().expect("slot");
+        assert_eq!(
+            held.as_ref().map(|embedder| embedder.descriptor().provider),
+            Some(ProviderKind::WebGpu)
+        );
+    }
+
+    // SPEC-0012-R51: a failed rebuild adds no failure state; the report is
+    // returned intact and the next search retries the load.
+    #[test]
+    fn speed_test_report_survives_a_failed_rebuild() {
+        let slot: Mutex<Option<Arc<dyn TextEmbedder>>> =
+            Mutex::new(Some(ProviderTaggedEmbedder::loaded_on(ProviderKind::Cpu)));
+        let report = rebuild_after_measurement(vec![1_u8, 2, 3], &slot, || {
+            Err(EngineError::ModelUnavailable("parity rejected".into()))
+        });
+        assert_eq!(report, vec![1, 2, 3], "the report is intact");
+        assert!(
+            slot.lock().expect("slot").is_none(),
+            "nothing stale stays cached; the next search loads again"
+        );
+    }
+
     // SPEC-0002-R44: the cache key includes the vector-space identity, so two
     // spaces never share an embedding.
     #[test]
@@ -5040,5 +5169,67 @@ mod tests {
         assert_eq!(find("C:/docs/new-name.txt"), Some(ChangeKind::Upsert));
         assert_eq!(find("C:/docs/old-any.txt"), Some(ChangeKind::Remove));
         assert_eq!(find("C:/docs/new-any.txt"), Some(ChangeKind::Upsert));
+    }
+
+    #[test]
+    fn indexing_power_permission_falls_back_to_profile_and_checks_all_discrete_gpus() {
+        let hybrid_profile = |power| seeky_core::HardwareProfile {
+            os: seeky_core::Os::Windows,
+            arch: seeky_core::Arch::X86_64,
+            cpu: seeky_core::CpuInfo {
+                isa: seeky_core::CpuIsaLevel::Avx2,
+                physical_cores: 8,
+                logical_cores: 16,
+            },
+            gpus: vec![
+                seeky_core::GpuInfo {
+                    vendor: seeky_core::GpuVendor::Intel,
+                    device_index: 0,
+                    is_discrete: false,
+                },
+                seeky_core::GpuInfo {
+                    vendor: seeky_core::GpuVendor::Nvidia,
+                    device_index: 1,
+                    is_discrete: true,
+                },
+            ],
+            npus: vec![],
+            power,
+            probed: seeky_core::ProbeCompleteness::Complete,
+        };
+        let settings = ProviderSettings {
+            use_gpu_for_background_indexing: true,
+            ..ProviderSettings::default()
+        };
+        let unknown_governor = seeky_core::GovernorStatus {
+            mode: seeky_core::GovernorMode::Default,
+            power: seeky_core::PowerSource::Unknown,
+            ..seeky_core::GovernorStatus::default()
+        };
+        // Unknown governor power falls back to profile.power (AC), matching session_decision.
+        assert!(indexing_accelerator_allowed(
+            &unknown_governor,
+            Some(&hybrid_profile(seeky_core::PowerState::Ac)),
+            &settings,
+            Backend::Auto,
+        ));
+        assert!(!indexing_accelerator_allowed(
+            &unknown_governor,
+            Some(&hybrid_profile(seeky_core::PowerState::Battery)),
+            &settings,
+            Backend::Auto,
+        ));
+        // Hybrid laptop on battery must refuse discrete GPU even when device_index == 0 is integrated.
+        let battery_governor = seeky_core::GovernorStatus {
+            mode: seeky_core::GovernorMode::Default,
+            power: seeky_core::PowerSource::Battery,
+            ..seeky_core::GovernorStatus::default()
+        };
+        assert!(!indexing_accelerator_allowed(
+            &battery_governor,
+            Some(&hybrid_profile(seeky_core::PowerState::Ac)),
+            &settings,
+            Backend::Auto,
+        ));
     }
 }

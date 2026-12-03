@@ -1,9 +1,9 @@
 // SPEC-0014-R52: the preview's primary action calls `open_document` and its
 // secondary action calls `reveal_document`; both carry only the document id,
-// never a path.
+// never a path; the webview gains no opener, shell, or filesystem permission.
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { readFile, readdir } from "node:fs/promises";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, test } from "node:test";
 
@@ -84,4 +84,51 @@ describe("preview file actions (SPEC-0014 R52)", () => {
       false,
     );
   });
+
+  test("no_opener_or_fs_permission_is_added", async () => {
+    // The shell opens and reveals files itself, behind the two narrow
+    // commands; the webview gets no opener, shell, or filesystem reach.
+    const forbidden = /^(?:opener|fs|shell)(?::|$)/;
+    const capabilitiesDir = join(desktop, "src-tauri", "capabilities");
+    for (const name of await readdir(capabilitiesDir)) {
+      if (!name.endsWith(".json")) continue;
+      const capability = JSON.parse(
+        await readFile(join(capabilitiesDir, name), "utf8"),
+      ) as { permissions?: (string | { identifier: string })[] };
+      for (const permission of capability.permissions ?? []) {
+        const id =
+          typeof permission === "string" ? permission : permission.identifier;
+        assert.equal(forbidden.test(id), false, `${name} grants ${id}`);
+      }
+    }
+
+    // No webview binding for those plugins is installed or imported.
+    const pkg = JSON.parse(
+      await readFile(join(desktop, "package.json"), "utf8"),
+    ) as Record<string, Record<string, string> | undefined>;
+    const plugin = /^@tauri-apps\/plugin-(?:opener|fs|shell)$/;
+    for (const field of ["dependencies", "devDependencies"]) {
+      for (const dependency of Object.keys(pkg[field] ?? {})) {
+        assert.equal(plugin.test(dependency), false, dependency);
+      }
+    }
+    for (const file of await sourceFiles(srcDir)) {
+      const text = await readFile(file, "utf8");
+      assert.equal(
+        /@tauri-apps\/plugin-(?:opener|fs|shell)/.test(text),
+        false,
+        `${relative(srcDir, file)} imports an opener, fs, or shell plugin`,
+      );
+    }
+  });
 });
+
+async function sourceFiles(dir: string): Promise<string[]> {
+  const out: string[] = [];
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...(await sourceFiles(path)));
+    else if (/\.(?:ts|tsx)$/.test(entry.name)) out.push(path);
+  }
+  return out;
+}

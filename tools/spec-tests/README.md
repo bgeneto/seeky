@@ -12,8 +12,18 @@ python tools/spec-tests/spec_tests.py --json
 
 A name from a spec's §6.1 table is **enforced** when at least one requirement it
 verifies is `Implemented` in that spec's §3. The name must then exist as code: a
-Rust `fn name`, a Python `def name`, or a quoted test title in `test(...)` /
-`it(...)`. A mention in prose or a comment does not count.
+Rust `fn name`, a Rust integration test target `tests/name.rs`, a Python
+`def name`, or a quoted test title in `test(...)` / `it(...)`. A mention in
+prose or a comment does not count.
+
+§6.1 runs to the next `##` or `###` heading, so tables under `####`
+subheadings count. In a row's first cell, a `†` marker, a parenthesised note
+(and any backticked token inside it), and anything after a `;` or `: ` are
+annotations; the rest is split at ` + `, and each part that holds only
+backticked names and the kind words (`unit`, `integration`, `inspection`, …)
+contributes its names. A part with other words is prose and names nothing. A
+table whose header starts with `Manual` lists checks a person performs and is
+never enforced.
 
 `--check` fails on two things, both of them gaps a review should not have to
 find:

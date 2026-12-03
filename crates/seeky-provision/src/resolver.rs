@@ -128,10 +128,11 @@ impl InstalledAssets {
     /// The embedding-model directory of the installed set (SPEC-0013-R22).
     ///
     /// The directory is what a Model Manifest v1 load takes, and its
-    /// `model.json` is the pin the manifest carries (R1). A pack may nest its
-    /// files below the asset directory (the published packs place `model.json`
-    /// under `models/<kind>/<name>/<revision>/`), so the manifest directory is
-    /// the one that holds the installed `model.json`, never the asset root.
+    /// `model.json` is the pin the manifest carries (R1). A record written by
+    /// an older build may still nest its files below the asset directory
+    /// (older packs placed `model.json` under
+    /// `models/<kind>/<name>/<revision>/`), so the manifest directory is the
+    /// one that holds the installed `model.json`, never the asset root.
     #[must_use]
     pub fn embedding_model_dir(&self) -> Option<PathBuf> {
         self.model_json_dir(AssetClass::EmbeddingModel)

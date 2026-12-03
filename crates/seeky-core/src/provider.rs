@@ -224,7 +224,8 @@ pub enum ProviderRefusal {
     ParityFailed,
     /// A recorded budget was exceeded (R3 peak RSS, R6 warm start).
     BudgetExceeded,
-    /// No measurement shows it faster than CPU, or none exists (R4).
+    /// Both it and CPU were measured, and it did not beat CPU by
+    /// `providers.auto_min_improvement` (R4, R48).
     NotFasterThanCpu,
     /// The power policy forbids it for this workload (R9).
     PowerPolicy,
@@ -232,6 +233,12 @@ pub enum ProviderRefusal {
     LoadFailed,
     /// The EP binary's ADR-0022 status is not `allowed` (R30).
     LicenceRefused,
+    /// No measurement record exists for its tuple, or the tuple has no CPU
+    /// baseline, so nothing can show it faster (R48).
+    NotMeasured,
+    /// It won one workload of a component whose load selected both, and the
+    /// engine serves that component on one provider, so CPU serves it (R49).
+    WorkloadSplit,
 }
 
 /// What the installed asset set and the process can currently offer (§4.2).
@@ -573,13 +580,13 @@ pub fn select_with(
                     inputs.workload,
                 ) else {
                     // No measurement for this tuple: CPU-only until one exists
-                    // (R4, §5.3 step 3).
-                    refused.push((provider.id, ProviderRefusal::NotFasterThanCpu));
+                    // (R4, §5.3 step 3), reported as not measured (R48).
+                    refused.push((provider.id, ProviderRefusal::NotMeasured));
                     continue;
                 };
                 let Some(cpu_record) = cpu_record else {
-                    // Without a CPU baseline nothing can be shown faster.
-                    refused.push((provider.id, ProviderRefusal::NotFasterThanCpu));
+                    // Without a CPU baseline nothing can be shown faster (R48).
+                    refused.push((provider.id, ProviderRefusal::NotMeasured));
                     continue;
                 };
                 let improvement = record.metric.improvement_over(&cpu_record.metric);
@@ -629,7 +636,7 @@ pub fn select_with(
 
 /// Schema version of [`ProviderDiagnostics`]; a new event variant bumps it
 /// (SPEC-0012-R11).
-pub const PROVIDER_DIAGNOSTICS_SCHEMA_VERSION: u16 = 1;
+pub const PROVIDER_DIAGNOSTICS_SCHEMA_VERSION: u16 = 2;
 
 /// The versioned diagnostic surface: one value a consumer may persist or show.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -637,6 +644,9 @@ pub const PROVIDER_DIAGNOSTICS_SCHEMA_VERSION: u16 = 1;
 pub struct ProviderDiagnostics {
     /// Equals [`PROVIDER_DIAGNOSTICS_SCHEMA_VERSION`] when current.
     pub schema_version: u16,
+    /// Process-monotonic sequence number of `events[0]`; each later event is
+    /// `first_seq + index` (R47). A consumer drops overlap by sequence.
+    pub first_seq: u64,
     /// Retained provider events, oldest first.
     pub events: Vec<ProviderEvent>,
 }
@@ -645,9 +655,24 @@ impl Default for ProviderDiagnostics {
     fn default() -> Self {
         Self {
             schema_version: PROVIDER_DIAGNOSTICS_SCHEMA_VERSION,
+            first_seq: 0,
             events: Vec::new(),
         }
     }
+}
+
+/// The component load and workload a refusal is about (SPEC-0012-R47).
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RefusalScope {
+    /// Model identifier.
+    pub model_id: String,
+    /// Model revision.
+    pub revision: String,
+    /// Component name, as the selection key names it (§5.16).
+    pub component: String,
+    /// The workload the selection was for.
+    pub workload: Workload,
 }
 
 /// Provider diagnostics (SPEC-0012 §4.3). Carries public identifiers only.
@@ -686,6 +711,11 @@ pub enum ProviderEvent {
         provider: ProviderId,
         /// Why.
         reason: ProviderRefusal,
+        /// The component load and workload the refusal is about; `None` is
+        /// reserved for a refusal not tied to one component, and is omitted
+        /// from the JSON (R47).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<RefusalScope>,
     },
     /// A capable discrete GPU was offered once (R10).
     GpuTierOffered {
@@ -713,6 +743,15 @@ pub enum ProviderEvent {
 pub trait ProviderEventSink: Send + Sync {
     /// Receive one provider event.
     fn on_provider_event(&self, event: &ProviderEvent);
+}
+
+/// The engine-to-shell push surface (SPEC-0012-R47, §4.6): each event comes
+/// with the sequence number the engine's retained store gave it, so a pushed
+/// envelope and a command read agree. [`ProviderEventSink`] (from
+/// `seeky-infer` to the engine) is unchanged.
+pub trait SequencedProviderEventSink: Send + Sync {
+    /// Receive one provider event and its sequence number.
+    fn on_provider_event(&self, seq: u64, event: &ProviderEvent);
 }
 
 /// Sink that drops every provider event.

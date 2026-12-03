@@ -97,6 +97,15 @@ export type SettingsState = {
   benchmarkReport: ProviderBenchmarkReport | null;
   /** Localized error key if the speed check failed. */
   benchmarkError: MessageKey | null;
+  /**
+   * SPEC-0017-R6: "Detailed logging" for this run. `null` until read; never
+   * updated optimistically.
+   */
+  detailedLogging: boolean | null;
+  /** SPEC-0017-R15: true once "Copy diagnostics" put the text on the clipboard. */
+  diagnosticsCopied: boolean;
+  /** A failed log action (open folder, copy, switch). */
+  logsError: MessageKey | null;
 };
 
 export interface SettingsController {
@@ -119,6 +128,15 @@ export interface SettingsController {
   resetGpuOffer(): void;
   /** R43: `set_provider_policy` for a new session. No restart. */
   setPolicy(policy: string): Promise<void>;
+  /** SPEC-0017-R6: `set_detailed_logging`; the reply replaces the value. */
+  setDetailedLogging(enabled: boolean): Promise<void>;
+  /** SPEC-0017-R15: reveal the log folder. */
+  openLogsFolder(): Promise<void>;
+  /**
+   * SPEC-0017-R15: read the diagnostics text and hand it to `write` (the
+   * view passes the clipboard). Nothing is sent anywhere.
+   */
+  copyDiagnostics(write: (text: string) => Promise<void>): Promise<void>;
   /** R63: `set_code_indexing`. The reply replaces the shown value. */
   setCodeIndexing(enabled: boolean): Promise<void>;
   /** WP-4.8 / U5 (D-0177): `set_reranking_enabled`. The reply replaces the shown value. */
@@ -190,6 +208,9 @@ export function initialSettingsState(): SettingsState {
     benchmarkRunning: false,
     benchmarkReport: null,
     benchmarkError: null,
+    detailedLogging: null,
+    diagnosticsCopied: false,
+    logsError: null,
   };
 }
 
@@ -340,6 +361,56 @@ export function createSettingsController(
     }
   }
 
+  async function readDetailedLogging() {
+    if (!api.getDetailedLogging) return;
+    try {
+      const detailedLogging = await api.getDetailedLogging();
+      if (!stopped) publish({ ...state, detailedLogging });
+    } catch {
+      if (!stopped) publish({ ...state, detailedLogging: false });
+    }
+  }
+
+  async function setDetailedLogging(enabled: boolean) {
+    if (stopped || !api.setDetailedLogging) return;
+    try {
+      const detailedLogging = await api.setDetailedLogging(enabled);
+      if (!stopped) publish({ ...state, detailedLogging, logsError: null });
+    } catch {
+      if (!stopped) publish({ ...state, logsError: "errors.settings.logs" });
+    }
+  }
+
+  async function openLogsFolder() {
+    if (stopped || !api.openLogsFolder) return;
+    try {
+      await api.openLogsFolder();
+      if (!stopped) publish({ ...state, logsError: null });
+    } catch {
+      if (!stopped) publish({ ...state, logsError: "errors.settings.logs" });
+    }
+  }
+
+  async function copyDiagnostics(write: (text: string) => Promise<void>) {
+    if (stopped || !api.getDiagnosticsText) return;
+    publish({ ...state, diagnosticsCopied: false });
+    try {
+      const text = await api.getDiagnosticsText();
+      await write(text);
+      if (!stopped) {
+        publish({ ...state, diagnosticsCopied: true, logsError: null });
+      }
+    } catch {
+      if (!stopped) {
+        publish({
+          ...state,
+          diagnosticsCopied: false,
+          logsError: "errors.settings.logs",
+        });
+      }
+    }
+  }
+
   async function readOcrEnabled() {
     if (!api.getOcrEnabled) return;
     try {
@@ -421,6 +492,7 @@ export function createSettingsController(
     void readCodeIndexing();
     void readRerankingEnabled();
     void readOcrEnabled();
+    void readDetailedLogging();
     void readSearchHistoryEnabled();
     void readUseGpuForBackgroundIndexing();
   }
@@ -859,6 +931,9 @@ export function createSettingsController(
     setCodeIndexing,
     setRerankingEnabled,
     setOcrEnabled,
+    setDetailedLogging,
+    openLogsFolder,
+    copyDiagnostics,
     requestDisableSearchHistory,
     cancelDisableSearchHistory,
     confirmDisableSearchHistory,

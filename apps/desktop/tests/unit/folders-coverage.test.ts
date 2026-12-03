@@ -207,4 +207,74 @@ describe("per-root semantic coverage (SPEC-0014-R32)", () => {
     );
     resetDom();
   });
+
+  test("unindexed_root_is_not_reported_complete", () => {
+    // Field bug F3 (plan §16): a folder with no indexed document showed
+    // "fully embedded 100 %" because the engine reports `1.0` for a root
+    // with no passages (SPEC-0013-R19). With no document the row says
+    // nothing is indexed yet, with no percentage, bar, or `0 of 0` counts
+    // (SPEC-0014-R32 v0.13, D-0205).
+    const view = foldersView({
+      roots: [sampleRoot({ id: "root-1", documents: 0 })],
+      coverage: [
+        sampleCoverage({
+          root_id: "root-1",
+          generation_id: 3,
+          passages_total: 0,
+          passages_embedded: 0,
+          coverage: 1,
+        }),
+      ],
+      index: sampleIndexStatus(),
+      health: sampleHealth(),
+      capabilities: sampleCapabilities(),
+      provisioning: { assets: [], failure: null },
+      pendingScope: null,
+    });
+    const coverage = view.rows[0]?.coverage;
+    assert.equal(coverage?.state, "not_indexed");
+    assert.equal(coverage?.stateKey, "folders.coverage.notIndexed");
+    assert.equal(coverage?.displayRatio, null, "never 100 %");
+    assert.equal(coverage?.barPercent, null, "no full bar");
+    // The engine's value is still carried verbatim (never estimated).
+    assert.equal(coverage?.ratio, 1);
+
+    renderLocalized(
+      createElement(FoldersScreen, {
+        view,
+        busy: false,
+        onAdd: () => undefined,
+        onRemove: () => undefined,
+        onToggleWatch: () => undefined,
+        onReindexRoot: () => undefined,
+        onReindexAll: () => undefined,
+        onCancel: () => undefined,
+        onPause: () => undefined,
+        onResume: () => undefined,
+        onFullSpeed: () => undefined,
+      }),
+    );
+    assert.ok(screen.getByText(catalog["folders.coverage.notIndexed"]));
+    assert.equal(
+      screen.queryByText(catalog["folders.coverage.complete"]),
+      null,
+      "an unindexed folder is never fully embedded",
+    );
+    assert.equal(document.querySelector(".coverage-percent"), null);
+    assert.equal(document.querySelector(".coverage-bar"), null);
+    assert.equal(document.querySelector(".coverage-counts"), null);
+    resetDom();
+
+    // A root whose documents have no passages (all empty) stays complete.
+    const empty = coverageView(
+      sampleCoverage({
+        generation_id: 3,
+        passages_total: 0,
+        passages_embedded: 0,
+        coverage: 1,
+      }),
+      2,
+    );
+    assert.equal(empty.state, "complete");
+  });
 });

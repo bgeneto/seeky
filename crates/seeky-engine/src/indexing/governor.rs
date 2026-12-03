@@ -374,6 +374,8 @@ impl Governor {
             reason: status.reason,
         };
         self.events.emit(event);
+        // SPEC-0017-R8: the change, in the local log.
+        crate::diagnostics::governor_changed(status);
         tracing::info_span!(
             "index.governor",
             mode = status.mode.as_str(),

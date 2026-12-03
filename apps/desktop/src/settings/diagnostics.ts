@@ -9,7 +9,7 @@
 // with no event is not invented.
 import type { MessageKey } from "../i18n/messages.ts";
 import {
-  PROVIDER_DIAGNOSTICS_SCHEMA_VERSION,
+  SUPPORTED_PROVIDER_DIAGNOSTICS_SCHEMAS,
   type ConfigSnapshotView,
   type ProviderDiagnostics,
   type ProviderEvent,
@@ -44,6 +44,8 @@ export const PROVIDER_REFUSALS: readonly ProviderRefusal[] = [
   "power_policy",
   "load_failed",
   "licence_refused",
+  "not_measured",
+  "workload_split",
 ];
 
 /** The stable identifier of a provider; never translated (R48). */
@@ -91,6 +93,10 @@ export function refusalKey(reason: ProviderRefusal): MessageKey {
       return "settings.provider.refusal.loadFailed";
     case "licence_refused":
       return "settings.provider.refusal.licenceRefused";
+    case "not_measured":
+      return "settings.provider.refusal.notMeasured";
+    case "workload_split":
+      return "settings.provider.refusal.workloadSplit";
   }
 }
 
@@ -100,6 +106,18 @@ export function workloadKey(workload: Workload): MessageKey {
     ? "settings.provider.workload.query"
     : "settings.provider.workload.indexing";
 }
+
+/**
+ * One line of a provider card's refusal list (R100): the latest refusal of
+ * one scope. An unscoped refusal (schema 1, or not tied to a component) has
+ * `scope` and `workload` `null` and reads as the reason alone.
+ */
+export type RefusalLine = {
+  /** `model_id · component`; engine identifiers, never translated (R48). */
+  scope: string | null;
+  workload: MessageKey | null;
+  reason: MessageKey;
+};
 
 /** One provider the engine has reported something about. */
 export type ProviderRow = {
@@ -116,8 +134,8 @@ export type ProviderRow = {
   refusal: MessageKey | null;
   /** Whether the provider is the latest choice for some tuple (R95). */
   inUse: boolean;
-  /** The latest refusal of a provider in use, shown as a labelled note (R95). */
-  lastRefusal: MessageKey | null;
+  /** The latest refusal per scope, in first-refused order (R100). */
+  refusals: RefusalLine[];
   /** Workloads of the latest choices that name this provider (R95). */
   chosenFor: Workload[];
   driver: string | null;
@@ -239,6 +257,7 @@ export function diagnosticRows(
   if (diagnostics === null) return [];
   const rows = new Map<string, ProviderRow>();
   const refusals = new Map<string, MessageKey>();
+  const refusalLines = new Map<string, Map<string, RefusalLine>>();
   const measured = new Set<string>();
 
   function row(provider: ProviderId): ProviderRow {
@@ -251,7 +270,7 @@ export function diagnosticRows(
         state: "settings.provider.state.detected",
         refusal: null,
         inUse: false,
-        lastRefusal: null,
+        refusals: [],
         chosenFor: [],
         driver: null,
         libraryBytes: null,
@@ -272,8 +291,30 @@ export function diagnosticRows(
 
   for (const event of diagnostics.events) {
     if ("provider_refused" in event) {
-      const target = row(event.provider_refused.provider);
-      refusals.set(target.id, refusalKey(event.provider_refused.reason));
+      const refused = event.provider_refused;
+      const target = row(refused.provider);
+      const reason = refusalKey(refused.reason);
+      refusals.set(target.id, reason);
+      const scope = refused.scope;
+      const scopeKey =
+        scope === undefined
+          ? "unscoped"
+          : JSON.stringify([
+              scope.model_id,
+              scope.revision,
+              scope.component,
+              scope.workload,
+            ]);
+      const lines = refusalLines.get(target.id) ?? new Map();
+      // A Map keeps the first insertion's position: first-refused order,
+      // latest reason (R100).
+      lines.set(scopeKey, {
+        scope:
+          scope === undefined ? null : `${scope.model_id} · ${scope.component}`,
+        workload: scope === undefined ? null : workloadKey(scope.workload),
+        reason,
+      });
+      refusalLines.set(target.id, lines);
     } else if ("provider_measured" in event) {
       const measurement = event.provider_measured.measurement;
       const target = row(measurement.provider);
@@ -301,11 +342,11 @@ export function diagnosticRows(
   for (const target of rows.values()) {
     const workloads = chosen.get(target.id);
     const refusal = refusals.get(target.id) ?? null;
+    target.refusals = [...(refusalLines.get(target.id)?.values() ?? [])];
     if (workloads !== undefined) {
       target.inUse = true;
       target.chosenFor = WORKLOAD_ORDER.filter((w) => workloads.has(w));
       target.state = "settings.provider.state.inUse";
-      target.lastRefusal = refusal ?? target.refusal;
       target.refusal = null;
     } else if (refusal !== null) {
       target.state = refusal;
@@ -449,38 +490,26 @@ function offeredProvider(
   return null;
 }
 
-/** The schema this build understands; anything else hides the detail. */
+/** Schemas 1 and 2 are interpreted; anything else hides the detail (R98). */
 export function diagnosticsSupported(
   diagnostics: ProviderDiagnostics | null,
 ): boolean {
   return (
     diagnostics === null ||
-    diagnostics.schema_version === PROVIDER_DIAGNOSTICS_SCHEMA_VERSION
+    SUPPORTED_PROVIDER_DIAGNOSTICS_SCHEMAS.includes(diagnostics.schema_version)
   );
 }
 
-/** A stable identity for one event, used only to avoid double-listing it. */
+/** A stable identity for one schema-1 event, used only to avoid double-listing it. */
 function eventKey(event: ProviderEvent): string {
   return JSON.stringify(event);
 }
 
-/**
- * Appends one envelope to the retained stream, oldest first, without listing
- * the same event twice (the initial read and the push can overlap) and without
- * growing past the engine's own bound. A newer schema replaces the stream: it
- * is not a schema this build may interpret.
- */
-export function mergeProviderDiagnostics(
-  current: ProviderDiagnostics | null,
+/** Schema 1: append unseen events by content (v0.11 behaviour). */
+function mergeByContent(
+  current: ProviderDiagnostics,
   incoming: ProviderDiagnostics,
-): ProviderDiagnostics {
-  if (
-    incoming.schema_version !== PROVIDER_DIAGNOSTICS_SCHEMA_VERSION ||
-    current === null ||
-    current.schema_version !== incoming.schema_version
-  ) {
-    return incoming;
-  }
+): ProviderEvent[] {
   const seen = new Set(current.events.map(eventKey));
   const events = [...current.events];
   for (const event of incoming.events) {
@@ -489,12 +518,73 @@ export function mergeProviderDiagnostics(
     seen.add(key);
     events.push(event);
   }
+  return events.slice(-RETAINED_PROVIDER_EVENTS);
+}
+
+/**
+ * Schema 2: events are identified by the engine's sequence number, never by
+ * content, so a repeated event (the same `ProviderSelected` after a rebuild)
+ * is kept and an overlap between the command read and the push stream is
+ * dropped (SPEC-0012-R47, SPEC-0014-R98). Held events stay in number
+ * order, bounded like the engine's own history. `first_seq` is anchored on
+ * the newest held event, so the next push is compared with the right number
+ * even if an event was missed between the read and the subscription.
+ */
+function mergeBySequence(
+  current: ProviderDiagnostics,
+  incoming: ProviderDiagnostics,
+): { first_seq: number; events: ProviderEvent[] } {
+  const bySeq = new Map<number, ProviderEvent>();
+  const add = (diagnostics: ProviderDiagnostics) => {
+    const first = diagnostics.first_seq ?? 0;
+    diagnostics.events.forEach((event, index) => {
+      if (!bySeq.has(first + index)) bySeq.set(first + index, event);
+    });
+  };
+  add(current);
+  add(incoming);
+  const kept = [...bySeq.keys()]
+    .sort((a, b) => a - b)
+    .slice(-RETAINED_PROVIDER_EVENTS);
+  const last = kept.at(-1);
+  return {
+    first_seq:
+      last === undefined ? (incoming.first_seq ?? 0) : last - kept.length + 1,
+    events: kept.map((seq) => bySeq.get(seq) as ProviderEvent),
+  };
+}
+
+/**
+ * Appends one envelope to the retained stream, oldest first, without listing
+ * the same event twice (the initial read and the push can overlap) and without
+ * growing past the engine's own bound. An envelope of another schema than the
+ * one held replaces the stream (R98).
+ */
+export function mergeProviderDiagnostics(
+  current: ProviderDiagnostics | null,
+  incoming: ProviderDiagnostics,
+): ProviderDiagnostics {
+  if (
+    !diagnosticsSupported(incoming) ||
+    current === null ||
+    current.schema_version !== incoming.schema_version
+  ) {
+    return incoming;
+  }
+  // A channel envelope is one event and carries no provider list. Keep the
+  // list from the command read (R43).
+  const providers = incoming.providers ?? current.providers;
+  if (incoming.schema_version === 1) {
+    return {
+      schema_version: 1,
+      events: mergeByContent(current, incoming),
+      providers,
+    };
+  }
   return {
     schema_version: incoming.schema_version,
-    events: events.slice(-RETAINED_PROVIDER_EVENTS),
-    // A channel envelope is one event and carries no provider list. Keep the
-    // list from the command read (R43).
-    providers: incoming.providers ?? current.providers,
+    ...mergeBySequence(current, incoming),
+    providers,
   };
 }
 

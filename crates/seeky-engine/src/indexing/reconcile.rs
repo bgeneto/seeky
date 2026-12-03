@@ -219,6 +219,8 @@ pub(crate) struct ReconcileCoordinator {
     done: Condvar,
     scanned: AtomicU64,
     pause: PauseGate,
+    /// Roots whose walk completed in this process (SPEC-0017-R13).
+    walked: Mutex<HashSet<String>>,
 }
 
 impl ReconcileCoordinator {
@@ -242,7 +244,34 @@ impl ReconcileCoordinator {
             done: Condvar::new(),
             scanned: AtomicU64::new(0),
             pause: PauseGate::default(),
+            walked: Mutex::new(HashSet::new()),
         })
+    }
+
+    /// Record that a walk of `root_id` completed (SPEC-0017-R13).
+    pub(crate) fn mark_walked(&self, root_id: &str) {
+        if let Ok(mut walked) = self.walked.lock() {
+            walked.insert(root_id.to_string());
+        }
+    }
+
+    /// Whether a walk of `root_id` completed in this process.
+    pub(crate) fn walked(&self, root_id: &str) -> bool {
+        self.walked
+            .lock()
+            .map(|walked| walked.contains(root_id))
+            .unwrap_or(false)
+    }
+
+    /// Whether a walk runs now: a reconcile, or a reindex holding the run
+    /// lock.
+    pub(crate) fn walking(&self) -> bool {
+        let running = self
+            .state
+            .lock()
+            .map(|state| state.running)
+            .unwrap_or(false);
+        running || self.run_lock.try_lock().is_err()
     }
 
     /// The status snapshot's reconcile view (SPEC-0007-R14).
@@ -480,6 +509,9 @@ impl ReconcileCoordinator {
             if cancel.load(Ordering::SeqCst) {
                 report.cancelled = true;
                 break 'roots;
+            }
+            if applied.is_ok() {
+                self.mark_walked(&root.id);
             }
         }
         report.duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);

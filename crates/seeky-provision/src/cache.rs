@@ -395,14 +395,62 @@ fn segment(base: &Path, relative: &str) -> PathBuf {
     })
 }
 
+/// The directory that holds the asset's `model_json` pin, when it has one.
+///
+/// A model pack ships its files under `models/<kind>/<name>/<revision>/`, and
+/// that directory is the model root the loader takes. `None` covers assets
+/// without a model (runtime, execution-provider plugin) and a pack whose
+/// `model.json` already sits at the asset root.
+fn model_root(asset: &AssetEntry) -> Option<&str> {
+    let model_json = asset
+        .files
+        .iter()
+        .find(|file| file.role == FileRole::ModelJson)?;
+    let (root, _) = model_json.path.rsplit_once('/')?;
+    (!root.is_empty()).then_some(root)
+}
+
+/// `path` below `root`, only when `root` is a whole leading directory.
+///
+/// The slash check keeps `models/example` from matching `models/example-old/`.
+#[must_use]
+pub(crate) fn relative_to_root<'a>(path: &'a str, root: &str) -> Option<&'a str> {
+    path.strip_prefix(root)?.strip_prefix('/')
+}
+
+/// The model directory recorded for an installed asset, when it has one.
+///
+/// This is read from the installed record rather than a manifest so a legacy
+/// cache can be compacted before a manifest is loaded (SPEC-0013 §4.6).
+#[must_use]
+pub(crate) fn recorded_model_root(asset: &InstalledAsset) -> Option<&str> {
+    let model_json = asset
+        .files
+        .iter()
+        .find(|file| file.role == FileRole::ModelJson)?;
+    let (root, _) = model_json.rel_path.rsplit_once('/')?;
+    (!root.is_empty()).then_some(root)
+}
+
 /// The path of `file` relative to its asset's version directory.
 ///
-/// All files of an asset normally share one directory; the longest common
-/// leading path is stripped so the version directory holds just the file names,
-/// and an asset whose files live in different directories keeps the differing
-/// tails (SPEC-0013 §4.6 `rel_path`).
+/// A model asset is rooted at its `model_json` directory: the version
+/// directory already ends in the model revision, so repeating
+/// `models/<kind>/<name>/<revision>/` under it is pure duplication
+/// (SPEC-0013 §4.6). Files outside the model directory, such as `licenses/`,
+/// keep their manifest path and never collide with a model file.
+///
+/// Other assets keep the previous rule: all files normally share one
+/// directory, the longest common leading path is stripped, and an asset whose
+/// files live in different directories keeps the differing tails.
 #[must_use]
 pub(crate) fn relative_file_path(asset: &AssetEntry, file: &AssetFile) -> String {
+    if let Some(root) = model_root(asset) {
+        return relative_to_root(&file.path, root)
+            .unwrap_or(&file.path)
+            .to_owned();
+    }
+
     let target: Vec<&str> = file.path.split('/').collect();
     let mut prefix = target.len().saturating_sub(1);
     for other in &asset.files {
@@ -557,6 +605,25 @@ pub(crate) fn install_file(from: &Path, to: &Path) -> Result<(), ProvisionError>
             .map_err(|error| ProvisionError::io("replacing an asset file", &error))?;
     }
     fs::rename(from, to).map_err(|error| ProvisionError::io("installing an asset file", &error))
+}
+
+/// Remove empty directories below `root`, deepest first, leaving `root`.
+///
+/// A directory is only removed when it is empty, so a cache compaction can
+/// clean up the parents an older layout left without touching a file.
+pub(crate) fn prune_empty_dirs(root: &Path) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    let directories: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|entry| entry.path())
+        .collect();
+    for directory in directories {
+        prune_empty_dirs(&directory);
+        let _ = fs::remove_dir(&directory);
+    }
 }
 
 /// Delete one asset version directory (superseded, or repaired from scratch).
@@ -856,6 +923,57 @@ mod tests {
         assert_eq!(
             relative_file_path(&spread, &spread.files[0]),
             "licenses/a/LICENSE.txt"
+        );
+    }
+
+    // Regression: the shipped model packs also carry `licenses/` files outside
+    // the model directory. The old common-prefix rule saw two roots, stripped
+    // nothing, and repeated `models/<kind>/<name>/<revision>/` under the
+    // version directory. The model directory is the version directory.
+    #[test]
+    fn model_assets_do_not_repeat_the_model_directory() {
+        let mut model = asset(
+            "embed/example/2026.12",
+            AssetClass::EmbeddingModel,
+            "cpu",
+            PlatformOs::Any,
+            PlatformArch::Any,
+            None,
+            model_files("models/embedding/example/2026.12", 10, 0x22),
+        );
+        model.files.push(file(
+            FileRole::License,
+            "licenses/example/LICENSE.txt",
+            4,
+            0x33,
+        ));
+
+        let relative = |role: FileRole| {
+            let file = model
+                .files
+                .iter()
+                .find(|file| file.role == role)
+                .expect("role present");
+            relative_file_path(&model, file)
+        };
+        assert_eq!(relative(FileRole::ModelJson), "model.json");
+        assert_eq!(relative(FileRole::Onnx), "text_int8.onnx");
+        assert_eq!(
+            relative(FileRole::License),
+            "licenses/example/LICENSE.txt",
+            "a file outside the model directory keeps its path"
+        );
+
+        let directory = AssetPaths::new("data").asset_dir(model.class, &model.id, &model.version);
+        assert_eq!(
+            directory.join(relative(FileRole::ModelJson)),
+            PathBuf::from("data")
+                .join("assets")
+                .join("embedding-model")
+                .join("embed")
+                .join("example")
+                .join("2026.12")
+                .join("model.json")
         );
     }
 

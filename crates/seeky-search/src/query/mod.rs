@@ -631,6 +631,70 @@ mod tests {
     }
 
     #[test]
+    fn query_analysis_under_one_millisecond() {
+        // SPEC-0010-R21: analysis of a query of at most 512 bytes completes
+        // within 1 ms p95. A microbenchmark over a fixed mix of query shapes
+        // (plain, filtered, dated, quoted, Boolean, Portuguese, identifier,
+        // and a near-512-byte worst case). An optimized build is held to the
+        // 1 ms budget itself (measured p95 about 33 us). The unoptimized test
+        // profile runs about 8x slower (about 254 us), so there the budget is
+        // scaled by 8; both keep about 30x headroom against a busy runner.
+        let config = QueryConfig::default();
+        let extensions = extensions();
+        let roots = [QueryRoot {
+            id: "root-1",
+            absolute_prefix: "C:/Users/example/Documents/",
+        }];
+        let query_environment = QueryEnvironment {
+            now_ns: Some(1_795_966_200_000_000_000),
+            extensions: &extensions,
+            roots: &roots,
+        };
+        let long = "relatório anual de orçamento ext:pdf \"plano trimestral\" -rascunho "
+            .repeat(8)
+            .chars()
+            .take(400)
+            .collect::<String>();
+        let queries = [
+            "budget",
+            "how does the ranking pipeline fuse results",
+            "annual_report.pdf",
+            "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+            "invoice ext:pdf after:2024-01-01 before:2024-12-31",
+            "\"quarterly plan\" OR roadmap -draft +budget",
+            "relatório de orçamento em:Documents ext:docx modified:last-week",
+            "in:\"C:/Users/example/Documents/\" contrato de prestação de serviços",
+            long.as_str(),
+        ];
+        assert!(queries.iter().all(|query| query.len() <= 512));
+
+        for query in queries {
+            let _ = analyze(query, &config, &query_environment);
+        }
+        let rounds = 200;
+        let mut samples = Vec::with_capacity(rounds * queries.len());
+        for _ in 0..rounds {
+            for query in queries {
+                let started = std::time::Instant::now();
+                let analysis = analyze(query, &config, &query_environment);
+                samples.push(started.elapsed());
+                std::hint::black_box(analysis);
+            }
+        }
+        samples.sort_unstable();
+        let p95 = samples[samples.len() * 95 / 100];
+        let budget = if cfg!(debug_assertions) {
+            std::time::Duration::from_millis(8)
+        } else {
+            std::time::Duration::from_millis(1)
+        };
+        assert!(
+            p95 < budget,
+            "query analysis p95 is {p95:?}, over the {budget:?} budget"
+        );
+    }
+
+    #[test]
     fn class_never_enables_a_forbidden_stage() {
         // SPEC-0010-R19: the analyzer's budget is exactly the class table's.
         let config = QueryConfig::default();

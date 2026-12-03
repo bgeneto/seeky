@@ -487,6 +487,7 @@ fn optional_packs_are_on_the_capabilities_projection_and_off_by_default() -> com
     );
     let diagnostics = serde_json::json!({
         "schema_version": engine.provider_diagnostics().schema_version,
+        "first_seq": engine.provider_diagnostics().first_seq,
         "events": engine.provider_diagnostics().events,
         "providers": engine.provider_availability(),
     });

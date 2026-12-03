@@ -1,5 +1,6 @@
 {
   "events": [],
+  "first_seq": 0,
   "providers": [
     {
       "driver_version": null,
@@ -8,5 +9,5 @@
       "state": "loaded"
     }
   ],
-  "schema_version": 1
+  "schema_version": 2
 }
