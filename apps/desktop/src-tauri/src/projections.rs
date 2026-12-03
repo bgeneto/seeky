@@ -118,6 +118,36 @@ pub(crate) fn parse_reindex_scope(scope: &str) -> Result<ReindexScope, ArgumentE
     }
 }
 
+/// The Folders view's "Add folder": register the folder, then start its first
+/// scan (field bug F1, plan §16, D-0196).
+///
+/// `Engine::add_root` only registers and watches (SPEC-0002), and the watcher
+/// reports later changes only, so the files already in the folder were never
+/// indexed. The scan is the Reindex button's `reindex(Root)`: it walks the
+/// folder and queues every file for the whole pipeline (keyword, semantic,
+/// OCR). It runs on its own thread because the walk is proportional to the
+/// folder, and the folder card must appear at once; progress arrives through
+/// the indexing events like any other reindex. A scan that cannot start
+/// leaves the folder registered, and Reindex still starts it.
+pub(crate) fn add_folder(
+    engine: &Engine,
+    path: &Path,
+) -> Result<seeky_engine::Root, seeky_engine::EngineError> {
+    let root = engine.add_root(path)?;
+    let worker = engine.clone();
+    let scope = ReindexScope::Root(root.id.clone());
+    // The returned handle is not needed: the scan's progress and end are
+    // published through the index status and events. The command runs on the
+    // UI thread, so a failed spawn never falls back to scanning inline; the
+    // folder stays registered and Reindex starts the scan.
+    let _ = std::thread::Builder::new()
+        .name("seeky-first-scan".into())
+        .spawn(move || {
+            let _ = worker.index_control().reindex(scope);
+        });
+    Ok(root)
+}
+
 /// `get_index_status`: one status read plus one coverage read (SPEC-0014-R35).
 fn index_status_view(engine: &Engine) -> Result<IndexStatusView, String> {
     let coverage = engine
@@ -686,6 +716,45 @@ mod tests {
         std::fs::write(corpus.join("note.txt"), NEEDLE).expect("corpus file");
         engine.index_path(&corpus).expect("index corpus");
         engine
+    }
+
+    /// Field bug F1 (plan §16): adding a folder from the UI indexes the files
+    /// already in it, with no Reindex and no restart. Before the fix the
+    /// command only registered and watched the folder, which stayed at
+    /// "0 documents · ready to index" because the watcher reports only later
+    /// changes.
+    #[test]
+    fn adding_a_folder_indexes_the_files_already_in_it() {
+        let scratch = Scratch::new("add-folder");
+        let engine = open_lexical(&scratch, "data");
+        let corpus = scratch.join("corpus");
+        std::fs::create_dir_all(corpus.join("nested")).expect("corpus dirs");
+        std::fs::write(corpus.join("first.txt"), NEEDLE).expect("first file");
+        std::fs::write(corpus.join("second.txt"), NEEDLE).expect("second file");
+        std::fs::write(corpus.join("nested").join("third.txt"), NEEDLE).expect("third file");
+
+        add_folder(&engine, &corpus).expect("add folder");
+
+        // The engine holds this one folder, so the text channel's file total
+        // is the folder's.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let indexed = || {
+            engine
+                .index_control()
+                .status()
+                .coverage
+                .first()
+                .map(|coverage| coverage.files_total)
+        };
+        while indexed() != Some(3) && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            indexed(),
+            Some(3),
+            "every file already in the folder is indexed with no further call"
+        );
+        engine.shutdown().expect("shutdown");
     }
 
     /// A lexical-only engine with no root at all.

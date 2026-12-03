@@ -22,6 +22,30 @@ Entry format:
 
 ## Entries
 
+### D-0196 — Where adding a folder starts its first scan (field bug F1) (2026-12-02)
+- By: claude-opus-5-5, at the maintainer's request in chat (field bug F1,
+  plan §16)
+- Options: (A) the desktop `add_root` command registers the folder through
+  `Engine::add_root`, then runs `reindex(ReindexScope::Root)` on its own
+  thread; (B) `Engine::add_root` itself starts a background reconcile of the
+  new root; (C) the frontend calls `reindex` after `add_root`.
+- Chosen: A. SPEC-0002 defines `Engine::add_root` as registration, and the
+  engine tests rely on it: the reconcile tests add a root and then run their
+  own reconcile with exact counts (`first.enqueued == 256`), which a scan
+  started by `add_root` would race. SPEC-0007 already composes "register,
+  watch, `reindex(Root)`" for `index_path`; A is that composition for the
+  user's Add folder, using the same scan as the Reindex button, so keyword,
+  semantic, and OCR jobs all follow. C works too but puts the rule in the
+  webview, and a failed second IPC call would leave the folder unscanned. The
+  thread keeps the folder card immediate on a large folder; progress comes
+  through the existing index events. A failed spawn leaves the folder
+  registered and Reindex available, and never scans on the UI thread.
+- Revert: make `projections::add_folder` call `Engine::add_root` only, and
+  restore the two `folders.notice.added*` strings.
+- Links: [plan §16](seeky-implementation-plan.md#16-immediate-next-actions),
+  `apps/desktop/src-tauri/src/projections.rs`
+  (`adding_a_folder_indexes_the_files_already_in_it`)
+
 ### D-0197 — Accept SPEC-0012 v0.9 and SPEC-0014 v0.12 (scoped provider diagnostics) (2026-12-02)
 - By: llm:claude-opus-5-5@2026-12-02, delegated acceptance reviewer under
   ADR-0029, in a context separate from the drafter's; WP-5.12. Same model

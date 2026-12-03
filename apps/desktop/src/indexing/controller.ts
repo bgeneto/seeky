@@ -343,7 +343,8 @@ export function createIndexingController(
       if (root.watch_enabled) {
         setStateNotice({ key: "folders.notice.addedWatching" });
       } else {
-        // The user still needs to check the index and run indexing manually.
+        // Indexing started with the add (F1), but later changes need Reindex
+        // until watching works.
         publish({
           ...state,
           notice: null,

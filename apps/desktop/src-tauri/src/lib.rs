@@ -45,7 +45,8 @@ fn get_status(state: State<'_, Engine>) -> Result<EngineStatus, String> {
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
 fn add_root(state: State<'_, Engine>, path: String) -> Result<Root, String> {
-    state.add_root(Path::new(&path)).map_err(root_command_error)
+    // Field bug F1: adding a folder also starts its first scan.
+    projections::add_folder(state.inner(), Path::new(&path)).map_err(root_command_error)
 }
 
 /// ADR-0052: the stable command error for a refused network root. The

@@ -164,6 +164,11 @@ roadmap (§6), with the date.
   call each. `SEEKY_INDEX_BATCH_SIZE` lets `seeky-bench` sweep the batch size.
 
 ### Fixed
+- Adding a folder now indexes it. Before, the folder was only registered and
+  watched, so the files already in it were never scanned and the folder sat
+  at "0 documents · ready to index" until a manual Reindex or a restart. Add
+  folder now starts the same scan as Reindex, in the background, and the
+  notice says indexing has started (en and pt; field bug F1, D-0196).
 - A result's score no longer shows as a huge negative number such as
   -6,270,081,996,917.73. When the reranker scored every hit below zero, the
   engine divided by a near-zero maximum; such a list is now min-max
