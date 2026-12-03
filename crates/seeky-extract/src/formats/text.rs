@@ -7,6 +7,7 @@ use seeky_core::{
     BlockKind, CancelToken, DocumentFormat, ExtractError, ExtractInput, ExtractLimits,
     ExtractedDocument, Extractor,
 };
+use std::borrow::Cow;
 
 /// The line-oriented extractor family.
 ///
@@ -45,19 +46,42 @@ impl Extractor for TextExtractor {
         cancel: &CancelToken,
     ) -> Result<ExtractedDocument, ExtractError> {
         let decoded = read_text(input.path, limits, cancel)?;
+        let total_chars = u64::try_from(decoded.text.chars().count()).unwrap_or(u64::MAX);
+        let start = usize::try_from(limits.start_char).unwrap_or(usize::MAX);
+        let (text, line_offset) = if start > 0 {
+            let line_offset = decoded
+                .text
+                .chars()
+                .take(start)
+                .filter(|character| *character == '\n')
+                .count();
+            let text: String = decoded.text.chars().skip(start).collect();
+            (
+                Cow::Owned(text),
+                u32::try_from(line_offset).unwrap_or(u32::MAX),
+            )
+        } else {
+            (Cow::Borrowed(decoded.text.as_str()), 0)
+        };
         let mut builder = Builder::new(input.format, limits.max_chars);
         builder.set_bytes_read(decoded.bytes_read);
         builder.add_lossy_replacements(decoded.lossy_replacements);
+        builder.set_chars_total(total_chars);
+        builder.set_line_offset(line_offset);
 
         match input.format {
-            DocumentFormat::Csv => build_csv(&mut builder, &decoded.text)?,
-            DocumentFormat::Rst => build_rst(&mut builder, &decoded.text)?,
+            DocumentFormat::Csv => build_csv(&mut builder, text.as_ref())?,
+            DocumentFormat::Rst => build_rst(&mut builder, text.as_ref())?,
             DocumentFormat::Json
             | DocumentFormat::Jsonl
             | DocumentFormat::Xml
             | DocumentFormat::Yaml
-            | DocumentFormat::Toml => build_data(&mut builder, &decoded.text)?,
-            _ => build_plain(&mut builder, &decoded.text, input.format)?,
+            | DocumentFormat::Toml => build_data(&mut builder, text.as_ref())?,
+            _ => build_plain(&mut builder, text.as_ref(), input.format)?,
+        }
+        if builder.is_truncated() {
+            let next = limits.start_char.saturating_add(u64::from(builder.chars()));
+            builder.set_next_char(next);
         }
 
         crate::registry::finish(builder, limits, cancel)

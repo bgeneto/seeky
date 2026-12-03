@@ -173,6 +173,10 @@ pub struct OcrJobSummary {
     pub pages_ocrd: u32,
     /// Pages skipped: capped, unsupported language, failed, or not ready.
     pub pages_skipped: u32,
+    /// Pages left for a later pass because the per-pass page budget was
+    /// reached (ADR-0058); `0` means no resumable page work remains.
+    #[serde(default)]
+    pub pages_deferred: u32,
     /// The typed file outcome.
     pub outcome: OcrFileOutcome,
 }

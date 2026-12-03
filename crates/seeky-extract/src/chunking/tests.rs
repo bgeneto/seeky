@@ -538,6 +538,37 @@ fn chunk_recipe_default_still_holds_the_recorded_384_48_values() {
     assert_eq!(ChunkRecipe::DEFAULT.heading_path_format, 1);
 }
 
+// SPEC-0008-R28, ADR-0058: the hardcoded 2,000 chunk cap is retired; the
+// extraction budget is the content bound and semantic work is capped separately.
+#[test]
+fn derived_chunk_cap_covers_the_extraction_budget() {
+    assert_eq!(ChunkRecipe::DEFAULT.max_chunks_per_file, 0);
+    assert_eq!(crate::ChunkPlan::CHARS_BASELINE.max_chunks_per_file, 0);
+}
+
+// SPEC-0008-R28: a zero cap disables the hard chunk cap, so the extraction
+// budget is the only content bound; a positive cap still truncates with its
+// counted reason.
+#[test]
+fn chunk_cap_never_drops_lexical_content_below_the_extraction_budget() {
+    let document = long_paragraphs(8);
+    let recipe = ChunkRecipe {
+        target_tokens: 10,
+        max_chunks_per_file: 2,
+        ..ChunkRecipe::DEFAULT
+    };
+    let (capped, stats) = chunk(&document, &recipe, &CancelToken::new());
+    assert_eq!(capped.len(), 2);
+    assert!(stats.capped);
+    let recipe = ChunkRecipe {
+        max_chunks_per_file: 0,
+        ..recipe
+    };
+    let (all, stats) = chunk(&document, &recipe, &CancelToken::new());
+    assert!(all.len() > 2);
+    assert!(!stats.capped);
+}
+
 // SPEC-0008-R15: language metadata never changes chunking or the embedding
 // input.
 #[test]

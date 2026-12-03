@@ -8,10 +8,11 @@
 
 use crate::blocks::Builder;
 use crate::ocr;
+use crate::read::{read_prefix, read_tail};
 use pdfium_render::prelude::{Pdfium, PdfiumError, PdfiumInternalError};
 use seeky_core::{
     BlockKind, CancelToken, DocumentFormat, ExtractError, ExtractInput, ExtractLimits,
-    ExtractedDocument, Extractor, Locator, ParseStage,
+    ExtractedDocument, Extractor, Locator, ParseStage, PartialReason,
 };
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -24,6 +25,10 @@ const PDF_HEADER: &[u8] = b"%PDF-";
 
 /// The cross-reference trailer's encryption entry.
 const PDF_ENCRYPT: &[u8] = b"/Encrypt";
+
+/// How much of the PDF tail the encryption hint reads. The trailer is at the
+/// end; 64 KiB covers it without buffering a 259 MiB document (ADR-0058).
+const PDF_TAIL_PROBE_BYTES: u64 = 64 * 1024;
 
 static PDFIUM: OnceLock<Option<Pdfium>> = OnceLock::new();
 
@@ -51,30 +56,53 @@ impl Extractor for PdfExtractor {
         limits: &ExtractLimits,
         cancel: &CancelToken,
     ) -> Result<ExtractedDocument, ExtractError> {
-        let bytes = crate::read::read_bytes(input.path, limits, cancel)?;
-        if !bytes.starts_with(PDF_HEADER) {
+        // ADR-0058: probe a bounded prefix and tail, never the whole file. The
+        // tail's `/Encrypt` is only the library-free hint; PDFium's
+        // PasswordError is the authority whenever PDFium is available.
+        let declared = std::fs::metadata(input.path)
+            .map_err(|error| crate::read::io_error(&error))?
+            .len();
+        let header = read_prefix(input.path, PDF_HEADER.len() as u64, cancel)?;
+        if !header.starts_with(PDF_HEADER) {
             return Err(malformed(ParseStage::Open));
         }
-        if contains(&bytes, PDF_ENCRYPT) {
-            // The trailer's `/Encrypt` entry is the cheap, library-free signal;
-            // PDFium's PasswordError below is the authority.
-            return Err(ExtractError::Encrypted {
-                format: DocumentFormat::Pdf,
-            });
-        }
-        let pdfium = pdfium_library(&self.library)?;
+        let tail = read_tail(input.path, PDF_TAIL_PROBE_BYTES, cancel)?;
+        let encryption_hint = contains(&tail, PDF_ENCRYPT);
+        let pdfium = match pdfium_library(&self.library) {
+            Ok(pdfium) => pdfium,
+            Err(ExtractError::Unsupported { .. }) if encryption_hint => {
+                return Err(ExtractError::Encrypted {
+                    format: DocumentFormat::Pdf,
+                });
+            }
+            Err(error) => return Err(error),
+        };
         let document = pdfium
             .load_pdf_from_file(input.path, None)
             .map_err(|error| classify_load_error(&error))?;
 
         let mut builder = Builder::new(DocumentFormat::Pdf, limits.max_chars);
-        builder.set_bytes_read(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+        builder.set_bytes_read(declared);
         let pages = document.pages();
         let total = u32::try_from(pages.len()).unwrap_or(0);
-        let mut chars_per_page: Vec<u32> = Vec::with_capacity(usize::try_from(total).unwrap_or(0));
-        for number in 1..=total {
+        builder.set_total_pages(total);
+        let start = limits.start_page.max(1);
+        if start > total {
+            return Err(ocr::no_text_error(total, &[]));
+        }
+        let page_cap = limits.max_pages_per_pass.max(1);
+        let mut chars_per_page: Vec<u32> = vec![0; usize::try_from(total).unwrap_or(0)];
+        let mut visited = 0u32;
+        let mut next_page = None;
+        let mut stop_reason = None;
+        for number in start..=total {
             if cancel.is_cancelled() {
                 return Err(ExtractError::Cancelled);
+            }
+            if visited >= page_cap {
+                next_page = Some(number);
+                stop_reason = Some(PartialReason::PageBudget);
+                break;
             }
             let locator = Some(Locator::Page {
                 page: i64::from(number),
@@ -82,12 +110,12 @@ impl Extractor for PdfExtractor {
             let index = i32::try_from(number).unwrap_or(1) - 1;
             let Ok(page) = pages.get(index) else {
                 builder.add_failed_page(number);
-                chars_per_page.push(0);
+                visited = visited.saturating_add(1);
                 continue;
             };
             let Ok(text) = page.text() else {
                 builder.add_failed_page(number);
-                chars_per_page.push(0);
+                visited = visited.saturating_add(1);
                 continue;
             };
             let text = text.all();
@@ -99,17 +127,43 @@ impl Extractor for PdfExtractor {
                 }
                 page_chars =
                     page_chars.saturating_add(u32::try_from(line.chars().count()).unwrap_or(0));
+            }
+            // ADR-0058: stop before a page that would cross the text budget,
+            // so a range boundary never cuts a page. A single page larger than
+            // the whole budget is added and the builder caps it at a character
+            // boundary; the next pass resumes at the following page.
+            if builder.chars() > 0 && builder.chars().saturating_add(page_chars) > limits.max_chars
+            {
+                next_page = Some(number);
+                stop_reason = Some(PartialReason::CharBudget);
+                break;
+            }
+            let page_overflow = page_chars > limits.max_chars;
+            for line in text.lines() {
+                let line = line.trim();
+                if line.is_empty() {
+                    continue;
+                }
                 builder.block(BlockKind::Paragraph, locator, Some(number), line)?;
             }
-            chars_per_page.push(page_chars);
+            chars_per_page[usize::try_from(index).unwrap_or(usize::MAX)] = page_chars;
+            visited = visited.saturating_add(1);
+            if page_overflow {
+                next_page = Some(number.saturating_add(1));
+                stop_reason = Some(PartialReason::CharBudget);
+                break;
+            }
+        }
+        if let (Some(next), Some(reason)) = (next_page, stop_reason) {
+            builder.mark_partial(reason, None, Some(next));
         }
 
         let failed = u32::try_from(builder.failed_pages().len()).unwrap_or(u32::MAX);
         if failed > 0 {
-            let ratio = if total == 0 {
+            let ratio = if visited == 0 {
                 1.0f32
             } else {
-                failed as f32 / total as f32
+                failed as f32 / visited as f32
             };
             if ratio > limits.max_failed_page_ratio {
                 return Err(malformed(ParseStage::Parse));
@@ -118,7 +172,7 @@ impl Extractor for PdfExtractor {
 
         let candidates = ocr::scan_candidates(&chars_per_page, OCR_TEXT_THRESHOLD_CHARS_PER_PAGE);
         let text_chars: u32 = chars_per_page.iter().copied().sum();
-        if text_chars == 0 {
+        if text_chars == 0 && start == 1 {
             builder.mark_image_only();
         }
         let normalized = crate::registry::finish(builder, limits, cancel)?;

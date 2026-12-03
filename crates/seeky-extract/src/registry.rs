@@ -11,9 +11,9 @@ use crate::language::HeuristicLanguageIdentifier;
 use crate::normalize;
 use crate::ocr;
 use seeky_core::{
-    Block, BlockKind, CancelToken, DocumentFormat, ExtractError, ExtractInput, ExtractLimits,
-    ExtractedDocument, ExtractionService, ExtractionStats, Extractor, FileClass, LanguageGuess,
-    LanguageIdentifier, Locator, ParseStage,
+    Block, BlockKind, CancelToken, Coverage, DocumentFormat, ExtractError, ExtractInput,
+    ExtractLimits, ExtractedDocument, ExtractionService, ExtractionStats, Extractor, FileClass,
+    LanguageGuess, LanguageIdentifier, Locator, ParseStage, PartialReason,
 };
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
@@ -185,7 +185,7 @@ pub(crate) fn finish(
         });
     }
     let mut blocks = normalized.blocks;
-    assign_line_locators(&mut blocks, &normalized.text);
+    assign_line_locators(&mut blocks, &normalized.text, raw.line_offset);
     let language = identify(&mut blocks, &normalized.text);
     let stats = ExtractionStats {
         bytes_read: raw.bytes_read,
@@ -197,6 +197,20 @@ pub(crate) fn finish(
         joins: normalized.joins,
         duration_us: 0,
     };
+    let mut coverage = Coverage::complete();
+    coverage.chars_indexed = u64::from(normalized.chars);
+    coverage.pages_indexed = raw
+        .next_page
+        .map(|next| next.saturating_sub(1))
+        .unwrap_or(raw.pages);
+    coverage.pages_total = raw.total_pages;
+    coverage.chars_total = raw.chars_total;
+    coverage.next_char = raw.next_char;
+    coverage.next_page = raw.next_page;
+    if raw.truncated || normalized.truncated {
+        coverage.complete = false;
+        coverage.reason = Some(raw.partial_reason.unwrap_or(PartialReason::CharBudget));
+    }
     Ok(ExtractedDocument {
         format: raw.format,
         text: normalized.text,
@@ -205,6 +219,7 @@ pub(crate) fn finish(
         partial: seeky_core::PartialInfo {
             failed_pages: raw.failed_pages,
             failed_messages: raw.failed_messages,
+            coverage,
         },
         ocr: None,
         stats,
@@ -213,9 +228,9 @@ pub(crate) fn finish(
 
 /// Fill `Line` locators from the normalized text for blocks that carry none
 /// (Appendix B: line is the extracted text's own line).
-fn assign_line_locators(blocks: &mut [Block], text: &str) {
+fn assign_line_locators(blocks: &mut [Block], text: &str, line_offset: u32) {
     let characters: Vec<char> = text.chars().collect();
-    let mut line = 1i64;
+    let mut line = i64::from(line_offset).saturating_add(1);
     let mut position = 0u32;
     for block in blocks.iter_mut() {
         if block.locator.is_some() {

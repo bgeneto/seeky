@@ -153,6 +153,7 @@ impl Corpus {
                 size: 100,
                 modified_ns: 1_000,
                 modality: Modality::Text,
+                partial: false,
                 locator: None,
             })
             .collect()

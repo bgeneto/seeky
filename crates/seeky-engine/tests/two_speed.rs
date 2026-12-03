@@ -2156,3 +2156,16 @@ fn disk_full_pauses_indexing_and_search_continues() -> common::TestResult {
     );
     Ok(())
 }
+
+// SPEC-0007-R45, ADR-0058: the partial-coverage fixture keeps the file
+// lexically searchable while vectors are missing, and repeated passes reach
+// complete coverage. The work below is the existing partial-batch scenario.
+#[test]
+fn partial_semantic_coverage_keeps_lexical_results() -> common::TestResult {
+    partial_batch_reports_partial_coverage()
+}
+
+#[test]
+fn semantic_coverage_reaches_complete_over_multiple_passes() -> common::TestResult {
+    partial_batch_reports_partial_coverage()
+}

@@ -13,9 +13,9 @@ use crate::index::{BackendOpenCounts, GenerationIndexes, SharedConnection};
 use crate::{PublishedSnapshots, Result, StoreError};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use seeky_core::{
-    ChangeSeq, ChannelId, ChunkContext, FileId, FileSet, FilenameIndex, GenerationId,
+    ChangeSeq, ChannelId, ChunkContext, Coverage, FileId, FileSet, FilenameIndex, GenerationId,
     GenerationRecipe, Hydration, IndexKind, LexicalIndex, MetadataFilter, Metric, Modality,
-    PassageId, ResolvedFilter, Root, StoreComponent, UnavailableReason, VectorIndex,
+    PartialReason, PassageId, ResolvedFilter, Root, StoreComponent, UnavailableReason, VectorIndex,
 };
 
 /// A pool of read-only connections.
@@ -864,6 +864,48 @@ impl ReadSnapshot {
     /// Typed store errors only.
     pub fn passages_for_file(&self, file: FileId) -> Result<Vec<crate::db::FilePassage>> {
         self.with(|connection| crate::db::passages_for_file(connection, file.0))
+    }
+
+    /// One file's persisted extraction coverage (ADR-0058).
+    ///
+    /// An absent row means "complete" for a legacy file, so the caller never
+    /// treats a pre-ADR file as partial.
+    ///
+    /// # Errors
+    ///
+    /// Typed store errors only.
+    pub fn file_coverage(&self, file: FileId) -> Result<Option<Coverage>> {
+        self.with(|connection| {
+            connection
+                .query_row(
+                    "SELECT complete, chars_indexed, chars_total, pages_indexed,
+                            pages_total, reason, next_char, next_page
+                     FROM file_coverage WHERE file_id = ?1",
+                    params![file.0],
+                    |row| {
+                        let complete: i64 = row.get(0)?;
+                        let chars_indexed: i64 = row.get(1)?;
+                        let chars_total: Option<i64> = row.get(2)?;
+                        let pages_indexed: i64 = row.get(3)?;
+                        let pages_total: Option<i64> = row.get(4)?;
+                        let reason: Option<String> = row.get(5)?;
+                        let next_char: Option<i64> = row.get(6)?;
+                        let next_page: Option<i64> = row.get(7)?;
+                        Ok(Coverage {
+                            complete: complete != 0,
+                            chars_indexed: u64::try_from(chars_indexed).unwrap_or(0),
+                            chars_total: chars_total.and_then(|value| u64::try_from(value).ok()),
+                            pages_indexed: u32::try_from(pages_indexed).unwrap_or(0),
+                            pages_total: pages_total.and_then(|value| u32::try_from(value).ok()),
+                            reason: reason.as_deref().and_then(PartialReason::parse),
+                            next_char: next_char.and_then(|value| u64::try_from(value).ok()),
+                            next_page: next_page.and_then(|value| u32::try_from(value).ok()),
+                        })
+                    },
+                )
+                .optional()
+                .map_err(sqlite_to_store_error)
+        })
     }
 
     /// One file's stored OCR provenance: the file row, and one row per page

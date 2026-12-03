@@ -9,8 +9,8 @@ use std::time::UNIX_EPOCH;
 use walkdir::WalkDir;
 
 use seeky_core::{
-    CancelToken, DocumentFormat, ExtractError, ExtractInput, ExtractLimits, ExtractionService,
-    JobErrorKind,
+    CancelToken, Coverage, DocumentFormat, ExtractError, ExtractInput, ExtractLimits,
+    ExtractionService, JobErrorKind,
 };
 
 /// One file prepared for the fast lane's commit.
@@ -39,6 +39,8 @@ pub struct PreparedFile {
     pub chunks: Vec<(String, usize, usize)>,
     /// Optional locator per chunk, aligned 1-to-1 with `chunks` (SPEC-0008, SPEC-0011-R21).
     pub chunk_locators: Vec<Option<seeky_core::Locator>>,
+    /// How much of the source this pass covered (ADR-0058).
+    pub coverage: Coverage,
 }
 
 /// Why one file could not be prepared, typed and free of user text
@@ -73,8 +75,6 @@ impl PrepareError {
         }
     }
 }
-
-const MAX_FILE_BYTES: u64 = 25 * 1024 * 1024;
 
 /// Every supported file under `root_path`, in walk order.
 pub fn scan_root(root_path: &Path) -> Vec<PathBuf> {
@@ -123,12 +123,14 @@ pub fn prepare_file(
         .and_then(|extension| extension.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    if metadata.len() > MAX_FILE_BYTES {
-        return Err(PrepareError::TooLarge);
-    }
     let Some((format, class)) = seeky_core::classify_extension(&extension) else {
         return Err(PrepareError::Unsupported);
     };
+    // ADR-0058: the per-format cap from SPEC-0008 §4.5 is the only input-size
+    // guard. The old global 25 MiB cap lived here and overrode every format.
+    if metadata.len() > limits.max_input_bytes {
+        return Err(PrepareError::TooLarge);
+    }
     let document = {
         let _span = tracing::info_span!("index.extract", extension = %extension).entered();
         let input = ExtractInput {
@@ -209,6 +211,7 @@ pub fn prepare_file(
     prepared.content = content;
     prepared.chunks = chunks;
     prepared.chunk_locators = chunk_locators;
+    prepared.coverage = document.partial.coverage.clone();
     Ok(prepared)
 }
 
@@ -268,6 +271,7 @@ pub fn file_row(path: &Path, metadata: &std::fs::Metadata) -> PreparedFile {
         content: String::new(),
         chunks: Vec::new(),
         chunk_locators: Vec::new(),
+        coverage: Coverage::complete(),
     }
 }
 
@@ -471,6 +475,164 @@ mod tests {
             Path::new("C:/docs/node_modules/a.txt")
         ));
         assert!(!is_ignored_under(root, Path::new("C:/docs/notes/a.txt")));
+    }
+
+    struct FakeExtraction;
+
+    impl ExtractionService for FakeExtraction {
+        fn extract(
+            &self,
+            _input: &ExtractInput<'_>,
+            _limits: &ExtractLimits,
+            _cancel: &CancelToken,
+        ) -> Result<seeky_core::ExtractedDocument, ExtractError> {
+            let text = "A well formed document with enough text to chunk.".repeat(3);
+            let chars = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
+            let mut document = seeky_core::ExtractedDocument::empty(DocumentFormat::PlainText);
+            document.text = text;
+            document.blocks = vec![seeky_core::Block {
+                kind: seeky_core::BlockKind::Paragraph,
+                span: seeky_core::TextSpan::new(0, chars),
+                locator: None,
+                language: None,
+            }];
+            Ok(document)
+        }
+    }
+
+    // SPEC-0008-R7, ADR-0058: a 30 MiB text file is over the retired 25 MiB
+    // global guard but under the per-format 32 MiB cap, so it must reach the
+    // extractor. The fake avoids reading the sparse file's zeros.
+    #[test]
+    fn per_format_cap_replaces_the_global_guard() {
+        let root = std::env::temp_dir().join(format!(
+            "seeky-format-cap-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&root).expect("temp dir");
+        let path = root.join("large.txt");
+        let file = std::fs::File::create(&path).expect("create");
+        file.set_len(30 * 1024 * 1024).expect("sparse size");
+        drop(file);
+        let metadata = std::fs::metadata(&path).expect("metadata");
+        let limits = ExtractLimits {
+            max_input_bytes: 32 * 1024 * 1024,
+            ..ExtractLimits::for_format(DocumentFormat::PlainText)
+        };
+        let prepared = prepare_file(
+            &path,
+            &metadata,
+            &FakeExtraction,
+            &limits,
+            &CancelToken::new(),
+            None,
+        )
+        .expect("30 MiB is under the 32 MiB per-format cap");
+        assert!(!prepared.chunks.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // SPEC-0008-R25, ADR-0058: a text pass stops at the character budget and
+    // reports the next offset; the next pass starts there.
+    #[test]
+    fn over_budget_text_is_partial_with_a_counted_reason() {
+        let root = std::env::temp_dir().join(format!(
+            "seeky-text-range-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&root).expect("temp dir");
+        let path = root.join("long.txt");
+        let line = "The renewal term is twelve months and renews automatically.\n";
+        std::fs::write(&path, line.repeat(20)).expect("write");
+        let metadata = std::fs::metadata(&path).expect("metadata");
+        let service = seeky_extract::InProcessExtraction::new();
+        let mut limits = ExtractLimits::for_format(DocumentFormat::PlainText);
+        limits.max_chars = 100;
+        let first = prepare_file(
+            &path,
+            &metadata,
+            &service,
+            &limits,
+            &CancelToken::new(),
+            None,
+        )
+        .expect("first range");
+        assert!(!first.coverage.complete, "the first range is partial");
+        let next = first.coverage.next_char.expect("next character offset");
+        assert!(next > 0);
+
+        limits.start_char = next;
+        let second = prepare_file(
+            &path,
+            &metadata,
+            &service,
+            &limits,
+            &CancelToken::new(),
+            None,
+        )
+        .expect("second range");
+        assert!(
+            second.coverage.chars_indexed.saturating_add(next) > first.coverage.chars_indexed,
+            "the second range advances the coverage"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // SPEC-0008-R25, ADR-0058: the next range starts at the committed end;
+    // the two ranges do not overlap in the source coverage.
+    #[test]
+    fn partial_extraction_resumes_without_gaps_or_duplicates() {
+        let root = std::env::temp_dir().join(format!(
+            "seeky-text-resume-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&root).expect("temp dir");
+        let path = root.join("long.txt");
+        let line = "The renewal term is twelve months and renews automatically.\n";
+        std::fs::write(&path, line.repeat(20)).expect("write");
+        let metadata = std::fs::metadata(&path).expect("metadata");
+        let service = seeky_extract::InProcessExtraction::new();
+        let mut limits = ExtractLimits::for_format(DocumentFormat::PlainText);
+        limits.max_chars = 100;
+        let first = prepare_file(
+            &path,
+            &metadata,
+            &service,
+            &limits,
+            &CancelToken::new(),
+            None,
+        )
+        .expect("first range");
+        let next = first.coverage.next_char.expect("next offset");
+        assert_eq!(next, first.coverage.chars_indexed);
+        limits.start_char = next;
+        let second = prepare_file(
+            &path,
+            &metadata,
+            &service,
+            &limits,
+            &CancelToken::new(),
+            None,
+        )
+        .expect("second range");
+        assert!(second.coverage.chars_indexed > 0);
+        assert!(
+            second.coverage.next_char.unwrap_or(u64::MAX) > next,
+            "the second range advances"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

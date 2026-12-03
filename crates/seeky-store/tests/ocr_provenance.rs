@@ -232,7 +232,7 @@ fn ocr_never_creates_a_generation_or_channel() {
 // SPEC-0006-R6 / SPEC-0009-R21: a binary that stops at the previous step
 // refuses a newer store without writing to it.
 #[test]
-fn v4_binary_refuses_a_v5_store() {
+fn v5_binary_refuses_a_v6_store() {
     let test_dir = TestDir::new().unwrap();
     let store = seeded(&test_dir);
     store.shutdown().unwrap();

@@ -976,20 +976,133 @@ impl OcrProvenance {
     }
 }
 
-/// Counters for a partial extraction (SPEC-0008-R4).
+/// Why an extraction stopped before the end of its source (ADR-0058).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PartialReason {
+    /// The per-pass character budget was reached.
+    CharBudget,
+    /// The per-pass page budget was reached.
+    PageBudget,
+    /// The pass deadline was reached.
+    Deadline,
+    /// The extraction memory budget was reached.
+    MemoryBudget,
+    /// The semantic lane embedded its per-pass passage budget.
+    SemanticBudget,
+    /// The OCR pass transcribed its page budget.
+    OcrPageBudget,
+    /// The file was a typed permanent skip; only its filename entry exists.
+    HardSkip,
+}
+
+impl PartialReason {
+    /// Stable label for health and events; never parsed by a UI.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::CharBudget => "char_budget",
+            Self::PageBudget => "page_budget",
+            Self::Deadline => "deadline",
+            Self::MemoryBudget => "memory_budget",
+            Self::SemanticBudget => "semantic_budget",
+            Self::OcrPageBudget => "ocr_page_budget",
+            Self::HardSkip => "hard_skip",
+        }
+    }
+
+    /// Parse a persisted label.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "char_budget" => Some(Self::CharBudget),
+            "page_budget" => Some(Self::PageBudget),
+            "deadline" => Some(Self::Deadline),
+            "memory_budget" => Some(Self::MemoryBudget),
+            "semantic_budget" => Some(Self::SemanticBudget),
+            "ocr_page_budget" => Some(Self::OcrPageBudget),
+            "hard_skip" => Some(Self::HardSkip),
+            _ => None,
+        }
+    }
+}
+
+/// How much of one source an extraction or embedding pass covered (ADR-0058).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Coverage {
+    /// Whether the whole source and every vector is committed.
+    pub complete: bool,
+    /// Normalized characters indexed so far.
+    pub chars_indexed: u64,
+    /// Total normalized characters, when the source can know it cheaply.
+    pub chars_total: Option<u64>,
+    /// Pages committed so far.
+    pub pages_indexed: u32,
+    /// Total pages, when the format can know it without reading everything.
+    pub pages_total: Option<u32>,
+    /// Why the pass stopped, when it did.
+    pub reason: Option<PartialReason>,
+    /// Next text offset to extract, when a later text pass is needed.
+    pub next_char: Option<u64>,
+    /// Next one-based page to extract, when a later page pass is needed.
+    pub next_page: Option<u32>,
+}
+
+impl Default for Coverage {
+    fn default() -> Self {
+        Self::complete()
+    }
+}
+
+impl Coverage {
+    /// A complete coverage record.
+    #[must_use]
+    pub const fn complete() -> Self {
+        Self {
+            complete: true,
+            chars_indexed: 0,
+            chars_total: None,
+            pages_indexed: 0,
+            pages_total: None,
+            reason: None,
+            next_char: None,
+            next_page: None,
+        }
+    }
+
+    /// A partial coverage record with its reason.
+    #[must_use]
+    pub fn partial(reason: PartialReason) -> Self {
+        Self {
+            complete: false,
+            chars_indexed: 0,
+            chars_total: None,
+            pages_indexed: 0,
+            pages_total: None,
+            reason: Some(reason),
+            next_char: None,
+            next_page: None,
+        }
+    }
+}
+
+/// Counters for a partial extraction (SPEC-0008-R4, ADR-0058).
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PartialInfo {
     /// One-based pages that could not be read, ascending.
     pub failed_pages: Vec<u32>,
     /// MBOX records that could not be parsed.
     pub failed_messages: u32,
+    /// Coverage of the source; complete unless a soft budget stopped it.
+    #[serde(default)]
+    pub coverage: Coverage,
 }
 
 impl PartialInfo {
     /// Whether the extraction was complete.
     #[must_use]
     pub fn is_complete(&self) -> bool {
-        self.failed_pages.is_empty() && self.failed_messages == 0
+        self.failed_pages.is_empty() && self.failed_messages == 0 && self.coverage.complete
     }
 }
 
@@ -1069,12 +1182,18 @@ pub struct ExtractInput<'a> {
 /// Per-extraction limits (SPEC-0008 §4.2, §4.5).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ExtractLimits {
-    /// Wall-clock budget for one file.
+    /// Wall-clock budget for one pass.
     pub deadline: Duration,
     /// Input-size cap, checked before reading past it.
     pub max_input_bytes: u64,
-    /// Character cap of the normalized text.
+    /// Character cap of one pass's normalized text (ADR-0058).
     pub max_chars: u32,
+    /// First character of this pass (0 starts at the beginning).
+    pub start_char: u64,
+    /// First one-based page of this pass (0 starts at page 1).
+    pub start_page: u32,
+    /// Page cap of one pass (ADR-0058).
+    pub max_pages_per_pass: u32,
     /// Per-extraction allocation cap.
     pub max_memory_bytes: u64,
     /// PDF partial tolerance: above this ratio the file is `Malformed`.
@@ -1088,7 +1207,10 @@ impl ExtractLimits {
     #[must_use]
     pub fn for_format(format: DocumentFormat) -> Self {
         let max_input_bytes = match format {
-            DocumentFormat::Pdf => 268_435_456,
+            // ADR-0058: a real 259.1 MiB text-layer PDF was only 3.1 MiB over
+            // the old 256 MiB cap; 512 MiB is provisional until the
+            // large-document report.
+            DocumentFormat::Pdf => 536_870_912,
             DocumentFormat::Docx
             | DocumentFormat::Xlsx
             | DocumentFormat::Xls
@@ -1098,11 +1220,23 @@ impl ExtractLimits {
             DocumentFormat::Eml | DocumentFormat::Mbox => 268_435_456,
             _ => 33_554_432,
         };
+        // PDFium keeps page resources alive while a document is open; the
+        // measured 259 MiB / 1,305-page probe peaked at 557 MiB without the
+        // full-file buffer, so the generic 512 MiB cap is too tight for PDF.
+        let max_memory_bytes = match format {
+            DocumentFormat::Pdf => 1_073_741_824,
+            _ => 536_870_912,
+        };
         Self {
             deadline: Duration::from_millis(20_000),
             max_input_bytes,
-            max_chars: 8_000_000,
-            max_memory_bytes: 536_870_912,
+            // ADR-0058: one pass of normalized text. A longer document is
+            // partial and continues from `Coverage::next_char`/`next_page`.
+            max_chars: 5_000_000,
+            start_char: 0,
+            start_page: 0,
+            max_pages_per_pass: 2_000,
+            max_memory_bytes,
             max_failed_page_ratio: 0.2,
             max_failed_records: 256,
         }
@@ -1292,7 +1426,8 @@ pub struct ChunkRecipe {
     pub heading_path_format: u16,
     /// Normalization format version.
     pub normalization_format: u16,
-    /// Per-file chunk cap.
+    /// Per-file chunk cap; `0` disables it (ADR-0058). The extraction budget
+    /// is the content bound; semantic work has its own per-pass budget.
     pub max_chunks_per_file: u32,
 }
 
@@ -1306,7 +1441,7 @@ impl ChunkRecipe {
         min_tokens: 24,
         heading_path_format: 1,
         normalization_format: 1,
-        max_chunks_per_file: 2000,
+        max_chunks_per_file: 0,
     };
 
     /// Canonical JSON of the recipe; its blake3 is the chunking key.
@@ -1389,6 +1524,20 @@ pub struct ChunkStats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // SPEC-0008-R7, ADR-0058: the PDF input cap covers the measured 259.1 MiB
+    // document, and PDF gets the larger PDFium memory budget.
+    #[test]
+    fn pdf_input_and_memory_caps_cover_the_large_document_probe() {
+        let pdf = ExtractLimits::for_format(DocumentFormat::Pdf);
+        assert_eq!(pdf.max_input_bytes, 536_870_912);
+        assert_eq!(pdf.max_memory_bytes, 1_073_741_824);
+        assert_eq!(pdf.max_chars, 5_000_000);
+        let text = ExtractLimits::for_format(DocumentFormat::PlainText);
+        assert_eq!(text.max_input_bytes, 33_554_432);
+        assert_eq!(text.max_memory_bytes, 536_870_912);
+        assert_eq!(text.max_chars, 5_000_000);
+    }
 
     // SPEC-0008-R20: the recipe alone decides the key, so a model swap
     // cannot change it.

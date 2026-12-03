@@ -1,6 +1,6 @@
 # ADR-0058 — Large documents use per-format work budgets and bounded partial coverage
 
-- **Status:** Proposed
+- **Status:** Accepted (maintainer decision, 2026-12-03)
 - **Date:** 2026-12-03
 - **Amends:** the provisional limit stack in
   [SPEC-0008](../specs/SPEC-0008-document-extraction.md) §4.5 and its
@@ -128,12 +128,13 @@ model **inside a large document**.
    `max_chunks_per_file`.
 
 6. **PDF input is probed lazily.** The PDF extractor reads only a bounded
-   prefix for the `%PDF-` signature, loads the document from its path through
-   PDFium, takes encryption from PDFium's typed load error instead of scanning
-   the whole file for `/Encrypt`, and records `bytes_read` from metadata. It
-   must not hold the entire PDF in a `Vec<u8>`. This is what makes the 512 MiB
-   input cap safe: the measured peak drops from 831 MiB to 557 MiB before the
-   page text is normalized.
+   prefix for the `%PDF-` signature and a bounded tail for the `/Encrypt`
+   trailer hint, loads the document from its path through PDFium, takes
+   encryption from PDFium's typed load error as the authority when PDFium is
+   available, and records `bytes_read` from metadata. It must not hold the
+   entire PDF in a `Vec<u8>`. This is what makes the 512 MiB input cap safe:
+   the measured peak drops from 831 MiB to 557 MiB before the page text is
+   normalized.
 
 7. **OCR is per-pass and resumable.** `ocr.max_pages_per_file` becomes
    `max_ocr_pages_per_pass` (500 provisional). A pass OCRs at most that many
@@ -198,8 +199,14 @@ resumption; hiding a truncation, cap, or missing-range count.
   above the model maximum); blank-page OCR prefilter; avoiding duplicate
   `file_contents` storage; a same-binary worker process for extreme PDFs if
   1 GiB is still not enough.
-- **Until accepted:** this ADR is Proposed and must not be implemented; the
-  current limit stack stays in place.
+- **Phasing:** the first implementation slice lands the per-format input caps,
+  the lazy PDF probe, and the filename entry for permanent skips. The 5M
+  character, 2,000-page, 4,000-chunk, and 500-OCR-page values stay Open in the
+  amended specs until the partial-coverage and backfill machinery lands, so the
+  first slice never increases the number of hard skips.
+- **Until those requirements land:** the current 8M character cap, deployed
+  chunker, and OCR page cap remain in force; no code may claim the unlanded
+  parts of this policy.
 
 ## Alternatives considered
 
@@ -238,7 +245,13 @@ never committed.
 
 The current caps reject it three times over: the engine guard at 25 MiB, the
 SPEC-0008 PDF cap at 256 MiB (3.1 MiB short), and the extraction memory cap at
-512 MiB (831 MiB measured, 557 MiB even without the full read). This is not a
+512 MiB (831 MiB measured, 557 MiB even without the full read).
+
+After the Phase 1/2 implementation, the same file under the ADR's limits
+(512 MiB input, 1 GiB PDF memory, 5M chars, 2,000 pages) extracts in 1.83 s
+with 1,163,375 characters, 21,179 blocks, complete coverage, and a 581 MiB peak
+working set. A one-page range probe returned `next_page = 2` and committed the
+first two pages before stopping, confirming the range path. This is not a
 substitute for a committed benchmark report; acceptance requires a synthetic
 fixture with the same page/byte/text ratio and a report under the methodology.
 

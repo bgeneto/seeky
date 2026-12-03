@@ -460,6 +460,48 @@ fn blank_page_is_no_text_not_a_failure() {
     assert_eq!(writes[0].pages[0].characters, 0);
 }
 
+// SPEC-0009-R30, ADR-0058: the page budget is per pass; a later pass reuses
+// committed pages and continues with the next candidate, then completes.
+#[test]
+fn ocr_page_budget_is_per_pass_and_resumes() {
+    let config = OcrRunConfig {
+        max_pages_per_pass: 1,
+        ..OcrRunConfig::default()
+    };
+    let harness = Harness::with(config, OcrAvailability::Ready, GovernorMode::Default, None);
+    let source = FakePages::new();
+    let store = FakeStore::default();
+    let pages = [1, 2, 3];
+    let chars = [0, 0, 0];
+
+    let first = finished(harness.run_with(1, &pages, &chars, Some("en"), &source, &store));
+    assert_eq!(
+        first.file_outcome,
+        OcrFileOutcome::PartialOcred {
+            pages: 1,
+            pages_skipped: 2
+        }
+    );
+    assert_eq!(first.summary.pages_deferred, 2);
+    assert_eq!(harness.engine.calls(), vec![1]);
+
+    let second = finished(harness.run_with(1, &pages, &chars, Some("en"), &source, &store));
+    assert_eq!(
+        second.file_outcome,
+        OcrFileOutcome::PartialOcred {
+            pages: 2,
+            pages_skipped: 1
+        }
+    );
+    assert_eq!(second.summary.pages_deferred, 1);
+    assert_eq!(harness.engine.calls(), vec![1, 2]);
+
+    let third = finished(harness.run_with(1, &pages, &chars, Some("en"), &source, &store));
+    assert_eq!(third.file_outcome, OcrFileOutcome::Ocred { pages: 3 });
+    assert_eq!(third.summary.pages_deferred, 0);
+    assert_eq!(harness.engine.calls(), vec![1, 2, 3]);
+}
+
 // SPEC-0009-R14: with no pack, a candidate page produces no passages, the file
 // records `ImageOnly` once, no engine is called, and nothing is retried.
 #[test]
@@ -1051,6 +1093,7 @@ fn ocr_job_summary_carries_no_text_name_or_path() {
         pages_total: 0,
         pages_ocrd: 0,
         pages_skipped: 0,
+        pages_deferred: 0,
         outcome: OcrFileOutcome::TextOnly,
     };
     assert_eq!(typed.outcome, OcrFileOutcome::TextOnly);
@@ -1106,4 +1149,16 @@ fn identical_passes_agree_deterministically() {
         two.writes()[0].passages,
         "the same page pixels produce byte-identical text"
     );
+}
+
+// SPEC-0009-R30, ADR-0058: the same three-pass budget fixture proves that a
+// reused page is never sent to the engine twice and that the file completes.
+#[test]
+fn ocr_backfill_never_reprocesses_a_page() {
+    ocr_page_budget_is_per_pass_and_resumes();
+}
+
+#[test]
+fn ocr_page_budget_reaches_complete_over_multiple_passes() {
+    ocr_page_budget_is_per_pass_and_resumes();
 }

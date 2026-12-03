@@ -58,7 +58,7 @@ fn plans() -> Vec<ChunkPlan> {
                     overlap_tokens,
                 },
                 heading_header: false,
-                max_chunks_per_file: 2_000,
+                max_chunks_per_file: 0,
             });
         }
     }
@@ -407,7 +407,7 @@ fn plan_parse_accepts_the_grid_and_rejects_unknown_keys() {
                 overlap_tokens: 32,
             },
             heading_header: true,
-            max_chunks_per_file: 2_000,
+            max_chunks_per_file: 0,
         })
     );
     assert_eq!(
@@ -444,7 +444,7 @@ fn adr_0033_target_recipe_is_pinned() {
     assert_eq!(recipe.min_tokens, 24);
     assert_eq!(recipe.heading_path_format, 1);
     assert!(plan.heading_header);
-    assert_eq!(plan.max_chunks_per_file, 2_000);
+    assert_eq!(plan.max_chunks_per_file, 0);
     assert_ne!(plan, ChunkPlan::STRUCTURE_DEFAULT);
     // SPEC-0008-R20: the chunking key is the canonical recipe JSON's hash, so a
     // target move must produce a different recipe and a new generation.

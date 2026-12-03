@@ -355,12 +355,18 @@ impl JobExecution {
     /// (SPEC-0007-R17).
     #[must_use]
     pub fn progress() -> Self {
+        Self::progress_with(JobOutcome::Done {
+            passages: 0,
+            embedded: 0,
+            cached: 0,
+        })
+    }
+
+    /// A partial pass with its real counts; the job stays pending.
+    #[must_use]
+    pub fn progress_with(outcome: JobOutcome) -> Self {
         Self {
-            outcome: JobOutcome::Done {
-                passages: 0,
-                embedded: 0,
-                cached: 0,
-            },
+            outcome,
             completion_committed: false,
             interrupted: false,
             partial: true,

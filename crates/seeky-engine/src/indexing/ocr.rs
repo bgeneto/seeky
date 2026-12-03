@@ -56,8 +56,8 @@ pub struct OcrRunConfig {
     pub preprocessing_version: u32,
     /// `ocr.max_pixels_per_page`.
     pub max_pixels_per_page: u32,
-    /// `ocr.max_pages_per_file`; a cap is counted, never silent.
-    pub max_pages_per_file: u32,
+    /// `ocr.max_pages_per_pass`; a cap is counted, never silent (ADR-0058).
+    pub max_pages_per_pass: u32,
     /// `ocr.session_idle_seconds`.
     pub session_idle_seconds: u32,
     /// `extract.ocr.text_threshold_chars_per_page` (R11, R12).
@@ -72,7 +72,7 @@ impl Default for OcrRunConfig {
             page_dpi: 300,
             preprocessing_version: 1,
             max_pixels_per_page: 16_777_216,
-            max_pages_per_file: 500,
+            max_pages_per_pass: 500,
             session_idle_seconds: 120,
             text_threshold_chars_per_page: 40,
         }
@@ -120,11 +120,14 @@ impl OcrRunConfig {
             ))
             .unwrap_or(defaults.max_pixels_per_page)
             .max(1),
-            max_pages_per_file: u32::try_from(number(
-                "ocr.max_pages_per_file",
-                u64::from(defaults.max_pages_per_file),
+            max_pages_per_pass: u32::try_from(number(
+                "ocr.max_pages_per_pass",
+                number(
+                    "ocr.max_pages_per_file",
+                    u64::from(defaults.max_pages_per_pass),
+                ),
             ))
-            .unwrap_or(defaults.max_pages_per_file)
+            .unwrap_or(defaults.max_pages_per_pass)
             .max(1),
             session_idle_seconds: u32::try_from(number(
                 "ocr.session_idle_seconds",
@@ -696,6 +699,7 @@ impl OcrPass {
                     pages_total: 0,
                     pages_ocrd: 0,
                     pages_skipped: 0,
+                    pages_deferred: 0,
                     outcome: OcrFileOutcome::TextOnly,
                 },
                 cold_load: false,
@@ -719,6 +723,7 @@ impl OcrPass {
                     pages_total: u32::try_from(candidates.len()).unwrap_or(u32::MAX),
                     pages_ocrd: 0,
                     pages_skipped: u32::try_from(candidates.len()).unwrap_or(u32::MAX),
+                    pages_deferred: 0,
                     outcome: file_outcome,
                 },
                 pages,
@@ -749,6 +754,7 @@ impl OcrPass {
                     pages_total: u32::try_from(candidates.len()).unwrap_or(u32::MAX),
                     pages_ocrd: 0,
                     pages_skipped: u32::try_from(candidates.len()).unwrap_or(u32::MAX),
+                    pages_deferred: 0,
                     outcome: file_outcome,
                 },
                 pages,
@@ -773,6 +779,7 @@ impl OcrPass {
                         pages_total: u32::try_from(candidates.len()).unwrap_or(u32::MAX),
                         pages_ocrd: 0,
                         pages_skipped: u32::try_from(candidates.len()).unwrap_or(u32::MAX),
+                        pages_deferred: 0,
                         outcome: file_outcome,
                     },
                     cold_load: false,
@@ -802,6 +809,8 @@ impl OcrPass {
         let mut passages = Vec::new();
         let mut replaced_pages = Vec::new();
         let mut failure: Option<OcrFailure> = None;
+        let max_pages = self.config.max_pages_per_pass.max(1);
+        let mut attempts = 0u32;
         for page in &candidates {
             // Stop before the next page, never inside a committed file (R25).
             if request.cancel.is_cancelled() {
@@ -822,6 +831,7 @@ impl OcrPass {
             let image = match rendered {
                 Ok(image) => image,
                 Err(error) => {
+                    attempts = attempts.saturating_add(1);
                     let reason = match error {
                         RasterError::Render => OcrFailure::Render,
                         RasterError::TooLarge => OcrFailure::MemoryLimit,
@@ -831,7 +841,8 @@ impl OcrPass {
                 }
             };
             let raster_sha256 = sha256_of(&image.rgb);
-            // An unchanged page reuses its stored text without a call (R20).
+            // An unchanged page reuses its stored text without a call (R20)
+            // and does not consume the per-pass budget.
             if let Some(provenance) = reuse
                 && let Some(unchanged) = provenance.unchanged_page(*page, &raster_sha256)
             {
@@ -839,6 +850,10 @@ impl OcrPass {
                 outcomes.push(page_outcome_of(chars));
                 continue;
             }
+            if attempts >= max_pages {
+                break;
+            }
+            attempts = attempts.saturating_add(1);
             if recorded
                 .as_ref()
                 .and_then(|provenance| provenance.pages.iter().find(|record| record.page == *page))
@@ -893,7 +908,16 @@ impl OcrPass {
                 }
             }
         }
-        let file_outcome = fold_page_outcomes(&outcomes);
+        let mut file_outcome = fold_page_outcomes(&outcomes);
+        // ADR-0058: pages left for a later pass make this a counted partial
+        // outcome, never a permanent skip and never a silent truncation.
+        let pending = candidates.len().saturating_sub(outcomes.len());
+        if pending > 0 {
+            file_outcome = OcrFileOutcome::PartialOcred {
+                pages: file_outcome.transcribed_pages(),
+                pages_skipped: u32::try_from(pending).unwrap_or(u32::MAX),
+            };
+        }
         let mut written = false;
         if !new_pages.is_empty()
             || (recorded.is_none() && !matches!(file_outcome, OcrFileOutcome::TextOnly))
@@ -931,6 +955,7 @@ impl OcrPass {
                 pages_total,
                 pages_ocrd,
                 pages_skipped: pages_total.saturating_sub(pages_ocrd),
+                pages_deferred: u32::try_from(pending).unwrap_or(u32::MAX),
                 outcome: file_outcome,
             },
             pages: outcomes,
@@ -950,16 +975,15 @@ impl OcrPass {
     pub fn candidates(&self, pages: &[u32], chars_per_page: &[u32]) -> Vec<u32> {
         // `scan_candidates` marks positions, so the position is mapped back to
         // the page number the document reports.
-        let mut candidates =
-            scan_candidates(chars_per_page, self.config.text_threshold_chars_per_page)
-                .into_iter()
-                .filter_map(|position| {
-                    let index = usize::try_from(position).ok()?.checked_sub(1)?;
-                    pages.get(index).copied()
-                })
-                .collect::<Vec<u32>>();
-        let cap = usize::try_from(self.config.max_pages_per_file).unwrap_or(usize::MAX);
-        candidates.truncate(cap);
+        let candidates = scan_candidates(chars_per_page, self.config.text_threshold_chars_per_page)
+            .into_iter()
+            .filter_map(|position| {
+                let index = usize::try_from(position).ok()?.checked_sub(1)?;
+                pages.get(index).copied()
+            })
+            .collect::<Vec<u32>>();
+        // ADR-0058: the page budget is applied per pass in `run`, after pages
+        // with valid provenance are reused, so a resumed file makes progress.
         candidates
     }
 }

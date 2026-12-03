@@ -24,10 +24,10 @@ pub use evaluation::{
     SearchOptions, SearchOutcome, SearchStage, SearchTelemetry, StageTiming, document_matches,
 };
 pub use extraction::{
-    Block, BlockKind, Chunk, ChunkRecipe, ChunkSource, ChunkStats, DocumentFormat, EstimatorId,
-    ExtensionEntry, ExtractError, ExtractInput, ExtractLimits, ExtractedDocument,
+    Block, BlockKind, Chunk, ChunkRecipe, ChunkSource, ChunkStats, Coverage, DocumentFormat,
+    EstimatorId, ExtensionEntry, ExtractError, ExtractInput, ExtractLimits, ExtractedDocument,
     ExtractionService, ExtractionStats, Extractor, FileClass, HeadingRef, LanguageGuess,
-    LanguageIdentifier, OcrPageRecord, OcrProvenance, ParseStage, PartialInfo,
+    LanguageIdentifier, OcrPageRecord, OcrProvenance, ParseStage, PartialInfo, PartialReason,
     SUPPORTED_EXTENSIONS, TextSpan, classify_extension, supported_formats,
 };
 pub use indexing::{
@@ -229,7 +229,15 @@ pub struct SearchHit {
     pub page: Option<i64>,
     pub start: i64,
     pub end: i64,
+    /// Optional additive flag for a partially indexed source (ADR-0058). It is
+    /// omitted from the v1 payload when false.
+    #[serde(skip_serializing_if = "is_false")]
+    pub partial: bool,
     pub matched: Vec<String>,
+}
+
+const fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Clone, Debug, Serialize)]

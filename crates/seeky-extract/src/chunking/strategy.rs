@@ -62,7 +62,7 @@ impl ChunkPlan {
             overlap_chars: 200,
         },
         heading_header: false,
-        max_chunks_per_file: 2_000,
+        max_chunks_per_file: 0,
     };
 
     /// The pre-amendment structure recipe (384/48), still the fallback the
@@ -108,8 +108,11 @@ impl ChunkPlan {
     /// ```text
     /// legacy
     /// chars,chars=1200,overlap=200[,header=1]
-    /// token,target=384,overlap=48[,header=1][,cap=2000]
-    /// structure,target=384,overlap=48,min=24[,header=1][,cap=2000]
+    /// token,target=384,overlap=48[,header=1][,cap=0]
+    /// structure,target=384,overlap=48,min=24[,header=1][,cap=0]
+    ///
+    /// `cap=0` disables the per-file cap; the extraction budget bounds content
+    /// and the semantic lane has its own per-pass budget (ADR-0058).
     /// ```
     ///
     /// Unknown keys, unknown strategies, and non-numeric values are rejected,
@@ -126,7 +129,7 @@ impl ChunkPlan {
                     overlap_tokens: 48,
                 },
                 heading_header: false,
-                max_chunks_per_file: 2_000,
+                max_chunks_per_file: 0,
             },
             "structure" => Self::STRUCTURE_DEFAULT,
             other => {

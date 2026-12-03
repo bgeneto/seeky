@@ -339,6 +339,7 @@ fn context(chunk_id: i64, doc: &str, start: i64, end: i64, ext: &str) -> ChunkCo
         size: 100,
         modified_ns: 1_000,
         modality: Modality::Text,
+        partial: false,
         locator: None,
     }
 }

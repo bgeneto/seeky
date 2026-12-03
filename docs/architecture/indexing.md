@@ -80,6 +80,11 @@ discover ─► change set ─► jobs (SQLite, durable) ─► extract ─► n
   isolation, and fuzzing in CI. If fuzzing shows crashes that cannot be
   contained in-process, extraction moves to a same-binary worker process under a
   dedicated ADR ([ADR-0008](../adr/0008-no-sidecar-no-http-api.md)).
+- **Bounded partial extraction** ([ADR-0058](../adr/0058-large-document-work-budgets.md)):
+  a soft character or page budget stops at a block/page boundary, commits what
+  it covered with a `Coverage` record, keeps the filename entry, and resumes at
+  the next range. Only binary, encrypted, malformed, or over-input-cap files
+  are permanent skips.
 - Normalization: Unicode NFC (NFKC for matching keys), whitespace and hyphenation
   repair, boilerplate markers (repeated headers/footers).
 - Language identification per document and per block (for analyzers and
@@ -139,6 +144,10 @@ length statistics. After commit, the file is lexically searchable.
   by interactive search (the query pool always wins); optional pause on battery;
   memory ceiling.
 - Commit vectors in batches to the active generation's vector index.
+- **Per-pass semantic budget** ([ADR-0058](../adr/0058-large-document-work-budgets.md)):
+  one file embeds at most 4,000 cache-missing passages per pass; the job stays
+  pending and the next pass continues with the remaining passages. The fast
+  lane's lexical passages remain searchable throughout.
 - **Visual lane** (optional pack): visual units are decoded, resized, and
   embedded in a separate queue below text passages in priority, with its own
   throughput session and budgets (V1–V2 in the methodology). Image decoding
@@ -184,6 +193,7 @@ key; generations with equal build keys share the instance
 | Event | Behavior |
 |---|---|
 | Extraction failure | Keep the previous version of the document; record health with reason |
+| Soft extraction/OCR budget | Commit the covered range with `Coverage::Partial`, keep the file searchable, and resume the next range; never a permanent skip |
 | File vanished mid-job | Drop the job; delete stale entries |
 | Embedding failure | Retry with backoff; document stays lexically searchable |
 | Crash or power loss | Replay durable jobs; derived indexes verified by generation markers |

@@ -300,6 +300,7 @@ pub fn build_hits(
             page: context.page,
             start: context.start,
             end: context.end,
+            partial: context.partial,
             matched,
         });
         snippets.push(details.get(index).cloned().flatten());
@@ -435,6 +436,7 @@ mod tests {
             size: 100,
             modified_ns: 1_000,
             modality: Modality::Text,
+            partial: false,
             locator: None,
         }
     }

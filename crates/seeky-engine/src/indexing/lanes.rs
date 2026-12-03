@@ -13,20 +13,34 @@ use super::batching::plan_window;
 use super::{Control, IndexMetrics, JobExecution, JobKey, LaneExecutor};
 use crate::indexing::governor::Governor;
 use seeky_core::{
-    CancelToken, ExtractError, ExtractLimits, ExtractionService, FileSignature, GenerationId,
-    IndexJob, JobErrorKind, JobOutcome, Lane, OcrFileOutcome, TextEmbedder,
+    CancelToken, Coverage, ExtractError, ExtractLimits, ExtractionService, FileSignature,
+    GenerationId, IndexJob, JobErrorKind, JobOutcome, Lane, OcrFileOutcome, PartialReason,
+    TextEmbedder,
 };
 use seeky_store::{
     EmbedRequest, EmbeddedUnit, FileRecord, PassageRecord, Store, TEXT_INPUT_RECIPE_VERSION,
     WriteCommand,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 /// How long a preempted lane parks before it re-checks the query gate.
 const LANE_POLL: Duration = Duration::from_millis(20);
+
+/// Cache-missing passages one file may embed in one semantic pass (ADR-0058).
+/// The remaining passages keep the job pending and are the next pass's work.
+const SEMANTIC_CHUNKS_PER_PASS: usize = 4_000;
+
+/// Keep at most one pass's cache-missing passages; `true` when work remains.
+fn budget_semantic_misses(misses: &mut Vec<usize>) -> bool {
+    let budgeted = misses.len() > SEMANTIC_CHUNKS_PER_PASS;
+    if budgeted {
+        misses.truncate(SEMANTIC_CHUNKS_PER_PASS);
+    }
+    budgeted
+}
 
 /// Where the semantic lane gets its embedder (the engine's lazy slot).
 pub type EmbedderSource = Arc<dyn Fn() -> Option<Arc<dyn TextEmbedder>> + Send + Sync>;
@@ -125,6 +139,28 @@ impl FileLaneExecutor {
         Some(path)
     }
 
+    /// Commit the filename-bearing file row of a permanent skip (ADR-0058,
+    /// SPEC-0008-R26). The row has no content and no passages; the filename
+    /// component reads its title/path, and the job row keeps the typed reason.
+    fn commit_empty_skip_row(
+        &self,
+        job: &IndexJob,
+        path: &Path,
+        metadata: &std::fs::Metadata,
+    ) -> Result<(), seeky_store::StoreError> {
+        let file = file_record_of(&job.root_id, &crate::indexer::file_row(path, metadata));
+        self.store
+            .writer()
+            .submit(WriteCommand::CommitFileWithCoverage {
+                file,
+                passages: Vec::new(),
+                coverage: Coverage::partial(PartialReason::HardSkip),
+                jobs_done: Vec::new(),
+            })
+            .and_then(seeky_store::Pending::wait)
+            .map(|_| ())
+    }
+
     fn fast(&self, job: &IndexJob) -> JobExecution {
         if self.interrupted(job) {
             return JobExecution::interrupted();
@@ -134,7 +170,7 @@ impl FileLaneExecutor {
             return JobExecution::interrupted();
         }
         maybe_abort("fast-commit");
-        let (path, committed_sig) = {
+        let (path, committed_sig, coverage) = {
             let Ok(snapshot) = self.store.read() else {
                 return JobExecution::uncommitted(JobOutcome::Skipped {
                     reason: JobErrorKind::Vanished,
@@ -152,7 +188,12 @@ impl FileLaneExecutor {
                 }
             }
             let sig = snapshot.document_signature(&path).ok().flatten();
-            (path, sig)
+            let coverage = snapshot
+                .file_id_by_rel_path(&job.root_id, job.rel_path.as_str())
+                .ok()
+                .flatten()
+                .and_then(|file| snapshot.file_coverage(file).ok().flatten());
+            (path, sig, coverage)
         };
         let metadata = match std::fs::metadata(&path) {
             Ok(metadata) if metadata.is_file() => metadata,
@@ -179,24 +220,32 @@ impl FileLaneExecutor {
             }
         };
         let observed = FileSignature::from_metadata(&metadata);
+        let same_version = matches!(committed_sig, Some(committed) if committed == observed);
         // The committed signature is the replay guard: nothing to write, and the
-        // scheduler records the completion (SPEC-0007-R10, §5.2).
-        if matches!(committed_sig, Some(committed) if committed == observed) {
+        // scheduler records the completion (SPEC-0007-R10, §5.2). A partial
+        // coverage row means this signature is not finished yet (ADR-0058).
+        if same_version && coverage.as_ref().is_none_or(|coverage| coverage.complete) {
             return JobExecution::uncommitted(JobOutcome::Done {
                 passages: 0,
                 embedded: 0,
                 cached: 0,
             });
         }
+        let mut limits = ExtractLimits::for_format(
+            crate::indexer::format_of(&path).unwrap_or(seeky_core::DocumentFormat::PlainText),
+        );
+        if same_version
+            && let Some(coverage) = coverage.as_ref().filter(|coverage| !coverage.complete)
+        {
+            limits.start_char = coverage.next_char.unwrap_or(0);
+            limits.start_page = coverage.next_page.unwrap_or(0);
+        }
         let extracted = tracing::info_span!("index.fast.extract").in_scope(|| {
             crate::indexer::prepare_file(
                 &path,
                 &metadata,
                 self.extraction.as_ref(),
-                &ExtractLimits::for_format(
-                    crate::indexer::format_of(&path)
-                        .unwrap_or(seeky_core::DocumentFormat::PlainText),
-                ),
+                &limits,
                 &CancelToken::new(),
                 self.plan.as_ref(),
             )
@@ -205,36 +254,41 @@ impl FileLaneExecutor {
             Ok(prepared) => prepared,
             // A document with no extractable text keeps its file row and
             // filename entry and is recorded with the typed `Empty`/`ImageOnly`
-            // reason, never dropped silently (SPEC-0008-R8). Every other
-            // extraction failure commits nothing (SPEC-0008-R10, R13).
+            // reason, never dropped silently (SPEC-0008-R8). ADR-0058/R26 also
+            // keeps a filename entry for a new file whose content is a
+            // permanent skip; an existing version is never replaced by a skip
+            // (SPEC-0008-R10, R13).
             Err(error) => {
                 let reason = error.job_error_kind();
-                if matches!(
+                let empty_or_image_only = matches!(
                     error,
-                    crate::indexer::PrepareError::Extraction(
-                        ExtractError::Empty | ExtractError::ImageOnly
-                    )
-                ) {
-                    let file =
-                        file_record_of(&job.root_id, &crate::indexer::file_row(&path, &metadata));
-                    // The row carries no passage and no completion: the job row
-                    // below keeps the typed skip reason, so health and the UI
-                    // can tell "no text" from "not indexed".
-                    if let Err(store_error) = self
-                        .store
-                        .writer()
-                        .submit(WriteCommand::CommitFile {
-                            file,
-                            passages: Vec::new(),
-                            jobs_done: Vec::new(),
-                        })
-                        .and_then(seeky_store::Pending::wait)
-                    {
-                        return JobExecution::uncommitted(JobOutcome::Failed {
-                            reason: super::store_error_kind(&store_error),
-                            attempts: job.attempts,
-                        });
-                    }
+                    crate::indexer::PrepareError::TooShort
+                        | crate::indexer::PrepareError::NoChunks
+                        | crate::indexer::PrepareError::Extraction(
+                            ExtractError::Empty
+                                | ExtractError::ImageOnly
+                                | ExtractError::OcrUnavailable
+                        )
+                );
+                let new_permanent_skip = committed_sig.is_none()
+                    && matches!(
+                        reason,
+                        JobErrorKind::Binary
+                            | JobErrorKind::Encrypted
+                            | JobErrorKind::TooLarge
+                            | JobErrorKind::Corrupt
+                            | JobErrorKind::Timeout
+                            | JobErrorKind::MemoryLimit
+                            | JobErrorKind::Panic
+                            | JobErrorKind::Unsupported
+                    );
+                if (empty_or_image_only || new_permanent_skip)
+                    && let Err(store_error) = self.commit_empty_skip_row(job, &path, &metadata)
+                {
+                    return JobExecution::uncommitted(JobOutcome::Failed {
+                        reason: super::store_error_kind(&store_error),
+                        attempts: job.attempts,
+                    });
                 }
                 return JobExecution::uncommitted(JobOutcome::Skipped { reason });
             }
@@ -242,23 +296,55 @@ impl FileLaneExecutor {
         let passages = passage_records_of(&prepared);
         let count = u32::try_from(passages.len()).unwrap_or(u32::MAX);
         let file = file_record_of(&job.root_id, &prepared);
-        // One `CommitFile` per file; the writer batches commands into one
+        // One commit per file or range; the writer batches commands into one
         // transaction bounded by its unit/time budget (SPEC-0006-R8, R16).
+        let resumable =
+            prepared.coverage.next_char.is_some() || prepared.coverage.next_page.is_some();
+        let finished = prepared.coverage.complete || !resumable;
+        let jobs_done = if finished {
+            vec![job.id]
+        } else {
+            // A partial pass must leave the job pending for the next range.
+            Vec::new()
+        };
+        let command = if same_version
+            && coverage.as_ref().is_some_and(|coverage| !coverage.complete)
+            && resumable
+        {
+            WriteCommand::CommitFileSegment {
+                file,
+                passages,
+                coverage: prepared.coverage.clone(),
+                jobs_done,
+            }
+        } else {
+            WriteCommand::CommitFileWithCoverage {
+                file,
+                passages,
+                coverage: prepared.coverage.clone(),
+                jobs_done,
+            }
+        };
         match self
             .store
             .writer()
-            .submit(WriteCommand::CommitFile {
-                file,
-                passages,
-                jobs_done: vec![job.id],
-            })
+            .submit(command)
             .and_then(seeky_store::Pending::wait)
         {
-            Ok(_) => JobExecution::committed(JobOutcome::Done {
-                passages: count,
-                embedded: 0,
-                cached: 0,
-            }),
+            Ok(_) => {
+                let outcome = JobOutcome::Done {
+                    passages: count,
+                    embedded: 0,
+                    cached: 0,
+                };
+                if finished {
+                    JobExecution::committed(outcome)
+                } else {
+                    // ADR-0058: the passages and coverage are committed, but
+                    // the file has another range; the job stays pending.
+                    JobExecution::progress_with(outcome)
+                }
+            }
             Err(error) => commit_failure(&error, job.attempts),
         }
     }
@@ -360,6 +446,9 @@ impl FileLaneExecutor {
         ocr: Option<seeky_core::OcrJobSummary>,
         skip_ids: &std::collections::HashSet<seeky_core::JobId>,
     ) -> super::BatchExecution {
+        let ocr_partial = ocr
+            .as_ref()
+            .is_some_and(|summary| summary.pages_deferred > 0);
         let (generation, space_key, passages) = {
             let snapshot = match self.store.read() {
                 Ok(snapshot) => snapshot,
@@ -442,6 +531,16 @@ impl FileLaneExecutor {
             (generation, space_key, passages)
         };
         if passages.is_empty() {
+            if ocr_partial {
+                return super::BatchExecution::single(
+                    JobExecution::progress_with(JobOutcome::Done {
+                        passages: 0,
+                        embedded: 0,
+                        cached: 0,
+                    })
+                    .with_ocr(ocr),
+                );
+            }
             let reason = match ocr {
                 Some(summary) if summary.outcome == OcrFileOutcome::ImageOnly => {
                     JobErrorKind::ImageOnly
@@ -509,12 +608,16 @@ impl FileLaneExecutor {
                 .reused
                 .fetch_add(u64::from(hits), Ordering::Relaxed);
         }
+        let budgeted = budget_semantic_misses(&mut misses);
         if misses.is_empty() {
             let outcome = JobOutcome::Done {
                 passages: u32::try_from(passages.len()).unwrap_or(u32::MAX),
                 embedded: 0,
                 cached: hits,
             };
+            if ocr_partial {
+                return self.commit_progress(job, generation, cached_entries, outcome, ocr);
+            }
             return self.commit_batch_async(
                 job,
                 generation,
@@ -562,7 +665,7 @@ impl FileLaneExecutor {
             let head_len = slice.len();
             let last = cursor + head_len == misses.len();
             let room = hint.indexing_max_batch_size.saturating_sub(head_len);
-            let companions = if last && room > 0 {
+            let companions = if last && !budgeted && !ocr_partial && room > 0 {
                 let mut combined: Vec<String> =
                     slice.iter().map(|index| inputs[*index].clone()).collect();
                 self.collect_companions(
@@ -654,6 +757,9 @@ impl FileLaneExecutor {
                     embedded,
                     cached: hits,
                 };
+                if budgeted || ocr_partial {
+                    return self.commit_progress(job, generation, entries, outcome, ocr);
+                }
                 return self.commit_batch_async(
                     job,
                     generation,
@@ -822,6 +928,30 @@ impl FileLaneExecutor {
             }
         }
         out
+    }
+
+    /// Commit one semantic pass without completing the job (ADR-0058/R45).
+    /// The next pass sees the remaining cache misses and resumes.
+    fn commit_progress(
+        &self,
+        job: &IndexJob,
+        generation: GenerationId,
+        entries: Vec<EmbeddedUnit>,
+        outcome: JobOutcome,
+        ocr: Option<seeky_core::OcrJobSummary>,
+    ) -> super::BatchExecution {
+        match self.store.writer().submit(WriteCommand::CommitEmbeddings {
+            generation,
+            entries,
+            jobs_done: Vec::new(),
+        }) {
+            Ok(pending) => super::BatchExecution {
+                head: JobExecution::progress_with(outcome).with_ocr(ocr),
+                companions: Vec::new(),
+                pending_commit: Some(pending),
+            },
+            Err(error) => super::BatchExecution::single(commit_failure(&error, job.attempts)),
+        }
     }
 
     fn commit_batch_async(
@@ -1054,6 +1184,33 @@ mod tests {
         ModelRole, Precision, ProviderKind, TaggedVector,
     };
     use std::sync::Mutex;
+
+    // SPEC-0007-R45, ADR-0058: one pass keeps 4,000 cache misses; the rest
+    // are the next pass's work, and a small remainder is not budgeted.
+    #[test]
+    fn semantic_budget_embeds_a_pass_then_resumes() {
+        let mut misses: Vec<usize> = (0..4_001).collect();
+        assert!(budget_semantic_misses(&mut misses));
+        assert_eq!(misses.len(), SEMANTIC_CHUNKS_PER_PASS);
+        assert_eq!(*misses.last().expect("last"), 3_999);
+
+        let mut rest: Vec<usize> = (4_000..4_001).collect();
+        assert!(!budget_semantic_misses(&mut rest));
+        assert_eq!(rest, vec![4_000]);
+    }
+
+    // SPEC-0007-R45: the two pass selections are disjoint; the next pass
+    // starts after the first pass's last index.
+    #[test]
+    fn semantic_backfill_never_duplicates_a_passage() {
+        let all: Vec<usize> = (0..4_001).collect();
+        let mut first = all.clone();
+        assert!(budget_semantic_misses(&mut first));
+        let mut second = all[first.len()..].to_vec();
+        assert!(!budget_semantic_misses(&mut second));
+        assert!(first.iter().all(|index| !second.contains(index)));
+        assert_eq!(second, vec![4_000]);
+    }
 
     #[test]
     fn provider_micro_batches_respect_window_and_memory_caps() {

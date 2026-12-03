@@ -5,7 +5,7 @@
 //! (SPEC-0008 §5.3) is the only place that rewrites characters, and it remaps
 //! these spans onto the normalized text.
 
-use seeky_core::{BlockKind, DocumentFormat, ExtractError, Locator, TextSpan};
+use seeky_core::{BlockKind, DocumentFormat, ExtractError, Locator, PartialReason, TextSpan};
 
 /// One block of the raw, un-normalized text.
 #[derive(Clone, Debug)]
@@ -39,6 +39,20 @@ pub(crate) struct RawDocument {
     pub failed_messages: u32,
     /// Whether the document was images only, with no extractable text at all.
     pub image_only: bool,
+    /// Whether the builder stopped at its character budget (ADR-0058).
+    pub truncated: bool,
+    /// Why the pass stopped, when it did.
+    pub partial_reason: Option<PartialReason>,
+    /// Next text offset for a resumable pass.
+    pub next_char: Option<u64>,
+    /// Next one-based page for a resumable pass.
+    pub next_page: Option<u32>,
+    /// Total pages, when the format knows them without reading everything.
+    pub total_pages: Option<u32>,
+    /// Total normalized characters, when the source can know them cheaply.
+    pub chars_total: Option<u64>,
+    /// Zero-based line offset for a resumable text pass.
+    pub line_offset: u32,
 }
 
 impl RawDocument {
@@ -54,6 +68,13 @@ impl RawDocument {
             failed_pages: Vec::new(),
             failed_messages: 0,
             image_only: false,
+            truncated: false,
+            partial_reason: None,
+            next_char: None,
+            next_page: None,
+            total_pages: None,
+            chars_total: None,
+            line_offset: 0,
         }
     }
 }
@@ -65,6 +86,7 @@ pub(crate) struct Builder {
     chars: u32,
     open: Option<OpenBlock>,
     empty: bool,
+    truncated: bool,
 }
 
 struct OpenBlock {
@@ -82,6 +104,7 @@ impl Builder {
             chars: 0,
             open: None,
             empty: true,
+            truncated: false,
         }
     }
 
@@ -133,6 +156,9 @@ impl Builder {
         locator: Option<Locator>,
         page: Option<u32>,
     ) -> Result<(), ExtractError> {
+        if self.truncated {
+            return Ok(());
+        }
         self.end()?;
         if let Some(page) = page {
             self.touch_page(page);
@@ -152,20 +178,73 @@ impl Builder {
 
     /// Append text to the open block, or start an anonymous paragraph block.
     pub(crate) fn write(&mut self, text: &str) -> Result<(), ExtractError> {
+        if self.truncated {
+            return Ok(());
+        }
         if self.open.is_none() {
             self.begin(BlockKind::Paragraph, None, None)?;
         }
         let incoming = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
         let observed = self.chars.saturating_add(incoming);
         if observed > self.max_chars {
-            return Err(ExtractError::TooManyChars {
-                limit_chars: self.max_chars,
-                observed_chars: observed,
-            });
+            // ADR-0058: a soft character budget stops at the cap and marks the
+            // document partial; it is not a `TooManyChars` permanent skip.
+            let remaining = usize::try_from(self.max_chars.saturating_sub(self.chars)).unwrap_or(0);
+            let clipped: String = text.chars().take(remaining).collect();
+            self.document.text.push_str(&clipped);
+            self.chars = self.max_chars;
+            self.truncated = true;
+            self.document.partial_reason = Some(PartialReason::CharBudget);
+            return Ok(());
         }
         self.document.text.push_str(text);
         self.chars = observed;
         Ok(())
+    }
+
+    /// Whether the builder reached its character budget.
+    #[must_use]
+    pub(crate) fn is_truncated(&self) -> bool {
+        self.truncated
+    }
+
+    /// Mark the pass partial for a page budget or another non-character reason.
+    pub(crate) fn mark_partial(
+        &mut self,
+        reason: PartialReason,
+        next_char: Option<u64>,
+        next_page: Option<u32>,
+    ) {
+        self.truncated = true;
+        self.document.partial_reason = Some(reason);
+        self.document.next_char = next_char;
+        self.document.next_page = next_page;
+    }
+
+    /// Record the source's total page count when the format knows it.
+    pub(crate) fn set_total_pages(&mut self, pages: u32) {
+        self.document.total_pages = Some(pages);
+    }
+
+    /// Record the source's total character count when the format knows it.
+    pub(crate) fn set_chars_total(&mut self, chars: u64) {
+        self.document.chars_total = Some(chars);
+    }
+
+    /// Set the zero-based line offset of a resumable text pass.
+    pub(crate) fn set_line_offset(&mut self, lines: u32) {
+        self.document.line_offset = lines;
+    }
+
+    /// Characters currently in the raw document.
+    #[must_use]
+    pub(crate) fn chars(&self) -> u32 {
+        self.chars
+    }
+
+    /// Set the next character offset for a resumable pass.
+    pub(crate) fn set_next_char(&mut self, next: u64) {
+        self.document.next_char = Some(next);
     }
 
     /// Close the open block.
@@ -217,6 +296,7 @@ impl Builder {
         self.end()?;
         let trimmed = self.document.text.trim_end().len();
         self.document.text.truncate(trimmed);
+        self.document.truncated = self.truncated;
         Ok(self.document)
     }
 }
@@ -240,6 +320,24 @@ mod tests {
         assert_eq!(document.blocks.len(), 2);
         assert_eq!(document.blocks[0].span, TextSpan::new(0, 3));
         assert_eq!(document.blocks[1].span, TextSpan::new(4, 13));
+    }
+
+    // ADR-0058, SPEC-0008-R25: reaching the character budget is a partial
+    // document, not a `TooManyChars` error.
+    #[test]
+    fn soft_character_budget_marks_truncation_instead_of_erroring() {
+        let mut builder = Builder::new(DocumentFormat::PlainText, 5);
+        builder
+            .block(BlockKind::Paragraph, None, None, "abcdef")
+            .expect("a soft cap is not an error");
+        builder
+            .block(BlockKind::Paragraph, None, None, "ignored")
+            .expect("later blocks are ignored");
+        let document = builder.finish().expect("document");
+        assert!(document.truncated);
+        assert_eq!(document.text, "abcde");
+        assert_eq!(document.blocks.len(), 1);
+        assert_eq!(document.blocks[0].span, TextSpan::new(0, 5));
     }
 
     #[test]

@@ -2,12 +2,12 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029). v0.9 R19 Accepted (delegated: llm:gpt-6@revision-unavailable, 2026-12-03, ADR-0029); v0.6 amends R19 at the maintainer's direction (cross-file batch windows, decision log D-0182). v0.8 adds R43-R44 at the maintainer's direction (lane rate and time-remaining estimate, D-0186, D-0187). v0.5 is an additive amendment for [SPEC-0009](SPEC-0009-ocr-asset-pack.md) §7.1 A-3 (an optional `ocr` field on `JobFinished` and the `CapabilityReady` trigger); no requirement text changes |
-| Version | 0.9 |
+| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029). v0.10 adds R45 at the maintainer's direction (ADR-0058, D-0213); R45 is Implemented. v0.9 R19 Accepted (delegated: llm:gpt-6@revision-unavailable, 2026-12-03, ADR-0029); v0.6 amends R19 at the maintainer's direction (cross-file batch windows, decision log D-0182). v0.8 adds R43-R44 at the maintainer's direction (lane rate and time-remaining estimate, D-0186, D-0187). v0.5 is an additive amendment for [SPEC-0009](SPEC-0009-ocr-asset-pack.md) §7.1 A-3 (an optional `ocr` field on `JobFinished` and the `CapabilityReady` trigger); no requirement text changes |
+| Version | 0.10 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 3 — WP-3.1, WP-3.2, WP-3.3, WP-3.6 |
 | Crates touched | `seeky-engine` (scheduler, lanes, reconcile, governor, instance lock), `seeky-store` (job rows, cache protocol; storage stays SPEC-0006's), `seeky-core` (types, errors, events), `seeky-infer` (sessions, governor hints; intra-batch work is SPEC-0005's) |
-| Governing docs | [vision](../product/vision.md) P1, P2, P3, P4, P5; [ADR-0005](../adr/0005-incremental-watcher.md); [ADR-0016](../adr/0016-cpu-first-npu-ready-execution.md); [ADR-0018](../adr/0018-lexical-first-availability.md); [ADR-0020](../adr/0020-pluggable-index-backends.md); [ADR-0025](../adr/0025-automatic-provider-opt-in-gpu-tier-full-speed.md); [architecture/indexing](../architecture/indexing.md) §1–§2.6, §4, §5; [architecture/overview](../architecture/overview.md) §4 |
+| Governing docs | [vision](../product/vision.md) P1, P2, P3, P4, P5; [ADR-0005](../adr/0005-incremental-watcher.md); [ADR-0016](../adr/0016-cpu-first-npu-ready-execution.md); [ADR-0018](../adr/0018-lexical-first-availability.md); [ADR-0020](../adr/0020-pluggable-index-backends.md); [ADR-0025](../adr/0025-automatic-provider-opt-in-gpu-tier-full-speed.md); [ADR-0058](../adr/0058-large-document-work-budgets.md) (per-pass semantic budgets and backfill); [architecture/indexing](../architecture/indexing.md) §1–§2.6, §4, §5; [architecture/overview](../architecture/overview.md) §4 |
 | Benchmark gates | S5, I1–I5, R3 (from [`methodology`](../benchmarks/methodology.md) §5); cache hit-rate report (no letter). R2 is **not** a gate here: no requirement of this spec is verified by idle RSS (§6.2). |
 
 ## 1. Problem and goal
@@ -133,6 +133,7 @@ SPEC-0007-R7. New requirements continue from R9.
 | | **Lane rate and estimate (maintainer direction, 2026-12-02)** | | |
 | SPEC-0007-R43 | The lane status shall report `throughput_per_s` as the jobs that left the queue (done, skipped, or failed for good; a transient failure deferred to a retry has not left) per wall-clock second over a 10-second sliding window, in the same unit as `pending`, divided by at least one second so a burst never overstates it, and shall report `0` while the lane is idle (nothing pending and nothing in flight), is paused, or has settled nothing in the window; a clock that moves backwards shall not inflate it. | unit `fast_jobs_with_stalls_report_wall_clock_rate_not_per_job_speed`; unit `short_bursts_never_overstate_the_rate`; unit `rate_decays_to_zero_when_nothing_settles`; unit `the_window_forgets_old_settlements`; unit `a_backwards_clock_never_inflates_the_rate`; unit `lane_throughput_counts_jobs_that_left_the_queue_not_deferred_retries`; unit `paused_lane_reports_zero_throughput`; unit `drained_lane_reports_zero_throughput` | Implemented (D-0186) |
 | SPEC-0007-R44 | The lane status shall report `eta_s`, the jobs ready now (pending minus those in backoff) divided by the measured rate and rounded up to whole seconds, only while all of these hold, and `None` otherwise: the lane has been busy for at least 5 s with at least 5 jobs settled in that span; the older and the newer half of that span each settled jobs and neither settled more than twice the other's; the lane is not paused; the reconcile state is `Idle`, so no walk or journal replay can still add jobs; for the semantic lane, the fast lane has no ready jobs; and the result is at most 24 h. | unit `steady_lane_offers_its_rate`; unit `eta_needs_five_seconds_of_observation`; unit `eta_needs_at_least_five_settled_jobs`; unit `eta_is_withheld_when_the_lane_changed_speed`; unit `eta_is_withheld_when_the_lane_just_stalled`; unit `idle_or_clock_skewed_meter_offers_no_steady_rate`; unit `eta_rounds_up_and_needs_a_rate_and_ready_jobs`; unit `eta_beyond_a_day_is_withheld`; unit `steady_lane_reports_jobs_ready_over_its_measured_rate`; unit `thin_evidence_offers_no_estimate`; unit `estimate_is_offered_only_while_the_backlog_is_final` | Implemented (D-0187) |
+| SPEC-0007-R45 | The semantic lane shall embed at most `max_semantic_chunks_per_pass` (provisional 4,000) cache-missing passages per pass, leave the job pending and resumable when more remain, and keep the file's committed lexical passages searchable throughout; a later pass shall continue with the next missing passages, and the file shall be reported as semantically partial until every passage of its chunking has a committed vector. The backfill shall run at the job's existing band or lower, shall yield to interactive search, and shall never duplicate a vector or passage. | unit `semantic_budget_embeds_a_pass_then_resumes`; unit `partial_semantic_coverage_keeps_lexical_results`; unit `semantic_backfill_never_duplicates_a_passage`; integration `semantic_coverage_reaches_complete_over_multiple_passes` | Implemented (ADR-0058) |
 
 Status: `Open` → `Implemented` (code and its test merged; the WP is named, for
 example `Implemented (WP-3.1)`) → `Verified` (benchmark gate passed; report
@@ -317,6 +318,7 @@ pub struct ChannelCoverage {
     pub files_total: u64,
     pub files_complete: u64,
     pub files_partial: u64,
+    pub files_truncated: u64,            // incomplete extraction/OCR coverage (ADR-0058)
     pub passages_total: u64,
     pub passages_embedded: u64,
 }
@@ -754,6 +756,16 @@ truncate itself, because the seam passes text, not tensors, and how much the
 manifest truncation shortened is a `seeky-infer` span fact (SPEC-0005, decision
 log D-0016), not a pipeline counter.
 
+**Per-pass semantic budget (ADR-0058, R45, Open).** The lane also caps the
+cache-missing passages it embeds for one file in one pass at
+`max_semantic_chunks_per_pass` (provisional 4,000). When passages remain, it
+commits the vectors it has, returns a partial execution (`JobExecution::progress`
+or the equivalent), and leaves the job pending; the next pass starts from the
+next cache-missing passages. The fast lane has already committed every lexical
+passage, so the file stays searchable while the semantic coverage fills. The
+budget never drops a passage from the chunking, and a file is semantically
+complete only when every passage has a committed vector (R17).
+
 ### 5.5 Embedding cache protocol
 
 - **Preimage.** The embedding input is exactly SPEC-0008's recipe output
@@ -908,6 +920,7 @@ CPU meters, and the `TextEmbedder` are injected fakes; no test sleeps.
 | `lexical_only_engine_makes_files_findable`; inspection `fast_lane_opens_no_inference_session` | integration / inspection | R15 |
 | `fast_commit_makes_file_findable_by_name_and_words`, `fast_commit_writes_signature_hash_simhash_and_language`, `fast_commit_uses_one_writer_transaction_per_batch` | integration / unit | R16 |
 | `semantic_coverage_requires_every_passage_committed`, `partial_batch_reports_partial_coverage` | unit | R17 |
+| `semantic_budget_embeds_a_pass_then_resumes`, `partial_semantic_coverage_keeps_lexical_results`, `semantic_backfill_never_duplicates_a_passage`, `semantic_coverage_reaches_complete_over_multiple_passes` | unit / integration | R45 |
 | `search_completes_while_semantic_batch_is_embedding`; gate S5 | integration / bench | R18 |
 | `window_keeps_each_file_contiguous_in_passage_order`, `small_files_share_one_window`, `window_passes_each_passage_once_and_unmodified`, `window_writes_exactly_the_returned_vectors` | unit (recording fake) | R19 |
 | `companions_commit_in_single_transaction_and_emit_job_finished` | engine integration (shared commit sequence and completion events) | R19 v0.9 |
@@ -1093,6 +1106,7 @@ confirmed by the first reviewer (2026-11-29) and are kept for the record.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.10 | 2026-12-03 | **ADR-0058 accepted (D-0213).** Adds R45: a per-pass semantic budget of 4,000 cache-missing passages, with the job left pending for the next pass, lexical passages searchable throughout, and no duplicate vectors. §5.4 records the rule; R45 remains Open until the semantic-budget phase. No existing requirement changed. |
 | 0.9 | 2026-12-03 | Doc correction (D-0203): R23 and its §6.1 row named `rename_reuses_vectors_and_embeds_nothing`; the test that proves R23 (a counting embedder sees no new passage after a rename) is `rename_keeps_vectors`, so both name it. R25 and its §6.1 row named an `hw-tests` test, `space_change_embeds_every_passage_again`, that was never written; `generation_change_misses` proves the same behavior with a counting fake (a new space embeds every passage again, zero cache hits), as the WP-3.3 embedding-cache report already records, so both name it. No requirement text or status changed. |
 | 0.9 | 2026-12-03 | R19 permits a single atomic writer commit for complete companion jobs and bounds provider micro-batches below the existing governor and ADR-0056 limits. Shared-commit, rollback and micro-batch tests added. D-0200. |
 | 0.8 | 2026-12-02 | **R43 and R44 added at the maintainer's direction (D-0187).** R43 states in requirement form the lane-rate rule v0.7 clarified (D-0186). R44 adds `LaneStatus::eta_s`, a time-remaining estimate the engine offers only while the measured rate is steady and the backlog is final; the UI words it and never computes one (SPEC-0014-R35 v0.8). Additive: no existing requirement text changed. |

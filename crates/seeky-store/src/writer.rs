@@ -14,9 +14,9 @@ use crate::generations;
 use crate::{FailPoint, Result, StorageEvent, StoreError, StoreInner, StoreMessage, jobs};
 use rusqlite::{Connection, OptionalExtension, params};
 use seeky_core::{
-    ChangeSeq, ChannelId, EntityKind, FileId, GenerationConflict, GenerationId, GenerationRecipe,
-    GenerationState, IndexError, IndexKind, JobErrorKind, JobId, JobOutcome, Modality, NewJob,
-    RootId, StoreComponent,
+    ChangeSeq, ChannelId, Coverage, EntityKind, FileId, GenerationConflict, GenerationId,
+    GenerationRecipe, GenerationState, IndexError, IndexKind, JobErrorKind, JobId, JobOutcome,
+    Modality, NewJob, RootId, StoreComponent,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
@@ -35,6 +35,33 @@ pub enum WriteCommand {
         file: FileRecord,
         /// The file's passages under the active chunking.
         passages: Vec<PassageRecord>,
+        /// Jobs whose data this transaction completes.
+        jobs_done: Vec<JobId>,
+    },
+    /// The fast-lane commit with the source coverage row (ADR-0058). The
+    /// legacy `CommitFile` keeps its shape for callers that do not track
+    /// coverage; this variant writes both rows in one transaction.
+    CommitFileWithCoverage {
+        /// The file row.
+        file: FileRecord,
+        /// The file's passages under the active chunking.
+        passages: Vec<PassageRecord>,
+        /// How much of the source this commit covers.
+        coverage: Coverage,
+        /// Jobs whose data this transaction completes.
+        jobs_done: Vec<JobId>,
+    },
+    /// Append one extraction range to an existing partial file (ADR-0058). The
+    /// writer merges the stored content and passages with this range and then
+    /// runs the normal atomic file commit, so lexical entries, hashes, and the
+    /// coverage row stay consistent.
+    CommitFileSegment {
+        /// The file row.
+        file: FileRecord,
+        /// The range's passages, with offsets relative to the range text.
+        passages: Vec<PassageRecord>,
+        /// Coverage of this range; merged with the stored coverage.
+        coverage: Coverage,
         /// Jobs whose data this transaction completes.
         jobs_done: Vec<JobId>,
     },
@@ -155,7 +182,9 @@ impl WriteCommand {
     /// How many units this command contributes to a batch bound.
     fn units(&self) -> usize {
         match self {
-            Self::CommitFile { passages, .. } => 1 + passages.len(),
+            Self::CommitFile { passages, .. }
+            | Self::CommitFileWithCoverage { passages, .. }
+            | Self::CommitFileSegment { passages, .. } => 1 + passages.len(),
             Self::CommitEmbeddings { entries, .. } => 1 + entries.len(),
             Self::CacheEmbeddings { entries, .. } => 1 + entries.len(),
             Self::EnqueueJobs(jobs) => 1 + jobs.len(),
@@ -681,6 +710,39 @@ fn apply_one(
             conn,
             file,
             passages,
+            None,
+            jobs_done,
+            touched,
+            touched_vectors,
+            outbox,
+            delta,
+        ),
+        WriteCommand::CommitFileWithCoverage {
+            file,
+            passages,
+            coverage,
+            jobs_done,
+        } => commit_file(
+            conn,
+            file,
+            passages,
+            Some(coverage),
+            jobs_done,
+            touched,
+            touched_vectors,
+            outbox,
+            delta,
+        ),
+        WriteCommand::CommitFileSegment {
+            file,
+            passages,
+            coverage,
+            jobs_done,
+        } => commit_file_segment(
+            conn,
+            file,
+            passages,
+            coverage,
             jobs_done,
             touched,
             touched_vectors,
@@ -1010,11 +1072,174 @@ fn require_pending_jobs(conn: &Connection, jobs_done: &[JobId]) -> Result<()> {
     Ok(())
 }
 
+/// Append one extraction range to an existing partial file (ADR-0058).
+///
+/// The range's passages carry offsets relative to its own text. This function
+/// fetches the stored content and passages, shifts the new offsets by the
+/// stored character count, and runs the normal atomic `commit_file` on the
+/// merged document. The embedding cache makes the re-inserted passages cheap
+/// to re-embed: their text hashes did not change.
+#[allow(clippy::too_many_arguments)]
+fn commit_file_segment(
+    conn: &Connection,
+    file: &FileRecord,
+    passages: &[PassageRecord],
+    coverage: &Coverage,
+    jobs_done: &[JobId],
+    touched: &mut BTreeSet<i64>,
+    touched_vectors: &mut BTreeSet<i64>,
+    outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
+    delta: &mut UnitDelta,
+) -> Result<()> {
+    let path = file.path.to_string_lossy().to_string();
+    let existing: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM files WHERE path = ?1",
+            params![path],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sqlite_to_store_error)?;
+    let Some(file_id) = existing else {
+        return commit_file(
+            conn,
+            file,
+            passages,
+            Some(coverage),
+            jobs_done,
+            touched,
+            touched_vectors,
+            outbox,
+            delta,
+        );
+    };
+
+    let old_content: String = conn
+        .query_row(
+            "SELECT text FROM file_contents WHERE file_id = ?1",
+            params![file_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sqlite_to_store_error)?
+        .unwrap_or_default();
+    let old_chars = u64::try_from(old_content.chars().count()).unwrap_or(u64::MAX);
+    let chunking_id = active_text_chunking(conn)?;
+    let mut merged: Vec<PassageRecord> = {
+        let mut statement = conn
+            .prepare_cached(
+                "SELECT ordinal, text, page, start_offset, end_offset, token_len, locator
+                 FROM passages WHERE file_id = ?1 AND chunking_id = ?2 ORDER BY ordinal",
+            )
+            .map_err(sqlite_to_store_error)?;
+        statement
+            .query_map(params![file_id, chunking_id], |row| {
+                let locator: Option<String> = row.get(6)?;
+                let locator = locator
+                    .map(|value| {
+                        serde_json::from_str::<seeky_core::Locator>(&value).map_err(|_| {
+                            rusqlite::Error::FromSqlConversionFailure(
+                                6,
+                                rusqlite::types::Type::Text,
+                                Box::new(std::io::Error::new(
+                                    std::io::ErrorKind::InvalidData,
+                                    "locator",
+                                )),
+                            )
+                        })
+                    })
+                    .transpose()?;
+                Ok(PassageRecord {
+                    ordinal: row.get(0)?,
+                    text: row.get(1)?,
+                    page: row.get(2)?,
+                    start: row.get(3)?,
+                    end: row.get(4)?,
+                    token_len: row
+                        .get::<_, Option<i64>>(5)?
+                        .and_then(|v| u32::try_from(v).ok()),
+                    locator,
+                })
+            })
+            .map_err(sqlite_to_store_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sqlite_to_store_error)?
+    };
+    let base = if old_content.is_empty() {
+        0
+    } else {
+        old_chars.saturating_add(1)
+    };
+    for passage in passages {
+        let mut passage = passage.clone();
+        passage.ordinal = i64::try_from(merged.len()).unwrap_or(i64::MAX);
+        passage.start = passage
+            .start
+            .saturating_add(i64::try_from(base).unwrap_or(i64::MAX));
+        passage.end = passage
+            .end
+            .saturating_add(i64::try_from(base).unwrap_or(i64::MAX));
+        merged.push(passage);
+    }
+    let mut merged_file = file.clone();
+    merged_file.content = if old_content.is_empty() {
+        file.content.clone()
+    } else if file.content.is_empty() {
+        old_content
+    } else {
+        format!("{old_content}\n{}", file.content)
+    };
+    let old_coverage = conn
+        .query_row(
+            "SELECT chars_indexed, chars_total, pages_indexed, pages_total
+             FROM file_coverage WHERE file_id = ?1",
+            params![file_id],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Option<i64>>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(sqlite_to_store_error)?;
+    let mut merged_coverage = coverage.clone();
+    merged_coverage.chars_indexed = old_chars.saturating_add(coverage.chars_indexed);
+    if let Some((chars, chars_total, pages, pages_total)) = old_coverage {
+        merged_coverage.chars_indexed = merged_coverage
+            .chars_indexed
+            .max(u64::try_from(chars).unwrap_or(0));
+        merged_coverage.chars_total = merged_coverage
+            .chars_total
+            .or_else(|| chars_total.and_then(|value| u64::try_from(value).ok()));
+        merged_coverage.pages_indexed = merged_coverage
+            .pages_indexed
+            .max(u32::try_from(pages).unwrap_or(0));
+        merged_coverage.pages_total = merged_coverage
+            .pages_total
+            .or_else(|| pages_total.and_then(|value| u32::try_from(value).ok()));
+    }
+    commit_file(
+        conn,
+        &merged_file,
+        &merged,
+        Some(&merged_coverage),
+        jobs_done,
+        touched,
+        touched_vectors,
+        outbox,
+        delta,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn commit_file(
     conn: &Connection,
     file: &FileRecord,
     passages: &[PassageRecord],
+    coverage: Option<&Coverage>,
     jobs_done: &[JobId],
     touched: &mut BTreeSet<i64>,
     touched_vectors: &mut BTreeSet<i64>,
@@ -1076,6 +1301,54 @@ fn commit_file(
         params![file_id, file.content],
     )
     .map_err(sqlite_to_store_error)?;
+
+    // ADR-0058: the coverage row travels with the file in the same transaction.
+    // A complete pass replaces a partial one; an absent `coverage` clears any
+    // stale row from a legacy caller.
+    match coverage {
+        Some(coverage) => {
+            conn.execute(
+                "INSERT INTO file_coverage(
+                   file_id, complete, chars_indexed, chars_total, pages_indexed,
+                   pages_total, reason, next_char, next_page, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 ON CONFLICT(file_id) DO UPDATE SET
+                   complete = excluded.complete,
+                   chars_indexed = excluded.chars_indexed,
+                   chars_total = excluded.chars_total,
+                   pages_indexed = excluded.pages_indexed,
+                   pages_total = excluded.pages_total,
+                   reason = excluded.reason,
+                   next_char = excluded.next_char,
+                   next_page = excluded.next_page,
+                   updated_at = excluded.updated_at",
+                params![
+                    file_id,
+                    coverage.complete,
+                    i64::try_from(coverage.chars_indexed).unwrap_or(i64::MAX),
+                    coverage
+                        .chars_total
+                        .and_then(|value| i64::try_from(value).ok()),
+                    i64::from(coverage.pages_indexed),
+                    coverage.pages_total.map(i64::from),
+                    coverage.reason.map(seeky_core::PartialReason::label),
+                    coverage
+                        .next_char
+                        .and_then(|value| i64::try_from(value).ok()),
+                    coverage.next_page.map(i64::from),
+                    db::now_secs(),
+                ],
+            )
+            .map_err(sqlite_to_store_error)?;
+        }
+        None => {
+            conn.execute(
+                "DELETE FROM file_coverage WHERE file_id = ?1",
+                params![file_id],
+            )
+            .map_err(sqlite_to_store_error)?;
+        }
+    }
 
     // Fresh ids, never one a deleted passage had (see `allocate_passage_ids`).
     let first_id = db::allocate_passage_ids(conn, passages.len())?;

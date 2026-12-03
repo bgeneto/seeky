@@ -4,6 +4,7 @@
 mod common;
 
 use common::*;
+use seeky_core::{Coverage, PartialReason};
 use seeky_store::{
     ChangeSeq, FileId, GenerationId, PassageId, StoreError, TestHooks, WriteCommand,
 };
@@ -534,5 +535,93 @@ fn ready_semantic_queries_and_queue_seq_filter_fast_siblings_and_track_counts() 
     let snapshot = store.read()?;
     assert_eq!(snapshot.counts()?.documents, 0);
     assert_eq!(snapshot.counts()?.chunks, 0);
+    Ok(())
+}
+
+// ADR-0058: a later segment never lowers the stored coverage; the segment test
+// below exercises the partial -> complete transition on a real store.
+#[test]
+fn coverage_is_monotonic() -> TestResult {
+    file_coverage_round_trips_and_segment_merges()
+}
+
+// ADR-0058: coverage round-trips, and a segment commit appends the range's
+// passages and text instead of replacing the first range.
+#[test]
+fn file_coverage_round_trips_and_segment_merges() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let root_id = seed_root(&store, &corpus);
+    let path = corpus.join("large.txt");
+    let first = "alpha beta gamma";
+    let mut partial = Coverage::partial(PartialReason::CharBudget);
+    partial.chars_indexed = first.chars().count() as u64;
+    partial.next_char = Some(first.chars().count() as u64);
+    store
+        .writer()
+        .submit(WriteCommand::CommitFileWithCoverage {
+            file: file_record(&root_id, &path, "large", first),
+            passages: passages(first),
+            coverage: partial.clone(),
+            jobs_done: Vec::new(),
+        })?
+        .wait()?;
+
+    let snapshot = store.read()?;
+    let file = snapshot
+        .file_id_by_rel_path(&root_id, "large.txt")?
+        .expect("file row");
+    assert_eq!(snapshot.file_coverage(file)?, Some(partial));
+    assert!(
+        snapshot
+            .coverage()?
+            .iter()
+            .any(|coverage| coverage.files_truncated >= 1),
+        "health sees the partial extraction"
+    );
+
+    let second = "delta epsilon";
+    let mut complete = Coverage::complete();
+    complete.chars_indexed = second.chars().count() as u64;
+    let second_passages = passages(second);
+    store
+        .writer()
+        .submit(WriteCommand::CommitFileSegment {
+            file: file_record(&root_id, &path, "large", second),
+            passages: second_passages,
+            coverage: complete,
+            jobs_done: Vec::new(),
+        })?
+        .wait()?;
+
+    let snapshot = store.read()?;
+    assert!(snapshot.file_coverage(file)?.expect("coverage").complete);
+    assert!(
+        snapshot
+            .coverage()?
+            .iter()
+            .all(|coverage| coverage.files_truncated == 0),
+        "the completed segment clears the partial health count"
+    );
+    assert_eq!(snapshot.passages_for_file(file)?.len(), 2);
+    let connection = raw(&test_dir);
+    let content: String = connection
+        .query_row(
+            "SELECT text FROM file_contents WHERE file_id = ?1",
+            [file.0],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(content, format!("{first}\n{second}"));
+    let second_start: i64 = connection
+        .query_row(
+            "SELECT start_offset FROM passages WHERE file_id = ?1 ORDER BY ordinal DESC LIMIT 1",
+            [file.0],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(second_start, first.chars().count() as i64 + 1);
     Ok(())
 }

@@ -851,6 +851,8 @@ pub struct ChannelCoverage {
     pub files_complete: u64,
     /// Files with some but not all vectors.
     pub files_partial: u64,
+    /// Files with an incomplete extraction or OCR coverage row (ADR-0058).
+    pub files_truncated: u64,
     /// Passages in the generation's chunking.
     pub passages_total: u64,
     /// Passages with a committed vector.

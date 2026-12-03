@@ -2,12 +2,12 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
-| Version | 0.5 |
+| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029). v0.6 adds R30 at the maintainer's direction (ADR-0058, D-0213); R30 is Implemented. |
+| Version | 0.6 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 2, 3 — WP-2.11 (screening handoff), WP-3.8 (bake-off, engine, pack) |
 | Crates touched | `seeky-core` (OCR types, the `OcrEngine` slot, config), `seeky-infer` (ORT engine and the OS-native adapter), `seeky-extract` (candidate-page rasterization through PDFium, image decoding, the `OcrTranscriber` hand-off), `seeky-store` (the OCR provenance tables; schema owned by SPEC-0006 v3, §7.1 A-2), `seeky-engine` (OCR scheduling, outcome recording). **Not** `seeky-provision`: download, verification, install, and rollback are [SPEC-0013](SPEC-0013-provisioning-and-distribution.md)'s. |
-| Governing docs | [vision](../product/vision.md) P1, P2, P3, P4, P5, P6, P7, P8; [ADR-0019](../adr/0019-single-inference-engine.md); [ADR-0021](../adr/0021-no-generative-models-in-product.md); [ADR-0022](../adr/0022-permissive-license-gate.md); [ADR-0025](../adr/0025-automatic-provider-opt-in-gpu-tier-full-speed.md); [architecture/indexing](../architecture/indexing.md) §2.3; [architecture/inference-and-models](../architecture/inference-and-models.md) §1–§4; [SPEC-0005](SPEC-0005-model-manifest-and-ort-adapter.md) §4.2; [SPEC-0006](SPEC-0006-storage-index-backends-and-generations.md) §4; [SPEC-0007](SPEC-0007-indexing-pipeline.md) §4–§5; [SPEC-0008](SPEC-0008-document-extraction.md) R23/R24 and §5.4 |
+| Governing docs | [vision](../product/vision.md) P1, P2, P3, P4, P5, P6, P7, P8; [ADR-0019](../adr/0019-single-inference-engine.md); [ADR-0021](../adr/0021-no-generative-models-in-product.md); [ADR-0022](../adr/0022-permissive-license-gate.md); [ADR-0025](../adr/0025-automatic-provider-opt-in-gpu-tier-full-speed.md); [ADR-0058](../adr/0058-large-document-work-budgets.md) (per-pass OCR budgets and resume); [architecture/indexing](../architecture/indexing.md) §2.3; [architecture/inference-and-models](../architecture/inference-and-models.md) §1–§4; [SPEC-0005](SPEC-0005-model-manifest-and-ort-adapter.md) §4.2; [SPEC-0006](SPEC-0006-storage-index-backends-and-generations.md) §4; [SPEC-0007](SPEC-0007-indexing-pipeline.md) §4–§5; [SPEC-0008](SPEC-0008-document-extraction.md) R23/R24 and §5.4 |
 | Benchmark gates | O1–O4 ([methodology](../benchmarks/methodology.md) §5.4), S2 and S5 while OCR runs (§5.1), I1/I3 no regression (§5.2), the §8.6 new-engine margin for the GPU pack, and §8.8 determinism |
 
 > **Acceptance and implementation dependency.** SPEC-0008 is **Accepted v0.3**
@@ -124,6 +124,7 @@ WP-2.11 Stage A.
 | SPEC-0009-R27 | 3.8 | If the OCR engine fails to load, fails parity-on-load, or fails at runtime, then the capability shall move to SPEC-0013-R17's `Failed { reason }`, candidate pages shall resolve to `ImageOnly` with no passages, search and indexing shall continue, the failure shall be reported once through a typed event, and the engine shall not retry the load in a loop. | integration `engine_load_failure_degrades_to_image_only`; integration `runtime_failure_is_reported_once_and_not_retried` | Implemented (WP-3.8) |
 | SPEC-0009-R28 | 3.8 | OCR shall report through no separate event stream: a file's OCR work is part of its semantic-lane index job, so its progress and outcome ride SPEC-0007's `IndexerEvent` — `Progress`, `JobFinished`, and `JobOutcome::{Skipped, Failed}` with `JobErrorKind::ImageOnly` — through the `EngineEvents` sink of SPEC-0002 §4.1 (`index_progress`, `index_health`), and capability state through SPEC-0013-R17; an additive optional field on the existing variant, `IndexerEvent::JobFinished { lane, outcome, ocr: Option<OcrJobSummary> }` (§7.1 A-3), shall carry the candidate-page count, the pages OCR'd, the pages skipped, and the typed file outcome, shall be `None` for every job that ran no OCR step, and `JobOutcome` itself shall not change; no payload shall carry text, a file name, or a path. | unit `ocr_outcomes_ride_indexer_events_without_a_second_stream`; unit `ocr_job_summary_carries_no_text_name_or_path`; inspection: no second event enum | Implemented (WP-3.8) |
 | SPEC-0009-R29 | 3.8 | No page pixel, transcribed text, file name, or path shall leave the machine, be written to a log, span, statistic, or event, or be sent to any service; the OS-native component shall be used only through its documented local API, and no OCR path shall open a network connection. | unit `ocr_spans_and_errors_contain_no_page_content` (sentinel fixtures); inspection: no network client in the OCR path; offline run with the network refused | Implemented (WP-3.8, inference path): spans carry counts only; later slices keep `ocr_spans_and_errors_contain_no_page_content` green |
+| SPEC-0009-R30 | 3.8 | The OCR page cap shall be per pass (`max_ocr_pages_per_pass`, provisional 500): a pass shall OCR at most that many candidate pages, exclude pages that already have valid provenance, commit `PartialOcred { pages, pages_skipped }`, and leave the remaining candidate pages for a later pass; the file shall become `Ocred` only when every candidate page is committed, no page shall be OCR'd twice, and the cap shall never be a permanent skip. | unit `ocr_page_budget_is_per_pass_and_resumes`; unit `ocr_backfill_never_reprocesses_a_page`; integration `ocr_page_budget_reaches_complete_over_multiple_passes` | Implemented (ADR-0058) |
 
 Status: `Open` → `Implemented` (code and its test merged; the WP is named, for
 example `Implemented (WP-3.8)`) → `Verified` (benchmark gate passed; report
@@ -315,6 +316,7 @@ pub struct OcrJobSummary {
     pub pages_total: u32,          // candidate pages for this file, not the PDF page count
     pub pages_ocrd: u32,
     pub pages_skipped: u32,
+    pub pages_deferred: u32,       // left for a later pass (ADR-0058); 0 when none
     pub outcome: OcrFileOutcome,   // no text, no name, no path
 }
 
@@ -348,7 +350,7 @@ because there was no OCR attempt to summarise;
 | `ocr.page_dpi` | 300 | WP-3.8 report (R16) |
 | `ocr.preprocessing_version` | 1 | this spec (R19) |
 | `ocr.max_pixels_per_page` | 16 777 216 | WP-3.8 report (R17) |
-| `ocr.max_pages_per_file` | 500 | WP-3.8 report (§7 Q7) |
+| `ocr.max_ocr_pages_per_pass` | 500 per pass (ADR-0058; the old `ocr.max_pages_per_file` name is retired) | ADR-0058 / WP-3.8 report (§7 Q7) |
 | `ocr.session_idle_seconds` | 120 | WP-3.8 report (R26) |
 
 ## 5. Behavior details
@@ -394,6 +396,13 @@ provenance commit together or neither does (R25, SPEC-0006's single writer).
   extraction/index job into a skip or a failure: the text layer is indexed as
   usual, the OCR step is deferred, and a capability transition to `Ready`
   re-enqueues the candidates through `JobTrigger::CapabilityReady` (R14, A-3).
+- **Per-pass page budget (ADR-0058, R30, Open).** The candidate list is ordered
+  deterministically, pages with valid provenance are excluded, and at most
+  `max_ocr_pages_per_pass` pages are transcribed in one pass. A pass that leaves
+  candidates commits `PartialOcred { pages, pages_skipped }`, keeps the job
+  pending for the next pass, and never becomes a permanent skip. The file is
+  `Ocred` only when every candidate page has committed text; a page with valid
+  provenance is never OCR'd twice.
 
 ### 5.3 The re-OCR rule
 
@@ -546,6 +555,7 @@ Tests that belong to an amendment in §7.1 are named there and not repeated here
 | `ocr_outcomes_ride_indexer_events_without_a_second_stream` | R28 | unit (recording `EngineEvents`) |
 | `ocr_job_summary_carries_no_text_name_or_path` | R28 | unit (recording `EngineEvents`) |
 | `ocr_spans_and_errors_contain_no_page_content` | R29 | unit (sentinel fixtures) |
+| `ocr_page_budget_is_per_pass_and_resumes`, `ocr_backfill_never_reprocesses_a_page`, `ocr_page_budget_reaches_complete_over_multiple_passes` | R30 | unit / integration |
 
 Gates are not unit tests: R4 and R24 are proved by a committed report under
 `docs/benchmarks/results/`, per BmDD. The schema and event-payload tests owned by
@@ -690,5 +700,6 @@ for an accepted spec, a decision-log entry.
 | 0.2 | 2026-11-29 | Revision after the first delegated review (PR #48, B1–B9 and the non-blocking corrections, §7.3): R10 distinguishes forbidden generative output from the ADR-0021-gated transcriber; R1/R2 model the OS component as a non-downloadable capability identity and scope the one-family rule to model-backed tiers and per tier; R21 drops the rollback-openability claim under SPEC-0006-R6; R28/§4.4 ride `EngineEvents`/`IndexerEvent` with no second event enum and no "queued" event; R22 keeps only the concurrency cap (lane priority is SPEC-0007's, Q9); R6 states metadata and defers refusal to SPEC-0013-R25; §4.3 keeps only the data contract and A-2 moves the DDL/migration to SPEC-0006 v0.4 (schema step 4); §4.1/A-1 list the `OcrEngine` additions with defaults and the SPEC-0005 v1.1 changelog. R14 adds that a recoverable `Unavailable` never skips the index job and that a capability transition to `Ready` re-enqueues the candidates. Adds §7.1 (A-1–A-5) and R-f. Rebased on the accepted SPEC-0006/SPEC-0007 v0.3. Still **Draft**. |
 | 0.1 | 2026-11-29 | Initial draft (Lane P14): two OCR tiers and their licence/identity gate (R1–R6); the `OcrEngine` slot completed with per-page detail and no prompt (R7–R10); candidate selection, typed outcomes, `ImageOnly`, and unsupported languages (R11–R15); candidate-only PDF rasterization and bounded image decoding (R16–R18); per-page provenance with raster/text hashes and the selective re-OCR rule (R19–R20); an additive persistence rule (R21); OCR concurrency, governor, cancellation, unload, failure isolation, reporting, and privacy (R22–R29). Grounded in the merged WP-2.11 Stage A report, SPEC-0008 R23/R24, and SPEC-0007's governor modes; no default selected (Q1–Q3). Status: **Draft**. |
 
+| 0.6 | 2026-12-03 | **ADR-0058 accepted (D-0213).** Adds R30: the OCR page cap is per pass (`max_ocr_pages_per_pass`, 500), excludes pages with valid provenance, commits `PartialOcred` and resumes, and becomes `Ocred` only when every candidate page is committed. §5.2 records the rule; R30 remains Open until the OCR-pass phase. No existing requirement changed. |
 | 0.5 | 2026-11-30 | [ADR-0049](../adr/0049-cpu-ocr-default-ppocrv6-tiny.md) resolves §7 Q1-Q3 (maintainer decision): PP-OCRv6 tiny is the provisional CPU default, `ocr.enabled` defaults to `true`, and 1.0 ships no GPU pack. No requirement changed |
 | 0.4 | 2026-11-29 | Aligns the landed amendments: SPEC-0006's OCR tables are schema **step 4** (`user_version` 4) because WP-3.1's job-key migration already owns v3; SPEC-0007 is v0.5 and SPEC-0013 v0.4. No requirement text changed. |

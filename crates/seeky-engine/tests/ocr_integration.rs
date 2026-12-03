@@ -42,12 +42,19 @@ fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
 
 fn wait_for_idle(engine: &Engine) {
     let control = engine.index_control();
+    let mut quiet_since: Option<Instant> = None;
     let settled = wait_until(|| {
         let status = control.status();
-        status
+        let idle = status
             .lanes
             .iter()
-            .all(|lane| lane.pending == 0 && lane.in_flight == 0)
+            .all(|lane| lane.pending == 0 && lane.in_flight == 0);
+        if !idle {
+            quiet_since = None;
+            return false;
+        }
+        let since = *quiet_since.get_or_insert_with(Instant::now);
+        since.elapsed() >= Duration::from_millis(20)
     });
     assert!(settled, "lanes did not settle: {:?}", control.status());
 }
@@ -520,7 +527,9 @@ fn capability_becoming_ready_reenqueues_candidates_without_reextraction() -> Tes
             } if summary.pages_ocrd == 1
                 && summary.outcome == OcrFileOutcome::Ocred { pages: 1 }
         )),
-        "the re-enqueued semantic job ran OCR and committed: {ready_events:?}"
+        "the re-enqueued semantic job ran OCR and committed: {ready_events:?}; status={:?}; calls={:?}",
+        engine.index_control().status(),
+        ocr_engine.calls()
     );
     assert_eq!(ocr_engine.calls(), vec![1]);
 

@@ -2,12 +2,12 @@
 
 | Field | Value |
 |---|---|
-| Status | Implemented (Accepted 2026-11-27, gate H7; §4.5 amended in v0.3; schema step 4 added in v0.4; §4.6 amended in v0.5; all 40 requirements Implemented) |
-| Version | 0.6 |
+| Status | Implemented (Accepted 2026-11-27, gate H7; `file_coverage` schema step added in v0.7; §4.5 amended in v0.3; schema step 4 added in v0.4; §4.6 amended in v0.5; all 40 requirements Implemented) |
+| Version | 0.7 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 2 — WP-2.4, WP-2.5, WP-2.13 (storage side; SPEC-0005 owns the manifest and `Embedder` side); Phase 3 — WP-3.7 |
 | Crates touched | `seeky-core` (IDs, index traits, generation and channel types, `IndexError`), `seeky-store` (schema, migrations, writer actor, reader pool, as-built backends, generations, embedding-cache table), `seeky-search` (retrieval through the traits; fusion over N rankings), `seeky-engine` (generation manager, wiring) |
-| Governing docs | [vision](../product/vision.md) P3, P4, P7, P8 and §5.3, §6; [ADR-0015](../adr/0015-engine-first-architecture.md); [ADR-0018](../adr/0018-lexical-first-availability.md); [ADR-0019](../adr/0019-single-inference-engine.md) decisions 6–7; [ADR-0020](../adr/0020-pluggable-index-backends.md); [ADR-0023](../adr/0023-multimodal-ready-engine.md) decision 1; [ADR-0024](../adr/0024-source-code-indexing-opt-in.md); [ADR-0025](../adr/0025-automatic-provider-opt-in-gpu-tier-full-speed.md) items 6–7; [architecture/overview](../architecture/overview.md) §4–§5; [architecture/indexing](../architecture/indexing.md) §2.5–§4; [architecture/inference-and-models](../architecture/inference-and-models.md) §6–§8; [SPEC-0001](SPEC-0001-workspace-and-crate-boundaries.md) §4.2, §4.4; [SPEC-0002](SPEC-0002-engine-api.md) §5.2, §5.5, §9 |
+| Governing docs | [vision](../product/vision.md) P3, P4, P7, P8 and §5.3, §6; [ADR-0015](../adr/0015-engine-first-architecture.md); [ADR-0018](../adr/0018-lexical-first-availability.md); [ADR-0019](../adr/0019-single-inference-engine.md) decisions 6–7; [ADR-0020](../adr/0020-pluggable-index-backends.md); [ADR-0023](../adr/0023-multimodal-ready-engine.md) decision 1; [ADR-0024](../adr/0024-source-code-indexing-opt-in.md); [ADR-0025](../adr/0025-automatic-provider-opt-in-gpu-tier-full-speed.md) items 6–7; [architecture/overview](../architecture/overview.md) §4–§5; [architecture/indexing](../architecture/indexing.md) §2.5–§4; [architecture/inference-and-models](../architecture/inference-and-models.md) §6–§8; [ADR-0058](../adr/0058-large-document-work-budgets.md) (`file_coverage`); [SPEC-0001](SPEC-0001-workspace-and-crate-boundaries.md) §4.2, §4.4; [SPEC-0002](SPEC-0002-engine-api.md) §5.2, §5.5, §9 |
 | Benchmark gates | S1, S2, S5, I1, R3, R4, R5 (from `docs/benchmarks/methodology.md` §5); V4 when a visual channel exists (§5.6) |
 
 ## 1. Problem and goal
@@ -198,9 +198,11 @@ dependency limit (SPEC-0001-R14): only `serde` and `thiserror`.
 `PRAGMA journal_mode=WAL; synchronous=NORMAL; foreign_keys=ON; busy_timeout`
 as built. `user_version`: 0 = empty or PoC (distinguished by fingerprint),
 1 = PoC schema (logical), 2 = this schema, 3 = the job-key migration
-(SPEC-0007 v0.4 §4.6), 4 = the OCR provenance tables (v0.4, below). Later specs
-add columns and tables only through numbered migrations (R3). A fresh database
-is created directly at the latest version; an older one walks the forward steps.
+(SPEC-0007 v0.4 §4.6), 4 = `search_history` (SPEC-0002 §11.4.3), 5 = the OCR
+provenance tables (v0.4, below), 6 = `file_coverage` (ADR-0058, below). Later
+specs add columns and tables only through numbered migrations (R3). A fresh
+database is created directly at the latest version; an older one walks the
+forward steps.
 
 ```sql
 CREATE TABLE store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
@@ -414,6 +416,34 @@ Migration rules (R3):
 > (`LATEST_SCHEMA = 3`), so the OCR tables are step 4 and a v3 binary is the one
 > that must refuse a v4 store. Everything else in A-2 is applied as written; the
 > decision is reported in the PR for the orchestrator to confirm or renumber.
+
+#### Schema step 6 — file coverage (v5 → v6)
+
+Added for [ADR-0058](../adr/0058-large-document-work-budgets.md) decision 9.
+The row records how much of a source the fast lane has committed; an absent row
+means complete, so every pre-v6 file remains complete without a backfill.
+
+```sql
+CREATE TABLE IF NOT EXISTS file_coverage (
+  file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+  complete INTEGER NOT NULL,
+  chars_indexed INTEGER NOT NULL DEFAULT 0,
+  chars_total INTEGER,
+  pages_indexed INTEGER NOT NULL DEFAULT 0,
+  pages_total INTEGER,
+  reason TEXT,                              -- PartialReason label; NULL when complete
+  next_char INTEGER,
+  next_page INTEGER,
+  updated_at INTEGER NOT NULL
+);
+```
+
+Migration rules (R3): forward-only and additive, one `IMMEDIATE` transaction
+from 5 to 6, `CREATE TABLE IF NOT EXISTS` only, no `ALTER TABLE`, no data
+rewrite, no reindex. `file_coverage` is content-free (counts and a typed
+reason); a binary that supports at most v5 refuses a v6 store with R6's
+`SchemaTooNew`. The table is cleared or replaced by the fast lane's atomic file
+commit, never updated in place outside that transaction.
 
 PoC → v2 mapping (R4, R5): `roots` → `roots`; `documents` → `files`
 (`doc_id` = old `id`, `rel_path` computed from the root path, `file_class`
@@ -854,7 +884,8 @@ tests in `crates/seeky-store/tests/` and say so in their doc comment.
 | `build_resumes_after_restart_without_reembedding`, `new_request_abandons_building_generation` | integration / unit | R38 |
 | `build_refused_when_disk_insufficient`, `build_pauses_on_low_disk` | unit | R39 |
 | `generation_status_has_no_paths`, `provider_change_in_parity_group_keeps_generation` | unit | R40 |
-| `ocr_step_adds_tables_and_leaves_existing_rows_unchanged` (v3 fixture → v4, row counts and file hashes of untouched tables compared), `v4_binary_refuses_a_v5_store` (R6 `SchemaTooNew` one step past the latest version, database file hash unchanged; renamed when schema step 5 landed) | integration / unit | R2, R3, R6 (v0.4 step 4) |
+| `ocr_step_adds_tables_and_leaves_existing_rows_unchanged` (v3 fixture → v4, row counts and file hashes of untouched tables compared), `v5_binary_refuses_a_v6_store` (R6 `SchemaTooNew` one step past the latest version, database file hash unchanged) | integration / unit | R2, R3, R6 (v0.4 step 4) |
+| `file_coverage_round_trips_and_segment_merges`, `v5_binary_refuses_a_v6_store` | integration / unit | R2, R3, R6 (v0.7 step 6) |
 
 Concurrency tests synchronize with barriers and channels, never sleeps
 (AGENTS.md §6 Tests). Unit tests never assert ranking quality.
@@ -926,6 +957,7 @@ progressive activation (Q2).
 
 | Version | Date | Change |
 |---|---|---|
+| 0.7 | 2026-12-03 | **ADR-0058 accepted (D-0213).** Adds schema step 6 (`file_coverage`, v5 → v6), the counts-only coverage row used by the fast lane; `user_version` 4 is recorded as `search_history` and 5 as OCR so the numbering matches the code. No requirement text changed; R2/R3 own the migration and refusal behavior. |
 | 0.6 | 2026-12-03 | Doc correction (D-0203): the §6.1 row for schema step 4 named `v3_binary_refuses_a_v4_store`, which was never written; the refusal test that exists is `v4_binary_refuses_a_v5_store` (`SchemaTooNew` one step past the latest version), so the row names it. No requirement text or status changed. |
 | 0.6 | 2026-12-01 | Status only: every one of the 40 requirements is Implemented, so the spec moves from Accepted to Implemented in the header and the [specs index](README.md). No requirement text changed. |
 | 0.5 | 2026-11-30 | §4.6 amendment for SPEC-0010-R34: `IndexError::InvalidBm25Parameters` joins the closed error set. It is the typed refusal for BM25 `k1`/`b` that are out of range, or that a backend cannot honor for the query's match expression; a backend never silently substitutes its own constants for an explicit pair. No requirement ID or requirement text changed. |

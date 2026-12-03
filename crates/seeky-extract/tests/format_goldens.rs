@@ -422,6 +422,43 @@ fn pdf_golden() {
     }
 }
 
+// SPEC-0008-R25, ADR-0058: a four-page PDF with a one-page pass budget stops
+// on page boundaries and resumes until complete.
+#[test]
+#[cfg_attr(
+    not(feature = "hw-tests"),
+    ignore = "needs a local PDFium library; run with --features hw-tests"
+)]
+fn over_budget_pdf_stops_on_a_page_boundary() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("multi_page.pdf");
+    let service = InProcessExtraction::with_pdfium(pdfium_library());
+    for (start, expected_next) in [(0, Some(2)), (2, Some(3)), (3, Some(4)), (4, None)] {
+        let mut limits = ExtractLimits::for_format(DocumentFormat::Pdf);
+        limits.max_pages_per_pass = 1;
+        limits.start_page = start;
+        let input = ExtractInput {
+            path: &path,
+            format: DocumentFormat::Pdf,
+            class: FileClass::Document,
+        };
+        let document = service
+            .extract(&input, &limits, &CancelToken::new())
+            .expect("pdf range");
+        assert_eq!(document.partial.coverage.next_page, expected_next);
+        assert_eq!(document.partial.coverage.complete, expected_next.is_none());
+        assert_eq!(document.partial.coverage.pages_total, Some(4));
+        for block in &document.blocks {
+            assert!(
+                matches!(block.locator, Some(Locator::Page { .. })),
+                "the range keeps page locators"
+            );
+        }
+    }
+}
+
 /// The PDFium library for a PDF golden: the documented development override
 /// `SEEKY_PDFIUM_DLL` (SPEC-0013-R22, R24).
 fn pdfium_library() -> PathBuf {

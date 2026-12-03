@@ -280,6 +280,8 @@ pub struct ChunkContext {
     pub modified_ns: i64,
     /// Modality of the retrieval unit (SPEC-0006-R25).
     pub modality: Modality,
+    /// Whether the file's source coverage is incomplete (ADR-0058).
+    pub partial: bool,
     /// Where the unit sits inside its file, when the extractor recorded it.
     pub locator: Option<Locator>,
 }

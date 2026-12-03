@@ -23,8 +23,11 @@ pub(crate) const HISTORY_SCHEMA: u32 = 4;
 /// than done silently).
 pub(crate) const OCR_SCHEMA: u32 = 5;
 
+/// `user_version` at which `file_coverage` exists (ADR-0058).
+pub(crate) const FILE_COVERAGE_SCHEMA: u32 = 6;
+
 /// Newest schema version this build writes.
-pub(crate) const LATEST_SCHEMA: u32 = OCR_SCHEMA;
+pub(crate) const LATEST_SCHEMA: u32 = FILE_COVERAGE_SCHEMA;
 
 /// Logical version of the PoC schema (the file itself carries `user_version` 0).
 pub(crate) const POC_SCHEMA: u32 = 1;
@@ -556,6 +559,7 @@ pub(crate) fn create_latest_schema(
         migrate_v2_to_v3(conn)?;
         migrate_v3_to_v4(conn)?;
         migrate_v4_to_v5(conn)?;
+        migrate_v5_to_v6(conn)?;
         set_user_version(conn, LATEST_SCHEMA)?;
         bootstrap(conn, defaults)?;
         Ok(())
@@ -605,6 +609,11 @@ pub(crate) const MIGRATIONS: &[MigrationStep] = &[
         to: OCR_SCHEMA,
         apply: migrate_v4_to_v5,
     },
+    MigrationStep {
+        from: OCR_SCHEMA,
+        to: FILE_COVERAGE_SCHEMA,
+        apply: migrate_v5_to_v6,
+    },
 ];
 
 /// Migration v3 → v4: the `search_history` table and its index, and nothing
@@ -625,6 +634,29 @@ fn migrate_v4_to_v5(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA_OCR)
         .map_err(sqlite_to_store_error)
 }
+
+/// Migration v5 -> v6: the per-file coverage row (ADR-0058). Forward-only and
+/// additive; an absent row means "complete", so existing files need no backfill.
+fn migrate_v5_to_v6(conn: &Connection) -> Result<()> {
+    conn.execute_batch(SCHEMA_FILE_COVERAGE)
+        .map_err(sqlite_to_store_error)
+}
+
+/// `file_coverage` DDL (ADR-0058 decision 9).
+pub(crate) const SCHEMA_FILE_COVERAGE: &str = r#"
+CREATE TABLE IF NOT EXISTS file_coverage (
+  file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+  complete INTEGER NOT NULL,
+  chars_indexed INTEGER NOT NULL DEFAULT 0,
+  chars_total INTEGER,
+  pages_indexed INTEGER NOT NULL DEFAULT 0,
+  pages_total INTEGER,
+  reason TEXT,
+  next_char INTEGER,
+  next_page INTEGER,
+  updated_at INTEGER NOT NULL
+);
+"#;
 
 /// Migrate to the newest version, one transaction per step.
 ///

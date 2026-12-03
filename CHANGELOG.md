@@ -89,6 +89,24 @@ roadmap (§6), with the date.
   restart required), and allows removing the pack in Optional packs.
 
 ### Changed
+- Large documents are no longer dropped by a global 25 MiB guard. The engine
+  applies the per-format cap (PDF 512 MiB, Office/e-book 128 MiB, mail 256 MiB,
+  text 32 MiB), reads only a bounded PDF prefix and tail before PDFium loads the
+  file, and keeps a filename entry when a supported file is a permanent skip
+  (ADR-0058; SPEC-0008 R7/R26/R27).
+- Large documents now index in bounded passes. Text and PDF extraction stop at
+  5,000,000 characters or 2,000 pages, commit what they covered with a
+  `file_coverage` row, and continue from the next range; the semantic lane
+  embeds at most 4,000 cache-missing passages per pass and the OCR lane at most
+  500 candidate pages per pass, leaving the job pending for the next pass
+  (ADR-0058; SPEC-0008 R25/R28, SPEC-0007 R45, SPEC-0009 R30).
+- The hardcoded 2,000-chunk cap is retired; `max_chunks_per_file` defaults to
+  `0` (disabled), so the extraction budget is the content bound and semantic
+  work is bounded by its own per-pass budget. The index schema gains
+  `file_coverage` (schema version 6), coverage health counts
+  (`files_truncated`), and an optional `partial` flag on a search hit whose
+  source is incomplete (omitted when false, so the v1 payload is unchanged for
+  complete files).
 - Folders › Indexing status: Full speed is now a toggle. While it runs, the
   button stays enabled and pressed; pressing it again returns indexing to the
   default speed instead of leaving you at full CPU until the backlog drains or

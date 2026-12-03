@@ -7,7 +7,7 @@
 
 use seeky_core::{CancelToken, ExtractError, ExtractLimits};
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 /// Share of NUL bytes, or of decoded control characters, above which a file is
@@ -51,6 +51,51 @@ pub(crate) fn read_bytes(
             limit_bytes: limits.max_input_bytes,
         });
     }
+    Ok(bytes)
+}
+
+/// Read at most `max_bytes` from the start of one file.
+///
+/// This is the PDF signature probe (ADR-0058 decision 6): it never buffers the
+/// whole file, so a 259 MiB document costs only the prefix it asks for.
+pub(crate) fn read_prefix(
+    path: &Path,
+    max_bytes: u64,
+    cancel: &CancelToken,
+) -> Result<Vec<u8>, ExtractError> {
+    if cancel.is_cancelled() {
+        return Err(ExtractError::Cancelled);
+    }
+    let file = File::open(path).map_err(|error| io_error(&error))?;
+    let mut bytes = Vec::with_capacity(usize::try_from(max_bytes).unwrap_or(0));
+    file.take(max_bytes)
+        .read_to_end(&mut bytes)
+        .map_err(|error| io_error(&error))?;
+    Ok(bytes)
+}
+
+/// Read at most `max_bytes` from the end of one file.
+///
+/// This is the bounded `/Encrypt` trailer hint for PDFs (ADR-0058 decision 6).
+/// It is a hint, not the authority: when PDFium is available its typed load
+/// error decides.
+pub(crate) fn read_tail(
+    path: &Path,
+    max_bytes: u64,
+    cancel: &CancelToken,
+) -> Result<Vec<u8>, ExtractError> {
+    if cancel.is_cancelled() {
+        return Err(ExtractError::Cancelled);
+    }
+    let mut file = File::open(path).map_err(|error| io_error(&error))?;
+    let length = file.metadata().map_err(|error| io_error(&error))?.len();
+    let start = length.saturating_sub(max_bytes);
+    file.seek(SeekFrom::Start(start))
+        .map_err(|error| io_error(&error))?;
+    let mut bytes = Vec::with_capacity(usize::try_from(length - start).unwrap_or(0));
+    file.take(max_bytes)
+        .read_to_end(&mut bytes)
+        .map_err(|error| io_error(&error))?;
     Ok(bytes)
 }
 
@@ -241,5 +286,32 @@ mod tests {
         }
         let decoded = decode(&bytes).expect("text");
         assert_eq!(decoded.text, "hi");
+    }
+
+    // SPEC-0008-R27: the PDF probe reads a bounded prefix and tail, never the
+    // whole file.
+    #[test]
+    fn pdf_probe_reads_only_a_bounded_prefix_and_tail() {
+        let directory = std::env::temp_dir().join(format!("seeky-probe-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("temp dir");
+        let path = directory.join("large.pdf");
+        let mut file = std::fs::File::create(&path).expect("create");
+        file.set_len(16 * 1024 * 1024).expect("sparse length");
+        use std::io::{Seek, SeekFrom, Write};
+        file.seek(SeekFrom::Start(0)).expect("start");
+        file.write_all(b"%PDF-1.7\n").expect("header");
+        file.seek(SeekFrom::End(-32)).expect("tail");
+        file.write_all(b"trailer << /Encrypt >> %%EOF\n")
+            .expect("tail marker");
+        drop(file);
+
+        let cancel = CancelToken::new();
+        let header = read_prefix(&path, 8, &cancel).expect("prefix");
+        assert_eq!(header, b"%PDF-1.7");
+        let tail = read_tail(&path, 64, &cancel).expect("tail");
+        assert!(tail.windows(b"/Encrypt".len()).any(|w| w == b"/Encrypt"));
+        assert_eq!(tail.len(), 64);
+
+        let _ = std::fs::remove_dir_all(&directory);
     }
 }

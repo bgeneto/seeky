@@ -82,6 +82,8 @@ pub(crate) struct Normalized {
     pub joins: u32,
     /// Character count of the normalized text.
     pub chars: u32,
+    /// Whether the normalized text had to be clipped to the pass budget.
+    pub truncated: bool,
 }
 
 /// Normalize a parsed document and drop the offset map.
@@ -195,14 +197,12 @@ pub(crate) fn normalize_with_map(
     {
         out.pop();
     }
+    let truncated = out.len() > usize::try_from(max_chars).unwrap_or(usize::MAX);
+    if truncated {
+        out.truncate(usize::try_from(max_chars).unwrap_or(usize::MAX));
+    }
     let text: String = out.into_iter().collect();
     let chars_out = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
-    if chars_out > max_chars {
-        return Err(ExtractError::TooManyChars {
-            limit_chars: max_chars,
-            observed_chars: chars_out,
-        });
-    }
 
     let mut blocks = remap_blocks(raw, &nfc_index, &forward, &text);
     if raw.format.is_paginated() && raw.pages >= 3 {
@@ -229,6 +229,7 @@ pub(crate) fn normalize_with_map(
             blocks,
             joins,
             chars: chars_out,
+            truncated,
         },
         map,
     ))
@@ -279,6 +280,9 @@ fn remap_blocks(raw: &RawDocument, nfc_index: &[u32], forward: &[u32], text: &st
         let Some(end) = map_end(block, nfc_index, forward) else {
             continue;
         };
+        let limit = u32::try_from(characters.len()).unwrap_or(u32::MAX);
+        let start = start.min(limit);
+        let end = end.min(limit);
         if end <= start {
             continue;
         }

@@ -2,12 +2,12 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
-| Version | 0.7 |
+| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029). v0.8 adds R25-R28 and the ADR-0058 limit policy at the maintainer's direction (D-0213); R26-R28 are Implemented, and R25 remains Open for the deadline/memory half (character/page ranges are Implemented) |
+| Version | 0.8 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 3 — WP-3.4, WP-3.5, WP-3.9 |
 | Crates touched | `seeky-extract` (extractors, normalization, language ID, chunker, OCR adapter contract), `seeky-core` (block, locator, chunk and error types), `seeky-engine` (file classes, the code-indexing setting, pipeline integration). **Not** `seeky-infer`: OCR transcription is WP-3.8/SPEC-0009's, and this spec only defines the value that wiring records. |
-| Governing docs | [vision](../product/vision.md) P3, P5, P6, P8; [ADR-0018](../adr/0018-lexical-first-availability.md); [ADR-0019](../adr/0019-single-inference-engine.md); [ADR-0021](../adr/0021-no-generative-models-in-product.md); [ADR-0022](../adr/0022-permissive-license-gate.md); [ADR-0024](../adr/0024-source-code-indexing-opt-in.md); [ADR-0030](../adr/0030-lexical-engine-and-analyzer.md) (Proposed, lexical analyzer per component); [architecture/overview](../architecture/overview.md) §1 (subsystem 2); [architecture/indexing](../architecture/indexing.md) §2.3, §2.4, §4; [methodology](../benchmarks/methodology.md) §2.5, §3.1, §5.3 |
+| Governing docs | [vision](../product/vision.md) P3, P5, P6, P8; [ADR-0018](../adr/0018-lexical-first-availability.md); [ADR-0019](../adr/0019-single-inference-engine.md); [ADR-0021](../adr/0021-no-generative-models-in-product.md); [ADR-0022](../adr/0022-permissive-license-gate.md); [ADR-0024](../adr/0024-source-code-indexing-opt-in.md); [ADR-0030](../adr/0030-lexical-engine-and-analyzer.md) (Proposed, lexical analyzer per component); [ADR-0058](../adr/0058-large-document-work-budgets.md) (per-format work budgets and bounded partial coverage); [architecture/overview](../architecture/overview.md) §1 (subsystem 2); [architecture/indexing](../architecture/indexing.md) §2.3, §2.4, §4; [methodology](../benchmarks/methodology.md) §2.5, §3.1, §5.3 |
 | Benchmark gates | I1, I3, R3 (no regression with the new extractors); extraction text fidelity (report-owned threshold); fuzz-clean (CPU-hours); OCR gates only via SPEC-0009 |
 
 ## 1. Problem and goal
@@ -35,7 +35,8 @@ untrusted-input parser safe to ship.
 kinds, locators and offsets on every platform; a result can open at the page,
 slide, sheet cell or line it came from; a rename or move changes no embedding
 input (I5 stays truthful); a malformed, encrypted, oversized or hostile file
-produces a typed reason and never a panic or a partial index entry; and the
+produces a typed reason or an explicit partial result with coverage, never a
+panic and never a silent partial index entry; and the
 chunker's parameters are the ones the WP-2.10 bake-off selected, recorded in a
 versioned chunking key.
 
@@ -77,7 +78,7 @@ their acceptance is a config change, never a spec edit.
 | SPEC-0008-R4 | If a document is malformed, encrypted, or truncated, then the extractor shall return either a typed error or a partial result, and a partial result shall be allowed only where Appendix B allows it: page-level for a paginated PDF (failed pages listed in `PartialInfo::failed_pages`, kept only below `max_failed_page_ratio`) and record-level for MBOX (a malformed message counted in `PartialInfo::failed_messages`, the remaining messages kept, up to `max_failed_records`); an archive-container format (DOCX, XLSX, PPTX, ODT, EPUB) shall fail atomically rather than yield a partial document, and no case shall panic. | unit `malformed_pdf_keeps_readable_pages_and_lists_failed_ones`; unit `malformed_mbox_record_is_counted_and_the_file_continues`; unit `mbox_partial_is_refused_above_max_failed_records`; unit `broken_zip_container_is_a_hard_typed_error`; unit `encrypted_pdf_is_encrypted_not_empty`; fuzz corpus `malformed_*` | Implemented (WP-3.4) |
 | SPEC-0008-R5 | The normalizer shall apply Unicode NFC, collapse whitespace per the documented rules, rejoin words hyphenated across a PDF line break, and mark repeated page headers and footers as boilerplate, while keeping each block span and locator pointing at the original position; it shall never drop text silently: every non-whitespace character is either present in the normalized text or recorded in the normalization's offset map as an explicit deletion, and the only allowed modifications of characters are NFC recomposition and the hyphen join of §5.3, both of which are recorded in the map. | unit `normalization_preserves_the_raw_to_normalized_offset_map`; unit `pdf_line_break_hyphenation_is_rejoined_with_valid_offsets`; unit `repeated_page_header_is_marked_not_dropped`; property `every_character_is_preserved_or_recorded_as_a_deletion` | Implemented (WP-3.4) |
 | SPEC-0008-R6 | The engine shall classify every supported file as a document or as source code using Appendix A as the single authoritative list; while the source-code setting is off (the default) it shall not extract, chunk, embed, or index a source file at all; turning the setting on shall enqueue the existing source files at background priority, and turning it off shall remove their entries. | integration `code_files_are_not_indexed_when_the_setting_is_off` (counting extractor: zero calls); integration `enabling_code_indexing_enqueues_background_jobs`; integration `disabling_code_indexing_removes_the_entries`; integration `code_job_claimed_after_disabling_creates_no_row`; inspection: Appendix A is the only list | Implemented (WP-3.4 classification and the off-gate in `crates/seeky-engine/tests/extraction_wiring.rs`; WP-7.6 toggles and the lane gate in `crates/seeky-engine/tests/settings_surfaces.rs`). Removal reaches what the disable path can see: a row under an unreadable directory or in an unavailable root stays until a later reconcile sees it (SPEC-0007 §7 Q11) |
-| SPEC-0008-R7 | The extractor shall enforce a per-format input-size cap before reading past it, shall detect binary content before decoding it, and shall return `TooLarge` or `Binary` respectively; a text file with a small amount of invalid UTF-8 may be decoded lossily with the replacement count recorded, but a file that fails the binary test shall never become text. | unit `oversized_file_is_skipped_before_reading_past_the_cap`; unit `binary_content_is_rejected_not_lossily_decoded`; unit `mostly_text_with_few_bad_bytes_is_decoded_and_counted` | Implemented (WP-3.4) |
+| SPEC-0008-R7 | The extractor shall enforce a per-format input-size cap before reading past it — the engine shall apply that format's cap from §4.5 and no separate global byte guard — shall detect binary content before decoding it, and shall return `TooLarge` or `Binary` respectively; a text file with a small amount of invalid UTF-8 may be decoded lossily with the replacement count recorded, but a file that fails the binary test shall never become text. | unit `oversized_file_is_skipped_before_reading_past_the_cap`; unit `per_format_cap_replaces_the_global_guard`; unit `binary_content_is_rejected_not_lossily_decoded`; unit `mostly_text_with_few_bad_bytes_is_decoded_and_counted` | Implemented (ADR-0058 Phase 1) |
 | SPEC-0008-R8 | When a document yields no extractable text (empty file, image-only PDF, presentation of images), the engine shall record its file row and filename entry with a typed reason (`Empty` or `ImageOnly`) so the file stays findable by name and the reason is visible in health, rather than dropping it silently. | integration `image_only_pdf_keeps_its_filename_entry_with_a_typed_reason`; unit `empty_file_is_recorded_once` | Implemented (WP-3.4; named tests in `crates/seeky-engine/tests/extraction_wiring.rs`) |
 | SPEC-0008-R9 | Extraction shall report per-file statistics — format, bytes read, characters extracted, block count, failed page count, duration — and shall expose no document text, file name, or path in any error, event, span, or statistic. | unit `extraction_stats_are_counts_and_sizes_only`; unit `extraction_errors_contain_no_sentinels` | Implemented (WP-3.4) |
 | | **Hardening (WP-3.5)** | | |
@@ -99,6 +100,11 @@ their acceptance is a config change, never a spec edit.
 | | **OCR provenance and the scanned path (WP-3.4; engines, packs, writing, and scheduling are SPEC-0009's / WP-3.8)** | | |
 | SPEC-0008-R23 | The engine shall mark a page or document whose extractable text is below the configured threshold as an OCR candidate, and shall define the provenance value that WP-3.8 persists per file: engine identifier, engine revision, preprocessing version, and a per-page record with the page number and mean confidence when provided; a file whose recorded provenance differs from the active engine's in any of engine, revision, or preprocessing version shall be reported as requiring re-OCR. Writing the transcribed text into passages, running OCR, and scheduling it are WP-3.8/SPEC-0009's and are not required here. | unit `scanned_page_is_marked_when_text_is_below_the_threshold`; unit `provenance_change_requires_reocr_and_equal_provenance_does_not`; unit `ocr_provenance_records_page_granularity` | Implemented (WP-3.4) |
 | SPEC-0008-R24 | Where the OCR pack is absent, a scanned page shall produce no passages and the typed `ImageOnly` reason, which the pipeline records as a permanent skip — never a failure, never a retry, and never generated text; the ADR-0021 rule that only a verbatim transcription may ever enter the index is a **cross-spec constraint on SPEC-0009/WP-3.8** (whose inspection enforces it), not a mechanism this spec builds. | integration `scanned_page_without_the_pack_is_not_an_error_and_produces_no_text`; cross-spec constraint recorded for SPEC-0009's inspection | Implemented (WP-3.4) |
+| | **Large-document work budgets (ADR-0058)** | | |
+| SPEC-0008-R25 | When an extraction reaches a soft per-pass budget (`max_chars`, `max_pages_per_pass`, or the pass deadline), it shall stop at a block or page boundary and return a partial `ExtractedDocument` carrying a `Coverage` record (`complete`, indexed counts, optional totals, and a typed reason), rather than returning `TooManyChars` or `TooLarge`; a later pass shall continue at the next uncommitted range, and a file shall be complete only when every range and every vector is committed. | unit `over_budget_text_is_partial_with_a_counted_reason`; unit `over_budget_pdf_stops_on_a_page_boundary`; integration `partial_extraction_resumes_without_gaps_or_duplicates`; property `coverage_is_monotonic` | Open (ADR-0058: character/page ranges implemented; the deadline/memory half stays hard under R10) |
+| SPEC-0008-R26 | When an enqueued supported file is a permanent skip (`Binary`, `Encrypted`, `TooLarge`, `Timeout`, `MemoryLimit`, `Corrupt`, `Panic`, or `Unsupported`) and no previous version exists, the engine shall commit a file row and a filename entry with empty content and the typed reason, so the file stays findable by name; an existing version shall not be replaced by a skip. | integration `oversized_new_file_keeps_filename_entry`; integration `existing_version_is_not_replaced_by_a_permanent_skip` | Implemented (ADR-0058 Phase 1) |
+| SPEC-0008-R27 | PDF extraction shall read only a bounded prefix for the `%PDF-` signature and a bounded tail for the `/Encrypt` trailer hint, load the document from its path through PDFium, take encryption from PDFium's typed load error as the authority when PDFium is available, and record `bytes_read` from metadata; it shall never buffer the whole PDF in memory. | unit `pdf_probe_reads_only_a_bounded_prefix_and_tail`; inspection: `PdfExtractor` records `metadata.len()` and has no whole-file read | Implemented (ADR-0058 Phase 1) |
+| SPEC-0008-R28 | A per-file chunk cap shall be derived from `max_chars` and the active recipe's effective stride, or disabled when `max_chars` is the binding budget; it shall never silently truncate lexical content below the extraction budget, and semantic work shall be bounded separately by the pipeline. | unit `derived_chunk_cap_covers_the_extraction_budget`; unit `chunk_cap_never_drops_lexical_content_below_the_extraction_budget` | Implemented (ADR-0058) |
 
 Status: `Open` → `Implemented` (code and its test merged; the WP is named, for
 example `Implemented (WP-3.4)`) → `Verified` (benchmark gate passed; report
@@ -160,7 +166,17 @@ pub struct OcrProvenance {
     pub pages: Vec<OcrPageRecord>,
 } // WP-3.8 persists it per file (SPEC-0009's schema addition); this spec owns
   // its content and the comparison rule that decides a re-OCR
-pub struct PartialInfo { pub failed_pages: Vec<u32>, pub failed_messages: u32 }
+pub struct PartialInfo {
+    pub failed_pages: Vec<u32>, pub failed_messages: u32,
+    pub coverage: Coverage,            // ADR-0058
+}
+pub struct Coverage {
+    pub complete: bool,
+    pub chars_indexed: u64, pub chars_total: Option<u64>,
+    pub pages_indexed: u32, pub pages_total: Option<u32>,
+    pub reason: Option<PartialReason>,
+    pub next_char: Option<u64>, pub next_page: Option<u32>,
+}
 
 pub struct ExtractedDocument {
     pub format: DocumentFormat,
@@ -200,7 +216,10 @@ pub struct ExtractInput<'a> {
 pub struct ExtractLimits {
     pub deadline: std::time::Duration,
     pub max_input_bytes: u64,
-    pub max_chars: u32,
+    pub max_chars: u32,                // per pass (ADR-0058)
+    pub start_char: u64,               // next text range
+    pub start_page: u32,               // next one-based PDF page
+    pub max_pages_per_pass: u32,       // per pass
     pub max_memory_bytes: u64,
     pub max_failed_page_ratio: f32,    // PDF partial tolerance
     pub max_failed_records: u32,       // MBOX record tolerance
@@ -324,8 +343,10 @@ change one.
 |---|---|---|
 | `extract.deadline_ms` | 20000 | WP-3.5 |
 | `extract.memory_cap_bytes` | 536870912 (512 MiB) | WP-3.5 |
-| `extract.max_chars_per_file` | 8000000 | WP-3.4 |
-| `extract.max_bytes.pdf` | 268435456 (256 MiB) | WP-3.4 |
+| `extract.memory_cap_bytes.pdf` | 1073741824 (1 GiB; provisional) | ADR-0058 |
+| `extract.max_chars_per_file` | 5000000 per pass (ADR-0058; a longer document continues from `Coverage::next_char`) | ADR-0058 |
+| `extract.max_pages_per_pass` | 2000 (ADR-0058 target; Open) | ADR-0058 |
+| `extract.max_bytes.pdf` | 536870912 (512 MiB; provisional) | ADR-0058 |
 | `extract.max_bytes.office` / `.ebook` / `.mail` | 134217728 / 134217728 / 268435456 | WP-3.4 |
 | `extract.max_bytes.text` | 33554432 | WP-3.4 |
 | `extract.max_failed_page_ratio` | 0.2 (above → `Malformed`, not partial) | WP-3.4 |
@@ -336,7 +357,7 @@ change one.
 | `extract.chunk.target_tokens` | 256 | ADR-0033 (WP-2.10) |
 | `extract.chunk.overlap_tokens` | 32 | ADR-0033 (WP-2.10) |
 | `extract.chunk.min_tokens` | 24 | WP-2.10 |
-| `extract.chunk.max_chunks_per_file` | 2000 | WP-3.4 |
+| `extract.chunk.max_chunks_per_file` | derived from `max_chars_per_file` and the recipe stride (ADR-0058 target; the 2000 value is retired) | ADR-0058 |
 | `extract.ocr.text_threshold_chars_per_page` | 40 | SPEC-0009 (WP-3.8) |
 | `index.code_indexing` | `false` (ADR-0024) | WP-3.4 + WP-7.6 |
 
@@ -556,8 +577,20 @@ generation and a new cache key (SPEC-0007 R25).
 
 ### 5.8 Isolation and limits
 
+- **Soft work budgets (ADR-0058, R25, Open).** `max_chars`, `max_pages_per_pass`,
+  and the pass deadline are per-pass budgets. Reaching one stops at a block or
+  page boundary, commits the text and passages produced so far with a
+  `Coverage::Partial` record, and leaves the next range for a later pass. A
+  `TooManyChars`/`TooLarge` permanent skip is reserved for a hard input cap;
+  a soft budget never becomes a permanent skip. The file is complete only when
+  every range and every vector is committed.
+- **Hard input caps (ADR-0058, R7).** The per-format caps in §4.5 are checked
+  before reading; the engine has no second global byte guard. A file over its
+  format cap is a typed skip, and a new file still gets a file row and filename
+  entry (R26).
 - **Deadline.** Checked between pages, blocks, and files; exceeding it returns
-  `Timeout { stage }`. The budget covers one file, not one job.
+  `Timeout { stage }`. The budget covers one pass, not one job. Until R25 lands
+  a deadline is still a permanent typed failure (SPEC-0007 §5.2).
 - **Memory.** The extractor counts what it allocates through a gauge; the cap is
   per extraction. An allocation that would cross the cap returns
   `MemoryLimit`, and the process is not trusted to reclaim it silently. OS-level
@@ -578,8 +611,8 @@ generation and a new cache key (SPEC-0007 R25).
 | extension not supported / class off | not scheduled | — |
 | container contradicts extension | `Malformed{Open}` or `Unsupported` | `skipped: Corrupt` or `skipped: Unsupported` |
 | encrypted PDF or archive | `Encrypted` | `skipped: Encrypted` |
-| over the size cap | `TooLarge` | `skipped: TooLarge` |
-| over the character cap | `TooManyChars { limit_chars, observed_chars }` | `skipped: TooLarge` |
+| over the per-format input cap | `TooLarge` | `skipped: TooLarge`, file row + filename entry kept for a new file (R26) |
+| over a soft character/page budget | partial `ExtractedDocument` with `Coverage` (ADR-0058, R25, Open) | `done` with a partial coverage reason, never a permanent skip |
 | binary content | `Binary` | `skipped: Binary` |
 | no text | `Empty` | `skipped: Empty`, file row + filename entry kept |
 | image-only, no pack | `ImageOnly` | `skipped: ImageOnly`, file row + filename entry kept |
@@ -620,7 +653,11 @@ hardware-free.
 | `malformed_pdf_keeps_readable_pages_and_lists_failed_ones`, `malformed_mbox_record_is_counted_and_the_file_continues`, `mbox_partial_is_refused_above_max_failed_records`, `broken_zip_container_is_a_hard_typed_error`, `encrypted_pdf_is_encrypted_not_empty`, fuzz corpus | unit / fuzz | R4 |
 | `normalization_preserves_the_raw_to_normalized_offset_map`, `pdf_line_break_hyphenation_is_rejoined_with_valid_offsets`, `repeated_page_header_is_marked_not_dropped`, `every_character_is_preserved_or_recorded_as_a_deletion` | unit / property | R5 |
 | `code_files_are_not_indexed_when_the_setting_is_off`, `enabling_code_indexing_enqueues_background_jobs`, `disabling_code_indexing_removes_the_entries` + inspection | integration / inspection | R6 |
-| `oversized_file_is_skipped_before_reading_past_the_cap`, `binary_content_is_rejected_not_lossily_decoded`, `mostly_text_with_few_bad_bytes_is_decoded_and_counted` | unit | R7 |
+| `oversized_file_is_skipped_before_reading_past_the_cap`, `per_format_cap_replaces_the_global_guard`, `binary_content_is_rejected_not_lossily_decoded`, `mostly_text_with_few_bad_bytes_is_decoded_and_counted` | unit | R7 |
+| `over_budget_text_is_partial_with_a_counted_reason`, `over_budget_pdf_stops_on_a_page_boundary`, `partial_extraction_resumes_without_gaps_or_duplicates`, `coverage_is_monotonic` | unit / integration / property | R25 |
+| `oversized_new_file_keeps_filename_entry`, `existing_version_is_not_replaced_by_a_permanent_skip` | integration | R26 |
+| `pdf_probe_reads_only_a_bounded_prefix_and_tail`; inspection: `PdfExtractor` records `metadata.len()` and has no whole-file read | unit / inspection | R27 |
+| `derived_chunk_cap_covers_the_extraction_budget`, `chunk_cap_never_drops_lexical_content_below_the_extraction_budget` | unit | R28 |
 | `image_only_pdf_keeps_its_filename_entry_with_a_typed_reason`, `empty_file_is_recorded_once` | integration / unit | R8 |
 | `extraction_stats_are_counts_and_sizes_only`, `extraction_errors_contain_no_sentinels` | unit | R9 |
 | `extractor_deadline_yields_timeout_and_keeps_the_previous_version`, `extractor_panic_is_contained_and_typed`, `extractor_memory_cap_stops_extraction` | unit (fake clock/gauge) | R10 |
@@ -665,6 +702,7 @@ confidence interval versus the named baseline".
 | R3 (peak RSS with a 200-page PDF and an XLSX corpus) | **`sdc-m`** | T1 CPU-only | ≤ 1.5 GB | B2 |
 | Fuzz-clean | per-format corpus | CI, time-boxed | 0 crashes, aborts, or untyped panics in 12 CPU-hours per format family per month (R12; provisional, fixed by the WP-3.5 report) | WP-3.5 report |
 | Truncation fraction (report) | `sdc-s` | T1 CPU-only | ≤ the number the WP-3.4 report fixes; exceeding it is a chunking-key change plus a report | WP-3.4 report |
+| Large-document probe (ADR-0058) | synthetic 259 MiB / 1,305-page text PDF and 200 MiB image-only scan | T1 CPU-only | full text extracted when under 5M chars; R3 peak RSS ≤ 1.5 GB; no silent skip; report-owned | ADR-0058 report (pending) |
 | O1–O4 | scanned slice | — | defined and owned by SPEC-0009, never here | SPEC-0009 |
 
 The fidelity and truncation thresholds are **report-owned**: this spec fixes the
@@ -809,6 +847,7 @@ were confirmed by the first reviewer (2026-11-29) and are kept for the record.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.8 | 2026-12-03 | **ADR-0058 accepted (D-0213).** Adds R25-R28: soft per-pass budgets with `Coverage` instead of `TooManyChars` skips, filename entries for permanent skips, lazy PDF probing, and a derived chunk cap. Raises the provisional PDF input cap to 512 MiB and the PDF memory budget to 1 GiB, and records the 5M/2,000/derived targets. R7 now states that the engine applies the per-format cap and no global byte guard. R7/R26/R27/R28 are Implemented; R25's character/page ranges are Implemented and its deadline/memory half remains Open. |
 | 0.7 | 2026-12-01 | Traceability (audit C-S4): R15 names the existing test `unknown_language_routes_to_the_neutral_analyzer` (`crates/seeky-store/tests/language_routing.rs`) instead of the unwritten `unknown_language_still_indexes_with_the_active_analyzer`, and the inspection `passages_have_no_language_column` is now written (`crates/seeky-store/tests/schema.rs`); no requirement text changes |
 | 0.7 | 2026-12-01 | R6 records where its named tests live and the lane gate that makes the off setting hold for a job an earlier enabled session queued: `code_job_claimed_after_disabling_creates_no_row` in `crates/seeky-engine/tests/settings_surfaces.rs`, where the two toggle tests are (the WP-3.4 note named the wrong file); the status note also states the SPEC-0007 §7 Q11 limit of the removal. The requirement text is unchanged. |
 | 0.6 | 2026-11-30 | Appendix A gains 59 light-markup, subtitle, calendar/contact, and text-data extensions routed to existing text extractors (maintainer decision, D-0140); no new format or extractor; tests `light_markup_and_text_data_extensions_are_documents`, `binaries_archives_and_media_are_never_classified` |

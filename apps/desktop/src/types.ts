@@ -59,6 +59,7 @@ export type SearchHit = {
   page: number | null;
   start: number;
   end: number;
+  partial?: boolean;
   matched: string[];
 };
 

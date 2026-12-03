@@ -1017,6 +1017,7 @@ struct PassageRow {
     end: i64,
     size: i64,
     modified_ns: i64,
+    partial: bool,
     locator: Option<String>,
 }
 
@@ -1028,8 +1029,14 @@ pub(crate) fn chunk_contexts(conn: &Connection, ids: &[i64]) -> Result<Vec<Chunk
     let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
     let sql = format!(
         "SELECT p.id, f.doc_id, f.title, f.path, f.ext, p.text, p.page,
-                p.start_offset, p.end_offset, f.size, f.modified_ns, p.locator
-         FROM passages p JOIN files f ON f.id = p.file_id
+                p.start_offset, p.end_offset, f.size, f.modified_ns,
+                COALESCE(fc.complete, 1) = 0
+                  OR EXISTS(SELECT 1 FROM ocr_files o
+                            WHERE o.file_id = f.id AND o.outcome = 'partial_ocred'),
+                p.locator
+         FROM passages p
+         JOIN files f ON f.id = p.file_id
+         LEFT JOIN file_coverage fc ON fc.file_id = f.id
          WHERE p.id IN ({placeholders})"
     );
     let mut statement = conn.prepare(&sql).map_err(sqlite_to_store_error)?;
@@ -1049,7 +1056,8 @@ pub(crate) fn chunk_contexts(conn: &Connection, ids: &[i64]) -> Result<Vec<Chunk
                 end: row.get(8)?,
                 size: row.get(9)?,
                 modified_ns: row.get(10)?,
-                locator: row.get(11)?,
+                partial: row.get(11)?,
+                locator: row.get(12)?,
             })
         })
         .map_err(sqlite_to_store_error)?
@@ -1070,6 +1078,7 @@ pub(crate) fn chunk_contexts(conn: &Connection, ids: &[i64]) -> Result<Vec<Chunk
             size: row.size,
             modified_ns: row.modified_ns,
             modality: Modality::Text,
+            partial: row.partial,
             locator: row.locator.as_deref().map(parse_locator).transpose()?,
         });
     }
@@ -1789,6 +1798,7 @@ pub(crate) fn coverage(conn: &Connection) -> Result<Vec<seeky_core::ChannelCover
             files_total: 0,
             files_complete: 0,
             files_partial: 0,
+            files_truncated: 0,
             passages_total: 0,
             passages_embedded: 0,
         };
@@ -1832,6 +1842,23 @@ pub(crate) fn coverage(conn: &Connection) -> Result<Vec<seeky_core::ChannelCover
                     entry.files_partial += 1;
                 }
             }
+            // ADR-0058: files whose extraction or OCR range is incomplete.
+            entry.files_truncated = conn
+                .query_row(
+                    "SELECT COUNT(DISTINCT file_id) FROM (
+                       SELECT fc.file_id
+                       FROM file_coverage fc
+                       JOIN passages p ON p.file_id = fc.file_id
+                       WHERE fc.complete = 0 AND p.chunking_id = ?1
+                       UNION
+                       SELECT o.file_id FROM ocr_files o
+                       WHERE o.outcome = 'partial_ocred'
+                     )",
+                    params![chunking],
+                    |row| row.get::<_, i64>(0),
+                )
+                .map(|count| u64::try_from(count).unwrap_or(0))
+                .unwrap_or(0);
         }
         coverage.push(entry);
     }

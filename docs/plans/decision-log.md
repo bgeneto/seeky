@@ -22,6 +22,33 @@ Entry format:
 
 ## Entries
 
+### D-0213 - Accept ADR-0058 with a phased large-document implementation (2026-12-03)
+- By: maintainer, in chat ("mark ADR-0058 as accepted, then amend
+  SPEC-0008/0007/0009, and then implement Phase 1"), recorded by
+  deepseek-v4.1-flash
+- Options: (A) leave ADR-0058 Proposed until every part is implemented;
+  (B) accept it now with the per-format caps, lazy PDF probe, and filename
+  entries in the first slice, while the 5M/4,000/500 per-pass budgets stay
+  Open in the specs until partial coverage and backfill land; (C) accept it
+  and implement every decision in one change.
+- Chosen: B. The accepted policy is per-format work budgets and explicit
+  partial coverage ([ADR-0058](../adr/0058-large-document-work-budgets.md));
+  the first slice removes the global 25 MiB guard, raises the PDF cap to
+  512 MiB and the PDF memory budget to 1 GiB, probes PDFs lazily, and keeps
+  filename entries for permanent skips. C was rejected because lowering 8M
+  to 5M before partial extraction exists would make more files permanent
+  skips, and because the OCR backfill needs its own spec and tests. The
+  provisional PDF values are owned by the large-document report and are not
+  locked budgets.
+- Revert: supersede ADR-0058 and restore the 25 MiB engine guard, the 256 MiB
+  PDF cap, the full-file PDF read, and the no-row permanent-skip behavior;
+  remove the new requirements from SPEC-0008/0007/0009.
+- Links: [ADR-0058](../adr/0058-large-document-work-budgets.md),
+  [SPEC-0008](../specs/SPEC-0008-document-extraction.md) v0.8,
+  [SPEC-0007](../specs/SPEC-0007-indexing-pipeline.md) v0.10,
+  [SPEC-0009](../specs/SPEC-0009-ocr-asset-pack.md) v0.6; local probe
+  2026-12-03 documented in the ADR (private fixture, not committed)
+
 ### D-0212 - Where the public landing page lives (2026-12-03)
 - By: deepseek-v4.1-flash, site work at the maintainer's request (no WP)
 - Options: (A) publish from a separate site repository; (B) keep a static

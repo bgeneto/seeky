@@ -341,6 +341,130 @@ fn empty_and_image_only_documents_keep_a_filename_entry() -> common::TestResult 
     Ok(())
 }
 
+// SPEC-0008-R26, ADR-0058: a newly discovered file over its per-format input
+// cap is a typed skip, but it still keeps a file row and filename entry.
+#[test]
+fn oversized_new_file_keeps_filename_entry() -> common::TestResult {
+    let test_dir = TestDir::new("extraction-oversized")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let path = corpus.join("huge.txt");
+    let file = std::fs::File::create(&path)?;
+    file.set_len(33 * 1024 * 1024)?;
+    drop(file);
+    std::fs::write(
+        corpus.join("notes.txt"),
+        "The annual maintenance budget is approved for twelve months.\n",
+    )?;
+
+    let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    let _summary: IndexSummary = engine.index_path(&corpus)?;
+    engine.shutdown()?;
+
+    let store = open_store(&test_dir)?;
+    let snapshot = store.read()?;
+    let root = snapshot
+        .list_roots()?
+        .into_iter()
+        .next()
+        .ok_or("root row")?;
+    let absolute = std::fs::canonicalize(&path)?;
+    let file = snapshot
+        .file_ids_under_path(&root.id, &absolute)?
+        .first()
+        .copied()
+        .unwrap_or_else(|| panic!("the oversized file kept its file row"));
+    let title = snapshot
+        .hydrate_files(&[file])?
+        .units
+        .first()
+        .ok_or("hydrated file")?
+        .title
+        .clone();
+    assert!(!title.is_empty(), "the oversized file has a filename entry");
+    assert!(
+        snapshot.passages_for_file(file)?.is_empty(),
+        "the oversized file has no passages"
+    );
+    let job = snapshot
+        .job_row(&root.id, "huge.txt", Lane::Fast, GenerationId(0))?
+        .ok_or("the skipped job row")?;
+    assert_eq!(job.state, seeky_core::JobState::Skipped);
+    assert_eq!(job.last_error, Some(seeky_core::JobErrorKind::TooLarge));
+    store.shutdown()?;
+    Ok(())
+}
+
+// SPEC-0008-R26, ADR-0058: a permanent skip never replaces an existing version
+// with an empty row; the previous passages stay searchable.
+#[test]
+fn existing_version_is_not_replaced_by_a_permanent_skip() -> common::TestResult {
+    let test_dir = TestDir::new("extraction-no-downgrade")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let path = corpus.join("notes.txt");
+    std::fs::write(
+        &path,
+        "The annual maintenance budget is approved for twelve months.\n",
+    )?;
+
+    let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    let _ = engine.index_path(&corpus)?;
+    engine.shutdown()?;
+
+    let store = open_store(&test_dir)?;
+    let before = {
+        let snapshot = store.read()?;
+        let root = snapshot
+            .list_roots()?
+            .into_iter()
+            .next()
+            .ok_or("root row")?;
+        let absolute = std::fs::canonicalize(&path)?;
+        let file = snapshot
+            .file_ids_under_path(&root.id, &absolute)?
+            .first()
+            .copied()
+            .ok_or("indexed file")?;
+        snapshot.passages_for_file(file)?.len()
+    };
+    store.shutdown()?;
+    assert!(before > 0, "the first pass produced passages");
+
+    let file = std::fs::OpenOptions::new().write(true).open(&path)?;
+    file.set_len(33 * 1024 * 1024)?;
+    drop(file);
+
+    let engine = lexical_engine(&test_dir, Arc::new(common::NoopEvents))?;
+    let _ = engine.index_path(&corpus)?;
+    engine.shutdown()?;
+
+    let store = open_store(&test_dir)?;
+    let snapshot = store.read()?;
+    let root = snapshot
+        .list_roots()?
+        .into_iter()
+        .next()
+        .ok_or("root row")?;
+    let absolute = std::fs::canonicalize(&path)?;
+    let file = snapshot
+        .file_ids_under_path(&root.id, &absolute)?
+        .first()
+        .copied()
+        .ok_or("file row")?;
+    assert_eq!(
+        snapshot.passages_for_file(file)?.len(),
+        before,
+        "the previous version stays in place after a permanent skip"
+    );
+    let job = snapshot
+        .job_row(&root.id, "notes.txt", Lane::Fast, GenerationId(0))?
+        .ok_or("job row")?;
+    assert_eq!(job.last_error, Some(seeky_core::JobErrorKind::TooLarge));
+    store.shutdown()?;
+    Ok(())
+}
+
 // SPEC-0008-R6, SPEC-0007-R40: a source file is classified from Appendix A and
 // produces no job, passage, or hit while `index.code_indexing` is off.
 #[test]

@@ -373,6 +373,7 @@ export type ChannelCoverage = {
   files_total: number;
   files_complete: number;
   files_partial: number;
+  files_truncated: number;
   passages_total: number;
   passages_embedded: number;
 };
