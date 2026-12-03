@@ -52,6 +52,10 @@ _CELL_WORDS = {
 }
 _RESIDUAL = re.compile(r"[`,;/()\[\]\s+&-]+")
 _HEADING = re.compile(r"^(#{1,6}) ")
+# Annotations around the names in a §6.1 cell (see `cell_test_names`).
+_PAREN_NOTE = re.compile(r"\([^()]*\)")
+_TAIL_NOTE = re.compile(r";|:\s")
+_PLUS = re.compile(r"\s\+\s")
 
 
 @dataclass
@@ -67,13 +71,19 @@ class TestCase:
         return self.enforced and not self.found_in
 
 
-def _sections(text: str) -> list[tuple[str, str]]:
-    """Split a markdown document into (heading, body) pairs at every heading."""
+def _sections(text: str, max_level: int = 3) -> list[tuple[str, str]]:
+    """Split a markdown document into (heading, body) pairs.
+
+    Only headings of level `max_level` or higher (fewer `#`) start a section;
+    deeper subheadings stay in their parent's body, so the `#### ...` tables
+    inside section 6.1 belong to 6.1.
+    """
     parts: list[tuple[str, str]] = []
     heading = ""
     body: list[str] = []
     for line in text.splitlines():
-        if _HEADING.match(line):
+        match = _HEADING.match(line)
+        if match and len(match.group(1)) <= max_level:
             parts.append((heading, "\n".join(body)))
             heading = line
             body = []
@@ -99,6 +109,35 @@ def is_implemented(status: str) -> bool:
     return status.startswith("Implemented")
 
 
+def cell_test_names(cell: str) -> list[str]:
+    """The test names a §6.1 first cell lists, or none when the cell is prose.
+
+    Annotations are dropped first: a `†` marker, parenthesised notes (and any
+    backticked token inside them), and everything after a `;` or a `: `. The
+    rest is split at ` + `; each segment that holds only backticked names and
+    the words in `_CELL_WORDS` contributes its names, so
+    `` `name` + `cargo tree` + public API inspection `` still yields `name`.
+    """
+    cell = cell.replace("†", " ")
+    previous = None
+    while previous != cell:
+        previous = cell
+        cell = _PAREN_NOTE.sub(" ", cell)
+    cell = _TAIL_NOTE.split(cell, maxsplit=1)[0]
+    names: list[str] = []
+    for segment in _PLUS.split(cell):
+        found = _BACKTICKED.findall(segment)
+        if not found:
+            continue
+        residual = _BACKTICKED.sub(" ", segment)
+        words = {word for word in _RESIDUAL.split(residual.lower()) if word}
+        if words - _CELL_WORDS:
+            # Prose, not a list of test names.
+            continue
+        names.extend(found)
+    return names
+
+
 def test_cases(path: Path, status: dict[str, str]) -> list[TestCase]:
     """Every backticked test name in section 6.1, with the requirements it verifies."""
     spec = path.name.split("-")[0] + "-" + path.name.split("-")[1]
@@ -107,19 +146,25 @@ def test_cases(path: Path, status: dict[str, str]) -> list[TestCase]:
     for heading, body in _sections(text):
         if not heading.startswith("### 6.1"):
             continue
+        in_table = False
+        manual_table = False
         for line in body.splitlines():
             if not line.startswith("|"):
+                in_table = False
                 continue
             cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+            if not in_table:
+                # The header row. A "Manual check" table lists checks a person
+                # performs, not code, so its names are never enforced.
+                in_table = True
+                manual_table = cells[0].lower().startswith("manual")
+                continue
+            if manual_table:
+                continue
             if len(cells) < 2 or cells[0] in ("Test", "---") or set(cells[0]) <= {"-"}:
                 continue
-            names = _BACKTICKED.findall(cells[0])
+            names = cell_test_names(cells[0])
             if not names:
-                continue
-            residual = _BACKTICKED.sub(" ", cells[0])
-            words = {word for word in _RESIDUAL.split(residual.lower()) if word}
-            if words - _CELL_WORDS:
-                # Prose, not a list of test names.
                 continue
             refs: list[str] = []
             for cell in cells[1:]:
@@ -157,6 +202,10 @@ def source_index(root: Path = ROOT) -> dict[str, str]:
         for regex in (_RUST_FN, _PY_FN, _TEST_TITLE):
             for match in regex.finditer(text):
                 found.setdefault(match.group("name"), relative)
+        if path.suffix == ".rs" and path.parent.name == "tests":
+            # A Rust integration test target is named by its file stem
+            # (`cargo test --test format_goldens`).
+            found.setdefault(path.stem, relative)
         if path.suffix == ".py":
             # unittest and pytest only collect `test_`-prefixed methods, so a
             # Python test of the spec name `x` is defined as `def test_x(`.

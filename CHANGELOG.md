@@ -314,6 +314,19 @@ roadmap (§6), with the date.
   help because it skips unchanged files. Every engine open and every model
   load now queues each file that has no vector in the active generation;
   files already queued are left alone (field bug F2, D-0194).
+- The spec-named test check (`tools/spec-tests`) now enforces names it used
+  to skip without saying so. It reads every table in a spec's §6.1, including
+  those under `####` subheadings (SPEC-0014's v2 tables, WP-7.3 onward, were
+  never checked). It reads names out of annotated rows (a `†` marker, a
+  parenthesised note, a `; gate …` tail, or a `+ inspection` part), skips
+  only "Manual check" tables, and counts a Rust `tests/<name>.rs` target as
+  the test `<name>`. 260 more names are enforced (1,214 in all). Five
+  existed under other names and their specs now name them (SPEC-0006,
+  SPEC-0007-R23 and R25, SPEC-0014-R52 and R56; D-0203). The four that did
+  not exist are now written: the desktop grants no opener, filesystem, or
+  shell permission (SPEC-0014-R52); a killed engine process releases the
+  index lock (SPEC-0007-R13); and query analysis stays under its 1 ms p95
+  budget (SPEC-0010-R21).
 - Choosing Auto, CPU, or WebGPU in Settings no longer fails with "Couldn't
   load that backend", and the configuration snapshot reads again. The
   installed-asset resolver returned the asset root as the model directory,
