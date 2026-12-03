@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (maintainer direction, 2026-11-30, ADR-0029; v0.6 revision for [ADR-0053](../adr/0053-webgpu-replaces-cuda.md), superseding the v0.5 CUDA revision; v0.7 R46 threshold by [ADR-0057](../adr/0057-webgpu-pack-ships-at-measured-ratio.md), maintainer decision 2026-12-01; v0.4 R1–R14 and R25–R30 base Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029); v0.9 scoped diagnostics and speed-test revision R47–R51 Draft) |
-| Version | 0.9 (Draft revision: R47–R51 scoped provider diagnostics and the speed test, WP-5.12, D-0193; 0.8 Accepted) |
+| Status | Accepted (maintainer direction, 2026-11-30, ADR-0029; v0.6 revision for [ADR-0053](../adr/0053-webgpu-replaces-cuda.md), superseding the v0.5 CUDA revision; v0.7 R46 threshold by [ADR-0057](../adr/0057-webgpu-pack-ships-at-measured-ratio.md), maintainer decision 2026-12-01; v0.4 R1–R14 and R25–R30 base Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029); v0.9 scoped diagnostics and speed-test revision R47–R51 Accepted (delegated: llm:claude-opus-5-5@2026-12-02, 2026-12-02, ADR-0029)) |
+| Version | 0.9 (Accepted revision: R47–R51 scoped provider diagnostics and the speed test, WP-5.12, D-0193; 0.8 Accepted) |
 | Owner | Maintainer (v0.6 revision written by an agent under [ADR-0029](../adr/0029-autonomous-agent-operation.md)) |
 | Phase / work packages | Phase 5 — WP-5.1, WP-5.2, WP-5.3, WP-5.4, WP-5.5, WP-5.6, WP-5.7 (superseded by WP-5.10), WP-5.10, WP-5.11, WP-5.12 |
 | Crates touched | `seeky-core` (public types), `seeky-infer` (provider layer and WebGPU EP plugin registration), `seeky-engine` (policy/config forwarding and event forwarding; from v0.9 also event sequence numbers, refusal scoping, `WorkloadSplit` reporting, and the post-speed-test rebuild, R47–R51); `tools/seeky-bench` reports the numbers, never ships |
@@ -85,7 +85,7 @@ silicon.
   - clean-machine and multi-device validation — WP-6.6 (SPEC-0013) and the
     hardware lanes.
 
-### 2.1 v0.9 scope: scoped provider diagnostics and the speed test (WP-5.12, Draft)
+### 2.1 v0.9 scope: scoped provider diagnostics and the speed test (WP-5.12, Accepted v0.9)
 
 v0.9 makes the provider events say what they are about, so the desktop
 diagnostics (SPEC-0014 v0.11/v0.12) can stop guessing. Found while
@@ -213,7 +213,7 @@ R39–R46.
 | SPEC-0012-R45 | The workspace shall contain no CUDA implementation or 1.0 CUDA surface: no `ProviderKind::Cuda`, `Backend::Cuda`, `cuda-poc` feature, `cuda_poc.rs`, `ProviderRefusal::CudaFrozen`, CUDA pack, CUDA offer, CUDA Settings row, NVIDIA origin, or `vendor_user_accepted` runtime; historical ADR-0050, R23/R24, and R31–R38 remain as Superseded records only. | inspection `no_cuda_implementation_or_1_0_surface`; unit `provider_kind_serializes_webgpu_and_has_no_cuda`; unit `backend_parse_accepts_webgpu_and_rejects_cuda` | Implemented (WP-5.10) |
 | SPEC-0012-R46 | Before the WebGPU pack is offered in Release 1.0, a committed WP-5.11 report on the maintainer workstation's GPU (measured separately from every T1 CPU locked budget) shall report per-component parity (mean cosine and Recall@100 against the CPU reference), indexing passages/s on `sdc-s` with 95 % CI for T2 CPU and WebGPU, batch-1 query p50/p95, S5 interference with WebGPU indexing active, R6 warm-cache cold start with the pack installed, peak RSS, peak VRAM, and per-platform pack download and installed sizes; shipping the pack requires embedder parity passing SPEC-0005 §4.1 thresholds, WebGPU indexing throughput ≥ 1.5× T2 CPU (ADR-0057), S5 ≤ 1.5, and R6 ≤ 3 s. If the gate fails, the pack is not offered in 1.0 through a superseding ADR, never silently. | gate WebGPU 1.0 pack (WP-5.11 report, §6.2); unit `webgpu_gate_verdict_checks_all_decision10_criteria`; unit `webgpu_gate_ships_the_measured_wp_5_11_report` | Implemented (WP-5.11, [U4 report](../benchmarks/results/2026-12-01-u4-webgpu-gate/report.md): 1.65×, CI 1.54–1.71) |
 
-### 3.8 WP-5.12 — Scoped provider diagnostics and the speed test (Draft v0.9)
+### 3.8 WP-5.12 — Scoped provider diagnostics and the speed test (Accepted v0.9)
 
 R47–R51 are additive; R4's choice (CPU serves an unmeasured or slower
 accelerator) and R11's rules are unchanged. R47 bumps
@@ -523,7 +523,11 @@ pub trait SequencedProviderEventSink: Send + Sync {
 // Engine::set_provider_event_sink takes Arc<dyn SequencedProviderEventSink>;
 // the shell builds the channel envelope { schema_version: 2, first_seq: seq,
 // events: [event] }.
-``` A measurement-purpose load (R50) is a `seeky-infer` session-config
+```
+
+`emit` numbers an event before it forwards it and forwards in sequence order,
+so a push never carries a number lower than one a command read has already
+returned. A measurement-purpose load (R50) is a `seeky-infer` session-config
 flag, not a new public policy: `ProviderPolicy` is unchanged, and a serving
 load never sets the flag. `MEASUREMENT_SCHEMA_VERSION` stays 1; the record's
 fields do not change, only which variant id the speed test writes.
@@ -1054,6 +1058,7 @@ log entry) before this spec is marked `Implemented`.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.9 | 2026-12-02 | **Accepted v0.9 (delegated: llm:claude-opus-5-5@2026-12-02, 2026-12-02, ADR-0029; D-0197).** Accepted on the third pass. The last pass moved sequence numbering into the engine's store with a `SequencedProviderEventSink` to the shell (`c5de97b`); at acceptance the §4.6 code fence was closed and a note on numbering before forwarding added, no requirement text changed. R47–R51 stay Open for WP-5.12. |
 | 0.9 | 2026-12-02 | **Draft revised after a returned review (D-0193 follow-up in the acceptance entry).** R47: `scope: None` is reserved (every emitter today is a selection, the reranker's refusals are now reported), refusals are reported with every load decision instead of once per process, and the envelope gains `first_seq` so consumers drop overlap by sequence (numbered by the engine's store and passed to the shell through a new `SequencedProviderEventSink`, §4.6); R49 states when both workloads are selected (not while paused, never for the reranker); R50 keys records by one shared selection key (OCR: first component, first variant) and records nothing for a session with no or a different descriptor; R51 names a separately testable rebuild step, its R6 bound, and that it adds no failure state; the header's crate row and the §6.1 table are fixed. |
 | 0.9 | 2026-12-02 | **Draft revision for WP-5.12 (D-0193).** Adds §2.1, §3.8 (R47–R51), §4.6, §5.16, §6.1 rows, and §7 Q14–Q15. `ProviderRefused` gains a `RefusalScope` (model, revision, component, workload) and `PROVIDER_DIAGNOSTICS_SCHEMA_VERSION` becomes 2; `NotMeasured` separates "never measured" from `NotFasterThanCpu`; `WorkloadSplit` reports an accelerator that won one workload of a component served on CPU; the speed test's loads emit no `ProviderSelected`, keep only records whose session ran on the requested provider and name the measured variant, and the engine rebuilds the embedder under the configured policy afterwards. `Auto`'s choices are unchanged. The desktop half is SPEC-0014 v0.12, in the same change. R1–R46 are unchanged. Not Accepted. |
 | 0.8 | 2026-12-02 | **R39 amended at the maintainer's direction (D-0188).** Installing the WebGPU pack takes effect without a restart: the plugin path is attached to the running provider registry and registered lazily on the first WebGPU session (still once per process). Removal still takes effect at the next start. The WebGPU loader refuses with `NotPresent` only when the GPU probe answered with no GPU; an `Unknown` GPU field (the default probe has no GPU query) defers to the EP's adapter enumeration at session creation, which fails closed to CPU (R7). |

@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (maintainer direction, 2026-11-30, ADR-0029; v0.7 revision for [ADR-0053](../adr/0053-webgpu-replaces-cuda.md) / WP-7.12, superseding the v0.5 CUDA revision; v0.6 search-history addendum Accepted (delegated: llm:grok@2026-11-30, 2026-11-30, ADR-0029); v1 R1–R17 and v2 R18–R64 remain unchanged; v0.10 file-type badge and OS icon addendum R87–R92 Accepted (delegated: llm:claude-opus-5-5@2026-12-02, 2026-12-02, ADR-0029); v0.11 readable provider diagnostics addendum R93–R97 Accepted (delegated: llm:claude-opus-5-5@2026-12-02, 2026-12-02, ADR-0029); v0.12 scoped refusals addendum R98–R100 Draft) |
-| Version | 0.12 (Draft addendum: R98–R100 scoped refusals, desktop half of SPEC-0012 v0.9 / WP-5.12, D-0193; 0.11 Accepted addendum: R93–R97 readable provider diagnostics, WP-7.14, D-0191; 0.10 Accepted addendum: R87–R92 file-type badge and OS icons, WP-7.13, D-0189; 0.9: R81 drops the restart-to-use notice, D-0188; 0.8: R35 adds the lane time-remaining estimate, D-0187; 0.7 adds WP-7.12 WebGPU pack Settings: R80–R86, §2.2, §3.2, §4.16, §5.13, §6.1 v0.7 tests, §7.5; R65–R71 are Superseded; v0.6 R72–R79, v1 R1–R17, and v2 R18–R64 unchanged) |
+| Status | Accepted (maintainer direction, 2026-11-30, ADR-0029; v0.7 revision for [ADR-0053](../adr/0053-webgpu-replaces-cuda.md) / WP-7.12, superseding the v0.5 CUDA revision; v0.6 search-history addendum Accepted (delegated: llm:grok@2026-11-30, 2026-11-30, ADR-0029); v1 R1–R17 and v2 R18–R64 remain unchanged; v0.10 file-type badge and OS icon addendum R87–R92 Accepted (delegated: llm:claude-opus-5-5@2026-12-02, 2026-12-02, ADR-0029); v0.11 readable provider diagnostics addendum R93–R97 Accepted (delegated: llm:claude-opus-5-5@2026-12-02, 2026-12-02, ADR-0029); v0.12 scoped refusals addendum R98–R100 Accepted (delegated: llm:claude-opus-5-5@2026-12-02, 2026-12-02, ADR-0029)) |
+| Version | 0.12 (Accepted addendum: R98–R100 scoped refusals, desktop half of SPEC-0012 v0.9 / WP-5.12, D-0193; 0.11 Accepted addendum: R93–R97 readable provider diagnostics, WP-7.14, D-0191; 0.10 Accepted addendum: R87–R92 file-type badge and OS icons, WP-7.13, D-0189; 0.9: R81 drops the restart-to-use notice, D-0188; 0.8: R35 adds the lane time-remaining estimate, D-0187; 0.7 adds WP-7.12 WebGPU pack Settings: R80–R86, §2.2, §3.2, §4.16, §5.13, §6.1 v0.7 tests, §7.5; R65–R71 are Superseded; v0.6 R72–R79, v1 R1–R17, and v2 R18–R64 unchanged) |
 | Owner | Maintainer (v0.7 revision written by an agent under [ADR-0029](../adr/0029-autonomous-agent-operation.md); v0.5/v0.6 drafts written the same way) |
 | Phase / work packages | Phase 7 — WP-7.1, WP-7.2 (v1, implemented); WP-7.3–WP-7.9 (v2); WP-7.10 (search history); WP-7.12 (WebGPU pack in Settings); WP-7.13 (file-type badge and OS icons); WP-7.14 (readable provider diagnostics); WP-5.12 desktop half (scoped refusals) |
 | Crates touched | `seeky-desktop` only (`apps/desktop` React UI, its typed frontend API, the Tauri shell command set and capability file). v0.6 adds six shell commands that project SPEC-0002 §11 and does not implement storage. v0.10 adds one shell-owned command, `get_file_type_icon`, that calls the OS file-type icon service by extension only. No engine crate is edited by this spec; v0.12 consumes SPEC-0012 v0.9's schema-2 diagnostics. |
@@ -222,7 +222,7 @@ speed. Every value needed to fix this is already in the schema-1
   marker or a computed speed-up (§7.8 Q1); a new theme token; any change to
   the provider policy control, the benchmark action, or the GPU offer.
 
-### 2.6 Scoped refusals in diagnostics scope (WP-5.12 desktop half, Draft v0.12)
+### 2.6 Scoped refusals in diagnostics scope (WP-5.12 desktop half, Accepted v0.12)
 
 v0.12 is the desktop half of [SPEC-0012](SPEC-0012-execution-providers-and-npu.md)
 v0.9 (WP-5.12), which bumps `PROVIDER_DIAGNOSTICS_SCHEMA_VERSION` to 2: a
@@ -426,7 +426,7 @@ WP-7.14 row.
 | SPEC-0014-R96 | Energy shall be stated, never estimated, with its subject named: when no record in the stream has an energy sample, the "Measured speed" section shall state once that energy use is not measured on this computer and no cell shall carry an energy line; when at least one record has a sample, each cell shall show "{value} µJ per item" or the labelled "Energy: not measured". No line shall read a bare "Not measured". | unit `energy_unavailable_everywhere_is_stated_once`; unit `energy_sample_is_shown_with_its_subject`; unit `unavailable_energy_is_stated_not_estimated` | Implemented (WP-7.14) |
 | SPEC-0014-R97 | Query latency shall be shown in milliseconds (the engine's microseconds divided by 1,000, at most two fraction digits, locale-formatted), as one value when p50 equals p95 and as "p50 … ms · p95 … ms" otherwise; indexing throughput keeps "{rate} items/s". | unit `query_latency_is_shown_in_milliseconds`; unit `equal_p50_and_p95_show_one_value` | Implemented (WP-7.14) |
 
-### 3.6 Scoped refusals in diagnostics requirements (WP-5.12, Draft v0.12)
+### 3.6 Scoped refusals in diagnostics requirements (WP-5.12, Accepted v0.12)
 
 R98–R100 are additive. R100 replaces R95's single labelled note ("Last
 refusal: …") with a per-scope list; R95's pill rule is unchanged.
@@ -1570,7 +1570,7 @@ New or changed `en` / `pt` keys:
 `settings.provider.chosen` and `settings.provider.latency` become unused and
 are removed from both catalogs.
 
-### 4.20 Scoped refusal contract (WP-5.12, Draft v0.12)
+### 4.20 Scoped refusal contract (WP-5.12, Accepted v0.12)
 
 ```ts
 type RefusalScope = {
@@ -2682,6 +2682,7 @@ Nothing here blocks acceptance; each row picks the conservative option.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.12 | 2026-12-02 | **Accepted v0.12 (delegated: llm:claude-opus-5-5@2026-12-02, 2026-12-02, ADR-0029; D-0197).** Accepted with SPEC-0012 v0.9. No requirement text changed at acceptance. R98–R100 stay Open for WP-5.12. |
 | 0.12 | 2026-12-02 | **Draft revised after a returned review.** R98 also covers `mergeProviderDiagnostics`: schema-2 envelopes merge by sequence number (`first_seq`), so a repeated identical event after a rebuild is kept and R95/R100 read the true latest; §6.1 adds that test and maps `provider_state_and_refusals_are_localized` to R99; the §6.4 row needs indexing not paused. |
 | 0.12 | 2026-12-02 | **Draft scoped refusals addendum, the desktop half of SPEC-0012 v0.9 / WP-5.12 (D-0193).** Adds §2.6, §3.6 (R98–R100), §4.20, §6.1 v0.12 tests, and a §6.4 row. The desktop reads diagnostics schema 1 and 2, localizes `not_measured` and `workload_split`, and lists each provider's latest refusal per model, component, and workload instead of v0.11's single "Last refusal" note. R1–R97 are unchanged except that R100 replaces R95's note format. Not Accepted. |
 | 0.11 | 2026-12-02 | **WP-7.14 implemented.** R93–R97 read Implemented with the §6.1 tests: `src/settings/diagnostics.ts` (speed groups, latest-choice rows, `latencyKey`/`latencyMs`), `SettingsView.tsx` ("Measured speed" tables, "Last refusal" note, per-model chosen lines), the §4.19 `en`/`pt` keys, `tests/unit/settings-diagnostics-speed.test.ts`, and the R43 tests rewritten as §3.5 says (`settings-diagnostics.test.ts`, `settings-view.test.ts`). The §6.4 WP-7.14 manual row is still owed. |

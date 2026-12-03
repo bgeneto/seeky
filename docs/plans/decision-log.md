@@ -22,6 +22,33 @@ Entry format:
 
 ## Entries
 
+### D-0197 — Accept SPEC-0012 v0.9 and SPEC-0014 v0.12 (scoped provider diagnostics) (2026-12-02)
+- By: llm:claude-opus-5-5@2026-12-02, delegated acceptance reviewer under
+  ADR-0029, in a context separate from the drafter's; WP-5.12. Same model
+  family as the drafter: AGENTS.md §4 prefers a different family, and none
+  was available in this session; a second-family pass would strengthen it.
+- Options: accept both; return them with required changes.
+- Chosen: **Accepted** on the third pass. Pass 1 returned five items: the
+  "unscoped" example matched no emitter (now `scope: None` is reserved and
+  the reranker's refusals are reported); OCR's scope and record key were
+  undefined (now one shared selection key, and no record without a matching
+  descriptor); the R51 test had no seam and the failure side effect was
+  unstated (now a separate rebuild step, `hw-tests` for the full path, the
+  R6 bound, and no new failure state); once-per-process de-duplication broke
+  "latest per scope" (now refusals come with every load decision and
+  envelopes carry sequence numbers, which also fixes the desktop dropping a
+  repeated identical event); R49 did not say when both workloads are
+  selected (now not while paused, never for the reranker). Pass 2 found the
+  sequence counter had no owner able to number the engine's refusals (now
+  the engine's store numbers them and a `SequencedProviderEventSink` carries
+  the number to the shell). The checklist passes: no dependency, model,
+  data, or locked budget changes; `Auto`'s choices are unchanged; P1, P3,
+  P8 hold.
+- Revert: set both headers and the v0.9/v0.12 sections back to Draft, drop
+  the acceptance changelog rows and the index text.
+- Links: SPEC-0012 v0.9, SPEC-0014 v0.12, D-0193, commits `67e0200`,
+  `533b739`, `c5de97b`
+
 ### D-0195 — The v1 score scale when an emission's best score is not positive (2026-12-02)
 - By: claude-opus-5-5, at the maintainer's request in chat (bug fix)
 - Options: (A) keep divide-by-max for all-positive lists, and min-max
