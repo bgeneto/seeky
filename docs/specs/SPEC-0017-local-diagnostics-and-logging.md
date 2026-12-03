@@ -2,10 +2,10 @@
 
 | Field | Value |
 |---|---|
-| Status | Draft |
+| Status | Accepted (maintainer direction, 2026-12-03, ADR-0029) |
 | Version | 0.1 |
 | Owner | maintainer |
-| Phase / work packages | Phase 8 — WP-8.6 (to be added to plan §15.3 on acceptance) |
+| Phase / work packages | Phase 8 — WP-8.6 |
 | Crates touched | `apps/desktop/src-tauri` (subscriber, file writer, panic hook, commands); `seeky-engine` (startup record, periodic summaries, stall warnings — events only, no subscriber); `seeky-core` (record types); frontend (Settings diagnostics actions, en/pt) |
 | Governing docs | vision §5.3 ("Logs are local, rotating, and redacted"), P3, P4; ADR-0012 (diagnostics surface); ADR-0022 (licenses); ADR-0025 (tier stated in diagnostics); ADR-0045 (history never logged); SPEC-0002 §9.5.3 (engine installs no subscriber); SPEC-0005-R9; SPEC-0006-R13; SPEC-0012-R3 |
 | Benchmark gates | S1–S3, I1 must not regress beyond their CI with logging on (§6.2) |
@@ -145,3 +145,4 @@ sentinel test over every event and R5's writer-side redaction.
 | Version | Date | Change |
 |---|---|---|
 | 0.1 | 2026-12-02 | Initial draft (field gap F4, plan §16) |
+| 0.1 | 2026-12-03 | Accepted by the maintainer in chat (ADR-0029, D-0202); no text change |

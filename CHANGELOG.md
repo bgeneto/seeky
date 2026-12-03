@@ -246,7 +246,7 @@ roadmap (§6), with the date.
   only "Manual check" tables, and counts a Rust `tests/<name>.rs` target as
   the test `<name>`. 260 more names are enforced (1,214 in all). Five
   existed under other names and their specs now name them (SPEC-0006,
-  SPEC-0007-R23 and R25, SPEC-0014-R52 and R56; D-0202). The four that did
+  SPEC-0007-R23 and R25, SPEC-0014-R52 and R56; D-0203). The four that did
   not exist are now written: the desktop grants no opener, filesystem, or
   shell permission (SPEC-0014-R52); a killed engine process releases the
   index lock (SPEC-0007-R13); and query analysis stays under its 1 ms p95
