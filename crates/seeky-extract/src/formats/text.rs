@@ -8,6 +8,7 @@ use seeky_core::{
     ExtractedDocument, Extractor,
 };
 use std::borrow::Cow;
+use std::time::Instant;
 
 /// The line-oriented extractor family.
 ///
@@ -68,6 +69,8 @@ impl Extractor for TextExtractor {
         builder.add_lossy_replacements(decoded.lossy_replacements);
         builder.set_chars_total(total_chars);
         builder.set_line_offset(line_offset);
+        // Stop before the outer hard deadline can discard the whole document.
+        builder.set_deadline(Instant::now() + limits.deadline.mul_f64(0.85));
 
         match input.format {
             DocumentFormat::Csv => build_csv(&mut builder, text.as_ref())?,

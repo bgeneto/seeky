@@ -16,6 +16,7 @@ use seeky_core::{
 };
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::time::Instant;
 
 /// `extract.ocr.text_threshold_chars_per_page` (§4.5), owned by SPEC-0009.
 pub(crate) const OCR_TEXT_THRESHOLD_CHARS_PER_PAGE: u32 = 40;
@@ -83,6 +84,7 @@ impl Extractor for PdfExtractor {
 
         let mut builder = Builder::new(DocumentFormat::Pdf, limits.max_chars);
         builder.set_bytes_read(declared);
+        builder.set_deadline(Instant::now() + limits.deadline.mul_f64(0.85));
         let pages = document.pages();
         let total = u32::try_from(pages.len()).unwrap_or(0);
         builder.set_total_pages(total);
@@ -102,6 +104,11 @@ impl Extractor for PdfExtractor {
             if visited >= page_cap {
                 next_page = Some(number);
                 stop_reason = Some(PartialReason::PageBudget);
+                break;
+            }
+            if visited > 0 && builder.deadline_expired() {
+                next_page = Some(number);
+                stop_reason = Some(PartialReason::Deadline);
                 break;
             }
             let locator = Some(Locator::Page {
@@ -148,6 +155,11 @@ impl Extractor for PdfExtractor {
             }
             chars_per_page[usize::try_from(index).unwrap_or(usize::MAX)] = page_chars;
             visited = visited.saturating_add(1);
+            if builder.deadline_expired() {
+                next_page = Some(number.saturating_add(1));
+                stop_reason = Some(PartialReason::Deadline);
+                break;
+            }
             if page_overflow {
                 next_page = Some(number.saturating_add(1));
                 stop_reason = Some(PartialReason::CharBudget);

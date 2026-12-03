@@ -6,6 +6,7 @@
 //! these spans onto the normalized text.
 
 use seeky_core::{BlockKind, DocumentFormat, ExtractError, Locator, PartialReason, TextSpan};
+use std::time::Instant;
 
 /// One block of the raw, un-normalized text.
 #[derive(Clone, Debug)]
@@ -87,6 +88,7 @@ pub(crate) struct Builder {
     open: Option<OpenBlock>,
     empty: bool,
     truncated: bool,
+    deadline: Option<Instant>,
 }
 
 struct OpenBlock {
@@ -105,6 +107,7 @@ impl Builder {
             open: None,
             empty: true,
             truncated: false,
+            deadline: None,
         }
     }
 
@@ -159,6 +162,10 @@ impl Builder {
         if self.truncated {
             return Ok(());
         }
+        if self.deadline_expired() {
+            self.mark_deadline();
+            return Ok(());
+        }
         self.end()?;
         if let Some(page) = page {
             self.touch_page(page);
@@ -179,6 +186,10 @@ impl Builder {
     /// Append text to the open block, or start an anonymous paragraph block.
     pub(crate) fn write(&mut self, text: &str) -> Result<(), ExtractError> {
         if self.truncated {
+            return Ok(());
+        }
+        if self.deadline_expired() {
+            self.mark_deadline();
             return Ok(());
         }
         if self.open.is_none() {
@@ -219,6 +230,24 @@ impl Builder {
         self.document.partial_reason = Some(reason);
         self.document.next_char = next_char;
         self.document.next_page = next_page;
+    }
+
+    /// Set the cooperative deadline for this pass. A parser calls this with a
+    /// point before the hard seam deadline, so a partial document can commit.
+    pub(crate) fn set_deadline(&mut self, deadline: Instant) {
+        self.deadline = Some(deadline);
+    }
+
+    /// Whether the cooperative deadline has passed.
+    #[must_use]
+    pub(crate) fn deadline_expired(&self) -> bool {
+        self.deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+    }
+
+    fn mark_deadline(&mut self) {
+        self.truncated = true;
+        self.document.partial_reason = Some(PartialReason::Deadline);
     }
 
     /// Record the source's total page count when the format knows it.
@@ -338,6 +367,21 @@ mod tests {
         assert_eq!(document.text, "abcde");
         assert_eq!(document.blocks.len(), 1);
         assert_eq!(document.blocks[0].span, TextSpan::new(0, 5));
+    }
+
+    // ADR-0058, SPEC-0008-R25: a spent cooperative deadline marks the pass
+    // partial with the typed reason instead of waiting for the hard seam.
+    #[test]
+    fn soft_deadline_marks_partial_with_reason() {
+        let mut builder = Builder::new(DocumentFormat::PlainText, 100);
+        builder.set_deadline(Instant::now() - std::time::Duration::from_millis(1));
+        builder
+            .block(BlockKind::Paragraph, None, None, "not added")
+            .expect("a soft deadline is not an error");
+        let document = builder.finish().expect("document");
+        assert!(document.truncated);
+        assert_eq!(document.partial_reason, Some(PartialReason::Deadline));
+        assert!(document.text.is_empty());
     }
 
     #[test]
