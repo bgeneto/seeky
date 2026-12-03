@@ -251,7 +251,38 @@ describe("provider policy and diagnostics (SPEC-0014 R43)", () => {
         ]),
       );
     });
-    assert.ok(screen.getByText("Power policy does not allow it"));
+    // The pill and the refusal list both state it (SPEC-0014-R100).
+    assert.ok(
+      screen.getAllByText("Power policy does not allow it").length >= 1,
+    );
+  });
+
+  // SPEC-0014-R100: a scoped refusal reads model · component · workload:
+  // reason, with the workload localized.
+  test("scoped_refusal_line_is_rendered", async () => {
+    await mountSettings("en", {
+      providerDiagnostics: {
+        schema_version: 2,
+        first_seq: 0,
+        events: [
+          {
+            provider_refused: {
+              provider: { kind: "webgpu", supplier: "native", device_index: 0 },
+              reason: "not_measured",
+              scope: {
+                model_id: "bekko-a8m",
+                revision: "r1",
+                component: "text",
+                workload: "query",
+              },
+            },
+          },
+        ],
+      },
+    });
+    await openDisclosure();
+    assert.ok(screen.getByText("Refusals"));
+    assert.ok(screen.getByText("bekko-a8m · text · Query: Not measured yet"));
   });
 
   test("provider_list_shows_state_driver_and_library_bytes", async () => {

@@ -22,6 +22,38 @@ Entry format:
 
 ## Entries
 
+### D-0206 — Fit WP-5.12 to independent text sessions, and its open details (2026-12-03)
+- By: claude-opus-5-5, WP-5.12
+- Options: (1) the §5.16 selection key's variant: the component's first
+  variant as written, or the variant `select_variant` picks for CPU (what the
+  engine already looked up and the speed test already recorded under);
+  (2) `WorkloadSplit` after SPEC-0012 v0.10 R52 gave the text embedder one
+  session per workload: report it for the embedder as v0.9 said, or only for
+  the shared-session components R49 now names; (3) a schema-2 envelope that
+  arrives out of order (the push before the command read): append only
+  numbers above the last held, or merge the read and the push by number;
+  (4) keep the "Not measured faster than the CPU" string, or reword it now
+  that unmeasured providers read "Not measured yet".
+- Chosen: (1) the CPU-selected variant, else the first, computed once by
+  `seeky_infer::selection_key`. It is the deployed graph WebGPU also runs
+  (ADR-0053), it is what persisted records already use, and it equals the
+  first variant for every shipped single-variant manifest; §5.16 is
+  corrected. (2) Shared-session components only, as SPEC-0012 v0.10 R49
+  reads: OCR reports it, the reranker selects `Query` only, and the text
+  embedder reports none. The SPEC-0014 §6.4 WP-5.12 row is corrected to
+  match. (3) Merge by number, keeping held events in number order and
+  anchoring `first_seq` on the newest held event: the controller subscribes
+  asynchronously, so a push can precede the read, and dropping the read's
+  older events would lose them; for in-order envelopes this is exactly
+  R98's rule. (4) Reword to "Measured, but not faster than the CPU" (pt
+  "Medido, mas não mais rápido que a CPU"), the confusion that started
+  D-0191.
+- Revert: (1) key the first variant in `selection_key`; (2) add
+  `WorkloadSplit` to the text embedder's reported refusals; (3) drop
+  incoming numbers at or below the last held; (4) restore the string.
+- Links: SPEC-0012 v0.10 §5.16, R49, R52; SPEC-0014 v0.12 R98, §6.4;
+  D-0191, D-0197, D-0199
+
 ### D-0205 — Coverage of a folder nothing was indexed from (2026-12-03)
 - By: maintainer, in chat ("implement F4 then F3", with the plan §16 F3 row
   "amend the empty-root rule"); recorded by claude-opus-5-5

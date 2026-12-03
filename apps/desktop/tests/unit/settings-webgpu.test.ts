@@ -451,7 +451,9 @@ test("driver_unsupported_refusal_shows_localized_guidance", async () => {
     await userEvent.setup().click(toggle);
     await settle();
     assert.ok(
-      screen.getByText(catalog["settings.provider.refusal.driverUnsupported"]),
+      screen.getAllByText(
+        catalog["settings.provider.refusal.driverUnsupported"],
+      ).length >= 1,
       `${locale} shows the localized guidance`,
     );
     assert.equal(

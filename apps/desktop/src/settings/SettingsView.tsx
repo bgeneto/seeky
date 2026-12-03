@@ -912,13 +912,23 @@ export function SettingsView({
                           </span>
                         </div>
                       )}
-                      {row.lastRefusal !== null && (
-                        <div className="provider-meta">
-                          <span>
-                            {t("settings.provider.lastRefusal", {
-                              reason: t(row.lastRefusal),
-                            })}
-                          </span>
+                      {row.refusals.length > 0 && (
+                        <div className="provider-meta provider-refusals">
+                          <span>{t("settings.provider.refusals")}</span>
+                          <ul>
+                            {row.refusals.map((line, index) => (
+                              // One line per scope, in first-refused order.
+                              <li key={index}>
+                                {line.scope === null || line.workload === null
+                                  ? t(line.reason)
+                                  : t("settings.provider.refusalScoped", {
+                                      scope: line.scope,
+                                      workload: t(line.workload),
+                                      reason: t(line.reason),
+                                    })}
+                              </li>
+                            ))}
+                          </ul>
                         </div>
                       )}
                     </li>

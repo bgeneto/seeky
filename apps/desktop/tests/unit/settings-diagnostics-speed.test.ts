@@ -231,10 +231,16 @@ describe("provider state and choices (SPEC-0014 R95)", () => {
     assert.ok(row);
     assert.equal(row.inUse, true);
     assert.equal(row.state, "settings.provider.state.inUse");
-    assert.equal(
-      row.lastRefusal,
-      "settings.provider.refusal.notFasterThanCpu",
-      "the refusal stays visible as a labelled note",
+    assert.deepEqual(
+      row.refusals,
+      [
+        {
+          scope: null,
+          workload: null,
+          reason: "settings.provider.refusal.notFasterThanCpu",
+        },
+      ],
+      "the refusal stays visible in the list (R100)",
     );
   });
 
@@ -252,7 +258,7 @@ describe("provider state and choices (SPEC-0014 R95)", () => {
     assert.ok(gpu);
     assert.equal(gpu.inUse, false, "a later choice of CPU replaced it");
     assert.equal(gpu.state, "settings.provider.refusal.notFasterThanCpu");
-    assert.equal(gpu.lastRefusal, null, "the refusal is the pill, not a note");
+    assert.equal(gpu.refusals.length, 1, "the pill and the list (R100)");
     assert.deepEqual(gpu.chosenFor, []);
   });
 

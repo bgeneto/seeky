@@ -67,8 +67,8 @@ pub use provider::{
     MEASUREMENT_SCHEMA_VERSION, MeasurementTable, NoopProviderEventSink, NpuInfo, NpuVendor, Os,
     PROVIDER_DIAGNOSTICS_SCHEMA_VERSION, PowerState, ProbeCompleteness, ProbeField,
     ProviderAvailability, ProviderBenchmarkReport, ProviderDiagnostics, ProviderEvent,
-    ProviderEventSink, ProviderRefusal, ProviderState, Selection, SelectionInputs,
-    WorkloadMeasurement, WorkloadMetric, select_provider, select_with,
+    ProviderEventSink, ProviderRefusal, ProviderState, RefusalScope, Selection, SelectionInputs,
+    SequencedProviderEventSink, WorkloadMeasurement, WorkloadMetric, select_provider, select_with,
     summarize_provider_benchmark,
 };
 pub use provision::{

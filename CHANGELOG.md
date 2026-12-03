@@ -64,6 +64,19 @@ roadmap (§6), with the date.
   restart required), and allows removing the pack in Optional packs.
 
 ### Changed
+- Advanced diagnostics now say what each refusal is about. Every
+  "not used" reason names the model, component and workload it was decided
+  for ("bekko-a8m · text · Query: Not measured yet"), and a provider card
+  lists the latest reason per scope under "Refusals" instead of one
+  "Last refusal" note. A provider that was never measured reads "Not
+  measured yet"; "Measured, but not faster than the CPU" is kept for one
+  that was measured and lost (en and pt). The speed test's probe sessions
+  no longer show up as the provider in use; afterwards the embedder is
+  reloaded under the configured policy, and only WebGPU results that really
+  ran on WebGPU, on the variant the selection looks up, are recorded.
+  Diagnostics schema 2 numbers every event (`first_seq`), so a repeated
+  choice after a reload is shown and the read and the live stream never
+  double-list an event (SPEC-0012 R47–R51, SPEC-0014 R98–R100, WP-5.12).
 - Folders refreshes less often while idle, pauses its status checks in the
   system tray, and refreshes immediately when the window returns.
 - Desktop settings, folder changes, preview actions and search history run off
