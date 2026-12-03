@@ -23,6 +23,8 @@ pub(crate) struct ResilientRunner {
     fallback: Option<Box<dyn SessionRunner>>,
     on_fallback: FallbackHook,
     armed: Arc<AtomicBool>,
+    accelerator_allowed: bool,
+    failed: bool,
 }
 
 impl ResilientRunner {
@@ -40,6 +42,8 @@ impl ResilientRunner {
             fallback: None,
             on_fallback,
             armed,
+            accelerator_allowed: true,
+            failed: false,
         }
     }
 }
@@ -50,8 +54,13 @@ impl SessionRunner for ResilientRunner {
         inputs: Vec<NamedTensor>,
         outputs: &[TensorSpec],
     ) -> Result<Vec<NamedTensor>> {
-        if let Some(fallback) = self.fallback.as_mut() {
-            return fallback.run(inputs, outputs);
+        if self.serving_cpu_fallback() {
+            if self.fallback.is_none() {
+                self.fallback = Some((self.fallback_factory)()?);
+            }
+            if let Some(fallback) = self.fallback.as_mut() {
+                return fallback.run(inputs, outputs);
+            }
         }
         if !self.armed.load(Ordering::SeqCst) {
             // Load-time failures must reach the caller so parity/fallback can
@@ -64,10 +73,8 @@ impl SessionRunner for ResilientRunner {
                 // Emit before the retry so the event is reported even if the
                 // CPU runner also fails; the registry dedupes per tuple.
                 (self.on_fallback)();
-                let mut fallback = (self.fallback_factory)()?;
-                let rows = fallback.run(inputs, outputs)?;
-                self.fallback = Some(fallback);
-                Ok(rows)
+                self.failed = true;
+                self.run(inputs, outputs)
             }
         }
     }
@@ -78,6 +85,14 @@ impl SessionRunner for ResilientRunner {
             fallback.reconfigure(limits)?;
         }
         Ok(())
+    }
+
+    fn set_accelerator_allowed(&mut self, allowed: bool) {
+        self.accelerator_allowed = allowed;
+    }
+
+    fn serving_cpu_fallback(&self) -> bool {
+        self.failed || !self.accelerator_allowed
     }
 }
 

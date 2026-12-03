@@ -257,6 +257,11 @@ impl ModelRegistry {
         let component = manifest
             .text_component()
             .ok_or(InferError::ComponentNotFound { component: "text" })?;
+        if let Some(indexing_policy) = config.indexing_provider_policy
+            && indexing_policy != config.provider_policy
+        {
+            return self.load_split_text_embedder(manifest, component, config, indexing_policy);
+        }
         // SPEC-0005-R4 verifies exactly the variant the request selects,
         // which is chosen per provider inside the loop; a variant this
         // process will not load (for example an undeployed GPU pack listed
@@ -350,6 +355,120 @@ impl ModelRegistry {
         Err(last_error.unwrap_or(InferError::NoCompatibleVariant {
             provider: ProviderKind::Cpu,
         }))
+    }
+
+    fn load_split_text_embedder(
+        &self,
+        manifest: &ValidatedManifest,
+        component: &ComponentSpec,
+        config: &seeky_core::SessionConfig,
+        indexing_policy: seeky_core::ProviderPolicy,
+    ) -> Result<Arc<dyn TextEmbedder>> {
+        let variant = select_variant(component, ProviderKind::Cpu).ok_or(
+            InferError::NoCompatibleVariant {
+                provider: ProviderKind::Cpu,
+            },
+        )?;
+        verify_component_files(manifest, component, variant)?;
+        let tokenizer = self.tokenizer(manifest, component)?;
+        let load = |policy, workload| {
+            let provider = match policy {
+                seeky_core::ProviderPolicy::Auto => ProviderKind::Cpu,
+                seeky_core::ProviderPolicy::Explicit(provider) => provider,
+            };
+            let reason = if provider == ProviderKind::Cpu
+                || provider == ProviderKind::WebGpu
+                || variant.providers.contains(&provider)
+            {
+                if self.parity_refused(manifest, variant, provider) {
+                    FallbackReason::ParityFailed
+                } else {
+                    match self.create_one(manifest, component, variant, provider, config, workload)
+                    {
+                        Ok((runner, armed)) => return Ok((provider, runner, armed)),
+                        Err(error) if provider == ProviderKind::Cpu => return Err(error),
+                        Err(_) => FallbackReason::LoadFailed,
+                    }
+                }
+            } else {
+                FallbackReason::Unsupported
+            };
+            self.fallback(manifest, component, provider, reason);
+            let (runner, armed) = self.create_one(
+                manifest,
+                component,
+                variant,
+                ProviderKind::Cpu,
+                config,
+                workload,
+            )?;
+            Ok((ProviderKind::Cpu, runner, armed))
+        };
+        let (query_provider, query, query_armed) = load(config.provider_policy, Workload::Query)?;
+        let (indexing_provider, indexing, indexing_armed) =
+            load(indexing_policy, Workload::Indexing)?;
+        let descriptor = self.descriptor(manifest, component, variant, query_provider, config)?;
+        let mut embedder = OrtTextEmbedder::new(
+            descriptor,
+            component.io.clone(),
+            component.prompts.clone(),
+            tokenizer,
+            query,
+            indexing,
+            BatchCaps {
+                max_batch_size: config.indexing_max_batch_size,
+                max_batch_tokens: config.indexing_max_batch_tokens,
+            },
+            SessionLimits {
+                intra_op_threads: config.indexing_intra_op_threads,
+                inter_op_threads: config.inter_op_threads,
+            },
+            config.truncation_dimension,
+            variant.shape_mode.clone(),
+        );
+        embedder.set_indexing_provider(indexing_provider);
+        for (workload, provider, armed) in [
+            (Workload::Query, query_provider, query_armed),
+            (Workload::Indexing, indexing_provider, indexing_armed),
+        ] {
+            let check = |embedder: &OrtTextEmbedder, provider| {
+                self.verify_parity(
+                    manifest,
+                    component,
+                    variant,
+                    provider,
+                    |records, tolerance| embedder.parity_for(workload, records, tolerance),
+                )
+            };
+            match check(&embedder, provider) {
+                Ok(()) => armed.store(true, Ordering::SeqCst),
+                Err(ParityFailure::Fallback { .. }) if provider != ProviderKind::Cpu => {
+                    self.refuse_parity(manifest, variant, provider);
+                    self.fallback(manifest, component, provider, FallbackReason::ParityFailed);
+                    let (_, cpu, _) = load(
+                        seeky_core::ProviderPolicy::Explicit(ProviderKind::Cpu),
+                        workload,
+                    )?;
+                    embedder.replace_session(workload, ProviderKind::Cpu, cpu);
+                    check(&embedder, ProviderKind::Cpu)
+                        .map_err(|error| error.into_infer(ProviderKind::Cpu))?;
+                }
+                Err(error) => return Err(error.into_infer(provider)),
+            }
+        }
+        self.selected(
+            manifest,
+            component,
+            embedder.descriptor().provider,
+            Workload::Query,
+        );
+        self.selected(
+            manifest,
+            component,
+            embedder.indexing_provider(),
+            Workload::Indexing,
+        );
+        Ok(Arc::new(embedder))
     }
 
     /// Load only the vision component, lazily, with its own session (R21, R22).
@@ -1278,6 +1397,19 @@ enum ParityFailure {
     Fatal(InferError),
 }
 
+impl ParityFailure {
+    fn into_infer(self, provider: ProviderKind) -> InferError {
+        match self {
+            Self::Fallback { measured, required } => InferError::ParityFailed {
+                provider,
+                measured,
+                required,
+            },
+            Self::Fatal(error) => error,
+        }
+    }
+}
+
 /// Reports one `ProviderFallback` per (component, provider, reason) per process
 /// (SPEC-0012-R7). Cloneable so the fallback runner can own one.
 #[derive(Clone)]
@@ -1441,6 +1573,125 @@ mod tests {
         let model_dir = crate::test_support::write_fake_parity_model(dir, name);
         add_openvino_variant(&model_dir);
         inspect_manifest(&model_dir, false).expect("manifest")
+    }
+
+    fn split_text_config() -> SessionConfig {
+        SessionConfig {
+            provider_policy: ProviderPolicy::Explicit(ProviderKind::Cpu),
+            indexing_provider_policy: Some(ProviderPolicy::Explicit(ProviderKind::WebGpu)),
+            ..SessionConfig::default()
+        }
+    }
+
+    fn embedding_factory() -> FakeFactory {
+        FakeFactory::new(|spec| {
+            Ok(Box::new(FakeRunner::embedding(
+                spec.provider,
+                spec.workload,
+                8,
+            )))
+        })
+    }
+
+    // SPEC-0012-R53
+    #[test]
+    fn split_text_sessions_share_one_vector_space() {
+        let dir = TestDir::new("split-text-space");
+        let factory = embedding_factory();
+        let specs = Arc::clone(&factory.specs);
+        let (registry, _, _) = registry_in(&dir.path().join("ort"), factory, 512);
+        let manifest = parity_manifest(&dir, "model");
+        let embedder = registry
+            .load_text_embedder(&manifest, &split_text_config())
+            .expect("split load");
+        assert_eq!(embedder.indexing_provider(), ProviderKind::WebGpu);
+        let query = embedder.embed_query("text").expect("query vector");
+        let passages = embedder
+            .embed_passages(&["text"], &CancelToken::new())
+            .expect("index vectors");
+        assert_eq!(query.space_id, passages[0].space_id);
+        assert_eq!(query.parity_group, passages[0].parity_group);
+        let specs = specs.lock().expect("specs");
+        assert_eq!(specs.len(), 2);
+        assert_eq!(specs[0].variant_id, specs[1].variant_id);
+        assert_eq!(specs[0].file, specs[1].file);
+    }
+
+    // SPEC-0012-R53
+    #[test]
+    fn split_text_indexing_fallback_preserves_query_session() {
+        let dir = TestDir::new("split-text-fallback");
+        let factory = FakeFactory::new(|spec| {
+            if spec.provider == ProviderKind::WebGpu {
+                Ok(Box::new(FakeRunner::scripted(
+                    spec.provider,
+                    spec.workload,
+                    vec![vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]],
+                    vec![1, 8],
+                )))
+            } else {
+                Ok(Box::new(FakeRunner::embedding(
+                    spec.provider,
+                    spec.workload,
+                    8,
+                )))
+            }
+        });
+        let specs = Arc::clone(&factory.specs);
+        let (registry, _, sink) = registry_in(&dir.path().join("ort"), factory, 512);
+        let manifest = parity_manifest(&dir, "model");
+        let embedder = registry
+            .load_text_embedder(&manifest, &split_text_config())
+            .expect("fallback load");
+        assert_eq!(embedder.indexing_provider(), ProviderKind::Cpu);
+        assert!(embedder.embed_query("text").is_ok());
+        let specs = specs.lock().expect("specs");
+        assert_eq!(
+            specs
+                .iter()
+                .filter(|spec| spec.workload == Workload::Query)
+                .count(),
+            1
+        );
+        assert!(sink.events().iter().any(|event| matches!(
+            event,
+            InferEvent::ProviderFallback {
+                from: ProviderKind::WebGpu,
+                to: ProviderKind::Cpu,
+                reason: FallbackReason::ParityFailed,
+                ..
+            }
+        )));
+    }
+
+    // SPEC-0012-R54
+    #[test]
+    fn split_text_sessions_report_actual_workload_providers() {
+        let dir = TestDir::new("split-text-diagnostics");
+        let (registry, _, _) = registry_in(&dir.path().join("ort"), embedding_factory(), 512);
+        let sink = Arc::new(CaptureProviderSink::default());
+        registry.set_provider_event_sink(sink.clone());
+        let manifest = parity_manifest(&dir, "model");
+        registry
+            .load_text_embedder(&manifest, &split_text_config())
+            .expect("split load");
+        let chosen: Vec<_> = sink
+            .events()
+            .into_iter()
+            .filter_map(|event| match event {
+                ProviderEvent::ProviderSelected {
+                    workload, provider, ..
+                } => Some((workload, provider.kind)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            chosen,
+            [
+                (Workload::Query, ProviderKind::Cpu),
+                (Workload::Indexing, ProviderKind::WebGpu)
+            ]
+        );
     }
 
     /// Append an OpenVINO variant so provider fallback and parity paths run.

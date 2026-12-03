@@ -22,6 +22,30 @@ Entry format:
 
 ## Entries
 
+### D-0201 — Timestamp the Instant emission in the startup benchmark (2026-12-03)
+
+- By: Codex, PERF-5 / PERF-8.
+- Options: retain the existing v1 full-search marker, or wait for a progressive Instant result before probing semantic readiness.
+- Chosen: use an Instant-only progressive session. The existing marker waited for the dense path and conflated R5 with R6. The thresholds are unchanged. The initial T2 sample retains its legacy startup readings with their scope labeled.
+- Revert: restore the full-search probe and relabel its first marker as end-to-end search readiness. Do not use it to establish R5.
+- Links: [Performance report](../benchmarks/results/2026-12-03-performance-plan/report.md), [SPEC-0003 R27](../specs/SPEC-0003-evaluation-harness.md).
+
+### D-0200 — Complete whole companion jobs in one indexing transaction (2026-12-03)
+
+- By: Codex, WP-3.2 / PERF-7. Independent reviewer: `llm:gpt-6@revision-unavailable` (session `/root/provider_acceptance`).
+- Options: restore D-0182's cache-only companions, or amend SPEC-0007-R19 to allow the existing atomic co-commit with evidence.
+- Chosen: amend R19 to allow whole ready companions to commit with the head, superseding D-0182's cache-only rule. R22 still applies to each file. The reviewer approved v0.9 after the default micro-batch and pipeline-window bounds, memory-pressure pause, rollback, supersession and shared-commit tests were explicit. ADR-0056's 32/8,192 micro-batch and 128/32,768 window defaults remain binding. Provider-specific bounds may reduce the micro-batch.
+- Revert: restore the cache-only route and v0.8 of R19 together, then rerun the indexing gates.
+- Links: [SPEC-0007 v0.9](../specs/SPEC-0007-indexing-pipeline.md), [ADR-0056](../adr/0056-indexing-batch-window-default.md).
+
+### D-0199 — Let measured Auto choose text sessions independently (2026-12-03)
+
+- By: Codex, WP-5.13 / PERF-4. Independent reviewer: `llm:gpt-6@revision-unavailable` (session `/root/provider_acceptance`).
+- Options: collapse divergent workloads onto CPU under R49, or implement the per-workload selection in ADR-0025 and ADR-0053 through separate text sessions.
+- Chosen: accept SPEC-0012 v0.10 under ADR-0029. The reviewer required the same deployed graph and variant, preserved parity and power eligibility, actual assignments in diagnostics and measured winners in the speed-test panel, and explicit benchmark gates. The revised spec addresses all findings and supersedes R49 for text embedding. Locked budgets and the pack opt-in stay in force.
+- Revert: restore the shared text-session policy and v0.9 of the spec together.
+- Links: [SPEC-0012 v0.10](../specs/SPEC-0012-execution-providers-and-npu.md), [ADR-0053](../adr/0053-webgpu-replaces-cuda.md).
+
 ### D-0198 — Index rows that outlive their passages, and passage id reuse (2026-12-02)
 - By: claude-opus-5-5, at the maintainer's request in chat (field report:
   a folder card read "12,750 of 11,841 embedded"); bug fix outside any WP

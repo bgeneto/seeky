@@ -88,7 +88,31 @@ const DEFAULT_EVENT_REFRESH_INTERVAL_MS = 500;
 export type IndexingControllerOptions = {
   /** Override the throttle window for event-driven status refreshes (tests). */
   refreshIntervalMs?: number;
+  visibility?: Pick<
+    Document,
+    "hidden" | "addEventListener" | "removeEventListener"
+  >;
 };
+
+function indexingActive(state: IndexingState): boolean {
+  const status = state.index?.status;
+  return (
+    state.status?.health.indexing === true ||
+    state.firstRun.busy ||
+    state.repairing ||
+    state.pendingScope !== null ||
+    (state.provisioning.failure === null &&
+      state.provisioning.assets.some(
+        (asset) => asset.state === "downloading",
+      )) ||
+    (status !== undefined &&
+      (status.reconcile !== "idle" ||
+        status.lanes.some(
+          (lane) =>
+            lane.in_flight > 0 || (lane.paused === null && lane.pending > 0),
+        )))
+  );
+}
 
 function initialState(): IndexingState {
   return {
@@ -130,6 +154,35 @@ export function createIndexingController(
   let refreshQueued = false;
   let lastRefreshAt = 0;
   let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+  let pollTimer: ReturnType<typeof setTimeout> | null = null;
+  const visibility = options.visibility;
+
+  function clearPollTimer(): void {
+    if (pollTimer !== null) clearTimeout(pollTimer);
+    pollTimer = null;
+  }
+
+  function schedulePoll(): void {
+    if (!started || !visibility || visibility.hidden || pollTimer !== null)
+      return;
+    pollTimer = setTimeout(
+      () => {
+        pollTimer = null;
+        scheduleEventRefresh(true);
+      },
+      indexingActive(state) ? 2_000 : 15_000,
+    );
+  }
+
+  function onVisibilityChange(): void {
+    if (visibility?.hidden) {
+      clearPollTimer();
+      clearRefreshTimer();
+      refreshQueued = false;
+    } else {
+      scheduleEventRefresh(true);
+    }
+  }
 
   function clearRefreshTimer(): void {
     if (refreshTimer !== null) {
@@ -139,7 +192,7 @@ export function createIndexingController(
   }
 
   function runEventRefresh(): void {
-    if (!started || refreshInFlight) return;
+    if (!started || visibility?.hidden || refreshInFlight) return;
     refreshInFlight = true;
     lastRefreshAt = Date.now();
     void refresh().finally(() => {
@@ -148,11 +201,12 @@ export function createIndexingController(
         refreshQueued = false;
         scheduleEventRefresh(false);
       }
+      schedulePoll();
     });
   }
 
   function scheduleEventRefresh(immediate: boolean): void {
-    if (!started) return;
+    if (!started || visibility?.hidden) return;
     if (immediate) {
       clearRefreshTimer();
       if (refreshInFlight) {
@@ -187,7 +241,13 @@ export function createIndexingController(
 
   function publish(next: IndexingState) {
     if (next === state) return;
+    const activityChanged =
+      visibility && indexingActive(state) !== indexingActive(next);
     state = next;
+    if (activityChanged) {
+      clearPollTimer();
+      schedulePoll();
+    }
     for (const listener of [...listeners]) listener();
   }
 
@@ -332,7 +392,7 @@ export function createIndexingController(
           status: state.status ? { ...state.status, health } : state.status,
           progress: health.indexing ? state.progress : null,
         });
-        if (!health.indexing) void refresh();
+        if (!health.indexing) scheduleEventRefresh(true);
       })
       .then((off) => {
         if (started) unlisteners.push(off);
@@ -525,11 +585,15 @@ export function createIndexingController(
     async start() {
       if (started) return;
       started = true;
+      visibility?.addEventListener("visibilitychange", onVisibilityChange);
       subscribe();
       await Promise.all([refresh(), refreshCapabilities(), refreshFirstRun()]);
+      schedulePoll();
     },
     stop() {
       started = false;
+      visibility?.removeEventListener("visibilitychange", onVisibilityChange);
+      clearPollTimer();
       clearRefreshTimer();
       refreshQueued = false;
       for (const off of unlisteners.splice(0)) off();

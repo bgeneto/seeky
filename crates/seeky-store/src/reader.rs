@@ -218,6 +218,8 @@ pub struct ReadSnapshot {
     /// caller holds the lease (SPEC-0002-R31, SPEC-0006-R37).
     lease: std::sync::Arc<crate::GenerationLease>,
     indexes: GenerationIndexes,
+    #[cfg(debug_assertions)]
+    opened: std::time::Instant,
 }
 
 impl ReadSnapshot {
@@ -235,6 +237,8 @@ impl ReadSnapshot {
             pool,
             lease,
             indexes,
+            #[cfg(debug_assertions)]
+            opened: std::time::Instant::now(),
         }
     }
 
@@ -969,7 +973,16 @@ impl ReadSnapshot {
     ///
     /// Typed store errors only.
     pub fn rebuild_targets(&self, generation: GenerationId) -> Result<Vec<(String, String)>> {
-        self.with(|connection| crate::db::rebuild_targets(connection, generation))
+        self.with(|connection| crate::db::rebuild_targets(connection, generation, false))
+    }
+
+    /// Rebuild targets without a pending semantic job for this generation.
+    ///
+    /// # Errors
+    ///
+    /// A typed SQLite read failure.
+    pub fn backfill_targets(&self, generation: GenerationId) -> Result<Vec<(String, String)>> {
+        self.with(|connection| crate::db::rebuild_targets(connection, generation, true))
     }
 }
 
@@ -997,6 +1010,16 @@ fn readable_vector(bytes: &[u8]) -> Option<Vec<f32>> {
 
 impl Drop for ReadSnapshot {
     fn drop(&mut self) {
+        #[cfg(debug_assertions)]
+        {
+            let elapsed = self.opened.elapsed();
+            if elapsed > std::time::Duration::from_millis(500) {
+                tracing::warn!(
+                    elapsed_ms = elapsed.as_millis(),
+                    "long-lived store read snapshot"
+                );
+            }
+        }
         if let Some(connection) = self.connection.take() {
             let _ = connection.execute_batch("ROLLBACK");
             self.pool.release(connection);

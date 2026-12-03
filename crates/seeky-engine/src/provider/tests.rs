@@ -347,10 +347,9 @@ fn auto_selects_the_measured_provider_per_workload() {
     );
 }
 
-// SPEC-0012-R4: when the workloads disagree and one `SessionConfig` must serve
-// both, the conservative CPU answer wins.
+// SPEC-0012-R52: single-session components keep the conservative policy.
 #[test]
-fn auto_divergent_workloads_stay_on_cpu() {
+fn auto_divergent_workloads_use_cpu_for_shared_components() {
     let mut table = faster_table();
     // Make the NPU slower than CPU at indexing: Query still prefers it.
     for record in &mut table.records {
@@ -370,7 +369,14 @@ fn auto_divergent_workloads_stay_on_cpu() {
         GovernorHint::default(),
         true,
     );
-    assert_eq!(decision.policy, ProviderPolicy::Explicit(ProviderKind::Cpu));
+    assert_eq!(
+        decision.shared_policy(),
+        ProviderPolicy::Explicit(ProviderKind::Cpu)
+    );
+    assert_eq!(
+        decision.indexing_policy,
+        Some(ProviderPolicy::Explicit(ProviderKind::Cpu))
+    );
     assert_eq!(
         decision.selections[0].1.chosen,
         npu(),
@@ -471,7 +477,14 @@ fn default_mode_never_selects_discrete_gpu_for_indexing() {
         "the discrete GPU is refused for indexing: {:?}",
         indexing.refused
     );
-    assert_eq!(decision.policy, ProviderPolicy::Explicit(ProviderKind::Cpu));
+    assert_eq!(
+        decision.shared_policy(),
+        ProviderPolicy::Explicit(ProviderKind::Cpu)
+    );
+    assert_eq!(
+        decision.indexing_policy,
+        Some(ProviderPolicy::Explicit(ProviderKind::Cpu))
+    );
 }
 
 // SPEC-0012-R9: full speed may select the discrete GPU for indexing.
@@ -674,6 +687,58 @@ fn mixed_webgpu_table() -> MeasurementTable {
     }
 }
 
+// SPEC-0012-R52
+#[test]
+fn auto_selects_cpu_for_query_and_webgpu_for_indexing_when_measurements_diverge() {
+    let decision = decide(
+        &ProviderSettings {
+            use_gpu_for_background_indexing: true,
+            ..ProviderSettings::default()
+        },
+        ProviderPolicy::Auto,
+        &profile(vec![discrete_intel()], PowerState::Ac),
+        &measured_webgpu(),
+        &mixed_webgpu_table(),
+        GovernorHint::default(),
+        true,
+    );
+    assert_eq!(decision.policy, ProviderPolicy::Explicit(ProviderKind::Cpu));
+    assert_eq!(
+        decision.indexing_policy,
+        Some(ProviderPolicy::Explicit(ProviderKind::WebGpu))
+    );
+}
+
+// SPEC-0012-R52
+#[test]
+fn battery_policy_keeps_indexing_on_cpu_without_blocking_query_provider() {
+    let mut table = mixed_webgpu_table();
+    table.records[1].metric = WorkloadMetric::QueryLatency {
+        p50_us: 500,
+        p95_us: 750,
+    };
+    let decision = decide(
+        &ProviderSettings {
+            use_gpu_for_background_indexing: true,
+            ..ProviderSettings::default()
+        },
+        ProviderPolicy::Auto,
+        &profile(vec![discrete_intel()], PowerState::Battery),
+        &measured_webgpu(),
+        &table,
+        GovernorHint::default(),
+        true,
+    );
+    assert_eq!(
+        decision.policy,
+        ProviderPolicy::Explicit(ProviderKind::WebGpu)
+    );
+    assert_eq!(
+        decision.indexing_policy,
+        Some(ProviderPolicy::Explicit(ProviderKind::Cpu))
+    );
+}
+
 // SPEC-0012-R43, R4: `Auto` has no GPU-first order. When the pack's measured
 // batch-1 query latency is worse than CPU, the query workload keeps CPU even
 // though the same provider is faster for indexing, and the refusal says why.
@@ -708,8 +773,6 @@ fn auto_keeps_cpu_for_query_when_webgpu_is_slower_on_batch1() {
             .any(|(id, reason)| *id == webgpu() && *reason == ProviderRefusal::NotFasterThanCpu),
         "the refusal records why the pack is not used for queries"
     );
-    // One `SessionConfig` serves both workloads, so the conservative answer
-    // wins: the divergence keeps the whole component on CPU (§4.5, R12).
     assert_eq!(decision.policy, ProviderPolicy::Explicit(ProviderKind::Cpu));
 
     // The same table does select the pack for the workload it is faster at.

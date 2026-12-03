@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029). v0.6 amends R19 at the maintainer's direction (cross-file batch windows, decision log D-0182). v0.8 adds R43-R44 at the maintainer's direction (lane rate and time-remaining estimate, D-0186, D-0187). v0.5 is an additive amendment for [SPEC-0009](SPEC-0009-ocr-asset-pack.md) §7.1 A-3 (an optional `ocr` field on `JobFinished` and the `CapabilityReady` trigger); no requirement text changes |
-| Version | 0.8 |
+| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029). v0.9 R19 Accepted (delegated: llm:gpt-6@revision-unavailable, 2026-12-03, ADR-0029); v0.6 amends R19 at the maintainer's direction (cross-file batch windows, decision log D-0182). v0.8 adds R43-R44 at the maintainer's direction (lane rate and time-remaining estimate, D-0186, D-0187). v0.5 is an additive amendment for [SPEC-0009](SPEC-0009-ocr-asset-pack.md) §7.1 A-3 (an optional `ocr` field on `JobFinished` and the `CapabilityReady` trigger); no requirement text changes |
+| Version | 0.9 |
 | Owner | Maintainer |
 | Phase / work packages | Phase 3 — WP-3.1, WP-3.2, WP-3.3, WP-3.6 |
 | Crates touched | `seeky-engine` (scheduler, lanes, reconcile, governor, instance lock), `seeky-store` (job rows, cache protocol; storage stays SPEC-0006's), `seeky-core` (types, errors, events), `seeky-infer` (sessions, governor hints; intra-batch work is SPEC-0005's) |
@@ -56,6 +56,22 @@ meets S2 within the S5 interference ratio, in every governor mode.
 
 ## 3. Requirements (EARS)
 
+**v0.9 amendment to R19 (WP-3.2, PERF-7).** If a companion's remaining
+passages fit in the window and its fast job has settled, the writer may commit
+its vectors and semantic completion atomically with the head. Each file still
+follows R22. A failed or cancelled write leaves its unfinished jobs pending.
+Existing limits on priority, generation, order, and window size stay in force.
+The engine may supply provider-specific limits at or below the default
+32-passage and 8,192-token micro-batch and the governor's limits. SPEC-0005-R12
+still owns actual batch formation. A lower configured memory ceiling may
+reduce those bounds. The R31 memory-pressure pause and the 128-passage and
+32,768-token pipeline window stay governed by ADR-0056 and D-0184.
+A superseded write leaves affected jobs pending under R22. Existing
+I1–I3, R3 ≤ 1.5 GB, and S5 ≤ 1.5 gates remain in force on their declared
+tiers and corpora. PERF-7 adds `sdc-s` dev CPU/WebGPU throughput and
+interference measurements with 95% confidence intervals and separate
+overlap profiling on `sdc-s` and `sdc-m`. No dependency or data change.
+
 Requirements are grouped by work package; each group heading names the WP so an
 implementer can pick its rows. **IDs are stable**: R1–R8 were fixed by the
 partial draft v0.1 and are not renumbered, because SPEC-0006 §6.3 cites
@@ -84,7 +100,7 @@ SPEC-0007-R7. New requirements continue from R9.
 | SPEC-0007-R16 | The fast lane shall commit, in one store-writer transaction per batch, the file row with its signature, content hash, SimHash, language and length statistics, its filename entry, its passages for every live text chunking, and its lexical postings, so that after the commit the file is name- and word-searchable and the semantic lane can be scheduled from durable state alone. | integration with a counting backend `fast_commit_makes_file_findable_by_name_and_words`; unit `fast_commit_writes_signature_hash_simhash_and_language`; unit `fast_commit_uses_one_writer_transaction_per_batch` | Implemented (WP-3.2) |
 | SPEC-0007-R17 | The semantic lane shall process files in scheduler order and shall mark a file semantically searchable only when every passage of its chunking in the active generation has a committed vector; a partially committed batch shall count as partial coverage, never as complete. | unit `semantic_coverage_requires_every_passage_committed`; unit `partial_batch_reports_partial_coverage` | Implemented (WP-3.2) |
 | SPEC-0007-R18 | The pipeline shall never hold a store lock, read snapshot, generation snapshot, or inference session in a way that makes a search wait: a search issued while a semantic batch is being embedded shall return the last committed results without joining the batch. | integration `search_completes_while_semantic_batch_is_embedding` (fake embedder parked on a barrier inside `embed_passages`; no sleeps); benchmark gate S5 | Implemented (WP-3.2) |
-| SPEC-0007-R19 | The engine shall start each batch window with the head job's cache-missing passages in passage order; when they do not fill the window (batch size and token budget), it may top the window up with the cache-missing passages of the next ready semantic jobs of the same generation and no lower priority whose fast job has settled, each file's passages contiguous and in passage order, so a low-priority file still cannot ride along with a high-priority one; a companion's vectors shall only fill the embedding cache (no vector entry, no job completion), so each job still commits its own file through R22; the window's internal length sorting, padding, static-shape buckets, micro-batching, and manifest truncation are `seeky-infer`'s (SPEC-0005-R12) and shall not be reimplemented or counted in the pipeline; the pipeline shall hand every cache-missing passage in the window to the embedder once, unmodified, and write exactly the vectors it returns. | unit `window_keeps_each_file_contiguous_in_passage_order`; unit `small_files_share_one_window`; unit `cache_embeddings_fills_the_cache_without_vector_entries`; unit with a recording fake `window_passes_each_passage_once_and_unmodified`; unit `window_writes_exactly_the_returned_vectors` | Implemented (WP-3.2) |
+| SPEC-0007-R19 | The engine shall start each batch window with the head job's cache-missing passages in passage order; when they do not fill the window (batch size and token budget), it may top the window up with the cache-missing passages of the next ready semantic jobs of the same generation and no lower priority whose fast job has settled, each file's passages contiguous and in passage order, so a low-priority file still cannot ride along with a high-priority one; a whole companion's vector entries and job completion may commit in the head job's transaction while satisfying R22 for each file; the window's internal length sorting, padding, static-shape buckets, micro-batching, and manifest truncation are `seeky-infer`'s (SPEC-0005-R12) and shall not be reimplemented or counted in the pipeline; the pipeline shall hand every cache-missing passage in the window to the embedder once, unmodified, and write exactly the vectors it returns. | unit `window_keeps_each_file_contiguous_in_passage_order`; unit `small_files_share_one_window`; unit `cache_embeddings_fills_the_cache_without_vector_entries`; unit with a recording fake `window_passes_each_passage_once_and_unmodified`; unit `window_writes_exactly_the_returned_vectors` | Implemented (WP-3.2) |
 | SPEC-0007-R20 | The pipeline shall bound its own in-flight work with bounded queues between stages, shall apply backpressure to discovery instead of buffering an unbounded number of files or documents, and shall release memory as it goes. | integration `flood_of_changes_bounds_in_flight_units` (counting fake stages); property `pipeline_backpressure_is_bounded` | Implemented (WP-3.2) |
 | SPEC-0007-R21 | While a generation is `building` for a channel, the engine shall hold that generation's semantic jobs as separate rows from the `active` generation's jobs for the same path (R9), and shall serve the active generation's backlog before the building generation's, so a background rebuild never delays the coverage of the generation that answers queries. | integration `active_generation_backlog_outranks_building_generation` (two fake generations, shared counting embedder); unit `building_generation_job_survives_active_job_completion` | Implemented (WP-3.2) |
 | | **Embedding cache protocol (WP-3.3)** | | |
@@ -722,15 +738,15 @@ restoration, cancellation):
    source file, not cancelled), file by file in claim order, each file's
    passages contiguous and in passage order, still within both bounds.
 4. Call `TextEmbedder::embed_passages` once for the window. `CommitEmbeddings`
-   the head file's results; write the companions' results with
-   `CacheEmbeddings` (cache rows only, waited for), so each companion job later
-   commits its own file from the cache in its own transaction (R17, R22).
+   the head and whole companions' results and job completions together (R17,
+   R22). The semantic lane may prepare the next window while the writer
+   commits, with one pending commit per lane and no re-claim of its jobs.
 
 Rules: a companion never has lower priority than the head, so a low-priority
 file cannot ride along with a high-priority one (R19); small files no longer
 cost one model call each, which is what lets a GPU or NPU provider see full
-batches (D-0182); a companion's later cache hits count as cache hits in the
-run's counters. The batch size and token budget defaults are chosen by the
+batches (D-0182, amended by D-0200). Cache reuse is counted from the
+window's cache lookups. The batch size and token budget defaults are chosen by the
 batch-size sweep report, not by this spec. The pipeline passes every passage to the
 embedder once and unmodified and writes exactly the returned vectors, which is
 what the recording-fake test asserts; the pipeline does not sort, pad, or
@@ -894,6 +910,9 @@ CPU meters, and the `TextEmbedder` are injected fakes; no test sleeps.
 | `semantic_coverage_requires_every_passage_committed`, `partial_batch_reports_partial_coverage` | unit | R17 |
 | `search_completes_while_semantic_batch_is_embedding`; gate S5 | integration / bench | R18 |
 | `window_keeps_each_file_contiguous_in_passage_order`, `small_files_share_one_window`, `window_passes_each_passage_once_and_unmodified`, `window_writes_exactly_the_returned_vectors` | unit (recording fake) | R19 |
+| `companions_commit_in_single_transaction_and_emit_job_finished` | engine integration (shared commit sequence and completion events) | R19 v0.9 |
+| `invalid_companion_vector_rolls_back_all_job_completions` | store integration (all jobs remain pending and coverage is unchanged) | R19 v0.9, R22 |
+| `provider_micro_batches_respect_window_and_memory_caps` | unit (provider and memory bounds) | R19 v0.9 |
 | `cache_embeddings_fills_the_cache_without_vector_entries`, `cache_embeddings_rejects_a_wrong_dimension` | store integration | R19 |
 | `flood_of_changes_bounds_in_flight_units`, `pipeline_backpressure_is_bounded` | integration / property | R20 |
 | `active_generation_backlog_outranks_building_generation`, `building_generation_job_survives_active_job_completion` | integration / unit | R21 |
@@ -1074,6 +1093,7 @@ confirmed by the first reviewer (2026-11-29) and are kept for the record.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.9 | 2026-12-03 | R19 permits a single atomic writer commit for complete companion jobs and bounds provider micro-batches below the existing governor and ADR-0056 limits. Shared-commit, rollback and micro-batch tests added. D-0200. |
 | 0.8 | 2026-12-02 | **R43 and R44 added at the maintainer's direction (D-0187).** R43 states in requirement form the lane-rate rule v0.7 clarified (D-0186). R44 adds `LaneStatus::eta_s`, a time-remaining estimate the engine offers only while the measured rate is steady and the backlog is final; the UI words it and never computes one (SPEC-0014-R35 v0.8). Additive: no existing requirement text changed. |
 | 0.7 | 2026-12-02 | Clarifies §4.4 `LaneStatus::throughput_per_s` (decision log D-0186); no requirement text changed. It is jobs that left the queue per wall-clock second over a 10 s window, in the same unit as `pending`, floored at a one-second span so a burst never overstates it, and `0` when the lane is idle or paused. It was an EWMA of each job's own speed, which a thousand 1 ms jobs could push to ~1,200/s while a lane drained a few files per second, and which never decayed. |
 | 0.6 | 2026-12-01 | **R19 amended at the maintainer's direction (D-0182).** A window may hold several files: the head file's cache-missing passages first, then companions' from the next ready semantic jobs of the same generation and no lower priority, each file contiguous and in passage order; companions' vectors go to the embedding cache only (`WriteCommand::CacheEmbeddings`), so every job still commits its own file (R17, R22). §5.4, the §5 config table, §6.1, and Q8 updated; `file_window_contains_one_file_in_passage_order` is replaced by `window_keeps_each_file_contiguous_in_passage_order` and `small_files_share_one_window`. The batch-size default is set by the sweep report. |

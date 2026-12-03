@@ -119,7 +119,7 @@ function App({ api }: { api: DesktopApi }) {
 
   // The Folders screen runs over the typed indexing client (R31-R36).
   const indexingController = useMemo(
-    () => createIndexingController(api),
+    () => createIndexingController(api, { visibility: document }),
     [api],
   );
   const indexing = useIndexingState(indexingController);
@@ -229,14 +229,8 @@ function App({ api }: { api: DesktopApi }) {
   }
 
   useEffect(() => {
-    // The controller owns `get_status`, `list_roots`, `get_index_status`, and
-    // every indexing channel, and polls the cheap snapshots (R31, R36).
     void indexingController.start();
-    const timer = window.setInterval(() => {
-      void indexingController.refresh();
-    }, 2000);
     return () => {
-      window.clearInterval(timer);
       indexingController.stop();
     };
   }, [indexingController]);

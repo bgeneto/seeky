@@ -1,6 +1,6 @@
 # Seeky Performance Optimization Plan
 
-**Status:** Proposed
+**Status:** In progress. Implementation and initial verification are recorded below.
 **Date:** 2026-12-03
 **Baseline Commit:** `d68348b3` (`perf(startup): defer reranker load, skip quick_check on clean shutdown, and unblock UI IPC`)
 **Principles:** P1 (CPU-first), P2 (NPU-ready), P3 (Local-first), P4 (Performance-first — measure every change), P7 (Benchmark-driven), P8 (Model-agnostic core)
@@ -19,6 +19,19 @@ Before `d68348b3`, cold startup on a populated two-root corpus took **8.9–13.5
 | `setup.done` total | 8,555–13,019 ms | **~691 ms** | Remaining: `prune_dead_index_rows` (207 ms), `setup.tray` (193 ms), `start_reconcile` (~180 ms), `resume_build` (90 ms) |
 
 This plan addresses the remaining startup overhead and the broader runtime performance bottlenecks identified across SQLite queries, vector scoring, hybrid CPU/GPU `Auto` execution, indexing throughput, and desktop IPC/polling.
+
+### Delivery status
+
+| Workstream | Implementation and remaining evidence |
+|---|---|
+| PERF-1 | Commit-keyed root and scheduler status caches, single-instance coverage query, visibility-aware polling. Full two-root IPC timing remains a gate. |
+| PERF-2 | Blocking commands use Tauri's blocking pool. Windows settings responsiveness requires the manual app check in the maintainer queue. |
+| PERF-3 | Eight-lane sums, bounded top-K and unfiltered scan without the unit-table join. The dense `sdc-smoke` dev comparison preserves nDCG@10 and Recall@100. Alternative backends remain subject to WP-2.9. |
+| PERF-4 | Independent measured text sessions in SPEC-0012 v0.10, workload-local fallback and measured winners in the speed-test UI. WP-5.13 owns the full workstation gate. |
+| PERF-5 | Schema-bound clean stamp, background build recovery, and a tray icon that reads the in-memory governor state. Desktop first-paint timing requires the manual app check. |
+| PERF-6 | One backfill query, bounded autocheckpoint, shutdown checkpoint attempt, and short watcher/reindex read snapshots. |
+| PERF-7 | Keep ADR-0056's default caps. Apply smaller provider or memory bounds, preserve writer overlap, and prove companion-job commits and rollback. `sdc-s` traces show overlap with extraction and writer commits. The local `sdc-m` corpus failed judgment-set hash validation, and throughput confidence intervals remain open. |
+| PERF-8 | Release microbenchmark entry points, measured Auto config, gated indexing and startup traces, and an [initial T2 report](../benchmarks/results/2026-12-03-performance-plan/report.md). T1 locked budgets remain open. |
 
 ---
 

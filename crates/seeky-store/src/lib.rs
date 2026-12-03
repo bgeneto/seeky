@@ -645,10 +645,16 @@ impl Store {
         // Index rows an older build leaked when it deleted passages; counts
         // only, never content, go to the log.
         let step = std::time::Instant::now();
-        let (pruned, rebuilt) = db::prune_dead_index_rows(&connection)?;
+        let skip_prune = clean_shutdown && matches!(schema_state, schema::SchemaState::Current);
+        let (pruned, rebuilt) = if skip_prune {
+            (0, 0)
+        } else {
+            db::prune_dead_index_rows(&connection)?
+        };
         tracing::info!(
             target: "seeky::startup",
             step = "store.prune_dead_index_rows",
+            skipped = skip_prune,
             pruned,
             rebuilt,
             elapsed_ms = step.elapsed().as_millis() as u64,
@@ -851,8 +857,31 @@ impl Store {
     ///
     /// A typed read failure.
     pub fn root_coverage(&self) -> Result<Vec<seeky_core::RootCoverage>> {
+        self.root_coverage_at_commit().map(|(_, coverage)| coverage)
+    }
+
+    /// The last committed writer sequence, without a SQLite read.
+    #[must_use]
+    pub fn commit_seq(&self) -> ChangeSeq {
+        ChangeSeq(self.inner.commit_seq.load(Ordering::Acquire))
+    }
+
+    /// Read coverage and the sequence that produced it in the same SQLite
+    /// transaction, so results can be cached without a concurrent write race.
+    ///
+    /// # Errors
+    ///
+    /// A typed connection, transaction, or query failure.
+    pub fn root_coverage_at_commit(&self) -> Result<(ChangeSeq, Vec<seeky_core::RootCoverage>)> {
         let connection = self.inner.readers.acquire()?;
-        let result = db::root_coverage(&connection, &ChannelId::text());
+        let result = (|| {
+            let snapshot = connection
+                .unchecked_transaction()
+                .map_err(error::sqlite_to_store_error)?;
+            let sequence = schema::read_commit_seq(&snapshot)?;
+            let coverage = db::root_coverage(&snapshot, &ChannelId::text())?;
+            Ok((ChangeSeq(sequence), coverage))
+        })();
         self.inner.readers.release(connection);
         result
     }
@@ -1081,7 +1110,16 @@ impl Store {
                 .map_err(|_| seeky_core::StoreError::WriterClosed)?;
         }
         self.inner.readers.close_idle();
-        write_clean_shutdown_stamp(&self.inner.data_dir, &self.inner.data_dir.join("seeky.db"));
+        let db_path = self.inner.data_dir.join("seeky.db");
+        // If SQLite's last-connection checkpoint could not run, try without
+        // waiting for a surviving reader. A pinned WAL prevents the stamp.
+        if has_non_empty_wal(&db_path)
+            && let Ok(connection) = open_write_connection(&db_path)
+            && connection.busy_timeout(std::time::Duration::ZERO).is_ok()
+        {
+            history::checkpoint_truncate(&connection);
+        }
+        write_clean_shutdown_stamp(&self.inner.data_dir, &db_path);
         Ok(())
     }
 }
@@ -1147,25 +1185,27 @@ struct CleanShutdownStamp {
     mtime_secs: u64,
     mtime_nanos: u32,
     change_counter: u32,
+    schema_version: u32,
 }
 
 impl CleanShutdownStamp {
     fn encode(self) -> String {
         format!(
-            "v1 {} {} {} {}\n",
-            self.len, self.mtime_secs, self.mtime_nanos, self.change_counter
+            "v2 {} {} {} {} {}\n",
+            self.len, self.mtime_secs, self.mtime_nanos, self.change_counter, self.schema_version
         )
     }
 
     fn decode(text: &str) -> Option<Self> {
         let mut parts = text.split_whitespace();
-        if parts.next()? != "v1" {
+        if parts.next()? != "v2" {
             return None;
         }
         let len = parts.next()?.parse().ok()?;
         let mtime_secs = parts.next()?.parse().ok()?;
         let mtime_nanos = parts.next()?.parse().ok()?;
         let change_counter = parts.next()?.parse().ok()?;
+        let schema_version = parts.next()?.parse().ok()?;
         if parts.next().is_some() {
             return None;
         }
@@ -1174,6 +1214,7 @@ impl CleanShutdownStamp {
             mtime_secs,
             mtime_nanos,
             change_counter,
+            schema_version,
         })
     }
 }
@@ -1215,6 +1256,7 @@ fn read_db_stamp(db_path: &Path) -> Option<CleanShutdownStamp> {
         return None;
     }
     let change_counter = u32::from_be_bytes([header[24], header[25], header[26], header[27]]);
+    let schema_version = u32::from_be_bytes([header[60], header[61], header[62], header[63]]);
     let page_count = u32::from_be_bytes([header[28], header[29], header[30], header[31]]);
     if page_count > 0 {
         let expected_min = page_size.checked_mul(u64::from(page_count))?;
@@ -1227,6 +1269,7 @@ fn read_db_stamp(db_path: &Path) -> Option<CleanShutdownStamp> {
         mtime_secs: modified.as_secs(),
         mtime_nanos: modified.subsec_nanos(),
         change_counter,
+        schema_version,
     })
 }
 
@@ -1243,7 +1286,7 @@ fn clean_shutdown_verified(data_dir: &Path, db_path: &Path) -> bool {
     let Some(current) = read_db_stamp(db_path) else {
         return false;
     };
-    saved == current
+    saved == current && current.schema_version == schema::LATEST_SCHEMA
 }
 
 fn write_clean_shutdown_stamp(data_dir: &Path, db_path: &Path) {
@@ -1269,6 +1312,7 @@ fn apply_pragmas(connection: &Connection) -> Result<()> {
         .execute_batch(
             "PRAGMA journal_mode=WAL;
              PRAGMA synchronous=NORMAL;
+             PRAGMA wal_autocheckpoint=1000;
              PRAGMA foreign_keys=ON;
              PRAGMA temp_store=MEMORY;
              PRAGMA cache_size=-32000;",

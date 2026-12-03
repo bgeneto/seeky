@@ -793,6 +793,15 @@ pub struct ProviderBenchmarkReport {
     pub components: Vec<ComponentBenchmarkResult>,
     /// Total wall time spent running the speed check, in milliseconds.
     pub elapsed_ms: u64,
+    /// Measured winners for the text embedder's two separate workloads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedder_winners: Option<EmbedderWorkloadWinners>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct EmbedderWorkloadWinners {
+    pub query: BenchmarkWinner,
+    pub indexing: BenchmarkWinner,
 }
 
 /// Combine per-component `(kind, cpu_ms, webgpu_ms)` timings into a
@@ -860,6 +869,7 @@ pub fn summarize_provider_benchmark(
         weighted_speedup,
         components,
         elapsed_ms,
+        embedder_winners: None,
     }
 }
 

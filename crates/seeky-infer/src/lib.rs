@@ -26,8 +26,8 @@ mod fake;
 #[cfg(test)]
 mod test_support;
 
-pub use manifest::ValidatedManifest;
 pub use manifest::{AssetLoader, RealAssets};
+pub use manifest::{ValidatedManifest, select_variant};
 pub use ocr_detrec::dev_ocr_dir_override;
 pub use reranker::RerankPackLoad;
 pub use runtime::describe_model;

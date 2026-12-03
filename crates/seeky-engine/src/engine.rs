@@ -523,6 +523,7 @@ struct Inner {
     /// it from the cache, and any committed write invalidates it by moving the
     /// commit sequence.
     extensions: Mutex<Option<(u64, Arc<Vec<String>>)>>,
+    coverage_cache: Mutex<Option<(seeky_core::ChangeSeq, Vec<RootCoverage>)>>,
     /// Cooldown timestamp after a failed lazy model load, shared with the
     /// semantic lane's `embedder_source` so provisioning or asset installation
     /// can clear it immediately instead of waiting for `MODEL_LOAD_RETRY`.
@@ -1115,8 +1116,15 @@ fn session_decision_for_workload(
     variant_id: &str,
     indexing_running: bool,
 ) -> SessionDecision {
-    let snapshot = provider_snapshot(state, Some(registry));
+    let mut snapshot = provider_snapshot(state, Some(registry));
     let governor_status = state.control.mode();
+    if let Some(profile) = snapshot.profile.as_mut() {
+        profile.power = match governor_status.power {
+            seeky_core::PowerSource::Ac => seeky_core::PowerState::Ac,
+            seeky_core::PowerSource::Battery => seeky_core::PowerState::Battery,
+            seeky_core::PowerSource::Unknown => profile.power,
+        };
+    }
     let runtime = ProviderRuntime {
         profile: snapshot.profile.as_ref(),
         availability: &snapshot.availability,
@@ -1131,6 +1139,32 @@ fn session_decision_for_workload(
         variant_id,
         indexing_running,
     )
+}
+
+fn indexing_embedder_power(state: &Inner, embedder: &dyn TextEmbedder) {
+    embedder.refresh_indexing_power_permission(&|| {
+        let status = state.control.mode();
+        if status.hint().allow_discrete_gpu {
+            return true;
+        }
+        let discrete = state.provider_profile.read().is_ok_and(|profile| {
+            profile.as_ref().is_some_and(|profile| {
+                profile
+                    .gpus
+                    .iter()
+                    .any(|gpu| gpu.device_index == 0 && gpu.is_discrete)
+            })
+        });
+        if !discrete {
+            return true;
+        }
+        let backend = backend_from_state(state).unwrap_or(Backend::Auto);
+        state.provider_settings.read().is_ok_and(|settings| {
+            settings.policy_for(backend) != ProviderPolicy::Auto
+                || (status.power == seeky_core::PowerSource::Ac
+                    && settings.use_gpu_for_background_indexing)
+        })
+    });
 }
 
 /// Report the engine-side refusals that kept a component on CPU (SPEC-0012-R11).
@@ -1164,16 +1198,16 @@ fn ensure_engine(state: &Inner) -> Result<()> {
     let revision = manifest.manifest().revision.clone();
     let variant_id = manifest
         .text_component()
-        .and_then(|component| component.variants.first())
+        .and_then(|component| seeky_infer::select_variant(component, ProviderKind::Cpu))
         .map(|variant| variant.variant_id.clone())
         .unwrap_or_default();
     let decision =
         session_decision_for(state, &registry, &settings, backend, &revision, &variant_id);
     report_provider_refusals(state, &decision);
     let hint = state.control.status().governor.hint();
-    let embedder = match registry
-        .load_text_embedder(&manifest, &session_config_with_hint(decision.policy, hint))
-    {
+    let mut config = session_config_with_hint(decision.policy, hint);
+    config.indexing_provider_policy = decision.indexing_policy;
+    let embedder = match registry.load_text_embedder(&manifest, &config) {
         Ok(embedder) => embedder,
         Err(error) => {
             // Parity-on-load rejected the installed assets (SPEC-0005-R17):
@@ -1601,30 +1635,10 @@ impl Engine {
         // A test-injected embedder and its semantic generation are in place
         // before the lanes start, so no pending job is claimed against an empty
         // slot (which would defer it with `ModelUnavailable`).
-        let step = Instant::now();
+        let resume_on_ingest = injected_embedder.is_none();
         if let Some(embedder) = &injected_embedder {
             ensure_semantic_generation(&store, embedder.descriptor(), analyzer_policy)?;
-            // A build that a previous run left behind resumes here (R38).
             crate::generations::resume_build(&store)?;
-        } else {
-            match crate::generations::resume_build(&store) {
-                Ok(building) => {
-                    tracing::info!(
-                        target: "seeky::startup",
-                        step = "engine.resume_build",
-                        building = building.map(|generation| generation.0),
-                        elapsed_ms = step.elapsed().as_millis() as u64,
-                    );
-                }
-                Err(error) => {
-                    // Field bug F2 / R38: resume an interrupted building
-                    // generation or backfill files the active generation has
-                    // no vector for before the lanes start; the queued rows are
-                    // what load the model. A failure leaves the backlog for the
-                    // next model load and never fails the open.
-                    tracing::warn!(error = %error, "semantic build resume/backfill failed at open");
-                }
-            }
         }
         let (
             backend,
@@ -1726,10 +1740,11 @@ impl Engine {
             let engine_state = engine_state.clone();
             let last_failure = Arc::clone(&model_load_last_failure);
             Arc::new(move || {
+                let state = engine_state.get()?.upgrade()?;
                 if let Some(embedder) = slot.lock().ok().and_then(|slot| slot.clone()) {
+                    indexing_embedder_power(&state, embedder.as_ref());
                     return Some(embedder);
                 }
-                let state = engine_state.get()?.upgrade()?;
                 let mut last = last_failure.lock().ok()?;
                 if last.is_some_and(|at| at.elapsed() < MODEL_LOAD_RETRY) {
                     return None;
@@ -1740,7 +1755,9 @@ impl Engine {
                 }
                 *last = None;
                 drop(last);
-                slot.lock().ok().and_then(|slot| slot.clone())
+                let embedder = slot.lock().ok().and_then(|slot| slot.clone())?;
+                indexing_embedder_power(&state, embedder.as_ref());
+                Some(embedder)
             })
         };
         let metrics = Arc::new(crate::indexing::IndexMetrics::default());
@@ -1851,6 +1868,7 @@ impl Engine {
             analyzer_policy: RwLock::new(analyzer_policy),
             clock: RwLock::new(clock),
             extensions: Mutex::new(None),
+            coverage_cache: Mutex::new(None),
             model_load_last_failure,
             ocr,
             ocr_enabled: AtomicBool::new(ocr_enabled),
@@ -1859,7 +1877,21 @@ impl Engine {
         // Start scheduler lanes only after `engine_state` is bound so the
         // semantic lane can never race ahead of initialization and fail with
         // `ModelUnavailable`.
-        inner.scheduler.start_threads();
+        let startup_store = inner.store.clone();
+        inner.scheduler.start_threads(move || {
+            if resume_on_ingest {
+                let step = Instant::now();
+                match crate::generations::resume_build(&startup_store) {
+                    Ok(building) => tracing::info!(
+                        target: "seeky::startup",
+                        step = "engine.resume_build",
+                        building = building.map(|generation| generation.0),
+                        elapsed_ms = step.elapsed().as_millis() as u64,
+                    ),
+                    Err(error) => tracing::warn!(error = %error, "semantic build resume/backfill failed at open"),
+                }
+            }
+        });
         let engine = Engine {
             inner,
             lock: Arc::new(Mutex::new(Some(instance_lock))),
@@ -2243,6 +2275,10 @@ impl Engine {
         if self.inner.ocr.active_identity().is_some() {
             let _ = self.load_installed_ocr_inner(true);
         }
+        // Publish the runtime choices after the probe sessions have finished.
+        if let Err(error) = ensure_engine(&self.inner) {
+            tracing::debug!(error = %error, "post-benchmark text embedder load failed");
+        }
         Ok(report)
     }
 
@@ -2275,11 +2311,23 @@ impl Engine {
     ///
     /// A typed store write failure.
     pub fn set_use_gpu_for_background_indexing(&self, enabled: bool) -> Result<bool> {
+        let changed = self.use_gpu_for_background_indexing() != enabled;
         self.write_provider_flag(
             crate::provider::KEY_USE_GPU_FOR_BACKGROUND_INDEXING,
             enabled,
             |settings| settings.use_gpu_for_background_indexing = enabled,
         )?;
+        if changed
+            && effective_policy(&self.inner, backend_from_state(&self.inner)?)
+                == ProviderPolicy::Auto
+        {
+            *self
+                .inner
+                .engine
+                .lock()
+                .map_err(|_| internal!("engine lock poisoned"))? = None;
+            self.inner.control.wake();
+        }
         Ok(enabled)
     }
 
@@ -2522,7 +2570,8 @@ impl Engine {
             &variant_id,
         );
         report_provider_refusals(&self.inner, &decision);
-        let engine = registry.load_ocr_engine(&manifest, &session_config_for(decision.policy))?;
+        let engine =
+            registry.load_ocr_engine(&manifest, &session_config_for(decision.shared_policy()))?;
         self.install_ocr_engine(engine)?;
         Ok(true)
     }
@@ -2815,7 +2864,26 @@ impl Engine {
     /// A typed store read failure.
     #[doc(hidden)]
     pub fn semantic_coverage(&self) -> Result<Vec<RootCoverage>> {
-        Ok(self.inner.store.root_coverage()?)
+        let mut cached = self
+            .inner
+            .coverage_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((commit, coverage)) = cached.as_ref()
+            && *commit == self.inner.store.commit_seq()
+        {
+            return Ok(coverage.clone());
+        }
+        let (commit, coverage) = self.inner.store.root_coverage_at_commit()?;
+        *cached = Some((commit, coverage.clone()));
+        Ok(coverage)
+    }
+
+    /// Committed store sequence for atomicity tests.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn store_commit_seq_for_test(&self) -> seeky_core::ChangeSeq {
+        self.inner.store.commit_seq()
     }
 
     pub fn add_root(&self, path: &Path) -> Result<Root> {

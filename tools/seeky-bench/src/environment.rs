@@ -30,6 +30,8 @@ pub struct RunConfig {
     pub backend: String,
     /// Whether the semantic channel is enabled.
     pub semantic: bool,
+    /// Seed the real measured Auto policy before timing a new data directory.
+    pub measured_auto: bool,
     /// Optional ranking configuration of an ablation variant (WP-1.7).
     ///
     /// A compact `RankingConfig` JSON document. `None` keeps the frozen
@@ -49,6 +51,8 @@ struct ConfigFile {
     backend: String,
     #[serde(default = "default_true")]
     semantic: bool,
+    #[serde(default)]
+    measured_auto: bool,
     #[serde(default)]
     ranking: Option<RankingSource>,
 }
@@ -96,6 +100,11 @@ pub fn load_run_config(path: &Path) -> Result<RunConfig> {
             "--config backend must be auto, cpu, webgpu, or npu",
         ));
     }
+    if file.measured_auto && (file.backend != "auto" || !file.semantic) {
+        return Err(Failure::usage(
+            "measured_auto requires a semantic Auto config",
+        ));
+    }
     let ranking = file
         .ranking
         .map(|source| load_ranking(source, path))
@@ -104,6 +113,7 @@ pub fn load_run_config(path: &Path) -> Result<RunConfig> {
         name: file.name,
         backend: file.backend,
         semantic: file.semantic,
+        measured_auto: file.measured_auto,
         ranking,
     })
 }
@@ -195,7 +205,7 @@ pub fn combined_config(
         .map_err(|error| Failure::dataset(format!("cannot serialize split: {error}")))?;
     let configuration = serde_json::to_value(settings.configuration)
         .map_err(|error| Failure::dataset(format!("cannot serialize configuration: {error}")))?;
-    let value = json!({
+    let mut value = json!({
         "schema_version": 1,
         "engine": engine,
         "run": {
@@ -211,6 +221,9 @@ pub fn combined_config(
             "seed": settings.seed,
         },
     });
+    if config.measured_auto {
+        value["run"]["measured_auto"] = json!(true);
+    }
     Ok(CombinedConfig { value })
 }
 
@@ -540,6 +553,7 @@ mod tests {
                 name: "default".into(),
                 backend: "auto".into(),
                 semantic: false,
+                measured_auto: false,
                 ranking: None,
             },
             &settings,
@@ -551,6 +565,7 @@ mod tests {
                 name: "default".into(),
                 backend: "auto".into(),
                 semantic: false,
+                measured_auto: false,
                 ranking: None,
             },
             &settings,
@@ -563,6 +578,7 @@ mod tests {
                 name: "default".into(),
                 backend: "auto".into(),
                 semantic: true,
+                measured_auto: false,
                 ranking: None,
             },
             &settings,

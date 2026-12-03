@@ -12,12 +12,54 @@ import { governorView } from "../../src/indexing/status.ts";
 import {
   fakeIndexingApi,
   sampleGovernor,
+  sampleIndexView,
   sampleIndexStatus,
 } from "./folders-fixtures.ts";
 
 const desktop = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 describe("governor and lanes (SPEC-0014-R35)", () => {
+  test("status polling backs off when idle and refreshes when shown", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const fake = fakeIndexingApi();
+    fake.setIndexView(
+      sampleIndexView({ status: sampleIndexStatus({ lanes: [] }) }),
+    );
+    const visibility = document.createDocumentFragment();
+    let hidden = false;
+    let reads = 0;
+    const controller = createIndexingController(
+      {
+        ...fake.api,
+        getStatus: () => {
+          reads += 1;
+          return fake.api.getStatus();
+        },
+      },
+      {
+        visibility: {
+          get hidden() {
+            return hidden;
+          },
+          addEventListener: visibility.addEventListener.bind(visibility),
+          removeEventListener: visibility.removeEventListener.bind(visibility),
+        },
+      },
+    );
+    await controller.start();
+    assert.equal(reads, 1);
+    t.mock.timers.tick(2_000);
+    assert.equal(reads, 1);
+    hidden = true;
+    visibility.dispatchEvent(new Event("visibilitychange"));
+    t.mock.timers.tick(30_000);
+    assert.equal(reads, 1);
+    hidden = false;
+    visibility.dispatchEvent(new Event("visibilitychange"));
+    assert.equal(reads, 2);
+    controller.stop();
+  });
+
   test("lane_status_renders_pending_and_throughput", () => {
     // SPEC-0014-R35: one row per engine lane with its exact counts, its
     // throughput, and a localized paused reason when the engine reports one.

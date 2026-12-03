@@ -321,6 +321,7 @@ fn time_to_searchable_probe_rewrites_survive_identical_mtime() {
         name: "default".into(),
         backend: "cpu".into(),
         semantic: false,
+        measured_auto: false,
         ranking: None,
     };
     let adapter =

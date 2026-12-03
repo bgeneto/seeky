@@ -9,9 +9,9 @@
 use crate::Result;
 use crate::runtime::ModelRegistry;
 use seeky_core::{
-    BenchmarkComponentKind, CancelToken, EnergySample, ImageInput, InferError,
-    MEASUREMENT_SCHEMA_VERSION, ProviderBenchmarkReport, ProviderId, ProviderKind, ProviderPolicy,
-    RerankOptions, SessionConfig, Workload, WorkloadMeasurement, WorkloadMetric,
+    BenchmarkComponentKind, CancelToken, EmbedderWorkloadWinners, EnergySample, ImageInput,
+    InferError, MEASUREMENT_SCHEMA_VERSION, ProviderBenchmarkReport, ProviderId, ProviderKind,
+    ProviderPolicy, RerankOptions, SessionConfig, Workload, WorkloadMeasurement, WorkloadMetric,
     summarize_provider_benchmark,
 };
 use std::path::Path;
@@ -141,14 +141,9 @@ pub(crate) fn run_provider_benchmark(
     // 1. Embedder (required)
     let embed_manifest = registry.inspect_manifest(embedder_dir, false)?;
     let embed_rev = embed_manifest.manifest().revision.clone();
-    let embed_var = embed_manifest
-        .text_component()
-        .and_then(|c| c.variants.first())
-        .map(|v| v.variant_id.clone())
-        .unwrap_or_default();
-
     let cpu_embedder =
         registry.load_text_embedder(&embed_manifest, &explicit_session(ProviderKind::Cpu))?;
+    let embed_var = cpu_embedder.descriptor().variant_id.clone();
     let cpu_idx_ms = time_mean_ms(1, 3, || {
         cpu_embedder
             .embed_passages(&PROBE_PASSAGES, &cancel)
@@ -188,16 +183,21 @@ pub(crate) fn run_provider_benchmark(
     );
     drop(cpu_embedder);
 
-    let gpu_idx_ms = match registry
+    let (gpu_q_ms, gpu_idx_ms) = match registry
         .load_text_embedder(&embed_manifest, &explicit_session(ProviderKind::WebGpu))
     {
-        Ok(gpu_embedder) if gpu_embedder.descriptor().provider == ProviderKind::WebGpu => {
+        Ok(gpu_embedder)
+            if gpu_embedder.descriptor().provider == ProviderKind::WebGpu
+                && gpu_embedder.descriptor().variant_id == embed_var =>
+        {
             let idx_ms = time_mean_ms(1, 3, || {
                 gpu_embedder
                     .embed_passages(&PROBE_PASSAGES, &cancel)
                     .map(|_| ())
-            });
-            let q_ms = time_mean_ms(1, 3, || gpu_embedder.embed_query(PROBE_QUERY).map(|_| ()));
+            })
+            .filter(|_| gpu_embedder.indexing_provider() == ProviderKind::WebGpu);
+            let q_ms = time_mean_ms(1, 3, || gpu_embedder.embed_query(PROBE_QUERY).map(|_| ()))
+                .filter(|_| gpu_embedder.query_provider() == ProviderKind::WebGpu);
             if let Some(ms) = idx_ms {
                 record_metric(
                     registry,
@@ -224,9 +224,9 @@ pub(crate) fn run_provider_benchmark(
                     },
                 );
             }
-            idx_ms
+            (q_ms, idx_ms)
         }
-        _ => None,
+        _ => (None, None),
     };
     samples.push((BenchmarkComponentKind::Embedder, cpu_idx_ms, gpu_idx_ms));
 
@@ -369,9 +369,20 @@ pub(crate) fn run_provider_benchmark(
     }
 
     let elapsed_ms = overall_start.elapsed().as_millis() as u64;
-    Ok(summarize_provider_benchmark(
-        &samples,
-        min_improvement,
-        elapsed_ms,
-    ))
+    let mut report = summarize_provider_benchmark(&samples, min_improvement, elapsed_ms);
+    let winner = |cpu_ms, gpu_ms| {
+        summarize_provider_benchmark(
+            &[(BenchmarkComponentKind::Embedder, cpu_ms, gpu_ms)],
+            min_improvement,
+            0,
+        )
+        .winner
+    };
+    // A query measurement is latency; indexing compares throughput, which is
+    // the same speedup ratio for identical input batches.
+    report.embedder_winners = Some(EmbedderWorkloadWinners {
+        query: winner(cpu_q_ms, gpu_q_ms),
+        indexing: winner(cpu_idx_ms, gpu_idx_ms),
+    });
+    Ok(report)
 }

@@ -236,8 +236,47 @@ struct Inner {
     /// Live `index.code_indexing` flag (ADR-0024). Shared with reconcile so a
     /// settings change is visible to the next accept and the next walk.
     code_indexing: Arc<AtomicBool>,
+    committed_status: Mutex<Option<CommittedStatus>>,
     reconcile: Arc<super::ReconcileCoordinator>,
     threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
+}
+
+#[derive(Clone, Default)]
+struct CommittedStatus {
+    commit: seeky_core::ChangeSeq,
+    counts: [seeky_core::JobCounts; 3],
+    queued_since: Option<i64>,
+    coverage: Vec<seeky_core::ChannelCoverage>,
+}
+
+impl Inner {
+    fn committed_status(&self) -> seeky_store::Result<CommittedStatus> {
+        let mut cached = self
+            .committed_status
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(status) = cached.as_ref()
+            && status.commit == self.store.commit_seq()
+            // A wall-clock change can move a pending job into or out of backoff.
+            && status.counts.iter().all(|counts| counts.pending == 0)
+        {
+            return Ok(status.clone());
+        }
+        let snapshot = self.store.read()?;
+        let commit = snapshot.commit_seq();
+        let coverage = match cached.as_ref() {
+            Some(status) if status.commit == commit => status.coverage.clone(),
+            _ => snapshot.coverage()?,
+        };
+        let status = CommittedStatus {
+            commit,
+            counts: snapshot.job_counts()?,
+            queued_since: snapshot.queued_since_ms()?,
+            coverage,
+        };
+        *cached = Some(status.clone());
+        Ok(status)
+    }
 }
 
 /// The scheduler handle; cheap to clone through `Arc` at the call sites.
@@ -283,6 +322,7 @@ impl Scheduler {
             rates: Mutex::new(Default::default()),
             drained: Mutex::new([false; 3]),
             code_indexing,
+            committed_status: Mutex::new(None),
             reconcile,
             threads: Mutex::new(Vec::new()),
         });
@@ -291,7 +331,7 @@ impl Scheduler {
 
     /// Spawn the ingest, lane, and disk-pressure threads. Idempotent: a second
     /// call after the threads are running is a no-op.
-    pub(crate) fn start_threads(&self) {
+    pub(crate) fn start_threads(&self, startup: impl FnOnce() + Send + 'static) {
         let receiver = match self.inner.intake_rx.lock() {
             Ok(mut slot) => slot.take(),
             Err(_) => None,
@@ -303,7 +343,10 @@ impl Scheduler {
         let ingest_inner = self.inner.clone();
         if let Ok(handle) = std::thread::Builder::new()
             .name("seeky-index-ingest".to_string())
-            .spawn(move || ingest_loop(&ingest_inner, &receiver))
+            .spawn(move || {
+                startup();
+                ingest_loop(&ingest_inner, &receiver);
+            })
         {
             threads.push(handle);
         }
@@ -359,7 +402,7 @@ impl Scheduler {
             memory,
             reconcile,
         );
-        scheduler.start_threads();
+        scheduler.start_threads(|| {});
         scheduler
     }
 
@@ -590,36 +633,45 @@ impl Scheduler {
         // One discovery pass at a time: a v1 `index_path` racing the startup
         // walk waits instead of walking the same root twice (SPEC-0007-R27).
         let _walk_guard = self.inner.reconcile.lock_run();
-        let walked = {
-            let snapshot = self.inner.store.read()?;
-            match &scope {
-                ReindexScope::All => {
-                    let roots = snapshot.list_roots()?;
-                    if roots.is_empty() {
-                        return Err(IndexerError::InvalidScope);
-                    }
-                    for root in roots {
-                        walk_root(&self.inner, &snapshot, &tracker, &root)?;
-                    }
-                    true
+        match &scope {
+            ReindexScope::All => {
+                let roots = self.inner.store.read()?.list_roots()?;
+                if roots.is_empty() {
+                    return Err(IndexerError::InvalidScope);
                 }
-                ReindexScope::Root(root_id) => {
-                    let root = snapshot
-                        .get_root(root_id)?
-                        .ok_or(IndexerError::InvalidScope)?;
-                    walk_root(&self.inner, &snapshot, &tracker, &root)?;
-                    true
+                for root in roots {
+                    walk_root(&self.inner, &tracker, &root)?;
                 }
-                ReindexScope::Path { root, rel_path } => {
-                    let root = snapshot.get_root(root)?.ok_or(IndexerError::InvalidScope)?;
-                    enqueue_path(&self.inner, &snapshot, &tracker, &root, rel_path)?;
-                    true
-                }
-                // The reconcile owns this scope (SPEC-0007 §5.6, WP-3.6).
-                ReindexScope::MissingOnly => false,
             }
-        };
-        let _ = walked;
+            ReindexScope::Root(root_id) => {
+                let root = self
+                    .inner
+                    .store
+                    .read()?
+                    .get_root(root_id)?
+                    .ok_or(IndexerError::InvalidScope)?;
+                walk_root(&self.inner, &tracker, &root)?;
+            }
+            ReindexScope::Path { root, rel_path } => {
+                let root = self
+                    .inner
+                    .store
+                    .read()?
+                    .get_root(root)?
+                    .ok_or(IndexerError::InvalidScope)?;
+                tracker.scanned(1);
+                accept_path(
+                    &self.inner,
+                    &root,
+                    rel_path,
+                    JobTrigger::UserReindex,
+                    self.inner.clock.now_ms(),
+                    Some(&tracker),
+                )?;
+            }
+            // The reconcile owns this scope (SPEC-0007 §5.6).
+            ReindexScope::MissingOnly => {}
+        }
         tracker.finish_walk();
         self.inner.control.wake();
         Ok(super::JobHandle::new(scope, receiver))
@@ -630,14 +682,12 @@ impl Scheduler {
     /// It reads the committed job rows and counters only: no user file, no
     /// extractor, and no index backend.
     pub fn status(&self) -> IndexStatus {
-        let (counts, queued_since, coverage) = match self.inner.store.read() {
-            Ok(snapshot) => (
-                snapshot.job_counts().unwrap_or_default(),
-                snapshot.queued_since_ms().unwrap_or(None),
-                snapshot.coverage().unwrap_or_default(),
-            ),
-            Err(_) => ([seeky_core::JobCounts::default(); 3], None, Vec::new()),
-        };
+        let CommittedStatus {
+            counts,
+            queued_since,
+            coverage,
+            ..
+        } = self.inner.committed_status().unwrap_or_default();
         let mut in_flight = [0_u64; 3];
         if let Ok(ids) = self.inner.in_flight.lock() {
             for lane in ids.values() {
@@ -789,21 +839,19 @@ fn ingest_change(inner: &Arc<Inner>, change: FileChangeEvent) -> Result<(), Inde
     {
         return Err(IndexerError::InvalidRelPath);
     }
-    let snapshot = inner.store.read()?;
-    let Some(root) = snapshot.get_root(&change.root_id)? else {
+    let Some(root) = inner.store.read()?.get_root(&change.root_id)? else {
         return Ok(());
     };
     match change.kind {
         ChangeKind::Removed => {
-            remove_path(inner, &snapshot, &root, &change.rel_path)?;
+            remove_path(inner, &root, &change.rel_path)?;
             Ok(())
         }
         ChangeKind::Renamed { from } => {
             // The old entry leaves the index first; the new path is a create.
-            remove_path(inner, &snapshot, &root, &from)?;
+            remove_path(inner, &root, &from)?;
             accept_path(
                 inner,
-                &snapshot,
                 &root,
                 &change.rel_path,
                 JobTrigger::Watcher,
@@ -813,7 +861,6 @@ fn ingest_change(inner: &Arc<Inner>, change: FileChangeEvent) -> Result<(), Inde
         }
         ChangeKind::Created | ChangeKind::Modified => accept_path(
             inner,
-            &snapshot,
             &root,
             &change.rel_path,
             JobTrigger::Watcher,
@@ -826,7 +873,6 @@ fn ingest_change(inner: &Arc<Inner>, change: FileChangeEvent) -> Result<(), Inde
 /// One accepted change: stat, compare the committed signature, enqueue.
 fn accept_path(
     inner: &Arc<Inner>,
-    snapshot: &seeky_store::ReadSnapshot,
     root: &seeky_core::Root,
     rel_path: &RelPath,
     trigger: JobTrigger,
@@ -844,27 +890,30 @@ fn accept_path(
     let metadata = match std::fs::metadata(&path) {
         Ok(metadata) if metadata.is_file() => metadata,
         Ok(_) => {
-            remove_path(inner, snapshot, root, rel_path)?;
+            remove_path(inner, root, rel_path)?;
             return Ok(());
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            remove_path(inner, snapshot, root, rel_path)?;
+            remove_path(inner, root, rel_path)?;
             return Ok(());
         }
         Err(_) => return Ok(()),
     };
     let observed = FileSignature::from_metadata(&metadata);
-    // A `done` row re-arms only when the observed signature differs (§5.2).
-    if snapshot.document_signature(&path)? == Some(observed) {
-        return Ok(());
-    }
-    let band = band_for_change(
-        trigger,
-        observed_at_ms,
-        Some(observed.modified_ns / 1_000_000),
-        Some(observed.size),
-    );
-    let jobs = new_jobs(inner, snapshot, &root.id, rel_path, trigger, band)?;
+    let jobs = {
+        let snapshot = inner.store.read()?;
+        // A done row re-arms when the committed signature differs (§5.2).
+        if snapshot.document_signature(&path)? == Some(observed) {
+            return Ok(());
+        }
+        let band = band_for_change(
+            trigger,
+            observed_at_ms,
+            Some(observed.modified_ns / 1_000_000),
+            Some(observed.size),
+        );
+        new_jobs(inner, &snapshot, &root.id, rel_path, trigger, band)?
+    };
     if jobs.is_empty() {
         return Ok(());
     }
@@ -912,14 +961,13 @@ fn new_jobs(
 /// R42: drop every index entry of one path, bypassing the ingress gate.
 fn remove_path(
     inner: &Arc<Inner>,
-    snapshot: &seeky_store::ReadSnapshot,
     root: &seeky_core::Root,
     rel_path: &RelPath,
 ) -> Result<(), IndexerError> {
     let path = absolute_path(&root.path, rel_path.as_str());
     // Only for the tracker's removed count; the writer re-reads the rows inside
     // the transaction so a lane that commits concurrently cannot resurrect one.
-    let files = snapshot.file_ids_under_path(&root.id, &path)?;
+    let files = inner.store.read()?.file_ids_under_path(&root.id, &path)?;
     inner
         .store
         .writer()
@@ -956,86 +1004,75 @@ fn rel_path_of(root: &Path, path: &Path) -> RelPath {
 /// reconcile lands in WP-3.6).
 fn walk_root(
     inner: &Arc<Inner>,
-    snapshot: &seeky_store::ReadSnapshot,
     tracker: &Arc<ScopeTracker>,
     root: &seeky_core::Root,
 ) -> Result<(), IndexerError> {
     let root_path = PathBuf::from(&root.path);
-    // One value per walk, so a flip mid-walk cannot leave the walk inconsistent
-    // with the jobs it enqueued (SPEC-0008-R6).
     let code_indexing = inner.code_indexing.load(Ordering::Acquire);
     let files = crate::indexer::scan_root(&root_path);
     tracker.scanned(files.len());
-    const WALK_ENQUEUE_BATCH: usize = 256;
-    let mut pending_jobs: Vec<NewJob> = Vec::with_capacity(WALK_ENQUEUE_BATCH);
-    for path in &files {
-        let rel_path = rel_path_of(&root_path, path);
-        let Some(class) = super::ingress::class_of_rel_path(rel_path.as_str()) else {
-            continue;
+    let removed_before = inner.store.read()?.file_paths_under_root(&root.id)?.len();
+    for paths in files.chunks(128) {
+        let observed = paths
+            .iter()
+            .filter_map(|path| {
+                let rel_path = rel_path_of(&root_path, path);
+                let class = super::ingress::class_of_rel_path(rel_path.as_str())?;
+                if class == super::ingress::FileClass::Code && !code_indexing {
+                    return None;
+                }
+                let metadata = std::fs::metadata(path).ok()?;
+                Some((path, rel_path, FileSignature::from_metadata(&metadata)))
+            })
+            .collect::<Vec<_>>();
+        let pending_jobs = {
+            let snapshot = inner.store.read()?;
+            let mut pending_jobs = Vec::with_capacity(observed.len() * 2);
+            for (path, rel_path, observed) in observed {
+                if snapshot.document_signature(path)? == Some(observed) {
+                    tracker.unchanged();
+                    continue;
+                }
+                let band = band_for_change(
+                    JobTrigger::BulkScan,
+                    inner.clock.now_ms(),
+                    Some(observed.modified_ns / 1_000_000),
+                    Some(observed.size),
+                );
+                pending_jobs.extend(new_jobs(
+                    inner,
+                    &snapshot,
+                    &root.id,
+                    &rel_path,
+                    JobTrigger::BulkScan,
+                    band,
+                )?);
+            }
+            pending_jobs
         };
-        if class == super::ingress::FileClass::Code && !code_indexing {
-            continue;
-        }
-        let Ok(metadata) = std::fs::metadata(path) else {
-            continue;
-        };
-        let observed = FileSignature::from_metadata(&metadata);
-        if snapshot.document_signature(path)? == Some(observed) {
-            tracker.unchanged();
-            continue;
-        }
-        let band = band_for_change(
-            JobTrigger::BulkScan,
-            inner.clock.now_ms(),
-            Some(observed.modified_ns / 1_000_000),
-            Some(observed.size),
-        );
-        let jobs = new_jobs(
-            inner,
-            snapshot,
-            &root.id,
-            &rel_path,
-            JobTrigger::BulkScan,
-            band,
-        )?;
-        if jobs.is_empty() {
-            continue;
-        }
-        for job in &jobs {
-            inner.control.uncancel(&JobKey::of_new(job));
-        }
-        // The keys are registered before the enqueue: a lane may finish a job
-        // before `walk_root` returns (SPEC-0007 §5.2).
-        tracker.add(jobs.iter().map(JobKey::of_new));
-        pending_jobs.extend(jobs);
-        if pending_jobs.len() >= WALK_ENQUEUE_BATCH {
-            let batch = std::mem::take(&mut pending_jobs);
+        if !pending_jobs.is_empty() {
+            for job in &pending_jobs {
+                inner.control.uncancel(&JobKey::of_new(job));
+            }
+            // Register before publishing the work: a lane can finish before
+            // the writer wakes this caller (SPEC-0007 §5.2).
+            tracker.add(pending_jobs.iter().map(JobKey::of_new));
             inner
                 .store
                 .writer()
-                .submit(WriteCommand::EnqueueJobs(batch))?
+                .submit(WriteCommand::EnqueueJobs(pending_jobs))?
                 .wait()?;
             inner.control.wake();
         }
     }
-    if !pending_jobs.is_empty() {
-        inner
-            .store
-            .writer()
-            .submit(WriteCommand::EnqueueJobs(pending_jobs))?
-            .wait()?;
-        inner.control.wake();
-    }
     // Files whose rows are gone from the walk leave the index (v1 behavior).
-    let removed_before = snapshot.file_paths_under_root(&root.id)?.len();
     if removed_before > 0 {
-        let keep: Vec<PathBuf> = files.clone();
         inner
             .store
             .writer()
             .submit(WriteCommand::PruneMissing {
                 root_id: root.id.clone(),
-                keep,
+                keep: files,
             })?
             .wait()?;
         let removed_after = inner.store.read()?.file_paths_under_root(&root.id)?.len();
@@ -1044,25 +1081,6 @@ fn walk_root(
         }
     }
     Ok(())
-}
-
-fn enqueue_path(
-    inner: &Arc<Inner>,
-    snapshot: &seeky_store::ReadSnapshot,
-    tracker: &Arc<ScopeTracker>,
-    root: &seeky_core::Root,
-    rel_path: &RelPath,
-) -> Result<(), IndexerError> {
-    tracker.scanned(1);
-    accept_path(
-        inner,
-        snapshot,
-        root,
-        rel_path,
-        JobTrigger::UserReindex,
-        inner.clock.now_ms(),
-        Some(tracker),
-    )
 }
 
 struct InFlightCommit {
@@ -2431,9 +2449,9 @@ mod tests {
         assert_eq!(executor.calls(), 0);
         assert_eq!(scheduler.status().lanes[0].pending, 1);
 
-        scheduler.start_threads();
+        scheduler.start_threads(|| {});
         // Calling a second time is a harmless no-op.
-        scheduler.start_threads();
+        scheduler.start_threads(|| {});
         assert!(wait_until(|| executor.calls() == 1));
         assert!(wait_until(|| scheduler.status().lanes[0].pending == 0));
 

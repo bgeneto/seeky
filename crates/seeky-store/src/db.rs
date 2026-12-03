@@ -1138,10 +1138,8 @@ fn decode_into(space: &VectorSpace, bytes: &[u8], values: &mut Vec<f32>) -> Resu
 /// the caller's hits rather than the whole corpus (R3); the materialising read
 /// this replaces held every `(unit, Vec<f32>)` pair at once.
 ///
-/// The access shape is deliberately unchanged: the same join in the same
-/// `unit_id` order, so a query plan and a hit order cannot move underneath the
-/// change (WP-2.9). The join table follows the instance's modality, so a text
-/// instance can never return a visual unit and vice versa (SPEC-0006-R27).
+/// The writer keeps unit and vector membership consistent. Only a file filter
+/// needs the unit table; the `unit_kind` predicate separates the modalities.
 ///
 /// `visit` runs while the cursor is open, so it must not re-enter `conn`.
 pub(crate) fn scan_embeddings(
@@ -1152,23 +1150,26 @@ pub(crate) fn scan_embeddings(
     files: Option<&FileSet>,
     mut visit: impl FnMut(&[i64], &[f32]) -> Result<()>,
 ) -> Result<()> {
-    let (unit_table, alias, unit_kind, file_column) = match modality {
-        Modality::Text => ("passages", "p", "passage", "p.file_id"),
-        Modality::Image => ("visual_units", "v", "visual", "v.file_id"),
+    let (unit_table, unit_kind) = match modality {
+        Modality::Text => ("passages", "passage"),
+        Modality::Image => ("visual_units", "visual"),
     };
+    let unit_join = files.map_or_else(String::new, |_| {
+        format!("JOIN {unit_table} u ON u.id = ve.unit_id")
+    });
     let mut sql = format!(
         "SELECT ve.unit_id, c.vector
          FROM vector_entries ve
          JOIN embedding_cache c
            ON c.space_key = ?1 AND c.embed_key = ve.embed_key
-         JOIN {unit_table} {alias} ON {alias}.id = ve.unit_id
+         {unit_join}
          WHERE ve.instance_id = ?2 AND ve.unit_kind = '{unit_kind}'"
     );
     let mut values = vec![
         rusqlite::types::Value::Text(space.space_key.clone()),
         rusqlite::types::Value::Integer(instance_id),
     ];
-    if !push_file_predicate(files, file_column, &mut sql, &mut values) {
+    if !push_file_predicate(files, "u.file_id", &mut sql, &mut values) {
         return Ok(());
     }
     sql.push_str(" ORDER BY ve.unit_id");
@@ -1729,26 +1730,25 @@ fn embedded_per_file(
     chunking: i64,
     instances: &[i64],
 ) -> Result<Vec<(i64, u64)>> {
-    let sql = if instances.len() <= 1 {
-        "SELECT p.file_id, COUNT(*)
+    let (sql, key) = match instances {
+        [] => return Ok(Vec::new()),
+        [instance] => ("SELECT p.file_id, COUNT(*)
+         FROM vector_entries ve
+         JOIN passages p ON p.id = ve.unit_id AND p.chunking_id = ?2
+         WHERE ve.instance_id = ?1 AND ve.unit_kind = 'passage'
+         GROUP BY p.file_id", *instance),
+        _ => ("SELECT p.file_id, COUNT(DISTINCT ve.unit_id)
          FROM generation_components gc
+         JOIN index_instances i ON i.id = gc.instance_id AND i.kind = 'vector' AND i.modality = 'text'
          JOIN vector_entries ve
            ON ve.instance_id = gc.instance_id AND ve.unit_kind = 'passage'
          JOIN passages p ON p.id = ve.unit_id AND p.chunking_id = ?2
          WHERE gc.generation_id = ?1
-         GROUP BY p.file_id"
-    } else {
-        "SELECT p.file_id, COUNT(DISTINCT ve.unit_id)
-         FROM generation_components gc
-         JOIN vector_entries ve
-           ON ve.instance_id = gc.instance_id AND ve.unit_kind = 'passage'
-         JOIN passages p ON p.id = ve.unit_id AND p.chunking_id = ?2
-         WHERE gc.generation_id = ?1
-         GROUP BY p.file_id"
+         GROUP BY p.file_id", generation),
     };
     let mut statement = conn.prepare(sql).map_err(sqlite_to_store_error)?;
     statement
-        .query_map(params![generation, chunking], |row| {
+        .query_map(params![key, chunking], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 u64::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
@@ -1847,30 +1847,24 @@ pub(crate) fn coverage(conn: &Connection) -> Result<Vec<seeky_core::ChannelCover
 pub(crate) fn rebuild_targets(
     conn: &Connection,
     generation: seeky_core::GenerationId,
+    exclude_pending: bool,
 ) -> Result<Vec<(String, String)>> {
-    let chunking: Option<i64> = conn
-        .query_row(
-            "SELECT chunking_id FROM generations WHERE id = ?1",
-            params![generation.0],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(sqlite_to_store_error)?
-        .flatten();
-    let Some(chunking) = chunking else {
-        return Ok(Vec::new());
-    };
     let mut statement = conn
-        .prepare(
+        .prepare_cached(
             // One probe per passage on the `vector_entries` primary key
             // (instance_id, unit_kind, unit_id): the generation's text-vector
             // instance is resolved once in the `IN` list, and no join or
             // `DISTINCT` runs over every passage.
             "SELECT f.root_id, f.rel_path
-             FROM files f
-             WHERE EXISTS (
+             FROM generations g CROSS JOIN files f
+             WHERE g.id = ?1 AND g.chunking_id IS NOT NULL
+               AND (?2 = 0 OR NOT EXISTS (
+                   SELECT 1 FROM jobs j
+                   WHERE j.root_id = f.root_id AND j.rel_path = f.rel_path
+                     AND j.lane = 'semantic' AND j.generation_id = ?1 AND j.state = 'pending'))
+               AND EXISTS (
                  SELECT 1 FROM passages pending
-                 WHERE pending.file_id = f.id AND pending.chunking_id = ?2
+                 WHERE pending.file_id = f.id AND pending.chunking_id = g.chunking_id
                    AND NOT EXISTS (
                        SELECT 1 FROM vector_entries ve
                        WHERE ve.instance_id IN (
@@ -1884,7 +1878,7 @@ pub(crate) fn rebuild_targets(
         )
         .map_err(sqlite_to_store_error)?;
     statement
-        .query_map(params![generation.0, chunking], |row| {
+        .query_map(params![generation.0, exclude_pending], |row| {
             Ok((row.get(0)?, row.get(1)?))
         })
         .map_err(sqlite_to_store_error)?

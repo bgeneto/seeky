@@ -819,12 +819,18 @@ fn companions_commit_in_single_transaction_and_emit_job_finished() -> common::Te
                 .iter()
                 .any(|coverage| coverage.files_total >= 4)
     }));
+    let before = engine.store_commit_seq_for_test();
     gate.release();
     assert!(wait_until(|| coverage_complete(&engine, 4)));
     assert!(wait_until(|| {
         let status = control.status();
         status.lanes[1].pending == 0 && status.lanes[1].in_flight == 0
     }));
+    assert_eq!(
+        engine.store_commit_seq_for_test().0,
+        before.0 + 2,
+        "one original job commit and one shared commit for three whole files"
+    );
     engine.shutdown()?;
 
     let calls = recorder.calls.lock().unwrap().clone();

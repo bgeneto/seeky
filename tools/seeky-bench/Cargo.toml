@@ -24,6 +24,7 @@ seeky-eval = { path = "../../crates/seeky-eval" }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+tracing-subscriber = { workspace = true, features = ["fmt"] }
 
 # Audited process facts for `perf` (SPEC-0001 section 5.3, SPEC-0003 R27).
 # MIT OR Apache-2.0; already in Cargo.lock; seeky-bench never ships.

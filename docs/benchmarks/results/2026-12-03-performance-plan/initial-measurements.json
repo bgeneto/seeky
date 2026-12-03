@@ -1,0 +1,348 @@
+{
+  "baseline_commit": "a3774c39",
+  "candidate": "working tree before the final status-cache and snapshot-lifetime changes",
+  "tier": "T2",
+  "sdc_s_index": [
+    {
+      "side": "before",
+      "backend": "cpu",
+      "passages": 8344,
+      "elapsed_ms": 72890,
+      "passages_per_s": 114.47386472767184
+    },
+    {
+      "side": "before",
+      "backend": "webgpu",
+      "passages": 8344,
+      "elapsed_ms": 22649,
+      "passages_per_s": 368.4047860832708
+    },
+    {
+      "side": "after",
+      "backend": "cpu",
+      "passages": 8344,
+      "elapsed_ms": 48760,
+      "passages_per_s": 171.12387202625104
+    },
+    {
+      "side": "after",
+      "backend": "webgpu",
+      "passages": 8344,
+      "elapsed_ms": 21770,
+      "passages_per_s": 383.2797427652733
+    },
+    {
+      "side": "after",
+      "backend": "auto",
+      "passages": 8344,
+      "elapsed_ms": 25895,
+      "passages_per_s": 322.2243676385403
+    }
+  ],
+  "sdc_smoke_dev": [
+    {
+      "side": "before",
+      "ndcg_at_10": 0.40111385042545145,
+      "recall_at_100": 0.6117550505050506,
+      "mrr_at_10": 0.5159325396825396,
+      "slices": {
+        "cross_lingual": 0.5187834196283336,
+        "en": 0.40981858630378687,
+        "pt": 0.35028434618671045
+      }
+    },
+    {
+      "side": "after",
+      "ndcg_at_10": 0.40111385042545145,
+      "recall_at_100": 0.6117550505050506,
+      "mrr_at_10": 0.5159325396825396,
+      "slices": {
+        "cross_lingual": 0.5187834196283336,
+        "en": 0.40981858630378687,
+        "pt": 0.35028434618671045
+      }
+    }
+  ],
+  "release_microbenchmarks": [
+    {
+      "operation": "exact_scoring_before",
+      "vectors": 10000,
+      "dimensions": 768,
+      "top": 100,
+      "p50_ms": 4.282,
+      "p95_ms": 9.688
+    },
+    {
+      "operation": "exact_scoring_after",
+      "vectors": 10000,
+      "dimensions": 768,
+      "top": 100,
+      "p50_ms": 2.287,
+      "p95_ms": 4.956
+    },
+    {
+      "operation": "exact_scoring_before",
+      "vectors": 50000,
+      "dimensions": 768,
+      "top": 100,
+      "p50_ms": 26.662,
+      "p95_ms": 36.151
+    },
+    {
+      "operation": "exact_scoring_after",
+      "vectors": 50000,
+      "dimensions": 768,
+      "top": 100,
+      "p50_ms": 12.926,
+      "p95_ms": 20.396
+    },
+    {
+      "operation": "exact_scoring_before",
+      "vectors": 100000,
+      "dimensions": 768,
+      "top": 100,
+      "p50_ms": 65.834,
+      "p95_ms": 101.926
+    },
+    {
+      "operation": "exact_scoring_after",
+      "vectors": 100000,
+      "dimensions": 768,
+      "top": 100,
+      "p50_ms": 44.932,
+      "p95_ms": 63.677
+    },
+    {
+      "operation": "root_coverage_2_roots_100000_passages",
+      "p50_ms": 25.779,
+      "p95_ms": 26.694
+    },
+    {
+      "operation": "backfill_1000_files_before",
+      "p50_ms": 1.903,
+      "p95_ms": 2.175
+    },
+    {
+      "operation": "backfill_1000_files_after",
+      "p50_ms": 1.217,
+      "p95_ms": 1.659
+    }
+  ],
+  "bounded_sdc_s_t2": {
+    "cpu": {
+      "search": [
+        {
+          "stage": "single",
+          "condition": "warm_idle",
+          "queries": 72,
+          "repetitions": 3,
+          "latency_ms": {
+            "p50": 46.8628,
+            "p95": 55.22653,
+            "p99": 58.54160500000001,
+            "ci95": {
+              "p50": [
+                45.34145,
+                49.04245
+              ],
+              "p95": [
+                52.44652,
+                58.1807
+              ],
+              "p99": [
+                54.50179400000002,
+                59.4252
+              ]
+            }
+          }
+        },
+        {
+          "stage": "single",
+          "condition": "warm_indexing",
+          "queries": 72,
+          "repetitions": 3,
+          "latency_ms": {
+            "p50": 51.45655,
+            "p95": 69.253095,
+            "p99": 73.87664900000003,
+            "ci95": {
+              "p50": [
+                48.4972,
+                54.125299999999996
+              ],
+              "p95": [
+                66.927315,
+                72.9376
+              ],
+              "p99": [
+                68.96779900000001,
+                76.1757
+              ]
+            }
+          }
+        }
+      ],
+      "query_embedding": {
+        "batch": 1,
+        "samples": 72,
+        "latency_ms": {
+          "p50": 0.7254499999999999,
+          "p95": 1.0094250000000002,
+          "p99": 1.1279190000000001,
+          "ci95": {
+            "p50": [
+              0.7117,
+              0.76905
+            ],
+            "p95": [
+              0.90255,
+              1.1218
+            ],
+            "p99": [
+              0.9966360000000004,
+              1.1429
+            ]
+          }
+        }
+      },
+      "interference_ratio": {
+        "value": 1.320987405877893,
+        "idle_p95_ms": 52.42525,
+        "indexing_p95_ms": 69.253095,
+        "ci95": [
+          1.2692228891940471,
+          1.4335101068637808
+        ]
+      },
+      "resources": {
+        "idle_rss_bytes": 512409600,
+        "peak_rss_bytes": 1052864512,
+        "page_cache_bytes": null,
+        "index_bytes": 67609716,
+        "disk_bytes_per_1k_passages": 8102794.343240652,
+        "scope": "engine_headless",
+        "sampling_interval_ms": 50
+      },
+      "startup": {
+        "cold": true,
+        "os_cache": "uncontrolled",
+        "instant_capable_ms": 1780.6207,
+        "semantic_capable_ms": 1781.8035,
+        "legacy_probe_waited_for_complete_search": true
+      },
+      "qualifies_for_budget": false
+    },
+    "auto": {
+      "search": [
+        {
+          "stage": "single",
+          "condition": "warm_idle",
+          "queries": 72,
+          "repetitions": 3,
+          "latency_ms": {
+            "p50": 49.6545,
+            "p95": 68.899015,
+            "p99": 71.71596800000002,
+            "ci95": {
+              "p50": [
+                43.03855,
+                53.934
+              ],
+              "p95": [
+                64.823165,
+                71.1768
+              ],
+              "p99": [
+                68.11489000000003,
+                73.036
+              ]
+            }
+          }
+        },
+        {
+          "stage": "single",
+          "condition": "warm_indexing",
+          "queries": 72,
+          "repetitions": 3,
+          "latency_ms": {
+            "p50": 66.55969999999999,
+            "p95": 82.23851,
+            "p99": 83.85036300000002,
+            "ci95": {
+              "p50": [
+                62.52405,
+                70.7538
+              ],
+              "p95": [
+                78.246505,
+                83.5387
+              ],
+              "p99": [
+                82.01039300000001,
+                84.6134
+              ]
+            }
+          }
+        }
+      ],
+      "query_embedding": {
+        "batch": 1,
+        "samples": 72,
+        "latency_ms": {
+          "p50": 0.74715,
+          "p95": 0.9404150000000001,
+          "p99": 0.9860950000000003,
+          "ci95": {
+            "p50": [
+              0.72915,
+              0.776
+            ],
+            "p95": [
+              0.8557100000000001,
+              0.9758
+            ],
+            "p99": [
+              0.9141010000000006,
+              1.0113
+            ]
+          }
+        }
+      },
+      "interference_ratio": {
+        "value": 1.3684075658801427,
+        "idle_p95_ms": 60.097964999999995,
+        "indexing_p95_ms": 82.23851,
+        "ci95": [
+          1.3024870309668557,
+          1.4283202512044642
+        ]
+      },
+      "resources": {
+        "idle_rss_bytes": 712192000,
+        "peak_rss_bytes": 1009168384,
+        "page_cache_bytes": null,
+        "index_bytes": 67630196,
+        "disk_bytes_per_1k_passages": 8105248.801534036,
+        "scope": "engine_headless",
+        "sampling_interval_ms": 50
+      },
+      "startup": {
+        "cold": true,
+        "os_cache": "uncontrolled",
+        "instant_capable_ms": 2356.3246,
+        "semantic_capable_ms": 2357.4537,
+        "legacy_probe_waited_for_complete_search": true
+      },
+      "qualifies_for_budget": false
+    }
+  },
+  "webgpu_sdc_s_trace": {
+    "inference_spans": 635,
+    "overlaps_extraction": 624,
+    "overlaps_tokenization": 0,
+    "overlaps_writer": 634,
+    "writer_batches": 10418,
+    "writer_batches_with_multiple_commands": 46,
+    "maximum_writer_batch_commands": 2
+  }
+}

@@ -370,6 +370,14 @@ fn clean_shutdown_stamp_is_written_consumed_and_detects_corruption() -> TestResu
         stamp.is_file(),
         "clean shutdown must write the clean-shutdown stamp"
     );
+    let version: u32 = rusqlite::Connection::open(test_dir.data_dir().join("seeky.db"))?
+        .query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    let recorded = std::fs::read_to_string(&stamp)?;
+    assert_eq!(recorded.split_whitespace().next(), Some("v2"));
+    assert_eq!(
+        recorded.split_whitespace().last(),
+        Some(version.to_string().as_str())
+    );
 
     // Reopen consumes the stamp so a subsequent crash triggers quick_check.
     {

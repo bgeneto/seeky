@@ -37,6 +37,15 @@ impl EngineEvents for TauriEvents {
     }
 }
 
+async fn run_blocking<T: Send + 'static>(
+    command: &'static str,
+    run: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(run)
+        .await
+        .map_err(|error| format!("{command} task failed: {error}"))?
+}
+
 #[tauri::command]
 async fn get_status(state: State<'_, Engine>) -> Result<EngineStatus, String> {
     static FIRST_CALL: AtomicBool = AtomicBool::new(true);
@@ -57,10 +66,13 @@ async fn get_status(state: State<'_, Engine>) -> Result<EngineStatus, String> {
 }
 
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
-fn add_root(state: State<'_, Engine>, path: String) -> Result<Root, String> {
-    // Field bug F1: adding a folder also starts its first scan.
-    projections::add_folder(state.inner(), Path::new(&path)).map_err(root_command_error)
+async fn add_root(state: State<'_, Engine>, path: String) -> Result<Root, String> {
+    let engine = state.inner().clone();
+    run_blocking("add_root", move || {
+        // Field bug F1: adding a folder also starts its first scan.
+        projections::add_folder(&engine, Path::new(&path)).map_err(root_command_error)
+    })
+    .await
 }
 
 /// ADR-0052: the stable command error for a refused network root. The
@@ -78,9 +90,12 @@ fn root_command_error(error: seeky_engine::EngineError) -> String {
 }
 
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
-fn remove_root(state: State<'_, Engine>, id: String) -> Result<(), String> {
-    state.remove_root(&id).map_err(|error| error.to_string())
+async fn remove_root(state: State<'_, Engine>, id: String) -> Result<(), String> {
+    let engine = state.inner().clone();
+    run_blocking("remove_root", move || {
+        engine.remove_root(&id).map_err(|error| error.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -93,19 +108,29 @@ async fn list_roots(state: State<'_, Engine>) -> Result<Vec<Root>, String> {
 }
 
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
-fn set_root_watching(state: State<'_, Engine>, id: String, enabled: bool) -> Result<Root, String> {
-    state
-        .set_root_watching(&id, enabled)
-        .map_err(|error| error.to_string())
+async fn set_root_watching(
+    state: State<'_, Engine>,
+    id: String,
+    enabled: bool,
+) -> Result<Root, String> {
+    let engine = state.inner().clone();
+    run_blocking("set_root_watching", move || {
+        engine
+            .set_root_watching(&id, enabled)
+            .map_err(|error| error.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
-fn set_backend(state: State<'_, Engine>, backend: String) -> Result<EngineStatus, String> {
-    state
-        .set_backend_from_str(&backend)
-        .map_err(|error| error.to_string())
+async fn set_backend(state: State<'_, Engine>, backend: String) -> Result<EngineStatus, String> {
+    let engine = state.inner().clone();
+    run_blocking("set_backend", move || {
+        engine
+            .set_backend_from_str(&backend)
+            .map_err(|error| error.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -278,76 +303,99 @@ fn history_id(text: &str) -> Result<SearchHistoryId, String> {
 /// SPEC-0014-R75: record one committed search. `null` means nothing was
 /// written (empty query, history off, or an unknown enabled value).
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
-fn record_search(
+async fn record_search(
     state: State<'_, Engine>,
     query: String,
     filters: Option<SearchFilters>,
 ) -> Result<Option<String>, String> {
-    let filters = filters.map(SearchFilters::into_filter);
-    let id = state
-        .record_search(&query, filters.as_ref())
-        .map_err(|error| error.to_string())?;
-    Ok(id.map(SearchHistoryId::to_decimal))
+    let engine = state.inner().clone();
+    run_blocking("record_search", move || {
+        let filters = filters.map(SearchFilters::into_filter);
+        let id = engine
+            .record_search(&query, filters.as_ref())
+            .map_err(|error| error.to_string())?;
+        Ok(id.map(SearchHistoryId::to_decimal))
+    })
+    .await
 }
 
 /// SPEC-0014-R72: the engine's entries, in the engine's order.
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
-fn list_search_history(state: State<'_, Engine>) -> Result<Vec<SearchHistoryEntryView>, String> {
-    let entries = state
-        .list_search_history()
-        .map_err(|error| error.to_string())?;
-    Ok(entries
-        .into_iter()
-        .map(SearchHistoryEntryView::from)
-        .collect())
+async fn list_search_history(
+    state: State<'_, Engine>,
+) -> Result<Vec<SearchHistoryEntryView>, String> {
+    let engine = state.inner().clone();
+    run_blocking("list_search_history", move || {
+        let entries = engine
+            .list_search_history()
+            .map_err(|error| error.to_string())?;
+        Ok(entries
+            .into_iter()
+            .map(SearchHistoryEntryView::from)
+            .collect())
+    })
+    .await
 }
 
 /// SPEC-0014-R77: delete one entry. An unknown id deletes nothing else.
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
-fn delete_search_history(state: State<'_, Engine>, id: String) -> Result<(), String> {
-    let id = history_id(&id)?;
-    state
-        .delete_search_history(id)
-        .map_err(|error| error.to_string())
+async fn delete_search_history(state: State<'_, Engine>, id: String) -> Result<(), String> {
+    let engine = state.inner().clone();
+    run_blocking("delete_search_history", move || {
+        let id = history_id(&id)?;
+        engine
+            .delete_search_history(id)
+            .map_err(|error| error.to_string())
+    })
+    .await
 }
 
 /// SPEC-0014-R77: delete every entry; the enabled flag is unchanged.
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
-fn clear_search_history(state: State<'_, Engine>) -> Result<(), String> {
-    state
-        .clear_search_history()
-        .map_err(|error| error.to_string())
+async fn clear_search_history(state: State<'_, Engine>) -> Result<(), String> {
+    let engine = state.inner().clone();
+    run_blocking("clear_search_history", move || {
+        engine
+            .clear_search_history()
+            .map_err(|error| error.to_string())
+    })
+    .await
 }
 
 /// SPEC-0014-R75/R76: `true` only when the engine reports history enabled.
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
-fn search_history_enabled(state: State<'_, Engine>) -> Result<bool, String> {
-    state
-        .search_history_enabled()
-        .map_err(|error| error.to_string())
+async fn search_history_enabled(state: State<'_, Engine>) -> Result<bool, String> {
+    let engine = state.inner().clone();
+    run_blocking("search_history_enabled", move || {
+        engine
+            .search_history_enabled()
+            .map_err(|error| error.to_string())
+    })
+    .await
 }
 
 /// SPEC-0014-R76: `false` stops recording and deletes every entry.
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
-fn set_search_history_enabled(state: State<'_, Engine>, enabled: bool) -> Result<(), String> {
-    state
-        .set_search_history_enabled(enabled)
-        .map_err(|error| error.to_string())
+async fn set_search_history_enabled(state: State<'_, Engine>, enabled: bool) -> Result<(), String> {
+    let engine = state.inner().clone();
+    run_blocking("set_search_history_enabled", move || {
+        engine
+            .set_search_history_enabled(enabled)
+            .map_err(|error| error.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
-fn get_document(
+async fn get_document(
     state: State<'_, Engine>,
     id: String,
 ) -> Result<Option<seeky_engine::DocumentView>, String> {
-    state.document(&id).map_err(|error| error.to_string())
+    let engine = state.inner().clone();
+    run_blocking("get_document", move || {
+        engine.document(&id).map_err(|error| error.to_string())
+    })
+    .await
 }
 
 const OPEN_EXTENSIONS: &[&str] = &[
@@ -393,20 +441,23 @@ fn openable_path(path: &Path) -> PathBuf {
 }
 
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
-fn open_document(state: State<'_, Engine>, id: String) -> Result<(), String> {
-    let path = state
-        .document_path(&id)
-        .map_err(|error| error.to_string())?;
-    let path = resolve_document_path(path)?;
-    ensure_document_exists(&path)?;
-    let path = openable_path(&path);
-    if is_open_allowlisted(&path) {
-        tauri_plugin_opener::open_path(&path, None::<&str>)
-    } else {
-        tauri_plugin_opener::reveal_item_in_dir(&path)
-    }
-    .map_err(|error| error.to_string())
+async fn open_document(state: State<'_, Engine>, id: String) -> Result<(), String> {
+    let engine = state.inner().clone();
+    run_blocking("open_document", move || {
+        let path = engine
+            .document_path(&id)
+            .map_err(|error| error.to_string())?;
+        let path = resolve_document_path(path)?;
+        ensure_document_exists(&path)?;
+        let path = openable_path(&path);
+        if is_open_allowlisted(&path) {
+            tauri_plugin_opener::open_path(&path, None::<&str>)
+        } else {
+            tauri_plugin_opener::reveal_item_in_dir(&path)
+        }
+        .map_err(|error| error.to_string())
+    })
+    .await
 }
 
 /// SPEC-0014-R13: the main window starts hidden and the frontend shows it
@@ -526,7 +577,9 @@ fn attach_provisioning(
 }
 
 fn init_startup_logging() {
-    if cfg!(debug_assertions) || std::env::var_os("SEEKY_STARTUP_LOG").is_some() {
+    if cfg!(debug_assertions)
+        || std::env::var_os("SEEKY_STARTUP_LOG").is_some_and(|value| value == "1")
+    {
         let _ = tracing_subscriber::fmt()
             .with_max_level(tracing::Level::INFO)
             .with_target(true)

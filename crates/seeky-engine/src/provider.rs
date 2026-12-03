@@ -245,10 +245,23 @@ pub(crate) struct ProviderRuntime<'a> {
 pub(crate) struct SessionDecision {
     /// The policy handed to `seeky-infer` for this component's sessions.
     pub(crate) policy: ProviderPolicy,
+    pub(crate) indexing_policy: Option<ProviderPolicy>,
     /// The pure selection for each workload that was evaluated.
     pub(crate) selections: Vec<(Workload, Selection)>,
     /// Refusals worth reporting through [`ProviderEvent::ProviderRefused`].
     pub(crate) refusals: Vec<(ProviderId, ProviderRefusal)>,
+}
+
+impl SessionDecision {
+    /// Non-text components still use a shared provider when serving both workloads.
+    pub(crate) fn shared_policy(&self) -> ProviderPolicy {
+        match self.selections.as_slice() {
+            [(_, query), (_, indexing)] if query.chosen.kind != indexing.chosen.kind => {
+                ProviderPolicy::Explicit(ProviderKind::Cpu)
+            }
+            _ => self.policy,
+        }
+    }
 }
 
 /// Resolve the provider policy for a component about to be loaded.
@@ -261,10 +274,8 @@ pub(crate) struct SessionDecision {
 /// `seeky-infer` owns the attempt, the parity gate, the fallback, and the
 /// `InferEvent`s that report it (SPEC-0012-R6, R7, R8).
 ///
-/// One `SessionConfig` serves both of a component's sessions, so when `Query`
-/// and `Indexing` select different providers the conservative CPU answer wins
-/// rather than applying a power-policy-refused provider to indexing
-/// (SPEC-0012-R9).
+/// The caller applies the independent policies to text sessions (R52) or uses
+/// `shared_policy` for a component with a shared session configuration.
 pub(crate) fn session_decision(
     runtime: &ProviderRuntime<'_>,
     settings: &ProviderSettings,
@@ -279,6 +290,7 @@ pub(crate) fn session_decision(
         // CPU fallback for those (SPEC-0012-R8).
         return SessionDecision {
             policy: ProviderPolicy::Explicit(kind),
+            indexing_policy: None,
             selections: Vec::new(),
             refusals: Vec::new(),
         };
@@ -313,15 +325,12 @@ pub(crate) fn session_decision(
         )
     });
 
-    let chosen = match &indexing {
-        Some(indexing) if indexing.chosen.kind != query.chosen.kind => {
-            // Per-workload policies need one `SessionConfig` each; until
-            // `seeky-infer` exposes that, a divergence stays on CPU rather than
-            // forcing a power-policy-refused provider onto indexing.
-            ProviderKind::Cpu
-        }
-        _ => query.chosen.kind,
-    };
+    let policy = ProviderPolicy::Explicit(query.chosen.kind);
+    let indexing_policy = ProviderPolicy::Explicit(
+        indexing
+            .as_ref()
+            .map_or(ProviderKind::Cpu, |selection| selection.chosen.kind),
+    );
 
     let mut refusals: Vec<(ProviderId, ProviderRefusal)> = Vec::new();
     for selection in std::iter::once(&query).chain(indexing.iter()) {
@@ -337,7 +346,8 @@ pub(crate) fn session_decision(
     selections.extend(indexing.map(|selection| (Workload::Indexing, selection)));
 
     SessionDecision {
-        policy: ProviderPolicy::Explicit(chosen),
+        policy,
+        indexing_policy: Some(indexing_policy),
         selections,
         refusals,
     }
