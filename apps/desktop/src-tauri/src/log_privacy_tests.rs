@@ -127,7 +127,8 @@ fn full_session_log_contains_no_sentinels() {
     let status = engine.status().expect("status");
     let coverage = engine.semantic_coverage().unwrap_or_default();
     let system = SystemReadings::read(&data_dir);
-    emit(&build_record(&status, &coverage, None, &system));
+    let hardware = engine.hardware_for_diagnostics();
+    emit(&build_record(&status, &coverage, &hardware, &system));
     engine.shutdown().expect("shutdown");
     handle.flush(Duration::from_secs(5));
 

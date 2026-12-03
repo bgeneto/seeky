@@ -2376,6 +2376,17 @@ body.resizing {
   color: var(--color-danger);
 }
 
+.benchmark-error {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--color-danger);
+  border-radius: 8px;
+  background: var(--color-dangerBg);
+  color: var(--color-danger);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 /* First-run setup card (Folders) and the welcome tour. */
 .setup-card {
   margin-top: 18px;

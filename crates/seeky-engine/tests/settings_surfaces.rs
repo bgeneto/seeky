@@ -11,7 +11,10 @@ use seeky_core::{
     BAND_BULK, CapabilityKind, CapabilityState, DependencyLicense, GenerationId, GovernorMode,
     Lane, ProviderKind, ProviderPolicy, SearchRequest,
 };
-use seeky_engine::{Engine, ProvisionEventSink, ProvisioningLink};
+use seeky_engine::{
+    Engine, EngineError, ProvisionCapabilities, ProvisionEventSink, ProvisionStatusSource,
+    ProvisioningLink, SemanticParity, lexical_first_capabilities,
+};
 use seeky_provision::{
     GetRequest, GetResponse, HttpTransport, ProvisionConfig, ProvisionEvent, Provisioner,
     SystemClock, TransportError,
@@ -24,6 +27,43 @@ struct DropSink;
 
 impl ProvisionEventSink for DropSink {
     fn send(&self, _event: ProvisionEvent) {}
+}
+
+#[test]
+fn speed_test_resolves_a_text_model_provisioned_after_engine_open() -> common::TestResult {
+    struct InstalledModel(std::path::PathBuf);
+
+    impl ProvisionStatusSource for InstalledModel {
+        fn capabilities(&self) -> ProvisionCapabilities {
+            lexical_first_capabilities()
+        }
+
+        fn set_semantic_parity(&self, _: SemanticParity) {}
+
+        fn model_dir(&self) -> Option<std::path::PathBuf> {
+            Some(self.0.clone())
+        }
+    }
+
+    let test_dir = TestDir::new("speed-test-late-model")?;
+    let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
+    assert!(matches!(
+        engine.benchmark_providers(),
+        Err(EngineError::AssetUnavailable("model"))
+    ));
+    let model = test_dir.join("model");
+    std::fs::create_dir(&model)?;
+    let provisioning = Arc::new(ProvisioningLink::new(Arc::new(DropSink)));
+    provisioning.attach(Arc::new(InstalledModel(model)));
+    engine.attach_provisioning(provisioning);
+
+    // Finding the model advances to the next prerequisite without loading ORT.
+    assert!(matches!(
+        engine.benchmark_providers(),
+        Err(EngineError::AssetUnavailable("webgpu"))
+    ));
+    engine.shutdown()?;
+    Ok(())
 }
 
 struct RejectingTransport;

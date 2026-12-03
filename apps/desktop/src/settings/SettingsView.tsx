@@ -409,9 +409,9 @@ export function SettingsView({
                   </div>
                 )}
               {state.benchmarkError !== null && (
-                <p className="diagnostics-error" role="alert">
+                <div className="benchmark-error" role="alert">
                   {t(state.benchmarkError)}
-                </p>
+                </div>
               )}
             </div>
             <button

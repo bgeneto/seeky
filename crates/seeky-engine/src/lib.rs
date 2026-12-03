@@ -28,7 +28,8 @@ pub use capability::{
 pub use chunker::{PROFILE_ENV, resolve_plan};
 pub use config_snapshot::EngineConfigSnapshot;
 pub use engine::{
-    Engine, EngineConfig, EngineError, EngineEvents, ResolvedEngineConfig, pdfium_library_name,
+    ASSET_MODEL, ASSET_RUNTIME, ASSET_WEBGPU, Engine, EngineConfig, EngineError, EngineEvents,
+    ResolvedEngineConfig, pdfium_library_name,
 };
 pub use history::{SearchHistoryEntry, SearchHistoryId};
 pub use provider::{MAX_RETAINED_PROVIDER_EVENTS, ProviderSettings};
@@ -46,14 +47,14 @@ pub use seeky_core::{
     FileSignature, FilterApplication, FilterKind, FilterMode, FilterReport, FilterSupport,
     FolderFilter, GovernorMode, GovernorStatus, HardwareProfile, HitSnippet, IndexHealth,
     IndexProgress, IndexStatus, IndexSummary, IndexerEvent, IndexerEventReceiver, MeasurementTable,
-    MetadataFilter, ModelIdentity, PROVIDER_DIAGNOSTICS_SCHEMA_VERSION, ProviderAvailability,
-    ProviderBenchmarkReport, ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId,
-    ProviderKind, ProviderPolicy, ProviderRefusal, ProviderState, ProvisionCapabilities,
-    QueryCacheConfig, QueryEmbeddingProbe, QueryEmbeddingTiming, RankedOutcome, RankingDiagnostics,
-    RefusalScope, ReindexScope, Root, RootCoverage, RootId, SearchHit, SearchMode, SearchOptions,
-    SearchOutcome, SearchRequest, SearchResponse, SearchSessionOptions, SearchStage,
-    SearchTelemetry, SearchUpdate, SequencedProviderEventSink, SessionId, StageTiming,
-    Supersession, ThirdPartyNotices, Workload,
+    MetadataFilter, ModelIdentity, PROVIDER_DIAGNOSTICS_SCHEMA_VERSION, ProbeField,
+    ProviderAvailability, ProviderBenchmarkReport, ProviderDiagnostics, ProviderEvent,
+    ProviderEventSink, ProviderId, ProviderKind, ProviderPolicy, ProviderRefusal, ProviderState,
+    ProvisionCapabilities, QueryCacheConfig, QueryEmbeddingProbe, QueryEmbeddingTiming,
+    RankedOutcome, RankingDiagnostics, RefusalScope, ReindexScope, Root, RootCoverage, RootId,
+    SearchHit, SearchMode, SearchOptions, SearchOutcome, SearchRequest, SearchResponse,
+    SearchSessionOptions, SearchStage, SearchTelemetry, SearchUpdate, SequencedProviderEventSink,
+    SessionId, StageTiming, Supersession, ThirdPartyNotices, Workload,
 };
 pub use seeky_provision::{
     AssetRepair, ProvisionEvent, ProvisionEventSink, ProvisionSnapshot, RepairOutcome,

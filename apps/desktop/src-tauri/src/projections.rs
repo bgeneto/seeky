@@ -20,9 +20,10 @@
 
 use crate::{ensure_document_exists, openable_path, resolve_document_path};
 use seeky_engine::{
-    DependencyLicense, Engine, EngineConfigSnapshot, GovernorMode, GovernorStatus, IndexStatus,
-    OptionalPack, PROVIDER_DIAGNOSTICS_SCHEMA_VERSION, ProviderAvailability, ProviderDiagnostics,
-    ProviderEvent, ProviderKind, ProviderPolicy, ProvisionCapabilities, ReindexScope, RootCoverage,
+    ASSET_MODEL, ASSET_RUNTIME, ASSET_WEBGPU, DependencyLicense, Engine, EngineConfigSnapshot,
+    EngineError, GovernorMode, GovernorStatus, IndexStatus, OptionalPack,
+    PROVIDER_DIAGNOSTICS_SCHEMA_VERSION, ProviderAvailability, ProviderDiagnostics, ProviderEvent,
+    ProviderKind, ProviderPolicy, ProvisionCapabilities, ReindexScope, RootCoverage,
     SequencedProviderEventSink, ThirdPartyNotices,
 };
 use serde::Serialize;
@@ -693,12 +694,29 @@ pub(crate) async fn remove_webgpu_pack(state: State<'_, Engine>) -> Result<bool,
 #[tauri::command]
 pub(crate) async fn benchmark_providers(
     state: State<'_, Engine>,
-) -> Result<seeky_engine::ProviderBenchmarkReport, String> {
+) -> Result<seeky_engine::ProviderBenchmarkReport, &'static str> {
     let engine = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || engine.benchmark_providers())
         .await
-        .map_err(|error| format!("benchmark task failed: {error}"))?
-        .map_err(|error| error.to_string())
+        .map_err(|_| benchmark_failure("task_failed"))?
+        .map_err(|error| {
+            benchmark_failure(match error {
+                EngineError::AssetUnavailable(ASSET_MODEL) => "model_unavailable",
+                EngineError::AssetUnavailable(ASSET_WEBGPU) => "webgpu_unavailable",
+                EngineError::AssetUnavailable(ASSET_RUNTIME) => "runtime_unavailable",
+                EngineError::Inference(_) => "inference_failed",
+                _ => "benchmark_failed",
+            })
+        })
+}
+
+fn benchmark_failure(reason: &'static str) -> &'static str {
+    tracing::warn!(
+        event = "provider.benchmark_failed",
+        reason,
+        "speed test failed"
+    );
+    reason
 }
 
 /// WP-4.8 / D-0177: install the opt-in CPU reranker pack.

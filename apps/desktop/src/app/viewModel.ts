@@ -15,6 +15,18 @@ import type {
 export type Notice =
   { key: MessageKey; values?: MessageValues } | { summary: IndexSummary };
 
+export function backendNotice(
+  policy: string,
+  info: { backend: string; device: string },
+): Extract<Notice, { key: MessageKey }> {
+  return policy === "auto"
+    ? { key: "settings.backend.noticeAuto" }
+    : {
+        key: "settings.backend.noticeReady",
+        values: { backend: info.backend, device: info.device },
+      };
+}
+
 /** Only a missing timestamp is "never"; epoch zero is a valid time (§4.2). */
 export function formatWhen(
   i18n: I18n,

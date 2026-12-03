@@ -11,7 +11,12 @@ import {
 import "./App.css";
 import type { DesktopApi } from "./api/desktop.ts";
 import type { HitSnippet } from "./api/types.ts";
-import { noticeText, uiLogEntry, type Notice } from "./app/viewModel.ts";
+import {
+  backendNotice,
+  noticeText,
+  uiLogEntry,
+  type Notice,
+} from "./app/viewModel.ts";
 import { Icon } from "./components/Icon.tsx";
 import { Toast } from "./components/Toast.tsx";
 import { useI18n } from "./i18n/I18nProvider";
@@ -381,10 +386,7 @@ function App({ api }: { api: DesktopApi }) {
     try {
       const info = await api.probeBackend(backend);
       await indexingController.refresh();
-      showToast({
-        key: "settings.backend.noticeReady",
-        values: { backend: info.backend, device: info.device },
-      });
+      showToast(backendNotice(backend, info));
     } catch {
       setError(OPERATION_ERROR_KEYS.probeBackend);
       await indexingController.refresh();

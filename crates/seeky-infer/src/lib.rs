@@ -45,6 +45,15 @@ pub use seeky_core::{
     SessionConfig, TaggedVector, TextEmbedder, Workload,
 };
 
+/// Read the platform hardware profile without initializing ONNX Runtime.
+#[must_use]
+pub fn probe_platform_hardware() -> seeky_core::HardwareProfile {
+    provider::detect_hardware(
+        std::sync::Arc::new(provider::PlatformProbe),
+        provider::ProbeBudget::default(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

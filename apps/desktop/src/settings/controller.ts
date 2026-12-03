@@ -895,12 +895,20 @@ export function createSettingsController(
           benchmarkError: null,
         });
       }
-    } catch {
+    } catch (error) {
       if (!stopped) {
+        const benchmarkError =
+          error === "model_unavailable"
+            ? "settings.benchmark.errorModel"
+            : error === "webgpu_unavailable"
+              ? "settings.benchmark.errorWebGpu"
+              : error === "runtime_unavailable"
+                ? "settings.benchmark.errorRuntime"
+                : "settings.benchmark.error";
         publish({
           ...state,
           benchmarkRunning: false,
-          benchmarkError: "settings.benchmark.error",
+          benchmarkError,
         });
       }
     }

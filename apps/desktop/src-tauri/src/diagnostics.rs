@@ -9,7 +9,8 @@
 
 use crate::system_info::{self, Memory};
 use seeky_engine::{
-    Engine, EngineStatus, HardwareProfile, ORT_LABEL, RootCoverage, STORE_SCHEMA_VERSION,
+    Engine, EngineStatus, HardwareProfile, ORT_LABEL, ProbeField, RootCoverage,
+    STORE_SCHEMA_VERSION,
 };
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -22,8 +23,8 @@ const GIT_COMMIT: &str = match option_env!("SEEKY_GIT_COMMIT") {
 
 /// The field names of the `startup` event, in emission order (R7 test): the
 /// §4.3 names in §4.3 order. `quality_tier` and `ui_locale` have no source
-/// yet and are absent, not faked (D-0204, D-0208); a read the platform cannot
-/// answer shows as `unknown`, and a failed hardware probe as `os=unknown`.
+/// yet and are absent, not faked (D-0204, D-0208). A read the platform cannot
+/// answer shows as `unknown`.
 #[cfg(test)]
 pub(crate) const STARTUP_FIELDS: [&str; 25] = [
     "event",
@@ -96,19 +97,20 @@ pub(crate) struct StartupRecord {
     pub data_dir_free_mb: String,
 }
 
-/// Build the record from the engine's public reads; `hardware` is `None` when
-/// the provider layer could not probe (no runtime configured).
+/// Build the record from the engine's public reads.
 pub(crate) fn build_record(
     status: &EngineStatus,
     coverage: &[RootCoverage],
-    hardware: Option<&HardwareProfile>,
+    hardware: &HardwareProfile,
     system: &SystemReadings,
 ) -> StartupRecord {
     let unknown = || "unknown".to_string();
     let number = |value: Option<u64>| value.map_or_else(unknown, |value| value.to_string());
-    let gpus = hardware.map_or_else(unknown, |profile| {
+    let gpus = if hardware.probed.missing().contains(&ProbeField::Gpu) {
+        unknown()
+    } else {
         let mut text = String::new();
-        for gpu in &profile.gpus {
+        for gpu in &hardware.gpus {
             if !text.is_empty() {
                 text.push(';');
             }
@@ -120,10 +122,12 @@ pub(crate) fn build_record(
             let _ = write!(text, "{:?}/{kind}/{}", gpu.vendor, gpu.device_index);
         }
         if text.is_empty() { "none".into() } else { text }
-    });
-    let npus = hardware.map_or_else(unknown, |profile| {
+    };
+    let npus = if hardware.probed.missing().contains(&ProbeField::Npu) {
+        unknown()
+    } else {
         let mut text = String::new();
-        for npu in &profile.npus {
+        for npu in &hardware.npus {
             if !text.is_empty() {
                 text.push(';');
             }
@@ -136,22 +140,19 @@ pub(crate) fn build_record(
             );
         }
         if text.is_empty() { "none".into() } else { text }
-    });
+    };
     StartupRecord {
-        os: hardware.map_or_else(unknown, |profile| format!("{:?}", profile.os)),
+        os: format!("{:?}", hardware.os),
         os_version: system.os_version.clone().unwrap_or_else(unknown),
-        arch: hardware.map_or_else(
-            || std::env::consts::ARCH.to_string(),
-            |profile| format!("{:?}", profile.arch),
-        ),
-        cpu_isa: hardware.map_or_else(unknown, |profile| format!("{:?}", profile.cpu.isa)),
-        physical_cores: hardware.map_or(0, |profile| profile.cpu.physical_cores),
-        logical_cores: hardware.map_or(0, |profile| profile.cpu.logical_cores),
+        arch: format!("{:?}", hardware.arch),
+        cpu_isa: format!("{:?}", hardware.cpu.isa),
+        physical_cores: hardware.cpu.physical_cores,
+        logical_cores: hardware.cpu.logical_cores,
         ram_total_mb: number(system.memory.map(|memory| memory.total_mb)),
         ram_available_mb: number(system.memory.map(|memory| memory.available_mb)),
         gpus,
         npus,
-        power: hardware.map_or_else(unknown, |profile| format!("{:?}", profile.power)),
+        power: format!("{:?}", hardware.power),
         provider_policy: status.backend.clone(),
         providers: status.available_backends.join(";"),
         // role:id:backend:device:readiness; `none` before any model loads.
@@ -220,14 +221,9 @@ pub(crate) fn spawn_startup_record(engine: Engine, data_dir: PathBuf) {
                 return;
             };
             let coverage = engine.semantic_coverage().unwrap_or_default();
-            let hardware = engine.detect_hardware().ok();
+            let hardware = engine.hardware_for_diagnostics();
             let system = SystemReadings::read(&data_dir);
-            emit(&build_record(
-                &status,
-                &coverage,
-                hardware.as_ref(),
-                &system,
-            ));
+            emit(&build_record(&status, &coverage, &hardware, &system));
         });
 }
 
@@ -290,12 +286,18 @@ mod tests {
         let status = engine.status().expect("status");
         let coverage = engine.semantic_coverage().expect("coverage");
         let system = SystemReadings::read(&data_dir);
-        let record = build_record(&status, &coverage, None, &system);
+        let hardware = engine.hardware_for_diagnostics();
+        let record = build_record(&status, &coverage, &hardware, &system);
         assert_eq!(record.roots, 1);
         assert_eq!(record.files, 1);
         // Passages count the semantic generation; a lexical engine has none.
         assert_eq!(record.passages, 0);
-        assert_eq!(record.os, "unknown", "no probe without a runtime");
+        assert_ne!(record.os, "unknown");
+        assert!(record.logical_cores >= 1);
+        assert_eq!(
+            record.gpus, "unknown",
+            "the platform did not enumerate GPUs"
+        );
         assert_eq!(record.models, "none");
         assert_ne!(record.data_dir_free_mb, "unknown");
         if cfg!(any(windows, target_os = "linux")) {

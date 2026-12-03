@@ -228,10 +228,10 @@ pub enum EngineError {
     #[error("network folder refused")]
     NetworkRoot,
     /// A release build needs an installed asset it cannot resolve
-    /// (SPEC-0013-R22): the ONNX Runtime library, the model pack, or PDFium.
+    /// (SPEC-0013-R22): the ONNX Runtime library, a model pack, PDFium, or WebGPU.
     ///
     /// The payload is a stable asset-class token (`runtime`, `model`,
-    /// `pdfium`), never a path, so the shell localizes it and no user path
+    /// `pdfium`, `webgpu`), never a path, so the shell localizes it and no user path
     /// reaches a log or the webview.
     #[error("asset unavailable: {0}")]
     AssetUnavailable(&'static str),
@@ -251,6 +251,8 @@ pub enum EngineError {
 pub const ASSET_RUNTIME: &str = "runtime";
 /// The model pack token (SPEC-0013-R22).
 pub const ASSET_MODEL: &str = "model";
+/// The WebGPU execution provider pack token.
+pub const ASSET_WEBGPU: &str = "webgpu";
 
 /// ADR-0052 §1: whether `path` starts with a UNC or device prefix. Only the
 /// `C:` and `\\?\C:` disk forms (and prefix-less paths) are local.
@@ -1221,6 +1223,14 @@ fn rebuild_after_measurement<T>(
     report
 }
 
+fn text_model_dir(state: &Inner) -> Result<PathBuf> {
+    state
+        .model_dir
+        .clone()
+        .or_else(|| provisioning(state).and_then(|link| link.model_dir()))
+        .ok_or(EngineError::AssetUnavailable(ASSET_MODEL))
+}
+
 fn ensure_engine(state: &Inner) -> Result<()> {
     let mut slot = state
         .engine
@@ -1229,11 +1239,7 @@ fn ensure_engine(state: &Inner) -> Result<()> {
     if slot.is_some() {
         return Ok(());
     }
-    let model_dir = state
-        .model_dir
-        .clone()
-        .or_else(|| provisioning(state).and_then(|link| link.model_dir()))
-        .ok_or(EngineError::AssetUnavailable(ASSET_MODEL))?;
+    let model_dir = text_model_dir(state)?;
     let registry = provider_registry(state)?;
     let manifest = registry.inspect_manifest(&model_dir, false)?;
     let backend = backend_from_state(state)?;
@@ -2187,6 +2193,13 @@ impl Engine {
         Ok(profile)
     }
 
+    /// Hardware for local diagnostics, including before runtime provisioning.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn hardware_for_diagnostics(&self) -> HardwareProfile {
+        provider_profile(&self.inner).unwrap_or_else(seeky_infer::probe_platform_hardware)
+    }
+
     /// Providers this process can currently offer (SPEC-0012 §4.2).
     ///
     /// Without a configured runtime this is the CPU baseline, which is also
@@ -2268,21 +2281,16 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// `ModelUnavailable` if the default embedder or the WebGPU pack is not
+    /// `AssetUnavailable` if the default embedder, runtime or WebGPU pack is not
     /// installed, or a typed runtime error if CPU inference fails.
     pub fn benchmark_providers(&self) -> Result<seeky_core::ProviderBenchmarkReport> {
-        let embedder_dir =
-            self.inner.model_dir.clone().ok_or_else(|| {
-                EngineError::ModelUnavailable("no embedding model installed".into())
-            })?;
+        let embedder_dir = text_model_dir(&self.inner)?;
         let has_webgpu = self.inner.webgpu_lib.is_some()
             || provisioning(&self.inner)
                 .and_then(|link| link.webgpu_library())
                 .is_some();
         if !has_webgpu {
-            return Err(EngineError::ModelUnavailable(
-                "the WebGPU pack is not installed".into(),
-            ));
+            return Err(EngineError::AssetUnavailable(ASSET_WEBGPU));
         }
         let reranker_dir = self
             .inner

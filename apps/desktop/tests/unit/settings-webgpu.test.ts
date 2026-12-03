@@ -4,6 +4,7 @@
 // (§4.14): no Tauri global is stubbed, no engine starts, no GPU is touched.
 import assert from "node:assert/strict";
 import { afterEach, describe, test } from "node:test";
+import { backendNotice } from "../../src/app/viewModel.ts";
 import { createElement } from "react";
 import { act, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -190,6 +191,29 @@ describe("WebGPU pack row (SPEC-0014 R80)", () => {
 
 describe("provider override (SPEC-0014 R82)", () => {
   afterEach(resetDom);
+
+  test("auto_toast_confirms_the_policy_when_the_query_probe_returns_cpu", () => {
+    const cpu = { backend: "CPU", device: "ONNX Runtime · cpu" };
+    assert.equal(backendNotice("auto", cpu).key, "settings.backend.noticeAuto");
+    assert.equal(backendNotice("cpu", cpu).key, "settings.backend.noticeReady");
+  });
+
+  test("speed_test_explains_missing_models_in_an_alert", async () => {
+    const { fake } = await mountSettings("en", {
+      status: settingsStatus({ available_backends: ["cpu", "webgpu"] }),
+      capabilities: withPacks([{ ...WEBGPU_PACK, installed: true }]),
+    });
+    fake.failNext("benchmark_providers", "model_unavailable");
+    await userEvent
+      .setup()
+      .click(
+        screen.getByRole("button", { name: en["settings.benchmark.action"] }),
+      );
+    assert.equal(
+      (await screen.findByRole("alert")).textContent,
+      en["settings.benchmark.errorModel"],
+    );
+  });
 
   test("provider_report_shows_independent_embedder_workload_winners", async () => {
     const { fake } = await mountSettings("pt", {

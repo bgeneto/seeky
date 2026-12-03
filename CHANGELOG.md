@@ -237,6 +237,13 @@ roadmap (§6), with the date.
   call each. `SEEKY_INDEX_BATCH_SIZE` lets `seeky-bench` sweep the batch size.
 
 ### Fixed
+
+- In Settings, Auto confirms automatic runtime selection. The CPU vs. GPU
+  speed test can use a text model installed during the current session, shows
+  actionable alerts when a prerequisite is missing, and logs a redacted failure
+  reason. Its overall timing summary is separate from per-workload choices.
+- Startup diagnostics report basic hardware before ONNX Runtime is installed
+  and distinguish an unavailable adapter probe from an empty adapter list.
 - Indexing power gating now falls back to the probed hardware power state when
   the live governor power source is `Unknown` and checks every GPU (not only
   `device_index == 0`) for discrete adapters; transient CPU fallback sessions
