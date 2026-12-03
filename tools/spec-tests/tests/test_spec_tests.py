@@ -75,6 +75,49 @@ class SpecTests(unittest.TestCase):
         self.assertIn("nested_missing_test", missing)
         self.assertNotIn("outside_section_test", missing)
 
+    def test_annotations_around_test_names_do_not_hide_them(self):
+        # A parenthesised note, a `†` marker, a `; gate ...` tail, or a
+        # `+ inspection` segment annotates the names; it does not make the row
+        # prose. Backticked tokens inside the note are not test names.
+        rows = [
+            "| `parenthesised_test` (shell unit, `src-tauri`) | R1 |",
+            "| `daggered_test`† | R1 |",
+            "| `gated_test`; gate S5 | R1 |",
+            "| `plus_segment_test` + `cargo tree -p seeky-core` + public API inspection | R1 |",
+            "| `noted_test` (asserts `set_var_is_absent`) | R1 |",
+            "| `prose_token` is banned in the tree | R1 |",
+        ]
+        spec = SPEC + "\n".join(rows) + "\n"
+        (self.root / "docs" / "specs" / "SPEC-9999-fixture.md").write_text(spec, encoding="utf-8")
+        missing = [entry["name"] for entry in self._result()["missing"]]
+        for name in ("parenthesised_test", "daggered_test", "gated_test", "plus_segment_test", "noted_test"):
+            self.assertIn(name, missing)
+        self.assertNotIn("set_var_is_absent", missing)
+        self.assertNotIn("prose_token", missing)
+
+    def test_a_manual_check_table_names_no_code_test(self):
+        spec = SPEC + (
+            "\n| Manual check | Requirement IDs |\n|---|---|\n"
+            "| `manual_walkthrough`: every surface in both themes | R1 |\n"
+            "\n| Test | Verifies |\n|---|---|\n"
+            "| `after_manual_table_test` | R1 |\n"
+        )
+        (self.root / "docs" / "specs" / "SPEC-9999-fixture.md").write_text(spec, encoding="utf-8")
+        missing = [entry["name"] for entry in self._result()["missing"]]
+        self.assertNotIn("manual_walkthrough", missing)
+        self.assertIn("after_manual_table_test", missing)
+
+    def test_a_rust_integration_test_target_counts_by_its_file_stem(self):
+        # `cargo test --test missing_test` runs crates/<crate>/tests/missing_test.rs.
+        (self.root / "crates" / "tests").mkdir()
+        (self.root / "crates" / "tests" / "missing_test.rs").write_text(
+            "#[test]\nfn one_case() {}\n", encoding="utf-8"
+        )
+        (self.root / "crates" / "unimplemented_test.rs").write_text("", encoding="utf-8")
+        index = spec_tests.source_index(self.root)
+        self.assertIn("missing_test", index)
+        self.assertNotIn("unimplemented_test", index)
+
     def test_check_fails_on_a_missing_test(self):
         code = spec_tests.main([
             "--specs", str(self.root / "docs" / "specs"),

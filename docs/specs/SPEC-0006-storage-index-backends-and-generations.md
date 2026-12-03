@@ -854,7 +854,7 @@ tests in `crates/seeky-store/tests/` and say so in their doc comment.
 | `build_resumes_after_restart_without_reembedding`, `new_request_abandons_building_generation` | integration / unit | R38 |
 | `build_refused_when_disk_insufficient`, `build_pauses_on_low_disk` | unit | R39 |
 | `generation_status_has_no_paths`, `provider_change_in_parity_group_keeps_generation` | unit | R40 |
-| `ocr_step_adds_tables_and_leaves_existing_rows_unchanged` (v3 fixture → v4, row counts and file hashes of untouched tables compared), `v3_binary_refuses_a_v4_store` (R6 `SchemaTooNew { found: 4, supported: 3 }`, database file hash unchanged) | integration / unit | R2, R3, R6 (v0.4 step 4) |
+| `ocr_step_adds_tables_and_leaves_existing_rows_unchanged` (v3 fixture → v4, row counts and file hashes of untouched tables compared), `v4_binary_refuses_a_v5_store` (R6 `SchemaTooNew` one step past the latest version, database file hash unchanged; renamed when schema step 5 landed) | integration / unit | R2, R3, R6 (v0.4 step 4) |
 
 Concurrency tests synchronize with barriers and channels, never sleeps
 (AGENTS.md §6 Tests). Unit tests never assert ranking quality.
@@ -926,6 +926,7 @@ progressive activation (Q2).
 
 | Version | Date | Change |
 |---|---|---|
+| 0.6 | 2026-12-03 | Doc correction (D-0202): the §6.1 row for schema step 4 named `v3_binary_refuses_a_v4_store`, which was never written; the refusal test that exists is `v4_binary_refuses_a_v5_store` (`SchemaTooNew` one step past the latest version), so the row names it. No requirement text or status changed. |
 | 0.6 | 2026-12-01 | Status only: every one of the 40 requirements is Implemented, so the spec moves from Accepted to Implemented in the header and the [specs index](README.md). No requirement text changed. |
 | 0.5 | 2026-11-30 | §4.6 amendment for SPEC-0010-R34: `IndexError::InvalidBm25Parameters` joins the closed error set. It is the typed refusal for BM25 `k1`/`b` that are out of range, or that a backend cannot honor for the query's match expression; a backend never silently substitutes its own constants for an explicit pair. No requirement ID or requirement text changed. |
 | 0.4 | 2026-11-29 | Schema step 4 for [SPEC-0009](SPEC-0009-ocr-asset-pack.md) v0.3 §4.3 (§7.1 A-2, decision log D-0041): the `ocr_files` and `ocr_pages` tables, `user_version` 4, and one forward-only step that creates the two tables and nothing else — no `files` column, no generation, channel, or vector, no backfill, no reindex; a binary that supports at most v3 refuses a v4 store with R6's `SchemaTooNew`, and §6.1 gets `ocr_step_adds_tables_and_leaves_existing_rows_unchanged` and `v3_binary_refuses_a_v4_store`. No requirement ID or requirement text changed. SPEC-0009 A-2 calls this step 3 with `user_version` 3; WP-3.1's job-key migration already owns v3 (SPEC-0007 v0.4 §4.6, `LATEST_SCHEMA = 3`), so the number shifts to 4 and the note in §4.2 records it. |
