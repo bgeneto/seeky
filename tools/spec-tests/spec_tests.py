@@ -67,13 +67,19 @@ class TestCase:
         return self.enforced and not self.found_in
 
 
-def _sections(text: str) -> list[tuple[str, str]]:
-    """Split a markdown document into (heading, body) pairs at every heading."""
+def _sections(text: str, max_level: int = 3) -> list[tuple[str, str]]:
+    """Split a markdown document into (heading, body) pairs.
+
+    Only headings of level `max_level` or higher (fewer `#`) start a section;
+    deeper subheadings stay in their parent's body, so the `#### ...` tables
+    inside section 6.1 belong to 6.1.
+    """
     parts: list[tuple[str, str]] = []
     heading = ""
     body: list[str] = []
     for line in text.splitlines():
-        if _HEADING.match(line):
+        match = _HEADING.match(line)
+        if match and len(match.group(1)) <= max_level:
             parts.append((heading, "\n".join(body)))
             heading = line
             body = []

@@ -238,6 +238,12 @@ roadmap (§6), with the date.
   help because it skips unchanged files. Every engine open and every model
   load now queues each file that has no vector in the active generation;
   files already queued are left alone (field bug F2, D-0194).
+- The spec-named test check (`tools/spec-tests`) now reads every table in a
+  spec's §6.1, including those under `####` subheadings; before, it stopped at
+  the first subheading, so SPEC-0014's v2 test tables (WP-7.3 onward) were
+  never enforced. 141 more names are enforced (1,095 in all); the one that
+  does not exist, SPEC-0014-R52 `no_opener_or_fs_permission_is_added`, is
+  listed in `known-missing.txt`.
 - Choosing Auto, CPU, or WebGPU in Settings no longer fails with "Couldn't
   load that backend", and the configuration snapshot reads again. The
   installed-asset resolver returned the asset root as the model directory,

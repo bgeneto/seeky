@@ -59,6 +59,22 @@ class SpecTests(unittest.TestCase):
     def test_a_missing_test_of_an_unimplemented_requirement_is_ignored(self):
         self.assertNotIn("unimplemented_test", [entry["name"] for entry in self._result()["missing"]])
 
+    def test_tests_under_a_subheading_of_section_6_1_are_enforced(self):
+        # A §6.1 table under a `####` subheading belongs to §6.1; the section
+        # ends only at the next `##` or `###` heading.
+        spec = SPEC + (
+            "\n#### v2 tests\n\n"
+            "| Test | Kind | Verifies |\n|---|---|---|\n"
+            "| `nested_missing_test` | unit | R1 |\n"
+            "\n### 6.2 Benchmark gates\n\n"
+            "| Test | Kind | Verifies |\n|---|---|---|\n"
+            "| `outside_section_test` | unit | R1 |\n"
+        )
+        (self.root / "docs" / "specs" / "SPEC-9999-fixture.md").write_text(spec, encoding="utf-8")
+        missing = [entry["name"] for entry in self._result()["missing"]]
+        self.assertIn("nested_missing_test", missing)
+        self.assertNotIn("outside_section_test", missing)
+
     def test_check_fails_on_a_missing_test(self):
         code = spec_tests.main([
             "--specs", str(self.root / "docs" / "specs"),

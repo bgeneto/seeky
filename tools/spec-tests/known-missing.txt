@@ -50,6 +50,7 @@ SPEC-0004-R15 mixed_metadata_queries_have_structured_filters  # not written yet
 SPEC-0007-R7 mode_change_keeps_model_and_generation  # not written yet
 SPEC-0013-R27 no_account_or_key_prompt_in_provisioning  # not written yet
 SPEC-0013-R29 no_self_update_of_app_binary  # not written yet
+SPEC-0014-R52 no_opener_or_fs_permission_is_added  # not written yet; no_new_capability_permission_is_added pins the whole permission set, but no inspection names opener/fs/shell, and lib.rs registers tauri_plugin_opener
 SPEC-0004-R17 non_latin_queries_are_non_regression_only  # not written yet
 SPEC-0012-R6 npu_parity_gate_on_real_device  # not written yet
 SPEC-0009-R17 ocr_image_decode_never_panics  # not written yet
