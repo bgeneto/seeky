@@ -70,10 +70,15 @@ pub(crate) fn provider_event(event: &ProviderEvent) {
             provider = %provider.label(),
             "provider selected"
         ),
-        ProviderEvent::ProviderRefused { provider, reason } => tracing::info!(
+        ProviderEvent::ProviderRefused {
+            provider,
+            reason,
+            scope,
+        } => tracing::info!(
             event = "provider.refused",
             provider = %provider.label(),
             reason = ?reason,
+            refusal_scope = ?scope,
             "provider refused"
         ),
         ProviderEvent::GpuTierOffered { provider } => tracing::info!(
@@ -593,7 +598,7 @@ mod tests {
     use super::*;
     use seeky_core::{
         ChannelId, EpSupplier, GenerationId, GovernorMode, Modality, ModeChangeReason, ModelRole,
-        PowerSource, Precision, ProviderId, ProviderKind, ProviderRefusal,
+        PowerSource, Precision, ProviderId, ProviderKind, ProviderRefusal, RefusalScope,
     };
 
     fn descriptor() -> ActiveModelDescriptor {
@@ -636,6 +641,12 @@ mod tests {
             provider_event(&ProviderEvent::ProviderRefused {
                 provider: npu,
                 reason: ProviderRefusal::NotProvisioned,
+                scope: Some(RefusalScope {
+                    model_id: "vendor/model".into(),
+                    revision: "r1".into(),
+                    component: "text".into(),
+                    workload: seeky_core::Workload::Indexing,
+                }),
             });
             governor_changed(&GovernorStatus {
                 mode: GovernorMode::FullSpeed,
@@ -672,6 +683,12 @@ mod tests {
             named(&events, "provider.refused")[0].get("reason"),
             Some("NotProvisioned")
         );
+        let refusal_scope = named(&events, "provider.refused")[0]
+            .get("refusal_scope")
+            .unwrap_or_default();
+        assert!(refusal_scope.contains("vendor/model"));
+        assert!(refusal_scope.contains("text"));
+        assert!(refusal_scope.contains("Indexing"));
         assert_eq!(
             named(&events, "governor.changed")[0].get("mode"),
             Some("full_speed")

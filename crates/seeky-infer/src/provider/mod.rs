@@ -254,8 +254,11 @@ impl DiagnosticsLog {
             .lock()
             .map(|events| events.clone())
             .unwrap_or_default();
+        // The registry's own log is not numbered: the engine numbers the
+        // stream it forwards to the shell (SPEC-0012-R47).
         ProviderDiagnostics {
             schema_version: seeky_core::PROVIDER_DIAGNOSTICS_SCHEMA_VERSION,
+            first_seq: 0,
             events,
         }
     }

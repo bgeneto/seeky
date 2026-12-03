@@ -2220,6 +2220,16 @@ body.resizing {
   font-size: 11px;
 }
 
+.provider-refusals {
+  flex-direction: column;
+  gap: 2px;
+}
+
+.provider-refusals ul {
+  margin: 0;
+  padding-left: 16px;
+}
+
 .speed-section {
   margin-top: 14px;
 }

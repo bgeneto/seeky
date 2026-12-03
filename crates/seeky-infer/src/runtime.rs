@@ -334,8 +334,8 @@ impl ModelRegistry {
                     // Only a provider that reproduced the reference output may
                     // serve; its CPU fallback is armed from here on (R6, R7).
                     armed.store(true, Ordering::SeqCst);
-                    self.selected(manifest, component, provider, Workload::Query);
-                    self.selected(manifest, component, provider, Workload::Indexing);
+                    self.selected(config, manifest, component, provider, Workload::Query);
+                    self.selected(config, manifest, component, provider, Workload::Indexing);
                     return Ok(Arc::new(embedder));
                 }
                 Err(ParityFailure::Fallback { measured, required })
@@ -461,12 +461,14 @@ impl ModelRegistry {
             }
         }
         self.selected(
+            config,
             manifest,
             component,
             embedder.descriptor().provider,
             Workload::Query,
         );
         self.selected(
+            config,
             manifest,
             component,
             embedder.indexing_provider(),
@@ -570,7 +572,7 @@ impl ModelRegistry {
             ) {
                 Ok(()) => {
                     armed.store(true, Ordering::SeqCst);
-                    self.selected(manifest, component, provider, Workload::Query);
+                    self.selected(config, manifest, component, provider, Workload::Query);
                     return Ok(Arc::new(embedder));
                 }
                 Err(ParityFailure::Fallback { .. }) if provider != ProviderKind::Cpu => {
@@ -688,7 +690,7 @@ impl ModelRegistry {
             ) {
                 Ok(()) => {
                     armed.store(true, Ordering::SeqCst);
-                    self.selected(manifest, component, provider, Workload::Query);
+                    self.selected(config, manifest, component, provider, Workload::Query);
                     return Ok(Arc::new(reranker));
                 }
                 Err(ParityFailure::Fallback { .. }) if provider != ProviderKind::Cpu => {
@@ -761,7 +763,7 @@ impl ModelRegistry {
             // A sparse encoder has no parity contract yet: its fallback is
             // armed immediately (WP-4.11 owns its parity gate).
             armed.store(true, Ordering::SeqCst);
-            self.selected(manifest, component, provider, Workload::Query);
+            self.selected(config, manifest, component, provider, Workload::Query);
             let descriptor = self.descriptor(manifest, component, variant, provider, config)?;
             return Ok(Arc::new(OrtSparseEncoder::new(
                 descriptor,
@@ -879,7 +881,7 @@ impl ModelRegistry {
             // the load, and the CPU parity contract applies to text roles.
             vision_armed.store(true, Ordering::SeqCst);
             decoder_armed.store(true, Ordering::SeqCst);
-            self.selected(manifest, decoder, provider, Workload::Query);
+            self.selected(config, manifest, decoder, provider, Workload::Query);
             self.mark_verified(manifest, decoder, decoder_variant, provider);
             return Ok(Arc::new(transcriber));
         }
@@ -1005,7 +1007,7 @@ impl ModelRegistry {
             // records the load, as the transcriber does.
             det_armed.store(true, Ordering::SeqCst);
             rec_armed.store(true, Ordering::SeqCst);
-            self.selected(manifest, rec, provider, Workload::Indexing);
+            self.selected(config, manifest, rec, provider, Workload::Indexing);
             self.mark_verified(manifest, rec, rec_variant, provider);
             return Ok(Arc::new(engine));
         }
@@ -1319,13 +1321,20 @@ impl ModelRegistry {
 
     /// Report a success that is not a fallback: which provider serves what
     /// (SPEC-0012 §4.3, R11).
+    ///
+    /// A measurement-purpose load (the speed test) reports nothing: its
+    /// sessions are probes, not the provider that serves (SPEC-0012-R50).
     fn selected(
         &self,
+        config: &seeky_core::SessionConfig,
         manifest: &ValidatedManifest,
         component: &ComponentSpec,
         provider: ProviderKind,
         workload: Workload,
     ) {
+        if config.measurement {
+            return;
+        }
         self.provider_events.emit(ProviderEvent::ProviderSelected {
             model_id: manifest.manifest().id.clone(),
             revision: manifest.manifest().revision.clone(),
@@ -1695,6 +1704,45 @@ mod tests {
                 (Workload::Query, ProviderKind::Cpu),
                 (Workload::Indexing, ProviderKind::WebGpu)
             ]
+        );
+    }
+
+    // SPEC-0012-R50: the speed test's probe sessions are not the provider that
+    // serves, so a measurement-purpose load reports no `ProviderSelected`.
+    #[test]
+    fn measurement_loads_emit_no_provider_selected() {
+        let dir = TestDir::new("measurement-no-selected");
+        let (registry, _, _) = registry_in(&dir.path().join("ort"), embedding_factory(), 512);
+        let sink = Arc::new(CaptureProviderSink::default());
+        registry.set_provider_event_sink(sink.clone());
+        let manifest = parity_manifest(&dir, "model");
+        for provider in [ProviderKind::Cpu, ProviderKind::WebGpu] {
+            registry
+                .load_text_embedder(
+                    &manifest,
+                    &SessionConfig {
+                        provider_policy: ProviderPolicy::Explicit(provider),
+                        measurement: true,
+                        ..SessionConfig::default()
+                    },
+                )
+                .expect("measurement load");
+        }
+        assert!(
+            !sink
+                .events()
+                .iter()
+                .any(|event| matches!(event, ProviderEvent::ProviderSelected { .. })),
+            "a measurement load reports no choice"
+        );
+        registry
+            .load_text_embedder(&manifest, &SessionConfig::default())
+            .expect("serving load");
+        assert!(
+            sink.events()
+                .iter()
+                .any(|event| matches!(event, ProviderEvent::ProviderSelected { .. })),
+            "a serving load still reports its choice"
         );
     }
 

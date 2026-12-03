@@ -1046,6 +1046,58 @@ pub fn component_descriptor(
     })
 }
 
+/// Which component of a manifest a provider selection is for (SPEC-0012 §5.16).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SelectionComponent {
+    /// The text embedder: the first component that carries a tokenizer.
+    TextEmbedder,
+    /// The reranker and OCR: the manifest's first component.
+    FirstComponent,
+}
+
+/// The key a provider selection looks measurements up by, and the speed test
+/// records them under (SPEC-0012 §5.16, R47, R50).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct SelectionKey {
+    /// Manifest id of the model.
+    pub model_id: String,
+    /// Manifest revision.
+    pub revision: String,
+    /// Name of the selected component (empty when the manifest has none).
+    pub component: String,
+    /// The component's CPU variant: the one [`select_variant`] picks for
+    /// `Cpu`, else its first variant (empty when it has none).
+    pub variant_id: String,
+}
+
+/// The one selection key for `kind`, shared by the engine's selection and the
+/// speed test so a record is never stored where the lookup misses it
+/// (SPEC-0012-R50).
+#[must_use]
+pub fn selection_key(manifest: &ModelManifest, kind: SelectionComponent) -> SelectionKey {
+    let component = match kind {
+        SelectionComponent::TextEmbedder => manifest
+            .components
+            .iter()
+            .find(|component| component.tokenizer.is_some()),
+        SelectionComponent::FirstComponent => manifest.components.first(),
+    };
+    let variant_id = component
+        .and_then(|component| {
+            select_variant(component, ProviderKind::Cpu).or_else(|| component.variants.first())
+        })
+        .map(|variant| variant.variant_id.clone())
+        .unwrap_or_default();
+    SelectionKey {
+        model_id: manifest.id.clone(),
+        revision: manifest.revision.clone(),
+        component: component
+            .map(|component| component.name.clone())
+            .unwrap_or_default(),
+        variant_id,
+    }
+}
+
 /// Select a variant for one provider: prefer a parity-grouped variant, then
 /// the smallest declared byte size (SPEC-0005 §5.5 step 2).
 #[must_use]

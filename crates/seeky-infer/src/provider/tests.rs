@@ -726,6 +726,7 @@ fn review_required_ep_is_refused_even_with_the_model_licence_flag() {
             device_index: 0,
         },
         reason: ProviderRefusal::LicenceRefused,
+        scope: None,
     };
     assert!(matches!(
         refused,
@@ -831,6 +832,7 @@ fn provider_event_sink_receives_every_event() {
     let event = ProviderEvent::ProviderRefused {
         provider: ProviderId::cpu(),
         reason: ProviderRefusal::NotProvisioned,
+        scope: None,
     };
     log.emit(event.clone());
     assert_eq!(sink.events.lock().expect("sink").clone(), vec![event]);
@@ -876,6 +878,17 @@ fn every_event() -> Vec<ProviderEvent> {
         ProviderEvent::ProviderRefused {
             provider: npu,
             reason: ProviderRefusal::ParityFailed,
+            scope: Some(seeky_core::RefusalScope {
+                model_id: "embed/fixture-mini/v1".to_string(),
+                revision: "2026.11.r1".to_string(),
+                component: "text".to_string(),
+                workload: Workload::Indexing,
+            }),
+        },
+        ProviderEvent::ProviderRefused {
+            provider: npu,
+            reason: ProviderRefusal::NotProvisioned,
+            scope: None,
         },
         ProviderEvent::GpuTierOffered { provider: npu },
         ProviderEvent::CompiledCacheHit {
@@ -894,6 +907,7 @@ fn every_event() -> Vec<ProviderEvent> {
 fn provider_diagnostics_roundtrips_every_variant() {
     let diagnostics = ProviderDiagnostics {
         schema_version: seeky_core::PROVIDER_DIAGNOSTICS_SCHEMA_VERSION,
+        first_seq: 41,
         events: every_event(),
     };
     let json = serde_json::to_string(&diagnostics).expect("serialize diagnostics");
@@ -929,22 +943,47 @@ fn provider_events_serialize_without_paths_or_content() {
     }
 }
 
-// SPEC-0012-R11
+// SPEC-0012-R11, R47: schema 2 carries `first_seq`, a scoped refusal names
+// its component and workload, and an unscoped refusal omits `scope`.
 #[test]
 fn provider_diagnostics_json_is_golden() {
+    let webgpu = ProviderId {
+        kind: ProviderKind::WebGpu,
+        supplier: EpSupplier::Native,
+        device_index: 0,
+    };
     let diagnostics = ProviderDiagnostics {
         schema_version: seeky_core::PROVIDER_DIAGNOSTICS_SCHEMA_VERSION,
-        events: vec![ProviderEvent::ProviderRefused {
-            provider: ProviderId {
-                kind: ProviderKind::OpenVino,
-                supplier: EpSupplier::Native,
-                device_index: 0,
+        first_seq: 7,
+        events: vec![
+            ProviderEvent::ProviderRefused {
+                provider: webgpu,
+                reason: ProviderRefusal::NotMeasured,
+                scope: Some(seeky_core::RefusalScope {
+                    model_id: "embed/fixture-mini/v1".to_string(),
+                    revision: "r1".to_string(),
+                    component: "text".to_string(),
+                    workload: Workload::Query,
+                }),
             },
-            reason: ProviderRefusal::NotProvisioned,
-        }],
+            ProviderEvent::ProviderRefused {
+                provider: ProviderId {
+                    kind: ProviderKind::OpenVino,
+                    supplier: EpSupplier::Native,
+                    device_index: 0,
+                },
+                reason: ProviderRefusal::NotProvisioned,
+                scope: None,
+            },
+        ],
     };
     let expected = concat!(
-        r#"{"schema_version":1,"events":[{"provider_refused":{"provider":"#,
+        r#"{"schema_version":2,"first_seq":7,"events":["#,
+        r#"{"provider_refused":{"provider":"#,
+        r#"{"kind":"webgpu","supplier":"native","device_index":0},"#,
+        r#""reason":"not_measured","scope":{"model_id":"embed/fixture-mini/v1","#,
+        r#""revision":"r1","component":"text","workload":"query"}}},"#,
+        r#"{"provider_refused":{"provider":"#,
         r#"{"kind":"openvino","supplier":"native","device_index":0},"#,
         r#""reason":"not_provisioned"}}]}"#
     );

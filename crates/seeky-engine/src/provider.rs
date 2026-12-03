@@ -17,10 +17,10 @@ use crate::{EngineError, Result};
 use seeky_core::{
     Backend, GovernorHint, HardwareProfile, MeasurementTable, PROVIDER_DIAGNOSTICS_SCHEMA_VERSION,
     PowerState, ProviderAvailability, ProviderDiagnostics, ProviderEvent, ProviderEventSink,
-    ProviderId, ProviderKind, ProviderPolicy, ProviderRefusal, ProviderState, Selection,
-    SelectionInputs, Workload, select_with,
+    ProviderId, ProviderKind, ProviderPolicy, ProviderRefusal, ProviderState, RefusalScope,
+    Selection, SelectionInputs, SequencedProviderEventSink, Workload, select_with,
 };
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 /// Upper bound on provider events the engine retains for the diagnostics
@@ -248,20 +248,72 @@ pub(crate) struct SessionDecision {
     pub(crate) indexing_policy: Option<ProviderPolicy>,
     /// The pure selection for each workload that was evaluated.
     pub(crate) selections: Vec<(Workload, Selection)>,
-    /// Refusals worth reporting through [`ProviderEvent::ProviderRefused`].
-    pub(crate) refusals: Vec<(ProviderId, ProviderRefusal)>,
+    /// Refusals worth reporting through [`ProviderEvent::ProviderRefused`],
+    /// each with the workload whose selection refused it (SPEC-0012-R47).
+    pub(crate) refusals: Vec<(Workload, ProviderId, ProviderRefusal)>,
 }
 
 impl SessionDecision {
     /// Non-text components still use a shared provider when serving both workloads.
     pub(crate) fn shared_policy(&self) -> ProviderPolicy {
-        match self.selections.as_slice() {
-            [(_, query), (_, indexing)] if query.chosen.kind != indexing.chosen.kind => {
-                ProviderPolicy::Explicit(ProviderKind::Cpu)
-            }
-            _ => self.policy,
+        if self.is_split() {
+            ProviderPolicy::Explicit(ProviderKind::Cpu)
+        } else {
+            self.policy
         }
     }
+
+    /// Whether both workloads were selected and chose different providers.
+    fn is_split(&self) -> bool {
+        matches!(
+            self.selections.as_slice(),
+            [(_, query), (_, indexing)] if query.chosen.kind != indexing.chosen.kind
+        )
+    }
+
+    /// The refusals of a component whose workloads share one session
+    /// configuration (every component but the text embedder, R52): the
+    /// selection refusals plus `WorkloadSplit` for each accelerator that won
+    /// one workload while [`Self::shared_policy`] serves CPU (SPEC-0012-R49).
+    pub(crate) fn shared_session_refusals(&self) -> Vec<(Workload, ProviderId, ProviderRefusal)> {
+        let mut refusals = self.refusals.clone();
+        if self.is_split() {
+            for (workload, selection) in &self.selections {
+                if selection.chosen.kind != ProviderKind::Cpu {
+                    refusals.push((*workload, selection.chosen, ProviderRefusal::WorkloadSplit));
+                }
+            }
+        }
+        refusals
+    }
+}
+
+/// The scoped `ProviderRefused` events of one load decision (SPEC-0012-R47).
+///
+/// `model_id`, `revision`, and `component` name the component about to load
+/// (its §5.16 selection key); each refusal keeps the workload its selection
+/// was for.
+pub(crate) fn refusal_events(
+    refusals: &[(Workload, ProviderId, ProviderRefusal)],
+    model_id: &str,
+    revision: &str,
+    component: &str,
+) -> Vec<ProviderEvent> {
+    refusals
+        .iter()
+        .map(
+            |(workload, provider, reason)| ProviderEvent::ProviderRefused {
+                provider: *provider,
+                reason: *reason,
+                scope: Some(RefusalScope {
+                    model_id: model_id.to_string(),
+                    revision: revision.to_string(),
+                    component: component.to_string(),
+                    workload: *workload,
+                }),
+            },
+        )
+        .collect()
 }
 
 /// Resolve the provider policy for a component about to be loaded.
@@ -332,18 +384,18 @@ pub(crate) fn session_decision(
             .map_or(ProviderKind::Cpu, |selection| selection.chosen.kind),
     );
 
-    let mut refusals: Vec<(ProviderId, ProviderRefusal)> = Vec::new();
-    for selection in std::iter::once(&query).chain(indexing.iter()) {
+    let mut selections = vec![(Workload::Query, query)];
+    selections.extend(indexing.map(|selection| (Workload::Indexing, selection)));
+
+    let mut refusals: Vec<(Workload, ProviderId, ProviderRefusal)> = Vec::new();
+    for (workload, selection) in &selections {
         for (provider, reason) in &selection.refused {
-            let entry = (*provider, *reason);
+            let entry = (*workload, *provider, *reason);
             if !refusals.contains(&entry) {
                 refusals.push(entry);
             }
         }
     }
-
-    let mut selections = vec![(Workload::Query, query)];
-    selections.extend(indexing.map(|selection| (Workload::Indexing, selection)));
 
     SessionDecision {
         policy,
@@ -407,23 +459,35 @@ pub(crate) fn cpu_only_availability() -> Vec<ProviderAvailability> {
 ///
 /// The engine installs one of these on the `seeky-infer` registry, so the
 /// shell's sink and the engine's diagnostics see the same stream
-/// (SPEC-0012 §4.3, R11).
+/// (SPEC-0012 §4.3, R11). Every event gets a process-monotonic sequence
+/// number when it is recorded (SPEC-0012-R47).
 #[derive(Default)]
 pub(crate) struct ProviderEvents {
-    events: Mutex<VecDeque<ProviderEvent>>,
-    sink: Mutex<Option<Arc<dyn ProviderEventSink>>>,
-    refusals: Mutex<HashSet<(ProviderId, ProviderRefusal)>>,
+    log: Mutex<EventLog>,
+    sink: Mutex<Option<Arc<dyn SequencedProviderEventSink>>>,
+}
+
+/// The retained events, each with its sequence number, and the next number.
+#[derive(Default)]
+struct EventLog {
+    events: VecDeque<(u64, ProviderEvent)>,
+    next_seq: u64,
 }
 
 impl ProviderEvents {
     /// Install the sink the shell provides; events emitted afterwards reach it.
-    pub(crate) fn install(&self, sink: Arc<dyn ProviderEventSink>) {
+    pub(crate) fn install(&self, sink: Arc<dyn SequencedProviderEventSink>) {
         if let Ok(mut slot) = self.sink.lock() {
             *slot = Some(sink);
         }
     }
 
-    /// Record one event, forward it to the shell sink, and bound the history.
+    /// Number one event, record it, bound the history, and forward it.
+    ///
+    /// The number is assigned under the retention lock and the event is
+    /// forwarded while that lock is held, so the shell receives events in
+    /// sequence order and a sequence number is never reused (SPEC-0012-R47).
+    /// The sink must not call back into this log.
     pub(crate) fn emit(&self, event: ProviderEvent) {
         // SPEC-0017-R8: selections and refusals reach the local log.
         crate::diagnostics::provider_event(&event);
@@ -432,45 +496,46 @@ impl ProviderEvents {
             .lock()
             .ok()
             .and_then(|slot| slot.as_ref().map(Arc::clone));
-        if let Some(sink) = sink {
-            sink.on_provider_event(&event);
-        }
-        if let Ok(mut events) = self.events.lock() {
-            if events.len() >= MAX_RETAINED_PROVIDER_EVENTS {
-                events.pop_front();
-            }
-            events.push_back(event);
-        }
-    }
-
-    /// Report one engine-side refusal once per process (§5.1: a refused state
-    /// is cached for the process, so one event per tuple is enough).
-    pub(crate) fn emit_refusal_once(&self, provider: ProviderId, reason: ProviderRefusal) {
-        if let Ok(mut seen) = self.refusals.lock()
-            && !seen.insert((provider, reason))
-        {
+        let Ok(mut log) = self.log.lock() else {
             return;
+        };
+        let seq = log.next_seq;
+        log.next_seq = seq.saturating_add(1);
+        if let Some(sink) = sink {
+            sink.on_provider_event(seq, &event);
         }
-        self.emit(ProviderEvent::ProviderRefused { provider, reason });
+        if log.events.len() >= MAX_RETAINED_PROVIDER_EVENTS {
+            log.events.pop_front();
+        }
+        log.events.push_back((seq, event));
     }
 
-    /// The versioned diagnostics envelope (SPEC-0012 §4.3).
+    /// Report every refusal of one load decision (SPEC-0012-R47).
+    ///
+    /// Called with each load decision, never deduplicated per process, so a
+    /// changed reason or an evicted event is reported again.
+    pub(crate) fn emit_all(&self, events: Vec<ProviderEvent>) {
+        for event in events {
+            self.emit(event);
+        }
+    }
+
+    /// The versioned diagnostics envelope (SPEC-0012 §4.3, R47).
     pub(crate) fn diagnostics(&self) -> ProviderDiagnostics {
-        let events = self
-            .events
-            .lock()
-            .map(|events| events.iter().cloned().collect())
-            .unwrap_or_default();
+        let Ok(log) = self.log.lock() else {
+            return ProviderDiagnostics::default();
+        };
         ProviderDiagnostics {
             schema_version: PROVIDER_DIAGNOSTICS_SCHEMA_VERSION,
-            events,
+            first_seq: log.events.front().map_or(log.next_seq, |(seq, _)| *seq),
+            events: log.events.iter().map(|(_, event)| event.clone()).collect(),
         }
     }
 
     /// Number of retained events.
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
-        self.events.lock().map(|events| events.len()).unwrap_or(0)
+        self.log.lock().map(|log| log.events.len()).unwrap_or(0)
     }
 }
 

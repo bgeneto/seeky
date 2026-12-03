@@ -742,6 +742,10 @@ pub struct SessionConfig {
     pub indexing_max_batch_tokens: usize,
     pub truncation_dimension: Option<u32>,
     pub allow_review_required_license: bool,
+    /// A measurement-purpose load (the speed test): its sessions are probes,
+    /// so the provider layer reports no `ProviderSelected` for them
+    /// (SPEC-0012-R50). `false` for every load that serves.
+    pub measurement: bool,
 }
 
 impl Default for SessionConfig {
@@ -756,6 +760,7 @@ impl Default for SessionConfig {
             indexing_max_batch_tokens: 8192,
             truncation_dimension: None,
             allow_review_required_license: false,
+            measurement: false,
         }
     }
 }

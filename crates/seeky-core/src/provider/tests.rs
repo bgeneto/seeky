@@ -154,10 +154,12 @@ fn provider_refusal_is_ordered_and_hashable() {
         ProviderRefusal::PowerPolicy,
         ProviderRefusal::LoadFailed,
         ProviderRefusal::LicenceRefused,
+        ProviderRefusal::NotMeasured,
+        ProviderRefusal::WorkloadSplit,
     ] {
         assert!(set.insert(refusal), "{refusal:?} is distinct");
     }
-    assert_eq!(set.len(), 9);
+    assert_eq!(set.len(), 11);
 }
 
 fn profile(power: PowerState, gpus: Vec<GpuInfo>, npus: Vec<NpuInfo>) -> HardwareProfile {
@@ -230,10 +232,81 @@ fn auto_is_cpu_only_without_measurements() {
         GovernorHint::default(),
     );
     assert_eq!(selection.chosen, ProviderId::cpu());
+    // SPEC-0012-R48: never measured is reported as such, not as slower.
     assert!(
         selection
             .refused
-            .contains(&(npu(), ProviderRefusal::NotFasterThanCpu))
+            .contains(&(npu(), ProviderRefusal::NotMeasured))
+    );
+}
+
+fn webgpu_selection(cpu_us: Option<u64>, webgpu_us: Option<u64>) -> Selection {
+    let mut fixture =
+        Fixture::new().with(provider(ProviderKind::WebGpu, 0, ProviderState::Eligible));
+    if let Some(us) = cpu_us {
+        fixture = fixture.measured(measurement(
+            ProviderKind::Cpu,
+            0,
+            Workload::Query,
+            query_latency(us),
+            EnergySample::unavailable(),
+        ));
+    }
+    if let Some(us) = webgpu_us {
+        fixture = fixture.measured(measurement(
+            ProviderKind::WebGpu,
+            0,
+            Workload::Query,
+            query_latency(us),
+            EnergySample::unavailable(),
+        ));
+    }
+    fixture.select(
+        Workload::Query,
+        ProviderPolicy::Auto,
+        PowerState::Ac,
+        GovernorHint::default(),
+    )
+}
+
+fn webgpu_id() -> ProviderId {
+    ProviderId {
+        kind: ProviderKind::WebGpu,
+        supplier: EpSupplier::Native,
+        device_index: 0,
+    }
+}
+
+// SPEC-0012-R48
+#[test]
+fn unmeasured_accelerator_is_refused_as_not_measured() {
+    let selection = webgpu_selection(Some(10_000), None);
+    assert_eq!(selection.chosen, ProviderId::cpu());
+    assert_eq!(
+        selection.refused,
+        vec![(webgpu_id(), ProviderRefusal::NotMeasured)]
+    );
+}
+
+// SPEC-0012-R48
+#[test]
+fn missing_cpu_baseline_is_refused_as_not_measured() {
+    let selection = webgpu_selection(None, Some(1_000));
+    assert_eq!(selection.chosen, ProviderId::cpu());
+    assert_eq!(
+        selection.refused,
+        vec![(webgpu_id(), ProviderRefusal::NotMeasured)]
+    );
+}
+
+// SPEC-0012-R48
+#[test]
+fn slower_measured_accelerator_is_refused_as_not_faster() {
+    let selection = webgpu_selection(Some(874), Some(3_238));
+    assert_eq!(selection.chosen, ProviderId::cpu());
+    assert_eq!(
+        selection.refused,
+        vec![(webgpu_id(), ProviderRefusal::NotFasterThanCpu)]
     );
 }
 
@@ -1045,6 +1118,17 @@ fn every_event() -> Vec<ProviderEvent> {
         ProviderEvent::ProviderRefused {
             provider: npu(),
             reason: ProviderRefusal::ParityFailed,
+            scope: Some(RefusalScope {
+                model_id: "embed/fixture-mini/v1".to_string(),
+                revision: REVISION.to_string(),
+                component: "text".to_string(),
+                workload: Workload::Indexing,
+            }),
+        },
+        ProviderEvent::ProviderRefused {
+            provider: npu(),
+            reason: ProviderRefusal::NotProvisioned,
+            scope: None,
         },
         ProviderEvent::GpuTierOffered {
             provider: ProviderId {
@@ -1081,8 +1165,13 @@ fn diagnostics_schema_version_covers_every_variant() {
             | ProviderEvent::CompiledCacheMiss { .. } => {}
         }
     }
-    assert_eq!(events.len(), 7, "every variant is covered");
-    assert_eq!(PROVIDER_DIAGNOSTICS_SCHEMA_VERSION, 1);
+    assert_eq!(
+        events.len(),
+        8,
+        "every variant, and a scoped and unscoped refusal"
+    );
+    // SPEC-0012-R47: the refusal scope and `first_seq` are schema 2.
+    assert_eq!(PROVIDER_DIAGNOSTICS_SCHEMA_VERSION, 2);
     assert_eq!(
         ProviderDiagnostics::default().schema_version,
         PROVIDER_DIAGNOSTICS_SCHEMA_VERSION
@@ -1166,4 +1255,39 @@ fn summarize_provider_benchmark_weights_geometric_mean_and_renormalizes() {
         summarize_provider_benchmark(&[(BenchmarkComponentKind::Embedder, 50.0, None)], 0.15, 100);
     assert_eq!(failed.winner, BenchmarkWinner::Cpu);
     assert_eq!(failed.weighted_speedup, 0.0);
+}
+
+// SPEC-0012-R47
+#[test]
+fn unscoped_refusal_omits_scope_in_json() {
+    let unscoped = ProviderEvent::ProviderRefused {
+        provider: npu(),
+        reason: ProviderRefusal::NotProvisioned,
+        scope: None,
+    };
+    let json = serde_json::to_string(&unscoped).expect("serializes");
+    assert!(
+        !json.contains("scope"),
+        "an absent scope is omitted: {json}"
+    );
+    let back: ProviderEvent = serde_json::from_str(&json).expect("parses");
+    assert_eq!(back, unscoped);
+
+    let scoped = ProviderEvent::ProviderRefused {
+        provider: npu(),
+        reason: ProviderRefusal::WorkloadSplit,
+        scope: Some(RefusalScope {
+            model_id: "m".to_string(),
+            revision: "r".to_string(),
+            component: "text".to_string(),
+            workload: Workload::Indexing,
+        }),
+    };
+    let json = serde_json::to_string(&scoped).expect("serializes");
+    assert!(json.contains("\"workload\":\"indexing\""), "{json}");
+    assert!(json.contains("\"workload_split\""), "{json}");
+    assert_eq!(
+        serde_json::from_str::<ProviderEvent>(&json).expect("parses"),
+        scoped
+    );
 }

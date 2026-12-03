@@ -50,9 +50,10 @@ pub use seeky_core::{
     ProviderBenchmarkReport, ProviderDiagnostics, ProviderEvent, ProviderEventSink, ProviderId,
     ProviderKind, ProviderPolicy, ProviderRefusal, ProviderState, ProvisionCapabilities,
     QueryCacheConfig, QueryEmbeddingProbe, QueryEmbeddingTiming, RankedOutcome, RankingDiagnostics,
-    ReindexScope, Root, RootCoverage, RootId, SearchHit, SearchMode, SearchOptions, SearchOutcome,
-    SearchRequest, SearchResponse, SearchSessionOptions, SearchStage, SearchTelemetry,
-    SearchUpdate, SessionId, StageTiming, Supersession, ThirdPartyNotices, Workload,
+    RefusalScope, ReindexScope, Root, RootCoverage, RootId, SearchHit, SearchMode, SearchOptions,
+    SearchOutcome, SearchRequest, SearchResponse, SearchSessionOptions, SearchStage,
+    SearchTelemetry, SearchUpdate, SequencedProviderEventSink, SessionId, StageTiming,
+    Supersession, ThirdPartyNotices, Workload,
 };
 pub use seeky_provision::{
     AssetRepair, ProvisionEvent, ProvisionEventSink, ProvisionSnapshot, RepairOutcome,
