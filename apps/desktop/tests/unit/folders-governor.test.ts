@@ -221,4 +221,132 @@ describe("governor and lanes (SPEC-0014-R35)", () => {
     assert.equal(ac.onBattery, false);
     assert.equal(ac.batteryNoteKey, null);
   });
+
+  test("job_finished_and_backlog_drained_refresh_status_live", async () => {
+    // Regression: resumed semantic indexing and watcher jobs must update
+    // lane counts and coverage automatically from `index-event` without
+    // requiring the user to click Reindex.
+    const fake = fakeIndexingApi();
+    const controller = createIndexingController(fake.api, {
+      refreshIntervalMs: 10,
+    });
+    await controller.start();
+
+    const initialCalls = fake.calls.filter(
+      (call) => call.command === "get_index_status",
+    ).length;
+    assert.equal(initialCalls, 1);
+
+    // Update the fake engine snapshot to simulate semantic progress.
+    fake.setIndexView({
+      status: sampleIndexStatus({
+        lanes: [
+          {
+            lane: "fast",
+            pending: 0,
+            in_flight: 0,
+            failed: 0,
+            throughput_per_s: 0,
+            eta_s: null,
+            paused: null,
+          },
+          {
+            lane: "semantic",
+            pending: 5,
+            in_flight: 1,
+            failed: 0,
+            throughput_per_s: 4.5,
+            eta_s: 1,
+            paused: null,
+          },
+          {
+            lane: "visual",
+            pending: 0,
+            in_flight: 0,
+            failed: 0,
+            throughput_per_s: 0,
+            eta_s: null,
+            paused: null,
+          },
+        ],
+      }),
+      coverage: [
+        {
+          root_id: "root-1",
+          generation_id: 7,
+          passages_total: 1000,
+          passages_embedded: 600,
+          coverage: 0.6,
+        },
+      ],
+    });
+
+    // Rapid burst of job_finished events is coalesced into a throttled refresh.
+    fake.emitIndexEvent({ job_finished: { lane: "semantic", outcome: {} } });
+    fake.emitIndexEvent({ job_finished: { lane: "semantic", outcome: {} } });
+    fake.emitIndexEvent({ job_finished: { lane: "semantic", outcome: {} } });
+    await new Promise((resolve) => setTimeout(resolve, 35));
+
+    assert.equal(
+      controller.getState().index?.coverage[0].passages_embedded,
+      600,
+    );
+    const afterBurst = fake.calls.filter(
+      (call) => call.command === "get_index_status",
+    ).length;
+    assert.equal(afterBurst, 2, "burst coalesced to a single refresh");
+
+    // `backlog_drained` refreshes immediately without waiting for throttle.
+    fake.setIndexView({
+      status: sampleIndexStatus({
+        lanes: [
+          {
+            lane: "fast",
+            pending: 0,
+            in_flight: 0,
+            failed: 0,
+            throughput_per_s: 0,
+            eta_s: null,
+            paused: null,
+          },
+          {
+            lane: "semantic",
+            pending: 0,
+            in_flight: 0,
+            failed: 0,
+            throughput_per_s: 0,
+            eta_s: null,
+            paused: null,
+          },
+          {
+            lane: "visual",
+            pending: 0,
+            in_flight: 0,
+            failed: 0,
+            throughput_per_s: 0,
+            eta_s: null,
+            paused: null,
+          },
+        ],
+      }),
+      coverage: [
+        {
+          root_id: "root-1",
+          generation_id: 7,
+          passages_total: 1000,
+          passages_embedded: 1000,
+          coverage: 1.0,
+        },
+      ],
+    });
+    fake.emitIndexEvent({ backlog_drained: { lane: "semantic" } });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+
+    assert.equal(
+      controller.getState().index?.coverage[0].passages_embedded,
+      1000,
+    );
+    assert.equal(controller.getState().index?.status.lanes[1].pending, 0);
+    controller.stop();
+  });
 });

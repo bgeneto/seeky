@@ -18,7 +18,7 @@ use seeky_core::{
     GenerationState, IndexError, IndexKind, JobErrorKind, JobId, JobOutcome, Modality, NewJob,
     RootId, StoreComponent,
 };
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -218,11 +218,12 @@ pub(crate) struct InFlight {
     reply: Sender<std::result::Result<ChangeSeq, StoreError>>,
 }
 
-/// Per-command or per-batch exact deltas for `files` and `passages` row counts.
-#[derive(Clone, Copy, Debug, Default)]
+/// Per-command or per-batch exact deltas for `files`, `passages`, and per-instance `vector_entries` counts.
+#[derive(Clone, Debug, Default)]
 struct UnitDelta {
     files: i64,
     passages: i64,
+    vectors: BTreeMap<i64, i64>,
     recount: bool,
     queue_changed: bool,
 }
@@ -231,6 +232,9 @@ impl UnitDelta {
     fn fold(&mut self, other: Self) {
         self.files += other.files;
         self.passages += other.passages;
+        for (instance_id, delta) in other.vectors {
+            *self.vectors.entry(instance_id).or_insert(0) += delta;
+        }
         self.recount |= other.recount;
         self.queue_changed |= other.queue_changed;
     }
@@ -247,6 +251,10 @@ pub(crate) struct WriterState {
     /// `apply_units` runs in O(1) instead of O(N) table scans on every commit.
     file_count: Option<i64>,
     passage_count: Option<i64>,
+    /// Cached exact `COUNT(*) FROM vector_entries WHERE instance_id = ?` per
+    /// instance id so `CommitEmbeddings` never rescans `vector_entries` on
+    /// every commit.
+    vector_counts: BTreeMap<i64, i64>,
 }
 
 /// Run the writer loop until shutdown, draining the queue on the way out.
@@ -459,7 +467,7 @@ fn process_batch(inner: &Arc<StoreInner>, state: &mut WriterState, batch: Vec<In
         &touched,
         &touched_vectors,
         &outbox,
-        batch_delta,
+        &batch_delta,
     ) {
         Ok(new_seq) => {
             if inner.hooks.fail_point == Some(FailPoint::AfterSqliteCommit) {
@@ -502,7 +510,7 @@ fn commit_batch(
     touched: &BTreeSet<i64>,
     touched_vectors: &BTreeSet<i64>,
     outbox: &[(i64, UnitKind, i64, &'static str)],
-    delta: UnitDelta,
+    delta: &UnitDelta,
 ) -> Result<ChangeSeq> {
     let new_seq = ChangeSeq(state.commit_seq.saturating_add(1));
     if state.fail_sqlite_full {
@@ -516,7 +524,7 @@ fn commit_batch(
         // Parks the writer inside its transaction (SPEC-0006-R9 test).
         hook();
     }
-    let next_counts = if !touched.is_empty() || !touched_vectors.is_empty() {
+    let (next_counts, next_vector_counts) = if !touched.is_empty() || !touched_vectors.is_empty() {
         let (files, passages) = if !delta.recount
             && let (Some(f), Some(p)) = (state.file_count, state.passage_count)
         {
@@ -532,14 +540,40 @@ fn commit_batch(
                 .map_err(sqlite_to_store_error)?;
             (files, passages)
         };
-        db::apply_units(&state.conn, touched, touched_vectors, files, passages)?;
-        Some((files, passages))
+        let mut vector_counts = BTreeMap::new();
+        for &instance_id in touched_vectors {
+            let count = if !delta.recount
+                && let Some(&cached) = state.vector_counts.get(&instance_id)
+            {
+                (cached + delta.vectors.get(&instance_id).copied().unwrap_or(0)).max(0)
+            } else {
+                let mut stmt = state
+                    .conn
+                    .prepare_cached("SELECT COUNT(*) FROM vector_entries WHERE instance_id = ?1")
+                    .map_err(sqlite_to_store_error)?;
+                stmt.query_row(params![instance_id], |row| row.get::<_, i64>(0))
+                    .map_err(sqlite_to_store_error)?
+            };
+            vector_counts.insert(instance_id, count);
+        }
+        db::apply_units(
+            &state.conn,
+            touched,
+            touched_vectors,
+            files,
+            passages,
+            &vector_counts,
+        )?;
+        (Some((files, passages)), vector_counts)
     } else if delta.recount {
-        None
+        (None, BTreeMap::new())
     } else if let (Some(f), Some(p)) = (state.file_count, state.passage_count) {
-        Some(((f + delta.files).max(0), (p + delta.passages).max(0)))
+        (
+            Some(((f + delta.files).max(0), (p + delta.passages).max(0))),
+            BTreeMap::new(),
+        )
     } else {
-        None
+        (None, BTreeMap::new())
     };
     crate::schema::write_commit_seq(&state.conn, new_seq.0)?;
     for (instance_id, unit_kind, unit_id, op) in outbox {
@@ -581,6 +615,12 @@ fn commit_batch(
     } else if delta.recount {
         state.file_count = None;
         state.passage_count = None;
+    }
+    if delta.recount {
+        state.vector_counts.clear();
+    }
+    for (instance_id, count) in next_vector_counts {
+        state.vector_counts.insert(instance_id, count);
     }
     if delta.queue_changed {
         inner.job_queue_seq.fetch_add(1, Ordering::Release);
@@ -723,6 +763,7 @@ fn apply_one(
                 jobs_done,
                 touched_vectors,
                 outbox,
+                delta,
             )
         }
         WriteCommand::CacheEmbeddings {
@@ -767,11 +808,13 @@ fn apply_one(
             Ok(())
         }
         WriteCommand::Abandon(id) => {
+            delta.recount = true;
             let lifecycle = generations::abandon(conn, *id)?;
             events.extend(lifecycle);
             Ok(())
         }
         WriteCommand::CollectGarbage => {
+            delta.recount = true;
             let lifecycle = generations::collect_garbage(
                 conn,
                 &inner.index_dir,
@@ -1130,19 +1173,22 @@ fn write_cache(
     embed_key: &[u8; 32],
     values: &[f32],
 ) -> Result<()> {
-    conn.execute(
-        "INSERT OR IGNORE INTO embedding_cache(
-           space_key, embed_key, encoding, dimension, vector, created_at
-         ) VALUES (?1, ?2, 'f32le', ?3, ?4, ?5)",
-        params![
+    let mut statement = conn
+        .prepare_cached(
+            "INSERT OR IGNORE INTO embedding_cache(
+               space_key, embed_key, encoding, dimension, vector, created_at
+             ) VALUES (?1, ?2, 'f32le', ?3, ?4, ?5)",
+        )
+        .map_err(sqlite_to_store_error)?;
+    statement
+        .execute(params![
             space_key,
             embed_key.as_slice(),
             i64::try_from(values.len()).unwrap_or(i64::MAX),
             encode_f32(values),
             db::now_secs()
-        ],
-    )
-    .map_err(sqlite_to_store_error)?;
+        ])
+        .map_err(sqlite_to_store_error)?;
     Ok(())
 }
 
@@ -1194,6 +1240,8 @@ fn delete_file(
                 .map_err(sqlite_to_store_error)?;
             if removed > 0 {
                 touched_vectors.insert(instance.id);
+                *delta.vectors.entry(instance.id).or_insert(0) -=
+                    i64::try_from(removed).unwrap_or(0);
                 if instance.location != "sqlite" {
                     outbox.push((instance.id, UnitKind::Passage, *passage_id, "delete"));
                 }
@@ -1305,6 +1353,7 @@ fn commit_embeddings(
     jobs_done: &[JobId],
     touched_vectors: &mut BTreeSet<i64>,
     outbox: &mut Vec<(i64, UnitKind, i64, &'static str)>,
+    delta: &mut UnitDelta,
 ) -> Result<()> {
     let components: Vec<VectorInstanceRow> = {
         require_pending_jobs(conn, jobs_done)?;
@@ -1362,20 +1411,39 @@ fn commit_embeddings(
             // (SPEC-0007 §5.5, R24).
             let embed_key = *blake3::hash(entry.input.as_bytes()).as_bytes();
             write_cache(conn, &space_key, &embed_key, &entry.values)?;
-            conn.execute(
-                "INSERT OR REPLACE INTO vector_entries(instance_id, unit_kind, unit_id, embed_key)
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![
+            let unit_kind_str = match entry.unit {
+                seeky_core::UnitRef::Passage(_) => UnitKind::Passage.as_str(),
+                seeky_core::UnitRef::Visual(_) => UnitKind::Visual.as_str(),
+            };
+            let inserted = conn
+                .prepare_cached(
+                    "INSERT OR IGNORE INTO vector_entries(instance_id, unit_kind, unit_id, embed_key)
+                     VALUES (?1, ?2, ?3, ?4)",
+                )
+                .map_err(sqlite_to_store_error)?
+                .execute(params![
                     instance.id,
-                    match entry.unit {
-                        seeky_core::UnitRef::Passage(_) => UnitKind::Passage.as_str(),
-                        seeky_core::UnitRef::Visual(_) => UnitKind::Visual.as_str(),
-                    },
+                    unit_kind_str,
                     entry.unit.id(),
                     embed_key.as_slice()
-                ],
-            )
-            .map_err(sqlite_to_store_error)?;
+                ])
+                .map_err(sqlite_to_store_error)?;
+            if inserted > 0 {
+                *delta.vectors.entry(instance.id).or_insert(0) += 1;
+            } else {
+                conn.prepare_cached(
+                    "UPDATE vector_entries SET embed_key = ?4
+                     WHERE instance_id = ?1 AND unit_kind = ?2 AND unit_id = ?3",
+                )
+                .map_err(sqlite_to_store_error)?
+                .execute(params![
+                    instance.id,
+                    unit_kind_str,
+                    entry.unit.id(),
+                    embed_key.as_slice()
+                ])
+                .map_err(sqlite_to_store_error)?;
+            }
             touched_vectors.insert(instance.id);
             if instance.location != "sqlite" {
                 outbox.push((
@@ -1428,6 +1496,7 @@ pub(crate) fn writer_state(
         fail_sqlite_full,
         file_count: None,
         passage_count: None,
+        vector_counts: BTreeMap::new(),
     }
 }
 

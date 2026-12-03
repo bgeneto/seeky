@@ -224,6 +224,7 @@ struct Inner {
     metrics: Arc<IndexMetrics>,
     memory: Arc<dyn crate::indexing::MemoryGauge>,
     intake: SyncSender<Intake>,
+    intake_rx: Mutex<Option<Receiver<Intake>>>,
     trackers: Mutex<Vec<Arc<ScopeTracker>>>,
     /// In-flight jobs and their lanes, so the status reports each lane's own
     /// count (SPEC-0007-R14).
@@ -245,9 +246,13 @@ pub struct Scheduler {
 }
 
 impl Scheduler {
-    /// Start the ingest and lane threads.
+    /// Construct the scheduler without spawning its background threads yet.
+    ///
+    /// Call [`Self::start_threads`] once every closure the executor holds (such
+    /// as the lazy embedder source) is bound, so no lane can claim a job before
+    /// engine state is wired.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn start(
+    pub(crate) fn new_unstarted(
         store: Store,
         governor: Arc<Governor>,
         executor: Arc<dyn LaneExecutor>,
@@ -272,6 +277,7 @@ impl Scheduler {
             metrics,
             memory,
             intake,
+            intake_rx: Mutex::new(Some(receiver)),
             trackers: Mutex::new(Vec::new()),
             in_flight: Mutex::new(std::collections::HashMap::new()),
             rates: Mutex::new(Default::default()),
@@ -280,8 +286,21 @@ impl Scheduler {
             reconcile,
             threads: Mutex::new(Vec::new()),
         });
+        Scheduler { inner }
+    }
+
+    /// Spawn the ingest, lane, and disk-pressure threads. Idempotent: a second
+    /// call after the threads are running is a no-op.
+    pub(crate) fn start_threads(&self) {
+        let receiver = match self.inner.intake_rx.lock() {
+            Ok(mut slot) => slot.take(),
+            Err(_) => None,
+        };
+        let Some(receiver) = receiver else {
+            return;
+        };
         let mut threads = Vec::new();
-        let ingest_inner = inner.clone();
+        let ingest_inner = self.inner.clone();
         if let Ok(handle) = std::thread::Builder::new()
             .name("seeky-index-ingest".to_string())
             .spawn(move || ingest_loop(&ingest_inner, &receiver))
@@ -289,7 +308,7 @@ impl Scheduler {
             threads.push(handle);
         }
         for lane in [Lane::Fast, Lane::Semantic] {
-            let lane_inner = inner.clone();
+            let lane_inner = self.inner.clone();
             if let Ok(handle) = std::thread::Builder::new()
                 .name(format!("seeky-index-{}", lane.as_str()))
                 .spawn(move || lane_loop(&lane_inner, lane))
@@ -299,17 +318,49 @@ impl Scheduler {
         }
         // Disk pressure pauses both lanes and resumes them on a backoff
         // (SPEC-0007-R33): a paused pipeline never retries in a tight loop.
-        let disk_inner = inner.clone();
+        let disk_inner = self.inner.clone();
         if let Ok(handle) = std::thread::Builder::new()
             .name("seeky-index-disk".to_string())
             .spawn(move || disk_loop(&disk_inner))
         {
             threads.push(handle);
         }
-        if let Ok(mut slot) = inner.threads.lock() {
+        if let Ok(mut slot) = self.inner.threads.lock() {
             *slot = threads;
         }
-        Scheduler { inner }
+    }
+
+    /// Start the ingest and lane threads.
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn start(
+        store: Store,
+        governor: Arc<Governor>,
+        executor: Arc<dyn LaneExecutor>,
+        events: Arc<EventBus>,
+        control: Control,
+        clock: Arc<dyn Clock>,
+        config: SchedulerConfig,
+        code_indexing: Arc<AtomicBool>,
+        metrics: Arc<IndexMetrics>,
+        memory: Arc<dyn crate::indexing::MemoryGauge>,
+        reconcile: Arc<super::ReconcileCoordinator>,
+    ) -> Scheduler {
+        let scheduler = Self::new_unstarted(
+            store,
+            governor,
+            executor,
+            events,
+            control,
+            clock,
+            config,
+            code_indexing,
+            metrics,
+            memory,
+            reconcile,
+        );
+        scheduler.start_threads();
+        scheduler
     }
 
     /// Subscribe to typed indexer events (SPEC-0007-R35).
@@ -715,7 +766,7 @@ fn ingest_loop(inner: &Arc<Inner>, receiver: &Receiver<Intake>) {
                     break;
                 }
                 if let Err(error) = ingest_change(inner, change) {
-                    let _ = error;
+                    tracing::warn!(error = ?error, "watcher change ingest failed");
                     inner.events.emit(IndexerEvent::Progress {
                         lane: Lane::Fast,
                         done: 0,
@@ -898,14 +949,7 @@ fn absolute_path(root: &str, rel_path: &str) -> PathBuf {
 }
 
 fn rel_path_of(root: &Path, path: &Path) -> RelPath {
-    let relative = path.strip_prefix(root).unwrap_or(path);
-    RelPath(
-        relative
-            .components()
-            .map(|component| component.as_os_str().to_string_lossy().to_string())
-            .collect::<Vec<_>>()
-            .join("/"),
-    )
+    crate::indexer::relative_rel_path(root, path)
 }
 
 /// Walk one root and enqueue only the differences (SPEC-0007-R27 shape; the
@@ -2310,5 +2354,91 @@ mod tests {
             !eta_offered(Lane::Semantic, false, &idle, 1),
             "semantic waits on the fast lane while it has ready jobs"
         );
+    }
+
+    #[test]
+    fn unstarted_scheduler_waits_for_start_threads_before_claiming()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Regression: `Engine::open` must bind `engine_state` before any lane
+        // thread can claim a pending semantic job.
+        let dir = TestDir::new("unstarted")?;
+        let store = Store::open(
+            seeky_store::StoreConfig::new(dir.0.clone()),
+            Arc::new(seeky_store::VolumeDiskSpace::new(dir.0.clone())),
+        )?;
+        let root_path = dir.join("root");
+        std::fs::create_dir_all(&root_path)?;
+        store
+            .writer()
+            .submit(WriteCommand::AddRoot {
+                path: root_path.to_string_lossy().to_string(),
+            })?
+            .wait()?;
+        let root_id = store.read()?.list_roots()?[0].id.clone();
+        store
+            .writer()
+            .submit(WriteCommand::EnqueueJobs(vec![NewJob {
+                root_id,
+                rel_path: RelPath("note.txt".into()),
+                lane: Lane::Fast,
+                trigger: JobTrigger::BulkScan,
+                priority: 10,
+                generation: GenerationId(0),
+                enqueued_at_ms: 1_000,
+            }]))?
+            .wait()?;
+
+        let executor = Arc::new(ScriptedExecutor::new(Vec::new(), Reply::Done, None));
+        let control = Control::new();
+        let events = Arc::new(EventBus::default());
+        let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(1_000));
+        let governor = Governor::new(
+            seeky_core::GovernorCeilings::default(),
+            Arc::new(crate::indexing::SystemPower),
+            Arc::new(crate::indexing::CpuOnlyProvider),
+            events.clone(),
+            control.clone(),
+            clock.clone(),
+            false,
+        );
+        let code_indexing = Arc::new(AtomicBool::new(false));
+        let reconcile = crate::indexing::ReconcileCoordinator::new(
+            store.clone(),
+            governor.clone(),
+            events.clone(),
+            clock.clone(),
+            crate::indexing::ReconcileConfig::default(),
+            Arc::clone(&code_indexing),
+        );
+        let scheduler = Scheduler::new_unstarted(
+            store.clone(),
+            governor,
+            executor.clone(),
+            events,
+            control,
+            clock,
+            SchedulerConfig {
+                poll_ms: 5,
+                ..SchedulerConfig::default()
+            },
+            code_indexing,
+            Arc::new(IndexMetrics::default()),
+            Arc::new(crate::indexing::UnknownMemory),
+            reconcile,
+        );
+
+        // Before `start_threads`, no lane thread exists to claim the job.
+        assert_eq!(executor.calls(), 0);
+        assert_eq!(scheduler.status().lanes[0].pending, 1);
+
+        scheduler.start_threads();
+        // Calling a second time is a harmless no-op.
+        scheduler.start_threads();
+        assert!(wait_until(|| executor.calls() == 1));
+        assert!(wait_until(|| scheduler.status().lanes[0].pending == 0));
+
+        scheduler.shutdown(Duration::from_secs(2));
+        store.shutdown()?;
+        Ok(())
     }
 }

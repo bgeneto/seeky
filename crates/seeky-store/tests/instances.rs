@@ -205,3 +205,86 @@ fn lexical_serves_while_vector_instance_rebuilds() -> TestResult {
     assert_eq!(filename_passage_ids(&snapshot, "alpha", 10)?.len(), 1);
     Ok(())
 }
+
+#[test]
+fn cached_vector_unit_counts_stay_exact_across_inserts_replaces_and_deletes() -> TestResult {
+    // Regression: WriterState caches per-instance vector_entries counts to
+    // avoid O(N) COUNT(*) scans on every CommitEmbeddings; verify exactness
+    // across inserts, duplicate/replace upserts, and file deletions.
+    let test_dir = TestDir::new()?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let store = open(&test_dir)?;
+    let generation = store.ensure_text_generation(semantic_recipe(4))?;
+    let root_id = add_root(&store, &corpus)?;
+
+    let p1 = corpus.join("one.txt");
+    let p2 = corpus.join("two.txt");
+    write_file_with_vector(
+        &store,
+        &root_id,
+        &p1,
+        "one",
+        "alpha passage one",
+        vec![1.0, 0.0, 0.0, 0.0],
+    )?;
+    write_file_with_vector(
+        &store,
+        &root_id,
+        &p2,
+        "two",
+        "beta passage two",
+        vec![0.0, 1.0, 0.0, 0.0],
+    )?;
+
+    let read_vector_units = |dir: &TestDir| -> i64 {
+        raw(dir)
+            .query_row(
+                "SELECT units FROM index_instances WHERE kind = 'vector' LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    let actual_vector_rows = |dir: &TestDir| -> i64 {
+        raw(dir)
+            .query_row("SELECT COUNT(*) FROM vector_entries", [], |row| row.get(0))
+            .unwrap()
+    };
+
+    assert_eq!(read_vector_units(&test_dir), 2);
+    assert_eq!(actual_vector_rows(&test_dir), 2);
+
+    // Re-committing a vector for an existing passage updates in place (delta 0).
+    let file_one = store
+        .read()?
+        .file_id_by_rel_path(&root_id, "one.txt")?
+        .expect("one.txt exists");
+    let passage_one = store.read()?.passages_for_file(file_one)?[0].id;
+    store
+        .writer()
+        .submit(seeky_store::WriteCommand::CommitEmbeddings {
+            generation,
+            entries: vec![seeky_store::EmbeddedUnit {
+                unit: seeky_core::UnitRef::Passage(seeky_core::PassageId(passage_one)),
+                parity_group: String::new(),
+                input: "alpha passage one updated".into(),
+                values: vec![0.5, 0.5, 0.0, 0.0],
+            }],
+            jobs_done: Vec::new(),
+        })?
+        .wait()?;
+    assert_eq!(read_vector_units(&test_dir), 2);
+    assert_eq!(actual_vector_rows(&test_dir), 2);
+
+    // Deleting a file decrements the cached vector count accurately.
+    store
+        .writer()
+        .submit(seeky_store::WriteCommand::DeleteFile(file_one))?
+        .wait()?;
+    assert_eq!(read_vector_units(&test_dir), 1);
+    assert_eq!(actual_vector_rows(&test_dir), 1);
+
+    store.shutdown()?;
+    Ok(())
+}

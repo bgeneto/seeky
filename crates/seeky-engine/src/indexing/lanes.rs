@@ -46,6 +46,9 @@ pub struct FileLaneExecutor {
     /// The OCR step this lane runs for a file with no text layer
     /// (SPEC-0009-R22, D-0171). `None` when the engine opened without one.
     ocr: Option<Arc<super::OcrLane>>,
+    /// Last `(embedder_ptr, GovernorHint)` pushed to `TextEmbedder::apply_governor_hint`
+    /// so batch-size and thread hints actually take effect on startup and mode switches.
+    last_hint: std::sync::Mutex<Option<(usize, seeky_core::GovernorHint)>>,
 }
 
 impl FileLaneExecutor {
@@ -72,6 +75,24 @@ impl FileLaneExecutor {
             plan,
             control,
             ocr,
+            last_hint: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// Push `hint` to `embedder` whenever the embedder instance or the active
+    /// governor mode changed (SPEC-0007-R2/R3).
+    fn sync_embedder_hint(&self, embedder: &dyn TextEmbedder, hint: seeky_core::GovernorHint) {
+        let ptr = std::ptr::from_ref(embedder).cast::<()>() as usize;
+        let needs_update = self
+            .last_hint
+            .lock()
+            .ok()
+            .is_none_or(|slot| *slot != Some((ptr, hint)));
+        if needs_update
+            && embedder.apply_governor_hint(hint).is_ok()
+            && let Ok(mut slot) = self.last_hint.lock()
+        {
+            *slot = Some((ptr, hint));
         }
     }
 
@@ -506,7 +527,6 @@ impl FileLaneExecutor {
                 return super::BatchExecution::single(execution);
             }
         }
-        let hint = self.governor.hint();
         let mut embedded = 0u32;
         let mut cursor = 0_usize;
         while cursor < misses.len() {
@@ -517,8 +537,12 @@ impl FileLaneExecutor {
             if self.interrupted(job) {
                 return super::BatchExecution::single(JobExecution::interrupted());
             }
+            let hint = self.governor.hint();
+            self.sync_embedder_hint(embedder.as_ref(), hint);
+            let max_window = hint.indexing_max_batch_size.max(1);
             let window_texts: Vec<String> = misses[cursor..]
                 .iter()
+                .take(max_window)
                 .map(|index| inputs[*index].clone())
                 .collect();
             let window = plan_window(&window_texts, &hint);
@@ -992,5 +1016,138 @@ fn commit_failure(error: &seeky_store::StoreError, attempts: u32) -> JobExecutio
             reason: super::store_error_kind(error),
             attempts,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use seeky_core::{
+        ActiveModelDescriptor, GovernorCeilings, GovernorHint, GovernorMode, InferError, Modality,
+        ModelRole, Precision, ProviderKind, TaggedVector,
+    };
+    use std::sync::Mutex;
+
+    struct RecordingEmbedder {
+        descriptor: ActiveModelDescriptor,
+        hints: Mutex<Vec<GovernorHint>>,
+    }
+
+    impl RecordingEmbedder {
+        fn new() -> Self {
+            Self {
+                descriptor: ActiveModelDescriptor {
+                    role: ModelRole::Embedding,
+                    id: "recording-test".into(),
+                    revision: "rev1".into(),
+                    component: "text".into(),
+                    modality: Modality::Text,
+                    variant_id: "fp32".into(),
+                    precision: Precision::Fp32,
+                    provider: ProviderKind::Cpu,
+                    dimension: Some(4),
+                    space_id: Some("recording-space".into()),
+                    parity_group: Some("cpu".into()),
+                    tokenizer_revision: None,
+                    preprocessing: "none".into(),
+                    sha256: "0".repeat(64),
+                },
+                hints: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl TextEmbedder for RecordingEmbedder {
+        fn descriptor(&self) -> &ActiveModelDescriptor {
+            &self.descriptor
+        }
+
+        fn dimension(&self) -> u32 {
+            4
+        }
+
+        fn embed_query(&self, _text: &str) -> Result<TaggedVector, InferError> {
+            Ok(TaggedVector {
+                space_id: "recording-space".into(),
+                parity_group: Some("cpu".into()),
+                modality: Modality::Text,
+                values: vec![1.0, 0.0, 0.0, 0.0],
+            })
+        }
+
+        fn embed_passages(
+            &self,
+            passages: &[&str],
+            _cancel: &CancelToken,
+        ) -> Result<Vec<TaggedVector>, InferError> {
+            Ok(passages
+                .iter()
+                .map(|_| TaggedVector {
+                    space_id: "recording-space".into(),
+                    parity_group: Some("cpu".into()),
+                    modality: Modality::Text,
+                    values: vec![1.0, 0.0, 0.0, 0.0],
+                })
+                .collect())
+        }
+
+        fn apply_governor_hint(&self, hint: GovernorHint) -> Result<(), InferError> {
+            self.hints.lock().unwrap().push(hint);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn sync_embedder_hint_pushes_initial_and_full_speed_transitions_without_duplicates() {
+        let dir = std::env::temp_dir().join(format!("seeky-lanes-hint-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(
+            seeky_store::StoreConfig::new(dir.clone()),
+            Arc::new(seeky_store::VolumeDiskSpace::new(dir.clone())),
+        )
+        .unwrap();
+        let control = Control::new();
+        let governor = Governor::new(
+            GovernorCeilings::default(),
+            Arc::new(crate::indexing::SystemPower),
+            Arc::new(crate::indexing::CpuOnlyProvider),
+            Arc::new(crate::indexing::EventBus::default()),
+            control.clone(),
+            Arc::new(crate::indexing::SystemClock),
+            false,
+        );
+        let embedder = Arc::new(RecordingEmbedder::new());
+        let embedder_clone = Arc::clone(&embedder);
+        let executor = FileLaneExecutor::new(
+            store.clone(),
+            Arc::new(move || Some(Arc::clone(&embedder_clone) as Arc<dyn TextEmbedder>)),
+            governor.clone(),
+            Arc::new(IndexMetrics::default()),
+            Arc::new(seeky_extract::InProcessExtraction::new()),
+            false,
+            None,
+            control,
+            None,
+        );
+
+        let default_hint = governor.hint();
+        executor.sync_embedder_hint(embedder.as_ref(), default_hint);
+        // Repeating the same hint does not call `apply_governor_hint` again.
+        executor.sync_embedder_hint(embedder.as_ref(), default_hint);
+        assert_eq!(embedder.hints.lock().unwrap().as_slice(), &[default_hint]);
+
+        // Switching to FullSpeed pushes the enlarged batch/thread hint.
+        governor.set_mode(GovernorMode::FullSpeed).unwrap();
+        let full_hint = governor.hint();
+        assert!(full_hint.indexing_max_batch_size > default_hint.indexing_max_batch_size);
+        executor.sync_embedder_hint(embedder.as_ref(), full_hint);
+        assert_eq!(
+            embedder.hints.lock().unwrap().as_slice(),
+            &[default_hint, full_hint]
+        );
+
+        let _ = store.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

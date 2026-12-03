@@ -82,6 +82,14 @@ export interface IndexingController {
 /** How many provisioning events are folded into one progress view. */
 const PROVISION_EVENT_WINDOW = 64;
 
+/** Minimum interval between event-driven status refreshes while jobs stream in. */
+const DEFAULT_EVENT_REFRESH_INTERVAL_MS = 500;
+
+export type IndexingControllerOptions = {
+  /** Override the throttle window for event-driven status refreshes (tests). */
+  refreshIntervalMs?: number;
+};
+
 function initialState(): IndexingState {
   return {
     loaded: false,
@@ -107,12 +115,75 @@ function initialState(): IndexingState {
  */
 export function createIndexingController(
   api: IndexingApi & Partial<FirstRunApi>,
+  options: IndexingControllerOptions = {},
 ): IndexingController {
   let state = initialState();
   let started = false;
   const listeners = new Set<() => void>();
   const unlisteners: Unsubscribe[] = [];
   let provisionEvents: ProvisionEvent[] = [];
+  const refreshIntervalMs = Math.max(
+    0,
+    options.refreshIntervalMs ?? DEFAULT_EVENT_REFRESH_INTERVAL_MS,
+  );
+  let refreshInFlight = false;
+  let refreshQueued = false;
+  let lastRefreshAt = 0;
+  let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function clearRefreshTimer(): void {
+    if (refreshTimer !== null) {
+      clearTimeout(refreshTimer);
+      refreshTimer = null;
+    }
+  }
+
+  function runEventRefresh(): void {
+    if (!started || refreshInFlight) return;
+    refreshInFlight = true;
+    lastRefreshAt = Date.now();
+    void refresh().finally(() => {
+      refreshInFlight = false;
+      if (refreshQueued && started) {
+        refreshQueued = false;
+        scheduleEventRefresh(false);
+      }
+    });
+  }
+
+  function scheduleEventRefresh(immediate: boolean): void {
+    if (!started) return;
+    if (immediate) {
+      clearRefreshTimer();
+      if (refreshInFlight) {
+        refreshQueued = true;
+      } else {
+        runEventRefresh();
+      }
+      return;
+    }
+    const elapsed = Date.now() - lastRefreshAt;
+    if (
+      !refreshInFlight &&
+      refreshTimer === null &&
+      elapsed >= refreshIntervalMs
+    ) {
+      runEventRefresh();
+      return;
+    }
+    if (refreshTimer === null) {
+      const wait = Math.max(0, refreshIntervalMs - elapsed);
+      refreshTimer = setTimeout(() => {
+        refreshTimer = null;
+        if (!started) return;
+        if (refreshInFlight) {
+          refreshQueued = true;
+        } else {
+          runEventRefresh();
+        }
+      }, wait);
+    }
+  }
 
   function publish(next: IndexingState) {
     if (next === state) return;
@@ -121,6 +192,7 @@ export function createIndexingController(
   }
 
   async function refresh(): Promise<void> {
+    lastRefreshAt = Date.now();
     const [status, roots, index] = await Promise.allSettled([
       api.getStatus(),
       api.listRoots(),
@@ -297,19 +369,41 @@ export function createIndexingController(
       .catch(() => undefined);
   }
 
-  /** A `ModeChanged` reverts the control without a new command (R35). */
+  /**
+   * Handle live `IndexerEvent` push updates (SPEC-0014 §4.8.2):
+   * - `mode_changed` updates the governor synchronously without a command (R35).
+   * - Lane transitions (`lane_paused`, `lane_resumed`, `backlog_drained`,
+   *   `reconcile_finished`) refresh the status snapshot immediately.
+   * - Streaming work (`job_finished`, `progress`) triggers a throttled refresh
+   *   so resumed semantic indexing and watcher updates stay live without
+   *   flooding IPC.
+   */
   function applyIndexEvent(event: IndexEvent): void {
     if (event === null || typeof event !== "object") return;
     const changed = event.mode_changed;
-    if (!changed || !changed.status) return;
-    const governor = changed.status;
-    publish({
-      ...state,
-      governor,
-      index: state.index
-        ? { ...state.index, status: { ...state.index.status, governor } }
-        : state.index,
-    });
+    if (changed && changed.status) {
+      const governor = changed.status;
+      publish({
+        ...state,
+        governor,
+        index: state.index
+          ? { ...state.index, status: { ...state.index.status, governor } }
+          : state.index,
+      });
+      return;
+    }
+    if (
+      event.lane_paused !== undefined ||
+      event.lane_resumed !== undefined ||
+      event.backlog_drained !== undefined ||
+      event.reconcile_finished !== undefined
+    ) {
+      scheduleEventRefresh(true);
+      return;
+    }
+    if (event.job_finished !== undefined || event.progress !== undefined) {
+      scheduleEventRefresh(false);
+    }
   }
 
   async function setMode(mode: GovernorMode): Promise<void> {
@@ -436,6 +530,8 @@ export function createIndexingController(
     },
     stop() {
       started = false;
+      clearRefreshTimer();
+      refreshQueued = false;
       for (const off of unlisteners.splice(0)) off();
       listeners.clear();
     },

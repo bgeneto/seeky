@@ -523,6 +523,10 @@ struct Inner {
     /// it from the cache, and any committed write invalidates it by moving the
     /// commit sequence.
     extensions: Mutex<Option<(u64, Arc<Vec<String>>)>>,
+    /// Cooldown timestamp after a failed lazy model load, shared with the
+    /// semantic lane's `embedder_source` so provisioning or asset installation
+    /// can clear it immediately instead of waiting for `MODEL_LOAD_RETRY`.
+    model_load_last_failure: Arc<Mutex<Option<Instant>>>,
     /// The OCR step the semantic lane runs, and the engine a capability
     /// transition installs into it (SPEC-0009-R14, R22).
     ocr: Arc<crate::indexing::OcrLane>,
@@ -829,6 +833,19 @@ fn effective_policy(state: &Inner, backend: Backend) -> ProviderPolicy {
 fn session_config_for(policy: ProviderPolicy) -> SessionConfig {
     SessionConfig {
         provider_policy: policy,
+        ..SessionConfig::default()
+    }
+}
+
+fn session_config_with_hint(
+    policy: ProviderPolicy,
+    hint: seeky_core::GovernorHint,
+) -> SessionConfig {
+    SessionConfig {
+        provider_policy: policy,
+        indexing_intra_op_threads: hint.indexing_threads.max(1),
+        indexing_max_batch_size: hint.indexing_max_batch_size.max(1),
+        indexing_max_batch_tokens: hint.indexing_max_batch_tokens.max(1),
         ..SessionConfig::default()
     }
 }
@@ -1153,17 +1170,19 @@ fn ensure_engine(state: &Inner) -> Result<()> {
     let decision =
         session_decision_for(state, &registry, &settings, backend, &revision, &variant_id);
     report_provider_refusals(state, &decision);
-    let embedder =
-        match registry.load_text_embedder(&manifest, &session_config_for(decision.policy)) {
-            Ok(embedder) => embedder,
-            Err(error) => {
-                // Parity-on-load rejected the installed assets (SPEC-0005-R17):
-                // the semantic capability becomes `Failed` and keeps lexical search
-                // (SPEC-0013-R17, R21).
-                report_semantic_parity(state, backend, false);
-                return Err(error.into());
-            }
-        };
+    let hint = state.control.status().governor.hint();
+    let embedder = match registry
+        .load_text_embedder(&manifest, &session_config_with_hint(decision.policy, hint))
+    {
+        Ok(embedder) => embedder,
+        Err(error) => {
+            // Parity-on-load rejected the installed assets (SPEC-0005-R17):
+            // the semantic capability becomes `Failed` and keeps lexical search
+            // (SPEC-0013-R17, R21).
+            report_semantic_parity(state, backend, false);
+            return Err(error.into());
+        }
+    };
     let descriptor = embedder.descriptor().clone();
     *slot = Some(embedder);
     drop(slot);
@@ -1564,12 +1583,12 @@ impl Engine {
             ensure_semantic_generation(&store, embedder.descriptor(), analyzer_policy)?;
             // A build that a previous run left behind resumes here (R38).
             crate::generations::resume_build(&store)?;
-        } else if let Err(error) = crate::generations::backfill_active(&store) {
-            // Field bug F2: files the active generation has no vector for are
-            // queued before the lanes start; the queued rows are what load the
-            // model. A failure leaves the backlog for the next model load and
-            // never fails the open.
-            tracing::warn!(error = %error, "active-generation backfill failed at open");
+        } else if let Err(error) = crate::generations::resume_build(&store) {
+            // Field bug F2 / R38: resume an interrupted building generation or
+            // backfill files the active generation has no vector for before the
+            // lanes start; the queued rows are what load the model. A failure
+            // leaves the backlog for the next model load and never fails open.
+            tracing::warn!(error = %error, "semantic build resume/backfill failed at open");
         }
         let (
             backend,
@@ -1665,10 +1684,11 @@ impl Engine {
         // retried at most every `MODEL_LOAD_RETRY`.
         let engine_state: Arc<std::sync::OnceLock<std::sync::Weak<Inner>>> =
             Arc::new(std::sync::OnceLock::new());
+        let model_load_last_failure: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
         let embedder_source: EmbedderSource = {
             let slot = engine_slot.clone();
             let engine_state = engine_state.clone();
-            let last_failure: Mutex<Option<Instant>> = Mutex::new(None);
+            let last_failure = Arc::clone(&model_load_last_failure);
             Arc::new(move || {
                 if let Some(embedder) = slot.lock().ok().and_then(|slot| slot.clone()) {
                     return Some(embedder);
@@ -1724,7 +1744,7 @@ impl Engine {
                 }),
             ))
         });
-        let scheduler = Arc::new(Scheduler::start(
+        let scheduler = Arc::new(Scheduler::new_unstarted(
             store.clone(),
             governor.clone(),
             Arc::new(FileLaneExecutor::new(
@@ -1795,10 +1815,15 @@ impl Engine {
             analyzer_policy: RwLock::new(analyzer_policy),
             clock: RwLock::new(clock),
             extensions: Mutex::new(None),
+            model_load_last_failure,
             ocr,
             ocr_enabled: AtomicBool::new(ocr_enabled),
         });
         let _ = engine_state.set(Arc::downgrade(&inner));
+        // Start scheduler lanes only after `engine_state` is bound so the
+        // semantic lane can never race ahead of initialization and fail with
+        // `ModelUnavailable`.
+        inner.scheduler.start_threads();
         let engine = Engine {
             inner,
             lock: Arc::new(Mutex::new(Some(instance_lock))),
@@ -1941,6 +1966,17 @@ impl Engine {
             Ok(mut slot) => *slot = Some(link),
             Err(_) => tracing::warn!("provisioning link lock poisoned"),
         }
+        self.notify_model_assets_changed();
+    }
+
+    /// Clear any lazy-load failure cooldown, re-arm semantic jobs that failed
+    /// only because no model was available, and wake the lanes.
+    fn notify_model_assets_changed(&self) {
+        if let Ok(mut last) = self.inner.model_load_last_failure.lock() {
+            *last = None;
+        }
+        let _ = self.inner.scheduler.reenqueue_model_failures();
+        self.inner.scheduler.wake();
     }
 
     /// The current capability value (SPEC-0013-R17, R18; published by
@@ -2611,6 +2647,7 @@ impl Engine {
         // ADR-0049: the default set carries the CPU OCR pack; activate it now
         // so deferred OCR work runs without a restart.
         self.activate_installed_ocr();
+        self.notify_model_assets_changed();
         Ok(outcome)
     }
 
@@ -2631,6 +2668,7 @@ impl Engine {
             .repair(sink.as_ref())
             .map_err(|error| EngineError::ProvisionFailed(error.kind().as_str()))?;
         self.activate_installed_ocr();
+        self.notify_model_assets_changed();
         Ok(outcome)
     }
 

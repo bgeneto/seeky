@@ -1308,6 +1308,7 @@ pub(crate) fn apply_units(
     touched_vectors: &std::collections::BTreeSet<i64>,
     files: i64,
     passages: i64,
+    vector_counts: &std::collections::BTreeMap<i64, i64>,
 ) -> Result<()> {
     if touched_files.is_empty() && touched_vectors.is_empty() {
         return Ok(());
@@ -1323,14 +1324,15 @@ pub(crate) fn apply_units(
             .prepare_cached(
                 "UPDATE index_instances SET units = CASE kind
                    WHEN 'lexical' THEN ?1
-                   WHEN 'vector' THEN (SELECT COUNT(*) FROM vector_entries WHERE instance_id = ?2)
+                   WHEN 'vector' THEN ?3
                    ELSE units END
                  WHERE id = ?2",
             )
             .map_err(sqlite_to_store_error)?;
         for instance in touched_vectors {
+            let count = vector_counts.get(instance).copied().unwrap_or(0);
             update_instance
-                .execute(params![passages, instance])
+                .execute(params![passages, instance, count])
                 .map_err(sqlite_to_store_error)?;
         }
     }

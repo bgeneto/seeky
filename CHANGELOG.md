@@ -168,6 +168,30 @@ roadmap (§6), with the date.
   call each. `SEEKY_INDEX_BATCH_SIZE` lets `seeky-bench` sweep the batch size.
 
 ### Fixed
+- File-watcher events on Windows no longer get silently dropped when a
+  canonicalized root carries a `\\?\C:\…` verbatim disk prefix and the watcher
+  emits a plain `C:\…` path (or different casing): `relative_rel_path`,
+  `is_ignored_under`, and `root_relative` now normalize Windows verbatim disk
+  prefixes before stripping the root, so newly added or modified files in
+  watched folders are indexed automatically without clicking Reindex.
+- The Folders view now refreshes semantic coverage and lane counts live as
+  indexing runs or resumes after restart. `createIndexingController` previously
+  ignored `job_finished`, `progress`, `backlog_drained`, `lane_paused`,
+  `lane_resumed`, and `reconcile_finished` on `"index-event"`, leaving the UI
+  frozen on its startup snapshot until the user clicked Reindex.
+- Semantic indexing resumes reliably after restart or crash without racing
+  initialization: `Engine::open` now binds `engine_state` before starting the
+  scheduler threads, resumes interrupted `building` generations in addition to
+  backfilling active ones, and clears any lazy-load failure cooldown and
+  re-arms `ModelUnavailable` jobs when provisioning attaches or finishes
+  installing/repairing assets.
+- Semantic indexing throughput and scaling: `WriterState` now maintains O(1)
+  cached per-instance `vector_entries` counts instead of running
+  `SELECT COUNT(*)` over `vector_entries` on every `CommitEmbeddings`
+  transaction, `commit_embeddings` / `write_cache` use `prepare_cached`,
+  and `FileLaneExecutor` / `ensure_engine` now pass `GovernorHint` batch-size
+  and thread budgets (including Full Speed) to
+  `TextEmbedder::apply_governor_hint`.
 - Adding a folder now indexes it. Before, the folder was only registered and
   watched, so the files already in it were never scanned and the folder sat
   at "0 documents · ready to index" until a manual Reindex or a restart. Add

@@ -325,11 +325,76 @@ pub fn is_ignored(path: &Path) -> bool {
     ) || name.starts_with(".cache")
 }
 
+/// Strip a Windows verbatim disk prefix (`//?/C:/...` -> `C:/...`) after
+/// normalizing backslashes to forward slashes. UNC and device prefixes are
+/// never stripped (ADR-0052).
+fn strip_verbatim_disk(normalized: &str) -> &str {
+    if let Some(rest) = normalized.strip_prefix("//?/") {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            return rest;
+        }
+    }
+    normalized
+}
+
+/// Extract root-relative path segments when `path` is inside `root`, handling
+/// Windows verbatim disk prefixes (`\\?\C:\...` vs `C:\...`), mixed slashes,
+/// and case-insensitive root matching on Windows.
+fn relative_segments(root: &Path, path: &Path) -> Option<Vec<String>> {
+    if let Ok(relative) = path.strip_prefix(root) {
+        return Some(
+            relative
+                .components()
+                .map(|component| component.as_os_str().to_string_lossy().to_string())
+                .collect(),
+        );
+    }
+    let norm_root = root.to_string_lossy().replace('\\', "/");
+    let norm_path = path.to_string_lossy().replace('\\', "/");
+    let root_trimmed = strip_verbatim_disk(&norm_root);
+    let path_trimmed = strip_verbatim_disk(&norm_path);
+    let root_parts: Vec<&str> = root_trimmed
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect();
+    let path_parts: Vec<&str> = path_trimmed
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect();
+    if root_parts.is_empty() || path_parts.len() < root_parts.len() {
+        return None;
+    }
+    let prefix_matches = root_parts
+        .iter()
+        .zip(path_parts.iter())
+        .all(|(root_seg, path_seg)| {
+            if cfg!(windows) {
+                root_seg.eq_ignore_ascii_case(path_seg)
+                    || root_seg.to_lowercase() == path_seg.to_lowercase()
+            } else {
+                root_seg == path_seg
+            }
+        });
+    if !prefix_matches {
+        return None;
+    }
+    Some(
+        path_parts[root_parts.len()..]
+            .iter()
+            .map(|part| (*part).to_string())
+            .collect(),
+    )
+}
+
 /// Whether an absolute path lives under an ignored directory of its root.
 pub fn is_ignored_under(root: &Path, path: &Path) -> bool {
-    let relative = path.strip_prefix(root).unwrap_or(path);
-    relative
-        .components()
+    if let Some(segments) = relative_segments(root, path) {
+        return segments
+            .iter()
+            .any(|segment| is_ignored(Path::new(segment)));
+    }
+    path.components()
         .any(|component| is_ignored(Path::new(component.as_os_str())))
 }
 
@@ -337,10 +402,11 @@ pub fn is_ignored_under(root: &Path, path: &Path) -> bool {
 /// (SPEC-0002 §9.5.5).
 #[must_use]
 pub fn relative_rel_path(root: &Path, path: &Path) -> seeky_core::RelPath {
-    let relative = path.strip_prefix(root).unwrap_or(path);
+    if let Some(segments) = relative_segments(root, path) {
+        return seeky_core::RelPath(segments.join("/"));
+    }
     seeky_core::RelPath(
-        relative
-            .components()
+        path.components()
             .map(|component| component.as_os_str().to_string_lossy().to_string())
             .collect::<Vec<_>>()
             .join("/"),
@@ -362,6 +428,39 @@ mod tests {
                 .as_str()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn relative_path_strips_windows_verbatim_disk_prefix_mismatch() {
+        // Canonicalized Windows roots carry `\\?\C:\...` while watcher events
+        // often deliver plain `C:\...` paths; stripping must still produce a
+        // safe root-relative path instead of falling back to an absolute path.
+        let verbatim_root = Path::new(r"\\?\C:\Users\example\Work");
+        let plain_event = Path::new(r"C:\Users\example\Work\sub\report.pdf");
+        let rel = relative_rel_path(verbatim_root, plain_event);
+        assert_eq!(rel.as_str(), "sub/report.pdf");
+        assert!(rel.is_safe_root_relative());
+
+        // Reverse direction: plain root with verbatim event path.
+        let plain_root = Path::new(r"C:\Users\example\Work");
+        let verbatim_event = Path::new(r"\\?\C:\Users\example\Work\sub\report.pdf");
+        let rel_rev = relative_rel_path(plain_root, verbatim_event);
+        assert_eq!(rel_rev.as_str(), "sub/report.pdf");
+        assert!(rel_rev.is_safe_root_relative());
+
+        // Sibling directory sharing a string prefix must not match.
+        let sibling = Path::new(r"C:\Users\example\Work2\other.pdf");
+        assert!(!relative_rel_path(verbatim_root, sibling).is_safe_root_relative());
+
+        // `is_ignored_under` handles the same verbatim/plain mismatch.
+        assert!(is_ignored_under(
+            verbatim_root,
+            Path::new(r"C:\Users\example\Work\node_modules\a.txt")
+        ));
+        assert!(!is_ignored_under(
+            verbatim_root,
+            Path::new(r"C:\Users\example\Work\notes\a.txt")
+        ));
     }
 
     #[test]

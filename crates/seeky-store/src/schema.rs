@@ -806,10 +806,22 @@ fn copy_poc_rows(conn: &Connection) -> Result<()> {
 
 /// Root-relative path with `/` separators (SPEC-0002 section 9.5.5).
 pub(crate) fn root_relative(root: &str, path: &str) -> String {
+    fn strip_verbatim_disk(text: &str) -> &str {
+        if let Some(rest) = text.strip_prefix("//?/") {
+            let bytes = rest.as_bytes();
+            if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+                return rest;
+            }
+        }
+        text
+    }
     let normalized_path = path.replace('\\', "/");
     let normalized_root = root.replace('\\', "/");
-    let trimmed_root = normalized_root.trim_end_matches('/');
-    if let Some(relative) = normalized_path.strip_prefix(trimmed_root) {
+    let clean_path = strip_verbatim_disk(&normalized_path);
+    let clean_root = strip_verbatim_disk(&normalized_root).trim_end_matches('/');
+    if let Some(relative) = clean_path.strip_prefix(clean_root)
+        && (relative.is_empty() || relative.starts_with('/'))
+    {
         relative.trim_start_matches('/').to_string()
     } else {
         normalized_path
