@@ -22,6 +22,26 @@ Entry format:
 
 ## Entries
 
+### D-0205 — Coverage of a folder nothing was indexed from (2026-12-03)
+- By: maintainer, in chat ("implement F4 then F3", with the plan §16 F3 row
+  "amend the empty-root rule"); recorded by claude-opus-5-5
+- Options: (A) change SPEC-0013-R19 so the engine reports `0.0` or "not
+  scanned" for a never-walked root, which needs a per-root walk marker and a
+  store migration; (B) keep the engine value and have the desktop show "no
+  documents indexed yet" for a root with no indexed document and no
+  passages, amending SPEC-0014-R32 only.
+- Chosen: B. R19's number is truthful (nothing to embed is fully embedded)
+  and Implemented; what misled was the desktop reading it as "fully
+  embedded 100 %" for a folder with no document. The root's document count
+  is already in the projection, so no engine, store, or IPC change is
+  needed. A walked folder with no supported file also reads "no documents
+  indexed yet", which stays true until a file is added. SPEC-0014 goes to
+  v0.13; R32 stays Open.
+- Revert: drop the `not_indexed` state from `coverageView` and restore the
+  v0.12 R32 text.
+- Links: [SPEC-0014](../specs/SPEC-0014-desktop-experience.md) R32;
+  `apps/desktop/src/indexing/status.ts`; plan §16 F3
+
 ### D-0204 — Startup record with the fields the engine exposes (2026-12-03)
 - By: claude-opus-5-5, WP-8.6
 - Options: (A) hold R7 until every §4.3 field has a source; (B) emit the

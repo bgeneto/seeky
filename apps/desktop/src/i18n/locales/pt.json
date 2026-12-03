@@ -202,6 +202,7 @@
   "folders.coverage.notReported": "não informada",
   "folders.coverage.notReady": "semântica ainda não pronta",
   "folders.coverage.partial": "parcialmente indexada",
+  "folders.coverage.notIndexed": "nenhum documento indexado ainda",
   "folders.coverage.complete": "totalmente indexada",
   "folders.coverage.counts": "{embedded} de {total} indexados",
   "folders.coverage.notReadyDetail": "A busca por palavras-chave já funciona. A busca semântica começa sozinha quando o modelo estiver pronto.",

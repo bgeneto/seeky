@@ -192,6 +192,11 @@ roadmap (§6), with the date.
 ### Fixed
 - Update Calamine to 0.39.0 for RustSec advisory RUSTSEC-2026-0628,
   which covers crashes and excessive memory use while reading malformed spreadsheets.
+- A folder nothing has been indexed from no longer reads "fully embedded
+  100 %". With no indexed document, its card now says "no documents indexed
+  yet" (pt: "nenhum documento indexado ainda"), with no percentage, bar, or
+  counts; a folder whose documents have no text still reads complete (field
+  bug F3, SPEC-0014-R32 v0.13, D-0205).
 - Search results no longer repeat the same file multiple times with different
   scores when several chunks of one file match (`crates/seeky-search`,
   SPEC-0010-R9). When the document layer is enabled (`document.enabled = true`),

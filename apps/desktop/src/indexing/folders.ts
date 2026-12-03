@@ -118,7 +118,10 @@ export function foldersView(input: FoldersViewInput): FoldersView {
           ? "folders.root.action.reindex"
           : "folders.root.action.index",
       reindexing: isReindexPending(input.pendingScope, root.id),
-      coverage: coverageView(coverageByRoot.get(root.id) ?? null),
+      coverage: coverageView(
+        coverageByRoot.get(root.id) ?? null,
+        root.documents,
+      ),
     };
   });
 

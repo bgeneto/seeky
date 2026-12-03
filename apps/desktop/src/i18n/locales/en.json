@@ -202,6 +202,7 @@
   "folders.coverage.notReported": "not reported",
   "folders.coverage.notReady": "semantic not ready",
   "folders.coverage.partial": "partly embedded",
+  "folders.coverage.notIndexed": "no documents indexed yet",
   "folders.coverage.complete": "fully embedded",
   "folders.coverage.counts": "{embedded} of {total} embedded",
   "folders.coverage.notReadyDetail": "Keyword search works now. Semantic search starts by itself once its model is ready.",
