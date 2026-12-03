@@ -1695,18 +1695,23 @@ pub(crate) fn rebuild_targets(
     };
     let mut statement = conn
         .prepare(
-            "SELECT DISTINCT f.root_id, f.rel_path
+            // One probe per passage on the `vector_entries` primary key
+            // (instance_id, unit_kind, unit_id): the generation's text-vector
+            // instance is resolved once in the `IN` list, and no join or
+            // `DISTINCT` runs over every passage.
+            "SELECT f.root_id, f.rel_path
              FROM files f
-             JOIN passages p ON p.file_id = f.id AND p.chunking_id = ?2
              WHERE EXISTS (
                  SELECT 1 FROM passages pending
                  WHERE pending.file_id = f.id AND pending.chunking_id = ?2
                    AND NOT EXISTS (
                        SELECT 1 FROM vector_entries ve
-                       JOIN generation_components gc ON gc.instance_id = ve.instance_id
-                       JOIN index_instances i ON i.id = ve.instance_id
-                       WHERE gc.generation_id = ?1
-                         AND i.kind = 'vector' AND i.modality = 'text'
+                       WHERE ve.instance_id IN (
+                               SELECT gc.instance_id
+                               FROM generation_components gc
+                               JOIN index_instances i ON i.id = gc.instance_id
+                               WHERE gc.generation_id = ?1
+                                 AND i.kind = 'vector' AND i.modality = 'text')
                          AND ve.unit_kind = 'passage' AND ve.unit_id = pending.id))
              ORDER BY f.root_id, f.rel_path",
         )
