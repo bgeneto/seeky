@@ -1308,16 +1308,24 @@ mod tests {
             });
         });
 
-        engine
+        let paused = engine
             .index_control()
             .set_mode(GovernorMode::Paused)
             .expect("pause indexing");
-        let payload = rx
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("mode_changed event forwarded");
-        assert!(
-            payload.get("mode_changed").is_some(),
-            "expected externally tagged mode_changed payload, got {payload}"
+        // The scheduler can publish its initial backlog events before the
+        // governor processes the pause. Match the event this test triggered.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let change = loop {
+            let payload = rx
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .expect("mode_changed event forwarded");
+            if let Some(change) = payload.get("mode_changed") {
+                break change.clone();
+            }
+        };
+        assert_eq!(
+            change["status"],
+            serde_json::to_value(paused).expect("serialize governor status")
         );
 
         engine.shutdown().expect("shutdown engine");

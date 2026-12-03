@@ -190,6 +190,8 @@ roadmap (§6), with the date.
   call each. `SEEKY_INDEX_BATCH_SIZE` lets `seeky-bench` sweep the batch size.
 
 ### Fixed
+- Update Calamine to 0.39.0 for RustSec advisory RUSTSEC-2026-0628,
+  which covers crashes and excessive memory use while reading malformed spreadsheets.
 - Search results no longer repeat the same file multiple times with different
   scores when several chunks of one file match (`crates/seeky-search`,
   SPEC-0010-R9). When the document layer is enabled (`document.enabled = true`),
