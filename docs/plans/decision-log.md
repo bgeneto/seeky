@@ -22,6 +22,33 @@ Entry format:
 
 ## Entries
 
+### D-0206 — Engine diagnostics events: identities, cadence, and scope (2026-12-03)
+- By: claude-opus-5-5, WP-8.6
+- Options and choices, one per open point of SPEC-0017 R8/R10/R11/R13:
+  1. R13 names "the root's token (R5)", but the R5 key lives in the shell.
+     Chosen: the engine logs the root's opaque engine id (never a path,
+     SPEC-0013 `RootCoverage`), which the shell's diagnostics can map; no
+     key crosses into the engine.
+  2. R13 "never completed a walk": every open reconciles every root
+     (SPEC-0007-R27), so the engine tracks completed walks in memory, from
+     both the reconcile and `reindex`; no store column. A walk that is
+     running suppresses the warning (a long first walk is progress); the
+     5 minutes count from the first check that saw the root (at most one
+     minute after it was added or the engine opened).
+  3. R10 and R13 run on the fast lane's loop, so neither runs while the
+     governor pauses indexing; a summary needs a previous check for its
+     interval, so the first one comes about two minutes into a busy run.
+  4. R11 "p50/p95 per emitted stage" uses each emission's time since its
+     session started (`SearchUpdate.elapsed_ns`), the latency the user
+     sees; counts include cancelled and superseded sessions, and failures
+     count `Failed` outcomes. At most 10 000 samples per stage and window.
+  5. R8 logs a failed model load by error kind only (an error's text may
+     name a path, R4); disk-full and low-disk are logged when the pause
+     begins, not on each retry.
+- Revert: remove the calls into `crates/seeky-engine/src/diagnostics.rs`.
+- Links: [SPEC-0017](../specs/SPEC-0017-local-diagnostics-and-logging.md)
+  R8, R10, R11, R13
+
 ### D-0205 — Coverage of a folder nothing was indexed from (2026-12-03)
 - By: maintainer, in chat ("implement F4 then F3", with the plan §16 F3 row
   "amend the empty-root rule"); recorded by claude-opus-5-5

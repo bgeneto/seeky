@@ -26,6 +26,16 @@ roadmap (§6), with the date.
   counts with embedding coverage), and warns `index.stall` when files have
   no vector and no queued embedding job, the state behind field bug F2
   (SPEC-0017 R7 partial, R12; WP-8.6).
+- The log now records what changed and how indexing and search perform:
+  model loads and load failures (by error kind), provider choices and
+  refusals, governor mode and power changes, and index generations begun,
+  promoted, and collected; an `index.summary` line at most once a minute
+  while work is queued (per-lane pending, in flight, failed, settled and
+  rate, passages embedded, coverage, mode, power, memory); a
+  `search.summary` line every 15 minutes of searching and at shutdown
+  (count, failures, p50/p95 per stage); and an `index.root_unscanned`
+  warning for a folder never scanned 5 minutes after it was added
+  (SPEC-0017 R8, R10, R11, R13; WP-8.6).
 - Single-instance enforcement on desktop via `tauri-plugin-single-instance`.
   Launching Seeky while an instance is already running now restores and focuses
   the existing main window (including from the system tray or taskbar) instead

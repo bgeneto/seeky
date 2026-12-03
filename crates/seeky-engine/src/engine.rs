@@ -1214,12 +1214,15 @@ fn ensure_engine(state: &Inner) -> Result<()> {
             // the semantic capability becomes `Failed` and keeps lexical search
             // (SPEC-0013-R17, R21).
             report_semantic_parity(state, backend, false);
-            return Err(error.into());
+            let error = EngineError::from(error);
+            crate::diagnostics::model_load_failed(&revision, &error);
+            return Err(error);
         }
     };
     let descriptor = embedder.descriptor().clone();
     *slot = Some(embedder);
     drop(slot);
+    crate::diagnostics::model_loaded(&descriptor);
     ensure_semantic_generation(&state.store, &descriptor, analyzer_policy(state))?;
     // A restart with a `building` generation resumes it rather than starting
     // over, and fills only what is still missing (SPEC-0006-R38).
@@ -3891,6 +3894,8 @@ impl Engine {
                 state.shutdown_timed_out();
             }
         }
+        // SPEC-0017-R11: the searches of the last window, before the lanes stop.
+        self.inner.sessions.flush_search_summary();
         // SPEC-0007-R38: cancel the lanes within the budget, then drain the
         // writer; unfinished jobs stay pending and replay next session.
         let _ = self.inner.control.shutdown(budget);

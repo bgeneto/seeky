@@ -425,6 +425,8 @@ impl ProviderEvents {
 
     /// Record one event, forward it to the shell sink, and bound the history.
     pub(crate) fn emit(&self, event: ProviderEvent) {
+        // SPEC-0017-R8: selections and refusals reach the local log.
+        crate::diagnostics::provider_event(&event);
         let sink = self
             .sink
             .lock()

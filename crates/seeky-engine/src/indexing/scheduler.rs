@@ -235,6 +235,8 @@ struct Inner {
     drained: Mutex<[bool; 3]>,
     /// SPEC-0017-R12: the stranded-backlog check's throttle and de-dupe.
     stall: Mutex<crate::generations::StallMonitor>,
+    /// SPEC-0017-R10/R13: the summary cadence and the unscanned-root check.
+    diagnostics: Mutex<LaneDiagnostics>,
     /// Live `index.code_indexing` flag (ADR-0024). Shared with reconcile so a
     /// settings change is visible to the next accept and the next walk.
     code_indexing: Arc<AtomicBool>,
@@ -324,6 +326,7 @@ impl Scheduler {
             rates: Mutex::new(Default::default()),
             drained: Mutex::new([false; 3]),
             stall: Mutex::new(crate::generations::StallMonitor::default()),
+            diagnostics: Mutex::new(LaneDiagnostics::default()),
             code_indexing,
             committed_status: Mutex::new(None),
             reconcile,
@@ -644,6 +647,7 @@ impl Scheduler {
                 }
                 for root in roots {
                     walk_root(&self.inner, &tracker, &root)?;
+                    self.inner.reconcile.mark_walked(&root.id);
                 }
             }
             ReindexScope::Root(root_id) => {
@@ -654,6 +658,7 @@ impl Scheduler {
                     .get_root(root_id)?
                     .ok_or(IndexerError::InvalidScope)?;
                 walk_root(&self.inner, &tracker, &root)?;
+                self.inner.reconcile.mark_walked(&root.id);
             }
             ReindexScope::Path { root, rel_path } => {
                 let root = self
@@ -1231,6 +1236,9 @@ fn lane_loop(inner: &Arc<Inner>, lane: Lane) {
                 .wait_for_work(Duration::from_millis(inner.config.poll_ms));
             continue;
         }
+        if lane == Lane::Fast {
+            diagnostics_tick(inner);
+        }
         if lane != Lane::Fast && inner.control.query_active() {
             flush_commit(inner, lane, &mut in_flight_commit);
         }
@@ -1304,7 +1312,15 @@ fn disk_loop(inner: &Arc<Inner>) {
             return;
         }
         match receiver.recv_timeout(backoff) {
-            Ok(seeky_core::StorageEvent::DiskFull | seeky_core::StorageEvent::LowDisk { .. }) => {
+            Ok(
+                event @ (seeky_core::StorageEvent::DiskFull
+                | seeky_core::StorageEvent::LowDisk { .. }),
+            ) => {
+                // SPEC-0017-R8: logged when the pause begins, not on every
+                // retry that finds the volume still full.
+                if !paused {
+                    crate::diagnostics::storage_event(&event);
+                }
                 for lane in [Lane::Fast, Lane::Semantic] {
                     inner
                         .governor
@@ -1315,7 +1331,8 @@ fn disk_loop(inner: &Arc<Inner>) {
                     u64::try_from(backoff.as_millis()).unwrap_or(DISK_BACKOFF_MAX_MS),
                 ));
             }
-            Ok(_) => {}
+            // SPEC-0017-R8: generation begun, promoted, collected, …
+            Ok(event) => crate::diagnostics::storage_event(&event),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 if paused {
                     // Retry writes: `resume_writes` only clears the flag, so a
@@ -1660,6 +1677,73 @@ fn warn_if_stranded(inner: &Arc<Inner>) {
             files,
             "files without vectors and no queued semantic job"
         );
+    }
+}
+
+/// The once-a-minute diagnostics of the lane loop (SPEC-0017 R10, R13).
+#[derive(Debug, Default)]
+struct LaneDiagnostics {
+    summary: crate::diagnostics::SummaryMonitor,
+    unscanned: crate::diagnostics::UnscannedMonitor,
+}
+
+/// Runs on the fast lane's loop while indexing is not paused; one mutex
+/// read per iteration, and the store reads at most once a minute.
+fn diagnostics_tick(inner: &Arc<Inner>) {
+    let now_ms = inner.clock.now_ms();
+    let Ok(mut diagnostics) = inner.diagnostics.lock() else {
+        return;
+    };
+    if !diagnostics.summary.due(now_ms) {
+        return;
+    }
+    // R10: what the lanes did over the last interval.
+    if let Ok(status) = inner.committed_status() {
+        let mut in_flight = [0_u64; 3];
+        if let Ok(ids) = inner.in_flight.lock() {
+            for lane in ids.values() {
+                in_flight[lane_slot(*lane)] += 1;
+            }
+        }
+        let (passages_embedded, passages_total) = status
+            .coverage
+            .iter()
+            .filter(|coverage| coverage.active && coverage.channel == seeky_core::ChannelId::text())
+            .fold((0, 0), |(embedded, total), coverage| {
+                (
+                    embedded + coverage.passages_embedded,
+                    total + coverage.passages_total,
+                )
+            });
+        let governor = inner.governor.status();
+        let input = crate::diagnostics::SummaryInput {
+            now_ms,
+            counts: &status.counts,
+            in_flight,
+            passages_embedded,
+            passages_total,
+            mode: governor.mode.as_str(),
+            power: format!("{:?}", governor.power),
+            rss_bytes: inner.memory.used_bytes(),
+        };
+        if let Some(summary) = diagnostics.summary.observe(&input) {
+            crate::diagnostics::index_summary(&summary);
+        }
+    }
+    // R13: a root added but never walked.
+    let roots: Vec<String> = inner
+        .store
+        .read()
+        .and_then(|snapshot| snapshot.list_roots())
+        .map(|roots| roots.into_iter().map(|root| root.id).collect())
+        .unwrap_or_default();
+    let walking = inner.reconcile.walking();
+    let reconcile = &inner.reconcile;
+    for root in diagnostics
+        .unscanned
+        .observe(now_ms, &roots, |id| reconcile.walked(id), walking)
+    {
+        crate::diagnostics::root_unscanned(&root);
     }
 }
 

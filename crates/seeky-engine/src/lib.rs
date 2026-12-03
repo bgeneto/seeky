@@ -8,6 +8,7 @@ mod analyzer;
 mod capability;
 mod chunker;
 mod config_snapshot;
+mod diagnostics;
 mod engine;
 pub mod extraction;
 mod generations;
