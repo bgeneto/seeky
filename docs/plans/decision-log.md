@@ -22,6 +22,26 @@ Entry format:
 
 ## Entries
 
+### D-0214 - The memory half of R25 stays a hard cap in 1.0 (2026-12-03)
+- By: deepseek-v4.1-flash, WP-3.10
+- Options: (A) truncate the returned document after a memory-cap
+  overrun and mark `PartialReason::MemoryBudget`; (B) keep the existing
+  `MemoryLimit` hard failure and stop that file; (C) move extraction to a
+  same-binary worker process whose memory can be killed and retried.
+- Chosen: B for 1.0. The cooperative deadline half is implemented and the
+  character/page ranges are implemented, but a PDFium memory spike happens
+  before a document exists, so truncating text after the fact does not reclaim
+  the native peak and could accept a document that already exhausted the
+  budget. A same-binary worker (C) is the correct post-1.0 way to make memory a
+  soft, resumable budget; it adds IPC, a second process, and supervision, and
+  belongs to its own WP/ADR. R25 stays Open for the memory half only and the
+  limitation is recorded in the plan.
+- Revert: implement C, or implement A only for the retained-document part while
+  keeping the native peak hard.
+- Links: [ADR-0058](../adr/0058-large-document-work-budgets.md) decision 2,
+  [SPEC-0008](../specs/SPEC-0008-document-extraction.md) R10/R25,
+  [plan](../plans/seeky-implementation-plan.md) WP-3.10
+
 ### D-0213 - Accept ADR-0058 with a phased large-document implementation (2026-12-03)
 - By: maintainer, in chat ("mark ADR-0058 as accepted, then amend
   SPEC-0008/0007/0009, and then implement Phase 1"), recorded by
