@@ -30,7 +30,7 @@ This plan addresses the remaining startup overhead and the broader runtime perfo
 | PERF-4 | Independent measured text sessions in SPEC-0012 v0.10, workload-local fallback and measured winners in the speed-test UI. WP-5.13 owns the full workstation gate. |
 | PERF-5 | Schema-bound clean stamp, background build recovery, and a tray icon that reads the in-memory governor state. Desktop first-paint timing requires the manual app check. |
 | PERF-6 | One backfill query, bounded autocheckpoint, shutdown checkpoint attempt, and short watcher/reindex read snapshots. |
-| PERF-7 | Keep ADR-0056's default caps. Apply smaller provider or memory bounds, preserve writer overlap, and prove companion-job commits and rollback. `sdc-s` traces show overlap with extraction and writer commits. The local `sdc-m` corpus failed judgment-set hash validation, and throughput confidence intervals remain open. |
+| PERF-7 | Keep ADR-0056's default caps. Apply smaller provider or memory bounds and prove companion-job commits and rollback. The `sdc-s` and indexing-only `sdc-m` traces show WebGPU inference overlapping extraction and writer commits. Tokenization remains sequential within the semantic lane. |
 | PERF-8 | Release microbenchmark entry points, measured Auto config, gated indexing and startup traces, and an [initial T2 report](../benchmarks/results/2026-12-03-performance-plan/report.md). T1 locked budgets remain open. |
 
 ---

@@ -72,9 +72,15 @@ The writer coalesced multiple commands in
 The separate atomicity and rollback tests cover whole-file companions in a
 single embedding submission.
 
-The local `sdc-m` run stopped during input validation. Its rendered corpus
-hash does not match the available judgment-set manifest. That leaves
-medium-corpus overlap unmeasured.
+The generator verified the local `sdc-m` manifest before an indexing-only
+trace. It indexed 89,500 documents into 93,396 passages. Of 8,549 WebGPU
+inference calls, 7,962 overlapped fast extraction and 7,748 overlapped the
+writer. The writer coalesced 62 of 99,393 transactions. Tokenization and
+inference remained sequential in the semantic lane on both corpus sizes.
+The local corpus has a different hash from the available judgment set, so
+the run supplies pipeline evidence without a relevance result. The traced
+index is below the approximately one-million-passage locked-budget scale.
+[Medium-corpus trace summary](medium-overlap.json)
 
 ## 3. Analysis
 
