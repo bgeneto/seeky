@@ -1,22 +1,33 @@
 // SPEC-0014-R35: lane counts and throughput, the reconcile state, Pause/Resume
 // through `set_index_mode`, the engine's reply, and the temporary Full speed
-// action that is never stored.
+// toggle that turns itself off and is never stored.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, test } from "node:test";
 
+import { createElement } from "react";
+import { screen } from "@testing-library/react";
+
 import { createIndexingController } from "../../src/indexing/controller.ts";
+import { FoldersView as FoldersScreen } from "../../src/indexing/FoldersView.tsx";
+import { foldersView } from "../../src/indexing/folders.ts";
 import { governorView } from "../../src/indexing/status.ts";
+import en from "../../src/i18n/locales/en.json" with { type: "json" };
 import {
   fakeIndexingApi,
+  sampleCapabilities,
   sampleGovernor,
+  sampleHealth,
   sampleIndexView,
   sampleIndexStatus,
 } from "./folders-fixtures.ts";
+import { renderLocalized, resetDom } from "../support/render.tsx";
 
 const desktop = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+
+const catalog = en as Record<string, string>;
 
 describe("governor and lanes (SPEC-0014-R35)", () => {
   test("status polling backs off when idle and refreshes when shown", async (t) => {
@@ -141,7 +152,7 @@ describe("governor and lanes (SPEC-0014-R35)", () => {
     fake.setModeReply(
       sampleGovernor({ mode: "full_speed", reason: "user", power: "ac" }),
     );
-    await controller.fullSpeed();
+    await controller.toggleFullSpeed();
     let view = governorView(
       controller.getState().index?.status ?? null,
       controller.getState().governor,
@@ -153,7 +164,7 @@ describe("governor and lanes (SPEC-0014-R35)", () => {
     fake.setModeReply(
       sampleGovernor({ mode: "default", reason: "backlog_drained" }),
     );
-    await controller.fullSpeed();
+    await controller.toggleFullSpeed();
     view = governorView(
       controller.getState().index?.status ?? null,
       controller.getState().governor,
@@ -161,6 +172,71 @@ describe("governor and lanes (SPEC-0014-R35)", () => {
     assert.equal(view.mode, "default");
     assert.equal(view.fullSpeedActive, false);
     controller.stop();
+  });
+
+  test("full_speed_toggle_requests_default_when_active", async () => {
+    // SPEC-0014-R35: Full speed is a toggle. From another mode it asks the
+    // engine for `full_speed`; while the engine reports `full_speed`, the same
+    // control asks for `default`, so a user at a busy CPU can go back without
+    // waiting for the backlog to drain or unplugging the charger.
+    const fake = fakeIndexingApi();
+    const controller = createIndexingController(fake.api);
+    await controller.start();
+
+    fake.setModeReply(sampleGovernor({ mode: "full_speed" }));
+    await controller.toggleFullSpeed();
+    assert.deepEqual(fake.lastCall("set_index_mode")?.args, {
+      mode: "full_speed",
+    });
+
+    fake.setModeReply(sampleGovernor({ mode: "default" }));
+    await controller.toggleFullSpeed();
+    assert.deepEqual(fake.lastCall("set_index_mode")?.args, {
+      mode: "default",
+    });
+    controller.stop();
+  });
+
+  test("full_speed_toggle_stays_enabled_while_active", () => {
+    // SPEC-0014-R35: the control is a pressed toggle, never a disabled button,
+    // so the way back to the default speed is always reachable.
+    const view = foldersView({
+      roots: [],
+      coverage: [],
+      index: sampleIndexStatus({
+        governor: sampleGovernor({ mode: "full_speed" }),
+      }),
+      health: sampleHealth(),
+      capabilities: sampleCapabilities(),
+      provisioning: { assets: [], failure: null },
+      pendingScope: null,
+    });
+    let presses = 0;
+    renderLocalized(
+      createElement(FoldersScreen, {
+        view,
+        busy: false,
+        onAdd: () => undefined,
+        onRemove: () => undefined,
+        onToggleWatch: () => undefined,
+        onReindexRoot: () => undefined,
+        onReindexAll: () => undefined,
+        onCancel: () => undefined,
+        onPause: () => undefined,
+        onResume: () => undefined,
+        onFullSpeed: () => {
+          presses += 1;
+        },
+      }),
+    );
+    const toggle = screen.getByRole("button", {
+      name: catalog["folders.governor.action.fullSpeed"],
+    });
+    assert.equal(toggle.getAttribute("aria-pressed"), "true");
+    assert.equal(toggle.hasAttribute("disabled"), false, "not disabled");
+    toggle.click();
+    assert.equal(presses, 1, "the pressed toggle dispatches its action");
+    resetDom();
   });
 
   test("full_speed_is_shown_only_while_the_engine_reports_it", () => {
@@ -184,14 +260,8 @@ describe("governor and lanes (SPEC-0014-R35)", () => {
     const fake = fakeIndexingApi();
     const controller = createIndexingController(fake.api);
     await controller.start();
-    fake.setIndexView({
-      status: sampleIndexStatus({
-        governor: sampleGovernor({ mode: "full_speed" }),
-      }),
-      coverage: [],
-    });
     fake.setModeReply(sampleGovernor({ mode: "full_speed" }));
-    await controller.fullSpeed();
+    await controller.toggleFullSpeed();
     assert.equal(
       governorView(
         controller.getState().index?.status ?? null,

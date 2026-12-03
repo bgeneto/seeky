@@ -25,6 +25,7 @@ import {
 } from "../provisioning/first-run.ts";
 import { provisionView, type ProvisionView } from "../provisioning/status.ts";
 import type { IndexHealth, IndexProgress, Root, Status } from "../types.ts";
+import { governorMode } from "./status.ts";
 
 /** A notice is re-rendered from its key, so it follows locale changes. */
 export type IndexingNotice = { key: MessageKey; values?: MessageValues };
@@ -75,7 +76,8 @@ export interface IndexingController {
   cancelIndex(): Promise<void>;
   pause(): Promise<void>;
   resume(): Promise<void>;
-  fullSpeed(): Promise<void>;
+  /** One Full speed toggle: on from another mode, off from `full_speed` (R35). */
+  toggleFullSpeed(): Promise<void>;
   dismissError(): void;
 }
 
@@ -487,6 +489,18 @@ export function createIndexingController(
     }
   }
 
+  /** The engine's newest mode: a reply or event wins over the status read. */
+  function currentMode(): GovernorMode | "unknown" {
+    return governorMode(
+      state.governor?.mode ?? state.index?.status.governor?.mode,
+    );
+  }
+
+  /** SPEC-0014-R35: the toggle turns full speed off when it is already on. */
+  async function toggleFullSpeed(): Promise<void> {
+    await setMode(currentMode() === "full_speed" ? "default" : "full_speed");
+  }
+
   function setStateNotice(notice: IndexingNotice): void {
     publish({ ...state, notice, error: null });
   }
@@ -612,7 +626,7 @@ export function createIndexingController(
     repairAssets,
     pause: () => setMode("paused"),
     resume: () => setMode("default"),
-    fullSpeed: () => setMode("full_speed"),
+    toggleFullSpeed,
     dismissError() {
       publish({ ...state, error: null });
     },

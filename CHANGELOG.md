@@ -85,6 +85,11 @@ roadmap (§6), with the date.
   restart required), and allows removing the pack in Optional packs.
 
 ### Changed
+- Folders › Indexing status: Full speed is now a toggle. While it runs, the
+  button stays enabled and pressed; pressing it again returns indexing to the
+  default speed instead of leaving you at full CPU until the backlog drains or
+  the charger is unplugged. The note under the buttons says so, and the mode
+  still comes from the engine (en and pt; SPEC-0014-R35 v0.14).
 - Folders › Supported formats now splits plain text (`TXT` / `LOG`,
   subtitles, calendar and contacts) from markup (`MARKUP`: Markdown, RST,
   LaTeX, Typst, AsciiDoc), making the light-markup formats the engine

@@ -1008,6 +1008,13 @@ body.resizing {
   padding-inline: 10px;
 }
 
+/* Full speed is a toggle, so its pressed state has to read as on. */
+.health-actions .ghost-button[aria-pressed="true"] {
+  border-color: var(--color-focusRing);
+  background: var(--color-selected);
+  color: var(--color-accentText);
+}
+
 .health-state.busy {
   background: var(--color-warningBg);
   color: var(--color-warning);

@@ -226,7 +226,7 @@
   "folders.governor.action.pause": "Pause indexing",
   "folders.governor.action.resume": "Resume indexing",
   "folders.governor.action.fullSpeed": "Full speed",
-  "folders.governor.note.fullSpeedTemporary": "Full speed is temporary: it ends when the index catches up or the charger is disconnected, and it is not kept after a restart.",
+  "folders.governor.note.fullSpeedTemporary": "Full speed is temporary: click Full speed again to go back to the default speed, or it ends when the index catches up or the charger is disconnected. It is not kept after a restart.",
   "folders.governor.note.battery": "On battery: indexing stays at the default speed.",
   "folders.governor.note.fullSpeedBattery": "Running at full speed on battery. It ends if the charger is disconnected.",
   "folders.governor.reconcile": "Scan",

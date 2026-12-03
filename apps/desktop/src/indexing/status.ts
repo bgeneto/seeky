@@ -278,7 +278,7 @@ export type GovernorView = {
   fullSpeedActive: boolean;
   canPause: boolean;
   canResume: boolean;
-  /** Full speed is offered except while paused. */
+  /** The Full speed toggle is offered except while paused. */
   fullSpeedOffered: boolean;
   lanes: LaneView[];
   reconcile: ReconcileView;

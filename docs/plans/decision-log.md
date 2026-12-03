@@ -22,6 +22,32 @@ Entry format:
 
 ## Entries
 
+### D-0211 — Full speed has no way back to the default speed (2026-12-03)
+- By: maintainer, in chat ("make full speed a toggle-like button"), recorded
+  and implemented by claude-opus-5-5, WP-7.4
+- Options: (A) add a separate "Back to default speed" action beside Full
+  speed; (B) make the existing Full speed control a toggle that is pressed
+  while the engine runs it; (C) leave it to the engine's own exits (backlog
+  drained, AC loss).
+- Chosen: B, at the maintainer's direction. The engine half already existed:
+  SPEC-0007-R4 requires `full_speed` to return to `default` when "the user
+  turns full speed off", `Governor::set_mode` accepts it, and the shell parses
+  `"default"`; only the desktop had no control for it, because R35 offered
+  "the temporary Full speed action" and the button was `disabled` while
+  active. B reuses the control the user already pressed, adds no string key
+  or command, and keeps the mode in the engine as ADR-0025 item 4 requires (a
+  persistent always-full-speed setting stays forbidden). C was rejected: a
+  busy CPU can hold a large backlog for hours, which is exactly when a user
+  wants out. A was rejected as extra surface for one boolean.
+- Revert: restore `disabled={governor.fullSpeedActive}`, drop
+  `toggleFullSpeed` for `fullSpeed`, and restore the v0.13 R35 text and the
+  previous `folders.governor.note.fullSpeedTemporary` copy in both locales.
+- Links: [SPEC-0014](../specs/SPEC-0014-desktop-experience.md) v0.14 R35,
+  §5.9 item 5; [SPEC-0007](../specs/SPEC-0007-indexing-pipeline.md) R4;
+  [ADR-0025](../adr/0025-automatic-provider-opt-in-gpu-tier-full-speed.md)
+  item 4; `apps/desktop/src/indexing/controller.ts`,
+  `apps/desktop/src/indexing/FoldersView.tsx`
+
 ### D-0210 — Spec test names that point at tests written under other names (2026-12-03)
 - By: claude-opus-5-5, tooling fix (no WP; renumbered from D-0203 on merge with `main`)
 - Options: (A) correct the §6.1 rows and requirement test cells to name the

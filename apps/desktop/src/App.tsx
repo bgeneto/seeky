@@ -633,7 +633,7 @@ function App({ api }: { api: DesktopApi }) {
                 onCancel={() => void indexingController.cancelIndex()}
                 onPause={() => void indexingController.pause()}
                 onResume={() => void indexingController.resume()}
-                onFullSpeed={() => void indexingController.fullSpeed()}
+                onFullSpeed={() => void indexingController.toggleFullSpeed()}
                 onApplyFirstRun={() => void indexingController.applyFirstRun()}
                 onRepair={() => void indexingController.repairAssets()}
               />

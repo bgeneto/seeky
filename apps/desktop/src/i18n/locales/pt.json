@@ -226,7 +226,7 @@
   "folders.governor.action.pause": "Pausar indexação",
   "folders.governor.action.resume": "Retomar indexação",
   "folders.governor.action.fullSpeed": "Velocidade máxima",
-  "folders.governor.note.fullSpeedTemporary": "A velocidade máxima é temporária: ela termina quando o índice alcança o atraso ou o carregador é desconectado, e não é mantida após reiniciar.",
+  "folders.governor.note.fullSpeedTemporary": "A velocidade máxima é temporária: clique em Velocidade máxima outra vez para voltar à velocidade padrão, ou ela termina quando o índice alcança o atraso ou o carregador é desconectado. Não é mantida após reiniciar.",
   "folders.governor.note.battery": "Na bateria: a indexação fica na velocidade padrão.",
   "folders.governor.note.fullSpeedBattery": "Rodando na velocidade máxima com bateria. Ela termina se o carregador for desconectado.",
   "folders.governor.reconcile": "Varredura",

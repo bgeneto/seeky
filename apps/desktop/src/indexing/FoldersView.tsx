@@ -37,6 +37,7 @@ export type FoldersViewProps = {
   onCancel(): void;
   onPause(): void;
   onResume(): void;
+  /** The Full speed toggle: on from another mode, off while it runs. */
   onFullSpeed(): void;
   /** Start the first-run default-set download (SPEC-0013 §5.1). */
   onApplyFirstRun(): void;
@@ -384,11 +385,13 @@ export function FoldersView({
               </button>
             )}
             {governor.fullSpeedOffered && (
+              // A toggle, not a one-way action: pressed while the engine runs
+              // full speed, and a second click asks for the default mode
+              // (SPEC-0014-R35).
               <button
                 className="ghost-button"
                 onClick={onFullSpeed}
                 aria-pressed={governor.fullSpeedActive}
-                disabled={governor.fullSpeedActive}
               >
                 {t("folders.governor.action.fullSpeed")}
               </button>
