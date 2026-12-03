@@ -695,8 +695,26 @@ describe("code indexing and identifiers (SPEC-0014 R48, R63)", () => {
     );
     assert.equal(control.getAttribute("aria-checked"), "true");
 
-    fake.setReply("set_code_indexing", false);
+    // Turning it off deletes the indexed code entries, so it asks first and
+    // sends nothing until the dialog is confirmed (F6 of the 2026-12-03
+    // critique).
     await userEvent.setup().click(control);
+    await settle();
+    assert.equal(
+      fake.invocations.filter((call) => call.command === "set_code_indexing")
+        .length,
+      1,
+      "no engine call before the confirmation",
+    );
+    assert.ok(
+      screen.getByRole("dialog", { name: "Stop indexing source code?" }),
+    );
+    assert.equal(control.getAttribute("aria-checked"), "true");
+
+    fake.setReply("set_code_indexing", false);
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Turn off and remove" }));
     await settle();
     const updates = fake.invocations.filter(
       (call) => call.command === "set_code_indexing",
@@ -708,6 +726,32 @@ describe("code indexing and identifiers (SPEC-0014 R48, R63)", () => {
       false,
       "the desktop adds no file logic",
     );
+  });
+
+  test("cancelling_the_code_indexing_dialog_keeps_it_on", async () => {
+    const { fake } = await mountSettings("en");
+    const control = screen.getByRole("switch", { name: "Index source code" });
+    fake.setReply("set_code_indexing", true);
+    await userEvent.setup().click(control);
+    await settle();
+
+    await userEvent.setup().click(control);
+    await settle();
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Keep indexing" }));
+    await settle();
+
+    assert.equal(
+      fake.invocations.some(
+        (call) =>
+          call.command === "set_code_indexing" &&
+          (call.args as { enabled?: boolean } | undefined)?.enabled === false,
+      ),
+      false,
+      "cancelling never removes the entries",
+    );
+    assert.equal(control.getAttribute("aria-checked"), "true");
   });
 
   test("technical_identifiers_are_not_translated", async () => {

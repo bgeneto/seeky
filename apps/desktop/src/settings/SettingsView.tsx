@@ -15,6 +15,7 @@ import { LOCALE_PREFERENCES } from "../i18n/locale.ts";
 import type { MessageKey } from "../i18n/messages.ts";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import { Icon } from "../components/Icon.tsx";
+import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
 import { Switch } from "../components/Switch.tsx";
 import type { ThemePreference } from "../theme/theme.ts";
 import { THEME_PREFERENCES } from "../theme/theme.ts";
@@ -100,6 +101,10 @@ export function SettingsView({
   const historySwitchRef = useRef<HTMLButtonElement>(null);
   const cancelDisableRef = useRef<HTMLButtonElement>(null);
   const confirmDisableRef = useRef<HTMLButtonElement>(null);
+  // Turning code indexing off deletes the indexed code entries, so it asks
+  // first (F6 of the 2026-12-03 critique).
+  const [codeDisableOpen, setCodeDisableOpen] = useState(false);
+  const codeSwitchHost = useRef<HTMLDivElement>(null);
 
   // R43: read the provider snapshot and follow both push channels while the
   // view is mounted; `start` is idempotent for the app session.
@@ -435,19 +440,25 @@ export function SettingsView({
             <p>{t(codeIndexing.effect)}</p>
             <p className="muted">{t(codeIndexing.note)}</p>
           </div>
-          <Switch
-            checked={codeIndexing.value}
-            labelledBy="code-indexing-label"
-            stateLabel={t(
-              codeIndexing.value
-                ? "settings.indexing.code.on"
-                : "settings.indexing.code.off",
-            )}
-            disabled={codeIndexing.pending}
-            onToggle={() =>
-              void controller.setCodeIndexing(!codeIndexing.value)
-            }
-          />
+          <div ref={codeSwitchHost}>
+            <Switch
+              checked={codeIndexing.value}
+              labelledBy="code-indexing-label"
+              stateLabel={t(
+                codeIndexing.value
+                  ? "settings.indexing.code.on"
+                  : "settings.indexing.code.off",
+              )}
+              disabled={codeIndexing.pending}
+              onToggle={() => {
+                if (codeIndexing.value) {
+                  setCodeDisableOpen(true);
+                  return;
+                }
+                void controller.setCodeIndexing(true);
+              }}
+            />
+          </div>
         </div>
         {state.codeIndexingError !== null && (
           <p className="diagnostics-error" role="alert">
@@ -598,7 +609,7 @@ export function SettingsView({
               <button
                 ref={confirmDisableRef}
                 type="button"
-                className="primary"
+                className="danger"
                 onClick={() => void confirmDisable()}
               >
                 {t("settings.history.disable.confirm")}
@@ -606,6 +617,25 @@ export function SettingsView({
             </div>
           </div>
         </div>
+      )}
+
+      {codeDisableOpen && (
+        <ConfirmDialog
+          id="settings-code-disable"
+          title={t("settings.indexing.code.disable.title")}
+          body={t("settings.indexing.code.disable.body")}
+          confirmLabel={t("settings.indexing.code.disable.confirm")}
+          cancelLabel={t("settings.indexing.code.disable.cancel")}
+          onCancel={() => {
+            setCodeDisableOpen(false);
+            codeSwitchHost.current?.querySelector("button")?.focus();
+          }}
+          onConfirm={() => {
+            setCodeDisableOpen(false);
+            void controller.setCodeIndexing(false);
+            codeSwitchHost.current?.querySelector("button")?.focus();
+          }}
+        />
       )}
 
       {/* R46: only a pack the engine's capability list supports is rendered. */}
