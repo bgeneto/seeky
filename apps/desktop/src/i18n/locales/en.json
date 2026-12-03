@@ -125,6 +125,7 @@
   "search.filter.chip.folderRoot": "{root}",
   "search.history.label": "History",
   "search.history.empty": "No searches yet.",
+  "search.history.keyboardHint": "Arrow keys move through the list, Enter searches again, and Delete removes the selected entry.",
   "search.history.entryLabel": "{query}, {when}",
   "search.history.action.delete": "Delete search",
   "search.history.action.clear": "Clear history",

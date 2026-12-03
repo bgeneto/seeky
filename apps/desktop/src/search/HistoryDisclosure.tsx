@@ -52,6 +52,7 @@ export function HistoryDisclosure({ controller }: HistoryDisclosureProps) {
   const [clearDialogOpen, setClearDialogOpen] = useState(false);
 
   const disclosureRef = useRef<HTMLButtonElement>(null);
+  const wrapRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const clearButtonRef = useRef<HTMLButtonElement>(null);
   const cancelClearRef = useRef<HTMLButtonElement>(null);
@@ -71,6 +72,22 @@ export function HistoryDisclosure({ controller }: HistoryDisclosureProps) {
       cancelClearRef.current?.focus();
     }
   }, [clearDialogOpen]);
+
+  // Clicking away closes the list, as every platform popover does; the clear
+  // dialog is modal and keeps its own dismissal (F19).
+  useEffect(() => {
+    if (!state.historyOpen) return;
+    function onPointerDown(event: PointerEvent) {
+      const target = event.target as Node | null;
+      if (target === null) return;
+      if (wrapRef.current?.contains(target)) return;
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      controller.closeHistory();
+    }
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () =>
+      document.removeEventListener("pointerdown", onPointerDown, true);
+  }, [state.historyOpen, controller]);
 
   function closeListAndRestoreFocus() {
     controller.closeHistory();
@@ -191,7 +208,7 @@ export function HistoryDisclosure({ controller }: HistoryDisclosureProps) {
   }
 
   return (
-    <div className="history-disclosure">
+    <div className="history-disclosure" ref={wrapRef}>
       <button
         ref={disclosureRef}
         id="search-history-toggle"
@@ -221,22 +238,13 @@ export function HistoryDisclosure({ controller }: HistoryDisclosureProps) {
             <p className="history-empty">{t("search.history.empty")}</p>
           ) : (
             <>
-              <div className="history-actions">
-                <button
-                  ref={clearButtonRef}
-                  type="button"
-                  className="history-clear"
-                  onClick={() => setClearDialogOpen(true)}
-                >
-                  {t("search.history.action.clear")}
-                </button>
-              </div>
               <div
                 ref={listRef}
                 id="search-history-list"
                 className="history-list"
                 role="listbox"
                 aria-label={t("search.history.label")}
+                aria-describedby="search-history-hint"
                 aria-activedescendant={
                   activeIndex >= 0 ? `history-row-${activeIndex}` : undefined
                 }
@@ -273,11 +281,15 @@ export function HistoryDisclosure({ controller }: HistoryDisclosureProps) {
                     >
                       <span className="history-query">{entry.query}</span>
                       <span className="history-time">{when}</span>
+                      {/* Pointer-only affordance: the listbox option must not
+                          contain a focusable control (F25), so Delete on the
+                          selected row is the keyboard path and this button is
+                          hidden from the accessibility tree. */}
                       <button
                         type="button"
                         className="history-delete"
                         tabIndex={-1}
-                        aria-label={t("search.history.action.delete")}
+                        aria-hidden="true"
                         title={t("search.history.action.delete")}
                         onClick={(event) => {
                           event.stopPropagation();
@@ -289,6 +301,19 @@ export function HistoryDisclosure({ controller }: HistoryDisclosureProps) {
                     </div>
                   );
                 })}
+              </div>
+              <span id="search-history-hint" className="sr-only">
+                {t("search.history.keyboardHint")}
+              </span>
+              <div className="history-actions">
+                <button
+                  ref={clearButtonRef}
+                  type="button"
+                  className="history-clear"
+                  onClick={() => setClearDialogOpen(true)}
+                >
+                  {t("search.history.action.clear")}
+                </button>
               </div>
             </>
           )}
@@ -310,6 +335,7 @@ export function HistoryDisclosure({ controller }: HistoryDisclosureProps) {
                   <button
                     ref={cancelClearRef}
                     type="button"
+                    className="secondary"
                     onClick={cancelClear}
                   >
                     {t("search.history.clear.cancel")}
@@ -317,6 +343,7 @@ export function HistoryDisclosure({ controller }: HistoryDisclosureProps) {
                   <button
                     ref={confirmClearRef}
                     type="button"
+                    className="danger"
                     onClick={() => void confirmClear()}
                   >
                     {t("search.history.clear.confirm")}

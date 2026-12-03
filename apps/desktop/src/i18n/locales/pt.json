@@ -125,6 +125,7 @@
   "search.filter.chip.folderRoot": "{root}",
   "search.history.label": "Histórico",
   "search.history.empty": "Nenhuma busca ainda.",
+  "search.history.keyboardHint": "As setas percorrem a lista, Enter busca novamente e Delete remove a entrada selecionada.",
   "search.history.entryLabel": "{query}, {when}",
   "search.history.action.delete": "Excluir busca",
   "search.history.action.clear": "Limpar histórico",

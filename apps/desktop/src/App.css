@@ -78,7 +78,7 @@ button {
 }
 
 .brand-name {
-  font-size: 21px;
+  font-size: 20px;
   font-weight: 700;
   letter-spacing: -0.035em;
 }
@@ -190,7 +190,7 @@ button {
   outline: 0;
   background: transparent;
   color: var(--color-text);
-  font-size: 15px;
+  font-size: 14px;
 }
 
 .searchbox input::placeholder {
@@ -445,7 +445,7 @@ button {
 .search-start h2 {
   margin: 0;
   color: var(--color-text);
-  font-size: 23px;
+  font-size: 20px;
   letter-spacing: -0.02em;
 }
 
@@ -603,9 +603,9 @@ button {
   flex: none;
   border-radius: 999px;
   padding: 1px 7px;
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 700;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.03em;
   line-height: 1.5;
 }
 
@@ -993,9 +993,9 @@ body.resizing {
   border-radius: 999px;
   background: var(--color-successBg);
   color: var(--color-success);
-  font-size: 10px;
+  font-size: 11px;
   text-transform: uppercase;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.05em;
 }
 
 .health-actions {
@@ -1046,9 +1046,7 @@ body.resizing {
 
 .health-grid span {
   color: var(--color-subtle);
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.07em;
+  font-size: 11px;
 }
 
 .health-grid strong {
@@ -1207,9 +1205,7 @@ body.resizing {
 
 .lane-label {
   color: var(--color-subtle);
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
+  font-size: 12px;
 }
 
 .lane-counts {
@@ -1273,10 +1269,8 @@ body.resizing {
 .panel-heading {
   margin-bottom: 12px;
   color: var(--color-muted);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.1em;
 }
 
 .type-grid {
@@ -1324,7 +1318,7 @@ body.resizing {
 
 .type-chip span {
   color: var(--color-subtle);
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .callout {
@@ -1392,14 +1386,14 @@ body.resizing {
 }
 
 .backend-option-head strong {
-  font-size: 15px;
+  font-size: 14px;
 }
 
 .backend-option-detail {
   margin-top: 3px;
   color: var(--color-accentSecondary);
-  font-size: 10px;
-  letter-spacing: 0.04em;
+  font-size: 11px;
+  letter-spacing: 0.02em;
 }
 
 .backend-option p {
@@ -1415,9 +1409,9 @@ body.resizing {
   border-radius: 999px;
   background: transparent;
   color: var(--color-accentText);
-  font-size: 9px;
+  font-size: 11px;
   text-transform: uppercase;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.04em;
 }
 
 .pill.muted {
@@ -1506,7 +1500,7 @@ body.resizing {
 .empty-state h3 {
   margin: 0;
   color: var(--color-text);
-  font-size: 15px;
+  font-size: 14px;
 }
 
 .empty-state p {
@@ -1845,8 +1839,9 @@ body.resizing {
   position: absolute;
   z-index: 4;
   top: calc(100% + 5px);
-  left: -80px;
-  width: min(360px, 72vw);
+  /* Anchored to its own trigger, not 80 px to the left of it (F20). */
+  left: 0;
+  width: min(380px, calc(100vw - 48px));
   padding: 10px;
   border: 1px solid var(--color-borderStrong);
   border-radius: 9px;
@@ -1857,7 +1852,9 @@ body.resizing {
 .history-actions {
   display: flex;
   justify-content: flex-end;
-  padding: 0 0 5px;
+  margin-top: 8px;
+  padding: 8px 2px 0;
+  border-top: 1px solid var(--color-border);
 }
 
 .history-list {
@@ -2505,7 +2502,7 @@ body.resizing {
 .onboarding-body h2 {
   margin: 0;
   color: var(--color-text);
-  font-size: 22px;
+  font-size: 20px;
   letter-spacing: -0.01em;
 }
 
