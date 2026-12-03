@@ -80,3 +80,4 @@ Template: [`_template.md`](_template.md).
 | [0055](0055-strict-boolean-and-phrase-search.md) | Strict Boolean and exact-phrase search (amends SPEC-0010 R14) | Accepted (maintainer decision, 2026-12-01) |
 | [0056](0056-indexing-batch-window-default.md) | Indexing batch window default: 128 passages, 32,768 tokens (by the batch sweep) | Accepted (maintainer-directed, 2026-12-01) |
 | [0057](0057-webgpu-pack-ships-at-measured-ratio.md) | The WebGPU pack ships in 1.0 at the measured 1.65× indexing ratio (supersedes 0053 decision 10's 2.0× criterion) | Accepted (maintainer decision, 2026-12-01) |
+| [0058](0058-large-document-work-budgets.md) | Large documents use per-format work budgets and bounded partial coverage | Proposed |
