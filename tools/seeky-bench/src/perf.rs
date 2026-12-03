@@ -376,7 +376,7 @@ pub(crate) fn run(
     };
     if options.suites.search {
         let samples = suites::measure_search(&clock, &target, &plan)?;
-        record_search(
+        record_latency_samples(
             &mut collected,
             &samples,
             target.stage,
@@ -591,7 +591,7 @@ pub fn empty_performance(tier: &str) -> PerformanceReport {
     }
 }
 
-fn record_search(
+fn record_latency_samples(
     collected: &mut Collected,
     samples: &suites::SearchSamples,
     stage: Option<Emission>,
@@ -959,7 +959,7 @@ fn interference_suite(
         joined.map_err(engine_failure)?;
         samples
     })?;
-    record_search(collected, &indexing, stage, "warm_indexing", seed)?;
+    record_latency_samples(collected, &indexing, stage, "warm_indexing", seed)?;
     if semantic && engine.index_control().status().cache.misses == cache_misses_before {
         collected.eligibility.reject(
             "not budget-eligible: interference indexing reused embeddings without cache misses",
