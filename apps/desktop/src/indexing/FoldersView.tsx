@@ -20,6 +20,7 @@ const SUPPORTED_TYPES: readonly [MessageKey, MessageKey][] = [
   ["folders.supported.ebooks.label", "folders.supported.ebooks"],
   ["folders.supported.email.label", "folders.supported.email"],
   ["folders.supported.text.label", "folders.supported.text"],
+  ["folders.supported.markup.label", "folders.supported.markup"],
   ["folders.supported.structured.label", "folders.supported.structured"],
   ["folders.supported.code.label", "folders.supported.code"],
 ];

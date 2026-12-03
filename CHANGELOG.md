@@ -85,6 +85,10 @@ roadmap (§6), with the date.
   restart required), and allows removing the pack in Optional packs.
 
 ### Changed
+- Folders › Supported formats now splits plain text (`TXT` / `LOG`,
+  subtitles, calendar and contacts) from markup (`MARKUP`: Markdown, RST,
+  LaTeX, Typst, AsciiDoc), making the light-markup formats the engine
+  already indexes visible (en and pt).
 - Advanced diagnostics now say what each refusal is about. Every
   "not used" reason names the model, component and workload it was decided
   for ("bekko-a8m · text · Query: Not measured yet"), and a provider card
