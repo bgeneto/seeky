@@ -2049,8 +2049,7 @@ body.resizing {
 
 .pack-list,
 .provider-list,
-.chosen-list,
-.measurement-list {
+.chosen-list {
   margin: 0;
   padding: 0;
   list-style: none;
@@ -2200,22 +2199,51 @@ body.resizing {
   font-size: 11px;
 }
 
-.measurement-list {
-  display: grid;
-  gap: 4px;
-  margin-top: 8px;
+.speed-section {
+  margin-top: 14px;
 }
 
-.measurement-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 14px;
-  color: var(--color-muted);
+.speed-section h4 {
+  margin: 0 0 6px;
+}
+
+.speed-table {
+  width: 100%;
+  margin-top: 8px;
+  border-collapse: collapse;
   font-size: 11px;
 }
 
-.measurement-row strong {
+.speed-table caption {
+  padding-bottom: 4px;
+  text-align: left;
+}
+
+.speed-table th,
+.speed-table td {
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--color-border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.speed-table thead th {
+  color: var(--color-muted);
+  font-weight: 500;
+}
+
+.speed-table td {
   color: var(--color-text);
+}
+
+.speed-energy {
+  display: block;
+  color: var(--color-muted);
+}
+
+.speed-note {
+  margin-top: 6px;
+  font-size: 11px;
 }
 
 .chosen-list {

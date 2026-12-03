@@ -55,26 +55,31 @@ describe("provider diagnostics rows (SPEC-0014 R43)", () => {
   });
 
   test("measurement_shows_p95_and_throughput_per_workload", () => {
-    const rows = diagnosticRows(diagnostics([measuredQuery, measuredIndexing]));
-    assert.equal(rows.length, 1);
-    const row = rows[0];
-    assert.equal(row.id, "cpu/native/0");
+    const view = diagnosticsView(
+      diagnostics([measuredQuery, measuredIndexing]),
+    );
+    assert.equal(view.rows.length, 1);
+    assert.equal(view.rows[0].id, "cpu/native/0");
+    assert.equal(view.rows[0].driver, "24.1");
+    assert.deepEqual(view.speedProviders, ["cpu/native/0"]);
+    assert.equal(view.speed.length, 1);
+    const lines = view.speed[0].lines;
     assert.deepEqual(
-      row.measurements.map((measurement) => measurement.workload),
+      lines.map((line) => line.workload),
       ["query", "indexing"],
       "measurements are ordered per workload",
     );
-    const query = row.measurements[0];
-    assert.equal(query.label, "settings.provider.workload.query");
-    assert.deepEqual(query.latency, { p50_us: 1200, p95_us: 2400 });
-    assert.equal(query.throughput, null);
-    const indexing = row.measurements[1];
-    assert.equal(indexing.label, "settings.provider.workload.indexing");
-    assert.equal(indexing.throughput, 42.5);
-    assert.equal(indexing.latency, null);
-    assert.equal(row.driver, "24.1");
+    assert.equal(lines[0].label, "settings.provider.workload.query");
+    assert.deepEqual(lines[0].cells[0]?.latency, {
+      p50_us: 1200,
+      p95_us: 2400,
+    });
+    assert.equal(lines[0].cells[0]?.throughput, null);
+    assert.equal(lines[1].label, "settings.provider.workload.indexing");
+    assert.equal(lines[1].cells[0]?.throughput, 42.5);
+    assert.equal(lines[1].cells[0]?.latency, null);
     // The chosen provider per workload is engine data, not a derived ranking.
-    const view = diagnosticsView(
+    const chosen = diagnosticsView(
       diagnostics([
         measuredQuery,
         {
@@ -88,32 +93,34 @@ describe("provider diagnostics rows (SPEC-0014 R43)", () => {
         },
       ]),
     );
-    assert.deepEqual(view.chosen, [
-      { workload: "query", provider: "cpu/native/0" },
+    assert.deepEqual(chosen.chosen, [
+      {
+        model: "fake-embedder · embedder",
+        workload: "query",
+        provider: "cpu/native/0",
+      },
     ]);
   });
 
   test("unavailable_energy_is_stated_not_estimated", () => {
-    const rows = diagnosticRows(diagnostics([measuredIndexing]));
-    const measurement = rows[0].measurements[0];
-    assert.equal(measurement.energy, null, "no counter means no number");
+    const view = diagnosticsView(diagnostics([measuredIndexing]));
+    const cell = view.speed[0].lines[0].cells[0];
+    assert.ok(cell);
+    assert.equal(cell.energy, null, "no counter means no number");
     assert.equal(
-      energyKey(measurement),
+      energyKey(cell),
       "settings.provider.energyUnavailable",
       "the UI states that it was not measured",
     );
-    assert.equal(
-      rows[0].measurements[0].throughput,
-      42.5,
-      "the measured metric itself is unchanged",
-    );
+    assert.equal(view.energyMeasured, false);
+    assert.equal(cell.throughput, 42.5, "the measured metric is unchanged");
   });
 
   test("refusals_are_explanations_not_errors", () => {
     const rows = diagnosticRows(diagnostics([refusedNpu]));
     assert.equal(rows[0].state, "settings.provider.refusal.notFasterThanCpu");
     assert.equal(rows[0].refusal, "settings.provider.refusal.notFasterThanCpu");
-    assert.deepEqual(rows[0].measurements, []);
+    assert.equal(rows[0].inUse, false);
   });
 
   test("diagnostics_schema_unknown_hides_detail", async () => {

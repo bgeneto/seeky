@@ -237,9 +237,11 @@ describe("provider policy and diagnostics (SPEC-0014 R43)", () => {
       providerDiagnostics: diagnostics([measuredQuery]),
     });
     await openDisclosure();
-    assert.ok(screen.getByText("cpu/native/0"));
+    // The id names the card and the speed-table column (R94).
+    assert.ok(screen.getAllByText("cpu/native/0").length >= 1);
     assert.ok(screen.getByText("Measured"));
-    assert.ok(screen.getByText(/p50 1,200 µs · p95 2,400 µs/));
+    // R97: the engine's microseconds read as milliseconds.
+    assert.ok(screen.getByText(/p50 1\.2 ms · p95 2\.4 ms/));
     assert.ok(screen.getByText("12 µJ per item"));
 
     act(() => {
@@ -282,7 +284,7 @@ describe("provider policy and diagnostics (SPEC-0014 R43)", () => {
     });
     await openDisclosure();
     assert.ok(screen.getByText("Medido"));
-    assert.ok(screen.getByText("p50 1.200 µs · p95 2.400 µs"));
+    assert.ok(screen.getByText("p50 1,2 ms · p95 2,4 ms"));
     assert.ok(screen.getByText("12 µJ por item"));
   });
 });

@@ -24,6 +24,8 @@ import {
   diagnosticsSupported,
   diagnosticsView,
   energyKey,
+  latencyKey,
+  latencyMs,
   snapshotRows,
   snapshotSupported,
   truncatedPath,
@@ -175,6 +177,9 @@ export function SettingsView({
   const diagnostics = state.diagnostics;
   const detail = diagnosticsView(diagnostics);
   const detailSupported = diagnosticsSupported(diagnostics);
+  // R97: the engine's microseconds as milliseconds, at most two decimals.
+  const msText = (microseconds: number) =>
+    i18n.number(latencyMs(microseconds), { maximumFractionDigits: 2 });
 
   function toggleDiagnostics() {
     if (open) {
@@ -852,8 +857,9 @@ export function SettingsView({
                 {detail.chosen.length > 0 && (
                   <ul className="chosen-list">
                     {detail.chosen.map((choice) => (
-                      <li key={choice.workload}>
-                        {t("settings.provider.chosen", {
+                      <li key={`${choice.model}-${choice.workload}`}>
+                        {t("settings.provider.chosenByModel", {
+                          model: choice.model,
                           workload: t(workloadKey(choice.workload)),
                           provider: choice.provider,
                         })}
@@ -892,45 +898,91 @@ export function SettingsView({
                           </span>
                         </div>
                       )}
-                      {row.measurements.length > 0 && (
-                        <ul className="measurement-list">
-                          {row.measurements.map((measurement, index) => (
-                            <li
-                              key={`${measurement.label}-${index}`}
-                              className="measurement-row"
-                            >
-                              <strong>{t(measurement.label)}</strong>
-                              <span>
-                                {measurement.latency !== null
-                                  ? t("settings.provider.latency", {
-                                      p50: i18n.number(
-                                        measurement.latency.p50_us,
-                                      ),
-                                      p95: i18n.number(
-                                        measurement.latency.p95_us,
-                                      ),
-                                    })
-                                  : t("settings.provider.throughput", {
-                                      rate: i18n.number(
-                                        measurement.throughput ?? 0,
-                                        { maximumFractionDigits: 1 },
-                                      ),
-                                    })}
-                              </span>
-                              <span>
-                                {measurement.energy === null
-                                  ? t(energyKey(measurement))
-                                  : t(energyKey(measurement), {
-                                      energy: i18n.number(measurement.energy),
-                                    })}
-                              </span>
-                            </li>
-                          ))}
-                        </ul>
+                      {row.lastRefusal !== null && (
+                        <div className="provider-meta">
+                          <span>
+                            {t("settings.provider.lastRefusal", {
+                              reason: t(row.lastRefusal),
+                            })}
+                          </span>
+                        </div>
                       )}
                     </li>
                   ))}
                 </ul>
+                {detail.speed.length > 0 && (
+                  <section className="speed-section">
+                    <h4>{t("settings.provider.speedTitle")}</h4>
+                    {detail.speed.map((group) => (
+                      <table key={group.model} className="speed-table">
+                        <caption>
+                          <code>{group.model}</code>
+                        </caption>
+                        <thead>
+                          <tr>
+                            <th scope="col">
+                              {t("settings.provider.speedWorkload")}
+                            </th>
+                            {detail.speedProviders.map((provider) => (
+                              <th key={provider} scope="col">
+                                <code>{provider}</code>
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {group.lines.map((line) => (
+                            <tr key={line.workload}>
+                              <th scope="row">{t(line.label)}</th>
+                              {line.cells.map((cell, index) => (
+                                <td key={detail.speedProviders[index]}>
+                                  {cell === null ? (
+                                    t("common.status.notAvailable")
+                                  ) : (
+                                    <>
+                                      <span>
+                                        {cell.latency !== null
+                                          ? t(latencyKey(cell.latency), {
+                                              p50: msText(cell.latency.p50_us),
+                                              p95: msText(cell.latency.p95_us),
+                                              value: msText(
+                                                cell.latency.p50_us,
+                                              ),
+                                            })
+                                          : t("settings.provider.throughput", {
+                                              rate: i18n.number(
+                                                cell.throughput ?? 0,
+                                                { maximumFractionDigits: 1 },
+                                              ),
+                                            })}
+                                      </span>
+                                      {detail.energyMeasured && (
+                                        <span className="speed-energy">
+                                          {cell.energy === null
+                                            ? t(energyKey(cell))
+                                            : t(energyKey(cell), {
+                                                energy: i18n.number(
+                                                  cell.energy,
+                                                ),
+                                              })}
+                                        </span>
+                                      )}
+                                    </>
+                                  )}
+                                </td>
+                              ))}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    ))}
+                    {!detail.energyMeasured && (
+                      <p className="muted speed-note">
+                        {t("settings.provider.energyNotMeasuredHere")}
+                      </p>
+                    )}
+                  </section>
+                )}
               </>
             ) : (
               <p className="diagnostics-note">

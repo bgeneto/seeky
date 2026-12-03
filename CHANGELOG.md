@@ -41,6 +41,16 @@ roadmap (§6), with the date.
   restart required), and allows removing the pack in Optional packs.
 
 ### Changed
+- Advanced diagnostics: the provider section is readable. Speed measurements
+  are grouped by model, with CPU and GPU side by side for each workload, and a
+  repeated speed test replaces the values instead of adding lines. The
+  provider currently loaded reads "In use", and an earlier refusal shows as a
+  "Last refusal" note instead of overriding the badge. "Chosen for" names the
+  model. Query latency is shown in milliseconds, and when the computer has no
+  energy counter one sentence says so instead of "Not measured" on every line
+  (SPEC-0014 R93–R97, WP-7.14). Right after a speed test, "In use" can name
+  the test's last load until the next search; the engine fix is recorded for
+  SPEC-0012.
 - Search results show the file type as a coloured badge (PDF red, Word
   violet, spreadsheets green, presentations orange, everything else neutral)
   instead of plain text. The badge reuses the contrast-checked semantic

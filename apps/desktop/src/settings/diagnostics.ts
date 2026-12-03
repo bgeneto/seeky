@@ -18,7 +18,6 @@ import {
   type ProviderState,
   type Workload,
   type WorkloadMeasurement,
-  type WorkloadMetric,
 } from "../api/types.ts";
 
 /** The engine's retained-event bound (SPEC-0012 §4.3, 256 events). */
@@ -102,35 +101,24 @@ export function workloadKey(workload: Workload): MessageKey {
     : "settings.provider.workload.indexing";
 }
 
-/** One measured workload of one provider; numbers are never estimated. */
-export type MeasurementRow = {
-  workload: Workload;
-  label: MessageKey;
-  /** `null` on an indexing record; exactly one of the three is set. */
-  latency: { p50_us: number; p95_us: number } | null;
-  /** `null` on a query record. */
-  throughput: number | null;
-  /**
-   * Microjoules per item, exactly as measured, or `null` when the platform
-   * has no counter. R43: an unavailable counter is stated, never estimated.
-   */
-  energy: number | null;
-  driver: string | null;
-  model_revision: string;
-  variant_id: string;
-  measured_at_unix_s: number;
-};
-
 /** One provider the engine has reported something about. */
 export type ProviderRow = {
   /** `kind/supplier/device`; engine data, never translated (R48). */
   id: string;
   provider: ProviderId;
-  /** The most specific state an event states (R43). */
+  /**
+   * The pill: "In use" while the provider is the latest choice for some
+   * model and workload (R95), else its refusal, else the most specific
+   * listed or measured state (R43).
+   */
   state: MessageKey;
-  /** The refusal this provider was last refused for, if it was (R43). */
+  /** The refusal shown as the pill, when the provider is not in use (R43). */
   refusal: MessageKey | null;
-  /** Workloads where this provider was chosen (R43). */
+  /** Whether the provider is the latest choice for some tuple (R95). */
+  inUse: boolean;
+  /** The latest refusal of a provider in use, shown as a labelled note (R95). */
+  lastRefusal: MessageKey | null;
+  /** Workloads of the latest choices that name this provider (R95). */
   chosenFor: Workload[];
   driver: string | null;
   /**
@@ -138,47 +126,105 @@ export type ProviderRow = {
    * an event (the event has no library size). `0` is the engine's "absent".
    */
   libraryBytes: number | null;
-  measurements: MeasurementRow[];
+};
+
+/** One latest choice: a model and component, a workload, a provider (R95). */
+export type ChosenEntry = {
+  /** `model_id · component`; engine identifiers, never translated (R48). */
+  model: string;
+  workload: Workload;
+  provider: string;
+};
+
+/** One provider's latest record for a model, variant, and workload (R93). */
+export type SpeedCell = {
+  provider: string;
+  /** `null` on an indexing record. */
+  latency: { p50_us: number; p95_us: number } | null;
+  /** `null` on a query record. */
+  throughput: number | null;
+  /** Microjoules per item exactly as measured, or `null` (R96). */
+  energy: number | null;
+};
+
+/** One workload of one model: a cell per provider column, `null` if none (R94). */
+export type SpeedLine = {
+  workload: Workload;
+  label: MessageKey;
+  cells: (SpeedCell | null)[];
+};
+
+/** The records of one (`model_revision`, `variant_id`) (R93). */
+export type SpeedGroup = {
+  /** `model_id · variant_id`, or `revision · variant_id` (R93, R48). */
+  model: string;
+  lines: SpeedLine[];
 };
 
 export type DiagnosticsView = {
   rows: ProviderRow[];
-  /** The provider actually chosen per workload, from `ProviderSelected`. */
-  chosen: { workload: Workload; provider: string }[];
+  /** The latest choice per model, component, and workload (R95). */
+  chosen: ChosenEntry[];
   /** The one GPU-tier offer this event stream carries, if any (R44). */
   offer: ProviderId | null;
+  /** Column order of the speed tables: providers with a record (R94). */
+  speedProviders: string[];
+  speed: SpeedGroup[];
+  /** Whether any shown record carries an energy sample (R96). */
+  energyMeasured: boolean;
 };
 
-function metricParts(
-  metric: WorkloadMetric,
-): Pick<MeasurementRow, "latency" | "throughput"> {
-  if ("query_latency" in metric) {
-    return { latency: metric.query_latency, throughput: null };
-  }
-  return {
-    latency: null,
-    throughput: metric.indexing_throughput.items_per_second,
-  };
-}
+/** Workload order everywhere in the section: Query, then Indexing. */
+const WORKLOAD_ORDER: readonly Workload[] = ["query", "indexing"];
 
-function measurementRow(measurement: WorkloadMeasurement): MeasurementRow {
-  return {
-    workload: measurement.workload,
-    label: workloadKey(measurement.workload),
-    ...metricParts(measurement.metric),
-    energy: measurement.energy.microjoules_per_item,
-    driver: measurement.driver_version,
-    model_revision: measurement.model_revision,
-    variant_id: measurement.variant_id,
-    measured_at_unix_s: measurement.measured_at_unix_s,
-  };
-}
-
-/** The energy statement key; an unavailable counter is stated, not estimated. */
-export function energyKey(measurement: MeasurementRow): MessageKey {
-  return measurement.energy === null
+/** The statement key for one cell's energy; never an estimate (R43, R96). */
+export function energyKey(cell: { energy: number | null }): MessageKey {
+  return cell.energy === null
     ? "settings.provider.energyUnavailable"
     : "settings.provider.energy";
+}
+
+/** The engine's microseconds as milliseconds (R97); formatting is `I18n`'s. */
+export function latencyMs(microseconds: number): number {
+  return microseconds / 1000;
+}
+
+/** One value when p50 equals p95, both otherwise (R97). */
+export function latencyKey(latency: {
+  p50_us: number;
+  p95_us: number;
+}): MessageKey {
+  return latency.p50_us === latency.p95_us
+    ? "settings.provider.latencySingle"
+    : "settings.provider.latencyMs";
+}
+
+type Selection = {
+  model_id: string;
+  revision: string;
+  component: string;
+  workload: Workload;
+  provider: ProviderId;
+};
+
+/** The latest `ProviderSelected` per (model, revision, component, workload). */
+function latestSelections(
+  diagnostics: ProviderDiagnostics | null,
+): Selection[] {
+  const latest = new Map<string, Selection>();
+  for (const event of diagnostics?.events ?? []) {
+    if (!("provider_selected" in event)) continue;
+    const selection = event.provider_selected;
+    const key = JSON.stringify([
+      selection.model_id,
+      selection.revision,
+      selection.component,
+      selection.workload,
+    ]);
+    // A Map keeps the first insertion's position, so the order is stable.
+    latest.set(key, selection);
+  }
+  return [...latest.values()];
 }
 
 /**
@@ -192,7 +238,8 @@ export function diagnosticRows(
 ): ProviderRow[] {
   if (diagnostics === null) return [];
   const rows = new Map<string, ProviderRow>();
-  const selected = new Map<string, Set<Workload>>();
+  const refusals = new Map<string, MessageKey>();
+  const measured = new Set<string>();
 
   function row(provider: ProviderId): ProviderRow {
     const id = providerLabel(provider);
@@ -203,10 +250,11 @@ export function diagnosticRows(
         provider,
         state: "settings.provider.state.detected",
         refusal: null,
+        inUse: false,
+        lastRefusal: null,
         chosenFor: [],
         driver: null,
         libraryBytes: null,
-        measurements: [],
       };
       rows.set(id, found);
     }
@@ -225,31 +273,16 @@ export function diagnosticRows(
   for (const event of diagnostics.events) {
     if ("provider_refused" in event) {
       const target = row(event.provider_refused.provider);
-      target.state = refusalKey(event.provider_refused.reason);
-      target.refusal = target.state;
+      refusals.set(target.id, refusalKey(event.provider_refused.reason));
     } else if ("provider_measured" in event) {
       const measurement = event.provider_measured.measurement;
       const target = row(measurement.provider);
-      target.state = "settings.provider.state.measured";
-      target.measurements.push(measurementRow(measurement));
+      measured.add(target.id);
       if (measurement.driver_version !== null) {
         target.driver = measurement.driver_version;
       }
     } else if ("provider_selected" in event) {
-      const selection = event.provider_selected;
-      const target = row(selection.provider);
-      // A refusal or a measurement is more specific and stays; a choice on a
-      // merely detected provider states eligibility.
-      if (
-        target.refusal === null &&
-        target.state === "settings.provider.state.detected"
-      ) {
-        target.state = "settings.provider.state.eligible";
-      }
-      const workloads = selected.get(target.id) ?? new Set<Workload>();
-      workloads.add(selection.workload);
-      selected.set(target.id, workloads);
-      target.chosenFor = [...workloads];
+      row(event.provider_selected.provider);
     } else if ("gpu_tier_offered" in event) {
       // An offer names a provider but states no roll-up state; "detected"
       // is the only claim the event supports.
@@ -257,47 +290,153 @@ export function diagnosticRows(
     }
   }
 
-  // Stable measurement order: workload order, then measurement time.
-  const order: Record<Workload, number> = { query: 0, indexing: 1 };
+  const chosen = new Map<string, Set<Workload>>();
+  for (const selection of latestSelections(diagnostics)) {
+    const id = providerLabel(selection.provider);
+    const workloads = chosen.get(id) ?? new Set<Workload>();
+    workloads.add(selection.workload);
+    chosen.set(id, workloads);
+  }
+
   for (const target of rows.values()) {
-    target.measurements.sort(
-      (a, b) =>
-        order[a.workload] - order[b.workload] ||
-        a.measured_at_unix_s - b.measured_at_unix_s,
-    );
+    const workloads = chosen.get(target.id);
+    const refusal = refusals.get(target.id) ?? null;
+    if (workloads !== undefined) {
+      target.inUse = true;
+      target.chosenFor = WORKLOAD_ORDER.filter((w) => workloads.has(w));
+      target.state = "settings.provider.state.inUse";
+      target.lastRefusal = refusal ?? target.refusal;
+      target.refusal = null;
+    } else if (refusal !== null) {
+      target.state = refusal;
+      target.refusal = refusal;
+    } else if (measured.has(target.id) && target.refusal === null) {
+      target.state = "settings.provider.state.measured";
+    }
   }
 
   return [...rows.values()];
 }
 
-/** The rows, the provider chosen per workload, and the GPU offer (R43, R44). */
+/** Provider columns: those with a record, list order first (R94). */
+function speedColumns(
+  diagnostics: ProviderDiagnostics,
+  records: WorkloadMeasurement[],
+): string[] {
+  const withRecord = new Set(records.map((r) => providerLabel(r.provider)));
+  const order: string[] = [];
+  const add = (id: string) => {
+    if (withRecord.has(id) && !order.includes(id)) order.push(id);
+  };
+  for (const availability of diagnostics.providers ?? []) {
+    add(providerLabel(availability.id));
+  }
+  for (const record of records) add(providerLabel(record.provider));
+  return order;
+}
+
+function speedCell(record: WorkloadMeasurement): SpeedCell {
+  const metric = record.metric;
+  return {
+    provider: providerLabel(record.provider),
+    latency: "query_latency" in metric ? metric.query_latency : null,
+    throughput:
+      "indexing_throughput" in metric
+        ? metric.indexing_throughput.items_per_second
+        : null,
+    energy: record.energy.microjoules_per_item,
+  };
+}
+
+/** The "Measured speed" groups, columns, and energy statement (R93–R96). */
+function speedView(
+  diagnostics: ProviderDiagnostics | null,
+): Pick<DiagnosticsView, "speedProviders" | "speed" | "energyMeasured"> {
+  if (diagnostics === null) {
+    return { speedProviders: [], speed: [], energyMeasured: false };
+  }
+  // Latest record per (revision, variant, workload, provider); a tie goes to
+  // the later event (R93).
+  type Group = {
+    revision: string;
+    variant: string;
+    latest: Map<string, WorkloadMeasurement>;
+  };
+  const groups = new Map<string, Group>();
+  const modelIds = new Map<string, string>();
+  for (const event of diagnostics.events) {
+    if ("provider_selected" in event) {
+      modelIds.set(
+        event.provider_selected.revision,
+        event.provider_selected.model_id,
+      );
+      continue;
+    }
+    if (!("provider_measured" in event)) continue;
+    const record = event.provider_measured.measurement;
+    const groupKey = JSON.stringify([record.model_revision, record.variant_id]);
+    let group = groups.get(groupKey);
+    if (group === undefined) {
+      group = {
+        revision: record.model_revision,
+        variant: record.variant_id,
+        latest: new Map(),
+      };
+      groups.set(groupKey, group);
+    }
+    const cellKey = JSON.stringify([
+      record.workload,
+      providerLabel(record.provider),
+    ]);
+    const previous = group.latest.get(cellKey);
+    if (
+      previous === undefined ||
+      record.measured_at_unix_s >= previous.measured_at_unix_s
+    ) {
+      group.latest.set(cellKey, record);
+    }
+  }
+
+  const shown = [...groups.values()].flatMap((g) => [...g.latest.values()]);
+  const columns = speedColumns(diagnostics, shown);
+  const speed: SpeedGroup[] = [...groups.values()].map((group) => {
+    const lines: SpeedLine[] = [];
+    for (const workload of WORKLOAD_ORDER) {
+      const cells = columns.map((provider) => {
+        const record = group.latest.get(JSON.stringify([workload, provider]));
+        return record === undefined ? null : speedCell(record);
+      });
+      if (cells.some((cell) => cell !== null)) {
+        lines.push({ workload, label: workloadKey(workload), cells });
+      }
+    }
+    const model = modelIds.get(group.revision) ?? group.revision;
+    return { model: `${model} · ${group.variant}`, lines };
+  });
+
+  return {
+    speedProviders: columns,
+    speed,
+    energyMeasured: shown.some(
+      (record) => record.energy.microjoules_per_item !== null,
+    ),
+  };
+}
+
+/** Rows, latest choices, the GPU offer, and the speed tables (R43–R44, R93–R97). */
 export function diagnosticsView(
   diagnostics: ProviderDiagnostics | null,
 ): DiagnosticsView {
   return {
     rows: diagnosticRows(diagnostics),
-    chosen: chosenProviders(diagnostics),
+    chosen: latestSelections(diagnostics).map((selection) => ({
+      model: `${selection.model_id} · ${selection.component}`,
+      workload: selection.workload,
+      provider: providerLabel(selection.provider),
+    })),
     offer: offeredProvider(diagnostics),
+    ...speedView(diagnostics),
   };
-}
-
-function chosenProviders(
-  diagnostics: ProviderDiagnostics | null,
-): DiagnosticsView["chosen"] {
-  if (diagnostics === null) return [];
-  const byWorkload = new Map<Workload, string>();
-  for (const event of diagnostics.events) {
-    if ("provider_selected" in event) {
-      byWorkload.set(
-        event.provider_selected.workload,
-        providerLabel(event.provider_selected.provider),
-      );
-    }
-  }
-  return [...byWorkload.entries()].map(([workload, provider]) => ({
-    workload,
-    provider,
-  }));
 }
 
 function offeredProvider(
