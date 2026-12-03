@@ -1224,14 +1224,23 @@ fn install_reranker(state: &Inner) {
 /// tool names the pack: the bench builds the engine in release, where the
 /// development path override is ignored (SPEC-0013-R22).
 fn install_reranker_pack(state: &Inner, pack: crate::rerank::RerankPackConfig) {
-    let Ok(registry) = provider_registry(state) else {
-        return;
-    };
     let ranking = state
         .ranking_config
         .read()
         .map(|config| config.clone())
         .unwrap_or_default();
+    if !ranking.rerank.enabled {
+        if let Ok(mut cache) = state.reranker_cache.lock() {
+            cache.configure(pack);
+        }
+        if let Ok(mut slot) = state.reranker.write() {
+            *slot = None;
+        }
+        return;
+    }
+    let Ok(registry) = provider_registry(state) else {
+        return;
+    };
     let settings = state
         .provider_settings
         .read()
@@ -1557,16 +1566,23 @@ impl Engine {
         injected_embedder: Option<Arc<dyn TextEmbedder>>,
         injected_ocr: Option<Arc<crate::indexing::OcrLane>>,
     ) -> Result<Engine> {
+        let open_started = Instant::now();
         std::fs::create_dir_all(&config.data_dir).ok();
         // R13: the instance lock is taken before the store is opened, so a
         // refused open creates nothing but the lock file.
         std::fs::create_dir_all(&config.data_dir).ok();
         let instance_lock =
             InstanceLock::acquire(&config.data_dir).map_err(|error| map_lock_error(&error))?;
+        let step = Instant::now();
         let store = Store::open(
             StoreConfig::new(config.data_dir.clone()),
             Arc::new(VolumeDiskSpace::new(config.data_dir.clone())),
         )?;
+        tracing::info!(
+            target: "seeky::startup",
+            step = "engine.store_open",
+            elapsed_ms = step.elapsed().as_millis() as u64,
+        );
         // WP-3.9: the engine owns the corpus-language policy, reads the store's
         // document tags, and asks for the routed analyzer. The default is
         // `Uniform`, whose recipe is unchanged, so this starts no build.
@@ -1575,20 +1591,40 @@ impl Engine {
                 .ok()
                 .as_deref(),
         )?;
+        let step = Instant::now();
         crate::analyzer::apply(&store, analyzer_policy)?;
+        tracing::info!(
+            target: "seeky::startup",
+            step = "engine.analyzer_apply",
+            elapsed_ms = step.elapsed().as_millis() as u64,
+        );
         // A test-injected embedder and its semantic generation are in place
         // before the lanes start, so no pending job is claimed against an empty
         // slot (which would defer it with `ModelUnavailable`).
+        let step = Instant::now();
         if let Some(embedder) = &injected_embedder {
             ensure_semantic_generation(&store, embedder.descriptor(), analyzer_policy)?;
             // A build that a previous run left behind resumes here (R38).
             crate::generations::resume_build(&store)?;
-        } else if let Err(error) = crate::generations::resume_build(&store) {
-            // Field bug F2 / R38: resume an interrupted building generation or
-            // backfill files the active generation has no vector for before the
-            // lanes start; the queued rows are what load the model. A failure
-            // leaves the backlog for the next model load and never fails open.
-            tracing::warn!(error = %error, "semantic build resume/backfill failed at open");
+        } else {
+            match crate::generations::resume_build(&store) {
+                Ok(building) => {
+                    tracing::info!(
+                        target: "seeky::startup",
+                        step = "engine.resume_build",
+                        building = building.map(|generation| generation.0),
+                        elapsed_ms = step.elapsed().as_millis() as u64,
+                    );
+                }
+                Err(error) => {
+                    // Field bug F2 / R38: resume an interrupted building
+                    // generation or backfill files the active generation has
+                    // no vector for before the lanes start; the queued rows are
+                    // what load the model. A failure leaves the backlog for the
+                    // next model load and never fails the open.
+                    tracing::warn!(error = %error, "semantic build resume/backfill failed at open");
+                }
+            }
         }
         let (
             backend,
@@ -1835,13 +1871,17 @@ impl Engine {
             .lock()
             .map_err(|_| internal!("watch worker lock poisoned"))? = Some(worker);
 
-        // WP-4.8: construct the provisioned cross-encoder once, before any
-        // search can run. Every absence or failure is a typed no-op that keeps
-        // the refined ordering (SPEC-0010-R48).
-        install_reranker(&engine.inner);
+        // WP-4.8 / R6 cold start: the provisioned cross-encoder is NOT loaded
+        // synchronously inside `Engine::open` — loading an ONNX/WebGPU session
+        // here blocked cold start by ~5.6 s. The desktop shell activates it on
+        // a background thread via `Engine::activate_installed_reranker()`,
+        // matching `activate_installed_ocr()` (ADR-0049); searches before it
+        // finishes keep the refined ordering (SPEC-0010-R48).
 
+        let step = Instant::now();
         let mut watcher_errors = Vec::new();
         let mut has_roots = false;
+        let root_count = roots.len();
         for root in roots {
             has_roots = true;
             if root.watch_enabled
@@ -1851,6 +1891,12 @@ impl Engine {
                 let _ = disable_watching(&engine.inner, &root.id);
             }
         }
+        tracing::info!(
+            target: "seeky::startup",
+            step = "engine.start_watchers",
+            root_count,
+            elapsed_ms = step.elapsed().as_millis() as u64,
+        );
         update_health(&engine.inner, |health| {
             health.last_message = Some(if watcher_errors.is_empty() {
                 "Watcher ready".into()
@@ -1871,6 +1917,11 @@ impl Engine {
                 .scheduler
                 .start_reconcile(crate::indexing::ReconcileScope::All);
         }
+        tracing::info!(
+            target: "seeky::startup",
+            step = "engine.open_total",
+            total_ms = open_started.elapsed().as_millis() as u64,
+        );
         Ok(engine)
     }
 
@@ -2389,6 +2440,22 @@ impl Engine {
             self.activate_installed_ocr();
         }
         Ok(enabled)
+    }
+
+    /// Load the provisioned cross-encoder reranker pack off the startup path
+    /// (WP-4.8, SPEC-0010-R48, R6 cold start).
+    ///
+    /// Safe to call from a background thread right after [`Engine::open`]: if
+    /// reranking is disabled, no pack is installed, or loading fails, it is a
+    /// typed no-op and searches keep their refined ordering.
+    pub fn activate_installed_reranker(&self) {
+        let step = Instant::now();
+        install_reranker(&self.inner);
+        tracing::info!(
+            target: "seeky::startup",
+            step = "bg.activate_installed_reranker",
+            elapsed_ms = step.elapsed().as_millis() as u64,
+        );
     }
 
     /// [`Engine::load_installed_ocr`], logging a failure instead of returning

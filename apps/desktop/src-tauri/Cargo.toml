@@ -45,6 +45,8 @@ serde_json = { workspace = true }
 tauri = { workspace = true }
 tauri-plugin-dialog = { workspace = true }
 tauri-plugin-opener = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true, features = ["fmt"] }
 # SPEC-0014-R92: PNG encoding of OS file-type icons reuses the workspace
 # `image` crate (already in the lock through the engine).
 image = { workspace = true }

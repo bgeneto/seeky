@@ -1240,17 +1240,63 @@ fn ties_are_broken_by_stable_ids() {
                 .iter()
                 .map(|hit| hit.score)
                 .collect::<Vec<_>>(),
-            vec![1.0, 1.0, 1.0, 1.0],
-            "every unit must tie"
+            vec![1.0, 1.0, 1.0],
+            "every document must tie"
         );
         let order: Vec<(String, i64)> = outcome
             .ranked_hits
             .iter()
             .map(|hit| (hit.doc_id.clone(), hit.passage_id.0))
             .collect();
-        // Document ascending then passage ascending.
+        // SPEC-0010-R8 + R9: one hit per document ordered by document ID
+        // ascending, picking the lowest passage ID (1 < 9) on a tie.
         assert_eq!(
             order,
+            vec![
+                ("a".to_string(), 2),
+                ("b".to_string(), 1),
+                ("c".to_string(), 5),
+            ]
+        );
+        let b_passages: Vec<i64> = outcome
+            .documents
+            .iter()
+            .find(|document| document.doc_id == "b")
+            .expect("doc b group")
+            .candidates
+            .iter()
+            .map(|candidate| candidate.passage.0)
+            .collect();
+        assert_eq!(
+            b_passages,
+            vec![1, 9],
+            "within-document passage ties break ascending"
+        );
+        if let Some(expected) = &expected {
+            assert_eq!(expected, &order);
+        }
+        expected = Some(order);
+
+        // With the document layer disabled (v1 passage view), all tied
+        // passages appear ordered by document then passage ascending.
+        let mut passage_config = config.clone();
+        passage_config.document.enabled = false;
+        let passage_outcome = run_ranking(
+            &store,
+            "any",
+            Some(&vec![1.0_f32; TEST_DIM]),
+            10,
+            &passage_config,
+            None,
+        )
+        .expect("passage ranking");
+        let passage_order: Vec<(String, i64)> = passage_outcome
+            .ranked_hits
+            .iter()
+            .map(|hit| (hit.doc_id.clone(), hit.passage_id.0))
+            .collect();
+        assert_eq!(
+            passage_order,
             vec![
                 ("a".to_string(), 2),
                 ("b".to_string(), 1),
@@ -1258,10 +1304,6 @@ fn ties_are_broken_by_stable_ids() {
                 ("c".to_string(), 5),
             ]
         );
-        if let Some(expected) = &expected {
-            assert_eq!(expected, &order);
-        }
-        expected = Some(order);
     }
 }
 
@@ -1375,10 +1417,16 @@ fn no_duplicate_documents_or_passages() {
     )
     .expect("ranking");
     let mut pairs = std::collections::BTreeSet::new();
+    let mut hit_documents = std::collections::BTreeSet::new();
     for hit in &outcome.hits {
         assert!(
             pairs.insert((hit.doc_id.clone(), hit.chunk_id)),
             "duplicate (document, passage) pair"
+        );
+        assert!(
+            hit_documents.insert(hit.doc_id.clone()),
+            "duplicate document in hits: {}",
+            hit.doc_id
         );
     }
     let mut documents = std::collections::BTreeSet::new();
@@ -1420,6 +1468,9 @@ fn dedupe_and_mmr_preserve_uniqueness() {
         .map(|hit| (hit.doc_id.clone(), hit.chunk_id))
         .collect();
     assert_eq!(unique.len(), outcome.hits.len());
+    let unique_docs: std::collections::BTreeSet<&str> =
+        outcome.hits.iter().map(|hit| hit.doc_id.as_str()).collect();
+    assert_eq!(unique_docs.len(), outcome.hits.len());
 }
 
 #[test]
@@ -2852,5 +2903,263 @@ fn dedupe_never_resurrects_filtered_document() {
     assert!(
         outcome.hits.iter().any(|hit| hit.doc_id == "b"),
         "the eligible duplicate is returned, not hidden behind the filtered one"
+    );
+}
+
+#[test]
+fn multi_chunk_file_appears_once_with_best_passage_and_unioned_tags() {
+    // SPEC-0010-R9: a file with several matching chunks appears at most once
+    // across blocking and progressive emissions (Instant, Hybrid, Refined),
+    // does not starve other documents out of `limit`, keeps its best passage,
+    // and unions match tags across its matching chunks.
+    let chunks = vec![
+        ChunkContext {
+            text: "header chunk of the build log".into(),
+            ..context(1, "build-log", 0, 30, "txt")
+        },
+        ChunkContext {
+            text: "second chunk of the build log".into(),
+            ..context(2, "build-log", 30, 60, "txt")
+        },
+        ChunkContext {
+            text: "third chunk with strongest match".into(),
+            ..context(3, "build-log", 60, 95, "txt")
+        },
+        ChunkContext {
+            text: "fourth chunk of the build log".into(),
+            ..context(4, "build-log", 95, 125, "txt")
+        },
+        ChunkContext {
+            text: "fifth chunk with exact build error".into(),
+            ..context(5, "build-log", 125, 160, "txt")
+        },
+        context(6, "doc-b", 0, 10, "txt"),
+        context(7, "doc-c", 0, 10, "txt"),
+        context(8, "doc-d", 0, 10, "txt"),
+    ];
+    // Chunk 3 is the highest-scoring passage of `build-log` (lexical #1 +
+    // dense #1); chunk 1 is ordinal-0 and carries the filename hit; chunks
+    // 2, 4, 5 also outrank doc-b/c/d in raw passage rank.
+    let store = FakeStore::new(
+        chunks,
+        vec![
+            (3, 10.0),
+            (2, 9.0),
+            (4, 8.0),
+            (5, 7.0),
+            (1, 6.0),
+            (6, 5.0),
+            (7, 4.0),
+            (8, 3.0),
+        ],
+        vec![(1, 1)],
+        vec![
+            (3, dense_vec(4)),
+            (2, dense_vec(3)),
+            (4, dense_vec(3)),
+            (5, dense_vec(2)),
+            (6, dense_vec(2)),
+            (7, dense_vec(1)),
+            (8, dense_vec(1)),
+        ],
+        true,
+    );
+    let config = RankingConfig::default();
+    let vector = dense_vec(4);
+
+    // Blocking pass with limit=4: all 4 distinct files appear once each.
+    let outcome = run_ranking(&store, "build log", Some(&vector), 4, &config, None)
+        .expect("blocking ranking");
+    assert_eq!(outcome.hits.len(), 4, "limit must not be starved by chunks");
+    let unique_docs: std::collections::BTreeSet<&str> =
+        outcome.hits.iter().map(|hit| hit.doc_id.as_str()).collect();
+    assert_eq!(unique_docs.len(), 4, "no duplicate document in hits");
+    let build_hit = outcome
+        .hits
+        .iter()
+        .find(|hit| hit.doc_id == "build-log")
+        .expect("build-log hit");
+    assert_eq!(
+        build_hit.chunk_id, 3,
+        "best passage represents the document"
+    );
+    assert_eq!(
+        build_hit.matched,
+        vec![
+            "bm25".to_string(),
+            "semantic".to_string(),
+            "filename".to_string()
+        ],
+        "filename match from chunk 1 is preserved on the document card"
+    );
+
+    // Progressive pass: every emission (Instant, Hybrid, Refined) has at most
+    // one hit per document and fills all 4 distinct documents.
+    struct Collector {
+        emissions: Vec<seeky_search::EmissionPayload>,
+    }
+    impl seeky_search::EmissionObserver for Collector {
+        fn emit(&mut self, payload: seeky_search::EmissionPayload) -> bool {
+            self.emissions.push(payload);
+            true
+        }
+    }
+    struct StaticDense(Vec<f32>);
+    impl seeky_search::DenseQuerySource for StaticDense {
+        fn dense_query(&mut self) -> Option<seeky_search::DenseQuery> {
+            Some(seeky_search::DenseQuery {
+                vector: self.0.clone(),
+                timing: None,
+            })
+        }
+    }
+    let mut observer = Collector {
+        emissions: Vec::new(),
+    };
+    let mut dense = StaticDense(vector.clone());
+    let mut options = seeky_search::ProgressiveOptions {
+        observer: &mut observer,
+        dense: &mut dense,
+        stop_after: None,
+        started: std::time::Instant::now(),
+    };
+    let lexical = FakeLexical { store: &store };
+    let vector_index = FakeVector { store: &store };
+    let filename = FakeFilename { store: &store };
+    let first_stage = FirstStage {
+        lexical: Some(&lexical),
+        vector: Some(&vector_index),
+        filename: Some(&filename),
+    };
+    let params = SearchParameters {
+        query: "build log",
+        query_vector: None,
+        limit: 4,
+        candidate_depths: CandidateDepths {
+            filename: config.candidate.filename,
+            lexical: config.candidate.lexical,
+            dense: config.candidate.dense,
+        },
+        filter: None,
+        filter_support: FilterSupport::FULL,
+        allowed_files: None,
+        first_stage,
+        hydration: &store,
+        dedupe_hydration: Some(&store),
+        telemetry: false,
+    };
+    let _ = seeky_search::search_with_ranking_progressive_in(
+        &params,
+        &config,
+        None,
+        &QueryEnvironment::default(),
+        &RerankWiring::none(),
+        &seeky_search::SnippetWiring::none(),
+        &mut options,
+    )
+    .expect("progressive ranking");
+    assert!(observer.emissions.len() >= 3, "Instant, Hybrid, Refined");
+    for payload in &observer.emissions {
+        let mut seen = std::collections::BTreeSet::new();
+        for hit in &payload.hits {
+            assert!(
+                seen.insert(hit.doc_id.as_str()),
+                "duplicate doc {} in {:?} emission",
+                hit.doc_id,
+                payload.emission
+            );
+        }
+        assert_eq!(
+            payload.hits.len(),
+            4,
+            "{:?} emission fills all 4 distinct documents",
+            payload.emission
+        );
+    }
+
+    // Quoted phrase (SPEC-0010-R14): chunk 5 contains the exact phrase even
+    // though chunk 3 had a higher fused score; the collapsed hit selects chunk 5.
+    let phrase_outcome = run_ranking(
+        &store,
+        "\"exact build error\"",
+        Some(&vector),
+        4,
+        &config,
+        None,
+    )
+    .expect("phrase ranking");
+    let phrase_hit = phrase_outcome
+        .hits
+        .iter()
+        .find(|hit| hit.doc_id == "build-log")
+        .expect("phrase hit");
+    assert_eq!(
+        phrase_hit.chunk_id, 5,
+        "collapsed document hit must pick the phrase-matching passage"
+    );
+}
+
+#[test]
+fn reranked_negative_logit_is_not_overridden_by_unscored_sibling_chunk() {
+    // SPEC-0010-R9 / R49: when a cross-encoder scores one passage of a
+    // multi-chunk document with a negative logit, collapsing to one hit per
+    // document must keep the reranked passage instead of falling back to an
+    // unscored sibling chunk's positive RRF score.
+    struct NegativeReranker {
+        descriptor: ActiveModelDescriptor,
+    }
+    impl CrossEncoderReranker for NegativeReranker {
+        fn descriptor(&self) -> &ActiveModelDescriptor {
+            &self.descriptor
+        }
+        fn score_pairs(
+            &self,
+            _query: &str,
+            passages: &[&str],
+            _options: RerankOptions,
+            _cancel: &CancelToken,
+        ) -> std::result::Result<Vec<f32>, InferError> {
+            Ok(passages
+                .iter()
+                .map(|text| if text.contains("chunk 1") { -2.0 } else { -1.0 })
+                .collect())
+        }
+    }
+    let store = small_store();
+    let config = RankingConfig {
+        rerank: RerankConfig {
+            enabled: true,
+            passages_per_document: 1,
+            ..RerankConfig::default()
+        },
+        ..RankingConfig::default()
+    };
+    let reranker = NegativeReranker {
+        descriptor: OrdinalReranker::new().descriptor,
+    };
+    let cache = RerankCache::new(64);
+    let outcome = run_ranking_reranked(
+        &store,
+        "chunk",
+        Some(&dense_vec(3)),
+        10,
+        &config,
+        &RerankWiring {
+            reranker: Some(&reranker),
+            cache: Some(&cache),
+            per_pair_ms: None,
+            clock: None,
+        },
+    )
+    .expect("reranked");
+    let doc_a_hits: Vec<_> = outcome
+        .hits
+        .iter()
+        .filter(|hit| hit.doc_id == "a")
+        .collect();
+    assert_eq!(doc_a_hits.len(), 1, "doc a appears once");
+    assert_eq!(
+        doc_a_hits[0].chunk_id, 1,
+        "scored chunk 1 (-2.0) must not be replaced by unscored chunk 2 (+RRF)"
     );
 }

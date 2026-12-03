@@ -527,6 +527,7 @@ impl Store {
     ) -> Result<Self> {
         let span = tracing::info_span!("store.open");
         let _entered = span.enter();
+        let started = std::time::Instant::now();
         hooks = hooks_with_environment(hooks);
         std::fs::create_dir_all(&config.data_dir)
             .map_err(|error| seeky_core::StoreError::Io(error.kind()))?;
@@ -540,12 +541,40 @@ impl Store {
 
         let db_path = config.data_dir.join("seeky.db");
         let existed = db_path.is_file();
+        // Check the clean-shutdown stamp BEFORE opening SQLite so we read the
+        // unmodified file length, mtime, SQLite header, and WAL state.
+        let clean_shutdown = existed && clean_shutdown_verified(&config.data_dir, &db_path);
+        let step = std::time::Instant::now();
         let mut connection = open_write_connection(&db_path)?;
+        tracing::info!(
+            target: "seeky::startup",
+            step = "store.open_write_connection",
+            existed,
+            elapsed_ms = step.elapsed().as_millis() as u64,
+        );
         // H1 finding F-3: an existing database is structurally checked before
-        // the schema is trusted. A brand-new file has nothing to check.
+        // the schema is trusted. When the previous run shut down cleanly, left
+        // no non-empty WAL, and the file's size/mtime/header change counter
+        // still match the recorded stamp, skip the full B-tree scan so cold
+        // start stays within the R5 budget. Any crash, external edit,
+        // truncation, or uncheckpointed WAL still runs full `PRAGMA quick_check(1)`.
         if existed {
-            quick_check(&connection)?;
+            let step = std::time::Instant::now();
+            if !clean_shutdown {
+                quick_check(&connection)?;
+            }
+            tracing::info!(
+                target: "seeky::startup",
+                step = "store.quick_check",
+                skipped = clean_shutdown,
+                elapsed_ms = step.elapsed().as_millis() as u64,
+            );
         }
+        // Invalidate the stamp now that the database is open; a crash before
+        // `Store::shutdown()` will leave no stamp and force `quick_check(1)` on
+        // the next launch.
+        remove_clean_shutdown_stamp(&config.data_dir);
+        let step = std::time::Instant::now();
         let schema_state = schema::inspect_schema(&connection)?;
         if matches!(
             schema_state,
@@ -575,12 +604,29 @@ impl Store {
                 return Err(seeky_core::StoreError::UnrecognizedSchema);
             }
         }
+        tracing::info!(
+            target: "seeky::startup",
+            step = "store.schema_and_pragmas",
+            elapsed_ms = step.elapsed().as_millis() as u64,
+        );
         // Retention finishes before the writer, readers, and watchers exist
         // (SPEC-0002-R54, R59). A failure aborts open.
+        let step = std::time::Instant::now();
         history::retain_on_open(&connection)?;
+        tracing::info!(
+            target: "seeky::startup",
+            step = "store.history_retain",
+            elapsed_ms = step.elapsed().as_millis() as u64,
+        );
 
         let commit_seq = schema::read_commit_seq(&connection)?;
+        let step = std::time::Instant::now();
         let _ = generations::verify_instances(&connection, &index_dir, commit_seq)?;
+        tracing::info!(
+            target: "seeky::startup",
+            step = "store.verify_instances",
+            elapsed_ms = step.elapsed().as_millis() as u64,
+        );
         if let Some(applier) = hooks.external.as_ref() {
             generations::apply_outbox(&connection, commit_seq, applier.as_ref())?;
         }
@@ -589,7 +635,32 @@ impl Store {
         // making the store unopenable (SPEC-0006 section 5.5). A fresh process
         // holds no snapshot, so every retired or abandoned generation qualifies
         // here.
+        let step = std::time::Instant::now();
         let _ = generations::collect_garbage(&connection, &index_dir, &|_| false, false);
+        tracing::info!(
+            target: "seeky::startup",
+            step = "store.collect_garbage",
+            elapsed_ms = step.elapsed().as_millis() as u64,
+        );
+        // Index rows an older build leaked when it deleted passages; counts
+        // only, never content, go to the log.
+        let step = std::time::Instant::now();
+        let (pruned, rebuilt) = db::prune_dead_index_rows(&connection)?;
+        tracing::info!(
+            target: "seeky::startup",
+            step = "store.prune_dead_index_rows",
+            pruned,
+            rebuilt,
+            elapsed_ms = step.elapsed().as_millis() as u64,
+        );
+        if pruned > 0 || rebuilt > 0 {
+            tracing::warn!(
+                pruned_vectors = pruned,
+                rebuilt_lexical = rebuilt,
+                "store.open repaired index rows without a passage"
+            );
+        }
+        let step = std::time::Instant::now();
         for generation in schema::generations_in_states(
             &connection,
             &[GenerationState::Active, GenerationState::Building],
@@ -598,6 +669,12 @@ impl Store {
         }
         let mut published = reader::build_snapshots(&connection)?;
         published.commit_seq = ChangeSeq(commit_seq);
+        tracing::info!(
+            target: "seeky::startup",
+            step = "store.snapshots_and_total",
+            snapshots_ms = step.elapsed().as_millis() as u64,
+            total_ms = started.elapsed().as_millis() as u64,
+        );
 
         let paused = Arc::new(AtomicBool::new(false));
         let fail_sqlite_full = hooks.fail_point == Some(FailPoint::SqliteFull);
@@ -989,6 +1066,9 @@ impl Store {
     ///
     /// A typed join or channel failure.
     pub fn shutdown(self) -> Result<()> {
+        // Close idle readers before stopping the writer so SQLite can cleanly
+        // checkpoint and remove the WAL when the last connection closes.
+        self.inner.readers.close_idle();
         let _ = self.writer.sender.send(StoreMessage::Shutdown);
         let handle = self
             .writer_thread
@@ -1000,6 +1080,8 @@ impl Store {
                 .join()
                 .map_err(|_| seeky_core::StoreError::WriterClosed)?;
         }
+        self.inner.readers.close_idle();
+        write_clean_shutdown_stamp(&self.inner.data_dir, &self.inner.data_dir.join("seeky.db"));
         Ok(())
     }
 }
@@ -1049,6 +1131,135 @@ fn quick_check(connection: &Connection) -> Result<()> {
             component: seeky_core::StoreComponent::Database,
         })
     }
+}
+
+/// Sidecar stamp written by [`Store::shutdown`] and consumed by [`Store::open`]
+/// so a verified clean shutdown can skip the full B-tree `PRAGMA quick_check(1)`
+/// scan on cold start (SPEC-0006 R5).
+const CLEAN_SHUTDOWN_FILE: &str = ".clean-shutdown";
+
+/// SQLite 3 database header magic (first 16 bytes of page 1).
+const SQLITE_HEADER_MAGIC: &[u8; 16] = b"SQLite format 3\0";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CleanShutdownStamp {
+    len: u64,
+    mtime_secs: u64,
+    mtime_nanos: u32,
+    change_counter: u32,
+}
+
+impl CleanShutdownStamp {
+    fn encode(self) -> String {
+        format!(
+            "v1 {} {} {} {}\n",
+            self.len, self.mtime_secs, self.mtime_nanos, self.change_counter
+        )
+    }
+
+    fn decode(text: &str) -> Option<Self> {
+        let mut parts = text.split_whitespace();
+        if parts.next()? != "v1" {
+            return None;
+        }
+        let len = parts.next()?.parse().ok()?;
+        let mtime_secs = parts.next()?.parse().ok()?;
+        let mtime_nanos = parts.next()?.parse().ok()?;
+        let change_counter = parts.next()?.parse().ok()?;
+        if parts.next().is_some() {
+            return None;
+        }
+        Some(Self {
+            len,
+            mtime_secs,
+            mtime_nanos,
+            change_counter,
+        })
+    }
+}
+
+fn clean_shutdown_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(CLEAN_SHUTDOWN_FILE)
+}
+
+fn has_non_empty_wal(db_path: &Path) -> bool {
+    let mut wal = db_path.as_os_str().to_os_string();
+    wal.push("-wal");
+    std::fs::metadata(PathBuf::from(wal)).is_ok_and(|meta| meta.len() > 0)
+}
+
+/// Read the unmodified SQLite 100-byte header and file metadata, verifying the
+/// magic bytes, page size, and declared page count against the file length.
+fn read_db_stamp(db_path: &Path) -> Option<CleanShutdownStamp> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(db_path).ok()?;
+    let metadata = file.metadata().ok()?;
+    let len = metadata.len();
+    let modified = metadata
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    let mut header = [0u8; 100];
+    file.read_exact(&mut header).ok()?;
+    if &header[0..16] != SQLITE_HEADER_MAGIC {
+        return None;
+    }
+    let raw_page_size = u16::from_be_bytes([header[16], header[17]]);
+    let page_size: u64 = if raw_page_size == 1 {
+        65_536
+    } else {
+        u64::from(raw_page_size)
+    };
+    if !(512..=65_536).contains(&page_size) || !page_size.is_power_of_two() {
+        return None;
+    }
+    let change_counter = u32::from_be_bytes([header[24], header[25], header[26], header[27]]);
+    let page_count = u32::from_be_bytes([header[28], header[29], header[30], header[31]]);
+    if page_count > 0 {
+        let expected_min = page_size.checked_mul(u64::from(page_count))?;
+        if len < expected_min || !len.is_multiple_of(page_size) {
+            return None;
+        }
+    }
+    Some(CleanShutdownStamp {
+        len,
+        mtime_secs: modified.as_secs(),
+        mtime_nanos: modified.subsec_nanos(),
+        change_counter,
+    })
+}
+
+fn clean_shutdown_verified(data_dir: &Path, db_path: &Path) -> bool {
+    if has_non_empty_wal(db_path) {
+        return false;
+    }
+    let Ok(text) = std::fs::read_to_string(clean_shutdown_path(data_dir)) else {
+        return false;
+    };
+    let Some(saved) = CleanShutdownStamp::decode(&text) else {
+        return false;
+    };
+    let Some(current) = read_db_stamp(db_path) else {
+        return false;
+    };
+    saved == current
+}
+
+fn write_clean_shutdown_stamp(data_dir: &Path, db_path: &Path) {
+    if has_non_empty_wal(db_path) {
+        remove_clean_shutdown_stamp(data_dir);
+        return;
+    }
+    let Some(stamp) = read_db_stamp(db_path) else {
+        remove_clean_shutdown_stamp(data_dir);
+        return;
+    };
+    let _ = std::fs::write(clean_shutdown_path(data_dir), stamp.encode());
+}
+
+fn remove_clean_shutdown_stamp(data_dir: &Path) {
+    let _ = std::fs::remove_file(clean_shutdown_path(data_dir));
 }
 
 /// Journal and durability pragmas, applied only to a database this build may

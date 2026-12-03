@@ -275,10 +275,25 @@ pub(crate) fn spawn_index_event_forwarder(engine: &Engine, app: AppHandle) {
 }
 
 /// SPEC-0014-R35: the indexing surface's status, lane counts, and coverage.
+///
+/// Runs off the UI thread so multi-root semantic coverage scans never stall
+/// `window.show()` or UI responsiveness on Windows.
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
-pub(crate) fn get_index_status(state: State<'_, Engine>) -> Result<IndexStatusView, String> {
-    index_status_view(state.inner())
+pub(crate) async fn get_index_status(state: State<'_, Engine>) -> Result<IndexStatusView, String> {
+    static FIRST_CALL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+    let engine = state.inner().clone();
+    let started = std::time::Instant::now();
+    let result = tauri::async_runtime::spawn_blocking(move || index_status_view(&engine))
+        .await
+        .map_err(|error| format!("index status task failed: {error}"))?;
+    if FIRST_CALL.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        tracing::info!(
+            target: "seeky::startup",
+            step = "ipc.first_get_index_status",
+            elapsed_ms = started.elapsed().as_millis() as u64,
+        );
+    }
+    result
 }
 
 /// SPEC-0014-R35: Pause, Resume, and Full speed; the engine's reply is returned.

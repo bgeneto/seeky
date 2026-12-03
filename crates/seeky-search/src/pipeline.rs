@@ -582,10 +582,15 @@ fn run_layered(
     let mut matched = pool_len;
     if !fused_passages.is_empty() {
         // Post filtering must see the complete pool; the phrase survival rule
-        // needs it too, because the requested depth must not drop a phrase
-        // match the pool contains (R14). Every other path only needs the
-        // response depth, so the interactive cost is unchanged.
-        let fetch = if post_filtering || boolean_post_filter || !phrases.is_empty() {
+        // needs it too (R14); and when the document layer is enabled, one
+        // multi-chunk document can occupy several top fused passages, so the
+        // full pool must be hydrated before collapsing to one hit per document
+        // (R9) so `limit` is not starved. The frozen v1 path keeps `limit`.
+        let fetch = if post_filtering
+            || boolean_post_filter
+            || !phrases.is_empty()
+            || ranking.document.enabled
+        {
             pool_len
         } else {
             pool_len.min(limit)
@@ -653,6 +658,16 @@ fn run_layered(
             possibly_incomplete: retrieval.candidate_cap_reached && matched < limit,
         });
     }
+
+    // Record per-document matched channels before the passage cap drops any
+    // sibling chunk (for example chunk 0 carrying a filename match while a body
+    // chunk carries the top passage score). Only used when the document layer
+    // collapses hits to one per document (SPEC-0010-R9).
+    let doc_sources = if ranking.document.enabled {
+        Some(document_channel_sources(&survivors, &retrieval))
+    } else {
+        None
+    };
 
     // Document layer: group with the passage cap (Document), passage dedupe and
     // boilerplate down-weighting over the capped set (Dedupe), then the
@@ -901,7 +916,30 @@ fn run_layered(
                 0,
             );
         }
-        let built = hybrid_hits(&analysis, &survivors, &retrieval, limit, ranking)?;
+        let hybrid_top = if ranking.document.enabled {
+            collapse_to_document_hits(
+                &survivors,
+                &grouping.documents,
+                &protected_passages,
+                None,
+                &phrases,
+                limit,
+            )
+        } else {
+            let mut top = survivors.clone();
+            top.truncate(limit);
+            top
+        };
+        let built = build_hit_list(
+            &analysis,
+            hybrid_top,
+            &retrieval,
+            doc_sources.as_ref(),
+            false,
+            ranking,
+            &crate::snippet::SnippetWiring::none(),
+            None,
+        )?;
         // SPEC-0002-R22: `returned` is the number of hits the response carries,
         // so it follows the document layer's passage cap, dedupe, and collapse
         // instead of the filtered pool before it (F3 of the 2026-12-01 desktop
@@ -1043,23 +1081,40 @@ fn run_layered(
     let selected = survivors.len().min(limit);
     if let Some(options) = progress.as_mut() {
         let options = &mut **options;
-        let mut refined_top = survivors.clone();
-        if refine_allowed && ranking.diversity.enabled {
-            refined_top = apply_diversity_selection(refined_top, &diverse);
-        }
-        if !phrases.is_empty() {
-            refined_top.sort_by_key(|(context, _)| !query::phrase_matches(&context.text, &phrases));
-        }
-        refined_top.truncate(selected);
+        let refined_top = if ranking.document.enabled {
+            collapse_to_document_hits(
+                &survivors,
+                &diverse,
+                &protected_passages,
+                None,
+                &phrases,
+                limit,
+            )
+        } else {
+            let mut top = survivors.clone();
+            if refine_allowed && ranking.diversity.enabled {
+                top = apply_diversity_selection(top, &diverse);
+            }
+            if !phrases.is_empty() {
+                top.sort_by_key(|(context, _)| !query::phrase_matches(&context.text, &phrases));
+            }
+            top.truncate(selected);
+            top
+        };
         let refined = build_hit_list(
             &analysis,
             refined_top,
             &retrieval,
+            doc_sources.as_ref(),
             refine_allowed && ranking.snippets.enabled,
             ranking,
             snippet_wiring,
             cancel,
         )?;
+        let mut refined_filter = filter_report.clone();
+        if let Some(report) = refined_filter.as_mut() {
+            report.returned = refined.hits.len();
+        }
         let depth = depth_of(
             &refined.hits,
             limit,
@@ -1094,7 +1149,7 @@ fn run_layered(
                 hits: refined.hits.clone(),
                 snippets: refined.snippets,
                 depth,
-                filter: filter_report.clone(),
+                filter: refined_filter.clone(),
                 events: Vec::new(),
                 stages: Vec::new(),
                 semantic_used: semantic,
@@ -1106,7 +1161,7 @@ fn run_layered(
                 refined.hits,
                 refined.report,
                 depth,
-                filter_report,
+                refined_filter,
                 events,
                 stage_log,
                 analysis,
@@ -1121,6 +1176,7 @@ fn run_layered(
     // Refined ordering, so a skip or a failure keeps it untouched (R48).
     let mut document = document;
     let mut rerank = seeky_core::RerankOutcome::Disabled;
+    let mut reranked_passages: Option<HashSet<i64>> = None;
     if !budget.rerank_allowed {
         // R19: the class forbids the reranked emission and says so.
         rerank = rerank::class_forbidden().0;
@@ -1184,6 +1240,7 @@ fn run_layered(
                 report.duration_ns,
             );
             let scores = report.scores;
+            reranked_passages = Some(scores.keys().copied().collect());
             for (context, score) in &mut survivors {
                 if let Some(value) = scores.get(&context.chunk_id) {
                     *score = f64::from(*value);
@@ -1289,23 +1346,33 @@ fn run_layered(
         }
     }
 
-    // Refined/Reranked final selection (R52, R53): keep only the passages of the
-    // documents MMR selected, in the stage's order and under the per-document
-    // limit. A disabled diversity stage leaves the previous order untouched.
-    if refine_allowed && ranking.diversity.enabled {
-        survivors = apply_diversity_selection(survivors, &diverse);
+    // Refined/Reranked final selection (R9, R52, R53): when the document layer
+    // is enabled, collapse to one representative passage per document over
+    // `diverse` (which is MMR-selected when diversity is enabled, or the
+    // document-layer groups otherwise). When disabled (the frozen v1 path),
+    // keep the per-passage survivors unchanged.
+    if ranking.document.enabled {
+        survivors = collapse_to_document_hits(
+            &survivors,
+            &diverse,
+            &protected_passages,
+            reranked_passages.as_ref(),
+            &phrases,
+            limit,
+        );
+    } else {
+        if refine_allowed && ranking.diversity.enabled {
+            survivors = apply_diversity_selection(survivors, &diverse);
+        }
+        if !phrases.is_empty() {
+            // R14: a quoted-phrase match inside the filtered candidate set is never
+            // removed by the requested depth. Stable: non-matches keep fused order,
+            // and the final hit order is still score-first inside `build_hits`.
+            survivors.sort_by_key(|(context, _)| !query::phrase_matches(&context.text, &phrases));
+        }
+        survivors.truncate(limit);
     }
-
-    let selected = survivors.len().min(limit);
-    if !phrases.is_empty() {
-        // R14: a quoted-phrase match inside the filtered candidate set is never
-        // removed by the requested depth. Stable: non-matches keep fused order,
-        // and the final hit order is still score-first inside `build_hits`.
-        survivors.sort_by_key(|(context, _)| !query::phrase_matches(&context.text, &phrases));
-    }
-    // R38: the per-bucket length profile is computed by the aggregation over the
-    // ordered document list (see `DocumentLayerReport::length`).
-    survivors.truncate(selected);
+    let selected = survivors.len();
     retrieve::poll(cancel)?;
     let started = Instant::now();
     // Snippets run last, in the Refined emission, over the results this
@@ -1313,14 +1380,25 @@ fn run_layered(
     // Hybrid; the stage still reports why.
     let owned_clock = crate::snippet::SnippetPassClock::default();
     let snippet_clock = snippet_wiring.clock.unwrap_or(&owned_clock);
-    let built = outcome::build_hits(
-        survivors,
-        &analysis.semantic_text,
-        &HitSources {
+    let expanded_sources = doc_sources
+        .as_ref()
+        .map(|sources| hit_sources_for_hits(&survivors, sources));
+    let hit_sources = match &expanded_sources {
+        Some((lexical, dense, filename)) => HitSources {
+            lexical,
+            dense,
+            filename,
+        },
+        None => HitSources {
             lexical: &retrieval.lexical,
             dense: &retrieval.dense,
             filename: &retrieval.filename,
         },
+    };
+    let built = outcome::build_hits(
+        survivors,
+        &analysis.semantic_text,
+        &hit_sources,
         &outcome::SnippetPass {
             enabled: refine_allowed && ranking.snippets.enabled,
             config: &ranking.snippets,
@@ -1574,26 +1652,174 @@ fn depth_of(
     }
 }
 
+/// Channel bitmask for per-document matched tag unioning.
+const CHANNEL_LEXICAL: u8 = 1 << 0;
+const CHANNEL_DENSE: u8 = 1 << 1;
+const CHANNEL_FILENAME: u8 = 1 << 2;
+
+/// Compute the union of retrieval channels that matched each surviving document.
+fn document_channel_sources(
+    survivors: &[(ChunkContext, f64)],
+    retrieval: &retrieve::Retrieval,
+) -> HashMap<DocId, u8> {
+    let lexical: HashSet<i64> = retrieval.lexical.iter().map(|id| id.0).collect();
+    let dense: HashSet<i64> = retrieval.dense.iter().map(|id| id.0).collect();
+    let filename: HashSet<i64> = retrieval.filename.iter().map(|id| id.0).collect();
+    let mut by_doc: HashMap<DocId, u8> = HashMap::new();
+    for (context, _) in survivors {
+        let mut bits = 0_u8;
+        if lexical.contains(&context.chunk_id) {
+            bits |= CHANNEL_LEXICAL;
+        }
+        if dense.contains(&context.chunk_id) {
+            bits |= CHANNEL_DENSE;
+        }
+        if filename.contains(&context.chunk_id) {
+            bits |= CHANNEL_FILENAME;
+        }
+        if bits != 0 {
+            *by_doc.entry(context.doc_id.clone()).or_insert(0) |= bits;
+        }
+    }
+    by_doc
+}
+
+/// Project document-level matched channels onto the chosen representative
+/// passage IDs so `outcome::build_hits` tags each document card with every
+/// channel that matched any of its chunks.
+fn hit_sources_for_hits(
+    hits: &[(ChunkContext, f64)],
+    doc_sources: &HashMap<DocId, u8>,
+) -> (Vec<PassageId>, Vec<PassageId>, Vec<PassageId>) {
+    let mut lexical = Vec::new();
+    let mut dense = Vec::new();
+    let mut filename = Vec::new();
+    for (context, _) in hits {
+        let bits = doc_sources.get(&context.doc_id).copied().unwrap_or(0);
+        let id = PassageId(context.chunk_id);
+        if bits & CHANNEL_LEXICAL != 0 {
+            lexical.push(id);
+        }
+        if bits & CHANNEL_DENSE != 0 {
+            dense.push(id);
+        }
+        if bits & CHANNEL_FILENAME != 0 {
+            filename.push(id);
+        }
+    }
+    (lexical, dense, filename)
+}
+
+/// Choose the one representative passage of a document group (SPEC-0010-R9).
+///
+/// Prefers a quoted-phrase matching passage (R14), then a reranked passage when
+/// cross-encoder scores were applied (so a negative logit is never overridden
+/// by an unscored sibling chunk's positive RRF score), and breaks ties by score
+/// descending then passage ID ascending (R8).
+fn select_document_passage<'a>(
+    document: &'a crate::document::DocumentGroup,
+    protected_passages: &HashSet<i64>,
+    reranked_passages: Option<&HashSet<i64>>,
+) -> Option<&'a Candidate> {
+    let best_of = |iter: &mut dyn Iterator<Item = &'a Candidate>| {
+        iter.max_by(|left, right| {
+            left.score
+                .total_cmp(&right.score)
+                .then_with(|| right.passage.cmp(&left.passage))
+        })
+    };
+    if !protected_passages.is_empty() {
+        let mut protected = document
+            .candidates
+            .iter()
+            .filter(|candidate| protected_passages.contains(&candidate.passage.0));
+        if let Some(best) = best_of(&mut protected) {
+            return Some(best);
+        }
+    }
+    if let Some(reranked) = reranked_passages {
+        let mut scored = document
+            .candidates
+            .iter()
+            .filter(|candidate| reranked.contains(&candidate.passage.0));
+        if let Some(best) = best_of(&mut scored) {
+            return Some(best);
+        }
+    }
+    best_of(&mut document.candidates.iter())
+}
+
+/// Collapse passage survivors to at most one representative hit per document
+/// (SPEC-0010-R9), ordered by passage score descending with the SPEC-0002-R18
+/// tie-break, keeping quoted-phrase matches ahead of truncation (R14).
+fn collapse_to_document_hits(
+    survivors: &[(ChunkContext, f64)],
+    documents: &[crate::document::DocumentGroup],
+    protected_passages: &HashSet<i64>,
+    reranked_passages: Option<&HashSet<i64>>,
+    phrases: &[String],
+    limit: usize,
+) -> Vec<(ChunkContext, f64)> {
+    let by_passage: HashMap<i64, &(ChunkContext, f64)> = survivors
+        .iter()
+        .map(|entry| (entry.0.chunk_id, entry))
+        .collect();
+    let mut selected: Vec<(ChunkContext, f64)> = Vec::with_capacity(documents.len());
+    for document in documents {
+        let Some(best) = select_document_passage(document, protected_passages, reranked_passages)
+        else {
+            continue;
+        };
+        if let Some((context, _)) = by_passage.get(&best.passage.0) {
+            selected.push((context.clone(), best.score));
+        }
+    }
+    selected.sort_by(|left, right| {
+        right
+            .1
+            .total_cmp(&left.1)
+            .then_with(|| left.0.doc_id.cmp(&right.0.doc_id))
+            .then_with(|| left.0.start.cmp(&right.0.start))
+            .then_with(|| left.0.end.cmp(&right.0.end))
+            .then_with(|| left.0.chunk_id.cmp(&right.0.chunk_id))
+    });
+    if !phrases.is_empty() {
+        selected.sort_by_key(|(context, _)| !query::phrase_matches(&context.text, phrases));
+    }
+    selected.truncate(limit);
+    selected
+}
+
 /// Build the v1 hit list of one emission from hydrated candidates.
 #[allow(clippy::too_many_arguments)]
 fn build_hit_list(
     analysis: &seeky_core::QueryAnalysis,
     top: Vec<(ChunkContext, f64)>,
     retrieval: &retrieve::Retrieval,
+    doc_sources: Option<&HashMap<DocId, u8>>,
     snippets_enabled: bool,
     ranking: &RankingConfig,
     snippet_wiring: &crate::snippet::SnippetWiring<'_>,
     cancel: Option<&CancelToken>,
 ) -> std::result::Result<outcome::BuiltHits, RankingError> {
     let clock = crate::snippet::SnippetPassClock::default();
-    outcome::build_hits(
-        top,
-        &analysis.semantic_text,
-        &outcome::HitSources {
+    let expanded = doc_sources.map(|sources| hit_sources_for_hits(&top, sources));
+    let hit_sources = match &expanded {
+        Some((lexical, dense, filename)) => outcome::HitSources {
+            lexical,
+            dense,
+            filename,
+        },
+        None => outcome::HitSources {
             lexical: &retrieval.lexical,
             dense: &retrieval.dense,
             filename: &retrieval.filename,
         },
+    };
+    outcome::build_hits(
+        top,
+        &analysis.semantic_text,
+        &hit_sources,
         &outcome::SnippetPass {
             enabled: snippets_enabled,
             config: &ranking.snippets,
@@ -1670,6 +1896,11 @@ fn instant_emission(
         retain_boolean_matches(expr, &mut candidates);
     }
     let matched = candidates.len();
+    let doc_sources = if document_config.enabled {
+        Some(document_channel_sources(&candidates, retrieval))
+    } else {
+        None
+    };
     let by_chunk: HashMap<i64, (ChunkContext, f64)> = candidates
         .iter()
         .map(|(context, score)| (context.chunk_id, (context.clone(), *score)))
@@ -1689,7 +1920,12 @@ fn instant_emission(
     );
     let mut top: Vec<(ChunkContext, f64)> = Vec::new();
     for document in &grouping.documents {
-        for candidate in &document.candidates {
+        let take = if document_config.enabled {
+            1
+        } else {
+            document.candidates.len()
+        };
+        for candidate in document.candidates.iter().take(take) {
             if let Some(entry) = by_chunk.get(&candidate.passage.0) {
                 top.push(entry.clone());
             }
@@ -1700,6 +1936,7 @@ fn instant_emission(
         analysis,
         top,
         retrieval,
+        doc_sources.as_ref(),
         false,
         ranking,
         &crate::snippet::SnippetWiring::none(),
@@ -1761,27 +1998,6 @@ fn instant_filter_report(
         returned,
         possibly_incomplete: candidate_cap_reached && matched < limit,
     })
-}
-
-/// Build the Hybrid emission's list from the post-document-layer survivors.
-fn hybrid_hits(
-    analysis: &seeky_core::QueryAnalysis,
-    survivors: &[(ChunkContext, f64)],
-    retrieval: &retrieve::Retrieval,
-    limit: usize,
-    ranking: &RankingConfig,
-) -> std::result::Result<outcome::BuiltHits, RankingError> {
-    let mut top = survivors.to_vec();
-    top.truncate(limit);
-    build_hit_list(
-        analysis,
-        top,
-        retrieval,
-        false,
-        ranking,
-        &crate::snippet::SnippetWiring::none(),
-        None,
-    )
 }
 
 /// Whether the reranked emission will actually run.

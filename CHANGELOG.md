@@ -168,6 +168,16 @@ roadmap (§6), with the date.
   call each. `SEEKY_INDEX_BATCH_SIZE` lets `seeky-bench` sweep the batch size.
 
 ### Fixed
+- Search results no longer repeat the same file multiple times with different
+  scores when several chunks of one file match (`crates/seeky-search`,
+  SPEC-0010-R9). When the document layer is enabled (`document.enabled = true`),
+  every emission (`Instant`, `Hybrid`, `Refined`, `Reranked`, and blocking) now
+  hydrates the full fused pool so multi-chunk files cannot starve `limit`,
+  collapses hits to one representative passage per document (preferring
+  quoted-phrase matches per R14 and reranked passages when a cross-encoder ran),
+  and unions match tags (`keyword`, `semantic`, `filename`) across the
+  document's matching chunks. The frozen v1 path (`document.enabled = false`)
+  is unchanged.
 - File-watcher events on Windows no longer get silently dropped when a
   canonicalized root carries a `\\?\C:\…` verbatim disk prefix and the watcher
   emits a plain `C:\…` path (or different casing): `relative_rel_path`,

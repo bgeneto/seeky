@@ -52,6 +52,14 @@ impl ReaderPool {
             idle.push(connection);
         }
     }
+
+    /// Close all idle pooled connections so SQLite can checkpoint the WAL on
+    /// clean shutdown.
+    pub(crate) fn close_idle(&self) {
+        if let Ok(mut idle) = self.idle.lock() {
+            idle.clear();
+        }
+    }
 }
 
 /// Bytes of the index file one reader memory-maps at a time (R3).

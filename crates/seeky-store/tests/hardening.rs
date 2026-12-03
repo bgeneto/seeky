@@ -338,6 +338,87 @@ fn open_refuses_a_truncated_database() -> TestResult {
     Ok(())
 }
 
+/// Clean shutdown writes a sidecar stamp; the next open consumes it (so a crash
+/// while running forces `quick_check(1)` on recovery), and a corrupt page
+/// written after shutdown still fails `Store::open` with `Corrupt`.
+#[test]
+fn clean_shutdown_stamp_is_written_consumed_and_detects_corruption() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    let stamp = test_dir.data_dir().join(".clean-shutdown");
+    {
+        let store = open(&test_dir)?;
+        assert!(
+            !stamp.exists(),
+            "open must not leave a clean-shutdown stamp"
+        );
+        let root_id = add_root(&store, &corpus)?;
+        for index in 0..8 {
+            let name = format!("doc-{index:02}.txt");
+            write_file(
+                &store,
+                &root_id,
+                &corpus.join(&name),
+                &name,
+                &format!("clean shutdown body {index}"),
+            )?;
+        }
+        store.shutdown()?;
+    }
+    assert!(
+        stamp.is_file(),
+        "clean shutdown must write the clean-shutdown stamp"
+    );
+
+    // Reopen consumes the stamp so a subsequent crash triggers quick_check.
+    {
+        let store = open(&test_dir)?;
+        assert!(
+            !stamp.exists(),
+            "reopen must consume the clean-shutdown stamp"
+        );
+        store.shutdown()?;
+    }
+    assert!(stamp.is_file());
+
+    // Tampering with the database after clean shutdown invalidates the stamp
+    // (length/mtime mismatch) and triggers quick_check -> Corrupt.
+    let db_path = test_dir.data_dir().join("seeky.db");
+    let mut bytes = std::fs::read(&db_path)?;
+    assert!(bytes.len() > 8192);
+    // Corrupt the second page so the 100-byte SQLite header stays valid while
+    // the B-tree structure is broken, and advance mtime deterministically so
+    // fast filesystems with coarse mtime ticks still reflect a later write.
+    for byte in &mut bytes[4096..8192] {
+        *byte = 0xFF;
+    }
+    std::fs::write(&db_path, &bytes)?;
+    let bumped = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&db_path)?
+        .set_modified(bumped)?;
+
+    let error = match open(&test_dir) {
+        Ok(store) => {
+            let _ = store.shutdown();
+            panic!("a corrupted database must not open even with a prior clean-shutdown stamp");
+        }
+        Err(error) => error,
+    };
+    assert!(
+        matches!(
+            error,
+            StoreError::Corrupt {
+                component: StoreComponent::Database
+            }
+        ),
+        "{error:?}"
+    );
+    Ok(())
+}
+
 /// Close a store, then run the idle-maintenance procedure on its database.
 fn maintain(test_dir: &TestDir) -> Result<Maintenance, Box<dyn std::error::Error>> {
     let connection = raw(test_dir);

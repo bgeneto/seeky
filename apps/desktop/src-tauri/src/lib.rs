@@ -10,7 +10,8 @@ use seeky_provision::{
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -37,9 +38,22 @@ impl EngineEvents for TauriEvents {
 }
 
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
-fn get_status(state: State<'_, Engine>) -> Result<EngineStatus, String> {
-    state.status().map_err(|error| error.to_string())
+async fn get_status(state: State<'_, Engine>) -> Result<EngineStatus, String> {
+    static FIRST_CALL: AtomicBool = AtomicBool::new(true);
+    let engine = state.inner().clone();
+    let started = Instant::now();
+    let result = tauri::async_runtime::spawn_blocking(move || engine.status())
+        .await
+        .map_err(|error| format!("status task failed: {error}"))?
+        .map_err(|error| error.to_string());
+    if FIRST_CALL.swap(false, Ordering::Relaxed) {
+        tracing::info!(
+            target: "seeky::startup",
+            step = "ipc.first_get_status",
+            elapsed_ms = started.elapsed().as_millis() as u64,
+        );
+    }
+    result
 }
 
 #[tauri::command]
@@ -70,9 +84,12 @@ fn remove_root(state: State<'_, Engine>, id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
-fn list_roots(state: State<'_, Engine>) -> Result<Vec<Root>, String> {
-    state.list_roots().map_err(|error| error.to_string())
+async fn list_roots(state: State<'_, Engine>) -> Result<Vec<Root>, String> {
+    let engine = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || engine.list_roots())
+        .await
+        .map_err(|error| format!("list_roots task failed: {error}"))?
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -424,12 +441,38 @@ fn show_if_hidden(window: &impl StartupWindow) -> bool {
     true
 }
 
-fn spawn_startup_show_fallback(app: AppHandle) {
+fn spawn_startup_show_fallback(app: AppHandle, app_started: Instant, engine: Engine) {
     std::thread::spawn(move || {
-        std::thread::sleep(STARTUP_SHOW_FALLBACK);
-        if let Some(window) = app.get_webview_window("main") {
-            show_if_hidden(&window);
+        let deadline = Instant::now() + STARTUP_SHOW_FALLBACK;
+        let mut shown_by_frontend = false;
+        while Instant::now() < deadline {
+            if let Some(window) = app.get_webview_window("main")
+                && window.is_visible().unwrap_or(false)
+            {
+                shown_by_frontend = true;
+                tracing::info!(
+                    target: "seeky::startup",
+                    step = "window.became_visible",
+                    since_run_ms = app_started.elapsed().as_millis() as u64,
+                );
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
+        if !shown_by_frontend && let Some(window) = app.get_webview_window("main") {
+            let forced = show_if_hidden(&window);
+            tracing::info!(
+                target: "seeky::startup",
+                step = "window.fallback_show",
+                forced,
+                since_run_ms = app_started.elapsed().as_millis() as u64,
+            );
+        }
+        // ADR-0049 / R6 cold start: activate installed reranker and OCR packs
+        // only after the main window is visible so WebGPU/D3D12 shader
+        // compilation never competes with WebView2's first paint.
+        engine.activate_installed_reranker();
+        engine.activate_installed_ocr();
     });
 }
 
@@ -482,8 +525,21 @@ fn attach_provisioning(
     Ok(())
 }
 
+fn init_startup_logging() {
+    if cfg!(debug_assertions) || std::env::var_os("SEEKY_STARTUP_LOG").is_some() {
+        let _ = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .with_target(true)
+            .with_writer(std::io::stderr)
+            .try_init();
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    init_startup_logging();
+    let app_started = Instant::now();
+    tracing::info!(target: "seeky::startup", step = "app.run_enter");
     let mut builder = tauri::Builder::default();
     // Register the single-instance plugin first so secondary launches exit
     // before any other plugin or `setup()` runs, restoring the primary window
@@ -497,8 +553,13 @@ pub fn run() {
     builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| {
-            spawn_startup_show_fallback(app.handle().clone());
+        .setup(move |app| {
+            let setup_started = Instant::now();
+            tracing::info!(
+                target: "seeky::startup",
+                step = "setup.enter",
+                since_run_ms = app_started.elapsed().as_millis() as u64,
+            );
             let data_dir = app.path().app_data_dir().context("resolve app data dir")?;
             let config = EngineConfig {
                 data_dir: data_dir.clone(),
@@ -507,16 +568,23 @@ pub fn run() {
             let events = Arc::new(TauriEvents {
                 app: app.handle().clone(),
             });
+            let step = Instant::now();
             let engine = Engine::open(config, events).context("open seeky engine")?;
+            tracing::info!(
+                target: "seeky::startup",
+                step = "setup.engine_open",
+                elapsed_ms = step.elapsed().as_millis() as u64,
+            );
+            let step = Instant::now();
             if let Err(error) = attach_provisioning(&engine, &data_dir, app.handle().clone()) {
                 let _ = app.emit("provisioning-unavailable", error.to_string());
             }
-            // ADR-0049: activate an installed OCR pack off the startup path, so
-            // cold start (R6) never waits on the OCR sessions.
-            {
-                let engine = engine.clone();
-                std::thread::spawn(move || engine.activate_installed_ocr());
-            }
+            tracing::info!(
+                target: "seeky::startup",
+                step = "setup.attach_provisioning",
+                elapsed_ms = step.elapsed().as_millis() as u64,
+            );
+            spawn_startup_show_fallback(app.handle().clone(), app_started, engine.clone());
             // SPEC-0014 §4.8.2: the `provider-diagnostics` and `index-event`
             // channels. Additive to the frozen v1 `index-progress`/`index-health`
             // sink above, which they neither replace nor duplicate.
@@ -527,8 +595,26 @@ pub fn run() {
             app.manage(engine);
             app.manage(Arc::new(SessionRegistry::default()));
             // SPEC-0014-R88/R89: OS file-type icons, cached per extension.
+            let step = Instant::now();
             app.manage(Arc::new(file_icon::FileTypeIcons::system()));
+            tracing::info!(
+                target: "seeky::startup",
+                step = "setup.file_type_icons",
+                elapsed_ms = step.elapsed().as_millis() as u64,
+            );
+            let step = Instant::now();
             tray::setup_tray(app.handle()).context("set up system tray")?;
+            tracing::info!(
+                target: "seeky::startup",
+                step = "setup.tray",
+                elapsed_ms = step.elapsed().as_millis() as u64,
+            );
+            tracing::info!(
+                target: "seeky::startup",
+                step = "setup.done",
+                setup_ms = setup_started.elapsed().as_millis() as u64,
+                since_run_ms = app_started.elapsed().as_millis() as u64,
+            );
             Ok(())
         })
         .on_window_event(tray::handle_window_event)

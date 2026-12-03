@@ -30,9 +30,12 @@ pub(crate) struct FirstRunPlanView {
 
 /// Plan the first-run default set (SPEC-0013 §5.1, R6, R43).
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
-pub(crate) fn plan_first_run(state: State<'_, Engine>) -> Result<FirstRunPlanView, String> {
-    let plan = state.plan_first_run().map_err(|error| error.to_string())?;
+pub(crate) async fn plan_first_run(state: State<'_, Engine>) -> Result<FirstRunPlanView, String> {
+    let engine = state.inner().clone();
+    let plan = tauri::async_runtime::spawn_blocking(move || engine.plan_first_run())
+        .await
+        .map_err(|error| format!("first-run plan task failed: {error}"))?
+        .map_err(|error| error.to_string())?;
     // The plan type is the engine's; the shell serializes it and adds nothing.
     Ok(FirstRunPlanView {
         plan,
