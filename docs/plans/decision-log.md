@@ -22,6 +22,19 @@ Entry format:
 
 ## Entries
 
+### D-0202 — Accept SPEC-0017 local diagnostics (2026-12-03)
+- By: maintainer, in chat ("ADR-0029 is accepted (mark it accepted)", read
+  as accepting the SPEC-0017 draft under ADR-0029); recorded by
+  claude-opus-5-5
+- Options: accept v0.1 as written; send it to a delegated reviewer first.
+- Chosen: accept v0.1 as written. The maintainer accepted it directly, which
+  ADR-0029 allows without a delegated reviewer. WP-8.6 is added to Phase 8.
+  The open questions keep their defaults (Q1 paths always tokens, Q2 no
+  native minidumps, Q3 7 days / 50 MiB).
+- Revert: set SPEC-0017 back to Draft and remove the WP-8.6 rows.
+- Links: [SPEC-0017](../specs/SPEC-0017-local-diagnostics-and-logging.md),
+  [plan §15](seeky-implementation-plan.md)
+
 ### D-0201 — Timestamp the Instant emission in the startup benchmark (2026-12-03)
 
 - By: Codex, PERF-5 / PERF-8.
