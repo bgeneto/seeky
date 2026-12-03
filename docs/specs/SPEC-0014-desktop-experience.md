@@ -209,6 +209,13 @@ speed. Every value needed to fix this is already in the schema-1
   component, and workload; energy stated once when no record has a sample;
   query latency in milliseconds; new `en`/`pt` keys; unit tests on the pure
   view model in `src/settings/diagnostics.ts`.
+- **Known limit on schema 1:** the engine emits `ProviderSelected` on every
+  successful component load, including the CPU and WebGPU loads the speed
+  test makes. "In use" therefore means "the provider of the latest load",
+  which right after a speed test can be the test's own load, until the next
+  search or indexing reloads the component under the configured policy
+  (§7.8 Q5). Removing that window is the engine follow-up, not this
+  addendum.
 - **Out:** any engine, shell, or event-schema change (the engine side —
   scoping `ProviderRefused` to a model and workload and a distinct
   "not measured yet" reason — is a later SPEC-0012 revision); a "faster"
@@ -385,15 +392,20 @@ manual row.
 
 R93–R97 are additive and refine how the data R43 already requires is laid
 out; they change no R1–R92 row. R43's named tests keep their names and assert
-the same engine values through the new view model. All rows are proven on the
+the same engine values; `measurement_shows_p95_and_throughput_per_workload`
+and `refusals_are_explanations_not_errors` are rewritten against the
+`speed` and `inUse` fields of §4.19, because `ProviderRow.measurements` is
+removed. The R43 test keeps a fixture with p50 different from p95, so it
+still proves both values are carried (the speed test itself always records
+p50 equal to p95). All rows are proven on the
 pure view model; the manual two-theme and two-locale check is the §6.4
 WP-7.14 row.
 
 | ID | Requirement | Verification | Status |
 |---|---|---|---|
-| SPEC-0014-R93 | The diagnostics surface shall show measurement records in a "Measured speed" section grouped by model, one group per distinct (`model_revision`, `variant_id`), labelled with engine identifiers only (§4.19): the `model_id` of a `ProviderSelected` event with the same `revision` when one exists, otherwise the revision, followed by the variant id. Within a group, for each provider and workload only the latest record shall be shown (greatest `measured_at_unix_s`, a tie going to the later event), so a repeated speed test replaces rather than adds lines. | unit `measurements_are_grouped_by_model_and_variant`; unit `newer_measurement_replaces_older_for_the_same_tuple`; unit `speed_group_is_labelled_with_engine_identifiers` | Open |
-| SPEC-0014-R94 | Within a group, each workload shall be one line with one cell per provider that has a record in any group, in provider-list order (§4.19), so the CPU and accelerator values for the same model and workload sit side by side. A provider with no record for that line shall show the localized "not available" value, never an estimate or a value from another model. The surface shall not mark a winner or compute a ratio (§7.8 Q1). | unit `cpu_and_gpu_measurements_sit_side_by_side_per_workload`; unit `missing_measurement_is_stated_not_estimated`; unit `speed_view_computes_no_ratio_or_winner` | Open |
-| SPEC-0014-R95 | A provider card's pill shall read "In use" while that provider is the provider of the latest `ProviderSelected` event for at least one (`model_id`, `revision`, `component`, `workload`); its "Chosen for" list and the section's chosen summary shall be derived from those latest selections only, each summary entry naming the model and component. When such a provider has a `ProviderRefused` event, its latest refusal reason shall be shown as a labelled note ("Last refusal: …") instead of the pill. A provider that is not in use keeps the v0.10 rule: a refusal is its state, otherwise the most specific listed or measured state. | unit `provider_in_use_shows_in_use_over_a_refusal`; unit `refusal_without_a_current_choice_stays_the_state`; unit `chosen_for_follows_the_latest_selection_per_model_and_workload` | Open |
+| SPEC-0014-R93 | The diagnostics surface shall show measurement records in a "Measured speed" section grouped by model, one group per distinct (`model_revision`, `variant_id`), labelled with engine identifiers only (§4.19): the `model_id` of the latest `ProviderSelected` event with the same `revision` when one exists, otherwise the revision, followed by the variant id. Within a group, for each provider and workload only the latest record shall be shown (greatest `measured_at_unix_s`, a tie going to the later event), so a repeated speed test replaces rather than adds lines. | unit `measurements_are_grouped_by_model_and_variant`; unit `newer_measurement_replaces_older_for_the_same_tuple`; unit `speed_group_is_labelled_with_engine_identifiers` | Open |
+| SPEC-0014-R94 | Within a group, each workload shall be one line with one cell per column; the columns are the providers that have at least one shown record in any group, ordered by the `providers[]` list and then, for a provider the list does not name, by its first record in the stream (§4.19); a listed provider with no record gets no column, so the CPU and accelerator values for the same model and workload sit side by side. A provider with no record for that line shall show the localized "not available" value, never an estimate or a value from another model. The surface shall not mark a winner or compute a ratio (§7.8 Q1). | unit `cpu_and_gpu_measurements_sit_side_by_side_per_workload`; unit `missing_measurement_is_stated_not_estimated`; unit `speed_view_computes_no_ratio_or_winner` | Open |
+| SPEC-0014-R95 | A provider card's pill shall read "In use" while that provider is the provider of the latest `ProviderSelected` event for at least one (`model_id`, `revision`, `component`, `workload`) — on schema 1 that is the provider of that component's latest load, which may be a speed-test load (§2.5, §7.8 Q5) — and several providers may read "In use" at once when each is latest for a different tuple; its "Chosen for" list and the section's chosen summary shall be derived from those latest selections only, each summary entry naming the model and component. When such a provider has a `ProviderRefused` event, its latest refusal reason shall be shown as a labelled note ("Last refusal: …") instead of the pill. A provider that is not in use keeps the v0.10 rule: a refusal is its state, otherwise the most specific listed or measured state. | unit `provider_in_use_shows_in_use_over_a_refusal`; unit `refusal_without_a_current_choice_stays_the_state`; unit `chosen_for_follows_the_latest_selection_per_model_and_workload`; unit `several_providers_can_be_in_use_at_once` | Open |
 | SPEC-0014-R96 | Energy shall be stated, never estimated, with its subject named: when no record in the stream has an energy sample, the "Measured speed" section shall state once that energy use is not measured on this computer and no cell shall carry an energy line; when at least one record has a sample, each cell shall show "{value} µJ per item" or the labelled "Energy: not measured". No line shall read a bare "Not measured". | unit `energy_unavailable_everywhere_is_stated_once`; unit `energy_sample_is_shown_with_its_subject`; unit `unavailable_energy_is_stated_not_estimated` | Open |
 | SPEC-0014-R97 | Query latency shall be shown in milliseconds (the engine's microseconds divided by 1,000, at most two fraction digits, locale-formatted), as one value when p50 equals p95 and as "p50 … ms · p95 … ms" otherwise; indexing throughput keeps "{rate} items/s". | unit `query_latency_is_shown_in_milliseconds`; unit `equal_p50_and_p95_show_one_value` | Open |
 
@@ -1497,13 +1509,18 @@ type DiagnosticsView = {
   rows: ProviderRow[];
   chosen: ChosenEntry[];
   offer: ProviderId | null;
-  speedProviders: string[];   // column order: provider-list order, then first event
+  speedProviders: string[];   // providers with a shown record: providers[] order,
+                              // then first record for an unlisted provider (R94)
   speed: SpeedGroup[];        // group order: first record in the stream
   energyMeasured: boolean;    // any record with a sample (R96)
 };
 ```
 
-Lines inside a group are ordered Query, then Indexing. Helpers stay pure:
+Lines inside a group are ordered Query, then Indexing. The R93 label takes
+the `model_id` of the latest `ProviderSelected` with that revision. `chosen`
+has one entry per (`model_id`, `revision`, `component`, `workload`), in the
+order that tuple was first selected, and the component renders one
+`settings.provider.chosenByModel` line per entry. Helpers stay pure:
 `latencyMs(us)` returns `us / 1000`; `latencyKey(latency)` returns
 `settings.provider.latencySingle` when p50 equals p95, else
 `settings.provider.latencyMs`.
@@ -1946,8 +1963,10 @@ and the webview map stays under 2 MiB for 256 types.
 4. A new `provider-diagnostics` event re-derives the view; a newer record for
    the same tuple replaces its cell in place.
 5. No line ranks the providers. Whether `Auto` uses an accelerator is the
-   engine's decision against its `auto_min_improvement` margin, shown by the
-   pill and "Chosen for", not by the speed table.
+   engine's decision against its `auto_min_improvement` margin. On schema 1
+   the pill and "Chosen for" show the latest load, so right after a speed
+   test they can name the test's last load until the next search or indexing
+   reloads the embedder (§7.8 Q5).
 
 ## 6. Acceptance
 
@@ -2301,8 +2320,10 @@ name the missing surface.
 | `provider_in_use_shows_in_use_over_a_refusal` | R95 |
 | `refusal_without_a_current_choice_stays_the_state` | R95, R43 |
 | `chosen_for_follows_the_latest_selection_per_model_and_workload` | R95 |
+| `several_providers_can_be_in_use_at_once` | R95 |
 | `energy_unavailable_everywhere_is_stated_once` | R96 |
 | `energy_sample_is_shown_with_its_subject` | R96 |
+| `unavailable_energy_is_stated_not_estimated` | R43, R96 |
 | `query_latency_is_shown_in_milliseconds` | R97 |
 | `equal_p50_and_p95_show_one_value` | R97 |
 
@@ -2416,7 +2437,7 @@ shrinks to native-window and assistive-technology rows afterwards.
 | WP-7.9 | CSP: a remote script, a remote stylesheet, and `eval` are all blocked, while the app works; keyboard-only traversal of every v2 surface shows a visible focus ring in both themes; a screen reader announces the result count once per settled emission and the stage change; dialog focus is trapped and restored; reduced motion removes reorder animation; both themes and both locales pass the expanded contrast matrix |
 | WP-7.10 | Keyboard-only: open History, move through entries, activate one (the query and filters return and a search runs), delete one, clear with confirm and with cancel, open the turn-off dialog (a search committed while it is open is not recorded) and cancel (entries remain and recording resumes), then confirm and see the list empty; both themes and both locales show the query, the local time, and no untranslated string; the query field offers no history suggestions; Escape closes History before it cancels a search |
 | WP-7.13 | On Windows, a search over PDF, DOCX, XLSX, PPTX, HTML, TXT, and an unknown type shows each row's badge, then the icon Explorer shows for that type (the generic glyph for a type with no association); rows do not jump when icons arrive; light and dark both keep the badge legible over normal, hovered, and selected rows; with a screen reader, a row is read without an icon description; the same check on macOS; on Linux the generic glyph stays and nothing errors |
-| WP-7.14 | After "Test speed (CPU vs GPU)" with the embedder and reranker installed, the provider section shows one "Measured speed" table per model with CPU and WebGPU side by side and one Query line per model; running the test again replaces the values instead of adding lines; the provider chosen by `Auto` reads "In use" (a stale refusal shows only as "Last refusal: …"); with no energy counter one sentence says so and no line reads a bare "Not measured"; checked in light and dark and in `en` and `pt`. |
+| WP-7.14 | After "Test speed (CPU vs GPU)" with the embedder and reranker installed, the provider section shows one "Measured speed" table per model with CPU and WebGPU side by side and one Query line per model; running the test again replaces the values instead of adding lines; after one search following the test, the provider the embedder loaded under `Auto` reads "In use" (a stale refusal shows only as "Last refusal: …"); with no energy counter one sentence says so and no line reads a bare "Not measured"; checked in light and dark and in `en` and `pt`. |
 
 The named manual checks that the requirement rows cite are exercised in the rows
 above: `search_stays_usable_while_indexing_and_downloading` (WP-7.4),
@@ -2590,12 +2611,13 @@ Nothing here blocks acceptance; each row picks the conservative option.
 | 2 | **Refusals have no scope.** `ProviderRefused` names no model or workload, and `Auto` emits `not_faster_than_cpu` both after a losing measurement and before any measurement exists. | The UI states the latest refusal as a note on an in-use provider and claims no scope. Scoping the event and a separate "not measured yet" reason are a later SPEC-0012 revision (schema 2). | WP-7.14 / later SPEC-0012 | No |
 | 3 | **Friendly component names** ("Embedding model", "Reranker"). | Not in v0.11: component names come from manifests and are identifiers (R48); a fixed mapping would be a guess. Groups show `model_id · variant_id`. | Acceptance reviewer | No |
 | 4 | **Records that never had a selection** (for example OCR measured by the speed test before it loads). | Labelled by revision · variant (R93); still grouped and shown. | WP-7.14 | No |
+| 5 | **Speed-test loads emit `ProviderSelected`.** The speed test loads each component on CPU and on WebGPU through the normal loaders, which report a selection on every successful load; the engine reloads the reranker and OCR afterwards but the embedder only lazily, so until the next search or indexing the latest embedder selection is the test's last load, not `Auto`'s choice. | The UI states what the event says (the latest load) and claims no more (R95). The engine follow-up, in the later SPEC-0012 revision, is to stop speed-test loads from emitting `ProviderSelected` (or mark them) and to reload the embedder eagerly after the test. The same revision should label WebGPU records with the variant that actually loaded and make the OCR WebGPU branch check that the loaded provider really is WebGPU, so a CPU-fallback timing never lands in the WebGPU column. | Later SPEC-0012 revision | No |
 
 ## 8. Changelog
 
 | Version | Date | Change |
 |---|---|---|
-| 0.11 | 2026-12-02 | **Draft readable provider diagnostics addendum for WP-7.14 (D-0191).** Adds §2.5, §3.5 (R93–R97), §4.19, §5.16, §6.1 v0.11 tests, a §6.4 manual row, and §7.8. The advanced-diagnostics provider section groups measurements by model and variant with providers side by side, shows "In use" over a stale refusal (kept as a labelled note), derives "Chosen for" from the latest choice per model and workload, states unmeasured energy once, and shows query latency in milliseconds. UI only; no engine, shell, or schema change. R1–R92 are unchanged. Not Accepted. |
+| 0.11 | 2026-12-02 | **Draft readable provider diagnostics addendum for WP-7.14 (D-0191).** Adds §2.5, §3.5 (R93–R97), §4.19, §5.16, §6.1 v0.11 tests, a §6.4 manual row, and §7.8. The advanced-diagnostics provider section groups measurements by model and variant with providers side by side, shows "In use" over a stale refusal (kept as a labelled note), derives "Chosen for" from the latest choice per model and workload, states unmeasured energy once, and shows query latency in milliseconds. UI only; no engine, shell, or schema change. R1–R92 are unchanged. Not Accepted. Revised after a returned review: R95 states that on schema 1 "In use" is the latest load, which a speed test can set (§2.5, §5.16, §7.8 Q5, engine follow-up recorded); R93 picks the latest selection's `model_id`; R94 pins the column rule; §4.19 pins the chosen-line order; §6.1 adds `several_providers_can_be_in_use_at_once` and maps `unavailable_energy_is_stated_not_estimated` to R96; §6.4 checks after a search. |
 | 0.10 | 2026-12-02 | **WP-7.13 implemented.** R87–R92 read Implemented with the §6.1 tests: `apps/desktop/src-tauri/src/file_icon/` (cache, validation, Windows and macOS providers), `src/search/fileIcons.ts`, `src/search/ResultIcon.tsx`, `tests/unit/search-file-icons.test.ts`. Doc corrections, no requirement text changed: §5.15 names the real 30 × 32 px tile (D-0190 note 2), and §4.18 records that Windows lookups are serialised by one lock (the shell's icon cache fails intermittently on concurrent first lookups). The §6.4 WP-7.13 manual row is still owed. |
 | 0.10 | 2026-12-02 | **Accepted v0.10 (delegated: llm:claude-opus-5-5@2026-12-02, 2026-12-02, ADR-0029; D-0190).** No requirement text changed at acceptance. R87–R92 stay Open for WP-7.13 (R87's code and tests are in `cb2c9e6`; recording it Implemented is WP-7.13's). Seven non-blocking findings for the implementer are in D-0190: the raw `tauri::ipc::Response` arrives as an `ArrayBuffer` that `desktop.ts` wraps in a `Uint8Array`; the existing tile is 30 × 32 px, not 32 × 32; downscale a lookup larger than 64 px; build RGBA from the icon mask when the colour bitmap has no alpha; draw the macOS icon into its own bitmap context off the main thread; coalesce in-flight lookups past the 256-entry bound too; prove handle release by counting GDI objects. R1–R86 are unchanged. |
 | 0.10 | 2026-12-02 | **Draft file-type badge and OS icon addendum for WP-7.13 (D-0189).** Adds §2.4, §3.4 (R87–R92), the `get_file_type_icon` row in §4.8.1, §4.18, §5.15, §6.1 v0.10 tests, a §6.4 manual row, and §7.7. The shell returns the OS default icon for an extension only (Windows `SHGetFileInfoW` with `SHGFI_USEFILEATTRIBUTES`, macOS `NSWorkspace`; none on Linux), cached per extension; the result row shows it in the existing icon tile after the generic glyph, plus a coloured format badge on existing token pairs. No capability, CSP, engine, or ranking change. R1–R86 are unchanged. Not Accepted. |
