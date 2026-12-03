@@ -76,6 +76,19 @@ export type BenchmarkSummaryLine = {
   factor?: number;
 };
 
+export function embedderWinnerLabels(
+  report: ProviderBenchmarkReport | null,
+): { query: MessageKey; indexing: MessageKey } | null {
+  const winners = report?.embedder_winners;
+  if (!winners) return null;
+  const keys = {
+    cpu: "settings.benchmark.winner.cpu",
+    web_gpu: "settings.benchmark.winner.webgpu",
+    tie: "settings.benchmark.winner.tie",
+  } as const;
+  return { query: keys[winners.query], indexing: keys[winners.indexing] };
+}
+
 /** Pure projection of a `ProviderBenchmarkReport` into catalog key + params. */
 export function benchmarkHeadline(
   report: ProviderBenchmarkReport,

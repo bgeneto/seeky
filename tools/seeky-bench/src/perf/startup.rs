@@ -14,7 +14,7 @@ use std::process::{Command, Stdio};
 
 /// Hidden subcommand name; not part of the documented CLI.
 pub const PROBE_COMMAND: &str = "__startup-probe";
-/// Probe line once a search on the opened index succeeds.
+/// Probe line once the opened index emits its first Instant results.
 pub const INSTANT_LINE: &str = "instant-capable";
 /// Probe line once a batch-1 query embedding succeeds.
 pub const SEMANTIC_LINE: &str = "semantic-capable";
@@ -123,13 +123,30 @@ pub fn measure_cold_start(
 pub fn run_probe(data_dir: &Path, config: &crate::environment::RunConfig) -> Result<()> {
     let adapter = crate::engine::EngineAdapter::open(data_dir, config)?;
     let engine = adapter.engine();
-    engine
-        .search(&seeky_engine::SearchRequest {
-            query: "seeky startup probe".to_string(),
-            limit: None,
-        })
+    let session = engine
+        .start_search(
+            &seeky_engine::SearchRequest {
+                query: "seeky startup probe".to_string(),
+                limit: None,
+            },
+            &seeky_engine::SearchSessionOptions {
+                stop_after: Some(seeky_engine::Emission::Instant),
+                ..seeky_engine::SearchSessionOptions::default()
+            },
+        )
         .map_err(|error| Failure::engine(error.to_string()))?;
-    emit(INSTANT_LINE)?;
+    loop {
+        match session.next() {
+            seeky_engine::SearchPoll::Update(_) => {
+                emit(INSTANT_LINE)?;
+                break;
+            }
+            seeky_engine::SearchPoll::Timeout => {}
+            seeky_engine::SearchPoll::Finished(_) => {
+                return Err(Failure::engine("startup search ended before Instant"));
+            }
+        }
+    }
     let semantic = config.semantic
         && matches!(
             engine

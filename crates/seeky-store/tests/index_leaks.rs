@@ -341,3 +341,70 @@ fn a_superseded_batch_leaves_its_job_pending() -> TestResult {
     assert_eq!(orphan_vectors(&test_dir), 0);
     Ok(())
 }
+
+#[test]
+fn invalid_companion_vector_rolls_back_all_job_completions() -> TestResult {
+    let (test_dir, store, root, path) = seeded()?;
+    let second_path = path.with_file_name("second.txt");
+    write_file(&store, &root, &second_path, "second", "one more passage")?;
+    let generation = store.read()?.text().expect("text generation").generation;
+    store
+        .writer()
+        .submit(WriteCommand::EnqueueJobs(
+            ["notes.txt", "second.txt"]
+                .into_iter()
+                .map(|name| seeky_core::NewJob {
+                    root_id: root.clone(),
+                    rel_path: seeky_core::RelPath::from(name),
+                    lane: seeky_core::Lane::Semantic,
+                    trigger: seeky_core::JobTrigger::Watcher,
+                    priority: seeky_core::BAND_BULK,
+                    generation,
+                    enqueued_at_ms: 1,
+                })
+                .collect(),
+        ))?
+        .wait()?;
+    let snapshot = store.read()?;
+    let jobs: Vec<_> = ["notes.txt", "second.txt"]
+        .into_iter()
+        .map(|name| {
+            snapshot
+                .job_row(&root, name, seeky_core::Lane::Semantic, generation)
+                .expect("read job")
+                .expect("job")
+                .id
+        })
+        .collect();
+    drop(snapshot);
+    let entries = [(path, vec![1.0, 0.0, 0.0, 0.0]), (second_path, vec![1.0])]
+        .into_iter()
+        .flat_map(|(path, vector)| {
+            passage_rows(&store, &root, &path)
+                .into_iter()
+                .map(move |(id, text)| {
+                    embedded(UnitRef::Passage(PassageId(id)), &text, vector.clone())
+                })
+        })
+        .collect();
+    let before = store.root_coverage()?;
+    assert!(
+        store
+            .writer()
+            .submit(WriteCommand::CommitEmbeddings {
+                generation,
+                entries,
+                jobs_done: jobs,
+            })?
+            .wait()
+            .is_err()
+    );
+    assert_eq!(store.root_coverage()?, before);
+    let pending: i64 = raw(&test_dir).query_row(
+        "SELECT COUNT(*) FROM jobs WHERE lane = 'semantic' AND state = 'pending'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(pending, 2);
+    Ok(())
+}

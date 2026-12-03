@@ -131,6 +131,11 @@ impl EngineAdapter {
                 .set_backend(backend)
                 .map_err(|error| Failure::engine(error.to_string()))?;
         }
+        if config.measured_auto && engine.provider_measurements().records.is_empty() {
+            engine
+                .benchmark_providers()
+                .map_err(|error| Failure::engine(error.to_string()))?;
+        }
         // The ranking configuration is applied before the snapshot is taken
         // and before any search, so the schema-2 `ranking` object (version and
         // digest) names the variant the run actually executes

@@ -24,10 +24,8 @@ pub(crate) struct BatchCaps {
     pub max_batch_tokens: usize,
 }
 
-/// The micro-batch inside one `embed_passages` call (SPEC-0005-R12). It is
-/// not the pipeline window (ADR-0056): the batch sweep measured the 128-passage
-/// window feeding micro-batches of this size, and nothing in production raises
-/// it (`apply_governor_hint` has no production caller).
+/// The measured CPU micro-batch beneath the pipeline window (SPEC-0005-R12,
+/// ADR-0056 and the 2026-12-01 batch sweep).
 const MICRO_BATCH_SIZE: usize = 32;
 /// Token cap of one micro-batch.
 const MICRO_BATCH_TOKENS: usize = 8192;
@@ -87,6 +85,7 @@ pub(crate) fn plan_batches(order: &[usize], lengths: &[usize], caps: BatchCaps) 
 /// One loaded text bi-encoder.
 pub(crate) struct OrtTextEmbedder {
     descriptor: ActiveModelDescriptor,
+    indexing_provider: ProviderKind,
     io: ComponentIo,
     prompts: Option<PromptTemplates>,
     tokenizer: Arc<dyn TokenizerBackend>,
@@ -119,8 +118,10 @@ impl OrtTextEmbedder {
         let space_id = descriptor.space_id.clone().unwrap_or_default();
         let parity_group = descriptor.parity_group.clone();
         let modality = descriptor.modality;
+        let indexing_provider = descriptor.provider;
         Self {
             descriptor,
+            indexing_provider,
             io,
             prompts,
             tokenizer,
@@ -240,6 +241,20 @@ impl OrtTextEmbedder {
     /// Parity-on-load for an embedder: mean cosine and worst single vector
     /// (SPEC-0005 §5.5 step 5, R17).
     pub(crate) fn parity(&self, records: &[ParityRecord], tolerance: f64) -> Result<f64> {
+        self.parity_for(seeky_core::Workload::Query, records, tolerance)
+    }
+
+    pub(crate) fn parity_for(
+        &self,
+        session_workload: seeky_core::Workload,
+        records: &[ParityRecord],
+        tolerance: f64,
+    ) -> Result<f64> {
+        let (session, provider) = match session_workload {
+            seeky_core::Workload::Query => (&self.query, self.provider()),
+            seeky_core::Workload::Indexing => (&self.indexing, self.indexing_provider),
+        };
+        let mut session = session.lock().map_err(|_| poisoned(provider))?;
         let mut mean = 0.0;
         let mut count = 0.0;
         let mut worst: Option<f64> = None;
@@ -258,7 +273,6 @@ impl OrtTextEmbedder {
             let batch = pad_batch(std::slice::from_ref(&encoding), self.pad_id(), self.side());
             let (batch, _) = self.static_shape(std::slice::from_ref(&encoding), batch)?;
             let inputs = self.build_inputs(&batch);
-            let mut session = self.query.lock().map_err(|_| poisoned(self.provider()))?;
             let mut vectors = Self::run_batch(
                 session.as_mut(),
                 &self.io,
@@ -269,13 +283,13 @@ impl OrtTextEmbedder {
                 self.side(),
             )?;
             let vector = vectors.pop().ok_or(InferError::ParityFailed {
-                provider: self.provider(),
+                provider,
                 measured: 0.0,
                 required: tolerance,
             })?;
             let cosine =
                 crate::manifest::cosine(&vector, expected).ok_or(InferError::ParityFailed {
-                    provider: self.provider(),
+                    provider,
                     measured: 0.0,
                     required: tolerance,
                 })?;
@@ -294,12 +308,35 @@ impl OrtTextEmbedder {
             && (mean < tolerance || worst < tolerance - 0.02)
         {
             return Err(InferError::ParityFailed {
-                provider: self.provider(),
+                provider,
                 measured: mean.min(worst),
                 required: tolerance,
             });
         }
         Ok(mean)
+    }
+
+    /// Replace only the session that failed load-time parity, before publication.
+    pub(crate) fn replace_session(
+        &mut self,
+        workload: seeky_core::Workload,
+        provider: ProviderKind,
+        runner: Box<dyn SessionRunner>,
+    ) {
+        match workload {
+            seeky_core::Workload::Query => {
+                self.descriptor.provider = provider;
+                self.query = Mutex::new(runner);
+            }
+            seeky_core::Workload::Indexing => {
+                self.indexing_provider = provider;
+                self.indexing = Mutex::new(runner);
+            }
+        }
+    }
+
+    pub(crate) fn set_indexing_provider(&mut self, provider: ProviderKind) {
+        self.indexing_provider = provider;
     }
 
     fn side(&self) -> PaddingSide {
@@ -432,6 +469,54 @@ impl TextEmbedder for OrtTextEmbedder {
         &self.descriptor
     }
 
+    fn query_provider(&self) -> ProviderKind {
+        if self.provider() != ProviderKind::Cpu
+            && self
+                .query
+                .lock()
+                .is_ok_and(|runner| runner.serving_cpu_fallback())
+        {
+            return ProviderKind::Cpu;
+        }
+        self.provider()
+    }
+
+    fn indexing_provider(&self) -> ProviderKind {
+        if self.indexing_provider != ProviderKind::Cpu
+            && self
+                .indexing
+                .lock()
+                .is_ok_and(|runner| runner.serving_cpu_fallback())
+        {
+            return ProviderKind::Cpu;
+        }
+        self.indexing_provider
+    }
+
+    fn refresh_indexing_power_permission(&self, allowed: &dyn Fn() -> bool) {
+        if self.indexing_provider == ProviderKind::WebGpu
+            && let Ok(mut session) = self.indexing.lock()
+        {
+            session.set_accelerator_allowed(allowed());
+        }
+    }
+
+    fn recommended_indexing_batch(&self) -> Option<(usize, usize)> {
+        let max_passages = match (&self.shape_mode, self.indexing_provider()) {
+            (ShapeMode::StaticBuckets { batch_sizes, .. }, provider)
+                if provider != ProviderKind::Cpu =>
+            {
+                batch_sizes
+                    .iter()
+                    .copied()
+                    .max()
+                    .map_or(1, |size| size as usize)
+            }
+            _ => MICRO_BATCH_SIZE,
+        };
+        Some((max_passages.min(MICRO_BATCH_SIZE), MICRO_BATCH_TOKENS))
+    }
+
     fn dimension(&self) -> u32 {
         self.descriptor.dimension.unwrap_or(0)
     }
@@ -479,10 +564,12 @@ impl TextEmbedder for OrtTextEmbedder {
             return Ok(Vec::new());
         }
         let mut truncated_total = 0usize;
-        let mut encodings = Vec::with_capacity(passages.len());
-        for passage in passages {
-            encodings.push(self.encode(passage, false)?);
-        }
+        let encodings = tracing::info_span!("infer.indexing.tokenize").in_scope(|| {
+            passages
+                .iter()
+                .map(|passage| self.encode(passage, false))
+                .collect::<Result<Vec<_>>>()
+        })?;
         let lengths: Vec<usize> = encodings.iter().map(Encoded::len).collect();
         let order = sorted_order(&lengths);
         let caps = *self.caps.lock().map_err(|_| poisoned(self.provider()))?;
@@ -517,15 +604,18 @@ impl TextEmbedder for OrtTextEmbedder {
                     .indexing
                     .lock()
                     .map_err(|_| poisoned(self.provider()))?;
-                Self::run_batch(
-                    session.as_mut(),
-                    &self.io,
-                    inputs,
-                    &batch_encodings,
-                    padded.len,
-                    self.truncation,
-                    self.side(),
-                )?
+                tracing::info_span!("infer.indexing.run", batch_size = batch_encodings.len())
+                    .in_scope(|| {
+                        Self::run_batch(
+                            session.as_mut(),
+                            &self.io,
+                            inputs,
+                            &batch_encodings,
+                            padded.len,
+                            self.truncation,
+                            self.side(),
+                        )
+                    })?
             };
             for (original, row) in batch_indices.iter().zip(rows) {
                 vectors[*original] = Some(self.tagged(row));

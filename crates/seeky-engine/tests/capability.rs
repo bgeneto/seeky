@@ -571,6 +571,26 @@ fn semantic_coverage_is_reported_per_root() -> common::TestResult {
     Ok(())
 }
 
+#[test]
+fn semantic_coverage_invalidates_when_roots_commit() -> common::TestResult {
+    let test_dir = TestDir::new("capability-coverage-commit")?;
+    let first = test_dir.join("first");
+    let second = test_dir.join("second");
+    write_documents(&first, 1)?;
+    write_documents(&second, 1)?;
+    let engine = lexical_engine(&test_dir, Arc::new(NoopEvents))?;
+    let first = engine.add_root(&first)?;
+    assert_eq!(engine.semantic_coverage()?, engine.semantic_coverage()?);
+    let second = engine.add_root(&second)?;
+    assert_eq!(engine.semantic_coverage()?.len(), 2);
+    engine.remove_root(&first.id)?;
+    let coverage = engine.semantic_coverage()?;
+    assert_eq!(coverage.len(), 1);
+    assert_eq!(coverage[0].root_id, second.id);
+    engine.shutdown()?;
+    Ok(())
+}
+
 /// SPEC-0013-R18: the v1 status payload keeps exactly its v1 fields.
 #[test]
 fn v1_status_payload_is_unchanged() -> common::TestResult {

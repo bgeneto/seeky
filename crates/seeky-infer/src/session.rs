@@ -100,6 +100,12 @@ pub(crate) trait SessionRunner: Send {
     -> Result<Vec<NamedTensor>>;
 
     fn reconfigure(&mut self, limits: SessionLimits) -> Result<()>;
+
+    fn set_accelerator_allowed(&mut self, _allowed: bool) {}
+
+    fn serving_cpu_fallback(&self) -> bool {
+        false
+    }
 }
 
 /// ONNX Runtime session builder, kept crate-private so no ORT type crosses the

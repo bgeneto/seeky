@@ -60,6 +60,56 @@ fn enqueue(
     Ok(())
 }
 
+// SPEC-0006-R38: backfill excludes only pending semantic work for this generation.
+#[test]
+fn backfill_targets_matches_rebuild_with_per_file_pending_exclusion() -> TestResult {
+    let test_dir = TestDir::new()?;
+    let store = open(&test_dir)?;
+    let corpus = test_dir.join("corpus");
+    let root = add_root(&store, &corpus)?;
+    let generation = store.ensure_text_generation(semantic_recipe(4))?;
+    for name in ["pending.txt", "other-lane.txt", "unqueued.txt"] {
+        write_file(&store, &root, &corpus.join(name), name, "one passage")?;
+    }
+    enqueue(
+        &store,
+        vec![
+            job(
+                &root,
+                "pending.txt",
+                Lane::Semantic,
+                JobTrigger::Watcher,
+                BAND_WATCHER,
+                generation.0,
+                0,
+            ),
+            job(
+                &root,
+                "other-lane.txt",
+                Lane::Fast,
+                JobTrigger::Watcher,
+                BAND_WATCHER,
+                generation.0,
+                0,
+            ),
+        ],
+    )?;
+
+    let snapshot = store.read()?;
+    let mut expected = Vec::new();
+    for (root, path) in snapshot.rebuild_targets(generation)? {
+        if !snapshot
+            .job_row(&root, &path, Lane::Semantic, generation)?
+            .is_some_and(|row| row.state == seeky_core::JobState::Pending)
+        {
+            expected.push((root, path));
+        }
+    }
+    assert_eq!(expected.len(), 2);
+    assert_eq!(snapshot.backfill_targets(generation)?, expected);
+    Ok(())
+}
+
 #[test]
 fn job_rows_are_keyed_by_root_path_lane_and_generation() -> TestResult {
     // SPEC-0007-R9: one row per key; a repeated enqueue updates in place.

@@ -50,6 +50,14 @@ roadmap (§6), with the date.
   restart required), and allows removing the pack in Optional packs.
 
 ### Changed
+- Folders refreshes less often while idle, pauses its status checks in the
+  system tray, and refreshes immediately when the window returns.
+- Desktop settings, folder changes, preview actions and search history run off
+  the window thread. Startup resumes semantic work on the indexing scheduler.
+- Automatic inference can use different providers for text queries and
+  indexing on the same model graph. The speed test shows both measured winners.
+- Exact dense search retains only its requested top results while scanning.
+  Clean-shutdown recovery and semantic backfill use fewer startup queries.
 - Search results tag each match kind in its own colour: keyword (blue),
   semantic (green), and filename (amber), as small pills that reuse the
   file-type badge's light and dark tint pairs. The label still names the

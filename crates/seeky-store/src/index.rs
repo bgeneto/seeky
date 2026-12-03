@@ -21,6 +21,8 @@ use seeky_core::{
     FilenameQuery, IndexError, IndexKind, LexicalIndex, LexicalQuery, Metric, Modality, PassageId,
     QueryVector, Scored, UnitFilter, UnitRef, VectorIndex, VectorSpace,
 };
+use std::cmp::{Ordering as Rank, Reverse};
+use std::collections::BinaryHeap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -450,15 +452,10 @@ impl VectorIndex for ExactF32VectorIndex {
         }
         let query_norm = match self.space.metric {
             Metric::Dot => 1.0,
-            Metric::Cosine => query
-                .values
-                .iter()
-                .map(|value| value * value)
-                .sum::<f32>()
-                .sqrt(),
+            Metric::Cosine => dot_f32(query.values, query.values).sqrt(),
         };
         let dimension = usize::try_from(self.space.dimension).unwrap_or(0);
-        let mut hits: Vec<Scored<UnitRef>> = Vec::new();
+        let mut hits = BinaryHeap::new();
         self.connection
             .with(|connection| {
                 // The scan streams the vectors in bounded chunks; each chunk is
@@ -480,19 +477,11 @@ impl VectorIndex for ExactF32VectorIndex {
                                 }
                                 .into());
                             };
-                            let dot: f32 = vector
-                                .iter()
-                                .zip(query.values.iter())
-                                .map(|(a, b)| a * b)
-                                .sum();
+                            let dot = dot_f32(vector, query.values);
                             let score = match self.space.metric {
                                 Metric::Dot => dot,
                                 Metric::Cosine => {
-                                    let norm = vector
-                                        .iter()
-                                        .map(|value| value * value)
-                                        .sum::<f32>()
-                                        .sqrt();
+                                    let norm = dot_f32(vector, vector).sqrt();
                                     if query_norm == 0.0 || norm == 0.0 {
                                         0.0
                                     } else {
@@ -503,7 +492,7 @@ impl VectorIndex for ExactF32VectorIndex {
                             if !score.is_finite() {
                                 return Err(IndexError::NonFiniteVector.into());
                             }
-                            hits.push(Scored {
+                            let hit = Scored {
                                 unit: match self.space.modality {
                                     Modality::Text => UnitRef::Passage(PassageId(*unit_id)),
                                     Modality::Image => {
@@ -511,21 +500,71 @@ impl VectorIndex for ExactF32VectorIndex {
                                     }
                                 },
                                 score,
-                            });
+                            };
+                            keep_vector_hit(&mut hits, VectorHit(hit), limit);
                         }
                         Ok(())
                     },
                 )
             })
             .map_err(|error| index_error(self.descriptor.backend, IndexKind::Vector, error))?;
-        hits.sort_by(|left, right| {
-            right
-                .score
-                .total_cmp(&left.score)
-                .then_with(|| left.unit.cmp(&right.unit))
-        });
-        hits.truncate(limit);
-        Ok(hits)
+        Ok(hits
+            .into_sorted_vec()
+            .into_iter()
+            .map(|Reverse(hit)| hit.0)
+            .collect())
+    }
+}
+
+fn dot_f32(left: &[f32], right: &[f32]) -> f32 {
+    let (left, left_tail) = left.as_chunks::<8>();
+    let (right, right_tail) = right.as_chunks::<8>();
+    let mut lanes = [0.0; 8];
+    for (left, right) in left.iter().zip(right) {
+        for i in 0..8 {
+            lanes[i] += left[i] * right[i];
+        }
+    }
+    let mut sum = lanes.into_iter().sum::<f32>();
+    for (left, right) in left_tail.iter().zip(right_tail) {
+        sum += left * right;
+    }
+    sum
+}
+
+#[derive(Clone, Copy, Debug)]
+struct VectorHit(Scored<UnitRef>);
+
+impl Ord for VectorHit {
+    fn cmp(&self, other: &Self) -> Rank {
+        self.0
+            .score
+            .total_cmp(&other.0.score)
+            .then_with(|| other.0.unit.cmp(&self.0.unit))
+    }
+}
+
+impl PartialOrd for VectorHit {
+    fn partial_cmp(&self, other: &Self) -> Option<Rank> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for VectorHit {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for VectorHit {}
+
+fn keep_vector_hit(heap: &mut BinaryHeap<Reverse<VectorHit>>, hit: VectorHit, limit: usize) {
+    if heap.len() < limit {
+        heap.push(Reverse(hit));
+    } else if let Some(mut worst) = heap.peek_mut()
+        && hit > worst.0
+    {
+        *worst = Reverse(hit);
     }
 }
 
@@ -757,10 +796,105 @@ impl GenerationIndexes {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
 
     use super::*;
     use rusqlite::params;
+
+    #[test]
+    #[ignore = "PERF-3 exact scoring microbenchmark; run with --release --ignored"]
+    fn exact_vector_scoring_microbenchmark() {
+        use std::hint::black_box;
+        use std::time::Instant;
+        const DIMENSION: usize = 768;
+        const LIMIT: usize = 100;
+        let mut state = 1u32;
+        let vectors: Vec<_> = (0..100_000 * DIMENSION)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 8) as f32 / 16_777_216.0 - 0.5
+            })
+            .collect();
+        let query = black_box(&vectors[..DIMENSION]);
+        for count in [10_000, 50_000, 100_000] {
+            let (input, _) = black_box(&vectors[..count * DIMENSION]).as_chunks::<DIMENSION>();
+            let mut baseline = Vec::new();
+            let mut candidate = Vec::new();
+            for _ in 0..10 {
+                let start = Instant::now();
+                let mut hits: Vec<_> = input
+                    .iter()
+                    .enumerate()
+                    .map(|(id, row)| {
+                        VectorHit(Scored {
+                            score: row.iter().zip(query).map(|(a, b)| a * b).sum(),
+                            unit: UnitRef::Passage(PassageId(id as i64)),
+                        })
+                    })
+                    .collect();
+                hits.sort_unstable_by(|a, b| b.cmp(a));
+                hits.truncate(LIMIT);
+                black_box(hits);
+                baseline.push(start.elapsed());
+                let start = Instant::now();
+                let mut heap = BinaryHeap::new();
+                for (id, row) in input.iter().enumerate() {
+                    keep_vector_hit(
+                        &mut heap,
+                        VectorHit(Scored {
+                            score: dot_f32(row, query),
+                            unit: UnitRef::Passage(PassageId(id as i64)),
+                        }),
+                        LIMIT,
+                    );
+                }
+                black_box(heap.into_sorted_vec());
+                candidate.push(start.elapsed());
+            }
+            for (implementation, times) in [("before", &mut baseline), ("after", &mut candidate)] {
+                times.sort_unstable();
+                println!(
+                    "exact_scoring_{implementation} vectors={count} dimensions={DIMENSION} top={LIMIT} p50_ms={:.3} p95_ms={:.3}",
+                    times[5].as_secs_f64() * 1_000.0,
+                    times[9].as_secs_f64() * 1_000.0
+                );
+            }
+        }
+    }
+
+    proptest::proptest! {
+        // SPEC-0006-R24: regrouping f32 sums preserves normalized-vector scores.
+        #[test]
+        fn unrolled_dot_preserves_normalized_scores(
+            pairs in proptest::collection::vec((-1.0f32..1.0, -1.0f32..1.0), 0..1025)
+        ) {
+            let scale = (pairs.len().max(1) as f32).sqrt();
+            let (left, right): (Vec<_>, Vec<_>) = pairs.into_iter()
+                .map(|(left, right)| (left / scale, right / scale)).unzip();
+            let reference: f32 = left.iter().zip(&right).map(|(a, b)| a * b).sum();
+            proptest::prop_assert!((dot_f32(&left, &right) - reference).abs() < 1e-5);
+        }
+
+        // SPEC-0006-R23: lowest UnitRef wins equal scores independently of input order.
+        #[test]
+        fn bounded_top_k_matches_full_sort(
+            scores in proptest::collection::vec((-5i8..5, 0i64..1000), 0..300),
+            limit in 1usize..50,
+        ) {
+            let mut full = Vec::new();
+            let mut heap = BinaryHeap::new();
+            for (score, id) in scores {
+                let hit = VectorHit(Scored { unit: UnitRef::Passage(PassageId(id)), score: f32::from(score) });
+                full.push(hit);
+                keep_vector_hit(&mut heap, hit, limit);
+                proptest::prop_assert!(heap.len() <= limit);
+            }
+            full.sort_unstable_by(|a, b| b.cmp(a));
+            full.truncate(limit);
+            let actual: Vec<_> = heap.into_sorted_vec().into_iter().map(|Reverse(hit)| hit).collect();
+            proptest::prop_assert_eq!(actual, full);
+        }
+    }
 
     /// An in-memory schema-v2 database with one file and one passage.
     fn memory() -> SharedConnection {

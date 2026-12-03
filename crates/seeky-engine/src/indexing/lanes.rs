@@ -82,6 +82,11 @@ impl FileLaneExecutor {
     /// Push `hint` to `embedder` whenever the embedder instance or the active
     /// governor mode changed (SPEC-0007-R2/R3).
     fn sync_embedder_hint(&self, embedder: &dyn TextEmbedder, hint: seeky_core::GovernorHint) {
+        let hint = inference_hint(
+            hint,
+            embedder.recommended_indexing_batch(),
+            self.governor.ceilings().effective_memory_ceiling(),
+        );
         let ptr = std::ptr::from_ref(embedder).cast::<()>() as usize;
         let needs_update = self
             .last_hint
@@ -183,16 +188,20 @@ impl FileLaneExecutor {
                 cached: 0,
             });
         }
-        let prepared = match crate::indexer::prepare_file(
-            &path,
-            &metadata,
-            self.extraction.as_ref(),
-            &ExtractLimits::for_format(
-                crate::indexer::format_of(&path).unwrap_or(seeky_core::DocumentFormat::PlainText),
-            ),
-            &CancelToken::new(),
-            self.plan.as_ref(),
-        ) {
+        let extracted = tracing::info_span!("index.fast.extract").in_scope(|| {
+            crate::indexer::prepare_file(
+                &path,
+                &metadata,
+                self.extraction.as_ref(),
+                &ExtractLimits::for_format(
+                    crate::indexer::format_of(&path)
+                        .unwrap_or(seeky_core::DocumentFormat::PlainText),
+                ),
+                &CancelToken::new(),
+                self.plan.as_ref(),
+            )
+        });
+        let prepared = match extracted {
             Ok(prepared) => prepared,
             // A document with no extractable text keeps its file row and
             // filename entry and is recorded with the typed `Empty`/`ImageOnly`
@@ -888,6 +897,24 @@ impl FileLaneExecutor {
     }
 }
 
+/// Apply the provider's micro-batch cap beneath the pipeline window. Scale
+/// the cap down for a lower memory ceiling while retaining a single input.
+fn inference_hint(
+    mut hint: seeky_core::GovernorHint,
+    recommendation: Option<(usize, usize)>,
+    ceiling: u64,
+) -> seeky_core::GovernorHint {
+    if let Some((size, tokens)) = recommendation {
+        let reference = seeky_core::GovernorCeilings::R3_BUDGET_BYTES;
+        let scale = |cap: usize| {
+            ((cap as u64).saturating_mul(ceiling.min(reference)) / reference).max(1) as usize
+        };
+        hint.indexing_max_batch_size = hint.indexing_max_batch_size.min(scale(size));
+        hint.indexing_max_batch_tokens = hint.indexing_max_batch_tokens.min(scale(tokens));
+    }
+    hint
+}
+
 struct CompanionJob {
     job: IndexJob,
     passages: usize,
@@ -1027,6 +1054,34 @@ mod tests {
         ModelRole, Precision, ProviderKind, TaggedVector,
     };
     use std::sync::Mutex;
+
+    #[test]
+    fn provider_micro_batches_respect_window_and_memory_caps() {
+        let hint = GovernorHint {
+            indexing_max_batch_size: 128,
+            indexing_max_batch_tokens: 32_768,
+            ..GovernorHint::default()
+        };
+        let reference = GovernorCeilings::R3_BUDGET_BYTES;
+        let standard = inference_hint(hint, Some((32, 8192)), reference);
+        assert_eq!(
+            (
+                standard.indexing_max_batch_size,
+                standard.indexing_max_batch_tokens
+            ),
+            (32, 8192)
+        );
+        let static_provider = inference_hint(hint, Some((8, 8192)), reference / 2);
+        assert_eq!(
+            (
+                static_provider.indexing_max_batch_size,
+                static_provider.indexing_max_batch_tokens
+            ),
+            (4, 4096)
+        );
+        let smaller_window = inference_hint(standard, Some((128, 32_768)), reference);
+        assert_eq!(smaller_window, standard);
+    }
 
     struct RecordingEmbedder {
         descriptor: ActiveModelDescriptor,

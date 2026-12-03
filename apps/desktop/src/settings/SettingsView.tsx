@@ -37,6 +37,7 @@ import { packEntries } from "./packs.ts";
 import {
   benchmarkComponentChip,
   benchmarkHeadline,
+  embedderWinnerLabels,
   policyOptions,
   selectedPolicy,
 } from "./providers.ts";
@@ -92,6 +93,7 @@ export function SettingsView({
   const { i18n } = useI18n();
   const { t } = i18n;
   const state = useSyncExternalStore(controller.subscribe, controller.getState);
+  const embedderWinners = embedderWinnerLabels(state.benchmarkReport);
   const [open, setOpen] = useState(false);
   // R42: every path is its last segment until one explicit action reveals it.
   const [pathsRevealed, setPathsRevealed] = useState(false);
@@ -358,23 +360,35 @@ export function SettingsView({
           <div className="setting-row">
             <div className="setting-row-text">
               <div className="setting-row-detail">
-                {state.benchmarkReport === null
-                  ? t("settings.benchmark.hint")
-                  : (() => {
-                      const headline = benchmarkHeadline(state.benchmarkReport);
-                      return headline.pct !== undefined &&
-                        headline.factor !== undefined
-                        ? t(headline.key, {
-                            pct: headline.pct,
-                            factor: i18n.number(headline.factor),
-                          })
-                        : t(headline.key);
-                    })()}
+                {embedderWinners !== null
+                  ? t("settings.benchmark.embedderWinners", {
+                      query: t(embedderWinners.query),
+                      indexing: t(embedderWinners.indexing),
+                    })
+                  : state.benchmarkReport === null
+                    ? t("settings.benchmark.hint")
+                    : (() => {
+                        const headline = benchmarkHeadline(
+                          state.benchmarkReport,
+                        );
+                        return headline.pct !== undefined &&
+                          headline.factor !== undefined
+                          ? t(headline.key, {
+                              pct: headline.pct,
+                              factor: i18n.number(headline.factor),
+                            })
+                          : t(headline.key);
+                      })()}
               </div>
               {state.benchmarkReport !== null &&
                 state.benchmarkReport.components.length > 0 && (
                   <div className="muted">
                     {state.benchmarkReport.components
+                      .filter(
+                        (entry) =>
+                          embedderWinners === null ||
+                          entry.component !== "embedder",
+                      )
                       .map((entry) => {
                         const chip = benchmarkComponentChip(entry);
                         const name = t(chip.nameKey);

@@ -99,17 +99,7 @@ pub(crate) fn backfill_active(store: &Store) -> Result<usize> {
         else {
             return Ok(0);
         };
-        let mut targets = snapshot.rebuild_targets(active)?;
-        let mut kept = Vec::with_capacity(targets.len());
-        for (root_id, rel_path) in targets.drain(..) {
-            let pending = snapshot
-                .job_row(&root_id, &rel_path, Lane::Semantic, active)?
-                .is_some_and(|job| job.state == seeky_core::JobState::Pending);
-            if !pending {
-                kept.push((root_id, rel_path));
-            }
-        }
-        (active, kept)
+        (active, snapshot.backfill_targets(active)?)
     };
     enqueue_semantic(store, targets.0, targets.1)
 }

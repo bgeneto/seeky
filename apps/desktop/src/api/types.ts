@@ -607,6 +607,7 @@ export type ProviderBenchmarkReport = {
   weighted_speedup: number;
   components: ComponentBenchmarkResult[];
   elapsed_ms: number;
+  embedder_winners?: { query: BenchmarkWinner; indexing: BenchmarkWinner };
 };
 
 /**

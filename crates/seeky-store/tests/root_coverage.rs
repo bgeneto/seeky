@@ -181,13 +181,55 @@ fn root_coverage_is_per_root_and_generation() -> TestResult {
 #[test]
 #[ignore = "SPEC-0013-R19 Coverage poll gate; run with --release --ignored on T1, WP-6.3"]
 fn coverage_read_p95_is_within_budget() -> TestResult {
+    let (test_dir, store, generation, root) = seed_coverage(1)?;
+    let mut samples = Vec::with_capacity(20);
+    for _ in 0..3 {
+        let _ = store.root_coverage()?;
+    }
+    for _ in 0..20 {
+        let started = std::time::Instant::now();
+        let coverage = store.root_coverage()?;
+        samples.push(started.elapsed());
+        assert_eq!(coverage.len(), 1);
+        assert_eq!(coverage[0].root_id, root);
+        assert_eq!(coverage[0].passages_total, 100_000);
+        assert_eq!(coverage[0].passages_embedded, 50_000);
+    }
+    let (_, p95) = percentiles(&mut samples);
+    println!(
+        "coverage_poll passages=100000 roots=1 reads=20 p95_ms={:.3}",
+        p95.as_secs_f64() * 1000.0
+    );
+    assert!(
+        p95 <= std::time::Duration::from_millis(5),
+        "coverage read p95 {p95:?} exceeds the 5 ms budget at 100 000 passages"
+    );
+    let _ = (test_dir, generation);
+    Ok(())
+}
+
+fn seed_coverage(
+    root_count: usize,
+) -> Result<
+    (
+        TestDir,
+        seeky_store::Store,
+        seeky_core::GenerationId,
+        String,
+    ),
+    Box<dyn std::error::Error>,
+> {
     const FILES: usize = 1_000;
     const PASSAGES_PER_FILE: usize = 100;
-    const READS: usize = 20;
-
     let test_dir = TestDir::new()?;
     let store = open(&test_dir)?;
-    let root = add_root(&store, &test_dir.join("corpus"))?;
+    let mut roots = Vec::new();
+    for index in 0..root_count {
+        roots.push(add_root(
+            &store,
+            &test_dir.join(&format!("corpus-{index}")),
+        )?);
+    }
     store.ensure_text_generation(semantic_recipe(4))?;
     let (generation, chunking, instance) = {
         let connection = raw(&test_dir);
@@ -220,7 +262,7 @@ fn coverage_read_p95_is_within_budget() -> TestResult {
                    doc_id, root_id, rel_path, path, title, ext, size, modified,
                    modified_ns, indexed_at)
                  VALUES (?1, ?2, ?3, ?3, 'file', 'txt', 1, 1, 1, 1)",
-                rusqlite::params![format!("doc-{file:05}"), root, path],
+                rusqlite::params![format!("doc-{file:05}"), roots[file % roots.len()], path],
             )?;
             let file_id = transaction.last_insert_rowid();
             for passage in 0..PASSAGES_PER_FILE {
@@ -244,38 +286,74 @@ fn coverage_read_p95_is_within_budget() -> TestResult {
         transaction.commit()?;
     }
 
-    let mut samples = Vec::with_capacity(READS + 3);
-    for _ in 0..3 {
-        let _ = store.root_coverage()?;
-    }
-    for _ in 0..READS {
-        let started = std::time::Instant::now();
+    Ok((
+        test_dir,
+        store,
+        seeky_core::GenerationId(generation),
+        roots.remove(0),
+    ))
+}
+
+fn percentiles(samples: &mut [std::time::Duration]) -> (std::time::Duration, std::time::Duration) {
+    samples.sort_unstable();
+    (
+        samples[samples.len() / 2],
+        samples[(samples.len() - 1) * 95 / 100],
+    )
+}
+
+#[test]
+#[ignore = "PERF-1/PERF-6 microbenchmark; run with --release --ignored"]
+fn two_root_coverage_and_backfill_microbenchmarks() -> TestResult {
+    let (_test_dir, store, generation, _) = seed_coverage(2)?;
+    let mut coverage_times = Vec::new();
+    let mut old_backfill_times = Vec::new();
+    let mut new_backfill_times = Vec::new();
+    for index in 0..23 {
+        let start = std::time::Instant::now();
         let coverage = store.root_coverage()?;
-        samples.push(started.elapsed());
-        assert_eq!(coverage.len(), 1);
-        assert_eq!(coverage[0].root_id, root);
-        assert_eq!(
-            coverage[0].passages_total,
-            (FILES * PASSAGES_PER_FILE) as u64
+        let coverage_time = start.elapsed();
+        assert_eq!(coverage.len(), 2);
+        assert!(
+            coverage
+                .iter()
+                .all(|root| root.passages_total == 50_000 && root.passages_embedded == 25_000)
         );
-        assert_eq!(
-            coverage[0].passages_embedded,
-            (FILES * PASSAGES_PER_FILE / 2) as u64
+
+        let snapshot = store.read()?;
+        let start = std::time::Instant::now();
+        let mut historical = Vec::new();
+        for (root, path) in snapshot.rebuild_targets(generation)? {
+            if !snapshot
+                .job_row(&root, &path, seeky_core::Lane::Semantic, generation)?
+                .is_some_and(|row| row.state == seeky_core::JobState::Pending)
+            {
+                historical.push((root, path));
+            }
+        }
+        let old_time = start.elapsed();
+        let start = std::time::Instant::now();
+        let current = snapshot.backfill_targets(generation)?;
+        let new_time = start.elapsed();
+        assert_eq!(current.len(), 1_000);
+        assert_eq!(current, historical);
+        if index >= 3 {
+            coverage_times.push(coverage_time);
+            old_backfill_times.push(old_time);
+            new_backfill_times.push(new_time);
+        }
+    }
+    for (operation, times) in [
+        ("root_coverage_2_roots_100000_passages", &mut coverage_times),
+        ("backfill_1000_files_before", &mut old_backfill_times),
+        ("backfill_1000_files_after", &mut new_backfill_times),
+    ] {
+        let (p50, p95) = percentiles(times);
+        println!(
+            "{operation} p50_ms={:.3} p95_ms={:.3}",
+            p50.as_secs_f64() * 1000.0,
+            p95.as_secs_f64() * 1000.0
         );
     }
-    samples.sort();
-    let index = ((samples.len() as f64 - 1.0) * 0.95).round() as usize;
-    let p95 = samples[index.min(samples.len() - 1)];
-    println!(
-        "{{\"gate\":\"coverage_poll\",\"passages\":{},\"roots\":1,\"reads\":{READS},\
-         \"p95_ms\":{:.3}}}",
-        FILES * PASSAGES_PER_FILE,
-        p95.as_secs_f64() * 1_000.0
-    );
-    assert!(
-        p95 <= std::time::Duration::from_millis(5),
-        "coverage read p95 {p95:?} exceeds the 5 ms budget at 100 000 passages"
-    );
-    let _ = generation;
     Ok(())
 }

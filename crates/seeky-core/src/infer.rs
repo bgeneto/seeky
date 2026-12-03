@@ -733,6 +733,8 @@ fn default_indexing_threads() -> usize {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionConfig {
     pub provider_policy: ProviderPolicy,
+    /// Optional policy for the text indexing session (SPEC-0012-R52).
+    pub indexing_provider_policy: Option<ProviderPolicy>,
     pub query_intra_op_threads: usize,
     pub indexing_intra_op_threads: usize,
     pub inter_op_threads: usize,
@@ -746,6 +748,7 @@ impl Default for SessionConfig {
     fn default() -> Self {
         Self {
             provider_policy: ProviderPolicy::Auto,
+            indexing_provider_policy: None,
             query_intra_op_threads: default_query_threads(),
             indexing_intra_op_threads: default_indexing_threads(),
             inter_op_threads: 1,
@@ -835,6 +838,19 @@ pub struct TaggedVector {
 /// Text bi-encoder capability (supersedes the PoC `seeky_infer::Embedder`).
 pub trait TextEmbedder: Send + Sync {
     fn descriptor(&self) -> &ActiveModelDescriptor;
+    fn query_provider(&self) -> ProviderKind {
+        self.descriptor().provider
+    }
+    /// Provider serving passage embeddings, which may differ from queries.
+    fn indexing_provider(&self) -> ProviderKind {
+        self.descriptor().provider
+    }
+    /// Recommended (passages, padded tokens) cap for one inference call.
+    fn recommended_indexing_batch(&self) -> Option<(usize, usize)> {
+        None
+    }
+    /// Refresh an indexing session's power permission at a job boundary.
+    fn refresh_indexing_power_permission(&self, _allowed: &dyn Fn() -> bool) {}
     fn dimension(&self) -> u32;
     fn embed_query(&self, text: &str) -> Result<TaggedVector, InferError>;
     fn embed_passages(

@@ -296,18 +296,32 @@ pub(crate) async fn get_index_status(state: State<'_, Engine>) -> Result<IndexSt
     result
 }
 
+// Async commands can overlap. Serialize mutations that publish persisted
+// settings and replace runtime state so an older write cannot win in memory.
+async fn run_settings_change<T: Send + 'static>(
+    command: &'static str,
+    run: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    static SETTINGS: tauri::async_runtime::Mutex<()> = tauri::async_runtime::Mutex::const_new(());
+    let _guard = SETTINGS.lock().await;
+    crate::run_blocking(command, run).await
+}
+
 /// SPEC-0014-R35: Pause, Resume, and Full speed; the engine's reply is returned.
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
-pub(crate) fn set_index_mode(
+pub(crate) async fn set_index_mode(
     state: State<'_, Engine>,
     mode: String,
 ) -> Result<GovernorStatus, String> {
-    let mode = parse_index_mode(&mode).map_err(|error| error.to_string())?;
-    state
-        .index_control()
-        .set_mode(mode)
-        .map_err(|error| error.to_string())
+    let engine = state.inner().clone();
+    run_settings_change("set_index_mode", move || {
+        let mode = parse_index_mode(&mode).map_err(|error| error.to_string())?;
+        engine
+            .index_control()
+            .set_mode(mode)
+            .map_err(|error| error.to_string())
+    })
+    .await
 }
 
 /// The addendum's `reindex`: `all`, or one root id.
@@ -324,10 +338,17 @@ pub(crate) async fn reindex(
 
 /// SPEC-0014-R42: the schema-2 configuration snapshot, read only on demand.
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
-pub(crate) fn config_snapshot(state: State<'_, Engine>) -> Result<ConfigSnapshotView, String> {
-    let snapshot = state.config_snapshot().map_err(|error| error.to_string())?;
-    ConfigSnapshotView::new(&snapshot)
+pub(crate) async fn config_snapshot(
+    state: State<'_, Engine>,
+) -> Result<ConfigSnapshotView, String> {
+    let engine = state.inner().clone();
+    crate::run_blocking("config_snapshot", move || {
+        let snapshot = engine
+            .config_snapshot()
+            .map_err(|error| error.to_string())?;
+        ConfigSnapshotView::new(&snapshot)
+    })
+    .await
 }
 
 /// `get_capabilities` with the optional-pack size and licence fields
@@ -414,14 +435,17 @@ pub(crate) fn get_provider_diagnostics(state: State<'_, Engine>) -> ProviderDiag
 
 /// SPEC-0014-R45: the notices document, forwarded unchanged.
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
-pub(crate) fn get_notices(state: State<'_, Engine>) -> Result<ThirdPartyNotices, String> {
-    // Compiled-in dependency licences are supplied by the caller of
-    // `Engine::notices`. The shell has no second catalogue, so it forwards
-    // an empty slice and the engine covers installed assets.
-    state
-        .notices(&[] as &[DependencyLicense])
-        .map_err(|error| error.to_string())
+pub(crate) async fn get_notices(state: State<'_, Engine>) -> Result<ThirdPartyNotices, String> {
+    let engine = state.inner().clone();
+    crate::run_blocking("get_notices", move || {
+        // Compiled-in dependency licences are supplied by the caller of
+        // `Engine::notices`. The shell has no second catalogue, so it forwards
+        // an empty slice and the engine covers installed assets.
+        engine
+            .notices(&[] as &[DependencyLicense])
+            .map_err(|error| error.to_string())
+    })
+    .await
 }
 
 /// SPEC-0014-R63: the engine's `index.code_indexing` value. Off by default.
@@ -433,11 +457,17 @@ pub(crate) fn get_code_indexing(state: State<'_, Engine>) -> bool {
 
 /// SPEC-0014-R63, SPEC-0008-R6: persist the setting and enqueue or remove.
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
-pub(crate) fn set_code_indexing(state: State<'_, Engine>, enabled: bool) -> Result<bool, String> {
-    state
-        .set_code_indexing(enabled)
-        .map_err(|error| error.to_string())
+pub(crate) async fn set_code_indexing(
+    state: State<'_, Engine>,
+    enabled: bool,
+) -> Result<bool, String> {
+    let engine = state.inner().clone();
+    run_settings_change("set_code_indexing", move || {
+        engine
+            .set_code_indexing(enabled)
+            .map_err(|error| error.to_string())
+    })
+    .await
 }
 
 /// WP-4.8 / U5 (D-0177): the engine's `search.reranking_enabled` value. Off by default.
@@ -449,14 +479,17 @@ pub(crate) fn get_reranking_enabled(state: State<'_, Engine>) -> bool {
 
 /// WP-4.8 / U5 (D-0177): persist the opt-in progressive reranking toggle (10x1).
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
-pub(crate) fn set_reranking_enabled(
+pub(crate) async fn set_reranking_enabled(
     state: State<'_, Engine>,
     enabled: bool,
 ) -> Result<bool, String> {
-    state
-        .set_reranking_enabled(enabled)
-        .map_err(|error| error.to_string())
+    let engine = state.inner().clone();
+    run_settings_change("set_reranking_enabled", move || {
+        engine
+            .set_reranking_enabled(enabled)
+            .map_err(|error| error.to_string())
+    })
+    .await
 }
 
 /// WP-3.8 slice 4 (ADR-0049): read the `ocr.enabled` toggle (on by default).
@@ -468,47 +501,62 @@ pub(crate) fn get_ocr_enabled(state: State<'_, Engine>) -> bool {
 
 /// WP-3.8 slice 4 (ADR-0049): persist the `ocr.enabled` toggle.
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
-pub(crate) fn set_ocr_enabled(state: State<'_, Engine>, enabled: bool) -> Result<bool, String> {
-    state
-        .set_ocr_enabled(enabled)
-        .map_err(|error| error.to_string())
+pub(crate) async fn set_ocr_enabled(
+    state: State<'_, Engine>,
+    enabled: bool,
+) -> Result<bool, String> {
+    let engine = state.inner().clone();
+    run_settings_change("set_ocr_enabled", move || {
+        engine
+            .set_ocr_enabled(enabled)
+            .map_err(|error| error.to_string())
+    })
+    .await
 }
 
 /// SPEC-0012-R12, SPEC-0014-R67: `auto`, `cpu`, or `webgpu` for new sessions.
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
-pub(crate) fn set_provider_policy(
+pub(crate) async fn set_provider_policy(
     state: State<'_, Engine>,
     policy: String,
 ) -> Result<ProviderPolicyView, String> {
-    let parsed = parse_provider_policy(&policy).map_err(|error| error.to_string())?;
-    state
-        .set_provider_policy(parsed)
-        .map_err(|error| error.to_string())?;
-    Ok(ProviderPolicyView {
-        policy: policy_name(parsed).to_owned(),
+    let engine = state.inner().clone();
+    run_settings_change("set_provider_policy", move || {
+        let parsed = parse_provider_policy(&policy).map_err(|error| error.to_string())?;
+        engine
+            .set_provider_policy(parsed)
+            .map_err(|error| error.to_string())?;
+        Ok(ProviderPolicyView {
+            policy: policy_name(parsed).to_owned(),
+        })
     })
+    .await
 }
 
 /// SPEC-0014-R69, SPEC-0012-R10: persist dismissal of the WebGPU pack offer.
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
-pub(crate) fn dismiss_webgpu_pack_offer(state: State<'_, Engine>) -> Result<bool, String> {
-    state
-        .dismiss_webgpu_pack_offer()
-        .map_err(|error| error.to_string())?;
-    Ok(state.webgpu_offer_dismissed())
+pub(crate) async fn dismiss_webgpu_pack_offer(state: State<'_, Engine>) -> Result<bool, String> {
+    let engine = state.inner().clone();
+    run_settings_change("dismiss_webgpu_pack_offer", move || {
+        engine
+            .dismiss_webgpu_pack_offer()
+            .map_err(|error| error.to_string())?;
+        Ok(engine.webgpu_offer_dismissed())
+    })
+    .await
 }
 
 /// SPEC-0012-R10: clear the dismissal so the offer may be raised again.
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
-pub(crate) fn reset_webgpu_pack_offer(state: State<'_, Engine>) -> Result<bool, String> {
-    state
-        .reset_webgpu_pack_offer()
-        .map_err(|error| error.to_string())?;
-    Ok(state.webgpu_offer_dismissed())
+pub(crate) async fn reset_webgpu_pack_offer(state: State<'_, Engine>) -> Result<bool, String> {
+    let engine = state.inner().clone();
+    run_settings_change("reset_webgpu_pack_offer", move || {
+        engine
+            .reset_webgpu_pack_offer()
+            .map_err(|error| error.to_string())?;
+        Ok(engine.webgpu_offer_dismissed())
+    })
+    .await
 }
 
 /// SPEC-0012-R9, SPEC-0014-R83: read the background-indexing GPU switch.
@@ -520,14 +568,17 @@ pub(crate) fn get_use_gpu_for_background_indexing(state: State<'_, Engine>) -> b
 
 /// SPEC-0012-R9, SPEC-0014-R68, R83: persist the background-indexing GPU switch.
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
-pub(crate) fn set_use_gpu_for_background_indexing(
+pub(crate) async fn set_use_gpu_for_background_indexing(
     state: State<'_, Engine>,
     enabled: bool,
 ) -> Result<bool, String> {
-    state
-        .set_use_gpu_for_background_indexing(enabled)
-        .map_err(|error| error.to_string())
+    let engine = state.inner().clone();
+    run_settings_change("set_use_gpu_for_background_indexing", move || {
+        engine
+            .set_use_gpu_for_background_indexing(enabled)
+            .map_err(|error| error.to_string())
+    })
+    .await
 }
 
 /// Event name for byte-level provisioning progress (SPEC-0014 §4.16, R81).
@@ -672,9 +723,12 @@ pub(crate) async fn remove_reranker_pack(state: State<'_, Engine>) -> Result<boo
 
 /// SPEC-0014-R52: the preview's secondary action; reveals, never opens.
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)] // Tauri passes command arguments by value
-pub(crate) fn reveal_document(state: State<'_, Engine>, id: String) -> Result<(), String> {
-    reveal_document_with(&OpenerActions, state.inner(), &id)
+pub(crate) async fn reveal_document(state: State<'_, Engine>, id: String) -> Result<(), String> {
+    let engine = state.inner().clone();
+    crate::run_blocking("reveal_document", move || {
+        reveal_document_with(&OpenerActions, &engine, &id)
+    })
+    .await
 }
 
 #[cfg(test)]

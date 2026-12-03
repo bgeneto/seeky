@@ -133,9 +133,9 @@ pub(crate) fn handle_window_event(window: &tauri::Window, event: &WindowEvent) {
 /// Build and attach the system tray icon and context menu.
 pub(crate) fn setup_tray(app: &AppHandle) -> anyhow::Result<()> {
     let labels = tray_labels(is_portuguese_env());
-    let paused = app.try_state::<Engine>().is_some_and(|engine| {
-        engine.index_control().status().governor.mode == GovernorMode::Paused
-    });
+    let paused = app
+        .try_state::<Engine>()
+        .is_some_and(|engine| engine.index_control().mode().mode == GovernorMode::Paused);
 
     let open_item = MenuItem::with_id(app, MENU_OPEN_ID, labels.open, true, None::<&str>)
         .context("build tray Open menu item")?;
@@ -177,7 +177,7 @@ pub(crate) fn setup_tray(app: &AppHandle) -> anyhow::Result<()> {
                 Some(TrayAction::TogglePause) => {
                     if let Some(engine) = app.try_state::<Engine>() {
                         let currently_paused =
-                            engine.index_control().status().governor.mode == GovernorMode::Paused;
+                            engine.index_control().mode().mode == GovernorMode::Paused;
                         let next = if currently_paused {
                             GovernorMode::Default
                         } else {
@@ -213,9 +213,7 @@ pub(crate) fn setup_tray(app: &AppHandle) -> anyhow::Result<()> {
             }
         });
 
-    if let Some(icon) = app.default_window_icon().cloned() {
-        builder = builder.icon(icon);
-    }
+    builder = builder.icon(tauri::include_image!("icons/32x32.png"));
 
     builder.build(app).context("create system tray icon")?;
     Ok(())
