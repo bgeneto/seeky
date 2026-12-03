@@ -280,6 +280,7 @@ impl SessionState {
     /// updates it produced before its terminal outcome (SPEC-0002-R35). Only
     /// cancellation and shutdown discard them (R32, R48).
     pub(crate) fn terminate(&self, outcome: SessionOutcome) -> bool {
+        let failed = matches!(outcome, SessionOutcome::Failed { .. });
         let published = {
             let mut shared = self.lock();
             if shared.terminal.is_some() {
@@ -289,6 +290,9 @@ impl SessionState {
                 true
             }
         };
+        if published {
+            self.registry.record_outcome(failed);
+        }
         self.changed.notify_all();
         self.registry.release(self.id);
         published
@@ -311,6 +315,7 @@ impl SessionState {
                 return false;
             }
             if shared.queue.len() < HANDOFF_CAPACITY {
+                self.registry.record_stage(stage, update.elapsed_ns);
                 shared.emissions = shared.emissions.saturating_add(1);
                 shared.last_stage = Some(stage);
                 shared.queue.push_back(update);
@@ -538,6 +543,17 @@ impl Drop for SearchSession {
 pub(crate) struct SessionRegistry {
     state: Mutex<RegistryState>,
     idle: Condvar,
+    /// SPEC-0017-R11: search counts and stage latencies for the log.
+    stats: Mutex<crate::diagnostics::SearchStats>,
+}
+
+/// Wall-clock milliseconds, for the search-summary window only.
+fn wall_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+        })
 }
 
 #[derive(Debug, Default)]
@@ -554,6 +570,38 @@ struct Visible {
 }
 
 impl SessionRegistry {
+    /// One emission reached the hand-off (SPEC-0017-R11).
+    fn record_stage(&self, stage: Emission, elapsed_ns: u64) {
+        if let Ok(mut stats) = self.stats.lock() {
+            stats.record_stage(wall_ms(), stage, elapsed_ns);
+        }
+    }
+
+    /// One session published its outcome; a full window is logged.
+    fn record_outcome(&self, failed: bool) {
+        let summary = self
+            .stats
+            .lock()
+            .ok()
+            .and_then(|mut stats| stats.record_outcome(wall_ms(), failed));
+        if let Some(summary) = summary {
+            crate::diagnostics::search_summary(&summary);
+        }
+    }
+
+    /// Log the open window at shutdown, when any search ran (R11).
+    pub(crate) fn flush_search_summary(&self) {
+        let summary = self
+            .stats
+            .lock()
+            .ok()
+            .filter(|stats| !stats.is_empty())
+            .map(|mut stats| stats.take());
+        if let Some(summary) = summary {
+            crate::diagnostics::search_summary(&summary);
+        }
+    }
+
     /// Admit one session, or report the engine as busy.
     pub(crate) fn admit(
         &self,

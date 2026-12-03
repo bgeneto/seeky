@@ -489,6 +489,8 @@ impl ProviderEvents {
     /// sequence order and a sequence number is never reused (SPEC-0012-R47).
     /// The sink must not call back into this log.
     pub(crate) fn emit(&self, event: ProviderEvent) {
+        // SPEC-0017-R8: selections and refusals reach the local log.
+        crate::diagnostics::provider_event(&event);
         let sink = self
             .sink
             .lock()

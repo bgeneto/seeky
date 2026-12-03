@@ -224,7 +224,7 @@ fn print_usage() {
          Usage:\n\
            seeky-bench index   --corpus <id> --data-dir <dir> --config <path> --output <dir> [--code-enabled] [--fresh]\n\
            seeky-bench eval    --corpus <id> --split <dev|test> --config <path> --data-dir <dir> --output <dir> [--judgment-set <id>] [--system-id <id>] [--limit <1..=1000>] [--code-enabled] [--purpose <screen|deploy|confirm>] [--confirmation <path>] [--baseline <results.json>] [--require-clean] [--seed <seed>]\n\
-           seeky-bench perf    --corpus <id> --config <path> --data-dir <dir> --output <dir> [--suite <s>] [--stage <s>] [--repetitions <n>] [--queries <n>] [--tier <T0|T1|T1-emulated|T2>] [--cpus <list>] [--memory-limit <bytes>] [--code-enabled]\n\
+           seeky-bench perf    --corpus <id> --config <path> --data-dir <dir> --output <dir> [--suite <s>] [--stage <s>] [--interference-corpus <id>] [--repetitions <n>] [--queries <n>] [--tier <T0|T1|T1-emulated|T2>] [--cpus <list>] [--memory-limit <bytes>] [--code-enabled]\n\
            seeky-bench compare --baseline <results.json> --candidate <results.json> [--candidate <results.json> ...] [--repeat-candidate <results.json>] [--gate <wp1.8>] [--baseline-commit <sha>] [--allow-config-change <ADR-NNNN>] --output <dir> [--seed <seed>]\n\
            seeky-bench bakeoff <area> --stage <screen|deploy|confirm> --candidates <file> --corpus <id> --output <dir> [--split <dev|test>] [--judgment-set <id>] [--tier <T0|T1|T1-emulated|T2>] [--config <path>] [--data-dir <dir>] [--confirmation <manifest.json>] [--cpus <list>] [--memory-limit <bytes>]\n\
            seeky-bench report  --results <results.json> --output <summary.md> [--overwrite]\n\n\
@@ -574,6 +574,7 @@ fn command_perf(paths: &BenchPaths, args: &[String]) -> Result<()> {
         "--repetitions",
         "--queries",
         "--queries-file",
+        "--interference-corpus",
         "--tier",
         "--cpus",
         "--memory-limit",
@@ -595,6 +596,12 @@ fn command_perf(paths: &BenchPaths, args: &[String]) -> Result<()> {
 
     // Every flag is validated before any dataset or engine work.
     let suites = perf::Suites::parse(parsed.value("--suite").unwrap_or("all"))?;
+    let interference_id = parsed.value("--interference-corpus");
+    if interference_id.is_some_and(|id| !suites.interference || id == corpus_id) {
+        return Err(Failure::usage(
+            "--interference-corpus requires the interference suite and a different corpus ID",
+        ));
+    }
     let stage = perf::parse_stage(parsed.value("--stage").unwrap_or("single"))?;
     let repetitions = match parsed.value("--repetitions") {
         Some(value) => perf::parse_positive("--repetitions", value, 1_000_000)?,
@@ -627,6 +634,13 @@ fn command_perf(paths: &BenchPaths, args: &[String]) -> Result<()> {
 
     let config = environment::load_run_config(&config_path)?;
     let corpus = corpus::resolve(paths, &corpus_id, code_enabled)?;
+    let interference_corpus = interference_id
+        .map(|id| -> Result<_> {
+            let background = corpus::resolve(paths, id, code_enabled)?;
+            let hash = corpus::corpus_hash_for_interference(&background)?;
+            Ok((background, hash))
+        })
+        .transpose()?;
     let evaluation_configuration = corpus.evaluation_configuration(code_enabled);
     let dataset = match queries_file.as_deref() {
         Some(path) => corpus::load_perf_queries_file(&corpus, path, evaluation_configuration)?,
@@ -639,6 +653,7 @@ fn command_perf(paths: &BenchPaths, args: &[String]) -> Result<()> {
     let options = perf::PerfOptions {
         suites,
         stage,
+        interference_corpus,
         repetitions,
         queries,
         declaration,

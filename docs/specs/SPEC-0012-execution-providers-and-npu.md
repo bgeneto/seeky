@@ -832,7 +832,7 @@ first of its two sessions, while `ProviderSelected` names the recognition
 component, as today). In each, the variant is the one `select_variant`
 picks for CPU, else the component's first variant: the deployed graph that
 WebGPU also runs (ADR-0053), which equals the first variant for every
-shipped single-variant manifest (D-0206). One shared function
+shipped single-variant manifest (D-0208). One shared function
 (`seeky_infer::selection_key`) computes the key for the engine and the speed
 test, so a record can never be stored where the lookup misses it.
 
@@ -1099,7 +1099,7 @@ log entry) before this spec is marked `Implemented`.
 
 | Version | Date | Change |
 |---|---|---|
-| 0.10 | 2026-12-03 | **WP-5.12 implemented (D-0206).** R47–R51 read Implemented. Refusals carry a `RefusalScope` and are reported with every load decision; the engine numbers events and the shell envelope carries `first_seq`; `NotMeasured` separates unmeasured from slower; OCR reports `WorkloadSplit`; speed-test loads set `SessionConfig::measurement` and emit no `ProviderSelected`; records are keyed by `seeky_infer::selection_key` and kept only for the requested provider and variant; the post-measurement rebuild is `rebuild_after_measurement`. §5.16 names the key's variant as the CPU-selected one (D-0206). |
+| 0.10 | 2026-12-03 | **WP-5.12 implemented (D-0208).** R47–R51 read Implemented. Refusals carry a `RefusalScope` and are reported with every load decision; the engine numbers events and the shell envelope carries `first_seq`; `NotMeasured` separates unmeasured from slower; OCR reports `WorkloadSplit`; speed-test loads set `SessionConfig::measurement` and emit no `ProviderSelected`; records are keyed by `seeky_infer::selection_key` and kept only for the requested provider and variant; the post-measurement rebuild is `rebuild_after_measurement`. §5.16 names the key's variant as the CPU-selected one (D-0208). |
 | 0.10 | 2026-12-03 | R52–R54: independent measured text sessions, shared deployed variant, workload-local fallback and en/pt speed-test winners. R49 applies to shared-session components. D-0199 and WP-5.13 track acceptance, implementation and gates. |
 | 0.9 | 2026-12-02 | **Accepted v0.9 (delegated: llm:claude-opus-5-5@2026-12-02, 2026-12-02, ADR-0029; D-0197).** Accepted on the third pass. The last pass moved sequence numbering into the engine's store with a `SequencedProviderEventSink` to the shell (`c5de97b`); at acceptance the §4.6 code fence was closed and a note on numbering before forwarding added, no requirement text changed. R47–R51 stay Open for WP-5.12. |
 | 0.10 | 2026-12-03 | R52–R54: independent measured text sessions, shared deployed variant, workload-local fallback and en/pt speed-test winners. R49 applies to shared-session components. D-0199 and WP-5.13 track acceptance, implementation and gates. |

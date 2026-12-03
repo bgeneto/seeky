@@ -99,6 +99,12 @@ const COMMAND_INVENTORY = new Set([
   "clear_search_history",
   "search_history_enabled",
   "set_search_history_enabled",
+  // SPEC-0017 R6, R14, R15: the local log's desktop surface.
+  "log_ui_event",
+  "get_diagnostics_text",
+  "open_logs_folder",
+  "get_detailed_logging",
+  "set_detailed_logging",
 ]);
 
 const SEARCH_COMMANDS = ["start_search", "cancel_search", "get_capabilities"];
@@ -152,6 +158,11 @@ const METHOD_BY_COMMAND: Record<
   clear_search_history: "clearSearchHistory",
   search_history_enabled: "searchHistoryEnabled",
   set_search_history_enabled: "setSearchHistoryEnabled",
+  log_ui_event: "logUiEvent",
+  get_diagnostics_text: "getDiagnosticsText",
+  open_logs_folder: "openLogsFolder",
+  get_detailed_logging: "getDetailedLogging",
+  set_detailed_logging: "setDetailedLogging",
 };
 
 const PURE_MODULES = [

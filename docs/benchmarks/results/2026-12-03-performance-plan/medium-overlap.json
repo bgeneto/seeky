@@ -1,0 +1,39 @@
+{
+  "counts": {
+    "index.fast.extract": 89500,
+    "infer.indexing.run": 8549,
+    "infer.indexing.tokenize": 7484,
+    "store.write_batch": 99393
+  },
+  "inference_overlaps": {
+    "index.fast.extract": 7962,
+    "infer.indexing.tokenize": 0,
+    "store.write_batch": 7748
+  },
+  "writer_commands_per_transaction": {
+    "1": 99331,
+    "2": 62
+  },
+  "unmatched_opens": 0,
+  "unmatched_closes": 0,
+  "index": {
+    "corpus_id": "sdc-m",
+    "corpus_hash": "cdd269a343179ee29cba7d09aef1a0cef44336fd80b363eabdd5ff6b6c8f0294",
+    "counts": {
+      "documents": 89500,
+      "chunks": 93396
+    },
+    "timings": {
+      "elapsed_ms": 730453
+    },
+    "models": [
+      {
+        "id": "bekko-a8m/c721113d",
+        "task": "embedder",
+        "variant": "text-published_mixed",
+        "sha256": "5f9c543bc1ca125809c7f17e7b0a1a8e9cb7905390aeef0f533c04590982a4f8",
+        "provider": "webgpu"
+      }
+    ]
+  }
+}

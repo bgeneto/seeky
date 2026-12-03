@@ -1132,6 +1132,13 @@ body.resizing {
   font-size: 11px;
 }
 
+.logs-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0;
+}
+
 .coverage-state {
   color: var(--color-muted);
   font-weight: 600;

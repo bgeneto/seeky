@@ -22,7 +22,57 @@ Entry format:
 
 ## Entries
 
-### D-0206 — Fit WP-5.12 to independent text sessions, and its open details (2026-12-03)
+### D-0207 — Detailed logging, the logs block, and UI notices in the log (2026-12-03)
+- By: claude-opus-5-5, WP-8.6
+- Options and choices, one per open point of SPEC-0017 R6/R14/R15:
+  1. R6 "Detailed logging" while `SEEKY_LOG` is set: (A) merge the two;
+     (B) the switch replaces the filter with `warn,seeky=debug` while on
+     and restores the start filter when off. Chosen: B, the simplest
+     reload; the switch is per run and never persisted.
+  2. Where the R15 actions live: in the Advanced diagnostics disclosure,
+     first, under a "Logs" heading (ADR-0012: diagnostics stay behind the
+     disclosure, no new surface).
+  3. R14 "writes it": the UI logs the keys it actually shows: the App
+     error state and toasts (`errors.*` at `error`, `folders.notice.*` at
+     `info`); the shell checks each key against the en catalog compiled
+     into the binary and logs the key only, never a value.
+  4. R4's sentinel session shows a thin log for indexing: failed
+     extractions and per-file outcomes emit nothing at `info`. That is
+     within R4 (nothing sensitive) and a gap for diagnosis; it is recorded
+     as a follow-up, not added under this spec.
+- Revert: remove `apps/desktop/src-tauri/src/log_commands.rs`, the reload
+  layer in `logging.rs`, and the Settings logs block.
+- Links: [SPEC-0017](../specs/SPEC-0017-local-diagnostics-and-logging.md)
+  R4, R6, R14, R15, R16
+
+### D-0206 — Engine diagnostics events: identities, cadence, and scope (2026-12-03)
+- By: claude-opus-5-5, WP-8.6
+- Options and choices, one per open point of SPEC-0017 R8/R10/R11/R13:
+  1. R13 names "the root's token (R5)", but the R5 key lives in the shell.
+     Chosen: the engine logs the root's opaque engine id (never a path,
+     SPEC-0013 `RootCoverage`), which the shell's diagnostics can map; no
+     key crosses into the engine.
+  2. R13 "never completed a walk": every open reconciles every root
+     (SPEC-0007-R27), so the engine tracks completed walks in memory, from
+     both the reconcile and `reindex`; no store column. A walk that is
+     running suppresses the warning (a long first walk is progress); the
+     5 minutes count from the first check that saw the root (at most one
+     minute after it was added or the engine opened).
+  3. R10 and R13 run on the fast lane's loop, so neither runs while the
+     governor pauses indexing; a summary needs a previous check for its
+     interval, so the first one comes about two minutes into a busy run.
+  4. R11 "p50/p95 per emitted stage" uses each emission's time since its
+     session started (`SearchUpdate.elapsed_ns`), the latency the user
+     sees; counts include cancelled and superseded sessions, and failures
+     count `Failed` outcomes. At most 10 000 samples per stage and window.
+  5. R8 logs a failed model load by error kind only (an error's text may
+     name a path, R4); disk-full and low-disk are logged when the pause
+     begins, not on each retry.
+- Revert: remove the calls into `crates/seeky-engine/src/diagnostics.rs`.
+- Links: [SPEC-0017](../specs/SPEC-0017-local-diagnostics-and-logging.md)
+  R8, R10, R11, R13
+
+### D-0208 — Fit WP-5.12 to independent text sessions, and its open details (2026-12-03)
 - By: claude-opus-5-5, WP-5.12
 - Options: (1) the §5.16 selection key's variant: the component's first
   variant as written, or the variant `select_variant` picks for CPU (what the

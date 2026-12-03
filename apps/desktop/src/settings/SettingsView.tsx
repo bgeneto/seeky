@@ -804,6 +804,63 @@ export function SettingsView({
 
         {open && (
           <div id="settings-diagnostics" className="diagnostics-body">
+            {/* SPEC-0017 R6, R15: the local log, read and copied only here. */}
+            <h3>{t("settings.logs.title")}</h3>
+            <p className="muted">{t("settings.logs.description")}</p>
+            <div className="setting-row">
+              <div className="setting-row-text">
+                <div id="detailed-logging-label" className="setting-row-label">
+                  {t("settings.logs.detailed")}
+                </div>
+                <p className="muted">{t("settings.logs.detailedHint")}</p>
+              </div>
+              <Switch
+                checked={state.detailedLogging === true}
+                labelledBy="detailed-logging-label"
+                stateLabel={t(
+                  state.detailedLogging === true
+                    ? "settings.logs.detailedOn"
+                    : "settings.logs.detailedOff",
+                )}
+                disabled={state.detailedLogging === null}
+                onToggle={() =>
+                  void controller.setDetailedLogging(
+                    state.detailedLogging !== true,
+                  )
+                }
+              />
+            </div>
+            <div className="logs-actions">
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => void controller.openLogsFolder()}
+              >
+                {t("settings.logs.openFolder")}
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() =>
+                  void controller.copyDiagnostics((text) =>
+                    navigator.clipboard.writeText(text),
+                  )
+                }
+              >
+                {t("settings.logs.copy")}
+              </button>
+            </div>
+            {state.diagnosticsCopied && (
+              <p className="muted" role="status">
+                {t("settings.logs.copied")}
+              </p>
+            )}
+            {state.logsError !== null && (
+              <p className="diagnostics-error" role="alert">
+                {t(state.logsError)}
+              </p>
+            )}
+
             <h3>{t("settings.engine.title")}</h3>
             <dl className="diagnostics-table">
               {engineIdentifierRows(status).map((row) => (

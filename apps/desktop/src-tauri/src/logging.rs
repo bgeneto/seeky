@@ -10,7 +10,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -597,11 +597,53 @@ pub(crate) fn filter_from(value: Option<&str>) -> Targets {
         })
 }
 
-/// What the running app keeps of its logging: the directory and the sink.
+/// The filter "Detailed logging" applies for the current run (R6): Seeky
+/// crates at `debug`, dependencies at `warn`. It replaces `SEEKY_LOG` while
+/// on; turning it off restores the filter the run started with.
+pub(crate) fn detailed_filter() -> Targets {
+    Targets::new()
+        .with_default(tracing::Level::WARN)
+        .with_target("seeky", tracing::Level::DEBUG)
+}
+
+/// Swaps the file layer's filter at run time (R6).
+type FilterReload = Box<dyn Fn(Targets) -> bool + Send + Sync>;
+
+/// What the running app keeps of its logging: the directory, the sink, and
+/// the file filter's run-time switch.
 pub(crate) struct LogHandle {
     pub dir: PathBuf,
     sink: Arc<LogSink>,
     pub redactor: Arc<Redactor>,
+    base_filter: Targets,
+    reload: FilterReload,
+    detailed: AtomicBool,
+}
+
+impl LogHandle {
+    /// Whether "Detailed logging" is on for this run (R6).
+    pub(crate) fn detailed(&self) -> bool {
+        self.detailed.load(Ordering::SeqCst)
+    }
+
+    /// Turn "Detailed logging" on or off for this run; returns the state now
+    /// in force. Never persisted (R6).
+    pub(crate) fn set_detailed(&self, enabled: bool) -> bool {
+        let filter = if enabled {
+            detailed_filter()
+        } else {
+            self.base_filter.clone()
+        };
+        if (self.reload)(filter) {
+            self.detailed.store(enabled, Ordering::SeqCst);
+        }
+        self.detailed()
+    }
+}
+
+/// The installed log's handle, when file logging is on.
+pub(crate) fn handle() -> Option<&'static LogHandle> {
+    HANDLE.get()
 }
 
 #[cfg(test)]
@@ -637,17 +679,18 @@ pub(crate) fn build(
         RotatingFile::new(log_dir.to_path_buf(), limits),
         dropped,
     )?;
+    let (file_filter, reload) = tracing_subscriber::reload::Layer::new(filter.clone());
     let file_layer = tracing_subscriber::fmt::layer()
         .with_ansi(false)
         .with_target(true)
         .with_thread_names(true)
         .with_writer(SinkWriter(sink.clone()))
-        .with_filter(filter.clone());
+        .with_filter(file_filter);
     let stderr_layer = stderr.then(|| {
         tracing_subscriber::fmt::layer()
             .with_target(true)
             .with_writer(io::stderr)
-            .with_filter(filter)
+            .with_filter(filter.clone())
     });
     let subscriber = Registry::default().with(file_layer).with(stderr_layer);
     Ok((
@@ -656,6 +699,9 @@ pub(crate) fn build(
             dir: log_dir.to_path_buf(),
             sink,
             redactor,
+            base_filter: filter,
+            reload: Box::new(move |targets| reload.reload(targets).is_ok()),
+            detailed: AtomicBool::new(false),
         },
     ))
 }
@@ -815,6 +861,38 @@ mod tests {
         assert!(!text.contains("dependency chatter"), "{text}");
         assert!(text.contains("dependency warning"), "{text}");
         assert!(text.contains(" INFO ") && text.contains(" WARN "), "{text}");
+    }
+
+    // SPEC-0017-R6: "Detailed logging" raises Seeky crates to `debug` for the
+    // run and turning it off restores the starting filter.
+    #[test]
+    fn detailed_logging_switch_raises_seeky_to_debug_for_the_run() {
+        let scratch = Scratch::new("detailed");
+        let (subscriber, handle) = build(
+            &scratch.0,
+            LogLimits::default(),
+            Arc::new(Redactor::new(KEY)),
+            filter_from(None),
+            false,
+        )
+        .expect("subscriber");
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::debug!(target: "seeky_engine::indexing", "debug before the switch");
+            assert!(handle.set_detailed(true));
+            assert!(handle.detailed());
+            tracing::debug!(target: "seeky_engine::indexing", "debug while detailed");
+            tracing::debug!(target: "hyper::client", "dependency debug while detailed");
+            assert!(!handle.set_detailed(false));
+            tracing::debug!(target: "seeky_engine::indexing", "debug after the switch");
+            tracing::info!(target: "seeky_engine::indexing", "info after the switch");
+        });
+        handle.sink.flush(Duration::from_secs(5));
+        let text = read_all(&scratch.0);
+        assert!(text.contains("debug while detailed"), "{text}");
+        assert!(!text.contains("debug before the switch"), "{text}");
+        assert!(!text.contains("debug after the switch"), "{text}");
+        assert!(!text.contains("dependency debug"), "{text}");
+        assert!(text.contains("info after the switch"), "{text}");
     }
 
     // SPEC-0017-R6: `SEEKY_LOG` overrides the default; an unparsable value
