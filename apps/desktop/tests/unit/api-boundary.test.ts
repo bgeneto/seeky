@@ -397,7 +397,7 @@ describe("pure modules own the computation (SPEC-0014 R54)", () => {
     const viewModel = await import("../../src/app/viewModel.ts");
     for (const fn of [
       emissions.applyUpdate,
-      emissions.matchTagKeys,
+      emissions.matchTags,
       selection.moveSelection,
       selection.reconcileSelection,
       session.acceptUpdate,

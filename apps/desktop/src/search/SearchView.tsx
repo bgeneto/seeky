@@ -16,7 +16,7 @@ import type { I18n } from "../i18n/messages.ts";
 import { parentPath } from "../lib/paths.ts";
 import type { Root } from "../types.ts";
 import type { SearchController } from "./controller.ts";
-import { matchTagKeys, stageKey, type ResultRow } from "./emissions.ts";
+import { matchTags, stageKey, type ResultRow } from "./emissions.ts";
 import { FilterBar } from "./FilterBar.tsx";
 import type { FileIconStore } from "./fileIcons.ts";
 import { formatBadge } from "./formatBadge.ts";
@@ -320,9 +320,9 @@ export function SearchView({
                       client-side re-slicing (WP-7.7 adds segments). */}
                   <p className="result-snippet">{hit.snippet}</p>
                   <div className="result-tags">
-                    {matchTagKeys(hit).map((key) => (
-                      <span key={key} className={`tag ${key}`}>
-                        {t(key)}
+                    {matchTags(hit).map((tag) => (
+                      <span key={tag.key} className={`tag tone-${tag.tone}`}>
+                        {t(tag.key)}
                       </span>
                     ))}
                   </div>

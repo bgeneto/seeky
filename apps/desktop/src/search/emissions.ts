@@ -9,6 +9,7 @@ import type {
   StageName,
 } from "../api/types.ts";
 import type { MessageKey } from "../i18n/messages.ts";
+import type { BadgeTone } from "./formatBadge.ts";
 
 /** One rendered row: a stable key, the engine hit, and its structured snippet. */
 export type ResultRow = {
@@ -58,20 +59,27 @@ export function stageKey(stage: StageName): MessageKey {
   }
 }
 
-/** The match tags the result row renders, from the engine's `matched` list. */
-const MATCH_TAGS: Record<string, MessageKey> = {
-  semantic: "search.tag.semantic",
-  filename: "search.tag.filename",
-  bm25: "search.tag.bm25",
+/** One match tag: its localized label key and the tone it is painted with. */
+export type MatchTag = { key: MessageKey; tone: BadgeTone };
+
+/**
+ * The match tags the result row renders, from the engine's `matched` list.
+ * Each kind gets its own existing tint pair (§4.11, no new palette); the label
+ * still names the kind, so colour is never the only cue.
+ */
+const MATCH_TAGS: Record<string, MatchTag> = {
+  bm25: { key: "search.tag.bm25", tone: "info" },
+  semantic: { key: "search.tag.semantic", tone: "success" },
+  filename: { key: "search.tag.filename", tone: "warning" },
 };
 
 /**
- * The localized tag keys of one hit. Unknown engine values are dropped rather
+ * The localized tags of one hit. Unknown engine values are dropped rather
  * than echoed (v1 §4.6); the component renders keys, never raw strings.
  */
-export function matchTagKeys(hit: SearchHit): MessageKey[] {
+export function matchTags(hit: SearchHit): MatchTag[] {
   return hit.matched
-    .filter((kind) => kind in MATCH_TAGS)
+    .filter((kind) => Object.hasOwn(MATCH_TAGS, kind))
     .map((kind) => MATCH_TAGS[kind]);
 }
 

@@ -690,18 +690,32 @@ button {
 .result-tags {
   display: flex;
   flex-wrap: wrap;
-  gap: 9px;
-  margin-top: 4px;
+  gap: 6px;
+  margin-top: 6px;
 }
 
+/* Match tags reuse the format badge's tint pairs (§4.11, no new palette), one
+   per kind; the label names the kind, so colour is never the only cue. */
 .tag {
-  color: var(--color-subtle);
+  border-radius: 999px;
+  padding: 0 7px;
   font-size: 11px;
+  line-height: 1.6;
 }
 
-.tag + .tag::before {
-  margin-right: 9px;
-  content: "·";
+.tag.tone-info {
+  background: var(--color-infoBg);
+  color: var(--color-info);
+}
+
+.tag.tone-success {
+  background: var(--color-successBg);
+  color: var(--color-success);
+}
+
+.tag.tone-warning {
+  background: var(--color-warningBg);
+  color: var(--color-warning);
 }
 
 .preview {

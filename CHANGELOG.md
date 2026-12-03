@@ -46,6 +46,10 @@ roadmap (§6), with the date.
   restart required), and allows removing the pack in Optional packs.
 
 ### Changed
+- Search results tag each match kind in its own colour: keyword (blue),
+  semantic (green), and filename (amber), as small pills that reuse the
+  file-type badge's light and dark tint pairs. The label still names the
+  kind, so colour is never the only cue.
 - Advanced diagnostics: the provider section is readable. Speed measurements
   are grouped by model, with CPU and GPU side by side for each workload, and a
   repeated speed test replaces the values instead of adding lines. The

@@ -5,6 +5,7 @@ import { describe, test } from "node:test";
 
 import {
   applyUpdate,
+  matchTags,
   rowKey,
   stageKey,
   stageName,
@@ -137,5 +138,18 @@ describe("emissions (SPEC-0014 R19, R24)", () => {
     const view = applyUpdate(null, broken);
     assert.deepEqual(view.rows, []);
     assert.equal(view.is_final, false);
+  });
+
+  test("match_tags_have_a_distinct_tone_per_kind", () => {
+    const hit = makeHit("a", 1, 1, {
+      matched: ["bm25", "semantic", "filename", "toString", "quantum"],
+    });
+    const tags = matchTags(hit);
+    // Engine order is kept; unknown and prototype names are dropped.
+    assert.deepEqual(
+      tags.map((tag) => tag.key),
+      ["search.tag.bm25", "search.tag.semantic", "search.tag.filename"],
+    );
+    assert.equal(new Set(tags.map((tag) => tag.tone)).size, 3);
   });
 });
