@@ -826,8 +826,8 @@ mod tests {
         assert!(default.would_enable("seeky_engine::indexing", &Level::INFO));
         assert!(default.would_enable("seeky::startup", &Level::INFO));
         assert!(!default.would_enable("seeky_engine::indexing", &Level::DEBUG));
-        assert!(!default.would_enable("ort::session", &Level::INFO));
-        assert!(default.would_enable("ort::session", &Level::WARN));
+        assert!(!default.would_enable("notify::windows", &Level::INFO));
+        assert!(default.would_enable("notify::windows", &Level::WARN));
         let custom = filter_from(Some("warn,seeky_engine=debug"));
         assert!(custom.would_enable("seeky_engine::indexing", &Level::DEBUG));
         assert!(!custom.would_enable("seeky_store::db", &Level::INFO));
