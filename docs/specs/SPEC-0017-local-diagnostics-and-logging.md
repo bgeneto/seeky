@@ -1,0 +1,147 @@
+# SPEC-0017 — Local diagnostics: logs, startup record, crash capture
+
+| Field | Value |
+|---|---|
+| Status | Draft |
+| Version | 0.1 |
+| Owner | maintainer |
+| Phase / work packages | Phase 8 — WP-8.6 (to be added to plan §15.3 on acceptance) |
+| Crates touched | `apps/desktop/src-tauri` (subscriber, file writer, panic hook, commands); `seeky-engine` (startup record, periodic summaries, stall warnings — events only, no subscriber); `seeky-core` (record types); frontend (Settings diagnostics actions, en/pt) |
+| Governing docs | vision §5.3 ("Logs are local, rotating, and redacted"), P3, P4; ADR-0012 (diagnostics surface); ADR-0022 (licenses); ADR-0025 (tier stated in diagnostics); ADR-0045 (history never logged); SPEC-0002 §9.5.3 (engine installs no subscriber); SPEC-0005-R9; SPEC-0006-R13; SPEC-0012-R3 |
+| Benchmark gates | S1–S3, I1 must not regress beyond their CI with logging on (§6.2) |
+
+## 1. Problem and goal
+
+The installed app writes no logs. The engine emits `tracing` spans and about
+54 info/warn/error events, but the desktop shell never installs a
+subscriber, so every one is discarded (field gap F4, plan §16). A real
+install showed semantic coverage stuck at 0.7 % (F2) with no trace of why;
+debugging it took a read of the live database. Users run Seeky on many CPUs,
+GPUs, NPUs, and OS builds; without a local record of the hardware, the
+chosen provider, errors, and throughput, field bugs cannot be diagnosed.
+
+Goal: every install keeps a local, rotating, redacted log the user can open
+or copy into a bug report. Each session records the hardware and software it
+ran on; panics are captured; indexing writes periodic throughput summaries
+and warns when it stalls. Nothing is ever sent anywhere (P3).
+
+## 2. Scope
+
+- **In:** shell subscriber and rotating file writer; redaction; level
+  control; startup record; panic capture; periodic indexing and search
+  performance summaries; stall warnings; stable-key UI error logging;
+  "Open logs folder" and "Copy diagnostics" in Settings.
+- **Out:** any upload, telemetry, or crash reporting service (P3, never);
+  native crash dumps from foreign code (ONNX Runtime, PDFium) — left to the
+  OS (§7 Q2); a log viewer inside the app; an opt-in to unredacted paths
+  (§7 Q1); `seeky-bench` logging (it keeps its own records, SPEC-0003).
+
+## 3. Requirements (EARS)
+
+| ID | Requirement | Verification | Status |
+|---|---|---|---|
+| SPEC-0017-R1 | When the desktop app starts, the shell shall install one `tracing` subscriber that writes events at the configured level (§4.2) to a log file in the platform app-log directory (§4.1), before the engine opens. | integration test `subscriber_writes_engine_events_to_the_log_file` | Open |
+| SPEC-0017-R2 | The log writer shall not block the emitting thread: events go through a bounded non-blocking channel, and when it is full, events are dropped and counted, and the count is written once space returns. | unit `full_channel_drops_and_reports_the_count` | Open |
+| SPEC-0017-R3 | The shell shall rotate log files daily and at 10 MiB, keep at most 7 days, and keep the log directory at or below 50 MiB total, deleting the oldest files first. | unit `rotation_by_size_and_day`; unit `total_cap_deletes_oldest_first` | Open |
+| SPEC-0017-R4 | No log line shall contain document text, passage text, OCR output, query text, search-history entries, snippet text, a file name, a relative or absolute user path, the data-directory path, a user name, or a host name. | integration `full_session_log_contains_no_sentinels` (sentinel corpus: index, search, OCR-less PDF, rename, failing file; every line scanned) | Open |
+| SPEC-0017-R5 | The file writer shall redact, as defense in depth, any absolute path or path under a registered root that reaches it, replacing it with `<path:XXXXXXXX>` (first 8 hex of a BLAKE3 keyed hash with a per-install random key stored in the data directory), keeping only the extension; the same path maps to the same token within one install. | unit `paths_are_replaced_by_stable_keyed_tokens`; unit `windows_unc_and_posix_paths_are_all_caught` | Open |
+| SPEC-0017-R6 | The default level shall be `info` for Seeky crates and `warn` for dependencies; `SEEKY_LOG` (an `EnvFilter` directive) shall override it, and a Settings switch "Detailed logging" shall set `debug` for Seeky crates for the current run only. | unit `default_and_env_filter_levels`; component test for the switch | Open |
+| SPEC-0017-R7 | When the engine opens, it shall emit one `startup` event at `info` with exactly the §4.3 fields. | unit `startup_record_has_exactly_the_documented_fields` | Open |
+| SPEC-0017-R8 | When a model loads, a provider is chosen or refused, the governor mode or power state changes, or a generation is begun, promoted, or collected, the engine shall emit one `info` event naming the change with public identifiers only (model id, revision, variant, provider, refusal reason, generation id). | unit per transition, `transition_events_are_emitted_once` | Open |
+| SPEC-0017-R9 | When any thread panics, the shell's panic hook shall write the panic message (redacted per R5), source location, and thread name synchronously to `crash-<UTC timestamp>.log` in the log directory and emit an `error` event, then call the previous hook. | integration `panic_writes_a_crash_file_before_unwinding` (child process) | Open |
+| SPEC-0017-R10 | While any lane has pending or in-flight work, and at most every 60 s, the engine shall emit an `index.summary` event with, per lane: pending, in flight, failed, jobs and passages settled in the interval, rate per second; plus coverage (passages embedded/total per active generation), governor mode, power state, and process RSS. | unit `summary_cadence_and_fields` (fake clock) | Open |
+| SPEC-0017-R11 | Every 15 min of a session with searches, and at shutdown, the engine shall emit a `search.summary` event with the count of searches and p50/p95 per emitted stage (Instant, Hybrid, Refined, Reranked) and the count of failures, from the counts and durations SPEC-0002 telemetry already carries. | unit `search_summary_percentiles` | Open |
+| SPEC-0017-R12 | If the active generation has passages without vectors and no semantic job is pending, in flight, or in backoff for them while the governor is not paused, then the engine shall emit one `warn` `index.stall` event naming the generation and the count of files concerned, and shall not repeat it until the count changes. | integration `unembedded_backlog_without_jobs_warns_once` (seeds the F2 state with the backfill disabled by a test hook) | Open |
+| SPEC-0017-R13 | If a registered root has never completed a walk 5 min after it was added and indexing is not paused, then the engine shall emit one `warn` `index.root_unscanned` event with the root's token (R5). | unit with a fake clock | Open |
+| SPEC-0017-R14 | The shell shall offer a command `log_ui_event(level, key)` that accepts only a known stable error key (the en catalog's `errors.*` and `folders.notice.*` keys) and writes it; any other key is rejected and nothing is written. | unit `ui_event_accepts_only_catalog_keys` | Open |
+| SPEC-0017-R15 | Settings shall offer "Open logs folder" (reveal only, SPEC-0014-R52 rules) and "Copy diagnostics", which copies to the clipboard the latest startup record, the latest summaries, and the last 200 `warn`/`error` lines, all already redacted; both strings in en and pt. | component tests with mocked IPC; manual check both themes | Open |
+| SPEC-0017-R16 | No Seeky code shall send a log, crash file, or diagnostics text over the network. | inspection (§6.3) | Open |
+
+## 4. Interfaces
+
+### 4.1 Location and format
+
+- Directory: Tauri's `app_log_dir()` (`%LOCALAPPDATA%\ai.seeky.desktop\logs`
+  on Windows, `~/Library/Logs/ai.seeky.desktop` on macOS,
+  `$XDG_DATA_HOME/ai.seeky.desktop/logs` on Linux).
+- Files: `seeky.<YYYY-MM-DD>[.N].log`, UTF-8, one event per line:
+  `<RFC 3339 UTC ms> <LEVEL> <target> <span path>: <message> k=v …`.
+- Key file for R5: `<data dir>/log-key` (32 random bytes, created once).
+
+### 4.2 Level control
+
+`SEEKY_LOG` follows `tracing_subscriber::EnvFilter` syntax. Default:
+`warn,seeky=info,seeky_lib=info` (all `seeky_*` targets at `info`).
+
+### 4.3 Startup record (`startup` event fields)
+
+`app_version`, `build_profile`, `git_commit` (when the build provides it),
+`os`, `os_version`, `arch`, `cpu_isa`, `physical_cores`, `logical_cores`,
+`ram_total_mb`, `ram_available_mb`, `gpus` (vendor, discrete, index),
+`npus` (vendor, public device name, driver version), `power`,
+`ort_version`, `providers` (availability and refusal reason each),
+`provider_policy`, `quality_tier` (ADR-0025), `models` (role, id, revision,
+variant, precision, provider), `store_schema_version`, `roots` (count),
+`files` (count), `passages` (count), `coverage` (embedded/total),
+`ui_locale`, `data_dir_free_mb`. Hardware fields come from the existing
+`HardwareProfile` (SPEC-0012-R3: no serial, host, account, or path); RAM
+comes from the OS memory query.
+
+### 4.4 Dependencies (ADR-0022)
+
+`tracing-subscriber` (MIT; already in the workspace — add the `fmt` and
+`env-filter` features to the shell) and `tracing-appender` (MIT) or an
+equivalent in-tree writer if `tracing-appender` cannot meet R3's size cap.
+No other new dependency.
+
+## 5. Behavior details
+
+- The subscriber is the shell's (SPEC-0002 §9.5.3 keeps it out of the
+  engine). Engine crates only emit events; the new summaries and warnings
+  are events in `seeky-engine`.
+- Redaction order: field values are formatted, then R5 runs on the whole
+  line, then the line is queued. R4 is the primary rule (nothing sensitive is
+  emitted); R5 catches mistakes.
+- Health and progress payloads sent to the UI are unchanged by this spec;
+  "Copy diagnostics" reads only log lines, never `IndexHealth.last_error`
+  text, which may hold a path.
+- A failure to create the log directory or file leaves the app running with
+  logging off and one stderr line; it never blocks startup.
+- Shutdown flushes the writer within the existing shutdown budget.
+
+## 6. Acceptance
+
+### 6.1 Tests
+
+Write first: R1, R4, R5, R9, R12 (the field-bug guards), then the rest as
+listed in §3. The R4 sentinel test runs a full hardware-free session through
+the real subscriber and file writer into a temporary directory.
+
+### 6.2 Benchmark gates
+
+| Gate | Dataset/split | Tier | Threshold | Baseline report |
+|---|---|---|---|---|
+| I1, S1–S3 | `sdc-smoke` dev | T0 | logging on (`info`) within the CI of logging off | new report, same commit |
+
+### 6.3 Inspection
+
+- No engine crate installs a subscriber; only the shell does.
+- No network call takes a log, crash file, or diagnostics text (R16).
+- Every new user-facing string is in en and pt.
+
+## 7. Risks and open questions
+
+| ID | Question | Default until decided | Decides |
+|---|---|---|---|
+| Q1 | Offer an opt-in "include file paths" for a support session? | No: paths are always tokens; vision §5.3 says "by default", so it may be added later | Maintainer |
+| Q2 | Capture native crashes (minidumps) from ONNX Runtime or PDFium? | No: rely on OS error reporting; revisit if field crashes are reported | Maintainer |
+| Q3 | Are 7 days / 50 MiB the right retention? | Yes, provisional; adjust by decision-log entry | Agent, recorded |
+
+Risk: a summary event that names a path by mistake. Mitigated by R4's
+sentinel test over every event and R5's writer-side redaction.
+
+## 8. Changelog
+
+| Version | Date | Change |
+|---|---|---|
+| 0.1 | 2026-12-02 | Initial draft (field gap F4, plan §16) |
