@@ -65,10 +65,10 @@ struct ScriptedSearch<'a> {
 }
 
 impl SearchTarget for ScriptedSearch<'_> {
-    fn run_query(&self, _query: &str) -> Result<(), Failure> {
+    fn run_query(&self, _query: &str, clock: &dyn Clock) -> Result<Option<u64>, Failure> {
         let duration = self.durations.lock().unwrap().pop_front().unwrap();
         self.clock.advance(duration);
-        Ok(())
+        Ok(Some(clock.now_ns()))
     }
 }
 
@@ -416,6 +416,27 @@ fn perf_startup_marks_cold_and_scope() {
     assert!(startup::read_probe_lines(&clock, 0, &mut broken).is_err());
     assert_eq!(resources::SCOPE, "engine_headless");
     assert_eq!(resources::SAMPLING_INTERVAL_MS, 50);
+}
+
+/// SPEC-0003-R25: a stage request uses the progressive engine and reports the
+/// stage that was emitted.
+#[test]
+fn perf_measures_progressive_search_stages() {
+    for stage in ["instant", "hybrid", "refined"] {
+        let fixture = support::build();
+        let output = fixture_perf_run(
+            &fixture,
+            &["--suite", "search", "--stage", stage, "--repetitions", "2"],
+        );
+        let report = read_json(&output.join("results.json"));
+        let search = report["performance"]["search"].as_array().unwrap();
+        assert_eq!(search.len(), 1, "{stage}");
+        assert_eq!(search[0]["stage"], stage);
+        assert_eq!(search[0]["condition"], "warm_idle");
+        assert_eq!(search[0]["repetitions"], 2);
+        assert!(search[0]["queries"].as_u64().unwrap() > 0);
+        assert!(search[0]["latency_ms"]["ci95"]["p95"].is_array());
+    }
 }
 
 /// SPEC-0003-R27: a hermetic fixture run reproduces the full artifact shape;

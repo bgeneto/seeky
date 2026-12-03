@@ -1006,6 +1006,12 @@ at least 1,000 query executions per stage or at least 30 repetitions of a fixed
 set; otherwise `qualifies_for_budget` is false. CI resamples are 10,000 with the
 fixed seed.
 
+For a progressive run, interference uses Hybrid for both the idle and the
+indexing condition. Results exclude queries that complete before the requested
+emission and disclose those gaps in eligibility warnings. If semantic
+indexing makes no embedding cache misses, the interference result describes
+cache reuse and cannot verify the inference-under-indexing budget.
+
 Methodology §3.2 fields are reported as follows: stage latency, query-embedding
 latency, indexing throughput (extraction files/MB, embedding passages),
 time-to-searchable (single-file and bulk), interference ratio, idle/peak RSS
