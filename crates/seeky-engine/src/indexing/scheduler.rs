@@ -233,6 +233,8 @@ struct Inner {
     /// into `pending` (SPEC-0007-R43).
     rates: Mutex<[RateMeter; 3]>,
     drained: Mutex<[bool; 3]>,
+    /// SPEC-0017-R12: the stranded-backlog check's throttle and de-dupe.
+    stall: Mutex<crate::generations::StallMonitor>,
     /// Live `index.code_indexing` flag (ADR-0024). Shared with reconcile so a
     /// settings change is visible to the next accept and the next walk.
     code_indexing: Arc<AtomicBool>,
@@ -321,6 +323,7 @@ impl Scheduler {
             in_flight: Mutex::new(std::collections::HashMap::new()),
             rates: Mutex::new(Default::default()),
             drained: Mutex::new([false; 3]),
+            stall: Mutex::new(crate::generations::StallMonitor::default()),
             code_indexing,
             committed_status: Mutex::new(None),
             reconcile,
@@ -1602,6 +1605,9 @@ fn mark_drained(inner: &Arc<Inner>, lane: Lane) {
     if !idle {
         return;
     }
+    if lane == Lane::Semantic {
+        warn_if_stranded(inner);
+    }
     let Ok(mut drained) = inner.drained.lock() else {
         return;
     };
@@ -1620,6 +1626,40 @@ fn mark_drained(inner: &Arc<Inner>, lane: Lane) {
     inner.events.emit(IndexerEvent::BacklogDrained { lane });
     if both {
         inner.governor.on_backlogs_drained();
+    }
+}
+
+/// SPEC-0017-R12: with the semantic lane idle (and so not paused), warn when
+/// the active generation still has files with no vector and no queued job.
+/// Throttled to one store read per minute; repeats only when the count
+/// changes.
+fn warn_if_stranded(inner: &Arc<Inner>) {
+    let now = inner.clock.now_ms();
+    let due = inner
+        .stall
+        .lock()
+        .map(|mut monitor| monitor.due(now))
+        .unwrap_or(false);
+    if !due {
+        return;
+    }
+    let (generation, files) = match crate::generations::unqueued_backlog(&inner.store) {
+        Ok(Some(found)) => found,
+        Ok(None) => (GenerationId(0), 0),
+        Err(_) => return,
+    };
+    let report = inner
+        .stall
+        .lock()
+        .ok()
+        .and_then(|mut monitor| monitor.observe(files));
+    if let Some(files) = report {
+        tracing::warn!(
+            event = "index.stall",
+            generation = generation.0,
+            files,
+            "files without vectors and no queued semantic job"
+        );
     }
 }
 

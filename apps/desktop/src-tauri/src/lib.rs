@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State};
 
+mod diagnostics;
 mod file_icon;
 mod first_run;
 mod logging;
@@ -635,6 +636,8 @@ pub fn run() {
                 app.handle().clone(),
             )));
             projections::spawn_index_event_forwarder(&engine, app.handle().clone());
+            // SPEC-0017-R7: what this run is on, off the setup thread.
+            diagnostics::spawn_startup_record(engine.clone());
             app.manage(engine);
             app.manage(Arc::new(SessionRegistry::default()));
             // SPEC-0014-R88/R89: OS file-type icons, cached per extension.

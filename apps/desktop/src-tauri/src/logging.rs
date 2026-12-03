@@ -604,6 +604,14 @@ pub(crate) struct LogHandle {
     pub redactor: Arc<Redactor>,
 }
 
+#[cfg(test)]
+impl LogHandle {
+    /// Wait until every queued line is on disk, at most `timeout`.
+    pub(crate) fn flush(&self, timeout: Duration) {
+        self.sink.flush(timeout);
+    }
+}
+
 static HANDLE: OnceLock<LogHandle> = OnceLock::new();
 
 /// Flush the installed log within `timeout` (used at quit).

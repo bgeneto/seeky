@@ -22,6 +22,25 @@ Entry format:
 
 ## Entries
 
+### D-0204 — Startup record with the fields the engine exposes (2026-12-03)
+- By: claude-opus-5-5, WP-8.6
+- Options: (A) hold R7 until every §4.3 field has a source; (B) emit the
+  fields the engine already exposes now, under the §4.3 names, and leave R7
+  Open for the rest; (C) emit the missing fields as `unknown`.
+- Chosen: B. The OS, CPU, GPU, NPU and power fields come from
+  `HardwareProfile`; providers, model and counts from `EngineStatus` and
+  coverage. `os_version` and RAM need an OS query (`unsafe` FFI in the shell,
+  which SPEC-0001 §5.3 does not exempt), and `ort_version`, `quality_tier`,
+  `store_schema_version`, `ui_locale`, `data_dir_free_mb` and `git_commit`
+  have no public engine or build read yet. Faking them as `unknown` (C)
+  would make a parser trust a field that never carries data. The record is
+  emitted by the shell, after the engine opens, on its own thread so the
+  hardware probe never delays the first window; `models` is one
+  `role:id:backend:device:readiness` value.
+- Revert: remove `diagnostics::spawn_startup_record` from `lib.rs`.
+- Links: [SPEC-0017](../specs/SPEC-0017-local-diagnostics-and-logging.md)
+  R7, §4.3; `apps/desktop/src-tauri/src/diagnostics.rs`
+
 ### D-0203 — Log filter syntax and writer without new crates (2026-12-03)
 - By: claude-opus-5-5, WP-8.6
 - Options: (A) `EnvFilter` for `SEEKY_LOG` and `tracing-appender` for files,

@@ -65,6 +65,9 @@ pub use session::{
     SessionOutcome,
 };
 
+#[doc(hidden)]
+pub use generations::disable_backfill_for_test;
+
 pub type Error = EngineError;
 pub type Result<T> = std::result::Result<T, EngineError>;
 
