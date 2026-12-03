@@ -1,12 +1,12 @@
-# SPEC-0014 — Desktop experience (v1: localization and themes; v2: progressive search UI, folders, filters, settings, preview, tests, security; v0.6: search history; v0.10: file-type badge and OS icons; v0.11: readable provider diagnostics)
+# SPEC-0014 — Desktop experience (v1: localization and themes; v2: progressive search UI, folders, filters, settings, preview, tests, security; v0.6: search history; v0.10: file-type badge and OS icons; v0.11: readable provider diagnostics; v0.12: scoped refusals)
 
 | Field | Value |
 |---|---|
-| Status | Accepted (maintainer direction, 2026-11-30, ADR-0029; v0.7 revision for [ADR-0053](../adr/0053-webgpu-replaces-cuda.md) / WP-7.12, superseding the v0.5 CUDA revision; v0.6 search-history addendum Accepted (delegated: llm:grok@2026-11-30, 2026-11-30, ADR-0029); v1 R1–R17 and v2 R18–R64 remain unchanged; v0.10 file-type badge and OS icon addendum R87–R92 Accepted (delegated: llm:claude-opus-5-5@2026-12-02, 2026-12-02, ADR-0029); v0.11 readable provider diagnostics addendum R93–R97 Accepted (delegated: llm:claude-opus-5-5@2026-12-02, 2026-12-02, ADR-0029)) |
-| Version | 0.11 (Accepted addendum: R93–R97 readable provider diagnostics, WP-7.14, D-0191; 0.10 Accepted addendum: R87–R92 file-type badge and OS icons, WP-7.13, D-0189; 0.9: R81 drops the restart-to-use notice, D-0188; 0.8: R35 adds the lane time-remaining estimate, D-0187; 0.7 adds WP-7.12 WebGPU pack Settings: R80–R86, §2.2, §3.2, §4.16, §5.13, §6.1 v0.7 tests, §7.5; R65–R71 are Superseded; v0.6 R72–R79, v1 R1–R17, and v2 R18–R64 unchanged) |
+| Status | Accepted (maintainer direction, 2026-11-30, ADR-0029; v0.7 revision for [ADR-0053](../adr/0053-webgpu-replaces-cuda.md) / WP-7.12, superseding the v0.5 CUDA revision; v0.6 search-history addendum Accepted (delegated: llm:grok@2026-11-30, 2026-11-30, ADR-0029); v1 R1–R17 and v2 R18–R64 remain unchanged; v0.10 file-type badge and OS icon addendum R87–R92 Accepted (delegated: llm:claude-opus-5-5@2026-12-02, 2026-12-02, ADR-0029); v0.11 readable provider diagnostics addendum R93–R97 Accepted (delegated: llm:claude-opus-5-5@2026-12-02, 2026-12-02, ADR-0029); v0.12 scoped refusals addendum R98–R100 Draft) |
+| Version | 0.12 (Draft addendum: R98–R100 scoped refusals, desktop half of SPEC-0012 v0.9 / WP-5.12, D-0193; 0.11 Accepted addendum: R93–R97 readable provider diagnostics, WP-7.14, D-0191; 0.10 Accepted addendum: R87–R92 file-type badge and OS icons, WP-7.13, D-0189; 0.9: R81 drops the restart-to-use notice, D-0188; 0.8: R35 adds the lane time-remaining estimate, D-0187; 0.7 adds WP-7.12 WebGPU pack Settings: R80–R86, §2.2, §3.2, §4.16, §5.13, §6.1 v0.7 tests, §7.5; R65–R71 are Superseded; v0.6 R72–R79, v1 R1–R17, and v2 R18–R64 unchanged) |
 | Owner | Maintainer (v0.7 revision written by an agent under [ADR-0029](../adr/0029-autonomous-agent-operation.md); v0.5/v0.6 drafts written the same way) |
-| Phase / work packages | Phase 7 — WP-7.1, WP-7.2 (v1, implemented); WP-7.3–WP-7.9 (v2); WP-7.10 (search history); WP-7.12 (WebGPU pack in Settings); WP-7.13 (file-type badge and OS icons); WP-7.14 (readable provider diagnostics) |
-| Crates touched | `seeky-desktop` only (`apps/desktop` React UI, its typed frontend API, the Tauri shell command set and capability file). v0.6 adds six shell commands that project SPEC-0002 §11 and does not implement storage. v0.10 adds one shell-owned command, `get_file_type_icon`, that calls the OS file-type icon service by extension only. No engine crate is edited by this spec. |
+| Phase / work packages | Phase 7 — WP-7.1, WP-7.2 (v1, implemented); WP-7.3–WP-7.9 (v2); WP-7.10 (search history); WP-7.12 (WebGPU pack in Settings); WP-7.13 (file-type badge and OS icons); WP-7.14 (readable provider diagnostics); WP-5.12 desktop half (scoped refusals) |
+| Crates touched | `seeky-desktop` only (`apps/desktop` React UI, its typed frontend API, the Tauri shell command set and capability file). v0.6 adds six shell commands that project SPEC-0002 §11 and does not implement storage. v0.10 adds one shell-owned command, `get_file_type_icon`, that calls the OS file-type icon service by extension only. No engine crate is edited by this spec; v0.12 consumes SPEC-0012 v0.9's schema-2 diagnostics. |
 | Governing docs | [vision](../product/vision.md) §2 P1–P8, §4, §5.2–§5.3, §6; [ADR-0006](../adr/0006-narrow-webview-capabilities.md); [ADR-0012](../adr/0012-two-themes-minimal-ui-en-pt.md); [ADR-0015](../adr/0015-engine-first-architecture.md); [ADR-0018](../adr/0018-lexical-first-availability.md); [ADR-0021](../adr/0021-no-generative-models-in-product.md); [ADR-0022](../adr/0022-permissive-license-gate.md); [ADR-0023](../adr/0023-multimodal-ready-engine.md); [ADR-0024](../adr/0024-source-code-indexing-opt-in.md); [ADR-0025](../adr/0025-automatic-provider-opt-in-gpu-tier-full-speed.md); [ADR-0027](../adr/0027-progressive-reranking-budget.md); [ADR-0029](../adr/0029-autonomous-agent-operation.md); [ADR-0045](../adr/0045-local-search-history.md); [ADR-0053](../adr/0053-webgpu-replaces-cuda.md); [architecture overview](../architecture/overview.md) §3, §6; [SPEC-0002](SPEC-0002-engine-api.md) §4.3–§4.4, §5.4, §9.4.3–§9.4.5, §10 (v2), §11 (search history); [SPEC-0007](SPEC-0007-indexing-pipeline.md) §4.4–§4.5; [SPEC-0011](SPEC-0011-snippet-engine.md) §4.1, §5.5; [SPEC-0012](SPEC-0012-execution-providers-and-npu.md) v0.6 §4.2–§4.3; [SPEC-0013](SPEC-0013-provisioning-and-distribution.md) v0.8 §4.3–§4.5; [SPEC-0008](SPEC-0008-document-extraction.md) §4 (locators, code-indexing setting) |
 | Benchmark gates | None locked and none claimed. No retrieval, indexing, inference, provisioning, or asset-size behavior changes. v2 records UI-side timings as diagnostics for its own report (§6.2); it claims no S*/I*/R*/D*/O*/V*/Q* row |
 
@@ -222,6 +222,21 @@ speed. Every value needed to fix this is already in the schema-1
   marker or a computed speed-up (§7.8 Q1); a new theme token; any change to
   the provider policy control, the benchmark action, or the GPU offer.
 
+### 2.6 Scoped refusals in diagnostics scope (WP-5.12 desktop half, Draft v0.12)
+
+v0.12 is the desktop half of [SPEC-0012](SPEC-0012-execution-providers-and-npu.md)
+v0.9 (WP-5.12), which bumps `PROVIDER_DIAGNOSTICS_SCHEMA_VERSION` to 2: a
+`ProviderRefused` may carry a `scope` (model, revision, component, workload),
+and two refusal reasons are added (`not_measured`, `workload_split`). Both
+halves land in one change, because a desktop that knows only schema 1 hides
+the whole provider detail of a schema-2 stream (R43).
+
+- **In:** the TypeScript mirror of the schema-2 types; reading schema 1 and 2;
+  the two reason strings in `en`/`pt`; a per-scope refusal list on each
+  provider card, replacing v0.11's single "Last refusal" note.
+- **Out:** any change to the speed tables (R93, R94, R96, R97), the "In use"
+  rule of R95, or the engine.
+
 ## 3. Requirements (EARS)
 
 | ID | Requirement | Verification | Status |
@@ -408,6 +423,17 @@ WP-7.14 row.
 | SPEC-0014-R95 | A provider card's pill shall read "In use" while that provider is the provider of the latest `ProviderSelected` event for at least one (`model_id`, `revision`, `component`, `workload`) — on schema 1 that is the provider of that component's latest load, which may be a speed-test load (§2.5, §7.8 Q5) — and several providers may read "In use" at once when each is latest for a different tuple; its "Chosen for" list and the section's chosen summary shall be derived from those latest selections only, each summary entry naming the model and component. When such a provider has a `ProviderRefused` event, its latest refusal reason shall be shown as a labelled note ("Last refusal: …") instead of the pill. A provider that is not in use keeps the v0.10 rule: a refusal is its state, otherwise the most specific listed or measured state. | unit `provider_in_use_shows_in_use_over_a_refusal`; unit `refusal_without_a_current_choice_stays_the_state`; unit `chosen_for_follows_the_latest_selection_per_model_and_workload`; unit `several_providers_can_be_in_use_at_once` | Implemented (WP-7.14) |
 | SPEC-0014-R96 | Energy shall be stated, never estimated, with its subject named: when no record in the stream has an energy sample, the "Measured speed" section shall state once that energy use is not measured on this computer and no cell shall carry an energy line; when at least one record has a sample, each cell shall show "{value} µJ per item" or the labelled "Energy: not measured". No line shall read a bare "Not measured". | unit `energy_unavailable_everywhere_is_stated_once`; unit `energy_sample_is_shown_with_its_subject`; unit `unavailable_energy_is_stated_not_estimated` | Implemented (WP-7.14) |
 | SPEC-0014-R97 | Query latency shall be shown in milliseconds (the engine's microseconds divided by 1,000, at most two fraction digits, locale-formatted), as one value when p50 equals p95 and as "p50 … ms · p95 … ms" otherwise; indexing throughput keeps "{rate} items/s". | unit `query_latency_is_shown_in_milliseconds`; unit `equal_p50_and_p95_show_one_value` | Implemented (WP-7.14) |
+
+### 3.6 Scoped refusals in diagnostics requirements (WP-5.12, Draft v0.12)
+
+R98–R100 are additive. R100 replaces R95's single labelled note ("Last
+refusal: …") with a per-scope list; R95's pill rule is unchanged.
+
+| ID | Requirement | Verification | Status |
+|---|---|---|---|
+| SPEC-0014-R98 | The desktop shall interpret `ProviderDiagnostics` of schema 1 and schema 2 (SPEC-0012 v0.9 §4.6): its typed mirror in `src/api/types.ts` shall carry the optional `scope` of `provider_refused` and the `not_measured` and `workload_split` reasons, a schema-1 envelope shall render as in v0.11 (every refusal unscoped), and any other version shall still hide the detail (R43). | unit `diagnostics_schema_2_is_supported`; unit `schema_1_envelope_renders_its_refusals_unscoped`; unit `diagnostics_schema_unknown_hides_detail` | Open |
+| SPEC-0014-R99 | Every `ProviderRefusal` value of SPEC-0012 v0.9, including `not_measured` and `workload_split`, shall have an `en` and a `pt` string through the closed enum list of §4.10. | unit `provider_state_and_refusals_are_localized`; `npm run i18n:check` | Open |
+| SPEC-0014-R100 | A provider card shall list its refusals as the latest refusal per scope, in the order each scope was first refused: a scoped line reads `{model_id} · {component} · {workload}: {reason}` (identifiers per R48, the workload localized), and an unscoped refusal is one line with the reason alone. A provider not in use (R95) keeps its latest refusal's reason as the pill and the list below it; a provider in use shows "In use" and the list. | unit `scoped_refusals_are_listed_per_scope`; unit `latest_refusal_per_scope_wins`; unit `unscoped_refusal_is_one_line` | Open |
 
 ## 4. Interfaces
 
@@ -1542,6 +1568,33 @@ New or changed `en` / `pt` keys:
 `settings.provider.chosen` and `settings.provider.latency` become unused and
 are removed from both catalogs.
 
+### 4.20 Scoped refusal contract (WP-5.12, Draft v0.12)
+
+```ts
+type RefusalScope = {
+  model_id: string; revision: string; component: string; workload: Workload;
+};
+// ProviderEvent: { provider_refused: { provider; reason; scope?: RefusalScope | null } }
+// ProviderRefusal gains "not_measured" | "workload_split".
+// PROVIDER_DIAGNOSTICS_SCHEMA_VERSIONS = [1, 2] (the supported set).
+
+type RefusalLine = {
+  scope: string | null;          // `${model_id} · ${component}`, or null
+  workload: Workload | null;     // localized by the component
+  reason: MessageKey;
+};
+// ProviderRow.lastRefusal (v0.11) is replaced by ProviderRow.refusals: RefusalLine[].
+```
+
+| Key | en | pt |
+|---|---|---|
+| `settings.provider.refusal.notMeasured` | Not measured yet | Ainda não medido |
+| `settings.provider.refusal.workloadSplit` | Faster for only one workload; this model uses one provider for both | Mais rápido em só uma tarefa; este modelo usa um único provedor para as duas |
+| `settings.provider.refusals` | Refusals | Recusas |
+| `settings.provider.refusalScoped` | {scope} · {workload}: {reason} | {scope} · {workload}: {reason} |
+
+`settings.provider.lastRefusal` (v0.11) is removed from both catalogs.
+
 ## 5. Behavior details
 
 ### 5.1 Locale resolution and changes
@@ -2326,6 +2379,12 @@ name the missing surface.
 | `unavailable_energy_is_stated_not_estimated` | R43, R96 |
 | `query_latency_is_shown_in_milliseconds` | R97 |
 | `equal_p50_and_p95_show_one_value` | R97 |
+| **WP-5.12 (v0.12 scoped refusals, desktop half)** | |
+| `diagnostics_schema_2_is_supported` | R98 |
+| `schema_1_envelope_renders_its_refusals_unscoped` | R98 |
+| `scoped_refusals_are_listed_per_scope` | R100 |
+| `latest_refusal_per_scope_wins` | R100 |
+| `unscoped_refusal_is_one_line` | R100 |
 
 v0.11 claims no benchmark gate; it changes no engine behavior and no value
 the engine reports.
@@ -2437,6 +2496,7 @@ shrinks to native-window and assistive-technology rows afterwards.
 | WP-7.9 | CSP: a remote script, a remote stylesheet, and `eval` are all blocked, while the app works; keyboard-only traversal of every v2 surface shows a visible focus ring in both themes; a screen reader announces the result count once per settled emission and the stage change; dialog focus is trapped and restored; reduced motion removes reorder animation; both themes and both locales pass the expanded contrast matrix |
 | WP-7.10 | Keyboard-only: open History, move through entries, activate one (the query and filters return and a search runs), delete one, clear with confirm and with cancel, open the turn-off dialog (a search committed while it is open is not recorded) and cancel (entries remain and recording resumes), then confirm and see the list empty; both themes and both locales show the query, the local time, and no untranslated string; the query field offers no history suggestions; Escape closes History before it cancels a search |
 | WP-7.13 | On Windows, a search over PDF, DOCX, XLSX, PPTX, HTML, TXT, and an unknown type shows each row's badge, then the icon Explorer shows for that type (the generic glyph for a type with no association); rows do not jump when icons arrive; light and dark both keep the badge legible over normal, hovered, and selected rows; with a screen reader, a row is read without an icon description; the same check on macOS; on Linux the generic glyph stays and nothing errors |
+| WP-5.12 (v0.12) | After "Test speed (CPU vs GPU)" (no search needed), the embedder's provider reads "In use" as `Auto` chose it; a never-measured accelerator reads "Not measured yet"; an accelerator that won only indexing lists "… · Indexing: Faster for only one workload …"; each refusal line names its model, component, and workload; both themes and both locales. |
 | WP-7.14 | After "Test speed (CPU vs GPU)" with the embedder and reranker installed, the provider section shows one "Measured speed" table per model with CPU and WebGPU side by side and one Query line per model; running the test again replaces the values instead of adding lines; after one search following the test, the provider the embedder loaded under `Auto` reads "In use" (a stale refusal shows only as "Last refusal: …"); with no energy counter one sentence says so and no line reads a bare "Not measured"; checked in light and dark and in `en` and `pt`. |
 
 The named manual checks that the requirement rows cite are exercised in the rows
@@ -2617,6 +2677,7 @@ Nothing here blocks acceptance; each row picks the conservative option.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.12 | 2026-12-02 | **Draft scoped refusals addendum, the desktop half of SPEC-0012 v0.9 / WP-5.12 (D-0193).** Adds §2.6, §3.6 (R98–R100), §4.20, §6.1 v0.12 tests, and a §6.4 row. The desktop reads diagnostics schema 1 and 2, localizes `not_measured` and `workload_split`, and lists each provider's latest refusal per model, component, and workload instead of v0.11's single "Last refusal" note. R1–R97 are unchanged except that R100 replaces R95's note format. Not Accepted. |
 | 0.11 | 2026-12-02 | **WP-7.14 implemented.** R93–R97 read Implemented with the §6.1 tests: `src/settings/diagnostics.ts` (speed groups, latest-choice rows, `latencyKey`/`latencyMs`), `SettingsView.tsx` ("Measured speed" tables, "Last refusal" note, per-model chosen lines), the §4.19 `en`/`pt` keys, `tests/unit/settings-diagnostics-speed.test.ts`, and the R43 tests rewritten as §3.5 says (`settings-diagnostics.test.ts`, `settings-view.test.ts`). The §6.4 WP-7.14 manual row is still owed. |
 | 0.11 | 2026-12-02 | **Accepted v0.11 (delegated: llm:claude-opus-5-5@2026-12-02, 2026-12-02, ADR-0029; D-0192).** Accepted after one returned review (speed-test loads emit `ProviderSelected`; R95 now states that "In use" is the latest load on schema 1, with the engine follow-up in §7.8 Q5). No requirement text changed at acceptance. R93–R97 stay Open for WP-7.14. R1–R92 are unchanged. |
 | 0.11 | 2026-12-02 | **Draft readable provider diagnostics addendum for WP-7.14 (D-0191).** Adds §2.5, §3.5 (R93–R97), §4.19, §5.16, §6.1 v0.11 tests, a §6.4 manual row, and §7.8. The advanced-diagnostics provider section groups measurements by model and variant with providers side by side, shows "In use" over a stale refusal (kept as a labelled note), derives "Chosen for" from the latest choice per model and workload, states unmeasured energy once, and shows query latency in milliseconds. UI only; no engine, shell, or schema change. R1–R92 are unchanged. Not Accepted. Revised after a returned review: R95 states that on schema 1 "In use" is the latest load, which a speed test can set (§2.5, §5.16, §7.8 Q5, engine follow-up recorded); R93 picks the latest selection's `model_id`; R94 pins the column rule; §4.19 pins the chosen-line order; §6.1 adds `several_providers_can_be_in_use_at_once` and maps `unavailable_energy_is_stated_not_estimated` to R96; §6.4 checks after a search. |

@@ -22,6 +22,29 @@ Entry format:
 
 ## Entries
 
+### D-0193 — Scope provider refusals and fix the speed test's diagnostics (2026-12-02)
+- By: claude-opus-5-5, at the maintainer's request in chat (SPEC-0012 v0.9
+  and SPEC-0014 v0.12 drafts, WP-5.12)
+- Options: (A) add a scope to `ProviderRefused`, two refusal reasons, and
+  speed-test fixes, with a schema bump and the desktop half in one change;
+  (B) keep schema 1 and only fix the speed test; (C) also give each
+  component per-workload sessions now.
+- Chosen: (A). Schema-1 refusals cannot say which model or workload they are
+  about, and `NotFasterThanCpu` covers both "lost" and "never measured", so
+  the desktop cannot explain them (SPEC-0014 §7.8 Q2); any such change
+  alters the event shape, and R11 requires the bump. (B) leaves the main
+  confusion. (C) changes what `Auto` does and its memory use, so it needs
+  its own WP and a `seeky-bench` report (SPEC-0012 §7 Q14); v0.9 only
+  reports the case (`WorkloadSplit`). On the maintainer's RTX 3090 the speed
+  test measured the embedder at 0.87 ms CPU vs 3.24 ms WebGPU per query and
+  969 vs 2,496 items/s indexing, so `Auto` keeps the embedder on CPU for
+  both workloads today; v0.9 makes the UI say so. The desktop accepts
+  schemas 1 and 2 so either half can be reverted alone.
+- Revert: drop SPEC-0012 §2.1, §3.8, §4.6, §5.16, Q14–Q15 and the v0.9 rows;
+  drop SPEC-0014 §2.6, §3.6, §4.20 and the v0.12 rows; drop the WP-5.12
+  plan rows.
+- Links: SPEC-0012 v0.9, SPEC-0014 v0.12, D-0191, D-0192
+
 ### D-0192 — Accept the SPEC-0014 v0.11 readable provider diagnostics addendum (2026-12-02)
 - By: llm:claude-opus-5-5@2026-12-02, delegated acceptance reviewer under
   ADR-0029, in a context separate from the drafter's; WP-7.14. Same model
