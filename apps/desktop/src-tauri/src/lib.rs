@@ -18,6 +18,9 @@ use tauri::{AppHandle, Emitter, Manager, State};
 mod diagnostics;
 mod file_icon;
 mod first_run;
+mod log_commands;
+#[cfg(test)]
+mod log_privacy_tests;
 mod logging;
 mod projections;
 mod sessions;
@@ -713,6 +716,12 @@ pub fn run() {
             first_run::apply_first_run,
             first_run::repair_assets,
             file_icon::get_file_type_icon,
+            // SPEC-0017 R6, R14, R15: the log's desktop surface.
+            log_commands::log_ui_event,
+            log_commands::get_diagnostics_text,
+            log_commands::open_logs_folder,
+            log_commands::get_detailed_logging,
+            log_commands::set_detailed_logging,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

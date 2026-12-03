@@ -22,6 +22,29 @@ Entry format:
 
 ## Entries
 
+### D-0207 — Detailed logging, the logs block, and UI notices in the log (2026-12-03)
+- By: claude-opus-5-5, WP-8.6
+- Options and choices, one per open point of SPEC-0017 R6/R14/R15:
+  1. R6 "Detailed logging" while `SEEKY_LOG` is set: (A) merge the two;
+     (B) the switch replaces the filter with `warn,seeky=debug` while on
+     and restores the start filter when off. Chosen: B, the simplest
+     reload; the switch is per run and never persisted.
+  2. Where the R15 actions live: in the Advanced diagnostics disclosure,
+     first, under a "Logs" heading (ADR-0012: diagnostics stay behind the
+     disclosure, no new surface).
+  3. R14 "writes it": the UI logs the keys it actually shows: the App
+     error state and toasts (`errors.*` at `error`, `folders.notice.*` at
+     `info`); the shell checks each key against the en catalog compiled
+     into the binary and logs the key only, never a value.
+  4. R4's sentinel session shows a thin log for indexing: failed
+     extractions and per-file outcomes emit nothing at `info`. That is
+     within R4 (nothing sensitive) and a gap for diagnosis; it is recorded
+     as a follow-up, not added under this spec.
+- Revert: remove `apps/desktop/src-tauri/src/log_commands.rs`, the reload
+  layer in `logging.rs`, and the Settings logs block.
+- Links: [SPEC-0017](../specs/SPEC-0017-local-diagnostics-and-logging.md)
+  R4, R6, R14, R15, R16
+
 ### D-0206 — Engine diagnostics events: identities, cadence, and scope (2026-12-03)
 - By: claude-opus-5-5, WP-8.6
 - Options and choices, one per open point of SPEC-0017 R8/R10/R11/R13:

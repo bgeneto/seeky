@@ -36,6 +36,15 @@ roadmap (§6), with the date.
   (count, failures, p50/p95 per stage); and an `index.root_unscanned`
   warning for a folder never scanned 5 minutes after it was added
   (SPEC-0017 R8, R10, R11, R13; WP-8.6).
+- Settings › Advanced diagnostics now has a Logs block: a "Detailed
+  logging" switch (Seeky's debug events for this run only), "Open logs
+  folder", and "Copy diagnostics", which copies the startup record, the
+  latest indexing and search summaries, and the last 200 warnings and
+  errors, all already redacted, to the clipboard; nothing is sent. Error
+  messages and folder notices the app shows are logged by message key
+  only. A full test session proves no document text, file name, query,
+  path, user, or host name reaches the log (SPEC-0017 R4, R6, R14–R16;
+  WP-8.6).
 - Single-instance enforcement on desktop via `tauri-plugin-single-instance`.
   Launching Seeky while an instance is already running now restores and focuses
   the existing main window (including from the system tray or taskbar) instead
