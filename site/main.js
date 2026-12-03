@@ -15,7 +15,11 @@ function setMenu(open) {
 
 if (menuButton) {
   menuButton.addEventListener("click", () => {
-    setMenu(!header.classList.contains("nav-open"));
+    const open = !header.classList.contains("nav-open");
+    setMenu(open);
+    if (open) {
+      primaryNav?.querySelector("a")?.focus();
+    }
   });
 }
 
