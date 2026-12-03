@@ -546,6 +546,167 @@ fn build_resumes_after_restart_without_reembedding() -> common::TestResult {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// F2: files indexed before the first model loaded are backfilled
+// ---------------------------------------------------------------------------
+
+/// Commit one text file through the fast-lane write path, with no semantic
+/// job, as the keyword pass leaves it when no model is installed yet. Returns
+/// the number of passages it committed.
+fn commit_keyword_only(
+    store: &Store,
+    root: &str,
+    path: &Path,
+) -> Result<usize, Box<dyn std::error::Error>> {
+    let content = std::fs::read_to_string(path)?;
+    let (size, modified, modified_ns) = on_disk_signature(path)?;
+    let passages: Vec<seeky_store::PassageRecord> = seeky_extract::chunk_text(&content)
+        .into_iter()
+        .enumerate()
+        .map(|(ordinal, (text, start, end))| seeky_store::PassageRecord {
+            ordinal: ordinal as i64,
+            token_len: Some(seeky_extract::estimate_tokens(&text)),
+            text,
+            page: None,
+            start: start as i64,
+            end: end as i64,
+            locator: None,
+        })
+        .collect();
+    let count = passages.len();
+    let title = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().to_string())
+        .unwrap_or_default();
+    store
+        .writer()
+        .submit(WriteCommand::CommitFile {
+            file: FileRecord {
+                root_id: root.to_string(),
+                path: path.to_path_buf(),
+                title,
+                ext: "txt".into(),
+                size,
+                modified,
+                modified_ns,
+                file_key: None,
+                language: Some("en".into()),
+                content,
+            },
+            passages,
+            jobs_done: Vec::new(),
+        })?
+        .wait()?;
+    Ok(count)
+}
+
+// Field bug F2 (plan §16): a corpus indexed by the keyword pass before any
+// model was installed has no semantic job. The first model's generation is
+// promoted at zero vectors, so opening the engine with a model must queue every
+// file that still lacks a vector in the active generation; before the fix
+// coverage stayed at zero and nothing was ever embedded.
+#[test]
+fn first_model_backfills_files_indexed_before_it_loaded() -> common::TestResult {
+    let test_dir = TestDir::new("generations-first-model-backfill")?;
+    let corpus = test_dir.join("corpus");
+    let names = ["alpha.txt", "beta.txt", "gamma.txt"];
+    for (name, text) in names.iter().zip([
+        "the alpha note about the renewal of the annual contract",
+        "the beta note about the quarterly budget review",
+        "the gamma note about the office atlas and its maps",
+    ]) {
+        write(&corpus.join(name), text)?;
+    }
+    let total_passages = {
+        let store = open_store(&test_dir)?;
+        let root = add_root_unwatched(&store, &corpus)?;
+        let mut total = 0;
+        for name in names {
+            total += commit_keyword_only(&store, &root, &corpus.join(name))?;
+        }
+        store.shutdown()?;
+        total
+    };
+    assert!(total_passages >= names.len());
+
+    let recorder = Arc::new(Recorder::default());
+    let descriptor = FakeEmbedder::descriptor("fake/backfill", ProviderKind::Cpu, Precision::Fp32);
+    let engine = Engine::open_with_embedder_for_test(
+        config(&test_dir),
+        Arc::new(NoopEvents),
+        Arc::new(FakeEmbedder::new(recorder.clone(), descriptor)),
+    )?;
+    let files = names.len() as u64;
+    assert!(
+        wait_until(|| {
+            engine
+                .index_control()
+                .status()
+                .coverage
+                .iter()
+                .any(|coverage| coverage.active && coverage.files_complete == files)
+        }),
+        "every keyword-indexed file gets embedded into the first model's generation: {:?}",
+        engine.index_control().status().coverage
+    );
+    assert_eq!(
+        recorder.passages.load(Ordering::SeqCst),
+        total_passages,
+        "each passage is embedded exactly once"
+    );
+    let lanes = engine.index_control().status().lanes;
+    assert_eq!(lanes[1].failed, 0, "no semantic job failed: {lanes:?}");
+    engine.shutdown()?;
+    Ok(())
+}
+
+// Field bug F2, the installed app's state: a model generation is already
+// active with zero vectors and no semantic job exists. The app loads its model
+// lazily, only when a search or a queued semantic job asks for it, so opening
+// the engine without a loaded model must itself queue the missing files.
+#[test]
+fn open_without_a_loaded_model_queues_the_active_backlog() -> common::TestResult {
+    let test_dir = TestDir::new("generations-open-backfill")?;
+    let corpus = test_dir.join("corpus");
+    let names = ["one.txt", "two.txt"];
+    for (name, text) in names.iter().zip([
+        "the first note about the renewal of the annual contract",
+        "the second note about the quarterly budget review",
+    ]) {
+        write(&corpus.join(name), text)?;
+    }
+    {
+        let store = open_store(&test_dir)?;
+        let root = add_root_unwatched(&store, &corpus)?;
+        for name in names {
+            commit_keyword_only(&store, &root, &corpus.join(name))?;
+        }
+        let descriptor =
+            FakeEmbedder::descriptor("fake/open-backfill", ProviderKind::Cpu, Precision::Fp32);
+        begin_and_promote(&store, recipe_for(&descriptor))?;
+        assert_eq!(
+            store.read()?.job_counts()?[1].pending,
+            0,
+            "the seeded state has no semantic job"
+        );
+        store.shutdown()?;
+    }
+
+    // No model is loaded, so each row may be pending, deferred, or failed by
+    // the time the lane looks at it; what the fix guarantees is that one
+    // semantic row exists per file, so count the rows after a clean shutdown.
+    common::lexical_engine(&test_dir, Arc::new(NoopEvents))?.shutdown()?;
+    let store = open_store(&test_dir)?;
+    let semantic = store.read()?.job_counts()?[1];
+    store.shutdown()?;
+    assert_eq!(
+        semantic.pending + semantic.done + semantic.skipped + semantic.failed,
+        names.len() as u64,
+        "every file without a vector is queued at open: {semantic:?}"
+    );
+    Ok(())
+}
+
 fn begin(
     store: &Store,
     recipe: GenerationRecipe,

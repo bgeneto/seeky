@@ -1564,6 +1564,12 @@ impl Engine {
             ensure_semantic_generation(&store, embedder.descriptor(), analyzer_policy)?;
             // A build that a previous run left behind resumes here (R38).
             crate::generations::resume_build(&store)?;
+        } else if let Err(error) = crate::generations::backfill_active(&store) {
+            // Field bug F2: files the active generation has no vector for are
+            // queued before the lanes start; the queued rows are what load the
+            // model. A failure leaves the backlog for the next model load and
+            // never fails the open.
+            tracing::warn!(error = %error, "active-generation backfill failed at open");
         }
         let (
             backend,

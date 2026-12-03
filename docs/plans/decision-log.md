@@ -22,6 +22,36 @@ Entry format:
 
 ## Entries
 
+### D-0194 — Who fills the active generation's backlog (field bug F2) (2026-12-02)
+- By: claude-opus-5-5, at the maintainer's request in chat (field bug F2,
+  plan §16)
+- Options: (A) at every engine open and every model load, queue a semantic
+  job for each file that has no vector in the active text generation,
+  skipping files already pending and skipping the step while a `building`
+  generation exists; (B) the same, from Reindex only; (C) start the first
+  model's generation as `building` instead of promoting it at zero vectors.
+- Chosen: A. The store promotes the first model after a lexical-only start
+  at zero vectors and lets coverage "grow in place" (ADR-0018, store
+  `promote`), but no code made it grow: `resume_build` fills only a
+  `building` generation, and reconcile and Reindex skip unchanged files.
+  An installed app was left at 909 of 128,501 passages with 4,630 files
+  never queued. The app loads its model lazily, so the open path queues the
+  rows without a model and the rows make the lane load it. B leaves the gap
+  until the user finds the button; C changes the generation lifecycle
+  (SPEC-0006) for a scheduling gap. While a `building` generation exists the
+  active one is about to be replaced, so its gaps are not filled (R21 keeps
+  the active backlog first only for rows that exist). A pending row is not
+  rewritten, so its backoff holds and a fully queued open writes nothing.
+  The `disk_full_pauses_indexing_and_search_continues` fixture seeded a file
+  with neither a vector nor a job (the F2 state) and expected it never to be
+  embedded; it now queues both files and expects both complete.
+- Revert: drop `generations::backfill_active` and its two call sites (open
+  without an injected model, `resume_build`), and restore the fixture.
+- Links: [plan §16](seeky-implementation-plan.md#16-immediate-next-actions),
+  `crates/seeky-engine/tests/generations.rs`
+  (`first_model_backfills_files_indexed_before_it_loaded`,
+  `open_without_a_loaded_model_queues_the_active_backlog`)
+
 ### D-0193 — Scope provider refusals and fix the speed test's diagnostics (2026-12-02)
 - By: claude-opus-5-5, at the maintainer's request in chat (SPEC-0012 v0.9
   and SPEC-0014 v0.12 drafts, WP-5.12)

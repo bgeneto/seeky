@@ -2015,9 +2015,12 @@ fn commit_file_with_passages(
     Ok(())
 }
 
-/// Seed two committed files, one active fake-space generation, and one pending
-/// semantic job for `beta.txt`. The startup reconcile sees both files unchanged,
-/// so the first writer commit after the child opens is the semantic batch.
+/// Seed two committed files, one active fake-space generation, and a pending
+/// semantic job for each. The startup reconcile sees both files unchanged and
+/// the open-time backfill finds every unembedded file already pending (field
+/// bug F2), so the first writer commit after the child opens is the semantic
+/// batch. A file with neither a vector nor a semantic job would be the F2 bug
+/// state itself, which the open now repairs with a write of its own.
 fn seed_disk_pressure(test_dir: &TestDir, corpus: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let probe = FakeEmbedder::new(Arc::new(Recorder::default()));
     let store = open_store(test_dir)?;
@@ -2041,17 +2044,21 @@ fn seed_disk_pressure(test_dir: &TestDir, corpus: &Path) -> Result<(), Box<dyn s
         .writer()
         .submit(WriteCommand::Promote(generation))?
         .wait()?;
-    store
-        .writer()
-        .submit(WriteCommand::EnqueueJobs(vec![seeky_core::NewJob {
-            root_id: root,
-            rel_path: RelPath("beta.txt".into()),
+    let jobs = ["alpha.txt", "beta.txt"]
+        .into_iter()
+        .map(|name| seeky_core::NewJob {
+            root_id: root.clone(),
+            rel_path: RelPath(name.into()),
             lane: Lane::Semantic,
             trigger: seeky_core::JobTrigger::Reconcile,
             priority: seeky_core::BAND_RECONCILE,
             generation,
             enqueued_at_ms: seeky_engine::indexing::now_ms(),
-        }]))?
+        })
+        .collect();
+    store
+        .writer()
+        .submit(WriteCommand::EnqueueJobs(jobs))?
         .wait()?;
     store.shutdown()?;
     Ok(())
@@ -2094,7 +2101,7 @@ fn disk_full_child() -> ! {
     );
     let resumed = wait_until(|| {
         let status = engine.index_control().status();
-        status.lanes[1].paused.is_none() && coverage_complete(&engine, 1)
+        status.lanes[1].paused.is_none() && coverage_complete(&engine, 2)
     });
     assert!(
         resumed,
