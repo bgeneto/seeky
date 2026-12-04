@@ -1,51 +1,68 @@
 //! Quick, bounded CPU-vs-WebGPU hardware speed check (SPEC-0012-R4, R5).
 //!
-//! Runs a tiny synthetic workload across the installed neural components
-//! (embedder, plus reranker and OCR when installed), records the resulting
-//! `WorkloadMeasurement` rows into `ModelRegistry`'s `MeasurementStore` so
-//! `ProviderPolicy::Auto` can make real measured decisions, and returns a
-//! path-free [`ProviderBenchmarkReport`] for Settings.
+//! Runs a representative synthetic workload — a production-sized indexing
+//! batch, production-length reranker pairs, and a whole OCR page drawn in code
+//! (SPEC-0012-R59) — across the installed neural components (embedder, plus
+//! reranker and OCR when installed), records the resulting `WorkloadMeasurement`
+//! rows into `ModelRegistry`'s `MeasurementStore` so `ProviderPolicy::Auto` can
+//! make real measured decisions, and returns a path-free
+//! [`ProviderBenchmarkReport`] for Settings.
 
 use crate::Result;
 use crate::manifest::{SelectionComponent, selection_key};
 use crate::runtime::ModelRegistry;
 use seeky_core::{
     ActiveModelDescriptor, BenchmarkComponentKind, CancelToken, EmbedderWorkloadWinners,
-    EnergySample, ImageInput, InferError, MEASUREMENT_SCHEMA_VERSION, MetricSpread,
+    EnergySample, ImageInput, InferError, MEASUREMENT_SCHEMA_VERSION, MetricSpread, OcrPageText,
     ProviderBenchmarkReport, ProviderId, ProviderKind, ProviderPolicy, RerankOptions,
     SessionConfig, Workload, WorkloadMeasurement, WorkloadMetric, summarize_provider_benchmark,
 };
 use std::path::Path;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-/// Synthetic passages for the embedder indexing probe (8 passages, ~35-45 words
-/// each, multilingual en/pt, no user data).
-const PROBE_PASSAGES: [&str; 8] = [
-    "Quarterly financial summary covering operating margin, recurring subscription growth, infrastructure expenditure, and cash flow projections for the next fiscal year.",
-    "Relatorio trimestral de receitas operacionais, despesas de infraestrutura, margem liquida e previsao de fluxo de caixa para o proximo exercicio fiscal.",
-    "Architecture notes on incremental file indexing, crash-safe write-ahead logging, content-addressed vector caches, and background generation promotion.",
-    "Notas de arquitetura sobre indexacao incremental de arquivos, gravacao atomica, cache de vetores por conteudo e promocao em segundo plano.",
-    "Maintenance checklist for local network storage, backup verification schedules, certificate rotation reminders, and offline disaster recovery procedures.",
-    "Lista de verificacao de manutencao para armazenamento local, rotina de copias de seguranca, renovacao de certificados e recuperacao offline.",
-    "Meeting minutes regarding product roadmap milestones, multilingual search relevance benchmarks, latency budgets, and release packaging checks.",
-    "Ata de reuniao sobre metas do roteiro do produto, avaliacao de relevancia multilingue, metas de latencia e verificacao do instalador.",
+/// Synthetic source paragraphs the embedder indexing probe assembles its
+/// passages from: five in English, five in Portuguese, each a plausible page of
+/// a document library. Authored for Seeky; no user data or file content.
+const PROBE_PARAGRAPHS_EN: [&str; 5] = [
+    "Quarterly revenue grew by eight percent, driven by renewals in the desktop tier and by new deployments in regional offices. Operating margin improved even as infrastructure spending rose, because caching cut the cost of repeated analysis. The finance team expects the trend to hold through the next fiscal year, provided that renewal rates stay above ninety percent. Cash flow remains positive, and the reserve covers six months of running costs.",
+    "Incremental indexing walks each root, hashes new content, and queues one job per changed file. A write-ahead log records every passage before it is committed, so a crash loses at most one window of work. Vector caches are keyed by content hash, which lets a renamed file keep its embeddings. Background promotion turns a finished generation into the one queries read, and it never blocks a search that is already running.",
+    "Local network storage is checked every Monday for free space, stale mounts, and failing disks. Backup verification restores a sample of files and compares their checksums with the archive manifest. Certificate rotation happens thirty days before expiry, and the reminder lands in the operations calendar. The offline disaster recovery procedure is printed and stored with the hardware, not only on it.",
+    "Meeting minutes record the roadmap milestones agreed for the quarter, the owners of each work item, and the tests that prove the work is done. Multilingual search relevance is reviewed with the same queries in every supported language, and any regression is written down before the next release. Latency budgets are checked against the measured numbers rather than the promised ones.",
+    "Scanning a page produces an image, and its text layer is rebuilt from the detector's boxes and the recognizer's transcript. Confidence is kept per line, so a poor scan can be reviewed instead of silently trusted. Character error rate is measured against a small redistributable corpus before a model change ships, and a regression blocks the release. Nothing about the page leaves the machine.",
 ];
+
+/// The same five pages in Portuguese (SPEC-0012-R59's en/pt probe).
+const PROBE_PARAGRAPHS_PT: [&str; 5] = [
+    "A receita trimestral cresceu oito por cento, puxada pelas renovações do plano desktop e pelas novas instalações em escritórios regionais. A margem operacional melhorou mesmo com o aumento do gasto em infraestrutura, porque o cache reduziu o custo da análise repetida. A equipe financeira espera manter o ritmo no próximo exercício, desde que as renovações fiquem acima de noventa por cento. O fluxo de caixa segue positivo e a reserva cobre seis meses de operação.",
+    "A indexação incremental percorre cada raiz, calcula o hash do conteúdo novo e enfileira um trabalho por arquivo alterado. Um registro de gravação antecipada anota cada passagem antes da confirmação, de modo que uma queda perde no máximo uma janela de trabalho. O cache de vetores é indexado pelo hash do conteúdo, então um arquivo renomeado mantém seus vetores. A promoção em segundo plano transforma a geração concluída naquela que as consultas leem.",
+    "O armazenamento da rede local é verificado toda segunda-feira quanto a espaço livre, montagens obsoletas e discos com falha. A verificação das cópias restaura uma amostra de arquivos e compara as somas com o manifesto do arquivo. A renovação de certificados acontece trinta dias antes do vencimento, e o lembrete entra no calendário da operação. O procedimento de recuperação offline fica impresso junto do equipamento.",
+    "A ata da reunião registra os marcos do roteiro acordados para o trimestre, os responsáveis por cada item e os testes que provam a conclusão do trabalho. A relevância da busca multilíngue é revista com as mesmas consultas em todos os idiomas suportados, e qualquer regressão é anotada antes da próxima versão. As metas de latência são conferidas com os números medidos, não com os prometidos.",
+    "Digitalizar uma página produz uma imagem, e a camada de texto é refeita a partir das caixas do detector e da transcrição do reconhecedor. A confiança é guardada por linha, então uma digitalização ruim pode ser revisada em vez de aceita em silêncio. A taxa de erro de caractere é medida com um corpus pequeno e redistribuível antes de uma troca de modelo, e uma regressão bloqueia a versão. Nada da página sai da máquina.",
+];
+
+/// Passages in the embedder indexing probe: the production CPU micro-batch
+/// (ADR-0056), so a timed call does the batching indexing does.
+const EMBED_INDEXING_BATCH: usize = 32;
+/// Words a passage of that batch carries at least; the builder adds whole
+/// sentences, so the plan's 160–220 word band holds on both ends: the batch
+/// lands at 190–214 words a passage, ~6.4k words or ~8.3k tokens a call.
+const EMBED_PROBE_MIN_WORDS: usize = 190;
+/// Pairs in the reranker query probe (SPEC-0012-R59).
+const RERANK_PROBE_PAIRS: usize = 16;
+/// Words a reranker passage carries at least (the plan's 120–160 band).
+const RERANK_PROBE_MIN_WORDS: usize = 126;
+/// The production pair-token limit the reranker probe runs at.
+const RERANK_PROBE_MAX_PAIR_TOKENS: usize = 192;
+/// Production's reranker micro-batch on CPU, and the one WebGPU runs at
+/// (SPEC-0012-R59).
+const RERANK_PROBE_CPU_MICRO_BATCH: usize = 4;
+/// Production's reranker micro-batch on WebGPU.
+const RERANK_PROBE_GPU_MICRO_BATCH: usize = 16;
+/// Lines the synthetic OCR page must yield before a provider is timed: fewer
+/// means the probe degraded to a no-op, which records nothing (SPEC-0012-R59).
+const OCR_PROBE_MIN_LINES: usize = 10;
 
 const PROBE_QUERY: &str = "quarterly financial summary and operating margin";
-
-/// Synthetic passages for the reranker probe (10 pairs).
-const PROBE_RERANK_PASSAGES: [&str; 10] = [
-    "Quarterly financial summary covering operating margin and cash flow projections.",
-    "Relatorio trimestral de receitas operacionais e margem liquida.",
-    "Architecture notes on incremental indexing and write-ahead logging.",
-    "Maintenance checklist for local storage and backup verification.",
-    "Meeting minutes on multilingual search relevance and latency budgets.",
-    "Operating margin improved by three percentage points in the third quarter.",
-    "Instructions for configuring local file exclusions and folder watchers.",
-    "Release checklist for desktop installers and checksum verification.",
-    "Summary of quarterly revenue growth across enterprise and desktop tiers.",
-    "Troubleshooting guide for offline document extraction and OCR packs.",
-];
 
 fn provider_id_for(kind: ProviderKind) -> ProviderId {
     match kind {
@@ -289,6 +306,141 @@ const PROBE_SPEC: MeasureSpec = MeasureSpec {
     max_measure_ms: 2_500,
 };
 
+/// Which authored paragraph set a probe sentence comes from.
+#[derive(Clone, Copy)]
+enum ProbeLanguage {
+    /// The English paragraphs.
+    English,
+    /// The Portuguese paragraphs.
+    Portuguese,
+}
+
+/// The sentences of the authored paragraphs in `language`, in reading order.
+fn probe_sentences(language: ProbeLanguage) -> Vec<&'static str> {
+    let paragraphs: &[&'static str] = match language {
+        ProbeLanguage::English => &PROBE_PARAGRAPHS_EN,
+        ProbeLanguage::Portuguese => &PROBE_PARAGRAPHS_PT,
+    };
+    paragraphs
+        .iter()
+        .flat_map(|paragraph| paragraph.split_inclusive('.'))
+        .map(str::trim)
+        .filter(|sentence| !sentence.is_empty())
+        .collect()
+}
+
+/// One probe passage of `min_words` words at least, assembled from the authored
+/// sentences from `seed` onwards, wrapping around the set. Whole sentences keep
+/// the passage readable prose and keep the build deterministic: no random
+/// source, no files, the same batch on every run (SPEC-0012-R59).
+fn probe_passage(sentences: &[&'static str], seed: usize, min_words: usize) -> String {
+    let mut passage = String::new();
+    let mut words = 0;
+    let mut index = seed;
+    while words < min_words && !sentences.is_empty() {
+        if !passage.is_empty() {
+            passage.push(' ');
+        }
+        let sentence = sentences[index % sentences.len()];
+        passage.push_str(sentence);
+        words += sentence.split_whitespace().count();
+        index += 1;
+    }
+    passage
+}
+
+/// The embedder indexing probe: [`EMBED_INDEXING_BATCH`] en/pt passages of
+/// 160–220 words, so one timed call carries ~8–10k tokens the way a window of
+/// stored passages does (SPEC-0012-R59).
+fn indexing_probe_passages() -> Vec<String> {
+    let english = probe_sentences(ProbeLanguage::English);
+    let portuguese = probe_sentences(ProbeLanguage::Portuguese);
+    let mut passages = Vec::with_capacity(EMBED_INDEXING_BATCH);
+    for index in 0..EMBED_INDEXING_BATCH {
+        let (sentences, seed) = if index % 2 == 0 {
+            (&english, index / 2)
+        } else {
+            (&portuguese, index / 2)
+        };
+        passages.push(probe_passage(sentences, seed, EMBED_PROBE_MIN_WORDS));
+    }
+    passages
+}
+
+/// The reranker query probe: [`RERANK_PROBE_PAIRS`] en/pt passages of 120–160
+/// words, scored against [`PROBE_QUERY`] at the production pair-token limit
+/// (SPEC-0012-R59).
+fn reranker_probe_passages() -> Vec<String> {
+    let english = probe_sentences(ProbeLanguage::English);
+    let portuguese = probe_sentences(ProbeLanguage::Portuguese);
+    let mut passages = Vec::with_capacity(RERANK_PROBE_PAIRS);
+    for index in 0..RERANK_PROBE_PAIRS {
+        let (sentences, seed) = if index % 2 == 0 {
+            (&english, index / 2 + 1)
+        } else {
+            (&portuguese, index / 2 + 1)
+        };
+        passages.push(probe_passage(sentences, seed, RERANK_PROBE_MIN_WORDS));
+    }
+    passages
+}
+
+/// Production's reranker options for `provider`, which the probe runs at
+/// (SPEC-0012-R59).
+fn reranker_probe_options(provider: ProviderKind) -> RerankOptions {
+    let micro_batch_size = if provider == ProviderKind::WebGpu {
+        RERANK_PROBE_GPU_MICRO_BATCH
+    } else {
+        RERANK_PROBE_CPU_MICRO_BATCH
+    };
+    RerankOptions {
+        max_pairs: RERANK_PROBE_PAIRS,
+        max_pair_tokens: RERANK_PROBE_MAX_PAIR_TOKENS,
+        micro_batch_size,
+    }
+}
+
+/// Time one OCR provider on the synthetic page, or record nothing when the page
+/// did not yield text.
+///
+/// The first call doubles as the warmup's first run and the text check: a
+/// raster the graph could not read (a mis-scaled page, a detector that found
+/// nothing) would otherwise be timed as the cheapest OCR and win the selection.
+/// Fewer than [`OCR_PROBE_MIN_LINES`] lines — or a failed call — records
+/// nothing and logs the count as `ocr_probe_lines`, counts only (SPEC-0012-R59,
+/// R57, R29).
+fn measure_ocr_probe(
+    spec: &MeasureSpec,
+    mut recognize: impl FnMut() -> std::result::Result<OcrPageText, InferError>,
+) -> Option<Measurement> {
+    match recognize() {
+        Ok(page) if page.lines.len() >= OCR_PROBE_MIN_LINES => {
+            tracing::info!(
+                ocr_probe_lines = page.lines.len(),
+                min_lines = OCR_PROBE_MIN_LINES,
+                "ocr probe page carries text"
+            );
+        }
+        Ok(page) => {
+            tracing::info!(
+                ocr_probe_lines = page.lines.len(),
+                min_lines = OCR_PROBE_MIN_LINES,
+                "ocr probe page carries too little text; not measured"
+            );
+            return None;
+        }
+        Err(_) => {
+            tracing::info!(
+                ocr_probe_lines = 0,
+                min_lines = OCR_PROBE_MIN_LINES,
+                "ocr probe page could not be read; not measured"
+            );
+            return None;
+        }
+    }
+    measure(spec, || recognize().map(|_| ()))
+}
+
 /// A measurement-purpose load: it reports no `ProviderSelected` (R50).
 fn explicit_session(kind: ProviderKind) -> SessionConfig {
     SessionConfig {
@@ -331,11 +483,16 @@ pub(crate) fn run_provider_benchmark(
     let embed_key = selection_key(embed_manifest.manifest(), SelectionComponent::TextEmbedder);
     let embed_rev = embed_key.revision;
     let embed_var = embed_key.variant_id;
+    // The indexing probe is a full production micro-batch of stored-length
+    // passages; the query probe stays batch 1 (SPEC-0012-R59).
+    let indexing_passages = indexing_probe_passages();
+    let indexing_texts: Vec<&str> = indexing_passages.iter().map(String::as_str).collect();
+    let indexing_items = indexing_texts.len() as f64;
     let cpu_embedder =
         registry.load_text_embedder(&embed_manifest, &explicit_session(ProviderKind::Cpu))?;
     let cpu_idx_ms = measure(&PROBE_SPEC, || {
         cpu_embedder
-            .embed_passages(&PROBE_PASSAGES, &cancel)
+            .embed_passages(&indexing_texts, &cancel)
             .map(|_| ())
     })
     .ok_or(InferError::Runtime {
@@ -356,8 +513,7 @@ pub(crate) fn run_provider_benchmark(
         &embed_var,
         Workload::Indexing,
         WorkloadMetric::IndexingThroughput {
-            items_per_second: (PROBE_PASSAGES.len() as f64) * 1000.0
-                / cpu_idx_ms.median_ms().max(0.001),
+            items_per_second: indexing_items * 1000.0 / cpu_idx_ms.median_ms().max(0.001),
         },
         &cpu_idx_ms,
     );
@@ -388,7 +544,7 @@ pub(crate) fn run_provider_benchmark(
         {
             let idx_ms = measure(&PROBE_SPEC, || {
                 gpu_embedder
-                    .embed_passages(&PROBE_PASSAGES, &cancel)
+                    .embed_passages(&indexing_texts, &cancel)
                     .map(|_| ())
             })
             .filter(|_| gpu_embedder.indexing_provider() == ProviderKind::WebGpu);
@@ -404,8 +560,7 @@ pub(crate) fn run_provider_benchmark(
                     &embed_var,
                     Workload::Indexing,
                     WorkloadMetric::IndexingThroughput {
-                        items_per_second: (PROBE_PASSAGES.len() as f64) * 1000.0
-                            / ms.median_ms().max(0.001),
+                        items_per_second: indexing_items * 1000.0 / ms.median_ms().max(0.001),
                     },
                     &ms,
                 );
@@ -442,20 +597,16 @@ pub(crate) fn run_provider_benchmark(
     {
         let key = selection_key(manifest.manifest(), SelectionComponent::FirstComponent);
         let (rev, var) = (key.revision, key.variant_id);
-        let cpu_opts = RerankOptions {
-            max_pairs: PROBE_RERANK_PASSAGES.len(),
-            max_pair_tokens: 192,
-            micro_batch_size: 4,
-        };
-        let gpu_opts = RerankOptions {
-            max_pairs: PROBE_RERANK_PASSAGES.len(),
-            max_pair_tokens: 192,
-            micro_batch_size: 10,
-        };
+        // Production-sized pairs at production's pair-token limit and
+        // micro-batches, not a handful of one-line snippets (SPEC-0012-R59).
+        let pair_passages = reranker_probe_passages();
+        let pairs: Vec<&str> = pair_passages.iter().map(String::as_str).collect();
+        let cpu_opts = reranker_probe_options(ProviderKind::Cpu);
+        let gpu_opts = reranker_probe_options(ProviderKind::WebGpu);
         if let Ok(cpu_rr) = registry.load_reranker(&manifest, &explicit_session(ProviderKind::Cpu))
             && let Some(cpu_ms) = measure(&PROBE_SPEC, || {
                 cpu_rr
-                    .score_pairs(PROBE_QUERY, &PROBE_RERANK_PASSAGES, cpu_opts, &cancel)
+                    .score_pairs(PROBE_QUERY, &pairs, cpu_opts, &cancel)
                     .map(|_| ())
             })
         {
@@ -484,7 +635,7 @@ pub(crate) fn run_provider_benchmark(
                     {
                         let ms = measure(&PROBE_SPEC, || {
                             gpu_rr
-                                .score_pairs(PROBE_QUERY, &PROBE_RERANK_PASSAGES, gpu_opts, &cancel)
+                                .score_pairs(PROBE_QUERY, &pairs, gpu_opts, &cancel)
                                 .map(|_| ())
                         });
                         if let Some(val) = ms {
@@ -521,18 +672,19 @@ pub(crate) fn run_provider_benchmark(
     {
         let key = selection_key(manifest.manifest(), SelectionComponent::FirstComponent);
         let (rev, var) = (key.revision, key.variant_id);
-        // Lightweight synthetic 640x480 white page: exercises the full DB
-        // detector graph without needing any user image.
-        let bytes = vec![255u8; 640 * 480 * 3];
+        // A deterministic 1,200 × 1,600 page of 24 text lines drawn from the
+        // embedded bitmap font: the probe runs detection and recognition over a
+        // whole page and never opens a user image (SPEC-0012-R59).
+        let bytes = crate::probe_page::render_page();
         let page = ImageInput::Rgb8 {
-            width: 640,
-            height: 480,
+            width: crate::probe_page::PAGE_WIDTH,
+            height: crate::probe_page::PAGE_HEIGHT,
             bytes: &bytes,
         };
         if let Ok(cpu_ocr) =
             registry.load_ocr_engine(&manifest, &explicit_session(ProviderKind::Cpu))
-            && let Some(cpu_ms) = measure(&PROBE_SPEC, || {
-                cpu_ocr.recognize_page_detailed(page, &cancel).map(|_| ())
+            && let Some(cpu_ms) = measure_ocr_probe(&PROBE_SPEC, || {
+                cpu_ocr.recognize_page_detailed(page, &cancel)
             })
         {
             record_metric(
@@ -557,8 +709,8 @@ pub(crate) fn run_provider_benchmark(
                         &var,
                     ) =>
                 {
-                    let ms = measure(&PROBE_SPEC, || {
-                        gpu_ocr.recognize_page_detailed(page, &cancel).map(|_| ())
+                    let ms = measure_ocr_probe(&PROBE_SPEC, || {
+                        gpu_ocr.recognize_page_detailed(page, &cancel)
                     });
                     if let Some(val) = ms {
                         record_metric(
@@ -750,6 +902,70 @@ mod measure_tests {
 }
 
 #[cfg(test)]
+mod probe_tests {
+    use super::*;
+    use seeky_core::{OcrLine, OcrPageText};
+    use std::cell::Cell;
+
+    /// A spec whose warmup and measurement end after one call and three
+    /// samples, so the test never spends the production time caps.
+    fn quick_spec() -> MeasureSpec {
+        MeasureSpec {
+            min_warmup_runs: 1,
+            min_warmup_ms: 0,
+            max_warmup_ms: 0,
+            min_samples: 3,
+            min_measure_ms: 0,
+            max_samples: 3,
+            max_measure_ms: 0,
+        }
+    }
+
+    fn page_with_lines(lines: usize) -> OcrPageText {
+        OcrPageText {
+            text: "synthetic line".to_string(),
+            lines: (0..lines)
+                .map(|_| OcrLine {
+                    text: "synthetic line".to_string(),
+                    confidence: None,
+                })
+                .collect(),
+            mean_confidence: None,
+        }
+    }
+
+    // SPEC-0012-R59: a page that came back nearly empty is a degraded probe, and
+    // a no-op would otherwise be timed as the fastest OCR and win the selection.
+    #[test]
+    fn ocr_probe_with_too_few_lines_records_nothing() {
+        let calls = Cell::new(0);
+        let refused = measure_ocr_probe(&quick_spec(), || {
+            calls.set(calls.get() + 1);
+            Ok(page_with_lines(OCR_PROBE_MIN_LINES - 1))
+        });
+        assert!(refused.is_none(), "too few lines records nothing");
+        assert_eq!(calls.get(), 1, "the text check stops before any sample");
+
+        let calls = Cell::new(0);
+        let failed = measure_ocr_probe(&quick_spec(), || {
+            calls.set(calls.get() + 1);
+            Err(InferError::Cancelled)
+        });
+        assert!(failed.is_none(), "a failed warmup records nothing");
+        assert_eq!(calls.get(), 1);
+
+        let calls = Cell::new(0);
+        let measured = measure_ocr_probe(&quick_spec(), || {
+            calls.set(calls.get() + 1);
+            Ok(page_with_lines(OCR_PROBE_MIN_LINES))
+        })
+        .expect("a page with enough text is timed");
+        assert_eq!(measured.samples(), 3);
+        assert!(calls.get() > 1, "the timed runs follow the text check");
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::manifest::parse_manifest;
@@ -825,5 +1041,170 @@ mod tests {
         let first = selection_key(&manifest, SelectionComponent::FirstComponent);
         assert_eq!(first.component, manifest.components[0].name);
         assert_eq!(first.revision, manifest.revision);
+    }
+
+    // SPEC-0012-R59: the indexing probe is the production micro-batch of stored
+    // passages, not eight one-line snippets, and it is the same batch each run.
+    #[test]
+    fn indexing_probe_builds_thirty_two_long_passages() {
+        let passages = indexing_probe_passages();
+        assert_eq!(passages.len(), EMBED_INDEXING_BATCH);
+        let mut total_words = 0;
+        for (index, passage) in passages.iter().enumerate() {
+            let words = passage.split_whitespace().count();
+            assert!(
+                (160..=220).contains(&words),
+                "passage {index} carries {words} words"
+            );
+            total_words += words;
+        }
+        // At ~1.3 tokens per word the call carries ~8k tokens, the 8-10k the
+        // plan asks a representative indexing call to hold.
+        assert!(
+            (6_000..=6_800).contains(&total_words),
+            "the batch carries {total_words} words"
+        );
+
+        assert_eq!(passages, indexing_probe_passages(), "deterministic");
+        let mut distinct = passages.clone();
+        distinct.sort();
+        distinct.dedup();
+        assert_eq!(
+            distinct.len(),
+            passages.len(),
+            "every passage of the batch differs from the others"
+        );
+    }
+
+    // SPEC-0012-R59: the reranker probe is 16 passages of stored-passage length
+    // at production's pair-token limit and micro-batch sizes.
+    #[test]
+    fn reranker_probe_pairs_sixteen_representative_passages() {
+        let passages = reranker_probe_passages();
+        assert_eq!(passages.len(), RERANK_PROBE_PAIRS);
+        for (index, passage) in passages.iter().enumerate() {
+            let words = passage.split_whitespace().count();
+            assert!(
+                (120..=160).contains(&words),
+                "pair {index} carries {words} words"
+            );
+        }
+        assert_eq!(passages, reranker_probe_passages(), "deterministic");
+
+        let cpu = reranker_probe_options(ProviderKind::Cpu);
+        let gpu = reranker_probe_options(ProviderKind::WebGpu);
+        assert_eq!(cpu.micro_batch_size, 4, "production's CPU micro-batch");
+        assert_eq!(gpu.micro_batch_size, 16, "production's GPU micro-batch");
+        assert_eq!(cpu.max_pair_tokens, 192);
+        assert_eq!(gpu.max_pair_tokens, 192);
+        assert_eq!(cpu.max_pairs, RERANK_PROBE_PAIRS);
+        assert_eq!(gpu.max_pairs, RERANK_PROBE_PAIRS);
+    }
+}
+
+#[cfg(all(test, feature = "hw-tests"))]
+mod probe_hw_tests {
+    #![allow(clippy::unwrap_used, clippy::print_stderr)]
+
+    use super::*;
+    use crate::probe_page;
+    use crate::{ModelRegistry, OrtRuntimeConfig, dev_ocr_dir_override};
+    use seeky_core::OcrEngine;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    /// The smallest spec that still yields three samples, so the hardware check
+    /// spends its time on the graph rather than on the production caps.
+    fn quick_spec() -> MeasureSpec {
+        MeasureSpec {
+            min_warmup_runs: 1,
+            min_warmup_ms: 0,
+            max_warmup_ms: 0,
+            min_samples: 3,
+            min_measure_ms: 0,
+            max_samples: 3,
+            max_measure_ms: 60_000,
+        }
+    }
+
+    /// The PP-OCRv6 graph from the development overrides, or `None` to skip.
+    fn ocr_engine() -> Option<Arc<dyn OcrEngine>> {
+        let library = std::env::var_os("SEEKY_ORT_LIB")
+            .map(PathBuf::from)
+            .filter(|path| path.is_file());
+        let (Some(library), Some(model_dir)) = (library, dev_ocr_dir_override()) else {
+            eprintln!("skipping: set SEEKY_ORT_LIB and SEEKY_OCR_DIR");
+            return None;
+        };
+        let cache = std::env::temp_dir().join(format!("seeky-ocr-probe-hw-{}", std::process::id()));
+        let registry = ModelRegistry::init(
+            OrtRuntimeConfig {
+                ort_library_path: library,
+                cache_dir: cache,
+                webgpu_library_path: None,
+            },
+            Arc::new(seeky_core::NoopEventSink),
+        )
+        .expect("initialize ONNX Runtime");
+        let manifest = registry
+            .inspect_manifest(&model_dir, false)
+            .expect("the PP-OCRv6 tiny manifest");
+        Some(
+            registry
+                .load_ocr_engine(&manifest, &SessionConfig::default())
+                .expect("load the OCR engine"),
+        )
+    }
+
+    // SPEC-0012-R59: the synthetic page reaches both halves of the graph — the
+    // detector returns the drawn lines and the recognizer transcribes them — so
+    // the probe cannot time two no-ops.
+    #[test]
+    fn ocr_probe_page_triggers_both_detector_and_recognizer() {
+        let Some(engine) = ocr_engine() else {
+            return;
+        };
+        let bytes = probe_page::render_page();
+        let page = ImageInput::Rgb8 {
+            width: probe_page::PAGE_WIDTH,
+            height: probe_page::PAGE_HEIGHT,
+            bytes: &bytes,
+        };
+        let cancel = CancelToken::new();
+
+        let page_text = engine
+            .recognize_page_detailed(page, &cancel)
+            .expect("recognize the probe page");
+        assert!(
+            page_text.lines.len() >= OCR_PROBE_MIN_LINES,
+            "the detector found {} of {} drawn lines",
+            page_text.lines.len(),
+            probe_page::PAGE_LINES
+        );
+        for line in &page_text.lines {
+            assert!(
+                !line.text.trim().is_empty(),
+                "a detected line came back with no transcript"
+            );
+        }
+        let letters = page_text
+            .text
+            .chars()
+            .filter(|character| character.is_alphanumeric())
+            .count();
+        assert!(
+            letters >= 120,
+            "the recognizer transcribed {letters} characters"
+        );
+
+        // The production gate accepts the page, so a provider is timed on it
+        // rather than recording nothing.
+        let measured = measure_ocr_probe(&quick_spec(), || {
+            engine.recognize_page_detailed(page, &cancel)
+        });
+        assert!(
+            measured.is_some(),
+            "the page passes the text gate, so the OCR probe measures it"
+        );
     }
 }

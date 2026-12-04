@@ -12,6 +12,7 @@ mod embedder;
 mod manifest;
 mod ocr;
 mod ocr_detrec;
+mod probe_page;
 mod provider;
 mod reranker;
 mod runtime;
