@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029). v0.12 adds the per-reason `skipped_reasons` breakdown to `ChannelCoverage` (SPEC-0008-R26/R29, D-0217); no requirement text changes. v0.11 adds the per-reason `truncated_reasons` breakdown to `ChannelCoverage` (ADR-0058 decision 9); no requirement text changes. v0.10 adds R45 at the maintainer's direction (ADR-0058, D-0213); R45 is Implemented. v0.9 R19 Accepted (delegated: llm:gpt-6@revision-unavailable, 2026-12-03, ADR-0029); v0.6 amends R19 at the maintainer's direction (cross-file batch windows, decision log D-0182). v0.8 adds R43-R44 at the maintainer's direction (lane rate and time-remaining estimate, D-0186, D-0187). v0.5 is an additive amendment for [SPEC-0009](SPEC-0009-ocr-asset-pack.md) §7.1 A-3 (an optional `ocr` field on `JobFinished` and the `CapabilityReady` trigger); no requirement text changes |
-| Version | 0.12 |
+| Status | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029). v0.13 adds R46–R49 (OCR backfill trigger, its repair, the aged-priority ready window, lane activity), Accepted (delegated: llm:claude-opus-5-5@5a22418c, 2026-12-04, ADR-0029); R46–R49 are Open. v0.12 adds the per-reason `skipped_reasons` breakdown to `ChannelCoverage` (SPEC-0008-R26/R29, D-0217); no requirement text changes. v0.11 adds the per-reason `truncated_reasons` breakdown to `ChannelCoverage` (ADR-0058 decision 9); no requirement text changes. v0.10 adds R45 at the maintainer's direction (ADR-0058, D-0213); R45 is Implemented. v0.9 R19 Accepted (delegated: llm:gpt-6@revision-unavailable, 2026-12-03, ADR-0029); v0.6 amends R19 at the maintainer's direction (cross-file batch windows, decision log D-0182). v0.8 adds R43-R44 at the maintainer's direction (lane rate and time-remaining estimate, D-0186, D-0187). v0.5 is an additive amendment for [SPEC-0009](SPEC-0009-ocr-asset-pack.md) §7.1 A-3 (an optional `ocr` field on `JobFinished` and the `CapabilityReady` trigger); no requirement text changes |
+| Version | 0.13 (plan [`2026-12-04-indexing-ocr-and-provider-speed`](../plans/2026-12-04-indexing-ocr-and-provider-speed/plan.md)) |
 | Owner | Maintainer |
 | Phase / work packages | Phase 3 — WP-3.1, WP-3.2, WP-3.3, WP-3.6, WP-3.10 |
 | Crates touched | `seeky-engine` (scheduler, lanes, reconcile, governor, instance lock), `seeky-store` (job rows, cache protocol; storage stays SPEC-0006's), `seeky-core` (types, errors, events), `seeky-infer` (sessions, governor hints; intra-batch work is SPEC-0005's) |
@@ -134,6 +134,11 @@ SPEC-0007-R7. New requirements continue from R9.
 | SPEC-0007-R43 | The lane status shall report `throughput_per_s` as the jobs that left the queue (done, skipped, or failed for good; a transient failure deferred to a retry has not left) per wall-clock second over a 10-second sliding window, in the same unit as `pending`, divided by at least one second so a burst never overstates it, and shall report `0` while the lane is idle (nothing pending and nothing in flight), is paused, or has settled nothing in the window; a clock that moves backwards shall not inflate it. | unit `fast_jobs_with_stalls_report_wall_clock_rate_not_per_job_speed`; unit `short_bursts_never_overstate_the_rate`; unit `rate_decays_to_zero_when_nothing_settles`; unit `the_window_forgets_old_settlements`; unit `a_backwards_clock_never_inflates_the_rate`; unit `lane_throughput_counts_jobs_that_left_the_queue_not_deferred_retries`; unit `paused_lane_reports_zero_throughput`; unit `drained_lane_reports_zero_throughput` | Implemented (D-0186) |
 | SPEC-0007-R44 | The lane status shall report `eta_s`, the jobs ready now (pending minus those in backoff) divided by the measured rate and rounded up to whole seconds, only while all of these hold, and `None` otherwise: the lane has been busy for at least 5 s with at least 5 jobs settled in that span; the older and the newer half of that span each settled jobs and neither settled more than twice the other's; the lane is not paused; the reconcile state is `Idle`, so no walk or journal replay can still add jobs; for the semantic lane, the fast lane has no ready jobs; and the result is at most 24 h. | unit `steady_lane_offers_its_rate`; unit `eta_needs_five_seconds_of_observation`; unit `eta_needs_at_least_five_settled_jobs`; unit `eta_is_withheld_when_the_lane_changed_speed`; unit `eta_is_withheld_when_the_lane_just_stalled`; unit `idle_or_clock_skewed_meter_offers_no_steady_rate`; unit `eta_rounds_up_and_needs_a_rate_and_ready_jobs`; unit `eta_beyond_a_day_is_withheld`; unit `steady_lane_reports_jobs_ready_over_its_measured_rate`; unit `thin_evidence_offers_no_estimate`; unit `estimate_is_offered_only_while_the_backlog_is_final` | Implemented (D-0187) |
 | SPEC-0007-R45 | The semantic lane shall embed at most `max_semantic_chunks_per_pass` (provisional 4,000) cache-missing passages per pass, leave the job pending and resumable when more remain, and keep the file's committed lexical passages searchable throughout; a later pass shall continue with the next missing passages, and the file shall be reported as semantically partial until every passage of its chunking has a committed vector. The backfill shall run at the job's existing band or lower, shall yield to interactive search, and shall never duplicate a vector or passage. | unit `semantic_budget_embeds_a_pass_then_resumes`; unit `partial_semantic_coverage_keeps_lexical_results`; unit `semantic_backfill_never_duplicates_a_passage`; integration `semantic_coverage_reaches_complete_over_multiple_passes` | Implemented (ADR-0058) |
+| | **OCR backfill and lane activity (v0.13; plan `2026-12-04-indexing-ocr-and-provider-speed`)** | | |
+| SPEC-0007-R46 | When OCR candidates are re-enqueued because the OCR capability became ready (SPEC-0009-R14), the engine shall enqueue them with the persisted trigger `OcrBackfill` (string form `"OcrBackfill"`) in band 5 with an aging floor of band 4, so an OCR backfill job never outranks a pending text job whose effective priority is below band 4 (bands 0–3, and bulk text that has aged at least one step), at most ties a bulk text job younger than one aging step (the §5.2 tie-break orders them), ages among its own band, and runs once the text backlog drains. Coalescing shall treat `OcrBackfill` as the weakest trigger: it shall never raise an existing pending row's trigger or priority, while a stronger change (user open, user reindex, watcher) on a file with a pending `OcrBackfill` row escalates it as for any trigger (§5.2). `CapabilityReady` stays for model-failure retries. | unit `ocr_backfill_band_ranks_below_bulk_text_even_after_aging`; unit `ocr_backfill_trigger_round_trips_through_its_string_form`; store `coalescing_never_escalates_with_ocr_backfill`; store `user_open_escalates_a_pending_ocr_backfill_row`; integration `startup_with_text_and_ocr_backlog_embeds_text_files_first_before_ocr` | Open |
+| SPEC-0007-R47 | A schema step shall, in one transaction, rewrite every pending semantic job with trigger `CapabilityReady` whose file is an OCR file — it has an OCR provenance row, or its fast-lane job recorded `image_only` (the identity-free part of the SPEC-0009-R14 candidate predicate, because a schema step does not know the active OCR engine) — to trigger `OcrBackfill` and priority 5, leave every other row unchanged (model-failure retries of other files included; a pending retry of an OCR file is demoted with it and still runs, behind text), and bump the schema version, so an older build refuses the database (`SchemaTooNew`) instead of reading a trigger it does not know. The step shall be idempotent and shall land before any code writes `OcrBackfill`. | store `migration_demotes_escalated_ocr_rows_and_keeps_model_retries`; store `ocr_backfill_repair_is_idempotent`; store `previous_schema_upgrades_through_the_ocr_backfill_step` | Open |
+| SPEC-0007-R48 | The ready jobs the scheduler considers for one claim shall be the lane's top `k` jobs by effective (aged) priority over every ready job of that lane, with the §5.2 tie-break, never the top `k` by stored priority; the aging floors used by the store's query shall come from the same definition as the scheduler's (`JobTrigger::aging_floor`). A `claim()` microbenchmark at 100,000 pending rows shall be reported before and after the change. | store `ready_window_orders_by_aged_priority_past_a_full_window_of_lower_stored_priority`; property `ready_window_top_k_equals_full_aged_sort`; microbenchmark of the claim at 100,000 pending rows (before and after) | Open |
+| SPEC-0007-R49 | `LaneStatus` shall carry an optional `activity` naming what the lane's in-flight job is doing now — `Extracting`, `Embedding { done, total }` passages of the current job, or `Ocr { page, total_pages }` — held in memory only, set before each OCR page and each embedding window, and cleared when the job finishes or yields. It shall carry counts only (no path, file name, or text, §5.9), shall be omitted from the serialized status when absent, and shall not change `throughput_per_s` or `eta_s` (R43, R44). | unit `lane_status_reports_ocr_and_embedding_activity_without_paths`; unit `lane_status_without_activity_omits_the_field` | Open |
 
 Status: `Open` → `Implemented` (code and its test merged; the WP is named, for
 example `Implemented (WP-3.1)`) → `Verified` (benchmark gate passed; report
@@ -164,6 +169,11 @@ pub enum JobTrigger {
     /// rule, and no new priority field; re-enqueuing is idempotent per §5.2's
     /// job identity, so a repeated transition cannot duplicate a row.
     CapabilityReady,
+    /// v0.13 (R46): OCR backfill after the OCR capability became
+    /// ready; band 5, aging floor band 4, the weakest trigger in coalescing.
+    /// From v0.13 the capability-ready OCR re-enqueue uses this trigger;
+    /// `CapabilityReady` keeps model-failure retries.
+    OcrBackfill,
 }
 
 pub struct IndexJob {
@@ -305,6 +315,13 @@ pub struct LaneStatus {
     pub throughput_per_s: f32,          // jobs settled per wall-clock second, 10 s window; 0 when idle or paused (R43)
     pub eta_s: Option<u32>,             // ready jobs / steady rate, rounded up; None unless steady and final (R44)
     pub paused: Option<PauseReason>,
+    pub activity: Option<LaneActivity>,  // v0.13 (R49): in-flight job's stage; counts only; omitted when None
+}
+/// v0.13 (R49). Serialized with `stage` as the tag, snake_case.
+pub enum LaneActivity {
+    Extracting,
+    Embedding { done: u32, total: u32 },  // passages of the current job
+    Ocr { page: u32, total_pages: u32 },   // candidate pages of the current file
 }
 pub enum PauseReason {
     UserPaused, BatteryPolicy, MemoryPressure, DiskFull, WritesPaused,
@@ -672,6 +689,7 @@ normally. Nothing older than the committed version is ever written.
 | 2 | other watcher-observed changes |
 | 3 | startup/reconcile differences, and the OCR capability-ready re-enqueue (`CapabilityReady`, v0.5) |
 | 4 | bulk initial scan and full `reindex` |
+| 5 | OCR backfill after the OCR capability became ready (`OcrBackfill`, v0.13, R46) |
 
 Aging subtracts one band per `indexing.jobs.aging_ms` waited, floored at band 0
 for user-triggered jobs and at 1 for bulk jobs, so a bulk job can never outrank a
@@ -680,13 +698,27 @@ indefinitely, which is the intended behavior — the guarantee is that no job
 starves behind jobs of its own or a lower band (R11). Tie-break:
 `(effective_priority, enqueued_at_ms, id)`.
 
+**v0.13: OCR backfill and the ready window.** `OcrBackfill` (band 5)
+is floored at band 4, so it ages among OCR backfill rows only and never
+outranks text work that has aged below band 4; beside bulk text younger than
+one aging step it ties, and the tie-break orders them (R46). The v0.5 choice below put the OCR re-enqueue
+in band 3 with the reconcile floor of band 0; with coalescing keeping the
+oldest `enqueued_at_ms`, every OCR row aged to band 0 within minutes and ran
+ahead of the whole text backlog (plan Context, Group A), which is why WP-3.8's
+"only the priority value changes" fallback was not enough: the floor comes from
+the trigger. Rows that earlier builds escalated are repaired once (R47). The
+scheduler's candidate rows are the aged top `k`, not the stored-priority top
+`k` (R48): a window of `k` rows at a lower stored priority must never hide a row
+that aging has promoted above them.
+
 The v0.5 `CapabilityReady` trigger takes band 3 because §7.1 A-3 adds no band,
 no lane, and no priority field: the re-enqueue is a system-observed
 re-derivation of a file that is already known — the reconcile-difference case —
 not a user action (band 0) or a bulk scan (band 4). That is a choice among the
 existing five bands, not a new mechanism. If WP-3.8's report shows the re-enqueue
 belongs elsewhere, only the `priority` value the enqueuing caller computes
-changes; no field and no new scheduler rule is added.
+changes; no field and no new scheduler rule is added. (v0.13: superseded
+for the OCR re-enqueue by R46, see above.)
 
 **Backoff.** Attempt *n* waits `min(base * 4^(n-1), cap)` with ±20 % seeded jitter
 (the seed is fixed in tests and injected through the fake clock, so tests are
@@ -934,6 +966,13 @@ CPU meters, and the `TextEmbedder` are injected fakes; no test sleeps.
 | `fast_commit_makes_file_findable_by_name_and_words`, `fast_commit_writes_signature_hash_simhash_and_language`, `fast_commit_uses_one_writer_transaction_per_batch` | integration / unit | R16 |
 | `semantic_coverage_requires_every_passage_committed`, `partial_batch_reports_partial_coverage` | unit | R17 |
 | `semantic_budget_embeds_a_pass_then_resumes`, `partial_semantic_coverage_keeps_lexical_results`, `semantic_backfill_never_duplicates_a_passage`, `semantic_coverage_reaches_complete_over_multiple_passes` | unit / integration | R45 |
+| `ocr_backfill_band_ranks_below_bulk_text_even_after_aging`, `ocr_backfill_trigger_round_trips_through_its_string_form` | unit (fake clock) | R46 (v0.13) |
+| `coalescing_never_escalates_with_ocr_backfill`, `user_open_escalates_a_pending_ocr_backfill_row` | store | R46 (v0.13) |
+| `startup_with_text_and_ocr_backlog_embeds_text_files_first_before_ocr` | engine integration (fake clock, OCR, embedder) | R46 (v0.13) |
+| `migration_demotes_escalated_ocr_rows_and_keeps_model_retries`, `ocr_backfill_repair_is_idempotent`, `previous_schema_upgrades_through_the_ocr_backfill_step` | store (upgrade fixture) | R47 (v0.13) |
+| `ready_window_orders_by_aged_priority_past_a_full_window_of_lower_stored_priority` | store (fake clock) | R48 (v0.13) |
+| `ready_window_top_k_equals_full_aged_sort` | property | R48 (v0.13) |
+| `lane_status_reports_ocr_and_embedding_activity_without_paths`, `lane_status_without_activity_omits_the_field` | unit | R49 (v0.13) |
 | `search_completes_while_semantic_batch_is_embedding`; gate S5 | integration / bench | R18 |
 | `window_keeps_each_file_contiguous_in_passage_order`, `small_files_share_one_window`, `window_passes_each_passage_once_and_unmodified`, `window_writes_exactly_the_returned_vectors` | unit (recording fake) | R19 |
 | `companions_commit_in_single_transaction_and_emit_job_finished` | engine integration (shared commit sequence and completion events) | R19 v0.9 |
@@ -1119,6 +1158,8 @@ confirmed by the first reviewer (2026-11-29) and are kept for the record.
 
 | Version | Date | Change |
 |---|---|---|
+| 0.13 | 2026-12-04 | **Accepted (delegated: llm:claude-opus-5-5@5a22418c, 2026-12-04, ADR-0029)**, plan step S1.7 ([review-2](../plans/2026-12-04-indexing-ocr-and-provider-speed/review-2.md)). Fixed at acceptance: R46 and the §5.2 note state the tie with bulk text younger than one aging step instead of "never outranks bands 0–4 at any age"; R47's repair predicate is identity-free (OCR provenance row or an `image_only` fast-lane job), because `reocr_candidates` needs the active OCR identity, which a schema step does not have. R46–R49 stay Open. |
+| 0.13 | 2026-12-04 | **Proposed amendment** (plan `2026-12-04-indexing-ocr-and-provider-speed`, step S1.4). Adds R46 (`JobTrigger::OcrBackfill`, band 5, aging floor 4, weakest in coalescing; supersedes v0.5's band-3 choice for the OCR re-enqueue), R47 (one-time, idempotent schema repair of rows earlier builds escalated to `CapabilityReady`, with a schema version bump before any writer), R48 (the claim window is the aged top `k`, floors from one definition, with a property test and a `claim()` microbenchmark), and R49 (optional, path-free `LaneStatus.activity`; R43/R44 unchanged). §4.1, §4.4, §5.2, and §6.1 follow. Accepted in S1.7 (row above). |
 | 0.12 | 2026-12-03 | **Not-indexed health projection (SPEC-0008-R26/R29, D-0217).** `ChannelCoverage` gains `files_skipped` and `skipped_reasons: Vec<SkippedReasonCount>`; a file with no indexable content counts once under the fast lane's typed `JobErrorKind`, and the breakdown sums to `files_skipped`. Additive fields; no requirement text changes. |
 | 0.11 | 2026-12-03 | **ADR-0058 decision 9 health projection.** `ChannelCoverage` gains `truncated_reasons: Vec<PartialReasonCount>`; each file counts once under its strongest reason, and the breakdown sums to `files_truncated`. Additive field; no requirement text changes. |
 | 0.10 | 2026-12-03 | **ADR-0058 accepted (D-0213).** Adds R45: a per-pass semantic budget of 4,000 cache-missing passages, with the job left pending for the next pass, lexical passages searchable throughout, and no duplicate vectors. §5.4 records the rule; R45 remains Open until the semantic-budget phase. No existing requirement changed. |

@@ -47,7 +47,7 @@ Template: [`_template.md`](_template.md).
 | [0022](0022-permissive-license-gate.md) | Permissive-license gate for code, models, and data | Accepted (amended by 0053) |
 | [0023](0023-multimodal-ready-engine.md) | Multimodal-ready engine; visual retrieval as an optional, gated pack | Accepted |
 | [0024](0024-source-code-indexing-opt-in.md) | Source-code indexing is opt-in; source files are never opened directly | Accepted |
-| [0025](0025-automatic-provider-opt-in-gpu-tier-full-speed.md) | Automatic provider selection, opt-in GPU quality tier, and full-speed indexing (amends 0016) | Accepted (amended by 0053) |
+| [0025](0025-automatic-provider-opt-in-gpu-tier-full-speed.md) | Automatic provider selection, opt-in GPU quality tier, and full-speed indexing (amends 0016) | Accepted (amended by 0053; decision 1 refined by 0061) |
 | [0026](0026-model-verified-evaluation-judgments.md) | Model-verified evaluation judgments (amends 0021) | Accepted (amended by 0028) |
 | [0027](0027-progressive-reranking-budget.md) | Progressive reranking with its own latency budget | Accepted |
 | [0028](0028-hosted-drafting-for-synthetic-corpora.md) | Hosted-model drafting of evaluation data for synthetic corpora (amends 0021, 0026) | Accepted |
@@ -75,10 +75,12 @@ Template: [`_template.md`](_template.md).
 | [0050](0050-opt-in-cuda-acceleration-pack-in-1-0.md) | Release 1.0 offers an opt-in NVIDIA CUDA acceleration pack (amends 0016, 0022, 0025, 0038, 0042) | Superseded by 0053 |
 | [0051](0051-progressive-ranking-default.md) | MMR is off in the 1.0 progressive default (supersedes the MMR part of 0048/SPEC-0010; the fusion candidate remains unselected) | Accepted (delegated: llm:deepseek-flash@2026-11-30, ADR-0029) |
 | [0052](0052-network-roots-are-refused.md) | Network (UNC and device) roots are refused | Accepted (maintainer decision, 2026-11-30) |
-| [0053](0053-webgpu-replaces-cuda.md) | WebGPU replaces CUDA as the 1.0 GPU acceleration path (supersedes 0050) | Accepted (maintainer direction, 2026-11-30; decision 10 throughput criterion superseded by 0057) |
+| [0053](0053-webgpu-replaces-cuda.md) | WebGPU replaces CUDA as the 1.0 GPU acceleration path (supersedes 0050) | Accepted (maintainer direction, 2026-11-30; decision 10 throughput criterion superseded by 0057; decision 7 refined by 0061) |
 | [0054](0054-query-class-weighted-fusion-default.md) | Query-class-weighted RRF (`u0b-cand-b`) as the 1.0 progressive fusion default (supersedes progressive fusion part of 0035/0051) | Accepted (maintainer decision, 2026-12-01) |
 | [0055](0055-strict-boolean-and-phrase-search.md) | Strict Boolean and exact-phrase search (amends SPEC-0010 R14) | Accepted (maintainer decision, 2026-12-01) |
 | [0056](0056-indexing-batch-window-default.md) | Indexing batch window default: 128 passages, 32,768 tokens (by the batch sweep) | Accepted (maintainer-directed, 2026-12-01) |
 | [0057](0057-webgpu-pack-ships-at-measured-ratio.md) | The WebGPU pack ships in 1.0 at the measured 1.65× indexing ratio (supersedes 0053 decision 10's 2.0× criterion) | Accepted (maintainer decision, 2026-12-01) |
-| [0058](0058-large-document-work-budgets.md) | Large documents use per-format work budgets and bounded partial coverage | Accepted (maintainer decision, 2026-12-03) |
+| [0058](0058-large-document-work-budgets.md) | Large documents use per-format work budgets and bounded partial coverage | Accepted (maintainer decision, 2026-12-03; OCR pass bound and continuation priority superseded in part by 0060) |
 | [0059](0059-plan-driven-change-process.md) | Plan-driven change process (supersedes 0017 decision 1 and 0029 decisions 3 and 6) | Accepted (maintainer decision, 2026-12-04) |
+| [0060](0060-incremental-ocr-passes.md) | An OCR pass ends at a wall-clock budget (supersedes in part 0058 decisions 2 and 7) | Accepted (delegated: llm:claude-opus-5-5@5a22418c, 2026-12-04, ADR-0029) |
+| [0061](0061-speed-test-methodology-and-auto-tie-rule.md) | Provider speed tests measure a stable median, and a tie keeps CPU (refines 0053 decision 7, 0025 decision 1) | Accepted (delegated: llm:claude-opus-5-5@5a22418c, 2026-12-04, ADR-0029) |

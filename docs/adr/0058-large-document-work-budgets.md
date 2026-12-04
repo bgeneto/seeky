@@ -1,6 +1,7 @@
 # ADR-0058 — Large documents use per-format work budgets and bounded partial coverage
 
-- **Status:** Accepted (maintainer decision, 2026-12-03)
+- **Status:** Accepted (maintainer decision, 2026-12-03); the OCR pass bound in decision 2 and the
+  continuation priority in decision 7 are superseded in part by [ADR-0060](0060-incremental-ocr-passes.md)
 - **Date:** 2026-12-03
 - **Amends:** the provisional limit stack in
   [SPEC-0008](../specs/SPEC-0008-document-extraction.md) §4.5 and its

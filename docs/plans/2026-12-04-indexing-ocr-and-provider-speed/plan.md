@@ -1,7 +1,7 @@
 # Indexing responsiveness, OCR scheduling, status UX, and provider speed test
 
-- **Status:** approved
-- **Owner:** unassigned
+- **Status:** in progress
+- **Owner:** claude-opus-5-5
 - **Approved:** llm:claude-opus-5-5@2ec1c841, 2026-12-04
 - **Updated:** 2026-12-04
 - **Branch:** `plan/2026-12-04-indexing-ocr-and-provider-speed`
@@ -9,8 +9,17 @@
 
 ## Current state
 
-- **Next:** S1.1: write ADR-0060.
-- **Work in progress:** none.
+- **Next:** S2.1: add `JobTrigger::OcrBackfill` and `BAND_OCR_BACKFILL`
+  with its string form and aging floor, no writer yet (SPEC-0007-R46). Wave 1
+  is complete and ready for its PR: open it from this branch with the
+  specs index rows from [`review-2.md`](review-2.md) §5 in its description
+  (shared file, AGENTS.md §4.6); the ADR index rows are already on the
+  branch.
+- **Work in progress:** none. ADR-0060 and ADR-0061 are Accepted
+  (delegated, D20); SPEC-0012 v0.11 (R55–R60, Open), SPEC-0007 v0.13
+  (R46–R49, Open), SPEC-0009 v0.7 (R31–R34, Open), and SPEC-0014 v0.18
+  (R101–R102, Open) are accepted with their status lines, notes, and
+  changelogs in final form. SPEC-0012-R49 reads Superseded by R55.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:** the field evidence was measured at baseline
   commit `716b0236`; the acceptance review ([`review-1.md`](review-1.md) §2)
@@ -197,8 +206,10 @@ Files: `crates/seeky-core/src/indexing.rs`, `crates/seeky-store/src/ocr.rs`,
    `UserReindex`, or `Watcher` change on a scanned PDF keeps its own band
    (0–2), so a newly dropped scan is still OCR'd promptly.
 3. **One-time repair** (schema step, one transaction, idempotent): pending
-   semantic rows with `trigger = 'CapabilityReady'` whose file is a current
-   OCR candidate become `OcrBackfill`, priority 5; model-failure retries are
+   semantic rows with `trigger = 'CapabilityReady'` whose file is an OCR file
+   (an OCR provenance row or an `image_only` fast-lane job; the schema step
+   cannot evaluate the identity-dependent candidate predicate, D20) become
+   `OcrBackfill`, priority 5; model-failure retries of other files are
    untouched.
 4. **Aged-priority ready window.** `ready`/`ready_semantic` order by
    `MAX(priority - (:now - enqueued_at) / :aging_ms, <floor by trigger>)`,
@@ -301,13 +312,13 @@ green commit with `Plan: 2026-12-04-indexing-ocr-and-provider-speed` and
 
 ### Wave 1 — Records: ADR-0060 and spec amendments
 
-- [ ] S1.1 Write ADR-0060 "Incremental OCR passes" (supersedes ADR-0058's OCR per-pass default only; hidden setting `ocr.max_pass_ms` provisional 10_000, clamped to 1_000–120_000, with at least one page; page cap kept as a ceiling; the resume cursor is ADR-0058 item 7 conformance, cited not re-decided; values confirmed by the S4.5 bench report); add it to the ADR index; ADR-0058's status line gets "Superseded in part by ADR-0060".
-- [ ] S1.2 Write ADR-0061 "Speed-test methodology and the `Auto` tie rule" (refines ADR-0053 item 7 / ADR-0025 item 1: time-bounded warmup, median of at least 3 samples, IQR-overlap or below-`auto_min_improvement` is a tie, CPU wins ties); add it to the ADR index and a "Refined by ADR-0061" note on ADR-0053. Use the next free numbers if 0060/0061 are taken.
-- [ ] S1.3 Amend SPEC-0012: R49 per-component workloads (`QueryOnly`, `IndexingOnly`, `QueryAndIndexing`; only a shared-session dual-workload component can produce `WorkloadSplit`); R52 paused hybrid and resume rebuild; R50 or a new R55 for probe representativeness, warmup/median with cap precedence, lane isolation, and the tie rule per ADR-0061. §6.1 test names from Wave 3.
-- [ ] S1.4 Amend SPEC-0007: §5.2/R11 `JobTrigger::OcrBackfill` (band 5, aging floor 4) and the repair of escalated rows; §5.3 ready window ordered by aged priority; optional path-free `LaneStatus.activity`. R43/R44 unchanged. §6.1 test names from Waves 2 and 4.
-- [ ] S1.5 Amend SPEC-0009: R14 idempotent re-enqueue without escalation; §4.5/R18/R25 per ADR-0060; R22 a pause or the benchmark guard stops a pass between pages as a counted partial (pages done are committed; cancellation still discards); Q9 resolved by `OcrBackfill`.
-- [ ] S1.6 Amend SPEC-0014: the v2 status bar projection (states of WS-6, en/pt, no fabricated counts, never a file path; the explicit root reindex names the root only).
-- [ ] S1.7 Acceptance review of ADR-0060, ADR-0061, and the four amendments by a separate session that wrote none of them, preferably another model family (ADR-0029, Q1); record the verdict in Decisions and set the records to Accepted.
+- [x] S1.1 Write ADR-0060 "Incremental OCR passes" (supersedes ADR-0058's OCR per-pass default only; hidden setting `ocr.max_pass_ms` provisional 10_000, clamped to 1_000–120_000, with at least one page; page cap kept as a ceiling; the resume cursor is ADR-0058 item 7 conformance, cited not re-decided; values confirmed by the S4.5 bench report); add it to the ADR index; ADR-0058's status line gets "Superseded in part by ADR-0060".
+- [x] S1.2 Write ADR-0061 "Speed-test methodology and the `Auto` tie rule" (refines ADR-0053 item 7 / ADR-0025 item 1: time-bounded warmup, median of at least 3 samples, IQR-overlap or below-`auto_min_improvement` is a tie, CPU wins ties); add it to the ADR index and a "Refined by ADR-0061" note on ADR-0053. Use the next free numbers if 0060/0061 are taken.
+- [x] S1.3 Amend SPEC-0012: R49 per-component workloads (`QueryOnly`, `IndexingOnly`, `QueryAndIndexing`; only a shared-session dual-workload component can produce `WorkloadSplit`); R52 paused hybrid and resume rebuild; R50 or a new R55 for probe representativeness, warmup/median with cap precedence, lane isolation, and the tie rule per ADR-0061. §6.1 test names from Wave 3.
+- [x] S1.4 Amend SPEC-0007: §5.2/R11 `JobTrigger::OcrBackfill` (band 5, aging floor 4) and the repair of escalated rows; §5.3 ready window ordered by aged priority; optional path-free `LaneStatus.activity`. R43/R44 unchanged. §6.1 test names from Waves 2 and 4.
+- [x] S1.5 Amend SPEC-0009: R14 idempotent re-enqueue without escalation; §4.5/R18/R25 per ADR-0060; R22 a pause or the benchmark guard stops a pass between pages as a counted partial (pages done are committed; cancellation still discards); Q9 resolved by `OcrBackfill`.
+- [x] S1.6 Amend SPEC-0014: the v2 status bar projection (states of WS-6, en/pt, no fabricated counts, never a file path; the explicit root reindex names the root only).
+- [x] S1.7 Acceptance review of ADR-0060, ADR-0061, and the four amendments by a separate session that wrote none of them, preferably another model family (ADR-0029, Q1); record the verdict in Decisions and set the records to Accepted.
 
 **Acceptance:** ADR-0060, ADR-0061, and the amendments Accepted; every new requirement
 names its tests in §6.1 with status Specified, so implementation waves can
@@ -329,12 +340,15 @@ a database escalated by earlier builds is repaired once.
 **Tests:** `ocr_backfill_band_ranks_below_bulk_text_even_after_aging`,
 `ocr_backfill_trigger_round_trips_through_its_string_form` (seeky-core);
 `reocr_candidates_skips_files_already_pending_in_active_generation`,
+`repeated_capability_ready_rewrites_no_pending_row`,
 `coalescing_never_escalates_with_ocr_backfill`,
+`user_open_escalates_a_pending_ocr_backfill_row`,
 `migration_demotes_escalated_ocr_rows_and_keeps_model_retries`,
+`ocr_backfill_repair_is_idempotent`,
+`previous_schema_upgrades_through_the_ocr_backfill_step`,
 `ready_window_orders_by_aged_priority_past_a_full_window_of_lower_stored_priority`,
 `ready_window_top_k_equals_full_aged_sort` (property test)
-(seeky-store, plus the schema upgrade and idempotence tests and the
-`claim()` microbenchmark);
+(seeky-store, plus the `claim()` microbenchmark at 100,000 pending rows);
 `startup_with_text_and_ocr_backlog_embeds_text_files_first_before_ocr`
 (seeky-engine, fake clock, OCR, and embedder).
 
@@ -358,16 +372,26 @@ threshold) and medians stay within ±10%.
 `ocr_indexing_only_auto_respects_battery_and_background_gpu_policy`,
 `paused_speed_test_followed_by_resume_uses_measured_webgpu_for_indexing`,
 `paused_indexing_builds_no_accelerator_session`,
-`reranker_query_only_auto_never_evaluates_indexing` (seeky-engine);
+`reranker_query_only_auto_never_evaluates_indexing`,
+`ocr_cpu_session_takes_the_governor_indexing_threads`,
+`ocr_reloads_when_the_gpu_policy_changes_its_provider` (seeky-engine);
 `measure_median_ms_ignores_single_outlier_spike`,
 `measure_median_ms_honors_warmup_and_budget_caps`,
 `measure_median_ms_keeps_three_samples_when_time_cap_hits_first`,
 `auto_treats_overlapping_iqrs_as_a_cpu_tie`,
-`synthetic_ocr_probe_page_has_high_contrast_text_bands` (seeky-infer);
+`record_without_spread_is_judged_by_threshold_only`,
+`measurement_file_without_spread_still_loads`,
+`unparseable_measurement_file_means_not_measured`,
+`synthetic_ocr_probe_page_has_high_contrast_text_bands`,
+`ocr_probe_with_too_few_lines_records_nothing` (seeky-infer or
+seeky-core, where the code lives);
 `benchmark_providers_quiesces_and_restores_scheduler_without_persisting_user_pause`,
-`ocr_pass_commits_completed_pages_when_benchmark_guard_is_taken` (seeky-engine);
-`ocr_probe_page_triggers_both_detector_and_recognizer` (`hw-tests`); a
-measurement-file upgrade test from the previous format.
+`ocr_pass_commits_completed_pages_when_benchmark_guard_is_taken`,
+`speed_test_runs_contended_after_the_wait_bound`,
+`provider_report_marks_a_tie_per_workload`,
+`speed_test_log_carries_counts_and_timings_only` (seeky-engine);
+`ocr_probe_page_triggers_both_detector_and_recognizer` (`hw-tests`).
+The names are SPEC-0012 v0.11 §6.1 (R55–R60).
 
 ### Wave 4 — Incremental OCR passes and lane activity (WS-5)
 
@@ -385,9 +409,14 @@ committed page drops (report in `docs/benchmarks/results/`).
 `resumed_ocr_pass_never_rasterizes_committed_pages` (counting fake raster
 source), `changed_identity_or_content_falls_back_to_raster_hash_reuse`,
 `ocr_pass_paused_mid_pass_commits_completed_pages`,
-`lane_status_reports_ocr_and_embedding_activity_without_paths`
-(seeky-engine); `laneView` maps `ocr` and `embedding` activity
-(`apps/desktop/tests/unit/`); `npm run i18n:check`.
+`ocr_pass_always_commits_at_least_one_page`,
+`ocr_max_pass_ms_is_clamped_and_defaults_when_malformed`,
+`ocr_pass_yields_to_an_active_query_between_pages`,
+`lane_status_reports_ocr_and_embedding_activity_without_paths`,
+`lane_status_without_activity_omits_the_field`
+(seeky-engine); `lane_view_maps_ocr_and_embedding_activity`,
+`lane_activity_line_keeps_the_engine_rate` (SPEC-0014-R102,
+`apps/desktop/tests/unit/`); `npm run i18n:check`.
 
 ### Wave 5 — The v2 status bar (WS-6)
 
@@ -397,7 +426,17 @@ source), `changed_identity_or_content_falls_back_to_raster_hash_reuse`,
 **Acceptance:** the footer never sticks on "Watching · applying changes…"
 during bulk indexing; it shows paused, scanning, fast, OCR, and embedding
 states and switches to "N files searchable" when caught up.
-**Tests:** `statusBarView` table tests (`apps/desktop/tests/unit/`);
+**Tests:** `status_bar_reindex_names_the_root_only`,
+`status_bar_paused_is_neutral_with_remaining_count`,
+`status_bar_scanning_shows_the_checked_count`,
+`status_bar_fast_lane_shows_remaining_files`,
+`status_bar_ocr_shows_page_progress`,
+`status_bar_embedding_shows_truncated_coverage`,
+`status_bar_embedding_without_coverage_omits_the_percentage`,
+`status_bar_idle_shows_issue_or_searchable_count`,
+`status_bar_follows_the_state_order`,
+`status_bar_never_shows_a_path_or_unreported_count`
+(SPEC-0014-R101, `apps/desktop/tests/unit/`);
 `npm run build`, `format:check`, `theme:check`, `i18n:check`, `test:unit`.
 
 ## Affected files and modules
@@ -463,6 +502,118 @@ Each wave lands as its own PR from the plan branch and reverts on its own.
 | Q3 | Is `ocr.max_pass_ms` user-visible in Settings? | hidden setting; Settings control | **Answered (D12):** hidden, clamped to 1,000–120,000 ms, until the S4.5 report says a single default does not fit | S4.2 |
 
 ## Decisions
+
+### D20 — Wave 1 records accepted with fixes (2026-12-04, S1.7)
+
+- By: llm:claude-opus-5-5 (delegated acceptance reviewer, ADR-0029;
+  [`review-2.md`](review-2.md)), a separate session that wrote none of the
+  records; same model family as their author (another family was not
+  available in this session).
+- Options: accept; return to the author
+- Chosen: accept ADR-0060, ADR-0061, SPEC-0012 v0.11, SPEC-0007 v0.13,
+  SPEC-0009 v0.7, and SPEC-0014 v0.18 as reviewed at `5a22418c`, with six
+  small fixes made at acceptance: (1) SPEC-0007-R47's repair predicate is
+  identity-free (OCR provenance row or `image_only` fast-lane job), because
+  `reocr_candidates` takes the active OCR identity and a schema step has
+  none; a pending model retry of an OCR file is demoted with it; WS-4 item
+  3 follows. (2) SPEC-0007-R46 and its §5.2 note state the tie with bulk
+  text younger than one aging step (review-1 N5) instead of "never outranks
+  bands 0–4 at any age". (3) SPEC-0009-R32 counts the page cap in attempted
+  pages, as `OcrPass::run` does. (4) SPEC-0012 R4, R43, and R48 carry a note
+  that R58 adds the IQR condition (R48 said `NotFasterThanCpu` is used
+  *only* below the threshold). (5) ADR-0060 also names ADR-0058 decision 7's
+  "next page range at bulk priority" clause as superseded (a stopped pass
+  keeps its job pending with its trigger and priority, as the code does)
+  and lists cancellation as SPEC-0009-R25 does; the "Specs to amend"
+  bullets of both ADRs name the amendments that were made. (6) ADR-0025's
+  status line and index row note ADR-0061's refinement of its decision 1.
+  No hard stop.
+- Revert: set the records back to Proposed/draft wording and reopen S1.7.
+
+### D19 — SPEC-0014 v0.18 shape (2026-12-04)
+
+- By: claude-opus-5-5
+- Options: amend R35 or the v1 status rows; add R101–R102 as Open in a new
+  §3.7
+- Chosen: §3.7 with R101 (status bar) and R102 (lane activity line), as for
+  the other specs. The WS-6 table became an ordered rule list, because
+  several of its states can hold at once (paused with a walking reconcile,
+  fast and semantic lanes both busy) and the plan did not say which wins;
+  the order follows the table. Paused with nothing pending falls through
+  to the idle states. `{pct}` is the summed passage ratio across roots, the
+  same counts R32 shows per root, truncated as R32 requires; the plan's
+  `displayRatio` is the existing helper for that. Ten R101 and two R102
+  test names replace the plan's unnamed "table tests".
+- Revert: drop §3.7 and its rows before S1.7.
+
+### D18 — SPEC-0009 v0.7 shape (2026-12-04)
+
+- By: claude-opus-5-5
+- Options: edit R14, R25, and R30 in place; add R31–R34 as Open with
+  "on acceptance" notes on the rows they change
+- Chosen: R31–R34, as D16 and D17 did; R14, R25, and R30 stay Implemented
+  and true of today's code. One edit is in force at once: §4.5's page-cap
+  key now reads `ocr.max_pages_per_pass`, the key the code reads (D14), a
+  documentation fix rather than a behavior change. R32 carries the plan's
+  "yield to queries between pages" (WS-5 item 2), which had no test; three
+  test names were added (at least one page, clamp, query yield), plus
+  `repeated_capability_ready_rewrites_no_pending_row` for R31. Q9 is marked
+  resolved by SPEC-0007-R46.
+- Revert: drop the v0.7 rows and notes before S1.7; keep the key fix.
+
+### D17 — SPEC-0007 v0.13 shape (2026-12-04)
+
+- By: claude-opus-5-5
+- Options: amend R11's text; add R46–R49 as Open
+- Chosen: new R46–R49, as D16 did for SPEC-0012, because R11 is Implemented
+  and still true (aging and determinism are unchanged; R48 only fixes which
+  rows are candidates). The repair is its own requirement (R47) because it
+  is a persisted-format change with an upgrade and idempotence test, now
+  named. `user_open_escalates_a_pending_ocr_backfill_row` was added so
+  "weakest in coalescing" cannot be implemented as "never escalates";
+  `lane_status_without_activity_omits_the_field` covers the additive
+  payload. The plan's "§5.3 ready window" is in §5.2, where priority and
+  the tie-break live. `reocr_candidates_skips_files_already_pending_in_active_generation`
+  belongs to SPEC-0009-R14 (S1.5).
+- Revert: drop the v0.13 rows and notes before S1.7.
+
+### D16 — SPEC-0012 v0.11 shape (2026-12-04)
+
+- By: claude-opus-5-5
+- Options: edit the text of Implemented R4, R43, R48, R49, R52; add new
+  requirements that supersede or refine them
+- Chosen: new R55–R60 (Open), as v0.10 did for R52–R54. Editing an
+  Implemented row's text would make it claim behavior the code does not
+  have yet. R49 is marked superseded by R55 and R52's paused sentence by
+  R56, "on acceptance"; R4/R43/R48 keep their text and R58 adds the IQR
+  condition. Nine test names were added to Wave 3 where the plan named
+  none (governor threads, OCR reload, spread-less records, unparseable file,
+  log privacy, report tie, short OCR probe, contended run); the guard test
+  keeps the reviewer's name
+  `ocr_pass_commits_completed_pages_when_benchmark_guard_is_taken`.
+- Revert: drop the v0.11 section and the two status notes before S1.7.
+
+### D15 — ADR-0061 details beyond the plan (2026-12-04)
+
+- By: claude-opus-5-5
+- Options: leave these to SPEC-0012; state them in the ADR
+- Chosen: the ADR states three rules the plan implied but did not fix,
+  because each changes what `Auto` does: an OCR probe that recognizes fewer
+  than 10 lines fails the measurement instead of recording a no-op; a record
+  from an older build (no spread) is judged by the threshold alone; a tie
+  is reported as `NotFasterThanCpu`, so no new refusal variant is added.
+- Revert: amend ADR-0061 before acceptance (S1.7).
+
+### D14 — ADR-0060 names the page-cap key the code reads (2026-12-04)
+
+- By: claude-opus-5-5
+- Options: follow SPEC-0009 §4.5's `ocr.max_ocr_pages_per_pass`; follow the
+  code's `ocr.max_pages_per_pass` (with the retired `ocr.max_pages_per_file`
+  fallback)
+- Chosen: the code's key, because renaming it would drop a stored setting;
+  the spec is lower in precedence than the ADR being written, and S1.5
+  corrects SPEC-0009 §4.5 to the key the code reads.
+- Revert: rename in a later step with a fallback read of both keys.
 
 ### D13 — Wave 6 split out (2026-12-04, acceptance review, Q2)
 
@@ -611,3 +762,10 @@ Each wave lands as its own PR from the plan branch and reverts on its own.
   (downgrade statement, Wave 2 order, pause/guard partial path, ADR-0061 for
   the tie rule, window property test and microbenchmark, Wave 6 split out,
   S4.3 split); Q1–Q3 answered; status `approved`.
+- 2026-12-04 — claude-opus-5-5 — took ownership; S1.1: ADR-0060 "An OCR pass ends at a wall-clock budget" written (Proposed), ADR index row added, ADR-0058 status line notes the proposed partial supersession (D14). Next: S1.2.
+- 2026-12-04 — claude-opus-5-5 — S1.2: ADR-0061 "Provider speed tests measure a stable median, and a tie keeps CPU" written (Proposed), ADR index row added, ADR-0053 status line notes the proposed refinement (D15). Next: S1.3.
+- 2026-12-04 — claude-opus-5-5 — S1.3: SPEC-0012 v0.11 proposed: R55–R60 (component workloads, paused selection, ADR-0061 harness and tie rule, probes, lane guard), R49 and R52's paused sentence marked superseded on acceptance, §5.3/§5.16 notes, 22 §6.1 rows, changelog (D16). Next: S1.4.
+- 2026-12-04 — claude-opus-5-5 — S1.4: SPEC-0007 v0.13 proposed: R46 `OcrBackfill`, R47 schema repair, R48 aged top-k window, R49 `LaneStatus.activity`; §4.1, §4.4, §5.2 notes, 7 §6.1 rows, changelog (D17). Next: S1.5.
+- 2026-12-04 — claude-opus-5-5 — S1.5: SPEC-0009 v0.7 proposed: R31 idempotent `OcrBackfill` re-enqueue, R32 `ocr.max_pass_ms` budget, R33 resume cursor, R34 pause and guard as counted partials; §4.5 key corrected to `ocr.max_pages_per_pass` and `ocr.max_pass_ms` added; §5.2 note; Q9 resolved; 6 §6.1 rows; changelog (D18). Next: S1.6.
+- 2026-12-04 — claude-opus-5-5 — S1.6: SPEC-0014 v0.18 proposed: §3.7 R101 (`statusBarView` in a fixed state order, en/pt strings, no paths or invented counts) and R102 (lane activity line, real rate kept); §4.9 and 12 §6.1 rows; changelog (D19). Records for Wave 1 are written. Next: S1.7 review.
+- 2026-12-04 — llm:claude-opus-5-5 — S1.7: delegated acceptance review ([`review-2.md`](review-2.md)) of `5a22418c`: ADR-0060, ADR-0061, and the four spec amendments Accepted with six fixes (D20); no hard stop. Wave 1 done. Next: S2.1, and the Wave 1 PR.
