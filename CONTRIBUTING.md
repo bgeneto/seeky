@@ -5,26 +5,30 @@ described in full in [`AGENTS.md`](AGENTS.md). This page is the short version.
 
 ## Workflow
 
-Seeky uses **Spec-Driven Development** plus **Benchmark-Driven Development
-(BmDD)** ([ADR-0017](docs/adr/0017-spec-and-benchmark-driven-development.md)):
+Seeky is **plan-driven** and **benchmark-driven**
+([ADR-0059](docs/adr/0059-plan-driven-change-process.md),
+[ADR-0017](docs/adr/0017-spec-and-benchmark-driven-development.md)):
 
-1. Pick a work package from the
-   [implementation plan](docs/archive/plans/seeky-implementation-plan.md).
-2. Implement against an **Accepted** spec in [`docs/specs/`](docs/specs/README.md);
-   write one first if it does not exist.
-3. Write tests first; reference requirement IDs. A bug fix needs a regression
-   test, a refactor keeps existing tests unchanged, and tests are hermetic and
-   hardware-free by default (full rules: [`AGENTS.md`](AGENTS.md) §6 Tests).
-4. Attach a benchmark report when quality or performance can change
+1. **See what is going on.** Open plans live in
+   [`docs/plans/`](docs/plans/README.md), each with a status and a
+   **Current state** that says what is next.
+2. **Obvious local fix?** Fix it directly on `main` with a regression test.
+   Anything larger — a refactor, an architectural change, more than three
+   files, a dependency, a public contract, a default, or work that is hard to
+   undo — needs a plan first ([`AGENTS.md`](AGENTS.md) §4.1–§4.2).
+3. **Write the plan** in `docs/plans/<YYYY-MM-DD>-<slug>/plan.md` from
+   [`_template.md`](docs/plans/_template.md), and get it approved
+   (maintainer or delegated reviewer). When it hits a limit set by an
+   Accepted ADR or spec, it supersedes the ADR or amends the spec.
+4. **Work it one step per commit**: tests first, then the smallest change,
+   then the checks below. Each commit ticks its step, rewrites the plan's
+   **Current state**, and adds a log line, so anyone can resume it.
+5. **Prove it**: a benchmark report when quality or performance can change
    ([methodology](docs/benchmarks/methodology.md)).
-5. Record decisions as ADRs in [`docs/adr/`](docs/adr/README.md).
-6. Record progress in the same commit as the work: the work package's row in
-   the plan's [§15.3](docs/archive/plans/seeky-implementation-plan.md#153-work-packages),
-   the spec's requirement status, and `CHANGELOG.md` (full checklist:
-   [`AGENTS.md`](AGENTS.md#4-how-to-work-the-sdd--bmdd-loop) §4 step 8).
-
-Bug fixes, behavior-preserving refactors, docs, and tooling do not need a spec
-or a plan row, but still get a `CHANGELOG.md` entry when someone would notice.
+6. **Record it** in the same commit: `CHANGELOG.md` when someone would
+   notice, the spec's requirement status when specified behavior changed, and
+   an ADR when a default or rule changed (full Definition of Done:
+   [`AGENTS.md`](AGENTS.md) §8).
 
 ## Setup (PoC)
 
@@ -56,9 +60,10 @@ cargo clippy --workspace --all-targets --features hw-tests -- -D warnings
 cargo test --workspace
 cargo deny check             # bans, licenses, advisories, sources
 
-# the two internal checkers (stdlib Python, offline)
+# the internal record checkers (stdlib Python, offline)
 python tools/spec-tests/spec_tests.py --check
 python -m unittest discover -s tools/spec-tests/tests
+python -m unittest discover -s tools/plan-status/tests
 
 cd apps\desktop
 npm run build
@@ -91,7 +96,9 @@ out Git LFS assets when compiling the shell, creates `apps/desktop/dist` for
 
 Commit each logically complete step as soon as all checks pass, tests
 together with the code they cover, and push; never leave finished work
-uncommitted or commit a red tree. Stage explicit paths of your own changes,
+uncommitted or commit a red tree to `main` (unfinished plan work goes to a
+pushed `wip` commit on its `plan/<slug>` branch, [`AGENTS.md`](AGENTS.md)
+§4.7). Stage explicit paths of your own changes,
 never `git add -A`, and keep one logical change per commit (full rules:
 [`AGENTS.md`](AGENTS.md) §9).
 
@@ -105,9 +112,15 @@ bench(rerank): bake-off report for multilingual cross-encoders
 docs(adr): 0023 lock budgets v1
 ```
 
-Commits that belong to a work package or spec end with a trailer such as
-`Refs: WP-0.2, SPEC-0001`, so `git log --grep "WP-0.2"` lists the whole
-work package ([`AGENTS.md`](AGENTS.md) §9).
+Commits that belong to a plan end with trailers naming the plan and the
+steps they complete, so `git log --grep "Plan: <slug>"` lists the whole plan
+([`AGENTS.md`](AGENTS.md) §9):
+
+```text
+Plan: 2026-12-04-<slug>
+Step: S2.3
+Refs: ADR-0059, SPEC-0007-R11
+```
 
 ## Licensing
 

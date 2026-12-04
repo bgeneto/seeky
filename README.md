@@ -46,15 +46,19 @@ and by meaning as background embedding catches up. See
 
 ## Status
 
-**1.0 in progress; the repository is at 0.7.0.** The engine is no longer a
-proof of concept: six crates implement the store and its generations, the
-extraction pipeline, model-agnostic inference over ONNX Runtime, the ranking
-stages, and the two-speed indexer, and a Tauri shell drives them. What is
-missing before 1.0 is the release asset path (a release build cannot yet
-resolve its runtime, model, and PDFium from an installed asset set), OCR wiring,
-the history UI, and the measurement reports that close the remaining phases;
-[plan §15](docs/archive/plans/seeky-implementation-plan.md) is the only place that says
-what is done, with the evidence for each work package.
+**Working toward 1.0; the repository is at 0.7.0, and
+[0.6.1](https://github.com/bgeneto/seeky/releases) is the latest Windows
+release.** The engine crates implement the store and its generations, the
+extraction pipeline with OCR for scanned PDFs, model-agnostic inference over
+ONNX Runtime, the progressive ranking stages, and the two-speed indexer. The
+Tauri shell provides search with history and preview, folder management,
+settings and diagnostics, and first-run provisioning of the runtime and
+model assets.
+
+Ongoing work is tracked as plans in [`docs/plans/`](docs/plans/README.md),
+each with its own status and next step; what is released is in
+[`CHANGELOG.md`](CHANGELOG.md). The phased plan that took Seeky from the
+proof of concept to here is closed and archived.
 
 Model and runtime assets are provisioned, never committed: the repository holds
 no weights. PDFium ships with the build. GPU acceleration is an opt-in WebGPU
@@ -88,9 +92,9 @@ first-run checks): [`docs/user/build-and-install-windows.md`](docs/user/build-an
 
 | Start here | |
 |---|---|
-| [`AGENTS.md`](AGENTS.md) | How AI agents and humans work in this repo (SDD + benchmark-driven) |
+| [`AGENTS.md`](AGENTS.md) | How AI agents and humans work in this repo (plans, specs, ADRs, benchmarks) |
 | [`docs/product/vision.md`](docs/product/vision.md) | Vision, principles, scope, product decisions |
-| [`docs/plans/seeky-implementation-plan.md`](docs/archive/plans/seeky-implementation-plan.md) | Phased plan, work packages, gates, status |
+| [`docs/plans/`](docs/plans/README.md) | Plans in progress and done, and the maintainer queue |
 | [`docs/architecture/`](docs/architecture/README.md) | Engine architecture, indexing, retrieval, inference, provisioning |
 | [`docs/adr/`](docs/adr/README.md) | Architecture decision records |
 | [`docs/benchmarks/`](docs/benchmarks/README.md) | Benchmark methodology, budgets, candidates, results |

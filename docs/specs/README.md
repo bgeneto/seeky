@@ -1,8 +1,14 @@
 # Specifications
 
-Seeky uses **Spec-Driven Development** ([ADR-0017](../adr/0017-spec-and-benchmark-driven-development.md)).
-A spec turns architecture into a checkable contract for one work package (or a
-coherent group of them). AI agents implement **Accepted** specs only.
+Specs are the behavioral contracts of the built system: EARS requirements
+with stable IDs, the tests that prove them, and their benchmark gates.
+Since [ADR-0059](../adr/0059-plan-driven-change-process.md), changes start
+from an approved **plan** in [`../plans/`](../plans/README.md), not from a
+new spec. A plan that changes specified behavior amends the spec (requirement,
+§6.1 test names, version, changelog), reviewed like an ADR; a new spec is
+written only for a new subsystem or a new public contract that has none.
+[`tools/spec-tests`](../../tools/spec-tests/README.md) checks in CI that every
+test named by an Implemented requirement exists.
 
 ## Lifecycle
 
@@ -31,12 +37,13 @@ Rules:
    tests and PRs reference.
 4. Every requirement is verifiable: by a test, a benchmark gate, or an
    inspection step named in the spec.
-5. Changing an Accepted spec: edit with a changelog entry at the bottom; if the
+5. Changing an Accepted spec: edit with a changelog entry at the bottom that
+   names the plan making the change; if the
    change alters behavior already implemented, bump the spec version and list
    the migration.
 6. Progress is tracked per requirement in the spec's §3 **Status** column
    (`Open` → `Implemented` → `Verified`), updated by the commit that implements
-   or verifies the requirement. A spec delivered by several work packages
+   or verifies the requirement. A spec delivered over several plans or steps
    stays **Accepted** while any requirement is `Open`; the index then shows
    progress, for example `Accepted (4/11 implemented)`. A versioned spec names
    the version: `Implemented (v1); v2 Accepted`.
@@ -59,9 +66,10 @@ engine shall update its path without computing any new embedding.*
 
 ## Index
 
-Specs are written just-in-time, as the first task of their phase (see the
-[implementation plan](../archive/plans/seeky-implementation-plan.md)). Status is
-`Not written` until the spec file exists, then follows the lifecycle above.
+Status follows the lifecycle above. The **Phase** and **Work packages**
+columns are historical: they refer to the closed
+[work-package plan](../archive/plans/seeky-implementation-plan.md); new
+amendments name the plan that made them in the spec's changelog.
 
 | Spec | Title | Phase | Work packages | Status |
 |---|---|---|---|---|
