@@ -1,7 +1,7 @@
 # Indexing responsiveness, OCR scheduling, status UX, and provider speed test
 
 - **Status:** in progress
-- **Owner:** mistral-vibe
+- **Owner:** unassigned
 - **Approved:** llm:claude-opus-5-5@2ec1c841, 2026-12-04
 - **Updated:** 2026-12-04
 - **Branch:** `plan/2026-12-04-indexing-ocr-and-provider-speed`
@@ -16,6 +16,13 @@
   the indexer runs, and rebuild on resume or on a `FullSpeed` change. S3.1
   left the paused embedder on `QueryOnly`, so its `indexing_policy` is `None`
   (no indexing session) but nothing is selected for `Indexing` either.
+  `embedder_workloads(state)` in `engine.rs` is the one place to change.
+- **Wave 3 PR (after S3.7):** it must carry the shared-file edits for the
+  merger (AGENTS.md §4.6): the SPEC-0012 index row (0.11; R49 Superseded, R55
+  implemented), a `CHANGELOG.md` line, and the S3.7 hardware items in
+  `maintainer-queue.md` (the RTX 3090 five-run repeatability check, the
+  `hw-tests` OCR probe run, and the end-to-end OCR reload with an installed
+  pack that D25 records as having no hardware-free seam).
 - **Work in progress:** none. Wave 1 is merged (PR bgeneto/seeky#174,
   `b862c7d7`; specs index and changelog rows `51ac8996`). S2.1 added
   `JobTrigger::OcrBackfill` (string `"OcrBackfill"`, band
@@ -908,3 +915,4 @@ Each wave lands as its own PR from the plan branch and reverts on its own.
 - 2026-12-04 — mistral-vibe — resumed by mistral-vibe at S2.5: read the header, Current state, D20–D23, and review-1 §2 "New facts"; `cargo test -p seeky-store --test ready_window --test jobs` green (13 + 3 passed, 1 ignored microbenchmark); S2.1–S2.4 confirmed by their commits, no mismatch. Next: S2.5.
 - 2026-12-04 — mistral-vibe — S2.5: `startup_with_text_and_ocr_backlog_embeds_text_files_first_before_ocr` (`crates/seeky-engine/tests/ocr_integration.rs`): an earlier session indexes 100 text files and 20 image-only scans with no OCR pack, the restart's durable state is 100 pending `BulkScan` text jobs with the indexer paused (`index.paused`), the install re-enqueues the 20 scans at `OcrBackfill`, and the semantic `JobFinished` stream reports the 100 text jobs before the first OCR job (D24); SPEC-0007-R46 Implemented. Wave 2 done; the Wave 2 PR carries the shared-file rows for the merger. Next: S3.1.
 - 2026-12-04 — mistral-vibe — S3.1: `ComponentWorkloads` (`QueryOnly` reranker, `IndexingOnly` OCR, `QueryAndIndexing` embedder) replaces `session_decision`'s `indexing_running` flag; OCR loads through `session_config_with_hint` and no longer refuses WebGPU with `NotMeasured` for the query workload it does not serve; the shared-session machinery and its three R49 tests are removed (D25, SPEC-0012-R55/R49); a mode-change hook rebuilds an installed OCR session and the background-GPU setting reloads it. Tests `ocr_indexing_only_auto_selects_webgpu_when_measured_faster`, `ocr_indexing_only_auto_respects_battery_and_background_gpu_policy`, `reranker_query_only_auto_never_evaluates_indexing`, `ocr_cpu_session_takes_the_governor_indexing_threads`, `ocr_reloads_when_the_gpu_policy_changes_its_provider`, `auto_divergent_workloads_keep_independent_sessions`. Next: S3.2.
+- 2026-12-04 — mistral-vibe — stopping at a clean boundary: Wave 2 is complete and its PR (bgeneto/seeky#176) is open for review, S3.1 is committed and pushed, the tree is clean. Owner set to `unassigned` per AGENTS.md §4.7; resume at S3.2 (`embedder_workloads`), and the Wave 3 PR carries the SPEC-0012 index row, the changelog line, and the S3.7 hardware queue items.
