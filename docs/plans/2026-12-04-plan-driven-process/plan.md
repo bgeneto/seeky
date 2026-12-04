@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S4.1 — rewrite `tools/plan-status` to parse `docs/plans/*/plan.md` headers, Current state, and steps (Wave 4; tests first).
+- **Next:** S3.6 — archive `CHANGELOG.md` and start a new, size-ruled one (D8); then Wave 4.
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
   and `python -m unittest discover -s tools/plan-status/tests`
@@ -175,6 +175,13 @@ archive hits).
       rewritten to match; `docs/specs/README.md` explains that "Work packages"
       is historical and that amendments come from plans.
 - [x] S3.5 `CHANGELOG.md` entry (process rule change).
+- [ ] S3.6 Archive `CHANGELOG.md` (131 KB, ~33k tokens, nearly all of it one
+      never-cut `Unreleased` section) to
+      `docs/archive/changelog/2026-12-04-changelog.md` and start a new one with
+      a size rule: entries of one to three lines saying what changed for the
+      reader; evidence and detail stay in the plan, commit, or report; when the
+      file passes ~300 lines, released versions move to the archive (D8).
+      `AGENTS.md` §8 and `CONTRIBUTING.md` state the entry rule.
 
 **Acceptance:** a fresh agent session reading only `AGENTS.md` can find the
 open plans, knows when to write one, and knows where to record decisions.
@@ -259,6 +266,20 @@ None open. Q1–Q4 were answered by the maintainer on 2026-12-04 (D2–D5).
 
 ## Decisions
 
+### D8 — Archive and slim the changelog (2026-12-04)
+
+- By: maintainer (request), claude-opus-5-5 (design)
+- Question: `CHANGELOG.md` is 1,928 lines; agents read it to add entries
+  and spend ~33k tokens each time.
+- Options: trim it in place; archive it and start a new file with a size
+  rule; drop the changelog
+- Chosen: archive and restart (S3.6). Trimming in place would rewrite
+  history and still grow back; the archive keeps every entry, and the size
+  rule keeps the live file small. The released 0.6.x content is only in the
+  archived `Unreleased` section, so the new file names the archive for
+  everything up to 2026-12-04
+- Revert: `git mv` the archive back over the new file
+
 ### D7 — Closing work packages that never started (2026-12-04)
 
 - By: claude-opus-5-5
@@ -335,3 +356,4 @@ None open. Q1–Q4 were answered by the maintainer on 2026-12-04 (D2–D5).
 - 2026-12-04 — claude-opus-5-5 — S3.3: `docs/plans/maintainer-queue.md` created with nine still-real hard stops (D4); version scheme and R19 runner measurement left out as agent work. Next: S3.4.
 - 2026-12-04 — claude-opus-5-5 — S3.4: `CONTRIBUTING.md` workflow, checks, and trailers; `README.md` status (stale "missing before 1.0" list replaced with what is built) and docs table; `docs/README.md` precedence and directory guide; `docs/specs/README.md` process text and historical columns. Links checked. Next: S3.5.
 - 2026-12-04 — claude-opus-5-5 — S3.5: `CHANGELOG.md` entry and header updated. Wave 3 done; acceptance checked (manual, plans README, maintainer queue, contributor docs all describe the process; links resolve; spec-tests green). Next: S4.1.
+- 2026-12-04 — claude-opus-5-5 — plan change: S3.6 added (archive and slim the changelog, D8), at the maintainer's request. Next: S3.6, then S4.1.
