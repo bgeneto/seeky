@@ -203,10 +203,15 @@ fn path_end(bytes: &[u8], start: usize) -> Option<usize> {
     while end < bytes.len() {
         let byte = bytes[end];
         if quoted {
-            // Stop at a closing quote that Debug did not escape.
-            if byte == b'"' && bytes[end - 1] != b'\\' {
+            // Stop at a closing quote that Debug did not escape. A quote is
+            // escaped only when preceded by an odd number of backslashes, so a
+            // trailing Debug backslash (`\\`) ends the path cleanly.
+            if byte == b'"' && !is_escaped_quote(bytes, start, end) {
                 break;
             }
+        } else if byte == b' ' && unquoted_space_continues_path(bytes, end) {
+            end += 1;
+            continue;
         } else if is_path_terminator(byte) {
             break;
         }
@@ -217,6 +222,51 @@ fn path_end(bytes: &[u8], start: usize) -> Option<usize> {
         end -= 1;
     }
     Some(end)
+}
+
+fn is_escaped_quote(bytes: &[u8], start: usize, quote_pos: usize) -> bool {
+    let mut backslashes = 0usize;
+    let mut cursor = quote_pos;
+    while cursor > start && bytes[cursor - 1] == b'\\' {
+        backslashes += 1;
+        cursor -= 1;
+    }
+    backslashes % 2 == 1
+}
+
+/// Whether a single ASCII space inside an unquoted path is followed by another
+/// path segment (containing `/` or `\` or a filename extension like `.pdf`)
+/// before the next hard delimiter.
+fn unquoted_space_continues_path(bytes: &[u8], space_pos: usize) -> bool {
+    let next = space_pos + 1;
+    if next >= bytes.len() || bytes[next].is_ascii_whitespace() {
+        return false;
+    }
+    let mut cursor = next;
+    let mut saw_dot = false;
+    let mut ext_len = 0usize;
+    while cursor < bytes.len() {
+        let byte = bytes[cursor];
+        if matches!(byte, b'\\' | b'/') {
+            return true;
+        }
+        if is_path_terminator(byte) {
+            break;
+        }
+        if byte == b'.' && cursor > next {
+            saw_dot = true;
+            ext_len = 0;
+        } else if saw_dot {
+            if byte.is_ascii_alphanumeric() {
+                ext_len += 1;
+            } else {
+                saw_dot = false;
+                ext_len = 0;
+            }
+        }
+        cursor += 1;
+    }
+    saw_dot && (1..=8).contains(&ext_len)
 }
 
 fn is_path_terminator(byte: u8) -> bool {
@@ -582,6 +632,48 @@ impl<'a> MakeWriter<'a> for SinkWriter {
     }
 }
 
+/// One stderr event buffer redacted through [`Redactor`] before writing.
+struct RedactingStderrEvent {
+    buffer: Vec<u8>,
+    redactor: Arc<Redactor>,
+}
+
+impl Write for RedactingStderrEvent {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.buffer.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for RedactingStderrEvent {
+    fn drop(&mut self) {
+        if !self.buffer.is_empty() {
+            let text = String::from_utf8_lossy(&self.buffer);
+            let redacted = self.redactor.redact(&text);
+            let mut stderr = io::stderr().lock();
+            let _ = stderr.write_all(redacted.as_bytes());
+        }
+    }
+}
+
+#[derive(Clone)]
+struct RedactingStderrWriter(Arc<Redactor>);
+
+impl<'a> MakeWriter<'a> for RedactingStderrWriter {
+    type Writer = RedactingStderrEvent;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        RedactingStderrEvent {
+            buffer: Vec::with_capacity(256),
+            redactor: self.0.clone(),
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Subscriber (R1, R6)
 // ---------------------------------------------------------------------------
@@ -689,7 +781,7 @@ pub(crate) fn build(
     let stderr_layer = stderr.then(|| {
         tracing_subscriber::fmt::layer()
             .with_target(true)
-            .with_writer(io::stderr)
+            .with_writer(RedactingStderrWriter(redactor.clone()))
             .with_filter(filter.clone())
     });
     let subscriber = Registry::default().with(file_layer).with(stderr_layer);
@@ -1074,6 +1166,23 @@ mod tests {
         }
         let quoted = redactor.redact(r#"error path="C:\\My Files\\Tax Return 2026.pdf" kind=io"#);
         assert!(quoted.ends_with(".pdf>\" kind=io"), "{quoted}");
+
+        // Unquoted path with spaces must redact the entire path including
+        // username, folder names, and filename.
+        let unquoted =
+            redactor.redact(r"failed opening C:\Users\Alice Smith\My Docs\tax 2026.pdf, retrying");
+        assert!(!unquoted.contains("Alice"), "{unquoted}");
+        assert!(!unquoted.contains("Smith"), "{unquoted}");
+        assert!(!unquoted.contains("My Docs"), "{unquoted}");
+        assert!(!unquoted.contains("tax 2026"), "{unquoted}");
+        assert!(unquoted.ends_with(".pdf>, retrying"), "{unquoted}");
+
+        // Debug-escaped trailing backslash (`\\"` is an even number of
+        // backslashes before the closing quote) must not swallow the rest of
+        // the line.
+        let trailing = redactor.redact(r#"root="C:\\Users\\Alice\\" status=ok"#);
+        assert!(!trailing.contains("Alice"), "{trailing}");
+        assert!(trailing.ends_with("\" status=ok"), "{trailing}");
     }
 
     /// The child half of `panic_writes_a_crash_file_before_unwinding`.

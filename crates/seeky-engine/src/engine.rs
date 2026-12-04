@@ -275,6 +275,11 @@ fn canonical_local_root(path: &Path) -> Result<PathBuf> {
     if is_network_root(&canonical) {
         return Err(EngineError::NetworkRoot);
     }
+    if !canonical.is_dir() {
+        return Err(EngineError::InvalidInput(
+            "root path must be a directory".into(),
+        ));
+    }
     Ok(canonical)
 }
 
@@ -1220,7 +1225,10 @@ fn rebuild_after_measurement<T>(
         *slot = None;
     }
     if let Err(error) = load() {
-        tracing::debug!(error = %error, "post-measurement embedder load failed");
+        tracing::debug!(
+            error_kind = crate::diagnostics::error_kind(&error),
+            "post-measurement embedder load failed"
+        );
     }
     report
 }
@@ -3012,10 +3020,15 @@ impl Engine {
         if root.watch_enabled
             && let Err(err) = self.inner.watcher.start(&root)
         {
+            tracing::warn!(
+                root_id = %root.id,
+                error_kind = crate::diagnostics::error_kind(&err),
+                "folder watcher unavailable"
+            );
             let _ = disable_watching(&self.inner, &root.id);
             root.watch_enabled = false;
             update_health(&self.inner, |health| {
-                health.last_error = Some(format!("watching {}: {err}", root.path));
+                health.last_error = Some("folder watcher unavailable".to_string());
             });
         }
         update_health(&self.inner, |_| {});
