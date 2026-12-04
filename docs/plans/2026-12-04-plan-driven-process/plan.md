@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S3.6 — archive `CHANGELOG.md` and start a new, size-ruled one (D8); then Wave 4.
+- **Next:** S4.1 — rewrite `tools/plan-status` to parse `docs/plans/*/plan.md` headers, Current state, and steps (Wave 4; tests first).
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
   and `python -m unittest discover -s tools/plan-status/tests`
@@ -175,7 +175,7 @@ archive hits).
       rewritten to match; `docs/specs/README.md` explains that "Work packages"
       is historical and that amendments come from plans.
 - [x] S3.5 `CHANGELOG.md` entry (process rule change).
-- [ ] S3.6 Archive `CHANGELOG.md` (131 KB, ~33k tokens, nearly all of it one
+- [x] S3.6 Archive `CHANGELOG.md` (131 KB, ~33k tokens, nearly all of it one
       never-cut `Unreleased` section) to
       `docs/archive/changelog/2026-12-04-changelog.md` and start a new one with
       a size rule: entries of one to three lines saying what changed for the
@@ -357,3 +357,4 @@ None open. Q1–Q4 were answered by the maintainer on 2026-12-04 (D2–D5).
 - 2026-12-04 — claude-opus-5-5 — S3.4: `CONTRIBUTING.md` workflow, checks, and trailers; `README.md` status (stale "missing before 1.0" list replaced with what is built) and docs table; `docs/README.md` precedence and directory guide; `docs/specs/README.md` process text and historical columns. Links checked. Next: S3.5.
 - 2026-12-04 — claude-opus-5-5 — S3.5: `CHANGELOG.md` entry and header updated. Wave 3 done; acceptance checked (manual, plans README, maintainer queue, contributor docs all describe the process; links resolve; spec-tests green). Next: S4.1.
 - 2026-12-04 — claude-opus-5-5 — plan change: S3.6 added (archive and slim the changelog, D8), at the maintainer's request. Next: S3.6, then S4.1.
+- 2026-12-04 — claude-opus-5-5 — S3.6: `CHANGELOG.md` archived to `docs/archive/changelog/2026-12-04-changelog.md` (links rebased) and restarted at 1.2 KB with the entry and size rule; `AGENTS.md` §8 and `CONTRIBUTING.md` state it. Next: S4.1.

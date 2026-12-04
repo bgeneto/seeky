@@ -430,7 +430,9 @@ For a plan wave (all apply) — for a direct fix, the first four:
 - Committed green in logical commits with semantic messages, and pushed; no
   uncommitted work of yours left in the tree (§9).
 - `CHANGELOG.md` entry under `Unreleased` for anything a user, contributor,
-  or agent would notice.
+  or agent would notice: one to three lines saying what changed for the
+  reader; details and evidence stay in the plan, commit, or report. Never
+  read the archived changelog to write an entry.
 - No document content, personal data, personal paths, or secrets in the diff.
 - The plan file updated in the same commit: step ticked, **Current state**
   rewritten, Log line, status; `Plan:`/`Step:` trailers on the commit.

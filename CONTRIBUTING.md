@@ -25,8 +25,8 @@ Seeky is **plan-driven** and **benchmark-driven**
    **Current state**, and adds a log line, so anyone can resume it.
 5. **Prove it**: a benchmark report when quality or performance can change
    ([methodology](docs/benchmarks/methodology.md)).
-6. **Record it** in the same commit: `CHANGELOG.md` when someone would
-   notice, the spec's requirement status when specified behavior changed, and
+6. **Record it** in the same commit: a one-to-three-line `CHANGELOG.md`
+   entry when someone would notice, the spec's requirement status when specified behavior changed, and
    an ADR when a default or rule changed (full Definition of Done:
    [`AGENTS.md`](AGENTS.md) §8).
 

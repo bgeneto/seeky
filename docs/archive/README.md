@@ -16,6 +16,7 @@ current sources of truth are listed in [`../README.md`](../README.md).
 | [`plans/repo-audit-2026-12-01.md`](plans/repo-audit-2026-12-01.md) | Repository audit that drove the last work-package next actions | Plans in [`../plans/`](../plans/README.md) |
 | [`plans/performance-optimization-plan.md`](plans/performance-optimization-plan.md) | Performance workstreams PERF-1–PERF-8, delivered | Plans in [`../plans/`](../plans/README.md) |
 | [`plans/decision-log.md`](plans/decision-log.md) | Global agent decision log D-0001–D-0220 (ADR-0029) | Each plan's Decisions section ([ADR-0059](../adr/0059-plan-driven-change-process.md)) |
+| [`changelog/2026-12-04-changelog.md`](changelog/2026-12-04-changelog.md) | Every change from 0.1.0 to 2026-12-04 (incl. releases 0.6.0 and 0.6.1); grew to ~33k tokens | [`../../CHANGELOG.md`](../../CHANGELOG.md) with a size rule |
 
 Earlier versions of the product decisions, scope summary, ADR list, and v1.1
 plan were consolidated into the current documents; their text remains in git
