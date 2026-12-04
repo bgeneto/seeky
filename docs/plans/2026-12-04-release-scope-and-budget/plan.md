@@ -14,10 +14,10 @@
 
 ## Current state
 
-- **Next:** S1.3 — align SPEC-0013 (header, R6, §6.2 table) and methodology §5.3
-  with D1 = 200,000,000 bytes.
-- **Work in progress:** none. SPEC-0015 is at v0.6; ADR-0062 and ADR-0063 wait
-  for the acceptance step S1.4.
+- **Next:** S1.4 — accept ADR-0062 and ADR-0063 (maintainer approval of
+  2026-12-04) and set the index rows to Accepted.
+- **Work in progress:** none. SPEC-0015 v0.6 and the SPEC-0013/methodology
+  alignment are in; the ADRs are still `Proposed` until S1.4.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
   and `python tools/spec-tests/spec_tests.py --check`.
 - **Notes for the next agent:**
@@ -196,7 +196,7 @@ Rejected alternatives:
   §6.3 conditional signing inspection; §6.4 removes the certificate,
   notarization and clean-VM steps and renumbers the rest; Q1, Q3, Q6; §8
   changelog row and the header status/version lines.
-- [ ] S1.3 Align the documents that cite D1: SPEC-0013 header, R6 and §6.2 table
+- [x] S1.3 Align the documents that cite D1: SPEC-0013 header, R6 and §6.2 table
   (200 MB); methodology §5.3 (200,000,000 bytes, citing ADR-0062).
 - [ ] S1.4 Delegated acceptance review of ADR-0062, ADR-0063, and both
   amendments by a session that did not write them (ADR-0029); set
@@ -424,3 +424,5 @@ maintainer:
   references in R1/R3/R4/R13/R16); §4.2 example, §5.1 step 3, §5.5, §5.9, §6.2,
   §6.3, Q1, Q3, Q6, C4 updated; §8 has the v0.6 row. `spec_tests.py --check`
   green. Next: S1.3.
+- 2026-12-04 — deepseek-ultrafast — S1.3: SPEC-0013 is v0.9 (header, R6, §6.2,
+  changelog) and methodology §5.3 reads D1 ≤ 200 MB citing ADR-0062. Next: S1.4.
