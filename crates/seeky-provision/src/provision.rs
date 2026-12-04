@@ -45,7 +45,7 @@ use crate::transport::{
 };
 use crate::trusted::{ManifestSource, VerifiedManifest};
 
-/// An instance lock older than this is treated as abandoned (§5.7).
+/// A legacy timestamp-only lock older than this is treated as abandoned (§5.7).
 const LOCK_MAX_AGE_SECS: u64 = 24 * 60 * 60;
 
 /// Configuration for one provisioner (SPEC-0013 §4.3, §4.8).
@@ -915,10 +915,10 @@ impl Provisioner {
                 metadata.previous = None;
             }
         }
-        remove_asset_version(&self.paths, asset.class, &asset.id, &asset.version)?;
         cache::write_metadata(&self.paths, &metadata)?;
         self.state().metadata = metadata;
         self.recompute_capabilities(self.sink.as_ref());
+        remove_asset_version(&self.paths, asset.class, &asset.id, &asset.version)?;
         Ok(())
     }
 
@@ -1143,22 +1143,31 @@ impl Provisioner {
             let mut repaired_bytes = 0_u64;
             let bytes = files.iter().map(|file| file.bytes).sum();
             let mut transfer = AssetDownload::new(entry, bytes, sink);
-            for file in files {
-                let relative = relative_file_path(entry, file);
-                let destination = self
-                    .paths
-                    .asset_dir(entry.class, &entry.id, &entry.version)
-                    .join(&relative);
-                if let Some(parent) = destination.parent() {
-                    fs::create_dir_all(parent).map_err(|error| {
-                        ProvisionError::io("creating an asset directory", &error)
-                    })?;
+            let fetch_result: Result<(), ProvisionError> = (|| {
+                for file in files {
+                    let relative = relative_file_path(entry, file);
+                    let destination = self
+                        .paths
+                        .asset_dir(entry.class, &entry.id, &entry.version)
+                        .join(&relative);
+                    if let Some(parent) = destination.parent() {
+                        fs::create_dir_all(parent).map_err(|error| {
+                            ProvisionError::io("creating an asset directory", &error)
+                        })?;
+                    }
+                    transfer.fetch(&context, file)?;
+                    let temporary = self.paths.tmp_file(entry, file.role);
+                    cache::install_file(&temporary, &destination)?;
+                    repaired_files += 1;
+                    repaired_bytes = repaired_bytes.saturating_add(file.bytes);
                 }
-                transfer.fetch(&context, file)?;
-                let temporary = self.paths.tmp_file(entry, file.role);
-                cache::install_file(&temporary, &destination)?;
-                repaired_files += 1;
-                repaired_bytes = repaired_bytes.saturating_add(file.bytes);
+                Ok(())
+            })();
+            if let Err(error) = fetch_result {
+                // Always restore capabilities on error so a failed repair
+                // never leaves a capability stuck in `Provisioning`.
+                self.recompute_capabilities(sink);
+                return Err(error);
             }
 
             let remaining = self.corrupt_files(installed)?;
@@ -2122,56 +2131,67 @@ fn order_for_download(assets: &[AssetEntry]) -> Vec<AssetEntry> {
     ordered
 }
 
-/// The advisory single-instance lock (§5.7).
+/// The advisory single-instance lock (§5.7), backed by an OS advisory file
+/// lock (`File::try_lock`) so a process crash releases it immediately without
+/// a 24-hour lockout or a TOCTOU race, while still honouring legacy
+/// timestamp-only lock files.
 struct InstanceLock {
+    file: Option<fs::File>,
     path: PathBuf,
 }
 
 impl InstanceLock {
     fn acquire(paths: &AssetPaths, now: u64) -> Result<Self, ProvisionError> {
         let path = paths.lock_path();
-        match fs::OpenOptions::new()
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|error| {
+                ProvisionError::io("creating the provisioning lock directory", &error)
+            })?;
+        }
+        let mut file = fs::OpenOptions::new()
+            .read(true)
             .write(true)
-            .create_new(true)
+            .create(true)
+            .truncate(false)
             .open(&path)
-        {
-            Ok(mut file) => {
-                use std::io::Write;
-                let _ = writeln!(file, "{now}");
-                Ok(Self { path })
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                let stale = fs::read_to_string(&path)
-                    .ok()
-                    .and_then(|text| text.trim().parse::<u64>().ok())
-                    .is_none_or(|started| now.saturating_sub(started) >= LOCK_MAX_AGE_SECS);
-                if !stale {
+            .map_err(|error| ProvisionError::io("taking the provisioning lock", &error))?;
+        match file.try_lock() {
+            Ok(()) => {
+                use std::io::{Read, Seek, SeekFrom, Write};
+                let mut existing = String::new();
+                let _ = file.read_to_string(&mut existing);
+                let trimmed = existing.trim();
+                // A lock file written by this implementation carries `pid=` and
+                // is guarded by `try_lock()`, so reaching here proves the prior
+                // holder exited. A bare timestamp file (no `pid=`) falls back
+                // to the age check for backwards compatibility.
+                if !trimmed.is_empty()
+                    && !trimmed.contains("pid=")
+                    && let Ok(started) = trimmed.parse::<u64>()
+                    && now.saturating_sub(started) < LOCK_MAX_AGE_SECS
+                {
                     return Err(ProvisionError::Busy);
                 }
-                let _ = fs::remove_file(&path);
-                match fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&path)
-                {
-                    Ok(mut file) => {
-                        use std::io::Write;
-                        let _ = writeln!(file, "{now}");
-                        Ok(Self { path })
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                        Err(ProvisionError::Busy)
-                    }
-                    Err(error) => Err(ProvisionError::io("taking the provisioning lock", &error)),
-                }
+                let _ = file.set_len(0);
+                let _ = file.seek(SeekFrom::Start(0));
+                let _ = writeln!(file, "{now} pid={}", std::process::id());
+                Ok(Self {
+                    file: Some(file),
+                    path,
+                })
             }
-            Err(error) => Err(ProvisionError::io("taking the provisioning lock", &error)),
+            Err(fs::TryLockError::WouldBlock) => Err(ProvisionError::Busy),
+            Err(fs::TryLockError::Error(error)) => {
+                Err(ProvisionError::io("taking the provisioning lock", &error))
+            }
         }
     }
 }
 
 impl Drop for InstanceLock {
     fn drop(&mut self) {
+        // Release the handle before removing the file (required on Windows).
+        let _ = self.file.take();
         let _ = fs::remove_file(&self.path);
     }
 }

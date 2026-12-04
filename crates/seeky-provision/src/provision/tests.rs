@@ -2401,3 +2401,49 @@ fn notices_refuse_an_installed_asset_missing_from_the_manifest() {
         crate::NoticesError::UncataloguedAsset { .. }
     ));
 }
+
+#[test]
+fn instance_lock_recovers_from_unheld_leftover_file_and_blocks_live_holder() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = AssetPaths::new(dir.path());
+    paths.ensure_layout().expect("layout");
+    // Simulate a process crash that left a fresh OS-locked file behind (no live holder).
+    fs::write(paths.lock_path(), "9999999999 pid=42\n").expect("write leftover lock");
+    let held = InstanceLock::acquire(&paths, 1_000)
+        .expect("unheld leftover lock file must not cause a 24h lockout");
+    // A second concurrent acquire while `held` is alive must return Busy.
+    assert!(matches!(
+        InstanceLock::acquire(&paths, 1_000),
+        Err(ProvisionError::Busy)
+    ));
+    drop(held);
+    // Once dropped, acquisition succeeds again.
+    let _again = InstanceLock::acquire(&paths, 1_000).expect("reacquire after drop");
+}
+
+#[test]
+fn repair_error_restores_capabilities_instead_of_leaving_provisioning() {
+    let harness = Harness::new();
+    let provisioner = harness.provisioner();
+    install_everything(&harness, &provisioner);
+    provisioner.set_semantic_parity(SemanticParity::Passed);
+    assert_eq!(
+        provisioner.capabilities().state(CapabilityKind::Semantic),
+        &CapabilityState::Ready
+    );
+    let embedder = harness.asset("embed/example-multilingual/2026.12");
+    let onnx = harness.destination(&embedder, FileRole::Onnx);
+    corrupt(&onnx);
+    harness.transport.insert(
+        crate::download::asset_url(BASE, &embedder.files[1].sha256),
+        b"bad",
+    );
+    let _ = provisioner
+        .repair(harness.sink.as_ref())
+        .expect_err("corrupt download fails repair");
+    assert_ne!(
+        provisioner.capabilities().state(CapabilityKind::Semantic),
+        &CapabilityState::Provisioning,
+        "failed repair must not leave capability stuck in Provisioning"
+    );
+}

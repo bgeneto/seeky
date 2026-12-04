@@ -12,6 +12,7 @@ use std::sync::Arc;
 pub(crate) struct Encoded {
     pub ids: Vec<u32>,
     pub mask: Vec<u32>,
+    pub type_ids: Vec<u32>,
 }
 
 impl Encoded {
@@ -25,6 +26,7 @@ impl Encoded {
 pub(crate) struct PaddedBatch {
     pub ids: Vec<i64>,
     pub mask: Vec<i64>,
+    pub type_ids: Vec<i64>,
     pub len: usize,
     pub batch: usize,
 }
@@ -41,6 +43,7 @@ pub(crate) fn pad_batch_to(
     let batch = encodings.len();
     let mut ids = Vec::with_capacity(batch * width);
     let mut mask = Vec::with_capacity(batch * width);
+    let mut type_ids = Vec::with_capacity(batch * width);
     let mut truncated = 0usize;
     for encoding in encodings {
         let keep = encoding.len().min(width);
@@ -51,17 +54,30 @@ pub(crate) fn pad_batch_to(
             ids.extend(std::iter::repeat_n(i64::from(pad_id), padding));
             mask.extend(encoding.mask[..keep].iter().map(|value| i64::from(*value)));
             mask.extend(std::iter::repeat_n(0, padding));
+            type_ids.extend(
+                encoding.type_ids[..keep]
+                    .iter()
+                    .map(|value| i64::from(*value)),
+            );
+            type_ids.extend(std::iter::repeat_n(0, padding));
         } else {
             ids.extend(std::iter::repeat_n(i64::from(pad_id), padding));
             ids.extend(encoding.ids[..keep].iter().map(|value| i64::from(*value)));
             mask.extend(std::iter::repeat_n(0, padding));
             mask.extend(encoding.mask[..keep].iter().map(|value| i64::from(*value)));
+            type_ids.extend(std::iter::repeat_n(0, padding));
+            type_ids.extend(
+                encoding.type_ids[..keep]
+                    .iter()
+                    .map(|value| i64::from(*value)),
+            );
         }
     }
     (
         PaddedBatch {
             ids,
             mask,
+            type_ids,
             len: width,
             batch,
         },
@@ -76,16 +92,20 @@ pub(crate) fn pad_batch_rows(batch: PaddedBatch, padded_rows: usize, pad_id: u32
     }
     let mut ids = Vec::with_capacity((batch.batch + padded_rows) * batch.len);
     let mut mask = Vec::with_capacity((batch.batch + padded_rows) * batch.len);
+    let mut type_ids = Vec::with_capacity((batch.batch + padded_rows) * batch.len);
     ids.extend_from_slice(&batch.ids);
     mask.extend_from_slice(&batch.mask);
+    type_ids.extend_from_slice(&batch.type_ids);
     ids.extend(std::iter::repeat_n(
         i64::from(pad_id),
         padded_rows * batch.len,
     ));
     mask.extend(std::iter::repeat_n(0, padded_rows * batch.len));
+    type_ids.extend(std::iter::repeat_n(0, padded_rows * batch.len));
     PaddedBatch {
         ids,
         mask,
+        type_ids,
         len: batch.len,
         batch: batch.batch + padded_rows,
     }
@@ -97,6 +117,7 @@ pub(crate) fn pad_batch(encodings: &[Encoded], pad_id: u32, side: PaddingSide) -
     let batch = encodings.len();
     let mut ids = Vec::with_capacity(batch * len);
     let mut mask = Vec::with_capacity(batch * len);
+    let mut type_ids = Vec::with_capacity(batch * len);
     for encoding in encodings {
         let padding = len.saturating_sub(encoding.len());
         if side == PaddingSide::Right {
@@ -104,16 +125,21 @@ pub(crate) fn pad_batch(encodings: &[Encoded], pad_id: u32, side: PaddingSide) -
             ids.extend(std::iter::repeat_n(i64::from(pad_id), padding));
             mask.extend(encoding.mask.iter().map(|value| i64::from(*value)));
             mask.extend(std::iter::repeat_n(0, padding));
+            type_ids.extend(encoding.type_ids.iter().map(|value| i64::from(*value)));
+            type_ids.extend(std::iter::repeat_n(0, padding));
         } else {
             ids.extend(std::iter::repeat_n(i64::from(pad_id), padding));
             ids.extend(encoding.ids.iter().map(|value| i64::from(*value)));
             mask.extend(std::iter::repeat_n(0, padding));
             mask.extend(encoding.mask.iter().map(|value| i64::from(*value)));
+            type_ids.extend(std::iter::repeat_n(0, padding));
+            type_ids.extend(encoding.type_ids.iter().map(|value| i64::from(*value)));
         }
     }
     PaddedBatch {
         ids,
         mask,
+        type_ids,
         len,
         batch,
     }
@@ -137,21 +163,32 @@ pub(crate) struct RealTokenizer {
 
 impl RealTokenizer {
     pub(crate) fn load(path: &std::path::Path, spec: &TokenizerSpec) -> Result<Self> {
-        let tokenizer =
+        let mut tokenizer =
             tokenizers::Tokenizer::from_file(path).map_err(|_| InferError::Tokenizer {
                 kind: TokenizerErrorKind::Unreadable,
             })?;
+        // Configure tokenizer truncation to the manifest budget so special
+        // boundary tokens (`[SEP]` / `</s>`) are preserved instead of sliced off.
+        let _ = tokenizer.with_truncation(Some(tokenizers::TruncationParams {
+            max_length: spec.max_tokens as usize,
+            ..Default::default()
+        }));
         Ok(Self {
             tokenizer,
             spec: spec.clone(),
         })
     }
 
-    fn truncate(&self, mut ids: Vec<u32>, mut mask: Vec<u32>) -> Encoded {
+    fn truncate(&self, mut ids: Vec<u32>, mut mask: Vec<u32>, mut type_ids: Vec<u32>) -> Encoded {
         let limit = self.spec.max_tokens as usize;
         ids.truncate(limit);
         mask.truncate(limit);
-        Encoded { ids, mask }
+        type_ids.truncate(limit);
+        Encoded {
+            ids,
+            mask,
+            type_ids,
+        }
     }
 }
 
@@ -166,6 +203,7 @@ impl TokenizerBackend for RealTokenizer {
         Ok(self.truncate(
             encoding.get_ids().to_vec(),
             encoding.get_attention_mask().to_vec(),
+            encoding.get_type_ids().to_vec(),
         ))
     }
 
@@ -179,6 +217,7 @@ impl TokenizerBackend for RealTokenizer {
         Ok(self.truncate(
             encoding.get_ids().to_vec(),
             encoding.get_attention_mask().to_vec(),
+            encoding.get_type_ids().to_vec(),
         ))
     }
 
@@ -307,19 +346,32 @@ impl TokenizerBackend for FakeTokenizer {
         self.remember(text);
         let mut ids = self.ids_for(text);
         ids.truncate(self.max_tokens as usize);
-        let mask = vec![1; ids.len()];
-        Ok(Encoded { ids, mask })
+        let len = ids.len();
+        Ok(Encoded {
+            ids,
+            mask: vec![1; len],
+            type_ids: vec![0; len],
+        })
     }
 
     fn encode_pair(&self, query: &str, passage: &str) -> Result<Encoded> {
         self.remember(&format!("{query}\u{1f}{passage}"));
         let mut ids = self.ids_for(query);
         ids.push(self.pair_separator);
+        let query_len = ids.len();
         let mut passage_ids = self.ids_for(passage);
         ids.append(&mut passage_ids);
         ids.truncate(self.max_tokens as usize);
-        let mask = vec![1; ids.len()];
-        Ok(Encoded { ids, mask })
+        let len = ids.len();
+        let mut type_ids = Vec::with_capacity(len);
+        for index in 0..len {
+            type_ids.push(if index < query_len { 0 } else { 1 });
+        }
+        Ok(Encoded {
+            ids,
+            mask: vec![1; len],
+            type_ids,
+        })
     }
 
     fn decode(&self, ids: &[u32]) -> Result<String> {
@@ -353,10 +405,12 @@ mod tests {
             Encoded {
                 ids: vec![5],
                 mask: vec![1],
+                type_ids: vec![0],
             },
             Encoded {
                 ids: vec![6, 7, 8],
                 mask: vec![1, 1, 1],
+                type_ids: vec![0, 0, 1],
             },
         ];
         let right = pad_batch(&encodings, 1, PaddingSide::Right);

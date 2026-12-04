@@ -18,7 +18,6 @@ use ort::memory::DeviceType;
 use ort::session::builder::SessionBuilder;
 use seeky_core::{InferError, Os, ProviderKind, ProviderRefusal};
 use std::path::Path;
-use std::sync::OnceLock;
 
 /// ONNX Runtime's WebGPU execution-provider name, as reported by
 /// `OrtEpDevice_EpName`.
@@ -80,20 +79,23 @@ pub(crate) fn supported_here() -> bool {
     WebGpuBackend::current().is_some()
 }
 
-/// Register the plugin once per process. The first call wins; a failed
-/// registration is cached too, so a broken plugin is not retried per session.
+/// Register the plugin once per process on success. A failed registration is
+/// not permanently cached so a subsequent repair or pack install can succeed
+/// without restarting the process.
 fn registered(env: &Environment, library: &Path) -> Result<()> {
-    static REGISTERED: OnceLock<std::result::Result<(), String>> = OnceLock::new();
-    let outcome = REGISTERED.get_or_init(|| {
-        env.register_ep_library(REGISTRATION_NAME, library)
-            .map_err(|error| error.to_string())
-    });
-    outcome
-        .as_ref()
+    static REGISTERED: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+    let mut done = REGISTERED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if *done {
+        return Ok(());
+    }
+    env.register_ep_library(REGISTRATION_NAME, library)
         .map_err(|_| InferError::ProviderUnavailable {
             provider: ProviderKind::WebGpu,
-        })
-        .copied()
+        })?;
+    *done = true;
+    Ok(())
 }
 
 /// Session options for the WebGPU provider (R44).
