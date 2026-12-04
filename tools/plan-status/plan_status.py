@@ -261,8 +261,10 @@ SEP, END = "\x1f", "\x1e"
 LOG_FORMAT = SEP.join(["%H", "%ct", "%s", "%B"]) + END
 # Read from the whole message, not git's trailer block: git only treats the
 # last paragraph as trailers, and a blank line before Co-Authored-By hides them.
-PLAN_LINE = re.compile(r"^Plan:[ \t]*(\S+)", re.M)
-STEP_LINE = re.compile(r"^Step:[ \t]*(.+)$", re.M)
+# Only whole lines holding a dated slug or a list of step ids count, so prose
+# such as "Plan:/Step: lines are read …" in a commit body never matches.
+PLAN_LINE = re.compile(r"^Plan:[ \t]*(\d{4}-\d{2}-\d{2}-[a-z0-9]+(?:-[a-z0-9]+)*)[ \t]*$", re.M)
+STEP_LINE = re.compile(r"^Step:[ \t]*(S\d+\.\d+(?:[ \t]*,[ \t]*S\d+\.\d+)*)[ \t]*$", re.M)
 
 
 def read_commits(repo: Path, refs: list[str]) -> list[Commit]:
@@ -277,11 +279,11 @@ def read_commits(repo: Path, refs: list[str]) -> list[Commit]:
         if len(parts) != 4 or not parts[0]:
             continue
         sha, when, subject, body = parts
-        plan = PLAN_LINE.search(body)
+        plans = PLAN_LINE.findall(body)
         steps = tuple(
             step_id for line in STEP_LINE.findall(body) for step_id in STEP_ID_RE.findall(line)
         )
-        commits.append(Commit(sha, int(when), subject, plan.group(1) if plan else None, steps))
+        commits.append(Commit(sha, int(when), subject, plans[-1] if plans else None, steps))
     return commits
 
 

@@ -199,7 +199,13 @@ class GitHistory(unittest.TestCase):
         (self.repo / self.path).parent.mkdir(parents=True)
         (self.repo / self.path).write_text("v1\n", encoding="utf-8")
         git(self.repo, "add", ".")
-        git(self.repo, "commit", "-q", "-m", f"docs: start\n\nPlan: {self.slug}\nStep: S1.1, S1.2", when=1000)
+        # Prose that starts with "Plan:" or "Step:" must not be read as a trailer.
+        start = (
+            "docs: start\n\nPlan:/Step: lines are read from the whole message.\n"
+            "Step: by step, as S9.9 says.\n\n"
+            f"Plan: {self.slug}\nStep: S1.1, S1.2"
+        )
+        git(self.repo, "commit", "-q", "-m", start, when=1000)
         git(self.repo, "switch", "-q", "-c", f"plan/{self.slug}")
         (self.repo / "x.txt").write_text("x\n", encoding="utf-8")
         git(self.repo, "add", ".")
