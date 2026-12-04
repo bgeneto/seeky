@@ -89,6 +89,12 @@ roadmap (§6), with the date.
   restart required), and allows removing the pack in Optional packs.
 
 ### Changed
+- Folders › Index health no longer shows a bare **Cancel** button beside the
+  INDEXING badge, where it read as cancelling the panel. The one-shot action
+  now sits with Pause/Resume/Full speed in Indexing status, is labeled
+  **Cancel indexing**, and appears only while a reindex runs. Pause remains the
+  persistent mode; Cancel ends the current run after the current file and
+  leaves unfinished work queued (en and pt; SPEC-0014-R35 v0.16).
 - The first-run welcome tour uses clearer copy. It now says Seeky finds
   documents by what is inside them even when the filename is forgotten, calls
   the privacy point "Private and local" and spells out that there is no

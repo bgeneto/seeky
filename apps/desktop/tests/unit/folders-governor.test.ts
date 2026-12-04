@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { describe, test } from "node:test";
 
 import { createElement } from "react";
-import { screen } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 
 import { createIndexingController } from "../../src/indexing/controller.ts";
 import { FoldersView as FoldersScreen } from "../../src/indexing/FoldersView.tsx";
@@ -236,6 +236,73 @@ describe("governor and lanes (SPEC-0014-R35)", () => {
     assert.equal(toggle.hasAttribute("disabled"), false, "not disabled");
     toggle.click();
     assert.equal(presses, 1, "the pressed toggle dispatches its action");
+    resetDom();
+  });
+
+  test("cancel_indexing_is_grouped_with_the_indexing_controls", () => {
+    // SPEC-0014-R35 (v0.16): the one-shot Cancel indexing action belongs with
+    // the mode controls and appears only while a reindex runs. The health
+    // surface keeps counts and the state badge only (R36).
+    const viewFor = (indexing: boolean) =>
+      foldersView({
+        roots: [],
+        coverage: [],
+        index: sampleIndexStatus(),
+        health: sampleHealth({ indexing }),
+        capabilities: sampleCapabilities(),
+        provisioning: { assets: [], failure: null },
+        pendingScope: null,
+      });
+    let cancels = 0;
+    const renderScreen = (view: ReturnType<typeof foldersView>) =>
+      renderLocalized(
+        createElement(FoldersScreen, {
+          view,
+          busy: false,
+          onAdd: () => undefined,
+          onRemove: () => undefined,
+          onToggleWatch: () => undefined,
+          onReindexRoot: () => undefined,
+          onReindexAll: () => undefined,
+          onCancel: () => {
+            cancels += 1;
+          },
+          onPause: () => undefined,
+          onResume: () => undefined,
+          onFullSpeed: () => undefined,
+        }),
+      );
+
+    const running = renderScreen(viewFor(true));
+    const health = screen
+      .getByText(catalog["folders.health.title"])
+      .closest(".health-panel");
+    assert.ok(health);
+    assert.equal(
+      within(health).queryByRole("button", { name: /cancel/i }),
+      null,
+      "the health surface offers no cancel action",
+    );
+    const governor = screen
+      .getByText(catalog["folders.governor.title"])
+      .closest(".health-panel");
+    assert.ok(governor);
+    const cancel = within(governor).getByRole("button", {
+      name: catalog["folders.governor.action.cancel"],
+    });
+    cancel.click();
+    assert.equal(cancels, 1, "the governor action dispatches onCancel");
+    running.unmount();
+    resetDom();
+
+    // Outside a reindex there is nothing to cancel, so the action is absent.
+    renderScreen(viewFor(false));
+    assert.equal(
+      screen.queryByRole("button", {
+        name: catalog["folders.governor.action.cancel"],
+      }),
+      null,
+    );
     resetDom();
   });
 

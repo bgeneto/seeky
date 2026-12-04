@@ -289,11 +289,6 @@ export function FoldersView({
             <div className="panel-heading">{t("folders.health.title")}</div>
           </div>
           <div className="health-actions">
-            {view.health.indexing && (
-              <button className="ghost-button" onClick={onCancel}>
-                {t("folders.health.action.cancel")}
-              </button>
-            )}
             <span
               className={`health-state ${view.health.indexing || indexIssue ? "busy" : ""}`}
             >
@@ -417,6 +412,14 @@ export function FoldersView({
             {governor.canResume && (
               <button className="ghost-button" onClick={onResume}>
                 {t("folders.governor.action.resume")}
+              </button>
+            )}
+            {view.health.indexing && (
+              // One-shot abort of the running reindex, distinct from Pause:
+              // the current file finishes and the remaining work stays queued.
+              // It belongs with the indexing controls, not in the health header.
+              <button className="ghost-button" onClick={onCancel}>
+                {t("folders.governor.action.cancel")}
               </button>
             )}
             {governor.fullSpeedOffered && (

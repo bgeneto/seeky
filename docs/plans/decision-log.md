@@ -22,6 +22,26 @@ Entry format:
 
 ## Entries
 
+### D-0218 - Cancel indexing belongs with the indexing controls (2026-12-03)
+- By: deepseek-v4.1-flash, WP-7.4 (maintainer direction)
+- Question: the Folders "Index health" header showed a one-shot "Cancel"
+  button while indexing, beside the INDEXING badge and far from the
+  Pause/Resume/Full speed controls; it read as "cancel the health panel" and
+  looked redundant with Pause.
+- Options: (A) remove it and rely on Pause; (B) move it into the indexing
+  status controls and label it "Cancel indexing"; (C) keep the placement and
+  only rename it.
+- Chosen: B, at the maintainer's direction. Pause is a persistent governor
+  mode while `cancel_index` is a one-shot cooperative abort of the running
+  reindex (the current file finishes; unfinished work stays pending), so the
+  action stays, but it is grouped with the controls it belongs to and is shown
+  only while `IndexHealth.indexing` is true. The health surface keeps counts
+  and the state badge only (SPEC-0014-R36).
+- Revert: restore the `folders.health.action.cancel` button in the health
+  header and remove the governor action.
+- Links: [SPEC-0014](../specs/SPEC-0014-desktop-experience.md) R35 v0.16,
+  `apps/desktop/tests/unit/folders-governor.test.ts`
+
 ### D-0217 - Health reports not-indexed files and OCR-complete coverage (2026-12-03)
 - By: deepseek-v4.1-flash, bug fix (no WP; WP-3.10/WP-7.4 surfaces)
 - Question: the Folders health panel showed "Partially indexed: 61" with
