@@ -39,7 +39,7 @@ Template: [`_template.md`](_template.md).
 | [0014](0014-multilingual-model-backend-policy.md) | Multilingual model and backend policy | Superseded by 0016, 0019 |
 | [0015](0015-engine-first-architecture.md) | Engine-first architecture: UI-independent Rust engine | Accepted |
 | [0016](0016-cpu-first-npu-ready-execution.md) | CPU-first, NPU-ready, GPU-optional execution | Accepted (amended by 0025, 0053) |
-| [0017](0017-spec-and-benchmark-driven-development.md) | Spec-Driven + Benchmark-Driven Development | Accepted |
+| [0017](0017-spec-and-benchmark-driven-development.md) | Spec-Driven + Benchmark-Driven Development | Accepted (decision 1 superseded by 0059) |
 | [0018](0018-lexical-first-availability.md) | Lexical-first availability before model provisioning | Accepted |
 | [0019](0019-single-inference-engine.md) | ONNX Runtime as the single inference engine, with a validation gate | Accepted |
 | [0020](0020-pluggable-index-backends.md) | Pluggable lexical/vector index backends; SQLite as metadata source of truth | Accepted |
@@ -51,7 +51,7 @@ Template: [`_template.md`](_template.md).
 | [0026](0026-model-verified-evaluation-judgments.md) | Model-verified evaluation judgments (amends 0021) | Accepted (amended by 0028) |
 | [0027](0027-progressive-reranking-budget.md) | Progressive reranking with its own latency budget | Accepted |
 | [0028](0028-hosted-drafting-for-synthetic-corpora.md) | Hosted-model drafting of evaluation data for synthetic corpora (amends 0021, 0026) | Accepted |
-| [0029](0029-autonomous-agent-operation.md) | Autonomous agent operation: delegated maintainer gates (amends 0017) | Accepted |
+| [0029](0029-autonomous-agent-operation.md) | Autonomous agent operation: delegated maintainer gates (amends 0017) | Accepted (decisions 3 and 6 superseded by 0059) |
 | [0030](0030-lexical-engine-and-analyzer.md) | Lexical engine and analyzer default | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) — confirmed for 1.0 on dev by [0048](0048-1-0-default-stack-confirmed-on-dev.md) |
 | [0031](0031-filename-index.md) | Filename/path match index default | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) — confirmed for 1.0 on dev by [0048](0048-1-0-default-stack-confirmed-on-dev.md) |
 | [0032](0032-release-builds-unwind-for-extraction-isolation.md) | Release builds unwind so extraction panics stay contained | Accepted (delegated: llm:deepseek-flash@2026-11-29, ADR-0029) |
@@ -81,3 +81,4 @@ Template: [`_template.md`](_template.md).
 | [0056](0056-indexing-batch-window-default.md) | Indexing batch window default: 128 passages, 32,768 tokens (by the batch sweep) | Accepted (maintainer-directed, 2026-12-01) |
 | [0057](0057-webgpu-pack-ships-at-measured-ratio.md) | The WebGPU pack ships in 1.0 at the measured 1.65× indexing ratio (supersedes 0053 decision 10's 2.0× criterion) | Accepted (maintainer decision, 2026-12-01) |
 | [0058](0058-large-document-work-budgets.md) | Large documents use per-format work budgets and bounded partial coverage | Accepted (maintainer decision, 2026-12-03) |
+| [0059](0059-plan-driven-change-process.md) | Plan-driven change process (supersedes 0017 decision 1 and 0029 decisions 3 and 6) | Accepted (maintainer decision, 2026-12-04) |

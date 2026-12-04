@@ -1,6 +1,6 @@
 # ADR-0017 — Spec-Driven + Benchmark-Driven Development
 
-- **Status:** Accepted
+- **Status:** Accepted (decision 1 superseded by [ADR-0059](0059-plan-driven-change-process.md))
 - **Date:** 2026-11-27
 - **Related:** [`../specs/README.md`](../specs/README.md), [`../benchmarks/methodology.md`](../benchmarks/methodology.md), [`../../AGENTS.md`](../../AGENTS.md)
 

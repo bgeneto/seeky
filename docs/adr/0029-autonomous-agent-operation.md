@@ -1,6 +1,6 @@
 # ADR-0029 — Autonomous agent operation: delegated maintainer gates (amends 0017)
 
-- **Status:** Accepted (maintainer, 2026-11-28)
+- **Status:** Accepted (maintainer, 2026-11-28); decisions 3 and 6 superseded by [ADR-0059](0059-plan-driven-change-process.md)
 - **Date:** 2026-11-28
 - **Related:** [ADR-0017](0017-spec-and-benchmark-driven-development.md),
   [ADR-0022](0022-permissive-license-gate.md),

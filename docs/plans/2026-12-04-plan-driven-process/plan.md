@@ -1,7 +1,7 @@
 # Plan-driven change process
 
-- **Status:** approved
-- **Owner:** unassigned
+- **Status:** in progress
+- **Owner:** claude-opus-5-5
 - **Approved:** maintainer, 2026-12-04 (Q1–Q4 as recommended; D2–D5)
 - **Updated:** 2026-12-04
 - **Branch:** `main` (docs and tooling only, single owner)
@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S1.2 — write ADR-0059 from §Approach and D1–D6.
+- **Next:** S2.1 — `git mv` the old plan and its companion files to `docs/archive/plans/`.
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
 - **Notes for the next agent:** the old `AGENTS.md` stays in force until S3.1
@@ -115,7 +115,7 @@ and ADRs and specs stay the binding record of decisions and behavior.
 
 - [x] S1.1 Maintainer reviews `AGENTS.proposed.md` (this folder) and this plan;
       resolve the open questions below.
-- [ ] S1.2 Write ADR-0059 "Plan-driven change process": decision = AGENTS.md
+- [x] S1.2 Write ADR-0059 "Plan-driven change process": decision = AGENTS.md
       §4 as approved; supersedes ADR-0017 decision 1 (spec before every
       non-trivial WP → plan before substantial change, spec amended when
       specified behavior changes) and ADR-0029 decisions 3 and 6 (waves of
@@ -307,3 +307,4 @@ None open. Q1–Q4 were answered by the maintainer on 2026-12-04 (D2–D5).
 - 2026-12-04 — claude-opus-5-5 — added handoff/interruption support (D6):
   step states and trailers, Current state, `wip` commits, resume procedure,
   stale takeover; Wave 4 gains S4.6–S4.7. Next: S1.2.
+- 2026-12-04 — claude-opus-5-5 — S1.2: ADR-0059 Accepted (maintainer decision); ADR-0017/0029 status lines and the ADR index updated. Wave 1 done. Next: S2.1.
