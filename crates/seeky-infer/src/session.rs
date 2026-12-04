@@ -293,20 +293,16 @@ impl SessionRunner for OrtSessionRunner {
         let mut feeds: Vec<(String, ort::session::SessionInputValue<'_>)> =
             Vec::with_capacity(inputs.len());
         for input in inputs {
-            let value = match &input.values {
-                TensorValues::I64(values) => {
-                    Tensor::from_array((input.shape.clone(), values.clone()))
-                        .map_err(|_| runtime_error(-1))?
-                        .into_dyn()
-                }
-                TensorValues::F32(values) => {
-                    Tensor::from_array((input.shape.clone(), values.clone()))
-                        .map_err(|_| runtime_error(-1))?
-                        .into_dyn()
-                }
+            let value = match input.values {
+                TensorValues::I64(values) => Tensor::from_array((input.shape, values))
+                    .map_err(|_| runtime_error(-1))?
+                    .into_dyn(),
+                TensorValues::F32(values) => Tensor::from_array((input.shape, values))
+                    .map_err(|_| runtime_error(-1))?
+                    .into_dyn(),
                 TensorValues::F16(values) => {
-                    let values: Vec<f16> = values.iter().copied().map(f16::from_f32).collect();
-                    Tensor::from_array((input.shape.clone(), values))
+                    let values: Vec<f16> = values.into_iter().map(f16::from_f32).collect();
+                    Tensor::from_array((input.shape, values))
                         .map_err(|_| runtime_error(-1))?
                         .into_dyn()
                 }
@@ -406,9 +402,12 @@ pub(crate) fn ort_cache_path(
     } else {
         model_sha256
     };
-    cache_dir
-        .join("ort")
-        .join(model)
+    let base = if cache_dir.file_name().is_some_and(|name| name == "ort") {
+        cache_dir.to_path_buf()
+    } else {
+        cache_dir.join("ort")
+    };
+    base.join(model)
         .join(sanitize_segment(variant_id))
         .join(provider.label())
         .join("optimized.onnx")
@@ -603,5 +602,21 @@ mod tests {
             checked += 1;
         }
         assert!(checked >= 1);
+    }
+
+    #[test]
+    fn compiled_cache_path_does_not_double_ort_segment() {
+        let already_ort = Path::new("data").join("cache").join("ort");
+        let path = ort_cache_path(
+            &already_ort,
+            "abcdef0123456789ffff",
+            "v1",
+            ProviderKind::Cpu,
+        );
+        let rendered = path.to_string_lossy().replace('\\', "/");
+        assert!(
+            !rendered.contains("/ort/ort/"),
+            "cache path must not double the ort directory: {rendered}"
+        );
     }
 }

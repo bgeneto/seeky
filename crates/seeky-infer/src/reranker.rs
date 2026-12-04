@@ -73,6 +73,7 @@ impl OrtCrossEncoderReranker {
         let mut encoded = self.tokenizer.encode_pair(&query, &passage)?;
         encoded.ids.truncate(max_tokens);
         encoded.mask.truncate(max_tokens);
+        encoded.type_ids.truncate(max_tokens);
         Ok(encoded)
     }
 
@@ -153,15 +154,24 @@ impl CrossEncoderReranker for OrtCrossEncoderReranker {
             .min(self.tokenizer.max_tokens() as usize)
             .max(1);
         let micro_batch = options.micro_batch_size.max(1);
-        let mut scores = Vec::with_capacity(limit);
-        for chunk in passages[..limit].chunks(micro_batch) {
+        // Encode and sort by token length so micro-batches pack similar-length
+        // pairs together and avoid padding short pairs to the longest passage.
+        let mut indexed: Vec<(usize, crate::tokens::Encoded)> = Vec::with_capacity(limit);
+        for (index, passage) in passages[..limit].iter().enumerate() {
             if cancel.is_cancelled() {
                 return Err(InferError::Cancelled);
             }
-            let mut encodings = Vec::with_capacity(chunk.len());
-            for passage in chunk {
-                encodings.push(self.encode_pair(query, passage, max_tokens)?);
+            indexed.push((index, self.encode_pair(query, passage, max_tokens)?));
+        }
+        indexed.sort_by_key(|(index, encoding)| (encoding.len(), *index));
+
+        let mut scores = vec![0.0f32; limit];
+        for chunk in indexed.chunks(micro_batch) {
+            if cancel.is_cancelled() {
+                return Err(InferError::Cancelled);
             }
+            let encodings: Vec<crate::tokens::Encoded> =
+                chunk.iter().map(|(_, encoding)| encoding.clone()).collect();
             let padded = pad_batch(
                 &encodings,
                 self.tokenizer.pad_id(),
@@ -183,7 +193,7 @@ impl CrossEncoderReranker for OrtCrossEncoderReranker {
                     TensorRole::TokenTypeIds => inputs.push(NamedTensor::i64(
                         &tensor.name,
                         vec![padded.batch, padded.len],
-                        vec![0; padded.batch * padded.len],
+                        padded.type_ids.clone(),
                     )),
                     _ => {}
                 }
@@ -215,11 +225,11 @@ impl CrossEncoderReranker for OrtCrossEncoderReranker {
                     });
                 }
             };
-            for value in values {
+            for ((original_index, _), value) in chunk.iter().zip(values) {
                 if !value.is_finite() {
                     return Err(InferError::NonFiniteOutput);
                 }
-                scores.push(apply_activation(self.io.output_activation, value));
+                scores[*original_index] = apply_activation(self.io.output_activation, value);
             }
         }
         // Pooling metadata is unused for logits.

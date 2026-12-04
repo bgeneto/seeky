@@ -84,29 +84,50 @@ fn folded_matches(chars: &[char], keys: &[Vec<char>]) -> Vec<Match> {
     let mut out = Vec::new();
     let mut cursor = 0_usize;
     while cursor < folded.chars.len() {
-        let mut best: Option<&Vec<char>> = None;
+        // A match cannot begin in the middle of a multi-character fold
+        // expansion (such as the second `s` of `ß -> ss`).
+        if cursor > 0 && folded.source[cursor - 1] == folded.source[cursor] {
+            cursor += 1;
+            continue;
+        }
+        let mut best: Option<(&Vec<char>, u32, u32)> = None;
         for key in keys {
             if key.len() > folded.chars.len() - cursor {
                 continue;
             }
-            if folded.chars[cursor..cursor + key.len()] == key[..]
-                && best.is_none_or(|best| key.len() > best.len())
+            if folded.chars[cursor..cursor + key.len()] != key[..] {
+                continue;
+            }
+            let end_cursor = cursor + key.len();
+            // A match cannot end halfway through a multi-character fold
+            // expansion (such as `gros` inside `groß`).
+            if end_cursor < folded.chars.len()
+                && folded.source[end_cursor - 1] == folded.source[end_cursor]
             {
-                best = Some(key);
+                continue;
+            }
+            let source_start = folded.source[cursor];
+            let mut source_end = folded.source[end_cursor - 1].saturating_add(1);
+            // Keep trailing combining marks attached to their base character so
+            // NFD grapheme clusters stay whole and are tagged `Folded`.
+            while (source_end as usize) < chars.len()
+                && normalize::is_combining_mark(chars[source_end as usize])
+            {
+                source_end = source_end.saturating_add(1);
+            }
+            if !boundary_ok(chars, source_start, source_end) {
+                continue;
+            }
+            if best.is_none_or(|(best_key, _, _)| key.len() > best_key.len()) {
+                best = Some((key, source_start, source_end));
             }
         }
-        let Some(key) = best else {
+        let Some((key, source_start, source_end)) = best else {
             cursor += 1;
             continue;
         };
-        let source_start = folded.source[cursor];
-        let source_end = folded.source[cursor + key.len() - 1].saturating_add(1);
         cursor += key.len();
-        if !boundary_ok(chars, source_start, source_end) {
-            continue;
-        }
-        let original: Vec<char> = chars[source_start as usize..source_end as usize].to_vec();
-        let kind = if original == key[..] {
+        let kind = if chars[source_start as usize..source_end as usize] == key[..] {
             HighlightKind::Exact
         } else {
             HighlightKind::Folded
@@ -124,27 +145,28 @@ fn exact_matches(chars: &[char], keys: &[Vec<char>]) -> Vec<Match> {
     let mut out = Vec::new();
     let mut cursor = 0_usize;
     while cursor < chars.len() {
-        let mut best: Option<&Vec<char>> = None;
+        let start = u32::try_from(cursor).unwrap_or(u32::MAX);
+        let mut best: Option<(&Vec<char>, u32)> = None;
         for key in keys {
             if key.len() > chars.len() - cursor {
                 continue;
             }
-            if chars[cursor..cursor + key.len()] == key[..]
-                && best.is_none_or(|best| key.len() > best.len())
-            {
-                best = Some(key);
+            if chars[cursor..cursor + key.len()] != key[..] {
+                continue;
+            }
+            let end = start.saturating_add(u32::try_from(key.len()).unwrap_or(u32::MAX));
+            if !boundary_ok(chars, start, end) {
+                continue;
+            }
+            if best.is_none_or(|(best_key, _)| key.len() > best_key.len()) {
+                best = Some((key, end));
             }
         }
-        let Some(key) = best else {
+        let Some((key, end)) = best else {
             cursor += 1;
             continue;
         };
-        let start = u32::try_from(cursor).unwrap_or(u32::MAX);
-        let end = start.saturating_add(u32::try_from(key.len()).unwrap_or(u32::MAX));
         cursor += key.len();
-        if !boundary_ok(chars, start, end) {
-            continue;
-        }
         out.push(Match {
             start,
             end,
@@ -172,28 +194,17 @@ fn is_word_char(character: char) -> bool {
     if character.is_ascii() {
         return character.is_ascii_alphanumeric() || character == '_';
     }
+    if normalize::is_combining_mark(character) {
+        return true;
+    }
     let code = character as u32;
-    character.is_alphanumeric()
-        && ((0x00C0..=0x024F).contains(&code) || (0x0300..=0x036F).contains(&code))
+    character.is_alphanumeric() && (0x00C0..=0x024F).contains(&code)
 }
 
-/// Whether `fold(term)` occurs in `fold(text)` on a word boundary.
-///
-/// The heuristic scorer uses this same rule, so a sentence that scores on
-/// coverage always yields a highlight and a snippet without highlights never
-/// claims a match (R9, R10).
-pub(super) fn contains_term(text: &str, term: &str) -> bool {
-    if term.is_empty() {
-        return false;
-    }
-    let folded = normalize::fold(text);
-    let needle = normalize::fold(term);
-    if needle.is_empty() {
-        return false;
-    }
-    let haystack: Vec<char> = folded.chars().collect();
-    let needle: Vec<char> = needle.chars().collect();
-    if needle.len() > haystack.len() {
+/// Whether already-folded `needle` occurs in already-folded `haystack` on a
+/// word boundary.
+pub(super) fn contains_folded_term(haystack: &[char], needle: &[char]) -> bool {
+    if needle.is_empty() || needle.len() > haystack.len() {
         return false;
     }
     for start in 0..=haystack.len() - needle.len() {
@@ -207,6 +218,26 @@ pub(super) fn contains_term(text: &str, term: &str) -> bool {
         }
     }
     false
+}
+
+/// Whether `fold(term)` occurs in `fold(text)` on a word boundary.
+///
+/// The heuristic scorer uses this same rule, so a sentence that scores on
+/// coverage always yields a highlight and a snippet without highlights never
+/// claims a match (R9, R10).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) fn contains_term(text: &str, term: &str) -> bool {
+    if term.is_empty() {
+        return false;
+    }
+    let folded = normalize::fold(text);
+    let needle = normalize::fold(term);
+    if needle.is_empty() {
+        return false;
+    }
+    let haystack: Vec<char> = folded.chars().collect();
+    let needle: Vec<char> = needle.chars().collect();
+    contains_folded_term(&haystack, &needle)
 }
 
 #[cfg(test)]
@@ -300,5 +331,50 @@ mod tests {
         assert!(!contains_term("reindexar", "index"));
         assert!(!contains_term("", "index"));
         assert!(!contains_term("index", ""));
+    }
+
+    #[test]
+    fn nfd_decomposed_word_keeps_combining_mark_and_marks_folded() {
+        let text = "cafe\u{0301} quente";
+        let keys = vec!["cafe".to_string()];
+        let folded = matches(&chars(text), &keys, true);
+        assert_eq!(slices(text, &folded), vec!["cafe\u{0301}"]);
+        assert_eq!(folded[0].kind, HighlightKind::Folded);
+
+        let exact = matches(&chars(text), &keys, false);
+        assert!(
+            exact.is_empty(),
+            "exact mode must not split a combining mark off a decomposed letter"
+        );
+    }
+
+    #[test]
+    fn ligature_expansion_does_not_match_half_character() {
+        let text = "groß";
+        let partial = matches(&chars(text), &["gros".to_string()], true);
+        assert!(
+            partial.is_empty(),
+            "match must not end halfway through the ß -> ss expansion"
+        );
+
+        let full = matches(&chars(text), &["gross".to_string()], true);
+        assert_eq!(slices(text, &full), vec!["groß"]);
+        assert_eq!(full[0].kind, HighlightKind::Folded);
+    }
+
+    #[test]
+    fn rejected_boundary_match_does_not_skip_following_valid_match() {
+        let text = "xfoo-bar";
+        let keys = vec!["foo-bar".to_string(), "bar".to_string()];
+        let folded = matches(&chars(text), &keys, true);
+        assert_eq!(slices(text, &folded), vec!["bar"]);
+
+        let exact = matches(&chars(text), &keys, false);
+        assert_eq!(slices(text, &exact), vec!["bar"]);
+
+        let prefix_text = "annual reports";
+        let prefix_keys = vec!["annual".to_string(), "annual report".to_string()];
+        let prefix_folded = matches(&chars(prefix_text), &prefix_keys, true);
+        assert_eq!(slices(prefix_text, &prefix_folded), vec!["annual"]);
     }
 }

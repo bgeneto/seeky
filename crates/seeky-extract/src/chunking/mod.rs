@@ -516,9 +516,14 @@ fn overlap_start_of(
 }
 
 fn resident_locator(doc: &ExtractedDocument, position: u32) -> Option<Locator> {
+    // Blocks are in document order (`span.start` non-decreasing). Binary search
+    // for the first block whose end exceeds `position`, then check containment.
+    let idx = doc
+        .blocks
+        .partition_point(|block| block.span.end <= position);
     doc.blocks
-        .iter()
-        .find(|block| block.span.start <= position && position < block.span.end)
+        .get(idx)
+        .filter(|block| block.span.start <= position && position < block.span.end)
         .or_else(|| doc.blocks.first())
         .and_then(|block| block.locator)
 }

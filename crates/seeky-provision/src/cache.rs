@@ -651,7 +651,7 @@ pub(crate) fn remove_file_quietly(path: &Path) {
 /// Cancellation leaves a partial file for resume, so age is the only signal
 /// that an entry is abandoned.
 pub(crate) fn prune_stale_tmp(paths: &AssetPaths, now_unix_s: u64) {
-    prune_dir_at(&paths.tmp_root(), now_unix_s, 3);
+    prune_dir_at(&paths.tmp_root(), now_unix_s, 6);
 }
 
 fn prune_dir_at(directory: &Path, now_unix_s: u64, depth: u8) {
@@ -989,6 +989,20 @@ mod tests {
         assert!(stale.exists(), "a fresh file is kept");
         prune_stale_tmp(&paths, now + TMP_MAX_AGE_SECS + 60);
         assert!(!stale.exists(), "an abandoned file is removed");
+
+        // Three-segment asset id (`embed/bekko-a8m/2026.12`) nests 4 levels
+        // under `tmp_root`; pruning must descend deep enough to remove it.
+        let nested = paths
+            .tmp_root()
+            .join("embedding-model")
+            .join("embed")
+            .join("bekko-a8m")
+            .join("2026.12")
+            .join("onnx.part");
+        fs::create_dir_all(nested.parent().expect("parent")).expect("mkdir");
+        fs::write(&nested, b"partial").expect("write nested");
+        prune_stale_tmp(&paths, now + TMP_MAX_AGE_SECS + 60);
+        assert!(!nested.exists(), "deeply nested stale .part must be pruned");
     }
 
     #[test]

@@ -67,7 +67,7 @@ impl UreqTransport {
         let config = ureq::Agent::config_builder()
             .tls_config(tls)
             .timeout_connect(Some(options.connect_timeout))
-            .timeout_global(Some(options.request_timeout))
+            .timeout_recv_response(Some(options.request_timeout))
             .timeout_recv_body(Some(options.read_timeout))
             // The loop in get() validates each destination before following it.
             .max_redirects(0)

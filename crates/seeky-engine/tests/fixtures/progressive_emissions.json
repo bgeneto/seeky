@@ -93,7 +93,7 @@
       "stage": "hybrid"
     },
     {
-      "events": "stage:diversify:DisabledByConfig:Some(3):Some(3),stage:snippets:DisabledByConfig:None:None",
+      "events": "stage:diversify:DisabledByConfig:Some(3):Some(3),stage:snippets:Enabled:Some(3):Some(3)",
       "hits": [
         {
           "end": 90,

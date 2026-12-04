@@ -404,8 +404,12 @@ fn postprocess(
                         data[start..start + dimension].to_vec()
                     }
                     _ => {
+                        let token_start = match side {
+                            PaddingSide::Right => 0,
+                            PaddingSide::Left => seq.saturating_sub(valid),
+                        };
                         let mut sum = vec![0.0f32; dimension];
-                        for token in 0..valid {
+                        for token in token_start..token_start + valid {
                             let start = row * seq * dimension + token * dimension;
                             for (column, value) in sum.iter_mut().enumerate() {
                                 *value += data[start + column];
@@ -1248,5 +1252,40 @@ mod tests {
         assert!(factory.specs().is_empty());
         let _ = ProviderPolicy::Auto;
         let _: ProviderKind = ProviderKind::Cpu;
+    }
+
+    #[test]
+    fn left_padded_mean_pooling_averages_valid_suffix_not_padding() {
+        // Sequence length 4 with 2 valid tokens on the right (indices 2 and 3)
+        // and 2 left-padding tokens (indices 0 and 1).
+        // Padding tokens hold [100.0, 0.0]; valid tokens hold [0.0, 4.0].
+        // Left-padded mean pooling must average indices 2..4 -> [0.0, 1.0] after L2 norm.
+        let io = seeky_core::ComponentIo {
+            inputs: vec![],
+            outputs: vec![],
+            pooling: PoolingMode::Mean,
+            normalize: true,
+            dimension: Some(2),
+            metric: None,
+            truncatable_to: vec![],
+            output_activation: seeky_core::OutputActivation::None,
+        };
+        let tensor = NamedTensor::f32(
+            "last_hidden_state",
+            vec![1, 4, 2],
+            vec![100.0, 0.0, 100.0, 0.0, 0.0, 4.0, 0.0, 4.0],
+        );
+        let encodings = vec![Encoded {
+            ids: vec![10, 20],
+            mask: vec![1, 1],
+            type_ids: vec![0, 0],
+        }];
+        let rows =
+            postprocess(&tensor, &io, &encodings, 4, None, PaddingSide::Left).expect("pooled");
+        assert!(
+            rows[0][1] > 0.99 && rows[0][0].abs() < 0.01,
+            "left-padded mean pooling averaged padding tokens instead of valid suffix: {:?}",
+            rows[0]
+        );
     }
 }

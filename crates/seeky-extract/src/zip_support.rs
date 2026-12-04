@@ -44,8 +44,7 @@ pub(crate) fn open(
             });
         }
     }
-    let file = std::fs::File::open(path).map_err(|error| io_error(&error))?;
-    ZipArchive::new(file).map_err(|_| malformed(format, ParseStage::Open))
+    Ok(archive)
 }
 
 /// Read one entry as text, honouring the archive's declared size.

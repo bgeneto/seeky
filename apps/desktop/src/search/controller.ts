@@ -303,6 +303,7 @@ export function createSearchController(
     if (stopped) return;
     const text = query.trim();
     if (text === "") return;
+    const previousRun = state.status === "streaming" ? generation : null;
     const run = ++generation;
     publish(submitSearch(state, text, filters));
     commit({ type: "admitted", mode, sessionId: null, query: text, filters });
@@ -332,10 +333,14 @@ export function createSearchController(
       });
       // `start_search` returns on admission; updates may already have been
       // applied. Adopting the id lets Escape cancel before the first update.
-      if (run === generation && !stopped) {
-        publish(sessionStarted(state, admitted));
-        commit({ type: "confirmed", sessionId: admitted });
+      if (run !== generation || stopped) {
+        // Cancelled, superseded, left, or stopped while `start_search` was in
+        // flight: cancel the backend session so it does not keep running.
+        void api.cancelSearch(admitted).catch(() => undefined);
+        return;
       }
+      publish(sessionStarted(state, admitted));
+      commit({ type: "confirmed", sessionId: admitted });
     } catch (error) {
       if (run !== generation || stopped) return;
       commit({ type: "rejected" });
@@ -343,10 +348,16 @@ export function createSearchController(
       if (unavailable !== null && filterHasKind(filters, unavailable)) {
         // R39: keep the previous list, name only the predicate kind, and
         // offer its removal; the engine's text is never shown.
+        if (previousRun !== null && state.resume?.status === "streaming") {
+          generation = previousRun;
+        }
         publish(filterUnavailableState(state, unavailable));
         return;
       }
       if (startSearchFailure(error) === "busy") {
+        if (previousRun !== null && state.resume?.status === "streaming") {
+          generation = previousRun;
+        }
         publish(searchBusy(state));
       } else {
         // A rejected start is the pre-admission failure path (a session that
@@ -457,6 +468,9 @@ export function createSearchController(
   async function cancel(): Promise<void> {
     if (!isSearching(state)) return;
     const id = state.slot?.id ?? null;
+    // Invalidate any in-flight `startSearch` admission so it cancels its
+    // backend session if it resolves after this cancel.
+    generation += 1;
     // Mark the terminal outcome first: an update already in flight is
     // discarded, and the last list stays rendered (R21, R22).
     publish(sessionFinished(state, "cancelled"));

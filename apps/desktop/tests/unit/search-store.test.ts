@@ -341,6 +341,28 @@ describe("terminal outcomes (SPEC-0014 R27)", () => {
     // A failure from an older session is discarded.
     const streaming = withHits(["a"]);
     assert.equal(sessionFailed(streaming, makeFailure("store", 7)), streaming);
+
+    // An early SessionFailure on a 2nd query (while status === "starting" and
+    // slot still holds query 1's id) must settle the search instead of being
+    // silently dropped.
+    const settledFirst = applySearchUpdate(
+      submitSearch(initialSearchState(), "first"),
+      makeUpdate({
+        session_id: 1,
+        sequence: 0,
+        is_final: true,
+        hits: [makeHit("a", 1)],
+      }),
+    );
+    const startingSecond = submitSearch(settledFirst, "second");
+    const failedSecond = sessionFailed(
+      startingSecond,
+      makeFailure("ranking", 2),
+    );
+    assert.equal(failedSecond.status, "settled");
+    assert.equal(failedSecond.outcome, "failed");
+    assert.equal(failedSecond.failure, "ranking");
+    assert.equal(failedSecond.slot?.id, 2);
   });
 
   test("failed_outcome_keeps_the_list_and_sets_the_retry", () => {
