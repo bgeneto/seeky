@@ -1,7 +1,7 @@
 # Indexing responsiveness, OCR scheduling, status UX, and provider speed test
 
 - **Status:** in progress
-- **Owner:** claude-opus-5-5
+- **Owner:** mistral-vibe
 - **Approved:** llm:claude-opus-5-5@2ec1c841, 2026-12-04
 - **Updated:** 2026-12-04
 - **Branch:** `plan/2026-12-04-indexing-ocr-and-provider-speed`
@@ -9,18 +9,39 @@
 
 ## Current state
 
-- **Next:** S2.1: add `JobTrigger::OcrBackfill` and `BAND_OCR_BACKFILL`
-  with its string form and aging floor, no writer yet (SPEC-0007-R46). Wave 1
-  is complete and ready for its PR: open it from this branch with the
-  specs index rows from [`review-2.md`](review-2.md) §5 in its description
-  (shared file, AGENTS.md §4.6); the ADR index rows are already on the
-  branch.
-- **Work in progress:** none. ADR-0060 and ADR-0061 are Accepted
-  (delegated, D20); SPEC-0012 v0.11 (R55–R60, Open), SPEC-0007 v0.13
-  (R46–R49, Open), SPEC-0009 v0.7 (R31–R34, Open), and SPEC-0014 v0.18
-  (R101–R102, Open) are accepted with their status lines, notes, and
-  changelogs in final form. SPEC-0012-R49 reads Superseded by R55.
-- **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
+- **Next:** S3.4 (representative probes: an embedder indexing batch, reranker
+  passages, and a synthetic OCR page drawn from an authored bitmap font with the
+  ten-line warmup check), then S3.5, S3.6, S3.7. Waves 4 and 5 are being worked
+  in parallel sessions on their own worktrees (`plan/…-wave4-ocr-pass`,
+  `plan/…-wave5-status-bar`), each owning disjoint paths; this plan file, the
+  catalogs, `CHANGELOG.md`, and the specs index stay with the orchestrator, who
+  integrates their branches and ticks their steps.
+- **Wave 3 PR (after S3.7):** it must carry the shared-file edits for the
+  merger (AGENTS.md §4.6): the SPEC-0012 index row (0.11; R49 Superseded, R55
+  implemented), a `CHANGELOG.md` line, and the S3.7 hardware items in
+  `maintainer-queue.md` (the RTX 3090 five-run repeatability check, the
+  `hw-tests` OCR probe run, and the end-to-end OCR reload with an installed
+  pack that D25 records as having no hardware-free seam).
+- **Work in progress:** none. Wave 1 is merged (PR bgeneto/seeky#174,
+  `b862c7d7`; specs index and changelog rows `51ac8996`). S2.1 added
+  `JobTrigger::OcrBackfill` (string `"OcrBackfill"`, band
+  `BAND_OCR_BACKFILL = 5`, aging floor `BAND_BULK`) with no writer. S2.2
+  added schema step v7 → v8 (`OCR_BACKFILL_SCHEMA`, `migrate_v7_to_v8` in
+  `seeky-store/src/schema.rs`), so `'OcrBackfill'` may now be written (D7);
+  SPEC-0007-R47 is Implemented. S2.3: the OCR re-enqueue writes
+  `OcrBackfill`, `reocr_candidates` takes the active generation and skips
+  files pending in it, and an `OcrBackfill` enqueue onto a pending row is a
+  no-op (D22); SPEC-0009-R31 is Implemented. S2.4: the scheduler's windows
+  are the top `k` by aged priority (`ready_jobs_aged`,
+  `ready_semantic_jobs_aged`), read per `(priority, trigger)` partition over
+  schema step 9's `idx_jobs_ready_trigger` and merged with `aged_priority`
+  (D23); `JobTrigger::ALL` lists the triggers; SPEC-0007-R48 is Implemented,
+  SPEC-0006 v0.9 records step 9. S2.5 added
+  `startup_with_text_and_ocr_backlog_embeds_text_files_first_before_ocr`
+  (crates/seeky-engine/tests/ocr_integration.rs, D24); SPEC-0007-R46 is
+  Implemented.
+- **Verify before continuing:** `cargo test -p seeky-store --test ready_window --test jobs` and
+  `cargo test -p seeky-engine --test ocr_integration`
 - **Notes for the next agent:** the field evidence was measured at baseline
   commit `716b0236`; the acceptance review ([`review-1.md`](review-1.md) §2)
   re-located every cited root cause in the tree at `2ec1c841`; line numbers
@@ -328,11 +349,11 @@ mark them Implemented.
 
 ### Wave 2 — OCR backfill behind text embedding (WS-4)
 
-- [ ] S2.1 Add `JobTrigger::OcrBackfill` and `BAND_OCR_BACKFILL` with its string form and aging floor (no writer yet).
-- [ ] S2.2 Schema step (bumps `user_version`): demote escalated OCR rows to `OcrBackfill`, keep model-failure retries; upgrade and idempotence tests. It must land before any code writes `'OcrBackfill'` (D7).
-- [ ] S2.3 Make `reocr_candidates` skip files already pending in the active generation; enqueue OCR backfill with `OcrBackfill`; coalescing never escalates with it.
-- [ ] S2.4 Order the ready window by aged priority in SQL, floors generated from `JobTrigger::aging_floor`; check the query plan; property test and a `claim()` microbenchmark at 100k pending rows, before/after (D10).
-- [ ] S2.5 Engine integration test of a restart with text and OCR backlogs; queue the live two-root restart check for the maintainer.
+- [x] S2.1 Add `JobTrigger::OcrBackfill` and `BAND_OCR_BACKFILL` with its string form and aging floor (no writer yet).
+- [x] S2.2 Schema step (bumps `user_version`): demote escalated OCR rows to `OcrBackfill`, keep model-failure retries; upgrade and idempotence tests. It must land before any code writes `'OcrBackfill'` (D7).
+- [x] S2.3 Make `reocr_candidates` skip files already pending in the active generation; enqueue OCR backfill with `OcrBackfill`; coalescing never escalates with it.
+- [x] S2.4 Order the ready window by aged priority in SQL, floors generated from `JobTrigger::aging_floor`; check the query plan; property test and a `claim()` microbenchmark at 100k pending rows, before/after (D10).
+- [x] S2.5 Engine integration test of a restart with text and OCR backlogs; queue the live two-root restart check for the maintainer.
 
 **Acceptance:** with 100 text files and 20 image-only PDFs pending, a
 restart that installs OCR embeds the text files first and OCR afterwards;
@@ -354,9 +375,9 @@ a database escalated by earlier builds is repaired once.
 
 ### Wave 3 — `Auto` selection and a reliable speed test (WS-2, WS-3)
 
-- [ ] S3.1 `ComponentWorkloads` in `session_decision`; OCR as `IndexingOnly` with the governor hint; reload OCR on GPU-policy and `FullSpeed` changes.
-- [ ] S3.2 Paused hybrid for `QueryAndIndexing`: select while paused, build on run, rebuild on resume or `FullSpeed`.
-- [ ] S3.3 `measure_median_ms` with `MeasureSpec` cap precedence; median, IQR, `samples`, `capped` in the measurement record (old records still load; confirm a measurement-file parse failure means "not measured", never a startup error); the tie rule in `Auto` (ADR-0061).
+- [x] S3.1 `ComponentWorkloads` in `session_decision`; OCR as `IndexingOnly` with the governor hint; reload OCR on GPU-policy and `FullSpeed` changes.
+- [x] S3.2 Paused hybrid for `QueryAndIndexing`: select while paused, build on run, rebuild on resume or `FullSpeed`.
+- [x] S3.3 `measure_median_ms` with `MeasureSpec` cap precedence; median, IQR, `samples`, `capped` in the measurement record (old records still load; confirm a measurement-file parse failure means "not measured", never a startup error); the tie rule in `Auto` (ADR-0061).
 - [ ] S3.4 Representative probes: embedder indexing batch, reranker passages, synthetic OCR page with the bitmap font (provenance per WS-3 item 2) and the 10-line warmup check.
 - [ ] S3.5 `BenchmarkQuiesceGuard`: lanes stop claiming, OCR stops between pages as a counted partial (commits the pages done), embedding yields between windows; `benchmark_contended` on timeout.
 - [ ] S3.6 Structured per-component speed-test log line; Settings breakdown copy and "about the same" for ties, en/pt.
@@ -502,6 +523,164 @@ Each wave lands as its own PR from the plan branch and reverts on its own.
 | Q3 | Is `ocr.max_pass_ms` user-visible in Settings? | hidden setting; Settings control | **Answered (D12):** hidden, clamped to 1,000–120,000 ms, until the S4.5 report says a single default does not fit | S4.2 |
 
 ## Decisions
+
+### D27 — The spread rides the record with serde defaults, not a schema bump (2026-12-04, S3.3)
+
+- Context: ADR-0061 needs the interquartile span next to each median to call a
+  tie, and `WorkloadMeasurement`/`MetricSpread` are `deny_unknown_fields`.
+  `MEASUREMENT_SCHEMA_VERSION` says it is bumped on a field change, and every
+  reader discards a record whose version differs.
+- Chosen: `spread: Option<MetricSpread>`, `samples`, and `capped` are additive
+  with `#[serde(default)]`, and the version stays 1. A record written by an
+  earlier build loads with no spread and is judged by the improvement threshold
+  alone (`record_without_spread_is_judged_by_threshold_only`); bumping would
+  throw away every user's measurements on upgrade for fields that only refine a
+  tie. A corrupt or unparseable file is still an empty table, never an error
+  (`unparseable_measurement_file_means_not_measured`), and a *newer* build's
+  record with the fields is refused by an older one as before, which is safe:
+  no measurement means `NotMeasured` means CPU (P1).
+- The spread is stored in the metric's own unit, and throughput's percentiles
+  are inverted from its sample times, because throughput runs opposite to time.
+- Rejected: adding percentiles to the `WorkloadMetric` variants (they have
+  ~50 literal construction sites across eight files for a field only the
+  selection reads); a separate spread table keyed by tuple (a second durable
+  format to migrate for no gain).
+
+### D26 — A resume rebuilds the text session only when a model is installed (2026-12-04, S3.2)
+
+- Context: the paused hybrid keeps both workloads *selected* while paused so the
+  diagnostics show the measured winner, but builds no indexing session
+  (`SessionDecision::session_policies(paused)`). Resuming must therefore replace
+  the cached embedder, and the established pattern
+  (`set_use_gpu_for_background_indexing`) drops the cached session and lets the
+  next claim rebuild it.
+- Chosen: the governor-mode hook drops the cached text session and wakes the
+  lanes, then reloads an installed OCR session — but only when
+  `text_model_dir(state)` resolves. A missing model would otherwise leave the
+  app without the embedder it was already serving queries with, and the S2.5
+  harness injects an embedder with no model to rebuild from (dropping it made
+  the restart test's 20 OCR jobs defer as `model_unavailable` until the 10 s
+  deadline, which is how the guard was found).
+- Rejected: an `injected_embedder` flag on `Inner` (a second test-only knob next
+  to `test_lexical`); rebuilding eagerly inside the hook (a ~1 s ONNX load on
+  the caller's thread, where dropping plus a wake keeps the resume cheap).
+
+### D25 — `ComponentWorkloads` retires the shared-session refusal (2026-12-04, S3.1)
+
+- Context: `session_decision` took `indexing_running: bool` and always evaluated
+  `Workload::Query`, so OCR — an indexing-only component — refused WebGPU with
+  `NotMeasured` for a workload it never serves, and `shared_policy()` then
+  served CPU (`WorkloadSplit`). SPEC-0012-R55 (Accepted, v0.11) replaces R49:
+  each component declares the workloads it serves, and `WorkloadSplit` is
+  reserved for a component that serves both with one session, of which none
+  ships.
+- Chosen: a `ComponentWorkloads` enum (`QueryOnly` reranker, `IndexingOnly`
+  OCR, `QueryAndIndexing` text embedder) replaces the flag. A single-workload
+  component serves that workload's choice from both policies, so no caller can
+  build a second session by accident. OCR loads through
+  `session_config_with_hint`, so its CPU session takes the governor's indexing
+  threads and batch budget (R55). The shared-session machinery
+  (`shared_policy`, `is_split`, `shared_session_refusals`) and its three R49
+  tests are removed: nothing emits `WorkloadSplit` any more, and the divergent
+  workloads of the text embedder are two independent sessions (R52). A mode
+  change now runs an `IndexControl` hook that rebuilds an installed OCR
+  session, and `providers.use_gpu_for_background_indexing` reloads it like
+  `providers.policy` already did (R55).
+- Verify seam: the reload triggers are covered by the decision they act on
+  (`ocr_reloads_when_the_gpu_policy_changes_its_provider`); the end-to-end
+  reload needs an installed ONNX pack, so it joins the S3.7 hardware item
+  instead of pretending to a hardware-free test.
+- Revert: restore the flag and the shared-session path; R55 stays Accepted but
+  unimplemented.
+
+### D24 — The restart ordering is witnessed by the event stream, from a paused start (2026-12-04, S2.5)
+
+- Context: S2.5's acceptance is "with 100 text files and 20 image-only PDFs
+  pending, a restart that installs OCR embeds the text files first and OCR
+  afterwards". Two things made the obvious test flaky. (1) A restart has no
+  text backlog in a test that let the earlier session finish, so the pending
+  rows have to be seeded; and if the earlier session really embedded them,
+  the embedding cache answers for every passage, so the fake embedder is
+  never called and cannot witness an order. (2) With nothing pending at open,
+  there is no deterministic moment at which both backlogs are pending: the
+  semantic lane can drain 100 cached text jobs before the install lands.
+- Chosen: three deterministic steps instead of a race. The earlier session
+  indexes the corpus with no OCR pack (scans settle `image_only`, the text
+  files are embedded, the text generation exists). The restart's durable
+  state is then seeded the way the field database had it: 100 `BulkScan`
+  semantic rows, and the persisted `index.paused = 1` user setting, which the
+  engine honours at open (`engine.rs:1740-1745`), so no lane claims anything
+  before the transition. The install then re-enqueues the 20 scans through
+  the production path (returns 20, SPEC-0009-R31 intact), the status shows
+  120 pending with nothing in flight, and the ordering witness is the
+  semantic `IndexerEvent::JobFinished` stream, which carries `ocr: Some(..)`
+  for a job that ran an OCR page (the shape SPEC-0009 §7.1 A-3 added) and
+  `ocr: None` otherwise. The test asserts the first 100 finishes carry
+  `ocr: None` and every later one `ocr: Some(..)`.
+- Rejected: gating the embedder to park a text job (it is not called on a
+  cache hit, so the gate never opens); changing the file bodies to defeat
+  the cache (a startup reconcile would re-enqueue the same files with a
+  watcher band, so the test would no longer measure bulk text against
+  `OcrBackfill`); a second `Store` handle read mid-run (two connections on
+  one database for an assertion the status already carries).
+- Verified as a regression test: with S2.3's trigger reverted to
+  `CapabilityReady` (band 3, the pre-fix behaviour) the test fails with the
+  20 OCR jobs first; with `OcrBackfill` it passes.
+
+### D23 — The aged window reads `(priority, trigger)` partitions over a new index (2026-12-04, S2.4)
+
+- Context: D10 planned a `UNION ALL` of windows partitioned by stored
+  priority and aging-floor class over `idx_jobs_ready`. Measured at 100,000
+  pending rows (release, `claim_window_microbenchmark_at_100k_pending_rows`):
+  a floor-class filter is not in that index, so a class with no rows at a
+  busy priority scans the whole priority (33 ms per claim); one partition per
+  `(priority, trigger)` over a new index cut that to 2.9 ms, but 48 mostly
+  empty partitions in one statement still cost about 2 ms; a row-value
+  `(priority, trigger) >` seek cost 4 ms.
+- Chosen: schema step 9 adds `idx_jobs_ready_trigger(lane, state,
+  generation_id, priority, trigger, enqueued_at, id)`. The store walks the
+  `(priority, trigger)` pairs that have pending rows (one seek per pair, by
+  "next trigger at this priority" or "next priority"), reads each pair's
+  oldest `k` ready rows, and merges them in Rust with `IndexJob::sort_key`,
+  so the aging rule exists once, in `seeky-core`. Exact: within one priority
+  and trigger the floor is fixed and the aged priority only falls with age.
+  `idx_jobs_ready` stays for the companion query. Result: 0.11 → 0.29 ms p50
+  per window read (0.34 ms through the store snapshot), about 0.2 ms per
+  claim against a semantic job of about 150 ms.
+- A new schema step rather than editing step 8, which was already pushed.
+- Revert: revert S2.4 before it ships. After it ships, a store at v9 is
+  refused by an older build (SPEC-0006-R6), as for any schema step, so a
+  rollback ships a fix forward instead.
+
+### D22 — An `OcrBackfill` enqueue onto a pending row is a no-op (2026-12-04, S2.3)
+
+- Context: coalescing already kept the stronger trigger and the lower
+  priority, so `OcrBackfill` never escalated; but it still reset `attempts`,
+  the backoff, and `last_error_kind` of the pending row it landed on.
+- Chosen: an `OcrBackfill` enqueue leaves a pending row entirely unchanged
+  (SPEC-0007-R46 "weakest trigger", SPEC-0009-R31 "never rewrite an existing
+  pending row"), so an OCR re-enqueue cannot clear another failure's backoff.
+  A terminal row is re-armed at band 5 as before. Other triggers keep the
+  existing reset.
+- SPEC-0009 lists `repeated_capability_ready_rewrites_no_pending_row` as an
+  integration test; it is a store integration test
+  (`crates/seeky-store/tests/ocr_backfill_enqueue.rs`), as the plan's Wave 2
+  test list places it, because an engine test cannot hold rows pending
+  between two transitions without a pause hook. The engine path is covered by
+  `capability_becoming_ready_reenqueues_candidates_without_reextraction`,
+  which now asserts the `OcrBackfill` trigger.
+
+### D21 — Schema step 8 and SPEC-0006's step list (2026-12-04, S2.2)
+
+- Context: the repair is `user_version` 8 (`OCR_BACKFILL_SCHEMA`). SPEC-0006
+  §4.2 lists the steps only up to 6 (`file_coverage`): step 7, the query
+  indexes, was never recorded there. SPEC-0006 is outside this plan's
+  affected files (AGENTS.md §4.6).
+- Chosen: first, leave SPEC-0006 to the merger. The maintainer then asked
+  for it on the plan branch (2026-12-04), so SPEC-0006 v0.8 records steps 7
+  and 8 in §4.2 and §6.1 as a doc correction; SPEC-0006 joins this plan's
+  affected files for that edit only. SPEC-0007-R47 is marked Implemented here (a plan record);
+  the specs index count for SPEC-0007 is a shared file and goes in the PR.
 
 ### D20 — Wave 1 records accepted with fixes (2026-12-04, S1.7)
 
@@ -769,3 +948,13 @@ Each wave lands as its own PR from the plan branch and reverts on its own.
 - 2026-12-04 — claude-opus-5-5 — S1.5: SPEC-0009 v0.7 proposed: R31 idempotent `OcrBackfill` re-enqueue, R32 `ocr.max_pass_ms` budget, R33 resume cursor, R34 pause and guard as counted partials; §4.5 key corrected to `ocr.max_pages_per_pass` and `ocr.max_pass_ms` added; §5.2 note; Q9 resolved; 6 §6.1 rows; changelog (D18). Next: S1.6.
 - 2026-12-04 — claude-opus-5-5 — S1.6: SPEC-0014 v0.18 proposed: §3.7 R101 (`statusBarView` in a fixed state order, en/pt strings, no paths or invented counts) and R102 (lane activity line, real rate kept); §4.9 and 12 §6.1 rows; changelog (D19). Records for Wave 1 are written. Next: S1.7 review.
 - 2026-12-04 — llm:claude-opus-5-5 — S1.7: delegated acceptance review ([`review-2.md`](review-2.md)) of `5a22418c`: ADR-0060, ADR-0061, and the four spec amendments Accepted with six fixes (D20); no hard stop. Wave 1 done. Next: S2.1, and the Wave 1 PR.
+- 2026-12-04 — claude-opus-5-5 — Wave 1 merged (bgeneto/seeky#174); specs index rows and changelog line added on `main` (`51ac8996`). S2.1: `JobTrigger::OcrBackfill`, `BAND_OCR_BACKFILL`, string form, aging floor; tests `ocr_backfill_band_ranks_below_bulk_text_even_after_aging`, `ocr_backfill_trigger_round_trips_through_its_string_form`; no writer yet. Next: S2.2.
+- 2026-12-04 — claude-opus-5-5 — S2.2: schema step v7 → v8 (`migrate_v7_to_v8`) demotes pending semantic `CapabilityReady` jobs of OCR files to `OcrBackfill` at band 5 in one transaction; tests `migration_demotes_escalated_ocr_rows_and_keeps_model_retries`, `ocr_backfill_repair_is_idempotent`, `previous_schema_upgrades_through_the_ocr_backfill_step`; SPEC-0007-R47 Implemented; SPEC-0006 step-list gap noted for the merger (D21). Next: S2.3.
+- 2026-12-04 — claude-opus-5-5 — SPEC-0006 v0.8 records schema steps 7 and 8 at the maintainer's request (D21). S2.3: OCR re-enqueue writes `OcrBackfill`; `reocr_candidates` skips files pending in the active generation; an `OcrBackfill` enqueue onto a pending row is a no-op (D22); tests `reocr_candidates_skips_files_already_pending_in_active_generation`, `repeated_capability_ready_rewrites_no_pending_row`, `coalescing_never_escalates_with_ocr_backfill`, `user_open_escalates_a_pending_ocr_backfill_row`; SPEC-0009-R31 Implemented. Next: S2.4.
+- 2026-12-04 — claude-opus-5-5 — S2.4: aged ready window (SPEC-0007-R48) by `(priority, trigger)` partition over schema step 9's `idx_jobs_ready_trigger`, merged with `aged_priority` (D23); `JobTrigger::ALL`; tests `ready_window_orders_by_aged_priority_past_a_full_window_of_lower_stored_priority`, `ready_window_top_k_equals_full_aged_sort` (property, 96 cases), `ready_window_index_exists_on_new_and_upgraded_stores`, `job_trigger_all_lists_every_trigger_once`. Microbenchmark `claim_window_microbenchmark_at_100k_pending_rows` (release, 100,000 pending semantic rows plus 20,000 pending fast rows, no ANALYZE), p50/p95: before 0.110/0.152 ms (stored-priority window), after 0.286/0.389 ms raw, 0.341/0.384 ms through the store. SPEC-0007-R48 Implemented; SPEC-0006 v0.9. Next: S2.5.
+- 2026-12-04 — mistral-vibe — resumed by mistral-vibe at S2.5: read the header, Current state, D20–D23, and review-1 §2 "New facts"; `cargo test -p seeky-store --test ready_window --test jobs` green (13 + 3 passed, 1 ignored microbenchmark); S2.1–S2.4 confirmed by their commits, no mismatch. Next: S2.5.
+- 2026-12-04 — mistral-vibe — S2.5: `startup_with_text_and_ocr_backlog_embeds_text_files_first_before_ocr` (`crates/seeky-engine/tests/ocr_integration.rs`): an earlier session indexes 100 text files and 20 image-only scans with no OCR pack, the restart's durable state is 100 pending `BulkScan` text jobs with the indexer paused (`index.paused`), the install re-enqueues the 20 scans at `OcrBackfill`, and the semantic `JobFinished` stream reports the 100 text jobs before the first OCR job (D24); SPEC-0007-R46 Implemented. Wave 2 done; the Wave 2 PR carries the shared-file rows for the merger. Next: S3.1.
+- 2026-12-04 — mistral-vibe — S3.1: `ComponentWorkloads` (`QueryOnly` reranker, `IndexingOnly` OCR, `QueryAndIndexing` embedder) replaces `session_decision`'s `indexing_running` flag; OCR loads through `session_config_with_hint` and no longer refuses WebGPU with `NotMeasured` for the query workload it does not serve; the shared-session machinery and its three R49 tests are removed (D25, SPEC-0012-R55/R49); a mode-change hook rebuilds an installed OCR session and the background-GPU setting reloads it. Tests `ocr_indexing_only_auto_selects_webgpu_when_measured_faster`, `ocr_indexing_only_auto_respects_battery_and_background_gpu_policy`, `reranker_query_only_auto_never_evaluates_indexing`, `ocr_cpu_session_takes_the_governor_indexing_threads`, `ocr_reloads_when_the_gpu_policy_changes_its_provider`, `auto_divergent_workloads_keep_independent_sessions`. Next: S3.2.
+- 2026-12-04 — mistral-vibe — stopping at a clean boundary: Wave 2 is complete and its PR (bgeneto/seeky#176) is open for review, S3.1 is committed and pushed, the tree is clean. Owner set to `unassigned` per AGENTS.md §4.7; resume at S3.2 (`embedder_workloads`), and the Wave 3 PR carries the SPEC-0012 index row, the changelog line, and the S3.7 hardware queue items.
+- 2026-12-04 — mistral-vibe — resumed by mistral-vibe at S3.2. S3.2: `SessionDecision::session_policies(paused)` keeps both workloads selected while paused (the diagnostics show the measured winner) and builds no indexing session; `ensure_engine` applies it; the governor-mode hook drops the cached text session and reloads an installed OCR session, but only when a model can replace it (D26). Tests `paused_indexing_builds_no_accelerator_session`, `paused_speed_test_followed_by_resume_uses_measured_webgpu_for_indexing`. Next: S3.3.
+- 2026-12-04 — mistral-vibe — S3.3: `measure_median_ms` (`MeasureSpec` caps, median, p25/p75, `samples`, `capped`) replaces `time_mean_ms`, so one spike cannot move the verdict; the record carries the spread additively (D27) and `Auto` treats overlapping interquartile spans, or a gap under `auto_min_improvement`, as a tie that keeps CPU. Tests `measure_median_ms_ignores_single_outlier_spike`, `measure_median_ms_honors_warmup_and_budget_caps`, `measure_median_ms_keeps_three_samples_when_time_cap_hits_first`, `auto_treats_overlapping_iqrs_as_a_cpu_tie`, `record_without_spread_is_judged_by_threshold_only`, `measurement_file_without_spread_still_loads`, `unparseable_measurement_file_means_not_measured`. Next: S3.4, in parallel with the Wave 4 and Wave 5 sessions.

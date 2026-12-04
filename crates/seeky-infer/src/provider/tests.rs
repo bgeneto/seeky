@@ -205,6 +205,9 @@ fn measurement_with_other_schema_version_is_remeasured() {
         },
         peak_rss_bytes: None,
         energy: EnergySample::unavailable(),
+        spread: None,
+        samples: 0,
+        capped: false,
         measured_at_unix_s: 0,
     };
     store
@@ -860,6 +863,9 @@ fn every_event() -> Vec<ProviderEvent> {
         },
         peak_rss_bytes: None,
         energy: EnergySample::unavailable(),
+        spread: None,
+        samples: 0,
+        capped: false,
         measured_at_unix_s: 1_800_000_000,
     };
     let npu = key(Workload::Query, None).provider;

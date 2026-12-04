@@ -240,6 +240,35 @@ pub(crate) struct ProviderRuntime<'a> {
     pub(crate) governor: GovernorHint,
 }
 
+/// Which workloads a component's sessions serve (SPEC-0012-R49).
+///
+/// A component is measured and selected for the workloads it actually runs, so
+/// nothing is selected for a workload it never serves.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ComponentWorkloads {
+    /// Queries only: the reranker. `Indexing` is never evaluated, so a
+    /// query-only component never reports an indexing refusal.
+    QueryOnly,
+    /// Indexing only: OCR. `Query` is never evaluated, so a component whose
+    /// workload was never measured no longer refuses the accelerator with
+    /// `NotMeasured` for a workload it does not serve.
+    IndexingOnly,
+    /// Both, from independent sessions (R52): the text embedder.
+    QueryAndIndexing,
+}
+
+impl ComponentWorkloads {
+    /// Whether the `Query` workload belongs to this component.
+    fn includes_query(self) -> bool {
+        matches!(self, Self::QueryOnly | Self::QueryAndIndexing)
+    }
+
+    /// Whether the `Indexing` workload belongs to this component.
+    fn includes_indexing(self) -> bool {
+        matches!(self, Self::IndexingOnly | Self::QueryAndIndexing)
+    }
+}
+
 /// What one component load should use, and why (SPEC-0012-R4, R8, R9, R12).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SessionDecision {
@@ -254,37 +283,23 @@ pub(crate) struct SessionDecision {
 }
 
 impl SessionDecision {
-    /// Non-text components still use a shared provider when serving both workloads.
-    pub(crate) fn shared_policy(&self) -> ProviderPolicy {
-        if self.is_split() {
-            ProviderPolicy::Explicit(ProviderKind::Cpu)
+    /// The policies a component's session configuration takes, given whether the
+    /// indexer is running (SPEC-0012-R58).
+    ///
+    /// `Auto` selects both workloads even while the indexer is paused, so the
+    /// diagnostics show the provider the measurement really chose; but a paused
+    /// indexer builds no indexing session, so a paused embedder holds no
+    /// accelerator memory. Resuming, or a governor mode change, re-decides and
+    /// rebuilds the session with the indexing policy this returns.
+    pub(crate) fn session_policies(
+        &self,
+        paused: bool,
+    ) -> (ProviderPolicy, Option<ProviderPolicy>) {
+        if paused {
+            (self.policy, None)
         } else {
-            self.policy
+            (self.policy, self.indexing_policy)
         }
-    }
-
-    /// Whether both workloads were selected and chose different providers.
-    fn is_split(&self) -> bool {
-        matches!(
-            self.selections.as_slice(),
-            [(_, query), (_, indexing)] if query.chosen.kind != indexing.chosen.kind
-        )
-    }
-
-    /// The refusals of a component whose workloads share one session
-    /// configuration (every component but the text embedder, R52): the
-    /// selection refusals plus `WorkloadSplit` for each accelerator that won
-    /// one workload while [`Self::shared_policy`] serves CPU (SPEC-0012-R49).
-    pub(crate) fn shared_session_refusals(&self) -> Vec<(Workload, ProviderId, ProviderRefusal)> {
-        let mut refusals = self.refusals.clone();
-        if self.is_split() {
-            for (workload, selection) in &self.selections {
-                if selection.chosen.kind != ProviderKind::Cpu {
-                    refusals.push((*workload, selection.chosen, ProviderRefusal::WorkloadSplit));
-                }
-            }
-        }
-        refusals
     }
 }
 
@@ -319,22 +334,23 @@ pub(crate) fn refusal_events(
 /// Resolve the provider policy for a component about to be loaded.
 ///
 /// `requested` is the configured policy (the `providers.policy` override or the
-/// v1 backend selector). Under `Auto` the pure selector is consulted per
-/// workload; with no measurement for the tuple it answers CPU, which is passed
-/// on as `Explicit(Cpu)` so an unmeasured provider can never reach a session
-/// (SPEC-0012-R4). An explicit policy is passed through unchanged, because
-/// `seeky-infer` owns the attempt, the parity gate, the fallback, and the
-/// `InferEvent`s that report it (SPEC-0012-R6, R7, R8).
+/// v1 backend selector). Under `Auto` the pure selector is consulted for the
+/// workloads `workloads` says the component serves; with no measurement for the
+/// tuple it answers CPU, which is passed on as `Explicit(Cpu)` so an unmeasured
+/// provider can never reach a session (SPEC-0012-R4). An explicit policy is
+/// passed through unchanged, because `seeky-infer` owns the attempt, the parity
+/// gate, the fallback, and the `InferEvent`s that report it (SPEC-0012-R6, R7,
+/// R8).
 ///
 /// The caller applies the independent policies to text sessions (R52) or uses
-/// `shared_policy` for a component with a shared session configuration.
+/// `policy` for a component with a single workload (R49).
 pub(crate) fn session_decision(
     runtime: &ProviderRuntime<'_>,
     settings: &ProviderSettings,
     requested: ProviderPolicy,
     model_revision: &str,
     variant_id: &str,
-    indexing_running: bool,
+    workloads: ComponentWorkloads,
 ) -> SessionDecision {
     if let ProviderPolicy::Explicit(kind) = requested {
         // Explicit policies are honoured for every workload; only availability
@@ -358,15 +374,17 @@ pub(crate) fn session_decision(
         &empty
     };
 
-    let query = select_for(
-        runtime,
-        settings,
-        measurements,
-        Workload::Query,
-        model_revision,
-        variant_id,
-    );
-    let indexing = indexing_running.then(|| {
+    let query = workloads.includes_query().then(|| {
+        select_for(
+            runtime,
+            settings,
+            measurements,
+            Workload::Query,
+            model_revision,
+            variant_id,
+        )
+    });
+    let indexing = workloads.includes_indexing().then(|| {
         select_for(
             runtime,
             settings,
@@ -377,14 +395,29 @@ pub(crate) fn session_decision(
         )
     });
 
-    let policy = ProviderPolicy::Explicit(query.chosen.kind);
-    let indexing_policy = ProviderPolicy::Explicit(
-        indexing
+    let chosen = |selection: &Option<Selection>| {
+        selection
             .as_ref()
-            .map_or(ProviderKind::Cpu, |selection| selection.chosen.kind),
-    );
+            .map_or(ProviderKind::Cpu, |selection| selection.chosen.kind)
+    };
+    // A component with one workload serves that workload's choice from both
+    // policies, so no caller can matter-of-factly build a second session (R49).
+    let query_kind = chosen(&query);
+    let indexing_kind = chosen(&indexing);
+    let (policy, indexing_policy) = match workloads {
+        ComponentWorkloads::QueryOnly => (ProviderPolicy::Explicit(query_kind), None),
+        ComponentWorkloads::IndexingOnly => (
+            ProviderPolicy::Explicit(indexing_kind),
+            Some(ProviderPolicy::Explicit(indexing_kind)),
+        ),
+        ComponentWorkloads::QueryAndIndexing => (
+            ProviderPolicy::Explicit(query_kind),
+            Some(ProviderPolicy::Explicit(indexing_kind)),
+        ),
+    };
 
-    let mut selections = vec![(Workload::Query, query)];
+    let mut selections = Vec::with_capacity(2);
+    selections.extend(query.map(|selection| (Workload::Query, selection)));
     selections.extend(indexing.map(|selection| (Workload::Indexing, selection)));
 
     let mut refusals: Vec<(Workload, ProviderId, ProviderRefusal)> = Vec::new();
@@ -399,7 +432,7 @@ pub(crate) fn session_decision(
 
     SessionDecision {
         policy,
-        indexing_policy: Some(indexing_policy),
+        indexing_policy,
         selections,
         refusals,
     }

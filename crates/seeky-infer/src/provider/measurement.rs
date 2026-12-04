@@ -190,5 +190,89 @@ pub(crate) fn measurement_record(
         },
         energy: sample.energy,
         measured_at_unix_s,
+        spread: None,
+        samples: 0,
+        capped: false,
+    }
+}
+
+#[cfg(test)]
+mod spread_tests {
+    use super::*;
+    use seeky_core::{EnergySample, MEASUREMENT_SCHEMA_VERSION};
+
+    fn store() -> (crate::test_support::TestDir, MeasurementStore) {
+        let dir = crate::test_support::TestDir::new("measurements-spread");
+        let store = MeasurementStore::new(dir.path().join("measurements.json"));
+        (dir, store)
+    }
+
+    fn record() -> WorkloadMeasurement {
+        WorkloadMeasurement {
+            schema_version: MEASUREMENT_SCHEMA_VERSION,
+            provider: ProviderId::cpu(),
+            workload: Workload::Indexing,
+            model_revision: "rev-1".to_string(),
+            variant_id: "fp32".to_string(),
+            ort_version: "ort-test".to_string(),
+            device_fingerprint: "windows-x86_64".to_string(),
+            driver_version: None,
+            metric: WorkloadMetric::IndexingThroughput {
+                items_per_second: 120.0,
+            },
+            peak_rss_bytes: None,
+            energy: EnergySample::unavailable(),
+            measured_at_unix_s: 1_800_000_000,
+            spread: Some(seeky_core::MetricSpread {
+                p25: 100.0,
+                p75: 140.0,
+            }),
+            samples: 9,
+            capped: false,
+        }
+    }
+
+    // ADR-0061, SPEC-0012-R55 compatibility: a measurement file written before
+    // spreads were recorded still loads, and its record simply has no spread.
+    #[test]
+    fn measurement_file_without_spread_still_loads() {
+        let (_dir, store) = store();
+        let written = serde_json::to_value(MeasurementTable {
+            schema_version: MEASUREMENT_SCHEMA_VERSION,
+            records: vec![record()],
+        })
+        .expect("a serialisable table");
+        // Drop the additive fields, as an older build's file would not have them.
+        let mut json = written;
+        let row = json["records"]
+            .as_array_mut()
+            .and_then(|records| records.first_mut())
+            .expect("one record");
+        for field in ["spread", "samples", "capped"] {
+            row.as_object_mut()
+                .expect("an object")
+                .remove(field)
+                .expect("the field is there to remove");
+        }
+        std::fs::create_dir_all(store.path().parent().expect("a parent")).expect("the directory");
+        std::fs::write(store.path(), serde_json::to_vec(&json).expect("bytes")).expect("the file");
+
+        let table = store.load();
+        assert_eq!(table.records.len(), 1, "the old record still loads");
+        assert_eq!(table.records[0].spread, None, "and carries no spread");
+        assert_eq!(table.records[0].samples, 0);
+        assert!(!table.records[0].capped);
+    }
+
+    // SPEC-0012-R55: an unreadable measurement file means "not measured", never
+    // an error and never a startup failure.
+    #[test]
+    fn unparseable_measurement_file_means_not_measured() {
+        let (_dir, store) = store();
+        std::fs::create_dir_all(store.path().parent().expect("a parent")).expect("the directory");
+        std::fs::write(store.path(), b"{ this is not the table }").expect("the file");
+        let table = store.load();
+        assert!(table.records.is_empty(), "a corrupt file is no measurement");
+        assert_eq!(table.schema_version, MEASUREMENT_SCHEMA_VERSION);
     }
 }

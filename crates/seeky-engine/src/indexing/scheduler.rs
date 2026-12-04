@@ -425,10 +425,12 @@ impl Scheduler {
     /// Re-enqueue the files whose OCR text can differ from the active engine's
     /// (SPEC-0009-R14, R20).
     ///
-    /// This uses SPEC-0007's existing enqueue path with the additive
-    /// `JobTrigger::CapabilityReady` and creates **semantic** jobs only: the
-    /// files' text layers are untouched, so nothing is re-extracted and no fast
-    /// job is written (R14).
+    /// This uses SPEC-0007's existing enqueue path with the `OcrBackfill`
+    /// trigger (SPEC-0007-R46), so OCR backfill runs behind pending text work,
+    /// and creates **semantic** jobs only: the files' text layers are
+    /// untouched, so nothing is re-extracted and no fast job is written (R14).
+    /// A file already pending in the generation is not a candidate, so a
+    /// repeated transition rewrites no row (SPEC-0009-R31).
     pub(crate) fn reenqueue_ocr_candidates(
         &self,
         active: Option<(&str, &str, u32)>,
@@ -443,19 +445,19 @@ impl Scheduler {
             // candidates stay recorded and are picked up when one exists.
             return Ok(0);
         };
-        let candidates = snapshot.ocr_reocr_candidates(active)?;
+        let candidates = snapshot.ocr_reocr_candidates(active, generation)?;
         if candidates.is_empty() {
             return Ok(0);
         }
         let now = self.inner.clock.now_ms();
-        let band = seeky_core::band_for_change(JobTrigger::CapabilityReady, now, None, None);
+        let band = seeky_core::band_for_change(JobTrigger::OcrBackfill, now, None, None);
         let jobs: Vec<seeky_core::NewJob> = candidates
             .iter()
             .map(|(root_id, rel_path)| {
                 super::reconcile::semantic_job_for(
                     root_id,
                     &RelPath(rel_path.clone()),
-                    JobTrigger::CapabilityReady,
+                    JobTrigger::OcrBackfill,
                     band,
                     generation,
                     now,
@@ -1387,7 +1389,10 @@ fn claim_fast(
     let seq_before = inner.store.job_queue_seq();
     let snapshot = inner.store.read().ok()?;
     let window = inner.config.ready_window.max(1);
-    let mut candidates = snapshot.ready_jobs(Lane::Fast, None, window).ok()?;
+    // The window is the top `window` by aged priority (SPEC-0007-R48).
+    let mut candidates = snapshot
+        .ready_jobs_aged(Lane::Fast, None, now, inner.config.aging_ms, window)
+        .ok()?;
     drop(snapshot);
     let mut seen = std::collections::HashSet::with_capacity(candidates.len());
     candidates.retain(|job| seen.insert(job.id));
@@ -1410,14 +1415,24 @@ fn claim_fast(
 }
 
 /// The next ready job, active generation first, aging applied (R11, R21).
+///
+/// Each window the store returns is the top `window` of its generation by
+/// aged priority (R48), so a full window of a lower stored priority never
+/// hides a row that aging promoted.
 fn claim(inner: &Arc<Inner>, lane: Lane) -> Option<seeky_core::IndexJob> {
     let snapshot = inner.store.read().ok()?;
     let window = inner.config.ready_window.max(1);
+    let now = inner.clock.now_ms();
+    let aging_ms = inner.config.aging_ms;
     let active = snapshot.text().map(|text| text.generation.0);
     let mut candidates = if lane == Lane::Semantic {
-        snapshot.ready_semantic_jobs(None, window).ok()?
+        snapshot
+            .ready_semantic_jobs_aged(None, now, aging_ms, window)
+            .ok()?
     } else {
-        snapshot.ready_jobs(lane, None, window).ok()?
+        snapshot
+            .ready_jobs_aged(lane, None, now, aging_ms, window)
+            .ok()?
     };
     if lane == Lane::Semantic {
         // The active generation's backlog strictly first; a building
@@ -1433,14 +1448,14 @@ fn claim(inner: &Arc<Inner>, lane: Lane) -> Option<seeky_core::IndexJob> {
         if let Some(active) = active {
             candidates.extend(
                 snapshot
-                    .ready_semantic_jobs(Some(GenerationId(active)), window)
+                    .ready_semantic_jobs_aged(Some(GenerationId(active)), now, aging_ms, window)
                     .ok()?,
             );
         }
         for generation in building {
             candidates.extend(
                 snapshot
-                    .ready_semantic_jobs(Some(GenerationId(generation)), window)
+                    .ready_semantic_jobs_aged(Some(GenerationId(generation)), now, aging_ms, window)
                     .ok()?,
             );
         }
@@ -1450,14 +1465,12 @@ fn claim(inner: &Arc<Inner>, lane: Lane) -> Option<seeky_core::IndexJob> {
     // deterministic anyway.
     let mut seen = std::collections::HashSet::new();
     candidates.retain(|job| seen.insert(job.id));
-    let now = inner.clock.now_ms();
     let in_flight = inner.in_flight.lock().ok()?;
     candidates.retain(|job| !in_flight.contains_key(&job.id));
     drop(in_flight);
     // A cancelled scope's remaining rows are not claimed until a new scope
     // revives them (SPEC-0007-R12).
     candidates.retain(|job| !inner.control.is_cancelled(&JobKey::of(job)));
-    let aging_ms = inner.config.aging_ms;
     let generation_rank = |job: &seeky_core::IndexJob| -> i32 {
         if lane != Lane::Semantic {
             return 0;

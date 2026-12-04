@@ -44,6 +44,9 @@ fn measurement(
         metric,
         peak_rss_bytes: None,
         energy,
+        spread: None,
+        samples: 0,
+        capped: false,
         measured_at_unix_s: 1_800_000_000,
     }
 }

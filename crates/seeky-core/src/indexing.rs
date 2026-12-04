@@ -173,11 +173,31 @@ pub enum JobTrigger {
     GenerationBuild,
     /// A capability the file needed became ready — the OCR pack finishing its
     /// install is the first user — so its candidates are re-enqueued without a
-    /// re-extraction (SPEC-0009-R14, SPEC-0007 v0.5 A-3).
+    /// re-extraction (SPEC-0009-R14, SPEC-0007 v0.5 A-3). From SPEC-0007
+    /// v0.13 the OCR re-enqueue uses [`Self::OcrBackfill`]; this trigger
+    /// keeps model-failure retries.
     CapabilityReady,
+    /// OCR backfill after the OCR capability became ready (SPEC-0007-R46).
+    /// Band [`BAND_OCR_BACKFILL`], aging floor [`BAND_BULK`]: it runs behind
+    /// every pending text job and is the weakest trigger when rows coalesce.
+    OcrBackfill,
 }
 
 impl JobTrigger {
+    /// Every trigger, in declaration order. The store generates its aged
+    /// ready-window query from this list and [`Self::aging_floor`]
+    /// (SPEC-0007-R48), so a new trigger must be added here.
+    pub const ALL: [Self; 8] = [
+        Self::UserOpened,
+        Self::UserReindex,
+        Self::Watcher,
+        Self::Reconcile,
+        Self::BulkScan,
+        Self::GenerationBuild,
+        Self::CapabilityReady,
+        Self::OcrBackfill,
+    ];
+
     /// Store representation.
     #[must_use]
     pub fn as_str(self) -> &'static str {
@@ -189,6 +209,7 @@ impl JobTrigger {
             Self::BulkScan => "BulkScan",
             Self::GenerationBuild => "GenerationBuild",
             Self::CapabilityReady => "CapabilityReady",
+            Self::OcrBackfill => "OcrBackfill",
         }
     }
 
@@ -203,6 +224,7 @@ impl JobTrigger {
             "BulkScan" => Some(Self::BulkScan),
             "GenerationBuild" => Some(Self::GenerationBuild),
             "CapabilityReady" => Some(Self::CapabilityReady),
+            "OcrBackfill" => Some(Self::OcrBackfill),
             _ => None,
         }
     }
@@ -214,6 +236,9 @@ impl JobTrigger {
             // A bulk job ages down to band 1 and can never outrank a live user
             // change, which stays in band 0.
             Self::BulkScan | Self::GenerationBuild => BAND_RECENT,
+            // OCR backfill ages among its own rows and never past bulk text
+            // (SPEC-0007-R46).
+            Self::OcrBackfill => BAND_BULK,
             Self::UserOpened
             | Self::UserReindex
             | Self::Watcher
@@ -233,6 +258,8 @@ pub const BAND_WATCHER: i32 = 2;
 pub const BAND_RECONCILE: i32 = 3;
 /// Band 4: the bulk initial scan and a full reindex.
 pub const BAND_BULK: i32 = 4;
+/// Band 5: OCR backfill after the OCR capability became ready (SPEC-0007-R46).
+pub const BAND_OCR_BACKFILL: i32 = 5;
 
 /// A file is "small" for band 1 below this size.
 pub const SMALL_FILE_BYTES: i64 = 1024 * 1024;
@@ -267,6 +294,7 @@ pub fn band_for_change(
         // not a new bulk discovery, so it ranks with a reconcile.
         JobTrigger::Reconcile | JobTrigger::CapabilityReady => BAND_RECONCILE,
         JobTrigger::BulkScan | JobTrigger::GenerationBuild => BAND_BULK,
+        JobTrigger::OcrBackfill => BAND_OCR_BACKFILL,
     }
 }
 
@@ -1332,6 +1360,98 @@ mod tests {
     }
 
     // SPEC-0007-R9: only the per-generation lanes carry a generation.
+    // SPEC-0007-R46: OCR backfill runs in its own band behind every text
+    // band and, however long it waits, never ages past bulk text; it ties
+    // only with a bulk job younger than one aging step.
+    #[test]
+    fn ocr_backfill_band_ranks_below_bulk_text_even_after_aging() {
+        let aging = 60_000;
+        let now = 10_000_000;
+        assert_eq!(
+            band_for_change(JobTrigger::OcrBackfill, now, None, None),
+            BAND_OCR_BACKFILL
+        );
+        const { assert!(BAND_OCR_BACKFILL > BAND_BULK) };
+        assert_eq!(JobTrigger::OcrBackfill.aging_floor(), BAND_BULK);
+        for text in [
+            JobTrigger::UserOpened,
+            JobTrigger::UserReindex,
+            JobTrigger::Watcher,
+            JobTrigger::Reconcile,
+            JobTrigger::BulkScan,
+            JobTrigger::GenerationBuild,
+            JobTrigger::CapabilityReady,
+        ] {
+            let band = band_for_change(text, now, None, None);
+            assert!(
+                band < BAND_OCR_BACKFILL,
+                "{text:?} ranks before OCR backfill"
+            );
+        }
+        for waited_steps in [0_i64, 1, 3, 100, 1_000_000] {
+            let ocr = aged_priority(
+                BAND_OCR_BACKFILL,
+                JobTrigger::OcrBackfill,
+                now - waited_steps * aging,
+                now,
+                aging,
+            );
+            assert!(ocr >= BAND_BULK, "OCR backfill never ages past bulk text");
+            // A bulk text job that has waited one aging step outranks it.
+            let bulk = aged_priority(BAND_BULK, JobTrigger::BulkScan, now - aging, now, aging);
+            assert!(
+                bulk < ocr,
+                "waited {waited_steps}: bulk {bulk} vs OCR {ocr}"
+            );
+        }
+        // A fresh bulk job ties an old OCR row at band 4 (SPEC-0007-R46 note).
+        assert_eq!(
+            aged_priority(BAND_BULK, JobTrigger::BulkScan, now, now, aging),
+            aged_priority(
+                BAND_OCR_BACKFILL,
+                JobTrigger::OcrBackfill,
+                now - 100 * aging,
+                now,
+                aging
+            )
+        );
+    }
+
+    // SPEC-0007-R46: the trigger is persisted by its string form.
+    #[test]
+    fn ocr_backfill_trigger_round_trips_through_its_string_form() {
+        assert_eq!(JobTrigger::OcrBackfill.as_str(), "OcrBackfill");
+        assert_eq!(
+            JobTrigger::parse("OcrBackfill"),
+            Some(JobTrigger::OcrBackfill)
+        );
+        assert_eq!(JobTrigger::parse("ocr_backfill"), None);
+        let json = serde_json::to_string(&JobTrigger::OcrBackfill).expect("serialize");
+        assert_eq!(
+            serde_json::from_str::<JobTrigger>(&json).expect("deserialize"),
+            JobTrigger::OcrBackfill
+        );
+    }
+
+    #[test]
+    fn job_trigger_all_lists_every_trigger_once() {
+        // The match fails to compile when a variant is added, as a reminder
+        // to list it in `ALL`.
+        let index = |trigger: JobTrigger| match trigger {
+            JobTrigger::UserOpened => 0,
+            JobTrigger::UserReindex => 1,
+            JobTrigger::Watcher => 2,
+            JobTrigger::Reconcile => 3,
+            JobTrigger::BulkScan => 4,
+            JobTrigger::GenerationBuild => 5,
+            JobTrigger::CapabilityReady => 6,
+            JobTrigger::OcrBackfill => 7,
+        };
+        for (position, trigger) in JobTrigger::ALL.into_iter().enumerate() {
+            assert_eq!(index(trigger), position);
+        }
+    }
+
     #[test]
     fn only_per_generation_lanes_carry_a_generation() {
         assert!(!Lane::Fast.is_per_generation());
@@ -1340,14 +1460,7 @@ mod tests {
         for lane in Lane::ALL {
             assert_eq!(Lane::parse(lane.as_str()), Some(lane));
         }
-        for trigger in [
-            JobTrigger::UserOpened,
-            JobTrigger::UserReindex,
-            JobTrigger::Watcher,
-            JobTrigger::Reconcile,
-            JobTrigger::BulkScan,
-            JobTrigger::GenerationBuild,
-        ] {
+        for trigger in JobTrigger::ALL {
             assert_eq!(JobTrigger::parse(trigger.as_str()), Some(trigger));
         }
         for state in [

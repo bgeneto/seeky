@@ -345,8 +345,39 @@ impl WorkloadMetric {
     }
 }
 
-/// Schema version of [`WorkloadMeasurement`]; bumped on any field change (R5).
+/// Schema version of [`WorkloadMeasurement`]; bumped on any *breaking* field
+/// change (R5).
+///
+/// The spread, sample count, and cap flag added by ADR-0061 are additive with
+/// `serde` defaults: a record written before them still loads and is judged by
+/// the improvement threshold alone. Bumping here would discard every user's
+/// measurements on upgrade for fields that only refine a tie, so the version
+/// stays.
 pub const MEASUREMENT_SCHEMA_VERSION: u16 = 1;
+
+/// The spread of the sample a [`WorkloadMetric`] was taken from (ADR-0061).
+///
+/// In the metric's own unit: microseconds for `QueryLatency`, items per second
+/// for `IndexingThroughput`. A record written before spreads were measured has
+/// none, and is judged by the improvement threshold alone.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MetricSpread {
+    /// 25th percentile.
+    pub p25: f64,
+    /// 75th percentile.
+    pub p75: f64,
+}
+
+impl MetricSpread {
+    /// Whether this span and `other` share any value, so the two providers
+    /// cannot be told apart at this sample size (ADR-0061: a tie, and CPU keeps
+    /// a tie).
+    #[must_use]
+    pub fn overlaps(self, other: Self) -> bool {
+        self.p25.max(other.p25) <= self.p75.min(other.p75)
+    }
+}
 
 /// One measured (model revision, variant, provider, device, driver) record (R5).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -377,6 +408,17 @@ pub struct WorkloadMeasurement {
     pub energy: EnergySample,
     /// Unix seconds of the measurement.
     pub measured_at_unix_s: u64,
+    /// Spread of the measured sample (ADR-0061); `None` for a record written
+    /// before spreads were recorded.
+    #[serde(default)]
+    pub spread: Option<MetricSpread>,
+    /// Samples behind the metric; `0` when unknown.
+    #[serde(default)]
+    pub samples: u16,
+    /// Whether a time budget ended the measurement before it reached its sample
+    /// target, so the spread is wider than a settled one (ADR-0061).
+    #[serde(default)]
+    pub capped: bool,
 }
 
 /// The persisted measurement table (§4.2, §5.4).
@@ -594,6 +636,15 @@ pub fn select_with(
                     improvement.is_finite() && improvement >= inputs.min_improvement
                 });
                 if !improves {
+                    refused.push((provider.id, ProviderRefusal::NotFasterThanCpu));
+                    continue;
+                }
+                // ADR-0061: a difference inside the spread is a tie, and CPU
+                // keeps a tie (P1). A record without a spread is judged by the
+                // threshold alone.
+                if let (Some(candidate), Some(cpu)) = (record.spread, cpu_record.spread)
+                    && candidate.overlaps(cpu)
+                {
                     refused.push((provider.id, ProviderRefusal::NotFasterThanCpu));
                     continue;
                 }
