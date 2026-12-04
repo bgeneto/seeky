@@ -1,3 +1,5 @@
+> **Closed 2026-12-04 — history only.** Archived by [ADR-0059](../../adr/0059-plan-driven-change-process.md) (plan [`2026-12-04-plan-driven-process`](../../plans/2026-12-04-plan-driven-process/plan.md)). Current work lives in [`docs/plans/`](../../plans/README.md).
+
 # Repository audit and orchestrator brief (2026-12-01)
 
 - **Status:** operational, not binding (like `agent-briefs.md`). AGENTS.md,

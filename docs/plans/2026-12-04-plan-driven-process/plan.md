@@ -9,10 +9,12 @@
 
 ## Current state
 
-- **Next:** S2.1 — `git mv` the old plan and its companion files to `docs/archive/plans/`.
+- **Next:** S2.4 — list the archived files in `docs/archive/README.md` and fix every live link to their old `docs/plans/` paths.
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
-- **Notes for the next agent:** the old `AGENTS.md` stays in force until S3.1
+- **Notes for the next agent:** between S2.3 and S2.4 live documents still
+  link to the old `docs/plans/` paths; S2.4 fixes them.
+- **Earlier notes:** the old `AGENTS.md` stays in force until S3.1
   swaps in `AGENTS.proposed.md`; until then this plan follows the new rules
   voluntarily. `docs/plans/indexing-ocr-and-provider-speed-plan.md` is
   waiting for Wave 5; do not start it under the old WP rules.
@@ -131,16 +133,17 @@ in **Decisions**.
 
 ### Wave 2 — Archive the old plan
 
-- [ ] S2.1 `git mv` to `docs/archive/plans/`: `seeky-implementation-plan.md`,
+- [x] S2.1 `git mv` to `docs/archive/plans/`: `seeky-implementation-plan.md`,
       `agent-briefs.md`, `repo-audit-2026-12-01.md`,
       `performance-optimization-plan.md`, `decision-log.md`.
-- [ ] S2.2 Prepend each with a closed header: "Closed 2026-12-04 by
+- [x] S2.2 Prepend each with a closed header: "Closed 2026-12-04 by
       ADR-0059: every work package not otherwise settled is treated as Done
       (maintainer decision); history only."
-- [ ] S2.3 In `seeky-implementation-plan.md` §15.2/§15.3, set every
-      `In progress` / `Not started` row to `Done (closed 2026-12-04,
-      ADR-0059)` in one mechanical edit, so the archived record is
-      consistent; `Deferred`, `Cancelled`, `Not triggered` rows stay.
+- [x] S2.3 In `seeky-implementation-plan.md` §15.2/§15.3, set every
+      `In progress` / `Blocked` row to `Done (closed 2026-12-04, ADR-0059)`
+      and every `Not started` row to `Dropped (closed 2026-12-04, ADR-0059)`
+      (D7) in one mechanical edit, so the archived record is consistent;
+      `Deferred`, `Cancelled`, `Not triggered` rows stay.
 - [ ] S2.4 `docs/archive/README.md` lists them; fix links that pointed at
       the old paths (`rg "seeky-implementation-plan|decision-log|agent-briefs"`)
       in specs, ADRs, architecture docs, `README.md`, `CONTRIBUTING.md`.
@@ -252,6 +255,19 @@ None open. Q1–Q4 were answered by the maintainer on 2026-12-04 (D2–D5).
 
 ## Decisions
 
+### D7 — Closing work packages that never started (2026-12-04)
+
+- By: claude-opus-5-5
+- Question: D1 closes the "In progress" work packages as Done; 15 rows
+  (§15.2 and §15.3) were "Not started", among them Phase 10 and gated
+  bake-offs, with nothing merged.
+- Options: mark them Done too; mark them Dropped (an existing §15.1 status)
+- Chosen: Dropped, because calling never-started work Done would make the
+  archived record claim deliverables that do not exist (AGENTS.md: `main`
+  never claims more than it contains). Anyone wanting that work writes a new
+  plan
+- Revert: change those rows to Done in the archived plan
+
 ### D6 — Handoff and interruption support (2026-12-04)
 
 - By: claude-opus-5-5, at the maintainer's request
@@ -308,3 +324,4 @@ None open. Q1–Q4 were answered by the maintainer on 2026-12-04 (D2–D5).
   step states and trailers, Current state, `wip` commits, resume procedure,
   stale takeover; Wave 4 gains S4.6–S4.7. Next: S1.2.
 - 2026-12-04 — claude-opus-5-5 — S1.2: ADR-0059 Accepted (maintainer decision); ADR-0017/0029 status lines and the ADR index updated. Wave 1 done. Next: S2.1.
+- 2026-12-04 — claude-opus-5-5 — S2.1–S2.3: five files archived to `docs/archive/plans/` with closed headers; 45 In progress rows closed as Done, 15 Not started rows as Dropped (D7). Next: S2.4.
