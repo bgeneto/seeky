@@ -676,7 +676,25 @@ impl OcrPass {
     }
 
     /// Run one file's pass. Never panics on a malformed stored record.
+    ///
+    /// This is the resuming pass: within one OCR identity and an unchanged
+    /// candidate set it trusts the stored provenance and rasterizes no
+    /// committed page (SPEC-0009-R33, ADR-0060 item 4).
     pub fn run(&self, request: OcrPassRequest<'_>) -> OcrOutcome {
+        self.run_trusting(request, true)
+    }
+
+    /// Run one file's pass, revalidating the stored provenance first.
+    ///
+    /// A pass whose job came from a change that may have altered the file's
+    /// pixels (a watcher event, a reconcile difference, a user reindex) renders
+    /// each page and reuses its stored text only while the page's raster hash
+    /// still matches, as before the resume cursor (SPEC-0009-R20, R33).
+    pub fn run_revalidating(&self, request: OcrPassRequest<'_>) -> OcrOutcome {
+        self.run_trusting(request, false)
+    }
+
+    fn run_trusting(&self, request: OcrPassRequest<'_>, trust_stored: bool) -> OcrOutcome {
         // A pause starts no page at all (R22).
         if (self.mode)() == GovernorMode::Paused {
             return OcrOutcome::Deferred {
@@ -810,6 +828,16 @@ impl OcrPass {
         let mut replaced_pages = Vec::new();
         let mut failure: Option<OcrFailure> = None;
         let max_pages = self.config.max_pages_per_pass.max(1);
+        let pages_total = u32::try_from(candidates.len()).unwrap_or(u32::MAX);
+        // ADR-0060 item 4 (R33): with the identity and the candidate set
+        // unchanged since the last committed pass, a resumed pass starts at the
+        // first page without stored provenance and folds the committed pages
+        // from their rows, so it never rasterizes one of them.
+        let resume = if trust_stored {
+            reuse.filter(|provenance| provenance.file.pages_total == pages_total)
+        } else {
+            None
+        };
         let mut attempts = 0u32;
         for page in &candidates {
             // Stop before the next page, never inside a committed file (R25).
@@ -822,6 +850,19 @@ impl OcrPass {
                 return OcrOutcome::Deferred {
                     interrupt: OcrInterrupt::Paused,
                 };
+            }
+            // A page the file already has provenance for is folded, never
+            // rendered (R33).
+            if let Some(provenance) = resume
+                && let Some(stored) = provenance.pages.iter().find(|record| record.page == *page)
+            {
+                outcomes.push(page_outcome_of(stored.characters));
+                continue;
+            }
+            // The cap counts attempted pages and stops the pass before the next
+            // page, not after rendering it (R30, R32).
+            if attempts >= max_pages {
+                break;
             }
             in_flight = in_flight.saturating_add(1);
             in_flight_high = in_flight_high.max(in_flight);
@@ -849,9 +890,6 @@ impl OcrPass {
                 let chars = unchanged.characters;
                 outcomes.push(page_outcome_of(chars));
                 continue;
-            }
-            if attempts >= max_pages {
-                break;
             }
             attempts = attempts.saturating_add(1);
             if recorded
