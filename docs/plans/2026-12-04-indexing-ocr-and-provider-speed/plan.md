@@ -9,31 +9,34 @@
 
 ## Current state
 
-- **Next:** S2.5, an engine integration test,
-  `startup_with_text_and_ocr_backlog_embeds_text_files_first_before_ocr`
-  (fake clock, OCR, and embedder): 100 text files and 20 image-only PDFs
-  pending, a restart that installs OCR embeds the text first and OCR after.
-  It closes SPEC-0007-R46. Queue the live two-root restart check in
-  `maintainer-queue.md` (a shared file: propose it in the Wave 2 PR). Then
-  open the Wave 2 PR.
+- **Next:** Wave 2 is complete and its PR is open; do not merge it. Wave 3
+  starts at S3.1 (`ComponentWorkloads` in `session_decision`; OCR as
+  `IndexingOnly` with the governor hint; reload OCR on GPU-policy and
+  `FullSpeed` changes). The shared-file rows the Wave 2 PR needs from the
+  merger are listed in its description: the specs index for SPEC-0006 (0.9),
+  SPEC-0007 (R47, R48, R46 implemented), and SPEC-0009 (R31), a
+  `CHANGELOG.md` line, and the "live two-root restart check" item in
+  `maintainer-queue.md` (S2.5).
 - **Work in progress:** none. Wave 1 is merged (PR bgeneto/seeky#174,
   `b862c7d7`; specs index and changelog rows `51ac8996`). S2.1 added
   `JobTrigger::OcrBackfill` (string `"OcrBackfill"`, band
-  `BAND_OCR_BACKFILL = 5`, aging floor `BAND_BULK`) with no writer: nothing
-  enqueues it yet, and coalescing already treats it as weakest because it
-  compares `band_for_change` values. S2.2 added schema step v7 → v8
-  (`OCR_BACKFILL_SCHEMA`, `migrate_v7_to_v8` in `seeky-store/src/schema.rs`),
-  so `'OcrBackfill'` may now be written (D7); SPEC-0007-R47 is Implemented.
-  S2.3: the OCR re-enqueue writes `OcrBackfill`, `reocr_candidates` takes the
-  active generation and skips files pending in it, and an `OcrBackfill`
-  enqueue onto a pending row is a no-op (D22). SPEC-0009-R31 is Implemented;
-  SPEC-0007-R46 waits for S2.5's integration test. S2.4: the scheduler's
-  windows are the top `k` by aged priority (`ready_jobs_aged`,
+  `BAND_OCR_BACKFILL = 5`, aging floor `BAND_BULK`) with no writer. S2.2
+  added schema step v7 → v8 (`OCR_BACKFILL_SCHEMA`, `migrate_v7_to_v8` in
+  `seeky-store/src/schema.rs`), so `'OcrBackfill'` may now be written (D7);
+  SPEC-0007-R47 is Implemented. S2.3: the OCR re-enqueue writes
+  `OcrBackfill`, `reocr_candidates` takes the active generation and skips
+  files pending in it, and an `OcrBackfill` enqueue onto a pending row is a
+  no-op (D22); SPEC-0009-R31 is Implemented. S2.4: the scheduler's windows
+  are the top `k` by aged priority (`ready_jobs_aged`,
   `ready_semantic_jobs_aged`), read per `(priority, trigger)` partition over
   schema step 9's `idx_jobs_ready_trigger` and merged with `aged_priority`
   (D23); `JobTrigger::ALL` lists the triggers; SPEC-0007-R48 is Implemented,
-  SPEC-0006 v0.9 records step 9.
-- **Verify before continuing:** `cargo test -p seeky-store --test ready_window --test jobs`
+  SPEC-0006 v0.9 records step 9. S2.5 added
+  `startup_with_text_and_ocr_backlog_embeds_text_files_first_before_ocr`
+  (crates/seeky-engine/tests/ocr_integration.rs, D24); SPEC-0007-R46 is
+  Implemented.
+- **Verify before continuing:** `cargo test -p seeky-store --test ready_window --test jobs` and
+  `cargo test -p seeky-engine --test ocr_integration`
 - **Notes for the next agent:** the field evidence was measured at baseline
   commit `716b0236`; the acceptance review ([`review-1.md`](review-1.md) §2)
   re-located every cited root cause in the tree at `2ec1c841`; line numbers
@@ -345,7 +348,7 @@ mark them Implemented.
 - [x] S2.2 Schema step (bumps `user_version`): demote escalated OCR rows to `OcrBackfill`, keep model-failure retries; upgrade and idempotence tests. It must land before any code writes `'OcrBackfill'` (D7).
 - [x] S2.3 Make `reocr_candidates` skip files already pending in the active generation; enqueue OCR backfill with `OcrBackfill`; coalescing never escalates with it.
 - [x] S2.4 Order the ready window by aged priority in SQL, floors generated from `JobTrigger::aging_floor`; check the query plan; property test and a `claim()` microbenchmark at 100k pending rows, before/after (D10).
-- [ ] S2.5 Engine integration test of a restart with text and OCR backlogs; queue the live two-root restart check for the maintainer.
+- [x] S2.5 Engine integration test of a restart with text and OCR backlogs; queue the live two-root restart check for the maintainer.
 
 **Acceptance:** with 100 text files and 20 image-only PDFs pending, a
 restart that installs OCR embeds the text files first and OCR afterwards;
@@ -515,6 +518,40 @@ Each wave lands as its own PR from the plan branch and reverts on its own.
 | Q3 | Is `ocr.max_pass_ms` user-visible in Settings? | hidden setting; Settings control | **Answered (D12):** hidden, clamped to 1,000–120,000 ms, until the S4.5 report says a single default does not fit | S4.2 |
 
 ## Decisions
+
+### D24 — The restart ordering is witnessed by the event stream, from a paused start (2026-12-04, S2.5)
+
+- Context: S2.5's acceptance is "with 100 text files and 20 image-only PDFs
+  pending, a restart that installs OCR embeds the text files first and OCR
+  afterwards". Two things made the obvious test flaky. (1) A restart has no
+  text backlog in a test that let the earlier session finish, so the pending
+  rows have to be seeded; and if the earlier session really embedded them,
+  the embedding cache answers for every passage, so the fake embedder is
+  never called and cannot witness an order. (2) With nothing pending at open,
+  there is no deterministic moment at which both backlogs are pending: the
+  semantic lane can drain 100 cached text jobs before the install lands.
+- Chosen: three deterministic steps instead of a race. The earlier session
+  indexes the corpus with no OCR pack (scans settle `image_only`, the text
+  files are embedded, the text generation exists). The restart's durable
+  state is then seeded the way the field database had it: 100 `BulkScan`
+  semantic rows, and the persisted `index.paused = 1` user setting, which the
+  engine honours at open (`engine.rs:1740-1745`), so no lane claims anything
+  before the transition. The install then re-enqueues the 20 scans through
+  the production path (returns 20, SPEC-0009-R31 intact), the status shows
+  120 pending with nothing in flight, and the ordering witness is the
+  semantic `IndexerEvent::JobFinished` stream, which carries `ocr: Some(..)`
+  for a job that ran an OCR page (the shape SPEC-0009 §7.1 A-3 added) and
+  `ocr: None` otherwise. The test asserts the first 100 finishes carry
+  `ocr: None` and every later one `ocr: Some(..)`.
+- Rejected: gating the embedder to park a text job (it is not called on a
+  cache hit, so the gate never opens); changing the file bodies to defeat
+  the cache (a startup reconcile would re-enqueue the same files with a
+  watcher band, so the test would no longer measure bulk text against
+  `OcrBackfill`); a second `Store` handle read mid-run (two connections on
+  one database for an assertion the status already carries).
+- Verified as a regression test: with S2.3's trigger reverted to
+  `CapabilityReady` (band 3, the pre-fix behaviour) the test fails with the
+  20 OCR jobs first; with `OcrBackfill` it passes.
 
 ### D23 — The aged window reads `(priority, trigger)` partitions over a new index (2026-12-04, S2.4)
 
@@ -842,3 +879,4 @@ Each wave lands as its own PR from the plan branch and reverts on its own.
 - 2026-12-04 — claude-opus-5-5 — SPEC-0006 v0.8 records schema steps 7 and 8 at the maintainer's request (D21). S2.3: OCR re-enqueue writes `OcrBackfill`; `reocr_candidates` skips files pending in the active generation; an `OcrBackfill` enqueue onto a pending row is a no-op (D22); tests `reocr_candidates_skips_files_already_pending_in_active_generation`, `repeated_capability_ready_rewrites_no_pending_row`, `coalescing_never_escalates_with_ocr_backfill`, `user_open_escalates_a_pending_ocr_backfill_row`; SPEC-0009-R31 Implemented. Next: S2.4.
 - 2026-12-04 — claude-opus-5-5 — S2.4: aged ready window (SPEC-0007-R48) by `(priority, trigger)` partition over schema step 9's `idx_jobs_ready_trigger`, merged with `aged_priority` (D23); `JobTrigger::ALL`; tests `ready_window_orders_by_aged_priority_past_a_full_window_of_lower_stored_priority`, `ready_window_top_k_equals_full_aged_sort` (property, 96 cases), `ready_window_index_exists_on_new_and_upgraded_stores`, `job_trigger_all_lists_every_trigger_once`. Microbenchmark `claim_window_microbenchmark_at_100k_pending_rows` (release, 100,000 pending semantic rows plus 20,000 pending fast rows, no ANALYZE), p50/p95: before 0.110/0.152 ms (stored-priority window), after 0.286/0.389 ms raw, 0.341/0.384 ms through the store. SPEC-0007-R48 Implemented; SPEC-0006 v0.9. Next: S2.5.
 - 2026-12-04 — mistral-vibe — resumed by mistral-vibe at S2.5: read the header, Current state, D20–D23, and review-1 §2 "New facts"; `cargo test -p seeky-store --test ready_window --test jobs` green (13 + 3 passed, 1 ignored microbenchmark); S2.1–S2.4 confirmed by their commits, no mismatch. Next: S2.5.
+- 2026-12-04 — mistral-vibe — S2.5: `startup_with_text_and_ocr_backlog_embeds_text_files_first_before_ocr` (`crates/seeky-engine/tests/ocr_integration.rs`): an earlier session indexes 100 text files and 20 image-only scans with no OCR pack, the restart's durable state is 100 pending `BulkScan` text jobs with the indexer paused (`index.paused`), the install re-enqueues the 20 scans at `OcrBackfill`, and the semantic `JobFinished` stream reports the 100 text jobs before the first OCR job (D24); SPEC-0007-R46 Implemented. Wave 2 done; the Wave 2 PR carries the shared-file rows for the merger. Next: S3.1.

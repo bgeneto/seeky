@@ -1,5 +1,5 @@
 //! End-to-end integration tests for OCR scheduling through `Engine`
-//! (SPEC-0009-R11, R12, R14, R28).
+//! (SPEC-0007-R46, SPEC-0009-R11, R12, R14, R28).
 //!
 //! Hardware-free: uses `Engine::open_with_ocr_for_test` with a counting fake
 //! `TextEmbedder`, a counting fake `OcrEngine`, and a synthetic `OcrRasterizers`
@@ -11,15 +11,17 @@ mod common;
 
 use common::{RecordingEvents, TestDir, TestResult, config};
 use seeky_core::{
-    ActiveModelDescriptor, CancelToken, GovernorHint, GovernorMode, ImageInput, IndexerEvent,
-    InferError, JobErrorKind, JobOutcome, JobTrigger, Lane, Modality, ModelRole,
-    OcrCapabilityIdentity, OcrEngine, OcrFileOutcome, OcrLine, OcrPageText, Precision,
-    ProviderKind, TaggedVector, TextEmbedder,
+    ActiveModelDescriptor, CancelToken, GenerationId, GovernorHint, GovernorMode, ImageInput,
+    IndexerEvent, InferError, JobErrorKind, JobOutcome, JobState, JobTrigger, Lane, Modality,
+    ModelRole, NewJob, OcrCapabilityIdentity, OcrEngine, OcrFileOutcome, OcrLine, OcrPageText,
+    Precision, ProviderKind, RelPath, TaggedVector, TextEmbedder, band_for_change,
 };
 use seeky_engine::Engine;
-use seeky_engine::indexing::{FakeClock, OcrLane, OcrMemorySignal, OcrRasterizers, OcrRunConfig};
+use seeky_engine::indexing::{
+    FakeClock, OcrLane, OcrMemorySignal, OcrRasterizers, OcrRunConfig, now_ms,
+};
 use seeky_extract::{PageImage, PageRasterizer, RasterError, RasterRequest};
-use seeky_store::{Store, StoreConfig, VolumeDiskSpace};
+use seeky_store::{Store, StoreConfig, VolumeDiskSpace, WriteCommand};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -672,5 +674,239 @@ fn ocr_outcomes_ride_indexer_events_without_a_second_stream() -> TestResult {
             || !recorder.health.lock().unwrap().is_empty(),
         "progress/health rode the existing EngineEvents sink"
     );
+    Ok(())
+}
+
+/// A text corpus file's name.
+fn text_name(index: usize) -> String {
+    format!("text-{index:03}.txt")
+}
+
+/// A scanned, image-only file's name.
+fn scan_name(index: usize) -> String {
+    format!("scan-{index:02}.html")
+}
+
+/// A text file's body: above the 40-character OCR candidate threshold, and
+/// different from every other file's.
+fn text_body(index: usize) -> String {
+    format!(
+        "Documento sintético número {index} com texto extraível bem acima do limite de quarenta \
+         caracteres por página que marca um candidato a OCR.\n"
+    )
+}
+
+/// A document with no text layer at all: one image and nothing else.
+const SCAN_BODY: &str = "<html><body><img src=\"scan.png\" alt=\"\"></body></html>";
+
+/// The semantic `JobFinished` events, in the order the engine emitted them, as
+/// whether each job ran an OCR step.
+fn semantic_finish_order(events: &[IndexerEvent]) -> Vec<bool> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            IndexerEvent::JobFinished {
+                lane: Lane::Semantic,
+                ocr,
+                ..
+            } => Some(ocr.is_some()),
+            _ => None,
+        })
+        .collect()
+}
+
+// SPEC-0007-R46, SPEC-0009-R14: a restart that installs OCR with both a text
+// backlog and an OCR backfill pending embeds the text files first and OCRs the
+// image-only files afterwards.
+//
+// The earlier session enumerated the corpus with no OCR pack, so the scans
+// settled `image_only` and the text files were embedded. The restart then finds
+// what the field log showed: 100 text files pending at `BulkScan`, and a
+// capability transition that re-enqueues the 20 scans at `OcrBackfill`
+// (SPEC-0009-R31). The store is left paused (`index.paused`, the same user
+// setting `IndexControl::set_mode` persists) so no lane claims anything before
+// the transition, and the event stream, not a clock, says in which order the
+// semantic jobs finished.
+#[test]
+fn startup_with_text_and_ocr_backlog_embeds_text_files_first_before_ocr() -> TestResult {
+    const TEXT_FILES: usize = 100;
+    const SCAN_FILES: usize = 20;
+
+    let test_dir = TestDir::new("ocr-restart-order")?;
+    let corpus = test_dir.join("corpus");
+    std::fs::create_dir_all(&corpus)?;
+    for index in 0..TEXT_FILES {
+        std::fs::write(corpus.join(text_name(index)), text_body(index))?;
+    }
+    for index in 0..SCAN_FILES {
+        std::fs::write(corpus.join(scan_name(index)), SCAN_BODY)?;
+    }
+
+    // The earlier session: every text file embedded, the scans skipped for
+    // want of a pack, so both kinds of file carry what a re-OCR candidate and
+    // a pending text job need.
+    {
+        let engine = Engine::open_with_ocr_for_test(
+            config(&test_dir),
+            Arc::new(common::NoopEvents),
+            Arc::new(CountingEmbedder::new()) as Arc<dyn TextEmbedder>,
+            ocr_lane(OcrRunConfig::default()),
+        )?;
+        engine.index_path(&corpus)?;
+        wait_for_idle(&engine);
+        engine.shutdown()?;
+    }
+
+    let (root_id, generation) = {
+        let store = open_store(&test_dir);
+        let snapshot = store.read()?;
+        let root = snapshot.list_roots()?.into_iter().next().unwrap();
+        for index in 0..SCAN_FILES {
+            let job = snapshot
+                .job_row(&root.id, &scan_name(index), Lane::Fast, GenerationId(0))?
+                .expect("a fast job row per scanned file");
+            assert_eq!(
+                job.last_error,
+                Some(JobErrorKind::ImageOnly),
+                "the earlier session settled {} as image-only",
+                scan_name(index)
+            );
+        }
+        let generation = snapshot
+            .text()
+            .expect("the earlier session built a text generation")
+            .generation;
+        (root.id, generation)
+    };
+
+    // The restart's durable state: 100 text files pending at `BulkScan`, and
+    // the indexer paused, as the user left it.
+    {
+        let store = open_store(&test_dir);
+        let now = now_ms();
+        let jobs: Vec<NewJob> = (0..TEXT_FILES)
+            .map(|index| NewJob {
+                root_id: root_id.clone(),
+                rel_path: RelPath(text_name(index)),
+                lane: Lane::Semantic,
+                trigger: JobTrigger::BulkScan,
+                priority: band_for_change(JobTrigger::BulkScan, now, None, None),
+                generation,
+                enqueued_at_ms: now,
+            })
+            .collect();
+        store
+            .writer()
+            .submit(WriteCommand::EnqueueJobs(jobs))?
+            .wait()?;
+        store
+            .writer()
+            .submit(WriteCommand::Settings(vec![(
+                "index.paused".to_string(),
+                "1".to_string(),
+            )]))?
+            .wait()?;
+        let snapshot = store.read()?;
+        let pending = (0..TEXT_FILES)
+            .filter(|index| {
+                snapshot
+                    .job_row(&root_id, &text_name(*index), Lane::Semantic, generation)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|job| job.state == JobState::Pending)
+            })
+            .count();
+        assert_eq!(
+            pending, TEXT_FILES,
+            "the restart starts with every text file pending"
+        );
+    }
+
+    // The restart. It opens paused, so the install meets the whole text
+    // backlog and nothing else has run.
+    let embedder = Arc::new(CountingEmbedder::new());
+    let ocr_engine = Arc::new(CountingOcrEngine::new("transcribed scan text"));
+    let engine = Engine::open_with_ocr_for_test(
+        config(&test_dir),
+        Arc::new(common::NoopEvents),
+        Arc::clone(&embedder) as Arc<dyn TextEmbedder>,
+        ocr_lane(OcrRunConfig::default()),
+    )?;
+    assert_eq!(
+        engine.index_control().mode().mode,
+        GovernorMode::Paused,
+        "the restart honours the persisted pause"
+    );
+    let events_rx = engine.index_control().subscribe();
+
+    let reenqueued = engine.install_ocr_engine(Arc::clone(&ocr_engine) as Arc<dyn OcrEngine>)?;
+    assert_eq!(
+        reenqueued, SCAN_FILES,
+        "the install re-enqueues the OCR backlog only"
+    );
+    let semantic = engine
+        .index_control()
+        .status()
+        .lanes
+        .into_iter()
+        .find(|lane| lane.lane == Lane::Semantic)
+        .expect("a semantic lane");
+    assert_eq!(
+        semantic.pending,
+        (TEXT_FILES + SCAN_FILES) as u64,
+        "both backlogs are pending together before either lane starts"
+    );
+    assert_eq!(semantic.in_flight, 0, "paused means nothing was claimed");
+
+    engine.index_control().set_mode(GovernorMode::Default)?;
+    wait_for_idle(&engine);
+    engine.shutdown()?;
+
+    let mut events = Vec::new();
+    while let Ok(event) = events_rx.try_recv() {
+        events.push(event);
+    }
+    let order = semantic_finish_order(&events);
+    assert_eq!(
+        order.len(),
+        TEXT_FILES + SCAN_FILES,
+        "every semantic job reported finishing: {events:?}"
+    );
+    let first_ocr = order
+        .iter()
+        .position(|ocr| *ocr)
+        .unwrap_or_else(|| panic!("no OCR job ran: {events:?}"));
+    assert_eq!(
+        first_ocr, TEXT_FILES,
+        "the {TEXT_FILES} text files finish first, then the OCR jobs: {order:?}"
+    );
+    assert!(
+        order[first_ocr..].iter().all(|ocr| *ocr),
+        "no text job finishes after the OCR backfill starts: {order:?}"
+    );
+    assert_eq!(
+        ocr_engine.calls().len(),
+        SCAN_FILES,
+        "each image-only file was OCR'd once, after the text drained"
+    );
+
+    // The backlogs kept their own triggers: the OCR rows are `OcrBackfill`,
+    // the text rows `BulkScan`, and both completed.
+    let store = open_store(&test_dir);
+    let snapshot = store.read()?;
+    for index in 0..SCAN_FILES {
+        let job = snapshot
+            .job_row(&root_id, &scan_name(index), Lane::Semantic, generation)?
+            .expect("a semantic job row per scanned file");
+        assert_eq!(job.trigger, JobTrigger::OcrBackfill, "{}", scan_name(index));
+        assert_eq!(job.state, JobState::Done, "{}", scan_name(index));
+    }
+    for index in [0, TEXT_FILES - 1] {
+        let job = snapshot
+            .job_row(&root_id, &text_name(index), Lane::Semantic, generation)?
+            .expect("a semantic job row per text file");
+        assert_eq!(job.trigger, JobTrigger::BulkScan, "{}", text_name(index));
+        assert_eq!(job.state, JobState::Done, "{}", text_name(index));
+    }
     Ok(())
 }
