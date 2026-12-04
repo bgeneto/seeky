@@ -250,11 +250,13 @@ fn locator_for_char_span(
 ) -> Option<seeky_core::Locator> {
     let start_u32 = u32::try_from(start).unwrap_or(u32::MAX);
     let end_u32 = u32::try_from(end).unwrap_or(u32::MAX);
-    blocks
+    // Blocks are ordered by span; skip directly to the first block that can
+    // overlap `[start_u32, end_u32)`.
+    let first = blocks.partition_point(|block| block.span.end <= start_u32);
+    blocks[first..]
         .iter()
-        .find(|block| {
-            block.locator.is_some() && block.span.start < end_u32 && block.span.end > start_u32
-        })
+        .take_while(|block| block.span.start < end_u32)
+        .find(|block| block.locator.is_some())
         .and_then(|block| block.locator)
 }
 

@@ -21,7 +21,7 @@ pub fn detect(path: &Path, declared: DocumentFormat) -> Result<DocumentFormat, E
     let Some(signature) = signature(path) else {
         return Ok(declared);
     };
-    if let Some(detected) = by_signature(path, &signature)? {
+    if let Some(detected) = by_signature(path, &signature, declared)? {
         return Ok(detected);
     }
     if requires_signature(declared) {
@@ -56,7 +56,11 @@ fn signature(path: &Path) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-fn by_signature(path: &Path, signature: &[u8]) -> Result<Option<DocumentFormat>, ExtractError> {
+fn by_signature(
+    path: &Path,
+    signature: &[u8],
+    declared: DocumentFormat,
+) -> Result<Option<DocumentFormat>, ExtractError> {
     if signature.starts_with(b"%PDF-") {
         return Ok(Some(DocumentFormat::Pdf));
     }
@@ -69,19 +73,38 @@ fn by_signature(path: &Path, signature: &[u8]) -> Result<Option<DocumentFormat>,
     if signature.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
         return Ok(Some(DocumentFormat::Xls));
     }
-    if signature.starts_with(b"From ") && signature.windows(6).any(|window| window == b"\nFrom ") {
+    if signature.starts_with(b"From ")
+        && (signature.windows(6).any(|window| window == b"\nFrom ")
+            || (declared == DocumentFormat::Mbox && has_mbox_from_header(signature)))
+    {
         return Ok(Some(DocumentFormat::Mbox));
     }
     Ok(None)
+}
+
+/// Whether the first line of an mbox file looks like an RFC 4155 `From `
+/// envelope (`From <sender> <date...>`), so single-message archives and
+/// archives whose first message exceeds `SIGNATURE_BYTES` are accepted while
+/// non-mbox content stays rejected.
+fn has_mbox_from_header(signature: &[u8]) -> bool {
+    let first_line = signature
+        .split(|byte| *byte == b'\n')
+        .next()
+        .unwrap_or(signature);
+    let Ok(line) = std::str::from_utf8(first_line) else {
+        return false;
+    };
+    let rest = line.trim_end_matches('\r').strip_prefix("From ");
+    rest.is_some_and(|rest| rest.split_whitespace().count() >= 2)
 }
 
 /// Distinguish the ZIP-based containers by their discriminator entry.
 fn zip_kind(path: &Path) -> Option<DocumentFormat> {
     let file = std::fs::File::open(path).ok()?;
     let mut archive = zip::ZipArchive::new(file).ok()?;
-    if let Ok(mut entry) = archive.by_name("mimetype") {
+    if let Ok(entry) = archive.by_name("mimetype") {
         let mut mimetype = String::new();
-        if entry.read_to_string(&mut mimetype).is_ok() {
+        if entry.take(256).read_to_string(&mut mimetype).is_ok() {
             if mimetype.contains("epub") {
                 return Some(DocumentFormat::Epub);
             }
@@ -201,6 +224,34 @@ mod tests {
         assert_eq!(
             detect(&path, DocumentFormat::PlainText),
             Ok(DocumentFormat::Epub)
+        );
+    }
+
+    #[test]
+    fn single_message_mbox_is_detected_and_plain_text_starting_with_from_is_not() {
+        let single = scratch(
+            "single.mbox",
+            b"From alice@example.com Mon Jan  1 00:00:00 2026\nSubject: Hello\n\nBody.\n",
+        );
+        assert_eq!(
+            detect(&single, DocumentFormat::Mbox),
+            Ok(DocumentFormat::Mbox)
+        );
+
+        let long_first = format!(
+            "From alice@example.com Mon Jan  1 00:00:00 2026\nSubject: Long\n\n{}\nFrom bob@example.com Tue Jan  2 00:00:00 2026\n\nSecond.\n",
+            "x".repeat(3_000)
+        );
+        let long_path = scratch("long.mbox", long_first.as_bytes());
+        assert_eq!(
+            detect(&long_path, DocumentFormat::Mbox),
+            Ok(DocumentFormat::Mbox)
+        );
+
+        let plain = scratch("prose.txt", b"From time to time we write notes.\n");
+        assert_eq!(
+            detect(&plain, DocumentFormat::PlainText),
+            Ok(DocumentFormat::PlainText)
         );
     }
 }
