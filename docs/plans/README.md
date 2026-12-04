@@ -1,14 +1,63 @@
 # Plans
 
-Each piece of substantial work has its own plan in
-`docs/plans/<YYYY-MM-DD>-<slug>/plan.md`, written from
-[`_template.md`](_template.md) ([ADR-0059](../adr/0059-plan-driven-change-process.md)).
-The plan's header carries its status; its **Current state** block says what is
-next.
+Every substantial change has a plan before it is implemented
+([ADR-0059](../adr/0059-plan-driven-change-process.md);
+[`AGENTS.md`](../../AGENTS.md) §4 says when a plan is required and how it
+is worked). Obvious local fixes need none.
 
-The phased work-package plan is closed and archived with its companion files
-in [`../archive/plans/`](../archive/README.md).
+## Layout
 
-This page is rewritten with the full convention when the plan
-[`2026-12-04-plan-driven-process`](2026-12-04-plan-driven-process/plan.md)
-replaces `AGENTS.md` (its Wave 3).
+```text
+docs/plans/
+  _template.md                    copy this to start a plan
+  maintainer-queue.md             what waits for the maintainer (hard stops)
+  <YYYY-MM-DD>-<slug>/
+    plan.md                       the plan: header, Current state, waves, decisions, log
+    …                             supporting material (traces, reviews, drafts)
+```
+
+The date is the day the plan was first written; the slug is short and
+kebab-case. A plan folder is never renamed or deleted; a finished or dropped
+plan keeps its folder with a terminal status.
+
+## Status
+
+Each plan's header carries its status:
+
+| Status | Meaning |
+|---|---|
+| `draft` | Being written or reviewed; must not be implemented |
+| `approved` | Approved by the maintainer or a delegated reviewer (ADR-0029); ready to start |
+| `in progress` | Has an owner working it; **Current state** says what is next |
+| `done` | Every step ticked and every wave's acceptance met |
+| `abandoned` | Dropped; the log says why |
+| `superseded` | Replaced by another plan, named in the log |
+
+There is no hand-maintained index: list the plans and their status with
+`tools/plan-status` ([`AGENTS.md`](../../AGENTS.md) §2). Until its rewrite
+lands (Wave 4 of
+[`2026-12-04-plan-driven-process`](2026-12-04-plan-driven-process/plan.md)):
+
+```powershell
+rg -n "^- \*\*Status:" docs/plans/*/plan.md
+```
+
+## Steps and commits
+
+Steps are numbered `S<wave>.<n>` and never renumbered. A step is one green
+commit that ticks it in the plan, rewrites **Current state**, adds a log
+line, and carries the trailers `Plan: <YYYY-MM-DD>-<slug>` and
+`Step: <ids>`. To see a plan's history:
+
+```powershell
+git log --grep "Plan: 2026-12-04-plan-driven-process"
+```
+
+Interrupted or handed-off plans are resumed by the procedure in
+[`AGENTS.md`](../../AGENTS.md) §4.7.
+
+## History
+
+The phased work-package plan (phases 0–10, WP-x.y), its agent briefs, the
+2026-12-01 repository audit, the performance plan, and the global decision
+log are closed and archived in [`../archive/plans/`](../archive/README.md).
