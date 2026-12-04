@@ -9,18 +9,21 @@
 
 ## Current state
 
-- **Next:** S2.1: add `JobTrigger::OcrBackfill` and `BAND_OCR_BACKFILL`
-  with its string form and aging floor, no writer yet (SPEC-0007-R46). Wave 1
-  is complete and ready for its PR: open it from this branch with the
-  specs index rows from [`review-2.md`](review-2.md) §5 in its description
-  (shared file, AGENTS.md §4.6); the ADR index rows are already on the
-  branch.
-- **Work in progress:** none. ADR-0060 and ADR-0061 are Accepted
-  (delegated, D20); SPEC-0012 v0.11 (R55–R60, Open), SPEC-0007 v0.13
-  (R46–R49, Open), SPEC-0009 v0.7 (R31–R34, Open), and SPEC-0014 v0.18
-  (R101–R102, Open) are accepted with their status lines, notes, and
-  changelogs in final form. SPEC-0012-R49 reads Superseded by R55.
-- **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
+- **Next:** S2.2: the schema step (SPEC-0007-R47) in `crates/seeky-store`:
+  bump `user_version`, and in one transaction demote pending semantic rows
+  with trigger `CapabilityReady` whose file is an OCR file (identity-free
+  predicate, D20: an OCR provenance row or an `image_only` fast-lane job) to
+  `OcrBackfill`, priority 5; write `migration_demotes_escalated_ocr_rows_and_keeps_model_retries`,
+  `ocr_backfill_repair_is_idempotent`, and
+  `previous_schema_upgrades_through_the_ocr_backfill_step` first. It must
+  land before S2.3, the first writer of `'OcrBackfill'` (D7).
+- **Work in progress:** none. Wave 1 is merged (PR bgeneto/seeky#174,
+  `b862c7d7`; specs index and changelog rows `51ac8996`). S2.1 added
+  `JobTrigger::OcrBackfill` (string `"OcrBackfill"`, band
+  `BAND_OCR_BACKFILL = 5`, aging floor `BAND_BULK`) with no writer: nothing
+  enqueues it yet, and coalescing already treats it as weakest because it
+  compares `band_for_change` values.
+- **Verify before continuing:** `cargo test -p seeky-core --lib ocr_backfill`
 - **Notes for the next agent:** the field evidence was measured at baseline
   commit `716b0236`; the acceptance review ([`review-1.md`](review-1.md) §2)
   re-located every cited root cause in the tree at `2ec1c841`; line numbers
@@ -328,7 +331,7 @@ mark them Implemented.
 
 ### Wave 2 — OCR backfill behind text embedding (WS-4)
 
-- [ ] S2.1 Add `JobTrigger::OcrBackfill` and `BAND_OCR_BACKFILL` with its string form and aging floor (no writer yet).
+- [x] S2.1 Add `JobTrigger::OcrBackfill` and `BAND_OCR_BACKFILL` with its string form and aging floor (no writer yet).
 - [ ] S2.2 Schema step (bumps `user_version`): demote escalated OCR rows to `OcrBackfill`, keep model-failure retries; upgrade and idempotence tests. It must land before any code writes `'OcrBackfill'` (D7).
 - [ ] S2.3 Make `reocr_candidates` skip files already pending in the active generation; enqueue OCR backfill with `OcrBackfill`; coalescing never escalates with it.
 - [ ] S2.4 Order the ready window by aged priority in SQL, floors generated from `JobTrigger::aging_floor`; check the query plan; property test and a `claim()` microbenchmark at 100k pending rows, before/after (D10).
@@ -769,3 +772,4 @@ Each wave lands as its own PR from the plan branch and reverts on its own.
 - 2026-12-04 — claude-opus-5-5 — S1.5: SPEC-0009 v0.7 proposed: R31 idempotent `OcrBackfill` re-enqueue, R32 `ocr.max_pass_ms` budget, R33 resume cursor, R34 pause and guard as counted partials; §4.5 key corrected to `ocr.max_pages_per_pass` and `ocr.max_pass_ms` added; §5.2 note; Q9 resolved; 6 §6.1 rows; changelog (D18). Next: S1.6.
 - 2026-12-04 — claude-opus-5-5 — S1.6: SPEC-0014 v0.18 proposed: §3.7 R101 (`statusBarView` in a fixed state order, en/pt strings, no paths or invented counts) and R102 (lane activity line, real rate kept); §4.9 and 12 §6.1 rows; changelog (D19). Records for Wave 1 are written. Next: S1.7 review.
 - 2026-12-04 — llm:claude-opus-5-5 — S1.7: delegated acceptance review ([`review-2.md`](review-2.md)) of `5a22418c`: ADR-0060, ADR-0061, and the four spec amendments Accepted with six fixes (D20); no hard stop. Wave 1 done. Next: S2.1, and the Wave 1 PR.
+- 2026-12-04 — claude-opus-5-5 — Wave 1 merged (bgeneto/seeky#174); specs index rows and changelog line added on `main` (`51ac8996`). S2.1: `JobTrigger::OcrBackfill`, `BAND_OCR_BACKFILL`, string form, aging floor; tests `ocr_backfill_band_ranks_below_bulk_text_even_after_aging`, `ocr_backfill_trigger_round_trips_through_its_string_form`; no writer yet. Next: S2.2.
