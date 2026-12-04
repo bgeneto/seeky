@@ -9,7 +9,7 @@
 
 ## Current state
 
-- **Next:** S3.5 — `CHANGELOG.md` entry for the process change, and rewrite its header that still points at `AGENTS.md` §4 step 8 and the plan's phase versions.
+- **Next:** S4.1 — rewrite `tools/plan-status` to parse `docs/plans/*/plan.md` headers, Current state, and steps (Wave 4; tests first).
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
   and `python -m unittest discover -s tools/plan-status/tests`
@@ -174,7 +174,7 @@ archive hits).
 - [x] S3.4 `CONTRIBUTING.md` workflow section and `README.md` plan references
       rewritten to match; `docs/specs/README.md` explains that "Work packages"
       is historical and that amendments come from plans.
-- [ ] S3.5 `CHANGELOG.md` entry (process rule change).
+- [x] S3.5 `CHANGELOG.md` entry (process rule change).
 
 **Acceptance:** a fresh agent session reading only `AGENTS.md` can find the
 open plans, knows when to write one, and knows where to record decisions.
@@ -334,3 +334,4 @@ None open. Q1–Q4 were answered by the maintainer on 2026-12-04 (D2–D5).
 - 2026-12-04 — claude-opus-5-5 — S3.2: `docs/plans/README.md` rewritten (layout, statuses, steps and trailers, history). Next: S3.3.
 - 2026-12-04 — claude-opus-5-5 — S3.3: `docs/plans/maintainer-queue.md` created with nine still-real hard stops (D4); version scheme and R19 runner measurement left out as agent work. Next: S3.4.
 - 2026-12-04 — claude-opus-5-5 — S3.4: `CONTRIBUTING.md` workflow, checks, and trailers; `README.md` status (stale "missing before 1.0" list replaced with what is built) and docs table; `docs/README.md` precedence and directory guide; `docs/specs/README.md` process text and historical columns. Links checked. Next: S3.5.
+- 2026-12-04 — claude-opus-5-5 — S3.5: `CHANGELOG.md` entry and header updated. Wave 3 done; acceptance checked (manual, plans README, maintainer queue, contributor docs all describe the process; links resolve; spec-tests green). Next: S4.1.

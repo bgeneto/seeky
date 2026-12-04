@@ -3,11 +3,10 @@
 All notable changes to Seeky are recorded here.
 
 Entries go under **Unreleased** in the same commit as the change
-([`AGENTS.md`](AGENTS.md) §4 step 8): anything a user, contributor, or agent
-would notice, including product decisions and process rules; pure internal
-refactors need none. When a phase's exit evidence is committed, the maintainer
-moves the Unreleased entries under that phase's version from the plan's
-roadmap (§6), with the date.
+([`AGENTS.md`](AGENTS.md) §8): anything a user, contributor, or agent would
+notice, including product decisions and process rules; pure internal
+refactors need none. When a version is released, the maintainer moves the
+Unreleased entries under that version, with the date.
 
 ## Unreleased
 
@@ -89,6 +88,23 @@ roadmap (§6), with the date.
   restart required), and allows removing the pack in Optional packs.
 
 ### Changed
+- **Development process (ADR-0059).** The phased work-package plan is closed
+  and archived in `docs/archive/plans/` with its agent briefs, the
+  2026-12-01 audit, the performance plan, and the decision log; open work
+  packages were closed as Done, and those never started as Dropped.
+  Substantial changes now start from an approved plan in
+  `docs/plans/<YYYY-MM-DD>-<slug>/plan.md` (template in
+  `docs/plans/_template.md`). A plan is required for refactors,
+  architecture, more than three files, dependencies, public contracts,
+  defaults, and hard-to-undo work; obvious local fixes go straight to `main`.
+  Progress is recorded one step per commit with `Plan:`/`Step:` trailers and
+  a **Current state** block, so an interrupted or handed-off plan can be
+  resumed from the repository alone. Plan work uses `plan/<slug>` branches;
+  decisions live in each plan; the maintainer queue is
+  `docs/plans/maintainer-queue.md`. `AGENTS.md`, `CONTRIBUTING.md`,
+  `README.md`, and the docs, specs, and plans indexes describe the new
+  process; ADR-0059 supersedes ADR-0017 decision 1 and ADR-0029 decisions 3
+  and 6.
 - Folders › Index health now shows only the neutral counts and no longer
   prints the per-reason partial-indexing and not-indexed lines in warning
   yellow, where a healthy index full of encrypted or image-only files read as
