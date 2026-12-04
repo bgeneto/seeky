@@ -162,6 +162,38 @@ describe("welcome tour", () => {
     assert.equal(bars[0].getAttribute("aria-valuenow"), "25");
   });
 
+  test("the_bar_marks_preparation_and_finishing_separately", () => {
+    mount({ ...idle, busy: true }, [], "download");
+    assert.equal(
+      screen.getByRole("progressbar").hasAttribute("aria-valuenow"),
+      false,
+    );
+    assert.ok(
+      screen
+        .getByRole("status")
+        .textContent?.includes(
+          catalog["provisioning.download.state.preparing"],
+        ),
+    );
+    resetDom();
+    mount(
+      { ...idle, busy: true, received: 1000, percent: 100 },
+      [],
+      "download",
+    );
+    assert.equal(
+      screen.getByRole("progressbar").getAttribute("aria-valuenow"),
+      "100",
+    );
+    assert.ok(
+      screen
+        .getByRole("status")
+        .textContent?.includes(
+          catalog["provisioning.download.state.finalizing"],
+        ),
+    );
+  });
+
   test("escape_and_finish_close_the_tour", async () => {
     const calls: string[] = [];
     mount(idle, calls, "folder");

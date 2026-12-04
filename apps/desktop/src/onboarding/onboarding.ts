@@ -4,7 +4,10 @@
 // any step, and keyword search works while the download runs (ADR-0018).
 import type { MessageKey } from "../i18n/messages.ts";
 import type { FirstRunPlanView } from "../provisioning/first-run.ts";
-import type { ProvisionView } from "../provisioning/status.ts";
+import {
+  downloadProgress,
+  type ProvisionView,
+} from "../provisioning/status.ts";
 
 /** The local preference that records a finished or skipped tour. */
 export const ONBOARDING_KEY = "seeky.onboarding.v1";
@@ -62,9 +65,8 @@ export function onboardingDue(stored: string | null): boolean {
  * single received/total pair, so the user sees one bar instead of a row per
  * file.
  *
- * `total` is the plan's bytes still to fetch, or the events' declared totals
- * when they are larger (a plan read before an earlier partial download). An
- * asset that is verified or installed counts as fully received.
+ * The preview uses the first-run plan. Once downloading, the engine's
+ * operation budget is authoritative.
  */
 export type DownloadView = {
   /** Nothing is missing: semantic search can run. */
@@ -86,24 +88,17 @@ export function downloadView(input: {
   provisioning: ProvisionView;
 }): DownloadView {
   const { plan, busy, provisioning } = input;
-  let received = 0;
-  let declared = 0;
-  for (const asset of provisioning.assets) {
-    declared += asset.total;
-    received += asset.state === "downloading" ? asset.received : asset.total;
-  }
-  const total = Math.max(plan?.downloadBytes ?? 0, declared);
-  const started = provisioning.assets.length > 0;
-  const percent =
-    total > 0 && (busy || started)
-      ? Math.min(100, Math.max(0, Math.floor((received / total) * 100)))
-      : null;
+  const progress = downloadProgress(provisioning, plan?.downloadBytes);
   return {
     ready: plan !== null && plan.complete && !busy,
     busy,
-    received: Math.min(received, total),
-    total,
-    percent,
+    ...progress,
+    total: busy ? progress.total : (plan?.downloadBytes ?? 0),
+    percent:
+      busy &&
+      (provisioning.total !== undefined || provisioning.assets.length > 0)
+        ? progress.percent
+        : null,
     errorKey: input.errorKey ?? provisioning.failure?.key ?? null,
   };
 }

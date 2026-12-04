@@ -70,7 +70,7 @@ pub use error::{
     BundleRejection, ManifestError, ManifestRejection, ProvisionError, ProvisionErrorKind,
     SignatureRejection,
 };
-pub use events::{ProvisionEvent, ProvisionEventSink};
+pub use events::{ProvisionEvent, ProvisionEventSink, ProvisionOperation};
 pub use licensing::{
     ALLOWED_SPDX, FORBIDDEN_LICENCE_PREFIXES, LicenseGate, LicenseRefusal, LicenseVerdict,
     REVIEW_REQUIRED_LICENCE_PREFIXES, REVIEWED_LICENCE_EXCEPTIONS, classify_expression,

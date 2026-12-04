@@ -5,6 +5,9 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, test } from "node:test";
+import { createIndexingApi } from "../../src/api/desktop.ts";
+import { createIndexingController } from "../../src/indexing/controller.ts";
+import { fakeDesktopTransport } from "./desktop-fixtures.ts";
 
 import {
   provisionFailureKey,
@@ -22,6 +25,59 @@ function catalog(name: string): Record<string, unknown> {
 }
 
 describe("provisioning progress (SPEC-0014-R34)", () => {
+  test("desktop_progress_keeps_completed_assets_during_long_transfers", async () => {
+    const fake = fakeDesktopTransport();
+    const controller = createIndexingController(
+      createIndexingApi(fake.transport),
+    );
+    await controller.start();
+    try {
+      const run = controller.applyFirstRun();
+      const emit = (
+        asset_id: string,
+        stage: string,
+        received?: number,
+        total?: number,
+      ) =>
+        fake.emit("provisioning-progress", {
+          operation: "first_run",
+          asset_id,
+          stage,
+          received,
+          total,
+        });
+      emit("a", "downloading", 100, 100);
+      emit("a", "installed");
+      for (let received = 1; received <= 80; received++) {
+        emit("b", "downloading", received, 100);
+      }
+      emit("b", "downloading", 0, 100);
+      fake.emit("provisioning-progress", {
+        operation: "webgpu",
+        asset_id: "other",
+        stage: "downloading",
+        received: 500,
+        total: 700,
+      });
+      assert.deepEqual(
+        controller
+          .getState()
+          .provisioning.assets.map(({ id, received, state }) => [
+            id,
+            received,
+            state,
+          ]),
+        [
+          ["a", 100, "installed"],
+          ["b", 80, "downloading"],
+        ],
+      );
+      await run;
+    } finally {
+      controller.stop();
+    }
+  });
+
   test("download_progress_uses_received_and_total", () => {
     // SPEC-0014-R34: bytes are the engine's received/total, and the verified
     // and installed transitions are shown without inventing a percentage.

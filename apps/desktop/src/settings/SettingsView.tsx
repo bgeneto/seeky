@@ -3,6 +3,8 @@
 // the privacy statement, and the advanced diagnostics behind a disclosure.
 // Only this file's view model modules compute; the controller performs every
 // call and the component dispatches intents.
+import { DownloadProgress } from "../provisioning/DownloadProgress.tsx";
+import { downloadProgress } from "../provisioning/status.ts";
 import {
   useEffect,
   useRef,
@@ -94,6 +96,8 @@ export function SettingsView({
   const { i18n } = useI18n();
   const { t } = i18n;
   const state = useSyncExternalStore(controller.subscribe, controller.getState);
+  const packProgress =
+    state.packProgress && downloadProgress(state.packProgress);
   const embedderWinners = embedderWinnerLabels(state.benchmarkReport);
   const [open, setOpen] = useState(false);
   // R42: every path is its last segment until one explicit action reveals it.
@@ -519,11 +523,7 @@ export function SettingsView({
             >
               {state.packAction === "install" &&
               state.packActionKind === "rerank"
-                ? state.packProgress?.stage === "downloading" &&
-                  state.packProgress.received !== undefined &&
-                  state.packProgress.total !== undefined
-                  ? `${i18n.bytes(state.packProgress.received)} / ${i18n.bytes(state.packProgress.total)}`
-                  : t("settings.packs.rerank.status.installing")
+                ? t("settings.packs.rerank.status.installing")
                 : t("settings.packs.rerank.action.installAndEnable", {
                     size: i18n.bytes(rerankPack.bytes),
                   })}
@@ -544,6 +544,13 @@ export function SettingsView({
             />
           )}
         </div>
+        {state.packAction === "install" &&
+          state.packActionKind === "rerank" && (
+            <DownloadProgress
+              label={t(reranking.label)}
+              progress={packProgress}
+            />
+          )}
         {(state.rerankingError !== null ||
           state.packError === "errors.settings.rerankPack") && (
           <p className="diagnostics-error" role="alert">
@@ -688,19 +695,11 @@ export function SettingsView({
                 </div>
                 {(pack.kind === "webgpu" || pack.kind === "rerank") &&
                   state.packAction === "install" &&
-                  state.packActionKind === pack.kind &&
-                  state.packProgress !== null && (
-                    <div className="pack-progress" role="status">
-                      {state.packProgress.stage === "downloading" &&
-                      state.packProgress.received !== undefined &&
-                      state.packProgress.total !== undefined
-                        ? `${i18n.bytes(state.packProgress.received)} / ${i18n.bytes(state.packProgress.total)}`
-                        : t(
-                            pack.kind === "rerank"
-                              ? "settings.packs.rerank.status.installing"
-                              : "settings.packs.webgpu.status.installing",
-                          )}
-                    </div>
+                  state.packActionKind === pack.kind && (
+                    <DownloadProgress
+                      label={pack.label === null ? pack.id : t(pack.label)}
+                      progress={packProgress}
+                    />
                   )}
                 {pack.action !== null && (
                   <button

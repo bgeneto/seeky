@@ -7,6 +7,11 @@ import { Icon } from "../components/Icon.tsx";
 import { useI18n } from "../i18n/I18nProvider";
 import type { MessageKey } from "../i18n/messages";
 import { FirstRunPanel } from "../provisioning/FirstRunPanel.tsx";
+import { DownloadProgress } from "../provisioning/DownloadProgress.tsx";
+import {
+  downloadProgress,
+  type DownloadProgressView,
+} from "../provisioning/status.ts";
 import { downloadView } from "../onboarding/onboarding.ts";
 import { etaText } from "./eta.ts";
 import type { CoverageView } from "./status.ts";
@@ -103,15 +108,17 @@ function CoverageBlock({ coverage }: { coverage: CoverageView }) {
 }
 
 // Asset repair (SPEC-0014-R61): offered beside a provisioning failure, with
-// the per-asset outcome after it ran. The download itself is the setup card.
+// the per-asset outcome after it ran.
 function RepairPanel({
   failureKey,
   repairing,
+  progress,
   repairOutcome,
   onRepair,
 }: {
   failureKey: MessageKey | null;
   repairing: boolean;
+  progress: DownloadProgressView;
   repairOutcome: FoldersView["repairOutcome"];
   onRepair?: () => void;
 }) {
@@ -139,6 +146,12 @@ function RepairPanel({
             </button>
           )}
         </div>
+      )}
+      {repairing && (
+        <DownloadProgress
+          label={t("provisioning.action.repair")}
+          progress={progress}
+        />
       )}
       {repairOutcome && repairOutcome.assets.length > 0 && (
         <div className="provision-repair-outcomes">
@@ -505,11 +518,13 @@ export function FoldersView({
         )}
       </div>
 
-      {(view.provisioning.failure ||
+      {(view.repairing ||
+        view.provisioning.failure ||
         (view.repairOutcome && view.repairOutcome.assets.length > 0)) && (
         <RepairPanel
           failureKey={view.provisioning.failure?.key ?? null}
           repairing={view.repairing}
+          progress={downloadProgress(view.provisioning)}
           repairOutcome={view.repairOutcome}
           onRepair={onRepair}
         />

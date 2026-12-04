@@ -541,19 +541,27 @@ describe("WebGPU pack install, progress, and removal (SPEC-0014 R81)", () => {
     // Emit byte-level progress over `provisioning-progress`.
     await act(async () => {
       fake.emit("provisioning-progress", {
+        operation: "webgpu",
         asset_id: WEBGPU_PACK.id,
         stage: "downloading",
-        received: 5_000_000,
-        total: 20_000_000,
+        received: 5 * 1024 ** 2,
+        total: 20 * 1024 ** 2,
+      });
+      fake.emit("provisioning-progress", {
+        operation: "first_run",
+        asset_id: "embed/other",
+        stage: "downloading",
+        received: 0,
+        total: 100_000_000,
       });
     });
     await settle();
-    const progressEl = document.querySelector(".pack-progress");
+    const progressEl = screen.getByRole("progressbar");
     assert.ok(progressEl, "byte-level progress element is rendered");
+    assert.equal(progressEl.getAttribute("aria-valuenow"), "25");
     assert.match(
-      progressEl.textContent ?? "",
-      /\d.*\/.*\d/,
-      "shows received / total formatted bytes",
+      progressEl.getAttribute("aria-valuetext") ?? "",
+      /5 MB of 20 MB.*25%/,
     );
 
     // Finish install so no pending promise leaks.
@@ -563,7 +571,7 @@ describe("WebGPU pack install, progress, and removal (SPEC-0014 R81)", () => {
     );
     resolveInstall(true);
     await settle();
-    assert.equal(document.querySelector(".pack-progress"), null);
+    assert.equal(screen.queryByRole("progressbar"), null);
   });
 
   // SPEC-0014-R81: once installed, the pack is usable at once (SPEC-0012-R39):

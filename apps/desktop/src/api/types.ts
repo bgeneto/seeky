@@ -135,7 +135,9 @@ export type OptionalPack = {
  */
 export type ProvisioningProgress = {
   asset_id: string;
-  stage: "downloading" | "verifying" | "installed";
+  stage: "planned" | "downloading" | "verifying" | "installed" | "failed";
+  operation?: "first_run" | "webgpu" | "rerank" | "repair";
+  error?: string;
   received?: number;
   total?: number;
 };

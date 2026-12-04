@@ -5,6 +5,7 @@
 import { useI18n } from "../i18n/I18nProvider";
 import type { DownloadView } from "../onboarding/onboarding.ts";
 import type { FirstRunPlanView } from "./first-run.ts";
+import { DownloadProgress } from "./DownloadProgress.tsx";
 
 export type FirstRunPanelProps = {
   plan: FirstRunPlanView | null;
@@ -24,19 +25,16 @@ export function FirstRunPanel({ plan, download, onApply }: FirstRunPanelProps) {
           {plan !== null && (
             <p className="muted">{t("provisioning.firstRun.optional")}</p>
           )}
-          <p className="muted">
-            {download.busy && download.percent !== null
-              ? t("search.tour.download.progress", {
-                  received: i18n.bytes(download.received),
-                  total: i18n.bytes(download.total),
-                })
-              : plan !== null
+          {!download.busy && (
+            <p className="muted">
+              {plan !== null
                 ? t("provisioning.firstRun.total", {
                     count: plan.downloadCount,
                     size: i18n.bytes(plan.downloadBytes),
                   })
                 : t("provisioning.firstRun.note")}
-          </p>
+            </p>
+          )}
         </div>
         <button
           type="button"
@@ -50,16 +48,10 @@ export function FirstRunPanel({ plan, download, onApply }: FirstRunPanelProps) {
         </button>
       </div>
       {download.busy && (
-        <div
-          className="download-bar"
-          role="progressbar"
-          aria-label={t("provisioning.firstRun.title")}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={download.percent ?? 0}
-        >
-          <span style={{ width: `${download.percent ?? 0}%` }} />
-        </div>
+        <DownloadProgress
+          label={t("provisioning.firstRun.title")}
+          progress={download}
+        />
       )}
       {download.errorKey !== null && (
         <div className="provision-failure">

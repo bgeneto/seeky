@@ -26,8 +26,9 @@ use seeky_core::{
 };
 use seeky_provision::{
     InstalledAssets, LicenseGate, NoticesError, ProvisionError, ProvisionEvent, ProvisionEventSink,
-    ProvisionOutcome, ProvisionPlan, ProvisionSnapshot, Provisioner, RepairOutcome, SemanticParity,
-    TargetProfile, build_notices, embedded_manifest_bytes, parse_manifest,
+    ProvisionOperation, ProvisionOutcome, ProvisionPlan, ProvisionSnapshot, Provisioner,
+    RepairOutcome, SemanticParity, TargetProfile, build_notices, embedded_manifest_bytes,
+    parse_manifest,
 };
 use seeky_store::GenerationSnapshot;
 
@@ -544,6 +545,17 @@ pub struct ProvisioningLink {
     source: RwLock<Option<Arc<dyn ProvisionStatusSource>>>,
 }
 
+struct OperationSink<'a> {
+    sink: &'a dyn ProvisionEventSink,
+    operation: ProvisionOperation,
+}
+
+impl ProvisionEventSink for OperationSink<'_> {
+    fn send(&self, event: ProvisionEvent) {
+        self.sink.send_for(self.operation, event);
+    }
+}
+
 impl ProvisioningLink {
     /// A link that forwards to `sink`.
     #[must_use]
@@ -558,6 +570,16 @@ impl ProvisioningLink {
     #[must_use]
     pub fn sink(self: &Arc<Self>) -> Arc<dyn ProvisionEventSink> {
         Arc::clone(self) as Arc<dyn ProvisionEventSink>
+    }
+
+    pub(crate) fn operation_sink(
+        &self,
+        operation: ProvisionOperation,
+    ) -> impl ProvisionEventSink + '_ {
+        OperationSink {
+            sink: self.sink.as_ref(),
+            operation,
+        }
     }
 
     /// Attach the open provisioner.

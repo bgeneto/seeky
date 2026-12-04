@@ -20,9 +20,10 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::Path;
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
-use seeky_core::{AssetEntry, AssetFile};
+use seeky_core::{AssetEntry, AssetFile, AssetId};
 
 use crate::ProvisionError;
 use crate::cache::{AssetPaths, hash_file, remove_file_quietly};
@@ -34,6 +35,88 @@ use crate::transport::{GetRequest, HttpTransport, Jitter, RetryPolicy, Sleeper};
 /// A source may legitimately answer a range with a shorter one; an unbounded
 /// loop would let a hostile source stall a worker forever.
 const MAX_RANGE_ROUNDS: u32 = 16;
+
+/// One asset's transfer, spanning all of its missing files.
+pub(crate) struct AssetDownload<'a> {
+    asset: &'a AssetEntry,
+    sink: &'a dyn ProvisionEventSink,
+    total: u64,
+    completed: u64,
+}
+
+impl<'a> AssetDownload<'a> {
+    pub(crate) fn new(asset: &'a AssetEntry, total: u64, sink: &'a dyn ProvisionEventSink) -> Self {
+        sink.send(ProvisionEvent::AssetDownloadStarted {
+            id: asset.id.clone(),
+            bytes: total,
+        });
+        Self {
+            asset,
+            sink,
+            total,
+            completed: 0,
+        }
+    }
+
+    pub(crate) fn fetch(
+        &mut self,
+        context: &DownloadContext<'_>,
+        file: &AssetFile,
+    ) -> Result<(), ProvisionError> {
+        let progress = FileProgress {
+            transfer: self,
+            last: Mutex::new(None),
+        };
+        context.fetch(self.asset, file, &progress)?;
+        self.completed += file.bytes;
+        self.report(&self.asset.id, self.completed);
+        Ok(())
+    }
+
+    fn report(&self, id: &AssetId, received: u64) {
+        self.sink.send(ProvisionEvent::AssetDownloadProgress {
+            id: id.clone(),
+            received,
+            total: self.total,
+        });
+    }
+}
+
+struct FileProgress<'a> {
+    transfer: &'a AssetDownload<'a>,
+    last: Mutex<Option<(u64, Instant)>>,
+}
+
+impl ProvisionEventSink for FileProgress<'_> {
+    fn send(&self, event: ProvisionEvent) {
+        let ProvisionEvent::AssetDownloadProgress {
+            id,
+            received,
+            total,
+        } = event
+        else {
+            return;
+        };
+        // Hold the last reported offset during a retry. Publish the end of the
+        // file only once verification succeeds in AssetDownload::fetch.
+        if received == 0 || received >= total {
+            return;
+        }
+        let mut last = self
+            .last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = Instant::now();
+        if last.is_some_and(|(previous, at)| {
+            received <= previous || now.duration_since(at) < Duration::from_millis(100)
+        }) {
+            return;
+        }
+        *last = Some((received, now));
+        self.transfer
+            .report(&id, self.transfer.completed + received);
+    }
+}
 
 /// The reporting result of one verified fetch.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

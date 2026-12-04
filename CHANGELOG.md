@@ -275,6 +275,10 @@ roadmap (§6), with the date.
 
 ### Fixed
 
+- Onboarding, Folders, asset repair, and optional packs show the same download
+  bar, byte count, percentage, and installation state. Progress keeps completed
+  files and assets in the total across retries and long transfers
+  (SPEC-0014 R34/R61/R81).
 - Index health now names why files are not indexed instead of saying only
   "the content could not be indexed": the Folders panel groups files with no
   content by their typed result (`encrypted`, `empty`, `image_only`, and the

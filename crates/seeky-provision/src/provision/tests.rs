@@ -428,6 +428,58 @@ fn first_run_apply_fetches_only_what_is_missing() {
     assert_eq!(after.required_bytes, 0);
 }
 
+#[test]
+fn multifile_download_reports_one_monotonic_asset_total() {
+    let harness = Harness::new();
+    let provisioner = harness.provisioner();
+    let full = harness.plan(&provisioner).expect("plan");
+    let asset = harness.asset("embed/example-multilingual/2026.12");
+    let total = asset.total_bytes().expect("asset size");
+    let plan = ProvisionPlan {
+        to_download: vec![asset.clone()],
+        already_valid: Vec::new(),
+        required_bytes: total,
+        ..full
+    };
+    let onnx = asset
+        .files
+        .iter()
+        .find(|file| file.role == FileRole::Onnx)
+        .expect("onnx");
+    let partial = provisioner.paths.tmp_file(&asset, onnx.role);
+    fs::create_dir_all(partial.parent().expect("partial parent")).expect("partial directory");
+    fs::write(&partial, &harness.body(&onnx.path).expect("body")[..3000]).expect("partial file");
+    // The first request is for the model manifest, then the source ignores the
+    // ONNX Range and truncates the body. The next request finishes the retry.
+    harness.transport.truncate_next(usize::MAX);
+    harness.transport.truncate_next(1500);
+    harness.transport.ignore_range_once();
+    provisioner
+        .apply(&plan, harness.sink.as_ref())
+        .expect("install");
+    let progress: Vec<_> = harness
+        .sink
+        .named("asset_download_progress")
+        .into_iter()
+        .filter_map(|event| match event {
+            ProvisionEvent::AssetDownloadProgress {
+                id,
+                received,
+                total,
+            } if id == asset.id => Some((received, total)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(progress.last(), Some(&(total, total)));
+    assert!(
+        progress
+            .iter()
+            .any(|&(received, _)| received == total - onnx.bytes + 3000)
+    );
+    assert!(progress.iter().all(|&(_, declared)| declared == total));
+    assert!(progress.windows(2).all(|pair| pair[0].0 <= pair[1].0));
+}
+
 // SPEC-0013-R9, R10, ADR-0018: a first run that cannot verify installs nothing,
 // and the app keeps its lexical capabilities.
 #[test]
@@ -1189,11 +1241,18 @@ fn repair_redownloads_corrupt_asset() {
     let onnx = harness.destination(&embedder, FileRole::Onnx);
     corrupt(&onnx);
     harness.transport.reset_requests();
+    harness.sink.clear();
 
     let outcome = provisioner
         .repair(harness.sink.as_ref())
         .expect("repair succeeds");
     assert_eq!(outcome.bytes_downloaded, embedder.files[1].bytes);
+    assert_eq!(
+        harness.sink.named("download_planned"),
+        vec![ProvisionEvent::DownloadPlanned {
+            bytes: outcome.bytes_downloaded,
+        }]
+    );
     assert!(outcome.offer.is_none());
     let repaired = outcome
         .assets

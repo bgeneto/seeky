@@ -13,6 +13,11 @@ use crate::{ProvisionErrorKind, SkipReason};
 /// One provisioning event (SPEC-0013 §4.5).
 #[derive(Clone, Debug, PartialEq)]
 pub enum ProvisionEvent {
+    /// The total missing bytes for this download operation.
+    DownloadPlanned {
+        /// Bytes to fetch, including any resumable partial files.
+        bytes: u64,
+    },
     /// A manifest was loaded, from the cache or from the source.
     ManifestFetched {
         /// The manifest's identifier.
@@ -26,10 +31,10 @@ pub enum ProvisionEvent {
     AssetDownloadStarted {
         /// The asset being fetched.
         id: AssetId,
-        /// Total declared bytes for the asset.
+        /// Total bytes to fetch for the asset.
         bytes: u64,
     },
-    /// Progress inside one asset download.
+    /// Cumulative progress across the missing files of one asset.
     AssetDownloadProgress {
         /// The asset being fetched.
         id: AssetId,
@@ -80,6 +85,7 @@ impl ProvisionEvent {
     #[must_use]
     pub fn as_str(&self) -> &'static str {
         match self {
+            Self::DownloadPlanned { .. } => "download_planned",
             Self::ManifestFetched { .. } => "manifest_fetched",
             Self::AssetDownloadStarted { .. } => "asset_download_started",
             Self::AssetDownloadProgress { .. } => "asset_download_progress",
@@ -92,12 +98,42 @@ impl ProvisionEvent {
     }
 }
 
+/// The user action that owns a stream of provisioning progress.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProvisionOperation {
+    /// The default set shown in onboarding and Folders.
+    FirstRun,
+    /// The optional WebGPU pack.
+    Webgpu,
+    /// The optional reranker pack.
+    Rerank,
+    /// A repair of the installed assets.
+    Repair,
+}
+
+impl ProvisionOperation {
+    /// Stable application event token.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FirstRun => "first_run",
+            Self::Webgpu => "webgpu",
+            Self::Rerank => "rerank",
+            Self::Repair => "repair",
+        }
+    }
+}
+
 /// The provisioner-owned event sink the engine forwards and the shell shows
 /// (SPEC-0013 §4.5, R18).
 pub trait ProvisionEventSink: Send + Sync {
     /// Deliver one event. Implementations must not block on user-file I/O and
     /// must not retain the event past the call.
     fn send(&self, event: ProvisionEvent);
+
+    /// Deliver an event together with the action that produced it.
+    fn send_for(&self, _operation: ProvisionOperation, event: ProvisionEvent) {
+        self.send(event);
+    }
 }
 
 /// A sink that drops every event, for callers that only want the result.

@@ -31,7 +31,8 @@ use seeky_core::{
 use seeky_infer::{ModelRegistry, OrtRuntimeConfig};
 use seeky_infer::{SelectionComponent, SelectionKey, selection_key};
 use seeky_provision::{
-    BuildKind, InstalledAssets, ProvisionOutcome, ProvisionSnapshot, SemanticParity, TargetProfile,
+    BuildKind, InstalledAssets, ProvisionOperation, ProvisionOutcome, ProvisionSnapshot,
+    SemanticParity, TargetProfile,
 };
 use seeky_search::{
     DenseQuery, DenseQuerySource, EmissionObserver, EmissionPayload, ProgressiveOptions,
@@ -2726,8 +2727,8 @@ impl Engine {
         let plan = link
             .plan_pack(&profile, "webgpu")
             .map_err(|error| EngineError::ModelUnavailable(error.to_string()))?;
-        let sink = link.sink();
-        link.install_pack(&plan, sink.as_ref())
+        let sink = link.operation_sink(ProvisionOperation::Webgpu);
+        link.install_pack(&plan, &sink)
             .map_err(|error| EngineError::ModelUnavailable(error.to_string()))?;
         if let Ok(registry) = provider_registry(&self.inner) {
             attach_installed_webgpu(&self.inner, &registry);
@@ -2754,8 +2755,8 @@ impl Engine {
         let plan = link
             .plan_reranker_pack(&profile)
             .map_err(|error| EngineError::ModelUnavailable(error.to_string()))?;
-        let sink = link.sink();
-        link.install_pack(&plan, sink.as_ref())
+        let sink = link.operation_sink(ProvisionOperation::Rerank);
+        link.install_pack(&plan, &sink)
             .map_err(|error| EngineError::ModelUnavailable(error.to_string()))?;
         if let Some(dir) = link.rerank_model_dir()
             && let Ok(mut slot) = self.inner.rerank_dir.write()
@@ -2832,9 +2833,9 @@ impl Engine {
         let plan = link
             .plan_default_set(&profile)
             .map_err(|error| EngineError::ProvisionFailed(error.kind().as_str()))?;
-        let sink = link.sink();
+        let sink = link.operation_sink(ProvisionOperation::FirstRun);
         let outcome = link
-            .apply_default_set(&plan, sink.as_ref())
+            .apply_default_set(&plan, &sink)
             .map_err(|error| EngineError::ProvisionFailed(error.kind().as_str()))?;
         // ADR-0049: the default set carries the CPU OCR pack; activate it now
         // so deferred OCR work runs without a restart.
@@ -2855,9 +2856,9 @@ impl Engine {
         let link = provisioning(&self.inner).ok_or_else(|| {
             EngineError::ModelUnavailable("no provisioner is attached".to_string())
         })?;
-        let sink = link.sink();
+        let sink = link.operation_sink(ProvisionOperation::Repair);
         let outcome = link
-            .repair(sink.as_ref())
+            .repair(&sink)
             .map_err(|error| EngineError::ProvisionFailed(error.kind().as_str()))?;
         self.activate_installed_ocr();
         self.notify_model_assets_changed();

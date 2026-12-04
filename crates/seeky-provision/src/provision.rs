@@ -33,7 +33,7 @@ use crate::cache::{
 use crate::capability::{
     SemanticParity, capability_for_class, derive_capabilities, publish_transitions,
 };
-use crate::download::DownloadContext;
+use crate::download::{AssetDownload, DownloadContext};
 use crate::events::{ProvisionEvent, ProvisionEventSink};
 use crate::licensing::LicenseGate;
 #[cfg(test)]
@@ -953,6 +953,9 @@ impl Provisioner {
         }
 
         let ordered = order_for_download(&plan.to_download);
+        sink.send(ProvisionEvent::DownloadPlanned {
+            bytes: plan.required_bytes,
+        });
         let now = self.clock.now_unix_s();
         let installed = self.install_all(&ordered, sink, now)?;
 
@@ -1085,13 +1088,34 @@ impl Provisioner {
         let mut offer: Option<RepairOffer> = None;
         let mut refreshed = metadata.assets.clone();
 
+        let mut repairs = Vec::with_capacity(metadata.assets.len());
+        let mut total = 0_u64;
         for installed in &metadata.assets {
-            let Some(entry) = manifest
+            let entry = manifest
                 .manifest()
                 .assets
                 .iter()
-                .find(|asset| asset.id == installed.id)
-            else {
+                .find(|asset| asset.id == installed.id);
+            let pending = entry
+                .map(|entry| {
+                    let corrupt = self.corrupt_files(installed)?;
+                    let files: Vec<_> = entry
+                        .files
+                        .iter()
+                        .filter(|file| corrupt.contains(&file.role))
+                        .collect();
+                    Ok::<_, ProvisionError>((entry, files, corrupt.is_empty()))
+                })
+                .transpose()?;
+            if let Some((_, files, _)) = &pending {
+                total += files.iter().map(|file| file.bytes).sum::<u64>();
+            }
+            repairs.push((installed, pending));
+        }
+        sink.send(ProvisionEvent::DownloadPlanned { bytes: total });
+
+        for (installed, pending) in repairs {
+            let Some((entry, files, valid)) = pending else {
                 let reason = CapabilityFailure::RepairRequired(installed.id.clone());
                 outcomes.push((
                     installed.id.clone(),
@@ -1106,8 +1130,7 @@ impl Provisioner {
                 continue;
             };
 
-            let corrupt = self.corrupt_files(installed)?;
-            if corrupt.is_empty() {
+            if valid {
                 outcomes.push((installed.id.clone(), AssetRepair::Valid));
                 continue;
             }
@@ -1118,10 +1141,9 @@ impl Provisioner {
             let context = self.download_context();
             let mut repaired_files = 0_usize;
             let mut repaired_bytes = 0_u64;
-            for file in &entry.files {
-                if !corrupt.contains(&file.role) {
-                    continue;
-                }
+            let bytes = files.iter().map(|file| file.bytes).sum();
+            let mut transfer = AssetDownload::new(entry, bytes, sink);
+            for file in files {
                 let relative = relative_file_path(entry, file);
                 let destination = self
                     .paths
@@ -1132,7 +1154,7 @@ impl Provisioner {
                         ProvisionError::io("creating an asset directory", &error)
                     })?;
                 }
-                context.fetch(entry, file, sink)?;
+                transfer.fetch(&context, file)?;
                 let temporary = self.paths.tmp_file(entry, file.role);
                 cache::install_file(&temporary, &destination)?;
                 repaired_files += 1;
@@ -1141,6 +1163,14 @@ impl Provisioner {
 
             let remaining = self.corrupt_files(installed)?;
             if remaining.is_empty() {
+                sink.send(ProvisionEvent::AssetVerified {
+                    id: entry.id.clone(),
+                    sha256: asset_digest(entry),
+                });
+                sink.send(ProvisionEvent::AssetInstalled {
+                    id: entry.id.clone(),
+                    version: entry.version.clone(),
+                });
                 if let Some(record) = refreshed.iter_mut().find(|asset| asset.id == installed.id) {
                     record.installed_at_unix_s = self.clock.now_unix_s();
                 }
@@ -1727,10 +1757,6 @@ impl Provisioner {
         sink: &dyn ProvisionEventSink,
         now: u64,
     ) -> Result<(InstalledAsset, u64), ProvisionError> {
-        sink.send(ProvisionEvent::AssetDownloadStarted {
-            id: asset.id.clone(),
-            bytes: asset.total_bytes().unwrap_or(u64::MAX),
-        });
         let after_body = || {
             self.hit(CrashPoint::AfterDownload);
         };
@@ -1738,13 +1764,27 @@ impl Provisioner {
         let directory = self.paths.asset_dir(asset.class, &asset.id, &asset.version);
         let mut files = Vec::with_capacity(asset.files.len());
         let mut downloaded = 0_u64;
+        let planned: Vec<_> = asset
+            .files
+            .iter()
+            .map(|file| {
+                let relative = relative_file_path(asset, file);
+                let destination = directory.join(&relative);
+                let missing = !file_matches(&destination, file.bytes, &file.sha256);
+                (file, relative, destination, missing)
+            })
+            .collect();
+        let bytes = planned
+            .iter()
+            .filter(|(_, _, _, missing)| *missing)
+            .map(|(file, _, _, _)| file.bytes)
+            .sum();
+        let mut transfer = AssetDownload::new(asset, bytes, sink);
 
-        for file in &asset.files {
-            let relative = relative_file_path(asset, file);
-            let destination = directory.join(&relative);
-            let temporary = self.paths.tmp_file(asset, file.role);
-            if !file_matches(&destination, file.bytes, &file.sha256) {
-                let _report = context.fetch(asset, file, sink)?;
+        for (file, relative, destination, missing) in planned {
+            if missing {
+                let temporary = self.paths.tmp_file(asset, file.role);
+                transfer.fetch(&context, file)?;
                 self.hit(CrashPoint::AfterVerify);
                 self.hit(CrashPoint::BeforeRename);
                 cache::install_file(&temporary, &destination)?;

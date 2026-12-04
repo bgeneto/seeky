@@ -2452,13 +2452,45 @@ body.resizing {
   color: var(--color-success);
 }
 
+.download-progress {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  margin-block: 8px;
+}
+
+.download-progress-caption {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 12px;
+}
+
+.download-progress-count {
+  font-variant-numeric: tabular-nums;
+}
+
 .download-bar {
   position: relative;
   height: 6px;
-  margin-top: 12px;
   overflow: hidden;
   border-radius: 999px;
   background: var(--color-hover);
+}
+
+.download-bar:not([aria-valuenow]) span {
+  width: 25%;
+  animation: download-pending 1.4s ease-in-out infinite alternate;
+}
+
+@keyframes download-pending {
+  from {
+    transform: translateX(0);
+  }
+
+  to {
+    transform: translateX(300%);
+  }
 }
 
 .download-bar span {
@@ -2653,8 +2685,8 @@ body.resizing {
   background: var(--color-panelRaised);
 }
 
-.download-box .download-bar {
-  margin-top: 0;
+.download-box .download-progress {
+  margin-block: 0;
 }
 
 .download-box .primary {

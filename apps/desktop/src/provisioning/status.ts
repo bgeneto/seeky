@@ -7,6 +7,7 @@ import type {
   CapabilityState,
   ProvisionCapabilities,
   ProvisionEvent,
+  ProvisioningProgress,
 } from "../api/types.ts";
 import type { MessageKey } from "../i18n/messages.ts";
 
@@ -54,119 +55,146 @@ export type ProvisionFailure = {
 
 export type ProvisionView = {
   assets: AssetProgress[];
+  /** Fixed byte budget issued before the operation starts transferring files. */
+  total?: number;
   failure: ProvisionFailure | null;
 };
 
-function isAssetId(value: unknown): value is string {
-  return typeof value === "string" && value !== "";
+export type DownloadProgressView = {
+  received: number;
+  total: number;
+  percent: number | null;
+};
+
+/** Sum only the current action's assets against its planned download size. */
+export function downloadProgress(
+  view: ProvisionView,
+  fallbackTotal = 0,
+): DownloadProgressView {
+  let received = 0;
+  let declared = 0;
+  for (const asset of view.assets) {
+    declared += asset.total;
+    received += asset.state === "downloading" ? asset.received : asset.total;
+  }
+  const total = view.total ?? Math.max(fallbackTotal, declared);
+  return {
+    received: Math.min(received, total),
+    total,
+    percent: percentOf(received, total),
+  };
 }
 
-/**
- * Folds provisioning events into per-asset rows (SPEC-0014-R34).
- *
- * A repeated `asset_download_started` is a resumed attempt, so the recorded
- * offset is kept instead of restarting at zero. The event order is the asset
- * order; an unknown or malformed event is ignored (§4.8.2).
- */
-export function provisionView(
-  events: readonly ProvisionEvent[] | null | undefined,
+function percentOf(received: number, total: number): number | null {
+  return total > 0 ? Math.min(100, Math.floor((received / total) * 100)) : null;
+}
+
+/** Fold one wire event and keep one record per asset for the whole operation. */
+export function updateProvisionView(
+  view: ProvisionView,
+  event: ProvisionEvent | ProvisioningProgress,
 ): ProvisionView {
-  const assets: AssetProgress[] = [];
-  let failure: ProvisionFailure | null = null;
-  const find = (id: string) => assets.find((asset) => asset.id === id);
-  const percentOf = (received: number, total: number) =>
-    total > 0
-      ? Math.min(100, Math.max(0, Math.floor((received / total) * 100)))
-      : null;
-
-  for (const event of events ?? []) {
-    if (event === null || typeof event !== "object") continue;
-
-    const started = event.asset_download_started;
-    if (started && isAssetId(started.id)) {
-      const known = find(started.id);
-      const total = typeof started.bytes === "number" ? started.bytes : 0;
-      if (known) {
-        // Resume: keep the recorded offset.
-        known.state = "downloading";
-        known.total = total;
-        known.percent = percentOf(known.received, total);
-      } else {
-        assets.push({
-          id: started.id,
-          state: "downloading",
-          received: 0,
-          total,
-          percent: percentOf(0, total),
-        });
-      }
-      continue;
+  if (event === null || typeof event !== "object") return view;
+  if ("stage" in event) {
+    switch (event.stage) {
+      case "planned":
+        return { ...view, total: byteCount(event.total) };
+      case "downloading":
+        return updateAsset(
+          view,
+          event.asset_id,
+          "downloading",
+          event.received,
+          event.total,
+        );
+      case "verifying":
+        return updateAsset(view, event.asset_id, "verified");
+      case "installed":
+        return updateAsset(view, event.asset_id, "installed");
+      case "failed":
+        return updateFailure(view, event.error);
     }
-
-    const progress = event.asset_download_progress;
-    if (progress && isAssetId(progress.id)) {
-      const known = find(progress.id);
-      const received =
-        typeof progress.received === "number" ? progress.received : 0;
-      const total = typeof progress.total === "number" ? progress.total : 0;
-      if (known) {
-        known.received = received;
-        known.total = total;
-        known.percent = percentOf(received, total);
-        known.state = "downloading";
-      } else {
-        assets.push({
-          id: progress.id,
-          state: "downloading",
-          received,
-          total,
-          percent: percentOf(received, total),
-        });
-      }
-      continue;
-    }
-
-    const verified = event.asset_verified;
-    if (verified && isAssetId(verified.id)) {
-      const known = find(verified.id);
-      if (known) {
-        known.state = "verified";
-      } else {
-        assets.push({
-          id: verified.id,
-          state: "verified",
-          received: 0,
-          total: 0,
-          percent: null,
-        });
-      }
-      continue;
-    }
-
-    const installed = event.asset_installed;
-    if (installed && isAssetId(installed.id)) {
-      const known = find(installed.id);
-      if (known) {
-        known.state = "installed";
-      } else {
-        assets.push({
-          id: installed.id,
-          state: "installed",
-          received: 0,
-          total: 0,
-          percent: null,
-        });
-      }
-      continue;
-    }
-
-    const failed = event.provision_failed;
-    if (failed && typeof failed.error === "string") {
-      failure = { kind: failed.error, key: provisionFailureKey(failed.error) };
-    }
+    return view;
   }
+  const started = event.asset_download_started;
+  if (started)
+    return updateAsset(view, started.id, "downloading", 0, started.bytes);
+  const progress = event.asset_download_progress;
+  if (progress) {
+    return updateAsset(
+      view,
+      progress.id,
+      "downloading",
+      progress.received,
+      progress.total,
+    );
+  }
+  if (event.asset_verified)
+    return updateAsset(view, event.asset_verified.id, "verified");
+  if (event.asset_installed)
+    return updateAsset(view, event.asset_installed.id, "installed");
+  return updateFailure(view, event.provision_failed?.error);
+}
 
-  return { assets, failure };
+function byteCount(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? value
+    : 0;
+}
+
+function updateFailure(view: ProvisionView, kind: unknown): ProvisionView {
+  if (typeof kind !== "string") return view;
+  return { ...view, failure: { kind, key: provisionFailureKey(kind) } };
+}
+
+function updateAsset(
+  view: ProvisionView,
+  id: string,
+  state: AssetState,
+  incoming?: number,
+  declared?: number,
+): ProvisionView {
+  if (typeof id !== "string" || id === "") return view;
+  const index = view.assets.findIndex((asset) => asset.id === id);
+  const known = view.assets[index];
+  // Late download samples cannot undo verification or installation.
+  if (
+    known?.state === "installed" ||
+    (known?.state === "verified" && state === "downloading")
+  ) {
+    return view;
+  }
+  const total = known?.total || byteCount(declared);
+  const received =
+    state === "downloading"
+      ? Math.max(known?.received ?? 0, Math.min(byteCount(incoming), total))
+      : total;
+  if (
+    known?.state === state &&
+    known.received === received &&
+    known.total === total
+  )
+    return view;
+  const asset: AssetProgress = {
+    id,
+    state,
+    received,
+    total,
+    percent: percentOf(received, total),
+  };
+  const assets = view.assets.slice();
+  assets[index < 0 ? assets.length : index] = asset;
+  return { ...view, assets };
+}
+
+/** SPEC-0014-R34 event-sequence projection used by the contract tests. */
+export function provisionView(
+  events: readonly ProvisionEvent[],
+): ProvisionView {
+  return events.reduce<ProvisionView>(updateProvisionView, {
+    assets: [],
+    failure: null,
+  });
 }
 
 const CAPABILITY_KEYS: Record<string, MessageKey> = {

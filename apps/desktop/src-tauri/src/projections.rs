@@ -594,7 +594,7 @@ pub(crate) const CAPABILITIES_CHANGED_EVENT: &str = "capabilities-changed";
 pub(crate) struct ProvisionProgressView {
     /// Manifest asset identifier. Never a filesystem path.
     pub asset_id: String,
-    /// `"downloading"`, `"verifying"`, or `"installed"`.
+    /// The phase of the operation or asset.
     pub stage: &'static str,
     /// Bytes received so far during `"downloading"`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -602,6 +602,12 @@ pub(crate) struct ProvisionProgressView {
     /// Total declared bytes during `"downloading"`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total: Option<u64>,
+    /// Which user action produced this progress.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operation: Option<&'static str>,
+    /// Typed failure token, with no free-form error text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<&'static str>,
 }
 
 impl ProvisionProgressView {
@@ -610,11 +616,21 @@ impl ProvisionProgressView {
     pub(crate) fn from_event(event: &seeky_provision::ProvisionEvent) -> Option<Self> {
         use seeky_provision::ProvisionEvent;
         match event {
+            ProvisionEvent::DownloadPlanned { bytes } => Some(Self {
+                asset_id: String::new(),
+                stage: "planned",
+                received: None,
+                total: Some(*bytes),
+                operation: None,
+                error: None,
+            }),
             ProvisionEvent::AssetDownloadStarted { id, bytes } => Some(Self {
                 asset_id: id.to_string(),
                 stage: "downloading",
                 received: Some(0),
                 total: Some(*bytes),
+                operation: None,
+                error: None,
             }),
             ProvisionEvent::AssetDownloadProgress {
                 id,
@@ -625,18 +641,32 @@ impl ProvisionProgressView {
                 stage: "downloading",
                 received: Some(*received),
                 total: Some(*total),
+                operation: None,
+                error: None,
             }),
             ProvisionEvent::AssetVerified { id, .. } => Some(Self {
                 asset_id: id.to_string(),
                 stage: "verifying",
                 received: None,
                 total: None,
+                operation: None,
+                error: None,
             }),
             ProvisionEvent::AssetInstalled { id, .. } => Some(Self {
                 asset_id: id.to_string(),
                 stage: "installed",
                 received: None,
                 total: None,
+                operation: None,
+                error: None,
+            }),
+            ProvisionEvent::ProvisionFailed { id, error } => Some(Self {
+                asset_id: id.as_ref().map_or_else(String::new, ToString::to_string),
+                stage: "failed",
+                received: None,
+                total: None,
+                operation: None,
+                error: Some(error.as_str()),
             }),
             _ => None,
         }
@@ -655,7 +685,22 @@ pub(crate) fn tauri_provision_sink(app: AppHandle) -> TauriProvisionSink {
 
 impl seeky_provision::ProvisionEventSink for TauriProvisionSink {
     fn send(&self, event: seeky_provision::ProvisionEvent) {
-        if let Some(view) = ProvisionProgressView::from_event(&event) {
+        self.emit(&event, None);
+    }
+
+    fn send_for(
+        &self,
+        operation: seeky_provision::ProvisionOperation,
+        event: seeky_provision::ProvisionEvent,
+    ) {
+        self.emit(&event, Some(operation.as_str()));
+    }
+}
+
+impl TauriProvisionSink {
+    fn emit(&self, event: &seeky_provision::ProvisionEvent, operation: Option<&'static str>) {
+        if let Some(mut view) = ProvisionProgressView::from_event(event) {
+            view.operation = operation;
             let _ = self.app.emit(PROVISIONING_PROGRESS_EVENT, view);
         }
         if matches!(

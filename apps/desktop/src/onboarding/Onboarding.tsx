@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Icon } from "../components/Icon.tsx";
 import { useI18n } from "../i18n/I18nProvider";
+import { DownloadProgress } from "../provisioning/DownloadProgress.tsx";
 import {
   ONBOARDING_STEPS,
   SEARCH_TIPS,
@@ -169,26 +170,15 @@ export function Onboarding({
               <div className="download-box">
                 <div className="download-head">
                   <strong>{t("search.tour.download.what")}</strong>
-                  <span className="muted">
-                    {download.busy && download.percent !== null
-                      ? t("search.tour.download.progress", {
-                          received: i18n.bytes(download.received),
-                          total: i18n.bytes(download.total),
-                        })
-                      : i18n.bytes(download.total)}
-                  </span>
+                  {!download.busy && (
+                    <span className="muted">{i18n.bytes(download.total)}</span>
+                  )}
                 </div>
                 {download.busy && (
-                  <div
-                    className="download-bar"
-                    role="progressbar"
-                    aria-label={t("search.tour.download.what")}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-valuenow={download.percent ?? 0}
-                  >
-                    <span style={{ width: `${download.percent ?? 0}%` }} />
-                  </div>
+                  <DownloadProgress
+                    label={t("search.tour.download.what")}
+                    progress={download}
+                  />
                 )}
                 {download.errorKey !== null && (
                   <p className="diagnostics-error" role="alert">

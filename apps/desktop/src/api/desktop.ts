@@ -808,7 +808,7 @@ export interface IndexingApi {
   /** The channel is declared by SPEC-0014 §4.8.2; the shell's forwarding is
    * tracked separately, so a missing channel simply delivers no events. */
   onProvisioningProgress(
-    listener: (event: ProvisionEvent) => void,
+    listener: (event: ProvisionEvent | ProvisioningProgress) => void,
   ): Promise<Unsubscribe>;
   /**
    * The first-run default-set plan: what is missing, its size, and its licence
@@ -888,7 +888,7 @@ export function createIndexingApi(transport: DesktopTransport): IndexingApi {
       return transport.listen<IndexEvent>(INDEX_EVENTS.indexEvent, listener);
     },
     onProvisioningProgress(listener) {
-      return transport.listen<ProvisionEvent>(
+      return transport.listen<ProvisionEvent | ProvisioningProgress>(
         INDEX_EVENTS.provisioningProgress,
         listener,
       );

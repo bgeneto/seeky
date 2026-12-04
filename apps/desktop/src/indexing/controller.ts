@@ -10,7 +10,6 @@ import type {
   IndexEvent,
   IndexStatusView,
   ProvisionCapabilities,
-  ProvisionEvent,
   RepairOutcome,
 } from "../api/types.ts";
 import { addFolderErrorKey, OPERATION_ERROR_KEYS } from "../i18n/operations.ts";
@@ -23,7 +22,10 @@ import {
   type FirstRunApi,
   type FirstRunState,
 } from "../provisioning/first-run.ts";
-import { provisionView, type ProvisionView } from "../provisioning/status.ts";
+import {
+  updateProvisionView,
+  type ProvisionView,
+} from "../provisioning/status.ts";
 import type { IndexHealth, IndexProgress, Root, Status } from "../types.ts";
 import { governorMode } from "./status.ts";
 
@@ -81,9 +83,6 @@ export interface IndexingController {
   dismissError(): void;
 }
 
-/** How many provisioning events are folded into one progress view. */
-const PROVISION_EVENT_WINDOW = 64;
-
 /** Minimum interval between event-driven status refreshes while jobs stream in. */
 const DEFAULT_EVENT_REFRESH_INTERVAL_MS = 500;
 
@@ -103,10 +102,6 @@ function indexingActive(state: IndexingState): boolean {
     state.firstRun.busy ||
     state.repairing ||
     state.pendingScope !== null ||
-    (state.provisioning.failure === null &&
-      state.provisioning.assets.some(
-        (asset) => asset.state === "downloading",
-      )) ||
     (status !== undefined &&
       (status.reconcile !== "idle" ||
         status.lanes.some(
@@ -147,7 +142,6 @@ export function createIndexingController(
   let started = false;
   const listeners = new Set<() => void>();
   const unlisteners: Unsubscribe[] = [];
-  let provisionEvents: ProvisionEvent[] = [];
   const refreshIntervalMs = Math.max(
     0,
     options.refreshIntervalMs ?? DEFAULT_EVENT_REFRESH_INTERVAL_MS,
@@ -314,18 +308,22 @@ export function createIndexingController(
   /** Start the default-set download; search stays usable throughout (ADR-0018). */
   async function applyFirstRun(): Promise<void> {
     if (api.applyFirstRun === undefined) return;
-    if (state.firstRun.busy) return;
+    if (state.firstRun.busy || state.repairing) return;
     publish({
       ...state,
+      provisioning: { assets: [], failure: null },
       firstRun: { ...state.firstRun, busy: true, errorKey: null },
     });
     try {
       await api.applyFirstRun();
+      await refreshFirstRun();
       publish({
         ...state,
         firstRun: { ...state.firstRun, busy: false, applied: true },
       });
     } catch (error) {
+      // A partial install leaves the remaining files available to retry.
+      await refreshFirstRun();
       publish({
         ...state,
         firstRun: {
@@ -335,17 +333,19 @@ export function createIndexingController(
         },
       });
     }
-    // The plan is recomputed either way: a partial install leaves the rest, and
-    // a failure leaves the previous set active.
-    await refreshFirstRun();
     await refreshCapabilities();
   }
 
   /** Verify installed assets and repair corrupt or missing files (R61). */
   async function repairAssets(): Promise<void> {
     if (api.repairAssets === undefined) return;
-    if (state.repairing) return;
-    publish({ ...state, repairing: true, error: null });
+    if (state.repairing || state.firstRun.busy) return;
+    publish({
+      ...state,
+      repairing: true,
+      error: null,
+      provisioning: { assets: [], failure: state.provisioning.failure },
+    });
     try {
       const outcome = await api.repairAssets();
       const anyFailed = outcome.assets.some(
@@ -419,10 +419,18 @@ export function createIndexingController(
       .catch(() => undefined);
     void api
       .onProvisioningProgress((event) => {
-        provisionEvents = [...provisionEvents, event].slice(
-          -PROVISION_EVENT_WINDOW,
-        );
-        publish({ ...state, provisioning: provisionView(provisionEvents) });
+        if (!event || typeof event !== "object") return;
+        if ("stage" in event && event.operation !== undefined) {
+          const active = state.repairing
+            ? "repair"
+            : state.firstRun.busy
+              ? "first_run"
+              : null;
+          if (event.operation !== active) return;
+        }
+        const provisioning = updateProvisionView(state.provisioning, event);
+        if (provisioning !== state.provisioning)
+          publish({ ...state, provisioning });
       })
       .then((off) => {
         if (started) unlisteners.push(off);

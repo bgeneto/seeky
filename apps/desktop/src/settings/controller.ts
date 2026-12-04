@@ -18,9 +18,12 @@ import type {
   ProviderDiagnostics,
   ProviderId,
   ProvisionCapabilities,
-  ProvisioningProgress,
   ThirdPartyNotices,
 } from "../api/types.ts";
+import {
+  updateProvisionView,
+  type ProvisionView,
+} from "../provisioning/status.ts";
 import {
   setKnownHistoryEnabled,
   setTurnOffDialogOpen,
@@ -79,7 +82,7 @@ export type SettingsState = {
   /** Which optional pack has an in-flight action, or `null`. */
   packActionKind: "webgpu" | "rerank" | null;
   /** Live byte-level progress while installing a pack (R81), or `null`. */
-  packProgress: ProvisioningProgress | null;
+  packProgress: ProvisionView | null;
   /** A failed optional pack action. */
   packError: MessageKey | null;
   /** Whether the user must restart to pick up the installed/removed pack. */
@@ -478,7 +481,20 @@ export function createSettingsController(
       void api
         .onPackProgress((progress) => {
           if (stopped || state.packAction !== "install") return;
-          publish({ ...state, packProgress: progress });
+          if (!progress || typeof progress !== "object") return;
+          const active = state.packActionKind;
+          if (
+            progress.operation !== undefined
+              ? progress.operation !== active
+              : !state.packs?.some(
+                  (pack) =>
+                    pack.kind === active && pack.id === progress.asset_id,
+                )
+          )
+            return;
+          const current = state.packProgress ?? { assets: [], failure: null };
+          const next = updateProvisionView(current, progress);
+          if (next !== current) publish({ ...state, packProgress: next });
         })
         .then((off) => {
           if (stopped) off();

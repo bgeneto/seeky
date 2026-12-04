@@ -45,7 +45,23 @@ describe("asset repair (SPEC-0014 R61)", () => {
     });
     assert.ok(controller.getState().provisioning.failure);
 
-    await controller.repairAssets();
+    const repair = controller.repairAssets();
+    fake.emit("provisioning-progress", {
+      operation: "repair",
+      stage: "planned",
+      asset_id: "",
+      total: 4096,
+    });
+    fake.emit("provisioning-progress", {
+      operation: "repair",
+      stage: "downloading",
+      asset_id: outcome.assets[0].id,
+      received: 2048,
+      total: 4096,
+    });
+    assert.equal(controller.getState().provisioning.total, 4096);
+    assert.equal(controller.getState().provisioning.assets[0].received, 2048);
+    await repair;
 
     assert.equal(
       fake.commands().filter((command) => command === "repair_assets").length,
