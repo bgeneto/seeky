@@ -203,6 +203,12 @@ jobs:
       - name: The checker's own tests
         run: python -m unittest discover -s tools/spec-tests/tests
 
+      - name: Every plan has a valid header, status, and steps (ADR-0059)
+        run: python tools/plan-status/plan_status.py --check
+
+      - name: The plan checker's own tests
+        run: python -m unittest discover -s tools/plan-status/tests
+
   compile:
     name: Compile (${{ matrix.os }})
     strategy:

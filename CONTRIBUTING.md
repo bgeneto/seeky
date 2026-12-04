@@ -63,6 +63,7 @@ cargo deny check             # bans, licenses, advisories, sources
 # the internal record checkers (stdlib Python, offline)
 python tools/spec-tests/spec_tests.py --check
 python -m unittest discover -s tools/spec-tests/tests
+python tools/plan-status/plan_status.py --check
 python -m unittest discover -s tools/plan-status/tests
 
 cd apps\desktop

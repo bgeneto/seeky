@@ -33,13 +33,13 @@ Each plan's header carries its status:
 | `abandoned` | Dropped; the log says why |
 | `superseded` | Replaced by another plan, named in the log |
 
-There is no hand-maintained index: list the plans and their status with
-`tools/plan-status` ([`AGENTS.md`](../../AGENTS.md) §2). Until its rewrite
-lands (Wave 4 of
-[`2026-12-04-plan-driven-process`](2026-12-04-plan-driven-process/plan.md)):
+There is no hand-maintained index: list the plans and their status, or see
+one plan's steps with the commits that completed them, with
+[`tools/plan-status`](../../tools/plan-status/README.md):
 
 ```powershell
-rg -n "^- \*\*Status:" docs/plans/*/plan.md
+python tools/plan-status/plan_status.py          # all plans, open first
+python tools/plan-status/plan_status.py <slug>   # resume view of one plan
 ```
 
 ## Steps and commits

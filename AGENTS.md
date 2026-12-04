@@ -43,17 +43,11 @@ docs/plans/<YYYY-MM-DD>-<slug>/plan.md
 Before you start anything:
 
 ```powershell
-python tools/plan-status/plan_status.py          # every plan: status, owner, waves ticked, last log line
+python tools/plan-status/plan_status.py          # every plan: status, owner, steps, next step; the maintainer queue
 python tools/plan-status/plan_status.py --open   # only draft / approved / in progress
+python tools/plan-status/plan_status.py <slug>   # resume view: steps with their commits, wip, mismatches
 git log --oneline -20
 ```
-
-> Until the `plan-status` rewrite lands (plan
-> [`2026-12-04-plan-driven-process`](docs/plans/2026-12-04-plan-driven-process/plan.md),
-> Wave 4), the tool still reads the archived work-package plan, and
-> `--open`, `--check`, and the per-plan resume view do not exist yet: list
-> plans with `rg -n "^- \*\*Status:" docs/plans/*/plan.md` and
-> read each plan's **Current state**.
 
 - A plan that is `in progress` with an owner other than you is someone
   else's work: do not edit its files or its owned paths, unless it is stale
@@ -277,7 +271,7 @@ cargo test --workspace                         # hardware-free by default
 cargo test --workspace --features hw-tests -- --test-threads=1   # needs local models/PDFium/WebGPU/NPU
 cargo deny check                               # bans, licenses, advisories, sources
 python tools/spec-tests/spec_tests.py --check  # every spec-named test of an Implemented requirement exists
-python tools/plan-status/plan_status.py --check   # every plan has a valid header and status (from Wave 4 of the 2026-12-04 process plan)
+python tools/plan-status/plan_status.py --check   # every plan has a valid header, status, and steps
 python -m unittest discover -s tools/plan-status/tests
 python -m unittest discover -s tools/spec-tests/tests
 

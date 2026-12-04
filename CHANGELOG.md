@@ -18,6 +18,12 @@ lines, the oldest released versions move to
 
 ## Unreleased
 
+### Added
+
+- `tools/plan-status` lists plans, shows one plan's steps with the commits
+  that completed them (`plan_status.py <slug>`), flags stale plans, and
+  validates every plan in CI (`--check`).
+
 ### Changed
 
 - Development is now plan-driven: substantial changes start from an

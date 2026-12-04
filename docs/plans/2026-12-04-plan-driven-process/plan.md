@@ -9,13 +9,13 @@
 
 ## Current state
 
-- **Next:** S4.5 — add `plan_status.py --check` and the tool's tests to CI; drop the temporary plan-status notes from `AGENTS.md` and `docs/plans/README.md`.
+- **Next:** S5.1 — move `docs/plans/indexing-ocr-and-provider-speed-plan.md` to `docs/plans/2026-12-04-indexing-ocr-and-provider-speed/plan.md` and reshape it onto the template (Wave 5).
 - **Work in progress:** none.
 - **Verify before continuing:** `python tools/spec-tests/spec_tests.py --check`
   and `python -m unittest discover -s tools/plan-status/tests`
 - **Notes for the next agent:**
-  - `AGENTS.md` is the new manual (S3.1); its §2 carries a temporary note
-    about `plan-status` that S4.x removes.
+  - `AGENTS.md` is the new manual; `python tools/plan-status/plan_status.py
+    plan-driven` shows this plan's steps with their commits.
   - `docs/plans/indexing-ocr-and-provider-speed-plan.md` stays where it is
     until Wave 5.
   - Eight links inside the archived files were already broken before the
@@ -206,7 +206,7 @@ open plans, knows when to write one, and knows where to record decisions.
       `stale`, in the list and in `--json`.
 - [x] S4.4 Replace the old tests with fixture plans under
       `tools/plan-status/tests/fixtures/`; update `tools/plan-status/README.md`.
-- [ ] S4.5 Add `plan_status.py --check` to CI next to the spec-tests check.
+- [x] S4.5 Add `plan_status.py --check` to CI next to the spec-tests check.
 
 **Acceptance:** `plan_status.py` lists this plan and the converted OCR plan
 with correct statuses and step progress; `--check` fails on each broken
@@ -370,3 +370,4 @@ None open. Q1–Q4 were answered by the maintainer on 2026-12-04 (D2–D5).
 - 2026-12-04 — claude-opus-5-5 — plan change: S3.6 added (archive and slim the changelog, D8), at the maintainer's request. Next: S3.6, then S4.1.
 - 2026-12-04 — claude-opus-5-5 — S3.6: `CHANGELOG.md` archived to `docs/archive/changelog/2026-12-04-changelog.md` (links rebased) and restarted at 1.2 KB with the entry and size rule; `AGENTS.md` §8 and `CONTRIBUTING.md` state it. Next: S4.1.
 - 2026-12-04 — claude-opus-5-5 — S4.1–S4.4, S4.6, S4.7: `tools/plan-status` rewritten for plan folders (listing, --open, --json, --check, resume view, stale flag, maintainer queue) with 24 tests on fixture plans and a throwaway git repo. Running it on this plan found that git ignores Plan:/Step: trailers separated from Co-Authored-By by a blank line; the tool reads them from the whole message instead (D9). Next: S4.5.
+- 2026-12-04 — claude-opus-5-5 — S4.5: CI runs `plan_status.py --check` and the tool's tests; temporary notes removed from `AGENTS.md` §2 and `docs/plans/README.md`; CONTRIBUTING checks and a changelog line added. Wave 4 done: the tool lists this plan and maps all 20 ticked steps to commits with no mismatches. Next: S5.1.
