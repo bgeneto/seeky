@@ -9,18 +9,21 @@
 
 ## Current state
 
-- **Next:** S1.6: amend SPEC-0014 with the v2 status bar projection (the
-  WS-6 state table, en/pt, no fabricated counts, never a file path; an
-  explicit root reindex names the root only), with `statusBarView` table
-  tests and the `laneView` activity test from Wave 4, same shape as the
-  other amendments.
+- **Next:** S1.7: acceptance review of ADR-0060, ADR-0061, SPEC-0012 v0.11,
+  SPEC-0007 v0.13, SPEC-0009 v0.7, and SPEC-0014 v0.18 by a separate session
+  that wrote none of them (ADR-0029, D12). On acceptance, in one commit: set
+  the ADRs to Accepted, drop "proposed"/"on acceptance" wording from the
+  records and their status lines, and record the verdict in Decisions. Then
+  open the Wave 1 PR with the ADR and specs index rows proposed in its
+  description (shared files, AGENTS.md §4.6).
 - **Work in progress:** none. ADR-0060, ADR-0061, and SPEC-0012 v0.11
-  (R55–R60, Open) SPEC-0007 v0.13 (R46–R49, Open), and SPEC-0009 v0.7 (R31–R34, Open) are
-  Proposed; S1.7 accepts them and then puts their
+  (R55–R60, Open) SPEC-0007 v0.13 (R46–R49, Open), SPEC-0009 v0.7 (R31–R34, Open), and SPEC-0014 v0.18 (R101–R102, Open)
+  are Proposed; S1.7 accepts them and then puts their
   status lines, the ADR index rows, the notes on ADR-0058 and ADR-0053, and
   SPEC-0012's R49/R52, SPEC-0007's §5.2/§4.1, and SPEC-0009's R14/R25/R30
-  "on acceptance" notes in final form. The specs index rows for SPEC-0012
-  (0.11), SPEC-0007 (0.13), and SPEC-0009 (0.7) are a shared file (AGENTS.md §4.6): propose
+  "on acceptance" notes, and SPEC-0014's §3.7 and §4.9 "proposed" notes in
+  final form. The specs index rows for SPEC-0012 (0.11), SPEC-0007 (0.13),
+  SPEC-0009 (0.7), and SPEC-0014 (0.18) are a shared file (AGENTS.md §4.6): propose
   it in the Wave 1 PR description, do not edit it on the plan branch.
 - **Verify before continuing:** `python tools/plan-status/plan_status.py --check`
 - **Notes for the next agent:** the field evidence was measured at baseline
@@ -317,7 +320,7 @@ green commit with `Plan: 2026-12-04-indexing-ocr-and-provider-speed` and
 - [x] S1.3 Amend SPEC-0012: R49 per-component workloads (`QueryOnly`, `IndexingOnly`, `QueryAndIndexing`; only a shared-session dual-workload component can produce `WorkloadSplit`); R52 paused hybrid and resume rebuild; R50 or a new R55 for probe representativeness, warmup/median with cap precedence, lane isolation, and the tie rule per ADR-0061. §6.1 test names from Wave 3.
 - [x] S1.4 Amend SPEC-0007: §5.2/R11 `JobTrigger::OcrBackfill` (band 5, aging floor 4) and the repair of escalated rows; §5.3 ready window ordered by aged priority; optional path-free `LaneStatus.activity`. R43/R44 unchanged. §6.1 test names from Waves 2 and 4.
 - [x] S1.5 Amend SPEC-0009: R14 idempotent re-enqueue without escalation; §4.5/R18/R25 per ADR-0060; R22 a pause or the benchmark guard stops a pass between pages as a counted partial (pages done are committed; cancellation still discards); Q9 resolved by `OcrBackfill`.
-- [ ] S1.6 Amend SPEC-0014: the v2 status bar projection (states of WS-6, en/pt, no fabricated counts, never a file path; the explicit root reindex names the root only).
+- [x] S1.6 Amend SPEC-0014: the v2 status bar projection (states of WS-6, en/pt, no fabricated counts, never a file path; the explicit root reindex names the root only).
 - [ ] S1.7 Acceptance review of ADR-0060, ADR-0061, and the four amendments by a separate session that wrote none of them, preferably another model family (ADR-0029, Q1); record the verdict in Decisions and set the records to Accepted.
 
 **Acceptance:** ADR-0060, ADR-0061, and the amendments Accepted; every new requirement
@@ -414,8 +417,9 @@ source), `changed_identity_or_content_falls_back_to_raster_hash_reuse`,
 `ocr_pass_yields_to_an_active_query_between_pages`,
 `lane_status_reports_ocr_and_embedding_activity_without_paths`,
 `lane_status_without_activity_omits_the_field`
-(seeky-engine); `laneView` maps `ocr` and `embedding` activity
-(`apps/desktop/tests/unit/`); `npm run i18n:check`.
+(seeky-engine); `lane_view_maps_ocr_and_embedding_activity`,
+`lane_activity_line_keeps_the_engine_rate` (SPEC-0014-R102,
+`apps/desktop/tests/unit/`); `npm run i18n:check`.
 
 ### Wave 5 — The v2 status bar (WS-6)
 
@@ -425,7 +429,17 @@ source), `changed_identity_or_content_falls_back_to_raster_hash_reuse`,
 **Acceptance:** the footer never sticks on "Watching · applying changes…"
 during bulk indexing; it shows paused, scanning, fast, OCR, and embedding
 states and switches to "N files searchable" when caught up.
-**Tests:** `statusBarView` table tests (`apps/desktop/tests/unit/`);
+**Tests:** `status_bar_reindex_names_the_root_only`,
+`status_bar_paused_is_neutral_with_remaining_count`,
+`status_bar_scanning_shows_the_checked_count`,
+`status_bar_fast_lane_shows_remaining_files`,
+`status_bar_ocr_shows_page_progress`,
+`status_bar_embedding_shows_truncated_coverage`,
+`status_bar_embedding_without_coverage_omits_the_percentage`,
+`status_bar_idle_shows_issue_or_searchable_count`,
+`status_bar_follows_the_state_order`,
+`status_bar_never_shows_a_path_or_unreported_count`
+(SPEC-0014-R101, `apps/desktop/tests/unit/`);
 `npm run build`, `format:check`, `theme:check`, `i18n:check`, `test:unit`.
 
 ## Affected files and modules
@@ -491,6 +505,22 @@ Each wave lands as its own PR from the plan branch and reverts on its own.
 | Q3 | Is `ocr.max_pass_ms` user-visible in Settings? | hidden setting; Settings control | **Answered (D12):** hidden, clamped to 1,000–120,000 ms, until the S4.5 report says a single default does not fit | S4.2 |
 
 ## Decisions
+
+### D19 — SPEC-0014 v0.18 shape (2026-12-04)
+
+- By: claude-opus-5-5
+- Options: amend R35 or the v1 status rows; add R101–R102 as Open in a new
+  §3.7
+- Chosen: §3.7 with R101 (status bar) and R102 (lane activity line), as for
+  the other specs. The WS-6 table became an ordered rule list, because
+  several of its states can hold at once (paused with a walking reconcile,
+  fast and semantic lanes both busy) and the plan did not say which wins;
+  the order follows the table. Paused with nothing pending falls through
+  to the idle states. `{pct}` is the summed passage ratio across roots, the
+  same counts R32 shows per root, truncated as R32 requires; the plan's
+  `displayRatio` is the existing helper for that. Ten R101 and two R102
+  test names replace the plan's unnamed "table tests".
+- Revert: drop §3.7 and its rows before S1.7.
 
 ### D18 — SPEC-0009 v0.7 shape (2026-12-04)
 
@@ -713,3 +743,4 @@ Each wave lands as its own PR from the plan branch and reverts on its own.
 - 2026-12-04 — claude-opus-5-5 — S1.3: SPEC-0012 v0.11 proposed: R55–R60 (component workloads, paused selection, ADR-0061 harness and tie rule, probes, lane guard), R49 and R52's paused sentence marked superseded on acceptance, §5.3/§5.16 notes, 22 §6.1 rows, changelog (D16). Next: S1.4.
 - 2026-12-04 — claude-opus-5-5 — S1.4: SPEC-0007 v0.13 proposed: R46 `OcrBackfill`, R47 schema repair, R48 aged top-k window, R49 `LaneStatus.activity`; §4.1, §4.4, §5.2 notes, 7 §6.1 rows, changelog (D17). Next: S1.5.
 - 2026-12-04 — claude-opus-5-5 — S1.5: SPEC-0009 v0.7 proposed: R31 idempotent `OcrBackfill` re-enqueue, R32 `ocr.max_pass_ms` budget, R33 resume cursor, R34 pause and guard as counted partials; §4.5 key corrected to `ocr.max_pages_per_pass` and `ocr.max_pass_ms` added; §5.2 note; Q9 resolved; 6 §6.1 rows; changelog (D18). Next: S1.6.
+- 2026-12-04 — claude-opus-5-5 — S1.6: SPEC-0014 v0.18 proposed: §3.7 R101 (`statusBarView` in a fixed state order, en/pt strings, no paths or invented counts) and R102 (lane activity line, real rate kept); §4.9 and 12 §6.1 rows; changelog (D19). Records for Wave 1 are written. Next: S1.7 review.
